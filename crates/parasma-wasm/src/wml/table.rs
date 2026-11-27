@@ -120,11 +120,26 @@ fn cell_diagonals(theme: &ThemeFonts, cell: &ooxml_wml::types::TableCell) -> Opt
 /// cell's page origin. Keeping this in the cache makes the size pass
 /// (`content_height`) and the emit pass agree from a single pack.
 pub(crate) struct CellFloatLayout {
-    /// The cell's paragraph text, re-packed around the floats; cell-local
-    /// `segments[].x_start` (rel. cell left) and `baseline_y` (rel. cell top).
-    pub(crate) lines: Vec<PagedLine>,
     /// The floats to draw, cell-local top-left.
     pub(crate) draws: Vec<CellFloatDraw>,
+    /// The cell's text re-packed around the floats that WRAP.
+    ///
+    /// `None` when no anchor in the cell wraps — a `wrapNone` logo or stamp
+    /// laid over the content, which is the common shape of this feature. The
+    /// cell then keeps the float-blind walk's lines and height untouched and
+    /// this layout only adds the draws, so such a float costs the cell
+    /// nothing: not a pixel of height, and not its ability to split across a
+    /// page break.
+    pub(crate) wrapped: Option<WrappedCellText>,
+}
+
+/// A cell's text as the in-cell float wrap re-packed it, and the height that
+/// pack needs. The two travel together because the size pass
+/// (`TableCellCache::content_height`) and the emit pass must agree.
+pub(crate) struct WrappedCellText {
+    /// Cell-local `segments[].x_start` (rel. cell left) and `baseline_y`
+    /// (rel. cell top).
+    pub(crate) lines: Vec<PagedLine>,
     /// Float-aware cell content height (PRE v-margin; `content_height` adds it).
     pub(crate) content_height: f64,
 }
@@ -141,6 +156,49 @@ pub(crate) enum CellFloatDraw {
         x: f64, y: f64, width_px: f64, height_px: f64, behind_text: bool,
         frame: crate::wml::drawing::TextBoxFrame,
     },
+}
+
+impl CellFloatDraw {
+    /// The float's cell-local top-left.
+    pub(crate) fn origin(&self) -> (f64, f64) {
+        match self {
+            CellFloatDraw::Image { x, y, .. } | CellFloatDraw::TextBox { x, y, .. } => (*x, *y),
+        }
+    }
+
+    /// Queue the float on a page with its top-left moved to `(x, y)` in page
+    /// space. The one place a cell float becomes a page anchor: the whole-row
+    /// emit and the split-row emit both come here, so a split cell's logo is
+    /// placed the same way an unsplit one's is.
+    pub(crate) fn emit_at(
+        &self,
+        x: f64,
+        y: f64,
+        images: &mut Vec<crate::wml::page::AnchoredImageLayout>,
+        text_boxes: &mut Vec<crate::wml::page::PositionedTextBox>,
+    ) {
+        match self {
+            CellFloatDraw::Image { rel_id, width_px, height_px, behind_text, anchor_para, style, .. } => {
+                images.push(crate::wml::page::AnchoredImageLayout {
+                    rel_id: rel_id.clone(),
+                    x, y,
+                    width_px: *width_px, height_px: *height_px,
+                    behind_text: *behind_text,
+                    anchor_para: *anchor_para,
+                    style: style.clone(),
+                });
+            }
+            CellFloatDraw::TextBox { lines, width_px, height_px, behind_text, frame, .. } => {
+                text_boxes.push(crate::wml::page::PositionedTextBox {
+                    lines: lines.clone(),
+                    x, y,
+                    width_px: *width_px, height_px: *height_px,
+                    behind_text: *behind_text,
+                    frame: frame.clone(),
+                });
+            }
+        }
+    }
 }
 
 impl TableCache {
@@ -229,10 +287,12 @@ fn leading_header_rows(rows: &[&ooxml_wml::types::CTRow]) -> usize {
 
 impl TableCellCache {
     pub(crate) fn content_height(&self, v_margin_total: f64) -> f64 {
-        // Float cells carry a pre-computed, float-aware height (so the size pass
-        // and the emit pass agree). Float-free cells take the verbatim sum.
-        if let Some(fl) = &self.float_layout {
-            return fl.content_height + v_margin_total;
+        // A cell whose float WRAPS carries a pre-computed, float-aware height
+        // (so the size pass and the emit pass agree). Every other cell — float
+        // free, or hosting only floats laid over its content — takes the
+        // verbatim sum.
+        if let Some(w) = self.float_layout.as_ref().and_then(|fl| fl.wrapped.as_ref()) {
+            return w.content_height + v_margin_total;
         }
         let mut total = 0.0_f64;
         let mut prev_after = 0.0_f64;
@@ -277,12 +337,13 @@ pub(crate) struct CellLineProto {
     pub(crate) line: PagedLine,
 }
 
-/// Flatten a table cell's blocks into content-relative line protos, mirroring
-/// the whole-row emit walk (paragraphs with before/after gaps + nested tables)
-/// but recording each line's offset from the cell content top instead of an
-/// absolute baseline. `cell_x` is the cell's left edge on the page (constant
-/// across a split, since fragments stay in the same column). Used only on the
-/// split path; the whole-row path keeps its original inline emit byte-for-byte.
+/// Flatten a table cell's blocks into content-relative line protos (paragraphs
+/// with before/after gaps + nested tables), recording each line's offset from
+/// the cell content top instead of an absolute baseline. `cell_x` is the cell's
+/// left edge on the page (constant across a split, since fragments stay in the
+/// same column). The whole-row emit and the split path both lay a cell's text
+/// out from here, so a row reads the same whole as it does in fragments; only a
+/// cell whose float WRAPS leaves this walk, for the pack that float needs.
 pub(crate) fn flatten_cell_lines(cell: &TableCellCache, cell_x: f64) -> Vec<CellLineProto> {
     let mut protos = Vec::new();
     let mut cur: f64 = 0.0; // running offset from cell content top
@@ -334,60 +395,83 @@ pub(crate) fn flatten_cell_lines(cell: &TableCellCache, cell_x: f64) -> Vec<Cell
             CellBlock::Table(nested) => {
                 cur += prev_after;
                 prev_para = None;
-                let nested_x = cell_x + cell.mar_left;
-                for nrow in &nested.rows {
-                    let nrow_top = cur;
-                    for ncell in &nrow.cells {
-                        if ncell.v_merged_away { continue; }
-                        let ncell_x = nested_x + ncell.x_px;
-                        let mut ny = nrow_top + ncell.mar_top;
-                        for nb in &ncell.blocks {
-                            if let CellBlock::Paragraph(npc) = nb {
-                                ny += npc.layout.border_reserve_top();
-                                let nn = npc.lines.len();
-                                let (nleft, nright) = (ncell_x + ncell.mar_left, ncell_x + ncell.width_px - ncell.mar_right);
-                                for (nli, nline) in npc.lines.iter().enumerate() {
-                                    let nlh = npc.layout.line_height(nline.max_font_pt, nline.max_ascent + nline.max_descent, nline.max_image_height);
-                                    let nindent = if nli == 0 { npc.layout.indent_first_line_px } else { 0.0 };
-                                    let nx = npc.layout.x_start(
-                                        ncell_x + ncell.width_px,
-                                        ncell_x + ncell.mar_left,
-                                        ncell.mar_left,
-                                        nline.width(), nindent,
-                                    );
-                                    protos.push(CellLineProto {
-                                        rel_top: ny,
-                                        height: nlh,
-                                        line: PagedLine {
-                                            segments: PagedLine::single(nline.items.clone(), nx),
-                                            para: npc.para_id.unwrap_or(PARA_SENTINEL),
-                                            baseline_y: ny + nline.max_ascent,
-                                            para_shading: None,
-                                            line_height: nlh,
-                                            content_left: ncell_x + ncell.mar_left,
-                                            content_right: ncell_x + ncell.width_px - ncell.mar_right,
-                                            border_top: None, border_bottom: None,
-                                            border_left: None, border_right: None,
-                                            bar_tabs: npc.tab_stops.bar_xs(
-                                                ncell_x + ncell.mar_left + npc.layout.indent_left_px,
-                                                ncell_x + ncell.width_px - ncell.mar_right - npc.layout.indent_right_px,
-                                                npc.layout.base_rtl),
-                                            is_first_line: false, is_last_line: false,
-                                        }.decorated(&npc.layout, nli, nn, nleft, nright),
-                                    });
-                                    ny += nlh;
-                                }
-                                ny += npc.layout.border_reserve_bottom();
-                            }
-                        }
-                    }
-                    cur += nrow.height_px;
-                }
+                cur = push_nested_table_lines(nested, cell_x + cell.mar_left, cur, &mut protos);
                 prev_after = 0.0;
             }
         }
     }
     protos
+}
+
+/// Place a nested table's lines with its left edge at `nested_x` and its top at
+/// `top`, both in the hosting cell's coordinate space, and return the cursor
+/// just below it.
+///
+/// The one place that knows where a nested table's content sits inside a cell:
+/// the float-blind cell walk ([`flatten_cell_lines`]) and the in-cell float
+/// wrap ([`build_cell_float_layout`]) both come here, so a cell keeps the same
+/// nested table whether or not it also hosts a float.
+///
+/// Declared: only the nested table's TEXT is placed. Its own borders and
+/// shading are not drawn, and a float anchored one level deeper — in a cell of
+/// the nested table — is neither drawn nor wrapped (its height is already in
+/// `nrow.height_px`, so the row is the right size but the float is missing).
+fn push_nested_table_lines(
+    nested: &TableCache,
+    nested_x: f64,
+    top: f64,
+    protos: &mut Vec<CellLineProto>,
+) -> f64 {
+    let mut cur = top;
+    for nrow in &nested.rows {
+        let nrow_top = cur;
+        for ncell in &nrow.cells {
+            if ncell.v_merged_away { continue; }
+            let ncell_x = nested_x + ncell.x_px;
+            let mut ny = nrow_top + ncell.mar_top;
+            for nb in &ncell.blocks {
+                if let CellBlock::Paragraph(npc) = nb {
+                    ny += npc.layout.border_reserve_top();
+                    let nn = npc.lines.len();
+                    let (nleft, nright) = (ncell_x + ncell.mar_left, ncell_x + ncell.width_px - ncell.mar_right);
+                    for (nli, nline) in npc.lines.iter().enumerate() {
+                        let nlh = npc.layout.line_height(nline.max_font_pt, nline.max_ascent + nline.max_descent, nline.max_image_height);
+                        let nindent = if nli == 0 { npc.layout.indent_first_line_px } else { 0.0 };
+                        let nx = npc.layout.x_start(
+                            ncell_x + ncell.width_px,
+                            ncell_x + ncell.mar_left,
+                            ncell.mar_left,
+                            nline.width(), nindent,
+                        );
+                        protos.push(CellLineProto {
+                            rel_top: ny,
+                            height: nlh,
+                            line: PagedLine {
+                                segments: PagedLine::single(nline.items.clone(), nx),
+                                para: npc.para_id.unwrap_or(PARA_SENTINEL),
+                                baseline_y: ny + nline.max_ascent,
+                                para_shading: None,
+                                line_height: nlh,
+                                content_left: ncell_x + ncell.mar_left,
+                                content_right: ncell_x + ncell.width_px - ncell.mar_right,
+                                border_top: None, border_bottom: None,
+                                border_left: None, border_right: None,
+                                bar_tabs: npc.tab_stops.bar_xs(
+                                    ncell_x + ncell.mar_left + npc.layout.indent_left_px,
+                                    ncell_x + ncell.width_px - ncell.mar_right - npc.layout.indent_right_px,
+                                    npc.layout.base_rtl),
+                                is_first_line: false, is_last_line: false,
+                            }.decorated(&npc.layout, nli, nn, nleft, nright),
+                        });
+                        ny += nlh;
+                    }
+                    ny += npc.layout.border_reserve_bottom();
+                }
+            }
+        }
+        cur += nrow.height_px;
+    }
+    cur
 }
 
 /// A table cell's drawable edge (§17.4): the shared [`Edge`] (colour + pixel
@@ -480,14 +564,35 @@ pub(crate) fn build_table_meta(cache: &TableCache) -> crate::wml::select::TableM
 
 /// Resolve a cell's WRAPPING anchored floats and re-pack its paragraph text
 /// around them, all in CELL-LOCAL coordinates (origin = cell content top-left;
-/// the in-cell float-wrap path). Returns `None` (the zero-cost fast path) unless the
-/// cell hosts ≥1 anchored object AND has no nested table (nested-cell floats are
-/// a tracked follow-on). An anchor that does not wrap text (`wrapNone`, in front
+/// the in-cell float-wrap path). Returns `None` (the zero-cost fast path) unless
+/// the cell hosts ≥1 anchored object. A nested table in the cell is kept: it is
+/// placed at its own height by [`push_nested_table_lines`], the same walk the
+/// float-blind path uses, and is not re-flowed around the float — only text
+/// wraps (§20.4.2.17). An anchor that does not wrap text (`wrapNone`, in front
 /// of or behind the text) is drawn at its position but excludes no text and does
-/// not grow the cell, as Word lays it over the content. Mirrors the body float seam — resolve_anchor_position →
+/// not grow the cell, as Word lays it over the content — measured 2026-11-27: a
+/// 400 pt `wrapNone` shape in a cell of one short line left the row one line
+/// tall, where the same shape wrapping grew the row to contain
+/// it. Mirrors the body float seam — resolve_anchor_position →
 /// build_active_float → clear_below_floats → pack_lines_around_floats — walked
 /// in document order, which resolves the cell-internal anchor/text circularity
 /// the same single-pass way the body does.
+///
+/// **`wp:anchor/@layoutInCell` (§20.4.2.3) is deliberately not read.** The
+/// clause says that with a value of `false` "the object shall be positioned as
+/// specified, but the table shall be resized and/or relocated within the
+/// document as needed to accommodate the object … all positioning shall be
+/// relative to the line on which the table appears and not the cell in which
+/// the anchor is present". DEVIATION, declared: Word 16.109 does none of that.
+/// Measured 2026-11-27 with the ruler-shape probes described on
+/// [`FrameCtx::h_span`], `layoutInCell="0"` and `layoutInCell="1"` were
+/// indistinguishable on every axis tried — the same position base (the cell) on
+/// both axes, the same wrap of the cell's own text, and the same growth of the
+/// cell to contain a wrapping float, including for a float placed far outside
+/// the cell under the clause's reading. `w:compat/w:compatSetting`
+/// `compatibilityMode` 14 and 15 agreed throughout. Parasma follows Word, so
+/// the attribute selects nothing and parsing it would be dead weight. Do not
+/// wire it up without re-measuring.
 #[allow(clippy::too_many_arguments)]
 fn build_cell_float_layout(
     blocks: &[CellBlock],
@@ -501,27 +606,32 @@ fn build_cell_float_layout(
     theme_fonts: &ThemeFonts,
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Option<CellFloatLayout> {
-    // GATE: a nested table in the cell defers to the float-blind path; need ≥1
-    // anchored object. An empty-Vec scan — zero cost for float-free cells.
-    let mut has_anchor = false;
-    for block in blocks {
-        match block {
-            CellBlock::Table(_) => return None,
-            CellBlock::Paragraph(pc) => {
-                if !pc.anchored_images.is_empty() || !pc.anchored_text_boxes.is_empty() {
-                    has_anchor = true;
-                }
-            }
+    // GATE: need ≥1 anchored object. An empty-Vec scan — zero cost for the
+    // overwhelmingly common float-free cell.
+    let has_anchor = blocks.iter().any(|block| match block {
+        CellBlock::Paragraph(pc) => {
+            !pc.anchored_images.is_empty() || !pc.anchored_text_boxes.is_empty()
         }
-    }
+        CellBlock::Table(_) => false,
+    });
     if !has_anchor {
         return None;
     }
+    // Only a float that WRAPS can move the cell's text or grow the cell, so a
+    // cell whose anchors all sit over the content skips the re-pack entirely
+    // and keeps the float-blind lines — see `CellFloatLayout::wrapped`.
+    let any_wrap = blocks.iter().any(|block| match block {
+        CellBlock::Paragraph(pc) => {
+            pc.anchored_images.iter().any(|ai| !matches!(ai.wrap.mode, WrapMode::None))
+                || pc.anchored_text_boxes.iter().any(|tb| !matches!(tb.wrap.mode, WrapMode::None))
+        }
+        CellBlock::Table(_) => false,
+    });
 
     let dom_left = mar_left;
     let dom_right = (cell_width - mar_right).max(dom_left);
     // The cell's content width, which stands in for a page an in-cell float
-    // cannot see — see `FrameCtx::h_span` for what that costs and why. A
+    // cannot see — see `FrameCtx::h_span` for the Word measurement behind it. A
     // finite box also keeps the arithmetic free of INF and NaN.
     let frame_extent = (dom_right - dom_left).max(1.0);
 
@@ -535,7 +645,21 @@ fn build_cell_float_layout(
     let mut float_bottom = 0.0_f64;
 
     for block in blocks {
-        let CellBlock::Paragraph(pc) = block else { continue }; // gate excluded Tables
+        let pc = match block {
+            CellBlock::Paragraph(pc) => pc,
+            CellBlock::Table(nested) => {
+                // A nested table is not re-flowed around a float — only text
+                // wraps (§20.4.2.17) — so it takes its own height here exactly
+                // as it does on the float-blind path.
+                cursor += prev_after;
+                prev_after = 0.0;
+                prev_para = None;
+                let mut protos = Vec::new();
+                cursor = push_nested_table_lines(nested, dom_left, cursor, &mut protos);
+                lines.extend(protos.into_iter().map(|p| p.line));
+                continue;
+            }
+        };
         cursor += paragraph_gap(Some(gap_prev(prev_para, prev_after)), &pc.layout);
         let para_top = cursor;
         let fctx = FrameCtx {
@@ -592,7 +716,21 @@ fn build_cell_float_layout(
             });
         }
 
-        // (2) Re-pack this paragraph's items around ALL floats resolved so far.
+        // (2) Re-pack this paragraph's items around ALL floats resolved so far,
+        // unless nothing in this cell wraps — then the float-blind lines stand
+        // and the cursor only has to reach the next paragraph's top, which it
+        // does by that paragraph's own height, reserves included, exactly as
+        // `content_height` and `flatten_cell_lines` walk it.
+        if !any_wrap {
+            cursor += pc.layout.border_reserve_top()
+                + pc.lines.iter()
+                    .map(|l| pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height))
+                    .sum::<f64>()
+                + pc.layout.border_reserve_bottom();
+            prev_after = pc.layout.space_after_px;
+            prev_para = Some(&pc.layout);
+            continue;
+        }
         // The TEXT band honors the paragraph's L/R indent (the float-blind path
         // applies it via x_start — paragraph.rs); the float EXCLUSION frame
         // (build_active_float above) stays the full cell content box, matching
@@ -658,7 +796,13 @@ fn build_cell_float_layout(
     // (incl. the last paragraph's after-spacing, matching content_height) and
     // the bottom of any float that wraps text must fit, so take the max.
     let text_bottom = cursor + prev_after;
-    Some(CellFloatLayout { lines, draws, content_height: text_bottom.max(float_bottom) })
+    Some(CellFloatLayout {
+        draws,
+        wrapped: any_wrap.then(|| WrappedCellText {
+            lines,
+            content_height: text_bottom.max(float_bottom),
+        }),
+    })
 }
 
 /// How many grid columns a cell occupies, from `<w:gridSpan w:val="…">`

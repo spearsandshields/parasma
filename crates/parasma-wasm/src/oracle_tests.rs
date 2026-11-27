@@ -2083,6 +2083,231 @@ fn cell_textbox_wrap_honors_indent() {
     );
 }
 
+// ─── a cell float beside a NESTED TABLE, and @layoutInCell ──────────────────
+// A cell hosting an anchored object AND a nested table used to fall back to the
+// float-blind path, so every such float — the logo in a letterhead cell whose
+// sibling is a nested layout table — was neither drawn nor sized. Both must
+// survive: the float draws, wraps the cell's text and grows the cell, while the
+// nested table's own text stays where the float-blind walk put it.
+//
+// `wrap` and `layout_in_cell` parameterise what the Word measurements of
+// 2026-11-27 pinned (recorded on `build_cell_float_layout`): a wrapping float
+// grows the cell, a `wrapNone` one does not, and `layoutInCell` changes
+// neither one nor the float's position.
+
+fn cell_float_nested_table_docx(nested: bool, wrap: &str, layout_in_cell: &str) -> Vec<u8> {
+    const BOX_EMU: i64 = 1_828_800; // 2in × 2in
+
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles {W_NS}>
+  <w:docDefaults><w:rPrDefault><w:rPr>
+    <w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:cs="Arimo"/>
+    <w:sz w:val="22"/><w:szCs w:val="22"/>
+  </w:rPr></w:rPrDefault></w:docDefaults>
+</w:styles>"#
+    );
+
+    let textbox = format!(
+        r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="{layout_in_cell}" allowOverlap="1">
+  <wp:simplePos x="0" y="0"/>
+  <wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>
+  <wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>
+  <wp:extent cx="{BOX_EMU}" cy="{BOX_EMU}"/>
+  <wp:effectExtent l="0" t="0" r="0" b="0"/>
+  {wrap}
+  <wp:docPr id="1" name="TextBox 1"/>
+  <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+    <wps:wsp>
+      <wps:cNvSpPr txBox="1"/>
+      <wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{BOX_EMU}" cy="{BOX_EMU}"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>
+      <wps:txbx><w:txbxContent><w:p><w:r><w:t xml:space="preserve">Boxed.</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+      <wps:bodyPr/>
+    </wps:wsp>
+  </a:graphicData></a:graphic>
+</wp:anchor></w:drawing></w:r>"#
+    );
+
+    // The nested table carries one recognisable word, so a walk that drops it
+    // is visible in the emitted items and not only in the cell's height.
+    let nested_tbl = if nested {
+        r#"<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr>
+  <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>
+  <w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>
+    <w:p><w:r><w:t>NESTEDCELL</w:t></w:r></w:p>
+  </w:tc></w:tr></w:tbl><w:p/>"#
+    } else {
+        ""
+    };
+
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr><w:p>{textbox}{}</w:p>{nested_tbl}</w:tc></w:tr></w:tbl><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="1"/></w:sectPr>"#,
+        r("", &filler(0, 6))
+    );
+
+    let document = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document {W_NS} {R_NS}
+  xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body>{body}</w:body></w:document>"#
+    );
+
+    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>"#;
+    let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+
+    build_docx(&[
+        ("[Content_Types].xml", content_types.as_bytes().to_vec()),
+        ("_rels/.rels", root_rels.as_bytes().to_vec()),
+        ("word/document.xml", document.into_bytes()),
+        ("word/_rels/document.xml.rels", doc_rels.as_bytes().to_vec()),
+        ("word/styles.xml", styles.into_bytes()),
+    ])
+}
+
+/// The first table row of page 0, and its single cell.
+fn only_row(page: &crate::wml::page::PageLayout) -> &crate::wml::page::PagedTableRow {
+    page.elements
+        .iter()
+        .find_map(|e| if let PageElement::TableRow(r) = e { Some(r) } else { None })
+        .expect("a table row")
+}
+
+fn cell_has_text(cell: &crate::wml::page::PagedTableCell, needle: &str) -> bool {
+    cell.lines
+        .iter()
+        .flat_map(|l| l.segments.iter())
+        .flat_map(|s| s.items.iter())
+        .any(|i| i.text.contains(needle))
+}
+
+#[test]
+fn cell_float_survives_a_nested_table() {
+    let viewer = layout(cell_float_nested_table_docx(
+        true,
+        r#"<wp:wrapSquare wrapText="right"/>"#,
+        "1",
+    ));
+    let pages = viewer.pages.borrow();
+    let page = &pages[0];
+    assert_eq!(
+        page.positioned_text_boxes.len(),
+        1,
+        "a cell float must be drawn even when the cell also holds a nested table"
+    );
+    let tb = &page.positioned_text_boxes[0];
+    let row = only_row(page);
+    let cell = &row.cells[0];
+    assert!(
+        tb.x >= cell.x - 0.5 && tb.x < cell.x + cell.width_px,
+        "box x{:.2} must sit inside the cell [x{:.2}, x{:.2}]",
+        tb.x, cell.x, cell.x + cell.width_px
+    );
+    // The nested table's own text is still placed — lifting the gate must not
+    // trade the float for the nested table.
+    assert!(
+        cell_has_text(cell, "NESTEDCELL"),
+        "the nested table's text vanished from the float-aware cell walk"
+    );
+    // The cell's text wraps beside the float, and the cell grew to hold it.
+    let box_right = tb.x + tb.width_px;
+    let in_band = cell
+        .lines
+        .iter()
+        .filter(|l| l.baseline_y > tb.y && l.baseline_y < tb.y + tb.height_px)
+        .count();
+    assert!(in_band >= 2, "expected ≥2 cell lines beside the box, got {in_band}");
+    for l in &cell.lines {
+        if l.baseline_y > tb.y && l.baseline_y < tb.y + tb.height_px && !cell_has_text_line(l, "NESTEDCELL") {
+            let first_x = l.segments.first().map(|s| s.x_start).unwrap_or(l.content_left);
+            assert!(
+                first_x >= box_right - 0.5,
+                "cell line in the box band started x{first_x:.2}, not right of the box (x{box_right:.2})"
+            );
+        }
+    }
+    assert!(
+        row.y_top + row.height_px >= tb.y + tb.height_px - 0.5,
+        "row [y{:.2}, +h{:.2}] must contain the box bottom y{:.2}",
+        row.y_top, row.height_px, tb.y + tb.height_px
+    );
+}
+
+fn cell_has_text_line(line: &PagedLine, needle: &str) -> bool {
+    line.segments
+        .iter()
+        .flat_map(|s| s.items.iter())
+        .any(|i| i.text.contains(needle))
+}
+
+#[test]
+fn cell_wrap_none_float_draws_and_excludes_nothing() {
+    let viewer = layout(cell_float_nested_table_docx(false, "<wp:wrapNone/>", "1"));
+    let pages = viewer.pages.borrow();
+    let page = &pages[0];
+    assert_eq!(
+        page.positioned_text_boxes.len(),
+        1,
+        "a wrapNone cell float must still be drawn"
+    );
+    let tb = &page.positioned_text_boxes[0];
+    let row = only_row(page);
+    let cell = &row.cells[0];
+    // Measured in Word: a wrapNone float is laid OVER the cell's content — it
+    // excludes no text and does not grow the cell.
+    let under = cell.lines.iter().any(|l| {
+        l.baseline_y > tb.y
+            && l.baseline_y < tb.y + tb.height_px
+            && l.segments.first().map(|s| s.x_start).unwrap_or(l.content_left) < tb.x + tb.width_px - 0.5
+    });
+    assert!(under, "a wrapNone cell float must not push the cell's text aside");
+    assert!(
+        row.height_px < tb.height_px,
+        "row h{:.2} must NOT grow to the wrapNone box height {:.2}",
+        row.height_px, tb.height_px
+    );
+}
+
+#[test]
+fn cell_float_ignores_layout_in_cell() {
+    // Measured in Word 16.109 (2026-11-27): layoutInCell="0" changes nothing —
+    // the float keeps the cell as its position base, still wraps the cell's
+    // text and still grows the cell. So the two documents must lay out alike.
+    let shape = r#"<wp:wrapSquare wrapText="right"/>"#;
+    let on = layout(cell_float_nested_table_docx(true, shape, "1"));
+    let off = layout(cell_float_nested_table_docx(true, shape, "0"));
+    let (pon, poff) = (on.pages.borrow(), off.pages.borrow());
+    assert_eq!(pon.len(), poff.len(), "page count must not depend on layoutInCell");
+    let (a, b) = (&pon[0].positioned_text_boxes, &poff[0].positioned_text_boxes);
+    assert_eq!(a.len(), 1, "layoutInCell=1 box must be drawn");
+    assert_eq!(b.len(), 1, "layoutInCell=0 box must be drawn");
+    assert!(
+        (a[0].x - b[0].x).abs() < 0.001 && (a[0].y - b[0].y).abs() < 0.001,
+        "layoutInCell moved the float: (x{:.2}, y{:.2}) vs (x{:.2}, y{:.2})",
+        a[0].x, a[0].y, b[0].x, b[0].y
+    );
+    let (ra, rb) = (only_row(&pon[0]), only_row(&poff[0]));
+    assert!(
+        (ra.height_px - rb.height_px).abs() < 0.001,
+        "layoutInCell changed the row height: {:.2} vs {:.2}",
+        ra.height_px, rb.height_px
+    );
+}
+
 // ─── page/margin float anchored BELOW the text it overlaps ──────────────────
 // An INSET (narrow) wrapping float with positionV relativeFrom="margin" has a
 // cursor-independent Y pinned to the content top, but is registered only at its

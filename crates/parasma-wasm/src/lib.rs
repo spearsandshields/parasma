@@ -158,9 +158,7 @@ pub(crate) use wml::paragraph::{
 };
 use wml::render::{layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{PageGeometry, SectionBreakType};
-use wml::table::{
-    flatten_cell_lines, layout_table, CellFloatDraw, CellLineProto, CellVAlign,
-};
+use wml::table::{flatten_cell_lines, layout_table, CellLineProto, CellVAlign};
 use wml::watermark::{find_watermark_in_blocks, Watermark};
 use engine::paint::{GlyphFeatures, Kerning, RunStyle, Underline, VertAlign};
 
@@ -4142,6 +4140,28 @@ impl Viewer {
                                 } else { break; }
                             }
                             cursors[ci] = k;
+                            // A float this cell hosts belongs to the fragment
+                            // whose line window holds its top, placed from that
+                            // fragment's content top so it travels with the text
+                            // it sits over. Only non-wrapping floats reach here
+                            // (`splittable` keeps a wrapping one off this path),
+                            // so the lines above are the float-blind ones and the
+                            // float's cell-local y shares their origin.
+                            if let Some(fl) = &cell.float_layout {
+                                for d in &fl.draws {
+                                    let (dx, dy) = d.origin();
+                                    // The first fragment also takes a float that
+                                    // reaches above the cell's content top, and
+                                    // the last one a float below every line, so
+                                    // none is dropped.
+                                    let reached = dy + 0.01 >= consumed || is_first_fragment;
+                                    if reached && (dy < frag_bottom + 0.01 || is_last_fragment) {
+                                        d.emit_at(cell_xs[ci] + dx, content_top_page + (dy - consumed),
+                                            &mut current.anchored_images,
+                                            &mut current.positioned_text_boxes);
+                                    }
+                                }
+                            }
                             // Continuation top border: a mid-row fragment has no
                             // real top edge; repeat the cell's top border only on
                             // the FIRST fragment. The bottom border is deferred to
@@ -5221,14 +5241,19 @@ impl Viewer {
                             let mut continues = resume_whole;
                             // What the split path can carry: a row needs two
                             // lines to leave a remainder (a single-line row
-                            // whole-pushes), and a cell-hosted float is laid out
-                            // cell-locally for the WHOLE-row path only (split-row
-                            // cell floats are a known limitation).
+                            // whole-pushes), and a cell whose float WRAPS has
+                            // re-packed lines the split path cannot partition
+                            // (that much is still a known limitation). A float
+                            // that only sits over the cell's content leaves the
+                            // lines alone, so such a row splits as it always did
+                            // and the split path places the float itself.
                             let splittable = row.cells.iter()
                                 .filter(|c| !c.v_merged_away)
                                 .map(|c| flatten_cell_lines(c, 0.0).len())
                                 .sum::<usize>() >= 2
-                                && !row.cells.iter().any(|c| c.float_layout.is_some());
+                                && !row.cells.iter().any(|c| {
+                                    c.float_layout.as_ref().is_some_and(|fl| fl.wrapped.is_some())
+                                });
                             if !resume_whole {
                             // ── Row-split trigger (§17.4.6, line granularity).
                             // The default whole-row path is taken UNLESS all
@@ -5311,60 +5336,45 @@ impl Viewer {
                                     CellVAlign::Top => 0.0,
                                 };
                                 let cell_y_origin = row_y_top + cell.mar_top + v_offset;
-                                // Cell-hosted wrapping float (§20.4.2.17): emit
-                                // the pre-resolved cell-local layout translated to
-                                // the cell's page origin. Float-free cells fall
-                                // through to the verbatim block loop below
-                                // (byte-identical — branch, do not merge).
+                                // Cell-hosted float (§20.4.2.3): every one is
+                                // drawn, translated from cell-local to the
+                                // cell's page origin.
                                 if let Some(fl) = &cell.float_layout {
                                     for d in &fl.draws {
-                                        match d {
-                                            CellFloatDraw::Image { rel_id, x, y, width_px, height_px, behind_text, anchor_para, style } => {
-                                                current.anchored_images.push(AnchoredImageLayout {
-                                                    rel_id: rel_id.clone(),
-                                                    x: cell_x + x, y: cell_y_origin + y,
-                                                    width_px: *width_px, height_px: *height_px,
-                                                    behind_text: *behind_text,
-                                                    anchor_para: *anchor_para,
-                                                    style: style.clone(),
-                                                });
-                                            }
-                                            CellFloatDraw::TextBox {
-                                                lines, x, y, width_px, height_px, behind_text,
-                                                frame,
-                                            } => {
-                                                current.positioned_text_boxes.push(PositionedTextBox {
-                                                    lines: lines.clone(),
-                                                    x: cell_x + x, y: cell_y_origin + y,
-                                                    width_px: *width_px, height_px: *height_px,
-                                                    behind_text: *behind_text,
-                                                    frame: frame.clone(),
-                                                });
-                                            }
-                                        }
-                                    }
-                                    for pl in &fl.lines {
-                                        let mut pl = pl.clone();
-                                        for s in &mut pl.segments {
-                                            s.x_start += cell_x;
-                                        }
-                                        pl.baseline_y += cell_y_origin;
-                                        pl.content_left += cell_x;
-                                        pl.content_right += cell_x;
-                                        for bx in &mut pl.bar_tabs {
-                                            *bx += cell_x;
-                                        }
-                                        cell_lines.push(pl);
+                                        let (x, y) = d.origin();
+                                        d.emit_at(cell_x + x, cell_y_origin + y,
+                                            &mut current.anchored_images,
+                                            &mut current.positioned_text_boxes);
                                     }
                                 }
 
-                                // The cell's lines, laid out once by the shared walk
-                                // (`flatten_cell_lines`), moved to the cell's content top.
-                                if cell.float_layout.is_none() {
-                                    for proto in flatten_cell_lines(cell, cell_x) {
-                                        let mut line = proto.line;
-                                        line.baseline_y += cell_y_origin;
-                                        cell_lines.push(line);
+                                // The cell's lines: re-packed around a float that
+                                // WRAPS (§20.4.2.17), else the verbatim shared
+                                // walk (`flatten_cell_lines`) — byte-identical for
+                                // a float-free cell and for one whose floats only
+                                // sit over its content. Branch, do not merge.
+                                match cell.float_layout.as_ref().and_then(|fl| fl.wrapped.as_ref()) {
+                                    Some(w) => {
+                                        for pl in &w.lines {
+                                            let mut pl = pl.clone();
+                                            for s in &mut pl.segments {
+                                                s.x_start += cell_x;
+                                            }
+                                            pl.baseline_y += cell_y_origin;
+                                            pl.content_left += cell_x;
+                                            pl.content_right += cell_x;
+                                            for bx in &mut pl.bar_tabs {
+                                                *bx += cell_x;
+                                            }
+                                            cell_lines.push(pl);
+                                        }
+                                    }
+                                    None => {
+                                        for proto in flatten_cell_lines(cell, cell_x) {
+                                            let mut line = proto.line;
+                                            line.baseline_y += cell_y_origin;
+                                            cell_lines.push(line);
+                                        }
                                     }
                                 }
 

@@ -89,8 +89,8 @@ impl PageFrame {
 /// does no margin or column lookups of its own).
 pub(crate) struct FrameCtx {
     /// The page the anchor sits on, or `None` for a float inside a table
-    /// cell, which is laid out in cell-local coordinates and so has no page
-    /// or page margins beneath it (see `h_span`).
+    /// cell, which is laid out in cell-local coordinates and, as Word measures,
+    /// wants no page or page margins beneath it (see `h_span`).
     pub page: Option<PageFrame>,
     pub col_x_offset: f64,
     pub col_width: f64,
@@ -106,14 +106,22 @@ impl FrameCtx {
     /// The horizontal reference box for each `ST_RelFromH` base (§20.4.3.4).
     fn h_span(&self, h_rel: AnchorHRelFrom) -> AnchorSpan {
         let column = AnchorSpan { start: self.col_x_offset, extent: self.col_width };
-        // Declared simplification, for a float in a table cell: the cell's
-        // coordinates are its own, with no page margins to measure from, so
-        // every page-relative base resolves to the cell's content box and
-        // `page` to that box from the cell's origin. The common in-cell
-        // anchor is column- or paragraph-relative with an offset, which is
-        // unaffected. Resolving these against the real page would need the
-        // page threaded into the in-cell float path, which is its own piece
-        // of work.
+        // A float in a table cell has no page beneath it, and MEASURED IN WORD
+        // it needs none: every horizontal base resolves to the cell's content
+        // box, `page` to that box from the cell's origin.
+        //
+        // Word 16.109, 2026-11-27. A letter page, pgMar 72 all round, a table
+        // at the body top whose probe cell spans x 216..516 pt, and a
+        // `wrapSquare` shape used as a ruler: how much of the cell's band the
+        // shape eats decides whether the document runs to a second page. At
+        // offset 0, `page`, `margin`, `column` and `character` all ate the
+        // band, which only the CELL's origin (216) can do — the page's (0) and
+        // the body column's (72) leave the band untouched. Confirmed with the
+        // wrap reversed (`wrapText="left"`, offset 330, where a page origin
+        // eats the band and the cell origin puts the shape past its right
+        // edge): the band stayed whole. The same documents with the float in
+        // the body instead of a cell read `page` as 0 and `margin` as the text
+        // margin, so the instrument does see a page when there is one.
         let Some(p) = self.page.as_ref() else {
             return match h_rel {
                 AnchorHRelFrom::Page => AnchorSpan { start: 0.0, extent: self.col_width },
@@ -156,10 +164,15 @@ impl FrameCtx {
             extent: self.content_height,
         };
         // No page in a table cell, so every base that names one of its margins
-        // reads as the cell's content box — see `h_span` for why.
+        // reads as the cell's content box — see `h_span` for the measurement.
+        // `page`, `margin` and `topMargin` were measured on this axis too: a
+        // shape on each of them at offset 0 narrowed the cell's text although
+        // the page's origin (0) and the body's (72) both sit well above a cell
+        // top at 272 pt, and one at `page` offset 600 — far below the table —
+        // grew the cell instead of standing clear of it.
         let Some(p) = self.page.as_ref() else {
             return match v_rel {
-                AnchorVRelFrom::Page => AnchorSpan { start: 0.0, extent: self.col_width },
+                AnchorVRelFrom::Page => AnchorSpan { start: 0.0, extent: self.content_height },
                 AnchorVRelFrom::Paragraph | AnchorVRelFrom::Line => paragraph,
                 _ => AnchorSpan { start: self.eff_margin_top, extent: self.content_height },
             };

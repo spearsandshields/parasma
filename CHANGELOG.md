@@ -105,6 +105,14 @@ are held stable regardless.
   character or a line of text still use the column and the paragraph, and a
   picture anchored inside a header or footer is still not drawn. Mirrored
   page margins (Word's Mirror Margins) are not applied.
+- Documents: a picture or text box anchored in a table cell that also holds a
+  nested table is drawn. Such a cell was taking a path that could not see
+  floating objects at all, so the logo, signature or stamp on a letterhead or
+  form built from nested tables was missing, while the nested table itself
+  showed. A floating object that the text does not wrap around — a stamp or
+  watermark laid over a cell — now also leaves the cell's text and height
+  exactly as they were, so it no longer nudges the text in the cell nor stops
+  a tall cell splitting across a page break.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a
