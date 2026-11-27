@@ -12537,6 +12537,33 @@ fn a_shaped_picture_clips_to_its_shape() {
     }
 }
 
+// ── Picture casting a shadow (`pic:spPr/a:effectLst`, §20.1.8.45) ───────────
+
+/// A Word picture's `a:outerShdw` reaches the paint, inline and floating: the
+/// bitmap casts it, so a logo with transparent pixels casts the shadow of
+/// what you can see of it, and the picture's outline, drawn over the bitmap,
+/// casts nothing. 10 pt at 135° is 9.428 px left and down; 4 pt of blur is
+/// 5.333 px.
+#[test]
+fn a_shadowed_picture_casts_it_from_its_bitmap() {
+    use crate::engine::displaylist::{shadowed_draws, DrawCmd, RecordingPainter};
+    use crate::engine::units::emu_to_px;
+    let shadow = r#"<a:effectLst><a:outerShdw blurRad="50800" dist="127000" dir="8100000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>"#;
+    let red_line = r#"<a:ln w="19050"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>"#;
+    let diagonal = emu_to_px(127_000) * std::f64::consts::FRAC_1_SQRT_2;
+    let want = ("rgba(0,0,0,0.400)".to_string(), -diagonal, diagonal, emu_to_px(50_800));
+    for anchored in [false, true] {
+        let v = layout(picture_docx(&picture_body(anchored, &format!("{red_line}{shadow}"))));
+        let rec = RecordingPainter::new();
+        v.paint_wml_page(0, &rec, None).expect("paint page 0");
+        let cmds = rec.take();
+        let cast = shadowed_draws(&cmds);
+        assert_eq!(cast.len(), 1, "anchored {anchored}: one shadow on the page: {cast:?}");
+        assert_eq!(cast[0].0, want, "anchored {anchored}");
+        assert!(matches!(cast[0].1, DrawCmd::DrawImage { .. }), "anchored {anchored}: the bitmap casts it: {:?}", cast[0].1);
+    }
+}
+
 /// An outline is drawn over the layout: the picture keeps its size and
 /// place, and every line and float stays where it was.
 #[test]

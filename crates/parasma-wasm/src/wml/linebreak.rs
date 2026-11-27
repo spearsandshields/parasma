@@ -1874,15 +1874,18 @@ impl Item {
         }) = image {
             let _ = write!(out, " img{rel_id:?} h{height_px:.2} dist{dist_l_px:.2},{dist_t_px:.2},{dist_r_px:.2},{dist_b_px:.2}");
             // Written only when set, so pictures without one dump as before.
-            let (outline, crop, alpha, transform, shape) = style.as_deref().map_or(
-                (None, None, 1.0, Transform::default(), None),
-                |PictureStyle { outline, crop, alpha, transform, shape }| (outline.as_ref(), crop.as_ref(), *alpha, *transform, shape.as_ref()),
+            let (outline, crop, alpha, transform, shape, shadow) = style.as_deref().map_or(
+                (None, None, 1.0, Transform::default(), None, None),
+                |PictureStyle { outline, crop, alpha, transform, shape, shadow }| (outline.as_ref(), crop.as_ref(), *alpha, *transform, shape.as_ref(), shadow.as_ref()),
             );
             if let Some(crate::engine::border::Edge { color, width_px, dash, style }) = outline {
                 let _ = write!(out, " ln{color}/{width_px:.2}/{style:?}/{dash:?}");
             }
             if let Some(shape) = shape {
                 let _ = write!(out, " shape{shape:?}");
+            }
+            if let Some(shadow) = shadow {
+                let _ = write!(out, " shadow{shadow:?}");
             }
             if let Some(crate::engine::images::ImageCrop { src, fill }) = crop {
                 let rect = |r: &crate::engine::images::RelativeRect| format!("{:.4},{:.4},{:.4},{:.4}", r.l, r.t, r.r, r.b);

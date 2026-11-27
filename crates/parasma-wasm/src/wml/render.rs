@@ -21,6 +21,7 @@ use ooxml_wml::ext::StyleContext;
 use ooxml_wml::types::CTTxbxContent;
 
 use crate::chart;
+use crate::engine::effect;
 use crate::engine::fonts::{FaceCache, FontCache, ThemeFonts};
 use crate::engine::images::{draw_picture, PictureStyle};
 use crate::engine::transform::Xywh;
@@ -324,6 +325,12 @@ pub(crate) fn layout_text_box(
 /// outline. The fill and outline turn with the box, the clipped content with
 /// its text ([`TextBoxFrame::text_transform`](crate::wml::drawing::TextBoxFrame)),
 /// each about the frame's centre.
+///
+/// The box's shadow (§20.1.8.45) is cast once, by the draw that paints what
+/// the box IS: its fill, or its outline when it has no fill. Declared: where
+/// §20.1.8.26 shadows the box composited, a filled AND outlined box's shadow
+/// is the outline's outer half too narrow, because a second shadow would
+/// darken the first where they meet and land inside the box.
 pub(crate) fn render_text_box(
     p: &dyn Painter,
     tb: &PositionedTextBox,
@@ -335,10 +342,14 @@ pub(crate) fn render_text_box(
     p.save();
 
     // Fill
+    let shadow = tb.frame.shadow.as_ref();
     tb.frame.transform.paint(p, frame, || {
         if let Some(ref color) = tb.frame.fill_color {
             p.set_fill_style_str(color);
-            p.fill_rect(tb.x, tb.y, tb.width_px, tb.height_px);
+            effect::cast(p, shadow, || {
+                p.fill_rect(tb.x, tb.y, tb.width_px, tb.height_px);
+                Ok(())
+            })?;
         }
         Ok(())
     })?;
@@ -383,7 +394,12 @@ pub(crate) fn render_text_box(
             if tb.frame.border_width_px > 0.0 {
                 p.set_stroke_style_str(color);
                 p.set_line_width(tb.frame.border_width_px);
-                p.stroke_rect(tb.x, tb.y, tb.width_px, tb.height_px);
+                // The outline casts the shadow only for a box with no fill to
+                // cast it.
+                effect::cast(p, shadow.filter(|_| tb.frame.fill_color.is_none()), || {
+                    p.stroke_rect(tb.x, tb.y, tb.width_px, tb.height_px);
+                    Ok(())
+                })?;
             }
         }
         Ok(())
@@ -806,6 +822,7 @@ pub(crate) fn decoration_width(item: &Item, is_line_final: bool, ul_trail_space:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::effect::OuterShadow;
     use crate::RunStyle;
 
     /// Minimal text item: `width` 30 with `content_width` 24 (as if the last
@@ -898,5 +915,53 @@ mod tests {
         assert_eq!(tab_leader_count(624.0, 0.001), 624);
         // …and the bound is the tab width, not a fixed constant.
         assert_eq!(tab_leader_count(80.0, 0.001), 80);
+    }
+
+    /// An empty text box at (10, 20), 200 by 100 px, filled and outlined as
+    /// `fill` and `border` say, casting `shadow`.
+    fn text_box(fill: Option<&str>, border: Option<&str>, shadow: Option<OuterShadow>) -> crate::wml::page::PositionedTextBox {
+        crate::wml::page::PositionedTextBox {
+            lines: Vec::new(),
+            x: 10.0,
+            y: 20.0,
+            width_px: 200.0,
+            height_px: 100.0,
+            behind_text: false,
+            frame: TextBoxFrame {
+                fill_color: fill.map(str::to_string),
+                border_color: border.map(str::to_string),
+                border_width_px: if border.is_some() { 1.0 } else { 0.0 },
+                shadow,
+                ..TextBoxFrame::default()
+            },
+        }
+    }
+
+    /// A Word text box casts its `a:outerShdw` (§20.1.8.45) from its fill, or
+    /// from its outline when it has no fill, and never from both: a second
+    /// shadow would darken the first where they meet and land inside the box.
+    #[test]
+    fn a_shadowed_text_box_casts_it_from_its_fill_or_its_outline() {
+        use crate::engine::displaylist::{shadowed_draws, DrawCmd, RecordingPainter};
+        let shadow = OuterShadow::of(Some("rgba(0,0,0,0.400)".into()), Some(50_800), Some(127_000), Some(0), Some(false), Default::default())
+            .expect("a shadow 10 pt away draws");
+        let cast = ("rgba(0,0,0,0.400)".to_string(), shadow.dx, shadow.dy, shadow.blur);
+        let body = (10.0, 20.0, 200.0, 100.0);
+        for (what, fill, border, want) in [
+            ("filled and outlined", Some("#eeeeee"), Some("#333333"), DrawCmd::FillRect { x: body.0, y: body.1, w: body.2, h: body.3 }),
+            ("filled only", Some("#eeeeee"), None, DrawCmd::FillRect { x: body.0, y: body.1, w: body.2, h: body.3 }),
+            ("outlined only", None, Some("#333333"), DrawCmd::StrokeRect { x: body.0, y: body.1, w: body.2, h: body.3 }),
+        ] {
+            let rec = RecordingPainter::new();
+            let tb = text_box(fill, border, Some(shadow.clone()));
+            render_text_box(&rec, &tb, &HashMap::new(), &HashMap::new(), false).expect("the box paints");
+            let cmds = rec.take();
+            assert_eq!(shadowed_draws(&cmds), [(cast.clone(), &want)], "{what}: {cmds:?}");
+        }
+        // A box with neither casts nothing: there is no body to cast it.
+        let rec = RecordingPainter::new();
+        render_text_box(&rec, &text_box(None, None, Some(shadow)), &HashMap::new(), &HashMap::new(), false).expect("the box paints");
+        let cmds = rec.take();
+        assert_eq!(shadowed_draws(&cmds), [], "nothing drawn casts it: {cmds:?}");
     }
 }

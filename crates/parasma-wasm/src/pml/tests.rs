@@ -1065,6 +1065,68 @@ fn a_shaped_slide_picture_clips_to_its_shape() {
     assert_eq!((*mx, *my), (x + w.min(h) / 2.0, y), "the corner radius is the guide's, clamped to the frame");
 }
 
+// ─── Outer shadow (`a:effectLst/a:outerShdw`, §20.1.8.45) ───────────────────
+
+/// A shadow 10 pt down-left (`dir` 135°) of its object, blurred by 4 pt, in
+/// black at 40 % — PowerPoint's own picture-shadow shape — held still while
+/// its object turns so the turn does not enter the expected numbers.
+const SHADOW_MARKUP: &str = r#"<a:effectLst><a:outerShdw blurRad="50800" dist="127000" dir="8100000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>"#;
+
+/// What [`SHADOW_MARKUP`] reads as: 10 pt at 135° is 9.428 px LEFT and down,
+/// and 4 pt of blur is 5.333 px.
+fn shadow_cast() -> crate::engine::displaylist::Shadow {
+    let diagonal = emu_to_px(127_000) * std::f64::consts::FRAC_1_SQRT_2;
+    ("rgba(0,0,0,0.400)".to_string(), -diagonal, diagonal, emu_to_px(50_800))
+}
+
+/// A slide picture's `a:outerShdw` reaches the paint: the bitmap casts it,
+/// and the picture's outline, drawn over the bitmap, casts nothing (a second
+/// shadow would land inside the picture).
+#[test]
+fn a_slide_picture_casts_its_outer_shadow() {
+    use crate::engine::displaylist::{shadowed_draws, DrawCmd};
+    let cmds = slide_cmds(styled_picture_deck("", &format!("{RED_LINE}{SHADOW_MARKUP}")));
+    let cast = shadowed_draws(&cmds);
+    assert_eq!(cast.len(), 1, "one shadow on the slide: {cast:?}");
+    assert_eq!(cast[0].0, shadow_cast());
+    assert!(matches!(cast[0].1, DrawCmd::DrawImage { .. }), "the bitmap casts it: {:?}", cast[0].1);
+}
+
+/// A slide SHAPE's `a:outerShdw` reaches the paint, cast by the shape's fill
+/// — not by its outline too, which would darken the shadow at the edge — and
+/// a shape with NO fill casts it from its outline instead, which is all there
+/// is of such a shape.
+#[test]
+fn a_slide_shape_casts_its_outer_shadow_from_its_fill_or_its_outline() {
+    use crate::engine::displaylist::{shadowed_draws, DrawCmd};
+    let slide = shape_slide("roundRect", "", "");
+    assert!(slide.contains(SHAPE_GREEN_FILL), "the fixture shape is filled green");
+    for (what, fill, want) in [("filled", SHAPE_GREEN_FILL, DrawCmd::Fill), ("unfilled", "<a:noFill/>", DrawCmd::Stroke)] {
+        let shadowed = slide.replace(SHAPE_GREEN_FILL, &format!("{fill}{SHADOW_MARKUP}"));
+        let cmds = slide_cmds(one_slide_deck(&shadowed));
+        let cast = shadowed_draws(&cmds);
+        assert_eq!(cast.len(), 1, "{what}: one shadow on the slide: {cast:?}");
+        assert_eq!(cast[0].0, shadow_cast(), "{what}");
+        assert_eq!(cast[0].1, &want, "{what}");
+    }
+}
+
+/// A connector's `a:outerShdw` reaches the paint: the line casts it, and its
+/// arrowheads cast it with it, because a connector IS its line.
+#[test]
+fn a_connector_casts_its_outer_shadow() {
+    use crate::engine::displaylist::{shadowed_draws, DrawCmd};
+    let ln = r#"<a:ln w="12700"><a:solidFill><a:srgbClr val="111111"/></a:solidFill><a:prstDash val="dash"/><a:headEnd type="triangle"/><a:tailEnd type="arrow" w="lg" len="lg"/></a:ln>"#;
+    assert!(CXN_SLIDE.contains(ln), "the arrow connector's line is there to shadow");
+    let cmds = slide_cmds(one_slide_deck(&CXN_SLIDE.replace(ln, &format!("{ln}{SHADOW_MARKUP}"))));
+    let cast = shadowed_draws(&cmds);
+    assert_eq!(cast.len(), 3, "the line and its two arrowheads: {cast:?}");
+    for (shadow, cmd) in &cast {
+        assert_eq!(*shadow, shadow_cast());
+        assert!(matches!(cmd, DrawCmd::Stroke | DrawCmd::Fill), "{cmd:?}");
+    }
+}
+
 // ─── Picture transparency (`a:blip/a:alphaModFix`, §20.1.8.6) ───────────────
 
 /// [`styled_picture_deck`] with `effects` inside its blip.
@@ -1250,11 +1312,19 @@ fn shape_frame() -> (f64, f64, f64, f64) {
     (emu_to_px(952_500), emu_to_px(1_428_750), emu_to_px(1_905_000), emu_to_px(476_250))
 }
 
-/// A deck whose one slide holds one `prst` shape on [`shape_frame`], filled
-/// green and outlined blue, holding the text `Turned`, with `xfrm` on its
-/// `a:xfrm` and `body` on its `a:bodyPr`.
+/// A deck whose one slide is [`shape_slide`].
 fn turned_shape_deck(prst: &str, xfrm: &str, body: &str) -> Vec<u8> {
-    one_slide_deck(&format!(
+    one_slide_deck(&shape_slide(prst, xfrm, body))
+}
+
+/// The solid fill of the [`shape_slide`] shape, for a test that replaces it.
+const SHAPE_GREEN_FILL: &str = r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>"#;
+
+/// A slide holding one `prst` shape on [`shape_frame`], filled green and
+/// outlined blue, holding the text `Turned`, with `xfrm` on its `a:xfrm` and
+/// `body` on its `a:bodyPr`.
+fn shape_slide(prst: &str, xfrm: &str, body: &str) -> String {
+    format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
   <p:cSld><p:spTree>
@@ -1266,7 +1336,7 @@ fn turned_shape_deck(prst: &str, xfrm: &str, body: &str) -> Vec<u8> {
     </p:sp>
   </p:spTree></p:cSld>
 </p:sld>"#
-    ))
+    )
 }
 
 /// What a slide draws for one shape, on the slide: where each point of its

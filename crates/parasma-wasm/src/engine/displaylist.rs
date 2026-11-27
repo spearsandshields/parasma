@@ -167,6 +167,59 @@ pub(crate) fn transform_at_each_cmd(cmds: &[DrawCmd]) -> Vec<(&DrawCmd, Matrix)>
     out
 }
 
+/// A shadow in force on a canvas: its colour, its offset and its blur.
+#[cfg(test)]
+pub(crate) type Shadow = (String, f64, f64, f64);
+
+/// The colour the Word run shadow sets to turn its shadow off again
+/// (`Painter::paint_glyph_run_effects`), which casts nothing.
+#[cfg(test)]
+const CLEARED_SHADOW: &str = "rgba(0,0,0,0)";
+
+/// Every draw in `cmds` that casts a shadow, with the shadow it casts: the
+/// four shadow values walked down the canvas state stack the way
+/// [`transform_at_each_cmd`] walks the transform, so a `Restore` takes a
+/// shadow off again. A draw with no colour set, or with the transparent
+/// colour the Word run shadow clears to, casts nothing and is left out.
+#[cfg(test)]
+pub(crate) fn shadowed_draws(cmds: &[DrawCmd]) -> Vec<(Shadow, &DrawCmd)> {
+    let mut stack: Vec<Option<Shadow>> = vec![None];
+    let mut out = Vec::new();
+    for cmd in cmds {
+        let top = stack.last_mut().expect("the state stack is never empty");
+        match cmd {
+            DrawCmd::Save => stack.push(stack.last().cloned().flatten()),
+            DrawCmd::Restore => {
+                stack.pop();
+            }
+            DrawCmd::SetShadowColor(v) => *top = Some((v.clone(), 0.0, 0.0, 0.0)),
+            DrawCmd::SetShadowOffsetX(v) => {
+                top.get_or_insert_with(Shadow::default).1 = *v;
+            }
+            DrawCmd::SetShadowOffsetY(v) => {
+                top.get_or_insert_with(Shadow::default).2 = *v;
+            }
+            DrawCmd::SetShadowBlur(v) => {
+                top.get_or_insert_with(Shadow::default).3 = *v;
+            }
+            DrawCmd::DrawImage { .. }
+            | DrawCmd::DrawImageCrop { .. }
+            | DrawCmd::Fill
+            | DrawCmd::Stroke
+            | DrawCmd::FillRect { .. }
+            | DrawCmd::StrokeRect { .. }
+            | DrawCmd::FillText { .. }
+            | DrawCmd::StrokeText { .. } => {
+                if let Some(s) = top.clone().filter(|s| s.0 != CLEARED_SHADOW) {
+                    out.push((s, cmd));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Each rectangle `cmds` draws (an image, a filled or a stroked rect), with
 /// where its four corners land on the page: its top-left, top-right,
 /// bottom-right and bottom-left taken through the canvas transform in force

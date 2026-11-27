@@ -368,6 +368,12 @@ pub(crate) trait Painter {
     fn set_line_width(&self, value: f64);
     fn set_global_alpha(&self, value: f64);
     fn set_shadow_color(&self, value: &str);
+    // A shadow's offset and blur are given in the coordinates the caller
+    // draws in, like every other length it passes. The canvas measures them
+    // in DEVICE px instead — the one canvas state the current transform does
+    // not apply — so the painter converts them by the transform's scale
+    // (`CanvasPainter::device`), and the display list records what the caller
+    // gave so the replay can convert them by the scale IT draws at.
     fn set_shadow_offset_x(&self, value: f64);
     fn set_shadow_offset_y(&self, value: f64);
     fn set_shadow_blur(&self, value: f64);
@@ -516,6 +522,9 @@ pub(crate) trait Painter {
 
 /// The real-canvas backend: every method forwards verbatim to the wrapped
 /// `CanvasRenderingContext2d`, so output is byte-for-byte the pre-trait code.
+/// The three exceptions are a shadow's offset and blur, which the canvas
+/// measures in device px rather than the coordinates everything else is drawn
+/// in, so [`CanvasPainter::device`] converts them.
 /// Holds the bitmap cache so `draw_image` can resolve a key (the lookup +
 /// placeholder fallback that used to live at each render call site).
 pub(crate) struct CanvasPainter<'a> {
@@ -533,6 +542,50 @@ pub(crate) struct CanvasPainter<'a> {
 impl<'a> CanvasPainter<'a> {
     pub(crate) fn new(ctx: &'a CanvasRenderingContext2d, images: &'a HashMap<String, ImageBitmap>) -> Self {
         Self { ctx, images, pattern_cache: RefCell::new(HashMap::new()) }
+    }
+
+    /// `value`, a length in the coordinates the caller draws in, in the device
+    /// pixels a canvas shadow is measured in.
+    ///
+    /// `shadowOffsetX`, `shadowOffsetY` and `shadowBlur` are the only canvas
+    /// lengths the current transform does NOT apply, so a shadow set in the
+    /// page's own px draws the same size whatever the zoom — a sixth of its
+    /// proper size at 600 %. Every caller gives its lengths in the coordinates
+    /// it draws in, as it does for every other length, and this converts them
+    /// by the scale the transform draws at: `sqrt(|det|)` of its matrix, which
+    /// a rotation or a flip leaves alone (`Mat::uniform_scale`, the same
+    /// reading the EMF pen width takes). A length of zero needs no conversion,
+    /// so clearing a shadow asks the canvas nothing.
+    ///
+    /// `getTransform` goes through `js_sys::Reflect` for the same reason the
+    /// gradient and dash methods below do: it is not in the armed web-sys
+    /// surface (it would need the `DomMatrix` feature). An unreadable matrix
+    /// leaves the length as it is.
+    fn device(&self, value: f64) -> f64 {
+        if value == 0.0 {
+            return 0.0;
+        }
+        value * self.transform_scale().unwrap_or(1.0)
+    }
+
+    /// The scale the canvas transform draws at, `None` when `getTransform` or
+    /// one of the matrix's four scale terms cannot be read.
+    fn transform_scale(&self) -> Option<f64> {
+        use wasm_bindgen::JsCast;
+        let ctx_js: &JsValue = self.ctx.as_ref();
+        let get: js_sys::Function = js_sys::Reflect::get(ctx_js, &"getTransform".into()).ok()?.dyn_into().ok()?;
+        let m = get.call0(ctx_js).ok()?;
+        let term = |name: &str| js_sys::Reflect::get(&m, &name.into()).ok().and_then(|v| v.as_f64());
+        let mat = super::transform::Mat {
+            a: term("a")?,
+            b: term("b")?,
+            c: term("c")?,
+            d: term("d")?,
+            e: 0.0,
+            f: 0.0,
+        };
+        let scale = mat.uniform_scale();
+        scale.is_finite().then_some(scale).filter(|s| *s > 0.0)
     }
 
     /// Set the canvas line dash to `arr` via `js_sys::Reflect` (the dash method is
@@ -653,13 +706,13 @@ impl Painter for CanvasPainter<'_> {
         self.ctx.set_shadow_color(value);
     }
     fn set_shadow_offset_x(&self, value: f64) {
-        self.ctx.set_shadow_offset_x(value);
+        self.ctx.set_shadow_offset_x(self.device(value));
     }
     fn set_shadow_offset_y(&self, value: f64) {
-        self.ctx.set_shadow_offset_y(value);
+        self.ctx.set_shadow_offset_y(self.device(value));
     }
     fn set_shadow_blur(&self, value: f64) {
-        self.ctx.set_shadow_blur(value);
+        self.ctx.set_shadow_blur(self.device(value));
     }
     fn translate(&self, x: f64, y: f64) -> Result<(), JsValue> {
         self.ctx.translate(x, y)

@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 
 use crate::engine::counter;
+use crate::engine::effect::OuterShadow;
 use crate::engine::fonts::{self, font_metrics, DEFAULT_FONT_FAMILY, FontCache};
 use crate::engine::geom::{preset_path, PathCmd, PictureShape};
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
@@ -390,6 +391,9 @@ pub(crate) struct SlideShape {
     /// Where its text, drawn upright in the same frame, lands: with the
     /// shape, never mirrored ([`Transform::text`]).
     pub text_transform: Mat,
+    /// The shadow the shape casts (`a:effectLst/a:outerShdw`, §20.1.8.45),
+    /// `None` for a shape that casts none.
+    pub shadow: Option<OuterShadow>,
 }
 
 impl SlideShape {
@@ -416,8 +420,9 @@ impl SlideShape {
 pub(crate) use crate::engine::border::Edge as ShapeOutline;
 
 /// One connection shape on a slide (§19.3.1.19 `p:cxnSp`): a positioned
-/// connector line with its outline (colour + width + dash) and optional
-/// arrowhead triangles at each end. The painter strokes [`path`] then fills the
+/// connector line with its outline (colour + width + dash), the shadow it
+/// casts and optional arrowhead triangles at each end. The painter strokes
+/// [`path`] then fills the
 /// head/tail arrowhead paths with the line colour. All geometry is SHAPE-LOCAL
 /// px at the connector box (`x`,`y`); the painter translates like a shape,
 /// turned about the box's centre by [`transform`](Self::transform).
@@ -440,6 +445,9 @@ pub(crate) struct SlideConnector {
     pub head_arrow: Option<Vec<PathCmd>>,
     /// Filled arrowhead triangle at the line END (`a:tailEnd`), if any.
     pub tail_arrow: Option<Vec<PathCmd>>,
+    /// The shadow the connector casts (`a:effectLst/a:outerShdw`,
+    /// §20.1.8.45), `None` for one that casts none.
+    pub shadow: Option<OuterShadow>,
 }
 
 /// Horizontal alignment of a slide paragraph (`pPr@algn`, §21.1.2.2.1).
@@ -1131,18 +1139,18 @@ pub(crate) fn slide_picture_items(
 
 /// The style of a slide picture (`p:pic`, §19.3.1.37): the crop and opacity
 /// of its fill (`p:blipFill`, §19.3.1.4: `a:srcRect`, `a:stretch/a:fillRect`
-/// and the `a:alphaModFix` effects of its `a:blip`) and the outline and
-/// transform of its shape properties (`p:spPr`, §19.3.1.44: `a:ln`, `a:xfrm`
-/// and the `a:prstGeom` it is cropped to), read by [`PictureStyle::of`]. The
-/// line draws in its solid fill's colour, or its gradient's first stop's,
-/// through the slide theme.
+/// and the `a:alphaModFix` effects of its `a:blip`) and the outline,
+/// transform and cast shadow of its shape properties (`p:spPr`, §19.3.1.44:
+/// `a:ln`, `a:xfrm`, `a:effectLst` and the `a:prstGeom` it is cropped to),
+/// read by [`PictureStyle::of`]. The line draws in its solid fill's colour,
+/// or its gradient's first stop's, through the slide theme.
 ///
 /// Deviations, declared: a picture's style reference (`p:style`) is not
-/// read, so a theme line alone draws no outline. A tiled fill (`a:tile`) is
-/// drawn stretched. A picture's `a:custGeom` is not read, so a hand-drawn
-/// silhouette draws as the whole rectangle — the fork mis-parses one (a slide
-/// SHAPE's freeform path is rebuilt from the pre-repair bytes instead, see
-/// [`shape_geometry`]), and no corpus picture carried one.
+/// read, so a theme line or a theme effect alone draws nothing. A tiled fill
+/// (`a:tile`) is drawn stretched. A picture's `a:custGeom` is not read, so a
+/// hand-drawn silhouette draws as the whole rectangle — the fork mis-parses
+/// one (a slide SHAPE's freeform path is rebuilt from the pre-repair bytes
+/// instead, see [`shape_geometry`]), and no corpus picture carried one.
 fn picture_style(pic: &ooxml_pml::types::Picture, theme: &SlideTheme) -> Option<Box<PictureStyle>> {
     use ooxml_dml::types::{CTRelativeRect, EGFillModeProperties, EGGeometry, EGLineFillProperties as LF};
     let rect = |r: Option<&CTRelativeRect>| {
@@ -1183,7 +1191,37 @@ fn picture_style(pic: &ooxml_pml::types::Picture, theme: &SlideTheme) -> Option<
         preset.as_deref(),
         prst.and_then(|pg| pg.av_lst.as_deref()).into_iter().flat_map(|l| &l.gd).map(|g| (g.name.as_str(), g.fmla.as_str())),
     );
-    PictureStyle::of(crop, alpha_mod_fix, color, ln.and_then(|l| l.width).map(i64::from), transform, shape)
+    let shadow = outer_shadow(&pic.shape_properties, theme, transform);
+    PictureStyle::of(crop, alpha_mod_fix, color, ln.and_then(|l| l.width).map(i64::from), transform, shape, shadow)
+}
+
+/// The shadow `sp_pr` casts (`a:effectLst/a:outerShdw`, §20.1.8.26,
+/// §20.1.8.45), turned with the object by `turn`, read by
+/// [`OuterShadow::of`]. `None` for properties with no effect list, an effect
+/// list with no outer shadow, or a shadow that draws nothing.
+///
+/// Deviations, declared: an `a:effectDag` (§20.1.8.25) is not read, so a
+/// shadow inside an effect graph draws nothing; neither is a shadow that comes
+/// only from the theme's effect matrix (`a:effectRef`, §20.1.4.2.8), which
+/// PowerPoint's shape styles reference.
+fn outer_shadow(
+    sp_pr: &ooxml_dml::types::CTShapeProperties,
+    theme: &SlideTheme,
+    turn: Transform,
+) -> Option<OuterShadow> {
+    use ooxml_dml::types::EGEffectProperties;
+    let Some(EGEffectProperties::EffectLst(list)) = sp_pr.effect_properties.as_deref() else {
+        return None;
+    };
+    let shdw = list.outer_shdw.as_deref()?;
+    OuterShadow::of(
+        color_choice_css(shdw.color_choice.as_deref(), theme),
+        shdw.blur_rad,
+        shdw.dist,
+        shdw.dir.map(i64::from),
+        shdw.rot_with_shape,
+        turn,
+    )
 }
 
 /// The transform of a parsed `a:xfrm` (§20.1.7.6): its rotation and flips,
@@ -1317,6 +1355,9 @@ pub(crate) fn build_slide_page(
             build_paragraphs(sp, ph_type_ref, ph_idx, layout, master_txs, theme, font_cache);
         let fill = shape_fill(sp, theme);
         let outline = shape_outline(sp, theme);
+        // The shadow turns with the shape's own `a:xfrm`; a group's turn of it
+        // is not read (see `outer_shadow`).
+        let shadow = outer_shadow(&sp.shape_properties, theme, xfrm_transform(sp.shape_properties.transform.as_deref()));
         let (w_px, h_px) = (emu_to_px(bx.ext_cx), emu_to_px(bx.ext_cy));
         // A raw-scanned `<a:custGeom>` for THIS spTree-ordered shape (RULE 3
         // stripped it to a rect in the parsed `sp`, so the real path lives only
@@ -1327,7 +1368,8 @@ pub(crate) fn build_slide_page(
         // Skip shapes contributing nothing: no text, no fill, no outline, AND
         // neither a geometry nor a `<p:style>` ref (a style-matrix shape always
         // renders, and a geometry-only shape is kept so a later fill source
-        // can't silently vanish it).
+        // can't silently vanish it). A shadow alone draws nothing: it is cast
+        // by the fill or the outline.
         if paragraphs.is_empty()
             && fill.is_none()
             && outline.is_none()
@@ -1355,6 +1397,7 @@ pub(crate) fn build_slide_page(
             insets: text_insets(sp),
             transform,
             text_transform,
+            shadow,
         });
     }
 
@@ -1383,7 +1426,8 @@ pub(crate) fn build_slide_page(
 /// Build one [`SlideConnector`] from a parsed `p:cxnSp` (§19.3.1.19). Reads
 /// the connector's `a:xfrm` box (off/ext/rot/flipH/flipV), its `prstGeom` preset
 /// (`line`/`straightConnector1`/`bentConnector*`/`curvedConnector*`), its `a:ln`
-/// outline (colour → explicit solid → `<p:style>` lnRef, width, dash), and
+/// outline (colour → explicit solid → `<p:style>` lnRef, width, dash), the
+/// shadow its `a:effectLst` casts, and
 /// its `a:headEnd`/`a:tailEnd` arrowheads. Returns `None` when no line colour
 /// resolves (nothing to stroke) or the box has zero extent (no segment).
 fn build_slide_connector(
@@ -1453,6 +1497,7 @@ fn build_slide_connector(
         outline,
         head_arrow,
         tail_arrow,
+        shadow: outer_shadow(spr, theme, Transform { rot, ..Transform::default() }),
     })
 }
 

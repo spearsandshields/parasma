@@ -2559,6 +2559,28 @@ mod drawing_tests {
         }
     }
 
+    // ─── outer shadow (`a:effectLst/a:outerShdw`, §20.1.8.45)
+
+    /// An anchored picture's `a:outerShdw` reaches the paint, on the grid and
+    /// on a print page: the bitmap casts it, 10 pt at 135° (9.428 px left and
+    /// down) in black at 40 %, blurred by 4 pt (5.333 px). The picture's
+    /// outline, drawn over the bitmap, casts nothing — a second shadow would
+    /// land inside the picture.
+    #[test]
+    fn a_sheet_picture_casts_its_outer_shadow() {
+        use crate::engine::displaylist::shadowed_draws;
+        use crate::engine::units::emu_to_px;
+        let shadow = r#"<a:effectLst><a:outerShdw blurRad="50800" dist="127000" dir="8100000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>"#;
+        let diagonal = emu_to_px(127_000) * std::f64::consts::FRAC_1_SQRT_2;
+        let want = ("rgba(0,0,0,0.400)".to_string(), -diagonal, diagonal, emu_to_px(50_800));
+        for cmds in sheet_cmds(&styled_drawing("", &format!("{RED_LINE}{shadow}"))) {
+            let cast = shadowed_draws(&cmds);
+            assert_eq!(cast.len(), 1, "one shadow on the sheet: {cast:?}");
+            assert_eq!(cast[0].0, want);
+            assert!(matches!(cast[0].1, DrawCmd::DrawImage { .. }), "the bitmap casts it: {:?}", cast[0].1);
+        }
+    }
+
     // ─── picture transparency (`a:blip/a:alphaModFix`, §20.1.8.6)
 
     /// [`styled_drawing`] with `effects` inside its blip.

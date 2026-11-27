@@ -657,6 +657,7 @@ fn a_cropped_emf_picture_asks_for_its_whole_footprint() {
         alpha: 1.0,
         transform: crate::engine::transform::Transform::default(),
         shape: None,
+        shadow: None,
     };
 
     let rec = RecordingPainter::default();

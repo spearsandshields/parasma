@@ -79,6 +79,22 @@ are held stable regardless.
   highlight and the text wrapping around it keep using its rectangle, as
   Word's own selection does. A picture given a hand-drawn (freeform) shape
   still shows as a rectangle.
+- Documents, presentations and spreadsheets: a picture, a slide shape or
+  connector, or a Word text box given a drop shadow casts it, in the colour,
+  the transparency, the distance, the direction and the blur the file asks
+  for, where nothing was drawn before. A picture casts the shadow of what you
+  can see of it, so a logo on a transparent background casts the shadow of
+  the logo rather than of its box, and one cropped to a shape casts the
+  shadow of that shape. A shadow follows a rotated object unless the file
+  says to hold it still, which is what Word, PowerPoint and Excel write. The
+  other picture and shape effects — glow, soft edges, reflection, inner
+  shadow, the preset shadows, and a shadow a shape takes from the theme
+  rather than setting itself — are still not drawn.
+- Every format: a drop shadow grows and shrinks with the zoom. Shadows were
+  drawn at their 100 % size whatever the zoom, so they were too small zoomed
+  in and too large zoomed out, and were the wrong size on a
+  high-resolution screen. Shadowed text had the same fault and is fixed with
+  it.
 - Presentations and documents: a rotated or flipped shape, connector, chart
   or text box is drawn rotated or mirrored, with its text turned along with
   it but never mirrored, where it used to be drawn upright. Clicking and

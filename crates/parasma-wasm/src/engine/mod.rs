@@ -17,6 +17,9 @@ pub(crate) mod counter;
 /// thread replays the list onto its real (GPU-backed) canvas. web_sys-free +
 /// natively testable.
 pub(crate) mod displaylist;
+/// DrawingML effects (`a:effectLst`): the outer shadow a picture, a slide
+/// shape or connector, or a Word text box casts, read by all three formats.
+pub(crate) mod effect;
 pub(crate) mod fonts;
 /// Number-format interpreter (§18.8.30): spreadsheet cells and chart axis and
 /// category labels.

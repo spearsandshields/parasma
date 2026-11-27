@@ -70,6 +70,11 @@ function makeCtx(): CanvasRenderingContext2D {
     createLinearGradient: () => gradient("linear"),
     createRadialGradient: () => gradient("radial"),
     createPattern: () => PATTERN,
+    // A shadow's offset and blur are the only canvas lengths the transform
+    // does not apply, so the replay converts them by its scale itself. The
+    // identity leaves them as the list recorded them;
+    // `shadow-device-scale.test.ts` holds the conversion.
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1 }),
   }) as CanvasRenderingContext2D;
 }
 
@@ -113,6 +118,14 @@ const direct =
 const setter =
   (prop: string) =>
   (args: Arg[]): Call[] => [call(`set ${prop}`, args[0])];
+/**
+ * A shadow length: it asks the transform for the scale to convert into device
+ * px (nothing to convert at zero, so it does not ask), then writes it.
+ */
+const shadowLength =
+  (prop: string) =>
+  (args: Arg[]): Call[] =>
+    num(args[0]) === 0 ? [call(`set ${prop}`, 0)] : [call("getTransform"), call(`set ${prop}`, args[0])];
 
 /** The `[image]` placeholder a cache miss draws: the same calls as the Rust `draw_image_placeholder`. */
 const placeholder = (x: number, y: number, w: number, h: number): Call[] => [
@@ -165,9 +178,9 @@ const EXPECT: Record<string, (args: Arg[]) => Call[]> = {
   OP_SET_LINE_WIDTH: setter("lineWidth"),
   OP_SET_GLOBAL_ALPHA: setter("globalAlpha"),
   OP_SET_SHADOW_COLOR: setter("shadowColor"),
-  OP_SET_SHADOW_OFFSET_X: setter("shadowOffsetX"),
-  OP_SET_SHADOW_OFFSET_Y: setter("shadowOffsetY"),
-  OP_SET_SHADOW_BLUR: setter("shadowBlur"),
+  OP_SET_SHADOW_OFFSET_X: shadowLength("shadowOffsetX"),
+  OP_SET_SHADOW_OFFSET_Y: shadowLength("shadowOffsetY"),
+  OP_SET_SHADOW_BLUR: shadowLength("shadowBlur"),
   OP_TRANSLATE: direct("translate"),
   OP_ROTATE: direct("rotate"),
   OP_SCALE: direct("scale"),

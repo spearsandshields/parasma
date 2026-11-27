@@ -561,4 +561,23 @@ pub(crate) mod tests {
         assert_eq!(turn(quarter, true, true).text(None, false), turn(Some(16_200_000), false, false), "both flips");
         assert_eq!(Transform::default().text(None, false), Transform::default());
     }
+
+    /// The scale a placement draws at, which converts a shadow's offset and
+    /// blur into the device px the canvas measures them in
+    /// (`CanvasPainter::device`, and `deviceLength` in the TS replay): the
+    /// zoom, left alone by a rotation or a flip, and the geometric mean of
+    /// the two axes when they differ.
+    #[test]
+    fn the_uniform_scale_is_the_zoom_a_rotation_does_not_change() {
+        let frame = (10.0, 20.0, 200.0, 50.0);
+        let zoom = |z: f64| Mat::scale_translate(z, z, 0.0, 0.0);
+        assert_eq!(Mat::IDENTITY.uniform_scale(), 1.0);
+        assert_eq!(zoom(2.0).uniform_scale(), 2.0);
+        assert!((zoom(0.5).uniform_scale() - 0.5).abs() < 1e-12);
+        for turn in [Transform::of(Some(2_700_000), false, false), Transform::of(None, true, false), Transform::of(Some(5_400_000), false, true)] {
+            let placed = zoom(3.0).compose(&turn.matrix(frame));
+            assert!((placed.uniform_scale() - 3.0).abs() < 1e-12, "{turn:?}: got {}", placed.uniform_scale());
+        }
+        assert!((Mat::scale_translate(2.0, 8.0, 0.0, 0.0).uniform_scale() - 4.0).abs() < 1e-12, "the geometric mean");
+    }
 }

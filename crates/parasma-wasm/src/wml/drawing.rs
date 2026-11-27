@@ -13,6 +13,7 @@
 //! must not drift on a pure move.
 
 use crate::engine::color::{apply_color_transforms, css_color, dml_base_color, vml_color_to_css, DmlTransform, DML_COLOR_MODELS};
+use crate::engine::effect::OuterShadow;
 use crate::engine::fonts::ThemeFonts;
 use crate::engine::geom::PictureShape;
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
@@ -378,9 +379,9 @@ impl Insets {
     }
 }
 
-/// How a text box is drawn around its content: fill, outline, inner margins,
-/// the content's vertical position, and how the box and its text turn. One
-/// value, carried whole from the markup to the paint.
+/// How a text box is drawn around its content: fill, outline, the shadow it
+/// casts, inner margins, the content's vertical position, and how the box and
+/// its text turn. One value, carried whole from the markup to the paint.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextBoxFrame {
     /// A CSS colour, or `None` for no fill.
@@ -400,6 +401,9 @@ pub(crate) struct TextBoxFrame {
     /// How its text turns on the same frame: with the box, never mirrored
     /// ([`Transform::text`]).
     pub(crate) text_transform: Transform,
+    /// The shadow the box casts (`a:effectLst/a:outerShdw`, §20.1.8.45),
+    /// `None` for a box that casts none.
+    pub(crate) shadow: Option<OuterShadow>,
 }
 
 impl Default for TextBoxFrame {
@@ -413,6 +417,7 @@ impl Default for TextBoxFrame {
             text_color: None,
             transform: Transform::default(),
             text_transform: Transform::default(),
+            shadow: None,
         }
     }
 }
@@ -423,7 +428,7 @@ impl TextBoxFrame {
     /// destructure fails to compile when a field is added and not emitted.
     pub(crate) fn dump_into(&self, out: &mut String) {
         use std::fmt::Write;
-        let TextBoxFrame { fill_color, border_color, border_width_px, insets, anchor, text_color, transform, text_transform } = self;
+        let TextBoxFrame { fill_color, border_color, border_width_px, insets, anchor, text_color, transform, text_transform, shadow } = self;
         let Insets { left, top, right, bottom } = insets;
         let _ = write!(out, "fill{} border{}/{border_width_px:.2} ins{left:.2},{top:.2},{right:.2},{bottom:.2} anc{anchor:?}",
             fill_color.as_deref().unwrap_or("-"),
@@ -431,6 +436,9 @@ impl TextBoxFrame {
         // Written only when set, so frames without one dump as before.
         if let Some(c) = text_color {
             let _ = write!(out, " text{c}");
+        }
+        if let Some(s) = shadow {
+            let _ = write!(out, " shadow{s:?}");
         }
         for (name, turn) in [("turn", transform), ("textturn", text_transform)] {
             if *turn != Transform::default() {
@@ -477,6 +485,8 @@ pub(crate) fn extract_drawing_text_box(
 ///   (`fillRef`/`lnRef` with no `spPr` fill or line) is drawn as a solid of the
 ///   reference's colour, the line at the default Office theme's width for its
 ///   index; the theme's style lists themselves are not read yet.
+/// - A shape with neither a fill nor an outline casts no shadow, where Word
+///   shadows the text of a shape that is only text.
 /// - A gradient fill is drawn as its first stop's colour; picture and pattern
 ///   fills are not drawn.
 /// - Only a rectangle (or no geometry, or a rounded rectangle, drawn square)
@@ -544,6 +554,10 @@ fn wsp_frame(wsp: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, grouped: bool) 
                 }
             }
         }
+
+        // The shadow is cast by the fill or the outline, so an unframed shape,
+        // which draws neither, casts none.
+        frame.shadow = outer_shadow(sp_pr, theme, frame.transform);
     }
 
     // Text colour from the style's font reference, whatever the geometry.
@@ -599,13 +613,35 @@ fn line_width_emu(ln: &ooxml_xml::RawXmlElement) -> Option<i64> {
     vml_attr(ln, "w").and_then(|v| v.parse().ok())
 }
 
+/// The shadow the shape properties `sp_pr` cast (`a:effectLst/a:outerShdw`,
+/// §20.1.8.26, §20.1.8.45), turned with the object by `turn`, read by
+/// [`OuterShadow::of`]. `None` for properties with no effect list, an effect
+/// list with no outer shadow, or a shadow that draws nothing.
+///
+/// Deviation, declared: a shadow that comes only from the theme's effect
+/// matrix (`a:effectRef`, §20.1.4.2.8, which Word's shape styles reference) is
+/// not drawn; only an explicit `a:outerShdw` is.
+fn outer_shadow(sp_pr: Option<&ooxml_xml::RawXmlElement>, theme: &ThemeFonts, turn: Transform) -> Option<OuterShadow> {
+    let shdw = child(sp_pr?, "effectLst").and_then(|l| child(l, "outerShdw"))?;
+    let emu = |name| vml_attr(shdw, name).and_then(|v| v.trim().parse().ok());
+    OuterShadow::of(
+        dml_color(shdw, theme),
+        emu("blurRad"),
+        emu("dist"),
+        emu("dir"),
+        vml_attr(shdw, "rotWithShape").map(|v| matches!(v.trim(), "1" | "true")),
+        turn,
+    )
+}
+
 /// The style of the picture a drawing holds (`wp:inline` or `wp:anchor` →
 /// `a:graphic` → `a:graphicData` → `pic:pic`, §20.4.2.8, §20.4.2.3,
 /// §20.2.2.5): the crop and opacity of its fill (`pic:blipFill`, §20.2.2.1:
 /// the `a:alphaModFix` effects of its `a:blip`) and the outline, the
 /// transform and the shape it is cropped to, from its shape properties
-/// (`pic:spPr`, §20.2.2.6: `a:ln`, `a:xfrm` and `a:prstGeom`), read by
-/// [`PictureStyle::of`]. `None` when it sets nothing drawn here.
+/// (`pic:spPr`, §20.2.2.6: `a:ln`, `a:xfrm`, `a:prstGeom` and the
+/// `a:effectLst` shadow it casts), read by [`PictureStyle::of`]. `None` when
+/// it sets nothing drawn here.
 ///
 /// Deviations, declared: a picture's style reference (`pic:style`) is not
 /// read, so a theme line alone draws no outline. A tiled fill (`a:tile`) is
@@ -636,7 +672,8 @@ pub(crate) fn picture_style(drawing: &ooxml_wml::types::CTDrawing, theme: &Theme
             _ => None,
         }),
     );
-    PictureStyle::of(crop, alpha_mod_fix, ln.and_then(|ln| line_color(ln, theme, None)), ln.and_then(line_width_emu), transform, shape)
+    let shadow = outer_shadow(sp_pr, theme, transform);
+    PictureStyle::of(crop, alpha_mod_fix, ln.and_then(|ln| line_color(ln, theme, None)), ln.and_then(line_width_emu), transform, shape, shadow)
 }
 
 /// The crop of a picture's fill (`pic:blipFill`, §20.2.2.1): its `a:srcRect`
@@ -745,6 +782,10 @@ pub(crate) fn extract_pict_text_box(pict: &ooxml_wml::types::CTPicture) -> Optio
                     // box draws upright.
                     transform: Transform::default(),
                     text_transform: Transform::default(),
+                    // Declared: a legacy shape's shadow is VML's own
+                    // `v:shadow` (Part 4 §19.1.2.18), not a DrawingML
+                    // `a:outerShdw`, and is not read.
+                    shadow: None,
                 },
             });
         }
@@ -950,6 +991,35 @@ mod text_box_frame_tests {
         assert_eq!(fill(r#"<a:sysClr val="btnFace"/>"#).as_deref(), Some("#F0F0F0"));
         assert_eq!(fill(r#"<a:srgbClr val="00FF00"><a:tint val="50000"/></a:srgbClr>"#).as_deref(), Some("#BCFFBC"));
         assert_eq!(fill(r#"<a:srgbClr val="FF0000"><a:comp/></a:srgbClr>"#).as_deref(), Some("#00FFFF"));
+    }
+
+    /// Word's Shape Effects > Shadow > Offset Diagonal Bottom Right: a 10 pt
+    /// shadow at 45° (9.428 px right and down), blurred by 4 pt (5.333 px),
+    /// in black at 40 %. Word writes `rotWithShape="0"`, so the shadow holds
+    /// its page direction while the box turns; without the attribute it turns
+    /// with the box, as §A.4.1's default says.
+    #[test]
+    fn a_text_box_reads_its_outer_shadow() {
+        let shdw = r#"<a:effectLst><a:outerShdw blurRad="50800" dist="127000" dir="2700000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>"#;
+        let box_with = |extra: &str, xfrm: &str| {
+            wsp(&format!(r#"<wps:spPr><a:xfrm {xfrm}><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="EEEEEE"/></a:solidFill>{extra}</wps:spPr>"#)).shadow
+        };
+        let diagonal = emu_to_px(127_000) * std::f64::consts::FRAC_1_SQRT_2;
+        let shadow = box_with(shdw, "").expect("the shadow is read");
+        assert_eq!(shadow.color, "rgba(0,0,0,0.400)");
+        assert!((shadow.dx - diagonal).abs() < 1e-9 && (shadow.dy - diagonal).abs() < 1e-9, "{shadow:?}");
+        assert!((shadow.blur - emu_to_px(50_800)).abs() < 1e-9, "{shadow:?}");
+        // A quarter-turned box: held still by `rotWithShape="0"`, turned with
+        // the box without it (the schema default).
+        let still = box_with(shdw, r#"rot="5400000""#).expect("the shadow is read");
+        assert!((still.dx - diagonal).abs() < 1e-9, "held still: {still:?}");
+        let turned = box_with(&shdw.replace(r#" rotWithShape="0""#, ""), r#"rot="5400000""#).expect("the shadow is read");
+        assert!((turned.dx + diagonal).abs() < 1e-9 && (turned.dy - diagonal).abs() < 1e-9, "turned a quarter: {turned:?}");
+        // No effect list, an empty one, and a shape with no frame to cast it.
+        assert_eq!(box_with("", ""), None, "no effect list");
+        assert_eq!(box_with("<a:effectLst/>", ""), None, "an empty effect list");
+        let unframed = wsp(&format!(r#"<wps:spPr><a:prstGeom prst="ellipse"/>{shdw}</wps:spPr>"#)).shadow;
+        assert_eq!(unframed, None, "a shape drawn with no fill or outline casts nothing");
     }
 
     #[test]

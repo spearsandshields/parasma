@@ -73,6 +73,31 @@ type TilePrim =
   | { tag: typeof TILE_DOT; x: number; y: number; s: number };
 
 /**
+ * `value`, a length in the coordinates the display list draws in, in the
+ * DEVICE px a canvas shadow is measured in.
+ *
+ * `shadowOffsetX`, `shadowOffsetY` and `shadowBlur` are the only canvas
+ * lengths the current transform does not apply, so a shadow replayed as the
+ * list recorded it would draw the same size at every zoom — a sixth of its
+ * proper size at 600 %. The list records what the engine drew in, like every
+ * other length, and this converts it by the scale the context draws at:
+ * `sqrt(|det|)` of its matrix, which a rotation or a flip leaves alone. The
+ * MIRROR of the Rust `CanvasPainter::device` (engine/paint.rs), so the
+ * in-process canvas and the worker replay put a shadow in the same place.
+ *
+ * Zero needs no conversion, so clearing a shadow asks the context nothing;
+ * a context whose `getTransform` is missing or answers nothing leaves the
+ * length as it is.
+ */
+function deviceLength(ctx: CanvasRenderingContext2D, value: number): number {
+  if (value === 0) return value;
+  const m = ctx.getTransform?.();
+  if (!m) return value;
+  const scale = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
+  return scale > 0 && Number.isFinite(scale) ? value * scale : value;
+}
+
+/**
  * 50/50 blend of two `#rrggbb` colours — the pattern surface-miss fallback,
  * mirroring the Rust `blend_hex_50_str` (pml/mod.rs) so an off-thread
  * `createPattern` miss degrades to the SAME solid the in-process painter paints.
@@ -290,13 +315,13 @@ export function replayDisplayList(
         ctx.shadowColor = str();
         break;
       case OP_SET_SHADOW_OFFSET_X:
-        ctx.shadowOffsetX = next();
+        ctx.shadowOffsetX = deviceLength(ctx, next());
         break;
       case OP_SET_SHADOW_OFFSET_Y:
-        ctx.shadowOffsetY = next();
+        ctx.shadowOffsetY = deviceLength(ctx, next());
         break;
       case OP_SET_SHADOW_BLUR:
-        ctx.shadowBlur = next();
+        ctx.shadowBlur = deviceLength(ctx, next());
         break;
       case OP_TRANSLATE:
         ctx.translate(next(), next());

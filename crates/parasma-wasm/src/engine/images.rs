@@ -1,12 +1,14 @@
 //! Images, for every format: the media part types, the placeholder drawn for
 //! an image not yet decoded, and how a picture draws: its crop, opacity,
-//! outline and turn, and the paint that draws them. How the turn moves the
-//! picture is `engine::transform`'s.
+//! outline, silhouette, shadow and turn, and the paint that draws them. How
+//! the turn moves the picture is `engine::transform`'s, and what its shadow
+//! is `engine::effect`'s.
 
 use wasm_bindgen::JsValue;
 
 use crate::engine::border::{Edge, LineStyle};
 use crate::engine::color::parse_dml_pct;
+use crate::engine::effect::{self, OuterShadow};
 use crate::engine::geom::{trace_path, PictureShape};
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Transform, Xywh};
@@ -98,12 +100,12 @@ pub(crate) struct ImageCrop {
 }
 
 /// How a picture is drawn other than as its whole bitmap, opaque, upright,
-/// rectangular and stretched over its frame: its crop and opacity, read from
-/// its fill (`a:blipFill`, §20.1.8.14), its outline and the shape it is
-/// cropped to, read from its shape properties, and how it turns, read from
-/// their transform. One value for every format, carried whole from the markup
-/// to the paint by every picture carrier, which holds `None` for a picture
-/// that sets none of them.
+/// rectangular, unshadowed and stretched over its frame: its crop and
+/// opacity, read from its fill (`a:blipFill`, §20.1.8.14), its outline, the
+/// shape it is cropped to and the shadow it casts, read from its shape
+/// properties, and how it turns, read from their transform. One value for
+/// every format, carried whole from the markup to the paint by every picture
+/// carrier, which holds `None` for a picture that sets none of them.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PictureStyle {
     /// The outline (`a:ln`, §20.1.2.2.24), drawn over the picture.
@@ -118,6 +120,9 @@ pub(crate) struct PictureStyle {
     /// The shape the bitmap is cropped to (`a:prstGeom`, §20.1.9.18), `None`
     /// for a picture that fills its whole rectangular frame.
     pub(crate) shape: Option<PictureShape>,
+    /// The shadow the picture casts (`a:effectLst/a:outerShdw`, §20.1.8.45),
+    /// `None` for a picture that casts none.
+    pub(crate) shadow: Option<OuterShadow>,
 }
 
 impl Transform {
@@ -128,13 +133,13 @@ impl Transform {
 }
 
 impl PictureStyle {
-    /// The style of a picture cropped by `crop` and to `shape`, whose blip
-    /// (`a:blip`, §20.1.8.13) carries an alpha modulate fixed effect
-    /// (`a:alphaModFix`, §20.1.8.6) with each `amt` of `alpha_mod_fix`, whose
-    /// line (`a:ln`, §20.1.2.2.24) draws in `line_color` (`None` for no line,
-    /// a `noFill` line, or a fill not drawn here) and is `line_width_emu`
-    /// (`@w`) wide, and that turns by `transform`. `None` when it draws none
-    /// of them, as most pictures do.
+    /// The style of a picture cropped by `crop` and to `shape`, casting
+    /// `shadow`, whose blip (`a:blip`, §20.1.8.13) carries an alpha modulate
+    /// fixed effect (`a:alphaModFix`, §20.1.8.6) with each `amt` of
+    /// `alpha_mod_fix`, whose line (`a:ln`, §20.1.2.2.24) draws in
+    /// `line_color` (`None` for no line, a `noFill` line, or a fill not drawn
+    /// here) and is `line_width_emu` (`@w`) wide, and that turns by
+    /// `transform`. `None` when it draws none of them, as most pictures do.
     ///
     /// Each effect multiplies the bitmap's opacity by its `amt`, 100 % when
     /// absent (the schema default) or unreadable, the result kept within 0
@@ -154,6 +159,7 @@ impl PictureStyle {
         line_width_emu: Option<i64>,
         transform: Transform,
         shape: Option<PictureShape>,
+        shadow: Option<OuterShadow>,
     ) -> Option<Box<Self>> {
         let width_px = emu_to_px(line_width_emu.unwrap_or(9_525));
         let outline = line_color
@@ -164,14 +170,14 @@ impl PictureStyle {
             .into_iter()
             .map(|amt| amt.and_then(parse_dml_pct).unwrap_or(1.0))
             .fold(1.0, |alpha, amt| (alpha * amt).clamp(0.0, 1.0));
-        (outline.is_some() || crop.is_some() || alpha < 1.0 || transform != Transform::default() || shape.is_some())
-            .then(|| Box::new(PictureStyle { outline, crop, alpha, transform, shape }))
+        (outline.is_some() || crop.is_some() || alpha < 1.0 || transform != Transform::default() || shape.is_some() || shadow.is_some())
+            .then(|| Box::new(PictureStyle { outline, crop, alpha, transform, shape, shadow }))
     }
 }
 
-/// Draw picture `key`'s bitmap into its frame at its opacity, then its
-/// outline over it, both turned with the frame by its transform and both
-/// following the shape the picture is cropped to.
+/// Draw the shadow picture `key` casts, then its bitmap into its frame at its
+/// opacity, then its outline over it, all turned with the frame by its
+/// transform and the last two following the shape the picture is cropped to.
 ///
 /// A cropped picture draws the part of its bitmap the crop keeps, where
 /// [`crop_draw`] places it, and nothing when it keeps none; an uncropped one
@@ -181,16 +187,38 @@ impl PictureStyle {
 /// cropped bitmap. The clip and the outline both sit inside the turn, so they
 /// turn with the picture.
 ///
+/// The bitmap casts its own shadow, so a picture with transparent pixels — a
+/// logo — casts the shadow of what you can see of it and not of its box. A
+/// picture cropped to a shape cannot: a clip cuts a draw's shadow away with
+/// the draw, so the shape casts the shadow instead, from a pass of its
+/// silhouette filled under the bitmap, which is right because that shape IS
+/// what you can see of the picture.
+///
 /// Declared, not measured in Office: the outline is a solid line centred on
 /// the silhouette (the `ctr` pen of §20.1.10.39; `a:ln@algn` is not read), so
 /// half of it lies outside the picture and is NOT clipped away. It takes no
 /// space in the layout. Clicking the picture, its selection highlight and
 /// Word's text wrapping all keep the whole (turned) frame, as Word's own
-/// selection does: a shaped picture is still selected by its box.
+/// selection does: a shaped picture is still selected by its box. The outline
+/// casts no shadow of its own, where §20.1.8.26 shadows the picture and its
+/// outline composited, so a thickly outlined picture's shadow is the outline's
+/// outer half too narrow. A shaped picture's shadow pass is opaque black under
+/// the bitmap, so a transparent or translucent pixel INSIDE the shape shows
+/// black rather than the page.
 pub(crate) fn draw_picture(p: &dyn Painter, key: &str, frame: Xywh, style: Option<&PictureStyle>) -> Result<(), JsValue> {
     let (x, y, w, h) = frame;
     Transform::of_style(style).paint(p, frame, || {
         let silhouette = style.and_then(|s| s.shape.as_ref()).and_then(|s| s.path(w, h));
+        let shadow = style.and_then(|s| s.shadow.as_ref());
+        if let (Some(shadow), Some(path)) = (shadow, &silhouette) {
+            effect::cast(p, Some(shadow), || {
+                p.set_fill_style_str("#000000");
+                p.begin_path();
+                trace_path(p, path, (x, y));
+                p.fill();
+                Ok(())
+            })?;
+        }
         if let Some(path) = &silhouette {
             p.save();
             p.begin_path();
@@ -202,13 +230,14 @@ pub(crate) fn draw_picture(p: &dyn Painter, key: &str, frame: Xywh, style: Optio
             p.save();
             p.set_global_alpha(alpha);
         }
-        let drawn = match style.and_then(|s| s.crop.as_ref()) {
+        // The bitmap casts the shadow when nothing clips it away.
+        let drawn = effect::cast(p, shadow.filter(|_| silhouette.is_none()), || match style.and_then(|s| s.crop.as_ref()) {
             None => p.draw_image(key, x, y, w, h),
             Some(crop) => match crop_draw(frame, crop) {
                 Some(((sx, sy, sw, sh), (dx, dy, dw, dh))) => p.draw_image_crop(key, sx, sy, sw, sh, dx, dy, dw, dh),
                 None => Ok(()),
             },
-        };
+        });
         if alpha < 1.0 {
             p.restore();
         }
@@ -284,7 +313,7 @@ fn crop_span(
 
 #[cfg(test)]
 mod tests {
-    use super::{crop_draw, ImageCrop, PictureShape, PictureStyle, RelativeRect, Transform, Xywh};
+    use super::{crop_draw, ImageCrop, OuterShadow, PictureShape, PictureStyle, RelativeRect, Transform, Xywh};
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     use crate::engine::transform::tests::{assert_points, quarter_turned};
 
@@ -293,7 +322,7 @@ mod tests {
     /// The opacity of an otherwise plain picture whose blip carries an
     /// `a:alphaModFix` with each of `amts`, 1 for one with no style.
     fn opacity(amts: &[Option<&str>]) -> f64 {
-        PictureStyle::of(ImageCrop::default(), amts.iter().copied(), None, None, Transform::default(), None).map_or(1.0, |s| s.alpha)
+        PictureStyle::of(ImageCrop::default(), amts.iter().copied(), None, None, Transform::default(), None, None).map_or(1.0, |s| s.alpha)
     }
 
     /// §20.1.8.6: each effect multiplies the opacity by its `amt`, 100 % when
@@ -308,7 +337,7 @@ mod tests {
         assert_eq!(opacity(&[Some("200000"), Some("50000")]), 0.5);
         let opaque: [&[Option<&str>]; 5] = [&[], &[None], &[Some("100000")], &[Some("200000")], &[Some("x")]];
         for opaque in opaque {
-            assert!(PictureStyle::of(ImageCrop::default(), opaque.iter().copied(), None, None, Transform::default(), None).is_none(), "{opaque:?} is no style");
+            assert!(PictureStyle::of(ImageCrop::default(), opaque.iter().copied(), None, None, Transform::default(), None, None).is_none(), "{opaque:?} is no style");
         }
     }
 
@@ -319,7 +348,7 @@ mod tests {
     /// at `(30, 40)`, put back on the page.
     fn drawn_corners(frame: Xywh, turn: Transform) -> [Vec<[(f64, f64); 4]>; 2] {
         use crate::engine::displaylist::corners_of_each_rect;
-        let style = PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, turn, None);
+        let style = PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, turn, None, None);
         let page = RecordingPainter::new();
         super::draw_picture(&page, "pic", frame, style.as_deref()).unwrap();
         let window = RecordingPainter::new();
@@ -358,7 +387,7 @@ mod tests {
     #[test]
     fn an_unturned_picture_records_no_transform() {
         let rec = RecordingPainter::new();
-        let style = PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, Transform::default(), None);
+        let style = PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, Transform::default(), None, None);
         super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
         let (x, y, w, h) = FRAME;
         assert_eq!(
@@ -379,7 +408,7 @@ mod tests {
     fn shaped(preset: &str, guides: &[(&str, &str)], turn: Transform) -> Option<Box<PictureStyle>> {
         let shape = PictureShape::of(Some(preset), guides.iter().copied());
         assert!(shape.is_some(), "{preset} is a shape to crop to");
-        PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, turn, shape)
+        PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, turn, shape, None)
     }
 
     /// The whole ellipse inscribed in `frame`, as the path commands a painter
@@ -441,7 +470,7 @@ mod tests {
             assert_eq!(PictureShape::of(Some(preset), [("adj", "val 50000")]), None, "{preset:?}");
         }
         assert_eq!(PictureShape::of(None, []), None, "no prstGeom at all");
-        let plain = PictureStyle::of(ImageCrop::default(), [], None, None, Transform::default(), PictureShape::of(Some("rect"), []));
+        let plain = PictureStyle::of(ImageCrop::default(), [], None, None, Transform::default(), PictureShape::of(Some("rect"), []), None);
         assert!(plain.is_none(), "a rect picture that sets nothing else is no style");
         let rec = RecordingPainter::new();
         let style = PictureStyle::of(
@@ -451,6 +480,7 @@ mod tests {
             None,
             Transform::default(),
             PictureShape::of(Some("rect"), []),
+            None,
         );
         super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
         let (x, y, w, h) = FRAME;
@@ -535,6 +565,66 @@ mod tests {
         for got in axes {
             assert_points(&got, &want, "the quarter-turned ellipse");
         }
+    }
+
+    // ── Pictures that cast a shadow (`a:outerShdw`, §20.1.8.45) ─────────────
+
+    /// A black shadow 10 pt down-right of the picture, blurred by 4 pt.
+    fn a_shadow() -> OuterShadow {
+        OuterShadow::of(Some("rgba(0, 0, 0, 0.4)".into()), Some(50_800), Some(127_000), Some(2_700_000), Some(false), Transform::default())
+            .expect("a shadow 10 pt away draws")
+    }
+
+    /// The style of an unoutlined picture cropped to `preset` (`None` for its
+    /// whole frame) that casts [`a_shadow`].
+    fn shadowed(preset: Option<&str>) -> Option<Box<PictureStyle>> {
+        let shape = preset.and_then(|p| PictureShape::of(Some(p), []));
+        PictureStyle::of(ImageCrop::default(), [], None, None, Transform::default(), shape, Some(a_shadow()))
+    }
+
+    /// The shadow [`a_shadow`] casts, as [`shadowed_draws`] reports it.
+    fn cast_shadow() -> crate::engine::displaylist::Shadow {
+        let s = a_shadow();
+        (s.color, s.dx, s.dy, s.blur)
+    }
+
+    /// A picture that casts a shadow casts it from the bitmap's own draw and
+    /// from nothing else: so a logo with transparent pixels casts the shadow
+    /// of what you can see of it, and the picture's outline casts none.
+    #[test]
+    fn a_shadowed_picture_casts_it_from_its_bitmap() {
+        use crate::engine::displaylist::shadowed_draws;
+        let rec = RecordingPainter::new();
+        let style = PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, Transform::default(), None, Some(a_shadow()));
+        super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
+        let (x, y, w, h) = FRAME;
+        let cmds = rec.take();
+        assert_eq!(
+            shadowed_draws(&cmds),
+            [(cast_shadow(), &DrawCmd::DrawImage { key: "pic".into(), dx: x, dy: y, dw: w, dh: h })],
+            "the bitmap alone casts it: {cmds:?}"
+        );
+    }
+
+    /// A picture cropped to a shape casts the shadow of that shape instead,
+    /// from a pass of the silhouette BEFORE the clip: a clip would cut the
+    /// bitmap's own shadow away with it. The pass is filled opaque and the
+    /// clipped bitmap then covers it.
+    #[test]
+    fn a_shaped_shadowed_picture_casts_it_from_the_silhouette_before_the_clip() {
+        use crate::engine::displaylist::shadowed_draws;
+        let rec = RecordingPainter::new();
+        let style = shadowed(Some("ellipse"));
+        super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
+        let cmds = rec.take();
+        assert_eq!(shadowed_draws(&cmds), [(cast_shadow(), &DrawCmd::Fill)], "the silhouette, filled, casts it: {cmds:?}");
+        let fill_at = cmds.iter().position(|c| *c == DrawCmd::Fill).expect("the pass fills");
+        let clip_at = cmds.iter().position(|c| *c == DrawCmd::Clip).expect("the bitmap is clipped");
+        assert!(fill_at < clip_at, "the pass comes before the clip: {cmds:?}");
+        assert!(cmds[..fill_at].contains(&DrawCmd::SetFillStyle("#000000".into())), "the pass is opaque: {cmds:?}");
+        // It is the silhouette that is filled, not the frame.
+        let path: Vec<DrawCmd> = cmds[..fill_at].iter().skip_while(|c| **c != DrawCmd::BeginPath).skip(1).cloned().collect();
+        assert_eq!(path, ellipse_cmds(FRAME), "the pass traces the silhouette");
     }
 
     /// A crop from its source and fill edges, each `(l, t, r, b)`.

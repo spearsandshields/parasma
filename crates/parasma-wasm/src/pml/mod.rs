@@ -51,6 +51,7 @@ use std::io::Cursor;
 
 use wasm_bindgen::JsValue;
 
+use crate::engine::effect;
 use crate::engine::fonts::{FaceCache, FontCache};
 use crate::engine::geom::trace_path;
 use crate::engine::opc;
@@ -722,6 +723,16 @@ impl PmlRenderer {
             //
             // Deviation, declared: a gradient or pattern fill turns with the
             // shape whatever its `rotWithShape` (§20.1.8.33, §20.1.8.47).
+            //
+            // The shadow (§20.1.8.45) is cast ONCE, by the draw that paints
+            // what the shape IS: its fill, or its outline when it has no
+            // fill, or one pass of its silhouette when 3-D faces tile it.
+            // Declared: where §20.1.8.26 shadows the shape composited, a
+            // filled AND outlined shape's shadow is the outline's outer half
+            // too narrow, because a second shadow would darken the first
+            // where they meet and land inside the shape; and a shape that is
+            // only text casts none.
+            let shadow = sh.shadow.as_ref();
             sh.transform.paint(p, || {
                 if let Some(cmds) = &sh.geometry {
                     // The preset-geometry path painter — ONE path, filled AND
@@ -740,6 +751,19 @@ impl PmlRenderer {
                     // every face draws the base colour.
                     let painted_faces = match (&sh.faces, sh.solid_fill_hex()) {
                         (Some(faces), Some(base)) if !faces.is_empty() => {
+                            // The faces tile the silhouette opaquely and hide
+                            // it, so one silhouette fill in the base colour
+                            // casts the shadow for all of them; a shadow per
+                            // face would darken every shared edge.
+                            if let Some(s) = shadow {
+                                let _ = effect::cast(p, Some(s), || {
+                                    p.begin_path();
+                                    trace_path(p, cmds, AT_SHAPE);
+                                    p.set_fill_style_str(base);
+                                    p.fill();
+                                    Ok(())
+                                });
+                            }
                             for face in faces {
                                 p.begin_path();
                                 trace_path(p, &face.path, AT_SHAPE);
@@ -756,8 +780,12 @@ impl PmlRenderer {
                     // Solid → fillStyle string; gradient → a canvas linear
                     // gradient spanning the SHAPE box (shape-local space after the
                     // translate). Gradient-surface miss → first stop as a solid.
-                    if !painted_faces && set_shape_fill_style(p, &sh.fill, 0.0, 0.0, sh.w, sh.h) {
-                        p.fill();
+                    let filled = !painted_faces && set_shape_fill_style(p, &sh.fill, 0.0, 0.0, sh.w, sh.h);
+                    if filled {
+                        let _ = effect::cast(p, shadow, || {
+                            p.fill();
+                            Ok(())
+                        });
                     }
                     if let Some(out) = &sh.outline {
                         p.set_stroke_style_str(&out.color);
@@ -766,7 +794,10 @@ impl PmlRenderer {
                         // array by the pen width, then clear it after so the next
                         // shape strokes solid.
                         apply_line_dash(p, out.dash.as_deref(), out.width_px);
-                        p.stroke();
+                        let _ = effect::cast(p, shadow.filter(|_| !filled && !painted_faces), || {
+                            p.stroke();
+                            Ok(())
+                        });
                         p.clear_line_dash();
                     }
                     p.restore();
@@ -781,8 +812,12 @@ impl PmlRenderer {
                     }
                     // Shape fill behind the text (solid or box-spanning
                     // linear gradient).
-                    if set_shape_fill_style(p, &sh.fill, sh.x, sh.y, sh.w, sh.h) {
-                        p.fill_rect(sh.x, sh.y, sh.w, sh.h);
+                    let filled = set_shape_fill_style(p, &sh.fill, sh.x, sh.y, sh.w, sh.h);
+                    if filled {
+                        let _ = effect::cast(p, shadow, || {
+                            p.fill_rect(sh.x, sh.y, sh.w, sh.h);
+                            Ok(())
+                        });
                     }
                     // Solid outline stroked on the box edge (§20.1.2.2.24). Inset by
                     // half the stroke so the line sits on the box rather than
@@ -792,12 +827,15 @@ impl PmlRenderer {
                         p.set_line_width(out.width_px);
                         apply_line_dash(p, out.dash.as_deref(), out.width_px);
                         let half = out.width_px / 2.0;
-                        p.stroke_rect(
-                            sh.x + half,
-                            sh.y + half,
-                            sh.w - out.width_px,
-                            sh.h - out.width_px,
-                        );
+                        let _ = effect::cast(p, shadow.filter(|_| !filled), || {
+                            p.stroke_rect(
+                                sh.x + half,
+                                sh.y + half,
+                                sh.w - out.width_px,
+                                sh.h - out.width_px,
+                            );
+                            Ok(())
+                        });
                         p.clear_line_dash();
                     }
                 }
@@ -826,24 +864,32 @@ impl PmlRenderer {
         // at the connector box, so save/translate like a shape (and clear the
         // dash before filling the heads so the arrowheads stay solid), under
         // the box's turn.
+        //
+        // A connector IS its line, so the line and its arrowheads all cast its
+        // shadow (§20.1.8.45). Declared: canvas casts one per draw where
+        // §20.1.8.26 shadows the connector composited, so the shadow darkens
+        // slightly where an arrowhead overlaps the line's end.
         for cn in &page.connectors {
             let _ = cn.transform.paint(p, (cn.x, cn.y, cn.w, cn.h), || {
                 p.save();
                 let _ = p.translate(cn.x, cn.y);
-                p.begin_path();
-                trace_path(p, &cn.path, AT_SHAPE);
-                p.set_stroke_style_str(&cn.outline.color);
-                p.set_line_width(cn.outline.width_px);
-                apply_line_dash(p, cn.outline.dash.as_deref(), cn.outline.width_px);
-                p.stroke();
-                p.clear_line_dash();
-                // Arrowheads: filled triangles in the line colour.
-                p.set_fill_style_str(&cn.outline.color);
-                for head in [&cn.head_arrow, &cn.tail_arrow].into_iter().flatten() {
+                let _ = effect::cast(p, cn.shadow.as_ref(), || {
                     p.begin_path();
-                    trace_path(p, head, AT_SHAPE);
-                    p.fill();
-                }
+                    trace_path(p, &cn.path, AT_SHAPE);
+                    p.set_stroke_style_str(&cn.outline.color);
+                    p.set_line_width(cn.outline.width_px);
+                    apply_line_dash(p, cn.outline.dash.as_deref(), cn.outline.width_px);
+                    p.stroke();
+                    p.clear_line_dash();
+                    // Arrowheads: filled triangles in the line colour.
+                    p.set_fill_style_str(&cn.outline.color);
+                    for head in [&cn.head_arrow, &cn.tail_arrow].into_iter().flatten() {
+                        p.begin_path();
+                        trace_path(p, head, AT_SHAPE);
+                        p.fill();
+                    }
+                    Ok(())
+                });
                 p.restore();
                 Ok(())
             });
