@@ -104,10 +104,15 @@ pub(crate) fn parse_anchor_position(drawing: &ooxml_wml::types::CTDrawing, obj_w
                 "positionH" => {
                     for (a, v) in &ie.attributes {
                         if xml_local_name(a) == "relativeFrom" {
+                            // §20.4.3.4 ST_RelFromH, every value. An
+                            // unrecognised one reads as `column`.
                             h_rel = match v.as_str() {
                                 "page" => AnchorHRelFrom::Page,
-                                "margin" | "leftMargin" | "rightMargin"
-                                    | "insideMargin" | "outsideMargin" => AnchorHRelFrom::Margin,
+                                "margin" => AnchorHRelFrom::Margin,
+                                "leftMargin" => AnchorHRelFrom::LeftMargin,
+                                "rightMargin" => AnchorHRelFrom::RightMargin,
+                                "insideMargin" => AnchorHRelFrom::InsideMargin,
+                                "outsideMargin" => AnchorHRelFrom::OutsideMargin,
                                 "character" => AnchorHRelFrom::Character,
                                 _ => AnchorHRelFrom::Column,
                             };
@@ -118,10 +123,15 @@ pub(crate) fn parse_anchor_position(drawing: &ooxml_wml::types::CTDrawing, obj_w
                 "positionV" => {
                     for (a, v) in &ie.attributes {
                         if xml_local_name(a) == "relativeFrom" {
+                            // §20.4.3.5 ST_RelFromV, every value. An
+                            // unrecognised one reads as `paragraph`.
                             v_rel = match v.as_str() {
                                 "page" => AnchorVRelFrom::Page,
-                                "margin" | "topMargin" | "bottomMargin"
-                                    | "insideMargin" | "outsideMargin" => AnchorVRelFrom::Margin,
+                                "margin" => AnchorVRelFrom::Margin,
+                                "topMargin" => AnchorVRelFrom::TopMargin,
+                                "bottomMargin" => AnchorVRelFrom::BottomMargin,
+                                "insideMargin" => AnchorVRelFrom::InsideMargin,
+                                "outsideMargin" => AnchorVRelFrom::OutsideMargin,
                                 "line" => AnchorVRelFrom::Line,
                                 _ => AnchorVRelFrom::Paragraph,
                             };
@@ -331,9 +341,15 @@ fn parse_pos_child(parent: &ooxml_xml::RawXmlElement) -> AnchorPos {
             }
             "align" => {
                 if let Some(ooxml_xml::RawXmlNode::Text(t)) = pe.children.first() {
+                    // §20.4.3.1 ST_AlignH and §20.4.3.2 ST_AlignV share this
+                    // element; which axis the parent is decides whether
+                    // `left`/`right` or `top`/`bottom` is the meaningful pair,
+                    // and `inside`/`outside` mean the binding edge on either.
                     return AnchorPos::Align(match t.trim() {
                         "center" => AnchorAlign::Center,
                         "right" => AnchorAlign::Right,
+                        "inside" => AnchorAlign::Inside,
+                        "outside" => AnchorAlign::Outside,
                         "top" => AnchorAlign::Top,
                         "bottom" => AnchorAlign::Bottom,
                         _ => AnchorAlign::Left,

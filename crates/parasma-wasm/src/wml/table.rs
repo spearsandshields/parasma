@@ -520,9 +520,9 @@ fn build_cell_float_layout(
 
     let dom_left = mar_left;
     let dom_right = (cell_width - mar_right).max(dom_left);
-    // Finite frame for ALIGN-positioned page/margin-relative anchors (a tracked
-    // simplification — the common in-cell anchor is column/paragraph-relative
-    // with an offset, where these extents are unused). Avoids INF/NaN.
+    // The cell's content width, which stands in for a page an in-cell float
+    // cannot see — see `FrameCtx::h_span` for what that costs and why. A
+    // finite box also keeps the arithmetic free of INF and NaN.
     let frame_extent = (dom_right - dom_left).max(1.0);
 
     let mut floats: Vec<ActiveFloat> = Vec::new();
@@ -539,10 +539,9 @@ fn build_cell_float_layout(
         cursor += paragraph_gap(Some(gap_prev(prev_para, prev_after)), &pc.layout);
         let para_top = cursor;
         let fctx = FrameCtx {
+            page: None,
             col_x_offset: dom_left,
             col_width: dom_right - dom_left,
-            page_w: frame_extent,
-            page_height: frame_extent,
             eff_margin_top: 0.0,
             y_in_page: para_top,
             content_height: frame_extent,

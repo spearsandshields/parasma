@@ -1,42 +1,216 @@
-//! Anchor-position resolution for floating/anchored drawings (§20.4.2.13/.14).
-//! Single source of truth for the reference-frame arithmetic that maps an
-//! anchored object's H/V relative-from + offset/alignment to an absolute
-//! top-left in page px. Extracted verbatim from the three triplicated inline
-//! sites in `lib.rs` during the float-layout refactor. The per-`AnchorPos`
-//! x/y math still lives in `resolve_anchor_xy`; this layer only computes the
-//! h_base/h_extent/v_base/v_extent bases from the frame context, exactly as
-//! the inline sites did.
+//! Anchor-position resolution for floating/anchored drawings (§20.4.2.10,
+//! §20.4.2.11). Single source of truth for the reference-frame arithmetic that
+//! maps an anchored object's H/V relative-from + offset/alignment to an
+//! absolute top-left in page px: this layer picks each base's reference span
+//! out of the frame context, and `float::resolve_anchor_xy` places the object
+//! inside it.
 //!
-//! Purity is enforced by the oracle snapshot tests — geometry hashes must not
-//! drift on this pure move.
-//!
-//! NOTE: the `_` arms (h_base/h_extent/v_extent) and the `Paragraph | Line`
-//! v_base arm rely on `AnchorHRelFrom`/`AnchorVRelFrom` being the closed 4+4
-//! enums in `float.rs`. If a 5th variant is added, re-audit each `_` arm.
+//! Every base named by `ST_RelFromH` (§20.4.3.4) and `ST_RelFromV` (§20.4.3.5)
+//! gets its own span. The two page matches are exhaustive — a base added to
+//! either enum has to state its box here before the crate compiles — while the
+//! pageless table-cell arms above them deliberately collapse the page bases
+//! onto the cell's content box.
 
 use crate::wml::float::{
-    resolve_anchor_xy, AnchorHRelFrom, AnchorPos, AnchorVRelFrom,
+    resolve_anchor_xy, AnchorHRelFrom, AnchorPos, AnchorSpan, AnchorVRelFrom,
 };
+use crate::wml::section::PageGeometry;
+
+/// The page box a page-anchored object measures from: the sheet, its four
+/// margins, and whether the page's DISPLAYED number is odd (what
+/// `inside`/`outside` mirror on, §20.4.3.4).
+///
+/// The margins are the section's resolved ones, so `w:pgMar/@w:gutter`
+/// (§17.6.11, "extra space added to the specified margin") is already inside
+/// the left margin — or the right one under `w:rtlGutter` — exactly as the
+/// text column sees it.
+#[derive(Clone, Copy)]
+pub(crate) struct PageFrame {
+    pub width: f64,
+    pub height: f64,
+    pub margin_left: f64,
+    pub margin_right: f64,
+    pub margin_top: f64,
+    pub margin_bottom: f64,
+    pub odd_page: bool,
+}
+
+impl PageFrame {
+    /// The frame for the page of `geo` that displays `page_number`.
+    ///
+    /// Declared: `page_number` is the number the page SHOWS (§17.6.12
+    /// `w:pgNumType/@w:start` can restart it), not its ordinal in the section
+    /// or the document. §20.4.3.4 says `insideMargin` is "the left margin on
+    /// odd pages" without saying which numbering decides, and this is the
+    /// reading Word already demonstrates for the document's other parity rule,
+    /// `w:evenAndOddHeaders` (§17.10.1) — see `LaidOutHdrFtr::slot_for_page`,
+    /// which reads the same number.
+    ///
+    /// Declared: `w:mirrorMargins` (§17.15.1.57) is not read. It swaps the
+    /// section's left and right margins on every second page, which moves the
+    /// text column and every column box with it, so it is a page-geometry
+    /// feature rather than an anchor one and is not resolved here. Documents
+    /// that set it get unmirrored margins for text and floats alike, which is
+    /// at least self-consistent.
+    pub(crate) fn of(geo: &PageGeometry, page_number: i64) -> Self {
+        Self {
+            width: geo.width_px,
+            height: geo.height_px,
+            margin_left: geo.margin_left_px,
+            margin_right: geo.margin_right_px,
+            margin_top: geo.margin_top_px,
+            margin_bottom: geo.margin_bottom_px,
+            odd_page: page_number.rem_euclid(2) == 1,
+        }
+    }
+
+    /// The left margin strip, from the page's left edge to the text's.
+    fn left_margin_span(&self) -> AnchorSpan {
+        AnchorSpan { start: 0.0, extent: self.margin_left }
+    }
+
+    /// The right margin strip, from the text's right edge to the page's.
+    fn right_margin_span(&self) -> AnchorSpan {
+        AnchorSpan { start: self.width - self.margin_right, extent: self.margin_right }
+    }
+
+    fn top_margin_span(&self) -> AnchorSpan {
+        AnchorSpan { start: 0.0, extent: self.margin_top }
+    }
+
+    fn bottom_margin_span(&self) -> AnchorSpan {
+        AnchorSpan { start: self.height - self.margin_bottom, extent: self.margin_bottom }
+    }
+}
 
 /// The caller-scope reference frame an anchored object resolves against: the
-/// current column's left edge/width, the page box, the effective top margin,
-/// the paragraph's y within the content box, and the content height. All
-/// fields are page-space px, already computed by the caller (the resolver does
-/// no margin/column lookups itself).
+/// page box, the current column, and where the anchor's paragraph has reached.
+/// All fields are page-space px, already computed by the caller (the resolver
+/// does no margin or column lookups of its own).
 pub(crate) struct FrameCtx {
+    /// The page the anchor sits on, or `None` for a float inside a table
+    /// cell, which is laid out in cell-local coordinates and so has no page
+    /// or page margins beneath it (see `h_span`).
+    pub page: Option<PageFrame>,
     pub col_x_offset: f64,
     pub col_width: f64,
-    pub page_w: f64,
-    pub page_height: f64,
+    /// The top of the body band on this page — below the header when the
+    /// header outgrows its margin. The `margin`, `paragraph` and `line` bases
+    /// measure from it; the four margin STRIPS do not (see `v_span`).
     pub eff_margin_top: f64,
     pub y_in_page: f64,
     pub content_height: f64,
 }
 
+impl FrameCtx {
+    /// The horizontal reference box for each `ST_RelFromH` base (§20.4.3.4).
+    fn h_span(&self, h_rel: AnchorHRelFrom) -> AnchorSpan {
+        let column = AnchorSpan { start: self.col_x_offset, extent: self.col_width };
+        // Declared simplification, for a float in a table cell: the cell's
+        // coordinates are its own, with no page margins to measure from, so
+        // every page-relative base resolves to the cell's content box and
+        // `page` to that box from the cell's origin. The common in-cell
+        // anchor is column- or paragraph-relative with an offset, which is
+        // unaffected. Resolving these against the real page would need the
+        // page threaded into the in-cell float path, which is its own piece
+        // of work.
+        let Some(p) = self.page.as_ref() else {
+            return match h_rel {
+                AnchorHRelFrom::Page => AnchorSpan { start: 0.0, extent: self.col_width },
+                _ => column,
+            };
+        };
+        match h_rel {
+            AnchorHRelFrom::Page => AnchorSpan { start: 0.0, extent: p.width },
+            // "relative to the page margins": the text column box, between
+            // the left and right margins — the whole of it, not the one column
+            // the anchor happens to sit in.
+            AnchorHRelFrom::Margin => AnchorSpan {
+                start: p.margin_left,
+                extent: p.width - p.margin_left - p.margin_right,
+            },
+            AnchorHRelFrom::LeftMargin => p.left_margin_span(),
+            AnchorHRelFrom::RightMargin => p.right_margin_span(),
+            // "the left margin on odd pages, right on even pages" (§20.4.3.4),
+            // stated there with no reference to `w:mirrorMargins`.
+            AnchorHRelFrom::InsideMargin => {
+                if p.odd_page { p.left_margin_span() } else { p.right_margin_span() }
+            }
+            AnchorHRelFrom::OutsideMargin => {
+                if p.odd_page { p.right_margin_span() } else { p.left_margin_span() }
+            }
+            AnchorHRelFrom::Column => column,
+            // DEVIATION, declared: `character` positions relative to the
+            // anchor's place within its run content, which this layer is not
+            // given. It reads as the column, so an offset lands the object at
+            // the column's left edge plus the offset instead of at the
+            // anchor character's x.
+            AnchorHRelFrom::Character => column,
+        }
+    }
+
+    /// The vertical reference box for each `ST_RelFromV` base (§20.4.3.5).
+    fn v_span(&self, v_rel: AnchorVRelFrom) -> AnchorSpan {
+        let paragraph = AnchorSpan {
+            start: self.eff_margin_top + self.y_in_page,
+            extent: self.content_height,
+        };
+        // No page in a table cell, so every base that names one of its margins
+        // reads as the cell's content box — see `h_span` for why.
+        let Some(p) = self.page.as_ref() else {
+            return match v_rel {
+                AnchorVRelFrom::Page => AnchorSpan { start: 0.0, extent: self.col_width },
+                AnchorVRelFrom::Paragraph | AnchorVRelFrom::Line => paragraph,
+                _ => AnchorSpan { start: self.eff_margin_top, extent: self.content_height },
+            };
+        };
+        match v_rel {
+            AnchorVRelFrom::Page => AnchorSpan { start: 0.0, extent: p.height },
+            // "relative to the page margins": the body band, which is where
+            // the text starts rather than where `w:pgMar/@w:top` is. A header
+            // taller than its margin pushes the body down, and MEASURED IN
+            // WORD this base follows it — the one page base that does.
+            //
+            // Word, letter page, `w:pgMar` top 1440 bottom 1152 and a header
+            // ~244 pt tall, which puts the body top at ~280 pt and the pgMar
+            // top at 72: a float on this base at offset 0 overlapped the text
+            // where one at `page` offset 80 did not, excluding 72, and a
+            // bisection put the base's start in 270..320 pt. Its extent came
+            // out ~454 pt, which is the body height 792 − 280 − 57.6, not the
+            // 662.4 between the two pgMar lines.
+            //
+            // So it is the two `effective_margin_*` lines, not the two raw
+            // ones, which is also what this resolved to before every base got
+            // its own box. The `w:pgMar` reading is reachable from the same
+            // page frame if a later measurement overturns this one.
+            AnchorVRelFrom::Margin => AnchorSpan {
+                start: self.eff_margin_top,
+                extent: self.content_height,
+            },
+            AnchorVRelFrom::TopMargin => p.top_margin_span(),
+            AnchorVRelFrom::BottomMargin => p.bottom_margin_span(),
+            // §20.4.3.5 gives the vertical inside/outside pair no parity rule
+            // where §20.4.3.4 gives the horizontal one; see `v_align_edge` for
+            // the reading taken, of which this is the other half.
+            AnchorVRelFrom::InsideMargin => {
+                if p.odd_page { p.top_margin_span() } else { p.bottom_margin_span() }
+            }
+            AnchorVRelFrom::OutsideMargin => {
+                if p.odd_page { p.bottom_margin_span() } else { p.top_margin_span() }
+            }
+            // DEVIATION, declared: `line` is resolved as `paragraph`. The line
+            // holding the anchor character is not known to this layer, so the
+            // object measures from the top of its anchor paragraph instead of
+            // from that line's top. The extent is the page's body height,
+            // which bounds an aligned object rather than the paragraph's own
+            // height.
+            AnchorVRelFrom::Paragraph | AnchorVRelFrom::Line => paragraph,
+        }
+    }
+}
+
 /// Resolve an anchored object's top-left to absolute page px from its H/V
-/// relative-from + position children and the surrounding frame. Reproduces the
-/// inline base/extent selection the three page-assembly sites performed before
-/// delegating to [`resolve_anchor_xy`].
+/// relative-from + position children and the surrounding frame.
 pub(crate) fn resolve_anchor_position(
     pos_h: &AnchorPos,
     pos_v: &AnchorPos,
@@ -46,22 +220,8 @@ pub(crate) fn resolve_anchor_position(
     h: f64,
     ctx: &FrameCtx,
 ) -> (f64, f64) {
-    let h_base = match h_rel {
-        AnchorHRelFrom::Page => 0.0,
-        _ => ctx.col_x_offset,
-    };
-    let h_extent = match h_rel {
-        AnchorHRelFrom::Page => ctx.page_w,
-        _ => ctx.col_width,
-    };
-    let v_base = match v_rel {
-        AnchorVRelFrom::Page => 0.0,
-        AnchorVRelFrom::Margin => ctx.eff_margin_top,
-        AnchorVRelFrom::Paragraph | AnchorVRelFrom::Line => ctx.eff_margin_top + ctx.y_in_page,
-    };
-    let v_extent = match v_rel {
-        AnchorVRelFrom::Page => ctx.page_height,
-        _ => ctx.content_height,
-    };
-    resolve_anchor_xy(pos_h, pos_v, w, h, h_base, h_extent, v_base, v_extent)
+    // A cell float has no page, so no parity either: `inside`/`outside` read
+    // there as they do on an odd page.
+    let odd_page = ctx.page.as_ref().is_none_or(|p| p.odd_page);
+    resolve_anchor_xy(pos_h, pos_v, w, h, ctx.h_span(h_rel), ctx.v_span(v_rel), odd_page)
 }

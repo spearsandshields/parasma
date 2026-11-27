@@ -2449,6 +2449,12 @@ fn tbox(h_rel: &str, h_off: i64, v_rel: &str, v_off: i64, cx: i64, cy: i64, wrap
 
 // Wrap a body (which supplies its OWN sectPr) in a full wps-namespaced docx.
 fn wps_docx(body: &str) -> Vec<u8> {
+    wps_docx_hdr(body, None)
+}
+
+/// `wps_docx` with an optional default header part, which the body's `sectPr`
+/// references as `rId2`.
+fn wps_docx_hdr(body: &str, header: Option<&str>) -> Vec<u8> {
     let styles = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr>
@@ -2460,17 +2466,27 @@ fn wps_docx(body: &str) -> Vec<u8> {
   xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
   xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
   xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body>{body}</w:body></w:document>"#);
-    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#;
+    // A header part only when one was asked for, so the no-header docx bytes
+    // (and every oracle hash taken over them) stay exactly as they were.
+    let hdr_type = header.map_or("", |_|
+        r#"<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>"#);
+    let content_types = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>{hdr_type}</Types>"#);
     let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
-    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
-    build_docx(&[
-        ("[Content_Types].xml", content_types.as_bytes().to_vec()),
+    let hdr_rel = header.map_or("", |_|
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>"#);
+    let doc_rels = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>{hdr_rel}</Relationships>"#);
+    let mut parts: Vec<(&str, Vec<u8>)> = vec![
+        ("[Content_Types].xml", content_types.into_bytes()),
         ("_rels/.rels", root_rels.as_bytes().to_vec()),
         ("word/document.xml", document.into_bytes()),
-        ("word/_rels/document.xml.rels", doc_rels.as_bytes().to_vec()),
+        ("word/_rels/document.xml.rels", doc_rels.into_bytes()),
         ("word/styles.xml", styles.into_bytes()),
-    ])
+    ];
+    if let Some(h) = header {
+        parts.push(("word/header1.xml", h.as_bytes().to_vec()));
+    }
+    build_docx(&parts)
 }
 
 const SECT_1COL: &str = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="1"/></w:sectPr>"#;
@@ -13154,5 +13170,336 @@ fn an_upright_text_box_records_what_it_did_before() {
             assert_eq!(page_cmds(&same), cmds, "anchored {anchored}, xfrm {xfrm:?}, bodyPr {body:?}");
             assert_eq!(geometry_dump(&layout(picture_docx(&same))), geometry_dump(&layout(picture_docx(&plain))), "anchored {anchored}, {xfrm:?}");
         }
+    }
+}
+
+// ─── Floating-object position bases (§20.4.3.4 ST_RelFromH, §20.4.3.5 ST_RelFromV) ───
+//
+// Every base measures from its own box, and the page's margins are ASYMMETRIC
+// in these fixtures so each edge is a distinct number. `SECT_BASES` gives, in
+// px at 96 dpi:
+//
+//   page            816 × 1056       (12240 × 15840 twips)
+//   left margin       0 ..  48       (720 twips)
+//   right margin    624 .. 816       (2880 twips)
+//   top margin        0 ..  96       (1440 twips)
+//   bottom margin   979.2 .. 1056    (1152 twips)
+//   margin box (H)   48 .. 624   (extent 576)
+//   margin box (V)   96 .. 979.2 (extent 883.2)
+//
+// The probe box is 0.5in square, so an object aligned to a span's far edge
+// sits at `start + extent - 48`.
+
+const SECT_BASES: &str = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="2880" w:bottom="1152" w:left="720" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="1"/></w:sectPr>"#;
+/// `SECT_BASES` in two equal columns: content 576 px, gutter 48 px, so the
+/// columns are 264 px wide at x = 48 and x = 360.
+const SECT_BASES_2COL: &str = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="2880" w:bottom="1152" w:left="720" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="2" w:space="720"/></w:sectPr>"#;
+
+const PROBE_EMU: i64 = 457_200; // the probe box: 0.5in square, so 48 px
+
+/// An anchored, non-wrapping text box labelled with `label`, positioned by the
+/// raw `positionH`/`positionV` children given (a `<wp:posOffset>` or a
+/// `<wp:align>`). `wrapNone` so several probes can share a paragraph without
+/// excluding each other's text or moving one another.
+fn probe_box(label: &str, h_rel: &str, h_pos: &str, v_rel: &str, v_pos: &str) -> String {
+    format!(
+        r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+  <wp:simplePos x="0" y="0"/>
+  <wp:positionH relativeFrom="{h_rel}">{h_pos}</wp:positionH>
+  <wp:positionV relativeFrom="{v_rel}">{v_pos}</wp:positionV>
+  <wp:extent cx="{PROBE_EMU}" cy="{PROBE_EMU}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>
+  <wp:wrapNone/>
+  <wp:docPr id="1" name="{label}"/>
+  <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+    <wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{PROBE_EMU}" cy="{PROBE_EMU}"/></a:xfrm>
+      <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>
+      <wps:txbx><w:txbxContent><w:p><w:r><w:t xml:space="preserve">{label}</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+      <wps:bodyPr/></wps:wsp>
+  </a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
+    )
+}
+
+fn offset_emu(emu: i64) -> String { format!("<wp:posOffset>{emu}</wp:posOffset>") }
+fn align_to(edge: &str) -> String { format!("<wp:align>{edge}</wp:align>") }
+
+/// Every probe box on `page`, keyed by the label inside it, as `(x, y)` page px.
+fn probe_positions(page: &PageLayout) -> std::collections::HashMap<String, (f64, f64)> {
+    page.positioned_text_boxes
+        .iter()
+        .map(|tb| {
+            let label: String = tb
+                .lines
+                .iter()
+                .flat_map(|l| &l.segments)
+                .flat_map(|s| &s.items)
+                .map(|i| i.text.as_str())
+                .collect();
+            (label.trim().to_owned(), (tb.x, tb.y))
+        })
+        .collect()
+}
+
+/// `(label, x, y)` for the probes on each page of a one-paragraph-per-page doc.
+fn probe_pages(docx: Vec<u8>) -> Vec<std::collections::HashMap<String, (f64, f64)>> {
+    let viewer = layout(docx);
+    let pages = viewer.pages.borrow();
+    pages.iter().map(probe_positions).collect()
+}
+
+fn near(got: f64, want: f64, what: &str) {
+    assert!(
+        (got - want).abs() < 0.05,
+        "{what}: got {got:.2}, want {want:.2}"
+    );
+}
+
+/// The six horizontal bases of §20.4.3.4 each measure from their own box. Each
+/// is probed twice — once at offset 0 (which pins the box's START) and once
+/// aligned right (which pins its far edge, and so its EXTENT) — because
+/// several of the boxes share a start: `page` and `leftMargin` both begin at
+/// the page's left edge and differ only in how far they run.
+#[test]
+fn horizontal_bases_measure_from_their_own_box() {
+    const BASES: [&str; 6] = ["page", "margin", "leftMargin", "rightMargin", "insideMargin", "outsideMargin"];
+    let mut body = String::new();
+    let mut probes = String::new();
+    for b in BASES {
+        probes.push_str(&probe_box(&format!("{b}-start"), b, &offset_emu(0), "paragraph", &offset_emu(0)));
+        probes.push_str(&probe_box(&format!("{b}-far"), b, &align_to("right"), "paragraph", &offset_emu(0)));
+    }
+    body.push_str(&format!("<w:p>{probes}{}</w:p>", r("", &filler(0, 2))));
+    body.push_str(SECT_BASES);
+    let pages = probe_pages(wps_docx(&body));
+    let at = &pages[0];
+    assert_eq!(at.len(), 12, "every probe is drawn: {:?}", at.keys());
+
+    // (start, far edge) — the pair identifies each base uniquely.
+    for (base, start, far) in [
+        ("page", 0.0, 768.0),         // the sheet: 0 .. 816
+        ("margin", 48.0, 576.0),      // between the margins: 48 .. 624
+        ("leftMargin", 0.0, 0.0),     // the left strip: 0 .. 48, too narrow for the box
+        ("rightMargin", 624.0, 768.0),// the right strip: 624 .. 816
+        // Page 1 displays an odd number, so inside is the left margin and
+        // outside the right one (§20.4.3.4).
+        ("insideMargin", 0.0, 0.0),
+        ("outsideMargin", 624.0, 768.0),
+    ] {
+        near(at[&format!("{base}-start")].0, start, &format!("{base} offset 0 → x"));
+        near(at[&format!("{base}-far")].0, far, &format!("{base} align right → x"));
+    }
+}
+
+/// The six vertical bases of §20.4.3.5, probed the same way: offset 0 for the
+/// start, `bottom` alignment for the far edge.
+#[test]
+fn vertical_bases_measure_from_their_own_box() {
+    const BASES: [&str; 6] = ["page", "margin", "topMargin", "bottomMargin", "insideMargin", "outsideMargin"];
+    let mut probes = String::new();
+    for b in BASES {
+        probes.push_str(&probe_box(&format!("{b}-start"), "column", &offset_emu(0), b, &offset_emu(0)));
+        probes.push_str(&probe_box(&format!("{b}-far"), "column", &offset_emu(0), b, &align_to("bottom")));
+    }
+    let body = format!("<w:p>{probes}{}</w:p>{SECT_BASES}", r("", &filler(0, 2)));
+    let pages = probe_pages(wps_docx(&body));
+    let at = &pages[0];
+    assert_eq!(at.len(), 12, "every probe is drawn: {:?}", at.keys());
+
+    for (base, start, far) in [
+        ("page", 0.0, 1008.0),           // the sheet: 0 .. 1056
+        ("margin", 96.0, 931.2),         // between the margins: 96 .. 979.2
+        ("topMargin", 0.0, 48.0),        // the top strip: 0 .. 96
+        ("bottomMargin", 979.2, 1008.0), // the bottom strip: 979.2 .. 1056
+        // Odd page: inside is the top strip, outside the bottom one.
+        ("insideMargin", 0.0, 48.0),
+        ("outsideMargin", 979.2, 1008.0),
+    ] {
+        near(at[&format!("{base}-start")].1, start, &format!("{base} offset 0 → y"));
+        near(at[&format!("{base}-far")].1, far, &format!("{base} align bottom → y"));
+    }
+}
+
+/// `insideMargin`/`outsideMargin` and the `inside`/`outside` alignments name
+/// the binding edge of a spread, so they swap on an even-numbered page while
+/// `leftMargin`, `rightMargin` and a plain offset stay put (§20.4.3.4).
+#[test]
+fn inside_and_outside_swap_on_an_even_page() {
+    let probes = |page: &str| {
+        let mut s = String::new();
+        // The parity-sensitive bases, at offset 0.
+        s.push_str(&probe_box(&format!("in-{page}"), "insideMargin", &offset_emu(0), "paragraph", &offset_emu(0)));
+        s.push_str(&probe_box(&format!("out-{page}"), "outsideMargin", &offset_emu(0), "paragraph", &offset_emu(0)));
+        // The same, vertically.
+        s.push_str(&probe_box(&format!("vin-{page}"), "column", &offset_emu(0), "insideMargin", &offset_emu(0)));
+        s.push_str(&probe_box(&format!("vout-{page}"), "column", &offset_emu(0), "outsideMargin", &offset_emu(0)));
+        // The parity-blind controls.
+        s.push_str(&probe_box(&format!("left-{page}"), "leftMargin", &offset_emu(0), "paragraph", &offset_emu(0)));
+        s.push_str(&probe_box(&format!("align-in-{page}"), "margin", &align_to("inside"), "paragraph", &offset_emu(0)));
+        s.push_str(&probe_box(&format!("align-out-{page}"), "margin", &align_to("outside"), "paragraph", &offset_emu(0)));
+        s
+    };
+    let body = format!(
+        "<w:p>{}{}</w:p><w:p><w:r><w:br w:type=\"page\"/></w:r></w:p><w:p>{}{}</w:p>{SECT_BASES}",
+        probes("odd"), r("", &filler(0, 2)),
+        probes("even"), r("", &filler(1, 2)),
+    );
+    let pages = probe_pages(wps_docx(&body));
+    assert!(pages.len() >= 2, "the page break must make a second page, got {}", pages.len());
+    let (odd, even) = (&pages[0], &pages[1]);
+
+    // Page 1: inside = the left margin, outside = the right one.
+    near(odd["in-odd"].0, 0.0, "insideMargin on page 1 → the left strip");
+    near(odd["out-odd"].0, 624.0, "outsideMargin on page 1 → the right strip");
+    near(odd["vin-odd"].1, 0.0, "V insideMargin on page 1 → the top strip");
+    near(odd["vout-odd"].1, 979.2, "V outsideMargin on page 1 → the bottom strip");
+    // Page 2: the pair has swapped.
+    near(even["in-even"].0, 624.0, "insideMargin on page 2 → the right strip");
+    near(even["out-even"].0, 0.0, "outsideMargin on page 2 → the left strip");
+    near(even["vin-even"].1, 979.2, "V insideMargin on page 2 → the bottom strip");
+    near(even["vout-even"].1, 0.0, "V outsideMargin on page 2 → the top strip");
+
+    // A named edge does not mirror: leftMargin is the left margin on both.
+    near(odd["left-odd"].0, 0.0, "leftMargin on page 1");
+    near(even["left-even"].0, 0.0, "leftMargin on page 2");
+
+    // The ALIGNMENT mirrors the same way, within the margin box 48 .. 624.
+    near(odd["align-in-odd"].0, 48.0, "align inside on page 1 → the box's left edge");
+    near(odd["align-out-odd"].0, 576.0, "align outside on page 1 → its right edge");
+    near(even["align-in-even"].0, 576.0, "align inside on page 2 → its right edge");
+    near(even["align-out-even"].0, 48.0, "align outside on page 2 → its left edge");
+}
+
+/// In a two-column section `margin` is the whole box between the page's
+/// margins — not the column the anchor happens to sit in, which is what
+/// `column` is for (§20.4.3.4). The two are indistinguishable in a
+/// single-column section, where the column IS the margin box.
+#[test]
+fn the_margin_base_spans_both_columns() {
+    let probes = format!(
+        "{}{}{}",
+        probe_box("margin-far", "margin", &align_to("right"), "paragraph", &offset_emu(0)),
+        probe_box("column-far", "column", &align_to("right"), "paragraph", &offset_emu(0)),
+        probe_box("margin-start", "margin", &offset_emu(0), "paragraph", &offset_emu(0)),
+    );
+    let body = format!("<w:p>{probes}{}</w:p>{SECT_BASES_2COL}", r("", &filler(0, 2)));
+    let at = &probe_pages(wps_docx(&body))[0];
+    // The anchor is in column 0 (x 48, width 264).
+    near(at["column-far"].0, 264.0, "column align right → the first column's right edge");
+    near(at["margin-far"].0, 576.0, "margin align right → the page's right margin");
+    near(at["margin-start"].0, 48.0, "margin offset 0 → the page's left margin");
+}
+
+/// A header taller than the top margin pushes the body text down, and the
+/// `margin` base FOLLOWS it: measured in Word, a float on that base at offset
+/// 0 lands at the top of the pushed-down body, not on the `w:pgMar/@w:top`
+/// line. It is the one base named after a page margin that is not a margin
+/// line of the page, so it is pinned here by the contrast that measured it —
+/// the same probes with and without a tall header, where only `margin` moves.
+#[test]
+fn the_vertical_margin_base_follows_a_tall_header() {
+    let header = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr {W_NS}>{}{}{}</w:hdr>"#,
+        p(r#"<w:spacing w:after="0"/>"#, &r(r#"<w:sz w:val="80"/>"#, "Tall header line one")),
+        p(r#"<w:spacing w:after="0"/>"#, &r(r#"<w:sz w:val="80"/>"#, "Tall header line two")),
+        p(r#"<w:spacing w:after="0"/>"#, &r(r#"<w:sz w:val="80"/>"#, "Tall header line three")),
+    );
+    let probes = format!(
+        "{}{}{}",
+        probe_box("at-margin", "column", &offset_emu(0), "margin", &offset_emu(0)),
+        // The margin STRIPS are page lines and stay put whatever the header
+        // holds — only `margin` moves. Both ends of the band are checked.
+        probe_box("at-top-strip", "column", &offset_emu(0), "topMargin", &offset_emu(0)),
+        probe_box("at-bottom-strip", "column", &offset_emu(0), "bottomMargin", &offset_emu(0)),
+    );
+    let doc = |hdr: Option<&str>| {
+        let sect = match hdr {
+            Some(_) => SECT_BASES.replace(
+                "<w:cols",
+                r#"<w:headerReference r:id="rId2" w:type="default"/><w:cols"#,
+            ),
+            None => SECT_BASES.to_owned(),
+        };
+        let body = format!("<w:p>{probes}{}</w:p>{sect}", r("", &filler(0, 2)));
+        probe_pages(wps_docx_hdr(&body, hdr)).remove(0)
+    };
+    let plain = doc(None);
+    let pushed = doc(Some(&header));
+
+    // With no header the body band starts on the pgMar line, so the base is
+    // the 96 px top margin and the two readings agree.
+    near(plain["at-margin"].1, 96.0, "no header: the margin base is the top margin line");
+    // A header taller than its 48 px gap moves the band, and the base with it.
+    assert!(
+        pushed["at-margin"].1 > 96.0 + 1.0,
+        "a tall header must move the margin base off the 96 px pgMar line, but it is \
+         at y{:.2} — either the base stopped following the body, or this fixture's \
+         header no longer outgrows its margin and tests nothing",
+        pushed["at-margin"].1
+    );
+    // The strips do not move: they are lines of the page, not of the body.
+    for strip in ["at-top-strip", "at-bottom-strip"] {
+        near(pushed[strip].1, plain[strip].1, &format!("{strip} is unmoved by the header"));
+    }
+    near(pushed["at-top-strip"].1, 0.0, "the top strip starts at the page edge");
+    near(pushed["at-bottom-strip"].1, 979.2, "the bottom strip starts at the bottom margin");
+}
+
+/// The page-fixpoint layout's tier rule, through the behaviour it buys: a
+/// wrapping float whose vertical base is a margin of the PAGE has a y that
+/// does not depend on the text cursor, so text laid out BEFORE the engine
+/// reached its anchor must still be kept out of its band. A float filed in the
+/// cursor-dependent tier instead would be laid over that earlier text.
+///
+/// Every base's offset is chosen to put the band in the SAME place, y 240 to
+/// 432, so one float position tests five bases and the band is pinned as well
+/// as the exclusion.
+#[test]
+fn a_float_on_any_page_margin_base_excludes_text_above_its_anchor() {
+    const BOX: i64 = 1_828_800; // 2in square: a band with a usable strip beside it
+    const BAND_TOP: f64 = 240.0;
+    for (base, off) in [
+        ("margin", 1_371_600_i64),     // 144 px below the top margin at 96
+        ("topMargin", 2_286_000),      // 240 px below the page top
+        ("bottomMargin", -7_040_880),  // 739.2 px above the bottom margin at 979.2
+        ("insideMargin", 2_286_000),   // page 1 is odd: the top strip
+        ("outsideMargin", -7_040_880), // page 1 is odd: the bottom strip
+    ] {
+        // The probe wraps for this test, and is 2in rather than 0.5in.
+        let tb = probe_box(base, "column", &offset_emu(0), base, &offset_emu(off))
+            .replace("<wp:wrapNone/>", r#"<wp:wrapSquare wrapText="right"/>"#)
+            .replace(&format!(r#"cx="{PROBE_EMU}" cy="{PROBE_EMU}""#), &format!(r#"cx="{BOX}" cy="{BOX}""#))
+            .replace(&format!(r#"<a:ext cx="{PROBE_EMU}" cy="{PROBE_EMU}"/>"#), &format!(r#"<a:ext cx="{BOX}" cy="{BOX}"/>"#));
+        // Two paragraphs are laid BEFORE the anchor paragraph, and the anchor
+        // paragraph is long enough to carry text past the band's bottom.
+        let body = format!(
+            "{}{}<w:p>{tb}{}</w:p>{SECT_BASES}",
+            p("", &r("", &filler(0, 4))),
+            p("", &r("", &filler(1, 4))),
+            r("", &filler(2, 14)),
+        );
+        let viewer = layout(wps_docx(&body));
+        let pages = viewer.pages.borrow();
+        let page = &pages[0];
+        assert_eq!(page.positioned_text_boxes.len(), 1, "{base}: the float is drawn once");
+        let f = &page.positioned_text_boxes[0];
+        near(f.y, BAND_TOP, &format!("{base}: the float's top"));
+        let (band_bottom, band_right) = (f.y + f.height_px, f.x + f.width_px);
+        let mut in_band = 0;
+        for el in &page.elements {
+            if let PageElement::Line(l) = el {
+                if l.baseline_y > f.y && l.baseline_y < band_bottom {
+                    in_band += 1;
+                    let first_x = l.segments.first().map(|s| s.x_start).unwrap_or(l.content_left);
+                    assert!(
+                        first_x >= band_right - 0.5,
+                        "{base}: a line at y{:.2} inside the float's band [{:.2}, {band_bottom:.2}] \
+                         starts at x{first_x:.2}, left of the float's right edge x{band_right:.2} — \
+                         text laid before the anchor is under the float (§20.4.2.17)",
+                        l.baseline_y, f.y
+                    );
+                }
+            }
+        }
+        assert!(in_band >= 2, "{base}: expected at least 2 lines in the band, got {in_band}");
     }
 }

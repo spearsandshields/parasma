@@ -52,6 +52,14 @@ pub(crate) enum HdrFtrSlot {
 }
 
 impl LaidOutHdrFtr {
+    /// The number a page of this section DISPLAYS (§17.6.12): the section's
+    /// base plus the page's index within it. Every rule keyed to the page's
+    /// number rather than to its position reads it here — the even/odd header
+    /// slot below, the number painted on the page, and the page parity that
+    /// an `inside`/`outside` anchored object mirrors on (§20.4.3.4).
+    pub(crate) fn page_number(&self, section_page_idx: usize) -> i64 {
+        self.page_base + section_page_idx as i64
+    }
     /// The slot for a page of the section: the first page under titlePg, an
     /// even-NUMBERED page under evenAndOddHeaders (the displayed number
     /// decides, as in Word, not the page's position in the section), else
@@ -60,7 +68,7 @@ impl LaidOutHdrFtr {
     pub(crate) fn slot_for_page(&self, section_page_idx: usize) -> HdrFtrSlot {
         if section_page_idx == 0 && self.title_pg {
             HdrFtrSlot::First
-        } else if self.even_odd && (self.page_base + section_page_idx as i64).rem_euclid(2) == 0 {
+        } else if self.even_odd && self.page_number(section_page_idx).rem_euclid(2) == 0 {
             HdrFtrSlot::Even
         } else {
             HdrFtrSlot::Default

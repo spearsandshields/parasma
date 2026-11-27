@@ -123,7 +123,7 @@ use wml::float::{
     build_active_float, clear_below_floats, min_float_top, pack_lines_around_floats,
     ActiveFloat, AnchorVRelFrom, WRAP_EPS,
 };
-use wml::float_resolve::{resolve_anchor_position, FrameCtx};
+use wml::float_resolve::{resolve_anchor_position, FrameCtx, PageFrame};
 use wml::content_walk::{all_paragraphs, flatten_blocks, FlatBlock};
 use wml::hdr_ftr::{layout_section_hdr_ftr, position_hdr_ftr_lines, LaidOutHdrFtr};
 use wml::linebreak::{
@@ -1033,16 +1033,14 @@ fn seal_page(scope: &FloatScope,
         .chain(scope.page_floats.iter().zip(scope.page_ids.iter()))
     {
         // (1) cursor-independent? recover v_rel via the anchor block cache.
-        let independent = matches!(
-            match block_caches.get(id.block_idx) {
-                Some(BlockCache::Paragraph(c)) => match id.kind {
-                    AnchorKind::Image => c.anchored_images.get(id.within_idx).map(|a| a.v_relative_from),
-                    AnchorKind::TextBox => c.anchored_text_boxes.get(id.within_idx).map(|t| t.v_relative_from),
-                },
-                _ => None,
+        let independent = match block_caches.get(id.block_idx) {
+            Some(BlockCache::Paragraph(c)) => match id.kind {
+                AnchorKind::Image => c.anchored_images.get(id.within_idx).map(|a| a.v_relative_from),
+                AnchorKind::TextBox => c.anchored_text_boxes.get(id.within_idx).map(|t| t.v_relative_from),
             },
-            Some(AnchorVRelFrom::Page | AnchorVRelFrom::Margin)
-        );
+            _ => None,
+        }
+        .is_some_and(AnchorVRelFrom::is_page_fixed);
         if !independent { continue; }
         // (2) anchor block present on this page?
         match scope.block_tops.iter().rev()
@@ -3311,7 +3309,7 @@ impl Viewer {
                     current.footer_rows = rows;
                 }
                 current.page_number = *global_page_idx + 1;
-                current.number = laid_out_hf.page_base + *section_page_idx as i64;
+                current.number = laid_out_hf.page_number(*section_page_idx);
                 current.number_style = section.page_numbering.style;
                 current.hdr_ftr_slot = laid_out_hf.slot_for_page(*section_page_idx);
                 resolve_page_auto_colours(current, page_color);
@@ -3348,16 +3346,15 @@ impl Viewer {
             let mut last_page_start_block: usize = 0;
 
             // Fast-path gate for floats above their anchor: does ANY paragraph anchor a WRAPPING float
-            // that is page/margin-relative-V (cursor-independent Y)? Only then can
+            // whose V base is a margin of the page (cursor-independent Y)? Only then can
             // a float's top sit above text already laid earlier on its page. When
             // false (float-free docs AND the common paragraph/line-relative case),
             // none of the bounded inset-reflow bookkeeping below runs — the block
             // loop stays byte-identical. Computed once, O(n).
             let doc_has_page_margin_wrap_float = block_caches.iter().any(|b| {
                 if let BlockCache::Paragraph(c) = b {
-                    let pm = |vr: AnchorVRelFrom| matches!(vr, AnchorVRelFrom::Page | AnchorVRelFrom::Margin);
-                    c.anchored_images.iter().any(|a| !matches!(a.wrap.mode, WrapMode::None) && pm(a.v_relative_from))
-                        || c.anchored_text_boxes.iter().any(|t| !matches!(t.wrap.mode, WrapMode::None) && pm(t.v_relative_from))
+                    c.anchored_images.iter().any(|a| !matches!(a.wrap.mode, WrapMode::None) && a.v_relative_from.is_page_fixed())
+                        || c.anchored_text_boxes.iter().any(|t| !matches!(t.wrap.mode, WrapMode::None) && t.v_relative_from.is_page_fixed())
                 } else { false }
             });
 
@@ -3365,13 +3362,12 @@ impl Viewer {
             // (2·f_P + 1). f_P is over-approximated per SECTION here — cheap and
             // sound (the monotone lattice is the real termination proof; the hard
             // cap only guards against a design bug, aborting to the inert
-            // single-pass result). Counts cursor-independent (Page|Margin,
-            // non-wrapNone) anchors — the exact fixpoint trigger class.
+            // single-pass result). Counts cursor-independent (page-fixed V
+            // base, non-wrapNone) anchors — the exact fixpoint trigger class.
             let sec_cursor_indep_float_count = block_caches.iter().map(|b| {
                 if let BlockCache::Paragraph(c) = b {
-                    let pm = |vr: AnchorVRelFrom| matches!(vr, AnchorVRelFrom::Page | AnchorVRelFrom::Margin);
-                    c.anchored_images.iter().filter(|a| !matches!(a.wrap.mode, WrapMode::None) && pm(a.v_relative_from)).count()
-                        + c.anchored_text_boxes.iter().filter(|t| !matches!(t.wrap.mode, WrapMode::None) && pm(t.v_relative_from)).count()
+                    c.anchored_images.iter().filter(|a| !matches!(a.wrap.mode, WrapMode::None) && a.v_relative_from.is_page_fixed()).count()
+                        + c.anchored_text_boxes.iter().filter(|t| !matches!(t.wrap.mode, WrapMode::None) && t.v_relative_from.is_page_fixed()).count()
                 } else { 0 }
             }).sum::<usize>();
             let hard_cap: u32 = (2 * sec_cursor_indep_float_count + 1) as u32;
@@ -4523,14 +4519,15 @@ impl Viewer {
                         let floats_before = scope.column_floats.len();
                         {
                             let eff_margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                            let page_frame = Some(PageFrame::of(geo, laid_out_hf.page_number(section_page_idx)));
                             for (img_idx, ai) in cache.anchored_images.iter().enumerate() {
                                 if matches!(ai.wrap.mode, WrapMode::None) { continue; }
                                 let id = FloatId { section_idx: sec_idx, block_idx, kind: AnchorKind::Image, within_idx: img_idx };
-                                // Cursor-independent (Page|Margin-V) floats are the
-                                // fixpoint class: they route to the PAGE tier and
-                                // are frozen. Everything else keeps the column tier.
-                                let independent = matches!(ai.v_relative_from,
-                                    AnchorVRelFrom::Page | AnchorVRelFrom::Margin);
+                                // Cursor-independent floats — those whose V base is a
+                                // margin of the page — are the fixpoint class: they
+                                // route to the PAGE tier and are frozen. Everything
+                                // else keeps the column tier.
+                                let independent = ai.v_relative_from.is_page_fixed();
                                 if independent {
                                     // Demoted carrier — this float was demoted on
                                     // an earlier page; force-register the FROZEN rect
@@ -4550,10 +4547,9 @@ impl Viewer {
                                     if scope.page_ids.contains(&id) { continue; }
                                 }
                                 let fctx = FrameCtx {
+                                    page: page_frame,
                                     col_x_offset: col_ml,
                                     col_width: cur_col.width_px,
-                                    page_w,
-                                    page_height: geo.height_px,
                                     eff_margin_top,
                                     y_in_page,
                                     content_height,
@@ -4628,8 +4624,7 @@ impl Viewer {
                             for (tb_idx, tb) in cache.anchored_text_boxes.iter().enumerate() {
                                 if matches!(tb.wrap.mode, WrapMode::None) { continue; }
                                 let id = FloatId { section_idx: sec_idx, block_idx, kind: AnchorKind::TextBox, within_idx: tb_idx };
-                                let independent = matches!(tb.v_relative_from,
-                                    AnchorVRelFrom::Page | AnchorVRelFrom::Margin);
+                                let independent = tb.v_relative_from.is_page_fixed();
                                 if independent {
                                     // Demoted carrier (see the image loop).
                                     if let Some(fr) = demoted_floats.get(&id) {
@@ -4645,10 +4640,9 @@ impl Viewer {
                                     if scope.page_ids.contains(&id) { continue; }
                                 }
                                 let fctx = FrameCtx {
+                                    page: page_frame,
                                     col_x_offset: col_ml,
                                     col_width: cur_col.width_px,
-                                    page_w,
-                                    page_height: geo.height_px,
                                     eff_margin_top,
                                     y_in_page,
                                     content_height,
@@ -5107,10 +5101,9 @@ impl Viewer {
                             if !matches!(ai.wrap.mode, WrapMode::None) { continue; }
                             let cur_col2 = &geo.columns[col_idx];
                             let fctx = FrameCtx {
+                                page: Some(PageFrame::of(geo, laid_out_hf.page_number(section_page_idx))),
                                 col_x_offset: cur_col2.x_offset_px,
                                 col_width: cur_col2.width_px,
-                                page_w,
-                                page_height: geo.height_px,
                                 eff_margin_top,
                                 y_in_page,
                                 content_height,
@@ -5144,10 +5137,9 @@ impl Viewer {
                             );
                             let cur_col3 = &geo.columns[col_idx];
                             let fctx = FrameCtx {
+                                page: Some(PageFrame::of(geo, laid_out_hf.page_number(section_page_idx))),
                                 col_x_offset: cur_col3.x_offset_px,
                                 col_width: cur_col3.width_px,
-                                page_w,
-                                page_height: geo.height_px,
                                 eff_margin_top,
                                 y_in_page,
                                 content_height,

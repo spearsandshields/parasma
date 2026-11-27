@@ -19,23 +19,136 @@ use crate::wml::paragraph::ResolvedTabStops;
 use crate::{justify_line, Item, LineSegment};
 use ooxml_wml::types::STJc;
 
-/// §20.4.2.13 positionH — horizontal position child: offset or alignment.
+/// The child that positions an anchor on one axis: an absolute offset from
+/// its reference box (§20.4.2.12 posOffset) or an alignment within it
+/// (§20.4.2.1 and §20.4.2.2 align). `wp:positionH` is §20.4.2.10 and `wp:positionV`
+/// §20.4.2.11 — §20.4.2.13 and §20.4.2.14, cited here and on the two
+/// relative-from enums until now, are `simplePos` and `start`.
 #[derive(Clone)]
 pub(crate) enum AnchorPos {
     Offset(f64),
     Align(AnchorAlign),
 }
 
+/// §20.4.3.1 ST_AlignH and §20.4.3.2 ST_AlignV, in one enum: the two simple
+/// types share `center`, `inside` and `outside` and differ only in their edge
+/// pair, so the axis decides which values are meaningful. `inside`/`outside`
+/// name the binding edge of a facing-page spread, so they mirror by page
+/// parity ([`h_align_edge`], [`v_align_edge`]).
 #[derive(Clone, Copy)]
-pub(crate) enum AnchorAlign { Left, Center, Right, Top, Bottom }
+pub(crate) enum AnchorAlign { Left, Center, Right, Inside, Outside, Top, Bottom }
 
-/// §20.4.2.13 relativeFrom (horizontal): page, margin, column, character, etc.
+/// §20.4.2.10 positionH/@relativeFrom, the full `ST_RelFromH` (§20.4.3.4).
+/// Each variant names its own reference box; `FrameCtx::h_span` holds the
+/// mapping.
 #[derive(Clone, Copy)]
-pub(crate) enum AnchorHRelFrom { Page, Margin, Column, Character }
+pub(crate) enum AnchorHRelFrom {
+    Page,
+    Margin,
+    LeftMargin,
+    RightMargin,
+    InsideMargin,
+    OutsideMargin,
+    Column,
+    Character,
+}
 
-/// §20.4.2.14 relativeFrom (vertical): page, margin, paragraph, line, etc.
+/// §20.4.2.11 positionV/@relativeFrom, the full `ST_RelFromV` (§20.4.3.5).
 #[derive(Clone, Copy)]
-pub(crate) enum AnchorVRelFrom { Page, Margin, Paragraph, Line }
+pub(crate) enum AnchorVRelFrom {
+    Page,
+    Margin,
+    TopMargin,
+    BottomMargin,
+    InsideMargin,
+    OutsideMargin,
+    Paragraph,
+    Line,
+}
+
+impl AnchorVRelFrom {
+    /// Whether this base fixes the object's y from the PAGE alone, with no
+    /// reference to where the text cursor has reached — every margin of the
+    /// page is such a fact, only `paragraph` and `line` are not. The
+    /// page-fixpoint layout routes exactly this class to its page tier and
+    /// freezes the resolved band, so a base that belongs here and is left out
+    /// would be laid out as if it followed its anchor paragraph down the page.
+    ///
+    /// The match is exhaustive on purpose: a new base must answer this
+    /// question at the compiler's insistence rather than fall into a
+    /// catch-all.
+    pub(crate) fn is_page_fixed(self) -> bool {
+        match self {
+            Self::Page
+            | Self::Margin
+            | Self::TopMargin
+            | Self::BottomMargin
+            | Self::InsideMargin
+            | Self::OutsideMargin => true,
+            Self::Paragraph | Self::Line => false,
+        }
+    }
+}
+
+/// One axis of a reference box: where it starts in page px and how far it
+/// runs. Every `relativeFrom` base resolves to one of these, and an offset or
+/// an alignment then places the object inside it.
+#[derive(Clone, Copy)]
+pub(crate) struct AnchorSpan {
+    pub(crate) start: f64,
+    pub(crate) extent: f64,
+}
+
+/// Which edge of its reference span an alignment picks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpanEdge {
+    /// The span's low edge: left, or top.
+    Near,
+    Center,
+    /// The span's high edge: right, or bottom.
+    Far,
+}
+
+/// §20.4.3.1 ST_AlignH → an edge of the horizontal span. `inside` is the
+/// binding edge, which is the left one on an odd page and the right one on an
+/// even page; `outside` is its opposite. §20.4.3.4 states that parity rule
+/// outright for the `insideMargin`/`outsideMargin` BASES, and states it
+/// without reference to `w:mirrorMargins`; §20.4.3.1 says only "inside of the
+/// horizontal alignment base" for the ALIGNMENT, so reading the same parity
+/// into it is ours, and it is what makes a margin note sit against the
+/// binding on both leaves of a spread.
+fn h_align_edge(align: AnchorAlign, odd_page: bool) -> SpanEdge {
+    match align {
+        AnchorAlign::Center => SpanEdge::Center,
+        AnchorAlign::Right => SpanEdge::Far,
+        AnchorAlign::Inside => if odd_page { SpanEdge::Near } else { SpanEdge::Far },
+        AnchorAlign::Outside => if odd_page { SpanEdge::Far } else { SpanEdge::Near },
+        // `top` and `bottom` are not ST_AlignH values. A document that writes
+        // one here is outside the schema, and it reads as `left` — which is
+        // what this arm did before the enum covered inside/outside.
+        AnchorAlign::Left | AnchorAlign::Top | AnchorAlign::Bottom => SpanEdge::Near,
+    }
+}
+
+/// §20.4.3.2 ST_AlignV → an edge of the vertical span, `inside` being the top
+/// one on an odd page.
+///
+/// DEVIATION, declared: §20.4.3.2 describes `inside` as "inside of the
+/// horizontal alignment base" and illustrates it with "Inside the top margin",
+/// which says the top edge but leaves the mirroring unstated, and §20.4.3.5
+/// gives the vertical `insideMargin`/`outsideMargin` bases no parity
+/// parenthetical at all where §20.4.3.4 gives the horizontal ones one. We
+/// mirror vertically as well, so the pair means the same thing on both axes.
+fn v_align_edge(align: AnchorAlign, odd_page: bool) -> SpanEdge {
+    match align {
+        AnchorAlign::Center => SpanEdge::Center,
+        AnchorAlign::Bottom => SpanEdge::Far,
+        AnchorAlign::Inside => if odd_page { SpanEdge::Near } else { SpanEdge::Far },
+        AnchorAlign::Outside => if odd_page { SpanEdge::Far } else { SpanEdge::Near },
+        // `left`/`right` are not ST_AlignV values; they read as `top`.
+        AnchorAlign::Top | AnchorAlign::Left | AnchorAlign::Right => SpanEdge::Near,
+    }
+}
 
 // ─── Float exclusion geometry (pure; see polygon-clip unit tests) ───────────
 
@@ -621,29 +734,34 @@ pub(crate) fn pack_lines_around_floats(
     out
 }
 
-/// Resolve an anchored object's top-left to absolute page px, given the
-/// reference bases/extents already computed by the caller. Mirrors the inline
-/// math in page assembly so the exclusion path and the draw path agree.
-// Positional orchestrator args; struct-ification deferred to a dedicated pass.
-#[allow(clippy::too_many_arguments)]
+/// Place an object of size `size` in its reference `span`: an offset measures
+/// from the span's start (§20.4.3.3 ST_PositionOffset), an alignment snaps to
+/// the `edge` that alignment picked.
+fn place_in_span(pos: &AnchorPos, size: f64, span: AnchorSpan, edge: impl Fn(AnchorAlign) -> SpanEdge) -> f64 {
+    match pos {
+        AnchorPos::Offset(off) => span.start + off,
+        AnchorPos::Align(align) => match edge(*align) {
+            SpanEdge::Near => span.start,
+            SpanEdge::Center => span.start + (span.extent - size) / 2.0,
+            SpanEdge::Far => span.start + span.extent - size,
+        },
+    }
+}
+
+/// Resolve an anchored object's top-left to absolute page px from the two
+/// reference spans the caller resolved its bases to. `odd_page` is the parity
+/// of the page's DISPLAYED number, which is what `inside`/`outside` mirror on.
+/// Shared by the exclusion path and the draw path so the two agree.
 pub(crate) fn resolve_anchor_xy(
     pos_h: &AnchorPos, pos_v: &AnchorPos,
     w: f64, h: f64,
-    h_base: f64, h_extent: f64, v_base: f64, v_extent: f64,
+    h_span: AnchorSpan, v_span: AnchorSpan,
+    odd_page: bool,
 ) -> (f64, f64) {
-    let x = match pos_h {
-        AnchorPos::Offset(off) => h_base + off,
-        AnchorPos::Align(AnchorAlign::Center) => h_base + (h_extent - w) / 2.0,
-        AnchorPos::Align(AnchorAlign::Right) => h_base + h_extent - w,
-        _ => h_base,
-    };
-    let y = match pos_v {
-        AnchorPos::Offset(off) => v_base + off,
-        AnchorPos::Align(AnchorAlign::Center) => v_base + (v_extent - h) / 2.0,
-        AnchorPos::Align(AnchorAlign::Bottom) => v_base + v_extent - h,
-        _ => v_base,
-    };
-    (x, y)
+    (
+        place_in_span(pos_h, w, h_span, |a| h_align_edge(a, odd_page)),
+        place_in_span(pos_v, h, v_span, |a| v_align_edge(a, odd_page)),
+    )
 }
 
 /// Build the page-space exclusion for a wrapping float anchored at top-left
@@ -928,21 +1046,78 @@ mod wrap_geometry_tests {
         assert!(full.spans_full_width(0.0, 200.0), "content-spanning float is full-width");
     }
 
+    /// H span start=100 extent=300; V span start=50 extent=200; object 40x30.
+    fn spans() -> (AnchorSpan, AnchorSpan) {
+        (AnchorSpan { start: 100.0, extent: 300.0 }, AnchorSpan { start: 50.0, extent: 200.0 })
+    }
+
     #[test]
     fn resolve_anchor_xy_offset_align_center_right_bottom() {
-        // The position arithmetic both resolver phases extract verbatim into float_resolve.
-        // Object 40x30; H base=100 extent=300; V base=50 extent=200.
+        // The position arithmetic both resolver phases share.
+        let (h, v) = spans();
         let off = resolve_anchor_xy(&AnchorPos::Offset(12.0), &AnchorPos::Offset(8.0),
-            40.0, 30.0, 100.0, 300.0, 50.0, 200.0);
-        assert!(approx(off.0, 112.0) && approx(off.1, 58.0), "offset adds to base: {off:?}");
+            40.0, 30.0, h, v, true);
+        assert!(approx(off.0, 112.0) && approx(off.1, 58.0), "offset adds to the span start: {off:?}");
         let ctr = resolve_anchor_xy(&AnchorPos::Align(AnchorAlign::Center),
-            &AnchorPos::Align(AnchorAlign::Center), 40.0, 30.0, 100.0, 300.0, 50.0, 200.0);
+            &AnchorPos::Align(AnchorAlign::Center), 40.0, 30.0, h, v, true);
         // x = 100 + (300-40)/2 = 230 ; y = 50 + (200-30)/2 = 135
         assert!(approx(ctr.0, 230.0) && approx(ctr.1, 135.0), "centered: {ctr:?}");
         let far = resolve_anchor_xy(&AnchorPos::Align(AnchorAlign::Right),
-            &AnchorPos::Align(AnchorAlign::Bottom), 40.0, 30.0, 100.0, 300.0, 50.0, 200.0);
+            &AnchorPos::Align(AnchorAlign::Bottom), 40.0, 30.0, h, v, true);
         // x = 100 + 300 - 40 = 360 ; y = 50 + 200 - 30 = 220
         assert!(approx(far.0, 360.0) && approx(far.1, 220.0), "right/bottom aligned: {far:?}");
+    }
+
+    /// §20.4.3.1/§20.4.3.2: `inside` takes the span's near edge on an odd page
+    /// and its far edge on an even one, `outside` the opposite — on both axes,
+    /// so one object follows the binding across a spread.
+    #[test]
+    fn inside_and_outside_alignment_swap_edges_by_page_parity() {
+        let (h, v) = spans();
+        let place = |align, odd| resolve_anchor_xy(
+            &AnchorPos::Align(align), &AnchorPos::Align(align), 40.0, 30.0, h, v, odd);
+
+        let inside_odd = place(AnchorAlign::Inside, true);
+        assert!(approx(inside_odd.0, 100.0), "inside, odd page: left edge: {inside_odd:?}");
+        assert!(approx(inside_odd.1, 50.0), "inside, odd page: top edge: {inside_odd:?}");
+
+        let inside_even = place(AnchorAlign::Inside, false);
+        assert!(approx(inside_even.0, 360.0), "inside, even page: right edge: {inside_even:?}");
+        assert!(approx(inside_even.1, 220.0), "inside, even page: bottom edge: {inside_even:?}");
+
+        let outside_odd = place(AnchorAlign::Outside, true);
+        assert!(approx(outside_odd.0, 360.0) && approx(outside_odd.1, 220.0),
+            "outside mirrors inside on the same page: {outside_odd:?}");
+        let outside_even = place(AnchorAlign::Outside, false);
+        assert!(approx(outside_even.0, 100.0) && approx(outside_even.1, 50.0),
+            "outside, even page: {outside_even:?}");
+    }
+
+    /// An offset is measured from the span's start whatever the page's parity:
+    /// only an alignment mirrors.
+    #[test]
+    fn an_offset_does_not_mirror_on_an_even_page() {
+        let (h, v) = spans();
+        let odd = resolve_anchor_xy(&AnchorPos::Offset(12.0), &AnchorPos::Offset(8.0),
+            40.0, 30.0, h, v, true);
+        let even = resolve_anchor_xy(&AnchorPos::Offset(12.0), &AnchorPos::Offset(8.0),
+            40.0, 30.0, h, v, false);
+        assert!(approx(odd.0, even.0) && approx(odd.1, even.1), "{odd:?} vs {even:?}");
+    }
+
+    /// The page-fixpoint layout's tier rule: every base that names a margin of
+    /// the page is cursor-independent, and only `paragraph`/`line` are not. A
+    /// base misfiled here is laid out as if it followed its anchor paragraph
+    /// down the page.
+    #[test]
+    fn every_page_margin_v_base_is_cursor_independent() {
+        for base in [AnchorVRelFrom::Page, AnchorVRelFrom::Margin, AnchorVRelFrom::TopMargin,
+                     AnchorVRelFrom::BottomMargin, AnchorVRelFrom::InsideMargin,
+                     AnchorVRelFrom::OutsideMargin] {
+            assert!(base.is_page_fixed(), "a margin of the page fixes y without the cursor");
+        }
+        assert!(!AnchorVRelFrom::Paragraph.is_page_fixed());
+        assert!(!AnchorVRelFrom::Line.is_page_fixed());
     }
 }
 

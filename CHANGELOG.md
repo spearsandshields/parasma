@@ -90,6 +90,21 @@ are held stable regardless.
   other picture and shape effects — glow, soft edges, reflection, inner
   shadow, the preset shadows, and a shadow a shape takes from the theme
   rather than setting itself — are still not drawn.
+- Documents: a picture, shape or text box positioned against a page margin
+  lands in that margin. Word lets an object be placed relative to the left,
+  right, top or bottom margin, to the inside or outside margin of a facing
+  page, or to the margins as a whole; all of them were being treated as the
+  text column the anchor sat in, so margin icons, side bars and page-number
+  shapes appeared inside the text and a picture meant for the footer band
+  appeared near the top of the page. Each now measures from its own part of
+  the page. An object placed against the inside or outside margin, or
+  aligned inside or outside, swaps sides between a left-hand and a
+  right-hand page, so a margin note stays against the binding across a
+  spread. In a multi-column section an object placed against the margins now
+  spans the columns instead of being confined to one. Objects anchored to a
+  character or a line of text still use the column and the paragraph, and a
+  picture anchored inside a header or footer is still not drawn. Mirrored
+  page margins (Word's Mirror Margins) are not applied.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a
