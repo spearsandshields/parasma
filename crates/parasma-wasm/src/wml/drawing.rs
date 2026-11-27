@@ -1010,7 +1010,7 @@ mod text_box_frame_tests {
     }
 
     /// Word's Shape Effects > Shadow > Offset Diagonal Bottom Right: a 10 pt
-    /// shadow at 45° (9.428 px right and down), blurred by 4 pt (5.333 px),
+    /// shadow at 45° (9.428 px right and down), blurred by 4 pt,
     /// in black at 40 %. Word writes `rotWithShape="0"`, so the shadow holds
     /// its page direction while the box turns; without the attribute it turns
     /// with the box, as §A.4.1's default says.
@@ -1024,7 +1024,7 @@ mod text_box_frame_tests {
         let shadow = box_with(shdw, "").expect("the shadow is read");
         assert_eq!(shadow.color, "rgba(0,0,0,0.400)");
         assert!((shadow.dx - diagonal).abs() < 1e-9 && (shadow.dy - diagonal).abs() < 1e-9, "{shadow:?}");
-        assert!((shadow.blur - emu_to_px(50_800)).abs() < 1e-9, "{shadow:?}");
+        assert!((shadow.blur - crate::engine::effect::blur_px(50_800)).abs() < 1e-9, "{shadow:?}");
         // A quarter-turned box: held still by `rotWithShape="0"`, turned with
         // the box without it (the schema default).
         let still = box_with(shdw, r#"rot="5400000""#).expect("the shadow is read");

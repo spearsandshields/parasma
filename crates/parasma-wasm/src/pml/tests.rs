@@ -1073,10 +1073,10 @@ fn a_shaped_slide_picture_clips_to_its_shape() {
 const SHADOW_MARKUP: &str = r#"<a:effectLst><a:outerShdw blurRad="50800" dist="127000" dir="8100000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>"#;
 
 /// What [`SHADOW_MARKUP`] reads as: 10 pt at 135° is 9.428 px LEFT and down,
-/// and 4 pt of blur is 5.333 px.
+/// and 4 pt of blur is the canvas blur the engine makes of it.
 fn shadow_cast() -> crate::engine::displaylist::Shadow {
     let diagonal = emu_to_px(127_000) * std::f64::consts::FRAC_1_SQRT_2;
-    ("rgba(0,0,0,0.400)".to_string(), -diagonal, diagonal, emu_to_px(50_800))
+    ("rgba(0,0,0,0.400)".to_string(), -diagonal, diagonal, crate::engine::effect::blur_px(50_800))
 }
 
 /// A slide picture's `a:outerShdw` reaches the paint: the bitmap casts it,

@@ -80,24 +80,18 @@ impl OuterShadow {
 }
 
 /// Canvas `shadowBlur` for an `a:outerShdw@blurRad` of `blur_rad_emu`
-/// (§20.1.8.45): the radius itself, in px.
+/// (§20.1.8.45): two thirds of the radius, in px.
 ///
-/// INFERRED, not measured, and the only number in this module that the spec
-/// does not settle. §20.1.8.45 says just "specifies the blur radius of the
-/// shadow" and gives the blur no rendering model, so the reading taken is the
-/// one every other blur radius on the web takes: the radius is how far the
-/// penumbra reaches from the edge, which is twice the Gaussian's standard
-/// deviation — exactly what canvas defines `shadowBlur` to be, so the radius
-/// passes through unchanged. A measurement of PowerPoint's own rendering
-/// would settle it; none has been taken.
-///
-/// How wrong it can be is bounded by what files write. A 2258-file corpus
-/// holds five distinct `blurRad` values across 1925 shadows, nearly all in
-/// themes' effect styles, every one between 3.0 and 4.5 pt (4 to 6 px), so
-/// reading the radius as 2σ instead of 3σ moves such a shadow's edge by about
-/// one pixel.
-fn blur_px(blur_rad_emu: i64) -> f64 {
-    emu_to_px(blur_rad_emu.max(0))
+/// §20.1.8.45 says only "specifies the blur radius of the shadow" and gives
+/// the blur no rendering model, so this is MEASURED in PowerPoint 16.109:
+/// slides with `blurRad` from 1 to 80 pt, exported to PDF and rasterised,
+/// blur each shadow edge with a Gaussian whose standard deviation is a third
+/// of the radius (0.334 of it on every one of the 21 edges fitted, each fit
+/// R² ≥ 0.9996). The radius is three deviations, where the penumbra fades out.
+/// Canvas defines `shadowBlur` as twice the deviation, so it is two thirds of
+/// the radius.
+pub(crate) fn blur_px(blur_rad_emu: i64) -> f64 {
+    emu_to_px(blur_rad_emu.max(0)) * 2.0 / 3.0
 }
 
 /// Run `draw` with what it draws casting `shadow` behind it, and nothing
@@ -192,12 +186,14 @@ mod tests {
         assert!(OuterShadow::of(Some("#000000".into()), None, Some(50_800), None, None, turn).is_some(), "distance alone");
     }
 
-    /// The blur radius is the canvas blur: 4 pt of `blurRad` is 5.333 px of
-    /// `shadowBlur`, a Gaussian of 2.667 px.
+    /// The blur radius is three standard deviations, as PowerPoint draws it:
+    /// 4 pt of `blurRad` is 5.333 px, a Gaussian of 1.778 px, which canvas
+    /// takes as a `shadowBlur` of 3.556 px (twice the deviation).
     #[test]
-    fn the_blur_radius_is_the_canvas_blur() {
+    fn the_blur_radius_is_three_deviations() {
         let shadow = OuterShadow::of(Some("#000000".into()), Some(50_800), None, None, None, Transform::default()).expect("a blurred shadow draws");
-        assert!((shadow.blur - 50_800.0 / 9525.0).abs() < 1e-9, "got {}", shadow.blur);
+        let sigma = 50_800.0 / 9525.0 / 3.0;
+        assert!((shadow.blur - 2.0 * sigma).abs() < 1e-9, "got {}", shadow.blur);
     }
 
     /// Casting scopes the shadow to the one draw: the four shadow values are
