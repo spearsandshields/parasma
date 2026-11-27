@@ -28,19 +28,12 @@ pub(crate) mod numfmt;
 pub(crate) mod fragment;
 /// Preset-geometry path builder — the PathCmd IR is format-agnostic by
 /// design (§20.1 preset geometry is defined once for all three formats;
-/// custGeom + connectors land on the same painter). Feature-gated so the
-/// docx-only build stays byte-identical.
-///
-/// LAYERING-EXCEPTION(geom): PML-only today — WML parses no `a:prstGeom` and
-/// draws every autoshape as a rectangle (`wml/render.rs` `render_text_box`),
-/// so only `pml` reaches this module. Widening that DrawingML gate is the
-/// declared FOLLOW-ON (behavior, its own change, needs fixtures); when it
-/// lands, this exception and the `pml` feature gate below both come off — the
-/// stale-exception ratchet in `scripts/check-layering.mjs` will insist. Kept
-/// in engine/ rather than moved to pml/ because it is meant to serve all
-/// three formats, and a 2,229-line
-/// round-trip move would churn `git blame` + the wasm panic-location table.
-#[cfg(feature = "pml")]
+/// custGeom + connectors land on the same painter). Every format reaches it
+/// now, which is why the `pml` feature gate and the LAYERING-EXCEPTION it
+/// used to carry are gone: a picture cropped to a shape (`geom::PictureShape`)
+/// clips to the same path a PowerPoint autoshape fills, and all three formats
+/// read one. A Word autoshape is still drawn as a rectangle (`wml/render.rs`
+/// `render_text_box`); widening THAT is its own change.
 pub(crate) mod geom;
 pub(crate) mod images;
 /// Shared OPC package layer: one archive open per byte image + a

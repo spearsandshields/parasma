@@ -14,6 +14,7 @@
 
 use crate::engine::color::{apply_color_transforms, css_color, dml_base_color, vml_color_to_css, DmlTransform, DML_COLOR_MODELS};
 use crate::engine::fonts::ThemeFonts;
+use crate::engine::geom::PictureShape;
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::transform::Transform;
 use crate::engine::units::{css_length_to_px, emu_to_px};
@@ -601,14 +602,16 @@ fn line_width_emu(ln: &ooxml_xml::RawXmlElement) -> Option<i64> {
 /// The style of the picture a drawing holds (`wp:inline` or `wp:anchor` →
 /// `a:graphic` → `a:graphicData` → `pic:pic`, §20.4.2.8, §20.4.2.3,
 /// §20.2.2.5): the crop and opacity of its fill (`pic:blipFill`, §20.2.2.1:
-/// the `a:alphaModFix` effects of its `a:blip`) and the outline and
-/// transform of its shape properties (`pic:spPr`, §20.2.2.6: `a:ln` and
-/// `a:xfrm`), read by [`PictureStyle::of`]. `None` when it sets nothing drawn
-/// here.
+/// the `a:alphaModFix` effects of its `a:blip`) and the outline, the
+/// transform and the shape it is cropped to, from its shape properties
+/// (`pic:spPr`, §20.2.2.6: `a:ln`, `a:xfrm` and `a:prstGeom`), read by
+/// [`PictureStyle::of`]. `None` when it sets nothing drawn here.
 ///
 /// Deviations, declared: a picture's style reference (`pic:style`) is not
 /// read, so a theme line alone draws no outline. A tiled fill (`a:tile`) is
-/// drawn stretched. Pictures inside a group or a shape take no style.
+/// drawn stretched. Pictures inside a group or a shape take no style. A
+/// picture's `a:custGeom` is not read, so a hand-drawn silhouette draws as
+/// the whole rectangle.
 pub(crate) fn picture_style(drawing: &ooxml_wml::types::CTDrawing, theme: &ThemeFonts) -> Option<Box<PictureStyle>> {
     let frame = drawing.extra_children.iter().find_map(|c| match &c.node {
         ooxml_xml::RawXmlNode::Element(e) if matches!(xml_local_name(&e.name), "inline" | "anchor") => Some(e),
@@ -625,7 +628,15 @@ pub(crate) fn picture_style(drawing: &ooxml_wml::types::CTDrawing, theme: &Theme
         ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "alphaModFix" => Some(vml_attr(e, "amt")),
         _ => None,
     });
-    PictureStyle::of(crop, alpha_mod_fix, ln.and_then(|ln| line_color(ln, theme, None)), ln.and_then(line_width_emu), transform)
+    let prst_geom = sp_pr.and_then(|sp_pr| child(sp_pr, "prstGeom"));
+    let shape = PictureShape::of(
+        prst_geom.and_then(|g| vml_attr(g, "prst")),
+        prst_geom.and_then(|g| child(g, "avLst")).into_iter().flat_map(|l| &l.children).filter_map(|c| match c {
+            ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "gd" => Some((vml_attr(e, "name")?, vml_attr(e, "fmla")?)),
+            _ => None,
+        }),
+    );
+    PictureStyle::of(crop, alpha_mod_fix, ln.and_then(|ln| line_color(ln, theme, None)), ln.and_then(line_width_emu), transform, shape)
 }
 
 /// The crop of a picture's fill (`pic:blipFill`, §20.2.2.1): its `a:srcRect`

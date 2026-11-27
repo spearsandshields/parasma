@@ -70,6 +70,15 @@ are held stable regardless.
   drawn rotated or mirrored, with its border, where it used to be drawn
   upright. Clicking it, its selection highlight and, in documents, the text
   wrapping around it follow the rotated picture.
+- Documents, presentations and spreadsheets: a picture cropped to a shape
+  (Word's Crop to Shape, and the same setting in PowerPoint and Excel) is
+  drawn as that shape, so circular headshots are circles and oval,
+  rounded-corner, clipped-corner or hexagonal photos keep their outline. Its
+  border follows the shape too, and a rotated one turns with it. Both used to
+  be drawn as a plain rectangle. Clicking the picture, its selection
+  highlight and the text wrapping around it keep using its rectangle, as
+  Word's own selection does. A picture given a hand-drawn (freeform) shape
+  still shows as a rectangle.
 - Presentations and documents: a rotated or flipped shape, connector, chart
   or text box is drawn rotated or mirrored, with its text turned along with
   it but never mirrored, where it used to be drawn upright. Clicking and

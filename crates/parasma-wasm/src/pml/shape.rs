@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use crate::engine::counter;
 use crate::engine::fonts::{self, font_metrics, DEFAULT_FONT_FAMILY, FontCache};
-use crate::engine::geom::{preset_path, PathCmd};
+use crate::engine::geom::{preset_path, PathCmd, PictureShape};
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::transform::{Mat, Transform, Xywh};
 use crate::engine::units::{emu_to_px, pt_to_px};
@@ -1132,15 +1132,19 @@ pub(crate) fn slide_picture_items(
 /// The style of a slide picture (`p:pic`, §19.3.1.37): the crop and opacity
 /// of its fill (`p:blipFill`, §19.3.1.4: `a:srcRect`, `a:stretch/a:fillRect`
 /// and the `a:alphaModFix` effects of its `a:blip`) and the outline and
-/// transform of its shape properties (`p:spPr`, §19.3.1.44: `a:ln` and
-/// `a:xfrm`), read by [`PictureStyle::of`]. The line draws in its solid
-/// fill's colour, or its gradient's first stop's, through the slide theme.
+/// transform of its shape properties (`p:spPr`, §19.3.1.44: `a:ln`, `a:xfrm`
+/// and the `a:prstGeom` it is cropped to), read by [`PictureStyle::of`]. The
+/// line draws in its solid fill's colour, or its gradient's first stop's,
+/// through the slide theme.
 ///
 /// Deviations, declared: a picture's style reference (`p:style`) is not
 /// read, so a theme line alone draws no outline. A tiled fill (`a:tile`) is
-/// drawn stretched.
+/// drawn stretched. A picture's `a:custGeom` is not read, so a hand-drawn
+/// silhouette draws as the whole rectangle — the fork mis-parses one (a slide
+/// SHAPE's freeform path is rebuilt from the pre-repair bytes instead, see
+/// [`shape_geometry`]), and no corpus picture carried one.
 fn picture_style(pic: &ooxml_pml::types::Picture, theme: &SlideTheme) -> Option<Box<PictureStyle>> {
-    use ooxml_dml::types::{CTRelativeRect, EGFillModeProperties, EGLineFillProperties as LF};
+    use ooxml_dml::types::{CTRelativeRect, EGFillModeProperties, EGGeometry, EGLineFillProperties as LF};
     let rect = |r: Option<&CTRelativeRect>| {
         RelativeRect::from_attrs(|edge| {
             let r = r?;
@@ -1170,7 +1174,16 @@ fn picture_style(pic: &ooxml_pml::types::Picture, theme: &SlideTheme) -> Option<
         _ => None,
     };
     let transform = xfrm_transform(pic.shape_properties.transform.as_deref());
-    PictureStyle::of(crop, alpha_mod_fix, color, ln.and_then(|l| l.width).map(i64::from), transform)
+    let prst = match pic.shape_properties.geometry.as_deref() {
+        Some(EGGeometry::PrstGeom(pg)) => Some(pg),
+        _ => None,
+    };
+    let preset = prst.map(|pg| pg.preset.to_string());
+    let shape = PictureShape::of(
+        preset.as_deref(),
+        prst.and_then(|pg| pg.av_lst.as_deref()).into_iter().flat_map(|l| &l.gd).map(|g| (g.name.as_str(), g.fmla.as_str())),
+    );
+    PictureStyle::of(crop, alpha_mod_fix, color, ln.and_then(|l| l.width).map(i64::from), transform, shape)
 }
 
 /// The transform of a parsed `a:xfrm` (§20.1.7.6): its rotation and flips,
@@ -2213,7 +2226,7 @@ fn shape_geometry(
         .map(|l| {
             l.gd
                 .iter()
-                .filter_map(|g| parse_val_fmla(&g.fmla).map(|v| (g.name.clone(), v)))
+                .filter_map(|g| crate::engine::geom::adjust_value(&g.fmla).map(|v| (g.name.clone(), v)))
                 .collect()
         })
         .unwrap_or_default();
@@ -2248,23 +2261,11 @@ fn shape_faces(
         .map(|l| {
             l.gd
                 .iter()
-                .filter_map(|g| parse_val_fmla(&g.fmla).map(|v| (g.name.clone(), v)))
+                .filter_map(|g| crate::engine::geom::adjust_value(&g.fmla).map(|v| (g.name.clone(), v)))
                 .collect()
         })
         .unwrap_or_default();
     crate::engine::geom::preset_faces(&preset, w_px, h_px, &adj)
-}
-
-/// Parse a `gd@fmla` of the literal form `val N` (§20.1.9.11 — the only guide
-/// form PowerPoint writes into `avLst`). Anything else (`*/ 2 1`, `+- a b c`,
-/// …) returns `None` so the preset's spec default applies.
-fn parse_val_fmla(fmla: &str) -> Option<f64> {
-    let rest = fmla.trim().strip_prefix("val")?;
-    let rest = rest.trim();
-    if rest.is_empty() {
-        return None;
-    }
-    rest.parse::<f64>().ok()
 }
 
 /// The CSS colour of an `EGFillProperties` that is a `solidFill` (see

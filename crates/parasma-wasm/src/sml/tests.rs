@@ -2515,6 +2515,50 @@ mod drawing_tests {
         }
     }
 
+    // ─── picture cropped to a shape (`a:prstGeom`, §20.1.9.18)
+
+    /// [`DRAWING_TWO_CELL`] with the picture's geometry replaced by `geom`.
+    fn shaped_drawing(geom: &str) -> String {
+        let rect = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+        assert!(DRAWING_TWO_CELL.contains(rect), "the picture has a rect geometry to replace");
+        DRAWING_TWO_CELL.replace(rect, geom)
+    }
+
+    /// An anchored picture's `a:prstGeom` reaches the paint, on the grid and
+    /// on a print page: an `ellipse` clips the bitmap to the ellipse
+    /// inscribed in the picture's frame, and a `roundRect`'s `a:avLst` guide
+    /// reaches the corner it rounds (half the shortest side at `val 50000`,
+    /// where the preset's own default is a sixth).
+    #[test]
+    fn a_shaped_sheet_picture_clips_to_its_shape() {
+        // The last path opened before the bitmap draws, which draw_picture
+        // traces and clips to.
+        let clip_path = |geom: &str| {
+            sheet_cmds(&shaped_drawing(geom)).map(|cmds| {
+                let at = cmds.iter().position(|c| matches!(c, DrawCmd::DrawImage { .. })).expect("the picture draws");
+                let from = cmds[..at].iter().rposition(|c| matches!(c, DrawCmd::BeginPath)).expect("the clip opens a path");
+                assert!(cmds[from..at].contains(&DrawCmd::Clip), "{geom}: the bitmap draws inside the path's clip");
+                cmds[from..at].to_vec()
+            })
+        };
+
+        let ellipses = clip_path(r#"<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>"#);
+        for ((x, y, w, h), path) in picture_frames().into_iter().zip(ellipses) {
+            let Some(DrawCmd::Ellipse { x: ex, y: ey, rx, ry, .. }) = path.iter().rev().find(|c| matches!(c, DrawCmd::Ellipse { .. })) else {
+                panic!("the clip traces an ellipse: {path:?}");
+            };
+            assert_eq!((*ex, *ey, *rx, *ry), (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0));
+        }
+
+        let rounds = clip_path(r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 50000"/></a:avLst></a:prstGeom>"#);
+        for ((x, y, w, h), path) in picture_frames().into_iter().zip(rounds) {
+            let Some(DrawCmd::MoveTo { x: mx, y: my }) = path.iter().find(|c| matches!(c, DrawCmd::MoveTo { .. })) else {
+                panic!("the clip path opens with a move: {path:?}");
+            };
+            assert_eq!((*mx, *my), (x + w.min(h) / 2.0, y), "the corner radius is the guide's, clamped to the frame");
+        }
+    }
+
     // ─── picture transparency (`a:blip/a:alphaModFix`, §20.1.8.6)
 
     /// [`styled_drawing`] with `effects` inside its blip.

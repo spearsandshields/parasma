@@ -52,6 +52,7 @@ use std::io::Cursor;
 use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::{FaceCache, FontCache};
+use crate::engine::geom::trace_path;
 use crate::engine::opc;
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 use crate::engine::units::emu_to_px;
@@ -60,6 +61,11 @@ use ooxml_dml::ext::TextParagraphExt;
 use ooxml_pml::ext::{GroupShapeExt, ShapeExt};
 
 use shape::{LayoutGeom, SlidePage, SlideRun};
+
+/// Where [`trace_path`] lands a shape-local path for every slide painter
+/// below: at the origin, because each has already translated the context to
+/// its shape's (or connector's) top-left corner.
+const AT_SHAPE: (f64, f64) = (0.0, 0.0);
 
 /// Search-highlight descriptor for the PML slide painter (full-text search)
 /// — the PML twin of `sml::render::SearchHighlight`. Paints a
@@ -736,7 +742,7 @@ impl PmlRenderer {
                         (Some(faces), Some(base)) if !faces.is_empty() => {
                             for face in faces {
                                 p.begin_path();
-                                trace_path(p, &face.path);
+                                trace_path(p, &face.path, AT_SHAPE);
                                 let hex = crate::engine::color::shade_hex(base, face.shade);
                                 p.set_fill_style_str(&hex);
                                 p.fill();
@@ -746,7 +752,7 @@ impl PmlRenderer {
                         _ => false,
                     };
                     p.begin_path();
-                    trace_path(p, cmds);
+                    trace_path(p, cmds, AT_SHAPE);
                     // Solid → fillStyle string; gradient → a canvas linear
                     // gradient spanning the SHAPE box (shape-local space after the
                     // translate). Gradient-surface miss → first stop as a solid.
@@ -825,7 +831,7 @@ impl PmlRenderer {
                 p.save();
                 let _ = p.translate(cn.x, cn.y);
                 p.begin_path();
-                trace_path(p, &cn.path);
+                trace_path(p, &cn.path, AT_SHAPE);
                 p.set_stroke_style_str(&cn.outline.color);
                 p.set_line_width(cn.outline.width_px);
                 apply_line_dash(p, cn.outline.dash.as_deref(), cn.outline.width_px);
@@ -835,7 +841,7 @@ impl PmlRenderer {
                 p.set_fill_style_str(&cn.outline.color);
                 for head in [&cn.head_arrow, &cn.tail_arrow].into_iter().flatten() {
                     p.begin_path();
-                    trace_path(p, head);
+                    trace_path(p, head, AT_SHAPE);
                     p.fill();
                 }
                 p.restore();
@@ -911,37 +917,6 @@ impl PmlRenderer {
         select::paint_selection_pass(p, page, idx, selection, font_cache);
         select::paint_object_outline_pass(p, page, idx, selected_object);
         Ok(())
-    }
-}
-
-/// Walk a [`engine::geom::PathCmd`] list onto the canvas (the geometry path painter).
-/// Commands are shape-local px — the caller has already translated the ctx to
-/// the shape origin. `Arc` maps to `ellipse()` (start/sweep degrees → start/end
-/// radians, negative sweep = anticlockwise); the canvas draws the implicit
-/// line from the current point to the arc start, which the builders rely on
-/// (pie radii, blockArc ends).
-fn trace_path(p: &dyn Painter, cmds: &[crate::engine::geom::PathCmd]) {
-    use crate::engine::geom::PathCmd;
-    for c in cmds {
-        match *c {
-            PathCmd::MoveTo { x, y } => p.move_to(x, y),
-            PathCmd::LineTo { x, y } => p.line_to(x, y),
-            PathCmd::Cubic { x1, y1, x2, y2, x, y } => p.bezier_curve_to(x1, y1, x2, y2, x, y),
-            PathCmd::Quad { x1, y1, x, y } => p.quadratic_curve_to(x1, y1, x, y),
-            PathCmd::Arc { cx, cy, rx, ry, start_deg, sweep_deg } => {
-                let _ = p.ellipse_with_anticlockwise(
-                    cx,
-                    cy,
-                    rx.max(0.0),
-                    ry.max(0.0),
-                    0.0,
-                    start_deg.to_radians(),
-                    (start_deg + sweep_deg).to_radians(),
-                    sweep_deg < 0.0,
-                );
-            }
-            PathCmd::Close => p.close_path(),
-        }
     }
 }
 

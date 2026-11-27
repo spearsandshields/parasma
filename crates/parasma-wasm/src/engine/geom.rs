@@ -2,9 +2,11 @@
 //!
 //! Turns a preset shape name (`ST_ShapeType`, §20.1.10.56) + its adjust values
 //! (`avLst/gd`, §20.1.9.5) into a renderer-agnostic path IR ([`PathCmd`]) in
-//! SHAPE-LOCAL px (origin = shape box top-left, extent = `w × h`). The PML
-//! painter walks the commands into a canvas path and fills+strokes the SAME
-//! path; the IR is web-sys-free so every preset is natively golden-testable.
+//! SHAPE-LOCAL px (origin = shape box top-left, extent = `w × h`).
+//! [`trace_path`] walks the commands onto a painter's current path, which the
+//! caller then fills, strokes or clips to — a PML shape fills+strokes the SAME
+//! path, a picture cropped to a shape clips to it. The IR itself is
+//! web-sys-free so every preset is natively golden-testable.
 //!
 //! TIER-1 coverage (~69 presets — the Zipfian bulk of real decks, by a
 //! census of preset usage): the rect family via one parameterized
@@ -68,7 +70,116 @@ pub(crate) struct ShadedFace {
     pub shade: f64,
 }
 
+// ─── painting the IR ────────────────────────────────────────────────────────
+
+/// Walk a [`PathCmd`] list onto `p`'s current path, with the shape's origin at
+/// `at` — `(0, 0)` for a caller that has already translated the context to the
+/// shape, the frame's top-left corner for one drawing in page coordinates.
+/// The caller opens the path (`begin_path`) and decides what the path is for
+/// (`fill`, `stroke`, `clip`).
+///
+/// `Arc` maps to `ellipse()` (start/sweep degrees → start/end radians,
+/// negative sweep = anticlockwise); the canvas draws the implicit line from
+/// the current point to the arc start, which the builders rely on (pie radii,
+/// blockArc ends).
+pub(crate) fn trace_path(p: &dyn crate::engine::paint::Painter, cmds: &[PathCmd], at: (f64, f64)) {
+    let (dx, dy) = at;
+    for c in cmds {
+        match *c {
+            MoveTo { x, y } => p.move_to(dx + x, dy + y),
+            LineTo { x, y } => p.line_to(dx + x, dy + y),
+            Cubic { x1, y1, x2, y2, x, y } => p.bezier_curve_to(dx + x1, dy + y1, dx + x2, dy + y2, dx + x, dy + y),
+            Quad { x1, y1, x, y } => p.quadratic_curve_to(dx + x1, dy + y1, dx + x, dy + y),
+            Arc { cx, cy, rx, ry, start_deg, sweep_deg } => {
+                let _ = p.ellipse_with_anticlockwise(
+                    dx + cx,
+                    dy + cy,
+                    rx.max(0.0),
+                    ry.max(0.0),
+                    0.0,
+                    start_deg.to_radians(),
+                    (start_deg + sweep_deg).to_radians(),
+                    sweep_deg < 0.0,
+                );
+            }
+            Close => p.close_path(),
+        }
+    }
+}
+
+// ─── the shape a picture is cropped to ──────────────────────────────────────
+
+/// The presets whose outline is the shape's whole box: the square-cornered
+/// arm of [`preset_path`]'s rect family. Named here so [`PictureShape::of`]
+/// can tell that such a geometry is the frame a picture already fills, and
+/// skip the path altogether.
+pub(crate) const RECT_PRESETS: [&str; 3] = ["rect", "flowChartProcess", "actionButtonBlank"];
+
+/// The shape a picture is cropped to: the preset geometry in its shape
+/// properties (`a:prstGeom`, §20.1.9.18) and that preset's adjust guides
+/// (`a:avLst/a:gd`, §20.1.9.5). Word writes one for "Crop to Shape", and
+/// every format can carry one.
+///
+/// The preset is kept by name, not as a built path, because the path needs
+/// the frame's px size and a spreadsheet picture's frame is only sized at
+/// paint, by its anchor.
+///
+/// A picture set to the plain rectangle has no `PictureShape` at all: that
+/// rectangle IS the frame, so there is nothing to crop to. Which matters —
+/// Word, PowerPoint and Excel write `prst="rect"` on an ordinary picture, so
+/// that is nearly every picture there is (measured over a 3,438-file corpus
+/// of docx/pptx/xlsx: of its 1,848 pictures, 1,844 are `rect`, one is a
+/// `roundRect` and three carry no geometry at all), and every one of them
+/// must keep drawing exactly the ops it drew before pictures had a
+/// silhouette.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PictureShape {
+    preset: String,
+    adjs: Vec<(String, f64)>,
+}
+
+impl PictureShape {
+    /// The shape a picture whose `a:prstGeom@prst` is `preset` crops to,
+    /// adjusted by each `(a:gd@name, a:gd@fmla)` pair of `guides`. `None` for
+    /// a picture with no preset geometry, or one set to the plain rectangle.
+    ///
+    /// Deviation, declared: a picture's `a:custGeom` (a silhouette Word draws
+    /// by hand, §20.1.9.8) is not read, and such a picture draws as its whole
+    /// rectangle. No picture in that corpus carried one, 0 of 1,848, and in
+    /// PowerPoint the parser mis-reads custGeom anyway, which is why a slide
+    /// SHAPE's freeform path is rebuilt from the pre-repair bytes.
+    pub(crate) fn of<'a>(preset: Option<&str>, guides: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<Self> {
+        let preset = preset.map(str::trim).filter(|p| !RECT_PRESETS.contains(p))?;
+        let adjs = guides
+            .into_iter()
+            .filter_map(|(name, fmla)| adjust_value(fmla).map(|v| (name.to_owned(), v)))
+            .collect();
+        Some(PictureShape { preset: preset.to_owned(), adjs })
+    }
+
+    /// This shape's path in a `w × h` px frame, shape-local. `None` for a
+    /// preset outside the tier-1 set, exactly as for an autoshape: the
+    /// picture then draws as its whole rectangle rather than as a wrong
+    /// silhouette.
+    pub(crate) fn path(&self, w: f64, h: f64) -> Option<Vec<PathCmd>> {
+        preset_path(&self.preset, w, h, &self.adjs)
+    }
+}
+
 // ─── adjust-value helpers ───────────────────────────────────────────────────
+
+/// The value of one adjust guide: `a:gd@fmla` of the literal form `val N`
+/// (§20.1.9.11 — the only guide form Word, PowerPoint and Excel write into an
+/// `a:avLst`, §20.1.9.5). Anything else (`*/ 2 1`, `+- a b c`, …) is `None`,
+/// so the preset's spec default applies: [`preset_path`] never fails over a
+/// guide it cannot read.
+pub(crate) fn adjust_value(fmla: &str) -> Option<f64> {
+    let rest = fmla.trim().strip_prefix("val")?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    rest.parse::<f64>().ok()
+}
 
 /// Look up an adjust value by guide name, falling back through `alt` (single-
 /// adj presets write `adj`, multi-adj write `adj1..adjN`; files vary) then the
@@ -199,7 +310,7 @@ pub(crate) fn preset_path(preset: &str, w: f64, h: f64, adjs: &[(String, f64)]) 
 
     Some(match preset {
         // ── rect family ×9 — one parameterized corner routine ──────────────
-        "rect" | "flowChartProcess" | "actionButtonBlank" => corner_rect(w, h, [Corner::Square; 4]),
+        p if RECT_PRESETS.contains(&p) => corner_rect(w, h, [Corner::Square; 4]),
         "roundRect" | "flowChartAlternateProcess" => {
             let r = ss * frac(a("adj", "adj1", 16_667.0));
             corner_rect(w, h, [Corner::Round(r); 4])

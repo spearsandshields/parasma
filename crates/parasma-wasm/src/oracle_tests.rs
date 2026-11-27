@@ -12484,6 +12484,59 @@ fn a_picture_without_a_line_draws_no_outline() {
     assert_eq!(frames, [], "in a cell");
 }
 
+// ── Picture cropped to a shape (`pic:spPr/a:prstGeom`, §20.1.9.18) ──────────
+
+/// [`picture_body`] with the picture's geometry replaced by `geom`, inline
+/// and floating.
+fn shaped_picture_bodies(geom: &str) -> [(bool, String); 2] {
+    [false, true].map(|anchored| {
+        let body = picture_body(anchored, "");
+        let rect = r#"<a:prstGeom prst="rect"/>"#;
+        assert!(body.contains(rect), "the picture has a rect geometry to replace");
+        (anchored, body.replace(rect, geom))
+    })
+}
+
+/// A picture's `a:prstGeom` reaches the paint, inline and floating (Word's
+/// Crop to Shape): an `ellipse` clips the bitmap to the ellipse inscribed in
+/// the picture's frame, and a `roundRect`'s `a:avLst` guide reaches the
+/// corner it rounds (half the shortest side at `val 50000`, where the
+/// preset's own default is a sixth).
+#[test]
+fn a_shaped_picture_clips_to_its_shape() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    // The last path opened before the bitmap draws, which draw_picture traces
+    // and clips to, with the frame the bitmap landed in.
+    let clip_path = |body: &str| {
+        let v = layout(picture_docx(body));
+        let rec = RecordingPainter::new();
+        v.paint_wml_page(0, &rec, None).expect("paint page 0");
+        let cmds = rec.take();
+        let at = cmds.iter().position(|c| matches!(c, DrawCmd::DrawImage { key, .. } if key == "rId40")).expect("the picture draws");
+        let DrawCmd::DrawImage { dx, dy, dw, dh, .. } = cmds[at] else { unreachable!() };
+        let from = cmds[..at].iter().rposition(|c| matches!(c, DrawCmd::BeginPath)).expect("the clip opens a path");
+        assert!(cmds[from..at].contains(&DrawCmd::Clip), "the bitmap draws inside the path's clip");
+        ((dx, dy, dw, dh), cmds[from..at].to_vec())
+    };
+
+    for (anchored, body) in shaped_picture_bodies(r#"<a:prstGeom prst="ellipse"/>"#) {
+        let ((x, y, w, h), path) = clip_path(&body);
+        let Some(DrawCmd::Ellipse { x: ex, y: ey, rx, ry, .. }) = path.iter().find(|c| matches!(c, DrawCmd::Ellipse { .. })) else {
+            panic!("anchored {anchored}: the clip traces an ellipse: {path:?}");
+        };
+        assert_eq!((*ex, *ey, *rx, *ry), (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0), "anchored {anchored}");
+    }
+
+    let round = r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 50000"/></a:avLst></a:prstGeom>"#;
+    for (anchored, body) in shaped_picture_bodies(round) {
+        let ((x, y, w, h), path) = clip_path(&body);
+        let Some(DrawCmd::MoveTo { x: mx, y: my }) = path.iter().find(|c| matches!(c, DrawCmd::MoveTo { .. })) else {
+            panic!("anchored {anchored}: the clip path opens with a move: {path:?}");
+        };
+        assert_eq!((*mx, *my), (x + w.min(h) / 2.0, y), "anchored {anchored}: the corner radius is the guide's, clamped to the frame");
+    }
+}
+
 /// An outline is drawn over the layout: the picture keeps its size and
 /// place, and every line and float stays where it was.
 #[test]

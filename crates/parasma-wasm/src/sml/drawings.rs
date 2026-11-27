@@ -21,6 +21,7 @@ use std::collections::HashMap;
 
 use super::model::{ColorCtx, MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use crate::engine::color::{css_color, resolve_dml_color_xml};
+use crate::engine::geom::PictureShape;
 use crate::engine::images::{ImageBytes, ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::transform::Transform;
 use crate::engine::opc;
@@ -277,16 +278,18 @@ fn scan_anchors(xml: &str, colors: &ColorCtx) -> Vec<(SheetDrawing, String)> {
 /// The style of an anchored picture (`xdr:pic`, §20.5.2.25, its content
 /// here): the crop and opacity of its fill (`xdr:blipFill`, §20.5.2.2:
 /// `a:srcRect`, `a:stretch/a:fillRect` and the `a:alphaModFix` effects of its
-/// `a:blip`) and the outline and transform of its shape properties
-/// (`xdr:spPr`, §20.5.2.30: `a:ln` and `a:xfrm`), read by
-/// [`PictureStyle::of`]. The line draws in its
+/// `a:blip`) and the outline, the transform and the shape it is cropped to,
+/// from its shape properties (`xdr:spPr`, §20.5.2.30: `a:ln`, `a:xfrm` and
+/// `a:prstGeom`), read by [`PictureStyle::of`]. The line draws in its
 /// solid fill's colour, or its gradient's first stop's, a `schemeClr` through
 /// the workbook theme.
 ///
 /// Deviations, declared: a picture's style reference (`xdr:style`) is not
 /// read, so a theme line alone draws no outline. A tiled fill (`a:tile`) is
 /// drawn stretched. The scan finds an `a:alphaModFix` at any depth in the
-/// blip, so one inside another effect's container counts as the blip's own.
+/// blip, so one inside another effect's container counts as the blip's own. A
+/// picture's `a:custGeom` is not read, so a hand-drawn silhouette draws as
+/// the whole rectangle.
 fn picture_style(pic: &str, colors: &ColorCtx) -> Option<Box<PictureStyle>> {
     let first = |xml, local| element_blocks(xml, local).into_iter().next();
     let first_tag = |xml, local| element_open_tags(xml, local).into_iter().next();
@@ -306,7 +309,14 @@ fn picture_style(pic: &str, colors: &ColorCtx) -> Option<Box<PictureStyle>> {
     let width = first_tag(sp_pr, "ln").and_then(|tag| attr_value(tag, "w")).and_then(|w| w.trim().parse().ok());
     let xfrm = first_tag(sp_pr, "xfrm");
     let transform = Transform::from_attrs(|name| attr_value(xfrm?, name));
-    PictureStyle::of(crop, alpha_mod_fix, color, width, transform)
+    let shape = PictureShape::of(
+        first_tag(sp_pr, "prstGeom").and_then(|tag| attr_value(tag, "prst")),
+        first(sp_pr, "prstGeom")
+            .into_iter()
+            .flat_map(|g| element_open_tags(g, "gd"))
+            .filter_map(|tag| Some((attr_value(tag, "name")?, attr_value(tag, "fmla")?))),
+    );
+    PictureStyle::of(crop, alpha_mod_fix, color, width, transform, shape)
 }
 
 /// Raw-scan an `xdr:wsDr` drawing for CHART anchors: every `twoCellAnchor` /

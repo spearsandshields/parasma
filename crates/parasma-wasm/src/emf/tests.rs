@@ -656,6 +656,7 @@ fn a_cropped_emf_picture_asks_for_its_whole_footprint() {
         crop: Some(ImageCrop { src: RelativeRect { l: 0.25, t: 0.0, r: 0.25, b: 0.5 }, fill: RelativeRect::default() }),
         alpha: 1.0,
         transform: crate::engine::transform::Transform::default(),
+        shape: None,
     };
 
     let rec = RecordingPainter::default();

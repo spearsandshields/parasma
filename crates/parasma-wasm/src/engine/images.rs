@@ -7,6 +7,7 @@ use wasm_bindgen::JsValue;
 
 use crate::engine::border::{Edge, LineStyle};
 use crate::engine::color::parse_dml_pct;
+use crate::engine::geom::{trace_path, PictureShape};
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::emu_to_px;
@@ -96,12 +97,13 @@ pub(crate) struct ImageCrop {
     pub(crate) fill: RelativeRect,
 }
 
-/// How a picture is drawn other than as its whole bitmap, opaque, upright and
-/// stretched over its frame: its crop and opacity, read from its fill
-/// (`a:blipFill`, §20.1.8.14), its outline, read from its shape properties,
-/// and how it turns, read from their transform. One value for every format,
-/// carried whole from the markup to the paint by every picture carrier, which
-/// holds `None` for a picture that sets none of them.
+/// How a picture is drawn other than as its whole bitmap, opaque, upright,
+/// rectangular and stretched over its frame: its crop and opacity, read from
+/// its fill (`a:blipFill`, §20.1.8.14), its outline and the shape it is
+/// cropped to, read from its shape properties, and how it turns, read from
+/// their transform. One value for every format, carried whole from the markup
+/// to the paint by every picture carrier, which holds `None` for a picture
+/// that sets none of them.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PictureStyle {
     /// The outline (`a:ln`, §20.1.2.2.24), drawn over the picture.
@@ -113,6 +115,9 @@ pub(crate) struct PictureStyle {
     pub(crate) alpha: f64,
     /// How the picture, bitmap and outline together, turns on its frame.
     pub(crate) transform: Transform,
+    /// The shape the bitmap is cropped to (`a:prstGeom`, §20.1.9.18), `None`
+    /// for a picture that fills its whole rectangular frame.
+    pub(crate) shape: Option<PictureShape>,
 }
 
 impl Transform {
@@ -123,13 +128,13 @@ impl Transform {
 }
 
 impl PictureStyle {
-    /// The style of a picture cropped by `crop`, whose blip (`a:blip`,
-    /// §20.1.8.13) carries an alpha modulate fixed effect (`a:alphaModFix`,
-    /// §20.1.8.6) with each `amt` of `alpha_mod_fix`, whose line (`a:ln`,
-    /// §20.1.2.2.24) draws in `line_color` (`None` for no line, a `noFill`
-    /// line, or a fill not drawn here) and is `line_width_emu` (`@w`) wide,
-    /// and that turns by `transform`. `None` when it draws none of them, as
-    /// most pictures do.
+    /// The style of a picture cropped by `crop` and to `shape`, whose blip
+    /// (`a:blip`, §20.1.8.13) carries an alpha modulate fixed effect
+    /// (`a:alphaModFix`, §20.1.8.6) with each `amt` of `alpha_mod_fix`, whose
+    /// line (`a:ln`, §20.1.2.2.24) draws in `line_color` (`None` for no line,
+    /// a `noFill` line, or a fill not drawn here) and is `line_width_emu`
+    /// (`@w`) wide, and that turns by `transform`. `None` when it draws none
+    /// of them, as most pictures do.
     ///
     /// Each effect multiplies the bitmap's opacity by its `amt`, 100 % when
     /// absent (the schema default) or unreadable, the result kept within 0
@@ -148,6 +153,7 @@ impl PictureStyle {
         line_color: Option<String>,
         line_width_emu: Option<i64>,
         transform: Transform,
+        shape: Option<PictureShape>,
     ) -> Option<Box<Self>> {
         let width_px = emu_to_px(line_width_emu.unwrap_or(9_525));
         let outline = line_color
@@ -158,24 +164,39 @@ impl PictureStyle {
             .into_iter()
             .map(|amt| amt.and_then(parse_dml_pct).unwrap_or(1.0))
             .fold(1.0, |alpha, amt| (alpha * amt).clamp(0.0, 1.0));
-        (outline.is_some() || crop.is_some() || alpha < 1.0 || transform != Transform::default())
-            .then(|| Box::new(PictureStyle { outline, crop, alpha, transform }))
+        (outline.is_some() || crop.is_some() || alpha < 1.0 || transform != Transform::default() || shape.is_some())
+            .then(|| Box::new(PictureStyle { outline, crop, alpha, transform, shape }))
     }
 }
 
 /// Draw picture `key`'s bitmap into its frame at its opacity, then its
-/// outline over it, both turned with the frame by its transform.
+/// outline over it, both turned with the frame by its transform and both
+/// following the shape the picture is cropped to.
 ///
 /// A cropped picture draws the part of its bitmap the crop keeps, where
 /// [`crop_draw`] places it, and nothing when it keeps none; an uncropped one
-/// draws the whole bitmap over the frame.
+/// draws the whole bitmap over the frame. The crop comes first — it is what
+/// places the bitmap in the frame — and the shape then clips what that
+/// leaves to its silhouette, so a circular headshot is a circle of the
+/// cropped bitmap. The clip and the outline both sit inside the turn, so they
+/// turn with the picture.
 ///
 /// Declared, not measured in Office: the outline is a solid line centred on
-/// the frame's edge (the `ctr` pen of §20.1.10.39; `a:ln@algn` is not read),
-/// so half of it lies outside the picture. It takes no space in the layout.
+/// the silhouette (the `ctr` pen of §20.1.10.39; `a:ln@algn` is not read), so
+/// half of it lies outside the picture and is NOT clipped away. It takes no
+/// space in the layout. Clicking the picture, its selection highlight and
+/// Word's text wrapping all keep the whole (turned) frame, as Word's own
+/// selection does: a shaped picture is still selected by its box.
 pub(crate) fn draw_picture(p: &dyn Painter, key: &str, frame: Xywh, style: Option<&PictureStyle>) -> Result<(), JsValue> {
     let (x, y, w, h) = frame;
     Transform::of_style(style).paint(p, frame, || {
+        let silhouette = style.and_then(|s| s.shape.as_ref()).and_then(|s| s.path(w, h));
+        if let Some(path) = &silhouette {
+            p.save();
+            p.begin_path();
+            trace_path(p, path, (x, y));
+            p.clip();
+        }
         let alpha = style.map_or(1.0, |s| s.alpha);
         if alpha < 1.0 {
             p.save();
@@ -191,11 +212,21 @@ pub(crate) fn draw_picture(p: &dyn Painter, key: &str, frame: Xywh, style: Optio
         if alpha < 1.0 {
             p.restore();
         }
+        if silhouette.is_some() {
+            p.restore();
+        }
         drawn?;
         if let Some(line) = style.and_then(|s| s.outline.as_ref()) {
             p.set_stroke_style_str(&line.color);
             p.set_line_width(line.width_px);
-            p.stroke_rect(x, y, w, h);
+            match &silhouette {
+                Some(path) => {
+                    p.begin_path();
+                    trace_path(p, path, (x, y));
+                    p.stroke();
+                }
+                None => p.stroke_rect(x, y, w, h),
+            }
         }
         Ok(())
     })
@@ -253,7 +284,8 @@ fn crop_span(
 
 #[cfg(test)]
 mod tests {
-    use super::{crop_draw, ImageCrop, PictureStyle, RelativeRect, Transform, Xywh};
+    use super::{crop_draw, ImageCrop, PictureShape, PictureStyle, RelativeRect, Transform, Xywh};
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     use crate::engine::transform::tests::{assert_points, quarter_turned};
 
     const FRAME: Xywh = (10.0, 20.0, 200.0, 100.0);
@@ -261,7 +293,7 @@ mod tests {
     /// The opacity of an otherwise plain picture whose blip carries an
     /// `a:alphaModFix` with each of `amts`, 1 for one with no style.
     fn opacity(amts: &[Option<&str>]) -> f64 {
-        PictureStyle::of(ImageCrop::default(), amts.iter().copied(), None, None, Transform::default()).map_or(1.0, |s| s.alpha)
+        PictureStyle::of(ImageCrop::default(), amts.iter().copied(), None, None, Transform::default(), None).map_or(1.0, |s| s.alpha)
     }
 
     /// §20.1.8.6: each effect multiplies the opacity by its `amt`, 100 % when
@@ -276,7 +308,7 @@ mod tests {
         assert_eq!(opacity(&[Some("200000"), Some("50000")]), 0.5);
         let opaque: [&[Option<&str>]; 5] = [&[], &[None], &[Some("100000")], &[Some("200000")], &[Some("x")]];
         for opaque in opaque {
-            assert!(PictureStyle::of(ImageCrop::default(), opaque.iter().copied(), None, None, Transform::default()).is_none(), "{opaque:?} is no style");
+            assert!(PictureStyle::of(ImageCrop::default(), opaque.iter().copied(), None, None, Transform::default(), None).is_none(), "{opaque:?} is no style");
         }
     }
 
@@ -286,8 +318,8 @@ mod tests {
     /// picture turned by `turn`, on the page and in a window whose origin is
     /// at `(30, 40)`, put back on the page.
     fn drawn_corners(frame: Xywh, turn: Transform) -> [Vec<[(f64, f64); 4]>; 2] {
-        use crate::engine::displaylist::{corners_of_each_rect, RecordingPainter};
-        let style = PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, turn);
+        use crate::engine::displaylist::corners_of_each_rect;
+        let style = PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, turn, None);
         let page = RecordingPainter::new();
         super::draw_picture(&page, "pic", frame, style.as_deref()).unwrap();
         let window = RecordingPainter::new();
@@ -325,9 +357,8 @@ mod tests {
     /// pictures could turn: no save, no transform.
     #[test]
     fn an_unturned_picture_records_no_transform() {
-        use crate::engine::displaylist::{DrawCmd, RecordingPainter};
         let rec = RecordingPainter::new();
-        let style = PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, Transform::default());
+        let style = PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, Transform::default(), None);
         super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
         let (x, y, w, h) = FRAME;
         assert_eq!(
@@ -339,6 +370,171 @@ mod tests {
                 DrawCmd::StrokeRect { x, y, w, h },
             ]
         );
+    }
+
+    // ── Pictures cropped to a shape (`a:prstGeom`, §20.1.9.18) ──────────────
+
+    /// The style of a red-outlined picture cropped to `preset`, adjusted by
+    /// each `(a:gd@name, a:gd@fmla)` of `guides`, turned by `turn`.
+    fn shaped(preset: &str, guides: &[(&str, &str)], turn: Transform) -> Option<Box<PictureStyle>> {
+        let shape = PictureShape::of(Some(preset), guides.iter().copied());
+        assert!(shape.is_some(), "{preset} is a shape to crop to");
+        PictureStyle::of(ImageCrop::default(), [], Some("#ff0000".into()), None, turn, shape)
+    }
+
+    /// The whole ellipse inscribed in `frame`, as the path commands a painter
+    /// records for it: §20.1.9.18's `ellipse` preset, in page coordinates.
+    fn ellipse_cmds(frame: Xywh) -> [DrawCmd; 3] {
+        let (x, y, w, h) = frame;
+        [
+            DrawCmd::MoveTo { x: x + w, y: y + h / 2.0 },
+            DrawCmd::Ellipse {
+                x: x + w / 2.0,
+                y: y + h / 2.0,
+                rx: w / 2.0,
+                ry: h / 2.0,
+                rotation: 0.0,
+                start: 0.0,
+                end: 360f64.to_radians(),
+                anticlockwise: false,
+            },
+            DrawCmd::ClosePath,
+        ]
+    }
+
+    /// A picture cropped to an ellipse (Word's Crop to Shape) clips to that
+    /// ellipse before its bitmap draws, pops the clip after, and strokes its
+    /// outline along the same ellipse instead of around its frame — so a
+    /// circular headshot is a circle, bitmap and border both.
+    #[test]
+    fn a_shaped_picture_clips_its_bitmap_and_outline_to_the_shape() {
+        let rec = RecordingPainter::new();
+        let style = shaped("ellipse", &[], Transform::default());
+        super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
+        let (x, y, w, h) = FRAME;
+        let ellipse = ellipse_cmds(FRAME);
+        let want: Vec<DrawCmd> = [DrawCmd::Save, DrawCmd::BeginPath]
+            .into_iter()
+            .chain(ellipse.clone())
+            .chain([
+                DrawCmd::Clip,
+                DrawCmd::DrawImage { key: "pic".into(), dx: x, dy: y, dw: w, dh: h },
+                DrawCmd::Restore,
+                DrawCmd::SetStrokeStyle("#ff0000".into()),
+                DrawCmd::SetLineWidth(1.0),
+                DrawCmd::BeginPath,
+            ])
+            .chain(ellipse)
+            .chain([DrawCmd::Stroke])
+            .collect();
+        assert_eq!(rec.take(), want);
+    }
+
+    /// A picture set to the plain rectangle — what Word, PowerPoint and Excel
+    /// write on an ordinary picture — has no shape to crop to, because that
+    /// rectangle IS its frame. It takes no style for its geometry alone, and
+    /// with an outline it records exactly what it recorded before a picture
+    /// could be cropped to a shape: no clip, and a stroked rectangle.
+    #[test]
+    fn a_rectangular_picture_is_not_clipped() {
+        for preset in ["rect", "flowChartProcess", "actionButtonBlank", " rect "] {
+            assert_eq!(PictureShape::of(Some(preset), [("adj", "val 50000")]), None, "{preset:?}");
+        }
+        assert_eq!(PictureShape::of(None, []), None, "no prstGeom at all");
+        let plain = PictureStyle::of(ImageCrop::default(), [], None, None, Transform::default(), PictureShape::of(Some("rect"), []));
+        assert!(plain.is_none(), "a rect picture that sets nothing else is no style");
+        let rec = RecordingPainter::new();
+        let style = PictureStyle::of(
+            ImageCrop::default(),
+            [],
+            Some("#ff0000".into()),
+            None,
+            Transform::default(),
+            PictureShape::of(Some("rect"), []),
+        );
+        super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
+        let (x, y, w, h) = FRAME;
+        assert_eq!(
+            rec.take(),
+            [
+                DrawCmd::DrawImage { key: "pic".into(), dx: x, dy: y, dw: w, dh: h },
+                DrawCmd::SetStrokeStyle("#ff0000".into()),
+                DrawCmd::SetLineWidth(1.0),
+                DrawCmd::StrokeRect { x, y, w, h },
+            ]
+        );
+    }
+
+    /// A preset outside the tier-1 set draws as its whole frame rather than
+    /// as a wrong silhouette: no clip, and the outline stroked as a rectangle.
+    #[test]
+    fn a_picture_cropped_to_an_unbuilt_preset_draws_as_its_frame() {
+        let rec = RecordingPainter::new();
+        let style = shaped("gear9", &[], Transform::default());
+        super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
+        let (x, y, w, h) = FRAME;
+        let drawn = rec.take();
+        assert!(!drawn.contains(&DrawCmd::Clip), "nothing is clipped: {drawn:?}");
+        assert_eq!(drawn.last(), Some(&DrawCmd::StrokeRect { x, y, w, h }));
+    }
+
+    /// The shape's adjust guides reach its path: `roundRect` with
+    /// `a:gd name="adj" fmla="val 50000"` rounds its corners by half the
+    /// shortest side instead of the preset's default sixth, so the clip path
+    /// starts further along the top edge. A guide the engine cannot read (a
+    /// formula, not `val N`) leaves the default standing.
+    #[test]
+    fn an_adjust_guide_reaches_the_clip_path() {
+        let (x, y, _, h) = FRAME;
+        let corner_start = |guides: &[(&str, &str)]| {
+            let rec = RecordingPainter::new();
+            let style = shaped("roundRect", guides, Transform::default());
+            super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
+            match rec.take().into_iter().find(|c| matches!(c, DrawCmd::MoveTo { .. })) {
+                Some(DrawCmd::MoveTo { x, y }) => (x, y),
+                other => panic!("the clip path opens with a move: {other:?}"),
+            }
+        };
+        // The shortest side is 100 px, so the radius is clamped to 50 px.
+        assert_eq!(corner_start(&[("adj", "val 50000")]), (x + h / 2.0, y));
+        let default = corner_start(&[]);
+        assert!((default.0 - (x + 16.667)).abs() < 1e-3, "the preset default: got {default:?}");
+        assert_eq!(corner_start(&[("adj", "*/ 2 1 3")]), default, "a formula guide falls back to the default");
+    }
+
+    /// A turned picture's clip turns with it: the ellipse a quarter-turned
+    /// picture clips to still sits on the frame's centre, with the long axis
+    /// of the ellipse standing on end — the clip, like the outline, is traced
+    /// inside the turn.
+    #[test]
+    fn a_turned_shaped_picture_turns_its_clip() {
+        use crate::engine::displaylist::{landed, transform_at_each_cmd};
+        let frame = (10.0, 20.0, 200.0, 50.0);
+        let rec = RecordingPainter::new();
+        let style = shaped("ellipse", &[], Transform::of(Some(5_400_000), false, false));
+        super::draw_picture(&rec, "pic", frame, style.as_deref()).unwrap();
+        let drawn = rec.take();
+        // The ellipse's centre, the right end of its long axis and the bottom
+        // of its short one, each through the transform in force.
+        let axes: Vec<[(f64, f64); 3]> = transform_at_each_cmd(&drawn)
+            .into_iter()
+            .filter_map(|(c, m)| match *c {
+                DrawCmd::Ellipse { x, y, rx, ry, .. } => {
+                    Some([(x, y), (x + rx, y), (x, y + ry)].map(|pt| landed(&m, pt)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(axes.len(), 2, "the clip's ellipse and the outline's");
+        // The long axis now runs down the box the frame turned into, the
+        // short one across it: its centre, its bottom-middle and its
+        // left-middle.
+        let q = quarter_turned(frame);
+        let mid = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        let want = [mid(q[0], q[2]), mid(q[1], q[2]), mid(q[2], q[3])];
+        for got in axes {
+            assert_points(&got, &want, "the quarter-turned ellipse");
+        }
     }
 
     /// A crop from its source and fill edges, each `(l, t, r, b)`.

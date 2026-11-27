@@ -1024,6 +1024,47 @@ fn a_picture_draws_its_outline() {
     assert_eq!(frames, [("#ff0000".to_owned(), 2.0, (x, y, w, h))], "one red 1.5 pt frame on the picture's edge");
 }
 
+// ─── Picture cropped to a shape (`a:prstGeom`, §20.1.9.18) ──────────────────
+
+/// [`styled_picture_deck`] with the picture's geometry replaced by `geom`.
+fn shaped_picture_deck(geom: &str) -> Vec<u8> {
+    let rect = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+    let slide = styled_picture_slide("", "");
+    assert!(slide.contains(rect), "the picture has a rect geometry to replace");
+    picture_deck(&slide.replace(rect, geom))
+}
+
+/// A slide picture's `a:prstGeom` reaches the paint: an `ellipse` clips the
+/// bitmap to the ellipse inscribed in the picture's frame, and a
+/// `roundRect`'s `a:avLst` guide reaches the corner it rounds (half the
+/// shortest side at `val 50000`, where the preset's own default is a sixth).
+#[test]
+fn a_shaped_slide_picture_clips_to_its_shape() {
+    use crate::engine::displaylist::DrawCmd;
+    let (x, y, w, h) = picture_frame();
+    // The last path opened before the bitmap draws, which draw_picture traces
+    // and clips to.
+    let clip_path = |geom: &str| {
+        let cmds = slide_cmds(shaped_picture_deck(geom));
+        let at = cmds.iter().position(|c| matches!(c, DrawCmd::DrawImage { .. })).expect("the picture draws");
+        let from = cmds[..at].iter().rposition(|c| matches!(c, DrawCmd::BeginPath)).expect("the clip opens a path");
+        assert!(cmds[from..at].contains(&DrawCmd::Clip), "{geom}: the bitmap draws inside the path's clip");
+        cmds[from..at].to_vec()
+    };
+
+    let ellipse = clip_path(r#"<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>"#);
+    let Some(DrawCmd::Ellipse { x: ex, y: ey, rx, ry, .. }) = ellipse.iter().rev().find(|c| matches!(c, DrawCmd::Ellipse { .. })) else {
+        panic!("the clip traces an ellipse: {ellipse:?}");
+    };
+    assert_eq!((*ex, *ey, *rx, *ry), (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0));
+
+    let round = clip_path(r#"<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 50000"/></a:avLst></a:prstGeom>"#);
+    let Some(DrawCmd::MoveTo { x: mx, y: my }) = round.iter().find(|c| matches!(c, DrawCmd::MoveTo { .. })) else {
+        panic!("the clip path opens with a move: {round:?}");
+    };
+    assert_eq!((*mx, *my), (x + w.min(h) / 2.0, y), "the corner radius is the guide's, clamped to the frame");
+}
+
 // ─── Picture transparency (`a:blip/a:alphaModFix`, §20.1.8.6) ───────────────
 
 /// [`styled_picture_deck`] with `effects` inside its blip.
