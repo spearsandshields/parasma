@@ -791,14 +791,34 @@ pub(crate) fn join_border_boxes(mut layouts: Vec<Option<&mut ParagraphLayout>>) 
     }
 }
 
-pub(crate) fn paragraph_gap(prev: Option<(Option<&str>, bool, f64)>, cur: &ParagraphLayout) -> f64 {
+/// The space between a paragraph and the one before it, and how much of it
+/// lies above the lower paragraph's own top edge.
+#[derive(Clone, Copy)]
+pub(crate) struct ParagraphGap {
+    /// The whole gap: the larger of the upper paragraph's space-after and the
+    /// lower one's space-before (§17.3.1.33), either zeroed first where
+    /// contextual spacing removes it (§17.3.1.9).
+    pub total: f64,
+    /// The part above the lower paragraph's top edge: the upper paragraph's
+    /// space-after. The rest is what the lower one's space-before adds beyond
+    /// it, inside the lower paragraph's box. The edge is where Word measures a
+    /// `paragraph`-based float from; `FrameCtx::v_span` has the measurement.
+    pub above_edge: f64,
+}
+
+pub(crate) fn paragraph_gap_parts(prev: Option<(Option<&str>, bool, f64)>, cur: &ParagraphLayout) -> ParagraphGap {
     let Some((prev_style, prev_contextual, prev_after)) = prev else {
-        return cur.space_before_px;
+        return ParagraphGap { total: cur.space_before_px, above_edge: 0.0 };
     };
     let same = prev_style.is_some() && prev_style == cur.style_id.as_deref();
     let after = if same && prev_contextual { 0.0 } else { prev_after };
     let before = if same && cur.contextual_spacing { 0.0 } else { cur.space_before_px };
-    after.max(before)
+    ParagraphGap { total: after.max(before), above_edge: after }
+}
+
+/// [`ParagraphGap::total`], for the walks that only advance past the gap.
+pub(crate) fn paragraph_gap(prev: Option<(Option<&str>, bool, f64)>, cur: &ParagraphLayout) -> f64 {
+    paragraph_gap_parts(prev, cur).total
 }
 
 /// The `prev` of [`paragraph_gap`] for a walk that tracks the previous

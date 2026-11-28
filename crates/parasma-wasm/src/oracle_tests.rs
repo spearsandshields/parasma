@@ -13759,11 +13759,9 @@ fn a_float_on_any_page_margin_base_excludes_text_above_its_anchor() {
 // so drives no ruler. That it shares the `paragraph` base with a wrapping
 // float is INFERRED.
 //
-// DEVIATION, declared: the engine measures from the paragraph's first LINE —
-// below its space-before and below its top border's reserve — because that is
-// the cursor every float on this base already shares with the table-cell path.
-// `a_wrapnone_float_measures_below_the_space_before_and_border` pins both that
-// reading and Word's.
+// `a_wrapnone_float_measures_from_its_paragraphs_edge` pins the edge for a
+// wrapNone float, and the section after this one pins it for wrapping floats,
+// which are what Word was measured with.
 
 /// A `wrapNone` anchored PICTURE, 48 px square, positioned by the raw
 /// `positionH`/`positionV` children given: `probe_box`'s twin for the other
@@ -13898,34 +13896,39 @@ fn a_wrapnone_text_box_measures_from_its_paragraphs_top() {
 const EXACT_16: &str = r#"<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="exact"/>"#;
 
 #[test]
-fn a_wrapnone_float_measures_below_the_space_before_and_border() {
-    // 96 body top + 16 (the filler's one line) + 48 (the 36 pt space-before,
-    // max'd with the filler's 0 after-spacing) + 32 (the top border: a 24 px
-    // space and an 8 px rule) = 192.
+fn a_wrapnone_float_measures_from_its_paragraphs_edge() {
+    // The anchor paragraph's edge is 96 body top + 16 (the filler's one line)
+    // = 112. Its 36 pt (48 px) space-before and its top border's 32 px reserve
+    // (a 24 px space and an 8 px rule) lie below the edge, inside its box, so
+    // its first line starts at 112 + 48 + 32 = 192.
     //
-    // Word measures the same float at 112 px, the paragraph's top EDGE above
-    // both — see this section's head comment. DEVIATION, declared: the engine
-    // reads this base at the paragraph's first line, which is the cursor it
-    // shares with every other float on it.
-    const SPACE_BEFORE_PX: f64 = 48.0;
-    const BORDER_RESERVE_PX: f64 = 32.0;
+    // `paragraph` measures from the edge, as Word does (this section's head
+    // comment). `line` measures from the first line, and must not move with it.
+    const EDGE_PX: f64 = 96.0 + 16.0;
+    const FIRST_LINE_PX: f64 = EDGE_PX + 48.0 + 32.0;
     let anchor_ppr = format!(
         r#"<w:spacing w:before="720" w:after="0" w:line="240" w:lineRule="exact"/>{}"#,
         r#"<w:pBdr><w:top w:val="single" w:sz="48" w:space="18" w:color="000000"/></w:pBdr>"#
     );
-    let probe = probe_box("overlay", "column", &offset_emu(0), "paragraph", &offset_emu(0));
+    let probes = format!(
+        "{}{}",
+        probe_box("para", "column", &offset_emu(0), "paragraph", &offset_emu(0)),
+        probe_box("line", "column", &offset_emu(0), "line", &offset_emu(0)),
+    );
     let body = format!(
-        "{}<w:p><w:pPr>{anchor_ppr}</w:pPr>{probe}{THREE_LINES}</w:p>{SECT_BASES}",
+        "{}<w:p><w:pPr>{anchor_ppr}</w:pPr>{probes}{THREE_LINES}</w:p>{SECT_BASES}",
         p(EXACT_16, &r("", "Filler")),
     );
     let v = layout(wps_docx(&body));
     let floats = all_floats(&v);
-    assert_eq!(floats.len(), 1, "the box is drawn exactly once: {floats:?}");
-    near(
-        floats[0].2,
-        96.0 + 16.0 + SPACE_BEFORE_PX + BORDER_RESERVE_PX,
-        "the engine's paragraph top, below the space-before and the border",
-    );
+    assert_eq!(floats.len(), 2, "each box is drawn exactly once: {floats:?}");
+    for (_, name, y) in floats {
+        match name.as_str() {
+            "para" => near(y, EDGE_PX, "`paragraph`: the edge, above the space-before and border"),
+            "line" => near(y, FIRST_LINE_PX, "`line`: the first line, below both"),
+            other => panic!("unexpected float {other}"),
+        }
+    }
 }
 
 /// A paragraph of `lines` explicit 16 px lines, widow control off so the line
@@ -14010,4 +14013,199 @@ fn a_wrapnone_float_on_a_relaid_page_is_drawn_once() {
     assert_eq!(overlays.len(), 1, "the overlay is drawn exactly once: {overlays:?}");
     assert_eq!(overlays[0].0, 0, "on its own page");
     near(overlays[0].2, 96.0, "at its paragraph's top");
+}
+
+// ─── a `paragraph` float measures from its paragraph's top EDGE ─────────────
+// §20.4.3.5 says only "relative to the paragraph which contains the drawing
+// anchor". Measured in Word 16.109 (2026-11-28) with the slab ruler described
+// in the section above, and pinned by the tests below:
+//
+//   * the anchor paragraph's space-before and its top border's reserve lie
+//     BELOW the base, inside the paragraph's box;
+//   * the previous paragraph's space-after lies ABOVE it. Word lays the gap
+//     between two paragraphs as the larger of the two (measured too: a page
+//     sized for that rule held and one line more tipped it, for every pair
+//     tried), so the base is where the previous paragraph's after ends: 12 pt
+//     above the text after an after of 24 pt and a before of 36 pt, and at the
+//     text after an after of 36 pt and a before of 24 pt;
+//   * a paragraph that opens the document keeps its space-before, and its base
+//     is the body top above it.
+//
+// A wrapping float is the ruler here as it was in Word, so each test checks
+// the text it moves as well as where it sits. Every line is an exact 16 px and
+// the slab is 400 px wide from the column's left edge and 88 px tall, five and
+// a half lines, so no line's edge meets the slab's bottom. A line beside it
+// starts at the slab's right edge, a line below it at the slab's own x.
+
+const SLAB_W_PX: f64 = 400.0;
+const SLAB_H_PX: f64 = 88.0;
+
+fn px_emu(px: f64) -> i64 { (px / 96.0 * 914_400.0).round() as i64 }
+
+/// A wrapping text box, `SLAB_W_PX` × `SLAB_H_PX`, at the column's left edge
+/// and `v_rel` offset 0.
+fn slab(v_rel: &str) -> String {
+    probe_box("slab", "column", &offset_emu(0), v_rel, &offset_emu(0))
+        .replace("<wp:wrapNone/>", r#"<wp:wrapSquare wrapText="right"/>"#)
+        .replace(
+            &format!(r#"cx="{PROBE_EMU}" cy="{PROBE_EMU}""#),
+            &format!(r#"cx="{}" cy="{}""#, px_emu(SLAB_W_PX), px_emu(SLAB_H_PX)),
+        )
+}
+
+/// A one-line filler paragraph with `after` twips of space-after.
+fn filler_after(after: u32) -> String {
+    p(
+        &format!(r#"<w:spacing w:before="0" w:after="{after}" w:line="240" w:lineRule="exact"/>"#),
+        &r("", "Filler"),
+    )
+}
+
+/// The anchor paragraph: eight exact 16 px lines `L0`..`L7`, `before` twips of
+/// space-before, the `border` given (a `<w:pBdr>` or nothing) and `floats`.
+fn edge_anchor(before: u32, border: &str, floats: &str) -> String {
+    let text: Vec<String> = (0..8).map(|i| format!("<w:t>L{i}</w:t>")).collect();
+    format!(
+        r#"<w:p><w:pPr><w:widowControl w:val="0"/>{border}<w:spacing w:before="{before}" w:after="0" w:line="240" w:lineRule="exact"/></w:pPr>{floats}<w:r>{}</w:r></w:p>"#,
+        text.join("<w:br/>")
+    )
+}
+
+/// A top border with a 24 px space and an 8 px rule: a 32 px reserve.
+const TOP_BORDER_32: &str =
+    r#"<w:pBdr><w:top w:val="single" w:sz="48" w:space="18" w:color="000000"/></w:pBdr>"#;
+
+/// Assert the slab's top and which of the anchor paragraph's lines it narrows:
+/// the first `narrowed` sit beside it, every later one below it.
+fn assert_slab_and_lines<'a>(
+    slab: &PositionedTextBox,
+    lines: impl Iterator<Item = &'a PagedLine>,
+    top: f64,
+    narrowed: usize,
+    what: &str,
+) {
+    near(slab.y, top, &format!("{what}: the slab's top"));
+    let xs: Vec<(String, f64)> = lines
+        .filter_map(|l| {
+            let text: String = l.segments.iter().flat_map(|s| &s.items).map(|i| i.text.as_str()).collect();
+            let text = text.trim().to_owned();
+            text.starts_with('L')
+                .then(|| (text, l.segments.first().map_or(l.content_left, |s| s.x_start)))
+        })
+        .collect();
+    assert_eq!(xs.len(), 8, "{what}: the anchor paragraph's eight lines: {xs:?}");
+    for (i, (label, x)) in xs.iter().enumerate() {
+        if i < narrowed {
+            assert!(
+                *x >= slab.x + SLAB_W_PX - 0.5,
+                "{what}: {label} starts at x{x:.2}, but the slab covers it and ends at x{:.2}: {xs:?}",
+                slab.x + SLAB_W_PX
+            );
+        } else {
+            near(*x, slab.x, &format!("{what}: {label} is below the slab, at full width ({xs:?})"));
+        }
+    }
+}
+
+/// The one slab on page 1, and page 1's body lines.
+fn body_slab_check(body: &str, top: f64, narrowed: usize, what: &str) {
+    let v = layout(wps_docx(&format!("{body}{SECT_BASES}")));
+    let pages = v.pages.borrow();
+    let page = &pages[0];
+    let slabs: Vec<&PositionedTextBox> = page.positioned_text_boxes.iter().collect();
+    assert_eq!(slabs.len(), 1, "{what}: the slab is drawn once");
+    let lines = page.elements.iter().filter_map(|el| match el {
+        PageElement::Line(l) => Some(l),
+        _ => None,
+    });
+    assert_slab_and_lines(slabs[0], lines, top, narrowed, what);
+}
+
+#[test]
+fn a_wrapping_float_measures_from_above_its_paragraphs_space_before() {
+    // The edge is 96 + 16 = 112, the text 48 px below it at 160. The slab
+    // covers 112..200, so L0..L2 (160..208) sit beside it and L3 (208) is free.
+    body_slab_check(
+        &format!("{}{}", filler_after(0), edge_anchor(720, "", &slab("paragraph"))),
+        112.0,
+        3,
+        "a 36 pt space-before",
+    );
+}
+
+#[test]
+fn a_wrapping_float_measures_from_above_its_paragraphs_top_border() {
+    // The edge is 112, the text 32 px below it at 144. The slab covers
+    // 112..200, so L0..L3 (144..208) sit beside it and L4 (208) is free.
+    body_slab_check(
+        &format!("{}{}", filler_after(0), edge_anchor(0, TOP_BORDER_32, &slab("paragraph"))),
+        112.0,
+        4,
+        "a 32 px top-border reserve",
+    );
+}
+
+#[test]
+fn a_wrapping_float_measures_from_below_the_previous_paragraphs_space_after() {
+    // The filler ends at 112. Gap = max(after, before) = 48 px either way, so
+    // the text starts at 160 either way; the edge is where the after ends.
+    //
+    // after 24 pt (32 px), before 36 pt (48 px): edge 144, slab 144..232,
+    // L0..L4 (160..240) beside it.
+    body_slab_check(
+        &format!("{}{}", filler_after(480), edge_anchor(720, "", &slab("paragraph"))),
+        144.0,
+        5,
+        "after 24 pt then before 36 pt",
+    );
+    // after 36 pt, before 24 pt: edge 160, the text top, slab 160..248, L0..L5
+    // (160..256) beside it.
+    body_slab_check(
+        &format!("{}{}", filler_after(720), edge_anchor(480, "", &slab("paragraph"))),
+        160.0,
+        6,
+        "after 36 pt then before 24 pt",
+    );
+}
+
+#[test]
+fn a_wrapping_float_at_the_top_of_the_document_measures_from_the_body_top() {
+    // The document's first paragraph keeps its space-before, so its text
+    // starts at 96 + 48 = 144, and its edge is the body top, 96. The slab
+    // covers 96..184, so L0..L2 (144..192) sit beside it and L3 (192) is free.
+    body_slab_check(&edge_anchor(720, "", &slab("paragraph")), 96.0, 3, "the document's top");
+}
+
+#[test]
+fn a_wrapping_float_in_a_table_cell_measures_from_above_its_paragraphs_space_before() {
+    // The same paragraph as the body's space-before test, in a one-cell table
+    // whose content starts at the row's top. The edge is the filler's bottom,
+    // 16 px down the cell; the text is 48 px below that. A `line` float in the
+    // same paragraph stays on the first line.
+    let floats = format!(
+        "{}{}",
+        slab("paragraph"),
+        probe_box("line", "column", &offset_emu(0), "line", &offset_emu(0)),
+    );
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="7000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="7000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="7000" w:type="dxa"/></w:tcPr>{}{}</w:tc></w:tr></w:tbl><w:p/>{SECT_BASES}"#,
+        filler_after(0),
+        edge_anchor(720, "", &floats),
+    );
+    let v = layout(wps_docx(&body));
+    let pages = v.pages.borrow();
+    let page = &pages[0];
+    let row = page
+        .elements
+        .iter()
+        .find_map(|e| if let PageElement::TableRow(r) = e { Some(r) } else { None })
+        .expect("a table row");
+    let label = |tb: &PositionedTextBox| -> String {
+        tb.lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items).map(|i| i.text.as_str()).collect()
+    };
+    let slab = page.positioned_text_boxes.iter().find(|tb| label(tb).trim() == "slab").expect("the slab");
+    let line = page.positioned_text_boxes.iter().find(|tb| label(tb).trim() == "line").expect("the line box");
+    // The slab covers 16..104 down the cell: L0..L2 (64..112) beside it.
+    assert_slab_and_lines(slab, row.cells[0].lines.iter(), row.y_top + 16.0, 3, "in a table cell");
+    near(line.y, row.y_top + 16.0 + 48.0, "in a table cell: `line` is the first line's top");
 }

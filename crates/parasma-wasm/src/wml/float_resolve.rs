@@ -98,7 +98,14 @@ pub(crate) struct FrameCtx {
     /// header outgrows its margin. The `margin`, `paragraph` and `line` bases
     /// measure from it; the four margin STRIPS do not (see `v_span`).
     pub eff_margin_top: f64,
-    pub y_in_page: f64,
+    /// The anchor paragraph's own top edge, as a depth below `eff_margin_top`:
+    /// below the previous paragraph's space-after, above this one's
+    /// space-before and top border (`ParagraphGap::above_edge`). `paragraph`
+    /// measures from it.
+    pub para_top: f64,
+    /// The top of the anchor paragraph's first line, at the same depth.
+    /// `line` measures from it.
+    pub first_line_top: f64,
     pub content_height: f64,
 }
 
@@ -160,7 +167,11 @@ impl FrameCtx {
     /// The vertical reference box for each `ST_RelFromV` base (§20.4.3.5).
     fn v_span(&self, v_rel: AnchorVRelFrom) -> AnchorSpan {
         let paragraph = AnchorSpan {
-            start: self.eff_margin_top + self.y_in_page,
+            start: self.eff_margin_top + self.para_top,
+            extent: self.content_height,
+        };
+        let line = AnchorSpan {
+            start: self.eff_margin_top + self.first_line_top,
             extent: self.content_height,
         };
         // No page in a table cell, so every base that names one of its margins
@@ -173,7 +184,8 @@ impl FrameCtx {
         let Some(p) = self.page.as_ref() else {
             return match v_rel {
                 AnchorVRelFrom::Page => AnchorSpan { start: 0.0, extent: self.content_height },
-                AnchorVRelFrom::Paragraph | AnchorVRelFrom::Line => paragraph,
+                AnchorVRelFrom::Paragraph => paragraph,
+                AnchorVRelFrom::Line => line,
                 _ => AnchorSpan { start: self.eff_margin_top, extent: self.content_height },
             };
         };
@@ -211,35 +223,39 @@ impl FrameCtx {
             AnchorVRelFrom::OutsideMargin => {
                 if p.odd_page { p.bottom_margin_span() } else { p.top_margin_span() }
             }
-            // MEASURED IN WORD, and not what this resolves to: the base is the
-            // anchor paragraph's own top EDGE. Word 16.109, 2026-11-28, read
-            // through text flow — a wrapping slab narrows only the lines it
-            // overlaps, and over a page filled to one spare line the page count
-            // becomes a threshold test on the slab's top, calibrated by `page`
-            // controls. A 36 pt space-before and a 24 pt and a 30 pt top-border
-            // reserve each sat BELOW the base, inside the paragraph's box, while
-            // the PREVIOUS paragraph's 36 pt space-after sat above it; four
-            // families agree on one threshold and bracket each base to 3 pt. A
-            // paragraph that breaks across pages measures from its top on the
-            // page where it STARTS.
+            // "relative to the paragraph which contains the drawing anchor",
+            // and MEASURED IN WORD that is the paragraph's own top EDGE. Word
+            // 16.109, 2026-11-28, read through text flow: a wrapping slab
+            // narrows only the lines it overlaps, and over a page filled to one
+            // spare line the page count becomes a threshold test on the slab's
+            // top, calibrated by `page` controls. A 36 pt space-before and a
+            // 24 pt and a 30 pt top-border reserve each sat BELOW the base,
+            // inside the paragraph's box, while the previous paragraph's 36 pt
+            // space-after sat ABOVE it. With both non-zero the base is where
+            // that space-after ends: 12 pt above the text after an after of
+            // 24 pt and a before of 36 pt, and at the text after 36 and 24.
+            // A space-before that contextual spacing removes is not in the box
+            // either. At the top of the document the space-before is kept and
+            // the base is the body top above it; a paragraph that opens a later
+            // page by natural flow loses its space-before and measures from that
+            // page's body top too (the body float site declares where the engine
+            // still differs). A paragraph that breaks across pages measures from
+            // its top on the page where it STARTS. The extent is the page's body
+            // height, which bounds an aligned object rather than the paragraph's
+            // own height.
             //
-            // DEVIATION, declared: `y_in_page` arrives here having already taken
-            // the paragraph's space-before — and, on the body path, its top
-            // border's reserve as well — so an object on this base sits that far
-            // below where Word puts it. It is the one cursor every float on this
-            // base shares, the table-cell path included (which differs again by
-            // taking the paragraph's top above its border reserve, so the two
-            // paths agree except on a bordered paragraph). Moving the base up to
-            // the paragraph's box top moves wrapping floats, and so text, which
-            // is its own change.
-            //
-            // DEVIATION, declared: `line` is resolved as `paragraph`. The line
-            // holding the anchor character is not known to this layer, so the
-            // object measures from the top of its anchor paragraph instead of
-            // from that line's top. The extent is the page's body height,
-            // which bounds an aligned object rather than the paragraph's own
-            // height.
-            AnchorVRelFrom::Paragraph | AnchorVRelFrom::Line => paragraph,
+            // DEVIATION, declared: Word holds a float on this base at the body
+            // top, where this lets a negative offset take it higher. Measured
+            // the same way: offsets of -84 and -90 pt from a paragraph 72 pt
+            // below the body top, and every offset down to -60 pt at a page top,
+            // still narrowed the body's first line, which a float that high
+            // would clear.
+            AnchorVRelFrom::Paragraph => paragraph,
+            // DEVIATION, declared: `line` measures from the paragraph's FIRST
+            // line, below its space-before and top border. The line holding the
+            // anchor character is not known to this layer, so an anchor on a
+            // later line measures from the first one's top instead of its own.
+            AnchorVRelFrom::Line => line,
         }
     }
 }

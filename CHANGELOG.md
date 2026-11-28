@@ -119,8 +119,15 @@ are held stable regardless.
   it. Such an object used to be measured from the bottom of that paragraph, so
   it sat a paragraph's height too low, and when the paragraph broke across
   pages it appeared on the page the paragraph ended on rather than the page it
-  starts on. Its distance from that top still counts the paragraph's own
-  space-before and top border, which Word measures from above.
+  starts on.
+- Documents: a floating picture or text box placed relative to its paragraph
+  is measured from the top of the paragraph's space-before and top border, as
+  Word measures it, not from its first line of text. One anchored in a heading
+  with space above it, or in a paragraph with a top border, no longer sits that
+  far too low, and the text that wraps around it moves up with it. When the
+  paragraph before has space after it, the object starts where that space ends.
+  An object placed relative to a line still measures from the paragraph's
+  first line.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a

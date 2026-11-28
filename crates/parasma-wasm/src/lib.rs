@@ -153,7 +153,7 @@ use wml::page::{
 // `collect_paragraph_style_rprs`/`ResolvedTabStops`/`TabAlignment`/`TabLeader`.
 // lib.rs's own page-assembly/render code also uses several of these.
 pub(crate) use wml::paragraph::{
-    collect_paragraph_style_rprs, layout_paragraph, paragraph_gap,
+    collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts,
     ParagraphCache, ResolvedTabStops, TabAlignment, TabLeader,
 };
 use wml::render::{layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
@@ -4451,6 +4451,11 @@ impl Viewer {
                         let suppress_before = cache.layout.contextual_spacing
                             && prev_para_style.as_ref().is_some_and(|(id, _)|
                                 cache.layout.style_id.as_deref() == Some(id.as_str()));
+                        // The paragraph's own top edge, which its `paragraph`-based
+                        // floats measure from: below the previous paragraph's
+                        // space-after, above this one's space-before and top border
+                        // (`FrameCtx::para_top`). At a page top nothing is above it.
+                        let mut para_top = y_in_page;
                         if !skip_spacing_and_break {
                             if at_page_top {
                                 // Word applies the FIRST paragraph's OWN before-spacing
@@ -4471,7 +4476,9 @@ impl Viewer {
                             } else {
                                 let prev = prev_para_style.as_ref()
                                     .map_or((None, false), |(id, flag)| (Some(id.as_str()), *flag));
-                                y_in_page += paragraph_gap(Some((prev.0, prev.1, prev_space_after_px)), &cache.layout);
+                                let gap = paragraph_gap_parts(Some((prev.0, prev.1, prev_space_after_px)), &cache.layout);
+                                para_top += gap.above_edge;
+                                y_in_page += gap.total;
                             }
                             // A top border's space and width sit above the text.
                             y_in_page += cache.layout.border_reserve_top();
@@ -4516,7 +4523,7 @@ impl Viewer {
                         // overwritten below) and unread on the skip path —
                         // same shape as the resume_at invariant stores.
                         #[allow(unused_assignments)]
-                        let mut para_top_page = f64::NAN;
+                        let mut text_top_page = f64::NAN;
                         let mut para_floated = false;
                         if !skip_reg_and_reflow {
                         // Record this block's top on the current page (post any
@@ -4528,13 +4535,23 @@ impl Viewer {
                         // Resolve this paragraph's floats to page coords, draw
                         // them now, and register the ones that WRAP as active
                         // exclusions. Every body float resolves here, against
-                        // this one cursor at the paragraph's top: the wrap mode
+                        // this paragraph's top edge and first line: the wrap mode
                         // decides whether a float keeps text out, not what it
                         // measures from (§20.4.2.11). A wrapNone float needs no
                         // tier, no freeze and no deferral, because it moves no
                         // text, and `build_active_float` returns None for it,
                         // so the registration below is already inert.
-                        para_top_page = effective_margin_top(&laid_out_hf, geo, section_page_idx) + y_in_page;
+                        //
+                        // DEVIATION, declared: a paragraph whose first line does
+                        // not fit on this page still resolves its floats here,
+                        // against this page's bottom, and its text then starts on
+                        // the next page. Word measured them from that next page's
+                        // body top (Word 16.109, 2026-11-28, by the slab ruler of
+                        // `FrameCtx::v_span`). A wrapping picture is deferred below
+                        // to that page's top, which is Word's base there, less its
+                        // offset; a text box or a wrapNone picture stays on this
+                        // page, under its body.
+                        text_top_page = effective_margin_top(&laid_out_hf, geo, section_page_idx) + y_in_page;
                         let cur_col = &geo.columns[col_idx];
                         let col_ml = cur_col.x_offset_px;
                         let col_mr = page_w - cur_col.x_offset_px - cur_col.width_px;
@@ -4577,7 +4594,8 @@ impl Viewer {
                                     col_x_offset: col_ml,
                                     col_width: cur_col.width_px,
                                     eff_margin_top,
-                                    y_in_page,
+                                    para_top,
+                                    first_line_top: y_in_page,
                                     content_height,
                                 };
                                 let (fx, fy) = resolve_anchor_position(
@@ -4674,7 +4692,8 @@ impl Viewer {
                                     col_x_offset: col_ml,
                                     col_width: cur_col.width_px,
                                     eff_margin_top,
-                                    y_in_page,
+                                    para_top,
+                                    first_line_top: y_in_page,
                                     content_height,
                                 };
                                 let (tx, ty) = resolve_anchor_position(
@@ -4835,7 +4854,7 @@ impl Viewer {
                         // seal_page, not this block.
 
                         para_floated = scope.floats().iter()
-                            .any(|f| f.overlaps_band(para_top_page, para_top_page + para_height));
+                            .any(|f| f.overlaps_band(text_top_page, text_top_page + para_height));
                         }
 
                         let route = match &entry_now {

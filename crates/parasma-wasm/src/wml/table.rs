@@ -33,7 +33,7 @@ use crate::wml::float::{
 use crate::wml::float_resolve::{resolve_anchor_position, FrameCtx};
 use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
-use crate::wml::paragraph::{gap_prev, paragraph_gap, style_chain, ParagraphLayout};
+use crate::wml::paragraph::{gap_prev, paragraph_gap, paragraph_gap_parts, style_chain, ParagraphLayout};
 use crate::wml::render::layout_text_box;
 
 // ─── Table layout cache ─────────────────────────────────────────────────────
@@ -660,18 +660,24 @@ fn build_cell_float_layout(
                 continue;
             }
         };
-        cursor += paragraph_gap(Some(gap_prev(prev_para, prev_after)), &pc.layout);
-        // The paragraph's top above its top border's reserve, where the body
-        // path takes it below — the two readings of this base differ on a
-        // bordered paragraph alone. Neither is where Word measures from; see
-        // `FrameCtx::v_span`, which holds the measurement and the deviation.
-        let para_top = cursor;
+        // The paragraph's top edge and its first line, by the body's rule: the
+        // previous paragraph's space-after above the edge, this one's
+        // space-before and top border below it (`FrameCtx::para_top`).
+        //
+        // DEVIATION, declared: when anything in the cell wraps, the re-pack
+        // below lays the lines from above the top border's reserve and draws no
+        // paragraph border, so in a bordered paragraph there a `line` float sits
+        // the reserve below the re-packed first line.
+        let gap = paragraph_gap_parts(Some(gap_prev(prev_para, prev_after)), &pc.layout);
+        let para_top = cursor + gap.above_edge;
+        cursor += gap.total;
         let fctx = FrameCtx {
             page: None,
             col_x_offset: dom_left,
             col_width: dom_right - dom_left,
             eff_margin_top: 0.0,
-            y_in_page: para_top,
+            para_top,
+            first_line_top: cursor + pc.layout.border_reserve_top(),
             content_height: frame_extent,
         };
 
