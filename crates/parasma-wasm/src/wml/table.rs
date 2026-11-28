@@ -685,11 +685,12 @@ fn build_cell_float_layout(
         //     each one's draw (cell-local), and the exclusion and cell growth
         //     of each that wraps text.
         for ai in &pc.anchored_images {
+            let wraps = !matches!(ai.wrap.mode, WrapMode::None);
             let (fx, fy) = resolve_anchor_position(
                 &ai.pos_h, &ai.pos_v, ai.h_relative_from, ai.v_relative_from,
-                ai.width_px, ai.height_px, &fctx,
+                ai.width_px, ai.height_px, wraps, &fctx,
             );
-            if !matches!(ai.wrap.mode, WrapMode::None) {
+            if wraps {
                 let (bx, by, bw, bh) = ai.wrap_box(fx, fy);
                 if let Some(af) = build_active_float(&ai.wrap, bx, by, bw, bh, dom_left, dom_right) {
                     floats.push(af);
@@ -703,11 +704,12 @@ fn build_cell_float_layout(
             });
         }
         for tb in &pc.anchored_text_boxes {
+            let wraps = !matches!(tb.wrap.mode, WrapMode::None);
             let (tx, ty) = resolve_anchor_position(
                 &tb.pos_h, &tb.pos_v, tb.h_relative_from, tb.v_relative_from,
-                tb.width_px, tb.height_px, &fctx,
+                tb.width_px, tb.height_px, wraps, &fctx,
             );
-            if !matches!(tb.wrap.mode, WrapMode::None) {
+            if wraps {
                 // A turned box wraps the upright box it covers.
                 let (bx, by, bw, bh) = tb.wrap_box(tx, ty);
                 if let Some(af) = build_active_float(&tb.wrap, bx, by, bw, bh, dom_left, dom_right) {

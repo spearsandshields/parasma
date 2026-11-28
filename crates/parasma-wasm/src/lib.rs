@@ -4601,7 +4601,7 @@ impl Viewer {
                                 let (fx, fy) = resolve_anchor_position(
                                     &ai.pos_h, &ai.pos_v,
                                     ai.h_relative_from, ai.v_relative_from,
-                                    ai.width_px, ai.height_px, &fctx,
+                                    ai.width_px, ai.height_px, wraps, &fctx,
                                 );
                                 // If the wrap band overflows this page but the image
                                 // would fit on a fresh one, defer it to the next page
@@ -4671,8 +4671,8 @@ impl Viewer {
                             // on its anchor page.
                             for (tb_idx, tb) in cache.anchored_text_boxes.iter().enumerate() {
                                 let id = FloatId { section_idx: sec_idx, block_idx, kind: AnchorKind::TextBox, within_idx: tb_idx };
-                                let independent = !matches!(tb.wrap.mode, WrapMode::None)
-                                    && tb.v_relative_from.is_page_fixed();
+                                let wraps = !matches!(tb.wrap.mode, WrapMode::None);
+                                let independent = wraps && tb.v_relative_from.is_page_fixed();
                                 if independent {
                                     // Demoted carrier (see the image loop).
                                     if let Some(fr) = demoted_floats.get(&id) {
@@ -4699,7 +4699,7 @@ impl Viewer {
                                 let (tx, ty) = resolve_anchor_position(
                                     &tb.pos_h, &tb.pos_v,
                                     tb.h_relative_from, tb.v_relative_from,
-                                    tb.width_px, tb.height_px, &fctx,
+                                    tb.width_px, tb.height_px, wraps, &fctx,
                                 );
                                 let tb_lines = layout_text_box(
                                     &tb.raw, tb.width_px, tb.height_px, &tb.frame,

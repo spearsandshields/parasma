@@ -95,8 +95,10 @@ pub(crate) struct FrameCtx {
     pub col_x_offset: f64,
     pub col_width: f64,
     /// The top of the body band on this page — below the header when the
-    /// header outgrows its margin. The `margin`, `paragraph` and `line` bases
-    /// measure from it; the four margin STRIPS do not (see `v_span`).
+    /// header outgrows its margin — or 0, the content top, in a table cell. The
+    /// `margin`, `paragraph` and `line` bases measure from it; the four margin
+    /// STRIPS do not (see `v_span`). A wrapping float on `paragraph` or `line`
+    /// is held at it (`resolve_anchor_position`).
     pub eff_margin_top: f64,
     /// The anchor paragraph's own top edge, as a depth below `eff_margin_top`:
     /// below the previous paragraph's space-after, above this one's
@@ -242,14 +244,8 @@ impl FrameCtx {
             // still differs). A paragraph that breaks across pages measures from
             // its top on the page where it STARTS. The extent is the page's body
             // height, which bounds an aligned object rather than the paragraph's
-            // own height.
-            //
-            // DEVIATION, declared: Word holds a float on this base at the body
-            // top, where this lets a negative offset take it higher. Measured
-            // the same way: offsets of -84 and -90 pt from a paragraph 72 pt
-            // below the body top, and every offset down to -60 pt at a page top,
-            // still narrowed the body's first line, which a float that high
-            // would clear.
+            // own height. A float that wraps is held at the body top
+            // (`resolve_anchor_position`).
             AnchorVRelFrom::Paragraph => paragraph,
             // DEVIATION, declared: `line` measures from the paragraph's FIRST
             // line, below its space-before and top border. The line holding the
@@ -262,6 +258,24 @@ impl FrameCtx {
 
 /// Resolve an anchored object's top-left to absolute page px from its H/V
 /// relative-from + position children and the surrounding frame.
+///
+/// `wraps` is whether the object keeps text out, as every wrap mode but
+/// `wrapNone` (§20.4.2.15) does. A float that wraps and measures from its
+/// paragraph or its line is held at `eff_margin_top`: no offset lifts it above
+/// the top of the body, or of the cell it is in. §20.4.2.11 sets no bound.
+/// MEASURED IN WORD 16.109, 2026-11-28: every wrapping kind at -50 pt from a
+/// page's first paragraph, or -190 pt from one 140 pt down, sat on the body's
+/// top line, which under a 150 pt header was the pushed body top, not
+/// `w:pgMar`. Every `wrapNone` float, and by page counts a wrapping `margin`
+/// one, sat where its offset put it. In a cell, by the same page counts, slabs
+/// at -30 and -80 pt from its first paragraph narrowed its text as one at 0
+/// did, and one at -80 pt from a paragraph 60 pt down missed that paragraph.
+///
+/// DEVIATION, declared: the frame's top is what is held, so a turned float's
+/// covered box or its `distT` can still reach above the line (not measured).
+/// Text laid out above the anchor before its floats resolve does not wrap
+/// around a held float; in Word it does.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_anchor_position(
     pos_h: &AnchorPos,
     pos_v: &AnchorPos,
@@ -269,10 +283,13 @@ pub(crate) fn resolve_anchor_position(
     v_rel: AnchorVRelFrom,
     w: f64,
     h: f64,
+    wraps: bool,
     ctx: &FrameCtx,
 ) -> (f64, f64) {
     // A cell float has no page, so no parity either: `inside`/`outside` read
     // there as they do on an odd page.
     let odd_page = ctx.page.as_ref().is_none_or(|p| p.odd_page);
-    resolve_anchor_xy(pos_h, pos_v, w, h, ctx.h_span(h_rel), ctx.v_span(v_rel), odd_page)
+    let (x, y) = resolve_anchor_xy(pos_h, pos_v, w, h, ctx.h_span(h_rel), ctx.v_span(v_rel), odd_page);
+    let held = wraps && matches!(v_rel, AnchorVRelFrom::Paragraph | AnchorVRelFrom::Line);
+    (x, if held { y.max(ctx.eff_margin_top) } else { y })
 }

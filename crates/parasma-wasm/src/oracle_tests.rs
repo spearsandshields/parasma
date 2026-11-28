@@ -13447,21 +13447,16 @@ fn probe_box(label: &str, h_rel: &str, h_pos: &str, v_rel: &str, v_pos: &str) ->
 fn offset_emu(emu: i64) -> String { format!("<wp:posOffset>{emu}</wp:posOffset>") }
 fn align_to(edge: &str) -> String { format!("<wp:align>{edge}</wp:align>") }
 
+/// The label a probe text box holds: its text, trimmed.
+fn box_label(tb: &PositionedTextBox) -> String {
+    let text: String =
+        tb.lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items).map(|i| i.text.as_str()).collect();
+    text.trim().to_owned()
+}
+
 /// Every probe box on `page`, keyed by the label inside it, as `(x, y)` page px.
 fn probe_positions(page: &PageLayout) -> std::collections::HashMap<String, (f64, f64)> {
-    page.positioned_text_boxes
-        .iter()
-        .map(|tb| {
-            let label: String = tb
-                .lines
-                .iter()
-                .flat_map(|l| &l.segments)
-                .flat_map(|s| &s.items)
-                .map(|i| i.text.as_str())
-                .collect();
-            (label.trim().to_owned(), (tb.x, tb.y))
-        })
-        .collect()
+    page.positioned_text_boxes.iter().map(|tb| (box_label(tb), (tb.x, tb.y))).collect()
 }
 
 /// `(label, x, y)` for the probes on each page of a one-paragraph-per-page doc.
@@ -13788,8 +13783,13 @@ fn probe_pic(h_rel: &str, h_pos: &str, v_rel: &str, v_pos: &str) -> String {
 
 /// `wps_docx` carrying the picture part `rId40`, so `probe_pic` resolves.
 fn wps_pic_docx(body: &str) -> Vec<u8> {
+    with_probe_pic(wps_docx(body))
+}
+
+/// `docx` with the picture part `rId40` added, so `probe_pic` resolves.
+fn with_probe_pic(docx: Vec<u8>) -> Vec<u8> {
     let docx = unzip_replace(
-        wps_docx(body),
+        docx,
         "word/_rels/document.xml.rels",
         "</Relationships>",
         r#"<Relationship Id="rId40" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#,
@@ -13811,16 +13811,7 @@ fn float_ys(viewer: &Viewer) -> Vec<Vec<(String, f64)>> {
                 .iter()
                 .map(|ai| (ai.rel_id.clone(), ai.y))
                 .collect();
-            out.extend(page.positioned_text_boxes.iter().map(|tb| {
-                let label: String = tb
-                    .lines
-                    .iter()
-                    .flat_map(|l| &l.segments)
-                    .flat_map(|s| &s.items)
-                    .map(|i| i.text.as_str())
-                    .collect();
-                (label.trim().to_owned(), tb.y)
-            }));
+            out.extend(page.positioned_text_boxes.iter().map(|tb| (box_label(tb), tb.y)));
             out.sort_by(|a, b| a.0.cmp(&b.0));
             out
         })
@@ -14045,12 +14036,30 @@ fn px_emu(px: f64) -> i64 { (px / 96.0 * 914_400.0).round() as i64 }
 /// A wrapping text box, `SLAB_W_PX` × `SLAB_H_PX`, at the column's left edge
 /// and `v_rel` offset 0.
 fn slab(v_rel: &str) -> String {
-    probe_box("slab", "column", &offset_emu(0), v_rel, &offset_emu(0))
-        .replace("<wp:wrapNone/>", r#"<wp:wrapSquare wrapText="right"/>"#)
-        .replace(
-            &format!(r#"cx="{PROBE_EMU}" cy="{PROBE_EMU}""#),
-            &format!(r#"cx="{}" cy="{}""#, px_emu(SLAB_W_PX), px_emu(SLAB_H_PX)),
-        )
+    slab_float(Kind::TextBox, v_rel, 0, WRAP_RIGHT)
+}
+
+const WRAP_RIGHT: &str = r#"<wp:wrapSquare wrapText="right"/>"#;
+
+/// Which of the two float paths through layout a slab takes.
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Picture,
+    TextBox,
+}
+
+/// A slab, `SLAB_W_PX` × `SLAB_H_PX` at the column's left edge: a picture or a
+/// text box labelled `slab`, at `v_rel` offset `off_emu`, wrapping as `wrap`
+/// (a `<wp:wrap*>` element) says.
+fn slab_float(kind: Kind, v_rel: &str, off_emu: i64, wrap: &str) -> String {
+    let raw = match kind {
+        Kind::Picture => probe_pic("column", &offset_emu(0), v_rel, &offset_emu(off_emu)),
+        Kind::TextBox => probe_box("slab", "column", &offset_emu(0), v_rel, &offset_emu(off_emu)),
+    };
+    raw.replace("<wp:wrapNone/>", wrap).replace(
+        &format!(r#"cx="{PROBE_EMU}" cy="{PROBE_EMU}""#),
+        &format!(r#"cx="{}" cy="{}""#, px_emu(SLAB_W_PX), px_emu(SLAB_H_PX)),
+    )
 }
 
 /// A one-line filler paragraph with `after` twips of space-after.
@@ -14076,15 +14085,17 @@ const TOP_BORDER_32: &str =
     r#"<w:pBdr><w:top w:val="single" w:sz="48" w:space="18" w:color="000000"/></w:pBdr>"#;
 
 /// Assert the slab's top and which of the anchor paragraph's lines it narrows:
-/// the first `narrowed` sit beside it, every later one below it.
+/// the first `narrowed` sit beside it, every later one below it. `slab` is its
+/// `(x, y)`.
 fn assert_slab_and_lines<'a>(
-    slab: &PositionedTextBox,
+    slab: (f64, f64),
     lines: impl Iterator<Item = &'a PagedLine>,
     top: f64,
     narrowed: usize,
     what: &str,
 ) {
-    near(slab.y, top, &format!("{what}: the slab's top"));
+    let (slab_x, slab_y) = slab;
+    near(slab_y, top, &format!("{what}: the slab's top"));
     let xs: Vec<(String, f64)> = lines
         .filter_map(|l| {
             let text: String = l.segments.iter().flat_map(|s| &s.items).map(|i| i.text.as_str()).collect();
@@ -14097,28 +14108,38 @@ fn assert_slab_and_lines<'a>(
     for (i, (label, x)) in xs.iter().enumerate() {
         if i < narrowed {
             assert!(
-                *x >= slab.x + SLAB_W_PX - 0.5,
+                *x >= slab_x + SLAB_W_PX - 0.5,
                 "{what}: {label} starts at x{x:.2}, but the slab covers it and ends at x{:.2}: {xs:?}",
-                slab.x + SLAB_W_PX
+                slab_x + SLAB_W_PX
             );
         } else {
-            near(*x, slab.x, &format!("{what}: {label} is below the slab, at full width ({xs:?})"));
+            near(*x, slab_x, &format!("{what}: {label} is below the slab, at full width ({xs:?})"));
         }
     }
 }
 
+/// The one slab on `page`, picture or text box, as `(x, y)`.
+fn page_slab(page: &PageLayout, what: &str) -> (f64, f64) {
+    let mut slabs: Vec<(f64, f64)> = page.anchored_images.iter().map(|ai| (ai.x, ai.y)).collect();
+    slabs.extend(page.positioned_text_boxes.iter().filter(|tb| box_label(tb) == "slab").map(|tb| (tb.x, tb.y)));
+    assert_eq!(slabs.len(), 1, "{what}: the slab is drawn once: {slabs:?}");
+    slabs[0]
+}
+
 /// The one slab on page 1, and page 1's body lines.
 fn body_slab_check(body: &str, top: f64, narrowed: usize, what: &str) {
-    let v = layout(wps_docx(&format!("{body}{SECT_BASES}")));
+    slab_check(&layout(wps_pic_docx(&format!("{body}{SECT_BASES}"))), top, narrowed, what);
+}
+
+/// `body_slab_check` for a document already laid out.
+fn slab_check(v: &Viewer, top: f64, narrowed: usize, what: &str) {
     let pages = v.pages.borrow();
     let page = &pages[0];
-    let slabs: Vec<&PositionedTextBox> = page.positioned_text_boxes.iter().collect();
-    assert_eq!(slabs.len(), 1, "{what}: the slab is drawn once");
     let lines = page.elements.iter().filter_map(|el| match el {
         PageElement::Line(l) => Some(l),
         _ => None,
     });
-    assert_slab_and_lines(slabs[0], lines, top, narrowed, what);
+    assert_slab_and_lines(page_slab(page, what), lines, top, narrowed, what);
 }
 
 #[test]
@@ -14200,12 +14221,162 @@ fn a_wrapping_float_in_a_table_cell_measures_from_above_its_paragraphs_space_bef
         .iter()
         .find_map(|e| if let PageElement::TableRow(r) = e { Some(r) } else { None })
         .expect("a table row");
-    let label = |tb: &PositionedTextBox| -> String {
-        tb.lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items).map(|i| i.text.as_str()).collect()
-    };
-    let slab = page.positioned_text_boxes.iter().find(|tb| label(tb).trim() == "slab").expect("the slab");
-    let line = page.positioned_text_boxes.iter().find(|tb| label(tb).trim() == "line").expect("the line box");
+    let slab = page.positioned_text_boxes.iter().find(|tb| box_label(tb) == "slab").expect("the slab");
+    let line = page.positioned_text_boxes.iter().find(|tb| box_label(tb) == "line").expect("the line box");
     // The slab covers 16..104 down the cell: L0..L2 (64..112) beside it.
-    assert_slab_and_lines(slab, row.cells[0].lines.iter(), row.y_top + 16.0, 3, "in a table cell");
+    assert_slab_and_lines((slab.x, slab.y), row.cells[0].lines.iter(), row.y_top + 16.0, 3, "in a table cell");
     near(line.y, row.y_top + 16.0 + 48.0, "in a table cell: `line` is the first line's top");
+}
+
+// ─── a wrapping float is held at the top of the body ────────────────────────
+// §20.4.2.11 places a float at an offset from its base, and §20.4.3.5 sets no
+// bound on where that puts it. Word sets one. Measured in Word 16.109
+// (2026-11-28), by the slab ruler above and by reading Word's own window: a
+// float that wraps text and measures from its paragraph or its line is never
+// drawn above the top of the body. An offset that would lift it higher leaves
+// it on the body's top line, mid-page as well as at a page top, and that line
+// is the body's top below a header that pushes it, not the `w:pgMar` top. In a
+// table cell it is held at the cell's top. A float that does not wrap is not
+// held, nor is one on the `margin` base.
+//
+// The slab is the ruler again, so each test checks the lines it narrows as
+// well as where it sits.
+
+/// Fifty points up: the offset Word was measured with.
+const UP_50_PT_EMU: i64 = -635_000;
+/// Where a float at that offset from the body's first paragraph lands unheld:
+/// 66.67 px above the body top at 96.
+const UNHELD_PX: f64 = 96.0 - 50.0 * 96.0 / 72.0;
+
+#[test]
+fn a_wrapping_float_is_held_at_the_body_top() {
+    // Unheld, the slab would cover 29.33..117.33, beside L0 and L1 only. Held,
+    // it covers the body's top 96..184, so L0..L5 (96..192) sit beside it.
+    for kind in [Kind::Picture, Kind::TextBox] {
+        for v_rel in ["paragraph", "line"] {
+            body_slab_check(
+                &edge_anchor(0, "", &slab_float(kind, v_rel, UP_50_PT_EMU, WRAP_RIGHT)),
+                96.0,
+                6,
+                &format!("a {kind:?} on `{v_rel}`"),
+            );
+        }
+    }
+}
+
+#[test]
+fn every_wrapping_kind_is_held_at_the_body_top() {
+    const RING: &str = r#"<wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon>"#;
+    for wrap in [
+        r#"<wp:wrapSquare wrapText="bothSides"/>"#.to_owned(),
+        format!(r#"<wp:wrapTight wrapText="bothSides">{RING}</wp:wrapTight>"#),
+        format!(r#"<wp:wrapThrough wrapText="bothSides">{RING}</wp:wrapThrough>"#),
+        "<wp:wrapTopAndBottom/>".to_owned(),
+    ] {
+        let anchor = edge_anchor(0, "", &slab_float(Kind::Picture, "paragraph", UP_50_PT_EMU, &wrap));
+        let v = layout(wps_pic_docx(&format!("{anchor}{SECT_BASES}")));
+        let pages = v.pages.borrow();
+        near(page_slab(&pages[0], &wrap).1, 96.0, &format!("{wrap}: held at the body top"));
+    }
+}
+
+#[test]
+fn a_wrapping_float_below_the_page_top_is_held_at_the_body_top() {
+    // The anchor follows a one-line filler, so its edge is at 112, and an
+    // offset of -190 pt (253.33 px) would lift the slab to y -141.33, off the
+    // page. Held, it covers 96..184, beside L0..L4 (112..192).
+    let anchor = edge_anchor(0, "", &slab_float(Kind::Picture, "paragraph", -2_413_000, WRAP_RIGHT));
+    body_slab_check(&format!("{}{anchor}", filler_after(0)), 96.0, 5, "below the page top");
+}
+
+#[test]
+fn a_wrapping_float_is_held_at_the_body_top_below_a_tall_header() {
+    // A 150 pt header pushes the body down to `body-top`, a `margin` probe at
+    // offset 0 (that base is the body top, measured). The slab is held there.
+    // Unheld it would sit 66.67 px higher, and that is still below the 96 px
+    // `w:pgMar` line, so a hold at that line would leave it unheld.
+    let header = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr {W_NS}>{}</w:hdr>"#,
+        p(r#"<w:spacing w:before="0" w:after="0" w:line="3000" w:lineRule="exact"/>"#, &r("", "A tall header")),
+    );
+    let sect = SECT_BASES.replace("<w:cols", r#"<w:headerReference r:id="rId2" w:type="default"/><w:cols"#);
+    for kind in [Kind::Picture, Kind::TextBox] {
+        let floats = format!(
+            "{}{}",
+            slab_float(kind, "paragraph", UP_50_PT_EMU, WRAP_RIGHT),
+            probe_box("body-top", "column", &offset_emu(0), "margin", &offset_emu(0)),
+        );
+        let body = format!("{}{sect}", edge_anchor(0, "", &floats));
+        let v = layout(with_probe_pic(wps_docx_hdr(&body, Some(&header))));
+        let body_top = probe_positions(&v.pages.borrow()[0])["body-top"].1;
+        assert!(
+            body_top - (96.0 - UNHELD_PX) > 96.0 + 1.0,
+            "the header must push the body top far enough that the unheld slab sits below \
+             the pgMar line, but the body top is y{body_top:.2}"
+        );
+        slab_check(&v, body_top, 6, &format!("a {kind:?} under a tall header"));
+    }
+}
+
+#[test]
+fn a_wrapping_float_in_a_table_cell_is_held_at_the_cells_top() {
+    // A one-line filler puts the table's top at 112, below the body top, so
+    // the cell's top, the body's top and the unheld slab are three lines.
+    // Held, the slab covers the cell's top 88 px, beside L0..L5.
+    for kind in [Kind::Picture, Kind::TextBox] {
+        let body = format!(
+            r#"{}<w:tbl><w:tblPr><w:tblW w:w="7000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="7000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="7000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl><w:p/>{SECT_BASES}"#,
+            filler_after(0),
+            edge_anchor(0, "", &slab_float(kind, "paragraph", UP_50_PT_EMU, WRAP_RIGHT)),
+        );
+        let v = layout(wps_pic_docx(&body));
+        let pages = v.pages.borrow();
+        let page = &pages[0];
+        let row = page
+            .elements
+            .iter()
+            .find_map(|e| if let PageElement::TableRow(r) = e { Some(r) } else { None })
+            .expect("a table row");
+        near(row.y_top, 112.0, "the table starts below the filler");
+        let what = format!("a {kind:?} in a table cell");
+        assert_slab_and_lines(page_slab(page, &what), row.cells[0].lines.iter(), row.y_top, 6, &what);
+    }
+}
+
+#[test]
+fn a_float_that_does_not_wrap_is_not_held() {
+    // Measured in Word: a picture in front of the text and one behind it, a
+    // text box in front and one behind, and a `line`-based picture each sat
+    // where its offset put it, above the body, as a letterhead logo does.
+    let up = offset_emu(UP_50_PT_EMU);
+    let behind = |s: String| s.replace(r#"behindDoc="0""#, r#"behindDoc="1""#);
+    let floats = [
+        probe_pic("column", &offset_emu(0), "paragraph", &up),
+        behind(probe_pic("column", &offset_emu(0), "paragraph", &up)),
+        probe_pic("column", &offset_emu(0), "line", &up),
+        probe_box("front", "column", &offset_emu(0), "paragraph", &up),
+        behind(probe_box("behind", "column", &offset_emu(0), "paragraph", &up)),
+    ]
+    .concat();
+    let v = layout(wps_pic_docx(&first_para_float_body(&floats)));
+    let floats = all_floats(&v);
+    assert_eq!(floats.len(), 5, "each float is drawn once: {floats:?}");
+    for (page, name, y) in floats {
+        assert_eq!(page, 0, "{name}: on its paragraph's page");
+        near(y, UNHELD_PX, &format!("{name}: where its offset puts it"));
+    }
+}
+
+#[test]
+fn a_wrapping_float_on_the_margin_base_is_not_held() {
+    // `margin` measures from the body top as well, and Word let a float on it
+    // rise above the body. Unheld, the slab covers 29.33..117.33, beside L0
+    // and L1.
+    body_slab_check(
+        &edge_anchor(0, "", &slab_float(Kind::Picture, "margin", UP_50_PT_EMU, WRAP_RIGHT)),
+        UNHELD_PX,
+        2,
+        "on `margin`",
+    );
 }

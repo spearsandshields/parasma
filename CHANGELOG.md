@@ -128,6 +128,13 @@ are held stable regardless.
   paragraph before has space after it, the object starts where that space ends.
   An object placed relative to a line still measures from the paragraph's
   first line.
+- Documents: a floating picture or text box that the text wraps around and
+  that is placed relative to its paragraph or line never rises above the top
+  of the page's text, as in Word. A negative offset used to lift it into the
+  top margin or the header, with the text wrapping around it there. In a
+  table cell it stays below the cell's top. An object the text does not wrap
+  around, such as a letterhead logo in front of or behind the text, still
+  sits where its offset puts it, as does one placed relative to the margins.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a
