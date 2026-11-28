@@ -211,6 +211,28 @@ impl FrameCtx {
             AnchorVRelFrom::OutsideMargin => {
                 if p.odd_page { p.bottom_margin_span() } else { p.top_margin_span() }
             }
+            // MEASURED IN WORD, and not what this resolves to: the base is the
+            // anchor paragraph's own top EDGE. Word 16.109, 2026-11-28, read
+            // through text flow — a wrapping slab narrows only the lines it
+            // overlaps, and over a page filled to one spare line the page count
+            // becomes a threshold test on the slab's top, calibrated by `page`
+            // controls. A 36 pt space-before and a 24 pt and a 30 pt top-border
+            // reserve each sat BELOW the base, inside the paragraph's box, while
+            // the PREVIOUS paragraph's 36 pt space-after sat above it; four
+            // families agree on one threshold and bracket each base to 3 pt. A
+            // paragraph that breaks across pages measures from its top on the
+            // page where it STARTS.
+            //
+            // DEVIATION, declared: `y_in_page` arrives here having already taken
+            // the paragraph's space-before — and, on the body path, its top
+            // border's reserve as well — so an object on this base sits that far
+            // below where Word puts it. It is the one cursor every float on this
+            // base shares, the table-cell path included (which differs again by
+            // taking the paragraph's top above its border reserve, so the two
+            // paths agree except on a bordered paragraph). Moving the base up to
+            // the paragraph's box top moves wrapping floats, and so text, which
+            // is its own change.
+            //
             // DEVIATION, declared: `line` is resolved as `paragraph`. The line
             // holding the anchor character is not known to this layer, so the
             // object measures from the top of its anchor paragraph instead of

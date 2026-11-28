@@ -113,6 +113,14 @@ are held stable regardless.
   watermark laid over a cell — now also leaves the cell's text and height
   exactly as they were, so it no longer nudges the text in the cell nor stops
   a tall cell splitting across a page break.
+- Documents: a floating picture or text box that the text does not wrap around
+  — a logo, stamp or overlay box placed in front of or behind the text — is
+  drawn level with the top of the paragraph it is anchored in, as Word draws
+  it. Such an object used to be measured from the bottom of that paragraph, so
+  it sat a paragraph's height too low, and when the paragraph broke across
+  pages it appeared on the page the paragraph ended on rather than the page it
+  starts on. Its distance from that top still counts the paragraph's own
+  space-before and top border, which Word measures from above.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a

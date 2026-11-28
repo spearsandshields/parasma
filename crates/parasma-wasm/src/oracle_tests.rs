@@ -13728,3 +13728,286 @@ fn a_float_on_any_page_margin_base_excludes_text_above_its_anchor() {
         assert!(in_band >= 2, "{base}: expected at least 2 lines in the band, got {in_band}");
     }
 }
+
+// ─── a wrapNone float measures from the same place a wrapping one does ──────
+// A float that keeps no text out — the "in front of text" and "behind text"
+// logos, stamps, pictures and overlay boxes — used to be resolved AFTER its
+// paragraph's text was laid out, against a cursor that had walked past every
+// line of it and its bottom border, and drawn into whichever page the
+// paragraph ENDED on. So it sat a paragraph height too low, and a paragraph
+// that broke across pages carried its float to the last page. The wrap mode
+// decides whether a float keeps text out, not what it measures from, so every
+// body float now resolves at one site against the cursor at its paragraph's
+// top, as the wrapping ones already did and as a float in a table cell already
+// did (`build_cell_float_layout`).
+//
+// Measured in Word 16.109 (2026-11-28). Word serves no shape geometry over
+// AppleScript on this build, so a wrapping float was used as a ruler — a slab
+// that narrows only the lines it overlaps, over a page filled to one spare
+// line, which makes the page count a threshold test on the slab's top — and
+// `page`-based controls with known offsets calibrated the threshold:
+//
+//   * the `paragraph` base is the anchor paragraph's own top EDGE: a 36 pt
+//     space-before and a 24 pt and a 30 pt top-border reserve each sat BELOW
+//     it, inside the paragraph's box, while the PREVIOUS paragraph's 36 pt
+//     space-after sat above it. Reading the base as the first line's top is
+//     excluded by the plain-paragraph family;
+//   * a paragraph that BREAKS across pages measures from its top on the page
+//     where it STARTS, not from its continuation and not from its bottom.
+//
+// `wrapNone` itself cannot be measured this way, because it moves no text and
+// so drives no ruler. That it shares the `paragraph` base with a wrapping
+// float is INFERRED.
+//
+// DEVIATION, declared: the engine measures from the paragraph's first LINE —
+// below its space-before and below its top border's reserve — because that is
+// the cursor every float on this base already shares with the table-cell path.
+// `a_wrapnone_float_measures_below_the_space_before_and_border` pins both that
+// reading and Word's.
+
+/// A `wrapNone` anchored PICTURE, 48 px square, positioned by the raw
+/// `positionH`/`positionV` children given: `probe_box`'s twin for the other
+/// kind of float, since the two take different paths through layout.
+fn probe_pic(h_rel: &str, h_pos: &str, v_rel: &str, v_pos: &str) -> String {
+    format!(
+        r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+  <wp:simplePos x="0" y="0"/>
+  <wp:positionH relativeFrom="{h_rel}">{h_pos}</wp:positionH>
+  <wp:positionV relativeFrom="{v_rel}">{v_pos}</wp:positionV>
+  <wp:extent cx="{PROBE_EMU}" cy="{PROBE_EMU}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>
+  <wp:wrapNone/>
+  <wp:docPr id="7" name="Logo"/>
+  <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+    <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+      <pic:nvPicPr><pic:cNvPr id="7" name="Logo"/><pic:cNvPicPr/></pic:nvPicPr>
+      <pic:blipFill><a:blip r:embed="rId40"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+      <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{PROBE_EMU}" cy="{PROBE_EMU}"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>
+    </pic:pic>
+  </a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
+    )
+}
+
+/// `wps_docx` carrying the picture part `rId40`, so `probe_pic` resolves.
+fn wps_pic_docx(body: &str) -> Vec<u8> {
+    let docx = unzip_replace(
+        wps_docx(body),
+        "word/_rels/document.xml.rels",
+        "</Relationships>",
+        r#"<Relationship Id="rId40" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#,
+    );
+    unzip_add(docx, "word/media/pic.png", "P")
+}
+
+/// Every page's floats as `(name, y)` in page px: an anchored picture by its
+/// rel id, a text box by the label it holds. Counting the rows across pages is
+/// how "drawn exactly once" is asserted.
+fn float_ys(viewer: &Viewer) -> Vec<Vec<(String, f64)>> {
+    viewer
+        .pages
+        .borrow()
+        .iter()
+        .map(|page| {
+            let mut out: Vec<(String, f64)> = page
+                .anchored_images
+                .iter()
+                .map(|ai| (ai.rel_id.clone(), ai.y))
+                .collect();
+            out.extend(page.positioned_text_boxes.iter().map(|tb| {
+                let label: String = tb
+                    .lines
+                    .iter()
+                    .flat_map(|l| &l.segments)
+                    .flat_map(|s| &s.items)
+                    .map(|i| i.text.as_str())
+                    .collect();
+                (label.trim().to_owned(), tb.y)
+            }));
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out
+        })
+        .collect()
+}
+
+/// A three-line paragraph by explicit breaks, so its line count owes nothing
+/// to font metrics or to the column width.
+const THREE_LINES: &str = r#"<w:r><w:t>Line one</w:t><w:br/><w:t>Line two</w:t><w:br/><w:t>Line three</w:t></w:r>"#;
+
+/// The float's paragraph is the body's FIRST, so the paragraph's top is the
+/// body band's top at y 96 px and no font metric enters the expected number.
+fn first_para_float_body(probe: &str) -> String {
+    format!("<w:p>{probe}{THREE_LINES}</w:p>{SECT_BASES}")
+}
+
+/// Every float row on every page, flattened, for the "drawn once" count.
+fn all_floats(viewer: &Viewer) -> Vec<(usize, String, f64)> {
+    float_ys(viewer)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, rows)| rows.into_iter().map(move |(n, y)| (i, n, y)))
+        .collect()
+}
+
+#[test]
+fn a_wrapnone_picture_measures_from_its_paragraphs_top() {
+    let v = layout(wps_pic_docx(&first_para_float_body(&probe_pic(
+        "column",
+        &offset_emu(0),
+        "paragraph",
+        &offset_emu(0),
+    ))));
+    let floats = all_floats(&v);
+    assert_eq!(floats.len(), 1, "the picture is drawn exactly once: {floats:?}");
+    assert_eq!(floats[0].0, 0, "on the page its paragraph is on");
+    near(floats[0].2, 96.0, "the picture's top is the paragraph's top");
+    // The bug's signature was a float laid BELOW its paragraph's text, so the
+    // three lines must all sit under it, not over it.
+    let pages = v.pages.borrow();
+    let mut lines = 0;
+    for el in &pages[0].elements {
+        if let PageElement::Line(l) = el {
+            lines += 1;
+            assert!(
+                l.baseline_y > 96.0,
+                "line {lines} baseline y{:.2} is above the float's top y96 — the \
+                 paragraph's text must sit below its own top",
+                l.baseline_y
+            );
+        }
+    }
+    assert_eq!(lines, 3, "the anchor paragraph laid its three lines");
+}
+
+#[test]
+fn a_wrapnone_text_box_measures_from_its_paragraphs_top() {
+    let v = layout(wps_docx(&first_para_float_body(&probe_box(
+        "overlay",
+        "column",
+        &offset_emu(0),
+        "paragraph",
+        &offset_emu(0),
+    ))));
+    let floats = all_floats(&v);
+    assert_eq!(floats.len(), 1, "the box is drawn exactly once: {floats:?}");
+    assert_eq!(floats[0].0, 0, "on the page its paragraph is on");
+    near(floats[0].2, 96.0, "the box's top is the paragraph's top");
+}
+
+/// Exact 16 px lines and no spacing, so a paragraph's height is its line count
+/// times 16 and every expected y below is page px with no font metric in it.
+const EXACT_16: &str = r#"<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="exact"/>"#;
+
+#[test]
+fn a_wrapnone_float_measures_below_the_space_before_and_border() {
+    // 96 body top + 16 (the filler's one line) + 48 (the 36 pt space-before,
+    // max'd with the filler's 0 after-spacing) + 32 (the top border: a 24 px
+    // space and an 8 px rule) = 192.
+    //
+    // Word measures the same float at 112 px, the paragraph's top EDGE above
+    // both — see this section's head comment. DEVIATION, declared: the engine
+    // reads this base at the paragraph's first line, which is the cursor it
+    // shares with every other float on it.
+    const SPACE_BEFORE_PX: f64 = 48.0;
+    const BORDER_RESERVE_PX: f64 = 32.0;
+    let anchor_ppr = format!(
+        r#"<w:spacing w:before="720" w:after="0" w:line="240" w:lineRule="exact"/>{}"#,
+        r#"<w:pBdr><w:top w:val="single" w:sz="48" w:space="18" w:color="000000"/></w:pBdr>"#
+    );
+    let probe = probe_box("overlay", "column", &offset_emu(0), "paragraph", &offset_emu(0));
+    let body = format!(
+        "{}<w:p><w:pPr>{anchor_ppr}</w:pPr>{probe}{THREE_LINES}</w:p>{SECT_BASES}",
+        p(EXACT_16, &r("", "Filler")),
+    );
+    let v = layout(wps_docx(&body));
+    let floats = all_floats(&v);
+    assert_eq!(floats.len(), 1, "the box is drawn exactly once: {floats:?}");
+    near(
+        floats[0].2,
+        96.0 + 16.0 + SPACE_BEFORE_PX + BORDER_RESERVE_PX,
+        "the engine's paragraph top, below the space-before and the border",
+    );
+}
+
+/// A paragraph of `lines` explicit 16 px lines, widow control off so the line
+/// count on each page is the arithmetic and nothing else.
+fn exact_lines_para(probe: &str, lines: usize) -> String {
+    let text: Vec<String> = (0..lines).map(|i| format!("<w:t>L{i}</w:t>")).collect();
+    format!(
+        r#"<w:p><w:pPr><w:widowControl w:val="0"/>{EXACT_16}</w:pPr>{probe}<w:r>{}</w:r></w:p>"#,
+        text.join("<w:br/>")
+    )
+}
+
+#[test]
+fn a_split_paragraphs_wrapnone_floats_stay_on_the_page_it_starts_on() {
+    // The body band is y 96..979.2, so 50 exact 16 px lines of filler reach
+    // y 896 and the anchor paragraph starts there, fits five of its ten lines
+    // and runs onto page 2. Its `paragraph`-based float measures from y 896 on
+    // page 1 (measured in Word: the page the paragraph STARTS on), and its
+    // `page`-based one keeps the 200 px it names, on the same page.
+    const PAGE_OFF_PX: f64 = 200.0;
+    let probes = format!(
+        "{}{}",
+        probe_box("para", "column", &offset_emu(0), "paragraph", &offset_emu(0)),
+        probe_box(
+            "page",
+            "column",
+            &offset_emu(0),
+            "page",
+            &offset_emu((PAGE_OFF_PX / 96.0 * 914_400.0) as i64)
+        ),
+    );
+    let body = format!(
+        "{}{}{SECT_BASES}",
+        exact_lines_para("", 50),
+        exact_lines_para(&probes, 10),
+    );
+    let v = layout(wps_docx(&body));
+    let floats = all_floats(&v);
+    assert!(v.pages.borrow().len() >= 2, "the anchor paragraph must split across pages");
+    assert_eq!(floats.len(), 2, "each float is drawn exactly once: {floats:?}");
+    for (page, name, y) in floats {
+        assert_eq!(page, 0, "{name}: drawn on the page its anchor is on");
+        match name.as_str() {
+            "para" => near(y, 896.0, "the paragraph-based float's top"),
+            "page" => near(y, PAGE_OFF_PX, "the page-based float keeps its own offset"),
+            other => panic!("unexpected float {other}"),
+        }
+    }
+}
+
+#[test]
+fn a_wrapnone_float_on_a_relaid_page_is_drawn_once() {
+    // A wrapping float whose vertical base is a margin of the PAGE makes the
+    // per-page fixpoint re-lay the page, which runs every block on it a second
+    // time. A float that resolves and draws itself at its paragraph's top must
+    // still appear exactly once after that.
+    const BOX: i64 = 1_828_800; // 2in square: an inset band, not full width
+    let wrapping = probe_box("band", "column", &offset_emu(0), "margin", &offset_emu(1_371_600))
+        .replace("<wp:wrapNone/>", r#"<wp:wrapSquare wrapText="right"/>"#)
+        .replace(
+            &format!(r#"cx="{PROBE_EMU}" cy="{PROBE_EMU}""#),
+            &format!(r#"cx="{BOX}" cy="{BOX}""#),
+        )
+        .replace(
+            &format!(r#"<a:ext cx="{PROBE_EMU}" cy="{PROBE_EMU}"/>"#),
+            &format!(r#"<a:ext cx="{BOX}" cy="{BOX}"/>"#),
+        );
+    let overlay = probe_box("overlay", "column", &offset_emu(0), "paragraph", &offset_emu(0));
+    let body = format!(
+        "<w:p>{overlay}{}</w:p>{}<w:p>{wrapping}{}</w:p>{SECT_BASES}",
+        r("", &filler(0, 4)),
+        p("", &r("", &filler(1, 4))),
+        r("", &filler(2, 14)),
+    );
+    let v = layout(wps_docx(&body));
+    assert!(
+        v.layout_stats().pages_relaid > 0,
+        "the fixture must make the fixpoint re-lay a page, else this proves nothing"
+    );
+    let overlays: Vec<(usize, String, f64)> =
+        all_floats(&v).into_iter().filter(|(_, n, _)| n == "overlay").collect();
+    assert_eq!(overlays.len(), 1, "the overlay is drawn exactly once: {overlays:?}");
+    assert_eq!(overlays[0].0, 0, "on its own page");
+    near(overlays[0].2, 96.0, "at its paragraph's top");
+}

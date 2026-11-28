@@ -661,6 +661,10 @@ fn build_cell_float_layout(
             }
         };
         cursor += paragraph_gap(Some(gap_prev(prev_para, prev_after)), &pc.layout);
+        // The paragraph's top above its top border's reserve, where the body
+        // path takes it below — the two readings of this base differ on a
+        // bordered paragraph alone. Neither is where Word measures from; see
+        // `FrameCtx::v_span`, which holds the measurement and the deviation.
         let para_top = cursor;
         let fctx = FrameCtx {
             page: None,

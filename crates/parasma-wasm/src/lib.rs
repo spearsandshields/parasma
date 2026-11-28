@@ -1376,8 +1376,8 @@ enum ResumeAt {
     // full block preamble (inter-block spacing, at_page_top test,
     // float registration) on the new page. NEVER written for a page
     // created mid-arm: a block whose advance precedes its own
-    // epilogue (spacing/style carry, footnote ids, wrapNone draws —
-    // all of which execute on the NEW page) must record a cursor
+    // epilogue (spacing/style carry, footnote ids — both of
+    // which execute on the NEW page) must record a cursor
     // that re-enters its arm (see the trailing-page-break sites,
     // which record ParaItems{items_remaining: 0} / ParaLines{len}).
     BlockBoundary { next_block: usize },
@@ -3870,7 +3870,7 @@ impl Viewer {
                         if remaining.is_empty() {
                             // Trailing page break on the block's last line: content
                             // is fully placed, but the arm's epilogue (spacing/style
-                            // carry, footnote ids, wrapNone draws) runs AFTER this
+                            // carry, footnote ids) runs AFTER this
                             // advance, on the NEW page — so record an empty remainder
                             // that re-enters the arm, not BlockBoundary{+1} (which
                             // would skip the epilogue on replay).
@@ -4525,11 +4525,15 @@ impl Viewer {
                             scope.block_tops.push((block_idx, y_in_page));
                         }
 
-                        // Resolve this paragraph's *wrapping* floats to page
-                        // coords, register them as active exclusions, and draw
-                        // them now. wrapNone floats stay on the existing
-                        // post-loop draw path (behavior-preserving — pre-wrap
-                        // docs only had wrapNone).
+                        // Resolve this paragraph's floats to page coords, draw
+                        // them now, and register the ones that WRAP as active
+                        // exclusions. Every body float resolves here, against
+                        // this one cursor at the paragraph's top: the wrap mode
+                        // decides whether a float keeps text out, not what it
+                        // measures from (§20.4.2.11). A wrapNone float needs no
+                        // tier, no freeze and no deferral, because it moves no
+                        // text, and `build_active_float` returns None for it,
+                        // so the registration below is already inert.
                         para_top_page = effective_margin_top(&laid_out_hf, geo, section_page_idx) + y_in_page;
                         let cur_col = &geo.columns[col_idx];
                         let col_ml = cur_col.x_offset_px;
@@ -4541,13 +4545,15 @@ impl Viewer {
                             let eff_margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                             let page_frame = Some(PageFrame::of(geo, laid_out_hf.page_number(section_page_idx)));
                             for (img_idx, ai) in cache.anchored_images.iter().enumerate() {
-                                if matches!(ai.wrap.mode, WrapMode::None) { continue; }
+                                let wraps = !matches!(ai.wrap.mode, WrapMode::None);
                                 let id = FloatId { section_idx: sec_idx, block_idx, kind: AnchorKind::Image, within_idx: img_idx };
                                 // Cursor-independent floats — those whose V base is a
                                 // margin of the page — are the fixpoint class: they
                                 // route to the PAGE tier and are frozen. Everything
-                                // else keeps the column tier.
-                                let independent = ai.v_relative_from.is_page_fixed();
+                                // else keeps the column tier. A wrapNone float has no
+                                // band to freeze or pre-inject, so it is never in the
+                                // class, whatever its base.
+                                let independent = wraps && ai.v_relative_from.is_page_fixed();
                                 if independent {
                                     // Demoted carrier — this float was demoted on
                                     // an earlier page; force-register the FROZEN rect
@@ -4585,9 +4591,13 @@ impl Viewer {
                                 // floats keep routing to the column tier on drain
                                 // (the over-tall single-page deferral is
                                 // orthogonal to the cross-column fixpoint).
+                                // A wrapNone image is never deferred: it has no band
+                                // to keep whole, and Word leaves it where its anchor
+                                // puts it, off the page bottom included.
                                 let page_bottom = eff_margin_top + content_height;
                                 let (bx, by, bw, bh) = ai.wrap_box(fx, fy);
-                                if by + bh > page_bottom
+                                if wraps
+                                    && by + bh > page_bottom
                                     && bh <= content_height
                                     && by > eff_margin_top + 1.0
                                 {
@@ -4633,18 +4643,18 @@ impl Viewer {
                                     current.anchored_images.push(layout);
                                 }
                             }
-                            // Anchored text boxes with a wrap mode register an
-                            // exclusion here (pre-text), exactly like wrapping
-                            // images, so body text flows around — never under —
-                            // them (§20.4.2.17). wrapNone text
-                            // boxes are placed later (post-text) unchanged.
+                            // Anchored text boxes resolve here (pre-text) exactly
+                            // like images, and the ones that wrap register an
+                            // exclusion, so body text flows around — never under —
+                            // them (§20.4.2.17). A wrapNone box is drawn over or
+                            // under the text and excludes nothing.
                             // Oversized-textbox cross-page deferral is not handled
                             // (rare; a known limitation): it registers + draws
                             // on its anchor page.
                             for (tb_idx, tb) in cache.anchored_text_boxes.iter().enumerate() {
-                                if matches!(tb.wrap.mode, WrapMode::None) { continue; }
                                 let id = FloatId { section_idx: sec_idx, block_idx, kind: AnchorKind::TextBox, within_idx: tb_idx };
-                                let independent = tb.v_relative_from.is_page_fixed();
+                                let independent = !matches!(tb.wrap.mode, WrapMode::None)
+                                    && tb.v_relative_from.is_page_fixed();
                                 if independent {
                                     // Demoted carrier (see the image loop).
                                     if let Some(fr) = demoted_floats.get(&id) {
@@ -5113,70 +5123,6 @@ impl Viewer {
                             if !current.endnote_ids.contains(&en_id) {
                                 current.endnote_ids.push(en_id);
                             }
-                        }
-                        let eff_margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                        for ai in &cache.anchored_images {
-                            // Wrapping floats were already resolved + drawn
-                            // pre-loop; this path handles only wrapNone.
-                            if !matches!(ai.wrap.mode, WrapMode::None) { continue; }
-                            let cur_col2 = &geo.columns[col_idx];
-                            let fctx = FrameCtx {
-                                page: Some(PageFrame::of(geo, laid_out_hf.page_number(section_page_idx))),
-                                col_x_offset: cur_col2.x_offset_px,
-                                col_width: cur_col2.width_px,
-                                eff_margin_top,
-                                y_in_page,
-                                content_height,
-                            };
-                            let (x, y) = resolve_anchor_position(
-                                &ai.pos_h, &ai.pos_v,
-                                ai.h_relative_from, ai.v_relative_from,
-                                ai.width_px, ai.height_px, &fctx,
-                            );
-                            current.anchored_images.push(AnchoredImageLayout {
-                                rel_id: ai.rel_id.clone(),
-                                x, y,
-                                width_px: ai.width_px,
-                                height_px: ai.height_px,
-                                behind_text: ai.behind_text,
-                                anchor_para: cache.para_id,
-                                style: ai.style.clone(),
-                            });
-                        }
-                        for tb in &cache.anchored_text_boxes {
-                            // Wrapping text boxes were resolved + registered in the
-                            // pre-loop (with their exclusion); this path handles
-                            // only wrapNone (drawn over/under text, no exclusion).
-                            if !matches!(tb.wrap.mode, WrapMode::None) { continue; }
-                            let tb_lines = layout_text_box(
-                                &tb.raw, tb.width_px, tb.height_px, &tb.frame,
-                                &self.font_cache, &w.style_ctx,
-                                w.default_ppr.as_ref(),
-                                w.default_tab_stop_px, &w.theme_fonts,
-                                &w.numbering_levels,
-                            );
-                            let cur_col3 = &geo.columns[col_idx];
-                            let fctx = FrameCtx {
-                                page: Some(PageFrame::of(geo, laid_out_hf.page_number(section_page_idx))),
-                                col_x_offset: cur_col3.x_offset_px,
-                                col_width: cur_col3.width_px,
-                                eff_margin_top,
-                                y_in_page,
-                                content_height,
-                            };
-                            let (tx, ty) = resolve_anchor_position(
-                                &tb.pos_h, &tb.pos_v,
-                                tb.h_relative_from, tb.v_relative_from,
-                                tb.width_px, tb.height_px, &fctx,
-                            );
-                            current.positioned_text_boxes.push(PositionedTextBox {
-                                lines: tb_lines,
-                                x: tx, y: ty,
-                                width_px: tb.width_px,
-                                height_px: tb.height_px,
-                                behind_text: tb.behind_text,
-                                frame: tb.frame.clone(),
-                            });
                         }
                     }
                     BlockCache::Table(table) => {
@@ -9545,5 +9491,3 @@ mod fixpoint_invalid_checkpoint_tests {
         assert_eq!(stats.pages_relaid, 0, "an INVALID checkpoint must not be rolled back into");
     }
 }
-
-
