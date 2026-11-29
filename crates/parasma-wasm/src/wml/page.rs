@@ -3,10 +3,10 @@
 //! Dependency-leaf data types for the paged document model: the page itself
 //! (`PageLayout`), its elements (`PageElement` / `PagedLine` / `PagedTableRow` /
 //! `PagedTableCell`), absolutely-positioned overlays (`AnchoredImageLayout` /
-//! `PositionedTextBox`), the block-level layout caches that feed page assembly
-//! (`BlockCache` / `CellBlock`), and the laid-out header/footer cache
-//! (`HdrFtrCache`). Everything else (render, hdr/ftr layout, run_layout_impl,
-//! dbg) references these types, so they move first.
+//! `PositionedTextBox`), and the block-level layout caches that feed page
+//! assembly and stories (`BlockCache` / `CellBlock`). Everything else (render,
+//! story and hdr/ftr layout, run_layout_impl, dbg) references these types, so
+//! they move first.
 
 use crate::wml::border::BorderEdge;
 use crate::wml::linebreak::{Item, LineSegment};
@@ -27,6 +27,8 @@ pub(crate) enum CellBlock {
     Table(TableCache),
 }
 
+/// One laid-out block of the body or of a story (`wml::story`), in document
+/// order.
 #[allow(clippy::large_enum_variant)] // see CellBlock: boxing deferred
 pub(crate) enum BlockCache {
     Paragraph(ParagraphCache),
@@ -69,9 +71,12 @@ pub(crate) struct PageLayout {
     pub(crate) section_idx: usize,
 }
 
+/// A floating text box placed on a page: its frame at `(x, y)`, and its
+/// story's lines and table rows in box-local coordinates.
 #[derive(Clone)]
 pub(crate) struct PositionedTextBox {
     pub(crate) lines: Vec<PagedLine>,
+    pub(crate) rows: Vec<PagedTableRow>,
     pub(crate) x: f64,
     pub(crate) y: f64,
     pub(crate) width_px: f64,
@@ -136,21 +141,6 @@ impl PageLayout {
     pub(crate) fn push(&mut self, elem: PageElement) {
         self.elements.push(elem);
     }
-}
-
-/// One laid-out header/footer block, in document order (§17.10). Tables in the
-/// header/footer band are kept ALONGSIDE paragraphs so the band's vertical
-/// geometry interleaves correctly (a paragraph above the table, the table, then
-/// a paragraph below it).
-#[allow(clippy::large_enum_variant)] // see CellBlock: boxing deferred
-pub(crate) enum HfBlock {
-    Paragraph(ParagraphCache),
-    Table(TableCache),
-}
-
-pub(crate) struct HdrFtrCache {
-    pub(crate) blocks: Vec<HfBlock>,
-    pub(crate) total_height: f64,
 }
 
 #[derive(Clone)]
@@ -230,6 +220,27 @@ impl PagedLine {
         self.content_right = right - layout.indent_right_px;
         self
     }
+
+    /// This line moved right by `dx` and down by `dy`: a text box's line
+    /// put on the page at the box's origin.
+    pub(crate) fn offset(&self, dx: f64, dy: f64) -> PagedLine {
+        PagedLine {
+            para: self.para,
+            segments: self.segments.iter().map(|s| LineSegment { x_start: dx + s.x_start, items: s.items.clone() }).collect(),
+            baseline_y: dy + self.baseline_y,
+            para_shading: self.para_shading.clone(),
+            line_height: self.line_height,
+            content_left: dx + self.content_left,
+            content_right: dx + self.content_right,
+            border_top: self.border_top.clone(),
+            border_bottom: self.border_bottom.clone(),
+            border_left: self.border_left.clone(),
+            border_right: self.border_right.clone(),
+            bar_tabs: self.bar_tabs.iter().map(|&x| dx + x).collect(),
+            is_first_line: self.is_first_line,
+            is_last_line: self.is_last_line,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -287,11 +298,20 @@ impl PagedLine {
                 let _ = write!(out, "{indent}    i{ii} ");
                 it.dump_into(out, styles, glyphs);
                 out.push('\n');
-                // A text box riding on an item carries its own interior lines —
-                // a whole nested stream `geometry_dump` drops entirely.
+                // A text box riding on an item carries its own interior lines
+                // and table rows — a whole nested stream `geometry_dump` drops
+                // entirely.
                 if let Some(tb) = &it.text_box {
                     for (li, l) in tb.lines.iter().enumerate() {
                         l.dump_into(out, &format!("TBL{li}"), &format!("{indent}      "), styles, glyphs);
+                    }
+                    for (ri, row) in tb.rows.iter().enumerate() {
+                        let _ = writeln!(out, "{indent}      TBT{ri} cells{}", row.cells.len());
+                        for (ci, cell) in row.cells.iter().enumerate() {
+                            for (cl, l) in cell.lines.iter().enumerate() {
+                                l.dump_into(out, &format!("TBC{ci}L{cl}"), &format!("{indent}        "), styles, glyphs);
+                            }
+                        }
                     }
                 }
             }
@@ -442,6 +462,40 @@ pub(crate) struct PagedTableCell {
     pub(crate) border_left: Option<CellBorderEdge>,
     pub(crate) border_right: Option<CellBorderEdge>,
     pub(crate) diagonals: Option<Box<crate::wml::table::CellDiagonals>>,
+}
+
+impl PagedTableRow {
+    /// Move the row, and the lines in its cells, down by `dy`.
+    pub(crate) fn shift_down(&mut self, dy: f64) {
+        self.y_top += dy;
+        for line in self.cells.iter_mut().flat_map(|c| c.lines.iter_mut()) {
+            line.baseline_y += dy;
+        }
+    }
+
+    /// This row moved right by `dx` and down by `dy`: a text box's table row
+    /// put on the page at the box's origin.
+    pub(crate) fn offset(&self, dx: f64, dy: f64) -> PagedTableRow {
+        let cells = self.cells.iter().map(|c| PagedTableCell {
+            lines: c.lines.iter().map(|l| l.offset(dx, dy)).collect(),
+            x: dx + c.x,
+            width_px: c.width_px,
+            fill_color: c.fill_color.clone(),
+            v_merged_away: c.v_merged_away,
+            border_top: c.border_top.clone(),
+            border_bottom: c.border_bottom.clone(),
+            border_left: c.border_left.clone(),
+            border_right: c.border_right.clone(),
+            diagonals: c.diagonals.clone(),
+        }).collect();
+        PagedTableRow {
+            cells,
+            y_top: dy + self.y_top,
+            height_px: self.height_px,
+            border_color: self.border_color.clone(),
+            has_borders: self.has_borders,
+        }
+    }
 }
 
 /// How many whole content heights an anchored object at `y` must move down for

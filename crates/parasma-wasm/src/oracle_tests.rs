@@ -667,6 +667,7 @@ fn geometry_dump(viewer: &Viewer) -> String {
             // not geometry) — adding a field forces the choice here.
             let PositionedTextBox {
                 lines,
+                rows,
                 x,
                 y,
                 width_px,
@@ -677,6 +678,17 @@ fn geometry_dump(viewer: &Viewer) -> String {
             out.push_str(&format!("B x{x:.2} y{y:.2} w{width_px:.2} h{height_px:.2}\n"));
             for l in lines {
                 line(&mut out, "  BL", l);
+            }
+            // A box's table rows, as the header's: only when present, so
+            // boxes without a table keep their pinned hashes.
+            for row in rows {
+                out.push_str(&format!("  BT y{:.2} h{:.2}\n", row.y_top, row.height_px));
+                for cell in &row.cells {
+                    out.push_str(&format!("  BC x{:.2} w{:.2}\n", cell.x, cell.width_px));
+                    for l in &cell.lines {
+                        line(&mut out, "    BCL", l);
+                    }
+                }
             }
         }
         for &(x, y_start, y_end) in col_separator_lines {
@@ -882,6 +894,14 @@ fn content_dumps(viewer: &Viewer) -> (String, String) {
             let _ = writeln!(out, " lines{}", tb.lines.len());
             for (li, l) in tb.lines.iter().enumerate() {
                 l.dump_into(&mut out, &format!("BL{li}"), "  ", &mut styles, &mut glyphs);
+            }
+            for (ri, row) in tb.rows.iter().enumerate() {
+                let _ = writeln!(out, "  BT{ri} cells{}", row.cells.len());
+                for (ci, cell) in row.cells.iter().enumerate() {
+                    for (cl, l) in cell.lines.iter().enumerate() {
+                        l.dump_into(&mut out, &format!("BC{ci}L{cl}"), "    ", &mut styles, &mut glyphs);
+                    }
+                }
             }
         }
     }
@@ -3480,7 +3500,7 @@ fn row_split_across_page_breaks() {
 
 // ─── header table (§17.10) ───────────────────────────────────────────────────
 // A header part whose block content is a leading paragraph + a 2x2 bordered
-// table. Before the fix, `layout_hdr_ftr_blocks` laid out only the paragraph and
+// table. Before the fix, the header layout (now `layout_story`) laid out only the paragraph and
 // DROPPED the table; the header band rendered the paragraph but the table
 // vanished. After the fix the table is laid out with the body table machinery
 // and positioned into the header band as `PagedTableRow`s.
@@ -3812,6 +3832,14 @@ fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usiz
         ));
         for l in &tb.lines {
             line(&mut out, "  TBL", l);
+        }
+        for row in &tb.rows {
+            out.push_str(&format!("  TBT y{:?} h{:?}\n", row.y_top, row.height_px));
+            for cell in &row.cells {
+                for l in &cell.lines {
+                    line(&mut out, "    TBCL", l);
+                }
+            }
         }
     }
     for &(x, y0, y1) in &page.col_separator_lines {
@@ -10336,6 +10364,230 @@ fn a_choice_the_engine_cannot_draw_falls_back() {
     let v = layout(wrapped_text_box_docx("wpg", "Chosenbranch", "Fallbackbranch"));
     assert_eq!(occurrences(&v, "Chosenbranch"), 0);
     assert_eq!(occurrences(&v, "Fallbackbranch"), 1, "the VML Fallback is laid out instead");
+}
+
+// ─── A text box's story (`w:txbxContent`, §20.4.2.38) ───────────────────────
+
+/// The `wps:bodyPr` attributes of a box with no inner margins.
+const NO_INSETS: &str = r#"lIns="0" tIns="0" rIns="0" bIns="0""#;
+
+/// The `wp:anchor` (`anchored`) or `wp:inline` drawing of a 200×150 px text
+/// box holding `story`, its `w:txbxContent` children, with `body_pr` as its
+/// `wps:bodyPr` attributes. An anchored one sits at the column's left edge
+/// and its paragraph's top and wraps no text.
+fn story_box_drawing(anchored: bool, body_pr: &str, story: &str) -> String {
+    let ns = r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#;
+    let (cx, cy) = (200 * 9525, 150 * 9525);
+    let graphic = format!(r#"<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{}<wp:docPr id="1" name="Text Box 1"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>{story}</w:txbxContent></wps:txbx><wps:bodyPr {body_pr}/></wps:wsp></a:graphicData></a:graphic>"#,
+        if anchored { "<wp:wrapNone/>" } else { "" });
+    if anchored {
+        format!(r#"<w:r><w:drawing><wp:anchor {ns} distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>{graphic}</wp:anchor></w:drawing></w:r>"#)
+    } else {
+        format!(r#"<w:r><w:drawing><wp:inline {ns} distT="0" distB="0" distL="0" distR="0">{graphic}</wp:inline></w:drawing></w:r>"#)
+    }
+}
+
+/// A document whose first paragraph anchors the [`story_box_drawing`] box,
+/// with `styles` and `numbering` in its styles and numbering parts.
+fn story_box_docx(styles: &str, numbering: &str, body_pr: &str, story: &str) -> Vec<u8> {
+    let body = format!(r#"<w:p>{}<w:r><w:t>Body text.</w:t></w:r></w:p>"#, story_box_drawing(true, body_pr, story));
+    numbering_docx(styles, numbering, &body)
+}
+
+/// The one text box page 0 of `docx` places.
+fn story_box(docx: Vec<u8>) -> PositionedTextBox {
+    let v = layout(docx);
+    let pages = v.pages.borrow();
+    assert_eq!(pages[0].positioned_text_boxes.len(), 1, "one box is placed");
+    pages[0].positioned_text_boxes[0].clone()
+}
+
+/// Where a line's text starts and ends, box-local.
+fn line_span(l: &PagedLine) -> (f64, f64) {
+    let start = l.segments[0].x_start;
+    (start, start + l.segments.iter().flat_map(|s| &s.items).map(|i| i.width).sum::<f64>())
+}
+
+/// A box's paragraphs are aligned between its inner margins (§17.3.1.13):
+/// a centred line is centred between them, a right-aligned one ends at the
+/// right one.
+#[test]
+fn a_text_box_aligns_its_paragraphs_between_its_margins() {
+    let jc = |val: &str, text: &str| p(&format!(r#"<w:jc w:val="{val}"/>"#), &r("", text));
+    let story = format!("{}{}{}", jc("left", "Left"), jc("center", "Centred"), jc("right", "Right"));
+    // 20 px on the left, 10 px on the right.
+    let tb = story_box(story_box_docx("", "", r#"lIns="190500" rIns="95250""#, &story));
+    let (left, right) = (20.0, 200.0 - 10.0);
+    let [l, c, rt] = &tb.lines[..] else { panic!("three lines: {}", tb.lines.len()) };
+    assert_px(line_span(l).0, left, "a left-aligned line starts at the left margin");
+    let (start, end) = line_span(c);
+    assert_px((start + end) / 2.0, (left + right) / 2.0, "a centred line is centred between the margins");
+    assert_px(line_span(rt).1, right, "a right-aligned line ends at the right margin");
+}
+
+/// A first-line indent moves only a paragraph's first line, after its left
+/// indent (§17.3.1.12).
+#[test]
+fn a_text_box_indents_a_paragraphs_first_line() {
+    let ind = r#"<w:ind w:left="240" w:firstLine="480"/>"#; // 16 px, then 32 px more
+    let tb = story_box(story_box_docx("", "", NO_INSETS, &p(ind, &r("", &"Words in a box ".repeat(8)))));
+    assert!(tb.lines.len() >= 2, "the paragraph wraps: {} lines", tb.lines.len());
+    assert_px(line_span(&tb.lines[0]).0, 16.0 + 32.0, "the first line");
+    assert_px(line_span(&tb.lines[1]).0, 16.0, "the next line");
+}
+
+/// A justified paragraph's lines fill the box between its margins, all but
+/// the last (§17.3.1.13 `both`).
+#[test]
+fn a_justified_line_in_a_text_box_fills_its_width() {
+    let story = p(r#"<w:jc w:val="both"/>"#, &r("", &"Words in a box ".repeat(12)));
+    let tb = story_box(story_box_docx("", "", "", &story));
+    let (left, right) = (9.6, 200.0 - 9.6);
+    let (last, filled) = tb.lines.split_last().expect("lines");
+    assert!(filled.len() >= 2, "the paragraph wraps: {} lines", tb.lines.len());
+    for l in filled {
+        let (start, end) = line_span(l);
+        assert_px(start, left, "a justified line starts at the left margin");
+        assert_px(end, right, "and ends at the right one");
+    }
+    assert!(line_span(last).1 < right - 1.0, "the last line is not stretched");
+}
+
+/// Word applies a box's first paragraph's space-before at the top of the box,
+/// as it does at the top of a header (measured in Word 16.109: 24 pt on
+/// screen).
+#[test]
+fn a_text_box_keeps_its_first_paragraphs_space_before() {
+    let baseline = |ppr: &str| story_box(story_box_docx("", "", NO_INSETS, &p(ppr, &r("", "First")))).lines[0].baseline_y;
+    assert_px(baseline(r#"<w:spacing w:before="480"/>"#) - baseline(""), 32.0, "24 pt of space-before");
+}
+
+/// Two paragraphs of one style with contextual spacing have no space between
+/// them in a box, as in the body (§17.3.1.9); without it they keep the
+/// larger of the first's space-after and the second's space-before
+/// (§17.3.1.33).
+#[test]
+fn a_text_box_drops_contextual_spacing_between_paragraphs_of_one_style() {
+    let style = |contextual: &str| format!(r#"<w:style w:type="paragraph" w:styleId="Boxed"><w:name w:val="Boxed"/><w:pPr>{contextual}<w:spacing w:before="240" w:after="480"/></w:pPr></w:style>"#);
+    let pitch = |contextual: &str| {
+        let para = p(r#"<w:pStyle w:val="Boxed"/>"#, &r("", "Same"));
+        let tb = story_box(story_box_docx(&style(contextual), "", NO_INSETS, &format!("{para}{para}")));
+        let [a, b] = &tb.lines[..] else { panic!("two lines: {}", tb.lines.len()) };
+        (b.baseline_y - a.baseline_y, a.line_height)
+    };
+    let (contextual, line) = pitch("<w:contextualSpacing/>");
+    assert_px(contextual, line, "no space between the paragraphs");
+    let (spaced, line) = pitch("");
+    assert_px(spaced, line + 32.0, "the larger spacing, 24 pt after");
+}
+
+/// A numbered paragraph in a box keeps its list marker (§17.9), hanging
+/// left of its text.
+#[test]
+fn a_text_box_keeps_its_list_markers() {
+    let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+    let item = |text: &str| p(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#, &r("", text));
+    let tb = story_box(story_box_docx("", numbering, NO_INSETS, &format!("{}{}", item("One"), item("Two"))));
+    let markers: Vec<String> = tb.lines.iter().map(|l| l.segments[0].items[0].text.clone()).collect();
+    assert_eq!(markers, ["1.", "2."]);
+    assert_px(line_span(&tb.lines[0]).0, 24.0, "the marker hangs 24 px left of the text at 48 px");
+}
+
+/// A two-row, three-column table with single blue borders round and between
+/// its cells, the first cell shaded red, then `after`.
+fn box_table(after: &str) -> String {
+    let cell = |shade: &str, text: &str| format!(r#"<w:tc><w:tcPr><w:tcW w:w="800" w:type="dxa"/>{shade}</w:tcPr>{}</w:tc>"#, p("", &r("", text)));
+    let red = r#"<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/>"#;
+    let edges: String = ["top", "left", "bottom", "right", "insideH", "insideV"].iter()
+        .map(|e| format!(r#"<w:{e} w:val="single" w:sz="8" w:color="0000FF"/>"#)).collect();
+    format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="2400" w:type="dxa"/><w:tblBorders>{edges}</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="800"/><w:gridCol w:w="800"/><w:gridCol w:w="800"/></w:tblGrid><w:tr>{}{}{}</w:tr><w:tr>{}{}{}</w:tr></w:tbl>{after}"#,
+        cell(red, "A1"), cell("", "A2"), cell("", "A3"), cell("", "B1"), cell("", "B2"), cell("", "B3"),
+    )
+}
+
+/// A table in a box is laid out at the box's inner width and placed below
+/// the paragraph before it, as rows of cells with their borders and shading
+/// (§17.4), which the box paints inside itself.
+#[test]
+fn a_text_box_lays_out_its_tables() {
+    let story = format!("{}{}", p("", &r("", "Title")), box_table(&p("", &r("", "After"))));
+    let v = layout(story_box_docx("", "", "", &story));
+    let tb = v.pages.borrow()[0].positioned_text_boxes[0].clone();
+    let texts: Vec<Vec<String>> = tb.rows.iter().map(|row| row.cells.iter().map(|c| c.lines.iter().map(line_text).collect()).collect()).collect();
+    assert_eq!(texts, [["A1", "A2", "A3"], ["B1", "B2", "B3"]], "two rows of three cells");
+    let [title, after] = &tb.lines[..] else { panic!("two lines: {}", tb.lines.len()) };
+    let (first, second) = (&tb.rows[0], &tb.rows[1]);
+    assert_px(first.cells[0].x, 9.6, "the table starts at the left margin");
+    assert!(first.y_top > title.baseline_y, "the table is below the title");
+    assert_px(second.y_top, first.y_top + first.height_px, "the second row under the first");
+    assert!(after.baseline_y > second.y_top + second.height_px, "the paragraph after is below the table");
+    for cell in tb.rows.iter().flat_map(|r| &r.cells) {
+        for edge in [&cell.border_top, &cell.border_bottom, &cell.border_left, &cell.border_right] {
+            assert_eq!(edge.as_ref().map(|e| e.color.as_str()), Some("#0000FF"), "every cell edge is ruled");
+        }
+    }
+    assert_eq!(first.cells[0].fill_color.as_deref(), Some("#FF0000"), "the first cell is shaded");
+
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let rec = RecordingPainter::new();
+    v.paint_wml_page(0, &rec, None).expect("paint page 0");
+    let want = DrawCmd::FillRect { x: tb.x + first.cells[0].x, y: tb.y + first.y_top, w: first.cells[0].width_px, h: first.height_px };
+    assert!(rec.take().contains(&want), "the box paints the red cell on the page at {want:?}");
+}
+
+/// A box floating in a table cell, and a box set in the text, lay out their
+/// tables too.
+#[test]
+fn every_kind_of_text_box_lays_out_its_tables() {
+    let story = box_table("<w:p/>");
+    let in_cell = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr><w:p>{}</w:p></w:tc></w:tr></w:tbl><w:p/>"#,
+        story_box_drawing(true, "", &story),
+    );
+    let v = layout(numbering_docx("", "", &in_cell));
+    let rows: Vec<usize> = v.pages.borrow()[0].positioned_text_boxes.iter().map(|tb| tb.rows.len()).collect();
+    assert_eq!(rows, [2], "the box floating in a cell");
+    let inline = format!("<w:p>{}</w:p>", story_box_drawing(false, "", &story));
+    let tb = body_lines(&layout(numbering_docx("", "", &inline)))
+        .into_iter()
+        .flat_map(|l| l.segments.into_iter().flat_map(|s| s.items))
+        .find_map(|it| it.text_box)
+        .expect("an inline text box");
+    assert_eq!(tb.rows.len(), 2, "the box in the text");
+}
+
+/// Search finds the text of a table in a box, floating or set in the text,
+/// and highlights it inside the box.
+#[test]
+fn search_finds_the_text_of_a_text_boxs_table() {
+    let story = box_table("<w:p/>");
+    for (what, body) in [
+        ("floating", format!("<w:p>{}<w:r><w:t>Body text.</w:t></w:r></w:p>", story_box_drawing(true, "", &story))),
+        ("in the text", format!("<w:p>{}</w:p>", story_box_drawing(false, "", &story))),
+    ] {
+        let v = layout(numbering_docx("", "", &body));
+        let page = v.pages.borrow()[0].clone();
+        let hits = v.collect_search_rects(0, &page, "B2", crate::SearchOpts::default());
+        assert_eq!(hits.len(), 1, "{what}: one hit");
+        // The box's left edge is the 96 px page margin; it is 200 px wide.
+        let r = hits[0].rects[0];
+        assert!(r.x > 96.0 && r.x + r.w < 96.0 + 200.0, "{what}: the hit is inside the box: x {} w {}", r.x, r.w);
+    }
+}
+
+/// A box anchored to its centre centres everything it holds, its table
+/// included (§20.4.2.22 `anchor="ctr"`): as much space below the stack as
+/// above it.
+#[test]
+fn a_centred_text_box_centres_its_tables_too() {
+    let story = format!("{}{}", p("", &r("", "Title")), box_table(""));
+    let at = |anchor: &str| story_box(story_box_docx("", "", &format!(r#"{NO_INSETS} anchor="{anchor}""#), &story));
+    let (top, centred) = (at("t"), at("ctr"));
+    let above = centred.lines[0].baseline_y - top.lines[0].baseline_y;
+    assert_px(centred.rows[0].y_top - top.rows[0].y_top, above, "the table moves with the title");
+    let last = centred.rows.last().expect("rows");
+    assert_px(150.0 - (last.y_top + last.height_px), above, "as much space below the stack as above it");
 }
 
 // ─── Paragraph content at any depth (wml/content_walk.rs) ───────────────────

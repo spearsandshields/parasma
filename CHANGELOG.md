@@ -135,6 +135,14 @@ are held stable regardless.
   table cell it stays below the cell's top. An object the text does not wrap
   around, such as a letterhead logo in front of or behind the text, still
   sits where its offset puts it, as does one placed relative to the margins.
+- Documents: text in a text box is laid out as in the rest of the document.
+  Centred and right-aligned paragraphs, first-line and hanging indents,
+  justified lines and contextual spacing are applied, list numbers hang left
+  of their text, and the first paragraph keeps its space before at the top of
+  the box, as in Word. Tables in a text box are drawn with their borders and
+  shading, move with the rest of a vertically centred box, and are found by
+  search. Text boxes set not to wrap their text, linked text boxes and
+  vertical text are not supported yet.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a

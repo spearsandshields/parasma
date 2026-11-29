@@ -1,16 +1,15 @@
-//! Headers & footers (§17.10) — layout and per-page positioning of the
-//! header/footer bands.
+//! Headers & footers (§17.10) — which band a page uses, and laying each
+//! band out as a story (`wml::story`).
 //!
-//! Depends on the header/footer cache (`HdrFtrCache`) and per-page line model
-//! (`PagedLine`) from `wml::page`, the section header/footer model
-//! (`SectionHdrFtr`) from `wml::loader`, plus paragraph layout. `run_layout_impl`
-//! (which stays in `lib.rs`) drives section header/footer layout via
-//! `layout_section_hdr_ftr` then positions the cached lines per page via
-//! `position_hdr_ftr_lines`; `render_page` (also in `lib.rs`) only reads the
-//! resulting `header_lines`/`footer_lines`.
-
-use crate::wml::content_walk::{flatten_blocks, FlatBlock};
-use std::collections::HashMap;
+//! `run_layout_impl` (which stays in `lib.rs`) lays a section's bands out via
+//! `layout_section_hdr_ftr`, then places them on each page with
+//! `wml::story::position_story` in the page's margins; `render_page` (also in
+//! `lib.rs`) only reads the resulting `header_lines`/`footer_lines` and
+//! `header_rows`/`footer_rows`.
+//!
+//! Declared: a band is laid out without the document's lists, so its
+//! paragraphs draw no list marker and a numbered paragraph in one of its
+//! tables draws the default bullet.
 
 use wasm_bindgen::JsValue;
 
@@ -18,23 +17,19 @@ use ooxml_wml::ext::StyleContext;
 use ooxml_wml::types::BlockContent;
 
 use crate::engine::fonts::{FontCache, ThemeFonts};
-use crate::wml::linebreak::{justify_line, with_page_fields, BreakAfter, Item, PageFields};
+use crate::wml::linebreak::{with_page_fields, PageFields};
 use crate::wml::loader::SectionHdrFtr;
-use crate::wml::page::{
-    HdrFtrCache, HfBlock, PagedLine, PagedTableRow, PARA_SENTINEL,
-};
-use crate::wml::paragraph::layout_paragraph;
-use crate::wml::table::{layout_table, TableCache};
+use crate::wml::story::{layout_story, StoryCache};
 
 // ─── Per-page layout (the streaming output) ──────────────────────────────────
 
 pub(crate) struct LaidOutHdrFtr {
-    pub(crate) default_header: Option<HdrFtrCache>,
-    pub(crate) first_header: Option<HdrFtrCache>,
-    pub(crate) even_header: Option<HdrFtrCache>,
-    pub(crate) default_footer: Option<HdrFtrCache>,
-    pub(crate) first_footer: Option<HdrFtrCache>,
-    pub(crate) even_footer: Option<HdrFtrCache>,
+    pub(crate) default_header: Option<StoryCache>,
+    pub(crate) first_header: Option<StoryCache>,
+    pub(crate) even_header: Option<StoryCache>,
+    pub(crate) default_footer: Option<StoryCache>,
+    pub(crate) first_footer: Option<StoryCache>,
+    pub(crate) even_footer: Option<StoryCache>,
     pub(crate) title_pg: bool,
     pub(crate) even_odd: bool,
     /// The displayed number of the section's page at index 0 (§17.6.12), so
@@ -74,14 +69,14 @@ impl LaidOutHdrFtr {
             HdrFtrSlot::Default
         }
     }
-    pub(crate) fn header_for_page(&self, section_page_idx: usize) -> Option<&HdrFtrCache> {
+    pub(crate) fn header_for_page(&self, section_page_idx: usize) -> Option<&StoryCache> {
         match self.slot_for_page(section_page_idx) {
             HdrFtrSlot::First => self.first_header.as_ref(),
             HdrFtrSlot::Even => self.even_header.as_ref(),
             HdrFtrSlot::Default => self.default_header.as_ref(),
         }
     }
-    pub(crate) fn footer_for_page(&self, section_page_idx: usize) -> Option<&HdrFtrCache> {
+    pub(crate) fn footer_for_page(&self, section_page_idx: usize) -> Option<&StoryCache> {
         match self.slot_for_page(section_page_idx) {
             HdrFtrSlot::First => self.first_footer.as_ref(),
             HdrFtrSlot::Even => self.even_footer.as_ref(),
@@ -104,80 +99,6 @@ impl SectionHdrFtr {
     }
 }
 
-/// Total laid-out height of a header/footer table = sum of row heights
-/// (§17.4.6). Header tables are not paginated inside the band (the band is
-/// shallow and a header table is normally small), so the simple row-sum is the
-/// band contribution.
-pub(crate) fn hf_table_height(table: &TableCache) -> f64 {
-    table.rows.iter().map(|r| r.height_px).sum()
-}
-
-pub(crate) fn layout_hdr_ftr_blocks(
-    blocks: &[BlockContent],
-    font_cache: &FontCache,
-    content_width: f64,
-    style_ctx: &StyleContext,
-    default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
-    default_tab_stop_px: f64,
-    theme_fonts: &ThemeFonts,
-) -> Result<HdrFtrCache, JsValue> {
-    let mut out_blocks = Vec::new();
-    let mut flat = Vec::new();
-    flatten_blocks(blocks, &mut flat);
-    // Header/footer tables don't carry list markers in practice; pass empty
-    // numbering so `layout_table` resolves no counters (§17.9 not exercised here).
-    let numbering_levels = HashMap::new();
-    let mut list_counters = crate::wml::numbering::ListCounters::default();
-    for block in &flat {
-        match block {
-            FlatBlock::Para(p) => {
-                let cache = layout_paragraph(font_cache, p, content_width, None, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, &[], &[], None, false, None)?;
-                out_blocks.push(HfBlock::Paragraph(cache));
-            }
-            FlatBlock::Table(t) => {
-                // §17.10: lay the header/footer table out with the body table
-                // machinery, constrained to the band width.
-                let cache = layout_table(font_cache, t, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, &numbering_levels, &mut list_counters, None)?;
-                out_blocks.push(HfBlock::Table(cache));
-            }
-        }
-    }
-    // Identically bordered paragraphs share one box (§17.3.1.24), which
-    // decides their border reserves, so the band's height follows.
-    crate::wml::paragraph::join_border_boxes(out_blocks.iter_mut().map(|b| match b {
-        HfBlock::Paragraph(pc) => Some(&mut pc.layout),
-        HfBlock::Table(_) => None,
-    }).collect());
-    let mut total_height = 0.0;
-    let mut hf_prev_after: f64 = 0.0;
-    // The previous paragraph's style and contextual-spacing flag; none after a table.
-    let mut hf_prev: Option<(Option<String>, bool)> = None;
-    for block in &out_blocks {
-        match block {
-            HfBlock::Paragraph(cache) => {
-                let prev = hf_prev.as_ref().map_or((None, false), |(id, flag)| (id.as_deref(), *flag));
-                total_height += crate::wml::paragraph::paragraph_gap(Some((prev.0, prev.1, hf_prev_after)), &cache.layout);
-                for line in &cache.lines {
-                    total_height += cache.layout.line_height(line.max_font_pt, line.max_ascent + line.max_descent, line.max_image_height);
-                }
-                // Paragraph borders (e.g. the footer's top rule) reserve their
-                // own space and width, which count toward the band height.
-                total_height += cache.layout.border_reserve_top() + cache.layout.border_reserve_bottom();
-                hf_prev_after = cache.layout.space_after_px;
-                hf_prev = Some((cache.layout.style_id.clone(), cache.layout.contextual_spacing));
-            }
-            HfBlock::Table(cache) => {
-                // A table contributes its row sum; the after-spacing carry
-                // resets (a table has no space_after of its own here).
-                total_height += hf_prev_after + hf_table_height(cache);
-                hf_prev_after = 0.0;
-                hf_prev = None;
-            }
-        }
-    }
-    Ok(HdrFtrCache { blocks: out_blocks, total_height })
-}
-
 pub(crate) fn layout_section_hdr_ftr(
     hdr_ftr: &SectionHdrFtr,
     font_cache: &FontCache,
@@ -187,9 +108,10 @@ pub(crate) fn layout_section_hdr_ftr(
     default_tab_stop_px: f64,
     theme_fonts: &ThemeFonts,
 ) -> Result<LaidOutHdrFtr, JsValue> {
-    let lay = |blocks: &Option<Vec<BlockContent>>| -> Result<Option<HdrFtrCache>, JsValue> {
+    let lay = |blocks: &Option<Vec<BlockContent>>| -> Result<Option<StoryCache>, JsValue> {
         match blocks {
-            Some(b) if !b.is_empty() => Ok(Some(layout_hdr_ftr_blocks(b, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts)?)),
+            // No lists: see the module doc.
+            Some(b) if !b.is_empty() => Ok(Some(layout_story(b, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, None)?)),
             _ => Ok(None),
         }
     };
@@ -220,100 +142,16 @@ pub(crate) fn layout_page_hdr_ftr(
     default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
     default_tab_stop_px: f64,
     theme_fonts: &ThemeFonts,
-) -> Result<HdrFtrCache, JsValue> {
+) -> Result<StoryCache, JsValue> {
     with_page_fields(fields, || {
-        layout_hdr_ftr_blocks(blocks, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts)
+        layout_story(blocks, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, None)
     })
-}
-
-/// Position a header/footer cache into its band at `y_start`. Paragraphs become
-/// `PagedLine`s; block-level tables (§17.10) become `PagedTableRow`s placed at
-/// the band origin (no in-band pagination — see `hf_table_height`).
-// Positional orchestrator args; struct-ification deferred to a dedicated pass.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn position_hdr_ftr_lines(
-    cache: &HdrFtrCache,
-    y_start: f64,
-    page_w: f64,
-    margin_left: f64,
-    margin_right: f64,
-) -> (Vec<PagedLine>, Vec<PagedTableRow>) {
-    let mut lines = Vec::new();
-    let mut rows = Vec::new();
-    let mut y = y_start;
-    let mut pos_prev_after: f64 = 0.0;
-    let mut pos_prev: Option<&crate::wml::paragraph::ParagraphLayout> = None;
-    // Body content area left edge (= page left margin); tables align relative to it.
-    let band_left = margin_left;
-    let band_width = page_w - margin_left - margin_right;
-    for block in &cache.blocks {
-        match block {
-            HfBlock::Paragraph(pc) => {
-                let gap = crate::wml::paragraph::paragraph_gap(Some(crate::wml::paragraph::gap_prev(pos_prev, pos_prev_after)), &pc.layout);
-                y += gap + pc.layout.border_reserve_top();
-                let n = pc.lines.len();
-                for (li, line) in pc.lines.iter().enumerate() {
-                    let indent = if li == 0 { pc.layout.indent_first_line_px } else { 0.0 };
-                    let baseline_y = y + line.max_ascent;
-                    // Page-dependent fields already hold the page's values
-                    // (`layout_page_hdr_ftr`), so the packed line is final.
-                    let mut items: Vec<Item> = line.items.clone();
-                    // Justified lines stretch to the band, as in the body: all
-                    // but a paragraph's last line and one ending in a page or
-                    // column break.
-                    let last = li + 1 == pc.lines.len()
-                        || matches!(line.ends_with, BreakAfter::PageBreak | BreakAfter::ColumnBreak);
-                    if pc.layout.alignment == ooxml_wml::types::STJc::Both && !last {
-                        let avail = pc.layout.available_width(page_w, margin_left, margin_right, indent);
-                        justify_line(&mut items, avail);
-                    }
-                    let line_w: f64 = items.iter().map(|i| i.width).sum();
-                    let x_start = pc.layout.x_start(page_w, margin_left, margin_right, line_w, indent);
-                    let lh = pc.layout.line_height(line.max_font_pt, line.max_ascent + line.max_descent, line.max_image_height);
-                    lines.push(PagedLine {
-                        segments: PagedLine::single(items, x_start), para: PARA_SENTINEL, baseline_y,
-                        para_shading: None, line_height: lh, content_left: 0.0, content_right: 0.0,
-                        border_top: None, border_bottom: None, border_left: None, border_right: None,
-                        bar_tabs: pc.tab_stops.bar_xs(margin_left + pc.layout.indent_left_px, page_w - margin_right - pc.layout.indent_right_px, pc.layout.base_rtl),
-                        is_first_line: false, is_last_line: false,
-                    }.decorated(&pc.layout, li, n, margin_left, page_w - margin_right));
-                    y += lh;
-                }
-                y += pc.layout.border_reserve_bottom();
-                pos_prev_after = pc.layout.space_after_px;
-                pos_prev = Some(&pc.layout);
-            }
-            HfBlock::Table(table) => {
-                y += pos_prev_after;
-                pos_prev_after = 0.0;
-                pos_prev = None;
-                position_hf_table(table, &mut rows, &mut y, band_left, band_width);
-            }
-        }
-    }
-    (lines, rows)
-}
-
-/// Lay a header/footer table's rows out as `PagedTableRow`s at the running band
-/// `y`, through the shared whole-row emitter (§17.4). No page break —
-/// the band is shallow and a header table is small; if a row would overrun, it
-/// simply renders clipped (clamps gracefully).
-fn position_hf_table(
-    table: &TableCache,
-    rows: &mut Vec<PagedTableRow>,
-    y: &mut f64,
-    band_left: f64,
-    band_width: f64,
-) {
-    for row in &table.rows {
-        rows.push(table.whole_row(row, band_left + table.row_offset(row, band_width), *y));
-        *y += row.height_px;
-    }
 }
 
 #[cfg(test)]
 mod footer_parse_tests {
     use super::*;
+    use crate::wml::content_walk::{flatten_blocks, FlatBlock};
     use ooxml_wml::ext::{BodyExt, ParagraphExt};
     use std::io::Cursor;
 

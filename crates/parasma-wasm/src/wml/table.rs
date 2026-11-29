@@ -144,6 +144,9 @@ pub(crate) struct WrappedCellText {
     pub(crate) content_height: f64,
 }
 
+// One per floating object: the text box's size is moot here, as in
+// `FrozenDraw` (lib.rs), which says what boxing it cost.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum CellFloatDraw {
     // `anchor_para` — the hosting paragraph's document-order id (anchored-image
     // copy), forwarded verbatim onto the emitted `AnchoredImageLayout`.
@@ -151,18 +154,16 @@ pub(crate) enum CellFloatDraw {
         rel_id: String, x: f64, y: f64, width_px: f64, height_px: f64, behind_text: bool, anchor_para: Option<u32>,
         style: Option<Box<crate::engine::images::PictureStyle>>,
     },
-    TextBox {
-        lines: Vec<PagedLine>, // box-local (untranslated), as PositionedTextBox expects
-        x: f64, y: f64, width_px: f64, height_px: f64, behind_text: bool,
-        frame: crate::wml::drawing::TextBoxFrame,
-    },
+    /// The box placed at its cell-local top-left.
+    TextBox(crate::wml::page::PositionedTextBox),
 }
 
 impl CellFloatDraw {
     /// The float's cell-local top-left.
     pub(crate) fn origin(&self) -> (f64, f64) {
         match self {
-            CellFloatDraw::Image { x, y, .. } | CellFloatDraw::TextBox { x, y, .. } => (*x, *y),
+            CellFloatDraw::Image { x, y, .. } => (*x, *y),
+            CellFloatDraw::TextBox(tb) => (tb.x, tb.y),
         }
     }
 
@@ -188,14 +189,8 @@ impl CellFloatDraw {
                     style: style.clone(),
                 });
             }
-            CellFloatDraw::TextBox { lines, width_px, height_px, behind_text, frame, .. } => {
-                text_boxes.push(crate::wml::page::PositionedTextBox {
-                    lines: lines.clone(),
-                    x, y,
-                    width_px: *width_px, height_px: *height_px,
-                    behind_text: *behind_text,
-                    frame: frame.clone(),
-                });
+            CellFloatDraw::TextBox(tb) => {
+                text_boxes.push(crate::wml::page::PositionedTextBox { x, y, ..tb.clone() });
             }
         }
     }
@@ -605,7 +600,7 @@ fn build_cell_float_layout(
     default_tab_stop_px: f64,
     theme_fonts: &ThemeFonts,
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
-) -> Option<CellFloatLayout> {
+) -> Result<Option<CellFloatLayout>, JsValue> {
     // GATE: need ≥1 anchored object. An empty-Vec scan — zero cost for the
     // overwhelmingly common float-free cell.
     let has_anchor = blocks.iter().any(|block| match block {
@@ -615,7 +610,7 @@ fn build_cell_float_layout(
         CellBlock::Table(_) => false,
     });
     if !has_anchor {
-        return None;
+        return Ok(None);
     }
     // Only a float that WRAPS can move the cell's text or grow the cell, so a
     // cell whose anchors all sit over the content skips the re-pack entirely
@@ -717,15 +712,15 @@ fn build_cell_float_layout(
                 }
                 float_bottom = float_bottom.max(by + bh);
             }
-            let tb_lines = layout_text_box(
+            let (box_lines, box_rows) = layout_text_box(
                 &tb.raw, tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
                 default_tab_stop_px, theme_fonts, numbering_levels,
-            );
-            draws.push(CellFloatDraw::TextBox {
-                lines: tb_lines, x: tx, y: ty,
+            )?;
+            draws.push(CellFloatDraw::TextBox(crate::wml::page::PositionedTextBox {
+                lines: box_lines, rows: box_rows, x: tx, y: ty,
                 width_px: tb.width_px, height_px: tb.height_px, behind_text: tb.behind_text,
                 frame: tb.frame.clone(),
-            });
+            }));
         }
 
         // (2) Re-pack this paragraph's items around ALL floats resolved so far,
@@ -808,13 +803,13 @@ fn build_cell_float_layout(
     // (incl. the last paragraph's after-spacing, matching content_height) and
     // the bottom of any float that wraps text must fit, so take the max.
     let text_bottom = cursor + prev_after;
-    Some(CellFloatLayout {
+    Ok(Some(CellFloatLayout {
         draws,
         wrapped: any_wrap.then(|| WrappedCellText {
             lines,
             content_height: text_bottom.max(float_bottom),
         }),
-    })
+    }))
 }
 
 /// How many grid columns a cell occupies, from `<w:gridSpan w:val="…">`
@@ -1222,7 +1217,7 @@ pub(crate) fn layout_table(
                     &cell_blocks, cell_width, mar.left, mar.right,
                     font_cache, style_ctx, default_ppr, default_tab_stop_px,
                     theme_fonts, numbering_levels,
-                )
+                )?
             };
             cells.push(TableCellCache {
                 blocks: cell_blocks,

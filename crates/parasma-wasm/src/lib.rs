@@ -125,7 +125,8 @@ use wml::float::{
 };
 use wml::float_resolve::{resolve_anchor_position, FrameCtx, PageFrame};
 use wml::content_walk::{all_paragraphs, flatten_blocks, FlatBlock};
-use wml::hdr_ftr::{layout_section_hdr_ftr, position_hdr_ftr_lines, LaidOutHdrFtr};
+use wml::hdr_ftr::{layout_section_hdr_ftr, LaidOutHdrFtr};
+use wml::story::position_story;
 use wml::linebreak::{
     author_color, comment_anchor_name, justify_line, pack_lines, BreakAfter, LineSegment, OPEN_COMMENT_IDS,
 };
@@ -875,6 +876,9 @@ struct FloatId { section_idx: usize, block_idx: usize, kind: AnchorKind, within_
 /// (the frozen-rect rule). `Image`/`TextBox` mirror the two `current` draw
 /// arrays. All three carriers (AnchoredImageLayout, PositionedTextBox,
 /// ActiveFloat) already derive Clone, so no field-by-field enum is needed.
+// One per floating object, so the text box's size is moot; boxing it grew
+// the shipped wasm by about 600 gzip bytes (measured).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 enum FrozenDraw { Image(AnchoredImageLayout), TextBox(PositionedTextBox) }
 
@@ -1138,9 +1142,10 @@ fn resolve_auto_text_colour(line: &mut PagedLine, backdrop: Option<&str>) {
 /// table cells, text boxes, header and footer. Declared: footnote text is
 /// laid out when painted and keeps the default colour.
 fn resolve_page_auto_colours(page: &mut PageLayout, page_color: Option<&str>) {
-    fn row(row: &mut PagedTableRow, page_color: Option<&str>) {
+    /// A row's cells over `backdrop`: the page, or the text box they sit in.
+    fn row(row: &mut PagedTableRow, backdrop: Option<&str>) {
         for cell in &mut row.cells {
-            let backdrop = cell.fill_color.as_deref().or(page_color);
+            let backdrop = cell.fill_color.as_deref().or(backdrop);
             for line in &mut cell.lines {
                 resolve_auto_text_colour(line, backdrop);
             }
@@ -1163,6 +1168,9 @@ fn resolve_page_auto_colours(page: &mut PageLayout, page_color: Option<&str>) {
         for line in &mut tb.lines {
             resolve_auto_text_colour(line, backdrop);
         }
+        for r in &mut tb.rows {
+            row(r, backdrop);
+        }
     }
 }
 
@@ -1171,14 +1179,7 @@ fn shift_page_body(page: &mut PageLayout, dy: f64) {
     for element in &mut page.elements {
         match element {
             PageElement::Line(line) => line.baseline_y += dy,
-            PageElement::TableRow(row) => {
-                row.y_top += dy;
-                for cell in &mut row.cells {
-                    for line in &mut cell.lines {
-                        line.baseline_y += dy;
-                    }
-                }
-            }
+            PageElement::TableRow(row) => row.shift_down(dy),
         }
     }
 }
@@ -3159,13 +3160,13 @@ impl Viewer {
                         for item in &mut line.items {
                             if let Some(ref mut tb) = item.text_box {
                                 if let Some(raw) = tb.raw.take() {
-                                    tb.lines = layout_text_box(
+                                    (tb.lines, tb.rows) = layout_text_box(
                                         &raw, tb.width_px, tb.height_px, &tb.frame,
                                         &self.font_cache, &w.style_ctx,
                                         w.default_ppr.as_ref(),
                                         w.default_tab_stop_px, &w.theme_fonts,
                                         &w.numbering_levels,
-                                    );
+                                    )?;
                                 }
                             }
                         }
@@ -3292,7 +3293,7 @@ impl Viewer {
                 // fields keep their cached text until the page count is known
                 // (the post-loop field pass lays such a band out again).
                 if let Some(hdr) = laid_out_hf.header_for_page(*section_page_idx) {
-                    let (lines, rows) = position_hdr_ftr_lines(
+                    let (lines, rows) = position_story(
                         hdr, geo.header_margin_px, geo.width_px, geo.margin_left_px, geo.margin_right_px,
                     );
                     current.header_lines = lines;
@@ -3300,7 +3301,7 @@ impl Viewer {
                 }
                 if let Some(ftr) = laid_out_hf.footer_for_page(*section_page_idx) {
                     let footer_y = geo.height_px - geo.footer_margin_px - ftr.total_height;
-                    let (lines, rows) = position_hdr_ftr_lines(
+                    let (lines, rows) = position_story(
                         ftr, footer_y, geo.width_px, geo.margin_left_px, geo.margin_right_px,
                     );
                     current.footer_lines = lines;
@@ -4701,15 +4702,15 @@ impl Viewer {
                                     tb.h_relative_from, tb.v_relative_from,
                                     tb.width_px, tb.height_px, wraps, &fctx,
                                 );
-                                let tb_lines = layout_text_box(
+                                let (lines, rows) = layout_text_box(
                                     &tb.raw, tb.width_px, tb.height_px, &tb.frame,
                                     &self.font_cache, &w.style_ctx,
                                     w.default_ppr.as_ref(),
                                     w.default_tab_stop_px, &w.theme_fonts,
                                     &w.numbering_levels,
-                                );
+                                )?;
                                 let ptb = PositionedTextBox {
-                                    lines: tb_lines,
+                                    lines, rows,
                                     x: tx, y: ty,
                                     width_px: tb.width_px,
                                     height_px: tb.height_px,
@@ -5691,12 +5692,12 @@ impl Viewer {
                         &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts,
                     )?;
                     if header {
-                        (page.header_lines, page.header_rows) = position_hdr_ftr_lines(
+                        (page.header_lines, page.header_rows) = position_story(
                             &band, geo.header_margin_px, geo.width_px, geo.margin_left_px, geo.margin_right_px,
                         );
                     } else {
                         let footer_y = geo.height_px - geo.footer_margin_px - band.total_height;
-                        (page.footer_lines, page.footer_rows) = position_hdr_ftr_lines(
+                        (page.footer_lines, page.footer_rows) = position_story(
                             &band, footer_y, geo.width_px, geo.margin_left_px, geo.margin_right_px,
                         );
                     }
@@ -6935,8 +6936,8 @@ impl Viewer {
         );
         if let (true, true, Some(w)) = (has_notes, band_visible, wml) {
             use crate::wml::notes::{self, NoteKind};
-            // Each note is laid out as a band of blocks, like a header
-            // (`layout_hdr_ftr_blocks`): its paragraphs keep their indents,
+            // Each note is laid out as a story, like a header
+            // (`wml::story`): its paragraphs keep their indents,
             // alignment and spacing, and tables stay. Its own mark
             // (`footnoteRef`) writes the number its reference shows on this
             // page. Separators and continuation notices are not notes
@@ -6956,9 +6957,10 @@ impl Viewer {
                     }
                     let mark = notes::mark_on_page(kind, id, ids);
                     let band = notes::within_note(kind, mark, || {
-                        crate::wml::hdr_ftr::layout_hdr_ftr_blocks(
+                        crate::wml::story::layout_story(
                             &note.block_content, &self.font_cache, content_width,
                             &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts,
+                            None,
                         )
                     })?;
                     bands.push(band);
@@ -6982,7 +6984,7 @@ impl Viewer {
 
                 let mut y = start_y + separator_gap;
                 for band in &bands {
-                    let (lines, rows) = position_hdr_ftr_lines(
+                    let (lines, rows) = position_story(
                         band, y, geo.width_px, geo.margin_left_px, geo.margin_right_px,
                     );
                     for line in &lines {
@@ -7647,12 +7649,12 @@ impl Viewer {
             // paragraph break because we only ever pass one paragraph-source's
             // lines per call site.
             search_para_block(lines, out);
-            // INLINE text boxes (§17.3.3 `w:txbxContent` nested in a run) — built
-            // at PAINT time (render.rs) and never stored in the layout, so their
-            // text is otherwise unfindable. Their lines are BOX-RELATIVE (the
-            // painter offsets each by the item's x + the line top), so search them
-            // and translate the rects into page coords. One level deep (the common
-            // case); doubly-nested boxes are not recursed.
+            // INLINE text boxes (§17.3.3 `w:txbxContent` nested in a run) — their
+            // story rides on the line's item, not in the page's text boxes, so
+            // its text is otherwise unfindable. Its lines and table rows are
+            // BOX-RELATIVE (the painter offsets each by the item's x + the line
+            // top), so search them and translate the rects into page coords. One
+            // level deep (the common case); doubly-nested boxes are not recursed.
             for line in lines {
                 let top = line.baseline_y - line.line_height;
                 for seg in &line.segments {
@@ -7662,6 +7664,10 @@ impl Viewer {
                             let tb_lines: Vec<&PagedLine> = tb.lines.iter().collect();
                             let before = out.len();
                             search_para_block(&tb_lines, out);
+                            for cell in tb.rows.iter().flat_map(|r| &r.cells) {
+                                let cell_lines: Vec<&PagedLine> = cell.lines.iter().collect();
+                                search_para_block(&cell_lines, out);
+                            }
                             for m in out[before..].iter_mut() {
                                 place_in_box(m, tb.painted_frame(x, top), tb.frame.text_transform);
                             }
@@ -7671,8 +7677,8 @@ impl Viewer {
                 }
             }
         };
-        // Header/footer table rows (§17.10) — their cells' lines, searched the
-        // same way as body table cells.
+        // Header, footer (§17.10) and floating text box table rows — their
+        // cells' lines, searched the same way as body table cells.
         let search_rows = |rows: &[PagedTableRow], out: &mut Vec<SearchMatch>| {
             for row in rows {
                 for cell in &row.cells {
@@ -7711,14 +7717,16 @@ impl Viewer {
             search_lines(&body_run, &mut matches);
         }
 
-        // Floating text boxes (§17.3.3 `w:txbxContent`) — their lines are stored
-        // BOX-RELATIVE (render_text_box offsets each by tb.x/tb.y), so search the
-        // lines then translate the resulting rects into page coords. Common in
-        // callouts/sidebars; without this their text is visible but unfindable.
+        // Floating text boxes (§17.3.3 `w:txbxContent`) — their lines and table
+        // rows are stored BOX-RELATIVE (render_text_box offsets each by
+        // tb.x/tb.y), so search them then translate the resulting rects into
+        // page coords. Common in callouts/sidebars; without this their text is
+        // visible but unfindable.
         for tb in &page.positioned_text_boxes {
             let tb_lines: Vec<&PagedLine> = tb.lines.iter().collect();
             let before = matches.len();
             search_lines(&tb_lines, &mut matches);
+            search_rows(&tb.rows, &mut matches);
             for m in matches[before..].iter_mut() {
                 place_in_box(m, (tb.x, tb.y, tb.width_px, tb.height_px), tb.frame.text_transform);
             }

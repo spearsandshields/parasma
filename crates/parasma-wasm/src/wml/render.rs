@@ -9,8 +9,8 @@
 //! footnote/endnote layout+draw, column separators) that reads `self` fields and
 //! is not a clean free-fn lift. `substitute_page_text` rewrites a `PagedLine`'s
 //! page-dependent fields and note marks once the pages are known (the layout's
-//! post-loop pass). `layout_text_box` is a layout helper (produces
-//! `Vec<PagedLine>`) that pairs with `render_text_box`, so it lives here too.
+//! post-loop pass). `layout_text_box` is a layout helper (it places a text
+//! box's story) that pairs with `render_text_box`, so it lives here too.
 
 use std::collections::HashMap;
 
@@ -28,11 +28,11 @@ use crate::engine::transform::Xywh;
 use crate::engine::paint::{Painter, Underline, VertAlign};
 use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{is_layout_control, TextBoxAnchor, TextBoxFrame};
-use crate::wml::content_walk::{flatten_blocks, FlatBlock};
-use crate::wml::linebreak::{measure_item_text, Item, PageFields, LineSegment, CHAR_START_SENTINEL};
-use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLevelDef};
-use crate::wml::page::{PagedLine, PagedTableRow, PositionedTextBox, PARA_SENTINEL};
-use crate::wml::paragraph::{layout_paragraph, TabLeader};
+use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL};
+use crate::wml::numbering::NumberingLevelDef;
+use crate::wml::page::{PagedLine, PagedTableRow, PositionedTextBox};
+use crate::wml::paragraph::TabLeader;
+use crate::wml::story::{layout_story, position_story};
 use crate::DEFAULT_TEXT_COLOR;
 
 /// How many leader glyphs (§17.3.1.37 `w:leader`) to paint into a tab `width`
@@ -212,12 +212,22 @@ pub(crate) fn paint_picture(
 
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 #[allow(clippy::too_many_arguments)]
-/// Lay out a text box's content inside its frame: between the left and right
-/// margins, starting below the top margin, and moved down within the space
-/// the margins leave when the frame anchors it to the centre or bottom
-/// (§20.4.2.22). Content taller than that space starts at the top margin when
-/// top-anchored and overflows evenly or upward otherwise, as anchoring
-/// specifies; the paint clips it to the box.
+/// Lay out a text box's story (§20.4.2.38) inside its frame, as a header lays
+/// out its band (`wml::story`): between the left and right margins, starting
+/// below the top margin, and moved down within the space the margins leave
+/// when the frame anchors it to the centre or bottom (§20.4.2.22). Content
+/// taller than that space starts at the top margin when top-anchored and
+/// overflows evenly or upward otherwise, as anchoring specifies; the paint
+/// clips it to the box.
+///
+/// Declared:
+/// - Its lists are counted afresh in each box, apart from the body's.
+/// - `bodyPr wrap="none"` is not read: the text wraps at the box's width.
+/// - Linked text boxes do not flow into one another: the first holds the
+///   whole story, clipped to it.
+/// - Vertical text (`bodyPr vert`, VML `layout-flow`) is laid out across.
+/// - A picture or text box floating in a table cell of the box is not drawn,
+///   as in a header's table.
 pub(crate) fn layout_text_box(
     raw: &CTTxbxContent,
     width_px: f64,
@@ -229,96 +239,37 @@ pub(crate) fn layout_text_box(
     default_tab_stop_px: f64,
     theme_fonts: &ThemeFonts,
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
-) -> Vec<PagedLine> {
-    let mut result = Vec::new();
-    let mut y = 0.0_f64;
-    let mut prev_space_after = 0.0_f64;
-    let mut list_counters = ListCounters::default();
+) -> Result<(Vec<PagedLine>, Vec<PagedTableRow>), JsValue> {
     let ins = frame.insets;
     let inner_width = (width_px - ins.left - ins.right).max(10.0);
-
-    // Block-level content controls are unwrapped: Word's built-in quote and
-    // sidebar text boxes hold their paragraphs inside one. Tables in a text
-    // box are not laid out yet.
-    let mut blocks = Vec::new();
-    flatten_blocks(&raw.block_content, &mut blocks);
-    for block in blocks {
-        if let FlatBlock::Para(p) = block {
-            let marker = resolve_numbering_marker(
-                p, numbering_levels, &mut list_counters, style_ctx,
-            );
-            let cache = match layout_paragraph(
-                font_cache, p, inner_width, marker.as_ref(),
-                style_ctx, default_ppr, default_tab_stop_px,
-                theme_fonts, &[], &[],
-                None,
-                false,
-                None, // R28 — textbox interior is a non-captured stream (R22)
-            ) {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-
-            let gap = prev_space_after.max(cache.layout.space_before_px);
-            if y > 0.0 { y += gap; }
-            y += cache.layout.border_reserve_top();
-
-            let n = cache.lines.len();
-            for (li, line) in cache.lines.iter().enumerate() {
-                let lh = cache.layout.line_height(
-                    line.max_font_pt, line.max_ascent + line.max_descent, line.max_image_height,
-                );
-                let baseline = y + line.max_ascent;
-
-                let x_start = ins.left + cache.layout.indent_left_px;
-
-                result.push(PagedLine {
-                    segments: PagedLine::single(line.items.clone(), x_start),
-                    // Textbox interior: para_id is None → sentinel (non-captured, R22).
-                    para: cache.para_id.unwrap_or(PARA_SENTINEL),
-                    baseline_y: baseline,
-                    para_shading: cache.layout.shading_color.clone(),
-                    line_height: lh,
-                    content_left: ins.left,
-                    content_right: width_px - ins.right,
-                    border_top: None,
-                    border_bottom: None,
-                    border_left: None,
-                    border_right: None,
-                    bar_tabs: cache.tab_stops.bar_xs(
-                        ins.left + cache.layout.indent_left_px,
-                        width_px - ins.right - cache.layout.indent_right_px,
-                        cache.layout.base_rtl,
-                    ),
-                    is_first_line: false,
-                    is_last_line: false,
-                }.decorated(&cache.layout, li, n, ins.left, width_px - ins.right));
-                y += lh;
-            }
-            y += cache.layout.border_reserve_bottom();
-            prev_space_after = cache.layout.space_after_px;
-        }
-    }
-    // `y` is now the content's height; place it in the frame.
+    let story = layout_story(
+        &raw.block_content, font_cache, inner_width, style_ctx, default_ppr,
+        default_tab_stop_px, theme_fonts, Some(numbering_levels),
+    )?;
+    let (mut lines, mut rows) = position_story(&story, 0.0, width_px, ins.left, ins.right);
     let room = height_px - ins.top - ins.bottom;
     let shift = ins.top + match frame.anchor {
         TextBoxAnchor::Top => 0.0,
-        TextBoxAnchor::Center => (room - y) / 2.0,
-        TextBoxAnchor::Bottom => room - y,
+        TextBoxAnchor::Center => (room - story.total_height) / 2.0,
+        TextBoxAnchor::Bottom => room - story.total_height,
     };
-    for line in &mut result {
+    for line in &mut lines {
         line.baseline_y += shift;
-        // Text that set no colour of its own takes the shape style's.
-        if let Some(color) = &frame.text_color {
-            for item in line.segments.iter_mut().flat_map(|s| s.items.iter_mut()) {
-                if item.style.auto_color {
-                    item.style.color = color.clone();
-                    item.style.auto_color = false;
-                }
+    }
+    for row in &mut rows {
+        row.shift_down(shift);
+    }
+    // Text that set no colour of its own takes the shape style's.
+    if let Some(color) = &frame.text_color {
+        let cell_lines = rows.iter_mut().flat_map(|r| r.cells.iter_mut()).flat_map(|c| c.lines.iter_mut());
+        for item in lines.iter_mut().chain(cell_lines).flat_map(|l| l.segments.iter_mut()).flat_map(|s| s.items.iter_mut()) {
+            if item.style.auto_color {
+                item.style.color = color.clone();
+                item.style.auto_color = false;
             }
         }
     }
-    result
+    Ok((lines, rows))
 }
 
 /// Paint a text box: its fill, its content clipped to the box, then its
@@ -361,28 +312,12 @@ pub(crate) fn render_text_box(
         p.rect(tb.x, tb.y, tb.width_px, tb.height_px);
         p.clip();
 
-        // Content
+        // Content, its lines then its tables, as a header paints its band.
         for line in &tb.lines {
-            let offset_line = PagedLine {
-                para: line.para, // clone-from-line preserves the source line's para.
-                segments: line.segments.iter().map(|s| LineSegment {
-                    x_start: tb.x + s.x_start,
-                    items: s.items.clone(),
-                }).collect(),
-                baseline_y: tb.y + line.baseline_y,
-                para_shading: line.para_shading.clone(),
-                line_height: line.line_height,
-                content_left: tb.x + line.content_left,
-                content_right: tb.x + line.content_right,
-                border_top: line.border_top.clone(),
-                border_bottom: line.border_bottom.clone(),
-                border_left: line.border_left.clone(),
-                border_right: line.border_right.clone(),
-                bar_tabs: line.bar_tabs.iter().map(|&x| tb.x + x).collect(),
-                is_first_line: line.is_first_line,
-                is_last_line: line.is_last_line,
-            };
-            render_line(p, &offset_line, bitmaps, charts, ul_trail_space)?;
+            render_line(p, &line.offset(tb.x, tb.y), bitmaps, charts, ul_trail_space)?;
+        }
+        for row in &tb.rows {
+            render_table_row(p, &row.offset(tb.x, tb.y), bitmaps, charts, ul_trail_space)?;
         }
         p.restore(); // remove clip
         Ok(())
@@ -570,6 +505,7 @@ pub(crate) fn render_line(
             let (box_x, box_y, width_px, height_px) = tb.painted_frame(x, line.baseline_y - line.line_height);
             let ptb = PositionedTextBox {
                 lines: tb.lines.clone(),
+                rows: tb.rows.clone(),
                 x: box_x,
                 y: box_y,
                 width_px,
@@ -922,6 +858,7 @@ mod tests {
     fn text_box(fill: Option<&str>, border: Option<&str>, shadow: Option<OuterShadow>) -> crate::wml::page::PositionedTextBox {
         crate::wml::page::PositionedTextBox {
             lines: Vec::new(),
+            rows: Vec::new(),
             x: 10.0,
             y: 20.0,
             width_px: 200.0,

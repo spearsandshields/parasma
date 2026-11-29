@@ -36,6 +36,7 @@ use crate::wml::drawing::{
 };
 use crate::wml::float::{AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::content_walk::{self, Revision, Visit};
+use crate::wml::page::PagedTableRow;
 use crate::wml::paragraph::AbsoluteTab;
 use crate::wml::symbol_font::SymbolFont;
 use crate::{
@@ -887,6 +888,7 @@ pub(crate) fn collect_items(
                     let content = TextBoxContent {
                         raw: Some(etb.content),
                         lines: Vec::new(),
+                        rows: Vec::new(),
                         width_px: tw,
                         height_px: th,
                         frame: etb.frame,
@@ -904,7 +906,8 @@ pub(crate) fn collect_items(
             }
         }
 
-        // VML text boxes from RunContent::Pict
+        // VML text boxes from RunContent::Pict. Declared: each is set in the
+        // line, whatever its `position` style says; VML anchoring is not read.
         for rc in &run.run_content {
             if let ooxml_wml::types::RunContent::Pict(pict) = rc {
                 if pict_is_hidden(pict) {
@@ -919,6 +922,7 @@ pub(crate) fn collect_items(
                         text_box: Some(TextBoxContent {
                             raw: Some(etb.content),
                             lines: Vec::new(),
+                            rows: Vec::new(),
                             width_px: tw,
                             height_px: th,
                             frame: etb.frame,
@@ -1918,12 +1922,16 @@ impl Item {
         if let Some(t) = tab {
             let _ = write!(out, " tab={:?}", t.leader);
         }
-        // `lines` is emitted as a COUNT here and walked in full by
+        // `lines` and `rows` are emitted as COUNTS here and walked in full by
         // `PagedLine::dump_into`, which recurses into the interior stream.
-        if let Some(TextBoxContent { raw, lines, width_px, height_px, frame }) = text_box {
+        if let Some(TextBoxContent { raw, lines, rows, width_px, height_px, frame }) = text_box {
             let _ = write!(out, " tbx{width_px:.2}x{height_px:.2} raw{} lines{} ",
                 raw.is_some() as u8, lines.len());
             frame.dump_into(out);
+            // Written only when there are some, so boxes without a table dump as before.
+            if !rows.is_empty() {
+                let _ = write!(out, " rows{}", rows.len());
+            }
         }
         if let Some(id) = footnote_id {
             let _ = write!(out, " fn{id}");
@@ -1998,10 +2006,13 @@ pub(crate) type CommentIds = SmallVec<[i64; 1]>;
 /// page breaks, bookmarks). Hit-test snaps a sentinel to paragraph-start.
 pub(crate) const CHAR_START_SENTINEL: u32 = u32::MAX;
 
+/// A text box set in a line: its story's markup until it is laid out, then
+/// the story's lines and table rows, box-local.
 #[derive(Clone)]
 pub(crate) struct TextBoxContent {
     pub(crate) raw: Option<CTTxbxContent>,
     pub(crate) lines: Vec<PagedLine>,
+    pub(crate) rows: Vec<PagedTableRow>,
     pub(crate) width_px: f64,
     pub(crate) height_px: f64,
     pub(crate) frame: TextBoxFrame,
