@@ -14,8 +14,10 @@ use ooxml_wml::types::{BlockContent, HeaderFooterRef, STHdrFtr, STNumberFormat};
 
 use crate::engine::images::ImageBytes;
 use crate::field;
+use crate::wml::hdr_ftr::HdrFtrSlot;
 use crate::wml::numbering::{MarkerRunOverrides, NumberingLevelDef};
 use crate::wml::section::{PageGeometry, PageNumbering, SectionBreakType};
+use crate::wml::watermark::Watermark;
 
 // ─── Section model ─────────────────────────────────────────────────────────
 
@@ -32,8 +34,25 @@ pub(crate) struct SectionHdrFtr {
     /// even header; default, first, even footer), so a slot's image ids are
     /// read against its own part's relationships.
     pub(crate) slot_parts: [Option<String>; 6],
+    /// The watermark each header slot's part holds (default, first, even),
+    /// resolved once the slots are inherited and the parts' images loaded.
+    pub(crate) watermarks: [Option<Watermark>; 3],
     pub(crate) title_pg: bool,
     pub(crate) even_odd: bool,
+}
+
+impl SectionHdrFtr {
+    /// A section with no headers or footers of its own (yet).
+    fn empty(title_pg: bool, even_odd: bool) -> Self {
+        SectionHdrFtr {
+            default_header: None, first_header: None, even_header: None,
+            default_footer: None, first_footer: None, even_footer: None,
+            part_paths: Vec::new(),
+            slot_parts: Default::default(),
+            watermarks: Default::default(),
+            title_pg, even_odd,
+        }
+    }
 }
 
 pub(crate) struct Section {
@@ -466,13 +485,8 @@ pub(crate) fn build_sections<R: std::io::Read + std::io::Seek>(
         let hf = load_section_hdr_ftr(doc, &sect_pr.header_footer_refs, sect_pr.has_title_page(), even_odd);
         (geo, hf, SectionBreakType::of(sect_pr), PageNumbering::of(sect_pr), doc_notes.section(sect_pr))
     } else {
-        (PageGeometry::us_letter(), SectionHdrFtr {
-            default_header: None, first_header: None, even_header: None,
-            default_footer: None, first_footer: None, even_footer: None,
-            part_paths: Vec::new(),
-            slot_parts: Default::default(),
-            title_pg: false, even_odd,
-        }, SectionBreakType::NextPage, PageNumbering::default(), doc_notes)
+        (PageGeometry::us_letter(), SectionHdrFtr::empty(false, even_odd),
+            SectionBreakType::NextPage, PageNumbering::default(), doc_notes)
     };
     sections.push(Section {
         blocks: current_blocks,
@@ -501,13 +515,7 @@ pub(crate) fn load_section_hdr_ftr<R: std::io::Read + std::io::Seek>(
     title_pg: bool,
     even_odd: bool,
 ) -> SectionHdrFtr {
-    let mut hf = SectionHdrFtr {
-        default_header: None, first_header: None, even_header: None,
-        default_footer: None, first_footer: None, even_footer: None,
-        part_paths: Vec::new(),
-        slot_parts: Default::default(),
-        title_pg, even_odd,
-    };
+    let mut hf = SectionHdrFtr::empty(title_pg, even_odd);
 
     for r in refs {
         let hf_rel_id = match r {
@@ -527,8 +535,8 @@ pub(crate) fn load_section_hdr_ftr<R: std::io::Read + std::io::Seek>(
             }
         }
         let slot = match r {
-            HeaderFooterRef::HeaderReference(h) => match h.r#type { STHdrFtr::Default => 0, STHdrFtr::First => 1, STHdrFtr::Even => 2 },
-            HeaderFooterRef::FooterReference(f) => match f.r#type { STHdrFtr::Default => 3, STHdrFtr::First => 4, STHdrFtr::Even => 5 },
+            HeaderFooterRef::HeaderReference(h) => HdrFtrSlot::of(h.r#type).part_index(true),
+            HeaderFooterRef::FooterReference(f) => HdrFtrSlot::of(f.r#type).part_index(false),
         };
         hf.slot_parts[slot] = part;
 
@@ -567,17 +575,18 @@ pub(crate) fn load_section_hdr_ftr<R: std::io::Read + std::io::Seek>(
 /// and even_odd (doc-global) are left untouched.
 fn inherit_hdr_ftr(cur: &mut SectionHdrFtr, prev: &SectionHdrFtr) {
     let mut inherited = false;
-    macro_rules! carry { ($slot:ident, $i:expr) => {
-        if cur.$slot.is_none() {
-            if let Some(b) = &prev.$slot {
-                cur.$slot = Some(b.clone());
-                cur.slot_parts[$i] = prev.slot_parts[$i].clone();
+    macro_rules! carry { ($field:ident, $slot:ident, $header:expr) => {
+        if cur.$field.is_none() {
+            if let Some(b) = &prev.$field {
+                let i = HdrFtrSlot::$slot.part_index($header);
+                cur.$field = Some(b.clone());
+                cur.slot_parts[i] = prev.slot_parts[i].clone();
                 inherited = true;
             }
         }
     }; }
-    carry!(default_header, 0); carry!(first_header, 1); carry!(even_header, 2);
-    carry!(default_footer, 3); carry!(first_footer, 4); carry!(even_footer, 5);
+    carry!(default_header, Default, true); carry!(first_header, First, true); carry!(even_header, Even, true);
+    carry!(default_footer, Default, false); carry!(first_footer, First, false); carry!(even_footer, Even, false);
     if inherited {
         for p in &prev.part_paths {
             if !cur.part_paths.contains(p) { cur.part_paths.push(p.clone()); }
@@ -656,11 +665,16 @@ pub(crate) fn extract_hdr_ftr_images<R: std::io::Read + std::io::Seek>(
     // Rewrite each slot with its own part's map, at any depth (tables,
     // content controls, hyperlinks), not every slot with every part's.
     let slots = [
-        &mut hdr_ftr.default_header, &mut hdr_ftr.first_header, &mut hdr_ftr.even_header,
-        &mut hdr_ftr.default_footer, &mut hdr_ftr.first_footer, &mut hdr_ftr.even_footer,
+        (&mut hdr_ftr.default_header, HdrFtrSlot::Default, true),
+        (&mut hdr_ftr.first_header, HdrFtrSlot::First, true),
+        (&mut hdr_ftr.even_header, HdrFtrSlot::Even, true),
+        (&mut hdr_ftr.default_footer, HdrFtrSlot::Default, false),
+        (&mut hdr_ftr.first_footer, HdrFtrSlot::First, false),
+        (&mut hdr_ftr.even_footer, HdrFtrSlot::Even, false),
     ];
-    for (blocks, part) in slots.into_iter().zip(hdr_ftr.slot_parts.iter()) {
-        let (Some(blocks), Some(remap)) = (blocks.as_mut(), part.as_ref().and_then(|p| remaps.get(p))) else { continue };
+    for (blocks, slot, header) in slots {
+        let part = hdr_ftr.slot_parts[slot.part_index(header)].as_ref();
+        let (Some(blocks), Some(remap)) = (blocks.as_mut(), part.and_then(|p| remaps.get(p))) else { continue };
         if remap.is_empty() { continue; }
         crate::wml::content_walk::for_each_run_mut(blocks, &mut |run| {
             for rc in &mut run.run_content {

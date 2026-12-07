@@ -16,13 +16,14 @@ use std::collections::HashMap;
 use wasm_bindgen::JsValue;
 
 use ooxml_wml::ext::StyleContext;
-use ooxml_wml::types::BlockContent;
+use ooxml_wml::types::{BlockContent, STHdrFtr};
 
 use crate::engine::fonts::{FontCache, ThemeFonts};
 use crate::wml::linebreak::{with_page_fields, PageFields};
 use crate::wml::loader::SectionHdrFtr;
 use crate::wml::numbering::NumberingLevelDef;
 use crate::wml::story::{layout_story, StoryCache};
+use crate::wml::watermark::Watermark;
 
 // ─── Per-page layout (the streaming output) ──────────────────────────────────
 
@@ -41,12 +42,37 @@ pub(crate) struct LaidOutHdrFtr {
 }
 
 /// Which of a section's headers and footers a page uses (§17.10.1).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HdrFtrSlot {
     First,
     Even,
-    #[default]
     Default,
+}
+
+impl HdrFtrSlot {
+    /// The slot a header or footer reference of `kind` fills (§17.10.5).
+    pub(crate) fn of(kind: STHdrFtr) -> Self {
+        match kind {
+            STHdrFtr::Default => HdrFtrSlot::Default,
+            STHdrFtr::First => HdrFtrSlot::First,
+            STHdrFtr::Even => HdrFtrSlot::Even,
+        }
+    }
+    /// Every slot, in `index` order.
+    pub(crate) const ALL: [HdrFtrSlot; 3] = [HdrFtrSlot::Default, HdrFtrSlot::First, HdrFtrSlot::Even];
+    /// The slot's place in a section's per-slot arrays: default, first, even.
+    pub(crate) fn index(self) -> usize {
+        match self {
+            HdrFtrSlot::Default => 0,
+            HdrFtrSlot::First => 1,
+            HdrFtrSlot::Even => 2,
+        }
+    }
+    /// The header's or footer's place in `SectionHdrFtr::slot_parts`, which
+    /// holds the three headers, then the three footers.
+    pub(crate) fn part_index(self, header: bool) -> usize {
+        if header { self.index() } else { 3 + self.index() }
+    }
 }
 
 impl LaidOutHdrFtr {
@@ -99,6 +125,18 @@ impl SectionHdrFtr {
             (false, HdrFtrSlot::Even) => self.even_footer.as_ref(),
             (false, HdrFtrSlot::Default) => self.default_footer.as_ref(),
         }
+    }
+    /// The part a slot's blocks came from, header or footer (inherited with
+    /// the blocks, §17.10.5).
+    pub(crate) fn slot_part(&self, header: bool, slot: HdrFtrSlot) -> Option<&str> {
+        self.slot_parts[slot.part_index(header)].as_deref()
+    }
+    /// The watermark a header slot's part holds. A page draws the one of the
+    /// slot it uses, so a first-page or even-page header that titlePg or
+    /// evenAndOddHeaders leaves unused lends its watermark to no page
+    /// (§17.10.6, §17.10.1).
+    pub(crate) fn watermark(&self, slot: HdrFtrSlot) -> Option<&Watermark> {
+        self.watermarks[slot.index()].as_ref()
     }
 }
 

@@ -626,6 +626,8 @@ fn geometry_dump(viewer: &Viewer) -> String {
         //    and which header the page uses. Pinned indirectly: the field's
         //    text enters the ITEM stream and the chosen header's lines the
         //    LINE stream; the page-numbering fixtures assert them directly.
+        //    The slot also picks the page's watermark, which is paint-only
+        //    and pinned by the watermark tests.
         //  - `section_idx`: geometry-carrying (per-section page size/margins),
         //    pinned INDIRECTLY through every line box it moves; the index
         //    itself is checked by the section fixtures' targeted asserts.
@@ -3818,7 +3820,10 @@ fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usiz
     // `spi`: section_page_idx at push time — the header/footer variant
     // selector (first/even/odd bands can share heights and differ only in
     // content).
-    out.push_str(&format!("P n{} spi{} open{:?}\n", page.page_number, spi, open_ids));
+    // `slot`: the header/footer slot finish_page stamped (none on a page
+    // that has no band, such as a parity blank), which picks the page's
+    // watermark at paint time.
+    out.push_str(&format!("P n{} spi{} slot{:?} open{:?}\n", page.page_number, spi, page.hdr_ftr_slot, open_ids));
     for ai in &page.anchored_images {
         out.push_str(&format!(
             "A {} x{:?} y{:?} w{:?} h{:?} bt{}\n",
@@ -3954,14 +3959,18 @@ fn assert_restartable(name: &str, docx: Vec<u8>) -> (Vec<(usize, super::PageChec
     // Coverage: every pushed page must have a checkpoint logged at its start
     // (duplicates allowed — a carry-shared page legitimately holds two).
     // A missing index is a silently missing capture site — the failure class
-    // this self-test exists for. If a fixture ever pushes a page with no
-    // page-start capture (e.g. a parity blank — none in the current battery),
-    // this fails loudly; exempt only provably-blank pages (empty PageLayout),
-    // with a comment, once one actually exists.
+    // this self-test exists for. The one exemption is a parity blank page
+    // (§17.6.22): the next section's prologue pushes it before that section's
+    // first page-start capture, so no checkpoint starts on it. It carries no
+    // content and no header/footer slot, and the replay from any earlier
+    // checkpoint still re-lays and compares it.
+    let parity_blank: Vec<bool> = viewer.push_records.borrow().iter()
+        .map(|r| r.page.is_empty() && r.page.hdr_ftr_slot.is_none() && r.page.header_lines.is_empty() && r.page.footer_lines.is_empty())
+        .collect();
     let covered: std::collections::HashSet<usize> = log.iter().map(|(pi, _)| *pi).collect();
     for pi in 0..recorded.len() {
         assert!(
-            covered.contains(&pi),
+            covered.contains(&pi) || parity_blank[pi],
             "{name}: page {pi} was pushed with no checkpoint captured at its start"
         );
     }
@@ -11258,11 +11267,214 @@ fn a_font_inside_a_block_content_control_reaches_the_font_plan() {
 fn a_watermark_inside_a_content_control_is_found() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/watermark/watermark-text.docx");
     let docx = std::fs::read(path).expect("watermark fixture");
-    assert!(layout(docx.clone()).wml().expect("wml").watermark.is_some(), "control: the plain fixture has one");
+    let drawn = |docx: Vec<u8>| -> bool {
+        use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+        let v = layout(docx);
+        let rec = RecordingPainter::new();
+        v.paint_wml_page(0, &rec, None).expect("paint");
+        let found = rec.cmds().iter().any(|c| matches!(c, DrawCmd::FillText { text, .. } if text == "CONFIDENTIAL"));
+        found
+    };
+    assert!(drawn(docx.clone()), "control: the plain fixture draws one");
     // Word's watermark gallery wraps the header paragraph in a content control.
     let wrapped = unzip_replace(docx, "word/header1.xml", "<w:p>", "<w:sdt><w:sdtPr/><w:sdtContent><w:p>");
     let wrapped = unzip_replace(wrapped, "word/header1.xml", "</w:p>", "</w:p></w:sdtContent></w:sdt>");
-    assert!(layout(wrapped).wml().expect("wml").watermark.is_some());
+    assert!(drawn(wrapped));
+}
+
+// ── Watermarks: a page draws the one its own header holds ───────────────────
+
+/// A header paragraph holding Word's WordArt watermark showing `mark` (the
+/// gallery's VML, as in `fixtures/watermark/watermark-text.docx`).
+fn wm_text(mark: &str) -> String {
+    format!(
+        r##"<w:p><w:r><w:pict><v:shape id="PowerPlusWaterMarkObject1" type="#_x0000_t136" style="position:absolute;margin-left:0;margin-top:0;width:468pt;height:140pt;rotation:315;z-index:-251658240;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin" fillcolor="silver" stroked="f"><v:fill opacity=".5"/><v:textpath style="font-family:&quot;Calibri&quot;;font-size:1pt" string="{mark}"/></v:shape></w:pict></w:r></w:p>"##
+    )
+}
+
+/// A header paragraph holding Word's picture watermark, its image `rId1` in
+/// the header's own relationships.
+const WM_IMAGE: &str = r##"<w:p><w:r><w:pict><v:shape id="WordPictureWatermark1" type="#_x0000_t75" style="position:absolute;margin-left:0;margin-top:0;width:300pt;height:200pt;z-index:-251657216;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin"><v:imagedata r:id="rId1" o:title="" gain="19661f" blacklevel="22938f"/></v:shape></w:pict></w:r></w:p>"##;
+
+/// A section's properties: header references `(type, n)` to
+/// `word/header{n}.xml`, then `ty` (a `w:type`) before the page size and
+/// `after` (pgNumType, titlePg) after the margins.
+fn wm_sect(refs: &[(&str, usize)], ty: &str, after: &str) -> String {
+    let refs: String = refs.iter().map(|(t, n)| format!(r#"<w:headerReference w:type="{t}" r:id="rIdH{n}"/>"#)).collect();
+    format!("<w:sectPr>{refs}{ty}{PG}{after}</w:sectPr>")
+}
+
+/// A paragraph ending a section with `sect` (from `wm_sect`).
+fn wm_section_end(text: &str, sect: &str) -> String {
+    format!("<w:p><w:pPr>{sect}</w:pPr>{}</w:p>", r("", text))
+}
+
+/// A document whose header parts hold `headers` — the n-th (1-based) is
+/// `word/header{n}.xml`, related as `rIdH{n}`, with its own `rId1` image
+/// `word/media/header{n}.png` — around `body`, which ends with the final
+/// section's `last` (from `wm_sect`).
+fn wm_docx(headers: &[String], body: &str, last: &str, settings: Option<&str>) -> Vec<u8> {
+    const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office""#;
+    let styles = format!(
+        r#"<w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:cs="Arimo"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#
+    );
+    let document = format!(r#"<w:document {NS}><w:body>{body}{last}</w:body></w:document>"#);
+    let header_rels: String = (1..=headers.len()).map(|n| format!(
+        r#"<Relationship Id="rIdH{n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header{n}.xml"/>"#
+    )).collect();
+    let doc_rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>{header_rels}</Relationships>"#
+    );
+    let mut parts: Vec<(String, String)> = vec![
+        ("[Content_Types].xml".into(), r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.into()),
+        ("_rels/.rels".into(), r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.into()),
+        ("word/document.xml".into(), document),
+        ("word/_rels/document.xml.rels".into(), doc_rels),
+        ("word/styles.xml".into(), styles),
+    ];
+    for (i, inner) in headers.iter().enumerate() {
+        let n = i + 1;
+        parts.push((format!("word/header{n}.xml"), format!("<w:hdr {NS}>{inner}</w:hdr>")));
+        parts.push((format!("word/_rels/header{n}.xml.rels"), format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/header{n}.png"/></Relationships>"#
+        )));
+        parts.push((format!("word/media/header{n}.png"), format!("image {n}")));
+    }
+    if let Some(xml) = settings {
+        parts.push(("word/settings.xml".into(), xml.into()));
+    }
+    let refs: Vec<(&str, &str)> = parts.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
+    build_docx(&refs)
+}
+
+/// `count` body pages, "Body 1" … "Body {count}", split by page breaks.
+fn wm_pages(count: usize) -> String {
+    std::iter::once(para("Body 1")).chain((2..=count).map(|i| page_break_p(&format!("Body {i}")))).collect()
+}
+
+/// The watermarks a page draws: each WordArt text (the marks end in `MARK`)
+/// and each image's key (only a watermark draws an image in these documents).
+fn watermarks(v: &Viewer, page: usize) -> Vec<String> {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let rec = RecordingPainter::new();
+    v.paint_wml_page(page as u32, &rec, None).expect("paint");
+    let found = rec.cmds().iter().filter_map(|c| match c {
+        DrawCmd::FillText { text, .. } if text.ends_with("MARK") => Some(text.clone()),
+        DrawCmd::DrawImage { key, .. } => Some(key.clone()),
+        _ => None,
+    }).collect();
+    found
+}
+
+fn all_watermarks(v: &Viewer) -> Vec<Vec<String>> {
+    let pages = v.pages.borrow().len();
+    (0..pages).map(|i| watermarks(v, i)).collect()
+}
+
+const WM_EVEN_ODD: &str = r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:evenAndOddHeaders/></w:settings>"#;
+
+/// §17.10.6: under titlePg the first page uses the first-page header, so it
+/// draws that header's watermark; the pages after it draw the default one's.
+#[test]
+fn a_watermark_is_drawn_by_the_header_that_holds_it() {
+    let headers = [wm_text("DEFAULTMARK"), wm_text("FIRSTMARK")];
+    let last = wm_sect(&[("default", 1), ("first", 2)], "", "<w:titlePg/>");
+    let v = layout(wm_docx(&headers, &wm_pages(3), &last, None));
+    assert_eq!(all_watermarks(&v), [vec!["FIRSTMARK"], vec!["DEFAULTMARK"], vec!["DEFAULTMARK"]]);
+}
+
+/// §17.10.6: a first-page header without a watermark draws none, and a
+/// first page whose header is omitted is blank, never the default header.
+#[test]
+fn a_first_page_header_without_a_watermark_draws_none() {
+    let headers = [wm_text("DRAFTMARK"), para("Plain first-page header")];
+    let last = wm_sect(&[("default", 1), ("first", 2)], "", "<w:titlePg/>");
+    let v = layout(wm_docx(&headers, &wm_pages(2), &last, None));
+    assert_eq!(all_watermarks(&v), [vec![], vec!["DRAFTMARK"]]);
+
+    let last = wm_sect(&[("default", 1)], "", "<w:titlePg/>");
+    let v = layout(wm_docx(&headers[..1], &wm_pages(2), &last, None));
+    assert_eq!(all_watermarks(&v), [vec![], vec!["DRAFTMARK"]], "omitted first-page header");
+}
+
+/// §17.10.6 / §17.10.1: with titlePg and evenAndOddHeaders both off, the
+/// first-page and even-page headers are ignored, and their watermarks with
+/// them; without a default header no page draws one.
+#[test]
+fn unused_first_and_even_headers_lend_no_watermark() {
+    let headers = [wm_text("FIRSTMARK"), wm_text("EVENMARK")];
+    let last = wm_sect(&[("first", 1), ("even", 2)], "", "");
+    let v = layout(wm_docx(&headers, &wm_pages(3), &last, None));
+    assert_eq!(all_watermarks(&v), [Vec::<String>::new(), vec![], vec![]]);
+}
+
+/// §17.10.1: under evenAndOddHeaders an even-NUMBERED page draws the even
+/// header's watermark, counted from the section's starting number.
+#[test]
+fn even_pages_draw_the_even_header_watermark() {
+    let headers = [wm_text("ODDMARK"), wm_text("EVENMARK")];
+    let last = wm_sect(&[("default", 1), ("even", 2)], "", "");
+    let v = layout(wm_docx(&headers, &wm_pages(3), &last, Some(WM_EVEN_ODD)));
+    assert_eq!(all_watermarks(&v), [vec!["ODDMARK"], vec!["EVENMARK"], vec!["ODDMARK"]]);
+
+    let last = wm_sect(&[("default", 1), ("even", 2)], "", r#"<w:pgNumType w:start="2"/>"#);
+    let v = layout(wm_docx(&headers, &wm_pages(3), &last, Some(WM_EVEN_ODD)));
+    assert_eq!(all_watermarks(&v), [vec!["EVENMARK"], vec!["ODDMARK"], vec!["EVENMARK"]], "numbering starts at 2");
+}
+
+/// §17.10.5: a later section draws its own header's watermark — none when
+/// that header has none — and a section that omits its references inherits
+/// the previous section's header, watermark included.
+#[test]
+fn a_later_section_draws_its_own_headers_watermark() {
+    let headers = [wm_text("DRAFTMARK"), para("Plain header")];
+    let body = format!(
+        "{}{}{}",
+        wm_section_end("One", &wm_sect(&[("default", 1)], "", "")),
+        wm_section_end("Two", &wm_sect(&[("default", 2)], "", "")),
+        para("Three"),
+    );
+    let v = layout(wm_docx(&headers, &body, &wm_sect(&[], "", ""), None));
+    assert_eq!(all_watermarks(&v), [vec!["DRAFTMARK"], vec![], vec![]], "the third section inherits the second's");
+
+    let body = format!("{}{}", wm_section_end("One", &wm_sect(&[("default", 1)], "", "")), para("Two"));
+    let v = layout(wm_docx(&headers[..1], &body, &wm_sect(&[], "", ""), None));
+    assert_eq!(all_watermarks(&v), [vec!["DRAFTMARK"], vec!["DRAFTMARK"]], "inherited");
+}
+
+/// §17.10: a picture watermark's image id is read against the relationships
+/// of the header part that holds it; two headers that both use `rId1` keep
+/// their own pictures.
+#[test]
+fn an_image_watermark_reads_its_own_parts_relationship() {
+    let headers = [WM_IMAGE.to_owned(), WM_IMAGE.to_owned()];
+    let last = wm_sect(&[("first", 1), ("default", 2)], "", "<w:titlePg/>");
+    let v = layout(wm_docx(&headers, &wm_pages(2), &last, None));
+    assert_eq!(all_watermarks(&v), [vec!["word/header1.xml::rId1"], vec!["word/header2.xml::rId1"]]);
+}
+
+/// Two sections, the second starting on an odd page after a one-page first
+/// section, both under a default header holding `DRAFTMARK`.
+fn wm_odd_page_docx() -> Vec<u8> {
+    let body = format!("{}{}", wm_section_end("One", &wm_sect(&[("default", 1)], "", "")), para("Two"));
+    wm_docx(&[wm_text("DRAFTMARK")], &body, &wm_sect(&[], r#"<w:type w:val="oddPage"/>"#, ""), None)
+}
+
+/// §17.6.22: the blank page before an oddPage section has no header, so it
+/// draws no watermark. Declared: whether Word draws a header (and so a
+/// watermark) on that blank page is not measured.
+#[test]
+fn a_blank_parity_page_draws_no_watermark() {
+    let v = layout(wm_odd_page_docx());
+    assert_eq!(all_watermarks(&v), [vec!["DRAFTMARK"], vec![], vec!["DRAFTMARK"]]);
+}
+
+/// The blank parity page, and which header each page uses, survive a resume
+/// from every checkpoint.
+#[test]
+fn restart_odd_page_section_keeps_its_header_slots() {
+    let (_, skipped) = assert_restartable("restart_odd_page_section", wm_odd_page_docx());
+    assert_eq!(skipped, 0);
 }
 
 // ── Lists: indent precedence, marker suffix, label substitution ─────────────

@@ -57,10 +57,14 @@ pub(crate) struct PageLayout {
     /// The page's position in the document, 1-based.
     pub(crate) page_number: usize,
     /// The number the page shows (§17.6.12: its section's restart and
-    /// format), and which of its section's headers and footers it uses.
+    /// format).
     pub(crate) number: i64,
     pub(crate) number_style: crate::engine::counter::CounterStyle,
-    pub(crate) hdr_ftr_slot: crate::wml::hdr_ftr::HdrFtrSlot,
+    /// Which of its section's headers and footers the page uses (§17.10.1),
+    /// stamped with its bands; it also picks the page's watermark. `None` on
+    /// a page that has no header or footer band: the blank page before an
+    /// odd- or even-page section, or one added for a relocated float.
+    pub(crate) hdr_ftr_slot: Option<crate::wml::hdr_ftr::HdrFtrSlot>,
     /// Vertical column separator lines: (x, y_start, y_end) in absolute page px.
     pub(crate) col_separator_lines: Vec<(f64, f64, f64)>,
     /// Index of the `Section` this page belongs to (§17.6). Used to resolve the
@@ -130,7 +134,7 @@ impl PageLayout {
             page_number: 0,
             number: 0,
             number_style: crate::engine::counter::CounterStyle::Decimal,
-            hdr_ftr_slot: Default::default(),
+            hdr_ftr_slot: None,
             col_separator_lines: Vec::new(),
             section_idx: 0,
         }

@@ -151,6 +151,14 @@ are held stable regardless.
 - Documents: on a dark page colour, a header or footer that shows the page
   number or page count keeps its automatic white text. It was drawn in the
   default black once the page numbers were filled in.
+- Documents: a watermark appears only on the pages whose header holds it. A
+  different first page, different even pages and each section's own headers
+  now decide which watermark a page shows, so a first page whose header has
+  none shows none, and a first-page or even-page header that the document
+  does not use no longer lends its watermark to every page. The blank page
+  added before a section that starts on an odd or even page, and a page added
+  to hold an object placed past the last page, show no header and so no
+  watermark. A picture watermark is read from its own header.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a

@@ -125,7 +125,7 @@ use wml::float::{
 };
 use wml::float_resolve::{resolve_anchor_position, FrameCtx, PageFrame};
 use wml::content_walk::{all_paragraphs, flatten_blocks, FlatBlock};
-use wml::hdr_ftr::{layout_section_hdr_ftr, LaidOutHdrFtr};
+use wml::hdr_ftr::{layout_section_hdr_ftr, HdrFtrSlot, LaidOutHdrFtr};
 use wml::story::position_story;
 use wml::linebreak::{
     author_color, comment_anchor_name, justify_line, pack_lines, BreakAfter, LineSegment, OPEN_COMMENT_IDS,
@@ -762,9 +762,6 @@ pub(crate) struct WmlRenderer {
     #[allow(dead_code)]
     doc: ooxml_wml::Document<Cursor<Vec<u8>>>,
     sections: Vec<Section>,
-    /// Document watermark (§ VML WordArt in a header), if any. Drawn page-centered
-    /// behind body content. One per document (first found across section headers).
-    watermark: Option<Watermark>,
     /// The page colour (§17.2.1 `w:background`), drawn under everything on
     /// every page; `None` is white. Declared: the background's fill drawing
     /// (gradient, texture, picture) is not drawn, only its colour.
@@ -2449,26 +2446,23 @@ impl Viewer {
             );
         }
 
-        // Document watermark: scan every section's headers (default/first/even)
-        // for the first WordArt textpath or image. One watermark per document is
-        // the overwhelmingly common authoring (whole-doc DRAFT/CONFIDENTIAL).
         let image_keys: HashSet<String> = self.images.borrow().keys().cloned().collect();
         // Retain the image-rel SET independently of
         // the bytes: `clearImageBytes` frees the values but this survives so the
         // object hit-test (`is_image`) keeps working post-decode. Charts are
         // absent from `images`, so this set naturally excludes them.
         *self.image_rel_ids.borrow_mut() = image_keys.clone();
-        let watermark = sections.iter().find_map(|section| {
-            let parts = &section.hdr_ftr.part_paths;
-            [
-                section.hdr_ftr.default_header.as_deref(),
-                section.hdr_ftr.first_header.as_deref(),
-                section.hdr_ftr.even_header.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .find_map(|blocks| find_watermark_in_blocks(blocks, parts, &image_keys))
-        });
+        // Each header slot's watermark (a WordArt textpath or image), read from
+        // the slot's resolved (inherited) blocks against its own part, so a page
+        // draws the watermark of the header it uses.
+        for section in &mut sections {
+            let hf = &section.hdr_ftr;
+            let watermarks = HdrFtrSlot::ALL.map(|slot| {
+                hf.slot_blocks(true, slot)
+                    .and_then(|blocks| find_watermark_in_blocks(blocks, hf.slot_part(true, slot), &image_keys))
+            });
+            section.hdr_ftr.watermarks = watermarks;
+        }
 
         let page_color = doc.gen_doc().background.as_deref().and_then(|bg| {
             theme_fonts.wml_color(bg.color.as_deref(), bg.theme_color.as_ref(), bg.theme_tint.as_deref(), bg.theme_shade.as_deref())
@@ -2477,7 +2471,6 @@ impl Viewer {
         self.loaded = LoadedDoc::Wml(WmlRenderer {
             doc,
             sections,
-            watermark,
             page_color,
             default_tab_stop_px,
             grid_enabled,
@@ -3211,8 +3204,8 @@ impl Viewer {
             // when the number's parity is wrong; Word decides by the displayed
             // number. Declared: at most one blank page (a restart value with
             // the wrong parity is left as it is); a continuous section's restart
-            // applies from its next page; blank pages carry no header or footer
-            // (not measured in Word).
+            // applies from its next page; blank pages carry no header or footer,
+            // and so no watermark (not measured in Word).
             if resuming_here {
                 laid_out_hf.page_base = resume_from.as_ref().unwrap().page_base;
             } else {
@@ -3321,7 +3314,7 @@ impl Viewer {
                 current.page_number = *global_page_idx + 1;
                 current.number = laid_out_hf.page_number(*section_page_idx);
                 current.number_style = section.page_numbering.style;
-                current.hdr_ftr_slot = laid_out_hf.slot_for_page(*section_page_idx);
+                current.hdr_ftr_slot = Some(laid_out_hf.slot_for_page(*section_page_idx));
                 resolve_page_auto_colours(current, page_color);
                 // Column separator lines (§17.6.4 w:sep).
                 if geo.col_sep && geo.columns.len() > 1 {
@@ -5630,7 +5623,8 @@ impl Viewer {
         // as i64; unbounded, a 1 KB file placed one object 10^6 pages down, and a
         // larger value never terminated. An object pushed past the bound keeps
         // the residual `y` and is drawn off its page, as it was before this pass
-        // existed.
+        // existed. A page this pass appends gets no header or footer band, and
+        // so no header slot and no watermark (not measured in Word).
         {
             let content_top = self.page_size.margin_top_px;
             let content_h = self.page_size.content_height_px();
@@ -5696,7 +5690,7 @@ impl Viewer {
                     };
                     let has_fields = lines.iter().chain(rows.iter().flat_map(|r| r.cells.iter().flat_map(|c| &c.lines)))
                         .any(|l| l.segments.iter().any(|s| s.items.iter().any(|i| i.field.is_some())));
-                    let Some(blocks) = has_fields.then(|| section.hdr_ftr.slot_blocks(header, page.hdr_ftr_slot)).flatten() else {
+                    let Some(blocks) = page.hdr_ftr_slot.filter(|_| has_fields).and_then(|slot| section.hdr_ftr.slot_blocks(header, slot)) else {
                         continue;
                     };
                     let band = wml::hdr_ftr::layout_page_hdr_ftr(
@@ -6711,7 +6705,9 @@ impl Viewer {
             }
         }
 
-        // Watermark (VML WordArt / image) — page-centered, behind all content.
+        // Watermark (VML WordArt / image) — the one the header this page uses
+        // holds (none on a page without a header band), page-centered, behind
+        // all content.
         // CULL FIRST: the text watermark calls `p.measure_text_width`, a
         // SYNC browser round-trip on the canvas backend, so it must NOT run when
         // the page-centred box is off-screen. The box is centred at (w/2, h/2) sized width×height,
@@ -6722,7 +6718,9 @@ impl Viewer {
             let (x, y, bw, bh) = turn.bounds((w / 2.0 - bw / 2.0, h / 2.0 - bh / 2.0, bw, bh));
             cull::keep(clip, x, y, x + bw, y + bh)
         };
-        if let Some(wm) = wml.and_then(|w| w.watermark.as_ref()).filter(|wm| match wm {
+        let watermark = wml.zip(page.hdr_ftr_slot)
+            .and_then(|(w, slot)| w.sections.get(page.section_idx)?.hdr_ftr.watermark(slot));
+        if let Some(wm) = watermark.filter(|wm| match wm {
             Watermark::Text(t) => watermark_visible(t.width_px, t.height_px, t.rotation_deg),
             Watermark::Image(im) => watermark_visible(im.width_px, im.height_px, im.rotation_deg),
         }) {

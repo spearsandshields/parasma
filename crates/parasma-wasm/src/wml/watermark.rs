@@ -1,8 +1,13 @@
 //! Watermarks — VML WordArt text (`v:textpath`) and image (`v:imagedata`)
-//! shapes in a header, resolved to a drawable `Watermark` at load time and
-//! painted page-centered behind content in `render_page` (which stays in
-//! lib.rs until the paint relocation). Verbatim relocation from `lib.rs`.
+//! shapes in a header, resolved per header slot at load time
+//! (`SectionHdrFtr::watermarks`) and painted page-centered behind content by
+//! `paint_wml_page_body` in `lib.rs`, on the pages that use that header.
 //! Deliberately limited to WordArt text and image shapes; other VML is ignored.
+//!
+//! Ownership: this module is the only reader of these VML shapes in a
+//! header; a header's DrawingML shapes are not its concern. A future VML
+//! positioning path must skip the shapes `extract_watermark` claims, or take
+//! watermarks over and delete this paint, never both.
 //!
 //! Spec grounding: VML is ECMA-376 Part 4 (Transitional), the VML annex —
 //! `v:shape` / `v:textpath` (WordArt path, the `t136` preset) / `v:imagedata`
@@ -12,14 +17,13 @@
 
 use std::collections::HashSet;
 
-
 use crate::engine::color::vml_color_to_css;
 use crate::engine::vml::{
     decode_xml_entities, parse_vml_opacity, vml_attr, vml_find_descendant, vml_shape_box,
     xml_local_name,
 };
 
-/// A resolved document watermark — a VML `<v:shape>` in a header, either WordArt
+/// A resolved watermark — a VML `<v:shape>` in a header part, either WordArt
 /// text or an image. Rendered page-centered, rotated, behind body content.
 pub(crate) enum Watermark {
     Text(TextWatermark),
@@ -57,11 +61,12 @@ pub(crate) struct ImageWatermark {
 }
 
 /// Resolve a watermark from a `<w:pict>` — a WordArt textpath, else an image.
-/// `part_paths`/`image_keys` resolve a `<v:imagedata r:id>` to its namespaced
-/// decoded-bitmap key (`{part}::{relId}`).
+/// A `<v:imagedata r:id>` is read against `part`, the header part holding the
+/// shape, to its namespaced decoded-bitmap key (`{part}::{relId}`) in
+/// `image_keys`.
 pub(crate) fn extract_watermark(
     pict: &ooxml_wml::types::CTPicture,
-    part_paths: &[String],
+    part: Option<&str>,
     image_keys: &HashSet<String>,
 ) -> Option<Watermark> {
     for child in &pict.extra_children {
@@ -109,11 +114,10 @@ pub(crate) fn extract_watermark(
         // ── Image ─────────────────────────────────────────────────────────
         if let Some(imagedata) = vml_find_descendant(shape, "imagedata") {
             if let Some(rel_id) = vml_attr(imagedata, "id") {
-                // Resolve the local rId against the header part(s) it could live in.
-                if let Some(key) = part_paths
-                    .iter()
+                // The id is local to the part holding the shape.
+                if let Some(key) = part
                     .map(|p| format!("{p}::{rel_id}"))
-                    .find(|k| image_keys.contains(k))
+                    .filter(|k| image_keys.contains(k))
                 {
                     // Washout = Word's brightened/low-contrast watermark fill.
                     let washout = vml_attr(imagedata, "gain").is_some()
@@ -132,10 +136,11 @@ pub(crate) fn extract_watermark(
     None
 }
 
-/// Scan top-level header paragraphs for the first watermark.
+/// The first watermark in a header part's blocks (`part` resolves its image
+/// ids, see `extract_watermark`).
 pub(crate) fn find_watermark_in_blocks(
     blocks: &[ooxml_wml::types::BlockContent],
-    part_paths: &[String],
+    part: Option<&str>,
     image_keys: &HashSet<String>,
 ) -> Option<Watermark> {
     // Every paragraph, through content controls: Word's watermark gallery
@@ -144,7 +149,7 @@ pub(crate) fn find_watermark_in_blocks(
         for run in crate::wml::content_walk::paragraph_runs(p) {
             for rc in &run.run_content {
                 if let ooxml_wml::types::RunContent::Pict(pict) = rc {
-                    if let Some(wm) = extract_watermark(pict, part_paths, image_keys) {
+                    if let Some(wm) = extract_watermark(pict, part, image_keys) {
                         return Some(wm);
                     }
                 }
