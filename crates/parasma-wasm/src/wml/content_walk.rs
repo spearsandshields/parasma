@@ -206,16 +206,23 @@ pub(crate) fn paragraph_runs(paragraph: &Paragraph) -> Vec<&Run> {
 // ─── Mutable walk ────────────────────────────────────────────────────────────
 //
 // The writable twin of `walk` + `all_paragraphs`, for load-time rewrites (a
-// header part's image ids). It must list the same wrappers as the readers
-// above: a wrapper missing here keeps content the readers then lay out
-// unrewritten.
+// header part's relationship ids). It must list the same wrappers as the
+// readers above: a wrapper missing here keeps content the readers then lay
+// out unrewritten.
 
-/// Call `f` on every run in `blocks`, at any depth: through block wrappers,
-/// into table cells and nested tables, and through every paragraph-content
-/// wrapper `walk` descends into.
-pub(crate) fn for_each_run_mut(blocks: &mut [ooxml_wml::types::BlockContent], f: &mut impl FnMut(&mut Run)) {
+/// What the mutable walk reports: a run, or a hyperlink (§17.16.22) before
+/// the runs inside it.
+pub(crate) enum ContentMut<'a> {
+    Run(&'a mut Run),
+    Hyperlink(&'a mut Hyperlink),
+}
+
+/// Call `f` on every run and hyperlink in `blocks`, at any depth: through
+/// block wrappers, into table cells and nested tables, and through every
+/// paragraph-content wrapper `walk` descends into.
+pub(crate) fn for_each_content_mut(blocks: &mut [ooxml_wml::types::BlockContent], f: &mut impl FnMut(ContentMut)) {
     use ooxml_wml::types::{BlockContent as B, BlockContentChoice as BC};
-    fn choices(blocks: &mut [BC], f: &mut impl FnMut(&mut Run)) {
+    fn choices(blocks: &mut [BC], f: &mut impl FnMut(ContentMut)) {
         for b in blocks {
             match b {
                 BC::P(p) => runs_mut(&mut p.paragraph_content, f),
@@ -230,12 +237,12 @@ pub(crate) fn for_each_run_mut(blocks: &mut [ooxml_wml::types::BlockContent], f:
             }
         }
     }
-    fn table(t: &mut ooxml_wml::types::Table, f: &mut impl FnMut(&mut Run)) {
+    fn table(t: &mut ooxml_wml::types::Table, f: &mut impl FnMut(ContentMut)) {
         use ooxml_wml::types::{CellContent as C, RowContent as R};
-        fn cells(list: &mut [C], f: &mut impl FnMut(&mut Run)) {
+        fn cells(list: &mut [C], f: &mut impl FnMut(ContentMut)) {
             for c in list {
                 match c {
-                    C::Tc(tc) => for_each_run_mut(&mut tc.block_content, f),
+                    C::Tc(tc) => for_each_content_mut(&mut tc.block_content, f),
                     C::Sdt(s) => {
                         if let Some(content) = s.sdt_content.as_mut() {
                             cells(&mut content.cells, f);
@@ -246,7 +253,7 @@ pub(crate) fn for_each_run_mut(blocks: &mut [ooxml_wml::types::BlockContent], f:
                 }
             }
         }
-        fn rows(list: &mut [R], f: &mut impl FnMut(&mut Run)) {
+        fn rows(list: &mut [R], f: &mut impl FnMut(ContentMut)) {
             for r in list {
                 match r {
                     R::Tr(tr) => cells(&mut tr.cells, f),
@@ -277,13 +284,16 @@ pub(crate) fn for_each_run_mut(blocks: &mut [ooxml_wml::types::BlockContent], f:
     }
 }
 
-/// [`for_each_run_mut`] for one paragraph's content.
-fn runs_mut(content: &mut [ParagraphContent], f: &mut impl FnMut(&mut Run)) {
+/// [`for_each_content_mut`] for one paragraph's content.
+fn runs_mut(content: &mut [ParagraphContent], f: &mut impl FnMut(ContentMut)) {
     use ParagraphContent as P;
     for item in content {
         match item {
-            P::R(r) => f(r),
-            P::Hyperlink(h) => runs_mut(&mut h.paragraph_content, f),
+            P::R(r) => f(ContentMut::Run(r)),
+            P::Hyperlink(h) => {
+                f(ContentMut::Hyperlink(h));
+                runs_mut(&mut h.paragraph_content, f);
+            }
             P::FldSimple(x) => runs_mut(&mut x.paragraph_content, f),
             P::Sdt(s) => {
                 if let Some(c) = s.sdt_content.as_mut() {
@@ -300,11 +310,11 @@ fn runs_mut(content: &mut [ParagraphContent], f: &mut impl FnMut(&mut Run)) {
     }
 }
 
-fn revision_runs_mut(change: &mut CTRunTrackChange, f: &mut impl FnMut(&mut Run)) {
+fn revision_runs_mut(change: &mut CTRunTrackChange, f: &mut impl FnMut(ContentMut)) {
     use RunContentChoice as C;
     for item in &mut change.run_content {
         match item {
-            C::R(r) => f(r),
+            C::R(r) => f(ContentMut::Run(r)),
             C::Sdt(s) => {
                 if let Some(c) = s.sdt_content.as_mut() {
                     runs_mut(&mut c.paragraph_content, f);

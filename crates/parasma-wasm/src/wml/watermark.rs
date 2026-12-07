@@ -116,7 +116,7 @@ pub(crate) fn extract_watermark(
             if let Some(rel_id) = vml_attr(imagedata, "id") {
                 // The id is local to the part holding the shape.
                 if let Some(key) = part
-                    .map(|p| format!("{p}::{rel_id}"))
+                    .map(|p| crate::wml::loader::part_rel_id(p, rel_id))
                     .filter(|k| image_keys.contains(k))
                 {
                     // Washout = Word's brightened/low-contrast watermark fill.

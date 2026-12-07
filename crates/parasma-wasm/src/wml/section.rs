@@ -5,7 +5,7 @@
 //! `w:type/sectionMark`). Verbatim relocation from `lib.rs`.
 //!
 //! The section *loader* (`build_sections` / `load_section_hdr_ftr` /
-//! `extract_hdr_ftr_images`) and the `Section`/`SectionHdrFtr` model types live
+//! `extract_hdr_ftr_rels`) and the `Section`/`SectionHdrFtr` model types live
 //! in `wml::loader` — they walk/mutate the parsed doc at load time, and
 //! `SectionHdrFtr` carries header/footer block content (§17.10).
 //!

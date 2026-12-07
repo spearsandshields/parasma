@@ -12125,6 +12125,122 @@ fn a_text_box_draws_one_nested_box_and_no_deeper() {
     assert_eq!(inline_box_texts(&second.lines), [""], "the third level keeps its frame and draws no content");
 }
 
+// ── Links in headers and footers (§17.16.22 hyperlink, §17.10) ──────────────
+// A header or footer is its own part, with its own relationships: a link's
+// r:id names a relationship of the part it is written in, not of the main
+// document. And a link anywhere the page draws text can be clicked.
+
+const HYPERLINK_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+
+/// `hf_docx` in which the document, the header and the footer each give rId9
+/// an external link of their own (`https://body.example/`,
+/// `https://header.example/`, `https://footer.example/`), the document gives
+/// rId8 one too, and the header and footer give rId8 an internal target.
+fn part_links_docx(header: &str, footer: &str, body: &str) -> Vec<u8> {
+    let docx = hf_docx(HF_STYLES_NO_HEADER, header, footer, body);
+    let docx = unzip_replace(docx, "word/header1.xml", &format!("<w:hdr {W_NS}>"), &format!("<w:hdr {W_NS} {R_NS}>"));
+    let docx = unzip_replace(docx, "word/footer1.xml", &format!("<w:ftr {W_NS}>"), &format!("<w:ftr {W_NS} {R_NS}>"));
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>", &format!(
+        r#"<Relationship Id="rId9" Type="{HYPERLINK_REL}" Target="https://body.example/" TargetMode="External"/><Relationship Id="rId8" Type="{HYPERLINK_REL}" Target="https://body-eight.example/" TargetMode="External"/></Relationships>"#));
+    let rels = |part: &str| format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="{HYPERLINK_REL}" Target="https://{part}.example/" TargetMode="External"/><Relationship Id="rId8" Type="{HYPERLINK_REL}" Target="{part}-notes.xml"/></Relationships>"#);
+    let docx = unzip_add(docx, "word/_rels/header1.xml.rels", &rels("header"));
+    unzip_add(docx, "word/_rels/footer1.xml.rels", &rels("footer"))
+}
+
+/// A link through relationship `id` around one run of `text`.
+fn link_run(id: &str, text: &str) -> String {
+    format!(r#"<w:hyperlink {R_NS} r:id="{id}">{}</w:hyperlink>"#, r("", text))
+}
+
+/// The link of the first item of `lines` whose text is `text`.
+fn link_of(lines: &[PagedLine], text: &str) -> Option<String> {
+    lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items).find(|i| i.text == text)
+        .unwrap_or_else(|| panic!("{text:?} not in the lines")).link.clone()
+}
+
+/// A header's and a footer's links go to their own part's targets: the
+/// document's rId9 is a different link, and the parts' rId8 is internal (a
+/// part in the package, not a link), so it is no link at all even though the
+/// document has an external rId8.
+#[test]
+fn a_header_or_footer_link_goes_to_its_own_parts_target() {
+    let header = p("", &format!("{}{}", link_run("rId9", "Headlink"), link_run("rId8", "Headinternal")));
+    let footer = p("", &link_run("rId9", "Footlink"));
+    let body = p("", &format!("{}{}", link_run("rId9", "Bodylink"), link_run("rId8", "Bodyeight")));
+    let v = layout(part_links_docx(&header, &footer, &body));
+    let pages = v.pages.borrow();
+    assert_eq!(link_of(&pages[0].header_lines, "Headlink").as_deref(), Some("url:https://header.example/"));
+    assert_eq!(link_of(&pages[0].header_lines, "Headinternal"), None, "an internal target is not a link");
+    assert_eq!(link_of(&pages[0].footer_lines, "Footlink").as_deref(), Some("url:https://footer.example/"));
+    drop(pages);
+    let body = body_lines(&v);
+    assert_eq!(link_of(&body, "Bodylink").as_deref(), Some("url:https://body.example/"));
+    assert_eq!(link_of(&body, "Bodyeight").as_deref(), Some("url:https://body-eight.example/"));
+}
+
+/// A header's and a footer's links can be clicked where they are drawn: in
+/// the header band above the top margin and in the footer band below the
+/// bottom one, beside the body's link.
+#[test]
+fn header_and_footer_links_are_clickable() {
+    let header = p("", &link_run("rId9", "Headlink"));
+    let footer = p("", &link_run("rId9", "Footlink"));
+    let v = layout(part_links_docx(&header, &footer, &p("", &link_run("rId9", "Bodylink"))));
+    let rects = v.pages.borrow()[0].link_rects();
+    let rect = |target: &str| rects.iter().find(|r| r.target == target)
+        .unwrap_or_else(|| panic!("no rect for {target}: {rects:?}")).clone();
+    let head = rect("url:https://header.example/");
+    assert!(head.y > 40.0 && head.y + head.h <= 96.0, "the header link sits in the header band: {head:?}");
+    assert!(head.x >= 96.0 - 0.5 && head.w > 0.0, "{head:?}");
+    let foot = rect("url:https://footer.example/");
+    assert!(foot.y >= 1056.0 - 96.0 && foot.y + foot.h <= 1056.0 - 48.0, "the footer link sits in the footer band: {foot:?}");
+    let body = rect("url:https://body.example/");
+    assert!(body.y > 80.0 && body.y + body.h < 1056.0 - 96.0, "{body:?}");
+    assert_eq!(rects.len(), 3, "one rect per link: {rects:?}");
+}
+
+/// A link in a text box can be clicked where the box draws it: in a header's
+/// inline box (resolved against the header's own part), in a body paragraph's
+/// inline box, and in a floating box.
+#[test]
+fn a_link_in_a_text_box_is_clickable_where_the_box_draws_it() {
+    let header = p("", &inline_vml_box(&p("", &link_run("rId9", "Boxlink"))));
+    let inline = p("", &inline_vml_box(&p("", &link_run("rId9", "Inlinebodylink"))));
+    let floating = format!("<w:p>{}</w:p>", story_box_drawing(true, NO_INSETS, &p("", &link_run("rId8", "Floatlink"))));
+    let v = layout(part_links_docx(&header, "<w:p/>", &format!("{floating}{inline}")));
+    let pages = v.pages.borrow();
+    let page = &pages[0];
+    // Each inline box's frame on the page, with the text of its links.
+    let mut frames = Vec::new();
+    for line in page.header_lines.iter().chain(page.elements.iter().filter_map(|e| match e {
+        PageElement::Line(l) => Some(l),
+        PageElement::TableRow(_) => None,
+    })) {
+        let mut x = line.segments[0].x_start;
+        for item in &line.segments[0].items {
+            if let Some(tb) = &item.text_box {
+                frames.push((tb.painted_frame(x, line.baseline_y - line.line_height), link_of(&tb.lines, &line_text(&tb.lines[0]))));
+            }
+            x += item.width;
+        }
+    }
+    let tb = &page.positioned_text_boxes[0];
+    frames.push(((tb.x, tb.y, tb.width_px, tb.height_px), link_of(&tb.lines, "Floatlink")));
+    let targets: Vec<Option<&str>> = frames.iter().map(|(_, t)| t.as_deref()).collect();
+    assert_eq!(targets, [Some("url:https://header.example/"), Some("url:https://body.example/"), Some("url:https://body-eight.example/")]);
+    let rects = page.link_rects();
+    for ((fx, fy, fw, fh), target) in &frames {
+        let target = target.as_deref().expect("a link");
+        let r = rects.iter().find(|r| r.target == target).unwrap_or_else(|| panic!("no rect for {target}: {rects:?}"));
+        // A link's rect reaches a little above its line (the rect is a line
+        // tall from 0.85 of it above the baseline), so its centre is checked.
+        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        assert!(r.w > 0.0 && cx > *fx && cx < fx + fw && cy > *fy && cy < fy + fh,
+            "{target}'s rect {r:?} lies in its box ({fx}, {fy}, {fw}, {fh})");
+    }
+}
+
 // ── Page numbering: section restarts and formats, page fields ───────────────
 
 /// A complex field with a one-character cached result.

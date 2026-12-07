@@ -8,6 +8,7 @@
 //! story and hdr/ftr layout, run_layout_impl, dbg) references these types, so
 //! they move first.
 
+use crate::engine::transform::{Transform, Xywh};
 use crate::wml::border::BorderEdge;
 use crate::wml::linebreak::{Item, LineSegment};
 use crate::wml::paragraph::ParagraphCache;
@@ -144,6 +145,111 @@ impl PageLayout {
     }
     pub(crate) fn push(&mut self, elem: PageElement) {
         self.elements.push(elem);
+    }
+}
+
+/// One clickable link on a page: its rectangle in layout px and its target,
+/// `"url:…"` or `"anchor:…"` (`Item::link`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LinkRect {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) w: f64,
+    pub(crate) h: f64,
+    pub(crate) target: String,
+}
+
+impl PageLayout {
+    /// The page's clickable links (§17.16.22): one rectangle per run of
+    /// neighbouring items sharing a target, wherever the page draws text: its
+    /// header and footer, its body lines and table cells, and the text boxes
+    /// set in any of them or floating on the page. A click takes the first
+    /// rectangle that holds it, so the floating boxes drawn in front of the
+    /// text come first and those drawn behind it last.
+    pub(crate) fn link_rects(&self) -> Vec<LinkRect> {
+        let mut out = Vec::new();
+        let floating = |behind: bool, out: &mut Vec<LinkRect>| {
+            for tb in self
+                .positioned_text_boxes
+                .iter()
+                .filter(|tb| tb.behind_text == behind)
+            {
+                let before = out.len();
+                link_rects_in(&tb.lines, &tb.rows, out);
+                for r in &mut out[before..] {
+                    (r.x, r.y, r.w, r.h) = rect_in_box(
+                        (tb.x, tb.y, tb.width_px, tb.height_px),
+                        tb.frame.text_transform,
+                        (r.x, r.y, r.w, r.h),
+                    );
+                }
+            }
+        };
+        floating(false, &mut out);
+        link_rects_in(&self.header_lines, &self.header_rows, &mut out);
+        for el in &self.elements {
+            match el {
+                PageElement::Line(line) => link_rects_in(std::slice::from_ref(line), &[], &mut out),
+                PageElement::TableRow(row) => {
+                    link_rects_in(&[], std::slice::from_ref(row), &mut out)
+                }
+            }
+        }
+        link_rects_in(&self.footer_lines, &self.footer_rows, &mut out);
+        floating(true, &mut out);
+        out
+    }
+}
+
+/// Where `rect`, box-local in a text box drawn in `frame`, lies on the page:
+/// moved by the frame's origin, and the upright box it covers once the box's
+/// text turns by `turn`.
+///
+/// Deviation, declared: in a turned box a rectangle stays upright (the box
+/// it covers), not turned with the text.
+pub(crate) fn rect_in_box(frame: Xywh, turn: Transform, rect: Xywh) -> Xywh {
+    let (x, y, w, h) = rect;
+    turn.bounds_in(frame, (x + frame.0, y + frame.1, w, h))
+}
+
+/// The link rectangles of `lines` and of the lines of `rows`' cells, each
+/// run of neighbouring items with one target merged into one rectangle a
+/// line tall, and those of the text boxes set in the lines, where the box
+/// draws them.
+fn link_rects_in(lines: &[PagedLine], rows: &[PagedTableRow], out: &mut Vec<LinkRect>) {
+    let cell_lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
+    for line in lines.iter().chain(cell_lines) {
+        let (y, h) = (line.baseline_y - line.line_height * 0.85, line.line_height);
+        for seg in &line.segments {
+            let mut x = seg.x_start;
+            let mut run: Option<LinkRect> = None;
+            for item in &seg.items {
+                match (&item.link, run.as_mut()) {
+                    (Some(t), Some(r)) if r.target == *t => r.w += item.width,
+                    (link, _) => {
+                        out.extend(run.take());
+                        run = link.as_ref().map(|t| LinkRect {
+                            x,
+                            y,
+                            w: item.width,
+                            h,
+                            target: t.clone(),
+                        });
+                    }
+                }
+                if let Some(tb) = &item.text_box {
+                    let before = out.len();
+                    link_rects_in(&tb.lines, &tb.rows, out);
+                    let frame = tb.painted_frame(x, line.baseline_y - line.line_height);
+                    for r in &mut out[before..] {
+                        (r.x, r.y, r.w, r.h) =
+                            rect_in_box(frame, tb.frame.text_transform, (r.x, r.y, r.w, r.h));
+                    }
+                }
+                x += item.width;
+            }
+            out.extend(run);
+        }
     }
 }
 

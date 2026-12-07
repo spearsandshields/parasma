@@ -131,7 +131,7 @@ use wml::linebreak::{
     author_color, comment_anchor_name, justify_line, pack_lines, BreakAfter, LineSegment, OPEN_COMMENT_IDS,
 };
 use wml::loader::{
-    build_numbering_lookup, build_sections, extract_core_date, extract_hdr_ftr_images,
+    build_numbering_lookup, build_sections, extract_core_date, extract_hdr_ftr_rels,
     inject_builtin_hdr_ftr_styles, register_default_styles, Section,
 };
 // Re-export so `crate::Item` keeps resolving for `wml::bidi` and `wml::float`
@@ -2413,19 +2413,13 @@ impl Viewer {
             .unwrap_or(twips_to_px(720));
 
         // Map hyperlink relationship ids → external URL targets for the
-        // clickable-link layer (read in collect_items via HYPERLINK_RELS).
-        // EXTERNAL rels only: per OPC (ECMA-376 Part 2) an absent TargetMode
-        // is Internal, and an Internal target is a package part path resolved
-        // relative to this part — reporting it as a URL misled consumers into
-        // treating "attachedPart.xml" (or worse) as a navigable href.
-        {
-            let mut map = HashMap::new();
-            for rel in doc.doc_relationships().iter() {
-                if rel.relationship_type.contains("/hyperlink") && rel.is_external() {
-                    map.insert(rel.id.clone(), rel.target.clone());
-                }
+        // clickable-link layer (read in collect_items via HYPERLINK_RELS):
+        // the main document's here, each header's and footer's below.
+        let mut links = HashMap::new();
+        for rel in doc.doc_relationships().iter() {
+            if let Some(url) = wml::loader::external_link(&rel.relationship_type, rel.is_external(), &rel.target) {
+                links.insert(rel.id.clone(), url.to_owned());
             }
-            HYPERLINK_RELS.with(|h| *h.borrow_mut() = map);
         }
 
         let mut sections = build_sections(&mut doc, &theme_fonts);
@@ -2437,14 +2431,16 @@ impl Viewer {
         }
         comment_ranges.publish();
 
-        // Extract images referenced from header/footer parts. Each header/footer
-        // has its own .rels namespace, so rIds are prefixed with the part path
-        // to avoid collisions with document-level rIds.
+        // Resolve the images, charts and links of header/footer parts. Each
+        // header/footer has its own .rels namespace, so rIds are prefixed with
+        // the part path to avoid collisions with document-level rIds.
         for section in &mut sections {
-            extract_hdr_ftr_images(
+            extract_hdr_ftr_rels(
                 &mut doc, &mut section.hdr_ftr, &mut self.images.borrow_mut(), &mut self.chart_xml.borrow_mut(),
+                &mut links,
             );
         }
+        HYPERLINK_RELS.with(|h| *h.borrow_mut() = links);
 
         let image_keys: HashSet<String> = self.images.borrow().keys().cloned().collect();
         // Retain the image-rel SET independently of
@@ -7054,67 +7050,23 @@ impl Viewer {
         Ok(())
     }
 
-    /// Clickable hyperlink rectangles on page `idx`, as a flat JS array of
-    /// objects `{ x, y, w, h, target }` (layout px; target is `"url:…"` or
-    /// `"anchor:…"`). The TS layer hit-tests clicks against these. Adjacent
-    /// link items on the same line are merged into one rect.
+    /// Clickable hyperlink rectangles on page `idx` (`PageLayout::link_rects`),
+    /// as a flat JS array of objects `{ x, y, w, h, target }` (layout px;
+    /// target is `"url:…"` or `"anchor:…"`). The TS layer hit-tests clicks
+    /// against these, taking the first that holds the click.
     #[wasm_bindgen(js_name = linkRects)]
     pub fn link_rects(&self, idx: u32) -> js_sys::Array {
         let out = js_sys::Array::new();
         let pages = self.pages.borrow();
         let Some(page) = pages.get(idx as usize) else { return out; };
-        let emit = |x: f64, y: f64, w: f64, h: f64, target: &str| {
+        for r in page.link_rects() {
             let o = js_sys::Object::new();
-            let _ = js_sys::Reflect::set(&o, &"x".into(), &x.into());
-            let _ = js_sys::Reflect::set(&o, &"y".into(), &y.into());
-            let _ = js_sys::Reflect::set(&o, &"w".into(), &w.into());
-            let _ = js_sys::Reflect::set(&o, &"h".into(), &h.into());
-            let _ = js_sys::Reflect::set(&o, &"target".into(), &target.into());
+            let _ = js_sys::Reflect::set(&o, &"x".into(), &r.x.into());
+            let _ = js_sys::Reflect::set(&o, &"y".into(), &r.y.into());
+            let _ = js_sys::Reflect::set(&o, &"w".into(), &r.w.into());
+            let _ = js_sys::Reflect::set(&o, &"h".into(), &r.h.into());
+            let _ = js_sys::Reflect::set(&o, &"target".into(), &r.target.into());
             out.push(&o);
-        };
-        let collect_line = |line: &PagedLine| {
-            let top = line.baseline_y - line.line_height * 0.85;
-            let h = line.line_height;
-            for seg in &line.segments {
-                let mut x = seg.x_start;
-                // Merge consecutive items sharing the same link target.
-                let mut run_start: Option<(f64, String)> = None;
-                let mut run_w = 0.0_f64;
-                for item in &seg.items {
-                    match (&item.link, &mut run_start) {
-                        (Some(t), Some((_, cur))) if cur == t => { run_w += item.width; }
-                        (Some(t), _) => {
-                            if let Some((rx, rt)) = run_start.take() {
-                                emit(rx, top, run_w, h, &rt);
-                            }
-                            run_start = Some((x, t.clone()));
-                            run_w = item.width;
-                        }
-                        (None, _) => {
-                            if let Some((rx, rt)) = run_start.take() {
-                                emit(rx, top, run_w, h, &rt);
-                            }
-                            run_w = 0.0;
-                        }
-                    }
-                    x += item.width;
-                }
-                if let Some((rx, rt)) = run_start.take() {
-                    emit(rx, top, run_w, h, &rt);
-                }
-            }
-        };
-        for el in &page.elements {
-            match el {
-                PageElement::Line(line) => collect_line(line),
-                PageElement::TableRow(row) => {
-                    for cell in &row.cells {
-                        for line in &cell.lines {
-                            collect_line(line);
-                        }
-                    }
-                }
-            }
         }
         out
     }
@@ -7634,13 +7586,10 @@ impl Viewer {
             }
         };
         // A match in a text box drawn in `frame`: its box-relative rects put on
-        // the page, each the upright box it covers once the box's text turns.
-        //
-        // Deviation, declared: a match in a turned box is highlighted as that
-        // upright box, not turned with the text.
+        // the page (`rect_in_box`, which declares how a turned box's are).
         let place_in_box = |m: &mut SearchMatch, frame: engine::transform::Xywh, turn: engine::transform::Transform| {
             for r in &mut m.rects {
-                let (x, y, w, h) = turn.bounds_in(frame, (r.x + frame.0, r.y + frame.1, r.w, r.h));
+                let (x, y, w, h) = wml::page::rect_in_box(frame, turn, (r.x, r.y, r.w, r.h));
                 *r = SearchRect { x, y, w, h };
             }
         };
@@ -8948,10 +8897,14 @@ thread_local! {
     pub(crate) static FIELD_DATES: std::cell::Cell<field::DocDates> =
         const { std::cell::Cell::new(field::DocDates { now: None, created: None, modified: None }) };
 
-    /// Maps a hyperlink relationship id → external URL target, populated from
-    /// the document's relationships at load time. Read in `collect_items` to
-    /// resolve `<w:hyperlink r:id="...">` external links. Same rationale as
-    /// FIELD_DATES (avoids threading the doc through layout).
+    /// Maps a hyperlink relationship id → external URL target, populated at
+    /// load time from the main document's relationships and, under their
+    /// part-unique ids (`wml::loader::part_rel_id`), each header's and
+    /// footer's. Read in `collect_items` to resolve `<w:hyperlink r:id="...">`
+    /// external links. Same rationale as FIELD_DATES (avoids threading the doc
+    /// through layout). Declared: a link in a footnote, endnote or comment is
+    /// still resolved against the main document's relationships, not its own
+    /// part's.
     pub(crate) static HYPERLINK_RELS: std::cell::RefCell<HashMap<String, String>> =
         std::cell::RefCell::new(HashMap::new());
 

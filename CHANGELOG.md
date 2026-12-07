@@ -164,6 +164,11 @@ are held stable regardless.
   drawn as an empty frame everywhere but in a body paragraph. A page number
   in a footer text box shows each page's own number. A text box nested more
   than one box deep still draws as an empty frame.
+- Documents: links in headers and footers can be clicked, and go to the
+  address their own header or footer gives. A link there was not clickable,
+  and was read against the document body's list of addresses, so it could
+  name a different address than the one the document set. Links inside text
+  boxes, in the text or floating, can be clicked too.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a

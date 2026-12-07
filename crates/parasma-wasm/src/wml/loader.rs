@@ -10,10 +10,11 @@
 use std::collections::HashMap;
 
 use ooxml_wml::ext::{BodyExt, SectionPropertiesExt};
-use ooxml_wml::types::{BlockContent, HeaderFooterRef, STHdrFtr, STNumberFormat};
+use ooxml_wml::types::{BlockContent, HeaderFooterRef, RunContent, STHdrFtr, STNumberFormat};
 
 use crate::engine::images::ImageBytes;
 use crate::field;
+use crate::wml::content_walk::ContentMut;
 use crate::wml::hdr_ftr::HdrFtrSlot;
 use crate::wml::numbering::{MarkerRunOverrides, NumberingLevelDef};
 use crate::wml::section::{PageGeometry, PageNumbering, SectionBreakType};
@@ -570,8 +571,8 @@ pub(crate) fn load_section_hdr_ftr<R: std::io::Read + std::io::Seek>(
 /// Fill each of the 6 hdr/ftr slots this section did NOT define from the
 /// previous (already-resolved) section, per-type (§17.10.1/§17.10.2). Only when
 /// at least one slot is actually inherited do we union the previous section's
-/// `part_paths` (deduped) so the CLONED blocks' image rels still resolve in
-/// extract_hdr_ftr_images. title_pg (per-section, from this section's own flag)
+/// `part_paths` (deduped) so the CLONED blocks' relationships still resolve in
+/// extract_hdr_ftr_rels. title_pg (per-section, from this section's own flag)
 /// and even_odd (doc-global) are left untouched.
 fn inherit_hdr_ftr(cur: &mut SectionHdrFtr, prev: &SectionHdrFtr) {
     let mut inherited = false;
@@ -594,16 +595,38 @@ fn inherit_hdr_ftr(cur: &mut SectionHdrFtr, prev: &SectionHdrFtr) {
     }
 }
 
-pub(crate) fn extract_hdr_ftr_images<R: std::io::Read + std::io::Seek>(
+/// A relationship id of a header or footer part, made unique across the
+/// package: `<part>::<rId>`. Each part has its own relationships (OPC, ECMA-376
+/// Part 2), so two parts that both use `rId1` mean different targets; every
+/// lookup keyed by a header's or footer's relationship goes through this name.
+pub(crate) fn part_rel_id(part: &str, id: &str) -> String {
+    format!("{part}::{id}")
+}
+
+/// The URL a relationship points to when it is an external hyperlink
+/// (§17.16.22), else `None`. Per OPC (ECMA-376 Part 2) an absent TargetMode is
+/// Internal, and an Internal target is a package part path resolved relative
+/// to its part: reporting it as a URL misled consumers into treating
+/// "attachedPart.xml" (or worse) as a navigable href.
+pub(crate) fn external_link<'r>(rel_type: &str, external: bool, target: &'r str) -> Option<&'r str> {
+    (rel_type.contains("/hyperlink") && external).then_some(target)
+}
+
+/// Resolve a section's header and footer parts' relationships against each
+/// part's own `.rels`: load each part's images into `images` and its charts
+/// into `charts`, add its external links to `links` (the map links resolve
+/// through), and rewrite every reference in the slots' blocks to its
+/// part-unique id ([`part_rel_id`]).
+pub(crate) fn extract_hdr_ftr_rels<R: std::io::Read + std::io::Seek>(
     doc: &mut ooxml_wml::Document<R>,
     hdr_ftr: &mut SectionHdrFtr,
     images: &mut HashMap<String, ImageBytes>,
     charts: &mut HashMap<String, Vec<u8>>,
+    links: &mut HashMap<String, String>,
 ) {
-    // Each part's image and chart relationships, namespaced as
-    // `<part>::<rId>` so two parts that both use `rId1` stay apart. A chart
-    // part's XML is stored under `chart::<part>::<rId>`, the key its drawing
-    // resolves to once rewritten.
+    // Each part's image and chart relationships, by their part-unique ids.
+    // A chart part's XML is stored under `chart::<part>::<rId>`, the key its
+    // drawing resolves to once rewritten.
     let mut remaps: HashMap<String, HashMap<String, String>> = HashMap::new();
     for part_path in hdr_ftr.part_paths.clone() {
         let part_rels = match doc.package_mut().read_part_relationships(&part_path) {
@@ -621,8 +644,12 @@ pub(crate) fn extract_hdr_ftr_images<R: std::io::Read + std::io::Seek>(
             } else {
                 rel.target.clone()
             };
+            if let Some(url) = external_link(&rel.relationship_type, rel.is_external(), &rel.target) {
+                links.insert(part_rel_id(&part_path, &rel.id), url.to_owned());
+                continue;
+            }
             if rel.relationship_type.ends_with("/chart") {
-                let namespaced_id = format!("{}::{}", part_path, rel.id);
+                let namespaced_id = part_rel_id(&part_path, &rel.id);
                 remap.insert(rel.id.clone(), namespaced_id.clone());
                 if let Ok(xml) = doc.package_mut().read_part(&target_path()) {
                     charts.insert(format!("chart::{namespaced_id}"), xml);
@@ -631,7 +658,7 @@ pub(crate) fn extract_hdr_ftr_images<R: std::io::Read + std::io::Seek>(
             }
             if !rel.relationship_type.contains("/image") { continue; }
 
-            let namespaced_id = format!("{}::{}", part_path, rel.id);
+            let namespaced_id = part_rel_id(&part_path, &rel.id);
             remap.insert(rel.id.clone(), namespaced_id.clone());
 
             if images.contains_key(&namespaced_id) { continue; }
@@ -662,8 +689,9 @@ pub(crate) fn extract_hdr_ftr_images<R: std::io::Read + std::io::Seek>(
         remaps.insert(part_path, remap);
     }
 
-    // Rewrite each slot with its own part's map, at any depth (tables,
-    // content controls, hyperlinks), not every slot with every part's.
+    // Rewrite each slot with its own part's ids, at any depth (tables,
+    // content controls, hyperlinks, text boxes), not every slot with every
+    // part's.
     let slots = [
         (&mut hdr_ftr.default_header, HdrFtrSlot::Default, true),
         (&mut hdr_ftr.first_header, HdrFtrSlot::First, true),
@@ -672,16 +700,27 @@ pub(crate) fn extract_hdr_ftr_images<R: std::io::Read + std::io::Seek>(
         (&mut hdr_ftr.first_footer, HdrFtrSlot::First, false),
         (&mut hdr_ftr.even_footer, HdrFtrSlot::Even, false),
     ];
+    let no_remap = HashMap::new();
     for (blocks, slot, header) in slots {
         let part = hdr_ftr.slot_parts[slot.part_index(header)].as_ref();
-        let (Some(blocks), Some(remap)) = (blocks.as_mut(), part.and_then(|p| remaps.get(p))) else { continue };
-        if remap.is_empty() { continue; }
-        crate::wml::content_walk::for_each_run_mut(blocks, &mut |run| {
-            for rc in &mut run.run_content {
-                if let ooxml_wml::types::RunContent::Drawing(d) = rc {
-                    for child in &mut d.extra_children {
+        let (Some(blocks), Some(part)) = (blocks.as_mut(), part) else { continue };
+        let remap = remaps.get(part).unwrap_or(&no_remap);
+        crate::wml::content_walk::for_each_content_mut(blocks, &mut |content| match content {
+            ContentMut::Hyperlink(h) => {
+                if let Some(id) = h.id.as_mut() {
+                    *id = part_rel_id(part, id);
+                }
+            }
+            ContentMut::Run(run) => {
+                for rc in &mut run.run_content {
+                    let children = match rc {
+                        RunContent::Drawing(d) => &mut d.extra_children,
+                        RunContent::Pict(p) => &mut p.extra_children,
+                        _ => continue,
+                    };
+                    for child in children {
                         if let ooxml_xml::RawXmlNode::Element(ref mut elem) = child.node {
-                            rewrite_blip_embed_ids(elem, remap);
+                            rewrite_rel_ids(elem, part, remap);
                         }
                     }
                 }
@@ -690,28 +729,36 @@ pub(crate) fn extract_hdr_ftr_images<R: std::io::Read + std::io::Seek>(
     }
 }
 
-/// Rewrite a drawing's relationship references through `remap`: a picture's
-/// `a:blip@r:embed` and a chart's `c:chart@r:id` (§21.2.2.27).
-pub(crate) fn rewrite_blip_embed_ids(elem: &mut ooxml_xml::RawXmlElement, remap: &HashMap<String, String>) {
+/// Rewrite the relationship references in a drawing's or a VML picture's
+/// markup to their part-unique ids: a picture's `a:blip@r:embed` and a
+/// chart's `c:chart@r:id` (§21.2.2.27) through `remap`, which holds the
+/// part's image and chart relationships, and a hyperlink's
+/// `w:hyperlink@r:id` (§17.16.22) in a text box's content always, so that a
+/// link the part does not define resolves to nothing rather than to the main
+/// document's relationship of the same id.
+pub(crate) fn rewrite_rel_ids(elem: &mut ooxml_xml::RawXmlElement, part: &str, remap: &HashMap<String, String>) {
     let local = elem.name.rsplit_once(':').map(|(_, l)| l).unwrap_or(&elem.name);
     let reference = match local {
         "blip" => Some("embed"),
-        "chart" => Some("id"),
+        "chart" | "hyperlink" => Some("id"),
         _ => None,
     };
     if let Some(reference) = reference {
         for (attr_name, attr_val) in &mut elem.attributes {
             let attr_local = attr_name.rsplit_once(':').map(|(_, l)| l).unwrap_or(attr_name);
-            if attr_local == reference {
-                if let Some(new_id) = remap.get(attr_val.as_str()) {
-                    *attr_val = new_id.clone();
-                }
+            if attr_local != reference {
+                continue;
+            }
+            if local == "hyperlink" {
+                *attr_val = part_rel_id(part, attr_val);
+            } else if let Some(new_id) = remap.get(attr_val.as_str()) {
+                *attr_val = new_id.clone();
             }
         }
     }
     for child in &mut elem.children {
         if let ooxml_xml::RawXmlNode::Element(ref mut child_elem) = child {
-            rewrite_blip_embed_ids(child_elem, remap);
+            rewrite_rel_ids(child_elem, part, remap);
         }
     }
 }
