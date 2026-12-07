@@ -3101,7 +3101,7 @@ impl Viewer {
             let mut laid_out_hf = layout_section_hdr_ftr(
                 &section.hdr_ftr, &self.font_cache, geo.content_width_px(),
                 &w.style_ctx, w.default_ppr.as_ref(),
-                w.default_tab_stop_px, &w.theme_fonts,
+                w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels,
             )?;
 
             // Build block caches for this section's body content
@@ -5690,6 +5690,7 @@ impl Viewer {
                     let band = wml::hdr_ftr::layout_page_hdr_ftr(
                         blocks, fields, &self.font_cache, geo.content_width_px(),
                         &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts,
+                        &w.numbering_levels,
                     )?;
                     if header {
                         (page.header_lines, page.header_rows) = position_story(
@@ -6941,9 +6942,10 @@ impl Viewer {
             // alignment and spacing, and tables stay. Its own mark
             // (`footnoteRef`) writes the number its reference shows on this
             // page. Separators and continuation notices are not notes
-            // (§17.11.10 `w:type`). Declared: list markers in a note are not
-            // drawn, endnotes sit with the footnotes of the page that
-            // references them, and the body does not make room for the band.
+            // (§17.11.10 `w:type`). Declared: each note counts its lists
+            // afresh (`wml::story::layout_story`), endnotes sit with the
+            // footnotes of the page that references them, and the body does
+            // not make room for the band.
             let content_width = geo.content_width_px();
             let mut bands = Vec::new();
             for (kind, ids, entries) in [
@@ -6960,7 +6962,7 @@ impl Viewer {
                         crate::wml::story::layout_story(
                             &note.block_content, &self.font_cache, content_width,
                             &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts,
-                            None,
+                            &w.numbering_levels,
                         )
                     })?;
                     bands.push(band);

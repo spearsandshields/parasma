@@ -143,6 +143,11 @@ are held stable regardless.
   shading, move with the rest of a vertically centred box, and are found by
   search. Text boxes set not to wrap their text, linked text boxes and
   vertical text are not supported yet.
+- Documents: bulleted and numbered paragraphs in headers, footers, footnotes
+  and endnotes show their bullet or number and the list's indents. They were
+  drawn as plain paragraphs at the margin, and a numbered paragraph in a
+  header or footer table showed a default bullet. Each header, footer and
+  note counts its own list items from the start.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a

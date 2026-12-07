@@ -34,9 +34,15 @@ pub(crate) struct StoryCache {
 
 /// Lay out a story's `blocks` at the band's `width`. Block-level content
 /// controls are unwrapped, and identically bordered paragraphs share one box
-/// (§17.3.1.24). A list paragraph draws its marker from `numbering`'s lists,
-/// counted within the story (§17.9); with no `numbering` the paragraphs draw
-/// none, and a table's numbered paragraphs fall back to the default bullet.
+/// (§17.3.1.24). A list paragraph draws its marker from the document's
+/// lists (`numbering`), as in the body: the document's numbering definitions
+/// apply to the contents of each story (§17.2).
+///
+/// Declared: the story counts its lists afresh, apart from the body's and
+/// from every other story's, so each header or footer part, each note and
+/// each text box starts its lists at their start values. The spec names no
+/// story for a list's count (§17.9.11 increments it "for each subsequent
+/// paragraph of that level"), and Word has not been measured on it.
 #[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
 pub(crate) fn layout_story(
     blocks: &[BlockContent],
@@ -46,9 +52,8 @@ pub(crate) fn layout_story(
     default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
     default_tab_stop_px: f64,
     theme_fonts: &ThemeFonts,
-    numbering: Option<&HashMap<(i64, i64), NumberingLevelDef>>,
+    numbering: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<StoryCache, JsValue> {
-    let no_lists = HashMap::new();
     let mut list_counters = ListCounters::default();
     let mut flat = Vec::new();
     flatten_blocks(blocks, &mut flat);
@@ -56,9 +61,7 @@ pub(crate) fn layout_story(
     for block in &flat {
         match block {
             FlatBlock::Para(p) => {
-                let marker = numbering.and_then(|levels| {
-                    resolve_numbering_marker(p, levels, &mut list_counters, style_ctx)
-                });
+                let marker = resolve_numbering_marker(p, numbering, &mut list_counters, style_ctx);
                 let cache = layout_paragraph(
                     font_cache,
                     p,
@@ -78,7 +81,6 @@ pub(crate) fn layout_story(
             }
             FlatBlock::Table(t) => {
                 // The body's table layout, at the band's width.
-                let levels = numbering.unwrap_or(&no_lists);
                 let cache = layout_table(
                     font_cache,
                     t,
@@ -87,7 +89,7 @@ pub(crate) fn layout_story(
                     default_ppr,
                     default_tab_stop_px,
                     theme_fonts,
-                    levels,
+                    numbering,
                     &mut list_counters,
                     None,
                 )?;

@@ -7,9 +7,11 @@
 //! `lib.rs`) only reads the resulting `header_lines`/`footer_lines` and
 //! `header_rows`/`footer_rows`.
 //!
-//! Declared: a band is laid out without the document's lists, so its
-//! paragraphs draw no list marker and a numbered paragraph in one of its
-//! tables draws the default bullet.
+//! A band draws its list paragraphs' markers from the document's lists.
+//! Declared: each header or footer part counts its lists afresh, apart from
+//! the body's and from every other part's (`wml::story::layout_story`).
+
+use std::collections::HashMap;
 
 use wasm_bindgen::JsValue;
 
@@ -19,6 +21,7 @@ use ooxml_wml::types::BlockContent;
 use crate::engine::fonts::{FontCache, ThemeFonts};
 use crate::wml::linebreak::{with_page_fields, PageFields};
 use crate::wml::loader::SectionHdrFtr;
+use crate::wml::numbering::NumberingLevelDef;
 use crate::wml::story::{layout_story, StoryCache};
 
 // ─── Per-page layout (the streaming output) ──────────────────────────────────
@@ -99,6 +102,8 @@ impl SectionHdrFtr {
     }
 }
 
+// Positional orchestrator args; struct-ification deferred to a dedicated pass.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_section_hdr_ftr(
     hdr_ftr: &SectionHdrFtr,
     font_cache: &FontCache,
@@ -107,11 +112,13 @@ pub(crate) fn layout_section_hdr_ftr(
     default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
     default_tab_stop_px: f64,
     theme_fonts: &ThemeFonts,
+    numbering: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<LaidOutHdrFtr, JsValue> {
     let lay = |blocks: &Option<Vec<BlockContent>>| -> Result<Option<StoryCache>, JsValue> {
         match blocks {
-            // No lists: see the module doc.
-            Some(b) if !b.is_empty() => Ok(Some(layout_story(b, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, None)?)),
+            Some(b) if !b.is_empty() => Ok(Some(layout_story(
+                b, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering,
+            )?)),
             _ => Ok(None),
         }
     };
@@ -142,9 +149,10 @@ pub(crate) fn layout_page_hdr_ftr(
     default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
     default_tab_stop_px: f64,
     theme_fonts: &ThemeFonts,
+    numbering: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<StoryCache, JsValue> {
     with_page_fields(fields, || {
-        layout_story(blocks, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, None)
+        layout_story(blocks, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering)
     })
 }
 

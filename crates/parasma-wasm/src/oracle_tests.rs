@@ -11606,6 +11606,139 @@ fn level_justification_aligns_the_number_on_the_first_line_position() {
     }
 }
 
+// ── Lists in headers, footers and notes (§17.9, §17.10, §17.11) ─────────────
+// A band or a note is a story (§17.2) and numbers its list paragraphs from
+// the document's lists, as the body does. Each story counts its lists afresh:
+// the spec names no story for a list's count (§17.9.11), and Word has not been
+// measured on it, so the per-story scope is declared, not verified.
+
+/// `list_docx` around `body` with one decimal level, "%1." at ind left=1440
+/// hanging=720 (the marker 48 px into the paragraph, its text 96 px in; the
+/// synthesized default bullet, left 720 hanging 360, would put them at 24
+/// and 48), a default header and footer, and footnotes and endnotes holding
+/// the given notes after the separator notes.
+fn story_lists_docx(header: &str, footer: &str, footnotes: &str, endnotes: &str, body: &str) -> Vec<u8> {
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+    let docx = list_docx(&lvl(0, "decimal", "%1.", 1440, 720, ""), "", body);
+    let docx = unzip_replace(docx, "word/document.xml", "<w:sectPr>",
+        r#"<w:sectPr><w:headerReference w:type="default" r:id="rId3"/><w:footerReference w:type="default" r:id="rId4"/>"#);
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>", &format!(
+        r#"<Relationship Id="rId3" Type="{REL}/header" Target="header1.xml"/><Relationship Id="rId4" Type="{REL}/footer" Target="footer1.xml"/><Relationship Id="rId5" Type="{REL}/footnotes" Target="footnotes.xml"/><Relationship Id="rId6" Type="{REL}/endnotes" Target="endnotes.xml"/></Relationships>"#));
+    let docx = unzip_replace(docx, "[Content_Types].xml", "</Types>", &format!(
+        r#"<Override PartName="/word/header1.xml" ContentType="{CT}.header+xml"/><Override PartName="/word/footer1.xml" ContentType="{CT}.footer+xml"/><Override PartName="/word/footnotes.xml" ContentType="{CT}.footnotes+xml"/><Override PartName="/word/endnotes.xml" ContentType="{CT}.endnotes+xml"/></Types>"#));
+    let separators = |kind: &str| format!(
+        r#"<w:{kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:{kind}><w:{kind} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{kind}>"#);
+    let part = |root: &str, inner: &str| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:{root} {W_NS}>{inner}</w:{root}>"#);
+    let docx = unzip_add(docx, "word/header1.xml", &part("hdr", header));
+    let docx = unzip_add(docx, "word/footer1.xml", &part("ftr", footer));
+    let docx = unzip_add(docx, "word/footnotes.xml", &part("footnotes", &(separators("footnote") + footnotes)));
+    unzip_add(docx, "word/endnotes.xml", &part("endnotes", &(separators("endnote") + endnotes)))
+}
+
+/// The x of the first item of `items` whose text is `text`.
+fn item_x(items: &[(String, f64, f64)], text: &str) -> f64 {
+    items.iter().find(|(t, _, _)| t == text).unwrap_or_else(|| panic!("item {text:?} not in {items:?}")).1
+}
+
+/// A footer's list paragraph draws its level's marker at its level's
+/// indents: the marker at 96 + 48 px, the text at 96 + 96 px. Laid out
+/// without the lists, the footer drew "Foot" at the margin and no marker.
+#[test]
+fn a_footer_list_paragraph_draws_its_marker_and_indent() {
+    let v = layout(story_lists_docx("<w:p/>", &list_p(0, "", "Foot"), "", "", &p("", &r("", "body"))));
+    let pages = v.pages.borrow();
+    let items = line_item_positions(pages[0].footer_lines.first().expect("footer line"));
+    assert_eq!(items[0].0, "1.", "the footer line opens with the list's marker: {items:?}");
+    assert!((items[0].1 - 144.0).abs() < 0.5, "marker at {} != 144 (ind left 1440 - hanging 720)", items[0].1);
+    let foot = item_x(&items, "Foot");
+    assert!((foot - 192.0).abs() < 0.5, "text at {foot} != 192 (ind left 1440)");
+}
+
+/// A footer that holds a PAGE field is laid out again for each page once
+/// the page count is known. That second layout keeps the list's marker, and
+/// the number reads each page's own.
+#[test]
+fn a_footer_list_with_a_page_field_keeps_its_marker_on_every_page() {
+    let footer = p(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#, concat!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+    ));
+    let body = format!("{}{}", p("", &r("", "one")), p("<w:pageBreakBefore/>", &r("", "two")));
+    let v = layout(story_lists_docx("<w:p/>", &footer, "", "", &body));
+    let pages = v.pages.borrow();
+    assert_eq!(pages.len(), 2);
+    for (i, page) in pages.iter().enumerate() {
+        let items = line_item_positions(page.footer_lines.first().expect("footer line"));
+        let number = (i + 1).to_string();
+        let texts: Vec<&str> = items.iter().map(|(t, _, _)| t.as_str()).filter(|t| !t.trim().is_empty()).collect();
+        assert_eq!(texts, ["1.", number.as_str()], "page {i}: the marker, then the page's number: {items:?}");
+        assert!((item_x(&items, &number) - 192.0).abs() < 0.5, "page {i}: number at the list's indent: {items:?}");
+    }
+}
+
+/// A numbered paragraph in a header's table draws its own level: "1." with
+/// the text 48 px after the marker (hanging 720), not the synthesized
+/// default bullet with its text 24 px after (hanging 360).
+#[test]
+fn a_numbered_paragraph_in_a_header_table_draws_its_level() {
+    let header = format!("{}<w:p/>", tbl(&format!("<w:tr>{}</w:tr>", tc(&list_p(0, "", "Cell")))));
+    let v = layout(story_lists_docx(&header, "<w:p/>", "", "", &p("", &r("", "body"))));
+    let pages = v.pages.borrow();
+    let line = pages[0].header_rows.first().expect("header row").cells[0].lines.first().expect("cell line");
+    let items = line_item_positions(line);
+    assert_eq!(items[0].0, "1.", "the cell line opens with the level's marker, not the default bullet: {items:?}");
+    let gap = item_x(&items, "Cell") - items[0].1;
+    assert!((gap - 48.0).abs() < 0.5, "text {gap} px after the marker != 48 (hanging 720)");
+}
+
+/// A header counts its lists within itself, apart from the body: its two
+/// items read 1 and 2 on every page, and the body's first item reads 1.
+/// Declared, not measured against Word: whether a header shares a count with
+/// the body or with another header.
+#[test]
+fn a_header_list_counts_within_its_story_apart_from_the_body() {
+    let header = format!("{}{}", list_p(0, "", "Ha"), list_p(0, "", "Hb"));
+    let body = format!("{}{}", list_p(0, "", "Ba"), p("<w:pageBreakBefore/>", &r("", "next")));
+    let v = layout(story_lists_docx(&header, "<w:p/>", "", "", &body));
+    let pages = v.pages.borrow();
+    assert_eq!(pages.len(), 2);
+    for page in pages.iter() {
+        let markers: Vec<String> = page.header_lines.iter().map(|l| l.segments[0].items[0].text.clone()).collect();
+        assert_eq!(markers, ["1.", "2."]);
+    }
+    drop(pages);
+    assert_eq!(body_lines(&v)[0].segments[0].items[0].text, "1.", "the body counts apart from the header");
+}
+
+/// A footnote's and an endnote's list paragraphs draw their markers at the
+/// level's indents when the page paints its note band.
+#[test]
+fn list_paragraphs_in_notes_draw_their_markers() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let footnotes = format!(r#"<w:footnote w:id="1">{}</w:footnote>"#, list_p(0, "", "Noted"));
+    let endnotes = format!(r#"<w:endnote w:id="1">{}</w:endnote>"#, list_p(0, "", "Ended"));
+    let body = format!(
+        "<w:p>{}{}{}</w:p>",
+        r("", "body"), note_ref("footnote", 1, false), note_ref("endnote", 1, false),
+    );
+    let v = layout(story_lists_docx("<w:p/>", "<w:p/>", &footnotes, &endnotes, &body));
+    let rec = RecordingPainter::new();
+    v.paint_wml_page(0, &rec, None).expect("paint page 0");
+    let texts: Vec<(String, f64)> = rec.take().into_iter().filter_map(|c| match c {
+        DrawCmd::FillText { text, x, .. } => Some((text.replace('\u{200c}', ""), x)),
+        _ => None,
+    }).collect();
+    let x_of = |t: &str| texts.iter().find(|(s, _)| s == t).map(|&(_, x)| x)
+        .unwrap_or_else(|| panic!("{t:?} not drawn: {texts:?}"));
+    for text in ["Noted", "Ended"] {
+        assert!((x_of(text) - 192.0).abs() < 0.5, "{text} at {} != 192 (ind left 1440)", x_of(text));
+    }
+    let markers: Vec<f64> = texts.iter().filter(|(s, _)| s == "1.").map(|&(_, x)| x).collect();
+    assert_eq!(markers.len(), 2, "one marker per note: {texts:?}");
+    assert!(markers.iter().all(|x| (x - 144.0).abs() < 0.5), "markers at 144: {markers:?}");
+}
+
 // ── Page numbering: section restarts and formats, page fields ───────────────
 
 /// A complex field with a one-character cached result.

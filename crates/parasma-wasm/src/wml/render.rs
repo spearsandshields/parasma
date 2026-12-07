@@ -244,7 +244,7 @@ pub(crate) fn layout_text_box(
     let inner_width = (width_px - ins.left - ins.right).max(10.0);
     let story = layout_story(
         &raw.block_content, font_cache, inner_width, style_ctx, default_ppr,
-        default_tab_stop_px, theme_fonts, Some(numbering_levels),
+        default_tab_stop_px, theme_fonts, numbering_levels,
     )?;
     let (mut lines, mut rows) = position_story(&story, 0.0, width_px, ins.left, ins.right);
     let room = height_px - ins.top - ins.bottom;
