@@ -11655,17 +11655,22 @@ fn a_footer_list_paragraph_draws_its_marker_and_indent() {
     assert!((foot - 192.0).abs() < 0.5, "text at {foot} != 192 (ind left 1440)");
 }
 
-/// A footer that holds a PAGE field is laid out again for each page once
-/// the page count is known. That second layout keeps the list's marker, and
-/// the number reads each page's own.
-#[test]
-fn a_footer_list_with_a_page_field_keeps_its_marker_on_every_page() {
+/// A footer list paragraph holding only a PAGE field, and a two-page body.
+fn page_field_list_footer_docx() -> Vec<u8> {
     let footer = p(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#, concat!(
         r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
         r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
     ));
     let body = format!("{}{}", p("", &r("", "one")), p("<w:pageBreakBefore/>", &r("", "two")));
-    let v = layout(story_lists_docx("<w:p/>", &footer, "", "", &body));
+    story_lists_docx("<w:p/>", &footer, "", "", &body)
+}
+
+/// A footer that holds a PAGE field is laid out again for each page once
+/// the page count is known. That second layout keeps the list's marker, and
+/// the number reads each page's own.
+#[test]
+fn a_footer_list_with_a_page_field_keeps_its_marker_on_every_page() {
+    let v = layout(page_field_list_footer_docx());
     let pages = v.pages.borrow();
     assert_eq!(pages.len(), 2);
     for (i, page) in pages.iter().enumerate() {
@@ -11674,6 +11679,26 @@ fn a_footer_list_with_a_page_field_keeps_its_marker_on_every_page() {
         let texts: Vec<&str> = items.iter().map(|(t, _, _)| t.as_str()).filter(|t| !t.trim().is_empty()).collect();
         assert_eq!(texts, ["1.", number.as_str()], "page {i}: the marker, then the page's number: {items:?}");
         assert!((item_x(&items, &number) - 192.0).abs() < 0.5, "page {i}: number at the list's indent: {items:?}");
+    }
+}
+
+/// The per-page relayout of a field-holding band keeps automatic text
+/// colour: on a dark page the marker and the page number turn white, as
+/// the band's first layout did. The relaid band used to keep the default
+/// black.
+#[test]
+fn a_relaid_footer_keeps_automatic_white_on_a_dark_page() {
+    let docx = unzip_replace(page_field_list_footer_docx(), "word/document.xml", "<w:body>", r#"<w:background w:color="202020"/><w:body>"#);
+    let v = layout(docx);
+    let pages = v.pages.borrow();
+    for (i, page) in pages.iter().enumerate() {
+        let line = page.footer_lines.first().expect("footer line");
+        let colours: Vec<(&str, &str)> = line.segments.iter().flat_map(|s| &s.items)
+            .filter(|it| !it.text.trim().is_empty())
+            .map(|it| (it.text.as_str(), it.style.color.as_str()))
+            .collect();
+        assert_eq!(colours.len(), 2, "page {i}: the marker and the number: {colours:?}");
+        assert!(colours.iter().all(|(_, c)| *c == "#FFFFFF"), "page {i}: white on the dark page: {colours:?}");
     }
 }
 

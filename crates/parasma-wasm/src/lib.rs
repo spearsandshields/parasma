@@ -1138,38 +1138,49 @@ fn resolve_auto_text_colour(line: &mut PagedLine, backdrop: Option<&str>) {
     }
 }
 
+/// [`resolve_auto_text_colour`] for a table row's cells over `backdrop`: the
+/// page, or the text box they sit in.
+fn resolve_row_auto_colours(row: &mut PagedTableRow, backdrop: Option<&str>) {
+    for cell in &mut row.cells {
+        let backdrop = cell.fill_color.as_deref().or(backdrop);
+        for line in &mut cell.lines {
+            resolve_auto_text_colour(line, backdrop);
+        }
+    }
+}
+
+/// [`resolve_auto_text_colour`] for a header or footer band over the page.
+/// Both layouts of a band go through it: the section's, in
+/// [`resolve_page_auto_colours`], and the per-page relayout of a band that
+/// holds a page field.
+fn resolve_band_auto_colours(lines: &mut [PagedLine], rows: &mut [PagedTableRow], page_color: Option<&str>) {
+    for line in lines {
+        resolve_auto_text_colour(line, page_color);
+    }
+    for r in rows {
+        resolve_row_auto_colours(r, page_color);
+    }
+}
+
 /// [`resolve_auto_text_colour`] for every line on a finished page: body,
 /// table cells, text boxes, header and footer. Declared: footnote text is
 /// laid out when painted and keeps the default colour.
 fn resolve_page_auto_colours(page: &mut PageLayout, page_color: Option<&str>) {
-    /// A row's cells over `backdrop`: the page, or the text box they sit in.
-    fn row(row: &mut PagedTableRow, backdrop: Option<&str>) {
-        for cell in &mut row.cells {
-            let backdrop = cell.fill_color.as_deref().or(backdrop);
-            for line in &mut cell.lines {
-                resolve_auto_text_colour(line, backdrop);
-            }
-        }
-    }
     for element in &mut page.elements {
         match element {
             PageElement::Line(line) => resolve_auto_text_colour(line, page_color),
-            PageElement::TableRow(r) => row(r, page_color),
+            PageElement::TableRow(r) => resolve_row_auto_colours(r, page_color),
         }
     }
-    for line in page.header_lines.iter_mut().chain(page.footer_lines.iter_mut()) {
-        resolve_auto_text_colour(line, page_color);
-    }
-    for r in page.header_rows.iter_mut().chain(page.footer_rows.iter_mut()) {
-        row(r, page_color);
-    }
+    resolve_band_auto_colours(&mut page.header_lines, &mut page.header_rows, page_color);
+    resolve_band_auto_colours(&mut page.footer_lines, &mut page.footer_rows, page_color);
     for tb in &mut page.positioned_text_boxes {
         let backdrop = tb.frame.fill_color.as_deref().or(page_color);
         for line in &mut tb.lines {
             resolve_auto_text_colour(line, backdrop);
         }
         for r in &mut tb.rows {
-            row(r, backdrop);
+            resolve_row_auto_colours(r, backdrop);
         }
     }
 }
@@ -5656,7 +5667,8 @@ impl Viewer {
         // Page-dependent fields (PAGE, NUMPAGES, SECTION, SECTIONPAGES) now
         // that the page count is known. A header or footer holding one is
         // laid out again for each page with the page's values, so its tabs
-        // and alignment place the real number; body lines and cells are
+        // and alignment place the real number, and its automatic text colour
+        // is resolved again over the page colour; body lines and cells are
         // substituted in place. Declared: the band keeps the height reserved
         // for its cached text.
         {
@@ -5692,15 +5704,19 @@ impl Viewer {
                         &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts,
                         &w.numbering_levels,
                     )?;
-                    if header {
-                        (page.header_lines, page.header_rows) = position_story(
-                            &band, geo.header_margin_px, geo.width_px, geo.margin_left_px, geo.margin_right_px,
-                        );
+                    let top = if header {
+                        geo.header_margin_px
                     } else {
-                        let footer_y = geo.height_px - geo.footer_margin_px - band.total_height;
-                        (page.footer_lines, page.footer_rows) = position_story(
-                            &band, footer_y, geo.width_px, geo.margin_left_px, geo.margin_right_px,
-                        );
+                        geo.height_px - geo.footer_margin_px - band.total_height
+                    };
+                    let (mut lines, mut rows) = position_story(
+                        &band, top, geo.width_px, geo.margin_left_px, geo.margin_right_px,
+                    );
+                    resolve_band_auto_colours(&mut lines, &mut rows, w.page_color.as_deref());
+                    if header {
+                        (page.header_lines, page.header_rows) = (lines, rows);
+                    } else {
+                        (page.footer_lines, page.footer_rows) = (lines, rows);
                     }
                 }
                 let (foot_ids, end_ids) = (page.footnote_ids.clone(), page.endnote_ids.clone());

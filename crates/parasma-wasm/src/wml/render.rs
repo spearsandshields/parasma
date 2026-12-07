@@ -221,7 +221,7 @@ pub(crate) fn paint_picture(
 /// clips it to the box.
 ///
 /// Declared:
-/// - Its lists are counted afresh in each box, apart from the body's.
+/// - Its lists are counted afresh in each box (`wml::story::layout_story`).
 /// - `bodyPr wrap="none"` is not read: the text wraps at the box's width.
 /// - Linked text boxes do not flow into one another: the first holds the
 ///   whole story, clipped to it.

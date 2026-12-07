@@ -146,8 +146,11 @@ are held stable regardless.
 - Documents: bulleted and numbered paragraphs in headers, footers, footnotes
   and endnotes show their bullet or number and the list's indents. They were
   drawn as plain paragraphs at the margin, and a numbered paragraph in a
-  header or footer table showed a default bullet. Each header, footer and
-  note counts its own list items from the start.
+  table in a header, footer or note showed a default bullet. Each header,
+  footer and note counts its own list items from the start.
+- Documents: on a dark page colour, a header or footer that shows the page
+  number or page count keeps its automatic white text. It was drawn in the
+  default black once the page numbers were filled in.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a
