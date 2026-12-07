@@ -39,7 +39,7 @@ pub(crate) struct Band {
     pub(crate) story: StoryCache,
     /// The content of the text boxes the story's paragraphs anchor, box-local,
     /// in block order and then anchor order.
-    boxes: Vec<(Vec<PagedLine>, Vec<PagedTableRow>)>,
+    boxes: Vec<PlacedStory>,
 }
 
 pub(crate) struct LaidOutHdrFtr {
@@ -299,8 +299,8 @@ impl Band {
                 let (x, y) = resolve_anchor_position(
                     &tb.pos_h, &tb.pos_v, tb.h_relative_from, tb.v_relative_from, tb.width_px, tb.height_px, wraps, &ctx,
                 );
-                let (lines, rows) = boxes.next().cloned().unwrap_or_default();
-                floats.text_boxes.push(tb.placed(lines, rows, x, y));
+                let content = boxes.next().cloned().unwrap_or_default();
+                floats.text_boxes.push(tb.placed(content, x, y));
             }
         };
         position_story(&self.story, top, geo.width_px, geo.margin_left_px, geo.margin_right_px, Some(&mut place_anchors))

@@ -734,11 +734,11 @@ fn build_cell_float_layout(
                 }
                 float_bottom = float_bottom.max(by + bh);
             }
-            let (box_lines, box_rows) = layout_text_box(
+            let content = layout_text_box(
                 &tb.raw, tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
                 default_tab_stop_px, theme_fonts, numbering_levels,
             )?;
-            draws.push(CellFloatDraw::TextBox(tb.placed(box_lines, box_rows, tx, ty)));
+            draws.push(CellFloatDraw::TextBox(tb.placed(content, tx, ty)));
         }
 
         // (2) Re-pack this paragraph's items around ALL floats resolved so far,

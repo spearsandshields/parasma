@@ -98,6 +98,7 @@ pub(crate) struct StoryFloats {
 
 /// A story placed in its host (`wml::story::position_story`): its lines,
 /// its table rows, and the floats it places.
+#[derive(Clone, Default)]
 pub(crate) struct PlacedStory {
     pub(crate) lines: Vec<PagedLine>,
     pub(crate) rows: Vec<PagedTableRow>,
@@ -105,11 +106,13 @@ pub(crate) struct PlacedStory {
 }
 
 /// A floating text box placed on a page: its frame at `(x, y)`, and its
-/// story's lines and table rows in box-local coordinates.
+/// story's lines, table rows and the floats its table cells hold, in
+/// box-local coordinates.
 #[derive(Clone)]
 pub(crate) struct PositionedTextBox {
     pub(crate) lines: Vec<PagedLine>,
     pub(crate) rows: Vec<PagedTableRow>,
+    pub(crate) floats: StoryFloats,
     pub(crate) x: f64,
     pub(crate) y: f64,
     pub(crate) width_px: f64,

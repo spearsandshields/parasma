@@ -255,10 +255,11 @@ pub(crate) fn layout_inline_text_boxes(
     for item in laid.chain(cache.logical_items.iter_mut().flatten()) {
         let Some(tb) = item.text_box.as_mut() else { continue };
         if let Some(raw) = tb.raw.take() {
-            (tb.lines, tb.rows) = layout_text_box(
+            let content = layout_text_box(
                 &raw, tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx,
                 default_ppr, default_tab_stop_px, theme_fonts, numbering_levels,
             )?;
+            (tb.lines, tb.rows, tb.floats) = (content.lines, content.rows, content.floats);
         }
     }
     Ok(())
@@ -280,8 +281,10 @@ pub(crate) fn layout_inline_text_boxes(
 /// - Linked text boxes do not flow into one another: the first holds the
 ///   whole story, clipped to it.
 /// - Vertical text (`bodyPr vert`, VML `layout-flow`) is laid out across.
-/// - A picture or text box floating in the box is not drawn: one anchored in
-///   its paragraphs, or in a table cell of the box.
+/// - A picture or text box anchored in the box's own paragraphs is not
+///   drawn. One floating in a table cell of the box is drawn, at the cell
+///   (`TableCache::whole_row`), but search, links and page fields do not
+///   reach a text box floating there.
 /// - Nested boxes, which the spec makes non-conformant, are drawn one level
 ///   deep; a box past [`TEXT_BOX_DEPTH_LIMIT`] is left empty.
 pub(crate) fn layout_text_box(
@@ -295,10 +298,10 @@ pub(crate) fn layout_text_box(
     default_tab_stop_px: f64,
     theme_fonts: &ThemeFonts,
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
-) -> Result<(Vec<PagedLine>, Vec<PagedTableRow>), JsValue> {
+) -> Result<PlacedStory, JsValue> {
     let depth = TEXT_BOX_DEPTH.with(|d| d.get());
     if depth >= TEXT_BOX_DEPTH_LIMIT {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(PlacedStory::default());
     }
     let ins = frame.insets;
     let inner_width = (width_px - ins.left - ins.right).max(10.0);
@@ -310,7 +313,7 @@ pub(crate) fn layout_text_box(
     // Counted out before an error returns, so a failed box leaves no depth behind.
     TEXT_BOX_DEPTH.with(|d| d.set(depth));
     let story = story?;
-    let PlacedStory { mut lines, mut rows, .. } = position_story(&story, 0.0, width_px, ins.left, ins.right, None);
+    let PlacedStory { mut lines, mut rows, mut floats } = position_story(&story, 0.0, width_px, ins.left, ins.right, None);
     let room = height_px - ins.top - ins.bottom;
     let shift = ins.top + match frame.anchor {
         TextBoxAnchor::Top => 0.0,
@@ -323,6 +326,12 @@ pub(crate) fn layout_text_box(
     for row in &mut rows {
         row.shift_down(shift);
     }
+    for ai in &mut floats.images {
+        ai.y += shift;
+    }
+    for tb in &mut floats.text_boxes {
+        tb.y += shift;
+    }
     // Text that set no colour of its own takes the shape style's.
     if let Some(color) = &frame.text_color {
         let cell_lines = rows.iter_mut().flat_map(|r| r.cells.iter_mut()).flat_map(|c| c.lines.iter_mut());
@@ -333,12 +342,14 @@ pub(crate) fn layout_text_box(
             }
         }
     }
-    Ok((lines, rows))
+    Ok(PlacedStory { lines, rows, floats })
 }
 
 /// Paint a text box: its fill, its content clipped to the box, then its
-/// outline. The fill and outline turn with the box, the clipped content with
-/// its text ([`TextBoxFrame::text_transform`](crate::wml::drawing::TextBoxFrame)),
+/// outline. The content is its lines and table rows, with the floats its
+/// cells hold behind or in front of them by `behindDoc` (§20.4.2.3). The
+/// fill and outline turn with the box, the clipped content with its text
+/// ([`TextBoxFrame::text_transform`](crate::wml::drawing::TextBoxFrame)),
 /// each about the frame's centre.
 ///
 /// The box's shadow (§20.1.8.45) is cast once, by the draw that paints what
@@ -376,13 +387,16 @@ pub(crate) fn render_text_box(
         p.rect(tb.x, tb.y, tb.width_px, tb.height_px);
         p.clip();
 
-        // Content, its lines then its tables, as a header paints its band.
+        // Content, its lines then its tables, as a header paints its band,
+        // between the floats behind them and those in front.
+        paint_box_floats(p, tb, true, bitmaps, charts, ul_trail_space)?;
         for line in &tb.lines {
             render_line(p, &line.offset(tb.x, tb.y), bitmaps, charts, ul_trail_space)?;
         }
         for row in &tb.rows {
             render_table_row(p, &row.offset(tb.x, tb.y), bitmaps, charts, ul_trail_space)?;
         }
+        paint_box_floats(p, tb, false, bitmaps, charts, ul_trail_space)?;
         p.restore(); // remove clip
         Ok(())
     })?;
@@ -405,6 +419,27 @@ pub(crate) fn render_text_box(
     })?;
 
     p.restore();
+    Ok(())
+}
+
+/// Paint the floats a text box's table cells hold that sit `behind` its
+/// text, or those in front of it, moved onto the page with the box.
+fn paint_box_floats(
+    p: &dyn Painter,
+    tb: &PositionedTextBox,
+    behind: bool,
+    bitmaps: &HashMap<String, ImageBitmap>,
+    charts: &HashMap<String, Vec<u8>>,
+    ul_trail_space: bool,
+) -> Result<(), JsValue> {
+    for ai in tb.floats.images.iter().filter(|ai| ai.behind_text == behind) {
+        let (x, y, w, h) = ai.frame();
+        paint_picture(p, &ai.rel_id, (tb.x + x, tb.y + y, w, h), ai.style.as_deref(), charts)?;
+    }
+    for inner in tb.floats.text_boxes.iter().filter(|inner| inner.behind_text == behind) {
+        let moved = PositionedTextBox { x: tb.x + inner.x, y: tb.y + inner.y, ..inner.clone() };
+        render_text_box(p, &moved, bitmaps, charts, ul_trail_space)?;
+    }
     Ok(())
 }
 
@@ -570,6 +605,7 @@ pub(crate) fn render_line(
             let ptb = PositionedTextBox {
                 lines: tb.lines.clone(),
                 rows: tb.rows.clone(),
+                floats: tb.floats.clone(),
                 x: box_x,
                 y: box_y,
                 width_px,
@@ -923,6 +959,7 @@ mod tests {
         crate::wml::page::PositionedTextBox {
             lines: Vec::new(),
             rows: Vec::new(),
+            floats: Default::default(),
             x: 10.0,
             y: 20.0,
             width_px: 200.0,

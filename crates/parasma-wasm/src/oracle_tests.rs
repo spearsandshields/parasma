@@ -629,6 +629,17 @@ fn geometry_dump(viewer: &Viewer) -> String {
                     }
                 }
             }
+            box_floats(out, &format!("  {tag}B"), &tb.floats);
+        }
+    }
+    // The floats a text box's table cells hold, box-local, `tag` naming the
+    // box: each one's box, only when there are some.
+    fn box_floats(out: &mut String, tag: &str, floats: &crate::wml::page::StoryFloats) {
+        for ai in &floats.images {
+            out.push_str(&format!("{tag}A x{:.2} y{:.2} w{:.2} h{:.2}\n", ai.x, ai.y, ai.width_px, ai.height_px));
+        }
+        for tb in &floats.text_boxes {
+            out.push_str(&format!("{tag}B x{:.2} y{:.2} w{:.2} h{:.2}\n", tb.x, tb.y, tb.width_px, tb.height_px));
         }
     }
     let pages = viewer.pages.borrow();
@@ -696,6 +707,7 @@ fn geometry_dump(viewer: &Viewer) -> String {
             let PositionedTextBox {
                 lines,
                 rows,
+                floats,
                 x,
                 y,
                 width_px,
@@ -718,6 +730,8 @@ fn geometry_dump(viewer: &Viewer) -> String {
                     }
                 }
             }
+            // The floats its cells hold: only when present, likewise.
+            box_floats(&mut out, "  B", floats);
         }
         for &(x, y_start, y_end) in col_separator_lines {
             out.push_str(&format!("S x{:.2} y0{:.2} y1{:.2}\n", x, y_start, y_end));
@@ -15772,4 +15786,70 @@ fn a_link_in_a_header_text_box_is_clickable() {
     let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
     assert!(r.w > 0.0 && cx > tb.x && cx < tb.x + tb.width_px && cy > tb.y && cy < tb.y + tb.height_px,
         "the link's rect {r:?} lies in the box at ({}, {})", tb.x, tb.y);
+}
+
+/// A picture floating in a table cell inside a text box is drawn at its
+/// cell, inside the box and clipped to it: in a floating box in the body, in
+/// a box set in a body line, and in a floating box in a header. The cell's
+/// float is placed box-local, 10 px right of the cell's left edge and 5 px
+/// below its top, which here are the box's own (no insets, no cell
+/// margins), and moves down with the box's content under a 10 px top inset.
+#[test]
+fn a_float_in_a_cell_inside_a_text_box_is_drawn() {
+    use crate::engine::displaylist::DrawCmd;
+    let pic = probe_pic("column", &offset_emu(px_emu(10.0)), "paragraph", &offset_emu(px_emu(5.0)));
+    let cell = header_cell_table(2000, &p("", &format!("{pic}{}", r("", "Cell"))));
+    let floating = |story: &str| story_box_drawing(true, NO_INSETS, story);
+    let top_inset = story_box_drawing(true, r#"lIns="0" tIns="95250" rIns="0" bIns="0""#, &cell);
+    // Each case: the document, the picture's key, and its box-local top.
+    let body_float = band_docx("<w:p/>", "<w:p/>", &p("", &format!("{}{}", floating(&cell), r("", "Body"))), "");
+    let inline = band_docx("<w:p/>", "<w:p/>", &p("", &story_box_drawing(false, NO_INSETS, &cell)), "");
+    let header_float = band_docx(&p("", &floating(&cell)), "<w:p/>", &n_pages(1), "");
+    let inset = band_docx("<w:p/>", "<w:p/>", &p("", &format!("{top_inset}{}", r("", "Body"))), "");
+    for (what, docx, key, local_y) in [
+        ("a floating box", body_float, "rId40", 5.0),
+        ("a box set in a line", inline, "rId40", 5.0),
+        ("a header's floating box", header_float, HEADER_PIC, 5.0),
+        ("a box with a top inset", inset, "rId40", 15.0),
+    ] {
+        let v = layout(docx);
+        let (frame, local) = {
+            let pages = v.pages.borrow();
+            let page = &pages[0];
+            if let Some(tb) = page.positioned_text_boxes.first().or(page.header_floats.text_boxes.first()) {
+                let ai = tb.floats.images.first().unwrap_or_else(|| panic!("{what}: the cell's picture is placed in the box"));
+                ((tb.x, tb.y, tb.width_px, tb.height_px), (ai.x, ai.y))
+            } else {
+                let line = page.elements.iter().find_map(|e| match e { PageElement::Line(l) => Some(l), _ => None }).expect("a body line");
+                let items = &line.segments[0].items;
+                let at = items.iter().position(|i| i.text_box.is_some()).expect("the box in the line");
+                let x = line.segments[0].x_start + items[..at].iter().map(|i| i.width).sum::<f64>();
+                let tb = items[at].text_box.as_ref().expect("the box");
+                let ai = tb.floats.images.first().unwrap_or_else(|| panic!("{what}: the cell's picture is placed in the box"));
+                (tb.painted_frame(x, line.baseline_y - line.line_height), (ai.x, ai.y))
+            }
+        };
+        near(local.0, 10.0, &format!("{what}: box-local x"));
+        near(local.1, local_y, &format!("{what}: box-local y"));
+        // The picture at its own 48 px size. A known defect, not this test's
+        // subject: the box's drawing also takes the picture inside its
+        // content for its own, so it is drawn a second time over the frame.
+        let ops = page_ops(&v, 0, None);
+        let at = ops.iter().position(|c| matches!(c, DrawCmd::DrawImage { key: k, dw, .. } if k == key && (dw - 48.0).abs() < 0.05))
+            .unwrap_or_else(|| panic!("{what}: the picture is drawn: {ops:?}"));
+        let DrawCmd::DrawImage { dx, dy, .. } = &ops[at] else { unreachable!() };
+        near(*dx, frame.0 + 10.0, &format!("{what}: drawn x"));
+        near(*dy, frame.1 + local_y, &format!("{what}: drawn y"));
+        // Inside the box's clip: after its clip rectangle, which no restore
+        // has closed yet.
+        let clip = ops[..at].iter().rposition(|c| matches!(c, DrawCmd::Rect { x, y, w, h }
+            if (x - frame.0).abs() < 0.05 && (y - frame.1).abs() < 0.05 && (w - frame.2).abs() < 0.05 && (h - frame.3).abs() < 0.05))
+            .unwrap_or_else(|| panic!("{what}: the box clips its content"));
+        let depth = ops[clip..at].iter().fold(0i32, |d, c| match c {
+            DrawCmd::Save => d + 1,
+            DrawCmd::Restore => d - 1,
+            _ => d,
+        });
+        assert!(depth >= 0, "{what}: drawn inside the box's clip (depth {depth})");
+    }
 }

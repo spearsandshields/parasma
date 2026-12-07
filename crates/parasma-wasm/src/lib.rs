@@ -146,7 +146,7 @@ use wml::numbering::{resolve_numbering_marker, NumberingLevelDef};
 pub(crate) use wml::page::{CellBlock, PagedLine, PARA_SENTINEL};
 use wml::page::{
     AnchoredImageLayout, BlockCache, PageElement, PageLayout, PagedTableCell, PagedTableRow,
-    PositionedTextBox,
+    PositionedTextBox, StoryFloats,
 };
 // Re-export paragraph-cluster symbols at the crate root so the unedited
 // `crate::X` imports in sibling modules keep resolving (canaries):
@@ -1126,7 +1126,7 @@ fn resolve_auto_text_colour(line: &mut PagedLine, backdrop: Option<&str>) {
     for item in line.segments.iter_mut().flat_map(|s| s.items.iter_mut()) {
         if let Some(tb) = item.text_box.as_mut() {
             let behind = paragraph.as_deref().or(backdrop);
-            resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, tb.frame.fill_color.as_deref(), behind);
+            resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.fill_color.as_deref(), behind);
         }
         if !item.style.auto_color {
             continue;
@@ -1142,14 +1142,25 @@ fn resolve_auto_text_colour(line: &mut PagedLine, backdrop: Option<&str>) {
 }
 
 /// [`resolve_auto_text_colour`] for a text box's content: over the box's
-/// `fill`, or over `behind` (what is under the box) when it has none.
-fn resolve_text_box_auto_colours(lines: &mut [PagedLine], rows: &mut [PagedTableRow], fill: Option<&str>, behind: Option<&str>) {
+/// `fill`, or over `behind` (what is under the box) when it has none. A text
+/// box floating in one of its cells resolves its own content over its fill,
+/// or else over the box's backdrop.
+fn resolve_text_box_auto_colours(
+    lines: &mut [PagedLine],
+    rows: &mut [PagedTableRow],
+    floats: &mut StoryFloats,
+    fill: Option<&str>,
+    behind: Option<&str>,
+) {
     let backdrop = fill.or(behind);
     for line in lines {
         resolve_auto_text_colour(line, backdrop);
     }
     for r in rows {
         resolve_row_auto_colours(r, backdrop);
+    }
+    for tb in &mut floats.text_boxes {
+        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.fill_color.as_deref(), backdrop);
     }
 }
 
@@ -1178,7 +1189,7 @@ fn resolve_band_auto_colours(page: &mut PageLayout, header: bool, page_color: Op
         resolve_row_auto_colours(r, page_color);
     }
     for tb in &mut floats.text_boxes {
-        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, tb.frame.fill_color.as_deref(), page_color);
+        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.fill_color.as_deref(), page_color);
     }
 }
 
@@ -1196,7 +1207,7 @@ fn resolve_page_auto_colours(page: &mut PageLayout, page_color: Option<&str>) {
     resolve_band_auto_colours(page, true, page_color);
     resolve_band_auto_colours(page, false, page_color);
     for tb in &mut page.positioned_text_boxes {
-        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, tb.frame.fill_color.as_deref(), page_color);
+        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.fill_color.as_deref(), page_color);
     }
 }
 
@@ -4701,14 +4712,14 @@ impl Viewer {
                                     tb.h_relative_from, tb.v_relative_from,
                                     tb.width_px, tb.height_px, wraps, &fctx,
                                 );
-                                let (lines, rows) = layout_text_box(
+                                let content = layout_text_box(
                                     &tb.raw, tb.width_px, tb.height_px, &tb.frame,
                                     &self.font_cache, &w.style_ctx,
                                     w.default_ppr.as_ref(),
                                     w.default_tab_stop_px, &w.theme_fonts,
                                     &w.numbering_levels,
                                 )?;
-                                let ptb = tb.placed(lines, rows, tx, ty);
+                                let ptb = tb.placed(content, tx, ty);
                                 // First discovery — tier-select + FREEZE. A
                                 // turned box wraps the upright box it covers.
                                 let (bx, by, bw, bh) = tb.wrap_box(tx, ty);

@@ -36,7 +36,7 @@ use crate::wml::drawing::{
 };
 use crate::wml::float::{AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::content_walk::{self, Revision, Visit};
-use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PositionedTextBox};
+use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
 use crate::wml::paragraph::AbsoluteTab;
 use crate::wml::symbol_font::SymbolFont;
 use crate::{
@@ -80,10 +80,11 @@ impl AnchoredTextBoxInfo {
 
     /// This box drawn with its frame's top-left at `(x, y)`, holding its
     /// content as laid out box-local (`wml::render::layout_text_box`).
-    pub(crate) fn placed(&self, lines: Vec<PagedLine>, rows: Vec<PagedTableRow>, x: f64, y: f64) -> PositionedTextBox {
+    pub(crate) fn placed(&self, content: PlacedStory, x: f64, y: f64) -> PositionedTextBox {
         PositionedTextBox {
-            lines,
-            rows,
+            lines: content.lines,
+            rows: content.rows,
+            floats: content.floats,
             x,
             y,
             width_px: self.width_px,
@@ -919,6 +920,7 @@ pub(crate) fn collect_items(
                         raw: Some(etb.content),
                         lines: Vec::new(),
                         rows: Vec::new(),
+                        floats: StoryFloats::default(),
                         width_px: tw,
                         height_px: th,
                         frame: etb.frame,
@@ -953,6 +955,7 @@ pub(crate) fn collect_items(
                             raw: Some(etb.content),
                             lines: Vec::new(),
                             rows: Vec::new(),
+                            floats: StoryFloats::default(),
                             width_px: tw,
                             height_px: th,
                             frame: etb.frame,
@@ -1954,13 +1957,17 @@ impl Item {
         }
         // `lines` and `rows` are emitted as COUNTS here and walked in full by
         // `PagedLine::dump_into`, which recurses into the interior stream.
-        if let Some(TextBoxContent { raw, lines, rows, width_px, height_px, frame }) = text_box {
+        if let Some(TextBoxContent { raw, lines, rows, floats, width_px, height_px, frame }) = text_box {
             let _ = write!(out, " tbx{width_px:.2}x{height_px:.2} raw{} lines{} ",
                 raw.is_some() as u8, lines.len());
             frame.dump_into(out);
-            // Written only when there are some, so boxes without a table dump as before.
+            // Written only when there are some, so boxes without a table, or
+            // without a float in one, dump as before.
             if !rows.is_empty() {
                 let _ = write!(out, " rows{}", rows.len());
+            }
+            if !floats.images.is_empty() || !floats.text_boxes.is_empty() {
+                let _ = write!(out, " floats{}+{}", floats.images.len(), floats.text_boxes.len());
             }
         }
         if let Some(id) = footnote_id {
@@ -2037,13 +2044,14 @@ pub(crate) type CommentIds = SmallVec<[i64; 1]>;
 pub(crate) const CHAR_START_SENTINEL: u32 = u32::MAX;
 
 /// A text box set in a line: its story's markup until the line's host lays
-/// it out (`wml::render::layout_inline_text_boxes`), then the story's lines
-/// and table rows, box-local.
+/// it out (`wml::render::layout_inline_text_boxes`), then the story's lines,
+/// table rows and the floats its table cells hold, box-local.
 #[derive(Clone)]
 pub(crate) struct TextBoxContent {
     pub(crate) raw: Option<CTTxbxContent>,
     pub(crate) lines: Vec<PagedLine>,
     pub(crate) rows: Vec<PagedTableRow>,
+    pub(crate) floats: StoryFloats,
     pub(crate) width_px: f64,
     pub(crate) height_px: f64,
     pub(crate) frame: TextBoxFrame,

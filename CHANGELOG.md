@@ -182,9 +182,10 @@ are held stable regardless.
   or footer, or at its cell in a header's table, whose text now wraps around
   a picture that wraps there. It sits behind or in front of the text as the
   document sets it, its text is found by search, its links can be clicked,
-  and a page number in it shows each page's own number. The body's text does
-  not wrap around a header's or footer's floating object yet, and objects
-  floating in footnotes and endnotes are still not drawn.
+  and a page number in it shows each page's own number. A picture or text
+  box floating in a table cell inside a text box is drawn too, anywhere. The
+  body's text does not wrap around a header's or footer's floating object
+  yet, and objects floating in footnotes and endnotes are still not drawn.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a
