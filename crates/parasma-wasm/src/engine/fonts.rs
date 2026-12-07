@@ -710,8 +710,9 @@ pub(crate) struct ShapedRun {
     /// right-to-left, so the first glyph's cluster is GREATER than the last's.
     /// A single-glyph (or single-cluster) run is `false` — direction is
     /// immaterial there and the x↔byte inverse treats it trivially. This gates
-    /// the mirrored x↔byte variant (NOT `Item.rtl`, which is bidi-level parity
-    /// and can disagree: a neutral-only item under an RTL base shapes LTR).
+    /// the mirrored x↔byte variant and drawing the run whole (`paint_run_text`),
+    /// NOT `Item.rtl`, which is bidi-level parity and can disagree: a
+    /// neutral-only item under an RTL base shapes LTR.
     pub(crate) rtl: bool,
 }
 
@@ -731,6 +732,22 @@ impl ShapedRun {
             .filter(|g| g.cluster >= ws_start_byte)
             .map(|g| g.x_advance)
             .sum()
+    }
+
+    /// Each cluster in glyph storage order: its glyphs and the bytes of text it
+    /// covers. A cluster's text runs to the next larger cluster value in the
+    /// run, or to the end of the text. In a right-to-left run the glyphs are
+    /// stored right to left, so that value belongs to the glyph BEFORE it, not
+    /// after.
+    pub(crate) fn clusters(&self) -> impl Iterator<Item = (&[ShapedGlyph], std::ops::Range<usize>)> + '_ {
+        let mut starts: Vec<usize> = self.glyphs.iter().map(|g| g.cluster as usize).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        self.glyphs.chunk_by(|a, b| a.cluster == b.cluster).map(move |glyphs| {
+            let start = glyphs[0].cluster as usize;
+            let end = starts.get(starts.partition_point(|&s| s <= start)).copied().unwrap_or(self.text.len());
+            (glyphs, start..end)
+        })
     }
 }
 
@@ -1248,7 +1265,29 @@ mod font_slot_tests {
 
 #[cfg(test)]
 mod shaped_glyph_tests {
-    use super::ShapedGlyph;
+    use super::{ShapedGlyph, ShapedRun};
+
+    fn run(text: &str, clusters: &[u32]) -> ShapedRun {
+        let glyphs = clusters.iter()
+            .map(|&cluster| ShapedGlyph { cluster, x_advance: 1.0, x_offset: 0.0, y_offset: 0.0, gid: 1 })
+            .collect();
+        ShapedRun { glyphs, total_advance: clusters.len() as f64, text: text.into(), is_simple: false, rtl: false }
+    }
+
+    fn byte_ranges(run: &ShapedRun) -> Vec<std::ops::Range<usize>> {
+        run.clusters().map(|(_, bytes)| bytes).collect()
+    }
+
+    /// Each cluster covers its own bytes, in glyph order: a ligature's glyph
+    /// takes all its letters, and in a right-to-left run, stored right to
+    /// left, each cluster still ends at the next larger cluster value.
+    #[test]
+    fn clusters_cover_their_own_bytes_in_either_direction() {
+        assert_eq!(byte_ranges(&run("office", &[0, 1, 4, 5])), [0..1, 1..4, 4..5, 5..6]);
+        assert_eq!(byte_ranges(&run("[פי] ", &[6, 5, 3, 1, 0])), [6..7, 5..6, 3..5, 1..3, 0..1]);
+        // In "بلا" lam and alef form one ligature: two glyphs, one cluster.
+        assert_eq!(byte_ranges(&run("بلا", &[2, 2, 0])), [2..6, 0..2]);
+    }
 
     /// `ShapedGlyph::gid` is retained for the oracle and read by nothing
     /// else, so the only cost that could justify dropping it is memory. There is

@@ -10026,6 +10026,51 @@ fn word_runs_draw_with_the_measured_features() {
     assert_eq!(kerning, vec![false, true, true], "page baseline off; each kerned run turns it on for itself");
 }
 
+/// A right-to-left run the shaper stored right to left is drawn whole, as an
+/// unshaped one is. Drawn a cluster at a time, it first panicked: the painter
+/// took the next glyph's cluster as the end of each cluster's text, and in
+/// such a run that lies before its start, so "[פי] " sliced bytes 6..5 and the
+/// page could not be drawn. Drawn letter by letter instead, Arabic could not
+/// join.
+#[test]
+fn a_right_to_left_run_is_drawn_whole() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let run = |rpr: &str, text: &str| format!(
+        r#"<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/>{rpr}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#);
+    let body = format!(
+        "{}{}{SECT_1COL}",
+        run("", "[פי] "),
+        run(r#"<w:rFonts w:cs="Noto Sans Arabic"/>"#, "مرحبا بالعالم"),
+    );
+    let mut viewer = Viewer::new().unwrap_or_else(|_| panic!("Viewer::new failed"));
+    load_test_fonts(&mut viewer);
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts/NotoSansArabic-Regular.ttf");
+    let bytes = std::fs::read(path)
+        .unwrap_or_else(|_| panic!("test font missing: {path}\n  run: ./scripts/fetch-test-fonts.sh"));
+    viewer.load_font("Noto Sans Arabic", bytes, 400, false).expect("load Noto Sans Arabic");
+    if viewer.load_docx(wps_docx(&body)).is_err() {
+        panic!("load_docx failed");
+    }
+    viewer.run_layout_native().expect("run_layout_native");
+
+    // Fixture guard: both runs must reach the painter shaped right to left.
+    let shaped_rtl = body_lines(&viewer).into_iter()
+        .flat_map(|l| l.segments.into_iter().flat_map(|s| s.items))
+        .filter(|it| it.shaped.as_ref().is_some_and(|s| s.rtl && !s.is_simple))
+        .count();
+    assert!(shaped_rtl >= 2, "both runs must be shaped right to left; got {shaped_rtl}");
+
+    let rec = RecordingPainter::new();
+    viewer.paint_wml_page(0, &rec, None).expect("paint page");
+    let drawn: Vec<String> = rec.cmds().iter().filter_map(|c| match c {
+        DrawCmd::FillText { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    for word in ["[פי]", "مرحبا", "بالعالم"] {
+        assert!(drawn.iter().any(|t| t.contains(word)), "{word:?} not drawn whole in {drawn:?}");
+    }
+}
+
 // Word 2010+ writes its ligature setting as `w14:ligatures` ([MS-DOCX]), and
 // its blank-document template turns standard and contextual ligatures on in
 // the document defaults, beside `w:kern w:val="2"`. A run with ligatures on is

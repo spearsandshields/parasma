@@ -10,6 +10,11 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: a page with right-to-left text no longer fails to draw when
+  that text is in a font Parasma loads itself: Arabic marked right-to-left
+  with no font of its own, which is drawn in Noto Sans Arabic, and Hebrew in
+  some fonts. Such text is now drawn a whole run at a time, so Arabic letters
+  join.
 - Documents: paragraphs with no named style now take the document's default
   paragraph style (usually Normal), so body text gets the template's font,
   size and spacing. On/off paragraph settings in the document defaults, such

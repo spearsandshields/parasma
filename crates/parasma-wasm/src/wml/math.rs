@@ -64,6 +64,7 @@ use wasm_bindgen::JsValue;
 use crate::engine::fonts::{font_metrics, FaceCache, FontCache, LoadedFont, ShapedRun, MATH_FAMILY};
 use crate::engine::paint::{Painter, RunStyle};
 use crate::engine::units::pt_to_px;
+use crate::wml::render::paint_run_text;
 
 // ─── Real OpenType math font + MATH table ─────────────────────────────────────
 
@@ -1994,15 +1995,7 @@ pub(crate) fn render_math_box(
                 p.set_fill_style_str(&style.color);
                 let gx = x0 + dx;
                 let gy = baseline + dy;
-                match shaped {
-                    Some(sh) if sh.is_simple => {
-                        p.paint_glyph_run(style, text, gx, gy)?;
-                    }
-                    Some(sh) => paint_shaped_clusters(p, style, sh, gx, gy)?,
-                    None => {
-                        p.paint_glyph_run(style, text, gx, gy)?;
-                    }
-                }
+                paint_run_text(p, style, shaped.as_ref(), text, gx, gy)?;
             }
             MathNode::Rule { x, y, w, thickness } => {
                 p.set_fill_style_str(crate::DEFAULT_TEXT_COLOR);
@@ -2045,46 +2038,4 @@ fn render_glyph_outline(p: &dyn Painter, segs: &[PathSeg], ox: f64, oy: f64, col
         }
     }
     p.fill();
-}
-
-/// Cluster-by-cluster paint for a non-simple shaped run (mirrors the text
-/// branch in `render_line`), so ligatures / offsets render correctly.
-fn paint_shaped_clusters(
-    p: &dyn Painter,
-    style: &RunStyle,
-    shaped: &ShapedRun,
-    x: f64,
-    y: f64,
-) -> Result<(), JsValue> {
-    let mut gx = x;
-    let mut cluster_start = 0;
-    while cluster_start < shaped.glyphs.len() {
-        let cluster_byte = shaped.glyphs[cluster_start].cluster as usize;
-        let mut cluster_end = cluster_start + 1;
-        while cluster_end < shaped.glyphs.len()
-            && shaped.glyphs[cluster_end].cluster == shaped.glyphs[cluster_start].cluster
-        {
-            cluster_end += 1;
-        }
-        let next_byte = if cluster_end < shaped.glyphs.len() {
-            shaped.glyphs[cluster_end].cluster as usize
-        } else {
-            shaped.text.len()
-        };
-        if cluster_byte < shaped.text.len() && next_byte <= shaped.text.len() {
-            let cluster_text: String = shaped.text[cluster_byte..next_byte]
-                .chars()
-                .filter(|c| !crate::wml::drawing::is_layout_control(*c))
-                .collect();
-            if !cluster_text.is_empty() {
-                let glyph = &shaped.glyphs[cluster_start];
-                p.paint_glyph_run(style, &cluster_text, gx + glyph.x_offset, y - glyph.y_offset)?;
-            }
-        }
-        for gi in cluster_start..cluster_end {
-            gx += shaped.glyphs[gi].x_advance;
-        }
-        cluster_start = cluster_end;
-    }
-    Ok(())
 }

@@ -24,10 +24,10 @@ use ooxml_wml::types::CTTxbxContent;
 
 use crate::chart;
 use crate::engine::effect;
-use crate::engine::fonts::{FaceCache, FontCache, ThemeFonts};
+use crate::engine::fonts::{FaceCache, FontCache, ShapedRun, ThemeFonts};
 use crate::engine::images::{draw_picture, PictureStyle};
 use crate::engine::transform::Xywh;
-use crate::engine::paint::{Painter, Underline, VertAlign};
+use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{is_layout_control, TextBoxAnchor, TextBoxFrame};
 use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL};
@@ -646,58 +646,7 @@ pub(crate) fn render_line(
                 VertAlign::Baseline => line.baseline_y,
             } - item.style.baseline_shift_px;
 
-            match &item.shaped {
-                Some(shaped) if shaped.is_simple => {
-                    let visible = item.visible_text();
-                    if !visible.is_empty() {
-                        p.paint_glyph_run(&item.style, &visible, x, text_y)?;
-                    }
-                }
-                Some(shaped) => {
-                    let mut gx = x;
-                    let mut cluster_start = 0;
-                    while cluster_start < shaped.glyphs.len() {
-                        let cluster_byte = shaped.glyphs[cluster_start].cluster as usize;
-                        let mut cluster_end = cluster_start + 1;
-                        while cluster_end < shaped.glyphs.len()
-                            && shaped.glyphs[cluster_end].cluster == shaped.glyphs[cluster_start].cluster
-                        {
-                            cluster_end += 1;
-                        }
-                        let next_byte = if cluster_end < shaped.glyphs.len() {
-                            shaped.glyphs[cluster_end].cluster as usize
-                        } else {
-                            shaped.text.len()
-                        };
-                        if cluster_byte < shaped.text.len() && next_byte <= shaped.text.len() {
-                            let cluster_text: String = shaped.text[cluster_byte..next_byte]
-                                .chars()
-                                .filter(|c| !is_layout_control(*c))
-                                .collect();
-
-                            if !cluster_text.is_empty() {
-                                let glyph = &shaped.glyphs[cluster_start];
-                                p.paint_glyph_run(
-                                    &item.style,
-                                    &cluster_text,
-                                    gx + glyph.x_offset,
-                                    text_y - glyph.y_offset,
-                                )?;
-                            }
-                        }
-                        for gi in cluster_start..cluster_end {
-                            gx += shaped.glyphs[gi].x_advance;
-                        }
-                        cluster_start = cluster_end;
-                    }
-                }
-                None => {
-                    let visible = item.visible_text();
-                    if !visible.is_empty() {
-                        p.paint_glyph_run(&item.style, &visible, x, text_y)?;
-                    }
-                }
-            }
+            paint_run_text(p, &item.style, item.shaped.as_ref(), &item.visible_text(), x, text_y)?;
         }
         // Decoration extent rules: see `decoration_width` (trailing-whitespace
         // suppression + §17.9.24 decorated-marker lvlText-only scope).
@@ -763,6 +712,36 @@ pub(crate) fn render_line(
         }
         x += item.width;
       }
+    }
+    Ok(())
+}
+
+/// Draw a run's `text` from `x`, as body text and math both do. A shaped run
+/// that is not one glyph per character (ligatures, marks, offsets) is drawn
+/// cluster by cluster, each cluster at its shaped position. Any other run is
+/// drawn whole, and so is a right-to-left one: drawn a cluster at a time,
+/// Arabic letters could not join.
+pub(crate) fn paint_run_text(
+    p: &dyn Painter,
+    style: &RunStyle,
+    shaped: Option<&ShapedRun>,
+    text: &str,
+    x: f64,
+    y: f64,
+) -> Result<(), JsValue> {
+    let Some(shaped) = shaped.filter(|s| !s.is_simple && !s.rtl) else {
+        return if text.is_empty() { Ok(()) } else { p.paint_glyph_run(style, text, x, y) };
+    };
+    let mut gx = x;
+    for (glyphs, bytes) in shaped.clusters() {
+        let text: String = shaped.text.get(bytes).unwrap_or_default()
+            .chars()
+            .filter(|c| !is_layout_control(*c))
+            .collect();
+        if !text.is_empty() {
+            p.paint_glyph_run(style, &text, gx + glyphs[0].x_offset, y - glyphs[0].y_offset)?;
+        }
+        gx += glyphs.iter().map(|g| g.x_advance).sum::<f64>();
     }
     Ok(())
 }
