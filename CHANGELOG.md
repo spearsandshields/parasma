@@ -8,6 +8,10 @@ are held stable regardless.
 
 ## [Unreleased]
 
+## [0.1.3] — 2026-12-07
+
+Rendering fixes, mostly in Word documents. No API changes.
+
 ### Fixed
 
 - Documents: a page with right-to-left text no longer fails to draw when
@@ -482,7 +486,8 @@ are held stable regardless.
 ### Changed
 
 - Fonts: documents that use those symbol fonts download Noto Sans Symbols 2
-  on demand. The WebAssembly engine grows by about 20 KB gzipped in all.
+  on demand.
+- The WebAssembly engine grows by about 125 KB gzipped, to 1.89 MB.
 
 ## [0.1.2] — 2026-11-19
 
