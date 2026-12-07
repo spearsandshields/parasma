@@ -814,6 +814,9 @@ pub(crate) struct WmlRenderer {
     note_marks: wml::notes::NoteMarks,
     /// Which comment ranges have a start and an end in the body.
     comment_ranges: wml::linebreak::CommentRanges,
+    /// The paragraph styles the running heads (STYLEREF, §17.16.5.59) of the
+    /// headers and footers name, each once; empty for most documents.
+    running_head_styles: Vec<String>,
     /// Comment display metadata in document order, parsed from
     /// `word/comments.xml` at load time. Empty when the document has no
     /// comments part. Joined to range-start positions by the `comments()`
@@ -2485,6 +2488,7 @@ impl Viewer {
             });
             section.hdr_ftr.watermarks = watermarks;
         }
+        let running_head_styles = wml::running_head::mark_sections(&mut sections, &style_ctx);
 
         let page_color = doc.gen_doc().background.as_deref().and_then(|bg| {
             theme_fonts.wml_color(bg.color.as_deref(), bg.theme_color.as_ref(), bg.theme_tint.as_deref(), bg.theme_shade.as_deref())
@@ -2508,6 +2512,7 @@ impl Viewer {
             endnotes: endnotes_map,
             note_marks,
             comment_ranges,
+            running_head_styles,
             comments: comments_meta,
         });
         Ok(())
@@ -3090,6 +3095,9 @@ impl Viewer {
         // filled beside `para_sink` in the FlatBlock::Table arm and published to
         // `self.table_meta` after the loop (co-located with the para_meta publish).
         let mut table_sink: HashMap<(usize, usize), crate::wml::select::TableMeta> = HashMap::new();
+        // The body's paragraphs of a running-head style, as (paragraph id,
+        // style), listed beside `para_sink` for the field pass.
+        let mut running_paras: Vec<(u32, usize)> = Vec::new();
 
         // Carried across a continuous section break (§17.6.22): the in-progress
         // page and vertical cursor, so the next section continues on the same
@@ -3174,6 +3182,9 @@ impl Viewer {
                         table_sink.insert((sec_idx, block_idx), crate::wml::table::build_table_meta(&cache));
                         block_caches.push(BlockCache::Table(cache));
                     }
+                }
+                if let Some(block) = block_caches.last() {
+                    wml::running_head::collect(block, &w.running_head_styles, &mut running_paras);
                 }
             }
 
@@ -5666,16 +5677,20 @@ impl Viewer {
             }
         }
 
-        // Page-dependent fields (PAGE, NUMPAGES, SECTION, SECTIONPAGES) now
-        // that the page count is known. A header or footer holding one, in a
-        // text box set in its lines or floating in it included, is laid out
-        // again for each page with the page's values and placed again in the
-        // frame it was placed in, so its tabs and alignment place the real
-        // number, and its automatic text colour is resolved again over the
-        // page colour; body lines and cells are substituted in place.
-        // Declared: the band keeps the height reserved for its cached text,
-        // and a field in a text box set in a body line keeps its cached
-        // result (the substitution does not reach into the box).
+        // Page-dependent fields (PAGE, NUMPAGES, SECTION, SECTIONPAGES) and
+        // running heads (STYLEREF) now that the pages are known. A header or
+        // footer holding one, in a text box set in its lines or floating in
+        // it included, is laid out again for each page with the page's values
+        // and placed again in the frame it was placed in, so its tabs and
+        // alignment place the real text, and its automatic text colour is
+        // resolved again over the page colour; body lines and cells are
+        // substituted in place. A running head leaves no mark in the laid
+        // lines (its stored result is plain text), so its slot is marked at
+        // load instead. Declared: the band keeps the height reserved for its
+        // cached text, a running head's included (Word moves the body for a
+        // taller running head; measured), and a field in a text box set in a
+        // body line keeps its cached result (the substitution does not reach
+        // into the box).
         {
             let mut pages = self.pages.borrow_mut();
             let total = pages.len();
@@ -5683,8 +5698,13 @@ impl Viewer {
             for page in pages.iter() {
                 *section_pages.entry(page.section_idx).or_default() += 1;
             }
-            for page in pages.iter_mut() {
+            let heads = (!w.running_head_styles.is_empty()).then(|| {
+                wml::running_head::RunningHeads::build(&w.running_head_styles, &running_paras, &self.para_meta.borrow(), &pages)
+            });
+            let _heads = wml::running_head::publish(heads);
+            for (index, page) in pages.iter_mut().enumerate() {
                 let fields = wml::linebreak::PageFields {
+                    index,
                     page: page.number,
                     page_style: page.number_style,
                     pages: total,
@@ -5696,7 +5716,7 @@ impl Viewer {
                 for header in [true, false] {
                     let (lines, rows, floats) = page.band(header);
                     let depends = wml::hdr_ftr::band_depends_on_page(lines, rows, &floats.text_boxes);
-                    let slot = page.hdr_ftr_slot.filter(|_| depends);
+                    let slot = page.hdr_ftr_slot.filter(|&slot| depends || section.hdr_ftr.holds_running_head(header, slot));
                     let (Some(blocks), Some(frame)) = (slot.and_then(|slot| section.hdr_ftr.slot_blocks(header, slot)), page.band_frame) else {
                         continue;
                     };

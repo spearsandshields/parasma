@@ -15864,3 +15864,230 @@ fn a_float_in_a_cell_inside_a_text_box_is_drawn() {
         assert!(depth >= 0, "{what}: drawn inside the box's clip (depth {depth})");
     }
 }
+
+// ─── Running heads (STYLEREF in a header or footer, §17.16.5.59) ────────────
+//
+// Which paragraph a running head shows was measured in Word: the first
+// paragraph of the style on the page (the last with `\l`), else the last one
+// before the page, else the first one after it; the argument names the
+// style by its name, ignoring case, and `1` names heading 1.
+
+/// Normal, a "heading 1" paragraph style (id Heading1), a custom paragraph
+/// style named "Chapter Title" (id MyHead) and a character style.
+fn rh_styles() -> String {
+    format!(
+        r#"{HF_STYLES_NO_HEADER}
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="MyHead"><w:name w:val="Chapter Title"/><w:basedOn w:val="Normal"/></w:style>
+<w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/></w:rPr></w:style>"#
+    )
+}
+
+/// A complex STYLEREF field whose stored result is `cached` (already runs).
+fn styleref_runs(args: &str, cached: &str) -> String {
+    format!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> STYLEREF {args} \* MERGEFORMAT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{cached}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+    )
+}
+
+/// [`styleref_runs`] with a one-run stored result.
+fn styleref(args: &str, cached: &str) -> String {
+    styleref_runs(args, &r("", cached))
+}
+
+/// A paragraph of `style` holding `text`, starting a page when `new_page`.
+fn styled(style: &str, text: &str, new_page: bool) -> String {
+    let brk = if new_page { "<w:pageBreakBefore/>" } else { "" };
+    p(&format!(r#"<w:pStyle w:val="{style}"/>{brk}"#), &r("", text))
+}
+
+fn heading(text: &str, new_page: bool) -> String {
+    styled("Heading1", text, new_page)
+}
+
+fn plain(text: &str, new_page: bool) -> String {
+    p(if new_page { "<w:pageBreakBefore/>" } else { "" }, &r("", text))
+}
+
+/// Each page's header (`header`) or footer lines, as text.
+fn band_texts(v: &Viewer, header: bool) -> Vec<Vec<String>> {
+    v.pages.borrow().iter().map(|page| page.band(header).0.iter().map(|l| line_text(l).trim_end().to_owned()).collect()).collect()
+}
+
+/// A header STYLEREF shows the first heading on each page, even one under
+/// text of the previous heading's section, and a page with no heading shows
+/// the last one before it, never the stored result. The page draws it.
+#[test]
+fn a_running_head_shows_the_first_heading_on_its_page() {
+    let header = p("", &styleref(r#""heading 1""#, "Cached"));
+    let body = [heading("Alpha", false), plain("One", false), plain("Two", true), heading("Beta", false), plain("Three", true)].concat();
+    let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
+    assert_eq!(band_texts(&v, true), [["Alpha"], ["Beta"], ["Beta"]]);
+    use crate::engine::displaylist::DrawCmd;
+    let drawn: String = page_ops(&v, 1, None).iter().filter_map(|c| match c {
+        DrawCmd::FillText { text, .. } => Some(text.replace('\u{200c}', "")),
+        _ => None,
+    }).collect();
+    assert!(drawn.contains("Beta") && !drawn.contains("Cached"), "page 2 draws its running head: {drawn:?}");
+}
+
+/// With `\l` the head is the last heading on the page; on a page with none,
+/// the last one before it, as without the switch.
+#[test]
+fn a_running_head_with_l_shows_the_last_heading_on_its_page() {
+    let header = [p("", &styleref(r#""heading 1""#, "Cached")), p("", &styleref(r#""heading 1" \l"#, "Cached"))].concat();
+    let body = [
+        heading("A", false), heading("B", false), plain("x", false),
+        plain("y", true),
+        plain("z", true), heading("C", false), heading("D", false),
+    ].concat();
+    let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
+    assert_eq!(band_texts(&v, true), [["A", "B"], ["B", "B"], ["C", "D"]]);
+}
+
+/// A page before the first heading shows the first heading after it, even
+/// two pages on, with or without `\l`.
+#[test]
+fn a_page_before_the_first_heading_shows_the_next_one() {
+    let header = [p("", &styleref(r#""heading 1""#, "Cached")), p("", &styleref(r#""heading 1" \l"#, "Cached"))].concat();
+    let body = [plain("Front", false), plain("More", true), heading("Gamma", true), plain("End", true)].concat();
+    let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
+    assert_eq!(band_texts(&v, true), vec![vec!["Gamma", "Gamma"]; 4]);
+}
+
+/// A simple field in a footer's table cell is a running head too, and a
+/// heading in a body table cell counts.
+#[test]
+fn a_footer_cell_running_head_finds_a_heading_in_a_table() {
+    let field = r#"<w:p><w:fldSimple w:instr=" STYLEREF &quot;heading 1&quot; \* MERGEFORMAT "><w:r><w:t>Cached</w:t></w:r></w:fldSimple></w:p>"#;
+    let footer = header_cell_table(9360, field);
+    let body = [header_cell_table(9360, &heading("Cellhead", false)), heading("Bodyhead", true)].concat();
+    let v = layout(hf_docx(&rh_styles(), "<w:p/>", &footer, &body));
+    let cells: Vec<String> = v.pages.borrow().iter()
+        .map(|page| page.footer_rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines).map(line_text).collect())
+        .collect();
+    assert_eq!(cells, ["Cellhead", "Bodyhead"]);
+}
+
+/// A running head whose stored result already reads as the page's text keeps
+/// its runs and their formatting; one that changes takes the first run's.
+#[test]
+fn an_unchanged_running_head_keeps_its_runs() {
+    let cached = [r(r#"<w:sz w:val="20"/>"#, "Alp"), r(r#"<w:sz w:val="28"/>"#, "ha")].concat();
+    let header = p("", &styleref_runs(r#""heading 1""#, &cached));
+    let footer = format!(r#"<w:p><w:fldSimple w:instr=" STYLEREF &quot;heading 1&quot; ">{cached}</w:fldSimple></w:p>"#);
+    let body = [heading("Alpha", false), heading("Beta", true)].concat();
+    let v = layout(hf_docx(&rh_styles(), &header, &footer, &body));
+    let pages = v.pages.borrow();
+    for header in [true, false] {
+        let runs = |page: &PageLayout| -> Vec<(String, f64)> {
+            page.band(header).0.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items)
+                .filter(|i| !i.text.is_empty()).map(|i| (i.text.clone(), i.style.font_pt)).collect()
+        };
+        assert_eq!(runs(&pages[0]), [("Alp".to_owned(), 10.0), ("ha".to_owned(), 14.0)], "header {header}: page 1 keeps the stored runs");
+        assert_eq!(runs(&pages[1]), [("Beta".to_owned(), 10.0)], "header {header}: page 2 shows Beta in the first run's size");
+    }
+}
+
+/// The argument names a paragraph style by its name, ignoring case, or by a
+/// number for that heading level; a `\*` case word sets the head's case.
+#[test]
+fn a_running_head_names_its_style_by_name_or_heading_level() {
+    let header = [
+        p("", &styleref(r#""Heading 1""#, "Cached")),
+        p("", &styleref(r#""chapter title""#, "Cached")),
+        p("", &styleref("1", "Cached")),
+        p("", &styleref(r#""heading 1" \* Upper"#, "Cached")),
+    ].concat();
+    let body = [heading("Headtext", false), styled("MyHead", "Chaptext", false)].concat();
+    let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
+    assert_eq!(band_texts(&v, true), [["Headtext", "Chaptext", "Headtext", "HEADTEXT"]]);
+}
+
+/// What the running head does not evaluate keeps its stored result: a style
+/// named by its id, a localized name an English Word does not know, a style
+/// that is absent or has no paragraph, a character style, a field asking for
+/// a paragraph number, a locked field; and a STYLEREF in the body.
+#[test]
+fn a_running_head_that_names_no_paragraph_keeps_its_stored_result() {
+    let styles = format!(r#"{}
+<w:style w:type="paragraph" w:styleId="berschrift1"><w:name w:val="heading 2"/></w:style>
+<w:style w:type="paragraph" w:styleId="Unused"><w:name w:val="Unused"/></w:style>"#, rh_styles());
+    let locked = styleref(r#""heading 1""#, "Locked").replacen(r#"w:fldCharType="begin""#, r#"w:fldCharType="begin" w:fldLock="1""#, 1);
+    let header = [
+        p("", &styleref("MyHead", "By id")),
+        p("", &styleref(r#""Überschrift 2""#, "Localized")),
+        p("", &styleref(r#""Centered Heading""#, "Absent")),
+        p("", &styleref("Unused", "No paragraph")),
+        p("", &styleref("Strong", "Character")),
+        p("", &styleref(r#""heading 1" \n"#, "Numbered")),
+        p("", &locked),
+    ].concat();
+    let footer = r#"<w:p><w:fldSimple w:instr=" STYLEREF &quot;heading 1&quot; " w:fldLock="true"><w:r><w:t>Locked simple</w:t></w:r></w:fldSimple></w:p>"#;
+    // "Misused" names the character style as its paragraph style: still no
+    // running head.
+    let body = [
+        heading("Headtext", false), styled("MyHead", "Chaptext", false), styled("berschrift1", "Second", false),
+        styled("Strong", "Misused", false),
+        p("", &format!("{}{}", r(r#"<w:rStyle w:val="Strong"/>"#, "Bold"), styleref(r#""heading 1""#, "Body cached"))),
+    ].concat();
+    let v = layout(hf_docx(&styles, &header, footer, &body));
+    assert_eq!(band_texts(&v, true), [["By id", "Localized", "Absent", "No paragraph", "Character", "Numbered", "Locked"]]);
+    assert_eq!(band_texts(&v, false), [["Locked simple"]]);
+    assert!(body_lines(&v).iter().any(|l| line_text(l).contains("Body cached")), "a body STYLEREF keeps its stored result");
+}
+
+/// The header is laid out for each page with the page's running head, so a
+/// right tab stop puts the head's right edge on the margin whatever its
+/// length, beside the page's number.
+#[test]
+fn a_running_head_on_a_right_tab_stays_on_the_margin() {
+    let header = p(
+        r#"<w:tabs><w:tab w:val="right" w:pos="9360"/></w:tabs>"#,
+        &format!(r#"{}{}<w:r><w:tab/></w:r>{}"#, r("", "Page "), complex_field("PAGE"), styleref(r#""heading 1""#, "Cached")),
+    );
+    let body = [heading("A", false), heading("A much longer chapter title", true)].concat();
+    let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
+    assert_eq!(band_texts(&v, true), [["Page 1\tA"], ["Page 2\tA much longer chapter title"]]);
+    for page in v.pages.borrow().iter() {
+        let seg = page.header_lines[0].segments.last().expect("a segment");
+        let right = seg.x_start + seg.items.iter().map(|i| i.width).sum::<f64>();
+        assert!((right - 720.0).abs() < 0.5, "page {}: right edge {right}, margin at 720", page.page_number);
+    }
+}
+
+/// A line break in the heading breaks the running head's line, as Word keeps it.
+#[test]
+fn a_line_break_in_the_heading_breaks_the_running_head() {
+    let header = p("", &styleref(r#""heading 1""#, "Cached"));
+    let body = p(r#"<w:pStyle w:val="Heading1"/>"#, r#"<w:r><w:t>One</w:t><w:br/><w:t>Two</w:t></w:r>"#);
+    let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
+    assert_eq!(band_texts(&v, true), [["One", "Two"]]);
+}
+
+/// Declared: the band keeps the height its stored result reserved, so a
+/// running head that wraps to more lines than that does not push the body
+/// down (Word does; measured).
+#[test]
+fn a_taller_running_head_does_not_move_the_body_declared() {
+    let header = p("", &styleref(r#""heading 1""#, "Short"));
+    let body = [heading("Short", false), plain("Body one", false), heading(&filler(0, 3), true), plain("Body two", false)].concat();
+    let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
+    let pages = v.pages.borrow();
+    assert_eq!(pages[0].header_lines.len(), 1);
+    assert!(pages[1].header_lines.len() >= 2, "page 2's running head wraps: {} lines", pages[1].header_lines.len());
+    let first_baseline = |page: &PageLayout| match &page.elements[0] {
+        PageElement::Line(l) => l.baseline_y,
+        PageElement::TableRow(_) => panic!("a line first"),
+    };
+    near(first_baseline(&pages[1]), first_baseline(&pages[0]), "the body starts where the cached header left it");
+}
+
+/// A simple field's instruction is read with its quotes, which Word writes
+/// as `&quot;` in the attribute: a quoted HYPERLINK target is the URL alone.
+#[test]
+fn a_simple_field_reads_its_quoted_argument() {
+    let body = r#"<w:p><w:fldSimple w:instr=" HYPERLINK &quot;https://quoted.example/&quot; "><w:r><w:t>Quoted</w:t></w:r></w:fldSimple></w:p>"#;
+    let v = layout(hf_docx(&rh_styles(), "<w:p/>", "<w:p/>", body));
+    assert_eq!(link_of(&body_lines(&v), "Quoted").as_deref(), Some("url:https://quoted.example/"));
+}

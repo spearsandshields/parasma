@@ -10,6 +10,10 @@
 //! A band draws its list paragraphs' markers from the document's lists.
 //! Declared: each header or footer part counts its lists afresh, apart from
 //! the body's and from every other part's (`wml::story::layout_story`).
+//!
+//! A band holding a page field or a running head (STYLEREF,
+//! `wml::running_head`) is laid out again for each page once the pages are
+//! known ([`layout_page_hdr_ftr`]).
 
 use std::collections::HashMap;
 
@@ -153,6 +157,11 @@ impl SectionHdrFtr {
     pub(crate) fn watermark(&self, slot: HdrFtrSlot) -> Option<&Watermark> {
         self.watermarks[slot.index()].as_ref()
     }
+    /// Whether a slot's header or footer holds a running head (STYLEREF,
+    /// §17.16.5.59).
+    pub(crate) fn holds_running_head(&self, header: bool, slot: HdrFtrSlot) -> bool {
+        self.running_heads[slot.part_index(header)]
+    }
 }
 
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
@@ -195,7 +204,9 @@ pub(crate) fn layout_section_hdr_ftr(
 /// in those boxes' lines and cells. A box floating in a text box's table
 /// cell is not looked into: page fields do not reach it (declared at
 /// [`crate::wml::render::layout_text_box`]). The field pass lays such a band
-/// out again for each page ([`layout_page_hdr_ftr`]).
+/// out again for each page ([`layout_page_hdr_ftr`]), as it does a band whose
+/// slot holds a running head ([`SectionHdrFtr::holds_running_head`]): its
+/// stored result is plain text in the laid lines, with nothing to find here.
 pub(crate) fn band_depends_on_page(lines: &[PagedLine], rows: &[PagedTableRow], text_boxes: &[PositionedTextBox]) -> bool {
     let cell_lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
     let in_lines = lines.iter().chain(cell_lines).flat_map(|l| &l.segments).flat_map(|s| &s.items).any(|i| {
@@ -205,9 +216,10 @@ pub(crate) fn band_depends_on_page(lines: &[PagedLine], rows: &[PagedTableRow], 
 }
 
 /// One header or footer laid out for a page, its page-dependent fields
-/// (PAGE, NUMPAGES, SECTION, SECTIONPAGES) set to the page's values before
-/// its lines break, so a tab stop or alignment places the real number. The
-/// text boxes floating in it take the page's values too.
+/// (PAGE, NUMPAGES, SECTION, SECTIONPAGES) and running heads (STYLEREF) set
+/// to the page's values before its lines break, so a tab stop or alignment
+/// places the real text. The text boxes floating in it take the page's
+/// values too.
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_page_hdr_ftr(

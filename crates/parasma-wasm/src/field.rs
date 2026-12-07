@@ -152,6 +152,14 @@ pub struct CommonSwitches {
     pub date: Option<String>,
 }
 
+impl CommonSwitches {
+    /// The case a text result takes from the `\*` words (§17.16.4.3): the
+    /// last case word wins.
+    pub fn text_case(&self) -> Option<TextCase> {
+        self.general.iter().rev().find_map(|w| TextCase::word(w))
+    }
+}
+
 // ─── Parsed instruction ─────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq)]
@@ -165,6 +173,10 @@ pub enum FieldInstruction {
     CreateDate(CommonSwitches),
     SaveDate(CommonSwitches),
     PrintDate(CommonSwitches),
+    /// STYLEREF (§17.16.5.59): text of the style `style` names. `last` is
+    /// `\l`; `numbered` is any of `\n`, `\p`, `\r`, `\t`, `\w`, which ask
+    /// for the paragraph's number or position instead of its text.
+    StyleRef { style: String, last: bool, numbered: bool, sw: CommonSwitches },
     /// Any field we don't evaluate live — its cached result is rendered as-is.
     Other,
 }
@@ -180,7 +192,8 @@ impl FieldInstruction {
             | FieldInstruction::Time(s)
             | FieldInstruction::CreateDate(s)
             | FieldInstruction::SaveDate(s)
-            | FieldInstruction::PrintDate(s) => Some(s),
+            | FieldInstruction::PrintDate(s)
+            | FieldInstruction::StyleRef { sw: s, .. } => Some(s),
             FieldInstruction::Other => None,
         }
     }
@@ -242,19 +255,18 @@ pub fn parse(input: &str) -> FieldInstruction {
         _ => return FieldInstruction::Other,
     };
 
-    // Extract \* \# \@ switches; ignore field-specific tokens.
+    // The \* \# \@ switches with their values; the field-specific switches
+    // and the arguments, in order.
     let mut sw = CommonSwitches::default();
+    let mut flags: Vec<char> = Vec::new();
+    let mut args: Vec<&str> = Vec::new();
     while let Some(tok) = iter.next() {
-        if let Token::Switch(c) = tok {
-            match c {
-                '*' => sw.general.extend(next_value(&mut iter)),
-                '#' => sw.numeric = next_value(&mut iter),
-                '@' => sw.date = next_value(&mut iter),
-                _ => {
-                    // field-specific switch may take a value; skip a following value token
-                    let _ = iter.peek();
-                }
-            }
+        match tok {
+            Token::Switch('*') => sw.general.extend(next_value(&mut iter)),
+            Token::Switch('#') => sw.numeric = next_value(&mut iter),
+            Token::Switch('@') => sw.date = next_value(&mut iter),
+            Token::Switch(c) => flags.push(*c),
+            Token::Word(w) | Token::Quoted(w) => args.push(w),
         }
     }
 
@@ -268,8 +280,30 @@ pub fn parse(input: &str) -> FieldInstruction {
         "CREATEDATE" => FieldInstruction::CreateDate(sw),
         "SAVEDATE" => FieldInstruction::SaveDate(sw),
         "PRINTDATE" => FieldInstruction::PrintDate(sw),
+        "STYLEREF" => match args.first() {
+            Some(style) => FieldInstruction::StyleRef {
+                style: (*style).to_owned(),
+                last: flags.contains(&'l'),
+                numbered: flags.iter().any(|c| matches!(c, 'n' | 'p' | 'r' | 't' | 'w')),
+                sw,
+            },
+            None => FieldInstruction::Other,
+        },
         _ => FieldInstruction::Other,
     }
+}
+
+/// A simple field's instruction (`w:instr`, §17.16.19). The parser hands
+/// attribute values through with their entities undecoded, and Word writes
+/// a quoted argument's quotes as `&quot;`.
+pub fn simple_instr(fld: &ooxml_wml::types::CTSimpleField) -> String {
+    crate::engine::vml::decode_char_refs(&fld.instr)
+}
+
+/// Whether a field's `w:fldLock` (§17.16.18, §17.16.19) is on: its stored
+/// result must stay as it is.
+pub fn locked(fld_lock: Option<&str>) -> bool {
+    fld_lock.is_some_and(crate::on_off)
 }
 
 /// Where a field links to.
@@ -376,7 +410,7 @@ impl TextCase {
         })
     }
 
-    fn apply(self, value: &str) -> String {
+    pub fn apply(self, value: &str) -> String {
         let cap = |w: &str, rest_lower: bool| {
             let mut c = w.chars();
             match c.next() {
@@ -726,7 +760,8 @@ pub struct DocDates {
 /// SAVEDATE/PRINTDATE) to its formatted string, applying the `\@` picture and
 /// `\*` general switch. Returns None when the field isn't a date field or the
 /// required date is unavailable — caller then falls back to the cached result.
-/// PAGE/NUMPAGES/SECTION are NOT handled here (they need layout context).
+/// The page fields (PAGE, NUMPAGES, SECTION, SECTIONPAGES) and running heads
+/// (STYLEREF) are NOT handled here: they need the page.
 pub fn resolve_doc_field(instr: &str, dates: &DocDates) -> Option<String> {
     let parsed = parse(instr);
     let (dt, default_pic) = match &parsed {
@@ -740,8 +775,7 @@ pub fn resolve_doc_field(instr: &str, dates: &DocDates) -> Option<String> {
     let sw = parsed.switches()?;
     let pic = sw.date.as_deref().unwrap_or(default_pic);
     let out = format_datetime(&dt, pic);
-    // A date takes the `\*` case words; the last one wins.
-    Some(match sw.general.iter().rev().find_map(|w| TextCase::word(w)) {
+    Some(match sw.text_case() {
         Some(case) => case.apply(&out),
         None => out,
     })
@@ -779,6 +813,22 @@ mod tests {
         assert!(matches!(parse(" DATE "), FieldInstruction::Date(_)));
         assert!(matches!(parse(" SAVEDATE "), FieldInstruction::SaveDate(_)));
         assert!(matches!(parse(" FOOBAR x "), FieldInstruction::Other));
+    }
+
+    #[test]
+    fn parse_reads_a_styleref() {
+        let styleref = |style: &str, last: bool, numbered: bool, general: &[&str]| FieldInstruction::StyleRef {
+            style: style.into(),
+            last,
+            numbered,
+            sw: CommonSwitches { general: general.iter().map(|w| w.to_string()).collect(), ..Default::default() },
+        };
+        assert_eq!(parse(r#" STYLEREF  "heading 1"  \* MERGEFORMAT "#), styleref("heading 1", false, false, &["MERGEFORMAT"]));
+        assert_eq!(parse(r#" styleref Untertitel \l "#), styleref("Untertitel", true, false, &[]));
+        assert_eq!(parse(r#" STYLEREF \l 1 \* Upper "#), styleref("1", true, false, &["Upper"]));
+        assert_eq!(parse(r#" STYLEREF "heading 1" \n \t "#), styleref("heading 1", false, true, &[]));
+        assert_eq!(parse(r#" STYLEREF \* MERGEFORMAT "#), FieldInstruction::Other, "no style named");
+        assert_eq!(parse(r#" STYLEREF "Chapter" \* Upper "#).switches().and_then(CommonSwitches::text_case), Some(TextCase::Upper));
     }
 
     #[test]

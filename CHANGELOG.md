@@ -190,6 +190,17 @@ are held stable regardless.
   place in the box's text. The box also took the picture for its own and
   drew a second copy stretched over the whole box, in the body and, now that
   they are drawn, in headers and footers, where it covered letterheads.
+- Documents: a running head (a STYLEREF field in a header or footer, such
+  as the chapter title above each page) shows the heading of its own page,
+  as Word does: the first paragraph of that style on the page, the last one
+  with `\l`, else the last one before the page, else the first one after it.
+  It showed the text saved with the document on every page. The style is
+  named by its name, ignoring case, or by a heading level number. A locked
+  field keeps its saved text, as do references to a character style, a
+  paragraph number, or a style no paragraph uses. A running head that takes
+  more lines than its saved text does not push the body down yet. A simple
+  field's quoted argument (a quoted link address, date format or style name)
+  is now read without its quotes.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a

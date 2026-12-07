@@ -194,10 +194,16 @@ pub(crate) fn all_paragraphs(blocks: &[ooxml_wml::types::BlockContent]) -> Vec<&
 
 /// Every run of `paragraph`, at any depth, in document order.
 pub(crate) fn paragraph_runs(paragraph: &Paragraph) -> Vec<&Run> {
+    runs_in(&paragraph.paragraph_content, Context::default()).into_iter().map(|(r, _)| r).collect()
+}
+
+/// Every run of `content`, at any depth, in document order, with the context
+/// it sits in.
+pub(crate) fn runs_in<'a>(content: &'a [ParagraphContent], ctx: Context<'a>) -> Vec<(&'a Run, Context<'a>)> {
     let mut runs = Vec::new();
-    walk(&paragraph.paragraph_content, Context::default(), &mut |v, _| {
+    walk(content, ctx, &mut |v, c| {
         if let Visit::Run(r) = v {
-            runs.push(r);
+            runs.push((r, c));
         }
     });
     runs

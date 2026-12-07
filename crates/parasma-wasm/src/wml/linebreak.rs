@@ -246,10 +246,12 @@ pub(crate) fn collect_items(
     // Complex-field state machine (§17.16.18). Complex fields span multiple
     // runs: fldChar(begin) → instrText… → fldChar(separate) → result runs →
     // fldChar(end). A stack handles nested fields. Marker and instruction runs
-    // never render; the first result run of a recognized live field (PAGE/
-    // NUMPAGES) is tagged with its FieldCode for render-time substitution, and
-    // further result runs of that field are suppressed. Unrecognized fields
-    // pass their cached result text through unchanged.
+    // never render; the first result run of a page field (PAGE, NUMPAGES,
+    // SECTION, SECTIONPAGES) is tagged with its FieldCode for render-time
+    // substitution, and further result runs of that field are suppressed. A
+    // running head (STYLEREF) is settled at its end mark
+    // (`show_running_head`). Unrecognized fields pass their cached result
+    // text through unchanged.
     // Bookmark names declared in this paragraph (internal-link anchor targets).
     // Anchored at paragraph-first-line granularity (see Item::bookmark).
     let mut para_bookmarks: Vec<String> = Vec::new();
@@ -262,8 +264,10 @@ pub(crate) fn collect_items(
     let snapshot = |open: &CommentIds| -> CommentIds { open.clone() };
     let mut field_stack: Vec<FieldFrame> = Vec::new();
     // The simple field whose document-field value has been emitted, so its
-    // further runs are dropped.
+    // further runs are dropped, unless it is a running head whose stored
+    // result is kept.
     let mut simple_field_done: Option<*const ooxml_wml::types::CTSimpleField> = None;
+    let mut simple_field_kept = false;
 
     // ── OMML math interleave (§22.1) ──────────────────────────────────────────
     // Math atoms live in `paragraph.extra_children` as PositionedNodes keyed by
@@ -383,23 +387,41 @@ pub(crate) fn collect_items(
                 };
                 // Simple field (§17.16.19): a page-dependent field keeps its
                 // first run, tagged; a document field's value replaces the
-                // first run's text; either way the rest are dropped.
+                // first run's text; either way the rest are dropped. A
+                // running head keeps all its runs when they already read as
+                // its text, as `show_running_head` does.
                 if let Some(fld) = ctx.simple_field {
+                    let instr = field::simple_instr(fld);
                     let entry = RunEntry {
-                        link: field::link_target(&fld.instr).map(link_string).or(entry.link),
+                        link: field::link_target(&instr).map(link_string).or(entry.link),
                         ..entry
                     };
-                    let field = resolve_field_code(&fld.instr);
+                    let field = resolve_field_code(&instr);
                     if let Some(code) = field {
                         if simple_field_done != Some(fld as *const _) {
                             simple_field_done = Some(fld as *const _);
                             let text_override = page_field_text(code);
                             runs_to_process.push(Pending::Run(RunEntry { field, text_override, ..entry }));
                         }
-                    } else if let Some(v) = field::resolve_doc_field(&fld.instr, &doc_dates) {
+                    } else if let Some(v) = field::resolve_doc_field(&instr, &doc_dates) {
                         if simple_field_done != Some(fld as *const _) {
                             simple_field_done = Some(fld as *const _);
                             runs_to_process.push(Pending::Run(RunEntry { text_override: Some(v), ..entry }));
+                        }
+                    } else if let Some(text) =
+                        running_head_text(&instr, style_ctx).filter(|_| !field::locked(fld.fld_lock.as_deref()))
+                    {
+                        if simple_field_done != Some(fld as *const _) {
+                            simple_field_done = Some(fld as *const _);
+                            let stored: String = content_walk::runs_in(&fld.paragraph_content, ctx)
+                                .into_iter()
+                                .map(|(run, c)| stored_text(run, matches!(c.revision, Some((Revision::Deleted, _))), font_cache))
+                                .collect();
+                            simple_field_kept = stored == text;
+                            let text_override = (!simple_field_kept).then_some(text);
+                            runs_to_process.push(Pending::Run(RunEntry { text_override, ..entry }));
+                        } else if simple_field_kept {
+                            runs_to_process.push(Pending::Run(entry));
                         }
                     } else {
                         runs_to_process.push(Pending::Run(entry));
@@ -417,23 +439,33 @@ pub(crate) fn collect_items(
                     for rc in &r.run_content {
                         match rc {
                             RunContent::FldChar(fc) => match fc.fld_char_type {
-                                STFldCharType::Begin => field_stack.push(FieldFrame::default()),
+                                STFldCharType::Begin => field_stack.push(FieldFrame {
+                                    locked: field::locked(fc.fld_lock.as_deref()),
+                                    ..FieldFrame::default()
+                                }),
                                 STFldCharType::Separate => {
                                     if let Some(frame) = field_stack.last_mut() {
-                                        frame.resolve(&doc_dates);
+                                        frame.resolve(&doc_dates, style_ctx);
                                         frame.in_result = true;
+                                        frame.result_start = runs_to_process.len();
                                     }
                                 }
                                 STFldCharType::End => {
                                     let Some(mut frame) = field_stack.pop() else { continue };
                                     if !frame.in_result {
-                                        frame.resolve(&doc_dates);
+                                        frame.resolve(&doc_dates, style_ctx);
+                                        frame.result_start = runs_to_process.len();
                                     }
                                     // A live or document field with no stored
                                     // result still shows its value, in the
                                     // end mark's formatting.
                                     let visible = field_stack.iter().all(|f| f.in_result);
-                                    if visible && !frame.emitted {
+                                    if let Some(text) = frame.running_head.take() {
+                                        if visible {
+                                            let mark = RunEntry { link: frame.link.clone().or(entry.link.clone()), ..entry.clone() };
+                                            show_running_head(&mut runs_to_process, frame.result_start, text, mark, font_cache);
+                                        }
+                                    } else if visible && !frame.emitted {
                                         if let Some(text_override) = frame.value() {
                                             runs_to_process.push(Pending::Run(RunEntry {
                                                 field: frame.code, text_override: Some(text_override),
@@ -2075,10 +2107,12 @@ impl TextBoxContent {
     }
 }
 
-/// A field whose result depends on where the page falls (§17.16.5), with
-/// its `\*` number format. Its item is laid out with the page's value when
-/// one is known (`with_page_fields`), else with the cached result, which
-/// `substitute_page_text` replaces once the page count is known.
+/// A page field: a number that depends on where the page falls (§17.16.5),
+/// with its `\*` number format. Its item is laid out with the page's value
+/// when one is known (`with_page_fields`), else with the cached result, which
+/// `substitute_page_text` replaces once the page count is known. A running
+/// head (STYLEREF) depends on the page too, but is no code: it is settled
+/// while its header or footer is laid out for the page (`show_running_head`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum FieldCode {
     /// PAGE: the page's number, in its section's format unless the field
@@ -2095,6 +2129,9 @@ pub(crate) enum FieldCode {
 /// The values a page gives its page-dependent fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PageFields {
+    /// The page's place in the document, 0-based, which a running head
+    /// (STYLEREF, §17.16.5.59) reads its text by.
+    pub(crate) index: usize,
     /// The displayed page number and its section's format (§17.6.12).
     pub(crate) page: i64,
     pub(crate) page_style: crate::engine::counter::CounterStyle,
@@ -2132,6 +2169,46 @@ pub(crate) fn with_page_fields<T>(fields: PageFields, f: impl FnOnce() -> T) -> 
 /// The text of a page-dependent field under `with_page_fields`.
 fn page_field_text(code: FieldCode) -> Option<String> {
     PAGE_FIELDS.with(|c| c.get()).map(|fields| fields.text(code))
+}
+
+/// The text the field `instr` shows as a running head (STYLEREF,
+/// §17.16.5.59) on the page laid out under `with_page_fields`, if it is one.
+fn running_head_text(instr: &str, ctx: &StyleContext) -> Option<String> {
+    let page = PAGE_FIELDS.with(|c| c.get())?.index;
+    crate::wml::running_head::field_text(instr, ctx, page)
+}
+
+/// The text a run of a field's stored result reads as: its own text, before
+/// caps and symbol fonts are applied.
+fn stored_text(run: &ooxml_wml::types::Run, deleted: bool, font_cache: &FontCache) -> String {
+    RunText::of(run, deleted, None, false, font_cache).text
+}
+
+/// Settle a running head at its field's end mark: the stored result, the
+/// entries of `queue` from `start`, stays as it is when it already reads as
+/// `text`, so its runs keep their own formatting; else `text` takes the
+/// place of the result in its first run's formatting, or in the end mark's
+/// (`mark`) when there is no result. Not measured in Word: how a changed
+/// result is formatted under `\* MERGEFORMAT`.
+fn show_running_head<'a>(queue: &mut Vec<Pending<'a>>, start: usize, text: String, mark: RunEntry<'a>, font_cache: &FontCache) {
+    let stored: String = queue[start..]
+        .iter()
+        .map(|p| match p {
+            Pending::Run(e) => e.text_override.clone().unwrap_or_else(|| {
+                stored_text(e.run, matches!(e.track_change, Some(TrackChange::Deleted(_))), font_cache)
+            }),
+            Pending::Math(_) => "\u{FFFC}".to_owned(),
+        })
+        .collect();
+    if stored == text {
+        return;
+    }
+    let first = queue[start..].iter().find_map(|p| match p {
+        Pending::Run(e) => Some(e.clone()),
+        Pending::Math(_) => None,
+    });
+    queue.truncate(start);
+    queue.push(Pending::Run(RunEntry { field: None, text_override: Some(text), ..first.unwrap_or(mark) }));
 }
 
 /// A run's tracked-change state (§17.13.5). `author` drives the redline color.
@@ -2246,15 +2323,27 @@ struct FieldFrame {
     link: Option<String>,
     /// True once the live value has been emitted for one result run.
     emitted: bool,
+    /// `w:fldLock` on the begin mark (§17.16.18): the stored result stays.
+    /// Read for a running head, where Word was measured to keep it; a lock
+    /// on a page or document field is not read (not measured).
+    locked: bool,
+    /// The running head the field shows on this page (STYLEREF,
+    /// §17.16.5.59), when it is one and the page is known.
+    running_head: Option<String>,
+    /// Where the field's stored result begins in the emit queue.
+    result_start: usize,
 }
 
 impl FieldFrame {
     /// Read the finished instruction: its page-dependent code, else its
-    /// document value, and its link.
-    fn resolve(&mut self, dates: &field::DocDates) {
+    /// document value, its running head unless locked, and its link.
+    fn resolve(&mut self, dates: &field::DocDates, ctx: &StyleContext) {
         self.code = resolve_field_code(&self.instr);
         if self.code.is_none() {
             self.static_value = field::resolve_doc_field(&self.instr, dates);
+        }
+        if !self.locked {
+            self.running_head = running_head_text(&self.instr, ctx);
         }
         self.link = field::link_target(&self.instr).map(link_string);
     }

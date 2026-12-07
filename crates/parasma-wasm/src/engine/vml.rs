@@ -32,8 +32,7 @@ pub(crate) fn decode_xml_entities(s: &str) -> String {
 /// references (`&#8226;` / `&#x2022;`). A malformed/unknown reference emits
 /// the `&` and rescans from the next char (`a&unknown;b` stays verbatim).
 /// Used where the fork hands attribute text through raw and the value may
-/// carry char refs (PML bullet chars).
-#[cfg_attr(not(any(feature = "pml", test)), allow(dead_code))]
+/// carry char refs (PML bullet chars, a WML simple field's instruction).
 pub(crate) fn decode_char_refs(s: &str) -> String {
     decode(s, true, false)
 }

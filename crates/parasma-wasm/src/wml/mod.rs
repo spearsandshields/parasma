@@ -32,6 +32,7 @@ pub(crate) mod numbering;
 pub(crate) mod page;
 pub(crate) mod paragraph;
 pub(crate) mod render;
+pub(crate) mod running_head;
 pub(crate) mod section;
 pub(crate) mod select;
 pub(crate) mod story;

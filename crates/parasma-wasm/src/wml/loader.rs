@@ -38,6 +38,11 @@ pub(crate) struct SectionHdrFtr {
     /// The watermark each header slot's part holds (default, first, even),
     /// resolved once the slots are inherited and the parts' images loaded.
     pub(crate) watermarks: [Option<Watermark>; 3],
+    /// Whether each slot, in `slot_parts` order, holds a running head
+    /// (STYLEREF, §17.16.5.59), which the field pass lays out again for
+    /// each page. Marked once the slots are inherited
+    /// (`wml::running_head::mark_sections`).
+    pub(crate) running_heads: [bool; 6],
     pub(crate) title_pg: bool,
     pub(crate) even_odd: bool,
 }
@@ -51,6 +56,7 @@ impl SectionHdrFtr {
             part_paths: Vec::new(),
             slot_parts: Default::default(),
             watermarks: Default::default(),
+            running_heads: [false; 6],
             title_pg, even_odd,
         }
     }
