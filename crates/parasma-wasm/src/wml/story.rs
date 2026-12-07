@@ -23,6 +23,7 @@ use crate::wml::page::{BlockCache, PagedLine, PagedTableRow, PARA_SENTINEL};
 use crate::wml::paragraph::{
     gap_prev, join_border_boxes, layout_paragraph, paragraph_gap, ParagraphLayout,
 };
+use crate::wml::render::lay_out_inline_text_boxes;
 use crate::wml::table::layout_table;
 
 /// A story laid out at its band's width: its blocks in document order, and
@@ -33,8 +34,9 @@ pub(crate) struct StoryCache {
 }
 
 /// Lay out a story's `blocks` at the band's `width`. Block-level content
-/// controls are unwrapped, and identically bordered paragraphs share one box
-/// (§17.3.1.24). A list paragraph draws its marker from the document's
+/// controls are unwrapped, identically bordered paragraphs share one box
+/// (§17.3.1.24), and the text boxes set in its lines are laid out in their
+/// frames. A list paragraph draws its marker from the document's
 /// lists (`numbering`), as in the body: the document's numbering definitions
 /// apply to the contents of each story (§17.2).
 ///
@@ -62,7 +64,7 @@ pub(crate) fn layout_story(
         match block {
             FlatBlock::Para(p) => {
                 let marker = resolve_numbering_marker(p, numbering, &mut list_counters, style_ctx);
-                let cache = layout_paragraph(
+                let mut cache = layout_paragraph(
                     font_cache,
                     p,
                     width,
@@ -76,6 +78,15 @@ pub(crate) fn layout_story(
                     None,
                     false,
                     None,
+                )?;
+                lay_out_inline_text_boxes(
+                    &mut cache.lines,
+                    font_cache,
+                    style_ctx,
+                    default_ppr,
+                    default_tab_stop_px,
+                    theme_fonts,
+                    numbering,
                 )?;
                 out_blocks.push(BlockCache::Paragraph(cache));
             }

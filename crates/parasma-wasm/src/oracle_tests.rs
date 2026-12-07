@@ -12016,6 +12016,115 @@ fn a_header_spans_the_text_width_in_a_two_column_section() {
     assert!(right <= 720.5, "and stays within the text width (right edge {right})");
 }
 
+// ── Inline text boxes in every story (txbxContent, §20.4.2.38) ─────────────
+// A text box set in a line draws its content wherever the line is: a header,
+// a footer, a note, a table cell, another text box. Only body paragraphs laid
+// a box's content out before, so a box anywhere else drew as an empty frame.
+
+/// A run holding a VML text box 144 pt by 36 pt set in the line, whose
+/// content is `content` (paragraphs).
+fn inline_vml_box(content: &str) -> String {
+    format!(r#"<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="width:144pt;height:36pt"><v:textbox><w:txbxContent>{content}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>"#)
+}
+
+/// The text of the lines of every text box set in `lines`, one string per box.
+fn inline_box_texts(lines: &[PagedLine]) -> Vec<String> {
+    lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items).filter_map(|i| i.text_box.as_ref())
+        .map(|tb| tb.lines.iter().map(line_text).collect::<String>())
+        .collect()
+}
+
+/// Each text drawn on page `idx` with its baseline y.
+fn drawn_texts(v: &Viewer, idx: u32) -> Vec<(String, f64)> {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let rec = RecordingPainter::new();
+    v.paint_wml_page(idx, &rec, None).expect("paint");
+    rec.take().into_iter().filter_map(|c| match c {
+        DrawCmd::FillText { text, y, .. } => Some((text.replace('\u{200c}', ""), y)),
+        _ => None,
+    }).collect()
+}
+
+/// A text box set in a header line draws its text, in the header band.
+#[test]
+fn an_inline_text_box_in_a_header_draws_its_text() {
+    let header = p("", &inline_vml_box(&p("", &r("", "Boxed"))));
+    let v = layout(hf_docx(HF_STYLES_NO_HEADER, &header, "<w:p/>", &p("", &r("", "body"))));
+    assert_eq!(inline_box_texts(&v.pages.borrow()[0].header_lines), ["Boxed"]);
+    let drawn = drawn_texts(&v, 0);
+    let y = drawn.iter().find(|(t, _)| t == "Boxed").map(|&(_, y)| y)
+        .unwrap_or_else(|| panic!("the box's text is not drawn: {drawn:?}"));
+    // The header starts 48 px down (w:header 720) and the box is 48 px tall.
+    assert!(y > 48.0 && y < 96.0, "drawn at y {y}, inside the box in the header band");
+}
+
+/// A text box in a footer holding only a PAGE field shows each page's number:
+/// the footer is laid out again for each page because the field sits in its
+/// text box, and the box's content takes the page's value.
+#[test]
+fn an_inline_text_box_in_a_footer_takes_the_page_number() {
+    let page_field = concat!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+    );
+    let footer = p("", &inline_vml_box(&p("", page_field)));
+    let body = format!("{}{}", p("", &r("", "one")), p("<w:pageBreakBefore/>", &r("", "two")));
+    let v = layout(hf_docx(HF_STYLES_NO_HEADER, "<w:p/>", &footer, &body));
+    let pages = v.pages.borrow();
+    assert_eq!(pages.len(), 2);
+    for (i, page) in pages.iter().enumerate() {
+        assert_eq!(inline_box_texts(&page.footer_lines), [(i + 1).to_string()], "page {i}");
+    }
+}
+
+/// A text box in a table cell draws its text, in the body and in a header.
+#[test]
+fn an_inline_text_box_in_a_table_cell_draws_its_text() {
+    let cell_table = |text: &str| tbl(&format!("<w:tr>{}</w:tr>", tc(&p("", &inline_vml_box(&p("", &r("", text)))))));
+    let header = format!("{}<w:p/>", cell_table("Headcell"));
+    let body = format!("{}<w:p/>", cell_table("Bodycell"));
+    let v = layout(hf_docx(HF_STYLES_NO_HEADER, &header, "<w:p/>", &body));
+    let pages = v.pages.borrow();
+    let body_row = pages[0].elements.iter().find_map(|e| match e {
+        PageElement::TableRow(row) => Some(row),
+        PageElement::Line(_) => None,
+    }).expect("the body table's row");
+    assert_eq!(inline_box_texts(&body_row.cells[0].lines), ["Bodycell"]);
+    assert_eq!(inline_box_texts(&pages[0].header_rows[0].cells[0].lines), ["Headcell"]);
+    drop(pages);
+    let drawn = drawn_texts(&v, 0);
+    for text in ["Bodycell", "Headcell"] {
+        assert!(drawn.iter().any(|(t, _)| t == text), "{text} is drawn: {drawn:?}");
+    }
+}
+
+/// A text box in a footnote draws its text when the page paints its notes.
+#[test]
+fn an_inline_text_box_in_a_footnote_draws_its_text() {
+    let footnotes = format!(r#"<w:footnote w:id="1">{}</w:footnote>"#, p("", &inline_vml_box(&p("", &r("", "Noteboxed")))));
+    let body = format!("<w:p>{}{}</w:p>", r("", "body"), note_ref("footnote", 1, false));
+    let v = layout(story_lists_docx("<w:p/>", "<w:p/>", &footnotes, "", &body));
+    let drawn = drawn_texts(&v, 0);
+    assert!(drawn.iter().any(|(t, _)| t == "Noteboxed"), "the footnote's box text is drawn: {drawn:?}");
+}
+
+/// A text box inside a text box draws its text; one nested a level deeper
+/// still draws its frame but not its content (declared: the depth limit
+/// that keeps a box-in-box chain from recursing without bound).
+#[test]
+fn a_text_box_draws_one_nested_box_and_no_deeper() {
+    let innermost = inline_vml_box(&p("", &r("", "Third")));
+    let middle = inline_vml_box(&format!("{}{}", p("", &r("", "Second")), p("", &innermost)));
+    let outer = inline_vml_box(&format!("{}{}", p("", &r("", "First")), p("", &middle)));
+    let v = layout(hf_docx(HF_STYLES_NO_HEADER, "<w:p/>", "<w:p/>", &p("", &outer)));
+    let lines = body_lines(&v);
+    let first = lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items).find_map(|i| i.text_box.as_ref()).expect("the outer box");
+    assert_eq!(inline_box_texts(&lines), ["First"]);
+    let second = first.lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items).find_map(|i| i.text_box.as_ref()).expect("the middle box");
+    assert_eq!(inline_box_texts(&first.lines), ["Second"]);
+    assert_eq!(inline_box_texts(&second.lines), [""], "the third level keeps its frame and draws no content");
+}
+
 // ── Page numbering: section restarts and formats, page fields ───────────────
 
 /// A complex field with a one-character cached result.

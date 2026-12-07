@@ -159,6 +159,11 @@ are held stable regardless.
   added before a section that starts on an odd or even page, and a page added
   to hold an object placed past the last page, show no header and so no
   watermark. A picture watermark is read from its own header.
+- Documents: a text box set in the text of a header, footer, footnote,
+  endnote or table cell, or inside another text box, shows its text. It was
+  drawn as an empty frame everywhere but in a body paragraph. A page number
+  in a footer text box shows each page's own number. A text box nested more
+  than one box deep still draws as an empty frame.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a

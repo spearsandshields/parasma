@@ -10,7 +10,9 @@
 //! is not a clean free-fn lift. `substitute_page_text` rewrites a `PagedLine`'s
 //! page-dependent fields and note marks once the pages are known (the layout's
 //! post-loop pass). `layout_text_box` is a layout helper (it places a text
-//! box's story) that pairs with `render_text_box`, so it lives here too.
+//! box's story) that pairs with `render_text_box`, so it lives here too, with
+//! `lay_out_inline_text_boxes`, which every host of a paragraph's layout calls
+//! to fill the text boxes set in its lines.
 
 use std::collections::HashMap;
 
@@ -28,7 +30,7 @@ use crate::engine::transform::Xywh;
 use crate::engine::paint::{Painter, Underline, VertAlign};
 use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{is_layout_control, TextBoxAnchor, TextBoxFrame};
-use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL};
+use crate::wml::linebreak::{measure_item_text, Item, LayoutLine, PageFields, CHAR_START_SENTINEL};
 use crate::wml::numbering::NumberingLevelDef;
 use crate::wml::page::{PagedLine, PagedTableRow, PositionedTextBox};
 use crate::wml::paragraph::TabLeader;
@@ -210,6 +212,49 @@ pub(crate) fn paint_picture(
     draw_picture(p, key, frame, style)
 }
 
+/// How deeply text boxes nest and still have their content laid out: a box,
+/// and a box inside it. A box's content is a story, and a story's paragraphs
+/// and cells lay out the boxes set in their lines, so without a limit a chain
+/// of boxes inside boxes would recurse as deep as the document nests them.
+///
+/// Declared: a box nested deeper than this draws its frame but not its
+/// content. The spec sets no limit (§20.4.2.38), and Word has not been
+/// measured on boxes nested this deep.
+const TEXT_BOX_DEPTH_LIMIT: usize = 2;
+
+thread_local! {
+    /// How many text boxes the layout is inside of right now
+    /// (`layout_text_box` counts itself in and out).
+    static TEXT_BOX_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Lay out the content of each text box set in `lines` (§20.4.2.38), in
+/// its frame. Every host of a paragraph's layout calls it on the lines it
+/// gets back (the body, a story, a table cell), so a box draws its text
+/// wherever its line is: in a header, a footer, a note, a cell or another
+/// box. A box's frame size is fixed when its item is made, so filling it
+/// moves nothing around it.
+pub(crate) fn lay_out_inline_text_boxes(
+    lines: &mut [LayoutLine],
+    font_cache: &FontCache,
+    style_ctx: &StyleContext,
+    default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
+    default_tab_stop_px: f64,
+    theme_fonts: &ThemeFonts,
+    numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
+) -> Result<(), JsValue> {
+    for item in lines.iter_mut().flat_map(|l| l.items.iter_mut()) {
+        let Some(tb) = item.text_box.as_mut() else { continue };
+        if let Some(raw) = tb.raw.take() {
+            (tb.lines, tb.rows) = layout_text_box(
+                &raw, tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx,
+                default_ppr, default_tab_stop_px, theme_fonts, numbering_levels,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 #[allow(clippy::too_many_arguments)]
 /// Lay out a text box's story (§20.4.2.38) inside its frame, as a header lays
@@ -228,6 +273,7 @@ pub(crate) fn paint_picture(
 /// - Vertical text (`bodyPr vert`, VML `layout-flow`) is laid out across.
 /// - A picture or text box floating in a table cell of the box is not drawn,
 ///   as in a header's table.
+/// - A box nested in boxes past [`TEXT_BOX_DEPTH_LIMIT`] is left empty.
 pub(crate) fn layout_text_box(
     raw: &CTTxbxContent,
     width_px: f64,
@@ -240,12 +286,20 @@ pub(crate) fn layout_text_box(
     theme_fonts: &ThemeFonts,
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<(Vec<PagedLine>, Vec<PagedTableRow>), JsValue> {
+    let depth = TEXT_BOX_DEPTH.with(|d| d.get());
+    if depth >= TEXT_BOX_DEPTH_LIMIT {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let ins = frame.insets;
     let inner_width = (width_px - ins.left - ins.right).max(10.0);
+    TEXT_BOX_DEPTH.with(|d| d.set(depth + 1));
     let story = layout_story(
         &raw.block_content, font_cache, inner_width, style_ctx, default_ppr,
         default_tab_stop_px, theme_fonts, numbering_levels,
-    )?;
+    );
+    // Counted out before an error returns, so a failed box leaves no depth behind.
+    TEXT_BOX_DEPTH.with(|d| d.set(depth));
+    let story = story?;
     let (mut lines, mut rows) = position_story(&story, 0.0, width_px, ins.left, ins.right);
     let room = height_px - ins.top - ins.bottom;
     let shift = ins.top + match frame.anchor {

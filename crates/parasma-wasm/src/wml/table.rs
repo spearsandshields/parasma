@@ -1148,7 +1148,8 @@ pub(crate) fn layout_table(
                             if let Some(cap) = capture.as_deref_mut() {
                                 cap.location = cell_para_location(cap.nested, cap_sec, cap_block, row_idx, cell_idx);
                             }
-                            let cache = layout_paragraph(font_cache, p, cell_content_width, marker.as_ref(), style_ctx, default_ppr, default_tab_stop_px, theme_fonts, &style_rprs, &style_pprs, None, is_exact_row, capture.as_deref_mut())?;
+                            let mut cache = layout_paragraph(font_cache, p, cell_content_width, marker.as_ref(), style_ctx, default_ppr, default_tab_stop_px, theme_fonts, &style_rprs, &style_pprs, None, is_exact_row, capture.as_deref_mut())?;
+                            crate::wml::render::lay_out_inline_text_boxes(&mut cache.lines, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)?;
                             cell_blocks.push(CellBlock::Paragraph(cache));
                         }
                         FlatBlock::Table(nested) => {

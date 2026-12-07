@@ -157,7 +157,7 @@ pub(crate) use wml::paragraph::{
     collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts,
     ParagraphCache, ResolvedTabStops, TabAlignment, TabLeader,
 };
-use wml::render::{layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
+use wml::render::{lay_out_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{PageGeometry, SectionBreakType};
 use wml::table::{flatten_cell_lines, layout_table, CellLineProto, CellVAlign};
 use wml::watermark::{find_watermark_in_blocks, Watermark};
@@ -3125,13 +3125,17 @@ impl Viewer {
                             location: crate::wml::select::ParaLocation::Body { sec: sec_idx, block: block_idx },
                             nested: false,
                         };
-                        let cache = layout_paragraph(
+                        let mut cache = layout_paragraph(
                             &self.font_cache, p, content_width, marker.as_ref(),
                             &w.style_ctx, w.default_ppr.as_ref(),
                             w.default_tab_stop_px, &w.theme_fonts, &[], &[],
                             if w.grid_enabled { geo.grid_pitch_px } else { None },
                             false,
                             Some(&mut cap),
+                        )?;
+                        lay_out_inline_text_boxes(
+                            &mut cache.lines, &self.font_cache, &w.style_ctx, w.default_ppr.as_ref(),
+                            w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels,
                         )?;
                         block_caches.push(BlockCache::Paragraph(cache));
                     }
@@ -3156,27 +3160,6 @@ impl Viewer {
                 BlockCache::Paragraph(c) => Some(&mut c.layout),
                 BlockCache::Table(_) => None,
             }).collect());
-
-            // Phase 2: lay out text box content inside items
-            for block in &mut block_caches {
-                if let BlockCache::Paragraph(ref mut cache) = block {
-                    for line in &mut cache.lines {
-                        for item in &mut line.items {
-                            if let Some(ref mut tb) = item.text_box {
-                                if let Some(raw) = tb.raw.take() {
-                                    (tb.lines, tb.rows) = layout_text_box(
-                                        &raw, tb.width_px, tb.height_px, &tb.frame,
-                                        &self.font_cache, &w.style_ctx,
-                                        w.default_ppr.as_ref(),
-                                        w.default_tab_stop_px, &w.theme_fonts,
-                                        &w.numbering_levels,
-                                    )?;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
             // Checkpoint re-entry: pre-checkpoint sections contribute ONLY their
             // prologue side effects (list_counters, cache-phase
@@ -5659,12 +5642,14 @@ impl Viewer {
         }
 
         // Page-dependent fields (PAGE, NUMPAGES, SECTION, SECTIONPAGES) now
-        // that the page count is known. A header or footer holding one is
-        // laid out again for each page with the page's values, so its tabs
-        // and alignment place the real number, and its automatic text colour
-        // is resolved again over the page colour; body lines and cells are
-        // substituted in place. Declared: the band keeps the height reserved
-        // for its cached text.
+        // that the page count is known. A header or footer holding one,
+        // in a text box set in its lines included, is laid out again for each
+        // page with the page's values, so its tabs and alignment place the
+        // real number, and its automatic text colour is resolved again over
+        // the page colour; body lines and cells are substituted in place.
+        // Declared: the band keeps the height reserved for its cached text,
+        // and a field in a text box set in a body line keeps its cached
+        // result (the substitution does not reach into the box).
         {
             let mut pages = self.pages.borrow_mut();
             let total = pages.len();
@@ -5688,9 +5673,8 @@ impl Viewer {
                     } else {
                         (&page.footer_lines, &page.footer_rows)
                     };
-                    let has_fields = lines.iter().chain(rows.iter().flat_map(|r| r.cells.iter().flat_map(|c| &c.lines)))
-                        .any(|l| l.segments.iter().any(|s| s.items.iter().any(|i| i.field.is_some())));
-                    let Some(blocks) = page.hdr_ftr_slot.filter(|_| has_fields).and_then(|slot| section.hdr_ftr.slot_blocks(header, slot)) else {
+                    let depends = wml::hdr_ftr::band_depends_on_page(lines, rows);
+                    let Some(blocks) = page.hdr_ftr_slot.filter(|_| depends).and_then(|slot| section.hdr_ftr.slot_blocks(header, slot)) else {
                         continue;
                     };
                     let band = wml::hdr_ftr::layout_page_hdr_ftr(

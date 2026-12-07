@@ -2006,8 +2006,9 @@ pub(crate) type CommentIds = SmallVec<[i64; 1]>;
 /// page breaks, bookmarks). Hit-test snaps a sentinel to paragraph-start.
 pub(crate) const CHAR_START_SENTINEL: u32 = u32::MAX;
 
-/// A text box set in a line: its story's markup until it is laid out, then
-/// the story's lines and table rows, box-local.
+/// A text box set in a line: its story's markup until the line's host lays
+/// it out (`wml::render::lay_out_inline_text_boxes`), then the story's lines
+/// and table rows, box-local.
 #[derive(Clone)]
 pub(crate) struct TextBoxContent {
     pub(crate) raw: Option<CTTxbxContent>,

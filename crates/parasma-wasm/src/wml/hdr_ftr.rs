@@ -22,6 +22,7 @@ use crate::engine::fonts::{FontCache, ThemeFonts};
 use crate::wml::linebreak::{with_page_fields, PageFields};
 use crate::wml::loader::SectionHdrFtr;
 use crate::wml::numbering::NumberingLevelDef;
+use crate::wml::page::{PagedLine, PagedTableRow};
 use crate::wml::story::{layout_story, StoryCache};
 use crate::wml::watermark::Watermark;
 
@@ -170,6 +171,18 @@ pub(crate) fn layout_section_hdr_ftr(
         title_pg: hdr_ftr.title_pg,
         even_odd: hdr_ftr.even_odd,
         page_base: 1,
+    })
+}
+
+/// Whether a band laid out for a page shows something that depends on the
+/// page: a page-dependent field (PAGE, NUMPAGES, SECTION, SECTIONPAGES,
+/// §17.16.5) in its lines or its table cells, or in a text box set in them,
+/// at any depth. The field pass lays such a band out again for each page
+/// ([`layout_page_hdr_ftr`]).
+pub(crate) fn band_depends_on_page(lines: &[PagedLine], rows: &[PagedTableRow]) -> bool {
+    let cell_lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
+    lines.iter().chain(cell_lines).flat_map(|l| &l.segments).flat_map(|s| &s.items).any(|i| {
+        i.field.is_some() || i.text_box.as_ref().is_some_and(|tb| band_depends_on_page(&tb.lines, &tb.rows))
     })
 }
 
