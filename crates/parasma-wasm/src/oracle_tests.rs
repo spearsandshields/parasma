@@ -15504,7 +15504,8 @@ const HEADER_PIC: &str = "word/header1.xml::rId40";
 
 /// A header's picture is drawn on every page that uses the header, at the
 /// same page position, and not on a page whose header slot is empty: under
-/// `w:titlePg` with no first-page header the first page has none (§17.10.1).
+/// `w:titlePg` (§17.10.6) with no first-page header the first page of the
+/// first section gets a new blank header (§17.10.5).
 #[test]
 fn a_header_picture_floats_on_every_page_that_uses_its_slot() {
     let pic = probe_pic("page", &offset_emu(px_emu(100.0)), "page", &offset_emu(px_emu(20.0)));
@@ -15605,22 +15606,30 @@ fn a_margin_based_header_float_follows_the_pushed_body_top() {
 
 /// A footer float measures from the footer: on `paragraph`, its
 /// paragraph's top edge, the footer's top at 1008 less its one 16 px line;
-/// on `bottomMargin`, the bottom margin strip of the page at 979.2.
+/// on `bottomMargin`, the bottom margin strip of the page at 979.2. The
+/// footer's picture is drawn there, read against the footer's own part.
 #[test]
 fn footer_floats_measure_from_the_footer_band_and_the_bottom_margin_strip() {
     let footer = exact_p(&format!(
-        "{}{}{}",
+        "{}{}{}{}",
         probe_box("foot-para", "margin", &offset_emu(0), "paragraph", &offset_emu(0)),
         probe_box("foot-strip", "margin", &offset_emu(0), "bottomMargin", &offset_emu(0)),
+        probe_pic("margin", &offset_emu(px_emu(100.0)), "bottomMargin", &offset_emu(0)),
         r("", "Footer"),
     ));
     let v = layout(band_docx("<w:p/>", &footer, &n_pages(1), ""));
-    let pages = v.pages.borrow();
-    let at: std::collections::HashMap<String, (f64, f64)> =
-        pages[0].footer_floats.text_boxes.iter().map(|tb| (box_label(tb), (tb.x, tb.y))).collect();
-    near(at["foot-para"].1, 1056.0 - 48.0 - 16.0, "`paragraph`: the footer paragraph's top");
-    near(at["foot-strip"].1, 979.2, "`bottomMargin`: the bottom margin strip");
-    assert!(pages[0].header_floats.text_boxes.is_empty(), "the footer's floats are not the header's");
+    {
+        let pages = v.pages.borrow();
+        let at: std::collections::HashMap<String, (f64, f64)> =
+            pages[0].footer_floats.text_boxes.iter().map(|tb| (box_label(tb), (tb.x, tb.y))).collect();
+        near(at["foot-para"].1, 1056.0 - 48.0 - 16.0, "`paragraph`: the footer paragraph's top");
+        near(at["foot-strip"].1, 979.2, "`bottomMargin`: the bottom margin strip");
+        assert!(pages[0].header_floats.text_boxes.is_empty(), "the footer's floats are not the header's");
+    }
+    let draws = picture_draws(&page_ops(&v, 0, None), "word/footer1.xml::rId40");
+    assert_eq!(draws.len(), 1, "the footer's picture is drawn once: {draws:?}");
+    near(draws[0].0, 48.0 + 100.0, "drawn x: 100 px into the left margin's edge");
+    near(draws[0].1, 979.2, "drawn y: the bottom margin strip");
 }
 
 /// A header float on `insideMargin` mirrors with the page's displayed
@@ -15831,12 +15840,14 @@ fn a_float_in_a_cell_inside_a_text_box_is_drawn() {
         };
         near(local.0, 10.0, &format!("{what}: box-local x"));
         near(local.1, local_y, &format!("{what}: box-local y"));
-        // The picture at its own 48 px size. A known defect, not this test's
-        // subject: the box's drawing also takes the picture inside its
-        // content for its own, so it is drawn a second time over the frame.
+        // The picture is drawn once, at its own 48 px size: the box's
+        // drawing does not take the picture in its content for its own.
         let ops = page_ops(&v, 0, None);
-        let at = ops.iter().position(|c| matches!(c, DrawCmd::DrawImage { key: k, dw, .. } if k == key && (dw - 48.0).abs() < 0.05))
-            .unwrap_or_else(|| panic!("{what}: the picture is drawn: {ops:?}"));
+        let draws: Vec<usize> = ops.iter().enumerate()
+            .filter(|(_, c)| matches!(c, DrawCmd::DrawImage { key: k, .. } if k == key)).map(|(i, _)| i).collect();
+        let [at] = draws[..] else { panic!("{what}: the picture is drawn once: {ops:?}") };
+        let DrawCmd::DrawImage { dw, .. } = &ops[at] else { unreachable!() };
+        near(*dw, 48.0, &format!("{what}: drawn width"));
         let DrawCmd::DrawImage { dx, dy, .. } = &ops[at] else { unreachable!() };
         near(*dx, frame.0 + 10.0, &format!("{what}: drawn x"));
         near(*dy, frame.1 + local_y, &format!("{what}: drawn y"));

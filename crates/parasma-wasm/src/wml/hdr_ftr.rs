@@ -191,8 +191,11 @@ pub(crate) fn layout_section_hdr_ftr(
 /// Whether a band laid out for a page shows something that depends on the
 /// page: a page-dependent field (PAGE, NUMPAGES, SECTION, SECTIONPAGES,
 /// §17.16.5) in its lines or its table cells, or in a text box set in them
-/// or floating in the band (`text_boxes`), at any depth. The field pass lays
-/// such a band out again for each page ([`layout_page_hdr_ftr`]).
+/// or floating in the band (`text_boxes`), and so on through the boxes set
+/// in those boxes' lines and cells. A box floating in a text box's table
+/// cell is not looked into: page fields do not reach it (declared at
+/// [`crate::wml::render::layout_text_box`]). The field pass lays such a band
+/// out again for each page ([`layout_page_hdr_ftr`]).
 pub(crate) fn band_depends_on_page(lines: &[PagedLine], rows: &[PagedTableRow], text_boxes: &[PositionedTextBox]) -> bool {
     let cell_lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
     let in_lines = lines.iter().chain(cell_lines).flat_map(|l| &l.segments).flat_map(|s| &s.items).any(|i| {

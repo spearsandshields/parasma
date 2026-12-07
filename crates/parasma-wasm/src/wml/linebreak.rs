@@ -31,7 +31,7 @@ use crate::engine::units::{emu_to_px, pt_to_px};
 use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{
     extract_drawing_text_box, extract_pict_text_box, extract_vml_dimensions, inline_dist_px,
-    drawing_is_hidden, is_layout_control, parse_anchor_position, pict_is_hidden, picture_style, TextBoxFrame,
+    drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor_position, pict_is_hidden, picture_style, TextBoxFrame,
     WrapInfo, WrapMode,
 };
 use crate::wml::float::{AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
@@ -788,7 +788,7 @@ pub(crate) fn collect_items(
                 }
                 continue;
             }
-            let inline_rel_ids = drawing.inline_image_rel_ids();
+            let inline_rel_ids = own_picture_rel_ids(drawing, false);
             if !inline_rel_ids.is_empty() {
                 let (width_px, height_px) = match drawing.extent_emu() {
                     Some((cx, cy)) => (emu_to_px(cx), emu_to_px(cy)),
@@ -869,7 +869,7 @@ pub(crate) fn collect_items(
                 });
             }
 
-            let anchor_rel_ids = drawing.anchored_image_rel_ids();
+            let anchor_rel_ids = own_picture_rel_ids(drawing, true);
             if !anchor_rel_ids.is_empty() {
                 let (aw, ah) = match drawing.extent_emu() {
                     Some((cx, cy)) => (emu_to_px(cx), emu_to_px(cy)),

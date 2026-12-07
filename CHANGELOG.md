@@ -186,6 +186,10 @@ are held stable regardless.
   box floating in a table cell inside a text box is drawn too, anywhere. The
   body's text does not wrap around a header's or footer's floating object
   yet, and objects floating in footnotes and endnotes are still not drawn.
+- Documents: a picture inside a text box is drawn once, at its own size and
+  place in the box's text. The box also took the picture for its own and
+  drew a second copy stretched over the whole box, in the body and, now that
+  they are drawn, in headers and footers, where it covered letterheads.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a

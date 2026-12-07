@@ -60,8 +60,9 @@ pub(crate) struct PageLayout {
     pub(crate) header_floats: StoryFloats,
     pub(crate) footer_floats: StoryFloats,
     /// The frame the page's bands were placed against, kept for the field
-    /// pass, which places a band again once the page count is known. `None`
-    /// on a page with no band.
+    /// pass, which places a band again once the page count is known. Set on
+    /// every finished page, banded or not; `None` on a page that was never
+    /// finished (an inserted blank parity page).
     pub(crate) band_frame: Option<crate::wml::float_resolve::PageFrame>,
     pub(crate) anchored_images: Vec<AnchoredImageLayout>,
     pub(crate) positioned_text_boxes: Vec<PositionedTextBox>,

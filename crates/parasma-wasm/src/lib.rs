@@ -849,8 +849,9 @@ pub(crate) struct LayoutStats {
 /// over-tall anchored image is clipped at the page bottom and lost.
 /// Module-scoped (hoisted from `run_layout_impl`) so `PageCheckpoint` can own
 /// a clone of the pending queue; `Clone` exists solely for that capture.
+/// `draw` is the picture placed at its resolved x; its y is set when drained.
 #[derive(Clone)]
-struct DeferredFloat { rel_id: String, fx: f64, width_px: f64, height_px: f64, wrap: WrapInfo, behind_text: bool, target: usize, id: FloatId, anchor_para: Option<u32>, style: Option<Box<engine::images::PictureStyle>> }
+struct DeferredFloat { draw: AnchoredImageLayout, wrap: WrapInfo, target: usize, id: FloatId }
 
 /// Which per-paragraph anchored-float Vec an id addresses.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -1303,13 +1304,13 @@ fn apply_pending_floats(pending: &mut Vec<DeferredFloat>, scope: &mut FloatScope
     for df in std::mem::take(pending) {
         if df.target <= section_page_idx {
             // The box the picture covers, turned or not, starts at the top.
-            let turn = engine::transform::Transform::of_style(df.style.as_deref());
-            let y = ct - turn.bounds((df.fx, 0.0, df.width_px, df.height_px)).1;
-            let (bx, by, bw, bh) = turn.bounds((df.fx, y, df.width_px, df.height_px));
+            let turn = df.draw.transform();
+            let y = ct - turn.bounds((df.draw.x, 0.0, df.draw.width_px, df.draw.height_px)).1;
+            let draw = AnchoredImageLayout { y, ..df.draw };
+            let (bx, by, bw, bh) = turn.bounds(draw.frame());
             if let Some(af) = build_active_float(&df.wrap, bx, by, bw, bh, col_ml, geo.width_px - col_mr) {
                 scope.column_floats.push(af);
-                // Carry the deferral-time id
-                // (Copy — read before df.rel_id moves below),
+                // Carry the deferral-time id (Copy),
                 // NOT recomputed: the demoted-page and anchor-
                 // page registrations must share ONE id.
                 //
@@ -1348,11 +1349,7 @@ fn apply_pending_floats(pending: &mut Vec<DeferredFloat>, scope: &mut FloatScope
                 // what fires if that ever stops being true.
                 scope.column_ids.push(df.id);
             }
-            current.anchored_images.push(AnchoredImageLayout {
-                rel_id: df.rel_id, x: df.fx, y,
-                width_px: df.width_px, height_px: df.height_px, behind_text: df.behind_text,
-                anchor_para: df.anchor_para, style: df.style,
-            });
+            current.anchored_images.push(draw);
         } else { keep.push(df); }
     }
     *pending = keep;
@@ -4576,6 +4573,10 @@ impl Viewer {
                         let floats_before = scope.column_floats.len();
                         {
                             let eff_margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                            // The body band's height is the block-entry one,
+                            // stale on a mid-block re-entry and kept so for
+                            // byte-identity; `finish_page` gives the band's
+                            // floats the page's own.
                             let page_frame = Some(PageFrame::of(
                                 geo, laid_out_hf.page_number(section_page_idx), eff_margin_top, content_height,
                             ));
@@ -4638,13 +4639,10 @@ impl Viewer {
                                     && by > eff_margin_top + 1.0
                                 {
                                     pending_floats.push(DeferredFloat {
-                                        rel_id: ai.rel_id.clone(), fx,
-                                        width_px: ai.width_px, height_px: ai.height_px,
-                                        wrap: ai.wrap.clone(), behind_text: ai.behind_text,
+                                        draw: ai.placed(fx, 0.0, cache.para_id),
+                                        wrap: ai.wrap.clone(),
                                         target: section_page_idx + 1,
                                         id,
-                                        anchor_para: cache.para_id,
-                                        style: ai.style.clone(),
                                     });
                                 } else {
                                     // First discovery — resolve, tier-select, and

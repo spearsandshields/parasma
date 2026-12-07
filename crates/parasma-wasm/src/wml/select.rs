@@ -149,10 +149,10 @@ impl std::fmt::Debug for RunMeta {
 /// `AnchoredImageInfo`s to the `ImageRef`s recorded on its `ParaMeta`.
 /// Dimensions are the anchor's resolved DISPLAY px (`emu_to_px(extent)`).
 ///
-/// CHART GATE (pinned): anchored rel ids come exclusively from `<a:blip>`
-/// embeds inside `<wp:anchor>` (`anchored_image_rel_ids`), while chart rels
+/// CHART GATE (pinned): an anchor's picture rel ids come from the `<a:blip>`
+/// embeds inside `<wp:anchor>` (`own_picture_rel_ids`), while chart rels
 /// enter the pipeline ONLY under the namespaced `chart::<relId>` key
-/// (`all_chart_rel_ids` → inline items). The prefix check is the
+/// (`all_chart_rel_ids`, inline items or anchored floats). The prefix check is the
 /// invariant-matching defense — chart rels must NEVER be emitted from a text
 /// copy (by design, charts copy as intrinsic PNG via object copy, not here).
 /// The `image_rel_ids` set gate was considered and rejected: it is Viewer
@@ -817,8 +817,8 @@ fn inline_image_box(line: &PagedLine, x_cursor: f64, it: &Item) -> Option<Placed
 /// (threaded from `lib.rs`) excludes charts; `is_chart` admits an
 /// inline CHART as a hit with the DISTINCT kind `"chart"` — charts stay OUT of
 /// the image-bytes paths (their PNG is rendered on demand). Anchored charts
-/// never reach `page.anchored_images` (`anchored_image_rel_ids` is `<a:blip>`-
-/// only), so the anchored arms stay `is_image`-gated. Returns the object under
+/// reach `page.anchored_images` only under their `chart::<relId>` key, which
+/// `is_image` rejects, so the anchored arms stay `is_image`-gated. Returns the object under
 /// `(x, y)` or `None`. A NEW READ — never mutates the page model, so it is
 /// layout/render byte-neutral.
 pub(crate) fn hit_test_object_impl(

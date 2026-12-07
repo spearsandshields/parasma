@@ -148,12 +148,9 @@ pub(crate) struct WrappedCellText {
 // `FrozenDraw` (lib.rs), which says what boxing it cost.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum CellFloatDraw {
-    // `anchor_para` — the hosting paragraph's document-order id (anchored-image
-    // copy), forwarded verbatim onto the emitted `AnchoredImageLayout`.
-    Image {
-        rel_id: String, x: f64, y: f64, width_px: f64, height_px: f64, behind_text: bool, anchor_para: Option<u32>,
-        style: Option<Box<crate::engine::images::PictureStyle>>,
-    },
+    /// The picture placed at its cell-local top-left, anchored in the
+    /// paragraph that hosts it (`anchor_para`, for anchored-image copy).
+    Image(crate::wml::page::AnchoredImageLayout),
     /// The box placed at its cell-local top-left.
     TextBox(crate::wml::page::PositionedTextBox),
 }
@@ -162,15 +159,18 @@ impl CellFloatDraw {
     /// The float's cell-local top-left.
     pub(crate) fn origin(&self) -> (f64, f64) {
         match self {
-            CellFloatDraw::Image { x, y, .. } => (*x, *y),
+            CellFloatDraw::Image(ai) => (ai.x, ai.y),
             CellFloatDraw::TextBox(tb) => (tb.x, tb.y),
         }
     }
 
-    /// Queue the float on a page with its top-left moved to `(x, y)` in page
-    /// space. The one place a cell float becomes a page anchor: the whole-row
-    /// emit and the split-row emit both come here, so a split cell's logo is
-    /// placed the same way an unsplit one's is.
+    /// Queue the float in its host with its top-left moved to `(x, y)` in
+    /// the host's space: the page, a header or footer band (both in page
+    /// space), or a text box (box-local). The one place a cell float leaves
+    /// its cell: the body's whole-row and split-row emits (`lib.rs`) and
+    /// [`TableCache::whole_row`], which places the rows of a band's or a text
+    /// box's table, all come here, so a split cell's logo is placed the same
+    /// way an unsplit one's is.
     pub(crate) fn emit_at(
         &self,
         x: f64,
@@ -179,15 +179,8 @@ impl CellFloatDraw {
         text_boxes: &mut Vec<crate::wml::page::PositionedTextBox>,
     ) {
         match self {
-            CellFloatDraw::Image { rel_id, width_px, height_px, behind_text, anchor_para, style, .. } => {
-                images.push(crate::wml::page::AnchoredImageLayout {
-                    rel_id: rel_id.clone(),
-                    x, y,
-                    width_px: *width_px, height_px: *height_px,
-                    behind_text: *behind_text,
-                    anchor_para: *anchor_para,
-                    style: style.clone(),
-                });
+            CellFloatDraw::Image(ai) => {
+                images.push(crate::wml::page::AnchoredImageLayout { x, y, ..ai.clone() });
             }
             CellFloatDraw::TextBox(tb) => {
                 text_boxes.push(crate::wml::page::PositionedTextBox { x, y, ..tb.clone() });
@@ -714,11 +707,7 @@ fn build_cell_float_layout(
                 }
                 float_bottom = float_bottom.max(by + bh);
             }
-            draws.push(CellFloatDraw::Image {
-                rel_id: ai.rel_id.clone(), x: fx, y: fy,
-                width_px: ai.width_px, height_px: ai.height_px, behind_text: ai.behind_text,
-                anchor_para: pc.para_id, style: ai.style.clone(),
-            });
+            draws.push(CellFloatDraw::Image(ai.placed(fx, fy, pc.para_id)));
         }
         for tb in &pc.anchored_text_boxes {
             let wraps = !matches!(tb.wrap.mode, WrapMode::None);

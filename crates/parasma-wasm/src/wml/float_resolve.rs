@@ -254,8 +254,8 @@ impl FrameCtx {
             // still differs). A paragraph that breaks across pages measures from
             // its top on the page where it STARTS. The extent is the page's body
             // height, which bounds an aligned object rather than the paragraph's
-            // own height. A float that wraps is held at the body top
-            // (`resolve_anchor_position`).
+            // own height. A float that wraps is held at the top of its story
+            // (`story_top`, `resolve_anchor_position`).
             AnchorVRelFrom::Paragraph => paragraph,
             // DEVIATION, declared: `line` measures from the paragraph's FIRST
             // line, below its space-before and top border. The line holding the
@@ -272,7 +272,8 @@ impl FrameCtx {
 /// `wraps` is whether the object keeps text out, as every wrap mode but
 /// `wrapNone` (§20.4.2.15) does. A float that wraps and measures from its
 /// paragraph or its line is held at `story_top`: no offset lifts it above
-/// the top of the body, or of the cell it is in. §20.4.2.11 sets no bound.
+/// the top of its story (the body, a header or footer, or the cell it is
+/// in). §20.4.2.11 sets no bound.
 /// MEASURED IN WORD 16.109, 2026-11-28: every wrapping kind at -50 pt from a
 /// page's first paragraph, or -190 pt from one 140 pt down, sat on the body's
 /// top line, which under a 150 pt header was the pushed body top, not

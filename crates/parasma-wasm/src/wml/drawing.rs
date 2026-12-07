@@ -168,6 +168,36 @@ pub(crate) fn is_diagram(drawing: &ooxml_wml::types::CTDrawing) -> bool {
     drawing.extra_children.iter().any(|c| matches!(&c.node, ooxml_xml::RawXmlNode::Element(e) if has_diagram(e)))
 }
 
+/// The pictures a drawing draws as itself, at its own extent: the `r:embed`
+/// of each `a:blip` (§20.1.8.13) in its `wp:anchor` (`anchored`) or its
+/// `wp:inline`. A text box's content (`w:txbxContent`, §20.4.2.38) is not
+/// looked into: the pictures there belong to the box's own story, which lays
+/// them out and draws them in its paragraphs. Taken here as well, a picture
+/// in a text box was drawn a second time, stretched over the whole box.
+pub(crate) fn own_picture_rel_ids(drawing: &ooxml_wml::types::CTDrawing, anchored: bool) -> Vec<&str> {
+    fn collect<'a>(e: &'a ooxml_xml::RawXmlElement, ids: &mut Vec<&'a str>) {
+        match xml_local_name(&e.name) {
+            "txbxContent" => return,
+            "blip" => ids.extend(e.attributes.iter().filter(|(k, _)| xml_local_name(k) == "embed").map(|(_, v)| v.as_str())),
+            _ => {}
+        }
+        for c in &e.children {
+            if let ooxml_xml::RawXmlNode::Element(ce) = c {
+                collect(ce, ids);
+            }
+        }
+    }
+    let frame = if anchored { "anchor" } else { "inline" };
+    let mut ids = Vec::new();
+    for c in &drawing.extra_children {
+        match &c.node {
+            ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == frame => collect(e, &mut ids),
+            _ => {}
+        }
+    }
+    ids
+}
+
 /// Whether a drawing is anchored (`wp:anchor`) rather than inline.
 pub(crate) fn is_anchored(drawing: &ooxml_wml::types::CTDrawing) -> bool {
     drawing.extra_children.iter().any(|c| matches!(&c.node, ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "anchor"))
