@@ -11,9 +11,10 @@
 //! Declared: each header or footer part counts its lists afresh, apart from
 //! the body's and from every other part's (`wml::story::layout_story`).
 //!
-//! A band holding a page field or a running head (STYLEREF,
-//! `wml::running_head`) is laid out again for each page once the pages are
-//! known ([`layout_page_hdr_ftr`]).
+//! A band holding a page field, or a running head (STYLEREF,
+//! `wml::running_head`) outside its text boxes, is laid out again for each
+//! page once the pages are known ([`layout_page_hdr_ftr`]). Declared: a band
+//! whose only running head is in a text box is not.
 
 use std::collections::HashMap;
 

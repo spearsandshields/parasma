@@ -5679,18 +5679,21 @@ impl Viewer {
 
         // Page-dependent fields (PAGE, NUMPAGES, SECTION, SECTIONPAGES) and
         // running heads (STYLEREF) now that the pages are known. A header or
-        // footer holding one, in a text box set in its lines or floating in
-        // it included, is laid out again for each page with the page's values
-        // and placed again in the frame it was placed in, so its tabs and
-        // alignment place the real text, and its automatic text colour is
-        // resolved again over the page colour; body lines and cells are
-        // substituted in place. A running head leaves no mark in the laid
-        // lines (its stored result is plain text), so its slot is marked at
-        // load instead. Declared: the band keeps the height reserved for its
-        // cached text, a running head's included (Word moves the body for a
-        // taller running head; measured), and a field in a text box set in a
-        // body line keeps its cached result (the substitution does not reach
-        // into the box).
+        // footer holding a page field, in a text box set in its lines or
+        // floating in it included, is laid out again for each page with the
+        // page's values and placed again in the frame it was placed in, so
+        // its tabs and alignment place the real text, and its automatic text
+        // colour is resolved again over the page colour; page fields in body
+        // lines and cells are substituted in place. A running head leaves no
+        // mark in the laid lines (its stored result is plain text), so the
+        // slots holding one are marked at load instead, from the band's own
+        // paragraphs and table cells. Declared: the band keeps the height
+        // reserved for its cached text, a running head's included (Word moves
+        // the body for a taller running head; measured); a field in a text
+        // box set in a body line keeps its cached result (the substitution
+        // does not reach into the box); a running head only in a header's or
+        // footer's text box is not marked, and one in the body keeps its
+        // stored result (both declared in `wml::running_head`).
         {
             let mut pages = self.pages.borrow_mut();
             let total = pages.len();

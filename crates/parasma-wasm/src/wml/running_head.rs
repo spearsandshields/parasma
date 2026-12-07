@@ -25,10 +25,11 @@
 //! - Not measured in Word: capitals set by `caps` or `smallCaps` show as
 //!   capitals, hidden text is left out, and a tab is a tab.
 //! - A STYLEREF naming a character style, one asking for the paragraph's
-//!   number or position (`\n`, `\p`, `\r`, `\t`, `\w`), one whose style has
-//!   no paragraph, and one whose argument names no style keep their stored
+//!   number or position (`\n`, `\p`, `\r`, `\w`), one whose style has no
+//!   paragraph, and one whose argument names no style keep their stored
 //!   result. Word shows the head, the number, or an error text (which of
-//!   them, and the error's wording, not measured).
+//!   them, and the error's wording, not measured). `\t` on its own shows the
+//!   head, as the spec has it (not measured).
 //! - A STYLEREF in a text box in a header or footer is not found by the load
 //!   scan, so its band is not laid out again for it; a paragraph of the
 //!   style in a text box or a note is not looked at.
@@ -55,23 +56,21 @@ use crate::wml::table::TableCache;
 /// resolve, `1` is heading 1, and neither a style's id nor a localized name
 /// ("Überschrift 1" in an English Word) does.
 fn paragraph_style<'a>(arg: &str, ctx: &'a StyleContext) -> Option<&'a str> {
-    let name = match arg.parse::<u8>() {
+    // Both sides are lowered by this one rule, char by char: `str::to_lowercase`
+    // lowers a word-final capital sigma to final sigma, which this does not.
+    fn lower(s: &str) -> impl Iterator<Item = char> + '_ {
+        s.chars().flat_map(char::to_lowercase)
+    }
+    let name: String = match arg.parse::<u8>() {
         Ok(level @ 1..=9) => format!("heading {level}"),
-        _ => arg.to_lowercase(),
+        _ => lower(arg).collect(),
     };
     // Two styles may share a name: the least id decides, so every run of the
     // layout picks the same one.
     ctx.styles
         .iter()
         .filter(|(_, s)| s.r#type.unwrap_or(STStyleType::Paragraph) == STStyleType::Paragraph)
-        .filter(|(_, s)| {
-            s.name.as_ref().is_some_and(|n| {
-                n.value
-                    .chars()
-                    .flat_map(char::to_lowercase)
-                    .eq(name.chars())
-            })
-        })
+        .filter(|(_, s)| s.name.as_ref().is_some_and(|n| lower(&n.value).eq(name.chars())))
         .map(|(id, _)| id.as_str())
         .min()
 }
@@ -104,6 +103,12 @@ fn reference<'a>(instr: &str, ctx: &'a StyleContext) -> Option<Reference<'a>> {
 /// Each field instruction in `blocks`' paragraphs, a simple field's once:
 /// the complex fields' instruction text up to their `separate` or `end`
 /// mark (§17.16.18), and the simple fields' `instr` (§17.16.19).
+///
+/// This gathers instruction text as the line breaker's field frames do
+/// (`linebreak::collect_items`). It is kept apart because that machine is
+/// tied to laying runs out: it resolves each field as it ends and queues
+/// what it shows, where this scan runs at load, before any layout, and
+/// only wants the instructions.
 fn instructions(blocks: &[BlockContent], mut each: impl FnMut(&str)) {
     use ooxml_wml::types::{RunContent, STFldCharType};
     // The open complex fields: their instruction so far, and whether it ended.
@@ -228,16 +233,15 @@ impl RunningHeads {
         metas: &[ParaMeta],
         pages: &[PageLayout],
     ) -> Self {
-        // `collect` lists a right-to-left table's cells as the table shows
-        // them, so the ids are put back in document order, by insertion: the
-        // list is nearly sorted already, and a sort's code added about 4 KB
-        // to the compressed binary.
-        let mut paras: Vec<(u32, usize)> = Vec::with_capacity(found.len());
-        for &p in found {
-            if let Err(at) = paras.binary_search(&p) {
-                paras.insert(at, p);
-            }
-        }
+        // Paragraph ids are handed out in document order, and `collect` is
+        // called on each body block once, after it is laid out, and walks a
+        // table's rows, cells and nested tables in the order the ids went
+        // out (a right-to-left table only mirrors where its cells are drawn).
+        debug_assert!(
+            found.windows(2).all(|w| w[0].0 < w[1].0),
+            "running-head paragraphs listed out of document order"
+        );
+        let paras = found.to_vec();
         let texts = paras
             .iter()
             .map(|&(id, _)| {
@@ -335,10 +339,9 @@ mod tests {
     use super::*;
 
     /// Heads on pages laid out as `pages` (each page's paragraph ids): of
-    /// style H, the paragraphs 10, 20, 30, 40, listed out of order as a
-    /// right-to-left table's are; of style K, paragraph 21.
+    /// style H, the paragraphs 10, 20, 30, 40; of style K, paragraph 21.
     fn heads(pages: &[&[u32]]) -> RunningHeads {
-        let found: Vec<(u32, usize)> = vec![(30, 0), (10, 0), (21, 1), (40, 0), (20, 0)];
+        let found: Vec<(u32, usize)> = vec![(10, 0), (20, 0), (21, 1), (30, 0), (40, 0)];
         let metas = |id: u32| ParaMeta {
             para_id: id,
             logical_text: format!("H{id}"),

@@ -174,8 +174,9 @@ pub enum FieldInstruction {
     SaveDate(CommonSwitches),
     PrintDate(CommonSwitches),
     /// STYLEREF (§17.16.5.59): text of the style `style` names. `last` is
-    /// `\l`; `numbered` is any of `\n`, `\p`, `\r`, `\t`, `\w`, which ask
-    /// for the paragraph's number or position instead of its text.
+    /// `\l`; `numbered` is any of `\n`, `\p`, `\r`, `\w`, which ask for the
+    /// paragraph's number or position instead of its text. `\t` only changes
+    /// what `\n`, `\r` and `\w` show, so on its own the field shows the text.
     StyleRef { style: String, last: bool, numbered: bool, sw: CommonSwitches },
     /// Any field we don't evaluate live — its cached result is rendered as-is.
     Other,
@@ -284,7 +285,7 @@ pub fn parse(input: &str) -> FieldInstruction {
             Some(style) => FieldInstruction::StyleRef {
                 style: (*style).to_owned(),
                 last: flags.contains(&'l'),
-                numbered: flags.iter().any(|c| matches!(c, 'n' | 'p' | 'r' | 't' | 'w')),
+                numbered: flags.iter().any(|c| matches!(c, 'n' | 'p' | 'r' | 'w')),
                 sw,
             },
             None => FieldInstruction::Other,
@@ -827,6 +828,7 @@ mod tests {
         assert_eq!(parse(r#" styleref Untertitel \l "#), styleref("Untertitel", true, false, &[]));
         assert_eq!(parse(r#" STYLEREF \l 1 \* Upper "#), styleref("1", true, false, &["Upper"]));
         assert_eq!(parse(r#" STYLEREF "heading 1" \n \t "#), styleref("heading 1", false, true, &[]));
+        assert_eq!(parse(r#" STYLEREF "heading 1" \t "#), styleref("heading 1", false, false, &[]), "\\t alone asks for no number");
         assert_eq!(parse(r#" STYLEREF \* MERGEFORMAT "#), FieldInstruction::Other, "no style named");
         assert_eq!(parse(r#" STYLEREF "Chapter" \* Upper "#).switches().and_then(CommonSwitches::text_case), Some(TextCase::Upper));
     }

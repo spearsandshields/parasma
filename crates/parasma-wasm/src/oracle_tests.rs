@@ -15990,18 +15990,23 @@ fn an_unchanged_running_head_keeps_its_runs() {
 }
 
 /// The argument names a paragraph style by its name, ignoring case, or by a
-/// number for that heading level; a `\*` case word sets the head's case.
+/// number for that heading level; a `\*` case word sets the head's case. A
+/// name ending in a capital sigma matches itself: both sides are lowered by
+/// one rule, so the argument's final sigma is not lowered apart.
 #[test]
 fn a_running_head_names_its_style_by_name_or_heading_level() {
+    let styles = format!(r#"{}
+<w:style w:type="paragraph" w:styleId="Greek"><w:name w:val="ΘΈΜΑΣ"/></w:style>"#, rh_styles());
     let header = [
         p("", &styleref(r#""Heading 1""#, "Cached")),
         p("", &styleref(r#""chapter title""#, "Cached")),
         p("", &styleref("1", "Cached")),
         p("", &styleref(r#""heading 1" \* Upper"#, "Cached")),
+        p("", &styleref("ΘΈΜΑΣ", "Cached")),
     ].concat();
-    let body = [heading("Headtext", false), styled("MyHead", "Chaptext", false)].concat();
-    let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
-    assert_eq!(band_texts(&v, true), [["Headtext", "Chaptext", "Headtext", "HEADTEXT"]]);
+    let body = [heading("Headtext", false), styled("MyHead", "Chaptext", false), styled("Greek", "Greektext", false)].concat();
+    let v = layout(hf_docx(&styles, &header, "<w:p/>", &body));
+    assert_eq!(band_texts(&v, true), [["Headtext", "Chaptext", "Headtext", "HEADTEXT", "Greektext"]]);
 }
 
 /// What the running head does not evaluate keeps its stored result: a style

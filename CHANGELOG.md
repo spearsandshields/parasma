@@ -201,6 +201,10 @@ are held stable regardless.
   more lines than its saved text does not push the body down yet. A simple
   field's quoted argument (a quoted link address, date format or style name)
   is now read without its quotes.
+- Documents: a running head whose only switch is `\t` shows the heading's
+  text instead of its saved text, since `\t` only changes what a paragraph
+  number shows. A running head naming a style whose name ends in a capital
+  Greek sigma now finds that style.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a
