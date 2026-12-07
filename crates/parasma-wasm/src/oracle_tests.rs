@@ -11976,6 +11976,46 @@ fn list_paragraphs_in_notes_draw_their_markers() {
     assert!(markers.iter().all(|x| (x - 144.0).abs() < 0.5), "markers at 144: {markers:?}");
 }
 
+// ── Headers and footers lay out as the body does (§17.10) ───────────────────
+// A band is a story laid out by the body's paragraph and table layout, so
+// what the body draws a band draws too. These pin what a band must keep.
+
+/// A table nested in a header table's cell keeps its text: the header row's
+/// cell carries the nested table's cell text, below the outer cell's own.
+#[test]
+fn a_table_nested_in_a_header_cell_keeps_its_text() {
+    let nested = tbl(&format!("<w:tr>{}</w:tr>", tc(&p("", &r("", "Innercell")))));
+    let header = format!("{}<w:p/>", tbl(&format!("<w:tr>{}</w:tr>", tc(&format!("{}{nested}<w:p/>", p("", &r("", "Outercell")))))));
+    let v = layout(hf_docx(HF_STYLES_NO_HEADER, &header, "<w:p/>", &p("", &r("", "body"))));
+    let pages = v.pages.borrow();
+    let row = pages[0].header_rows.first().expect("the header's table row");
+    let texts: Vec<(String, f64)> = row.cells[0].lines.iter().map(|l| (line_text(l), l.baseline_y)).collect();
+    let at = |t: &str| texts.iter().find(|(s, _)| s.contains(t)).map(|&(_, y)| y)
+        .unwrap_or_else(|| panic!("{t:?} missing from the header cell: {texts:?}"));
+    assert!(at("Innercell") > at("Outercell"), "the nested table sits below the outer cell's paragraph: {texts:?}");
+    assert!(at("Innercell") < 96.0, "and in the header band, above the top margin: {texts:?}");
+}
+
+/// A header spans the page's text width whatever the section's columns:
+/// §17.6.4 sets the columns of the section's text, and a header is not in
+/// them. A line wider than one of two columns but narrower than the text
+/// width stays one line, running past the first column's right edge.
+#[test]
+fn a_header_spans_the_text_width_in_a_two_column_section() {
+    let head = "The running head of this report spans both of its columns";
+    let docx = hf_docx(HF_STYLES_NO_HEADER, &p("", &r("", head)), "<w:p/>", &p("", &r("", "body")));
+    let docx = unzip_replace(docx, "word/document.xml", r#"w:gutter="0"/>"#, r#"w:gutter="0"/><w:cols w:num="2" w:space="720"/>"#);
+    let v = layout(docx);
+    let pages = v.pages.borrow();
+    let lines = &pages[0].header_lines;
+    assert_eq!(lines.len(), 1, "one header line: {:?}", lines.iter().map(line_text).collect::<Vec<_>>());
+    let items = line_item_positions(&lines[0]);
+    let right = items.iter().map(|(_, x, w)| x + w).fold(0.0, f64::max);
+    // Two columns of (624 - 48) / 2 = 288 px: the first ends at 96 + 288.
+    assert!(right > 384.0 + 24.0, "the line runs past the first column (right edge {right})");
+    assert!(right <= 720.5, "and stays within the text width (right edge {right})");
+}
+
 // ── Page numbering: section restarts and formats, page fields ───────────────
 
 /// A complex field with a one-character cached result.
