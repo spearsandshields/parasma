@@ -189,7 +189,8 @@ pub(crate) struct ParagraphCache {
     /// The paragraph's items in LOGICAL order, before `pack_lines` permuted each
     /// line into UAX#9 visual order — `Some` only when `bidi::may_reorder` holds,
     /// i.e. for base-RTL or complex-script paragraphs. Every re-pack site must
-    /// prefer this over flattening `lines`, which are visual.
+    /// prefer this over flattening `lines`, which are visual. Its text boxes
+    /// are filled along with the lines' (`render::layout_inline_text_boxes`).
     pub(crate) logical_items: Option<Vec<Item>>,
 }
 

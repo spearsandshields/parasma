@@ -32,8 +32,8 @@ pub(crate) struct SectionHdrFtr {
     /// Part paths for each loaded header/footer (for resolving part-level rels).
     pub(crate) part_paths: Vec<String>,
     /// The part each slot above came from, in the same order (default, first,
-    /// even header; default, first, even footer), so a slot's image ids are
-    /// read against its own part's relationships.
+    /// even header; default, first, even footer), so a slot's relationship ids
+    /// (pictures, charts, links) are read against its own part's relationships.
     pub(crate) slot_parts: [Option<String>; 6],
     /// The watermark each header slot's part holds (default, first, even),
     /// resolved once the slots are inherited and the parts' images loaded.

@@ -11,8 +11,8 @@
 //! page-dependent fields and note marks once the pages are known (the layout's
 //! post-loop pass). `layout_text_box` is a layout helper (it places a text
 //! box's story) that pairs with `render_text_box`, so it lives here too, with
-//! `lay_out_inline_text_boxes`, which every host of a paragraph's layout calls
-//! to fill the text boxes set in its lines.
+//! `layout_inline_text_boxes`, which every host of a paragraph's layout calls
+//! to fill the text boxes set in the paragraph.
 
 use std::collections::HashMap;
 
@@ -30,10 +30,10 @@ use crate::engine::transform::Xywh;
 use crate::engine::paint::{Painter, Underline, VertAlign};
 use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{is_layout_control, TextBoxAnchor, TextBoxFrame};
-use crate::wml::linebreak::{measure_item_text, Item, LayoutLine, PageFields, CHAR_START_SENTINEL};
+use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL};
 use crate::wml::numbering::NumberingLevelDef;
 use crate::wml::page::{PagedLine, PagedTableRow, PositionedTextBox};
-use crate::wml::paragraph::TabLeader;
+use crate::wml::paragraph::{ParagraphCache, TabLeader};
 use crate::wml::story::{layout_story, position_story};
 use crate::DEFAULT_TEXT_COLOR;
 
@@ -217,9 +217,11 @@ pub(crate) fn paint_picture(
 /// and cells lay out the boxes set in their lines, so without a limit a chain
 /// of boxes inside boxes would recurse as deep as the document nests them.
 ///
-/// Declared: a box nested deeper than this draws its frame but not its
-/// content. The spec sets no limit (§20.4.2.38), and Word has not been
-/// measured on boxes nested this deep.
+/// Declared, a lenience: a `txbxContent` inside another one makes the
+/// document non-conformant (§20.4.2.38 for DrawingML; Part 4 §14.9.1.1 for
+/// VML), so the spec gives nested boxes no meaning at all. One level is
+/// tolerated and drawn; a box nested deeper draws its frame but not its
+/// content. Word has not been measured on nested boxes.
 const TEXT_BOX_DEPTH_LIMIT: usize = 2;
 
 thread_local! {
@@ -228,14 +230,20 @@ thread_local! {
     static TEXT_BOX_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Lay out the content of each text box set in `lines` (§20.4.2.38), in
-/// its frame. Every host of a paragraph's layout calls it on the lines it
+/// Lay out the content of each text box set in a paragraph (§20.4.2.38), in
+/// its frame. Every host of a paragraph's layout calls it on the cache it
 /// gets back (the body, a story, a table cell), so a box draws its text
 /// wherever its line is: in a header, a footer, a note, a cell or another
 /// box. A box's frame size is fixed when its item is made, so filling it
 /// moves nothing around it.
-pub(crate) fn lay_out_inline_text_boxes(
-    lines: &mut [LayoutLine],
+///
+/// The boxes of both copies of the paragraph are filled: its laid `lines`,
+/// and the logical-order `logical_items` that a paragraph bidi reordering can
+/// touch keeps for the whole-paragraph re-packs (around floats, across
+/// unequal columns), which build their lines from those items. Such a box is
+/// laid out once for each copy.
+pub(crate) fn layout_inline_text_boxes(
+    cache: &mut ParagraphCache,
     font_cache: &FontCache,
     style_ctx: &StyleContext,
     default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
@@ -243,7 +251,8 @@ pub(crate) fn lay_out_inline_text_boxes(
     theme_fonts: &ThemeFonts,
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<(), JsValue> {
-    for item in lines.iter_mut().flat_map(|l| l.items.iter_mut()) {
+    let laid = cache.lines.iter_mut().flat_map(|l| l.items.iter_mut());
+    for item in laid.chain(cache.logical_items.iter_mut().flatten()) {
         let Some(tb) = item.text_box.as_mut() else { continue };
         if let Some(raw) = tb.raw.take() {
             (tb.lines, tb.rows) = layout_text_box(
@@ -273,7 +282,8 @@ pub(crate) fn lay_out_inline_text_boxes(
 /// - Vertical text (`bodyPr vert`, VML `layout-flow`) is laid out across.
 /// - A picture or text box floating in a table cell of the box is not drawn,
 ///   as in a header's table.
-/// - A box nested in boxes past [`TEXT_BOX_DEPTH_LIMIT`] is left empty.
+/// - Nested boxes, which the spec makes non-conformant, are drawn one level
+///   deep; a box past [`TEXT_BOX_DEPTH_LIMIT`] is left empty.
 pub(crate) fn layout_text_box(
     raw: &CTTxbxContent,
     width_px: f64,

@@ -23,7 +23,7 @@ use crate::wml::page::{BlockCache, PagedLine, PagedTableRow, PARA_SENTINEL};
 use crate::wml::paragraph::{
     gap_prev, join_border_boxes, layout_paragraph, paragraph_gap, ParagraphLayout,
 };
-use crate::wml::render::lay_out_inline_text_boxes;
+use crate::wml::render::layout_inline_text_boxes;
 use crate::wml::table::layout_table;
 
 /// A story laid out at its band's width: its blocks in document order, and
@@ -79,8 +79,8 @@ pub(crate) fn layout_story(
                     false,
                     None,
                 )?;
-                lay_out_inline_text_boxes(
-                    &mut cache.lines,
+                layout_inline_text_boxes(
+                    &mut cache,
                     font_cache,
                     style_ctx,
                     default_ppr,

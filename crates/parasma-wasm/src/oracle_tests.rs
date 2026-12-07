@@ -12108,8 +12108,9 @@ fn an_inline_text_box_in_a_footnote_draws_its_text() {
     assert!(drawn.iter().any(|(t, _)| t == "Noteboxed"), "the footnote's box text is drawn: {drawn:?}");
 }
 
-/// A text box inside a text box draws its text; one nested a level deeper
-/// still draws its frame but not its content (declared: the depth limit
+/// A text box inside a text box draws its text, which search finds; one
+/// nested a level deeper still draws its frame but not its content
+/// (declared: nesting is non-conformant, and one level is tolerated, a limit
 /// that keeps a box-in-box chain from recursing without bound).
 #[test]
 fn a_text_box_draws_one_nested_box_and_no_deeper() {
@@ -12123,6 +12124,90 @@ fn a_text_box_draws_one_nested_box_and_no_deeper() {
     let second = first.lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items).find_map(|i| i.text_box.as_ref()).expect("the middle box");
     assert_eq!(inline_box_texts(&first.lines), ["Second"]);
     assert_eq!(inline_box_texts(&second.lines), [""], "the third level keeps its frame and draws no content");
+
+    // The text of the box inside the box can be found, where it is drawn:
+    // inside the outer box, which sits at the 96 px margin and is 192 px wide.
+    let page = v.pages.borrow()[0].clone();
+    let hits = v.collect_search_rects(0, &page, "Second", crate::SearchOpts::default());
+    assert_eq!(hits.len(), 1, "the nested box's text is found: {}", hits.len());
+    let r = hits[0].rects[0];
+    assert!(r.x > 96.0 && r.x + r.w < 96.0 + 192.0, "the hit is inside the outer box: x {} w {}", r.x, r.w);
+    assert!(v.collect_search_rects(0, &page, "Third", crate::SearchOpts::default()).is_empty(), "the undrawn level is not found");
+}
+
+/// A right-to-left paragraph that wraps around a float, or sits in columns
+/// of unequal width, is packed again from its items in logical order, not
+/// from its laid lines. A text box set in it still draws its text after that
+/// re-pack: in the body, in unequal columns and in a table cell.
+#[test]
+fn an_inline_text_box_keeps_its_text_when_a_right_to_left_paragraph_is_packed_again() {
+    let boxed = |floats: &str| format!(
+        "<w:p><w:pPr><w:bidi/></w:pPr>{floats}{}{}</w:p>",
+        inline_vml_box(&p("", &r("", "Boxed"))),
+        r("", "after the box"),
+    );
+    let para = boxed(&slab("paragraph"));
+    let v = layout(wps_docx(&format!("{para}{SECT_BASES}")));
+    assert_eq!(inline_box_texts(&body_lines(&v)), ["Boxed"], "in the body");
+
+    let unequal = SECT_BASES.replace(
+        r#"<w:cols w:num="1"/>"#,
+        r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="5040" w:space="720"/><w:col w:w="2880"/></w:cols>"#,
+    );
+    let v = layout(wps_docx(&format!("{}{unequal}", boxed(""))));
+    assert_eq!(inline_box_texts(&body_lines(&v)), ["Boxed"], "in columns of unequal width");
+
+    let table = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="7000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="7000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="7000" w:type="dxa"/></w:tcPr>{para}</w:tc></w:tr></w:tbl><w:p/>{SECT_BASES}"#
+    );
+    let v = layout(wps_docx(&table));
+    let pages = v.pages.borrow();
+    let row = pages[0].elements.iter()
+        .find_map(|e| if let PageElement::TableRow(r) = e { Some(r) } else { None })
+        .expect("a table row");
+    assert_eq!(inline_box_texts(&row.cells[0].lines), ["Boxed"], "in a table cell");
+}
+
+/// Automatic text in a text box set in a line takes its colour from what is
+/// behind it (§17.3.2.6), as floating boxes do: the box's own fill, or the
+/// page under a box with none. A dark fill turns it white, a light fill on a
+/// dark page keeps it black, and a box inside a box resolves the same way.
+#[test]
+fn automatic_text_in_an_inline_text_box_reads_the_box_fill() {
+    // The box's own shape comes first: `content` may hold shapes of its own.
+    let filled = |fill: &str, content: &str| inline_vml_box(content)
+        .replacen("<v:shape ", &format!(r##"<v:shape fillcolor="#{fill}" "##), 1);
+    let colours = |docx: Vec<u8>| -> Vec<(String, String)> {
+        let v = layout(docx);
+        let mut out = Vec::new();
+        fn walk(lines: &[PagedLine], out: &mut Vec<(String, String)>) {
+            for it in lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items) {
+                if let Some(tb) = &it.text_box {
+                    walk(&tb.lines, out);
+                } else if !it.text.trim().is_empty() {
+                    out.push((it.text.trim().to_owned(), it.style.color.clone()));
+                }
+            }
+        }
+        walk(&body_lines(&v), &mut out);
+        out
+    };
+    let body = format!(
+        "{}{}{}",
+        p("", &filled("1F3864", &p("", &r("", "DarkFill")))),
+        p("", &filled("1F3864", &p("", &filled("D9E2F3", &p("", &r("", "LightInDark")))))),
+        p("", &inline_vml_box(&p("", &r("", "NoFill")))),
+    );
+    let docx = hf_docx(HF_STYLES_NO_HEADER, "<w:p/>", "<w:p/>", &body);
+    let got = colours(docx.clone());
+    let colour = |got: &[(String, String)], t: &str| got.iter().find(|(x, _)| x == t).map(|(_, c)| c.clone()).unwrap_or_else(|| format!("missing: {got:?}"));
+    assert_eq!(colour(&got, "DarkFill"), "#FFFFFF");
+    assert_eq!(colour(&got, "LightInDark"), "#000000", "the inner box's own light fill");
+    assert_eq!(colour(&got, "NoFill"), "#000000");
+    let dark_page = unzip_replace(docx, "word/document.xml", "<w:body>", r#"<w:background w:color="202020"/><w:body>"#);
+    let got = colours(dark_page);
+    assert_eq!(colour(&got, "NoFill"), "#FFFFFF", "a box with no fill shows the dark page");
+    assert_eq!(colour(&got, "LightInDark"), "#000000");
 }
 
 // ── Links in headers and footers (§17.16.22 hyperlink, §17.10) ──────────────

@@ -169,6 +169,12 @@ are held stable regardless.
   and was read against the document body's list of addresses, so it could
   name a different address than the one the document set. Links inside text
   boxes, in the text or floating, can be clicked too.
+- Documents: a text box set in a right-to-left paragraph, or one with
+  Arabic or Hebrew text, keeps its text when the paragraph wraps around a
+  picture or text box, or sits in columns of unequal width. Automatic text in a text box
+  set in the text turns white on a dark box fill or a dark page, as it does
+  in a floating text box. Search finds the text of a text box inside
+  another text box.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a

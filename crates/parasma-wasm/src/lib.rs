@@ -157,7 +157,7 @@ pub(crate) use wml::paragraph::{
     collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts,
     ParagraphCache, ResolvedTabStops, TabAlignment, TabLeader,
 };
-use wml::render::{lay_out_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
+use wml::render::{layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{PageGeometry, SectionBreakType};
 use wml::table::{flatten_cell_lines, layout_table, CellLineProto, CellVAlign};
 use wml::watermark::{find_watermark_in_blocks, Watermark};
@@ -1118,10 +1118,16 @@ fn effective_margin_bottom(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
 /// Word's automatic text colour (§17.3.2.6 `auto`) on one line: black, or
 /// white over a dark background. The background behind a run is, nearest
 /// first, its highlight, its shading, its paragraph's shading, then
-/// `backdrop` (the cell, text-box or page fill under the line).
+/// `backdrop` (the cell, text-box or page fill under the line). A text box
+/// set in the line resolves its own content over its fill, or else over what
+/// is behind the line.
 fn resolve_auto_text_colour(line: &mut PagedLine, backdrop: Option<&str>) {
     let paragraph = line.para_shading.clone();
     for item in line.segments.iter_mut().flat_map(|s| s.items.iter_mut()) {
+        if let Some(tb) = item.text_box.as_mut() {
+            let behind = paragraph.as_deref().or(backdrop);
+            resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, tb.frame.fill_color.as_deref(), behind);
+        }
         if !item.style.auto_color {
             continue;
         }
@@ -1132,6 +1138,18 @@ fn resolve_auto_text_colour(line: &mut PagedLine, backdrop: Option<&str>) {
         if behind.is_some_and(crate::engine::color::is_dark_background) {
             item.style.color = "#FFFFFF".to_owned();
         }
+    }
+}
+
+/// [`resolve_auto_text_colour`] for a text box's content: over the box's
+/// `fill`, or over `behind` (what is under the box) when it has none.
+fn resolve_text_box_auto_colours(lines: &mut [PagedLine], rows: &mut [PagedTableRow], fill: Option<&str>, behind: Option<&str>) {
+    let backdrop = fill.or(behind);
+    for line in lines {
+        resolve_auto_text_colour(line, backdrop);
+    }
+    for r in rows {
+        resolve_row_auto_colours(r, backdrop);
     }
 }
 
@@ -1160,7 +1178,8 @@ fn resolve_band_auto_colours(lines: &mut [PagedLine], rows: &mut [PagedTableRow]
 }
 
 /// [`resolve_auto_text_colour`] for every line on a finished page: body,
-/// table cells, text boxes, header and footer. Declared: footnote text is
+/// table cells, text boxes (floating, and set in a line at any depth),
+/// header and footer. Declared: footnote text is
 /// laid out when painted and keeps the default colour.
 fn resolve_page_auto_colours(page: &mut PageLayout, page_color: Option<&str>) {
     for element in &mut page.elements {
@@ -1172,13 +1191,7 @@ fn resolve_page_auto_colours(page: &mut PageLayout, page_color: Option<&str>) {
     resolve_band_auto_colours(&mut page.header_lines, &mut page.header_rows, page_color);
     resolve_band_auto_colours(&mut page.footer_lines, &mut page.footer_rows, page_color);
     for tb in &mut page.positioned_text_boxes {
-        let backdrop = tb.frame.fill_color.as_deref().or(page_color);
-        for line in &mut tb.lines {
-            resolve_auto_text_colour(line, backdrop);
-        }
-        for r in &mut tb.rows {
-            resolve_row_auto_colours(r, backdrop);
-        }
+        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, tb.frame.fill_color.as_deref(), page_color);
     }
 }
 
@@ -3129,8 +3142,8 @@ impl Viewer {
                             false,
                             Some(&mut cap),
                         )?;
-                        lay_out_inline_text_boxes(
-                            &mut cache.lines, &self.font_cache, &w.style_ctx, w.default_ppr.as_ref(),
+                        layout_inline_text_boxes(
+                            &mut cache, &self.font_cache, &w.style_ctx, w.default_ppr.as_ref(),
                             w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels,
                         )?;
                         block_caches.push(BlockCache::Paragraph(cache));
@@ -7570,52 +7583,49 @@ impl Viewer {
         if needle.is_empty() {
             return matches;
         }
-        // Group a flat slice of display lines into paragraphs and match each
-        // paragraph's logical text. Reused for body lines and per-cell lines.
-        // Group a flat line slice into paragraphs (maximal run from an
-        // `is_first_line`) and search each.
-        let search_para_block = |lines: &[&PagedLine], out: &mut Vec<SearchMatch>| {
+        // A match in a text box drawn in `frame`: its box-relative rects put in
+        // the coordinates of the lines the box sits in, the page's or an outer
+        // box's (`rect_in_box`, which declares how a turned box's are).
+        fn place_in_box(m: &mut SearchMatch, frame: engine::transform::Xywh, turn: engine::transform::Transform) {
+            for r in &mut m.rects {
+                let (x, y, w, h) = wml::page::rect_in_box(frame, turn, (r.x, r.y, r.w, r.h));
+                *r = SearchRect { x, y, w, h };
+            }
+        }
+        // Search a flat slice of display lines: group it into paragraphs (each a
+        // maximal run from an `is_first_line`) and match each paragraph's logical
+        // text, then the text boxes set in those lines. A TableRow / cell
+        // boundary is a hard paragraph break because each call site passes one
+        // paragraph-source's lines.
+        //
+        // INLINE text boxes (`w:txbxContent`, §20.4.2.38, set in a run, §17.3.3): their
+        // story rides on the line's item, not in the page's text boxes, so its
+        // text is otherwise unfindable. Its lines and table rows are BOX-RELATIVE
+        // (the painter offsets each by the item's x + the line top), so search
+        // them and translate the rects into the coordinates the lines are in.
+        // A box inside a box is searched the same way, at any depth the layout
+        // filled (`wml::render::TEXT_BOX_DEPTH_LIMIT` bounds it), so the walk
+        // agrees with what is drawn and with `PageLayout::link_rects`.
+        fn search_lines_in(v: &Viewer, lines: &[&PagedLine], needle: &str, opts: SearchOpts, out: &mut Vec<SearchMatch>) {
             let mut p = 0usize;
             while p < lines.len() {
                 let mut q = p + 1;
                 while q < lines.len() && !lines[q].is_first_line {
                     q += 1;
                 }
-                self.search_paragraph(&lines[p..q], needle, opts, out);
+                v.search_paragraph(&lines[p..q], needle, opts, out);
                 p = q;
             }
-        };
-        // A match in a text box drawn in `frame`: its box-relative rects put on
-        // the page (`rect_in_box`, which declares how a turned box's are).
-        let place_in_box = |m: &mut SearchMatch, frame: engine::transform::Xywh, turn: engine::transform::Transform| {
-            for r in &mut m.rects {
-                let (x, y, w, h) = wml::page::rect_in_box(frame, turn, (r.x, r.y, r.w, r.h));
-                *r = SearchRect { x, y, w, h };
-            }
-        };
-        let search_lines = |lines: &[&PagedLine], out: &mut Vec<SearchMatch>| {
-            // The slice's own paragraphs. A TableRow / cell boundary is a hard
-            // paragraph break because we only ever pass one paragraph-source's
-            // lines per call site.
-            search_para_block(lines, out);
-            // INLINE text boxes (§17.3.3 `w:txbxContent` nested in a run) — their
-            // story rides on the line's item, not in the page's text boxes, so
-            // its text is otherwise unfindable. Its lines and table rows are
-            // BOX-RELATIVE (the painter offsets each by the item's x + the line
-            // top), so search them and translate the rects into page coords. One
-            // level deep (the common case); doubly-nested boxes are not recursed.
             for line in lines {
                 let top = line.baseline_y - line.line_height;
                 for seg in &line.segments {
                     let mut x = seg.x_start;
                     for item in &seg.items {
                         if let Some(tb) = &item.text_box {
-                            let tb_lines: Vec<&PagedLine> = tb.lines.iter().collect();
                             let before = out.len();
-                            search_para_block(&tb_lines, out);
+                            search_lines_in(v, &tb.lines.iter().collect::<Vec<_>>(), needle, opts, out);
                             for cell in tb.rows.iter().flat_map(|r| &r.cells) {
-                                let cell_lines: Vec<&PagedLine> = cell.lines.iter().collect();
-                                search_para_block(&cell_lines, out);
+                                search_lines_in(v, &cell.lines.iter().collect::<Vec<_>>(), needle, opts, out);
                             }
                             for m in out[before..].iter_mut() {
                                 place_in_box(m, tb.painted_frame(x, top), tb.frame.text_transform);
@@ -7625,6 +7635,9 @@ impl Viewer {
                     }
                 }
             }
+        }
+        let search_lines = |lines: &[&PagedLine], out: &mut Vec<SearchMatch>| {
+            search_lines_in(self, lines, needle, opts, out);
         };
         // Header, footer (§17.10) and floating text box table rows — their
         // cells' lines, searched the same way as body table cells.
