@@ -670,7 +670,7 @@ fn build_cell_float_layout(
             page: None,
             col_x_offset: dom_left,
             col_width: dom_right - dom_left,
-            eff_margin_top: 0.0,
+            story_top: 0.0,
             para_top,
             first_line_top: cursor + pc.layout.border_reserve_top(),
             content_height: frame_extent,

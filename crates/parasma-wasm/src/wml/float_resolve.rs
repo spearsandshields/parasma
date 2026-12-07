@@ -17,8 +17,8 @@ use crate::wml::float::{
 use crate::wml::section::PageGeometry;
 
 /// The page box a page-anchored object measures from: the sheet, its four
-/// margins, and whether the page's DISPLAYED number is odd (what
-/// `inside`/`outside` mirror on, §20.4.3.4).
+/// margins, its body band, and whether the page's DISPLAYED number is odd
+/// (what `inside`/`outside` mirror on, §20.4.3.4).
 ///
 /// The margins are the section's resolved ones, so `w:pgMar/@w:gutter`
 /// (§17.6.11, "extra space added to the specified margin") is already inside
@@ -32,11 +32,18 @@ pub(crate) struct PageFrame {
     pub margin_right: f64,
     pub margin_top: f64,
     pub margin_bottom: f64,
+    /// The top of the page's body band: `margin_top`, or lower when the
+    /// header outgrows its margin and pushes the body down.
+    pub body_top: f64,
+    /// The height of the body band, between the lines the header and the
+    /// footer leave it.
+    pub body_height: f64,
     pub odd_page: bool,
 }
 
 impl PageFrame {
-    /// The frame for the page of `geo` that displays `page_number`.
+    /// The frame for the page of `geo` that displays `page_number`, whose
+    /// body band starts at `body_top` and is `body_height` tall.
     ///
     /// Declared: `page_number` is the number the page SHOWS (§17.6.12
     /// `w:pgNumType/@w:start` can restart it), not its ordinal in the section
@@ -52,7 +59,7 @@ impl PageFrame {
     /// feature rather than an anchor one and is not resolved here. Documents
     /// that set it get unmirrored margins for text and floats alike, which is
     /// at least self-consistent.
-    pub(crate) fn of(geo: &PageGeometry, page_number: i64) -> Self {
+    pub(crate) fn of(geo: &PageGeometry, page_number: i64, body_top: f64, body_height: f64) -> Self {
         Self {
             width: geo.width_px,
             height: geo.height_px,
@@ -60,6 +67,8 @@ impl PageFrame {
             margin_right: geo.margin_right_px,
             margin_top: geo.margin_top_px,
             margin_bottom: geo.margin_bottom_px,
+            body_top,
+            body_height,
             odd_page: page_number.rem_euclid(2) == 1,
         }
     }
@@ -94,13 +103,13 @@ pub(crate) struct FrameCtx {
     pub page: Option<PageFrame>,
     pub col_x_offset: f64,
     pub col_width: f64,
-    /// The top of the body band on this page — below the header when the
-    /// header outgrows its margin — or 0, the content top, in a table cell. The
-    /// `margin`, `paragraph` and `line` bases measure from it; the four margin
-    /// STRIPS do not (see `v_span`). A wrapping float on `paragraph` or `line`
-    /// is held at it (`resolve_anchor_position`).
-    pub eff_margin_top: f64,
-    /// The anchor paragraph's own top edge, as a depth below `eff_margin_top`:
+    /// The top of the story the anchor's paragraph sits in: on a page, the
+    /// body band (`PageFrame::body_top`); in a table cell, 0, the content
+    /// top. The `paragraph` and `line` bases measure from it, as does every
+    /// vertical base in a cell; a wrapping float on `paragraph` or `line` is
+    /// held at it (`resolve_anchor_position`).
+    pub story_top: f64,
+    /// The anchor paragraph's own top edge, as a depth below `story_top`:
     /// below the previous paragraph's space-after, above this one's
     /// space-before and top border (`ParagraphGap::above_edge`). `paragraph`
     /// measures from it.
@@ -169,11 +178,11 @@ impl FrameCtx {
     /// The vertical reference box for each `ST_RelFromV` base (§20.4.3.5).
     fn v_span(&self, v_rel: AnchorVRelFrom) -> AnchorSpan {
         let paragraph = AnchorSpan {
-            start: self.eff_margin_top + self.para_top,
+            start: self.story_top + self.para_top,
             extent: self.content_height,
         };
         let line = AnchorSpan {
-            start: self.eff_margin_top + self.first_line_top,
+            start: self.story_top + self.first_line_top,
             extent: self.content_height,
         };
         // No page in a table cell, so every base that names one of its margins
@@ -188,7 +197,7 @@ impl FrameCtx {
                 AnchorVRelFrom::Page => AnchorSpan { start: 0.0, extent: self.content_height },
                 AnchorVRelFrom::Paragraph => paragraph,
                 AnchorVRelFrom::Line => line,
-                _ => AnchorSpan { start: self.eff_margin_top, extent: self.content_height },
+                _ => AnchorSpan { start: self.story_top, extent: self.content_height },
             };
         };
         match v_rel {
@@ -207,12 +216,12 @@ impl FrameCtx {
             // 662.4 between the two pgMar lines.
             //
             // So it is the two `effective_margin_*` lines, not the two raw
-            // ones, which is also what this resolved to before every base got
-            // its own box. The `w:pgMar` reading is reachable from the same
-            // page frame if a later measurement overturns this one.
+            // ones: the page's body band. The `w:pgMar` reading is reachable
+            // from the same page frame if a later measurement overturns this
+            // one.
             AnchorVRelFrom::Margin => AnchorSpan {
-                start: self.eff_margin_top,
-                extent: self.content_height,
+                start: p.body_top,
+                extent: p.body_height,
             },
             AnchorVRelFrom::TopMargin => p.top_margin_span(),
             AnchorVRelFrom::BottomMargin => p.bottom_margin_span(),
@@ -261,7 +270,7 @@ impl FrameCtx {
 ///
 /// `wraps` is whether the object keeps text out, as every wrap mode but
 /// `wrapNone` (§20.4.2.15) does. A float that wraps and measures from its
-/// paragraph or its line is held at `eff_margin_top`: no offset lifts it above
+/// paragraph or its line is held at `story_top`: no offset lifts it above
 /// the top of the body, or of the cell it is in. §20.4.2.11 sets no bound.
 /// MEASURED IN WORD 16.109, 2026-11-28: every wrapping kind at -50 pt from a
 /// page's first paragraph, or -190 pt from one 140 pt down, sat on the body's
@@ -291,5 +300,5 @@ pub(crate) fn resolve_anchor_position(
     let odd_page = ctx.page.as_ref().is_none_or(|p| p.odd_page);
     let (x, y) = resolve_anchor_xy(pos_h, pos_v, w, h, ctx.h_span(h_rel), ctx.v_span(v_rel), odd_page);
     let held = wraps && matches!(v_rel, AnchorVRelFrom::Paragraph | AnchorVRelFrom::Line);
-    (x, if held { y.max(ctx.eff_margin_top) } else { y })
+    (x, if held { y.max(ctx.story_top) } else { y })
 }

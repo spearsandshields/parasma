@@ -4557,7 +4557,9 @@ impl Viewer {
                         let floats_before = scope.column_floats.len();
                         {
                             let eff_margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                            let page_frame = Some(PageFrame::of(geo, laid_out_hf.page_number(section_page_idx)));
+                            let page_frame = Some(PageFrame::of(
+                                geo, laid_out_hf.page_number(section_page_idx), eff_margin_top, content_height,
+                            ));
                             for (img_idx, ai) in cache.anchored_images.iter().enumerate() {
                                 let wraps = !matches!(ai.wrap.mode, WrapMode::None);
                                 let id = FloatId { section_idx: sec_idx, block_idx, kind: AnchorKind::Image, within_idx: img_idx };
@@ -4590,7 +4592,7 @@ impl Viewer {
                                     page: page_frame,
                                     col_x_offset: col_ml,
                                     col_width: cur_col.width_px,
-                                    eff_margin_top,
+                                    story_top: eff_margin_top,
                                     para_top,
                                     first_line_top: y_in_page,
                                     content_height,
@@ -4688,7 +4690,7 @@ impl Viewer {
                                     page: page_frame,
                                     col_x_offset: col_ml,
                                     col_width: cur_col.width_px,
-                                    eff_margin_top,
+                                    story_top: eff_margin_top,
                                     para_top,
                                     first_line_top: y_in_page,
                                     content_height,
