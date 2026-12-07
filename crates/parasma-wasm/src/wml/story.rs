@@ -6,7 +6,8 @@
 //! [`position_story`] places them in the band from its top. The hosts put
 //! the band where it belongs: `wml::hdr_ftr` in the page's margins, the note
 //! band at the foot of the page, `wml::render::layout_text_box` inside its
-//! box's inner margins.
+//! box's inner margins. A header or footer also places the floats its
+//! paragraphs anchor, against the page.
 
 use std::collections::HashMap;
 
@@ -19,9 +20,10 @@ use crate::engine::fonts::{FontCache, ThemeFonts};
 use crate::wml::content_walk::{flatten_blocks, FlatBlock};
 use crate::wml::linebreak::{justify_line, BreakAfter, Item};
 use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLevelDef};
-use crate::wml::page::{BlockCache, PagedLine, PagedTableRow, PARA_SENTINEL};
+use crate::wml::page::{BlockCache, PagedLine, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::paragraph::{
-    gap_prev, join_border_boxes, layout_paragraph, paragraph_gap, ParagraphLayout,
+    gap_prev, join_border_boxes, layout_paragraph, paragraph_gap, paragraph_gap_parts, ParagraphCache,
+    ParagraphLayout,
 };
 use crate::wml::render::layout_inline_text_boxes;
 use crate::wml::table::layout_table;
@@ -167,6 +169,12 @@ pub(crate) fn layout_story(
     })
 }
 
+/// What a story's host does with a paragraph that anchors floats: place them
+/// (§20.4.2.3), given where the paragraph's top edge and its first line's
+/// top are (the `paragraph` and `line` bases, `FrameCtx::para_top`), into the
+/// story's floats.
+pub(crate) type PlaceAnchors<'a> = &'a mut dyn FnMut(&ParagraphCache, f64, f64, &mut StoryFloats);
+
 /// Place a story's blocks in its band from `top` down. The band runs from
 /// `inset_left` in from the left of a container `outer_width` wide to
 /// `inset_right` in from its right: a page and its margins, or a text box and
@@ -175,18 +183,22 @@ pub(crate) fn layout_story(
 /// Paragraphs become `PagedLine`s, aligned, indented and justified within the
 /// band (§17.3.1.13, §17.3.1.12), with the space between them (§17.3.1.33,
 /// less contextual spacing §17.3.1.9) and the first one's space-before at the
-/// top. Tables become `PagedTableRow`s, aligned within the band (§17.4.28).
-/// Nothing breaks across a page: a row or line that overruns the band is the
-/// host's to clip.
+/// top. Tables become `PagedTableRow`s, aligned within the band (§17.4.28),
+/// and the floats their cells hold are placed at the cells. A paragraph's
+/// own floats are placed by `anchors`, in document order with the cells';
+/// a host that passes none draws none. Nothing breaks across a page: a row or
+/// line that overruns the band is the host's to clip.
 pub(crate) fn position_story(
     cache: &StoryCache,
     top: f64,
     outer_width: f64,
     inset_left: f64,
     inset_right: f64,
-) -> (Vec<PagedLine>, Vec<PagedTableRow>) {
+    mut anchors: Option<PlaceAnchors<'_>>,
+) -> PlacedStory {
     let mut lines = Vec::new();
     let mut rows = Vec::new();
+    let mut floats = StoryFloats::default();
     let mut y = top;
     let mut prev_after: f64 = 0.0;
     let mut prev: Option<&ParagraphLayout> = None;
@@ -194,8 +206,14 @@ pub(crate) fn position_story(
     for block in &cache.blocks {
         match block {
             BlockCache::Paragraph(pc) => {
-                let gap = paragraph_gap(Some(gap_prev(prev, prev_after)), &pc.layout);
-                y += gap + pc.layout.border_reserve_top();
+                let gap = paragraph_gap_parts(Some(gap_prev(prev, prev_after)), &pc.layout);
+                let edge = y + gap.above_edge;
+                y += gap.total + pc.layout.border_reserve_top();
+                if let Some(place) = anchors.as_mut() {
+                    if !pc.anchored_images.is_empty() || !pc.anchored_text_boxes.is_empty() {
+                        place(pc, edge, y, &mut floats);
+                    }
+                }
                 let n = pc.lines.len();
                 for (li, line) in pc.lines.iter().enumerate() {
                     let indent = if li == 0 {
@@ -275,11 +293,12 @@ pub(crate) fn position_story(
                         row,
                         inset_left + table.row_offset(row, band_width),
                         y,
+                        Some(&mut floats),
                     ));
                     y += row.height_px;
                 }
             }
         }
     }
-    (lines, rows)
+    PlacedStory { lines, rows, floats }
 }

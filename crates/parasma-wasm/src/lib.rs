@@ -1088,7 +1088,7 @@ fn effective_margin_top(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
         return -geo.margin_top_px;
     }
     let header_height = laid_out_hf.header_for_page(section_page_idx)
-        .map_or(0.0, |h| h.total_height);
+        .map_or(0.0, |h| h.story.total_height);
     let header_gap = geo.margin_top_px - geo.header_margin_px;
     if header_height > header_gap {
         geo.header_margin_px + header_height
@@ -1106,7 +1106,7 @@ fn effective_margin_bottom(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
         return -geo.margin_bottom_px;
     }
     let footer_height = laid_out_hf.footer_for_page(section_page_idx)
-        .map_or(0.0, |f| f.total_height);
+        .map_or(0.0, |f| f.story.total_height);
     let footer_gap = geo.margin_bottom_px - geo.footer_margin_px;
     if footer_height > footer_gap {
         geo.footer_margin_px + footer_height
@@ -1164,16 +1164,21 @@ fn resolve_row_auto_colours(row: &mut PagedTableRow, backdrop: Option<&str>) {
     }
 }
 
-/// [`resolve_auto_text_colour`] for a header or footer band over the page.
-/// Both layouts of a band go through it: the section's, in
+/// [`resolve_auto_text_colour`] for a page's header (`header`) or footer
+/// over the page: its lines, its table cells and the text boxes floating in
+/// it. Both placings of a band go through it: the section's, in
 /// [`resolve_page_auto_colours`], and the per-page relayout of a band that
 /// holds a page field.
-fn resolve_band_auto_colours(lines: &mut [PagedLine], rows: &mut [PagedTableRow], page_color: Option<&str>) {
+fn resolve_band_auto_colours(page: &mut PageLayout, header: bool, page_color: Option<&str>) {
+    let (lines, rows, floats) = page.band_mut(header);
     for line in lines {
         resolve_auto_text_colour(line, page_color);
     }
     for r in rows {
         resolve_row_auto_colours(r, page_color);
+    }
+    for tb in &mut floats.text_boxes {
+        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, tb.frame.fill_color.as_deref(), page_color);
     }
 }
 
@@ -1188,8 +1193,8 @@ fn resolve_page_auto_colours(page: &mut PageLayout, page_color: Option<&str>) {
             PageElement::TableRow(r) => resolve_row_auto_colours(r, page_color),
         }
     }
-    resolve_band_auto_colours(&mut page.header_lines, &mut page.header_rows, page_color);
-    resolve_band_auto_colours(&mut page.footer_lines, &mut page.footer_rows, page_color);
+    resolve_band_auto_colours(page, true, page_color);
+    resolve_band_auto_colours(page, false, page_color);
     for tb in &mut page.positioned_text_boxes {
         resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, tb.frame.fill_color.as_deref(), page_color);
     }
@@ -3285,24 +3290,27 @@ impl Viewer {
                         shift_page_body(current, free * geo.v_align);
                     }
                 }
-                // Stamp header/footer lines onto the page. Page-dependent
-                // fields keep their cached text until the page count is known
-                // (the post-loop field pass lays such a band out again).
-                if let Some(hdr) = laid_out_hf.header_for_page(*section_page_idx) {
-                    let (lines, rows) = position_story(
-                        hdr, geo.header_margin_px, geo.width_px, geo.margin_left_px, geo.margin_right_px,
-                    );
-                    current.header_lines = lines;
-                    current.header_rows = rows;
+                // Stamp the header and footer onto the page, their floats
+                // placed against it. Page-dependent fields keep their cached
+                // text until the page count is known (the post-loop field
+                // pass places such a band again, in the same frame).
+                let band_frame = PageFrame::of(
+                    geo,
+                    laid_out_hf.page_number(*section_page_idx),
+                    effective_margin_top(laid_out_hf, geo, *section_page_idx),
+                    effective_content_height(laid_out_hf, geo, *section_page_idx),
+                );
+                for header in [true, false] {
+                    let band = if header {
+                        laid_out_hf.header_for_page(*section_page_idx)
+                    } else {
+                        laid_out_hf.footer_for_page(*section_page_idx)
+                    };
+                    if let Some(band) = band {
+                        current.set_band(header, band.place(header, geo, band_frame));
+                    }
                 }
-                if let Some(ftr) = laid_out_hf.footer_for_page(*section_page_idx) {
-                    let footer_y = geo.height_px - geo.footer_margin_px - ftr.total_height;
-                    let (lines, rows) = position_story(
-                        ftr, footer_y, geo.width_px, geo.margin_left_px, geo.margin_right_px,
-                    );
-                    current.footer_lines = lines;
-                    current.footer_rows = rows;
-                }
+                current.band_frame = Some(band_frame);
                 current.page_number = *global_page_idx + 1;
                 current.number = laid_out_hf.page_number(*section_page_idx);
                 current.number_style = section.page_numbering.style;
@@ -4631,14 +4639,7 @@ impl Viewer {
                                     // First discovery — resolve, tier-select, and
                                     // (for the page tier) FREEZE the band + draw so
                                     // every re-lay reuses this exact resolution.
-                                    let layout = AnchoredImageLayout {
-                                        rel_id: ai.rel_id.clone(),
-                                        x: fx, y: fy,
-                                        width_px: ai.width_px, height_px: ai.height_px,
-                                        behind_text: ai.behind_text,
-                                        anchor_para: cache.para_id,
-                                        style: ai.style.clone(),
-                                    };
+                                    let layout = ai.placed(fx, fy, cache.para_id);
                                     if let Some(af) = build_active_float(
                                         &ai.wrap, bx, by, bw, bh, dom_left, dom_right,
                                     ) {
@@ -4707,14 +4708,7 @@ impl Viewer {
                                     w.default_tab_stop_px, &w.theme_fonts,
                                     &w.numbering_levels,
                                 )?;
-                                let ptb = PositionedTextBox {
-                                    lines, rows,
-                                    x: tx, y: ty,
-                                    width_px: tb.width_px,
-                                    height_px: tb.height_px,
-                                    behind_text: tb.behind_text,
-                                    frame: tb.frame.clone(),
-                                };
+                                let ptb = tb.placed(lines, rows, tx, ty);
                                 // First discovery — tier-select + FREEZE. A
                                 // turned box wraps the upright box it covers.
                                 let (bx, by, bw, bh) = tb.wrap_box(tx, ty);
@@ -5283,7 +5277,14 @@ impl Viewer {
                             let mut paged_cells = Vec::new();
                             let cell_x_start = col_ml + table.row_offset(row, col_cw);
 
-
+                            // The rule `TableCache::whole_row` follows, spelled
+                            // again rather than called: its vertical offset is
+                            // `h - top - bottom - content`, this one's
+                            // `(h - (top + bottom)) - content`, and f64
+                            // subtraction does not regroup, so either spelling
+                            // in both places would move every centred or
+                            // bottom-aligned cell of the body or of the bands
+                            // by an ulp.
                             for cell in &row.cells {
                                 let cell_x = cell_x_start + cell.x_px;
                                 let mut cell_lines = Vec::new();
@@ -5516,7 +5517,11 @@ impl Viewer {
                                     let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                                     let row_y_top = margin_top + balance_band_offset + y_in_page;
                                     let cell_x_start = col_ml + table.row_offset(row, col_cw);
-                                    current.push(PageElement::TableRow(table.whole_row(row, cell_x_start, row_y_top)));
+                                    // Declared: the balanced page is laid again from
+                                    // its blocks' lines and rows alone, so the floats
+                                    // its paragraphs and cells anchor are not placed
+                                    // again and do not draw.
+                                    current.push(PageElement::TableRow(table.whole_row(row, cell_x_start, row_y_top, None)));
                                     y_in_page += row.height_px;
                                 }
                             }
@@ -5653,11 +5658,12 @@ impl Viewer {
         }
 
         // Page-dependent fields (PAGE, NUMPAGES, SECTION, SECTIONPAGES) now
-        // that the page count is known. A header or footer holding one,
-        // in a text box set in its lines included, is laid out again for each
-        // page with the page's values, so its tabs and alignment place the
-        // real number, and its automatic text colour is resolved again over
-        // the page colour; body lines and cells are substituted in place.
+        // that the page count is known. A header or footer holding one, in a
+        // text box set in its lines or floating in it included, is laid out
+        // again for each page with the page's values and placed again in the
+        // frame it was placed in, so its tabs and alignment place the real
+        // number, and its automatic text colour is resolved again over the
+        // page colour; body lines and cells are substituted in place.
         // Declared: the band keeps the height reserved for its cached text,
         // and a field in a text box set in a body line keeps its cached
         // result (the substitution does not reach into the box).
@@ -5679,13 +5685,10 @@ impl Viewer {
                 let section = &w.sections[page.section_idx];
                 let geo = &section.geometry;
                 for header in [true, false] {
-                    let (lines, rows) = if header {
-                        (&page.header_lines, &page.header_rows)
-                    } else {
-                        (&page.footer_lines, &page.footer_rows)
-                    };
-                    let depends = wml::hdr_ftr::band_depends_on_page(lines, rows);
-                    let Some(blocks) = page.hdr_ftr_slot.filter(|_| depends).and_then(|slot| section.hdr_ftr.slot_blocks(header, slot)) else {
+                    let (lines, rows, floats) = page.band(header);
+                    let depends = wml::hdr_ftr::band_depends_on_page(lines, rows, &floats.text_boxes);
+                    let slot = page.hdr_ftr_slot.filter(|_| depends);
+                    let (Some(blocks), Some(frame)) = (slot.and_then(|slot| section.hdr_ftr.slot_blocks(header, slot)), page.band_frame) else {
                         continue;
                     };
                     let band = wml::hdr_ftr::layout_page_hdr_ftr(
@@ -5693,20 +5696,8 @@ impl Viewer {
                         &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts,
                         &w.numbering_levels,
                     )?;
-                    let top = if header {
-                        geo.header_margin_px
-                    } else {
-                        geo.height_px - geo.footer_margin_px - band.total_height
-                    };
-                    let (mut lines, mut rows) = position_story(
-                        &band, top, geo.width_px, geo.margin_left_px, geo.margin_right_px,
-                    );
-                    resolve_band_auto_colours(&mut lines, &mut rows, w.page_color.as_deref());
-                    if header {
-                        (page.header_lines, page.header_rows) = (lines, rows);
-                    } else {
-                        (page.footer_lines, page.footer_rows) = (lines, rows);
-                    }
+                    page.set_band(header, band.place(header, geo, frame));
+                    resolve_band_auto_colours(page, header, w.page_color.as_deref());
                 }
                 let (foot_ids, end_ids) = (page.footnote_ids.clone(), page.endnote_ids.clone());
                 for el in &mut page.elements {
@@ -6810,21 +6801,29 @@ impl Viewer {
             })
         };
 
-        let paint_anchored = |ai: &AnchoredImageLayout| {
-            let _ = crate::wml::render::paint_picture(p, &ai.rel_id, ai.frame(), ai.style.as_deref(), &charts);
+        // The page's floating pictures and text boxes that sit `behind` the
+        // text, or those in front of it (§20.4.2.3 `behindDoc`): the
+        // header's, the footer's, then the body's, each in document order.
+        //
+        // Declared, not measured in Word: a header's or footer's float takes
+        // its side of the body's text by its own `behindDoc` too, as
+        // §20.4.2.3 reads, whereas Word may keep the whole band under the
+        // body's text. Floats on one side are not ordered by
+        // `wp:anchor/@relativeHeight` (§20.4.2.3), which is not read.
+        let paint_floats = |behind: bool| -> Result<(), JsValue> {
+            for (images, boxes) in page.float_layers() {
+                for ai in images.iter().filter(|ai| ai.behind_text == behind && keep_ai(ai)) {
+                    let _ = crate::wml::render::paint_picture(p, &ai.rel_id, ai.frame(), ai.style.as_deref(), &charts);
+                }
+                for tb in boxes.iter().filter(|tb| tb.behind_text == behind && keep_tb(tb)) {
+                    render_text_box(p, tb, &bitmaps, &charts, ul_trail_space)?;
+                }
+            }
+            Ok(())
         };
 
         // Render behind-text anchored images and text boxes
-        for ai in &page.anchored_images {
-            if ai.behind_text && keep_ai(ai) {
-                paint_anchored(ai);
-            }
-        }
-        for tb in &page.positioned_text_boxes {
-            if tb.behind_text && keep_tb(tb) {
-                render_text_box(p, tb, &bitmaps, &charts, ul_trail_space)?;
-            }
-        }
+        paint_floats(true)?;
 
         // Render header (lines + tables §17.10)
         for line in &page.header_lines {
@@ -6953,8 +6952,10 @@ impl Viewer {
             // page. Separators and continuation notices are not notes
             // (§17.11.10 `w:type`). Declared: each note counts its lists
             // afresh (`wml::story::layout_story`), endnotes sit with the
-            // footnotes of the page that references them, and the body does
-            // not make room for the band.
+            // footnotes of the page that references them, the body does not
+            // make room for the band, and a picture or text box floating in a
+            // note, in its paragraphs or its table cells, is not drawn (a
+            // note part's pictures are not read either).
             let content_width = geo.content_width_px();
             let mut bands = Vec::new();
             for (kind, ids, entries) in [
@@ -6995,8 +6996,8 @@ impl Viewer {
 
                 let mut y = start_y + separator_gap;
                 for band in &bands {
-                    let (lines, rows) = position_story(
-                        band, y, geo.width_px, geo.margin_left_px, geo.margin_right_px,
+                    let wml::page::PlacedStory { lines, rows, .. } = position_story(
+                        band, y, geo.width_px, geo.margin_left_px, geo.margin_right_px, None,
                     );
                     for line in &lines {
                         render_line(p, line, &bitmaps, &charts, ul_trail_space)?;
@@ -7034,16 +7035,7 @@ impl Viewer {
         }
 
         // Render in-front anchored images and text boxes
-        for ai in &page.anchored_images {
-            if !ai.behind_text && keep_ai(ai) {
-                paint_anchored(ai);
-            }
-        }
-        for tb in &page.positioned_text_boxes {
-            if !tb.behind_text && keep_tb(tb) {
-                render_text_box(p, tb, &bitmaps, &charts, ul_trail_space)?;
-            }
-        }
+        paint_floats(false)?;
 
         // Anchored-float selection TINT (anchored-image copy) — must
         // paint AFTER the in-front anchored image draw above, or the opaque
@@ -7651,13 +7643,31 @@ impl Viewer {
                 }
             }
         };
+        // Floating text boxes (§17.3.3 `w:txbxContent`) — their lines and table
+        // rows are stored BOX-RELATIVE (render_text_box offsets each by
+        // tb.x/tb.y), so search them then translate the resulting rects into
+        // page coords. Common in callouts/sidebars; without this their text is
+        // visible but unfindable.
+        let search_boxes = |boxes: &[PositionedTextBox], out: &mut Vec<SearchMatch>| {
+            for tb in boxes {
+                let tb_lines: Vec<&PagedLine> = tb.lines.iter().collect();
+                let before = out.len();
+                search_lines(&tb_lines, out);
+                search_rows(&tb.rows, out);
+                for m in out[before..].iter_mut() {
+                    place_in_box(m, (tb.x, tb.y, tb.width_px, tb.height_px), tb.frame.text_transform);
+                }
+            }
+        };
         // HEADER first (it sits at the top of the page) so matches come back in
-        // reading order. Headers/footers are laid out SEPARATELY from
-        // `page.elements`, so without these walks their paragraph + table text is
-        // never searched (a table in a header/footer yielded zero hits).
+        // reading order, the text boxes floating in it last. Headers/footers
+        // are laid out SEPARATELY from `page.elements`, so without these walks
+        // their paragraph + table text is never searched (a table in a
+        // header/footer yielded zero hits).
         let header_lines: Vec<&PagedLine> = page.header_lines.iter().collect();
         search_lines(&header_lines, &mut matches);
         search_rows(&page.header_rows, &mut matches);
+        search_boxes(&page.header_floats.text_boxes, &mut matches);
 
         // Body paragraphs: walk runs of consecutive `PageElement::Line`s, a table
         // row flushing the current run (cells handled separately below).
@@ -7681,25 +7691,14 @@ impl Viewer {
             search_lines(&body_run, &mut matches);
         }
 
-        // Floating text boxes (§17.3.3 `w:txbxContent`) — their lines and table
-        // rows are stored BOX-RELATIVE (render_text_box offsets each by
-        // tb.x/tb.y), so search them then translate the resulting rects into
-        // page coords. Common in callouts/sidebars; without this their text is
-        // visible but unfindable.
-        for tb in &page.positioned_text_boxes {
-            let tb_lines: Vec<&PagedLine> = tb.lines.iter().collect();
-            let before = matches.len();
-            search_lines(&tb_lines, &mut matches);
-            search_rows(&tb.rows, &mut matches);
-            for m in matches[before..].iter_mut() {
-                place_in_box(m, (tb.x, tb.y, tb.width_px, tb.height_px), tb.frame.text_transform);
-            }
-        }
+        // The body's floating text boxes.
+        search_boxes(&page.positioned_text_boxes, &mut matches);
 
         // FOOTER last (bottom of the page).
         let footer_lines: Vec<&PagedLine> = page.footer_lines.iter().collect();
         search_lines(&footer_lines, &mut matches);
         search_rows(&page.footer_rows, &mut matches);
+        search_boxes(&page.footer_floats.text_boxes, &mut matches);
         // Stamp the 0-based page index + scroll-y (top of the first rect) on each
         // match. The index MUST be the 0-based vector index (what `searchPage` is
         // called with, what `scrollToPage` and the render pass's active-match

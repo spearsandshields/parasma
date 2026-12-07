@@ -1,11 +1,11 @@
-//! Headers & footers (§17.10) — which band a page uses, and laying each
-//! band out as a story (`wml::story`).
+//! Headers & footers (§17.10) — which band a page uses, laying each band out
+//! as a story (`wml::story`), and placing it on a page.
 //!
 //! `run_layout_impl` (which stays in `lib.rs`) lays a section's bands out via
 //! `layout_section_hdr_ftr`, then places them on each page with
-//! `wml::story::position_story` in the page's margins; `render_page` (also in
-//! `lib.rs`) only reads the resulting `header_lines`/`footer_lines` and
-//! `header_rows`/`footer_rows`.
+//! [`Band::place`]: the lines and table rows in the page's margins, the
+//! floats against the page. `render_page` (also in `lib.rs`) reads the
+//! resulting `header_*` and `footer_*` fields of the page.
 //!
 //! A band draws its list paragraphs' markers from the document's lists.
 //! Declared: each header or footer part counts its lists afresh, apart from
@@ -19,22 +19,36 @@ use ooxml_wml::ext::StyleContext;
 use ooxml_wml::types::{BlockContent, STHdrFtr};
 
 use crate::engine::fonts::{FontCache, ThemeFonts};
+use crate::wml::drawing::WrapMode;
+use crate::wml::float_resolve::{resolve_anchor_position, FrameCtx, PageFrame};
 use crate::wml::linebreak::{with_page_fields, PageFields};
 use crate::wml::loader::SectionHdrFtr;
 use crate::wml::numbering::NumberingLevelDef;
-use crate::wml::page::{PagedLine, PagedTableRow};
-use crate::wml::story::{layout_story, StoryCache};
+use crate::wml::page::{PagedLine, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
+use crate::wml::render::layout_text_box;
+use crate::wml::section::PageGeometry;
+use crate::wml::story::{layout_story, position_story, StoryCache};
 use crate::wml::watermark::Watermark;
 
 // ─── Per-page layout (the streaming output) ──────────────────────────────────
 
+/// A header or footer laid out at its section's text width: its story, and
+/// the content of each text box floating in it (§20.4.2.38), laid out once
+/// here so that every page placing the band reuses it.
+pub(crate) struct Band {
+    pub(crate) story: StoryCache,
+    /// The content of the text boxes the story's paragraphs anchor, box-local,
+    /// in block order and then anchor order.
+    boxes: Vec<(Vec<PagedLine>, Vec<PagedTableRow>)>,
+}
+
 pub(crate) struct LaidOutHdrFtr {
-    pub(crate) default_header: Option<StoryCache>,
-    pub(crate) first_header: Option<StoryCache>,
-    pub(crate) even_header: Option<StoryCache>,
-    pub(crate) default_footer: Option<StoryCache>,
-    pub(crate) first_footer: Option<StoryCache>,
-    pub(crate) even_footer: Option<StoryCache>,
+    pub(crate) default_header: Option<Band>,
+    pub(crate) first_header: Option<Band>,
+    pub(crate) even_header: Option<Band>,
+    pub(crate) default_footer: Option<Band>,
+    pub(crate) first_footer: Option<Band>,
+    pub(crate) even_footer: Option<Band>,
     pub(crate) title_pg: bool,
     pub(crate) even_odd: bool,
     /// The displayed number of the section's page at index 0 (§17.6.12), so
@@ -99,14 +113,14 @@ impl LaidOutHdrFtr {
             HdrFtrSlot::Default
         }
     }
-    pub(crate) fn header_for_page(&self, section_page_idx: usize) -> Option<&StoryCache> {
+    pub(crate) fn header_for_page(&self, section_page_idx: usize) -> Option<&Band> {
         match self.slot_for_page(section_page_idx) {
             HdrFtrSlot::First => self.first_header.as_ref(),
             HdrFtrSlot::Even => self.even_header.as_ref(),
             HdrFtrSlot::Default => self.default_header.as_ref(),
         }
     }
-    pub(crate) fn footer_for_page(&self, section_page_idx: usize) -> Option<&StoryCache> {
+    pub(crate) fn footer_for_page(&self, section_page_idx: usize) -> Option<&Band> {
         match self.slot_for_page(section_page_idx) {
             HdrFtrSlot::First => self.first_footer.as_ref(),
             HdrFtrSlot::Even => self.even_footer.as_ref(),
@@ -153,9 +167,9 @@ pub(crate) fn layout_section_hdr_ftr(
     theme_fonts: &ThemeFonts,
     numbering: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<LaidOutHdrFtr, JsValue> {
-    let lay = |blocks: &Option<Vec<BlockContent>>| -> Result<Option<StoryCache>, JsValue> {
+    let lay = |blocks: &Option<Vec<BlockContent>>| -> Result<Option<Band>, JsValue> {
         match blocks {
-            Some(b) if !b.is_empty() => Ok(Some(layout_story(
+            Some(b) if !b.is_empty() => Ok(Some(Band::lay_out(
                 b, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering,
             )?)),
             _ => Ok(None),
@@ -176,19 +190,21 @@ pub(crate) fn layout_section_hdr_ftr(
 
 /// Whether a band laid out for a page shows something that depends on the
 /// page: a page-dependent field (PAGE, NUMPAGES, SECTION, SECTIONPAGES,
-/// §17.16.5) in its lines or its table cells, or in a text box set in them,
-/// at any depth. The field pass lays such a band out again for each page
-/// ([`layout_page_hdr_ftr`]).
-pub(crate) fn band_depends_on_page(lines: &[PagedLine], rows: &[PagedTableRow]) -> bool {
+/// §17.16.5) in its lines or its table cells, or in a text box set in them
+/// or floating in the band (`text_boxes`), at any depth. The field pass lays
+/// such a band out again for each page ([`layout_page_hdr_ftr`]).
+pub(crate) fn band_depends_on_page(lines: &[PagedLine], rows: &[PagedTableRow], text_boxes: &[PositionedTextBox]) -> bool {
     let cell_lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
-    lines.iter().chain(cell_lines).flat_map(|l| &l.segments).flat_map(|s| &s.items).any(|i| {
-        i.field.is_some() || i.text_box.as_ref().is_some_and(|tb| band_depends_on_page(&tb.lines, &tb.rows))
-    })
+    let in_lines = lines.iter().chain(cell_lines).flat_map(|l| &l.segments).flat_map(|s| &s.items).any(|i| {
+        i.field.is_some() || i.text_box.as_ref().is_some_and(|tb| band_depends_on_page(&tb.lines, &tb.rows, &[]))
+    });
+    in_lines || text_boxes.iter().any(|tb| band_depends_on_page(&tb.lines, &tb.rows, &[]))
 }
 
 /// One header or footer laid out for a page, its page-dependent fields
 /// (PAGE, NUMPAGES, SECTION, SECTIONPAGES) set to the page's values before
-/// its lines break, so a tab stop or alignment places the real number.
+/// its lines break, so a tab stop or alignment places the real number. The
+/// text boxes floating in it take the page's values too.
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_page_hdr_ftr(
@@ -201,10 +217,94 @@ pub(crate) fn layout_page_hdr_ftr(
     default_tab_stop_px: f64,
     theme_fonts: &ThemeFonts,
     numbering: &HashMap<(i64, i64), NumberingLevelDef>,
-) -> Result<StoryCache, JsValue> {
+) -> Result<Band, JsValue> {
     with_page_fields(fields, || {
-        layout_story(blocks, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering)
+        Band::lay_out(blocks, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering)
     })
+}
+
+impl Band {
+    /// Lay a header's or footer's `blocks` out at the section's text width
+    /// (`layout_story`), and the content of each text box its paragraphs
+    /// anchor in its frame (`layout_text_box`), with the document's lists.
+    #[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
+    fn lay_out(
+        blocks: &[BlockContent],
+        font_cache: &FontCache,
+        content_width: f64,
+        style_ctx: &StyleContext,
+        default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
+        default_tab_stop_px: f64,
+        theme_fonts: &ThemeFonts,
+        numbering: &HashMap<(i64, i64), NumberingLevelDef>,
+    ) -> Result<Band, JsValue> {
+        let story = layout_story(
+            blocks, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering,
+        )?;
+        let mut boxes = Vec::new();
+        for block in &story.blocks {
+            let crate::wml::page::BlockCache::Paragraph(pc) = block else { continue };
+            for tb in &pc.anchored_text_boxes {
+                boxes.push(layout_text_box(
+                    &tb.raw, tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
+                    default_tab_stop_px, theme_fonts, numbering,
+                )?);
+            }
+        }
+        Ok(Band { story, boxes })
+    }
+
+    /// Place the band on a page whose frame is `page`: a header (`header`)
+    /// from `w:pgMar/@w:header` down, a footer up to `w:pgMar/@w:footer`
+    /// (§17.6.11), its lines and table rows across the text width, and the
+    /// floats its paragraphs and table cells anchor resolved against the page
+    /// (§20.4.3.4, §20.4.3.5). A paragraph's `paragraph` and `line` bases are
+    /// its top edge and first line in the band, by the body's rule; the page
+    /// bases are the page's, `margin` its body band.
+    ///
+    /// Declared, none of it measured in Word:
+    /// - The body's text does not wrap around a band's float, whatever its
+    ///   wrap mode, and neither does the band's own text.
+    /// - A float does not grow the band: the body's top follows the band's
+    ///   text alone (`effective_margin_top`).
+    /// - The `column` and `character` bases are the band's text width.
+    /// - A wrapping float on `paragraph` or `line` is held at the band's top,
+    ///   as the body holds one at its own (`resolve_anchor_position`).
+    pub(crate) fn place(&self, header: bool, geo: &PageGeometry, page: PageFrame) -> PlacedStory {
+        let top = if header {
+            geo.header_margin_px
+        } else {
+            geo.height_px - geo.footer_margin_px - self.story.total_height
+        };
+        let mut boxes = self.boxes.iter();
+        let mut place_anchors = |pc: &crate::wml::paragraph::ParagraphCache, edge: f64, first_line: f64, floats: &mut StoryFloats| {
+            let ctx = FrameCtx {
+                page: Some(page),
+                col_x_offset: geo.margin_left_px,
+                col_width: geo.content_width_px(),
+                story_top: top,
+                para_top: edge - top,
+                first_line_top: first_line - top,
+                content_height: page.body_height,
+            };
+            for ai in &pc.anchored_images {
+                let wraps = !matches!(ai.wrap.mode, WrapMode::None);
+                let (x, y) = resolve_anchor_position(
+                    &ai.pos_h, &ai.pos_v, ai.h_relative_from, ai.v_relative_from, ai.width_px, ai.height_px, wraps, &ctx,
+                );
+                floats.images.push(ai.placed(x, y, None));
+            }
+            for tb in &pc.anchored_text_boxes {
+                let wraps = !matches!(tb.wrap.mode, WrapMode::None);
+                let (x, y) = resolve_anchor_position(
+                    &tb.pos_h, &tb.pos_v, tb.h_relative_from, tb.v_relative_from, tb.width_px, tb.height_px, wraps, &ctx,
+                );
+                let (lines, rows) = boxes.next().cloned().unwrap_or_default();
+                floats.text_boxes.push(tb.placed(lines, rows, x, y));
+            }
+        };
+        position_story(&self.story, top, geo.width_px, geo.margin_left_px, geo.margin_right_px, Some(&mut place_anchors))
+    }
 }
 
 #[cfg(test)]

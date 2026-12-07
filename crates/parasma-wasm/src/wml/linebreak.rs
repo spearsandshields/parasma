@@ -36,7 +36,7 @@ use crate::wml::drawing::{
 };
 use crate::wml::float::{AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::content_walk::{self, Revision, Visit};
-use crate::wml::page::PagedTableRow;
+use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PositionedTextBox};
 use crate::wml::paragraph::AbsoluteTab;
 use crate::wml::symbol_font::SymbolFont;
 use crate::{
@@ -76,6 +76,21 @@ impl AnchoredTextBoxInfo {
     /// ([`AnchoredImageInfo::wrap_box`]).
     pub(crate) fn wrap_box(&self, x: f64, y: f64) -> Xywh {
         self.frame.transform.bounds((x, y, self.width_px, self.height_px))
+    }
+
+    /// This box drawn with its frame's top-left at `(x, y)`, holding its
+    /// content as laid out box-local (`wml::render::layout_text_box`).
+    pub(crate) fn placed(&self, lines: Vec<PagedLine>, rows: Vec<PagedTableRow>, x: f64, y: f64) -> PositionedTextBox {
+        PositionedTextBox {
+            lines,
+            rows,
+            x,
+            y,
+            width_px: self.width_px,
+            height_px: self.height_px,
+            behind_text: self.behind_text,
+            frame: self.frame.clone(),
+        }
     }
 }
 
@@ -118,6 +133,21 @@ impl AnchoredImageInfo {
     /// box; not measured in Word.
     pub(crate) fn wrap_box(&self, x: f64, y: f64) -> Xywh {
         Transform::of_style(self.style.as_deref()).bounds((x, y, self.width_px, self.height_px))
+    }
+
+    /// This picture drawn with its frame's top-left at `(x, y)`, anchored in
+    /// the body paragraph `anchor_para` (`None` outside the body).
+    pub(crate) fn placed(&self, x: f64, y: f64, anchor_para: Option<u32>) -> AnchoredImageLayout {
+        AnchoredImageLayout {
+            rel_id: self.rel_id.clone(),
+            x,
+            y,
+            width_px: self.width_px,
+            height_px: self.height_px,
+            behind_text: self.behind_text,
+            anchor_para,
+            style: self.style.clone(),
+        }
     }
 }
 

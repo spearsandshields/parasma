@@ -104,10 +104,11 @@ pub(crate) struct FrameCtx {
     pub col_x_offset: f64,
     pub col_width: f64,
     /// The top of the story the anchor's paragraph sits in: on a page, the
-    /// body band (`PageFrame::body_top`); in a table cell, 0, the content
-    /// top. The `paragraph` and `line` bases measure from it, as does every
-    /// vertical base in a cell; a wrapping float on `paragraph` or `line` is
-    /// held at it (`resolve_anchor_position`).
+    /// body band (`PageFrame::body_top`) or the header's or footer's top; in
+    /// a table cell, 0, the content top. The `paragraph` and `line` bases
+    /// measure from it, as does every vertical base in a cell; a wrapping
+    /// float on `paragraph` or `line` is held at it
+    /// (`resolve_anchor_position`).
     pub story_top: f64,
     /// The anchor paragraph's own top edge, as a depth below `story_top`:
     /// below the previous paragraph's space-after, above this one's

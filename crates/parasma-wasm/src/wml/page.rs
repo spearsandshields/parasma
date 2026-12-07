@@ -51,6 +51,18 @@ pub(crate) struct PageLayout {
     /// painted in the same band as `header_lines`/`footer_lines`.
     pub(crate) header_rows: Vec<PagedTableRow>,
     pub(crate) footer_rows: Vec<PagedTableRow>,
+    /// The floating pictures and text boxes of the header and the footer the
+    /// page uses (§17.10, §20.4.2.3), placed on the page (`wml::hdr_ftr::Band::place`).
+    /// They paint with the body's floats, behind or in front of the text by
+    /// `behindDoc`, and they are not page content: they do not keep a page
+    /// from being blank, do not move to another page, and cannot be selected
+    /// or copied, like the rest of the band.
+    pub(crate) header_floats: StoryFloats,
+    pub(crate) footer_floats: StoryFloats,
+    /// The frame the page's bands were placed against, kept for the field
+    /// pass, which places a band again once the page count is known. `None`
+    /// on a page with no band.
+    pub(crate) band_frame: Option<crate::wml::float_resolve::PageFrame>,
     pub(crate) anchored_images: Vec<AnchoredImageLayout>,
     pub(crate) positioned_text_boxes: Vec<PositionedTextBox>,
     pub(crate) footnote_ids: Vec<i64>,
@@ -74,6 +86,22 @@ pub(crate) struct PageLayout {
     /// its own dimensions. Defaults to 0 (the single-section / first-section
     /// case) — every single-section page stamps 0, preserving byte-identity.
     pub(crate) section_idx: usize,
+}
+
+/// The floating pictures and text boxes a story places (§20.4.2.3): a
+/// header's or footer's on the page, or those of a text box's table cells.
+#[derive(Clone, Default)]
+pub(crate) struct StoryFloats {
+    pub(crate) images: Vec<AnchoredImageLayout>,
+    pub(crate) text_boxes: Vec<PositionedTextBox>,
+}
+
+/// A story placed in its host (`wml::story::position_story`): its lines,
+/// its table rows, and the floats it places.
+pub(crate) struct PlacedStory {
+    pub(crate) lines: Vec<PagedLine>,
+    pub(crate) rows: Vec<PagedTableRow>,
+    pub(crate) floats: StoryFloats,
 }
 
 /// A floating text box placed on a page: its frame at `(x, y)`, and its
@@ -128,6 +156,9 @@ impl PageLayout {
             footer_lines: Vec::new(),
             header_rows: Vec::new(),
             footer_rows: Vec::new(),
+            header_floats: StoryFloats::default(),
+            footer_floats: StoryFloats::default(),
+            band_frame: None,
             anchored_images: Vec::new(),
             positioned_text_boxes: Vec::new(),
             footnote_ids: Vec::new(),
@@ -146,6 +177,42 @@ impl PageLayout {
     pub(crate) fn push(&mut self, elem: PageElement) {
         self.elements.push(elem);
     }
+
+    /// The page's header (`header`) or footer as placed: its lines, its
+    /// table rows and its floats.
+    pub(crate) fn band(&self, header: bool) -> (&[PagedLine], &[PagedTableRow], &StoryFloats) {
+        if header {
+            (&self.header_lines, &self.header_rows, &self.header_floats)
+        } else {
+            (&self.footer_lines, &self.footer_rows, &self.footer_floats)
+        }
+    }
+
+    /// [`band`](Self::band), to change.
+    pub(crate) fn band_mut(&mut self, header: bool) -> (&mut Vec<PagedLine>, &mut Vec<PagedTableRow>, &mut StoryFloats) {
+        if header {
+            (&mut self.header_lines, &mut self.header_rows, &mut self.header_floats)
+        } else {
+            (&mut self.footer_lines, &mut self.footer_rows, &mut self.footer_floats)
+        }
+    }
+
+    /// Put a placed header (`header`) or footer on the page.
+    pub(crate) fn set_band(&mut self, header: bool, band: PlacedStory) {
+        let (lines, rows, floats) = self.band_mut(header);
+        (*lines, *rows, *floats) = (band.lines, band.rows, band.floats);
+    }
+
+    /// The page's floating pictures and text boxes in the order they paint
+    /// within their layer, behind the text or in front of it: the header's,
+    /// the footer's, then the body's.
+    pub(crate) fn float_layers(&self) -> [(&[AnchoredImageLayout], &[PositionedTextBox]); 3] {
+        [
+            (&self.header_floats.images, &self.header_floats.text_boxes),
+            (&self.footer_floats.images, &self.footer_floats.text_boxes),
+            (&self.anchored_images, &self.positioned_text_boxes),
+        ]
+    }
 }
 
 /// One clickable link on a page: its rectangle in layout px and its target,
@@ -163,17 +230,16 @@ impl PageLayout {
     /// The page's clickable links (§17.16.22): one rectangle per run of
     /// neighbouring items sharing a target, wherever the page draws text: its
     /// header and footer, its body lines and table cells, and the text boxes
-    /// set in any of them or floating on the page. A click takes the first
-    /// rectangle that holds it, so the floating boxes drawn in front of the
-    /// text come first and those drawn behind it last.
+    /// set in any of them or floating on the page or in its header or
+    /// footer. A click takes the first rectangle that holds it, so the
+    /// floating boxes drawn in front of the text come first, the body's
+    /// (drawn last) before the footer's and the header's, and those drawn
+    /// behind it last.
     pub(crate) fn link_rects(&self) -> Vec<LinkRect> {
         let mut out = Vec::new();
         let floating = |behind: bool, out: &mut Vec<LinkRect>| {
-            for tb in self
-                .positioned_text_boxes
-                .iter()
-                .filter(|tb| tb.behind_text == behind)
-            {
+            let boxes = self.float_layers().into_iter().rev().flat_map(|(_, boxes)| boxes);
+            for tb in boxes.filter(|tb| tb.behind_text == behind) {
                 let before = out.len();
                 link_rects_in(&tb.lines, &tb.rows, out);
                 for r in &mut out[before..] {

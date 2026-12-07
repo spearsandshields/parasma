@@ -102,9 +102,8 @@ are held stable regardless.
   right-hand page, so a margin note stays against the binding across a
   spread. In a multi-column section an object placed against the margins now
   spans the columns instead of being confined to one. Objects anchored to a
-  character or a line of text still use the column and the paragraph, and a
-  picture anchored inside a header or footer is still not drawn. Mirrored
-  page margins (Word's Mirror Margins) are not applied.
+  character or a line of text still use the column and the paragraph.
+  Mirrored page margins (Word's Mirror Margins) are not applied.
 - Documents: a picture or text box anchored in a table cell that also holds a
   nested table is drawn. Such a cell was taking a path that could not see
   floating objects at all, so the logo, signature or stamp on a letterhead or
@@ -175,6 +174,17 @@ are held stable regardless.
   set in the text turns white on a dark box fill or a dark page, as it does
   in a floating text box. Search finds the text of a text box inside
   another text box.
+- Documents: pictures, charts and text boxes floating in a header or footer
+  are drawn, on every page that uses that header or footer. They were laid
+  out and never drawn, so letterhead logos, page-number boxes and side bars
+  placed in a header or footer were missing. Each is placed as in the body:
+  against the page and its margins, against its own paragraph in the header
+  or footer, or at its cell in a header's table, whose text now wraps around
+  a picture that wraps there. It sits behind or in front of the text as the
+  document sets it, its text is found by search, its links can be clicked,
+  and a page number in it shows each page's own number. The body's text does
+  not wrap around a header's or footer's floating object yet, and objects
+  floating in footnotes and endnotes are still not drawn.
 - Every format: a drop shadow grows and shrinks with the zoom. Shadows were
   drawn at their 100 % size whatever the zoom, so they were too small zoomed
   in and too large zoomed out, and were the wrong size on a

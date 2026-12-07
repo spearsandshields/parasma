@@ -31,7 +31,7 @@ use crate::wml::float::{
     build_active_float, clear_below_floats, pack_lines_around_floats, ActiveFloat, WRAP_EPS,
 };
 use crate::wml::float_resolve::{resolve_anchor_position, FrameCtx};
-use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PARA_SENTINEL};
+use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, StoryFloats, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{gap_prev, paragraph_gap, paragraph_gap_parts, style_chain, ParagraphLayout};
 use crate::wml::render::layout_text_box;
@@ -211,11 +211,18 @@ impl TableCache {
     }
 
     /// One whole row as it is drawn with its top at `row_y_top` and the
-    /// table's left edge at `table_x`: every cell's lines through the shared
-    /// cell walk, placed by the cell's top margin and vertical alignment.
-    /// Declared: a float hosted in a cell is not drawn here; the body's
-    /// whole-row path does that itself.
-    pub(crate) fn whole_row(&self, row: &TableRowCache, table_x: f64, row_y_top: f64) -> PagedTableRow {
+    /// table's left edge at `table_x`: every cell's lines placed by the
+    /// cell's top margin and vertical alignment, through the shared cell walk
+    /// or, in a cell whose float wraps, as that float's wrap packed them. The
+    /// floats the cells hold go into `floats`, placed at their cells; a
+    /// caller that passes none draws none.
+    pub(crate) fn whole_row(
+        &self,
+        row: &TableRowCache,
+        table_x: f64,
+        row_y_top: f64,
+        mut floats: Option<&mut StoryFloats>,
+    ) -> PagedTableRow {
         let cells = row.cells.iter().map(|cell| {
             let cell_x = table_x + cell.x_px;
             let spare = || (row.height_px - cell.mar_top - cell.mar_bottom - cell.content_height(0.0)).max(0.0);
@@ -225,12 +232,23 @@ impl TableCache {
                 CellVAlign::Top => 0.0,
             };
             let content_top = row_y_top + cell.mar_top + v_offset;
-            PagedTableCell {
-                lines: flatten_cell_lines(cell, cell_x).into_iter().map(|proto| {
+            let float_layout = cell.float_layout.as_ref();
+            if let (Some(sink), Some(fl)) = (floats.as_deref_mut(), float_layout) {
+                for d in &fl.draws {
+                    let (dx, dy) = d.origin();
+                    d.emit_at(cell_x + dx, content_top + dy, &mut sink.images, &mut sink.text_boxes);
+                }
+            }
+            let lines = match float_layout.and_then(|fl| fl.wrapped.as_ref()) {
+                Some(wrapped) => wrapped.lines.iter().map(|l| l.offset(cell_x, content_top)).collect(),
+                None => flatten_cell_lines(cell, cell_x).into_iter().map(|proto| {
                     let mut line = proto.line;
                     line.baseline_y += content_top;
                     line
                 }).collect(),
+            };
+            PagedTableCell {
+                lines,
                 x: cell_x,
                 width_px: cell.width_px,
                 fill_color: cell.fill_color.clone(),
@@ -255,10 +273,14 @@ impl TableCache {
     /// starting at `y_top` in a band `avail` wide whose left edge is
     /// `band_x`. A repeat is display only: its lines belong to no
     /// paragraph, so selection, copy and search see the header once.
+    ///
+    /// Declared: a repeated row does not draw its cells' floats again; they
+    /// draw once, where the row first stands. Word has not been measured on
+    /// it.
     pub(crate) fn repeated_header_rows(&self, band_x: f64, avail: f64, y_top: f64) -> Vec<PagedTableRow> {
         let mut y = y_top;
         self.rows[..self.header_rows].iter().map(|row| {
-            let mut paged = self.whole_row(row, band_x + self.row_offset(row, avail), y);
+            let mut paged = self.whole_row(row, band_x + self.row_offset(row, avail), y, None);
             for line in paged.cells.iter_mut().flat_map(|c| c.lines.iter_mut()) {
                 line.para = PARA_SENTINEL;
             }
@@ -716,11 +738,7 @@ fn build_cell_float_layout(
                 &tb.raw, tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
                 default_tab_stop_px, theme_fonts, numbering_levels,
             )?;
-            draws.push(CellFloatDraw::TextBox(crate::wml::page::PositionedTextBox {
-                lines: box_lines, rows: box_rows, x: tx, y: ty,
-                width_px: tb.width_px, height_px: tb.height_px, behind_text: tb.behind_text,
-                frame: tb.frame.clone(),
-            }));
+            draws.push(CellFloatDraw::TextBox(tb.placed(box_lines, box_rows, tx, ty)));
         }
 
         // (2) Re-pack this paragraph's items around ALL floats resolved so far,

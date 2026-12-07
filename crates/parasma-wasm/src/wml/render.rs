@@ -32,7 +32,7 @@ use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{is_layout_control, TextBoxAnchor, TextBoxFrame};
 use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL};
 use crate::wml::numbering::NumberingLevelDef;
-use crate::wml::page::{PagedLine, PagedTableRow, PositionedTextBox};
+use crate::wml::page::{PagedLine, PagedTableRow, PlacedStory, PositionedTextBox};
 use crate::wml::paragraph::{ParagraphCache, TabLeader};
 use crate::wml::story::{layout_story, position_story};
 use crate::DEFAULT_TEXT_COLOR;
@@ -280,8 +280,8 @@ pub(crate) fn layout_inline_text_boxes(
 /// - Linked text boxes do not flow into one another: the first holds the
 ///   whole story, clipped to it.
 /// - Vertical text (`bodyPr vert`, VML `layout-flow`) is laid out across.
-/// - A picture or text box floating in a table cell of the box is not drawn,
-///   as in a header's table.
+/// - A picture or text box floating in the box is not drawn: one anchored in
+///   its paragraphs, or in a table cell of the box.
 /// - Nested boxes, which the spec makes non-conformant, are drawn one level
 ///   deep; a box past [`TEXT_BOX_DEPTH_LIMIT`] is left empty.
 pub(crate) fn layout_text_box(
@@ -310,7 +310,7 @@ pub(crate) fn layout_text_box(
     // Counted out before an error returns, so a failed box leaves no depth behind.
     TEXT_BOX_DEPTH.with(|d| d.set(depth));
     let story = story?;
-    let (mut lines, mut rows) = position_story(&story, 0.0, width_px, ins.left, ins.right);
+    let PlacedStory { mut lines, mut rows, .. } = position_story(&story, 0.0, width_px, ins.left, ins.right, None);
     let room = height_px - ins.top - ins.bottom;
     let shift = ins.top + match frame.anchor {
         TextBoxAnchor::Top => 0.0,

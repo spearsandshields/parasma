@@ -610,6 +610,27 @@ fn geometry_dump(viewer: &Viewer) -> String {
         }
         out.push('\n');
     }
+    // A header's or footer's floats, `tag` naming the band: each picture's
+    // box, and each text box's box with its interior lines and rows.
+    fn band_floats(out: &mut String, tag: &str, floats: &crate::wml::page::StoryFloats) {
+        for ai in &floats.images {
+            out.push_str(&format!("{tag}A x{:.2} y{:.2} w{:.2} h{:.2}\n", ai.x, ai.y, ai.width_px, ai.height_px));
+        }
+        for tb in &floats.text_boxes {
+            out.push_str(&format!("{tag}B x{:.2} y{:.2} w{:.2} h{:.2}\n", tb.x, tb.y, tb.width_px, tb.height_px));
+            for l in &tb.lines {
+                line(out, &format!("  {tag}BL"), l);
+            }
+            for row in &tb.rows {
+                out.push_str(&format!("  {tag}BT y{:.2} h{:.2}\n", row.y_top, row.height_px));
+                for cell in &row.cells {
+                    for l in &cell.lines {
+                        line(out, &format!("    {tag}BCL"), l);
+                    }
+                }
+            }
+        }
+    }
     let pages = viewer.pages.borrow();
     let mut out = String::new();
     for (pi, page) in pages.iter().enumerate() {
@@ -631,12 +652,17 @@ fn geometry_dump(viewer: &Viewer) -> String {
         //  - `section_idx`: geometry-carrying (per-section page size/margins),
         //    pinned INDIRECTLY through every line box it moves; the index
         //    itself is checked by the section fixtures' targeted asserts.
+        //  - `band_frame`: the frame the bands were placed in, pinned through
+        //    the band floats it places (`header_floats`, `footer_floats`).
         let PageLayout {
             elements,
             header_lines,
             footer_lines,
             header_rows,
             footer_rows,
+            header_floats,
+            footer_floats,
+            band_frame: _,
             anchored_images,
             positioned_text_boxes,
             footnote_ids,
@@ -721,6 +747,9 @@ fn geometry_dump(viewer: &Viewer) -> String {
                 }
             }
         }
+        // The band's floats, as the body's (`A`, `B`): only when present, so
+        // pages whose bands float nothing keep their pinned hashes.
+        band_floats(&mut out, "H", header_floats);
         for el in elements {
             match el {
                 PageElement::Line(l) => line(&mut out, "L", l),
@@ -779,6 +808,7 @@ fn geometry_dump(viewer: &Viewer) -> String {
                 }
             }
         }
+        band_floats(&mut out, "F", footer_floats);
     }
     out
 }
@@ -827,6 +857,33 @@ fn geometry_dump(viewer: &Viewer) -> String {
 /// `PagedLine` cannot COMPILE until someone decides which stream owns it.
 fn content_dumps(viewer: &Viewer) -> (String, String) {
     use std::fmt::Write;
+    // A header's or footer's floats, `tag` naming the band, as the body's
+    // (`A`, `B{bi}`): only when present, so pages whose bands float nothing
+    // keep their goldens.
+    fn band_float_items(
+        out: &mut String, tag: &str, floats: &crate::wml::page::StoryFloats, styles: &mut Vec<String>,
+        glyphs: &mut GlyphStream,
+    ) {
+        for ai in &floats.images {
+            let _ = writeln!(out, "{tag}A rel{:?} behind{}", ai.rel_id, ai.behind_text as u8);
+        }
+        for (bi, tb) in floats.text_boxes.iter().enumerate() {
+            let _ = write!(out, "{tag}B{bi} {:.2}x{:.2} behind{} ", tb.width_px, tb.height_px, tb.behind_text as u8);
+            tb.frame.dump_into(out);
+            let _ = writeln!(out, " lines{}", tb.lines.len());
+            for (li, l) in tb.lines.iter().enumerate() {
+                l.dump_into(out, &format!("{tag}BL{li}"), "  ", styles, glyphs);
+            }
+            for (ri, row) in tb.rows.iter().enumerate() {
+                let _ = writeln!(out, "  {tag}BT{ri} cells{}", row.cells.len());
+                for (ci, cell) in row.cells.iter().enumerate() {
+                    for (cl, l) in cell.lines.iter().enumerate() {
+                        l.dump_into(out, &format!("{tag}BC{ci}L{cl}"), "    ", styles, glyphs);
+                    }
+                }
+            }
+        }
+    }
     let pages = viewer.pages.borrow();
     let mut out = String::new();
     // First-appearance intern table of rendered RunStyles; printed as a header.
@@ -859,6 +916,7 @@ fn content_dumps(viewer: &Viewer) -> (String, String) {
                 }
             }
         }
+        band_float_items(&mut out, "H", &page.header_floats, &mut styles, &mut glyphs);
         let mut li = 0usize;
         for el in &page.elements {
             match el {
@@ -888,6 +946,7 @@ fn content_dumps(viewer: &Viewer) -> (String, String) {
                 }
             }
         }
+        band_float_items(&mut out, "F", &page.footer_floats, &mut styles, &mut glyphs);
         // Positioned (anchored) text boxes — a whole content stream that
         // `geometry_dump` drops ENTIRELY, interior lines and all.
         for (bi, tb) in page.positioned_text_boxes.iter().enumerate() {
@@ -3789,10 +3848,11 @@ fn open_comment_ids_now() -> Vec<i64> {
 /// replay is same-code-same-inputs, so ANY difference is a determinism bug to
 /// fix, never a tolerance to widen. Includes per-item comment-id stamps in
 /// body lines, table-cell lines and textbox lines (the geometry-invisible
-/// drift channel) plus the push-time OPEN_COMMENT_IDS. Header/footer bands
-/// are excluded: finish_page re-stamps them from the immutable laid_out_hf,
-/// so drift there is impossible by construction — and `page_number`
-/// below pins the global index that feeds them.
+/// drift channel) plus the push-time OPEN_COMMENT_IDS. Header/footer bands,
+/// their floats included, are excluded: finish_page re-stamps them from the
+/// immutable laid_out_hf and the page's frame, so drift there is impossible
+/// by construction — and `page_number` below pins the global index that
+/// feeds them.
 fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usize) -> String {
     fn line(out: &mut String, tag: &str, l: &PagedLine) {
         out.push_str(&format!(
@@ -15351,4 +15411,365 @@ fn a_wrapping_float_on_the_margin_base_is_not_held() {
         2,
         "on `margin`",
     );
+}
+
+// ─── Floats in headers and footers (§17.10, §20.4.2.3) ──────────────────────
+//
+// A header or footer anchors pictures and text boxes as the body does, and
+// every page that uses the band draws them, placed against that page: the
+// `paragraph` and `line` bases in the band, the page's own boxes for the
+// page bases, its body band for `margin`, and a cell for a float in a band's
+// table. They used to be laid out with the band and never drawn.
+//
+// The page is `SECT_BASES`'s: 816 × 1056 px, margins left 48, right 192, top
+// 96, bottom 76.8, the header from 48 down and the footer up to 1008.
+
+/// The DrawingML namespaces a header or footer part's floats need.
+const DML_NS: &str = r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#;
+
+/// A `SECT_BASES` document with `body`, a default header and footer holding
+/// `header` and `footer` (their parts' children) and `sect` added to the
+/// section's properties. The document and both parts give `probe_pic`'s
+/// picture as their own `rId40`, and the header gives `rId9` the external
+/// link `https://header.example/`.
+fn band_docx(header: &str, footer: &str, body: &str, sect: &str) -> Vec<u8> {
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let part = |root: &str, inner: &str| format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:{root} {W_NS} {R_NS} {DML_NS}>{inner}</w:{root}>"#
+    );
+    let sect_pr = SECT_BASES
+        .replace("<w:sectPr>", r#"<w:sectPr><w:headerReference w:type="default" r:id="rId2"/><w:footerReference w:type="default" r:id="rId3"/>"#)
+        .replace("</w:sectPr>", &format!("{sect}</w:sectPr>"));
+    let docx = with_probe_pic(wps_docx_hdr(&format!("{body}{sect_pr}"), Some(&part("hdr", header))));
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>", &format!(
+        r#"<Relationship Id="rId3" Type="{REL}/footer" Target="footer1.xml"/></Relationships>"#));
+    let docx = unzip_replace(docx, "[Content_Types].xml", "</Types>",
+        r#"<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>"#);
+    let docx = unzip_add(docx, "word/footer1.xml", &part("ftr", footer));
+    let rels = |extra: &str| format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId40" Type="{REL}/image" Target="media/pic.png"/>{extra}</Relationships>"#);
+    let docx = unzip_add(docx, "word/_rels/header1.xml.rels", &rels(&format!(
+        r#"<Relationship Id="rId9" Type="{HYPERLINK_REL}" Target="https://header.example/" TargetMode="External"/>"#)));
+    unzip_add(docx, "word/_rels/footer1.xml.rels", &rels(""))
+}
+
+/// `n` one-line paragraphs, each on a page of its own.
+fn n_pages(n: usize) -> String {
+    (0..n).map(|i| p(if i == 0 { "" } else { "<w:pageBreakBefore/>" }, &r("", &format!("Page {}", i + 1)))).collect()
+}
+
+/// Page `idx`'s recorded paint stream, through the window `clip` if any.
+fn page_ops(v: &Viewer, idx: u32, clip: Option<&crate::cull::Rect>) -> Vec<crate::engine::displaylist::DrawCmd> {
+    let rec = crate::engine::displaylist::RecordingPainter::new();
+    v.paint_wml_page(idx, &rec, clip).expect("paint");
+    rec.take()
+}
+
+/// Where `ops` draw the picture `key`: each draw's `(x, y)`.
+fn picture_draws(ops: &[crate::engine::displaylist::DrawCmd], key: &str) -> Vec<(f64, f64)> {
+    use crate::engine::displaylist::DrawCmd;
+    ops.iter().filter_map(|c| match c {
+        DrawCmd::DrawImage { key: k, dx, dy, .. } if k == key => Some((*dx, *dy)),
+        _ => None,
+    }).collect()
+}
+
+/// A `probe_pic` picture `w` × `h` px, wrapping as `wrap` (a `<wp:wrap*>`).
+fn sized_pic(h_rel: &str, h_off_px: f64, v_rel: &str, v_off_px: f64, w: f64, h: f64, wrap: &str) -> String {
+    probe_pic(h_rel, &offset_emu(px_emu(h_off_px)), v_rel, &offset_emu(px_emu(v_off_px)))
+        .replace("<wp:wrapNone/>", wrap)
+        .replace(&format!(r#"cx="{PROBE_EMU}" cy="{PROBE_EMU}""#), &format!(r#"cx="{}" cy="{}""#, px_emu(w), px_emu(h)))
+}
+
+/// A paragraph of one exact 16 px line holding `runs`, no space around it.
+fn exact_p(runs: &str) -> String {
+    p(r#"<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="exact"/>"#, runs)
+}
+
+const HEADER_PIC: &str = "word/header1.xml::rId40";
+
+/// A header's picture is drawn on every page that uses the header, at the
+/// same page position, and not on a page whose header slot is empty: under
+/// `w:titlePg` with no first-page header the first page has none (§17.10.1).
+#[test]
+fn a_header_picture_floats_on_every_page_that_uses_its_slot() {
+    let pic = probe_pic("page", &offset_emu(px_emu(100.0)), "page", &offset_emu(px_emu(20.0)));
+    let v = layout(band_docx(&p("", &pic), "<w:p/>", &n_pages(3), "<w:titlePg/>"));
+    {
+        let pages = v.pages.borrow();
+        assert_eq!(pages.len(), 3);
+        assert!(pages[0].header_floats.images.is_empty(), "the first page's header is blank");
+        for (i, page) in pages.iter().enumerate().skip(1) {
+            let imgs = &page.header_floats.images;
+            assert_eq!(imgs.len(), 1, "page {i}: the header's picture is placed once");
+            assert_eq!(imgs[0].rel_id, HEADER_PIC, "page {i}: read against the header's own part");
+            near(imgs[0].x, 100.0, &format!("page {i}: x"));
+            near(imgs[0].y, 20.0, &format!("page {i}: y"));
+            assert!(page.anchored_images.is_empty(), "page {i}: not a body float");
+        }
+    }
+    assert!(picture_draws(&page_ops(&v, 0, None), HEADER_PIC).is_empty(), "nothing drawn on the first page");
+    for i in 1..3 {
+        let draws = picture_draws(&page_ops(&v, i, None), HEADER_PIC);
+        assert_eq!(draws.len(), 1, "page {i}: drawn once: {draws:?}");
+        near(draws[0].0, 100.0, "drawn x");
+        near(draws[0].1, 20.0, "drawn y");
+    }
+}
+
+/// A text box floating in a header is drawn with its text, where its
+/// anchor puts it: `margin` across, 10 px down the page.
+#[test]
+fn a_header_text_box_draws_its_text() {
+    let tb = probe_box("Headbox", "margin", &offset_emu(0), "page", &offset_emu(px_emu(10.0)));
+    let v = layout(band_docx(&p("", &tb), "<w:p/>", &n_pages(1), ""));
+    {
+        let pages = v.pages.borrow();
+        let boxes = &pages[0].header_floats.text_boxes;
+        assert_eq!(boxes.len(), 1, "the header's text box is placed");
+        assert_eq!(box_label(&boxes[0]), "Headbox");
+        near(boxes[0].x, 48.0, "x: the left margin");
+        near(boxes[0].y, 10.0, "y: 10 px down the page");
+    }
+    let drawn = drawn_texts(&v, 0);
+    let y = drawn.iter().find(|(t, _)| t == "Headbox").map(|&(_, y)| y)
+        .unwrap_or_else(|| panic!("the box's text is drawn: {drawn:?}"));
+    assert!(y > 10.0 && y < 58.0, "drawn at y {y}, inside the 48 px box at 10");
+}
+
+/// Automatic text in a header's text box reads the box's own fill
+/// (§17.3.2.6): white on a dark box.
+#[test]
+fn automatic_text_in_a_header_text_box_reads_its_fill() {
+    let dark = probe_box("Dark", "margin", &offset_emu(0), "page", &offset_emu(0))
+        .replace("</a:prstGeom>", r#"</a:prstGeom><a:solidFill><a:srgbClr val="1F3864"/></a:solidFill>"#);
+    let v = layout(band_docx(&p("", &dark), "<w:p/>", &n_pages(1), ""));
+    let pages = v.pages.borrow();
+    let tb = &pages[0].header_floats.text_boxes[0];
+    let item = tb.lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items).find(|i| i.text.trim() == "Dark").expect("the box's text");
+    assert_eq!(item.style.color, "#FFFFFF", "automatic text on a dark fill");
+}
+
+/// A header float on `paragraph` measures from its paragraph's top edge in
+/// the header, below the previous paragraph's space-after and above its own
+/// space-before, as in the body; `line` from its first line. The header
+/// starts at 48; the first paragraph's line ends at 64 and its 32 px after
+/// puts the edge at 96; the second's 48 px before puts its line at 112.
+#[test]
+fn a_paragraph_based_header_float_measures_from_the_header_paragraphs_top_edge() {
+    let first = p(r#"<w:spacing w:before="0" w:after="480" w:line="240" w:lineRule="exact"/>"#, &r("", "First"));
+    let probes = format!(
+        "{}{}",
+        probe_box("para", "margin", &offset_emu(0), "paragraph", &offset_emu(0)),
+        probe_box("line", "margin", &offset_emu(0), "line", &offset_emu(0)),
+    );
+    let second = p(r#"<w:spacing w:before="720" w:after="0" w:line="240" w:lineRule="exact"/>"#, &format!("{probes}{}", r("", "Second")));
+    let v = layout(band_docx(&format!("{first}{second}"), "<w:p/>", &n_pages(1), ""));
+    let pages = v.pages.borrow();
+    let at: std::collections::HashMap<String, (f64, f64)> =
+        pages[0].header_floats.text_boxes.iter().map(|tb| (box_label(tb), (tb.x, tb.y))).collect();
+    near(at["para"].1, 96.0, "`paragraph`: the second paragraph's top edge");
+    near(at["line"].1, 112.0, "`line`: its first line");
+}
+
+/// A header float on `margin` lands on the body's top, which a tall header
+/// pushes down: the same line a body float on `margin` measures from.
+#[test]
+fn a_margin_based_header_float_follows_the_pushed_body_top() {
+    let header = p(
+        r#"<w:spacing w:before="0" w:after="0" w:line="3000" w:lineRule="exact"/>"#,
+        &format!("{}{}", probe_box("hdr-margin", "column", &offset_emu(0), "margin", &offset_emu(0)), r("", "A tall header")),
+    );
+    let body = p("", &format!("{}{}", probe_box("body-margin", "column", &offset_emu(0), "margin", &offset_emu(0)), r("", "Body")));
+    let v = layout(band_docx(&header, "<w:p/>", &body, ""));
+    let pages = v.pages.borrow();
+    let header_y = pages[0].header_floats.text_boxes[0].y;
+    let body_y = probe_positions(&pages[0])["body-margin"].1;
+    assert!(body_y > 96.0 + 1.0, "the header must push the body down for this to test anything: {body_y}");
+    near(header_y, body_y, "the header's `margin` float sits on the pushed body top");
+}
+
+/// A footer float measures from the footer: on `paragraph`, its
+/// paragraph's top edge, the footer's top at 1008 less its one 16 px line;
+/// on `bottomMargin`, the bottom margin strip of the page at 979.2.
+#[test]
+fn footer_floats_measure_from_the_footer_band_and_the_bottom_margin_strip() {
+    let footer = exact_p(&format!(
+        "{}{}{}",
+        probe_box("foot-para", "margin", &offset_emu(0), "paragraph", &offset_emu(0)),
+        probe_box("foot-strip", "margin", &offset_emu(0), "bottomMargin", &offset_emu(0)),
+        r("", "Footer"),
+    ));
+    let v = layout(band_docx("<w:p/>", &footer, &n_pages(1), ""));
+    let pages = v.pages.borrow();
+    let at: std::collections::HashMap<String, (f64, f64)> =
+        pages[0].footer_floats.text_boxes.iter().map(|tb| (box_label(tb), (tb.x, tb.y))).collect();
+    near(at["foot-para"].1, 1056.0 - 48.0 - 16.0, "`paragraph`: the footer paragraph's top");
+    near(at["foot-strip"].1, 979.2, "`bottomMargin`: the bottom margin strip");
+    assert!(pages[0].header_floats.text_boxes.is_empty(), "the footer's floats are not the header's");
+}
+
+/// A header float on `insideMargin` mirrors with the page's displayed
+/// number (§20.4.3.4): the left margin strip on page 1, the right one on
+/// page 2, both pages using the same header.
+#[test]
+fn an_inside_margin_header_float_mirrors_by_displayed_parity() {
+    let tb = probe_box("inside", "insideMargin", &offset_emu(0), "page", &offset_emu(0));
+    let v = layout(band_docx(&p("", &tb), "<w:p/>", &n_pages(2), ""));
+    let pages = v.pages.borrow();
+    near(pages[0].header_floats.text_boxes[0].x, 0.0, "page 1: the left margin strip");
+    near(pages[1].header_floats.text_boxes[0].x, 816.0 - 192.0, "page 2: the right margin strip");
+}
+
+/// A header table cell with no margins, `text_width_twips` wide, holding
+/// `content`.
+fn header_cell_table(text_width_twips: u32, content: &str) -> String {
+    format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="{text_width_twips}" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="{text_width_twips}"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="{text_width_twips}" w:type="dxa"/></w:tcPr>{content}</w:tc></w:tr></w:tbl><w:p/>"#
+    )
+}
+
+/// A picture floating in a header's table cell is drawn at the cell, every
+/// base being the cell's (`FrameCtx::h_span`): 10 px right of its left
+/// edge and 5 px below its top, and the cell keeps its text.
+#[test]
+fn a_float_in_a_header_table_cell_is_drawn_at_the_cell() {
+    let pic = probe_pic("column", &offset_emu(px_emu(10.0)), "paragraph", &offset_emu(px_emu(5.0)));
+    let header = header_cell_table(5000, &p("", &format!("{pic}{}", r("", "Cell"))));
+    let v = layout(band_docx(&header, "<w:p/>", &n_pages(2), ""));
+    for i in 0..2 {
+        let (cell_x, row_y) = {
+            let pages = v.pages.borrow();
+            let page = &pages[i];
+            let row = &page.header_rows[0];
+            assert_eq!(row.cells[0].lines.iter().map(line_text).collect::<String>().trim(), "Cell", "page {i}: the cell keeps its text");
+            let imgs = &page.header_floats.images;
+            assert_eq!(imgs.len(), 1, "page {i}: the cell's picture is placed");
+            near(imgs[0].x, row.cells[0].x + 10.0, &format!("page {i}: x from the cell's left"));
+            near(imgs[0].y, row.y_top + 5.0, &format!("page {i}: y from the cell's top"));
+            (row.cells[0].x, row.y_top)
+        };
+        assert_eq!(picture_draws(&page_ops(&v, i as u32, None), HEADER_PIC), [(cell_x + 10.0, row_y + 5.0)], "page {i}: drawn");
+    }
+}
+
+/// A picture that wraps in a header's table cell keeps the cell's text out
+/// of its box (§20.4.2.17), as it does in a body cell: the lines beside it
+/// start at its right edge, the lines below it at the cell's left.
+#[test]
+fn a_wrapping_float_in_a_header_table_cell_wraps_the_cells_text() {
+    let pic = sized_pic("column", 0.0, "paragraph", 0.0, 200.0, 40.0, WRAP_RIGHT);
+    let text: Vec<String> = (0..12).map(|i| format!("Word{i}")).collect();
+    let header = header_cell_table(5000, &exact_p(&format!("{pic}{}", r("", &text.join(" ")))));
+    let v = layout(band_docx(&header, "<w:p/>", &n_pages(1), ""));
+    let pages = v.pages.borrow();
+    let row = &pages[0].header_rows[0];
+    let cell = &row.cells[0];
+    assert!(cell.lines.len() > 3, "the text runs past the picture: {} lines", cell.lines.len());
+    for l in &cell.lines {
+        let top = l.baseline_y - row.y_top;
+        let x = l.segments[0].x_start;
+        if top < 40.0 {
+            assert!(x >= cell.x + 200.0 - 0.5, "a line beside the picture starts at its right edge: x {x}");
+        }
+    }
+    let last = cell.lines.last().expect("a line");
+    near(last.segments[0].x_start, cell.x, "a line below the picture starts at the cell's left");
+}
+
+/// A text box floating in a footer holding a PAGE field shows each page's
+/// own number (§17.16.5): the footer is laid out again for each page because
+/// the field sits in its floating box, and the box takes the page's value
+/// where the footer placed it.
+#[test]
+fn a_page_field_in_a_footer_text_box_shows_each_pages_number() {
+    let page_field = concat!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+    );
+    let footer = p("", &story_box_drawing(true, NO_INSETS, &p("", page_field)));
+    let v = layout(band_docx("<w:p/>", &footer, &n_pages(3), ""));
+    let pages = v.pages.borrow();
+    let first = (pages[0].footer_floats.text_boxes[0].x, pages[0].footer_floats.text_boxes[0].y);
+    for (i, page) in pages.iter().enumerate() {
+        let tb = &page.footer_floats.text_boxes[0];
+        assert_eq!(box_label(tb), (i + 1).to_string(), "page {i}: the box shows the page's number");
+        near(tb.x, first.0, &format!("page {i}: x"));
+        near(tb.y, first.1, &format!("page {i}: y"));
+    }
+}
+
+/// A band's floats take their side of the text by `behindDoc` (§20.4.2.3),
+/// as the body's do: a header picture behind the text paints before the
+/// body's behind it and before any text, one in front of the text after all
+/// text, before the body's in front of it.
+#[test]
+fn band_floats_paint_behind_or_in_front_of_the_text_by_behind_doc() {
+    use crate::engine::displaylist::DrawCmd;
+    let behind = |s: String| s.replace(r#"behindDoc="0""#, r#"behindDoc="1""#);
+    let at = |y: f64| probe_pic("page", &offset_emu(px_emu(600.0)), "page", &offset_emu(px_emu(y)));
+    let header = p("", &format!("{}{}{}", behind(at(10.0)), at(200.0), r("", "Headtext")));
+    let body = p("", &format!("{}{}{}", behind(at(300.0)), at(400.0), r("", "Bodytext")));
+    let v = layout(band_docx(&header, "<w:p/>", &body, ""));
+    let ops = page_ops(&v, 0, None);
+    let pos = |what: &dyn Fn(&DrawCmd) -> bool, name: &str| ops.iter().position(what).unwrap_or_else(|| panic!("{name} is drawn: {ops:?}"));
+    let pic = |key: &'static str, y: f64| move |c: &DrawCmd| matches!(c, DrawCmd::DrawImage { key: k, dy, .. } if k == key && (dy - y).abs() < 0.05);
+    let text = |t: &'static str| move |c: &DrawCmd| matches!(c, DrawCmd::FillText { text, .. } if text.replace('\u{200c}', "").contains(t));
+    let order = [
+        pos(&pic(HEADER_PIC, 10.0), "the header's behind picture"),
+        pos(&pic("rId40", 300.0), "the body's behind picture"),
+        pos(&text("Headtext"), "the header's text"),
+        pos(&text("Bodytext"), "the body's text"),
+        pos(&pic(HEADER_PIC, 200.0), "the header's front picture"),
+        pos(&pic("rId40", 400.0), "the body's front picture"),
+    ];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "paint order {order:?}");
+}
+
+/// A windowed paint draws a header's float only when the window can see it.
+#[test]
+fn a_header_float_is_culled_with_the_window() {
+    let pic = probe_pic("page", &offset_emu(px_emu(100.0)), "page", &offset_emu(px_emu(20.0)));
+    let v = layout(band_docx(&p("", &pic), "<w:p/>", &n_pages(1), ""));
+    let window = |y0: f64, y1: f64| crate::cull::Rect { x0: 0.0, y0, x1: 816.0, y1 };
+    assert_eq!(picture_draws(&page_ops(&v, 0, Some(&window(0.0, 100.0))), HEADER_PIC).len(), 1, "a window over it draws it");
+    assert!(picture_draws(&page_ops(&v, 0, Some(&window(500.0, 1056.0))), HEADER_PIC).is_empty(), "a window below it does not");
+}
+
+/// Search finds the text of a header's or footer's floating text box, where
+/// the box draws it.
+#[test]
+fn search_finds_text_in_header_and_footer_text_boxes() {
+    let tb = |label: &str| probe_box(label, "margin", &offset_emu(px_emu(100.0)), "page", &offset_emu(px_emu(10.0)));
+    let footer = p("", &probe_box("Footbox", "margin", &offset_emu(px_emu(100.0)), "page", &offset_emu(px_emu(1000.0))));
+    let v = layout(band_docx(&p("", &tb("Headbox")), &footer, &n_pages(1), ""));
+    let page = v.pages.borrow()[0].clone();
+    for (needle, y0) in [("Headbox", 10.0), ("Footbox", 1000.0)] {
+        let hits = v.collect_search_rects(0, &page, needle, crate::SearchOpts::default());
+        assert_eq!(hits.len(), 1, "{needle} is found once");
+        // The label is wider than the 48 px box and runs out of it, so the
+        // hit's start is what lies in the box.
+        let r = hits[0].rects[0];
+        assert!(r.x > 148.0 && r.x < 196.0 && r.y > y0 && r.y + r.h < y0 + 48.0,
+            "{needle}'s hit starts in its box at (148, {y0}): {:?}", (r.x, r.y, r.w, r.h));
+    }
+}
+
+/// A link in a header's floating text box can be clicked where the box
+/// draws it, and goes to the header part's own target.
+#[test]
+fn a_link_in_a_header_text_box_is_clickable() {
+    let tb = story_box_drawing(true, NO_INSETS, &p("", &link_run("rId9", "Boxlink")))
+        .replace(r#"<wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset>"#,
+                 r#"<wp:positionH relativeFrom="page"><wp:posOffset>952500</wp:posOffset>"#);
+    let v = layout(band_docx(&p("", &tb), "<w:p/>", &n_pages(1), ""));
+    let pages = v.pages.borrow();
+    let tb = &pages[0].header_floats.text_boxes[0];
+    near(tb.x, 100.0, "the box sits 100 px across the page");
+    let rects = pages[0].link_rects();
+    let r = rects.iter().find(|r| r.target == "url:https://header.example/")
+        .unwrap_or_else(|| panic!("the box's link has a rect: {rects:?}"));
+    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    assert!(r.w > 0.0 && cx > tb.x && cx < tb.x + tb.width_px && cy > tb.y && cy < tb.y + tb.height_px,
+        "the link's rect {r:?} lies in the box at ({}, {})", tb.x, tb.y);
 }
