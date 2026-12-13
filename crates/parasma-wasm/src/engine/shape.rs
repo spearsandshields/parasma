@@ -2,18 +2,21 @@
 //! §20.1.9.8 `a:custGeom`), the fill, outline and shadow its shape properties
 //! give it (`spPr`, §20.1.2.2.35), falling back to its shape style's
 //! references (`style`, §20.1.4.2.19), and the paint that draws them upright
-//! in the shape's frame. Read from the parsed DrawingML types; a host passes
-//! its theme as the colour callback ([`SchemeColor`]) and draws the result
-//! under its own turn of the frame.
-
-#![cfg_attr(not(feature = "pml"), allow(dead_code))]
+//! in the shape's frame. Read from the parsed DrawingML types, for Word's
+//! shapes and pictures and PowerPoint's alike: a host passes its theme as the
+//! colour callback ([`SchemeColor`]) and draws the result under its own turn
+//! of the frame, its fill and its outline as two calls so it can set its text
+//! between them or after them.
 
 use wasm_bindgen::JsValue;
 
-use ooxml_dml::types::{CTShapeProperties, EGColorChoice, STSchemeColorVal, ShapeStyle};
+use ooxml_dml::types::{
+    CTShapeProperties, EGColorChoice, EGLineFillProperties, STSchemeColorVal, ShapeStyle,
+};
 
 use crate::engine::effect::{self, OuterShadow};
-use crate::engine::geom::{preset_path, trace_path, PathCmd, ShadedFace};
+use crate::engine::geom::{preset_path, trace_path, PathCmd, PictureShape, ShadedFace};
+use crate::engine::images::{ImageCrop, PictureStyle};
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::emu_to_px;
@@ -26,9 +29,9 @@ pub(crate) type SchemeColor<'a> = &'a dyn Fn(&STSchemeColorVal) -> Option<String
 /// already translated the context to the shape's top-left corner.
 pub(crate) const AT_SHAPE: (f64, f64) = (0.0, 0.0);
 
-/// Default outline width in CSS px when a shape carries an `a:ln` with a colour
-/// but no explicit `@w` (§20.1.2.2.24 — the spec default is a hairline). EMU
-/// widths (`STLineWidth`) convert via `emu_to_px`; a 0-width line is dropped.
+/// The width of a hairline, px: what a DrawingML line draws at when its
+/// `a:ln@w` is zero, or absent with no style line to take one from (see
+/// [`line_width_px`]).
 pub(crate) const DEFAULT_OUTLINE_PX: f64 = 1.0;
 
 /// A resolved shape fill. The solid/gradient split a slide background also
@@ -97,9 +100,9 @@ pub(crate) struct ShapePaint {
     /// Shape fill (solid, linear gradient or pattern), resolved from the
     /// explicit `spPr` fill or the style's `fillRef`.
     pub fill: Option<ShapeFill>,
-    /// Outline (`#rrggbb`, width-px, dash) stroked around the silhouette when
-    /// the shape carries an `a:ln` with a solid line fill or a style `lnRef`
-    /// (§20.1.2.2.24). `None` = no outline / a `noFill` line.
+    /// Outline (colour, width-px, dash) stroked around the silhouette when
+    /// the shape carries an `a:ln` with a solid or gradient line fill, or a
+    /// style `lnRef` (§20.1.2.2.24). `None` = no outline / a `noFill` line.
     pub outline: Option<ShapeOutline>,
     /// The shadow the shape casts (`a:effectLst/a:outerShdw`, §20.1.8.45),
     /// `None` for a shape that casts none.
@@ -140,98 +143,36 @@ impl ShapePaint {
         }
     }
 
-    /// Paint the shape upright in `frame`: its fill, then its outline, on its
-    /// silhouette, or on the frame's rectangle when it has none. The caller
-    /// turns the frame.
+    /// Fill the shape upright in `frame`: its silhouette, or the frame's
+    /// rectangle when it has none, and the shadow (§20.1.8.45) its fill
+    /// casts. The caller turns the frame. Returns whether it painted the
+    /// shape's body, which then has cast the shadow, for
+    /// [`paint_outline`](Self::paint_outline).
     ///
-    /// The shadow (§20.1.8.45) is cast ONCE, by the draw that paints what
-    /// the shape IS: its fill, or its outline when it has no fill, or one pass
-    /// of its silhouette when 3-D faces tile it. Declared: where §20.1.8.26
-    /// shadows the shape composited, a filled AND outlined shape's shadow is
-    /// the outline's outer half too narrow, because a second shadow would
-    /// darken the first where they meet and land inside the shape; and a
-    /// shape that is only text casts none.
+    /// The shadow is cast ONCE, by the draw that paints what the shape IS:
+    /// its fill, or its outline when it has no fill, or one pass of its
+    /// silhouette when 3-D faces tile it. Declared: where §20.1.8.26 shadows
+    /// the shape composited, a filled AND outlined shape's shadow is the
+    /// outline's outer half too narrow, because a second shadow would darken
+    /// the first where they meet and land inside the shape; and a shape that
+    /// is only text casts none.
     ///
     /// Deviation, declared: a gradient or pattern fill turns with the shape
     /// whatever its `rotWithShape` (§20.1.8.33, §20.1.8.47).
-    pub(crate) fn paint(&self, p: &dyn Painter, (x, y, w, h): Xywh) {
+    pub(crate) fn paint_fill(&self, p: &dyn Painter, (x, y, w, h): Xywh) -> bool {
+        #[cfg(feature = "debug-probe")]
+        if let (None, Some(name)) = (&self.geometry, &self.unknown_preset) {
+            crate::console_log(&format!(
+                "shape geom: unknown preset '{name}' → rect fallback"
+            ));
+        }
+        if self.fill.is_none() {
+            return false;
+        }
         let shadow = self.shadow.as_ref();
-        if let Some(cmds) = &self.geometry {
-            // The preset-geometry path painter — ONE path, filled AND
-            // stroked (§20.1.9.18). Commands are shape-local px; save/
-            // translate puts them at the box. Holes (donut/frame) carry
-            // reversed-winding inner contours, so the default nonzero fill
-            // leaves them empty.
-            p.save();
-            let _ = p.translate(x, y);
-            // A 3-D preset (cube/can/bevel) with a SOLID base fill paints
-            // its per-face shaded regions (painter's order) instead of the
-            // single flat geometry fill — each face's base colour scaled by
-            // its shade multiplier. A gradient/none base fill has no single
-            // colour to shade, so we fall through to the flat silhouette fill.
-            // Declared: a translucent base (an `rgba()` fill) is not shaded;
-            // every face draws the base colour.
-            let painted_faces = match (&self.faces, self.solid_fill_hex()) {
-                (Some(faces), Some(base)) if !faces.is_empty() => {
-                    // The faces tile the silhouette opaquely and hide
-                    // it, so one silhouette fill in the base colour
-                    // casts the shadow for all of them; a shadow per
-                    // face would darken every shared edge.
-                    if let Some(s) = shadow {
-                        let _ = effect::cast(p, Some(s), || {
-                            p.begin_path();
-                            trace_path(p, cmds, AT_SHAPE);
-                            p.set_fill_style_str(base);
-                            p.fill();
-                            Ok(())
-                        });
-                    }
-                    for face in faces {
-                        p.begin_path();
-                        trace_path(p, &face.path, AT_SHAPE);
-                        let hex = crate::engine::color::shade_hex(base, face.shade);
-                        p.set_fill_style_str(&hex);
-                        p.fill();
-                    }
-                    true
-                }
-                _ => false,
-            };
-            p.begin_path();
-            trace_path(p, cmds, AT_SHAPE);
-            // Solid → fillStyle string; gradient → a canvas linear
-            // gradient spanning the SHAPE box (shape-local space after the
-            // translate). Gradient-surface miss → first stop as a solid.
-            let filled = !painted_faces && set_shape_fill_style(p, &self.fill, 0.0, 0.0, w, h);
-            if filled {
-                let _ = effect::cast(p, shadow, || {
-                    p.fill();
-                    Ok(())
-                });
-            }
-            if let Some(out) = &self.outline {
-                p.set_stroke_style_str(&out.color);
-                p.set_line_width(out.width_px);
-                // Dashed stroke — scale the canonical line-width-multiple
-                // array by the pen width, then clear it after so the next
-                // shape strokes solid.
-                apply_line_dash(p, out.dash.as_deref(), out.width_px);
-                let _ = effect::cast(p, shadow.filter(|_| !filled && !painted_faces), || {
-                    p.stroke();
-                    Ok(())
-                });
-                p.clear_line_dash();
-            }
-            p.restore();
-        } else {
-            // Fallback: no prstGeom / unparseable custGeom / unknown
-            // preset → the honest rectangle.
-            #[cfg(feature = "debug-probe")]
-            if let Some(name) = &self.unknown_preset {
-                crate::console_log(&format!("shape geom: unknown preset '{name}' → rect fallback"));
-            }
-            // Shape fill behind the text (solid or box-spanning
-            // linear gradient).
+        let Some(cmds) = &self.geometry else {
+            // No prstGeom / unparseable custGeom / unknown preset → the
+            // honest rectangle (solid or box-spanning linear gradient).
             let filled = set_shape_fill_style(p, &self.fill, x, y, w, h);
             if filled {
                 let _ = effect::cast(p, shadow, || {
@@ -239,20 +180,97 @@ impl ShapePaint {
                     Ok(())
                 });
             }
-            // Solid outline stroked on the box edge (§20.1.2.2.24). Inset by
-            // half the stroke so the line sits on the box rather than
-            // straddling it.
-            if let Some(out) = &self.outline {
-                p.set_stroke_style_str(&out.color);
-                p.set_line_width(out.width_px);
-                apply_line_dash(p, out.dash.as_deref(), out.width_px);
-                let half = out.width_px / 2.0;
-                let _ = effect::cast(p, shadow.filter(|_| !filled), || {
-                    p.stroke_rect(x + half, y + half, w - out.width_px, h - out.width_px);
+            return filled;
+        };
+        // The geometry's path (§20.1.9.18). Commands are shape-local px;
+        // save/translate puts them at the box. Holes (donut/frame) carry
+        // reversed-winding inner contours, so the default nonzero fill leaves
+        // them empty.
+        p.save();
+        let _ = p.translate(x, y);
+        // A 3-D preset (cube/can/bevel) with a SOLID base fill paints its
+        // per-face shaded regions (painter's order) instead of the single flat
+        // geometry fill — each face's base colour scaled by its shade
+        // multiplier. A gradient base fill has no single colour to shade, so
+        // it falls through to the flat silhouette fill. Declared: a
+        // translucent base (an `rgba()` fill) is not shaded; every face draws
+        // the base colour.
+        let painted_faces = match (&self.faces, self.solid_fill_hex()) {
+            (Some(faces), Some(base)) if !faces.is_empty() => {
+                // The faces tile the silhouette opaquely and hide it, so one
+                // silhouette fill in the base colour casts the shadow for all
+                // of them; a shadow per face would darken every shared edge.
+                if let Some(s) = shadow {
+                    let _ = effect::cast(p, Some(s), || {
+                        p.begin_path();
+                        trace_path(p, cmds, AT_SHAPE);
+                        p.set_fill_style_str(base);
+                        p.fill();
+                        Ok(())
+                    });
+                }
+                for face in faces {
+                    p.begin_path();
+                    trace_path(p, &face.path, AT_SHAPE);
+                    let hex = crate::engine::color::shade_hex(base, face.shade);
+                    p.set_fill_style_str(&hex);
+                    p.fill();
+                }
+                true
+            }
+            _ => false,
+        };
+        // Solid → fillStyle string; gradient → a canvas linear gradient
+        // spanning the SHAPE box (shape-local space after the translate).
+        // Gradient-surface miss → first stop as a solid.
+        let filled = !painted_faces && {
+            p.begin_path();
+            trace_path(p, cmds, AT_SHAPE);
+            set_shape_fill_style(p, &self.fill, 0.0, 0.0, w, h)
+        };
+        if filled {
+            let _ = effect::cast(p, shadow, || {
+                p.fill();
+                Ok(())
+            });
+        }
+        p.restore();
+        painted_faces || filled
+    }
+
+    /// Stroke the shape's outline upright in `frame`, round its silhouette,
+    /// or on the frame's rectangle when it has none: centred on the edge,
+    /// as `a:ln@algn` defaults to (`ctr`, §20.1.2.2.24). It casts the
+    /// shadow only when [`paint_fill`](Self::paint_fill) painted no body
+    /// (`filled` false). The caller turns the frame.
+    pub(crate) fn paint_outline(&self, p: &dyn Painter, (x, y, w, h): Xywh, filled: bool) {
+        let Some(out) = &self.outline else {
+            return;
+        };
+        let shadow = self.shadow.as_ref().filter(|_| !filled);
+        let stroke = || {
+            p.set_stroke_style_str(&out.color);
+            p.set_line_width(out.width_px);
+            stroke_dashed(p, out, || {
+                let _ = effect::cast(p, shadow, || {
+                    match &self.geometry {
+                        Some(_) => p.stroke(),
+                        None => p.stroke_rect(x, y, w, h),
+                    }
                     Ok(())
                 });
-                p.clear_line_dash();
+            });
+        };
+        match &self.geometry {
+            Some(cmds) => {
+                p.save();
+                let _ = p.translate(x, y);
+                p.begin_path();
+                trace_path(p, cmds, AT_SHAPE);
+                stroke();
+                p.restore();
             }
+            None => stroke(),
         }
     }
 }
@@ -261,24 +279,77 @@ impl ShapePaint {
 /// translucent (`alpha`, `alphaMod`, `alphaOff`), a `schemeClr` through
 /// `scheme`; see [`crate::engine::color::resolve_color_choice`].
 pub(crate) fn color_css(choice: Option<&EGColorChoice>, scheme: SchemeColor) -> Option<String> {
-    crate::engine::color::resolve_color_choice(choice?, scheme).map(|(hex, alpha)| crate::engine::color::css_color(&hex, alpha))
+    crate::engine::color::resolve_color_choice(choice?, scheme)
+        .map(|(hex, alpha)| crate::engine::color::css_color(&hex, alpha))
 }
 
-/// The CSS colour of an `EGLineFillProperties` that is a `solidFill` (see
-/// [`color_css`]); any other line fill returns `None`.
-pub(crate) fn solid_line_fill_css(fill: Option<&ooxml_dml::types::EGLineFillProperties>, scheme: SchemeColor) -> Option<String> {
-    use ooxml_dml::types::EGLineFillProperties;
-    let EGLineFillProperties::SolidFill(sf) = fill? else {
-        return None;
-    };
-    color_css(sf.color_choice.as_deref(), scheme)
+/// The colour a DrawingML line draws in, from its fill (`a:ln`,
+/// §20.1.2.2.24), as CSS (see [`color_css`]): a solid fill's colour, or a
+/// gradient fill's first stop's (§20.1.8.33). `None` for `noFill`, a pattern
+/// fill, or no fill of its own.
+///
+/// Deviation, declared: a gradient line draws in its first stop's colour, not
+/// as a gradient.
+pub(crate) fn line_fill_css(
+    fill: Option<&EGLineFillProperties>,
+    scheme: SchemeColor,
+) -> Option<String> {
+    match fill? {
+        EGLineFillProperties::SolidFill(sf) => color_css(sf.color_choice.as_deref(), scheme),
+        EGLineFillProperties::GradFill(g) => {
+            let first = g.gs_lst.as_deref().and_then(|l| l.gs.first());
+            color_css(first.and_then(|s| s.color_choice.as_deref()), scheme)
+        }
+        _ => None,
+    }
 }
 
-fn shape_fill(sp_pr: &CTShapeProperties, style: Option<&ShapeStyle>, scheme: SchemeColor) -> Option<ShapeFill> {
+/// The width a DrawingML line draws at, px, from its own `a:ln@w`
+/// (`own`, EMU, §20.1.2.2.24) and the `lnRef@idx` of its shape's style
+/// (`style_idx`, §20.1.4.2.19): its own width when positive; when absent,
+/// the width of the style's line ([`style_line_width_emu`]); a hairline
+/// ([`DEFAULT_OUTLINE_PX`]) when zero, or absent with no style line.
+///
+/// Not measured in Word: what it draws for a line with no `@w`, with and
+/// without a style, and for `w="0"`. The spec reads an absent width as 0.
+pub(crate) fn line_width_px(own: Option<i32>, style_idx: Option<u32>) -> f64 {
+    match own {
+        Some(w) if w > 0 => emu_to_px(i64::from(w)),
+        Some(_) => DEFAULT_OUTLINE_PX,
+        None => style_idx
+            .and_then(style_line_width_emu)
+            .map_or(DEFAULT_OUTLINE_PX, emu_to_px),
+    }
+}
+
+/// The width of the theme line a style's `lnRef@idx` references (§20.1.4.2.19,
+/// the theme's `a:lnStyleLst`, §20.1.4.1.21), EMU; `None` for idx 0, which
+/// references none.
+///
+/// Deviation, declared: the document's own theme is not read; every theme is
+/// taken to be Office's (2013 and later: 6350, 12700 and 19050 EMU, 0.5, 1 and
+/// 1.5 pt), so an Office 2007 theme's 9525, 25400 and 38100 draw thinner, and
+/// an index past the third draws the third. Not measured in Word.
+fn style_line_width_emu(idx: u32) -> Option<i64> {
+    match idx {
+        0 => None,
+        1 => Some(6_350),
+        2 => Some(12_700),
+        _ => Some(19_050),
+    }
+}
+
+fn shape_fill(
+    sp_pr: &CTShapeProperties,
+    style: Option<&ShapeStyle>,
+    scheme: SchemeColor,
+) -> Option<ShapeFill> {
     use ooxml_dml::types::EGFillProperties as F;
     match sp_pr.fill_properties.as_deref() {
         Some(F::NoFill(_)) => None,
-        Some(F::SolidFill(sf)) => color_css(sf.color_choice.as_deref(), scheme).map(ShapeFill::Solid),
+        Some(F::SolidFill(sf)) => {
+            color_css(sf.color_choice.as_deref(), scheme).map(ShapeFill::Solid)
+        }
         Some(F::GradFill(gf)) => gradient_shape_fill(gf, scheme),
         Some(F::PattFill(pf)) => pattern_shape_fill(pf, scheme),
         Some(F::BlipFill(_)) | Some(F::GrpFill(_)) => None,
@@ -302,7 +373,10 @@ fn style_fill_ref(style: Option<&ShapeStyle>, scheme: SchemeColor) -> Option<Sha
 /// a resolvable colour, sorted by pos; the `a:lin@ang` angle (60000ths of a
 /// degree clockwise from 3-o'clock), 45° when absent or a path/radial
 /// gradient. One stop degrades to a solid; zero resolvable stops → `None`.
-fn gradient_shape_fill(gf: &ooxml_dml::types::GradientFill, scheme: SchemeColor) -> Option<ShapeFill> {
+fn gradient_shape_fill(
+    gf: &ooxml_dml::types::GradientFill,
+    scheme: SchemeColor,
+) -> Option<ShapeFill> {
     use crate::engine::color::parse_dml_pct;
     use ooxml_dml::types::EGShadeProperties;
     let mut stops: Vec<(f64, String)> = gf
@@ -321,7 +395,9 @@ fn gradient_shape_fill(gf: &ooxml_dml::types::GradientFill, scheme: SchemeColor)
         1 => Some(ShapeFill::Solid(stops.remove(0).1)),
         _ => {
             let angle_deg = match gf.shade_properties.as_deref() {
-                Some(EGShadeProperties::Lin(l)) => l.ang.map(|a| f64::from(a) / 60_000.0).unwrap_or(45.0),
+                Some(EGShadeProperties::Lin(l)) => {
+                    l.ang.map(|a| f64::from(a) / 60_000.0).unwrap_or(45.0)
+                }
                 _ => 45.0,
             };
             Some(ShapeFill::Gradient { stops, angle_deg })
@@ -335,12 +411,17 @@ fn gradient_shape_fill(gf: &ooxml_dml::types::GradientFill, scheme: SchemeColor)
 /// it degrades to the 50/50 fg/bg blend `Solid` — the documented
 /// stand-in. One colour missing → the default (`bgClr` → white, `fgClr` →
 /// black) per §20.1.8.47 so the pattern still reads.
-fn pattern_shape_fill(pf: &ooxml_dml::types::PatternFill, scheme: SchemeColor) -> Option<ShapeFill> {
+fn pattern_shape_fill(
+    pf: &ooxml_dml::types::PatternFill,
+    scheme: SchemeColor,
+) -> Option<ShapeFill> {
     // Opaque hex: the pattern's colours are blended and rasterised as RGB.
     // Declared: pattern colours ignore alpha.
     let resolve = |c: Option<&ooxml_dml::types::CTColor>| {
-        c.and_then(|c| crate::engine::color::resolve_color_choice(c.color_choice.as_deref()?, scheme))
-            .map(|(hex, _alpha)| hex)
+        c.and_then(|c| {
+            crate::engine::color::resolve_color_choice(c.color_choice.as_deref()?, scheme)
+        })
+        .map(|(hex, _alpha)| hex)
     };
     let fg = resolve(pf.fg_clr.as_deref());
     let bg = resolve(pf.bg_clr.as_deref());
@@ -357,7 +438,9 @@ fn pattern_shape_fill(pf: &ooxml_dml::types::PatternFill, scheme: SchemeColor) -
             return Some(ShapeFill::Pattern { prst: name, fg, bg });
         }
         #[cfg(feature = "debug-probe")]
-        crate::console_log(&format!("pattFill: unmapped preset '{name}' → 50/50 blend fallback"));
+        crate::console_log(&format!(
+            "pattFill: unmapped preset '{name}' → 50/50 blend fallback"
+        ));
     }
     Some(ShapeFill::Solid(blend_hex_50(&fg, &bg)))
 }
@@ -410,34 +493,31 @@ mod blend_hex_tests {
     }
 }
 
-/// A shape's outline (`spPr/ln`, §20.1.2.2.24) as a colour + stroke width. An
-/// explicit solid line fill wins; a line with NO fill child (or no `a:ln` at
-/// all) falls back to the style's lnRef colour (the ref's colour
-/// child stands in for the theme lnStyleLst entry, so heavily-shaded theme
-/// lines read slightly lighter, v1). An explicit `noFill` line kills the
-/// outline and does NOT consult the style. The width is `ln@w` (EMU,
-/// `STLineWidth`) → px, floored to a 1px hairline; absent → the spec hairline
-/// default. Reading `ln` requires the `dml-lines` feature.
-fn shape_outline(sp_pr: &CTShapeProperties, style: Option<&ShapeStyle>, scheme: SchemeColor) -> Option<ShapeOutline> {
-    use ooxml_dml::types::EGLineFillProperties as LF;
+/// A shape's outline (`spPr/ln`, §20.1.2.2.24): its colour ([`line_fill_css`]),
+/// width ([`line_width_px`]) and dash. A line with NO fill of its own (or no
+/// `a:ln` at all) takes the style's lnRef colour (the ref's colour child
+/// stands in for the theme lnStyleLst entry, so heavily-shaded theme lines
+/// read slightly lighter, v1). An explicit `noFill` line kills the outline
+/// and does NOT consult the style.
+fn shape_outline(
+    sp_pr: &CTShapeProperties,
+    style: Option<&ShapeStyle>,
+    scheme: SchemeColor,
+) -> Option<ShapeOutline> {
     let ln = sp_pr.line.as_deref();
-    if let Some(l) = ln {
-        if matches!(l.line_fill_properties.as_deref(), Some(LF::NoFill(_))) {
-            return None;
-        }
+    let fill = ln.and_then(|l| l.line_fill_properties.as_deref());
+    if matches!(fill, Some(EGLineFillProperties::NoFill(_))) {
+        return None;
     }
-    let explicit = ln.and_then(|l| solid_line_fill_css(l.line_fill_properties.as_deref(), scheme));
-    let color = explicit.or_else(|| style_ln_color(style, scheme))?;
-    // `ln@w` is an EMU line width; convert to px. A 0 or absent width falls back
-    // to a 1px hairline so a present outline always renders visibly.
-    let width_px = ln
-        .and_then(|l| l.width)
-        .map(|w| emu_to_px(w as i64))
-        .filter(|w| *w > 0.0)
-        .unwrap_or(DEFAULT_OUTLINE_PX)
-        .max(DEFAULT_OUTLINE_PX);
+    let color = line_fill_css(fill, scheme).or_else(|| style_ln_color(style, scheme))?;
+    let width_px = line_width_px(ln.and_then(|l| l.width), style.map(|s| s.ln_ref.idx));
     let dash = ln.and_then(|l| line_dash(l.line_dash_properties.as_deref()));
-    Some(ShapeOutline { color, width_px, dash, ..Default::default() })
+    Some(ShapeOutline {
+        color,
+        width_px,
+        dash,
+        ..Default::default()
+    })
 }
 
 /// The line's dash pattern: `<a:ln>/<a:prstDash val="…">` → a canonical
@@ -450,16 +530,15 @@ pub(crate) fn line_dash(dash: Option<&ooxml_dml::types::EGLineDashProperties>) -
     match dash? {
         D::PrstDash(p) => crate::engine::pattern::preset_dash(&p.value.as_ref()?.to_string()),
         D::CustDash(c) => {
-            let stops: Vec<(f64, f64)> = c
-                .ds
-                .iter()
-                .filter_map(|s| {
-                    Some((
-                        crate::engine::color::parse_dml_pct(&s.d)?,
-                        crate::engine::color::parse_dml_pct(&s.sp)?,
-                    ))
-                })
-                .collect();
+            let stops: Vec<(f64, f64)> =
+                c.ds.iter()
+                    .filter_map(|s| {
+                        Some((
+                            crate::engine::color::parse_dml_pct(&s.d)?,
+                            crate::engine::color::parse_dml_pct(&s.sp)?,
+                        ))
+                    })
+                    .collect();
             crate::engine::pattern::cust_dash(&stops)
         }
     }
@@ -491,9 +570,10 @@ fn preset_geometry(sp_pr: &CTShapeProperties) -> Option<(String, Vec<(String, f6
         .av_lst
         .as_ref()
         .map(|l| {
-            l.gd
-                .iter()
-                .filter_map(|g| crate::engine::geom::adjust_value(&g.fmla).map(|v| (g.name.clone(), v)))
+            l.gd.iter()
+                .filter_map(|g| {
+                    crate::engine::geom::adjust_value(&g.fmla).map(|v| (g.name.clone(), v))
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -539,7 +619,12 @@ fn shape_geometry(
 /// [`shape_geometry`]; a custGeom shape never has preset faces (its silhouette
 /// is freeform). The painter shades each face against the shape's solid base
 /// fill — see [`ShapePaint::faces`].
-fn shape_faces(sp_pr: &CTShapeProperties, w_px: f64, h_px: f64, custgeom_xml: Option<&str>) -> Option<Vec<ShadedFace>> {
+fn shape_faces(
+    sp_pr: &CTShapeProperties,
+    w_px: f64,
+    h_px: f64,
+    custgeom_xml: Option<&str>,
+) -> Option<Vec<ShadedFace>> {
     if custgeom_xml.is_some() {
         return None;
     }
@@ -556,7 +641,11 @@ fn shape_faces(sp_pr: &CTShapeProperties, w_px: f64, h_px: f64, custgeom_xml: Op
 /// shadow inside an effect graph draws nothing; neither is a shadow that comes
 /// only from the theme's effect matrix (`a:effectRef`, §20.1.4.2.8), which
 /// shape styles reference.
-pub(crate) fn outer_shadow(sp_pr: &CTShapeProperties, scheme: SchemeColor, turn: Transform) -> Option<OuterShadow> {
+pub(crate) fn outer_shadow(
+    sp_pr: &CTShapeProperties,
+    scheme: SchemeColor,
+    turn: Transform,
+) -> Option<OuterShadow> {
     use ooxml_dml::types::EGEffectProperties;
     let Some(EGEffectProperties::EffectLst(list)) = sp_pr.effect_properties.as_deref() else {
         return None;
@@ -579,6 +668,7 @@ pub(crate) fn outer_shadow(sp_pr: &CTShapeProperties, scheme: SchemeColor, turn:
 /// [`crate::engine::geom::arrowhead_path`]). The triangle is sized from the pen
 /// width × the sm/med/lg `@w`/`@len` multipliers (PowerPoint's defaults are ~3–5
 /// pen widths for a med head).
+#[cfg_attr(not(feature = "pml"), allow(dead_code))]
 pub(crate) fn arrowhead_for(
     e: &ooxml_dml::types::CTLineEndProperties,
     endpoint: ((f64, f64), (f64, f64)),
@@ -603,7 +693,12 @@ pub(crate) fn arrowhead_for(
     // Floor the pen width so a hairline still yields a visible head.
     let pen = width_px.max(1.0);
     let (tip, dir) = endpoint;
-    Some(crate::engine::geom::arrowhead_path(tip, dir, pen * lmul, pen * wmul))
+    Some(crate::engine::geom::arrowhead_path(
+        tip,
+        dir,
+        pen * lmul,
+        pen * wmul,
+    ))
 }
 
 /// Set the `fillStyle` for a shape fill: a solid sets the colour string; a
@@ -611,7 +706,14 @@ pub(crate) fn arrowhead_for(
 /// back to the first stop as a solid on a surface miss); a pattern rasterises a
 /// tile (falling back to the 50/50 fg/bg blend). Returns `false` when there is
 /// no fill to paint.
-fn set_shape_fill_style(p: &dyn Painter, fill: &Option<ShapeFill>, x: f64, y: f64, w: f64, h: f64) -> bool {
+fn set_shape_fill_style(
+    p: &dyn Painter,
+    fill: &Option<ShapeFill>,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> bool {
     match fill {
         Some(ShapeFill::Solid(hex)) => {
             p.set_fill_style_str(hex);
@@ -647,22 +749,71 @@ fn set_shape_fill_style(p: &dyn Painter, fill: &Option<ShapeFill>, x: f64, y: f6
     }
 }
 
-/// Scale a dash array (line-width multiples) by the pen width and set it via
-/// `p.set_line_dash` (the canvas backend forwards to `setLineDash`; the recorder
-/// emits the opcode). A `None`/empty array clears the dash (the canonical
-/// empty-dash op, matching `clear_line_dash`). Floors each segment at a
-/// sub-pixel minimum so a hairline dash still renders.
-pub(crate) fn apply_line_dash(p: &dyn Painter, dash: Option<&[f64]>, width_px: f64) {
-    match dash {
-        Some(d) if !d.is_empty() => {
-            let scale = width_px.max(1.0);
-            let scaled: Vec<f64> = d.iter().map(|seg| (seg * scale).max(0.1)).collect();
-            p.set_line_dash(&scaled);
-        }
-        // None or empty ⇒ ONE canonical empty-dash opcode (matches the in-process
-        // `setLineDash([])` and the `ClearLineDash` op the caller's `p.clear_line_dash()` emits).
-        _ => p.clear_line_dash(),
+/// Run `stroke` with `line`'s dash in force: its on/off array (line-width
+/// multiples, see [`line_dash`]) scaled by the pen width, each segment floored
+/// at a sub-pixel minimum so a hairline dash still renders, set before and
+/// cleared after. A solid line sets and clears nothing, so the canvas's dash
+/// is clear between strokes.
+pub(crate) fn stroke_dashed<T>(
+    p: &dyn Painter,
+    line: &ShapeOutline,
+    stroke: impl FnOnce() -> T,
+) -> T {
+    let dash = line.dash.as_deref().filter(|d| !d.is_empty());
+    if let Some(d) = dash {
+        let scale = line.width_px.max(1.0);
+        let scaled: Vec<f64> = d.iter().map(|seg| (seg * scale).max(0.1)).collect();
+        p.set_line_dash(&scaled);
     }
+    let drawn = stroke();
+    if dash.is_some() {
+        p.clear_line_dash();
+    }
+    drawn
+}
+
+/// The style of a picture (`pic:pic`, §20.2.2.5; a slide's `p:pic`,
+/// §19.3.1.37) from the crop and opacity of its fill, which the host reads
+/// from its `blipFill`, and its shape properties (`spPr`, §20.2.2.6): its
+/// outline (`a:ln`, coloured by [`line_fill_css`]), its turn (`a:xfrm`), the
+/// preset it is cropped to (`a:prstGeom`) and the shadow it casts, read by
+/// [`PictureStyle::of`]. `sp_pr` is `None` for properties the host could not
+/// read, which give it none of these.
+///
+/// Deviation, declared: a picture's `a:custGeom` is not read, so a
+/// hand-drawn silhouette draws as the whole rectangle.
+pub(crate) fn picture_style<'a>(
+    sp_pr: Option<&CTShapeProperties>,
+    crop: ImageCrop,
+    alpha_mod_fix: impl IntoIterator<Item = Option<&'a str>>,
+    scheme: SchemeColor,
+) -> Option<Box<PictureStyle>> {
+    use ooxml_dml::types::EGGeometry;
+    let ln = sp_pr.and_then(|sp| sp.line.as_deref());
+    let transform = Transform::of_xfrm(sp_pr.and_then(|sp| sp.transform.as_deref()));
+    let prst = match sp_pr.and_then(|sp| sp.geometry.as_deref()) {
+        Some(EGGeometry::PrstGeom(pg)) => Some(pg),
+        _ => None,
+    };
+    let preset = prst.map(|pg| pg.preset.to_string());
+    let shape = PictureShape::of(
+        preset.as_deref(),
+        prst.and_then(|pg| pg.av_lst.as_deref())
+            .into_iter()
+            .flat_map(|l| &l.gd)
+            .map(|g| (g.name.as_str(), g.fmla.as_str())),
+    );
+    let shadow = sp_pr.and_then(|sp| outer_shadow(sp, scheme, transform));
+    let color = ln.and_then(|l| line_fill_css(l.line_fill_properties.as_deref(), scheme));
+    PictureStyle::of(
+        crop,
+        alpha_mod_fix,
+        color,
+        ln.and_then(|l| l.width).map(i64::from),
+        transform,
+        shape,
+        shadow,
+    )
 }
 
 /// Resolve the linear-gradient axis through the centre of the `(x, y, w, h)` box
@@ -686,4 +837,37 @@ pub(crate) fn set_linear_gradient_fill_style(
     let (x0, y0) = (cx - dx * half, cy - dy * half);
     let (x1, y1) = (cx + dx * half, cy + dy * half);
     p.set_linear_gradient(x0, y0, x1, y1, stops)
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    /// Shape properties parsed from `inner`, the children of an `a:spPr`.
+    fn sp_pr(inner: &str) -> CTShapeProperties {
+        let xml = format!("<a:spPr>{inner}</a:spPr>");
+        let mut reader = quick_xml::Reader::from_str(&xml);
+        let quick_xml::events::Event::Start(e) = reader.read_event().expect("xml") else { panic!("an element") };
+        ooxml_xml::RawXmlElement::from_reader(&mut reader, &e).expect("element").parse_as().expect("typed")
+    }
+
+    /// A line draws at its own `@w`; with none, at its style line's width;
+    /// with a zero one, or none and no style line, as a hairline.
+    #[test]
+    fn a_line_draws_its_own_width_else_its_style_lines_else_a_hairline() {
+        assert_eq!(line_width_px(Some(6_350), Some(2)), emu_to_px(6_350), "its own, though under 1 px");
+        assert_eq!(line_width_px(None, Some(2)), emu_to_px(12_700), "the style's second line");
+        assert_eq!(line_width_px(None, Some(0)), DEFAULT_OUTLINE_PX, "lnRef 0 references no line");
+        assert_eq!(line_width_px(None, None), DEFAULT_OUTLINE_PX, "no width and no style");
+        assert_eq!(line_width_px(Some(0), Some(2)), DEFAULT_OUTLINE_PX, "a zero width");
+    }
+
+    /// A gradient line draws in its first stop's colour, as a picture's
+    /// border does.
+    #[test]
+    fn a_gradient_line_draws_in_its_first_stop() {
+        let p = sp_pr(r#"<a:ln w="12700"><a:gradFill><a:gsLst><a:gs pos="100000"><a:srgbClr val="00FF00"/></a:gs><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs></a:gsLst></a:gradFill></a:ln>"#);
+        let out = ShapePaint::of(&p, None, (10.0, 10.0), None, Transform::default(), &|_| None).outline.expect("an outline");
+        assert_eq!(out.color, "#00ff00");
+    }
 }

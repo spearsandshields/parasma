@@ -12,15 +12,16 @@
 //! Purity is enforced by the oracle snapshot tests — their geometry hashes
 //! must not drift on a pure move.
 
-use crate::engine::color::{apply_color_transforms, css_color, dml_base_color, vml_color_to_css, DmlTransform, DML_COLOR_MODELS};
-use crate::engine::effect::OuterShadow;
+use crate::engine::color::vml_color_to_css;
 use crate::engine::fonts::ThemeFonts;
-use crate::engine::geom::PictureShape;
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
+use crate::engine::shape::{color_css, ShapeFill, ShapeOutline, ShapePaint};
 use crate::engine::transform::Transform;
 use crate::engine::units::{css_length_to_px, emu_to_px};
 use crate::engine::vml::{vml_attr, vml_find_descendant, xml_local_name};
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
+use ooxml_dml::types::{CTShapeProperties, STSchemeColorVal, ShapeStyle};
+use ooxml_wml::ext::DrawingExt;
 use ooxml_wml::types::CTTxbxContent;
 
 /// §20.4.2 text-wrap mode for a floating drawing object. `None` = the object
@@ -395,6 +396,9 @@ fn parse_pos_child(parent: &ooxml_xml::RawXmlElement) -> AnchorPos {
 pub(crate) struct ExtractedTextBox {
     pub(crate) content: CTTxbxContent,
     pub(crate) is_anchored: bool,
+    /// The box's width and height, px: its drawing's `wp:extent`
+    /// (§20.4.2.7), or 200 by 100 px when it has none.
+    pub(crate) size: (f64, f64),
     pub(crate) frame: TextBoxFrame,
 }
 
@@ -425,16 +429,15 @@ impl Insets {
     }
 }
 
-/// How a text box is drawn around its content: fill, outline, the shadow it
-/// casts, inner margins, the content's vertical position, and how the box and
-/// its text turn. One value, carried whole from the markup to the paint.
+/// How a text box is drawn around its content: its silhouette, fill,
+/// outline and the shadow it casts, inner margins, the content's vertical
+/// position, and how the box and its text turn. One value, carried whole
+/// from the markup to the paint.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextBoxFrame {
-    /// A CSS colour, or `None` for no fill.
-    pub(crate) fill_color: Option<String>,
-    /// A CSS colour, or `None` for no outline.
-    pub(crate) border_color: Option<String>,
-    pub(crate) border_width_px: f64,
+    /// Its silhouette, fill, outline and shadow, the shared DrawingML shape
+    /// model's; a VML box has no silhouette, a solid fill and a solid line.
+    pub(crate) paint: ShapePaint,
     pub(crate) insets: Insets,
     pub(crate) anchor: TextBoxAnchor,
     /// The colour of text that sets none of its own: a shape style's
@@ -447,23 +450,31 @@ pub(crate) struct TextBoxFrame {
     /// How its text turns on the same frame: with the box, never mirrored
     /// ([`Transform::text`]).
     pub(crate) text_transform: Transform,
-    /// The shadow the box casts (`a:effectLst/a:outerShdw`, §20.1.8.45),
-    /// `None` for a box that casts none.
-    pub(crate) shadow: Option<OuterShadow>,
 }
 
 impl Default for TextBoxFrame {
     fn default() -> Self {
         TextBoxFrame {
-            fill_color: None,
-            border_color: None,
-            border_width_px: 0.0,
+            paint: ShapePaint::default(),
             insets: Insets::default_px(),
             anchor: TextBoxAnchor::Top,
             text_color: None,
             transform: Transform::default(),
             text_transform: Transform::default(),
-            shadow: None,
+        }
+    }
+}
+
+impl TextBoxFrame {
+    /// The colour the box's automatic text is read against
+    /// (`resolve_auto_text_colour`): its solid fill, or its gradient's first
+    /// stop. Declared: a gradient counts as that one colour, and a pattern
+    /// fill as none, whatever shows through it.
+    pub(crate) fn backdrop(&self) -> Option<&str> {
+        match &self.paint.fill {
+            Some(ShapeFill::Solid(c)) => Some(c),
+            Some(ShapeFill::Gradient { stops, .. }) => stops.first().map(|(_, c)| c.as_str()),
+            Some(ShapeFill::Pattern { .. }) | None => None,
         }
     }
 }
@@ -474,12 +485,34 @@ impl TextBoxFrame {
     /// destructure fails to compile when a field is added and not emitted.
     pub(crate) fn dump_into(&self, out: &mut String) {
         use std::fmt::Write;
-        let TextBoxFrame { fill_color, border_color, border_width_px, insets, anchor, text_color, transform, text_transform, shadow } = self;
+        let TextBoxFrame { paint, insets, anchor, text_color, transform, text_transform } = self;
+        let ShapePaint { geometry, faces, unknown_preset, fill, outline, shadow } = paint;
         let Insets { left, top, right, bottom } = insets;
-        let _ = write!(out, "fill{} border{}/{border_width_px:.2} ins{left:.2},{top:.2},{right:.2},{bottom:.2} anc{anchor:?}",
-            fill_color.as_deref().unwrap_or("-"),
-            border_color.as_deref().unwrap_or("-"));
-        // Written only when set, so frames without one dump as before.
+        let fill_token = match fill {
+            None => "-".to_string(),
+            Some(ShapeFill::Solid(c)) => c.clone(),
+            Some(ShapeFill::Gradient { stops, angle_deg }) => format!("grad{angle_deg}{stops:?}"),
+            Some(ShapeFill::Pattern { prst, fg, bg }) => format!("patt{prst}:{fg}/{bg}"),
+        };
+        let (border, border_width_px) = outline.as_ref().map_or(("-", 0.0), |o| (o.color.as_str(), o.width_px));
+        let _ = write!(out, "fill{fill_token} border{border}/{border_width_px:.2} ins{left:.2},{top:.2},{right:.2},{bottom:.2} anc{anchor:?}");
+        // Written only when set, so frames without one dump as before. The
+        // silhouette only when something is drawn on it: a box with neither
+        // fill nor outline draws nothing, whatever its geometry.
+        if let Some(dash) = outline.as_ref().and_then(|o| o.dash.as_ref()) {
+            let _ = write!(out, " dash{dash:?}");
+        }
+        if fill.is_some() || outline.is_some() {
+            if let Some(g) = geometry {
+                let _ = write!(out, " geom{}", g.len());
+            }
+            if let Some(f) = faces {
+                let _ = write!(out, " faces{}", f.len());
+            }
+            if let Some(name) = unknown_preset {
+                let _ = write!(out, " unknown{name}");
+            }
+        }
         if let Some(c) = text_color {
             let _ = write!(out, " text{c}");
         }
@@ -498,6 +531,7 @@ pub(crate) fn extract_drawing_text_box(
     drawing: &ooxml_wml::types::CTDrawing,
     theme: &ThemeFonts,
 ) -> Option<ExtractedTextBox> {
+    let size = drawing.extent_emu().map_or((200.0, 100.0), |(cx, cy)| (emu_to_px(cx), emu_to_px(cy)));
     for node in &drawing.extra_children {
         let ooxml_xml::RawXmlNode::Element(ref elem) = node.node else { continue };
         let ln = xml_local_name(&elem.name);
@@ -513,101 +547,55 @@ pub(crate) fn extract_drawing_text_box(
                 .iter()
                 .try_fold(elem, |e, name| child(e, name))
                 .is_some_and(|top| std::ptr::eq(top, wsp));
-            return Some(ExtractedTextBox { content, is_anchored, frame: wsp_frame(wsp, theme, grouped) });
+            return Some(ExtractedTextBox { content, is_anchored, size, frame: wsp_frame(wsp, theme, grouped, size) });
         }
     }
     None
 }
 
-/// The frame of a Word 2010 shape (`wps:wsp`): fill and outline from its
-/// `spPr`, falling back to its `wps:style` references, margins and vertical
-/// position from its `bodyPr`, and, unless it is `grouped`, how it turns: by
-/// the `spPr` transform (`a:xfrm`, §20.1.7.6), its text further by the
-/// `bodyPr` (`rot` and `upright`, §21.1.2.1.1), as [`Transform::text`] reads
-/// them.
+/// The frame of a Word 2010 shape (`wps:wsp`) `size` px big: its silhouette,
+/// fill, outline and shadow from its shape properties (`wps:spPr`) and style
+/// (`wps:style`), read by the shared [`ShapePaint::of`]; the colour of its
+/// text from the style's font reference (§20.1.4.1.17); its margins and
+/// vertical position from its `bodyPr`; and, unless it is `grouped`, how it
+/// turns: by the `spPr` transform (`a:xfrm`, §20.1.7.6), its text further by
+/// the `bodyPr` (`rot` and `upright`, §21.1.2.1.1), as [`Transform::text`]
+/// reads them. Shape properties that do not parse give it no silhouette,
+/// fill, outline, shadow or turn; absent ones leave it what its style gives.
 ///
 /// Deviations, declared:
-/// - A fill or outline that comes only from the theme's style matrix
-///   (`fillRef`/`lnRef` with no `spPr` fill or line) is drawn as a solid of the
-///   reference's colour, the line at the default Office theme's width for its
-///   index; the theme's style lists themselves are not read yet.
+/// - The theme's style matrix is not read: a fill or outline that comes only
+///   from the style (`fillRef`/`lnRef`) is drawn as a solid of the
+///   reference's colour, the line at Office's width for its index.
+/// - A style that lacks one of the four references the schema requires
+///   (§20.1.4.2.19) is not read at all.
 /// - A shape with neither a fill nor an outline casts no shadow, where Word
 ///   shadows the text of a shape that is only text.
-/// - A gradient fill is drawn as its first stop's colour; picture and pattern
-///   fills are not drawn.
-/// - Only a rectangle (or no geometry, or a rounded rectangle, drawn square)
-///   gets a fill and outline. Any other preset would need its real outline,
-///   which Word shapes do not draw yet, so its text shows without a frame
-///   rather than inside a wrong rectangle.
+/// - A picture fill (`a:blipFill`) is not drawn.
+/// - Text in a shape that is not a rectangle is laid out in the frame inside
+///   its margins, not in the preset's text rectangle (§20.1.9.22).
 /// - `bodyPr` autofit is not applied: Word stores the grown size in the
 ///   extent when it saves.
-fn wsp_frame(wsp: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, grouped: bool) -> TextBoxFrame {
+fn wsp_frame(wsp: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, grouped: bool, size: (f64, f64)) -> TextBoxFrame {
     let mut frame = TextBoxFrame::default();
-    let sp_pr = child(wsp, "spPr");
+    let (sp_pr, custgeom) = match child(wsp, "spPr") {
+        Some(sp_pr) => typed_sp_pr(sp_pr),
+        None => (Some(CTShapeProperties::default()), None),
+    };
+    let style = child(wsp, "style").and_then(|st| st.parse_as::<ShapeStyle>().ok());
+    let scheme = |v: &STSchemeColorVal| scheme_hex(theme, v);
     if !grouped {
-        let xfrm = sp_pr.and_then(|sp| child(sp, "xfrm"));
-        frame.transform = Transform::from_attrs(|name| xfrm.and_then(|x| vml_attr(x, name)));
+        frame.transform = Transform::of_xfrm(sp_pr.as_ref().and_then(|sp| sp.transform.as_deref()));
         let body = child(wsp, "bodyPr");
         let body_rot = body.and_then(|b| vml_attr(b, "rot")).and_then(|v| v.trim().parse().ok());
         let upright = body.and_then(|b| vml_attr(b, "upright")).is_some_and(|v| matches!(v.trim(), "1" | "true"));
         frame.text_transform = frame.transform.text(body_rot, upright);
     }
-    let style = child(wsp, "style");
-    let style_ref = |name: &str| -> Option<(u32, Option<String>)> {
-        let r = child(style?, name)?;
-        let idx = vml_attr(r, "idx").and_then(|v| v.parse().ok()).unwrap_or(0);
-        Some((idx, dml_color(r, theme)))
-    };
-
-    let framed = match sp_pr.and_then(|sp| child(sp, "prstGeom")) {
-        Some(g) => matches!(vml_attr(g, "prst"), Some("rect" | "roundRect") | None),
-        None => sp_pr.and_then(|sp| child(sp, "custGeom")).is_none(),
-    };
-
-    if framed {
-        // Fill: the shape's own, else the style's reference.
-        let fills = ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"];
-        match sp_pr.and_then(|sp| sp.children.iter().find_map(|c| match c {
-            ooxml_xml::RawXmlNode::Element(e) if fills.contains(&xml_local_name(&e.name)) => Some(e),
-            _ => None,
-        })) {
-            Some(f) => frame.fill_color = fill_color(f, theme),
-            None => {
-                if let Some((idx, color)) = style_ref("fillRef") {
-                    frame.fill_color = if idx == 0 { None } else { color };
-                }
-            }
-        }
-
-        // Outline: the shape's own `ln`, its colour and width falling back to
-        // the style's line reference, else the reference alone.
-        let ln_ref = style_ref("lnRef");
-        match sp_pr.and_then(|sp| child(sp, "ln")) {
-            Some(ln) => {
-                let color = ln_ref.as_ref().filter(|r| r.0 > 0).and_then(|r| r.1.clone());
-                let width = ln_ref.as_ref().map_or(12_700, |r| theme_line_width_emu(r.0));
-                if let Some(color) = line_color(ln, theme, color) {
-                    frame.border_width_px = emu_to_px(line_width_emu(ln).unwrap_or(width));
-                    frame.border_color = Some(color);
-                }
-            }
-            None => {
-                if let Some((idx, Some(color))) = ln_ref {
-                    if idx > 0 {
-                        frame.border_width_px = emu_to_px(theme_line_width_emu(idx));
-                        frame.border_color = Some(color);
-                    }
-                }
-            }
-        }
-
-        // The shadow is cast by the fill or the outline, so an unframed shape,
-        // which draws neither, casts none.
-        frame.shadow = outer_shadow(sp_pr, theme, frame.transform);
+    if let Some(sp_pr) = &sp_pr {
+        frame.paint = ShapePaint::of(sp_pr, style.as_ref(), size, custgeom.as_deref(), frame.transform, &scheme);
     }
-
     // Text colour from the style's font reference, whatever the geometry.
-    frame.text_color = style.and_then(|st| child(st, "fontRef")).and_then(|f| dml_color(f, theme));
+    frame.text_color = style.as_ref().and_then(|st| color_css(st.font_ref.color_choice.as_deref(), &scheme));
 
     if let Some(body) = child(wsp, "bodyPr") {
         let emu = |name: &str, default: f64| {
@@ -630,6 +618,34 @@ fn wsp_frame(wsp: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, grouped: bool) 
     frame
 }
 
+/// A Word shape's or picture's shape properties (`wps:spPr`, `pic:spPr`:
+/// `a:CT_ShapeProperties`, §20.1.2.2.35) as the typed DrawingML the shared
+/// shape model reads, and its `a:custGeom` (§20.1.9.8) as markup. The typed
+/// parser rejects a `custGeom`'s path points, so the `custGeom` comes out
+/// before the parse and its path is read from the markup instead, as a slide
+/// shape's is. The properties are `None` when the rest does not parse.
+fn typed_sp_pr(sp_pr: &ooxml_xml::RawXmlElement) -> (Option<CTShapeProperties>, Option<String>) {
+    let mut rest = sp_pr.clone();
+    let mut custgeom = None;
+    rest.children.retain(|c| match c {
+        ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "custGeom" => {
+            let mut writer = quick_xml::Writer::new(Vec::new());
+            custgeom = e.write_to(&mut writer).ok().and_then(|()| String::from_utf8(writer.into_inner()).ok());
+            false
+        }
+        _ => true,
+    });
+    (rest.parse_as::<CTShapeProperties>().ok(), custgeom)
+}
+
+/// The base colour of a `schemeClr` value (§20.1.2.3.29) through the
+/// document's theme and colour mapping ([`ThemeFonts::scheme_color`]), as
+/// `#rrggbb`: the scheme callback of the shared shape model. `phClr` has no
+/// colour of its own here.
+fn scheme_hex(theme: &ThemeFonts, val: &STSchemeColorVal) -> Option<String> {
+    theme.scheme_color(&val.to_string()).map(|hex| format!("#{}", hex.trim_start_matches('#')))
+}
+
 /// The first child element of `parent` named `name`.
 fn child<'a>(parent: &'a ooxml_xml::RawXmlElement, name: &str) -> Option<&'a ooxml_xml::RawXmlElement> {
     parent.children.iter().find_map(|c| match c {
@@ -638,88 +654,31 @@ fn child<'a>(parent: &'a ooxml_xml::RawXmlElement, name: &str) -> Option<&'a oox
     })
 }
 
-/// The colour a DrawingML outline draws in (`a:ln`, §20.1.2.2.24): none for
-/// `noFill`; else the colour of its solid fill, or of a gradient's first
-/// stop, else `color`. A line with no colour draws nothing.
-///
-/// Deviation, declared: the dash, compound line, pen alignment, caps and
-/// joins are not read: every line is drawn a solid single stroke.
-fn line_color(ln: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, color: Option<String>) -> Option<String> {
-    if child(ln, "noFill").is_some() {
-        return None;
-    }
-    child(ln, "solidFill").and_then(|f| dml_color(f, theme))
-        .or_else(|| child(ln, "gradFill").and_then(|f| fill_color(f, theme)))
-        .or(color)
-}
-
-/// An outline's width, `a:ln@w`, in EMU. The spec reads an absent one as 0;
-/// each caller names the width drawn instead.
-fn line_width_emu(ln: &ooxml_xml::RawXmlElement) -> Option<i64> {
-    vml_attr(ln, "w").and_then(|v| v.parse().ok())
-}
-
-/// The shadow the shape properties `sp_pr` cast (`a:effectLst/a:outerShdw`,
-/// §20.1.8.26, §20.1.8.45), turned with the object by `turn`, read by
-/// [`OuterShadow::of`]. `None` for properties with no effect list, an effect
-/// list with no outer shadow, or a shadow that draws nothing.
-///
-/// Deviation, declared: a shadow that comes only from the theme's effect
-/// matrix (`a:effectRef`, §20.1.4.2.8, which Word's shape styles reference) is
-/// not drawn; only an explicit `a:outerShdw` is.
-fn outer_shadow(sp_pr: Option<&ooxml_xml::RawXmlElement>, theme: &ThemeFonts, turn: Transform) -> Option<OuterShadow> {
-    let shdw = child(sp_pr?, "effectLst").and_then(|l| child(l, "outerShdw"))?;
-    let emu = |name| vml_attr(shdw, name).and_then(|v| v.trim().parse().ok());
-    OuterShadow::of(
-        dml_color(shdw, theme),
-        emu("blurRad"),
-        emu("dist"),
-        emu("dir"),
-        vml_attr(shdw, "rotWithShape").map(|v| matches!(v.trim(), "1" | "true")),
-        turn,
-    )
-}
-
 /// The style of the picture a drawing holds (`wp:inline` or `wp:anchor` →
 /// `a:graphic` → `a:graphicData` → `pic:pic`, §20.4.2.8, §20.4.2.3,
 /// §20.2.2.5): the crop and opacity of its fill (`pic:blipFill`, §20.2.2.1:
-/// the `a:alphaModFix` effects of its `a:blip`) and the outline, the
-/// transform and the shape it is cropped to, from its shape properties
-/// (`pic:spPr`, §20.2.2.6: `a:ln`, `a:xfrm`, `a:prstGeom` and the
-/// `a:effectLst` shadow it casts), read by [`PictureStyle::of`]. `None` when
-/// it sets nothing drawn here.
+/// the `a:alphaModFix` effects of its `a:blip`) and what its shape
+/// properties (`pic:spPr`, §20.2.2.6) give it, read by the shared
+/// [`crate::engine::shape::picture_style`]. `None` when it sets nothing
+/// drawn here.
 ///
 /// Deviations, declared: a picture's style reference (`pic:style`) is not
 /// read, so a theme line alone draws no outline. A tiled fill (`a:tile`) is
-/// drawn stretched. Pictures inside a group or a shape take no style. A
-/// picture's `a:custGeom` is not read, so a hand-drawn silhouette draws as
-/// the whole rectangle.
+/// drawn stretched. Pictures inside a group or a shape take no style.
 pub(crate) fn picture_style(drawing: &ooxml_wml::types::CTDrawing, theme: &ThemeFonts) -> Option<Box<PictureStyle>> {
     let frame = drawing.extra_children.iter().find_map(|c| match &c.node {
         ooxml_xml::RawXmlNode::Element(e) if matches!(xml_local_name(&e.name), "inline" | "anchor") => Some(e),
         _ => None,
     })?;
     let pic = ["graphic", "graphicData", "pic"].iter().try_fold(frame, |e, name| child(e, name))?;
-    let sp_pr = child(pic, "spPr");
-    let ln = sp_pr.and_then(|sp_pr| child(sp_pr, "ln"));
-    let xfrm = sp_pr.and_then(|sp_pr| child(sp_pr, "xfrm"));
-    let transform = Transform::from_attrs(|name| xfrm.and_then(|x| vml_attr(x, name)));
+    let sp_pr = child(pic, "spPr").and_then(|sp_pr| typed_sp_pr(sp_pr).0);
     let blip_fill = child(pic, "blipFill");
     let crop = blip_fill.map_or_else(ImageCrop::default, blip_crop);
     let alpha_mod_fix = blip_fill.and_then(|f| child(f, "blip")).into_iter().flat_map(|blip| &blip.children).filter_map(|c| match c {
         ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "alphaModFix" => Some(vml_attr(e, "amt")),
         _ => None,
     });
-    let prst_geom = sp_pr.and_then(|sp_pr| child(sp_pr, "prstGeom"));
-    let shape = PictureShape::of(
-        prst_geom.and_then(|g| vml_attr(g, "prst")),
-        prst_geom.and_then(|g| child(g, "avLst")).into_iter().flat_map(|l| &l.children).filter_map(|c| match c {
-            ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "gd" => Some((vml_attr(e, "name")?, vml_attr(e, "fmla")?)),
-            _ => None,
-        }),
-    );
-    let shadow = outer_shadow(sp_pr, theme, transform);
-    PictureStyle::of(crop, alpha_mod_fix, ln.and_then(|ln| line_color(ln, theme, None)), ln.and_then(line_width_emu), transform, shape, shadow)
+    crate::engine::shape::picture_style(sp_pr.as_ref(), crop, alpha_mod_fix, &|v| scheme_hex(theme, v))
 }
 
 /// The crop of a picture's fill (`pic:blipFill`, §20.2.2.1): its `a:srcRect`
@@ -730,54 +689,6 @@ fn blip_crop(blip_fill: &ooxml_xml::RawXmlElement) -> ImageCrop {
         src: rect(child(blip_fill, "srcRect")),
         fill: rect(child(blip_fill, "stretch").and_then(|s| child(s, "fillRect"))),
     }
-}
-
-/// The default Office theme's line widths, by `lnRef@idx` (its `lnStyleLst`):
-/// 0.5, 1 and 1.5 pt.
-fn theme_line_width_emu(idx: u32) -> i64 {
-    match idx {
-        0 | 1 => 6_350,
-        2 => 12_700,
-        _ => 19_050,
-    }
-}
-
-/// The colour a DrawingML fill draws (`solidFill`, or a `gradFill`'s first
-/// stop), or `None` for `noFill` and fills drawn as nothing here.
-fn fill_color(fill: &ooxml_xml::RawXmlElement, theme: &ThemeFonts) -> Option<String> {
-    match xml_local_name(&fill.name) {
-        "solidFill" => dml_color(fill, theme),
-        "gradFill" => vml_find_descendant(fill, "gs").and_then(|gs| dml_color(gs, theme)),
-        _ => None,
-    }
-}
-
-/// The colour of the first DrawingML colour element inside `parent`
-/// (§20.1.2.3), `schemeClr` through the theme, with its transforms applied in
-/// order (see [`apply_color_transforms`]). A colour with alpha below 1 is
-/// returned as `rgba(…)`.
-pub(crate) fn dml_color(parent: &ooxml_xml::RawXmlElement, theme: &ThemeFonts) -> Option<String> {
-    for c in &parent.children {
-        let ooxml_xml::RawXmlNode::Element(e) = c else { continue };
-        let model = xml_local_name(&e.name);
-        if !DML_COLOR_MODELS.contains(&model) {
-            continue;
-        }
-        let base = if model == "schemeClr" {
-            vml_attr(e, "val")
-                .and_then(|v| theme.scheme_color(v))
-                .map(|hex| format!("#{}", hex.trim_start_matches('#')))
-        } else {
-            dml_base_color(model, |n| vml_attr(e, n).map(str::to_owned))
-        }?;
-        let transforms: Vec<DmlTransform> = e.children.iter().filter_map(|t| {
-            let ooxml_xml::RawXmlNode::Element(t) = t else { return None };
-            DmlTransform::parse(xml_local_name(&t.name), vml_attr(t, "val"))
-        }).collect();
-        let (hex, alpha) = apply_color_transforms(&base, &transforms);
-        return Some(css_color(&hex, alpha));
-    }
-    None
 }
 
 fn find_txbx_content_in(elem: &ooxml_xml::RawXmlElement) -> Option<CTTxbxContent> {
@@ -800,22 +711,23 @@ pub(crate) fn extract_pict_text_box(pict: &ooxml_wml::types::CTPicture) -> Optio
         let ln = xml_local_name(&elem.name);
         if !matches!(ln, "shape" | "rect" | "roundrect" | "oval") { continue; }
         if let Some(content) = find_txbx_content_in(elem) {
-            let fill_color = vml_attr(elem, "fillcolor").map(vml_color_to_css);
-            let stroke_color = vml_attr(elem, "strokecolor")
-                .map(vml_color_to_css)
-                .or(Some("#000000".to_string()));
-            let no_fill = elem.attributes.iter()
-                .any(|(a, v)| xml_local_name(a) == "filled" && (v == "f" || v == "false"));
-            let no_stroke = elem.attributes.iter()
-                .any(|(a, v)| xml_local_name(a) == "stroked" && (v == "f" || v == "false"));
+            let off = |name: &str| elem.attributes.iter().any(|(a, v)| xml_local_name(a) == name && (v == "f" || v == "false"));
+            let fill = vml_attr(elem, "fillcolor").map(vml_color_to_css).filter(|_| !off("filled"));
+            let stroke = vml_attr(elem, "strokecolor").map_or_else(|| "#000000".to_string(), vml_color_to_css);
             let textbox = vml_find_descendant(elem, "textbox");
             return Some(ExtractedTextBox {
                 content,
                 is_anchored: false,
+                size: extract_vml_dimensions(pict).unwrap_or((200.0, 100.0)),
                 frame: TextBoxFrame {
-                    fill_color: if no_fill { None } else { fill_color },
-                    border_color: if no_stroke { None } else { stroke_color },
-                    border_width_px: if no_stroke { 0.0 } else { 1.0 },
+                    // A rectangle, filled and outlined in the shape's colours.
+                    // Declared: the stroke's weight and dash are not read;
+                    // the outline is a solid 1 px line.
+                    paint: ShapePaint {
+                        fill: fill.map(ShapeFill::Solid),
+                        outline: (!off("stroked")).then(|| ShapeOutline { color: stroke, width_px: 1.0, ..Default::default() }),
+                        ..ShapePaint::default()
+                    },
                     insets: textbox.and_then(|t| vml_attr(t, "inset")).map_or_else(Insets::default_px, vml_insets),
                     anchor: match vml_style_value(elem, "v-text-anchor") {
                         Some(v) if v.starts_with("middle") => TextBoxAnchor::Center,
@@ -825,13 +737,10 @@ pub(crate) fn extract_pict_text_box(pict: &ooxml_wml::types::CTPicture) -> Optio
                     text_color: None,
                     // Deviation, declared: the `rotation` and `flip` of the
                     // shape's CSS `style` (Part 4 §19.1.2) are not read; the
-                    // box draws upright.
+                    // box draws upright. Neither is a legacy shape's shadow,
+                    // VML's own `v:shadow` (Part 4 §19.1.2.18).
                     transform: Transform::default(),
                     text_transform: Transform::default(),
-                    // Declared: a legacy shape's shadow is VML's own
-                    // `v:shadow` (Part 4 §19.1.2.18), not a DrawingML
-                    // `a:outerShdw`, and is not read.
-                    shadow: None,
                 },
             });
         }
@@ -867,7 +776,7 @@ fn vml_style_value<'a>(elem: &'a ooxml_xml::RawXmlElement, key: &str) -> Option<
 }
 
 /// Extract width/height from VML shape's CSS style attribute.
-pub(crate) fn extract_vml_dimensions(pict: &ooxml_wml::types::CTPicture) -> Option<(f64, f64)> {
+fn extract_vml_dimensions(pict: &ooxml_wml::types::CTPicture) -> Option<(f64, f64)> {
     for child in &pict.extra_children {
         let ooxml_xml::RawXmlNode::Element(ref elem) = child.node else { continue };
         let ln = xml_local_name(&elem.name);
@@ -988,8 +897,17 @@ mod text_box_frame_tests {
         ThemeFonts::with_colors(&[("dk1", "000000"), ("lt1", "FFFFFF"), ("accent1", "4472C4")])
     }
 
+    /// The frame of a 100 by 50 px shape holding `inner`.
     fn wsp(inner: &str) -> TextBoxFrame {
-        wsp_frame(&raw(&format!("<wps:wsp>{inner}</wps:wsp>")), &theme(), false)
+        wsp_frame(&raw(&format!("<wps:wsp>{inner}</wps:wsp>")), &theme(), false, (100.0, 50.0))
+    }
+
+    fn fill(f: &TextBoxFrame) -> Option<&str> {
+        f.paint.solid_fill_hex()
+    }
+
+    fn line(f: &TextBoxFrame) -> Option<(&str, f64)> {
+        f.paint.outline.as_ref().map(|o| (o.color.as_str(), o.width_px))
     }
 
     #[test]
@@ -1015,21 +933,20 @@ mod text_box_frame_tests {
     fn word_text_box_colours_come_from_the_theme() {
         // Word's Insert > Text Box: a white (lt1) fill and a 0.5 pt black outline.
         let f = wsp(r#"<wps:spPr><a:prstGeom prst="rect"/><a:solidFill><a:schemeClr val="lt1"/></a:solidFill><a:ln w="6350"><a:solidFill><a:prstClr val="black"/></a:solidFill></a:ln></wps:spPr>"#);
-        assert_eq!(f.fill_color.as_deref(), Some("#FFFFFF"));
-        assert_eq!(f.border_color.as_deref(), Some("#000000"));
-        assert!((f.border_width_px - emu_to_px(6350)).abs() < 1e-9);
+        assert_eq!(fill(&f), Some("#FFFFFF"));
+        assert_eq!(line(&f), Some(("#000000", emu_to_px(6350))));
         // tx1 maps to dk1; lumMod/lumOff and alpha apply.
         let tinted = wsp(r#"<wps:spPr><a:solidFill><a:schemeClr val="accent1"><a:lumMod val="20000"/><a:lumOff val="80000"/></a:schemeClr></a:solidFill></wps:spPr>"#);
-        assert_ne!(tinted.fill_color.as_deref(), Some("#4472C4"), "modifiers apply");
+        assert_ne!(fill(&tinted), Some("#4472C4"), "modifiers apply");
         let clear = wsp(r#"<wps:spPr><a:solidFill><a:srgbClr val="FF0000"><a:alpha val="50000"/></a:srgbClr></a:solidFill></wps:spPr>"#);
-        assert_eq!(clear.fill_color.as_deref(), Some("rgba(255,0,0,0.500)"));
+        assert_eq!(fill(&clear), Some("rgba(255,0,0,0.500)"));
     }
 
     /// Every colour model and transform reaches a text-box frame through the
     /// shared resolver (§20.1.2.3).
     #[test]
     fn frame_colours_use_every_colour_model() {
-        let fill = |clr: &str| wsp(&format!("<wps:spPr><a:solidFill>{clr}</a:solidFill></wps:spPr>")).fill_color;
+        let fill = |clr: &str| wsp(&format!("<wps:spPr><a:solidFill>{clr}</a:solidFill></wps:spPr>")).paint.solid_fill_hex().map(str::to_string);
         // scRGB is linear light: 50 % is BC, not 80.
         assert_eq!(fill(r#"<a:scrgbClr r="50%" g="50%" b="50%"/>"#).as_deref(), Some("#BCBCBC"));
         assert_eq!(fill(r#"<a:hslClr hue="14400000" sat="100%" lum="50%"/>"#).as_deref(), Some("#0000FF"));
@@ -1048,7 +965,7 @@ mod text_box_frame_tests {
     fn a_text_box_reads_its_outer_shadow() {
         let shdw = r#"<a:effectLst><a:outerShdw blurRad="50800" dist="127000" dir="2700000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>"#;
         let box_with = |extra: &str, xfrm: &str| {
-            wsp(&format!(r#"<wps:spPr><a:xfrm {xfrm}><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="EEEEEE"/></a:solidFill>{extra}</wps:spPr>"#)).shadow
+            wsp(&format!(r#"<wps:spPr><a:xfrm {xfrm}><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="EEEEEE"/></a:solidFill>{extra}</wps:spPr>"#)).paint.shadow
         };
         let diagonal = emu_to_px(127_000) * std::f64::consts::FRAC_1_SQRT_2;
         let shadow = box_with(shdw, "").expect("the shadow is read");
@@ -1061,29 +978,81 @@ mod text_box_frame_tests {
         assert!((still.dx - diagonal).abs() < 1e-9, "held still: {still:?}");
         let turned = box_with(&shdw.replace(r#" rotWithShape="0""#, ""), r#"rot="5400000""#).expect("the shadow is read");
         assert!((turned.dx + diagonal).abs() < 1e-9 && (turned.dy - diagonal).abs() < 1e-9, "turned a quarter: {turned:?}");
-        // No effect list, an empty one, and a shape with no frame to cast it.
+        // No effect list, and an empty one.
         assert_eq!(box_with("", ""), None, "no effect list");
         assert_eq!(box_with("<a:effectLst/>", ""), None, "an empty effect list");
-        let unframed = wsp(&format!(r#"<wps:spPr><a:prstGeom prst="ellipse"/>{shdw}</wps:spPr>"#)).shadow;
-        assert_eq!(unframed, None, "a shape drawn with no fill or outline casts nothing");
+        // A box in another preset casts it too, now that its silhouette draws.
+        let oval = wsp(&format!(r#"<wps:spPr><a:prstGeom prst="ellipse"/><a:solidFill><a:srgbClr val="EEEEEE"/></a:solidFill>{shdw}</wps:spPr>"#));
+        assert_eq!(oval.paint.shadow, Some(shadow), "the oval's fill casts it");
     }
 
     #[test]
     fn a_shape_without_its_own_fill_or_line_uses_its_style() {
         // Word's Insert > Shapes rectangle: accent1 fill, accent1-shaded line.
         let f = wsp(r#"<wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="50000"/></a:schemeClr></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"/><a:fontRef idx="minor"/></wps:style>"#);
-        assert_eq!(f.fill_color.as_deref(), Some("#4472C4"));
-        assert!(f.border_color.is_some());
-        assert!((f.border_width_px - emu_to_px(12_700)).abs() < 1e-9, "lnRef 2 is 1 pt");
-        let none = wsp(r#"<wps:spPr><a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr><wps:style><a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef></wps:style>"#);
-        assert_eq!((none.fill_color, none.border_color), (None, None), "the shape's own noFill wins");
+        assert_eq!(fill(&f), Some("#4472C4"));
+        let (_, width) = line(&f).expect("the style's line");
+        assert!((width - emu_to_px(12_700)).abs() < 1e-9, "lnRef 2 is 1 pt");
+        let none = wsp(r#"<wps:spPr><a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr><wps:style><a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"/><a:fontRef idx="minor"/></wps:style>"#);
+        assert_eq!((fill(&none), line(&none)), (None, None), "the shape's own noFill wins");
+    }
+
+    /// A box in a preset that is not a rectangle fills and outlines that
+    /// preset's silhouette (§20.1.9.18); its margins still place its text.
+    #[test]
+    fn a_text_box_in_an_ellipse_fills_and_outlines_the_ellipse() {
+        let f = wsp(r#"<wps:spPr><a:prstGeom prst="ellipse"/><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr><wps:bodyPr lIns="0"/>"#);
+        assert_eq!(f.paint.geometry, crate::engine::geom::preset_path("ellipse", 100.0, 50.0, &[]), "the ellipse, at the frame's size");
+        assert_eq!(fill(&f).map(str::to_ascii_lowercase).as_deref(), Some("#ff0000"));
+        assert_eq!(line(&f).map(|(c, _)| c.to_ascii_lowercase()).as_deref(), Some("#000000"));
+        assert_eq!(f.insets.left, 0.0, "margins still apply to the text");
     }
 
     #[test]
-    fn a_shape_that_is_not_a_rectangle_gets_no_frame() {
-        let f = wsp(r#"<wps:spPr><a:prstGeom prst="ellipse"/><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr><wps:bodyPr lIns="0"/>"#);
-        assert_eq!((f.fill_color, f.border_color), (None, None));
-        assert_eq!(f.insets.left, 0.0, "margins still apply to the text");
+    fn a_rounded_text_box_draws_rounded_corners() {
+        use crate::engine::geom::PathCmd;
+        let f = wsp(r#"<wps:spPr><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst></a:prstGeom><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr>"#);
+        let path = f.paint.geometry.expect("a rounded rectangle");
+        let arcs = path.iter().filter(|c| matches!(c, PathCmd::Arc { .. })).count();
+        assert_eq!(arcs, 4, "four rounded corners: {path:?}");
+        assert!(path.iter().any(|c| matches!(c, PathCmd::Arc { rx, .. } if (rx - 12.5).abs() < 1e-9)), "the radius is a quarter of the short side: {path:?}");
+    }
+
+    #[test]
+    fn a_gradient_text_box_keeps_every_stop_and_its_angle() {
+        let f = wsp(r#"<wps:spPr><a:gradFill><a:gsLst><a:gs pos="100000"><a:schemeClr val="accent1"/></a:gs><a:gs pos="0"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="50000"><a:srgbClr val="FF0000"/></a:gs></a:gsLst><a:lin ang="2700000" scaled="1"/></a:gradFill></wps:spPr>"#);
+        let Some(ShapeFill::Gradient { stops, angle_deg }) = &f.paint.fill else { panic!("a gradient: {:?}", f.paint.fill) };
+        let stops: Vec<(f64, String)> = stops.iter().map(|(p, c)| (*p, c.to_ascii_lowercase())).collect();
+        assert_eq!(stops, [(0.0, "#ffffff".to_string()), (0.5, "#ff0000".to_string()), (1.0, "#4472c4".to_string())], "sorted by position");
+        assert_eq!(*angle_deg, 45.0);
+        assert_eq!(f.backdrop().map(str::to_ascii_lowercase).as_deref(), Some("#ffffff"), "automatic text reads its first stop");
+    }
+
+    #[test]
+    fn a_dashed_outline_keeps_its_dash() {
+        let f = wsp(r#"<wps:spPr><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:prstDash val="sysDot"/></a:ln></wps:spPr>"#);
+        assert_eq!(f.paint.outline.and_then(|o| o.dash), Some(vec![1.0, 1.0]), "1 on, 1 off, in line widths");
+    }
+
+    /// The typed parser rejects a freeform's path points, so the `custGeom`
+    /// is read from its markup while the rest of the properties parse typed.
+    #[test]
+    fn a_custom_geometry_text_box_reads_its_path_although_the_typed_parse_cannot() {
+        use crate::engine::geom::PathCmd;
+        let cust = r#"<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="100"/></a:moveTo><a:lnTo><a:pt x="50" y="0"/></a:lnTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
+        let sp_pr = format!(r#"<wps:spPr>{cust}<a:solidFill><a:srgbClr val="00B050"/></a:solidFill></wps:spPr>"#);
+        assert!(raw(&sp_pr).parse_as::<CTShapeProperties>().is_err(), "the typed parse alone fails on the custGeom");
+        let f = wsp(&sp_pr);
+        let path = f.paint.geometry.as_deref().expect("the freeform path");
+        assert_eq!(path[..3], [PathCmd::MoveTo { x: 0.0, y: 50.0 }, PathCmd::LineTo { x: 50.0, y: 0.0 }, PathCmd::LineTo { x: 100.0, y: 50.0 }], "scaled to 100 by 50 px");
+        assert_eq!(fill(&f).map(str::to_ascii_lowercase).as_deref(), Some("#00b050"), "the rest parsed");
+    }
+
+    #[test]
+    fn unparseable_shape_properties_draw_no_frame() {
+        let f = wsp(r#"<wps:spPr><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr><wps:bodyPr lIns="0"/>"#);
+        assert_eq!(f.paint, ShapePaint::default(), "no silhouette, fill, outline or shadow");
+        assert_eq!(f.insets.left, 0.0, "the text is still placed");
     }
 
     #[test]

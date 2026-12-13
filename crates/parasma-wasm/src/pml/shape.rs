@@ -19,9 +19,9 @@ use std::collections::HashMap;
 use crate::engine::counter;
 use crate::engine::effect::OuterShadow;
 use crate::engine::fonts::{self, font_metrics, DEFAULT_FONT_FAMILY, FontCache};
-use crate::engine::geom::{PathCmd, PictureShape};
+use crate::engine::geom::PathCmd;
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
-use crate::engine::shape::{arrowhead_for, line_dash, outer_shadow, style_ln_color, ShapeOutline, ShapePaint, DEFAULT_OUTLINE_PX};
+use crate::engine::shape::{arrowhead_for, line_dash, line_width_px, outer_shadow, style_ln_color, ShapeOutline, ShapePaint};
 use crate::engine::transform::{Mat, Transform, Xywh};
 use crate::engine::units::{emu_to_px, pt_to_px};
 
@@ -1062,20 +1062,15 @@ pub(crate) fn slide_picture_items(
 
 /// The style of a slide picture (`p:pic`, §19.3.1.37): the crop and opacity
 /// of its fill (`p:blipFill`, §19.3.1.4: `a:srcRect`, `a:stretch/a:fillRect`
-/// and the `a:alphaModFix` effects of its `a:blip`) and the outline,
-/// transform and cast shadow of its shape properties (`p:spPr`, §19.3.1.44:
-/// `a:ln`, `a:xfrm`, `a:effectLst` and the `a:prstGeom` it is cropped to),
-/// read by [`PictureStyle::of`]. The line draws in its solid fill's colour,
-/// or its gradient's first stop's, through the slide theme.
+/// and the `a:alphaModFix` effects of its `a:blip`), and what its shape
+/// properties (`p:spPr`, §19.3.1.44) give it through the slide theme, read
+/// by [`crate::engine::shape::picture_style`].
 ///
 /// Deviations, declared: a picture's style reference (`p:style`) is not
 /// read, so a theme line or a theme effect alone draws nothing. A tiled fill
-/// (`a:tile`) is drawn stretched. A picture's `a:custGeom` is not read, so a
-/// hand-drawn silhouette draws as the whole rectangle — the fork mis-parses
-/// one (a slide SHAPE's freeform path is rebuilt from the pre-repair bytes
-/// instead, see [`ShapePaint::of`]), and no corpus picture carried one.
+/// (`a:tile`) is drawn stretched.
 fn picture_style(pic: &ooxml_pml::types::Picture, theme: &SlideTheme) -> Option<Box<PictureStyle>> {
-    use ooxml_dml::types::{CTRelativeRect, EGFillModeProperties, EGGeometry, EGLineFillProperties as LF};
+    use ooxml_dml::types::{CTRelativeRect, EGFillModeProperties};
     let rect = |r: Option<&CTRelativeRect>| {
         RelativeRect::from_attrs(|edge| {
             let r = r?;
@@ -1095,33 +1090,7 @@ fn picture_style(pic: &ooxml_pml::types::Picture, theme: &SlideTheme) -> Option<
     };
     let crop = ImageCrop { src: rect(pic.blip_fill.src_rect.as_deref()), fill: rect(fill) };
     let alpha_mod_fix = pic.blip_fill.blip.iter().flat_map(|b| &b.alpha_mod_fix).map(|e| e.amt.as_deref());
-    let ln = pic.shape_properties.line.as_deref();
-    let color = match ln.and_then(|l| l.line_fill_properties.as_deref()) {
-        Some(LF::SolidFill(f)) => color_choice_css(f.color_choice.as_deref(), theme),
-        Some(LF::GradFill(g)) => {
-            let first = g.gs_lst.as_deref().and_then(|l| l.gs.first());
-            color_choice_css(first.and_then(|s| s.color_choice.as_deref()), theme)
-        }
-        _ => None,
-    };
-    let transform = xfrm_transform(pic.shape_properties.transform.as_deref());
-    let prst = match pic.shape_properties.geometry.as_deref() {
-        Some(EGGeometry::PrstGeom(pg)) => Some(pg),
-        _ => None,
-    };
-    let preset = prst.map(|pg| pg.preset.to_string());
-    let shape = PictureShape::of(
-        preset.as_deref(),
-        prst.and_then(|pg| pg.av_lst.as_deref()).into_iter().flat_map(|l| &l.gd).map(|g| (g.name.as_str(), g.fmla.as_str())),
-    );
-    let shadow = outer_shadow(&pic.shape_properties, &|v| resolve_scheme_color(v, theme), transform);
-    PictureStyle::of(crop, alpha_mod_fix, color, ln.and_then(|l| l.width).map(i64::from), transform, shape, shadow)
-}
-
-/// The transform of a parsed `a:xfrm` (§20.1.7.6): its rotation and flips,
-/// none when it is absent.
-pub(crate) fn xfrm_transform(xfrm: Option<&ooxml_dml::types::Transform2D>) -> Transform {
-    xfrm.map_or_else(Transform::default, |t| Transform::of(t.rot.map(i64::from), t.flip_h.unwrap_or(false), t.flip_v.unwrap_or(false)))
+    crate::engine::shape::picture_style(Some(&pic.shape_properties), crop, alpha_mod_fix, &|v| resolve_scheme_color(v, theme))
 }
 
 /// Where a slide shape (`p:sp`, §19.3.1.43) drawn upright in `frame` lands,
@@ -1132,7 +1101,7 @@ pub(crate) fn xfrm_transform(xfrm: Option<&ooxml_dml::types::Transform2D>) -> Tr
 /// composed turn, further by its body (`bodyPr@rot` and `@upright`,
 /// §21.1.2.1.1).
 fn shape_turn(sp: &Shape, group: Mat, frame: Xywh) -> (Mat, Mat) {
-    let turn = group.compose(&xfrm_transform(sp.shape_properties.transform.as_deref()).matrix(frame));
+    let turn = group.compose(&Transform::of_xfrm(sp.shape_properties.transform.as_deref()).matrix(frame));
     let body = sp.text_body.as_deref().map(|tb| &tb.body_pr);
     let text = turn.orientation().text(body.and_then(|b| b.rot).map(i64::from), body.and_then(|b| b.upright).unwrap_or(false));
     (turn, group.carry(frame, text))
@@ -1259,7 +1228,7 @@ pub(crate) fn build_slide_page(
             sp.style.as_deref(),
             (w_px, h_px),
             custgeom_xml,
-            xfrm_transform(sp.shape_properties.transform.as_deref()),
+            Transform::of_xfrm(sp.shape_properties.transform.as_deref()),
             &|v| resolve_scheme_color(v, theme),
         );
         // Skip shapes contributing nothing: no text, no fill, no outline, AND
@@ -1318,7 +1287,7 @@ pub(crate) fn build_slide_page(
 /// Build one [`SlideConnector`] from a parsed `p:cxnSp` (§19.3.1.19). Reads
 /// the connector's `a:xfrm` box (off/ext/rot/flipH/flipV), its `prstGeom` preset
 /// (`line`/`straightConnector1`/`bentConnector*`/`curvedConnector*`), its `a:ln`
-/// outline (colour → explicit solid → `<p:style>` lnRef, width, dash), the
+/// outline (colour → its own line fill → `<p:style>` lnRef, width, dash), the
 /// shadow its `a:effectLst` casts, and
 /// its `a:headEnd`/`a:tailEnd` arrowheads. Returns `None` when no line colour
 /// resolves (nothing to stroke) or the box has zero extent (no segment).
@@ -1342,7 +1311,7 @@ fn build_slide_connector(
     // The flips go into the path, which swaps its ends and so its arrowheads;
     // the rotation then turns the flipped path about the box's centre, as
     // PowerPoint writes a vertical connector: a flat box turned a quarter.
-    let Transform { rot, flip_h, flip_v } = xfrm_transform(spr.transform.as_deref());
+    let Transform { rot, flip_h, flip_v } = Transform::of_xfrm(spr.transform.as_deref());
 
     let preset = match spr.geometry.as_deref() {
         Some(EGGeometry::PrstGeom(pg)) => pg.preset.to_string(),
@@ -1350,7 +1319,7 @@ fn build_slide_connector(
     };
     let geom = crate::engine::geom::connector_path(&preset, w_px, h_px, flip_h, flip_v);
 
-    // Outline: explicit solid line fill wins; else the style lnRef colour.
+    // Outline: its own line fill wins; else the style lnRef colour.
     // No resolvable colour → no connector (a connector is its line).
     let ln = spr.line.as_deref();
     if let Some(l) = ln {
@@ -1358,14 +1327,10 @@ fn build_slide_connector(
             return None;
         }
     }
-    let explicit = ln.and_then(|l| solid_line_fill_hex(l.line_fill_properties.as_deref(), theme));
-    let color = explicit.or_else(|| style_ln_color(c.style.as_deref(), &|v| resolve_scheme_color(v, theme)))?;
-    let width_px = ln
-        .and_then(|l| l.width)
-        .map(|w| emu_to_px(w as i64))
-        .filter(|w| *w > 0.0)
-        .unwrap_or(DEFAULT_OUTLINE_PX)
-        .max(DEFAULT_OUTLINE_PX);
+    let style = c.style.as_deref();
+    let explicit = ln.and_then(|l| line_fill_hex(l.line_fill_properties.as_deref(), theme));
+    let color = explicit.or_else(|| style_ln_color(style, &|v| resolve_scheme_color(v, theme)))?;
+    let width_px = line_width_px(ln.and_then(|l| l.width), style.map(|s| s.ln_ref.idx));
     let dash = ln.and_then(|l| line_dash(l.line_dash_properties.as_deref()));
     let outline = ShapeOutline { color, width_px, dash, ..Default::default() };
 
@@ -1862,14 +1827,13 @@ pub(crate) fn solid_fill_hex(
     color_choice_css(sf.color_choice.as_deref(), theme)
 }
 
-/// The CSS colour of an `EGLineFillProperties` that is a `solidFill` through
-/// the slide theme (the line-fill twin of [`solid_fill_hex`]; see
-/// [`crate::engine::shape::solid_line_fill_css`]).
-pub(crate) fn solid_line_fill_hex(
+/// The CSS colour a line's fill draws it in, through the slide theme (see
+/// [`crate::engine::shape::line_fill_css`]).
+pub(crate) fn line_fill_hex(
     fill: Option<&ooxml_dml::types::EGLineFillProperties>,
     theme: &SlideTheme,
 ) -> Option<String> {
-    crate::engine::shape::solid_line_fill_css(fill, &|v| resolve_scheme_color(v, theme))
+    crate::engine::shape::line_fill_css(fill, &|v| resolve_scheme_color(v, theme))
 }
 
 /// Resolve any `EGColorChoice` as CSS (`#rrggbb`, or `rgba()` when the colour

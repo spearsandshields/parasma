@@ -56,7 +56,7 @@ use crate::engine::fonts::{FaceCache, FontCache};
 use crate::engine::geom::trace_path;
 use crate::engine::opc;
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
-use crate::engine::shape::{apply_line_dash, set_linear_gradient_fill_style, AT_SHAPE};
+use crate::engine::shape::{set_linear_gradient_fill_style, stroke_dashed, AT_SHAPE};
 use crate::engine::units::emu_to_px;
 
 use ooxml_dml::ext::TextParagraphExt;
@@ -715,9 +715,11 @@ impl PmlRenderer {
                 continue;
             }
             // The geometry, its fill and its outline turn with the shape
-            // (`a:xfrm`, §20.1.7.6): drawn upright under the shape's turn.
+            // (`a:xfrm`, §20.1.7.6): drawn upright under the shape's turn,
+            // the outline over the fill and both under the text.
             sh.transform.paint(p, || {
-                sh.paint.paint(p, sh.frame());
+                let filled = sh.paint.paint_fill(p, sh.frame());
+                sh.paint.paint_outline(p, sh.frame(), filled);
                 Ok(())
             })?;
 
@@ -740,9 +742,8 @@ impl PmlRenderer {
         // Connectors (§19.3.1.19 `p:cxnSp`) paint after the shapes: stroke
         // the connector path (with its dash), then fill the head/tail
         // arrowhead triangles with the SAME line colour. Each is shape-local px
-        // at the connector box, so save/translate like a shape (and clear the
-        // dash before filling the heads so the arrowheads stay solid), under
-        // the box's turn.
+        // at the connector box, so save/translate like a shape, under the
+        // box's turn.
         //
         // A connector IS its line, so the line and its arrowheads all cast its
         // shadow (§20.1.8.45). Declared: canvas casts one per draw where
@@ -757,9 +758,7 @@ impl PmlRenderer {
                     trace_path(p, &cn.path, AT_SHAPE);
                     p.set_stroke_style_str(&cn.outline.color);
                     p.set_line_width(cn.outline.width_px);
-                    apply_line_dash(p, cn.outline.dash.as_deref(), cn.outline.width_px);
-                    p.stroke();
-                    p.clear_line_dash();
+                    stroke_dashed(p, &cn.outline, || p.stroke());
                     // Arrowheads: filled triangles in the line colour.
                     p.set_fill_style_str(&cn.outline.color);
                     for head in [&cn.head_arrow, &cn.tail_arrow].into_iter().flatten() {
@@ -1336,8 +1335,7 @@ pub(crate) fn walk_paragraph_stack(
 /// line is drawn ON the cell edge (the cell box is the grid line, not an
 /// inset). Mirrors the shape-outline stroke discipline, INCLUDING the dash
 /// (`tcPr/lnX/prstDash` §20.1.10.48 is honoured, not painted solid — via the
-/// same `apply_line_dash`/`clear_line_dash` pair the shape outlines and
-/// connectors already use).
+/// same `stroke_dashed` the shape outlines and connectors use).
 fn paint_cell_edges(p: &dyn Painter, cell: &table::TableCell) {
     use crate::engine::border::{stroke_box_edges, Edge, EdgeSide};
     // Edges stroke corner-to-corner (no snap), in the order top, bottom, left,
@@ -1357,12 +1355,12 @@ fn paint_cell_edges(p: &dyn Painter, cell: &table::TableCell) {
         |o: &Edge, x0, y0, x1, y1| {
             p.set_stroke_style_str(&o.color);
             p.set_line_width(o.width_px);
-            apply_line_dash(p, o.dash.as_deref(), o.width_px);
-            p.begin_path();
-            p.move_to(x0, y0);
-            p.line_to(x1, y1);
-            p.stroke();
-            p.clear_line_dash();
+            stroke_dashed(p, o, || {
+                p.begin_path();
+                p.move_to(x0, y0);
+                p.line_to(x1, y1);
+                p.stroke();
+            });
         },
     );
 }
@@ -1500,7 +1498,7 @@ fn slide_chart_items(slide: &ooxml_pml::Slide, slide_idx: usize) -> Vec<shape::C
         // Deviation, declared: a frame's own flips are not read, so neither
         // mirrors its chart nor, as a vertical flip turns text, turns it half
         // round.
-        let rot = shape::xfrm_transform(Some(xfrm)).rot;
+        let rot = crate::engine::transform::Transform::of_xfrm(Some(xfrm)).rot;
         for rel in rel_ids {
             out.push(shape::ChartItem {
                 off_x: b.off_x,

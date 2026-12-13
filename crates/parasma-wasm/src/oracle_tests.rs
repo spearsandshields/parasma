@@ -10622,6 +10622,152 @@ fn a_choice_the_engine_cannot_draw_falls_back() {
     assert_eq!(occurrences(&v, "Fallbackbranch"), 1, "the VML Fallback is laid out instead");
 }
 
+// ─── A Word shape's geometry, fill and outline (§20.1.2.2.35, §20.1.4.2.19) ──
+
+/// The theme the shape tests resolve `schemeClr` against (Office's 2013
+/// colours: accent1 is 4472C4).
+const SHAPE_THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T"><a:themeElements><a:clrScheme name="T"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="Arimo"/></a:majorFont><a:minorFont><a:latin typeface="Arimo"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#;
+
+/// The page 0 paint of a document whose first paragraph anchors one 200×150
+/// px Word text box holding "Boxed." at the column's left edge, with
+/// `sp_pr` in its `wps:spPr` after the `a:xfrm`, and `style` (a whole
+/// `wps:style`, or nothing) after it.
+fn shape_box_paint(sp_pr: &str, style: &str) -> Vec<crate::engine::displaylist::DrawCmd> {
+    let ns = r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#;
+    let (cx, cy) = (200 * 9525, 150 * 9525);
+    let drawing = format!(r#"<w:r><w:drawing><wp:anchor {ns} distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="1" name="Shape 1"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>{sp_pr}</wps:spPr>{style}<wps:txbx><w:txbxContent><w:p><w:r><w:t>Boxed.</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#);
+    let body = format!("<w:p>{drawing}<w:r><w:t>Body text.</w:t></w:r></w:p>");
+    let v = layout(unzip_add(numbering_docx("", "", &body), "word/theme/theme1.xml", SHAPE_THEME));
+    let rec = crate::engine::displaylist::RecordingPainter::new();
+    v.paint_wml_page(0, &rec, None).expect("paint page 0");
+    rec.take()
+}
+
+/// One mark a recorded paint makes: a fill or a stroke (`stroke`) of the
+/// current path, or a filled or stroked rectangle, with the paint (a CSS
+/// colour in lower case, `gradient [stops]` or `pattern <key>`), pen width
+/// and dash in force, and the path or rectangle it marks.
+#[derive(Debug, Clone)]
+struct Mark {
+    stroke: bool,
+    paint: String,
+    width: f64,
+    dash: Vec<f64>,
+    path: Vec<crate::engine::displaylist::DrawCmd>,
+}
+
+/// Every fill and stroke `cmds` make, with the canvas state they make it in
+/// (restored by `Restore` to what it was at the matching `Save`).
+fn marks(cmds: &[crate::engine::displaylist::DrawCmd]) -> Vec<Mark> {
+    use crate::engine::displaylist::DrawCmd as C;
+    #[derive(Clone, Default)]
+    struct State { fill: String, stroke: String, width: f64, dash: Vec<f64> }
+    let (mut state, mut saved, mut path, mut out) = (State { width: 1.0, ..State::default() }, Vec::new(), Vec::new(), Vec::new());
+    for c in cmds {
+        match c {
+            C::Save => saved.push(state.clone()),
+            C::Restore => state = saved.pop().unwrap_or_default(),
+            C::SetFillStyle(s) => state.fill = s.to_ascii_lowercase(),
+            C::SetLinearGradient { stops, .. } => {
+                state.fill = format!("gradient {:?}", stops.iter().map(|(p, c)| (*p, c.to_ascii_lowercase())).collect::<Vec<_>>());
+            }
+            C::SetPatternFill { key, .. } => state.fill = format!("pattern {}", key.to_ascii_lowercase()),
+            C::SetStrokeStyle(s) => state.stroke = s.to_ascii_lowercase(),
+            C::SetLineWidth(w) => state.width = *w,
+            C::SetLineDash(d) => state.dash = d.clone(),
+            C::ClearLineDash => state.dash.clear(),
+            C::BeginPath => path.clear(),
+            C::MoveTo { .. } | C::LineTo { .. } | C::Rect { .. } | C::Arc { .. } | C::ArcAnticlockwise { .. } | C::Ellipse { .. }
+            | C::QuadraticCurveTo { .. } | C::BezierCurveTo { .. } | C::ClosePath => path.push(c.clone()),
+            C::Fill => out.push(Mark { stroke: false, paint: state.fill.clone(), width: state.width, dash: state.dash.clone(), path: path.clone() }),
+            C::Stroke => out.push(Mark { stroke: true, paint: state.stroke.clone(), width: state.width, dash: state.dash.clone(), path: path.clone() }),
+            C::FillRect { .. } => out.push(Mark { stroke: false, paint: state.fill.clone(), width: state.width, dash: state.dash.clone(), path: vec![c.clone()] }),
+            C::StrokeRect { .. } => out.push(Mark { stroke: true, paint: state.stroke.clone(), width: state.width, dash: state.dash.clone(), path: vec![c.clone()] }),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether a mark's path is curved: it holds an arc or an ellipse.
+fn curved(m: &Mark) -> bool {
+    use crate::engine::displaylist::DrawCmd as C;
+    m.path.iter().any(|c| matches!(c, C::Ellipse { .. } | C::Arc { .. } | C::ArcAnticlockwise { .. } | C::BezierCurveTo { .. }))
+}
+
+/// A rounded rectangle text box (`prstGeom roundRect`, §20.1.9.18) strokes
+/// its outline round its rounded corners, not round the square frame.
+#[test]
+fn a_rounded_text_box_draws_its_outline_round_its_corners() {
+    let ops = shape_box_paint(r#"<a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="12700"><a:solidFill><a:srgbClr val="C00000"/></a:solidFill></a:ln>"#, "");
+    let outline: Vec<Mark> = marks(&ops).into_iter().filter(|m| m.stroke && m.paint == "#c00000").collect();
+    assert_eq!(outline.len(), 1, "one outline: {outline:?}");
+    assert!(curved(&outline[0]), "its corners are arcs: {:?}", outline[0].path);
+    assert_px(outline[0].width, 12_700.0 / 9_525.0, "1 pt");
+}
+
+/// A linear gradient fill (`a:gradFill`, §20.1.8.33) keeps every stop, in
+/// position order, across the box.
+#[test]
+fn a_gradient_text_box_fills_with_every_stop() {
+    let grad = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="50000"><a:schemeClr val="accent1"/></a:gs><a:gs pos="100000"><a:srgbClr val="00FF00"/></a:gs></a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill>"#;
+    let fills: Vec<String> = marks(&shape_box_paint(grad, "")).into_iter().filter(|m| !m.stroke).map(|m| m.paint).collect();
+    let want = format!("gradient {:?}", [(0.0, "#ff0000"), (0.5, "#4472c4"), (1.0, "#00ff00")].map(|(p, c)| (p, c.to_string())).to_vec());
+    assert!(fills.contains(&want), "the box fills with all three stops: {fills:?}");
+}
+
+/// A pattern fill (`a:pattFill`, §20.1.8.47) fills the box with its tile in
+/// its two colours.
+#[test]
+fn a_pattern_text_box_fills_with_its_pattern() {
+    let patt = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:pattFill prst="pct5"><a:fgClr><a:srgbClr val="FF0000"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>"#;
+    let fills: Vec<String> = marks(&shape_box_paint(patt, "")).into_iter().filter(|m| !m.stroke).map(|m| m.paint).collect();
+    assert!(fills.contains(&"pattern pct5|#ff0000|#ffffff".to_string()), "the box fills with the pct5 tile: {fills:?}");
+}
+
+/// A dashed outline (`a:prstDash`, §20.1.10.48) strokes its dash, in
+/// multiples of its width, and leaves the next stroke solid.
+#[test]
+fn a_dashed_text_box_outline_strokes_its_dash() {
+    let ops = shape_box_paint(r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="19050"><a:solidFill><a:srgbClr val="00B050"/></a:solidFill><a:prstDash val="dash"/></a:ln>"#, "");
+    let all = marks(&ops);
+    let outline: Vec<&Mark> = all.iter().filter(|m| m.stroke && m.paint == "#00b050").collect();
+    assert_eq!(outline.len(), 1, "one outline: {all:?}");
+    let pen = 19_050.0 / 9_525.0;
+    assert_eq!(outline[0].dash, vec![4.0 * pen, 3.0 * pen], "dash is 4 on, 3 off, in pen widths");
+    let after = all.iter().skip_while(|m| !(m.stroke && m.paint == "#00b050")).skip(1);
+    assert!(after.clone().all(|m| m.dash.is_empty()), "the dash is cleared after: {:?}", after.collect::<Vec<_>>());
+}
+
+/// A text box in a preset other than a rectangle (`prstGeom triangle`,
+/// §20.1.9.18) fills and outlines that silhouette.
+#[test]
+fn a_text_box_in_a_triangle_fills_and_outlines_the_triangle() {
+    let ops = shape_box_paint(r#"<a:prstGeom prst="triangle"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFC000"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>"#, "");
+    use crate::engine::displaylist::DrawCmd as C;
+    let all = marks(&ops);
+    let triangle = |m: &&Mark| {
+        let corners = m.path.iter().filter(|c| matches!(c, C::MoveTo { .. } | C::LineTo { .. })).count();
+        corners == 3 && m.path.iter().any(|c| matches!(c, C::ClosePath))
+    };
+    assert!(all.iter().filter(|m| !m.stroke && m.paint == "#ffc000").any(|m| triangle(&m)), "filled as a triangle: {all:?}");
+    assert!(all.iter().filter(|m| m.stroke && m.paint == "#000000").any(|m| triangle(&m)), "outlined as a triangle: {all:?}");
+}
+
+/// Word's Insert > Shapes oval with text: no fill or line of its own, its
+/// style's references (§20.1.4.2.19) give it an accent1 fill and an accent1
+/// line shaded by half, at the theme's second line width, on the ellipse.
+#[test]
+fn a_styled_oval_takes_its_theme_colours_on_the_oval() {
+    let style = r#"<wps:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="50000"/></a:schemeClr></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></wps:style>"#;
+    let all = marks(&shape_box_paint(r#"<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>"#, style));
+    let shaded = crate::engine::color::apply_color_transforms("#4472C4", &[crate::engine::color::DmlTransform::Shade(0.5)]).0.to_ascii_lowercase();
+    assert!(all.iter().any(|m| !m.stroke && m.paint == "#4472c4" && curved(m)), "accent1 fills the oval: {all:?}");
+    let line = all.iter().find(|m| m.stroke && m.paint == shaded).unwrap_or_else(|| panic!("a {shaded} outline: {all:?}"));
+    assert!(curved(line), "the outline is the oval: {line:?}");
+    assert_px(line.width, 12_700.0 / 9_525.0, "lnRef 2 is the theme's 1 pt line");
+}
+
 // ─── A text box's story (`w:txbxContent`, §20.4.2.38) ───────────────────────
 
 /// The `wps:bodyPr` attributes of a box with no inner margins.
@@ -11077,7 +11223,7 @@ fn text_in_a_styled_shape_takes_the_style_font_colour() {
         .find_map(|it| it.text_box)
         .expect("a text box");
     let item = tb.lines[0].segments[0].items.iter().find(|i| i.text.contains("Onshape")).expect("text");
-    assert_eq!(item.style.color, "#FFFFFF");
+    assert!(item.style.color.eq_ignore_ascii_case("#FFFFFF"), "white: {}", item.style.color);
 }
 
 #[test]
@@ -14041,8 +14187,8 @@ fn picture_in_cell_body(ln: &str) -> String {
 }
 
 /// What page 0 draws for the picture: its one image draw, whole or cropped,
-/// and each rectangle stroked after it with the stroke colour and width in
-/// force.
+/// and each rectangle stroked after it with the stroke colour (in lower
+/// case) and width in force.
 fn picture_draw(body: &str) -> (crate::engine::displaylist::DrawCmd, Vec<(String, f64, (f64, f64, f64, f64))>) {
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     let v = layout(picture_docx(body));
@@ -14056,7 +14202,7 @@ fn picture_draw(body: &str) -> (crate::engine::displaylist::DrawCmd, Vec<(String
                 assert!(image.is_none(), "the picture is drawn once");
                 image = Some(c);
             }
-            DrawCmd::SetStrokeStyle(s) => color = s,
+            DrawCmd::SetStrokeStyle(s) => color = s.to_ascii_lowercase(),
             DrawCmd::SetLineWidth(w) => width = w,
             DrawCmd::StrokeRect { x, y, w, h } if image.is_some() => frames.push((color.clone(), width, (x, y, w, h))),
             _ => {}
@@ -14085,11 +14231,11 @@ fn a_picture_draws_its_outline() {
     ] {
         let (image, frames) = picture_paint(&body);
         assert_px(image.2, 100.0, what);
-        assert_eq!(frames, [("#FF0000".to_owned(), 2.0, image)], "{what}: one red 1.5 pt frame on the picture's edge");
+        assert_eq!(frames, [("#ff0000".to_owned(), 2.0, image)], "{what}: one red 1.5 pt frame on the picture's edge");
     }
     // `a:ln` without `w` is drawn one pixel wide.
     let (image, frames) = picture_paint(&picture_body(false, r#"<a:ln><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>"#));
-    assert_eq!(frames, [("#0000FF".to_owned(), 1.0, image)]);
+    assert_eq!(frames, [("#0000ff".to_owned(), 1.0, image)]);
 }
 
 /// A line with no fill, or no line at all, draws no frame.
@@ -14262,7 +14408,7 @@ fn a_crop_moves_nothing_and_keeps_the_outline_on_the_frame() {
             assert_eq!(geometry_dump(&layout(picture_docx(&cropped))), geometry_dump(&layout(picture_docx(&plain))), "{what}");
             let (frame, _) = picture_paint(&plain);
             let (_, frames) = picture_draw(&cropped);
-            assert_eq!(frames, [("#FF0000".to_owned(), 2.0, frame)], "{what}, {crop}");
+            assert_eq!(frames, [("#ff0000".to_owned(), 2.0, frame)], "{what}, {crop}");
         }
     }
 }
@@ -14661,13 +14807,12 @@ struct TextBoxDrawn {
 fn text_box_drawn(body: &str) -> TextBoxDrawn {
     use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd};
     let cmds = page_cmds(body);
-    let of_box = |want: fn(&DrawCmd) -> bool| {
-        let rects = rects_where(&cmds, |c| want(c) && (recorded_rect(c).2, recorded_rect(c).3) == (200.0, 50.0));
+    let of_box = |stroke: bool| {
+        let rects: Vec<_> = box_marks(&cmds).into_iter().filter(|(s, r, _)| *s == stroke && (r.2, r.3) == (200.0, 50.0)).map(|(_, r, c)| (r, c)).collect();
         assert_eq!(rects.len(), 1, "one on the box: {rects:?}");
         rects[0]
     };
-    let fill = of_box(|c| matches!(c, DrawCmd::FillRect { .. }));
-    let outline = of_box(|c| matches!(c, DrawCmd::StrokeRect { .. }));
+    let (fill, outline) = (of_box(false), of_box(true));
     let text = transform_at_each_cmd(&cmds)
         .into_iter()
         .filter_map(|(c, m)| match c {
@@ -14678,6 +14823,38 @@ fn text_box_drawn(body: &str) -> TextBoxDrawn {
         .collect::<Vec<_>>();
     assert!(!text.is_empty(), "the box's text is drawn");
     TextBoxDrawn { fill, outline, text }
+}
+
+/// Each fill and stroke `cmds` make of a rectangle, or of a path, which a
+/// shape draws at the origin of a translate to its frame's corner
+/// (`ShapePaint`): whether it strokes, the rectangle (the path's bounds) as
+/// it lies on the page before any turn, and where its corners land.
+fn box_marks(cmds: &[crate::engine::displaylist::DrawCmd]) -> Vec<(bool, (f64, f64, f64, f64), [(f64, f64); 4])> {
+    use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd as C};
+    let (mut at, mut bounds, mut out) = ((0.0, 0.0), None::<(f64, f64, f64, f64)>, Vec::new());
+    for (c, m) in transform_at_each_cmd(cmds) {
+        let mut mark = |stroke: bool, (x, y, w, h): (f64, f64, f64, f64), origin: (f64, f64)| {
+            let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|pt| landed(&m, pt));
+            out.push((stroke, (origin.0 + x, origin.1 + y, w, h), corners));
+        };
+        match *c {
+            C::Translate { x, y } => at = (x, y),
+            C::BeginPath => bounds = None,
+            C::MoveTo { x, y } | C::LineTo { x, y } => {
+                let (x0, y0, x1, y1) = bounds.unwrap_or((x, y, x, y));
+                bounds = Some((x0.min(x), y0.min(y), x1.max(x), y1.max(y)));
+            }
+            C::Fill | C::Stroke => {
+                if let Some((x0, y0, x1, y1)) = bounds {
+                    mark(matches!(c, C::Stroke), (x0, y0, x1 - x0, y1 - y0), at);
+                }
+            }
+            C::FillRect { x, y, w, h } => mark(false, (x, y, w, h), (0.0, 0.0)),
+            C::StrokeRect { x, y, w, h } => mark(true, (x, y, w, h), (0.0, 0.0)),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// `(x, y)` turned a quarter clockwise about the centre of `frame`.

@@ -1249,7 +1249,7 @@ fn resolve_auto_text_colour(line: &mut PagedLine, backdrop: Option<&str>) {
     for item in line.segments.iter_mut().flat_map(|s| s.items.iter_mut()) {
         if let Some(tb) = item.text_box.as_mut() {
             let behind = paragraph.as_deref().or(backdrop);
-            resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.fill_color.as_deref(), behind);
+            resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.backdrop(), behind);
         }
         if !item.style.auto_color {
             continue;
@@ -1283,7 +1283,7 @@ fn resolve_text_box_auto_colours(
         resolve_row_auto_colours(r, backdrop);
     }
     for tb in &mut floats.text_boxes {
-        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.fill_color.as_deref(), backdrop);
+        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.backdrop(), backdrop);
     }
 }
 
@@ -1312,7 +1312,7 @@ fn resolve_band_auto_colours(page: &mut PageLayout, header: bool, page_color: Op
         resolve_row_auto_colours(r, page_color);
     }
     for tb in &mut floats.text_boxes {
-        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.fill_color.as_deref(), page_color);
+        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.backdrop(), page_color);
     }
 }
 
@@ -1330,7 +1330,7 @@ fn resolve_page_auto_colours(page: &mut PageLayout, page_color: Option<&str>) {
     resolve_band_auto_colours(page, true, page_color);
     resolve_band_auto_colours(page, false, page_color);
     for tb in &mut page.positioned_text_boxes {
-        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.fill_color.as_deref(), page_color);
+        resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.backdrop(), page_color);
     }
 }
 

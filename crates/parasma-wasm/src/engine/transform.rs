@@ -180,10 +180,17 @@ impl Transform {
     /// The transform of an `a:xfrm` whose attributes `attr` reads: [`of`](Self::of)
     /// its `rot`, read as an integer, and its `flipH` and `flipV`, each on
     /// when `1` or `true` (`xsd:boolean`). An absent or unreadable one is 0
-    /// or off.
+    /// or off. For a spreadsheet drawing, which is read from raw XML.
+    #[cfg(feature = "sml")]
     pub(crate) fn from_attrs<'a>(attr: impl Fn(&str) -> Option<&'a str>) -> Self {
         let flip = |name| attr(name).is_some_and(|v| matches!(v.trim(), "1" | "true"));
         Self::of(attr("rot").and_then(|v| v.trim().parse().ok()), flip("flipH"), flip("flipV"))
+    }
+
+    /// The transform of a parsed `a:xfrm` (§20.1.7.6): its rotation and
+    /// flips, none when it is absent.
+    pub(crate) fn of_xfrm(xfrm: Option<&ooxml_dml::types::Transform2D>) -> Self {
+        xfrm.map_or_else(Self::default, |t| Self::of(t.rot.map(i64::from), t.flip_h.unwrap_or(false), t.flip_v.unwrap_or(false)))
     }
 
     /// The transform of the text a shape that turns by `self` holds

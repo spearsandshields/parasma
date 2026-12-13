@@ -34,9 +34,8 @@ pub(crate) mod fragment;
 /// custGeom + connectors land on the same painter). Every format reaches it
 /// now, which is why the `pml` feature gate and the LAYERING-EXCEPTION it
 /// used to carry are gone: a picture cropped to a shape (`geom::PictureShape`)
-/// clips to the same path a PowerPoint autoshape fills, and all three formats
-/// read one. A Word autoshape is still drawn as a rectangle (`wml/render.rs`
-/// `render_text_box`); widening THAT is its own change.
+/// clips to the same path a PowerPoint autoshape or a Word text box fills,
+/// and all three formats read one.
 pub(crate) mod geom;
 pub(crate) mod images;
 /// Shared OPC package layer: one archive open per byte image + a
@@ -51,18 +50,16 @@ pub(crate) mod paint;
 /// natively testable (the painter rasterises the returned tile specs / dash
 /// arrays).
 ///
-/// LAYERING-EXCEPTION(pattern): callers are PML-only, but the module cannot
-/// move to pml/ — the `PatternTile`/`TilePrim` DATA types are named by the
+/// LAYERING-EXCEPTION(pattern): no format calls it directly; its callers are engine modules (the shape model's dashes and pattern fills, the painter and the display list).
+/// Word and PowerPoint shapes reach it through `engine::shape`, which counts
+/// no root, and the `PatternTile`/`TilePrim` DATA types are named by the
 /// always-compiled `Painter` trait (`set_pattern_fill`) and the display-list
-/// encoder, so it stays unconditional (docx-only builds keep the
-/// `pattern_tile`/`preset_dash` mappers dead — `#![…allow(dead_code)]` — and
-/// never CALL the pattern path, so docx pixels stay byte-identical). The
-/// mappers await a second caller (WML `w:shd` patterns / SML pattern fills).
+/// encoder, so it stays here, unconditional.
 pub(crate) mod pattern;
 /// A DrawingML shape's geometry, fill, outline and shadow, read from its typed
-/// shape properties and style, and the paint that draws them in its frame.
-///
-/// LAYERING-EXCEPTION(shape): only PowerPoint slides reach it so far; Word's text boxes and pictures move onto it next, which deletes this exception.
+/// shape properties and style, and the paint that draws them in its frame:
+/// Word's text boxes and pictures and PowerPoint's shapes, pictures,
+/// connectors and table borders.
 pub(crate) mod shape;
 /// How a drawing turns on its frame (`a:xfrm`): pictures, shapes and their
 /// text, connectors, graphic frames and text boxes in all three formats.

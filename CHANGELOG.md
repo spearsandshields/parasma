@@ -46,6 +46,17 @@ are held stable regardless.
   after it had no width. Such a table now gets a column per cell, as wide as
   the cell asks or else an equal share of the width, and its preferred width
   is honoured; it was drawn across the whole text width.
+- Documents: a text box drawn in a shape keeps that shape: rounded corners,
+  an oval, a triangle, an arrow or a freehand outline, with its gradient or
+  pattern fill and its dashed outline. A rounded box drew square, a box in
+  any other shape showed its text with no frame at all, a gradient drew as
+  one colour and a pattern not at all.
+- Presentations: shape outlines, connectors and table borders read their line
+  as Word shapes do. A line thinner than a pixel is drawn at its width rather
+  than a pixel wide; a shape style's line with no width of its own is drawn at
+  the theme line's width (1 pt for most shapes) rather than a pixel; a
+  gradient line takes its first colour; and the outline of a shape with no
+  geometry is centred on its edge.
 
 ## [0.1.3] — 2026-12-07
 

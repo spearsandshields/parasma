@@ -30,7 +30,7 @@ use crate::engine::paint::{RunStyle, Underline, VertAlign};
 use crate::engine::units::{emu_to_px, pt_to_px};
 use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{
-    extract_drawing_text_box, extract_pict_text_box, extract_vml_dimensions, inline_dist_px,
+    extract_drawing_text_box, extract_pict_text_box, inline_dist_px,
     drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor_position, pict_is_hidden, picture_style, TextBoxFrame,
     WrapInfo, WrapMode,
 };
@@ -928,10 +928,7 @@ pub(crate) fn collect_items(
 
             // Text boxes: walk extra_children to find <wps:wsp> → <wps:txbx> → <w:txbxContent>
             if let Some(etb) = extract_drawing_text_box(drawing, theme_fonts) {
-                let (tw, th) = match drawing.extent_emu() {
-                    Some((cx, cy)) => (emu_to_px(cx), emu_to_px(cy)),
-                    None => (200.0, 100.0),
-                };
+                let (tw, th) = etb.size;
                 if etb.is_anchored {
                     let (h_pos, v_pos, h_rel, v_rel, behind, wrap) = parse_anchor_position(drawing, tw, th);
                     let wrap = turned_wrap(wrap, etb.frame.transform);
@@ -978,7 +975,7 @@ pub(crate) fn collect_items(
                     continue;
                 }
                 if let Some(etb) = extract_pict_text_box(pict) {
-                    let (tw, th) = extract_vml_dimensions(pict).unwrap_or((200.0, 100.0));
+                    let (tw, th) = etb.size;
                     items.push(Item {
                         style: style.clone(),
                         width: tw,

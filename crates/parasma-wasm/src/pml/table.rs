@@ -21,7 +21,7 @@
 //!  - Column x-rails = `gridCol@w` prefix sums; row y-rails = `tr@h` prefix sums;
 //!    origin = the graphicFrame `xfrm` off. Per-cell solid fill + 4-edge borders
 //!    (dash captured AND painted — §20.1.10.48, via the shared
-//!    `apply_line_dash` painter) + cell text via the shared
+//!    `stroke_dashed` painter) + cell text via the shared
 //!    `build_paragraphs_from_styled`, inset by `tcPr` margins.
 //!  - MERGES: `gridSpan` widens the spanning cell across its columns and
 //!    `rowSpan` grows it down its rows (§21.1.3.16); the `hMerge`/`vMerge`
@@ -50,13 +50,13 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::engine::fonts::FontCache;
-use crate::engine::shape::{line_dash, ShapeOutline, DEFAULT_OUTLINE_PX};
+use crate::engine::shape::{line_dash, line_width_px, ShapeOutline};
 use crate::engine::units::emu_to_px;
 
 use ooxml_dml::types::CTTable;
 
 use super::shape::{
-    build_paragraphs_from_styled, color_choice_css, solid_fill_hex, solid_line_fill_hex,
+    build_paragraphs_from_styled, color_choice_css, line_fill_hex, solid_fill_hex,
     CellTextDefaults, SlideParagraph, SlideTheme, BODY_DEFAULT_PT,
 };
 
@@ -275,7 +275,7 @@ fn overlay_part(
             acc.fill = Some(fill);
         }
         // Borders: each tcBdr edge is a CTThemeableLineStyle with an `ln` whose
-        // solid line fill → ShapeOutline (the same width/colour logic as a cell
+        // line fill → ShapeOutline (the same width/colour logic as a cell
         // edge). A part edge present → it replaces that edge's accumulator value.
         if let Some(bdr) = tc_style.tc_bdr.as_deref() {
             if let Some(o) = themeable_line_outline(bdr.left.as_deref(), theme) {
@@ -323,7 +323,7 @@ fn part_fill_hex(
     }
 }
 
-/// Convert a `CTThemeableLineStyle` (a tcBdr edge) with a solid `ln` into a
+/// Convert a `CTThemeableLineStyle` (a tcBdr edge) with an `ln` into a
 /// [`ShapeOutline`] — its `ln` is a standard `LineProperties`, reused through the
 /// existing [`line_to_outline`]. An `lnRef` (style-matrix) or a no-fill line →
 /// `None` (no border on that edge).
@@ -553,10 +553,9 @@ fn cell_fill(tc: &ooxml_dml::types::CTTableCell, theme: &SlideTheme) -> Option<S
 }
 
 /// The four edge borders of a cell (`tcPr/lnL,lnR,lnT,lnB`, §20.1.2.2.24) as
-/// optional solid outlines (colour + width-px). A `noFill` / theme / gradient
-/// line, or an absent edge, returns `None` for that edge. Width is `ln@w`
-/// (EMU) → px, floored to the 1px hairline (the same floor as the shape
-/// outline), absent → the hairline default.
+/// optional outlines (colour + width-px + dash), read by [`line_to_outline`]
+/// as a shape outline is. A `noFill` / theme line, or an absent edge, returns
+/// `None` for that edge.
 fn cell_borders(
     tc: &ooxml_dml::types::CTTableCell,
     theme: &SlideTheme,
@@ -577,23 +576,17 @@ fn cell_borders(
     )
 }
 
-/// Convert a `LineProperties` (a cell edge or any DML line) with a solid
-/// `srgbClr` line fill into a [`ShapeOutline`] (colour + stroke width px). A
-/// line without a solid srgbClr fill returns `None` (no border drawn). Mirrors
-/// the shape-outline width logic: `ln@w` EMU → px, floored/defaulted to the 1px
-/// hairline.
+/// Convert a `LineProperties` (a cell edge or any DML line) into a
+/// [`ShapeOutline`]: the colour of its fill ([`line_fill_hex`]) and its width
+/// and dash, read as a shape outline's are (`line_width_px`, with no style).
+/// A line with no fill drawn here returns `None` (no border drawn).
 fn line_to_outline(
     ln: Option<&ooxml_dml::types::LineProperties>,
     theme: &SlideTheme,
 ) -> Option<ShapeOutline> {
     let ln = ln?;
-    let color = solid_line_fill_hex(ln.line_fill_properties.as_deref(), theme)?;
-    let width_px = ln
-        .width
-        .map(|w| emu_to_px(w as i64))
-        .filter(|w| *w > 0.0)
-        .unwrap_or(DEFAULT_OUTLINE_PX)
-        .max(DEFAULT_OUTLINE_PX);
+    let color = line_fill_hex(ln.line_fill_properties.as_deref(), theme)?;
+    let width_px = line_width_px(ln.width, None);
     let dash = line_dash(ln.line_dash_properties.as_deref());
     Some(ShapeOutline { color, width_px, dash, ..Default::default() })
 }

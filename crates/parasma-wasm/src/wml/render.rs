@@ -23,7 +23,6 @@ use ooxml_wml::ext::StyleContext;
 use ooxml_wml::types::CTTxbxContent;
 
 use crate::chart;
-use crate::engine::effect;
 use crate::engine::fonts::{FaceCache, FontCache, ShapedRun, ThemeFonts};
 use crate::engine::images::{draw_picture, PictureStyle};
 use crate::engine::transform::Xywh;
@@ -368,17 +367,18 @@ pub(crate) fn layout_text_box(
 }
 
 /// Paint a text box: its fill, its content clipped to the box, then its
-/// outline. The content is its lines and table rows, with the floats its
-/// cells hold behind or in front of them by `behindDoc` (§20.4.2.3). The
-/// fill and outline turn with the box, the clipped content with its text
+/// outline, the fill and outline on the box's silhouette by the shared shape
+/// paint ([`ShapePaint`](crate::engine::shape::ShapePaint), which casts the
+/// box's shadow once). The content is its lines and table rows, with the
+/// floats its cells hold behind or in front of them by `behindDoc`
+/// (§20.4.2.3). The fill and outline turn with the box, the clipped content
+/// with its text
 /// ([`TextBoxFrame::text_transform`](crate::wml::drawing::TextBoxFrame)),
 /// each about the frame's centre.
 ///
-/// The box's shadow (§20.1.8.45) is cast once, by the draw that paints what
-/// the box IS: its fill, or its outline when it has no fill. Declared: where
-/// §20.1.8.26 shadows the box composited, a filled AND outlined box's shadow
-/// is the outline's outer half too narrow, because a second shadow would
-/// darken the first where they meet and land inside the box.
+/// Deviation, declared: the outline is drawn over the text, where DrawingML
+/// draws a shape's text over the shape. It keeps the edge crisp over text
+/// that reaches it, and the legacy (VML) boxes' paint unchanged.
 pub(crate) fn render_text_box(
     p: &dyn Painter,
     tb: &PositionedTextBox,
@@ -389,18 +389,7 @@ pub(crate) fn render_text_box(
     let frame = (tb.x, tb.y, tb.width_px, tb.height_px);
     p.save();
 
-    // Fill
-    let shadow = tb.frame.shadow.as_ref();
-    tb.frame.transform.paint(p, frame, || {
-        if let Some(ref color) = tb.frame.fill_color {
-            p.set_fill_style_str(color);
-            effect::cast(p, shadow, || {
-                p.fill_rect(tb.x, tb.y, tb.width_px, tb.height_px);
-                Ok(())
-            })?;
-        }
-        Ok(())
-    })?;
+    let filled = tb.frame.transform.paint(p, frame, || Ok(tb.frame.paint.paint_fill(p, frame)))?;
 
     tb.frame.text_transform.paint(p, frame, || {
         // Clip content to box bounds
@@ -423,20 +412,9 @@ pub(crate) fn render_text_box(
         Ok(())
     })?;
 
-    // Border (drawn outside clip so it's crisp on the edge)
+    // The outline, outside the clip so it's crisp on the edge.
     tb.frame.transform.paint(p, frame, || {
-        if let Some(ref color) = tb.frame.border_color {
-            if tb.frame.border_width_px > 0.0 {
-                p.set_stroke_style_str(color);
-                p.set_line_width(tb.frame.border_width_px);
-                // The outline casts the shadow only for a box with no fill to
-                // cast it.
-                effect::cast(p, shadow.filter(|_| tb.frame.fill_color.is_none()), || {
-                    p.stroke_rect(tb.x, tb.y, tb.width_px, tb.height_px);
-                    Ok(())
-                })?;
-            }
-        }
+        tb.frame.paint.paint_outline(p, frame, filled);
         Ok(())
     })?;
 
@@ -993,10 +971,12 @@ mod tests {
             height_px: 100.0,
             behind_text: false,
             frame: TextBoxFrame {
-                fill_color: fill.map(str::to_string),
-                border_color: border.map(str::to_string),
-                border_width_px: if border.is_some() { 1.0 } else { 0.0 },
-                shadow,
+                paint: crate::engine::shape::ShapePaint {
+                    fill: fill.map(|c| crate::engine::shape::ShapeFill::Solid(c.to_string())),
+                    outline: border.map(|c| crate::engine::shape::ShapeOutline { color: c.to_string(), width_px: 1.0, ..Default::default() }),
+                    shadow,
+                    ..Default::default()
+                },
                 ..TextBoxFrame::default()
             },
         }

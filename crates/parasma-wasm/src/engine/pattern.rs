@@ -1,6 +1,8 @@
-//! Line-dash and pattern-fill style helpers (`<a:ln>` dash + `pattFill`), PML-only.
+//! Line-dash and pattern-fill style helpers (`<a:ln>` dash + `pattFill`) for
+//! DrawingML shapes.
 //!
-//! Two pure, natively-testable pieces feed the PML painter:
+//! Two pure, natively-testable pieces feed the shape painter
+//! (`engine::shape`), which Word and PowerPoint share:
 //!
 //! * [`preset_dash`] / [`cust_dash`] — `<a:ln>`'s dash style
 //!   (§20.1.10.48 `ST_PresetLineDashVal` / §20.1.8.21 `custDash`) → a canonical
@@ -13,8 +15,6 @@
 //!   painter rasterises one offscreen tile per `(prst, fg, bg)` and
 //!   `createPattern`s it. Unknown presets return `None` → the caller keeps the
 //!   default 50/50 fg/bg blend (logged under debug-probe).
-
-#![cfg_attr(not(test), allow(dead_code))]
 
 /// Canonical on/off dash array for an `<a:prstDash val="…">` value, in
 /// MULTIPLES of the line width (§20.1.10.48). `solid` → `None` (no dash).
