@@ -24,10 +24,11 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # gzip-transfer ceiling for the shipped (sml, pml, emf) wasm. Measured
-  # 1,738,363 bytes on 2026-11-09; the budget leaves about 9% headroom and
-  # catches an accidental bloat regression, not a deliberate feature.
-  WASM_GZIP_BUDGET: 1900000
+  # gzip-transfer ceiling for the shipped (sml, pml, emf) wasm. It catches an
+  # accidental bloat regression, not a deliberate feature, so it is set about
+  # 9% above a measured size. Measured 1,896,401 bytes on 2026-12-07 (the 0.1.3
+  # release commit, on this workflow's runner).
+  WASM_GZIP_BUDGET: 2070000
 
 jobs:
   # The two jobs run in parallel. The gate needs the wasm bindings (the
