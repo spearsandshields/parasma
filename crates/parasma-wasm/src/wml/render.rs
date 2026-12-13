@@ -668,7 +668,7 @@ pub(crate) fn render_line(
                 VertAlign::Baseline => line.baseline_y,
             } - item.style.baseline_shift_px;
 
-            paint_run_text(p, &item.style, item.shaped.as_ref(), &item.visible_text(), x, text_y)?;
+            paint_run_text(p, &item.style, item.shaped.as_ref(), &item.visible_text(), item.rtl, x, text_y)?;
         }
         // Decoration extent rules: see `decoration_width` (trailing-whitespace
         // suppression + §17.9.24 decorated-marker lvlText-only scope).
@@ -743,16 +743,31 @@ pub(crate) fn render_line(
 /// cluster by cluster, each cluster at its shaped position. Any other run is
 /// drawn whole, and so is a right-to-left one: drawn a cluster at a time,
 /// Arabic letters could not join.
+///
+/// `rtl` is the item's bidi direction (an odd embedding level). The canvas
+/// lays out every string left to right, so a right-to-left item handed over
+/// as it is gets its edge neutrals on the wrong side: "שלום." with the period
+/// right of the word, "1. שלום" with "1." left of it. RLI…PDI (U+2067,
+/// U+2069) give the string the item's own direction (UAX #9 X5c); the marks
+/// have no advance, so the measured width still holds.
 pub(crate) fn paint_run_text(
     p: &dyn Painter,
     style: &RunStyle,
     shaped: Option<&ShapedRun>,
     text: &str,
+    rtl: bool,
     x: f64,
     y: f64,
 ) -> Result<(), JsValue> {
+    let draw = |t: &str, x: f64, y: f64| {
+        if rtl {
+            p.paint_glyph_run(style, &format!("\u{2067}{t}\u{2069}"), x, y)
+        } else {
+            p.paint_glyph_run(style, t, x, y)
+        }
+    };
     let Some(shaped) = shaped.filter(|s| !s.is_simple && !s.rtl) else {
-        return if text.is_empty() { Ok(()) } else { p.paint_glyph_run(style, text, x, y) };
+        return if text.is_empty() { Ok(()) } else { draw(text, x, y) };
     };
     let mut gx = x;
     for (glyphs, bytes) in shaped.clusters() {
@@ -761,7 +776,7 @@ pub(crate) fn paint_run_text(
             .filter(|c| !is_layout_control(*c))
             .collect();
         if !text.is_empty() {
-            p.paint_glyph_run(style, &text, gx + glyphs[0].x_offset, y - glyphs[0].y_offset)?;
+            draw(&text, gx + glyphs[0].x_offset, y - glyphs[0].y_offset)?;
         }
         gx += glyphs.iter().map(|g| g.x_advance).sum::<f64>();
     }

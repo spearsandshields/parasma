@@ -1995,7 +1995,8 @@ pub(crate) fn render_math_box(
                 p.set_fill_style_str(&style.color);
                 let gx = x0 + dx;
                 let gy = baseline + dy;
-                paint_run_text(p, style, shaped.as_ref(), text, gx, gy)?;
+                // Math lays out left to right; its glyphs are placed one by one.
+                paint_run_text(p, style, shaped.as_ref(), text, false, gx, gy)?;
             }
             MathNode::Rule { x, y, w, thickness } => {
                 p.set_fill_style_str(crate::DEFAULT_TEXT_COLOR);

@@ -10071,6 +10071,45 @@ fn a_right_to_left_run_is_drawn_whole() {
     }
 }
 
+/// A right-to-left item reaches the canvas as a right-to-left string. The
+/// canvas lays out what it is given left to right, so "שלום." handed over as
+/// is drew its period right of the word, where a right-to-left paragraph
+/// puts it on the left (UAX #9 N1), and "1. שלום" drew "1." on the left.
+/// Wrapped in RLI…PDI, the string takes the item's direction. Left-to-right
+/// items are drawn as they are.
+#[test]
+fn a_right_to_left_item_is_drawn_as_a_right_to_left_string() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let body = format!(
+        concat!(
+            r#"<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>שלום.</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t xml:space="preserve">Hello עולם world</w:t></w:r></w:p>{}"#,
+        ),
+        SECT_1COL,
+    );
+    let mut viewer = Viewer::new().unwrap_or_else(|_| panic!("Viewer::new failed"));
+    load_test_fonts(&mut viewer);
+    if viewer.load_docx(wps_docx(&body)).is_err() {
+        panic!("load_docx failed");
+    }
+    viewer.run_layout_native().expect("run_layout_native");
+    let rec = RecordingPainter::new();
+    viewer.paint_wml_page(0, &rec, None).expect("paint page");
+    let drawn: Vec<String> = rec.cmds().iter().filter_map(|c| match c {
+        DrawCmd::FillText { text, .. } => Some(text.replace('\u{200c}', "")),
+        _ => None,
+    }).collect();
+    let isolated = |t: &String| t.starts_with('\u{2067}') && t.ends_with('\u{2069}');
+    for word in ["שלום.", "עולם"] {
+        let t = drawn.iter().find(|t| t.contains(word)).unwrap_or_else(|| panic!("{word:?} not drawn: {drawn:?}"));
+        assert!(isolated(t), "{word:?} reaches the canvas right to left: {t:?}");
+    }
+    for word in ["Hello", "world"] {
+        let t = drawn.iter().find(|t| t.contains(word)).unwrap_or_else(|| panic!("{word:?} not drawn: {drawn:?}"));
+        assert!(!t.contains(['\u{2067}', '\u{2069}']), "{word:?} is drawn as it is: {t:?}");
+    }
+}
+
 /// A right tab stop at the right margin puts the text after it flush against
 /// the margin, on the same line (§17.3.1.37). The fit test compared the
 /// line's summed widths exactly, and the tab's advance (stop minus the
