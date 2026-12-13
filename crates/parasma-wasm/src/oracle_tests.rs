@@ -10113,6 +10113,38 @@ fn a_right_to_left_item_is_drawn_as_a_right_to_left_string() {
     }
 }
 
+/// The space after a right-to-left word sits on the word's left, between it
+/// and the next word, which is where the item's width counts it. The canvas
+/// puts a string's trailing spaces on its own base side, the right (UAX #9
+/// L1), so the word "שלום " was drawn flush against "עולם." and the gap went
+/// to the line's edge: "שלוםעולם.".
+#[test]
+fn the_space_after_a_right_to_left_word_stays_between_the_words() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let body = format!(
+        r#"<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>שלום עולם.</w:t></w:r></w:p>{SECT_1COL}"#,
+    );
+    let mut viewer = Viewer::new().unwrap_or_else(|_| panic!("Viewer::new failed"));
+    load_test_fonts(&mut viewer);
+    if viewer.load_docx(wps_docx(&body)).is_err() {
+        panic!("load_docx failed");
+    }
+    viewer.run_layout_native().expect("run_layout_native");
+    let items: Vec<Item> = body_lines(&viewer).into_iter().flat_map(|l| l.segments.into_iter().flat_map(|s| s.items)).collect();
+    let olam_width = items.iter().find(|i| i.text.contains("עולם")).expect("the second word's item").width;
+    let rec = RecordingPainter::new();
+    viewer.paint_wml_page(0, &rec, None).expect("paint page");
+    let at = |word: &str| rec.cmds().iter().find_map(|c| match c {
+        DrawCmd::FillText { text, x, .. } if text.contains(word) => Some((text.clone(), *x)),
+        _ => None,
+    }).unwrap_or_else(|| panic!("{word:?} not drawn"));
+    let (shalom, shalom_x) = at("שלום");
+    let (_, olam_x) = at("עולם");
+    assert!(!shalom.trim_end_matches('\u{2069}').ends_with(' '), "the word is drawn without its trailing space: {shalom:?}");
+    let gap = shalom_x - (olam_x + olam_width);
+    assert!(gap > 2.0, "a space's width separates the words, got {gap}");
+}
+
 /// A right tab stop at the right margin puts the text after it flush against
 /// the margin, on the same line (§17.3.1.37). The fit test compared the
 /// line's summed widths exactly, and the tab's advance (stop minus the

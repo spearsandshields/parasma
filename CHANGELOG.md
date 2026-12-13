@@ -28,10 +28,11 @@ are held stable regardless.
   every page that uses that header or footer. The text ran underneath it. A
   header object that wraps text and is positioned above its paragraph now
   sits where it is placed, as in Word, rather than at the top of the header.
-- Documents: punctuation, numbers and brackets at the edge of Hebrew or
-  Arabic text sit on the side a right-to-left paragraph puts them. A sentence's
-  closing period was drawn right of its last word instead of left of it, and
-  "1." before a Hebrew word was drawn on its left.
+- Documents: in Hebrew and Arabic text, punctuation at the end of a word
+  sits on its left, as a right-to-left paragraph puts it, and the space
+  between two words stays between them. A sentence's closing period was
+  drawn right of its last word, and the space after a word went to the edge
+  of the line, so the words ran together.
 - Documents: a running head (a STYLEREF field in a header or footer) takes
   the height of the heading it shows on each page, as Word does. A heading
   longer than the text saved with the document pushes that page's body down,

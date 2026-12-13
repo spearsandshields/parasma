@@ -650,13 +650,24 @@ pub(crate) fn render_line(
             let (img_x, top, img_w, img_h) = img.painted_box(x, item.width, line.baseline_y);
             paint_picture(p, &img.rel_id, (img_x, top, img_w, img_h), img.style.as_deref(), charts)?;
         } else {
+            // A word shaped right to left keeps its trailing spaces on its
+            // left, its visual end, which is where its width counts them. The
+            // canvas puts a string's trailing spaces on its own base side, the
+            // right (UAX #9 L1), isolate or not. So the word is drawn without
+            // them, against the right of its box, and its highlight with it.
+            // A neutral-only item at a right-to-left level shapes left to
+            // right and keeps its spaces on the right, as the canvas does.
+            let full = item.visible_text();
+            let spaces_left = item.rtl && item.shaped.as_ref().is_none_or(|s| s.rtl);
+            let text = if spaces_left { full.trim_end() } else { full.as_str() };
+            let text_x = if text.len() < full.len() { x + item.width - item.content_width } else { x };
             let bg = item.style.highlight.as_ref().or(item.style.run_shading.as_ref());
             if let Some(bg_color) = bg {
                 p.set_fill_style_str(bg_color);
                 let font_px = pt_to_px(item.style.font_pt);
                 let hl_top = line.baseline_y - font_px * 0.85;
                 let hl_height = font_px * 1.15;
-                p.fill_rect(x, hl_top, item.content_width, hl_height);
+                p.fill_rect(text_x, hl_top, item.content_width, hl_height);
             }
 
             p.set_font(&item.style.font_css());
@@ -668,7 +679,7 @@ pub(crate) fn render_line(
                 VertAlign::Baseline => line.baseline_y,
             } - item.style.baseline_shift_px;
 
-            paint_run_text(p, &item.style, item.shaped.as_ref(), &item.visible_text(), item.rtl, x, text_y)?;
+            paint_run_text(p, &item.style, item.shaped.as_ref(), text, item.rtl, text_x, text_y)?;
         }
         // Decoration extent rules: see `decoration_width` (trailing-whitespace
         // suppression + §17.9.24 decorated-marker lvlText-only scope).
