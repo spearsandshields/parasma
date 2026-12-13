@@ -13365,6 +13365,150 @@ fn a_row_with_grid_before_starts_at_its_grid_column() {
     assert_eq!(geometry(3), geometry(0), "a gridBefore wider than the grid is ignored");
 }
 
+// ── Grids that do not cover their rows (§17.4.48 tblGrid, §17.4.17 gridSpan) ─
+
+/// A cell holding `text`, with `tc_pr` in its tcPr.
+fn gcell(tc_pr: &str, text: &str) -> String {
+    format!(r#"<w:tc><w:tcPr>{tc_pr}</w:tcPr>{}</w:tc>"#, p("", &r("", text)))
+}
+
+/// A cell whose preferred width (tcW) is `w` twentieths of a point.
+fn gcell_w(w: u32, text: &str) -> String {
+    gcell(&format!(r#"<w:tcW w:w="{w}" w:type="dxa"/>"#), text)
+}
+
+/// Lay out a body table with `tbl_pr` in its tblPr, `grid` in its tblGrid
+/// and one `<w:tr>` per entry of `rows`. Each row's cells as (x from the
+/// left margin, width), px. The text is 624 px wide.
+fn grid_geometry(tbl_pr: &str, grid: &str, rows: &[String]) -> Vec<Vec<(f64, f64)>> {
+    let rows: String = rows.iter().map(|r| format!("<w:tr>{r}</w:tr>")).collect();
+    let body = format!(r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl><w:p/>"#);
+    let v = layout(numbering_docx("", "", &body));
+    let left = 1440.0 * PX_PER_TWIP;
+    table_rows_of(&v).iter().map(|r| r.cells.iter().map(|c| (c.x - left, c.width_px)).collect()).collect()
+}
+
+fn assert_cells(got: &[(f64, f64)], want: &[(f64, f64)], what: &str) {
+    let close = got.len() == want.len()
+        && got.iter().zip(want).all(|(g, w)| (g.0 - w.0).abs() < 0.01 && (g.1 - w.1).abs() < 0.01);
+    assert!(close, "{what}: got {got:?}, want {want:?}");
+}
+
+/// §17.4.48: an empty grid is built from the rows, one column per cell,
+/// here sharing the text width evenly. Every cell after a row's first used
+/// to get no width and sat at the table's right edge.
+#[test]
+fn an_empty_grid_gives_each_cell_an_equal_column() {
+    let row = format!("{}{}{}", gcell("", "r0c0"), gcell("", "r0c1"), gcell("", "r0c2"));
+    let got = grid_geometry("", "", &[row.clone(), row]);
+    let third = 624.0 / 3.0;
+    for cells in &got {
+        assert_cells(cells, &[(0.0, third), (third, third), (2.0 * third, third)], "three equal columns");
+    }
+}
+
+/// §17.4.63: the table's preferred width sizes a built grid as it sizes a
+/// stored one.
+#[test]
+fn an_empty_grid_honours_the_table_width() {
+    let tbl_w = r#"<w:tblW w:w="8640" w:type="dxa"/>"#;
+    assert_cells(&grid_geometry(tbl_w, "", &[gcell("", "wide table")])[0], &[(0.0, 576.0)], "one cell");
+    let two = format!("{}{}", gcell("", "a"), gcell("", "b"));
+    assert_cells(&grid_geometry(tbl_w, "", &[two])[0], &[(0.0, 288.0), (288.0, 288.0)], "two cells");
+}
+
+/// §17.4.17, §17.18.87: a row with more cells than the grid has columns
+/// adds columns, each as wide as the preferred width (tcW) of its cell.
+#[test]
+fn a_short_grid_gains_columns_sized_by_the_cells_tcw() {
+    let grid = r#"<w:gridCol w:w="2000"/><w:gridCol w:w="2000"/>"#;
+    let row = format!("{}{}{}", gcell_w(2000, "a"), gcell_w(2000, "b"), gcell_w(3000, "c"));
+    let (a, c) = (2000.0 * PX_PER_TWIP, 3000.0 * PX_PER_TWIP);
+    assert_cells(&grid_geometry("", grid, &[row])[0], &[(0.0, a), (a, a), (2.0 * a, c)], "the third column from its tcW");
+}
+
+/// §17.4.17: a cell spanning past the grid augments it. The new column
+/// takes what the cell's tcW asks beyond the column it already covers, and
+/// the next row's cells sit on it.
+#[test]
+fn a_span_past_the_grid_augments_it() {
+    let grid = r#"<w:gridCol w:w="3000"/>"#;
+    let wide = gcell(r#"<w:tcW w:w="6000" w:type="dxa"/><w:gridSpan w:val="2"/>"#, "wide");
+    let got = grid_geometry("", grid, &[wide, format!("{}{}", gcell_w(3000, "a"), gcell_w(3000, "b"))]);
+    assert_cells(&got[0], &[(0.0, 400.0)], "the spanning cell");
+    assert_cells(&got[1], &[(0.0, 200.0), (200.0, 200.0)], "the cells under it");
+}
+
+/// §17.4.16: a gridCol with no width was saved at width 0, so it is sized
+/// like an added column, by the tcW of the cell in it.
+#[test]
+fn a_grid_column_without_a_width_takes_the_cell_tcw() {
+    let grid = r#"<w:gridCol w:w="2000"/><w:gridCol/>"#;
+    let row = format!("{}{}", gcell_w(2000, "a"), gcell_w(4000, "b"));
+    let (a, b) = (2000.0 * PX_PER_TWIP, 4000.0 * PX_PER_TWIP);
+    assert_cells(&grid_geometry("", grid, &[row])[0], &[(0.0, a), (a, b)], "the width-less column");
+}
+
+/// §17.4.71: a pct tcW is a share of the table's width: its preferred
+/// width when it has one, else the text width.
+#[test]
+fn a_pct_tcw_is_a_share_of_the_table_width() {
+    let row = format!("{}{}", gcell(r#"<w:tcW w:w="1250" w:type="pct"/>"#, "a"), gcell(r#"<w:tcW w:w="3750" w:type="pct"/>"#, "b"));
+    let sized = grid_geometry(r#"<w:tblW w:w="6000" w:type="dxa"/>"#, "", &[row.clone()]);
+    assert_cells(&sized[0], &[(0.0, 100.0), (100.0, 300.0)], "a quarter and three quarters of 400 px");
+    let auto = grid_geometry("", "", &[row]);
+    assert_cells(&auto[0], &[(0.0, 156.0), (156.0, 468.0)], "a quarter and three quarters of the text width");
+}
+
+/// §17.4.86 wBefore and §17.4.85 wAfter size the grid columns a row leaves
+/// empty (§17.4.15 gridBefore, §17.4.14 gridAfter) when no cell sizes them.
+#[test]
+fn wbefore_and_wafter_size_the_columns_a_row_skips() {
+    let skipping = format!(
+        r#"<w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/><w:wBefore w:w="1500" w:type="dxa"/><w:wAfter w:w="1000" w:type="dxa"/></w:trPr>{}{}"#,
+        gcell_w(2000, "b"), gcell_w(2000, "c"),
+    );
+    let full = format!("{}{}{}{}", gcell("", "a"), gcell("", "b"), gcell("", "c"), gcell("", "d"));
+    let got = grid_geometry("", "", &[skipping, full]);
+    let (before, cell, after) = (1500.0 * PX_PER_TWIP, 2000.0 * PX_PER_TWIP, 1000.0 * PX_PER_TWIP);
+    assert_cells(&got[0], &[(before, cell), (before + cell, cell)], "the row that skips");
+    assert_cells(&got[1], &[(0.0, before), (before, cell), (before + cell, cell), (before + 2.0 * cell, after)], "the full row");
+}
+
+/// Columns nothing sizes share evenly what the sized columns leave of the
+/// width. When nothing is left, each takes an even share of the whole, and
+/// the table is then scaled back into the text width.
+#[test]
+fn columns_nothing_sizes_share_the_rest_evenly() {
+    let three = format!("{}{}{}", gcell("", "a"), gcell("", "b"), gcell("", "c"));
+    let got = grid_geometry("", r#"<w:gridCol w:w="3000"/>"#, &[three]);
+    assert_cells(&got[0], &[(0.0, 200.0), (200.0, 212.0), (412.0, 212.0)], "the rest of the text width");
+    let two = format!("{}{}", gcell("", "a"), gcell("", "b"));
+    let full = grid_geometry("", r#"<w:gridCol w:w="9360"/>"#, &[two]);
+    assert_cells(&full[0], &[(0.0, 416.0), (416.0, 208.0)], "half the width, then scaled to fit");
+}
+
+/// §17.4.16: an all-zero grid is unsized, so a preferred table width gives
+/// it finite columns; it used to divide by a zero total.
+#[test]
+fn an_all_zero_grid_with_a_table_width_has_finite_widths() {
+    let grid = r#"<w:gridCol w:w="0"/><w:gridCol w:w="0"/>"#;
+    let row = format!("{}{}", gcell("", "a"), gcell("", "b"));
+    let got = grid_geometry(r#"<w:tblW w:w="5000" w:type="pct"/>"#, grid, &[row]);
+    assert_cells(&got[0], &[(0.0, 312.0), (312.0, 312.0)], "two halves of the text width");
+}
+
+/// A stored column width stands even where a cell's tcW disagrees: Word
+/// writes the grid from its own last layout, so the grid is the better
+/// guide (and a table whose grid covers its rows lays out as before).
+#[test]
+fn known_grid_widths_are_not_overridden_by_tcw() {
+    let grid = r#"<w:gridCol w:w="2000"/><w:gridCol w:w="4000"/>"#;
+    let row = format!("{}{}", gcell_w(4000, "a"), gcell_w(2000, "b"));
+    let (a, b) = (2000.0 * PX_PER_TWIP, 4000.0 * PX_PER_TWIP);
+    assert_cells(&grid_geometry("", grid, &[row])[0], &[(0.0, a), (a, b)], "the grid's widths");
+}
+
 // ── Rows taller than a page (§17.4.6 cantSplit) ─────────────────────────────
 
 /// A one-cell table whose single row holds 80 one-line paragraphs: taller

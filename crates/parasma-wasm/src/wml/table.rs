@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 use ooxml_wml::ext::{CellExt, StyleContext, TableExt};
-use ooxml_wml::types::{STBorder, STJcTable, STTblWidth};
+use ooxml_wml::types::{STBorder, STJcTable};
 
 use crate::engine::color::ooxml_color_to_css;
 use crate::engine::fonts::{FontCache, ThemeFonts, DEFAULT_FONT_PT};
@@ -35,6 +35,7 @@ use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, StoryFloats, PA
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{gap_prev, paragraph_gap, paragraph_gap_parts, style_chain, ParagraphLayout};
 use crate::wml::render::layout_text_box;
+use crate::wml::table_grid::{resolve_grid, tbl_width, TableGrid, TblWidth, PX_PER_TWIP};
 
 // ─── Table layout cache ─────────────────────────────────────────────────────
 
@@ -819,97 +820,6 @@ fn build_cell_float_layout(
     }))
 }
 
-/// How many grid columns a cell occupies, from `<w:gridSpan w:val="…">`
-/// (§17.4.17) and the number of grid columns still available at the cell's
-/// start position.
-///
-/// **The spec does not bound this value.** `@w:val` is `ST_DecimalNumber`
-/// (§17.18.10): *"This simple type specifies that its contents contain a whole
-/// decimal number (positive or negative) … a restriction of the W3C XML Schema
-/// integer datatype"* — signed and, being `xsd:integer`, arbitrary-precision.
-/// So no numeric clamp is grounded in ECMA-376 and none is applied here. Two
-/// document-supplied shapes still cannot be laid out as written, and each gets
-/// the policy the clause itself supplies:
-///
-/// * **Non-positive (`0`, `-1`)** — schema-valid, but §17.4.17 gives it no
-///   meaning as a span count. The clause states its own fallback for a cell
-///   that declares nothing: *"If this element is omitted, then the number of
-///   grid units spanned by this cell shall be assumed to be one."* A value the
-///   spec cannot interpret is therefore treated exactly as an absent element —
-///   one column. (`CT_DecimalNumber/@val` is `use="required"`, so the grounding
-///   is the prose, not an attribute default.) Note this is NOT a saturating
-///   clamp of `-1` to `1`: it is the documented omitted-element rule.
-///   Before this, `gs.value as usize` turned `-1` into `usize::MAX` and the
-///   caller's `col_idx + col_span` panicked on merely OPENING the document.
-///
-/// * **Larger than the grid** — this one is LEGAL and must not be rewritten:
-///   *"If the number of grid units specified by the val attribute exceeds the
-///   size of the table grid, then the table grid shall be augmented as needed
-///   to create the number of grid columns required."* We do not augment the
-///   grid (a standing floor: the augmented columns have no `CT_TblGridCol/@w`,
-///   so they contribute no geometry), and we do not touch `w:val`. Instead the
-///   DERIVED work is bounded by geometry: the cell spans the grid columns that
-///   actually exist from where it starts. That is already what the width sum
-///   does — the slice saturates at the grid width — so this only makes the
-///   recorded `col_span` agree with the width, and it means the requested span
-///   never reaches arithmetic that can overflow. The bound is applied to the
-///   SIGNED value before any cast, because `i64 as usize` truncates to 32 bits
-///   on wasm32: `w:val="4294967295"` would otherwise wrap `1 + span` to 0 and
-///   invert the slice range.
-fn grid_span_columns(val: Option<i64>, remaining_grid_columns: usize) -> usize {
-    // §17.4.17 omitted-element rule, reused for values the spec gives no meaning.
-    let requested = match val {
-        Some(v) if v >= 1 => v,
-        _ => return 1,
-    };
-    // Bound by the real grid. `try_from` (not `as`) so a value wider than
-    // `usize` — schema-valid, and only 32 bits wide on wasm32 — saturates
-    // upward into the ceiling instead of wrapping to something small.
-    let ceiling = remaining_grid_columns.max(1);
-    usize::try_from(requested).unwrap_or(usize::MAX).min(ceiling)
-}
-
-const PX_PER_TWIP: f64 = 96.0 / 1440.0;
-
-/// A table measurement (§17.4.87 CT_TblWidth), read by its lexical form
-/// first and its type second (§17.18.90).
-enum TblWidth {
-    /// A length, in px.
-    Px(f64),
-    /// A share of the extent the property is measured against.
-    Fraction(f64),
-    Auto,
-    /// Zero, whatever the width says.
-    Nil,
-}
-
-/// Read a table measurement. A value with a percent sign is a percentage
-/// and a value with a unit is that length, whatever the type says; a bare
-/// number is fiftieths of a percent for `pct` and twentieths of a point for
-/// `dxa` or no type. A missing width is 0; an unreadable one is `Auto`.
-fn tbl_width(w: &ooxml_wml::types::CTTblWidth) -> TblWidth {
-    const TWIPS_PER_UNIT: [(&str, f64); 6] =
-        [("mm", 1440.0 / 25.4), ("cm", 1440.0 / 2.54), ("in", 1440.0), ("pt", 20.0), ("pc", 240.0), ("pi", 240.0)];
-    if matches!(w.r#type, Some(STTblWidth::Nil)) {
-        return TblWidth::Nil;
-    }
-    let raw = w.width.as_deref().map_or("0", str::trim);
-    let number = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite());
-    if let Some(pct) = raw.strip_suffix('%') {
-        return number(pct).map_or(TblWidth::Auto, |p| TblWidth::Fraction(p / 100.0));
-    }
-    for (unit, twips) in TWIPS_PER_UNIT {
-        if let Some(n) = raw.strip_suffix(unit) {
-            return number(n).map_or(TblWidth::Auto, |n| TblWidth::Px(n * twips * PX_PER_TWIP));
-        }
-    }
-    match (number(raw), w.r#type) {
-        (Some(n), Some(STTblWidth::Pct)) => TblWidth::Fraction(n / 5000.0),
-        (Some(n), Some(STTblWidth::Dxa) | None) => TblWidth::Px(n * PX_PER_TWIP),
-        _ => TblWidth::Auto,
-    }
-}
-
 /// A cell's four margins, in px.
 #[derive(Clone, Copy)]
 struct CellMargins {
@@ -1015,41 +925,12 @@ pub(crate) fn layout_table(
         .or_else(|| style.tbl_prs().filter_map(|tp| tp.tbl_ind.as_deref()).last())
         .map_or(0.0, table_indent_px);
 
-    let col_count = table.tbl_grid.grid_col.len();
-    let col_widths_px: Vec<f64> = if col_count == 0 {
-        vec![content_width]
-    } else {
-        let widths: Vec<f64> = table.tbl_grid.grid_col.iter()
-            .map(|gc| {
-                gc.width.as_deref()
-                    .and_then(|w| w.parse::<i64>().ok())
-                    .map(twips_to_px)
-                    .unwrap_or(content_width / col_count as f64)
-            })
-            .collect();
-        let total: f64 = widths.iter().sum();
-
-        // `tblW` is a *preferred* table width. A value of 0 — or type Auto/Nil —
-        // means "no preferred width": the table sizes from its grid columns
-        // (auto-fit), NOT a literal zero-width table. Only a positive share or length
-        // value is an explicit target; otherwise fall through to grid-based
-        // sizing below (down-scaling the grid if it overflows the content box).
-        let target_width = props.tbl_w.as_deref().and_then(|tw| match tbl_width(tw) {
-            TblWidth::Fraction(f) if f > 0.0 => Some(f * content_width),
-            TblWidth::Px(px) if px > 0.0 => Some(px),
-            _ => None,
-        });
-
-        if let Some(target) = target_width {
-            let scale = target / total;
-            widths.iter().map(|w| w * scale).collect()
-        } else if total > content_width {
-            let scale = content_width / total;
-            widths.iter().map(|w| w * scale).collect()
-        } else {
-            widths
-        }
-    };
+    // §17.4.20 hidden: a hidden row is not laid out. Declared: the row goes
+    // whether or not its text is hidden too.
+    let table_rows: Vec<&ooxml_wml::types::CTRow> = table_rows(table).into_iter()
+        .filter(|r| !r.row_properties.as_ref().and_then(|p| crate::check_toggle(&p.hidden)).unwrap_or(false))
+        .collect();
+    let TableGrid { widths_px: col_widths_px, rows: row_shapes } = resolve_grid(table, props, &table_rows, content_width);
 
     let (border_color, has_borders) = extract_table_border_info(props);
     let table_border_edges = extract_table_border_edges(theme_fonts, props, &style, None);
@@ -1058,11 +939,6 @@ pub(crate) fn layout_table(
         .or_else(|| style.tbl_prs().filter_map(|tp| tp.justification.as_deref()).last())
         .map_or(STJcTable::Start, |j| j.value);
 
-    // §17.4.20 hidden: a hidden row is not laid out. Declared: the row goes
-    // whether or not its text is hidden too.
-    let table_rows: Vec<&ooxml_wml::types::CTRow> = table_rows(table).into_iter()
-        .filter(|r| !r.row_properties.as_ref().and_then(|p| crate::check_toggle(&p.hidden)).unwrap_or(false))
-        .collect();
     let num_rows = table_rows.len();
     let regions = TableRegions::of(TableLook::read(props.tbl_look.as_deref()), &style, props, &table_rows);
 
@@ -1070,21 +946,11 @@ pub(crate) fn layout_table(
     // Which of each cell's edges its own tcBorders set: a cell border beats
     // a table border in a conflict (§17.4.66).
     let mut direct_edges: Vec<Vec<[bool; 4]>> = Vec::new();
-    for (row_idx, row) in table_rows.iter().enumerate() {
+    for ((row_idx, row), shape) in table_rows.iter().enumerate().zip(&row_shapes) {
         let mut cells = Vec::new();
         let mut row_direct = Vec::new();
         // The cells that take no part in the row's height (hideMark).
         let mut no_height: Vec<bool> = Vec::new();
-        // §17.4.15 gridBefore: the grid columns the row leaves empty before
-        // its first cell. A count that leaves no column for the cells is
-        // ignored. The columns a row leaves empty after its last cell
-        // (§17.4.14 gridAfter) need no reading: the cells simply end early.
-        // wBefore and wAfter are not read: the grid already sizes the gap.
-        let mut col_idx: usize = row.row_properties.as_ref()
-            .and_then(|p| p.grid_before.as_ref())
-            .and_then(|g| usize::try_from(g.value).ok())
-            .filter(|skipped| *skipped < col_widths_px.len())
-            .unwrap_or(0);
         let row_cells = collect_row_cells(row);
         let num_cols = row_cells.len();
 
@@ -1109,25 +975,15 @@ pub(crate) fn layout_table(
             .map(|trh| matches!(trh.h_rule, Some(ooxml_wml::types::STHeightRule::Exact)))
             .unwrap_or(false);
 
-        for (cell_idx, cell) in row_cells.iter().enumerate() {
+        for ((cell_idx, cell), slot) in row_cells.iter().enumerate().zip(&shape.cells) {
             let at = CellPlace { row_idx, col_idx: cell_idx, num_rows, num_cols };
-            // §17.4.17 gridSpan. `col_widths_px.len()` is the real grid; `col_idx`
-            // never passes it (it is only ever assigned `end`, which is `.min(len)`).
-            let col_span = grid_span_columns(
-                cell.properties().and_then(|p| p.grid_span.as_ref()).map(|gs| gs.value),
-                col_widths_px.len() - col_idx,
-            );
 
             let v_merge = cell.properties()
                 .and_then(|p| p.vertical_merge.as_ref());
             let v_merged_away = v_merge.is_some()
                 && !matches!(v_merge.and_then(|vm| vm.value.as_ref()), Some(ooxml_wml::types::STMerge::Restart));
 
-            // `grid_span_columns` already bounded the span by the columns left in
-            // the grid, so this add cannot overflow; `saturating_add` keeps that
-            // true no matter what a future caller passes.
-            let end = col_idx.saturating_add(col_span).min(col_widths_px.len());
-            let cell_width: f64 = col_widths_px[col_idx..end].iter().sum();
+            let cell_width: f64 = col_widths_px[slot.columns(col_widths_px.len())].iter().sum();
             // Everything the style gives this cell, nearest first.
             let sources = style.sources(&regions.at(at), at);
             let style_rprs: Vec<&ooxml_wml::types::RunProperties> = sources.iter().filter_map(|src| src.r_pr).collect();
@@ -1229,9 +1085,9 @@ pub(crate) fn layout_table(
             };
             cells.push(TableCellCache {
                 blocks: cell_blocks,
-                col_start: col_idx,
-                col_span,
-                x_px: col_widths_px[..col_idx].iter().sum(),
+                col_start: slot.col,
+                col_span: slot.span,
+                x_px: col_widths_px[..slot.col].iter().sum(),
                 width_px: cell_width,
                 fill_color: if v_merged_away { None } else { fill_color },
                 v_align,
@@ -1247,7 +1103,6 @@ pub(crate) fn layout_table(
                 mar_right: mar.right,
                 float_layout,
             });
-            col_idx = end;
         }
 
         let content_height = cells.iter().zip(&no_height)
@@ -1878,6 +1733,7 @@ mod tests {
     use crate::engine::fragment::Block;
     use crate::wml::numbering::ListCounters;
     use crate::wml::select::{extract_range_impl, ParaCapture, ParaLocation, ParaMeta, TextPos};
+    use crate::wml::table_grid::{grid_span_columns, MAX_GRID_COLUMNS};
     use ooxml_wml::ext::StyleContext;
     use ooxml_wml::types::{
         BlockContent, CTBorder, CTRow, CTTblBorders, CTTcBorders, CellContent, Paragraph,
@@ -2238,37 +2094,37 @@ mod tests {
     /// schema-valid (ST_DecimalNumber is `xsd:integer`), and `usize` is 32 BITS
     /// on the shipping target, so `i64 as usize` truncated: `w:val="4294967295"`
     /// wrapped `1 + span` to 0 and inverted the slice. The bound is applied to
-    /// the signed value BEFORE any cast, so the result is the remaining grid
-    /// width on every target width.
+    /// the signed value BEFORE any cast, so on every target width the grid
+    /// grows to its cap and no further, and the cell spans what is left of it.
     #[test]
     fn grid_span_wider_than_usize_is_bounded_before_the_cast() {
-        // 2-column grid, cell 1 starts at column 1 → 1 column remains.
+        // 2-column grid, cell 1 starts at column 1.
         for span in [4_294_967_295i64, 4_294_967_296, i64::MAX] {
-            assert_eq!(super::grid_span_columns(Some(span), 1), 1, "span={span}");
+            assert_eq!(grid_span_columns(Some(span), 1), 1, "span={span}");
             let cache = lay_out(&table_with_grid_span(2, span));
             let cells = &cache.rows[0].cells;
-            assert_eq!(cells[1].col_span, 1, "span={span} bounded to the real grid");
+            assert_eq!(cache.col_widths_px.len(), MAX_GRID_COLUMNS, "span={span}: the grid stops at its cap");
+            assert_eq!(cells[1].col_span, MAX_GRID_COLUMNS - 1, "span={span} bounded by the grid");
             assert!(cells[1].width_px.is_finite() && cells[1].width_px > 0.0);
         }
     }
 
-    /// The §17.4.17 case that is LEGAL and must not change: *"If the number of
-    /// grid units specified by the val attribute exceeds the size of the table
-    /// grid, then the table grid shall be augmented…"*. A cell asking for more
-    /// columns than the row has left still covers every remaining real column —
-    /// same painted width as before this guard, which is the sum of the columns
-    /// the slice already saturated to.
+    /// The §17.4.17 case that is LEGAL: *"If the number of grid units
+    /// specified by the val attribute exceeds the size of the table grid, then
+    /// the table grid shall be augmented as needed to create the number of grid
+    /// columns required."* The grid grows, and the cell covers every column it
+    /// asked for.
     #[test]
-    fn over_wide_grid_span_still_spans_the_rest_of_the_row() {
+    fn over_wide_grid_span_augments_the_grid() {
         let cache = lay_out(&table_with_grid_span(4, 9));
         let cells = &cache.rows[0].cells;
-        let grid: f64 = cache.col_widths_px.iter().sum();
         let rest: f64 = cache.col_widths_px[1..].iter().sum();
+        assert_eq!(cache.col_widths_px.len(), 10, "a column for the first cell and nine for the second");
         assert_eq!(cells[1].col_start, 1);
-        assert_eq!(cells[1].col_span, 3, "spans the 3 grid columns that exist");
+        assert_eq!(cells[1].col_span, 9);
         assert!(
             (cells[1].width_px - rest).abs() < 1e-9,
-            "spanned width {} must be the remaining grid {rest} (of {grid})",
+            "spanned width {} must be the grid after the first column, {rest}",
             cells[1].width_px,
         );
     }
@@ -2277,12 +2133,12 @@ mod tests {
     /// resolve to exactly what the document asked for.
     #[test]
     fn ordinary_grid_spans_pass_through_unbounded() {
-        assert_eq!(super::grid_span_columns(None, 4), 1, "absent ⇒ one (§17.4.17)");
+        assert_eq!(grid_span_columns(None, 4), 1, "absent ⇒ one (§17.4.17)");
         for span in 1i64..=4 {
-            assert_eq!(super::grid_span_columns(Some(span), 4), span as usize);
+            assert_eq!(grid_span_columns(Some(span), 4), span as usize);
         }
         // Even a zero-column remainder yields a non-empty (if zero-width) span
         // rather than an inverted range.
-        assert_eq!(super::grid_span_columns(Some(3), 0), 1);
+        assert_eq!(grid_span_columns(Some(3), 0), 1);
     }
 }

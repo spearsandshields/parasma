@@ -41,6 +41,11 @@ are held stable regardless.
   running head overlapped the body. When a page's own heading would only fit
   under a short running head, it moves to the next page, and the page keeps
   the taller header's room, as Word does.
+- Documents: a table saved without column widths, or with fewer columns than
+  its rows use, draws every cell. Only the first column was drawn: each cell
+  after it had no width. Such a table now gets a column per cell, as wide as
+  the cell asks or else an equal share of the width, and its preferred width
+  is honoured; it was drawn across the whole text width.
 
 ## [0.1.3] — 2026-12-07
 
