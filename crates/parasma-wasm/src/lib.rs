@@ -826,7 +826,8 @@ pub(crate) struct WmlRenderer {
 
 /// Per-layout fixpoint counters. `checkpoints_captured` counts
 /// PageCheckpoint captures (gated — 0 for sections with no cursor-independent
-/// float), `pages_relaid` counts fixpoint rollback+re-lays, `floats_demoted`
+/// float and no running head), `pages_relaid` counts fixpoint rollback+re-lays
+/// (a float's or a running head's), `floats_demoted`
 /// counts ledger demotions, `violations_detected` counts sealed pages with ≥1
 /// cursor-independent-float violation (PER-PAGE; the dark shadow of
 /// `pages_relaid` — the fixpoint re-lays each violating page once for the batched
@@ -1108,9 +1109,8 @@ fn seal_page(scope: &FloatScope,
     SealVerdict { pre_register, demote }
 }
 
-/// The top of a page's body band: `w:pgMar/@top` (§17.6.11), pushed down when
-/// the header is taller than the gap between `w:pgMar/@header` and it
-/// (§17.6.10 — Word grows the body rather than letting the header overlap it).
+/// The top of a page's body band: `band_margin` under the page's header
+/// (`LaidOutHdrFtr::band_height`).
 ///
 /// PURE in `(laid_out_hf, geo, section_page_idx)`, which is why it is a free
 /// function and not a closure or a `PageCursor` method: the placement macros
@@ -1118,36 +1118,35 @@ fn seal_page(scope: &FloatScope,
 /// on `&self` would borrow the whole cursor.
 fn effective_margin_top(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
                         section_page_idx: usize) -> f64 {
-    // §17.6.11: a negative top margin is measured from the page edge whatever
-    // the header holds, so the text may run under it.
-    if geo.margin_top_px < 0.0 {
-        return -geo.margin_top_px;
-    }
-    let header_height = laid_out_hf.header_for_page(section_page_idx)
-        .map_or(0.0, |h| h.story.total_height);
-    let header_gap = geo.margin_top_px - geo.header_margin_px;
-    if header_height > header_gap {
-        geo.header_margin_px + header_height
-    } else {
-        geo.margin_top_px
-    }
+    band_margin(geo, true, laid_out_hf.band_height(true, section_page_idx))
 }
 
 /// The bottom of a page's body band, measured up from the page edge:
-/// `effective_margin_top`'s rule at the bottom edge (the footer pushes the
-/// band up when it is taller than its gap; a negative margin ignores it).
+/// `band_margin` over the page's footer.
 fn effective_margin_bottom(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
                            section_page_idx: usize) -> f64 {
-    if geo.margin_bottom_px < 0.0 {
-        return -geo.margin_bottom_px;
-    }
-    let footer_height = laid_out_hf.footer_for_page(section_page_idx)
-        .map_or(0.0, |f| f.story.total_height);
-    let footer_gap = geo.margin_bottom_px - geo.footer_margin_px;
-    if footer_height > footer_gap {
-        geo.footer_margin_px + footer_height
+    band_margin(geo, false, laid_out_hf.band_height(false, section_page_idx))
+}
+
+/// The page margin a header (`header`) or footer `height` tall leaves the
+/// body: `w:pgMar/@top` or `@bottom` (§17.6.11), pushed to the band's far
+/// edge when the band is taller than its gap to `@header` or `@footer`
+/// (§17.6.10 — Word grows the body rather than letting the band overlap it).
+/// A negative margin is measured from the page edge whatever the band holds
+/// (§17.6.11), so the text may run under it.
+fn band_margin(geo: &PageGeometry, header: bool, height: f64) -> f64 {
+    let (margin, band) = if header {
+        (geo.margin_top_px, geo.header_margin_px)
     } else {
-        geo.margin_bottom_px
+        (geo.margin_bottom_px, geo.footer_margin_px)
+    };
+    if margin < 0.0 {
+        return -margin;
+    }
+    if height > margin - band {
+        band + height
+    } else {
+        margin
     }
 }
 
@@ -1180,6 +1179,63 @@ fn band_exclusions(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, section_page
         }
     }
     out
+}
+
+impl WmlRenderer {
+    /// A section's header (`header`) or footer in `slot`, laid out for one
+    /// page with its page fields at `fields` and its running heads at `heads`,
+    /// the page's (`hdr_ftr::layout_page_hdr_ftr`); none when the slot is
+    /// empty.
+    fn page_band(&self, font_cache: &FontCache, sec_idx: usize, header: bool, slot: HdrFtrSlot,
+                 fields: wml::linebreak::PageFields, heads: Option<&wml::running_head::PageHeads>)
+                 -> Result<Option<wml::hdr_ftr::Band>, JsValue> {
+        let section = &self.sections[sec_idx];
+        let Some(blocks) = section.hdr_ftr.slot_blocks(header, slot) else { return Ok(None) };
+        let lay = || wml::hdr_ftr::layout_page_hdr_ftr(
+            blocks, fields, font_cache, section.geometry.content_width_px(),
+            &self.style_ctx, self.default_ppr.as_ref(), self.default_tab_stop_px, &self.theme_fonts,
+            &self.numbering_levels,
+        );
+        match heads {
+            Some(heads) => heads.show(lay),
+            None => lay(),
+        }.map(Some)
+    }
+
+    /// The heights the header and footer of a section's page take with the
+    /// page's running heads (`heads`), when they move its body band
+    /// (`band_margin`; `LaidOutHdrFtr::next_heights`). Each band whose slot
+    /// holds a running head is laid out as the page is, with the page's
+    /// number and section and the page counts at their stored results, which
+    /// are all that is known yet.
+    fn running_head_heights(&self, font_cache: &FontCache, sec_idx: usize, laid_out_hf: &LaidOutHdrFtr,
+                            section_page_idx: usize, heads: &wml::running_head::PageHeads)
+                            -> Result<Option<[f64; 2]>, JsValue> {
+        let section = &self.sections[sec_idx];
+        let slot = laid_out_hf.slot_for_page(section_page_idx);
+        let fields = wml::linebreak::PageFields {
+            page: laid_out_hf.page_number(section_page_idx),
+            page_style: section.page_numbering.style,
+            pages: None,
+            section: sec_idx + 1,
+            section_pages: None,
+        };
+        // A band's paragraphs read and leave the open-comment carrier, which
+        // the body's text boxes laid out after this still read.
+        let open = OPEN_COMMENT_IDS.with(|c| c.borrow().clone());
+        let mut heights = [None, None];
+        for (height, header) in heights.iter_mut().zip([true, false]) {
+            if section.hdr_ftr.holds_running_head(header, slot) {
+                *height = self.page_band(font_cache, sec_idx, header, slot, fields, Some(heads))?
+                    .map(|band| band.story.total_height);
+            }
+        }
+        OPEN_COMMENT_IDS.with(|c| *c.borrow_mut() = open);
+        let next = laid_out_hf.next_heights(section_page_idx, heights);
+        let moves = |header: bool, height: f64| band_margin(&section.geometry, header, height)
+            != band_margin(&section.geometry, header, laid_out_hf.band_height(header, section_page_idx));
+        Ok((moves(true, next[0]) || moves(false, next[1])).then_some(next))
+    }
 }
 
 /// Word's automatic text colour (§17.3.2.6 `auto`) on one line: black, or
@@ -1338,6 +1394,20 @@ fn effective_content_height(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
     geo.height_px
         - effective_margin_top(laid_out_hf, geo, section_page_idx)
         - effective_margin_bottom(laid_out_hf, geo, section_page_idx)
+}
+
+/// The body band's height a block's placement reads on the page it is on:
+/// `hoisted`, the block's loop-top read, which stays as it is on every page
+/// the block runs onto (`PageCheckpoint::block_entry_content_height`), except
+/// on a page whose band heights its running heads set. Such a page is laid
+/// out again from its start with them, and its text must fit its own band.
+fn page_room(hoisted: f64, laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
+             section_page_idx: usize) -> f64 {
+    if laid_out_hf.resized(section_page_idx) {
+        effective_content_height(laid_out_hf, geo, section_page_idx)
+    } else {
+        hoisted
+    }
 }
 
 /// Emit any image deferred from an earlier page at the top of the *current*
@@ -1699,6 +1769,10 @@ struct PageCheckpoint {
     /// Geometry-INVISIBLE: in-loop layout_text_box calls mutate the
     /// OPEN_COMMENT_IDS thread-local; the self-test compares this explicitly.
     open_comment_ids: Vec<i64>,
+    /// The largest paragraph id on the pages before this one, which its
+    /// running heads read (`running_head::seen_through`): a resumed run has
+    /// not laid those pages out.
+    heads_seen: Option<u32>,
     /// None ⇔ INVALID (oversized remainder). All other fields still
     /// captured (O(1)); the self-test counts the skip, a fixpoint aborts.
     resume: Option<CheckpointResume>,
@@ -1712,7 +1786,7 @@ struct PageCheckpoint {
 /// All borrows are SHARED and live only for the call expression, so a capture
 /// never conflicts with the `&mut` uses that surround its call sites (notably
 /// the `apply_pending_floats` drain on the very next statement of site (a)).
-/// Nothing here is cloned by construction: of 16 fields, **10 are `Copy`** and
+/// Nothing here is cloned by construction: of 17 fields, **11 are `Copy`** and
 /// **6 are shared borrows** — counted, not estimated; re-count when adding a
 /// field. The borrowed ones are
 /// cloned inside the body under the caller's gate exactly as
@@ -1740,6 +1814,7 @@ struct CheckpointInputs<'a> {
     carried_in_spi: usize,
     page_base: i64,
     block_entry_content_height: f64,
+    heads_seen: Option<u32>,
 }
 
 /// Per-push snapshot for the restartability self-test: the page as pushed
@@ -1753,8 +1828,8 @@ struct PushRecord { page: PageLayout, open_comment_ids: Vec<i64>, section_page_i
 /// the `#[wasm_bindgen]` blocks so the cfg-paired pair can't perturb codegen.
 impl Viewer {
     /// Test-only capture forcing. Production is `false` by construction
-    /// — capture stays gated on `doc_has_page_margin_wrap_float` alone, which
-    /// the unforced zero-asserts pin.
+    /// — capture stays gated on `doc_has_page_margin_wrap_float` or a running
+    /// head in the section's bands alone, which the unforced zero-asserts pin.
     #[cfg(test)]
     fn capture_forced(&self) -> bool {
         self.force_capture.get()
@@ -1781,7 +1856,7 @@ impl Viewer {
             scope, resume_at, current, prev_para_style, pending_floats, carried_in,
             sec_idx, global_page_idx, section_page_idx, y_in_page, col_idx,
             last_page_start_block, prev_space_after_px, carried_in_spi,
-            page_base, block_entry_content_height,
+            page_base, block_entry_content_height, heads_seen,
         } = i;
         // FloatScope is empty at every page start by construction (post
         // start_page, pre drain) — the checkpoint deliberately does not carry it.
@@ -1840,6 +1915,7 @@ impl Viewer {
             page_base,
             block_entry_content_height,
             open_comment_ids: OPEN_COMMENT_IDS.with(|c| c.borrow().clone()),
+            heads_seen,
             resume,
         };
         // Counts machinery ACTIVATIONS — INVALID and forced captures
@@ -1944,16 +2020,18 @@ pub struct Viewer {
     test_memory_bytes: std::cell::Cell<u64>,
 
     /// Fixpoint observability, reset per layout. The counters are written only
-    /// by the checkpoint and fixpoint machinery; docs without such floats keep
-    /// them at 0, which the zero-asserts in oracle_tests gate.
+    /// by the checkpoint and fixpoint machinery; docs without such floats or
+    /// running heads keep them at 0, which the zero-asserts in oracle_tests
+    /// gate.
     /// `Cell` (not RefCell): incremented from
     /// inside the layout future while the Viewer borrow is held.
     layout_stats: std::cell::Cell<LayoutStats>,
 
     /// Restartability self-test hooks (native tests only; the wasm build
-    /// carries none of this). `force_capture` bypasses the
-    /// doc_has_page_margin_wrap_float gate so EVERY fixture exercises capture
-    /// (production gating stays honest via the unforced zero-asserts).
+    /// carries none of this). `force_capture` bypasses the capture gate
+    /// (`doc_has_page_margin_wrap_float`, `section_running_heads`) so EVERY
+    /// fixture exercises capture (production gating stays honest via the
+    /// unforced zero-asserts).
     #[cfg(test)]
     force_capture: std::cell::Cell<bool>,
     /// (upcoming page's global_page_idx, checkpoint), in capture order. A
@@ -3156,9 +3234,13 @@ impl Viewer {
         // filled beside `para_sink` in the FlatBlock::Table arm and published to
         // `self.table_meta` after the loop (co-located with the para_meta publish).
         let mut table_sink: HashMap<(usize, usize), crate::wml::select::TableMeta> = HashMap::new();
-        // The body's paragraphs of a running-head style, as (paragraph id,
-        // style), listed beside `para_sink` for the field pass.
-        let mut running_paras: Vec<(u32, usize)> = Vec::new();
+        // The body's paragraphs of a running-head style (STYLEREF,
+        // §17.16.5.59), listed beside `para_sink`; `None` for a document
+        // whose headers and footers hold no running head. `heads_seen` is the
+        // largest paragraph id on the pages sealed so far, which the next
+        // page's running heads read (`running_head::seen_through`).
+        let mut running_heads = wml::running_head::RunningHeads::new(&w.running_head_styles);
+        let mut heads_seen: Option<u32> = None;
 
         // Carried across a continuous section break (§17.6.22): the in-progress
         // page and vertical cursor, so the next section continues on the same
@@ -3200,6 +3282,7 @@ impl Viewer {
             )?;
 
             // Build block caches for this section's body content
+            let heads_before_section = running_heads.as_ref().map_or(0, |h| h.len());
             let mut block_caches: Vec<BlockCache> = Vec::new();
             let mut flat_blocks = Vec::new();
             flatten_blocks(&section.blocks, &mut flat_blocks);
@@ -3244,8 +3327,8 @@ impl Viewer {
                         block_caches.push(BlockCache::Table(cache));
                     }
                 }
-                if let Some(block) = block_caches.last() {
-                    wml::running_head::collect(block, &w.running_head_styles, &mut running_paras);
+                if let (Some(heads), Some(block)) = (running_heads.as_mut(), block_caches.last()) {
+                    heads.collect(block, &para_sink);
                 }
             }
 
@@ -3439,7 +3522,8 @@ impl Viewer {
             });
 
             // Belt-and-braces per-page iteration cap
-            // (2·f_P + 1). f_P is over-approximated per SECTION here — cheap and
+            // (2·f_P + 1, and the running heads' share below). f_P is
+            // over-approximated per SECTION here — cheap and
             // sound (the monotone lattice is the real termination proof; the hard
             // cap only guards against a design bug, aborting to the inert
             // single-pass result). Counts cursor-independent (page-fixed V
@@ -3450,7 +3534,21 @@ impl Viewer {
                         + c.anchored_text_boxes.iter().filter(|t| !matches!(t.wrap.mode, WrapMode::None) && t.v_relative_from.is_page_fixed()).count()
                 } else { 0 }
             }).sum::<usize>();
-            let hard_cap: u32 = (2 * sec_cursor_indep_float_count + 1) as u32;
+            // Running heads (STYLEREF, §17.16.5.59) lay a page out again when
+            // the heights its header and footer take with the page's own heads
+            // move its body band. After the first, every such re-lay raises a
+            // band (`LaidOutHdrFtr::next_heights`) to the height of a head the
+            // page can show, and there are finitely many: that climb is what
+            // ends it. The cap allows two (one a band) for each paragraph of a
+            // running-head style in the section, the one before the section,
+            // and the stored result.
+            let section_running_heads = running_heads.is_some() && section.hdr_ftr.running_heads.contains(&true);
+            let running_head_relays = if section_running_heads {
+                2 * (running_heads.as_ref().map_or(0, |h| h.len()) - heads_before_section + 2)
+            } else {
+                0
+            };
+            let hard_cap: u32 = (2 * sec_cursor_indep_float_count + 1 + running_head_relays) as u32;
 
             // Cross-page deferral queue (see the module-scope `DeferredFloat`
             // doc). Declared above the macros below so they can reference it
@@ -3600,6 +3698,22 @@ impl Viewer {
                         page_preset.push(FrozenFloat { id: *id, af: af.clone(), draw: draw.clone() });
                     }
                 }
+                // Running heads (STYLEREF, §17.16.5.59): the heights the page's
+                // header and footer take with the page's own heads, when they
+                // move its body band. The page is then laid out again with
+                // them, as Word gives each page's body the room its own head
+                // takes (measured). Declared: a page two sections share
+                // (`carried_in`) keeps its stored heights, because the earlier
+                // section's text on it would not move with its band.
+                let resized: Option<[f64; 2]> = match running_heads.as_ref() {
+                    Some(heads) if section_running_heads
+                        && !(carried_in.is_some() && section_page_idx == carried_in_spi) =>
+                    {
+                        w.running_head_heights(&self.font_cache, sec_idx, &laid_out_hf, section_page_idx,
+                            &heads.page(&current.elements, heads_seen))?
+                    }
+                    _ => None,
+                };
                 // A checkpoint is rollback-eligible only when it is USABLE, i.e.
                 // it carries a resume directive. The capture path still
                 // assigns `page_ckpt = Some(..)` for an INVALID capture — the
@@ -3630,17 +3744,25 @@ impl Viewer {
                 // forcing this branch to ACCEPT unconditionally (a kill-switch on
                 // the condition below) and running the suite:
                 //
-                //   BLIND — 34 of the 35 `restart_*` restartability tests
-                //   pass; the 35th, restart_header_float_with_a_page_float_
-                //   rollback, asserts that its page rolls back.
+                //   BLIND — 36 of the 38 `restart_*` restartability tests
+                //   pass; the other two, restart_header_float_with_a_page_
+                //   float_rollback and restart_running_head_grows_a_mid_
+                //   paragraph_page, assert that a page rolls back.
                 //   BLIND — `violation_detector_precision_recall` passes.
-                //   SIGHTED — exactly 16 tests fail, and they are the net.
-                //   RE-MEASURED 2026-12-13 (earlier counts in this comment
-                //   went stale as tests were added, which is why the
-                //   re-measure instruction below exists):
+                //   SIGHTED — exactly 22 tests fail, and they are the net.
+                //   RE-MEASURED 2026-12-13, after running heads joined the
+                //   verdict (earlier counts in this comment went stale as
+                //   tests were added, which is why the re-measure
+                //   instruction below exists):
                 //     a_float_on_any_page_margin_base_excludes_text_above_its_anchor
                 //     a_wrapnone_float_on_a_relaid_page_is_drawn_once
                 //     restart_header_float_with_a_page_float_rollback
+                //     restart_running_head_grows_a_mid_paragraph_page
+                //     a_taller_running_head_moves_the_body_down_on_its_page
+                //     a_grown_running_head_shortens_a_page_that_opens_mid_paragraph
+                //     a_running_head_that_pushes_its_heading_on_keeps_its_height
+                //     a_taller_running_head_in_the_footer_lifts_the_body_bottom
+                //     a_running_head_shorter_than_its_stored_result_leaves_the_body_at_the_margin
                 //     fullwidth_float_above_anchor_wraps_below_fixpoint
                 //     multicol_page_float_excludes_other_column
                 //     multicol_page_float_cascades_to_demotion
@@ -3668,22 +3790,30 @@ impl Viewer {
                 // accepted page (section ends, locals re-declared) — allow it, like
                 // the resume_at invariant stores.
                 #[allow(unused_assignments)]
-                if (newly.is_empty() && verdict.demote.is_empty())
+                if (newly.is_empty() && verdict.demote.is_empty() && resized.is_none())
                     || !can_rollback || relay_iters >= hard_cap
                 {
                     // ACCEPT: this page's fixpoint is stable (or ineligible/abort-
                     // to-inert). Reset the per-page state before the finish_page →
-                    // push_page → yield sequence (which stays byte-for-byte).
+                    // push_page → yield sequence (which stays byte-for-byte). The
+                    // page keeps the band heights it was laid out with.
                     page_preset.clear();
                     resolved_this_page.clear();
                     relay_iters = 0;
                     preset_injected = false;
+                    if running_heads.is_some() {
+                        heads_seen = wml::running_head::seen_through(&current.elements, heads_seen);
+                    }
                 } else {
                     // ROLL BACK: re-lay this page with the accumulated union pre-
                     // registered (and any demoted float force-registered at its
-                    // anchor). restore_checkpoint! resets scope + indices + block
+                    // anchor) and the band heights its running heads take.
+                    // restore_checkpoint! resets scope + indices + block
                     // cursor to the page start; preset_injected=false so the loop-
                     // top drain re-injects; continue unwinds to the 'relay top.
+                    if let Some(heights) = resized {
+                        laid_out_hf.set_heights(section_page_idx, heights);
+                    }
                     relay_iters += 1;
                     let mut st = self.layout_stats.get();
                     st.pages_relaid += 1;
@@ -3739,7 +3869,7 @@ impl Viewer {
                 () => { capture_checkpoint!(@impl None) };
                 (remainder = $rem:ident) => { capture_checkpoint!(@impl Some(&$rem)) };
                 (@impl $rem:expr) => {{
-                    if doc_has_page_margin_wrap_float || self.capture_forced() {
+                    if doc_has_page_margin_wrap_float || section_running_heads || self.capture_forced() {
                         page_ckpt = Some(self.build_checkpoint(CheckpointInputs {
                             scope: &scope, resume_at: &resume_at, current: &current,
                             prev_para_style: &prev_para_style,
@@ -3747,7 +3877,7 @@ impl Viewer {
                             sec_idx, global_page_idx, section_page_idx, y_in_page,
                             col_idx, last_page_start_block, prev_space_after_px,
                             carried_in_spi, page_base: laid_out_hf.page_base,
-                            block_entry_content_height,
+                            block_entry_content_height, heads_seen,
                         }, $rem));
                     }
                 }};
@@ -4345,6 +4475,7 @@ impl Viewer {
                     prev_para_style = ck.prev_para_style.clone();
                     prev_space_after_px = ck.prev_space_after_px;
                     pending_floats = ck.pending_floats.clone();
+                    heads_seen = ck.heads_seen;
                     scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
                     // Loop-phase carrier seed: the prologues re-ran from empty
                     // and reproduced the build-phase evolution; the snapshot
@@ -4578,14 +4709,15 @@ impl Viewer {
                             + cache.layout.border_reserve_bottom();
 
                         if !skip_spacing_and_break {
-                            let need_break = if cache.layout.keep_lines && y_in_page + para_height > content_height {
+                            let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
+                            let need_break = if cache.layout.keep_lines && y_in_page + para_height > room {
                                 true
                             } else if cache.layout.keep_next {
                                 // The paragraph and the rest of its chain must
                                 // share this page. A chain taller than a page
                                 // cannot, and Word lets it break.
                                 let together = para_height + keep_next_chain_height(&block_caches, block_idx);
-                                y_in_page + together > content_height && together <= content_height
+                                y_in_page + together > room && together <= room
                             } else {
                                 false
                             };
@@ -4650,8 +4782,10 @@ impl Viewer {
                             let eff_margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                             // The body band's height is the block-entry one,
                             // stale on a mid-block re-entry and kept so for
-                            // byte-identity; `finish_page` gives the band's
+                            // byte-identity (`page_room` has the one
+                            // exception); `finish_page` gives the band's
                             // floats the page's own.
+                            let content_height = page_room(content_height, &laid_out_hf, geo, section_page_idx);
                             let page_frame = Some(PageFrame::of(
                                 geo, laid_out_hf.page_number(section_page_idx), eff_margin_top, content_height,
                             ));
@@ -4997,7 +5131,9 @@ impl Viewer {
                                 for (pidx, line) in packed.iter().enumerate() {
                                     let lh = cache.layout.line_height(
                                         line.max_font_pt, line.max_ascent + line.max_descent, line.max_image_height);
-                                    if y_in_page + lh > content_height && !current.is_empty() {
+                                    if y_in_page + lh > page_room(content_height, &laid_out_hf, geo, section_page_idx)
+                                        && !current.is_empty()
+                                    {
                                         break;
                                     }
                                     let cur = &geo.columns[col_idx];
@@ -5062,7 +5198,8 @@ impl Viewer {
                             let run_handoff = if std::mem::replace(&mut resume_after_break, false) {
                                 true
                             } else {
-                            let mut should_break = y_in_page + line_height > content_height && !current.is_empty();
+                            let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
+                            let mut should_break = y_in_page + line_height > room && !current.is_empty();
 
                             // §17.3.1.44 widowControl: no line of the paragraph
                             // alone on a page, first (an orphan) or last (a widow).
@@ -5072,7 +5209,7 @@ impl Viewer {
                                     let l = &cache.lines[i];
                                     cache.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height)
                                 };
-                                let fit_through = |last: usize| y_in_page + (line_idx..=last).map(lh).sum::<f64>() <= content_height;
+                                let fit_through = |last: usize| y_in_page + (line_idx..=last).map(lh).sum::<f64>() <= room;
                                 if line_idx == 0 && n >= 2 && !current.is_empty() {
                                     // Only the first line would fit here; or, in a
                                     // three-line paragraph, moving the last line
@@ -5191,7 +5328,8 @@ impl Viewer {
                                 match resume_ch {
                                     None => place_empty_para_around_floats!('relay, cache, block_idx),
                                     Some(ch) => place_empty_para_around_floats!('relay,
-                                        cache, block_idx, start, true, ch),
+                                        cache, block_idx, start, true,
+                                        page_room(ch, &laid_out_hf, geo, section_page_idx)),
                                 }
                             }
                             ParaRoute::FloatAware { items, first_batch } => {
@@ -5304,7 +5442,8 @@ impl Viewer {
                             // (d) at least the first line fits in the remainder;
                             // (e) something is already on the page (a row that
                             // opens its page is judged below).
-                            let remaining = content_height - y_in_page;
+                            let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
+                            let remaining = room - y_in_page;
                             let row_top_chrome = {
                                 // Top margin + first-line ascent budget of the
                                 // tallest cell — the minimum height one line needs.
@@ -5328,7 +5467,7 @@ impl Viewer {
                                 continue 'row_loop;
                             }
 
-                            if y_in_page + row.height_px > content_height && !current.is_empty() {
+                            if y_in_page + row.height_px > room && !current.is_empty() {
                                 // Whole-row push: row `row_idx` opens the new page.
                                 overflow_col!('relay, block_idx,
                                     ResumeAt::RowWhole { block: block_idx, next_row: row_idx });
@@ -5751,16 +5890,17 @@ impl Viewer {
         // page's values and placed again in the frame it was placed in, so
         // its tabs and alignment place the real text, and its automatic text
         // colour is resolved again over the page colour; page fields in body
-        // lines and cells are substituted in place. A running head leaves no
-        // mark in the laid lines (its stored result is plain text), so the
-        // slots holding one are marked at load instead, from the band's own
-        // paragraphs and table cells. Declared: the band keeps the height
-        // reserved for its cached text, a running head's included (Word moves
-        // the body for a taller running head; measured); a field in a text
-        // box set in a body line keeps its cached result (the substitution
-        // does not reach into the box); a running head only in a header's or
-        // footer's text box is not marked, and one in the body keeps its
-        // stored result (both declared in `wml::running_head`).
+        // lines and cells, and in the text boxes set in them or floating on
+        // the page, are substituted in place. A running head leaves no mark in
+        // the laid lines (its stored result is plain text), so the slots
+        // holding one are marked at load instead, from the band's own
+        // paragraphs and table cells. The frame keeps the room the page gave
+        // its bands: the height its running heads took as it was laid out,
+        // else the stored results'. Declared: a band whose height only a page
+        // field changes keeps the stored result's room, and overlaps the body
+        // when it grows; a running head only in a header's or footer's text box
+        // is not marked, and one in the body keeps its stored result (both
+        // declared in `wml::running_head`).
         {
             let mut pages = self.pages.borrow_mut();
             let total = pages.len();
@@ -5768,33 +5908,29 @@ impl Viewer {
             for page in pages.iter() {
                 *section_pages.entry(page.section_idx).or_default() += 1;
             }
-            let heads = (!w.running_head_styles.is_empty()).then(|| {
-                wml::running_head::RunningHeads::build(&w.running_head_styles, &running_paras, &self.para_meta.borrow(), &pages)
-            });
-            let _heads = wml::running_head::publish(heads);
-            for (index, page) in pages.iter_mut().enumerate() {
+            let mut seen = None;
+            for page in pages.iter_mut() {
                 let fields = wml::linebreak::PageFields {
-                    index,
                     page: page.number,
                     page_style: page.number_style,
-                    pages: total,
+                    pages: Some(total),
                     section: page.section_idx + 1,
-                    section_pages: section_pages[&page.section_idx],
+                    section_pages: Some(section_pages[&page.section_idx]),
                 };
+                let heads = running_heads.as_ref().map(|h| h.page(&page.elements, seen));
+                seen = wml::running_head::seen_through(&page.elements, seen);
                 let section = &w.sections[page.section_idx];
                 let geo = &section.geometry;
                 for header in [true, false] {
                     let (lines, rows, floats) = page.band(header);
                     let depends = wml::hdr_ftr::band_depends_on_page(lines, rows, &floats.text_boxes);
                     let slot = page.hdr_ftr_slot.filter(|&slot| depends || section.hdr_ftr.holds_running_head(header, slot));
-                    let (Some(blocks), Some(frame)) = (slot.and_then(|slot| section.hdr_ftr.slot_blocks(header, slot)), page.band_frame) else {
+                    let (Some(slot), Some(frame)) = (slot, page.band_frame) else {
                         continue;
                     };
-                    let band = wml::hdr_ftr::layout_page_hdr_ftr(
-                        blocks, fields, &self.font_cache, geo.content_width_px(),
-                        &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts,
-                        &w.numbering_levels,
-                    )?;
+                    let Some(band) = w.page_band(&self.font_cache, page.section_idx, header, slot, fields, heads.as_ref())? else {
+                        continue;
+                    };
                     page.set_band(header, band.place(header, geo, frame));
                     resolve_band_auto_colours(page, header, w.page_color.as_deref());
                 }

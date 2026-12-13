@@ -115,7 +115,7 @@ pub(crate) fn substitute_page_text(
     use crate::wml::notes::{mark_on_page, NoteKind};
     substitute_item_text(line, font_cache, |item| {
         if let Some(code) = item.field {
-            Some(fields.text(code))
+            fields.text(code)
         } else if let Some(id) = item.footnote_id {
             mark_on_page(NoteKind::Foot, id, foot_ids)
         } else if let Some(id) = item.endnote_id {

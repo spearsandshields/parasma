@@ -409,7 +409,7 @@ pub(crate) fn collect_items(
                             runs_to_process.push(Pending::Run(RunEntry { text_override: Some(v), ..entry }));
                         }
                     } else if let Some(text) =
-                        running_head_text(&instr, style_ctx).filter(|_| !field::locked(fld.fld_lock.as_deref()))
+                        crate::wml::running_head::field_text(&instr, style_ctx).filter(|_| !field::locked(fld.fld_lock.as_deref()))
                     {
                         if simple_field_done != Some(fld as *const _) {
                             simple_field_done = Some(fld as *const _);
@@ -2136,29 +2136,28 @@ pub(crate) enum FieldCode {
     SectionPages(field::NumberFormat),
 }
 
-/// The values a page gives its page-dependent fields.
+/// The values a page gives its page-dependent fields. The page counts are
+/// `None` while the pages are still being laid out, and a count field then
+/// keeps its stored result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PageFields {
-    /// The page's place in the document, 0-based, which a running head
-    /// (STYLEREF, §17.16.5.59) reads its text by.
-    pub(crate) index: usize,
     /// The displayed page number and its section's format (§17.6.12).
     pub(crate) page: i64,
     pub(crate) page_style: crate::engine::counter::CounterStyle,
-    pub(crate) pages: usize,
+    pub(crate) pages: Option<usize>,
     /// 1-based.
     pub(crate) section: usize,
-    pub(crate) section_pages: usize,
+    pub(crate) section_pages: Option<usize>,
 }
 
 impl PageFields {
-    pub(crate) fn text(&self, code: FieldCode) -> String {
+    pub(crate) fn text(&self, code: FieldCode) -> Option<String> {
         use crate::engine::counter::CounterStyle::Decimal;
         match code {
-            FieldCode::Page(f) => f.apply(self.page, self.page_style),
-            FieldCode::NumPages(f) => f.apply(self.pages as i64, Decimal),
-            FieldCode::Section(f) => f.apply(self.section as i64, Decimal),
-            FieldCode::SectionPages(f) => f.apply(self.section_pages as i64, Decimal),
+            FieldCode::Page(f) => Some(f.apply(self.page, self.page_style)),
+            FieldCode::NumPages(f) => Some(f.apply(self.pages? as i64, Decimal)),
+            FieldCode::Section(f) => Some(f.apply(self.section as i64, Decimal)),
+            FieldCode::SectionPages(f) => Some(f.apply(self.section_pages? as i64, Decimal)),
         }
     }
 }
@@ -2176,16 +2175,10 @@ pub(crate) fn with_page_fields<T>(fields: PageFields, f: impl FnOnce() -> T) -> 
     out
 }
 
-/// The text of a page-dependent field under `with_page_fields`.
+/// The text of a page-dependent field under `with_page_fields`, when its
+/// value is known.
 fn page_field_text(code: FieldCode) -> Option<String> {
-    PAGE_FIELDS.with(|c| c.get()).map(|fields| fields.text(code))
-}
-
-/// The text the field `instr` shows as a running head (STYLEREF,
-/// §17.16.5.59) on the page laid out under `with_page_fields`, if it is one.
-fn running_head_text(instr: &str, ctx: &StyleContext) -> Option<String> {
-    let page = PAGE_FIELDS.with(|c| c.get())?.index;
-    crate::wml::running_head::field_text(instr, ctx, page)
+    PAGE_FIELDS.with(|c| c.get()).and_then(|fields| fields.text(code))
 }
 
 /// The text a run of a field's stored result reads as: its own text, before
@@ -2353,7 +2346,7 @@ impl FieldFrame {
             self.static_value = field::resolve_doc_field(&self.instr, dates);
         }
         if !self.locked {
-            self.running_head = running_head_text(&self.instr, ctx);
+            self.running_head = crate::wml::running_head::field_text(&self.instr, ctx);
         }
         self.link = field::link_target(&self.instr).map(link_string);
     }

@@ -3864,9 +3864,11 @@ fn open_comment_ids_now() -> Vec<i64> {
 /// body lines, table-cell lines and textbox lines (the geometry-invisible
 /// drift channel) plus the push-time OPEN_COMMENT_IDS. Header/footer bands,
 /// their floats included, are excluded: finish_page re-stamps them from the
-/// immutable laid_out_hf and the page's frame, so drift there is impossible
+/// section's laid_out_hf and the page's frame, so drift there is impossible
 /// by construction — and `page_number` below pins the global index that
-/// feeds them.
+/// feeds them. The frame's body band is dumped (`fr`): it moves with the
+/// heights the page's running heads give its bands, which a re-entered page
+/// measures again.
 fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usize) -> String {
     fn line(out: &mut String, tag: &str, l: &PagedLine) {
         out.push_str(&format!(
@@ -3897,7 +3899,8 @@ fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usiz
     // `slot`: the header/footer slot finish_page stamped (none on a page
     // that has no band, such as a parity blank), which picks the page's
     // watermark at paint time.
-    out.push_str(&format!("P n{} spi{} slot{:?} open{:?}\n", page.page_number, spi, page.hdr_ftr_slot, open_ids));
+    let frame = page.band_frame.map(|f| (f.body_top, f.body_height));
+    out.push_str(&format!("P n{} spi{} slot{:?} fr{:?} open{:?}\n", page.page_number, spi, page.hdr_ftr_slot, frame, open_ids));
     for ai in &page.anchored_images {
         out.push_str(&format!(
             "A {} x{:?} y{:?} w{:?} h{:?} bt{}\n",
@@ -16575,22 +16578,230 @@ fn a_line_break_in_the_heading_breaks_the_running_head() {
     assert_eq!(band_texts(&v, true), [["One", "Two"]]);
 }
 
-/// Declared: the band keeps the height its stored result reserved, so a
-/// running head that wraps to more lines than that does not push the body
-/// down (Word does; measured).
+// ─── Running heads: the band's height, page by page ─────────────────────────
+//
+// Measured in Word (page counts): a band is laid out from the page's running
+// head, so the head's own height pushes the body, page by page, in both
+// directions; a page whose tall head pushes its heading on keeps the tall
+// height and does not take the room back.
+//
+// The bands below use `hf_docx`'s Letter page: the header starts 48 px from
+// the top and the body 96 px, so a band taller than 48 px pushes the body.
+
+/// A header or footer paragraph 48 px wide (a right indent of 8640 twips in
+/// the 9360-twip text width), so each three-letter word of a running head
+/// takes a line of its own, as in the Word measurements.
+fn narrow(runs: &str) -> String {
+    p(r#"<w:ind w:right="8640"/>"#, runs)
+}
+
+/// Six words: one line of body text, six lines of a [`narrow`] band.
+const TALL_HEAD: &str = "mmm mmm mmm mmm mmm mmm";
+
+/// The top and the height of a page's body band, as its frame records them.
+fn body_band(page: &PageLayout) -> (f64, f64) {
+    let frame = page.band_frame.expect("a page with a band frame");
+    (frame.body_top, frame.body_height)
+}
+
+/// The height of a page's header (`header`) or footer lines.
+fn band_height(page: &PageLayout, header: bool) -> f64 {
+    page.band(header).0.iter().map(|l| l.line_height).sum()
+}
+
+/// A page's body lines.
+fn page_lines(page: &PageLayout) -> Vec<&PagedLine> {
+    page.elements.iter().filter_map(|e| match e {
+        PageElement::Line(l) => Some(l),
+        PageElement::TableRow(_) => None,
+    }).collect()
+}
+
+/// Where a page's last body line ends, for a page whose lines all share one
+/// ascent and whose first line sits at the top of its body band.
+fn last_line_bottom(page: &PageLayout) -> f64 {
+    let lines = page_lines(page);
+    let (first, last) = (lines[0], lines[lines.len() - 1]);
+    let ascent = first.baseline_y - body_band(page).0;
+    last.baseline_y - ascent + last.line_height
+}
+
+/// Every page's text ends inside its body band.
+fn assert_text_ends_in_its_band(pages: &[PageLayout]) {
+    for (i, page) in pages.iter().enumerate() {
+        let (top, height) = body_band(page);
+        let bottom = last_line_bottom(page);
+        assert!(bottom <= top + height + 0.01, "page {}: the text ends at {bottom:.2}, past the body's bottom {:.2}", i + 1, top + height);
+    }
+}
+
+/// A running head that takes more lines than its stored result pushes the
+/// body down on its own page, below the band; a page whose head fits the
+/// gap keeps the margin.
 #[test]
-fn a_taller_running_head_does_not_move_the_body_declared() {
-    let header = p("", &styleref(r#""heading 1""#, "Short"));
-    let body = [heading("Short", false), plain("Body one", false), heading(&filler(0, 3), true), plain("Body two", false)].concat();
+fn a_taller_running_head_moves_the_body_down_on_its_page() {
+    let header = narrow(&styleref(r#""heading 1""#, "Short"));
+    let body = [
+        heading("Short", false), plain("Body one", false),
+        heading(TALL_HEAD, true), plain("Body two", false),
+        heading("Again", true), plain("Body three", false),
+    ].concat();
     let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
+    assert_eq!(band_texts(&v, true)[1].len(), 6, "page 2's running head takes six lines");
     let pages = v.pages.borrow();
-    assert_eq!(pages[0].header_lines.len(), 1);
-    assert!(pages[1].header_lines.len() >= 2, "page 2's running head wraps: {} lines", pages[1].header_lines.len());
-    let first_baseline = |page: &PageLayout| match &page.elements[0] {
-        PageElement::Line(l) => l.baseline_y,
-        PageElement::TableRow(_) => panic!("a line first"),
-    };
-    near(first_baseline(&pages[1]), first_baseline(&pages[0]), "the body starts where the cached header left it");
+    let tall = band_height(&pages[1], true);
+    assert!(tall > 48.0 + 10.0, "page 2's band outgrows the gap: {tall:.2}");
+    near(body_band(&pages[0]).0, 96.0, "page 1's body starts at the margin");
+    near(body_band(&pages[1]).0, 48.0 + tall, "page 2's body starts below its band");
+    near(body_band(&pages[2]).0, 96.0, "page 3's body starts at the margin");
+    let first = |page: &PageLayout| page_lines(page)[0].baseline_y;
+    near(first(&pages[1]) - first(&pages[0]), tall - 48.0, "page 2's text moves down with its band");
+    near(first(&pages[2]), first(&pages[0]), "page 3's text stays");
+}
+
+/// Page 1 shows its first heading, "Short", over a tall heading and a long
+/// paragraph that runs on; every later page opens in that paragraph and shows
+/// the tall heading, the last before it.
+fn mid_paragraph_heads_docx() -> Vec<u8> {
+    let header = narrow(&styleref(r#""heading 1""#, "Short"));
+    let body = [heading("Short", false), plain("One", false), heading(TALL_HEAD, false), plain(&filler(0, 100), false)].concat();
+    hf_docx(&rh_styles(), &header, "<w:p/>", &body)
+}
+
+/// A page that opens in the middle of a paragraph and whose running head
+/// grows holds fewer lines: its text still ends at its body's bottom.
+#[test]
+fn a_grown_running_head_shortens_a_page_that_opens_mid_paragraph() {
+    let v = layout(mid_paragraph_heads_docx());
+    let heads = band_texts(&v, true);
+    let pages = v.pages.borrow();
+    assert!(pages.len() >= 3, "the paragraph runs over two pages or more");
+    assert_eq!(heads[0], ["Short"]);
+    assert_eq!(heads[1].len(), 6, "page 2 shows the tall heading");
+    near(body_band(&pages[0]).0, 96.0, "page 1's body starts at the margin");
+    near(body_band(&pages[1]).0, 48.0 + band_height(&pages[1], true), "page 2's body starts below its band");
+    assert_text_ends_in_its_band(&pages);
+    assert!(page_lines(&pages[1]).len() < page_lines(&pages[0]).len(), "page 2 holds fewer lines than page 1");
+}
+
+/// Restartability: a page re-entered from its checkpoint shows the running
+/// head of the pages before it (page 2 shows the last heading of page 1, not
+/// the first), and settles to the same height.
+#[test]
+fn restart_running_head_grows_a_mid_paragraph_page() {
+    let docx = mid_paragraph_heads_docx();
+    let v = layout(docx.clone());
+    assert!(v.layout_stats().pages_relaid >= 1, "a page rolls back for its running head");
+    assert!(!v.rollback_log.borrow().is_empty(), "a rollback re-entered a checkpoint");
+    let (log, skipped) = assert_restartable("restart_running_head_grows_a_mid_paragraph_page", docx);
+    assert_eq!(skipped, 0);
+    assert!(
+        log_has(&log, |r| matches!(r, super::ResumeAt::ParaLines { .. })),
+        "a page must be re-entered mid-paragraph"
+    );
+}
+
+/// Page 2 is filled with one-line paragraphs so that a heading ends it under
+/// a short running head; the heading's own head is tall, and leaves no room
+/// for it.
+fn pushed_heading_docx() -> Vec<u8> {
+    let header = narrow(&styleref(r#""heading 1""#, "A"));
+    let probe = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &plain("x", false)));
+    let line = page_lines(&probe.pages.borrow()[0])[0].line_height;
+    // The heading is the last line that fits the 864 px body band with a
+    // line to spare (a band of whole lines would tip by the sums' rounding).
+    let fill = (864.0 / line).floor() as usize - 2;
+    let body = [
+        heading("A", false), plain("x", false), plain("x", true),
+        (1..fill).map(|_| plain("x", false)).collect::<String>(),
+        heading(TALL_HEAD, false), plain("After", false),
+    ].concat();
+    hf_docx(&rh_styles(), &header, "<w:p/>", &body)
+}
+
+/// Settling, as Word does (measured page counts): the heading that ends page
+/// 2 under a short running head makes the head tall, which pushes it to page
+/// 3. Page 2 keeps the tall band's height though it now shows the heading
+/// before it, so the heading does not come back, and the layout ends: a
+/// page's bands only grow once it has been laid out with its own heads.
+#[test]
+fn a_running_head_that_pushes_its_heading_on_keeps_its_height() {
+    let docx = pushed_heading_docx();
+    let v = layout(docx);
+    let heads = band_texts(&v, true);
+    let pages = v.pages.borrow();
+    assert_eq!(heads[1], ["A"], "page 2 shows the heading before it");
+    assert_eq!(heads[2].len(), 6, "page 3 shows the tall heading");
+    assert!(
+        page_lines(&pages[2]).iter().any(|l| line_text(l).starts_with(TALL_HEAD)),
+        "the tall heading is on page 3"
+    );
+    near(body_band(&pages[1]).0, body_band(&pages[2]).0, "page 2 keeps the tall head's body top");
+    assert!(body_band(&pages[1]).0 > 96.0 + 10.0, "below the margin");
+    assert_text_ends_in_its_band(&pages);
+    let relaid = v.layout_stats().pages_relaid;
+    assert!((1..=2 * pages.len() as u32).contains(&relaid), "a few rollbacks settle it: {relaid}");
+}
+
+/// Restartability of the settled page: re-entered, page 2 is laid with the
+/// heading on it, grows, rolls back and keeps the height again.
+#[test]
+fn restart_running_head_pushes_its_heading_on() {
+    let (_, skipped) = assert_restartable("restart_running_head_pushes_its_heading_on", pushed_heading_docx());
+    assert_eq!(skipped, 0);
+}
+
+/// A running head in the footer that grows lifts the bottom of the body on
+/// its page, the footer's top edge moving up with it (inferred from the
+/// header's measurement), and a page opening mid-paragraph holds less.
+#[test]
+fn a_taller_running_head_in_the_footer_lifts_the_body_bottom() {
+    let footer = narrow(&styleref(r#""heading 1""#, "Short"));
+    let body = [heading("Short", false), plain(&filler(0, 50), false), heading(TALL_HEAD, true), plain(&filler(1, 70), false)].concat();
+    let v = layout(hf_docx(&rh_styles(), "<w:p/>", &footer, &body));
+    let heads = band_texts(&v, false);
+    let pages = v.pages.borrow();
+    let tall: Vec<usize> = (0..pages.len()).filter(|&i| heads[i].len() == 6).collect();
+    assert!(tall.len() >= 2, "two pages or more show the tall heading: {heads:?}");
+    let (top, height) = body_band(&pages[0]);
+    near(top + height, 960.0, "page 1's body ends at the margin");
+    for &i in &tall {
+        let (top, height) = body_band(&pages[i]);
+        near(top + height, 1056.0 - 48.0 - band_height(&pages[i], false), "the body ends at the tall footer");
+    }
+    assert_text_ends_in_its_band(&pages);
+}
+
+/// The stored result's height does not count: Word lays the band out from
+/// the page's running head (measured), so a head shorter than the stored
+/// result leaves the body at the margin.
+#[test]
+fn a_running_head_shorter_than_its_stored_result_leaves_the_body_at_the_margin() {
+    let stored: String = (0..8).map(|_| r#"<w:r><w:t>x</w:t><w:br/></w:r>"#).collect();
+    let header = narrow(&styleref_runs(r#""heading 1""#, &stored));
+    let body = [heading("Short", false), plain(&filler(0, 60), false)].concat();
+    let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
+    assert_eq!(band_texts(&v, true)[0], ["Short"]);
+    let pages = v.pages.borrow();
+    near(body_band(&pages[0]).0, 96.0, "the body starts at the margin");
+    assert_text_ends_in_its_band(&pages);
+}
+
+/// Declared: a band whose height changes only by a page field keeps the
+/// height its stored result reserved. Here a page number in words takes
+/// three lines of an 80 px footer where its stored "one" took one, and the
+/// body ends where a footer of "one" leaves it.
+#[test]
+fn a_page_number_that_wraps_its_footer_does_not_move_the_body_declared() {
+    let footer = |runs: &str| p(r#"<w:ind w:right="8160"/>"#, runs);
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE \* CardText </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>one</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let start = |docx| unzip_replace(docx, "word/document.xml", "</w:sectPr>", r#"<w:pgNumType w:start="105"/></w:sectPr>"#);
+    let body = plain(&filler(0, 60), false);
+    let v = layout(start(hf_docx(&rh_styles(), "<w:p/>", &footer(field), &body)));
+    let plain_footer = layout(start(hf_docx(&rh_styles(), "<w:p/>", &footer(&r("", "one")), &body)));
+    assert_eq!(band_texts(&v, false)[0], ["one", "hundred", "five"]);
+    assert!(band_height(&v.pages.borrow()[0], false) > 48.0, "the page's footer outgrows its gap");
+    assert_eq!(body_band(&v.pages.borrow()[0]), body_band(&plain_footer.pages.borrow()[0]));
 }
 
 /// A simple field's instruction is read with its quotes, which Word writes
@@ -16601,3 +16812,4 @@ fn a_simple_field_reads_its_quoted_argument() {
     let v = layout(hf_docx(&rh_styles(), "<w:p/>", "<w:p/>", body));
     assert_eq!(link_of(&body_lines(&v), "Quoted").as_deref(), Some("url:https://quoted.example/"));
 }
+

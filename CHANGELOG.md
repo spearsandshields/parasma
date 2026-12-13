@@ -32,6 +32,14 @@ are held stable regardless.
   Arabic text sit on the side a right-to-left paragraph puts them. A sentence's
   closing period was drawn right of its last word instead of left of it, and
   "1." before a Hebrew word was drawn on its left.
+- Documents: a running head (a STYLEREF field in a header or footer) takes
+  the height of the heading it shows on each page, as Word does. A heading
+  longer than the text saved with the document pushes that page's body down,
+  or up from a footer, and that page holds less; a shorter one gives the room
+  back. The header or footer kept the height of the saved text, so a longer
+  running head overlapped the body. When a page's own heading would only fit
+  under a short running head, it moves to the next page, and the page keeps
+  the taller header's room, as Word does.
 
 ## [0.1.3] — 2026-12-07
 

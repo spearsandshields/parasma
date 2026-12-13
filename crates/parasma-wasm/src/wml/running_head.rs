@@ -9,19 +9,40 @@
 //!
 //! At load, [`mark_sections`] finds the styles the headers and footers name
 //! and which of their slots hold a running head. The body's paragraphs of
-//! those styles are listed as their caches are built ([`collect`]). Once
-//! every page is known, the field pass builds [`RunningHeads`] and publishes
-//! it ([`publish`]) while it lays out each header and footer again for its
-//! page; the line breaker reads the page's text through [`field_text`].
+//! those styles are listed in [`RunningHeads`] as their caches are built.
+//! Where a page falls among them ([`PageHeads`]) is known once its body is
+//! laid out, and [`PageHeads::show`] publishes the page's heads while one of
+//! its bands is laid out, for the line breaker to read through
+//! [`field_text`]. That happens twice: as the page is laid out, to give its
+//! bands the height its heads take (`LaidOutHdrFtr::band_height`), and in the
+//! field pass, which lays them out for good.
 //!
 //! The text is the paragraph's as it is laid out, without its list number. A
 //! line break in it breaks the head's line, as in Word (measured). A field
 //! locked with `w:fldLock` keeps its stored result, as in Word (measured).
 //!
+//! The band takes the height of the page's own head, as in Word (measured):
+//! a head taller or shorter than the stored result moves the body on its
+//! page. A page whose bands change height is laid out again with them, and
+//! from then on its bands never shrink, so a heading that its own tall head
+//! pushes to the next page does not come back, as in Word (measured; which
+//! head such a page then shows, the one now on it or before it, is not).
+//!
 //! Declared:
-//! - The header or footer keeps the height its stored result reserved
-//!   (`run_layout_impl`'s field pass). Word moves the body for a taller
-//!   running head, page by page (measured).
+//! - A band is measured with its page's number and section, but with
+//!   NUMPAGES and SECTIONPAGES at their stored results: the field pass lays
+//!   it out with the counts and gives it no more room if they make it taller.
+//! - A page before the first paragraph of the style, laid out before the
+//!   section that holds that paragraph, has no head to show yet: its band
+//!   takes the stored result's height, and the head the field pass shows
+//!   there overlaps the body if it is taller.
+//! - A page two sections share (a continuous break) keeps the height the
+//!   stored result reserved.
+//! - A page laid out again as many times as the layout allows
+//!   (`run_layout_impl`'s `hard_cap`), or one it cannot go back to (a
+//!   paragraph too long for a page checkpoint runs across its start), keeps
+//!   the heights it was last laid out with, and a taller head may then
+//!   overlap its body.
 //! - Not measured in Word: capitals set by `caps` or `smallCaps` show as
 //!   capitals, hidden text is left out, and a tab is a tab.
 //! - A STYLEREF naming a character style, one asking for the paragraph's
@@ -45,7 +66,7 @@ use crate::field::{self, FieldInstruction, TextCase};
 use crate::wml::content_walk;
 use crate::wml::hdr_ftr::HdrFtrSlot;
 use crate::wml::loader::Section;
-use crate::wml::page::{BlockCache, CellBlock, PageElement, PageLayout, PARA_SENTINEL};
+use crate::wml::page::{BlockCache, CellBlock, PageElement, PARA_SENTINEL};
 use crate::wml::paragraph::ParagraphCache;
 use crate::wml::select::ParaMeta;
 use crate::wml::table::TableCache;
@@ -70,7 +91,11 @@ fn paragraph_style<'a>(arg: &str, ctx: &'a StyleContext) -> Option<&'a str> {
     ctx.styles
         .iter()
         .filter(|(_, s)| s.r#type.unwrap_or(STStyleType::Paragraph) == STStyleType::Paragraph)
-        .filter(|(_, s)| s.name.as_ref().is_some_and(|n| lower(&n.value).eq(name.chars())))
+        .filter(|(_, s)| {
+            s.name
+                .as_ref()
+                .is_some_and(|n| lower(&n.value).eq(name.chars()))
+        })
         .map(|(id, _)| id.as_str())
         .min()
 }
@@ -172,51 +197,127 @@ pub(crate) fn mark_sections(sections: &mut [Section], ctx: &StyleContext) -> Vec
     styles
 }
 
-/// List the paragraphs of `block` (a table's at any depth) whose style is
-/// one of `styles`, as (paragraph id, index in `styles`).
-pub(crate) fn collect(block: &BlockCache, styles: &[String], out: &mut Vec<(u32, usize)>) {
-    fn paragraph(pc: &ParagraphCache, styles: &[String], out: &mut Vec<(u32, usize)>) {
-        let style = pc.layout.style_id.as_deref();
-        if let (Some(id), Some(s)) = (
-            pc.para_id,
-            styles.iter().position(|s| Some(s.as_str()) == style),
-        ) {
-            out.push((id, s));
-        }
-    }
-    fn table(tc: &TableCache, styles: &[String], out: &mut Vec<(u32, usize)>) {
-        for block in tc
-            .rows
-            .iter()
-            .flat_map(|r| &r.cells)
-            .flat_map(|c| &c.blocks)
-        {
-            match block {
-                CellBlock::Paragraph(pc) => paragraph(pc, styles, out),
-                CellBlock::Table(tc) => table(tc, styles, out),
-            }
-        }
-    }
-    if styles.is_empty() {
-        return;
-    }
-    match block {
-        BlockCache::Paragraph(pc) => paragraph(pc, styles, out),
-        BlockCache::Table(tc) => table(tc, styles, out),
-    }
-}
-
-/// Where the running-head paragraphs fall on the laid-out pages.
+/// The body's running-head paragraphs: those of the styles the running heads
+/// name, in document order, and the text of each. It grows section by
+/// section, as the body's caches are built.
 pub(crate) struct RunningHeads {
     styles: Vec<String>,
-    /// The running-head paragraphs in document order, as (paragraph id,
-    /// index in `styles`), and the text of each.
+    /// The paragraphs as (paragraph id, index in `styles`), and their texts.
     paras: Vec<(u32, usize)>,
     texts: Vec<String>,
-    pages: Vec<PageHeads>,
 }
 
-struct PageHeads {
+impl RunningHeads {
+    /// The list for `styles`, the styles the running heads name
+    /// ([`mark_sections`]); none when they name none.
+    pub(crate) fn new(styles: &[String]) -> Option<Self> {
+        (!styles.is_empty()).then(|| RunningHeads {
+            styles: styles.to_vec(),
+            paras: Vec::new(),
+            texts: Vec::new(),
+        })
+    }
+
+    /// How many paragraphs are listed.
+    pub(crate) fn len(&self) -> usize {
+        self.paras.len()
+    }
+
+    /// List the paragraphs of `block` (a table's at any depth) whose style
+    /// is a running head's, with their text from `metas`, the captured
+    /// metadata of the paragraphs laid out so far.
+    pub(crate) fn collect(&mut self, block: &BlockCache, metas: &[ParaMeta]) {
+        fn paragraph(heads: &mut RunningHeads, pc: &ParagraphCache, metas: &[ParaMeta]) {
+            let style = pc.layout.style_id.as_deref();
+            if let (Some(id), Some(s)) = (
+                pc.para_id,
+                heads.styles.iter().position(|s| Some(s.as_str()) == style),
+            ) {
+                let text = metas
+                    .get(id as usize)
+                    .map_or_else(String::new, |m| m.logical_text.clone());
+                heads.push(id, s, text);
+            }
+        }
+        fn table(heads: &mut RunningHeads, tc: &TableCache, metas: &[ParaMeta]) {
+            for block in tc
+                .rows
+                .iter()
+                .flat_map(|r| &r.cells)
+                .flat_map(|c| &c.blocks)
+            {
+                match block {
+                    CellBlock::Paragraph(pc) => paragraph(heads, pc, metas),
+                    CellBlock::Table(tc) => table(heads, tc, metas),
+                }
+            }
+        }
+        match block {
+            BlockCache::Paragraph(pc) => paragraph(self, pc, metas),
+            BlockCache::Table(tc) => table(self, tc, metas),
+        }
+    }
+
+    fn push(&mut self, id: u32, style: usize, text: String) {
+        // Paragraph ids are handed out in document order, and `collect` is
+        // called on each body block once, after it is laid out, and walks a
+        // table's rows, cells and nested tables in the order the ids went
+        // out (a right-to-left table only mirrors where its cells are drawn).
+        debug_assert!(
+            self.paras.last().is_none_or(|&(last, _)| last < id),
+            "running-head paragraphs listed out of document order"
+        );
+        self.paras.push((id, style));
+        self.texts.push(text);
+    }
+
+    /// Where the page whose body is `elements` falls among the paragraphs,
+    /// after pages whose largest paragraph id is `seen` ([`seen_through`]).
+    pub(crate) fn page(&self, elements: &[PageElement], seen: Option<u32>) -> PageHeads<'_> {
+        let before = self.paras.partition_point(|&(id, _)| Some(id) <= seen);
+        let mut on = Vec::new();
+        for id in page_paras(elements) {
+            if let Ok(i) = self.paras.binary_search_by_key(&id, |&(id, _)| id) {
+                if let Err(at) = on.binary_search(&i) {
+                    on.insert(at, i);
+                }
+            }
+        }
+        PageHeads {
+            heads: self,
+            on,
+            before,
+        }
+    }
+}
+
+/// The paragraphs a page's body lines and table cells belong to.
+fn page_paras(elements: &[PageElement]) -> impl Iterator<Item = u32> + '_ {
+    elements
+        .iter()
+        .flat_map(|el| {
+            let (line, row) = match el {
+                PageElement::Line(l) => (Some(l), None),
+                PageElement::TableRow(row) => (None, Some(row)),
+            };
+            line.into_iter().chain(
+                row.into_iter()
+                    .flat_map(|r| r.cells.iter().flat_map(|c| &c.lines)),
+            )
+        })
+        .map(|l| l.para)
+        .filter(|&id| id != PARA_SENTINEL)
+}
+
+/// The largest paragraph id on the pages so far, which is `seen` before the
+/// page whose body is `elements`.
+pub(crate) fn seen_through(elements: &[PageElement], seen: Option<u32>) -> Option<u32> {
+    page_paras(elements).fold(seen, |seen, id| seen.max(Some(id)))
+}
+
+/// Where one page falls among the running-head paragraphs.
+pub(crate) struct PageHeads<'a> {
+    heads: &'a RunningHeads,
     /// The paragraphs on the page, as indices into `paras`, ascending.
     on: Vec<usize>,
     /// How many of `paras` come before the page: those up to the last
@@ -224,112 +325,60 @@ struct PageHeads {
     before: usize,
 }
 
-impl RunningHeads {
-    /// The index of `found` (from [`collect`]) over `pages`, the texts read
-    /// from the paragraphs' captured metadata.
-    pub(crate) fn build(
-        styles: &[String],
-        found: &[(u32, usize)],
-        metas: &[ParaMeta],
-        pages: &[PageLayout],
-    ) -> Self {
-        // Paragraph ids are handed out in document order, and `collect` is
-        // called on each body block once, after it is laid out, and walks a
-        // table's rows, cells and nested tables in the order the ids went
-        // out (a right-to-left table only mirrors where its cells are drawn).
-        debug_assert!(
-            found.windows(2).all(|w| w[0].0 < w[1].0),
-            "running-head paragraphs listed out of document order"
-        );
-        let paras = found.to_vec();
-        let texts = paras
-            .iter()
-            .map(|&(id, _)| {
-                metas
-                    .get(id as usize)
-                    .map_or_else(String::new, |m| m.logical_text.clone())
-            })
-            .collect();
-        let mut seen: Option<u32> = None;
-        let mut heads = Vec::with_capacity(pages.len());
-        for page in pages {
-            let before = paras.partition_point(|&(id, _)| Some(id) <= seen);
-            let mut on = Vec::new();
-            let mut note = |id: u32| {
-                if id != PARA_SENTINEL {
-                    seen = seen.max(Some(id));
-                    if let Ok(i) = paras.binary_search_by_key(&id, |&(id, _)| id) {
-                        if let Err(at) = on.binary_search(&i) {
-                            on.insert(at, i);
-                        }
-                    }
-                }
-            };
-            for el in &page.elements {
-                match el {
-                    PageElement::Line(l) => note(l.para),
-                    PageElement::TableRow(row) => row
-                        .cells
-                        .iter()
-                        .flat_map(|c| &c.lines)
-                        .for_each(|l| note(l.para)),
-                }
-            }
-            heads.push(PageHeads { on, before });
-        }
-        RunningHeads {
-            styles: styles.to_vec(),
-            paras,
-            texts,
-            pages: heads,
-        }
-    }
-
-    /// The text a running head of `style` shows on page `page` (0-based).
-    fn text(&self, style: &str, last: bool, page: usize) -> Option<&str> {
-        let s = self.styles.iter().position(|x| x == style)?;
-        let at = self.pages.get(page)?;
-        let of_style = |i: &usize| self.paras[*i].1 == s;
-        let mut here = at.on.iter().copied().filter(of_style);
+impl PageHeads<'_> {
+    /// The text a running head of `heads.styles[style]` shows on the page,
+    /// with `\l` (`last`) or without. The search forward reaches only the
+    /// paragraphs listed so far.
+    fn text(&self, style: usize, last: bool) -> Option<&str> {
+        let paras = &self.heads.paras;
+        let of_style = |i: &usize| paras[*i].1 == style;
+        let mut here = self.on.iter().copied().filter(of_style);
         let i = match if last { here.next_back() } else { here.next() } {
             Some(i) => i,
             // The last before the page, else the first after it.
-            None => (0..at.before)
+            None => (0..self.before)
                 .rev()
                 .find(of_style)
-                .or_else(|| (at.before..self.paras.len()).find(of_style))?,
+                .or_else(|| (self.before..paras.len()).find(of_style))?,
         };
-        Some(&self.texts[i])
+        Some(&self.heads.texts[i])
+    }
+
+    /// Run `f` with the page's running heads published for [`field_text`].
+    pub(crate) fn show<T>(&self, f: impl FnOnce() -> T) -> T {
+        let shown = (0..self.heads.styles.len())
+            .map(|s| {
+                let texts = [false, true].map(|last| self.text(s, last).map(str::to_owned));
+                (self.heads.styles[s].clone(), texts)
+            })
+            .collect();
+        let previous = SHOWN.with(|c| c.replace(Some(shown)));
+        let out = f();
+        SHOWN.with(|c| c.replace(previous));
+        out
     }
 }
+
+/// A page's running heads: each style the heads name, and the text a head
+/// of it shows there, without `\l` and with it.
+type Shown = Vec<(String, [Option<String>; 2])>;
 
 thread_local! {
-    static RUNNING_HEADS: RefCell<Option<RunningHeads>> = const { RefCell::new(None) };
+    /// The running heads of the page whose header or footer is being laid
+    /// out ([`PageHeads::show`]).
+    static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
 }
 
-/// While the returned guard lives, [`field_text`] reads `heads`.
-pub(crate) fn publish(heads: Option<RunningHeads>) -> Published {
-    RUNNING_HEADS.with(|h| *h.borrow_mut() = heads);
-    Published
-}
-
-/// Unpublishes the running heads when dropped.
-pub(crate) struct Published;
-
-impl Drop for Published {
-    fn drop(&mut self) {
-        RUNNING_HEADS.with(|h| h.borrow_mut().take());
-    }
-}
-
-/// The text the field `instr` shows on page `page` (0-based) when it is a
-/// running head and its style has a paragraph; `None` outside the field
-/// pass, where it keeps its stored result.
-pub(crate) fn field_text(instr: &str, ctx: &StyleContext, page: usize) -> Option<String> {
-    let r = reference(instr, ctx)?;
-    RUNNING_HEADS.with(|h| {
-        let heads = h.borrow();
-        let text = heads.as_ref()?.text(r.style, r.last, page)?;
+/// The text the field `instr` shows when it is a running head whose style
+/// has a paragraph, on the page whose heads [`PageHeads::show`] publishes;
+/// `None` anywhere else, where the field keeps its stored result.
+pub(crate) fn field_text(instr: &str, ctx: &StyleContext) -> Option<String> {
+    SHOWN.with(|shown| {
+        let shown = shown.borrow();
+        let shown = shown.as_ref()?;
+        let r = reference(instr, ctx)?;
+        let (_, texts) = shown.iter().find(|(style, _)| style == r.style)?;
+        let text = texts[usize::from(r.last)].as_deref()?;
         Some(r.case.map_or_else(|| text.to_owned(), |c| c.apply(text)))
     })
 }
@@ -337,53 +386,54 @@ pub(crate) fn field_text(instr: &str, ctx: &StyleContext, page: usize) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wml::page::PagedLine;
 
-    /// Heads on pages laid out as `pages` (each page's paragraph ids): of
-    /// style H, the paragraphs 10, 20, 30, 40; of style K, paragraph 21.
-    fn heads(pages: &[&[u32]]) -> RunningHeads {
-        let found: Vec<(u32, usize)> = vec![(10, 0), (20, 0), (21, 1), (30, 0), (40, 0)];
-        let metas = |id: u32| ParaMeta {
-            para_id: id,
-            logical_text: format!("H{id}"),
-            location: crate::wml::select::ParaLocation::Body { sec: 0, block: 0 },
-            alignment: ooxml_wml::types::STJc::Start,
-            base_rtl: false,
-            numbering: None,
-            runs: Vec::new(),
-            anchored_images: Vec::new(),
-        };
-        let metas: Vec<ParaMeta> = (0..50).map(metas).collect();
-        let pages: Vec<PageLayout> = pages
+    /// The heads of style `style` (without `\l`, and with it) on pages laid
+    /// out as `pages` (each page's paragraph ids): of style H, the
+    /// paragraphs 10, 20, 30, 40; of style K, paragraph 21.
+    fn heads_on(pages: &[&[u32]], style: usize) -> Vec<[Option<String>; 2]> {
+        let mut heads = RunningHeads::new(&["H".to_owned(), "K".to_owned()]).expect("styles");
+        for (id, s) in [(10, 0), (20, 0), (21, 1), (30, 0), (40, 0)] {
+            heads.push(id, s, format!("H{id}"));
+        }
+        let mut seen = None;
+        pages
             .iter()
-            .map(|ids| PageLayout {
-                elements: ids
+            .map(|ids| {
+                let elements: Vec<PageElement> = ids
                     .iter()
                     .map(|&para| {
-                        PageElement::Line(crate::wml::page::PagedLine {
+                        PageElement::Line(PagedLine {
                             para,
                             ..Default::default()
                         })
                     })
-                    .collect(),
-                ..Default::default()
+                    .collect();
+                let page = heads.page(&elements, seen);
+                seen = seen_through(&elements, seen);
+                [false, true].map(|last| page.text(style, last).map(str::to_owned))
             })
-            .collect();
-        RunningHeads::build(&["H".to_owned(), "K".to_owned()], &found, &metas, &pages)
+            .collect()
     }
 
     #[test]
     fn the_page_picks_its_first_or_last_head_else_the_one_before_else_the_one_after() {
-        let h = heads(&[
+        let pages: [&[u32]; 6] = [
             &[1, 2],
             &[3, 10, 11, 20],
             &[21, 22],
             &[],
             &[23, 30, 31],
             &[41, 42, 40],
-        ]);
-        let at = |page, last| h.text("H", last, page);
+        ];
+        let h = heads_on(&pages, 0);
+        let at = |last: bool| {
+            h.iter()
+                .map(|t| t[usize::from(last)].as_deref())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            [0, 1, 2, 3, 4, 5].map(|p| at(p, false)),
+            at(false),
             [
                 Some("H10"),
                 Some("H10"),
@@ -394,7 +444,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            [0, 1, 2, 3, 4, 5].map(|p| at(p, true)),
+            at(true),
             [
                 Some("H10"),
                 Some("H20"),
@@ -405,11 +455,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            [0, 1, 2, 3].map(|p| h.text("K", false, p)),
+            heads_on(&pages[..4], 1)
+                .iter()
+                .map(|t| t[0].as_deref())
+                .collect::<Vec<_>>(),
             [Some("H21"), Some("H21"), Some("H21"), Some("H21")],
             "K's one paragraph, ahead of, on and before the pages"
         );
-        assert_eq!(h.text("Other", false, 0), None);
-        assert_eq!(at(6, false), None, "past the last page");
     }
 }

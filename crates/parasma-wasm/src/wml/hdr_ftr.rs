@@ -17,6 +17,12 @@
 //! `wml::running_head`) outside its text boxes, is laid out again for each
 //! page once the pages are known ([`layout_page_hdr_ftr`]). Declared: a band
 //! whose only running head is in a text box is not.
+//!
+//! A band holding a running head is laid out for its page as the page is
+//! laid out, too, and takes the height the page's head gives it
+//! ([`LaidOutHdrFtr::band_height`]), so the body moves for it on that page.
+//! Declared: a band whose height only a page field changes keeps the height
+//! of its stored result.
 
 use std::collections::HashMap;
 
@@ -67,6 +73,9 @@ pub(crate) struct LaidOutHdrFtr {
     /// The displayed number of the section's page at index 0 (§17.6.12), so
     /// page `i` shows `page_base + i`. Set when the section's pages begin.
     pub(crate) page_base: i64,
+    /// The heights of a page's header and footer, by the page's index in the
+    /// section, once its running heads have set them ([`Self::band_height`]).
+    page_heights: Vec<Option<[f64; 2]>>,
 }
 
 /// Which of a section's headers and footers a page uses (§17.10.1).
@@ -140,6 +149,47 @@ impl LaidOutHdrFtr {
             HdrFtrSlot::Default => self.default_footer.as_ref(),
         }
     }
+    /// The height a page's header (`header`) or footer takes: the one its
+    /// running heads set ([`Self::set_heights`]), else its band's, laid out
+    /// with the stored field results.
+    pub(crate) fn band_height(&self, header: bool, section_page_idx: usize) -> f64 {
+        match self.page_heights.get(section_page_idx).copied().flatten() {
+            Some(heights) => heights[usize::from(!header)],
+            None => {
+                let band = if header {
+                    self.header_for_page(section_page_idx)
+                } else {
+                    self.footer_for_page(section_page_idx)
+                };
+                band.map_or(0.0, |b| b.story.total_height)
+            }
+        }
+    }
+    /// Whether running heads have set the heights of a page's bands.
+    pub(crate) fn resized(&self, section_page_idx: usize) -> bool {
+        self.page_heights.get(section_page_idx).is_some_and(Option::is_some)
+    }
+    /// The heights a page's header and footer take once their running heads
+    /// measure `live` (`None` for a band that holds none). The first measure
+    /// stands, above or below the stored result's height; later ones only
+    /// raise it, so a page keeps the room it gave a head, as Word does
+    /// (measured), and the page's heights settle.
+    pub(crate) fn next_heights(&self, section_page_idx: usize, live: [Option<f64>; 2]) -> [f64; 2] {
+        let first = !self.resized(section_page_idx);
+        let now = [true, false].map(|header| self.band_height(header, section_page_idx));
+        [0, 1].map(|i| match live[i] {
+            Some(h) if first => h,
+            Some(h) => now[i].max(h),
+            None => now[i],
+        })
+    }
+    /// Give a page's header and footer the heights `heights`.
+    pub(crate) fn set_heights(&mut self, section_page_idx: usize, heights: [f64; 2]) {
+        if self.page_heights.len() <= section_page_idx {
+            self.page_heights.resize(section_page_idx + 1, None);
+        }
+        self.page_heights[section_page_idx] = Some(heights);
+    }
 }
 
 impl SectionHdrFtr {
@@ -203,6 +253,7 @@ pub(crate) fn layout_section_hdr_ftr(
         title_pg: hdr_ftr.title_pg,
         even_odd: hdr_ftr.even_odd,
         page_base: 1,
+        page_heights: Vec::new(),
     })
 }
 
@@ -225,10 +276,11 @@ pub(crate) fn band_depends_on_page(lines: &[PagedLine], rows: &[PagedTableRow], 
 }
 
 /// One header or footer laid out for a page, its page-dependent fields
-/// (PAGE, NUMPAGES, SECTION, SECTIONPAGES) and running heads (STYLEREF) set
-/// to the page's values before its lines break, so a tab stop or alignment
-/// places the real text. The text boxes floating in it take the page's
-/// values too.
+/// (PAGE, NUMPAGES, SECTION, SECTIONPAGES) set to `fields` and its running
+/// heads (STYLEREF) to those the caller shows for the page
+/// (`running_head::PageHeads::show`) before its lines break, so a tab stop
+/// or alignment places the real text. The text boxes floating in it take the
+/// page's values too.
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_page_hdr_ftr(
@@ -316,7 +368,8 @@ impl Band {
     /// Declared: a float in a cell of the band's tables keeps nothing out
     /// (not measured), and the floats are where the band's stored field
     /// results put them, before the field pass lays the band out again for
-    /// the page ([`layout_page_hdr_ftr`]).
+    /// the page ([`layout_page_hdr_ftr`]); the page's frame is the page's
+    /// own, with the room its running heads take.
     pub(crate) fn body_exclusions(&self, header: bool, geo: &PageGeometry, page: PageFrame, out: &mut Vec<ActiveFloat>) {
         if self.wraps {
             self.place_into(header, geo, page, Some(out));
@@ -496,7 +549,7 @@ mod slot_tests {
         let hf = LaidOutHdrFtr {
             default_header: None, first_header: None, even_header: None,
             default_footer: None, first_footer: None, even_footer: None,
-            title_pg: false, even_odd: true, page_base: 2,
+            title_pg: false, even_odd: true, page_base: 2, page_heights: Vec::new(),
         };
         use HdrFtrSlot::{Default, Even, First};
         assert_eq!([0, 1, 2].map(|i| hf.slot_for_page(i)), [Even, Default, Even]);
