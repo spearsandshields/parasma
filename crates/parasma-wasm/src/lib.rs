@@ -6693,10 +6693,14 @@ impl Viewer {
         // margin band, so the simplified z-order (always front) is moot in
         // practice. Declared: `shadow` and `frame` are not drawn.
         if let Some(pb) = &geo.page_borders {
+            // `display` counts the pages of THIS section (§17.6.10). A blank
+            // parity page belongs to the section before the break, so the
+            // section's first page is the first one carrying its index.
+            let first_of_section = idx == 0 || pages[idx as usize - 1].section_idx != page.section_idx;
             let show = match pb.display {
                 ooxml_wml::types::STPageBorderDisplay::AllPages => true,
-                ooxml_wml::types::STPageBorderDisplay::FirstPage => idx == 0,
-                ooxml_wml::types::STPageBorderDisplay::NotFirstPage => idx != 0,
+                ooxml_wml::types::STPageBorderDisplay::FirstPage => first_of_section,
+                ooxml_wml::types::STPageBorderDisplay::NotFirstPage => !first_of_section,
             };
             if show {
                 let space = |e: &Option<BorderEdge>| e.as_ref().map_or(0.0, |e| e.space_px);

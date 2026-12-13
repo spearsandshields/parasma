@@ -10071,6 +10071,42 @@ fn a_right_to_left_run_is_drawn_whole() {
     }
 }
 
+/// §17.6.10 `w:pgBorders w:display="firstPage"`: the border shows on the
+/// first page of its own section. It was keyed to the document's first page,
+/// so a later section that asked for it drew it on none of its pages.
+#[test]
+fn a_first_page_border_shows_on_its_sections_first_page() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let geom = r#"<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#;
+    let borders = r#"<w:pgBorders w:display="firstPage"><w:top w:val="single" w:sz="12" w:space="24" w:color="FF0000"/></w:pgBorders>"#;
+    let body = format!(
+        concat!(
+            r#"<w:p><w:r><w:t>Section one.</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:sectPr>{geom}{borders}</w:sectPr></w:pPr></w:p>"#,
+            r#"<w:p><w:r><w:t>Section two, page one.</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:br w:type="page"/><w:t>Section two, page two.</w:t></w:r></w:p>"#,
+            r#"<w:sectPr>{geom}{borders}</w:sectPr>"#,
+        ),
+        geom = geom, borders = borders,
+    );
+    let mut viewer = Viewer::new().unwrap_or_else(|_| panic!("Viewer::new failed"));
+    load_test_fonts(&mut viewer);
+    if viewer.load_docx(wps_docx(&body)).is_err() {
+        panic!("load_docx failed");
+    }
+    viewer.run_layout_native().expect("run_layout_native");
+    let sections: Vec<usize> = viewer.pages.borrow().iter().map(|p| p.section_idx).collect();
+    assert_eq!(sections, [0, 1, 1], "fixture: one page in section one, two in section two");
+
+    let bordered: Vec<bool> = (0..3).map(|i| {
+        let rec = RecordingPainter::new();
+        viewer.paint_wml_page(i, &rec, None).expect("paint page");
+        let red = rec.cmds().iter().any(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s.eq_ignore_ascii_case("#ff0000")));
+        red
+    }).collect();
+    assert_eq!(bordered, [true, true, false], "the border belongs on each section's first page only");
+}
+
 // Word 2010+ writes its ligature setting as `w14:ligatures` ([MS-DOCX]), and
 // its blank-document template turns standard and contextual ligatures on in
 // the document defaults, beside `w:kern w:val="2"`. A run with ligatures on is

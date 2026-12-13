@@ -8,6 +8,13 @@ are held stable regardless.
 
 ## [Unreleased]
 
+### Fixed
+
+- Documents: a page border set to show on the first page only, or on every
+  page but the first, counts the pages of its own section. A later section's
+  first page went without a first-page-only border, and drew one meant for
+  every page but the first.
+
 ## [0.1.3] — 2026-12-07
 
 Rendering fixes, mostly in Word documents. No API changes.
