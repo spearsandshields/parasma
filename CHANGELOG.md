@@ -23,6 +23,11 @@ are held stable regardless.
 - Documents: page numbers, page counts and note marks inside a text box in
   the body, set in the text or floating, show their page's values, as they
   already did in headers and footers.
+- Documents: body text wraps around a picture, chart or text box placed in a
+  header or footer when that object is set to wrap text, as Word does, on
+  every page that uses that header or footer. The text ran underneath it. A
+  header object that wraps text and is positioned above its paragraph now
+  sits where it is placed, as in Word, rather than at the top of the header.
 
 ## [0.1.3] — 2026-12-07
 

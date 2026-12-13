@@ -16006,6 +16006,331 @@ fn a_float_in_a_cell_inside_a_text_box_is_drawn() {
     }
 }
 
+// ─── Body text around header and footer floats (§20.4.2.17) ─────────────────
+//
+// Measured in Word 16.109 by page counts: the body's text wraps around a
+// header's or footer's wrapping float exactly as it wraps around a body float
+// of the same geometry and wrap mode, `behindDoc` or not, and a `wrapNone`
+// float keeps nothing out. That holds only on the pages that use the header
+// or footer holding the float (`w:titlePg` measured), and only in the column
+// the float overlaps. A wrapping float on its header paragraph's `paragraph`
+// or `line` base is not held at the band's top, as a body float is held at
+// the body's: it sits where its offset puts it, above the page top included.
+//
+// The body is `ruled_lines`, exact 16 px lines with no space around them, so
+// the line `k` lines into a page's body band tops at 96 + 16k.
+
+/// A paragraph of `n` exact 16 px lines, `{tag}0` to `{tag}{n-1}`, with `ppr`
+/// added to its properties, no space around it and no widow control.
+fn ruled_lines(tag: &str, n: usize, ppr: &str) -> String {
+    let text: Vec<String> = (0..n).map(|i| format!("<w:t>{tag}{i}</w:t>")).collect();
+    format!(
+        r#"<w:p><w:pPr>{ppr}<w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="exact"/></w:pPr><w:r>{}</w:r></w:p>"#,
+        text.join("<w:br/>")
+    )
+}
+
+/// Three pages of eight ruled lines, `L0` to `L7` on each.
+fn three_ruled_pages() -> String {
+    (0..3).map(|i| ruled_lines("L", 8, if i == 0 { "" } else { "<w:pageBreakBefore/>" })).collect()
+}
+
+/// A header paragraph holding a picture 400 × 88 px at the margin's left
+/// edge and the body's top, wrapping as `wrap`: it covers x 48..448 and the
+/// first six ruled lines, y 96..192.
+fn header_slab(wrap: &str) -> String {
+    p("", &sized_pic("margin", 0.0, "page", 96.0, 400.0, 88.0, wrap))
+}
+
+const BESIDE_SLAB: [&str; 6] = ["L0", "L1", "L2", "L3", "L4", "L5"];
+
+/// Each body line on `page`: its text, and the x its first segment starts at.
+fn line_starts(page: &PageLayout) -> Vec<(String, f64)> {
+    page.elements.iter().filter_map(|e| match e {
+        PageElement::Line(l) => Some((line_text(l).trim().to_owned(), l.segments.first().map_or(l.content_left, |s| s.x_start))),
+        PageElement::TableRow(_) => None,
+    }).collect()
+}
+
+/// Assert that the lines of `page` named in `narrowed` start at or right of
+/// `edge`, and every other one at `left`.
+fn assert_narrowed(page: &PageLayout, narrowed: &[&str], edge: f64, left: f64, what: &str) {
+    let lines = line_starts(page);
+    assert!(!lines.is_empty(), "{what}: the page has lines");
+    for (text, x) in &lines {
+        if narrowed.contains(&text.as_str()) {
+            assert!(*x >= edge - 0.5, "{what}: {text} starts at x{x:.2}, under the float, which ends at x{edge:.2}: {lines:?}");
+        } else {
+            near(*x, left, &format!("{what}: {text} is clear of the float ({lines:?})"));
+        }
+    }
+}
+
+/// Every body line's text, baseline and segment starts, to compare layouts.
+fn body_geometry(v: &Viewer) -> Vec<String> {
+    body_lines(v).iter().map(|l| {
+        let xs: Vec<f64> = l.segments.iter().map(|s| s.x_start).collect();
+        format!("{} {:?} {xs:?}", line_text(l), l.baseline_y)
+    }).collect()
+}
+
+/// A header's picture that wraps keeps the body's text out of its box on
+/// every page that uses the header, whether it is in front of the text or
+/// behind it.
+#[test]
+fn body_text_wraps_around_a_wrapping_header_float_on_every_page() {
+    let behind = |s: String| s.replace(r#"behindDoc="0""#, r#"behindDoc="1""#);
+    for (what, header) in [("in front of the text", header_slab(WRAP_RIGHT)), ("behind the text", behind(header_slab(WRAP_RIGHT)))] {
+        let v = layout(band_docx(&header, "<w:p/>", &three_ruled_pages(), ""));
+        let pages = v.pages.borrow();
+        assert_eq!(pages.len(), 3, "{what}: one page per paragraph");
+        for (i, page) in pages.iter().enumerate() {
+            assert_eq!(page.header_floats.images.len(), 1, "{what}, page {i}: the header's picture is placed");
+            assert_narrowed(page, &BESIDE_SLAB, 448.0, 48.0, &format!("{what}, page {i}"));
+        }
+    }
+}
+
+/// A header or footer picture keeps no text out when it does not wrap, or
+/// when it wraps but stays out of the body: in the top or bottom margin
+/// (measured in Word), or in a side margin beside the column, even with the
+/// text on its far side only. The body lays out as it does with no picture
+/// at all. Its last paragraph, `B`, keeps widow control and straddles the
+/// page break: `B4` moves on with `B5`, which only the plain route does, so
+/// a picture in the bottom margin must not send it down the float route.
+#[test]
+fn a_band_float_that_keeps_no_text_out_moves_no_body_text() {
+    let square = r#"<wp:wrapSquare wrapText="bothSides"/>"#;
+    let pic = |h_off: f64, v_off: f64, w: f64, h: f64, wrap: &str| p("", &sized_pic("page", h_off, "page", v_off, w, h, wrap));
+    let widowed = ruled_lines("B", 6, "").replace(r#"<w:widowControl w:val="0"/>"#, "<w:widowControl/>");
+    let body = format!("{}{widowed}", ruled_lines("A", 50, ""));
+    let bare = layout(band_docx("<w:p/>", "<w:p/>", &body, ""));
+    {
+        let pages = bare.pages.borrow();
+        let firsts: Vec<String> = pages.iter().map(|pg| line_starts(pg)[0].0.clone()).collect();
+        assert_eq!(firsts, ["A0", "B4"], "fixture: widow control moves B4 on with B5");
+    }
+    for (what, header, footer) in [
+        ("not wrapping, over the body", header_slab("<wp:wrapNone/>"), "<w:p/>".to_owned()),
+        ("in the top margin", pic(48.0, 10.0, 400.0, 50.0, square), "<w:p/>".to_owned()),
+        ("in the bottom margin", "<w:p/>".to_owned(), pic(48.0, 990.0, 400.0, 50.0, square)),
+        ("in the left margin, text on its left", pic(0.0, 96.0, 40.0, 200.0, r#"<wp:wrapSquare wrapText="left"/>"#), "<w:p/>".to_owned()),
+        ("in the right margin, text on its right", pic(630.0, 96.0, 150.0, 200.0, WRAP_RIGHT), "<w:p/>".to_owned()),
+    ] {
+        let v = layout(band_docx(&header, &footer, &body, ""));
+        let pages = v.pages.borrow();
+        assert_eq!(pages[0].header_floats.images.len() + pages[0].footer_floats.images.len(), 1, "{what}: the picture is placed");
+        drop(pages);
+        assert_eq!(body_geometry(&v), body_geometry(&bare), "{what}");
+    }
+}
+
+/// `docx`, a `band_docx`, with a first-page header holding `header`, whose
+/// part gives `probe_pic`'s picture as its own `rId40`.
+fn with_first_header(docx: Vec<u8>, header: &str) -> Vec<u8> {
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let docx = unzip_replace(
+        docx,
+        "word/document.xml",
+        r#"<w:headerReference w:type="default" r:id="rId2"/>"#,
+        r#"<w:headerReference w:type="default" r:id="rId2"/><w:headerReference w:type="first" r:id="rId5"/>"#,
+    );
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>", &format!(
+        r#"<Relationship Id="rId5" Type="{REL}/header" Target="header2.xml"/></Relationships>"#));
+    let docx = unzip_replace(docx, "[Content_Types].xml", "</Types>",
+        r#"<Override PartName="/word/header2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#);
+    let docx = unzip_add(docx, "word/header2.xml", format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr {W_NS} {R_NS} {DML_NS}>{header}</w:hdr>"#));
+    unzip_add(docx, "word/_rels/header2.xml.rels", format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId40" Type="{REL}/image" Target="media/pic.png"/></Relationships>"#))
+}
+
+/// Under `w:titlePg` (§17.10.6) a float in the first-page header wraps the
+/// first page's text alone, and one in the default header every page but the
+/// first.
+#[test]
+fn a_header_float_wraps_only_the_pages_that_use_its_header() {
+    let first = layout(with_first_header(
+        band_docx("<w:p/>", "<w:p/>", &three_ruled_pages(), "<w:titlePg/>"),
+        &header_slab(WRAP_RIGHT),
+    ));
+    let default = layout(band_docx(&header_slab(WRAP_RIGHT), "<w:p/>", &three_ruled_pages(), "<w:titlePg/>"));
+    for (what, v, wrapped) in [("first-page header", &first, [true, false, false]), ("default header", &default, [false, true, true])] {
+        let pages = v.pages.borrow();
+        assert_eq!(pages.len(), 3, "{what}: one page per paragraph");
+        for (i, page) in pages.iter().enumerate() {
+            let narrowed: &[&str] = if wrapped[i] { &BESIDE_SLAB } else { &[] };
+            assert_eq!(page.header_floats.images.len(), usize::from(wrapped[i]), "{what}, page {i}: the picture");
+            assert_narrowed(page, narrowed, 448.0, 48.0, &format!("{what}, page {i}"));
+        }
+    }
+}
+
+/// Two equal columns, 264 px wide at 48 and 360, holding `header` and 63
+/// ruled lines: fifty-five fill the first column, so `N55` opens the second.
+fn two_column_band_doc(header: &str) -> Viewer {
+    let docx = band_docx(header, "<w:p/>", &ruled_lines("N", 63, ""), "");
+    layout(unzip_replace(docx, "word/document.xml", r#"<w:cols w:num="1"/>"#, r#"<w:cols w:num="2" w:space="720"/>"#))
+}
+
+/// A header float over one column of two keeps text out of that column only
+/// (measured in Word), and still does once the text has moved on to it. The
+/// picture, 150 px wide, covers the second column's left side, x 360..510,
+/// and the body's top, y 96..184, so `N55` to `N60` sit beside it.
+#[test]
+fn a_header_float_wraps_only_the_column_it_overlaps() {
+    let v = two_column_band_doc(&p("", &sized_pic("page", 360.0, "page", 96.0, 150.0, 88.0, r#"<wp:wrapSquare wrapText="bothSides"/>"#)));
+    let pages = v.pages.borrow();
+    assert_eq!(pages.len(), 1, "two columns hold the 63 lines");
+    let lines = line_starts(&pages[0]);
+    assert_eq!(lines.len(), 63);
+    for (text, x) in &lines {
+        let k: usize = text[1..].parse().expect("a ruled line");
+        if k < 55 {
+            near(*x, 48.0, &format!("{text}, in the first column, is clear of the float"));
+        } else if k <= 60 {
+            assert!(*x >= 510.0 - 0.5, "{text} starts at x{x:.2}, under the float: {lines:?}");
+        } else {
+            near(*x, 360.0, &format!("{text}, below the float, is at the second column's left"));
+        }
+    }
+}
+
+/// A top-and-bottom header float over one column pushes that column's text
+/// below it, across the column's full width, and leaves the other column
+/// alone (inferred from the square wrap measured in Word).
+#[test]
+fn a_top_and_bottom_header_float_pushes_only_the_column_it_overlaps() {
+    let pushed = two_column_band_doc(&p("", &sized_pic("page", 400.0, "page", 96.0, 100.0, 88.0, "<wp:wrapTopAndBottom/>")));
+    let bare = two_column_band_doc("<w:p/>");
+    let (pushed, bare) = (body_lines(&pushed), body_lines(&bare));
+    assert_eq!(pushed.len(), 63);
+    for (a, b) in pushed.iter().zip(&bare) {
+        let text = line_text(a).trim().to_owned();
+        let k: usize = text[1..].parse().expect("a ruled line");
+        near(a.segments[0].x_start, b.segments[0].x_start, &format!("{text} spans its column"));
+        let drop = if k < 55 { 0.0 } else { 88.0 };
+        near(a.baseline_y - b.baseline_y, drop, &format!("{text}: below the float in the second column only"));
+    }
+}
+
+/// A footer's wrapping float that reaches up into the body narrows the lines
+/// it overlaps: from 900 down, `L50` (896..912) to `L54` (960..976), the last
+/// line above the body's bottom at 979.2. The next page's lines are clear.
+#[test]
+fn a_footer_float_narrows_the_body_lines_it_reaches() {
+    let footer = p("", &sized_pic("margin", 0.0, "page", 900.0, 400.0, 100.0, WRAP_RIGHT));
+    let v = layout(band_docx("<w:p/>", &footer, &ruled_lines("L", 60, ""), ""));
+    let pages = v.pages.borrow();
+    assert_eq!(pages.len(), 2, "55 lines fill the first page");
+    assert_eq!(pages[0].footer_floats.images.len(), 1, "the footer's picture is placed");
+    assert_narrowed(&pages[0], &["L50", "L51", "L52", "L53", "L54"], 448.0, 48.0, "page 1");
+    assert_narrowed(&pages[1], &[], 448.0, 48.0, "page 2");
+}
+
+/// A header float wrapping top and bottom pushes the body's text below it,
+/// with no text beside it.
+#[test]
+fn a_top_and_bottom_header_float_pushes_the_body_below_it() {
+    let header = p("", &sized_pic("margin", 0.0, "page", 96.0, 200.0, 40.0, "<wp:wrapTopAndBottom/>"));
+    let pushed = layout(band_docx(&header, "<w:p/>", &ruled_lines("L", 8, ""), ""));
+    let bare = layout(band_docx("<w:p/>", "<w:p/>", &ruled_lines("L", 8, ""), ""));
+    let (pushed, bare) = (body_lines(&pushed), body_lines(&bare));
+    assert_eq!(pushed.len(), 8);
+    for (a, b) in pushed.iter().zip(&bare) {
+        near(a.baseline_y - b.baseline_y, 40.0, &format!("{} sits below the picture", line_text(a)));
+        near(a.segments[0].x_start, 48.0, &format!("{} spans the column", line_text(a)));
+    }
+}
+
+/// A header float that wraps and measures from its paragraph or its line is
+/// not held at the header's top: 50 pt up from the paragraph at 48 puts it at
+/// -18.67, above the page. An 88 px one then ends at 69.33, above the body,
+/// and keeps no text out; a 150 px one ends at 131.33 and narrows `L0` to
+/// `L2` (96..144). Held at the header's top, both would reach the body.
+#[test]
+fn a_wrapping_header_float_on_its_paragraph_is_not_held() {
+    const UP: f64 = -50.0 * 96.0 / 72.0;
+    for v_rel in ["paragraph", "line"] {
+        for (height, narrowed) in [(88.0, &[][..]), (150.0, &["L0", "L1", "L2"][..])] {
+            let header = p("", &sized_pic("margin", 0.0, v_rel, UP, 400.0, height, WRAP_RIGHT));
+            let v = layout(band_docx(&header, "<w:p/>", &ruled_lines("L", 8, ""), ""));
+            let pages = v.pages.borrow();
+            let what = format!("{height} px on `{v_rel}`");
+            near(pages[0].header_floats.images[0].y, 48.0 + UP, &format!("{what}: where its offset puts it"));
+            assert_narrowed(&pages[0], narrowed, 448.0, 48.0, &what);
+        }
+    }
+}
+
+/// Declared: a header float that leaves no room for the body's text on an
+/// empty page is ignored for that page, and the text runs under it. It would
+/// leave no room on any page using the header, so the text would otherwise
+/// move on page after page, off the bottom of each.
+#[test]
+fn a_header_float_over_the_whole_body_leaves_the_text_under_it_declared() {
+    let header = p("", &sized_pic("page", 0.0, "page", 0.0, 816.0, 1056.0, "<wp:wrapTopAndBottom/>"));
+    let body = [ruled_lines("A", 3, ""), ruled_lines("B", 3, ""), ruled_lines("C", 3, "")].concat();
+    let covered = layout(band_docx(&header, "<w:p/>", &body, ""));
+    let bare = layout(band_docx("<w:p/>", "<w:p/>", &body, ""));
+    assert_eq!(covered.pages.borrow().len(), 1, "the text stays on one page");
+    assert_eq!(body_geometry(&covered), body_geometry(&bare), "laid out as if the float were absent");
+}
+
+/// Restartability: a page re-entered from its checkpoint wraps around the
+/// header's float again. One paragraph runs from the first page's top over two
+/// page breaks beside the float on each page, so its pages start mid-paragraph
+/// through the float-aware path.
+#[test]
+fn restart_header_float_wraps_body() {
+    let body = format!("{}{}", p("", &r("", &filler(0, 110))), p("", &r("", &filler(1, 20))));
+    let docx = band_docx(&header_slab(WRAP_RIGHT), "<w:p/>", &body, "");
+    let (log, skipped) = assert_restartable("restart_header_float_wraps_body", docx);
+    assert_eq!(skipped, 0);
+    assert!(log.iter().filter(|(pi, _)| *pi > 0).count() >= 2, "the fixture spans three pages or more");
+    assert!(
+        log_has(&log, |r| matches!(r, super::ResumeAt::ParaItems { src: super::ParaItemsSrc::FloatAware, .. })),
+        "the fixture must re-enter a page mid-paragraph through the float-aware path"
+    );
+}
+
+/// Restartability with a fixpoint rollback on a page that carries a header
+/// float: a body float on `margin` pins page 2's top above its anchor, which
+/// rolls page 2 back, while the header's float, low on the right, narrows
+/// lines on every page. The re-laid page must wrap around both.
+#[test]
+fn restart_header_float_with_a_page_float_rollback() {
+    let header = p("", &sized_pic("page", 448.0, "page", 600.0, 176.0, 88.0, r#"<wp:wrapSquare wrapText="left"/>"#));
+    let body = format!(
+        "{}{}{}",
+        p("", &r("", &format!("{} ENDLONGPARA.", filler(0, 55)))),
+        p("", &r("", "Between-marker paragraph on page two.")),
+        format!("<w:p>{}{}</w:p>", w62_anchor_textbox(2, "margin", 1_828_800, 2_743_200), r("", "Anchor paragraph text.")),
+    );
+    let docx = band_docx(&header, "<w:p/>", &body, "");
+    let v = layout(docx.clone());
+    assert!(v.layout_stats().pages_relaid >= 1, "page 2 must roll back");
+    assert!(!v.rollback_log.borrow().is_empty(), "a rollback re-entered a checkpoint");
+    for (i, page) in v.pages.borrow().iter().enumerate() {
+        let beside = page.elements.iter().filter_map(|e| match e {
+            PageElement::Line(l) if l.baseline_y > 600.0 && l.baseline_y < 688.0 => Some(l),
+            _ => None,
+        });
+        for l in beside {
+            // A segment's ink ends at its last item's content; a trailing
+            // space may hang past the float's edge.
+            let ink_end = |s: &crate::wml::linebreak::LineSegment| match s.items.split_last() {
+                Some((last, rest)) => s.x_start + rest.iter().map(|i| i.width).sum::<f64>() + last.content_width,
+                None => s.x_start,
+            };
+            let right = l.segments.iter().map(ink_end).fold(0.0, f64::max);
+            assert!(right <= 448.0 + 0.5, "page {i}: {} ends at x{right:.2}, under the header's float", line_text(l));
+        }
+    }
+    let (_, skipped) = assert_restartable("restart_header_float_with_a_page_float_rollback", docx);
+    assert_eq!(skipped, 0);
+}
+
 // ─── Running heads (STYLEREF in a header or footer, §17.16.5.59) ────────────
 //
 // Which paragraph a running head shows was measured in Word: the first

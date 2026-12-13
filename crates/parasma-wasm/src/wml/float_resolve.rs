@@ -107,7 +107,7 @@ pub(crate) struct FrameCtx {
     /// body band (`PageFrame::body_top`) or the header's or footer's top; in
     /// a table cell, 0, the content top. The `paragraph` and `line` bases
     /// measure from it, as does every vertical base in a cell; a wrapping
-    /// float on `paragraph` or `line` is held at it
+    /// float on `paragraph` or `line` in the body or a cell is held at it
     /// (`resolve_anchor_position`).
     pub story_top: f64,
     /// The anchor paragraph's own top edge, as a depth below `story_top`:
@@ -254,8 +254,9 @@ impl FrameCtx {
             // still differs). A paragraph that breaks across pages measures from
             // its top on the page where it STARTS. The extent is the page's body
             // height, which bounds an aligned object rather than the paragraph's
-            // own height. A float that wraps is held at the top of its story
-            // (`story_top`, `resolve_anchor_position`).
+            // own height. A float that wraps is held at the top of the body or
+            // of its cell, not of a header or footer (`story_top`,
+            // `resolve_anchor_position`).
             AnchorVRelFrom::Paragraph => paragraph,
             // DEVIATION, declared: `line` measures from the paragraph's FIRST
             // line, below its space-before and top border. The line holding the
@@ -269,11 +270,12 @@ impl FrameCtx {
 /// Resolve an anchored object's top-left to absolute page px from its H/V
 /// relative-from + position children and the surrounding frame.
 ///
-/// `wraps` is whether the object keeps text out, as every wrap mode but
-/// `wrapNone` (§20.4.2.15) does. A float that wraps and measures from its
-/// paragraph or its line is held at `story_top`: no offset lifts it above
-/// the top of its story (the body, a header or footer, or the cell it is
-/// in). §20.4.2.11 sets no bound.
+/// `hold` is whether a float that measures from its paragraph or its line is
+/// held at `story_top`, so that no offset lifts it above the top of its
+/// story. §20.4.2.11 sets no bound. Word holds a float that keeps text out,
+/// as every wrap mode but `wrapNone` (§20.4.2.15) does, in the body and in a
+/// table cell, so those callers pass whether it wraps; it holds none in a
+/// header or footer (`Band::place`), which passes `false`.
 /// MEASURED IN WORD 16.109, 2026-11-28: every wrapping kind at -50 pt from a
 /// page's first paragraph, or -190 pt from one 140 pt down, sat on the body's
 /// top line, which under a 150 pt header was the pushed body top, not
@@ -294,13 +296,13 @@ pub(crate) fn resolve_anchor_position(
     v_rel: AnchorVRelFrom,
     w: f64,
     h: f64,
-    wraps: bool,
+    hold: bool,
     ctx: &FrameCtx,
 ) -> (f64, f64) {
     // A cell float has no page, so no parity either: `inside`/`outside` read
     // there as they do on an odd page.
     let odd_page = ctx.page.as_ref().is_none_or(|p| p.odd_page);
     let (x, y) = resolve_anchor_xy(pos_h, pos_v, w, h, ctx.h_span(h_rel), ctx.v_span(v_rel), odd_page);
-    let held = wraps && matches!(v_rel, AnchorVRelFrom::Paragraph | AnchorVRelFrom::Line);
+    let held = hold && matches!(v_rel, AnchorVRelFrom::Paragraph | AnchorVRelFrom::Line);
     (x, if held { y.max(ctx.story_top) } else { y })
 }

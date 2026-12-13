@@ -895,7 +895,7 @@ struct FrozenFloat { id: FloatId, af: ActiveFloat, draw: FrozenDraw }
 /// anchor off the page — follow the anchor to the page it lands on).
 struct SealVerdict { pre_register: Vec<FloatId>, demote: Vec<FloatId> }
 
-// Per-page/column float state, two-tier.
+// Per-page/column float state, in three tiers.
 // `column_floats` = today's `active`: wrapping-float exclusions
 // (absolute page px) cleared on EVERY column AND page advance.
 // `page_floats` = a tier that PERSISTS across column advances
@@ -910,12 +910,21 @@ struct SealVerdict { pre_register: Vec<FloatId>, demote: Vec<FloatId> }
 // docs, where block_tops is empty or never advances a column mid-
 // page). `pending_floats` (cross-page
 // deferral) stays separate below — it has a different lifecycle
-// (drained, never per-page cleared).
+// (drained, never per-page cleared). `band_floats` = the third tier:
+// what the floats of the header and footer the page uses keep out
+// (`band_exclusions`), known when the page starts and set by
+// `start_page` alone.
 struct FloatScope {
     column_floats: Vec<ActiveFloat>,
     // Under the per-page fixpoint: page/margin floats land
     // here and survive a column advance.
     page_floats: Vec<ActiveFloat>,
+    // The page's header and footer floats. Derived from the page alone,
+    // so carried by no id and no checkpoint: every page start rebuilds it,
+    // a re-entered one included, and `seal_page` never sees it. Persists
+    // across column advances, as Word wraps it in whichever column it
+    // overlaps.
+    band_floats: Vec<ActiveFloat>,
     // Parallel to *_floats (LOCKSTEP push/clear): maps a scope
     // position → its FloatId. LIVE — `seal_page` zips both pairs to
     // recover each float's anchor block, and the demotion ledger is
@@ -938,15 +947,20 @@ impl FloatScope {
         self.column_floats.clear();
         self.column_ids.clear();
     }
-    // Genuine page/section start (and balancing full-page rebuild):
-    // clear BOTH float tiers AND the now-PAGE-scoped block_tops.
-    fn clear_page(&mut self) {
+    // Genuine page/section start (and balancing full-page rebuild): clear
+    // BOTH id-carrying float tiers AND the now-PAGE-scoped block_tops, and
+    // set the page's `band` (`band_exclusions`). The only way a page
+    // starts, so no page-start site can forget the band.
+    fn start_page(&mut self, band: Vec<ActiveFloat>) {
         debug_assert_eq!(self.page_floats.len(), self.page_ids.len());
         self.page_floats.clear();
         self.page_ids.clear();
         self.clear_column();
         self.block_tops.clear();
+        self.band_floats = band;
     }
+    // Empty of id-carrying floats. The band tier is not counted: it is
+    // rebuilt from the page by every page start, so no checkpoint needs it.
     fn is_empty(&self) -> bool {
         self.column_floats.is_empty() && self.page_floats.is_empty()
             // Lockstep implies these, asserted for
@@ -956,24 +970,41 @@ impl FloatScope {
     // The unified exclusion set every kernel reader (clear_below_floats,
     // pack_lines_around_floats, overlap scans) must use.
     // page_floats is LIVE (page/margin floats persist
-    // across column advances). When it is empty (the common case,
-    // and EVERY float-free / column-only page) this is exactly
-    // `&column_floats` — Cow::Borrowed, zero-alloc, byte-identical to
-    // pre-split. Only a page that carries a live page float pays the
-    // concat (order: column-then-page, deterministic). Readers hold
-    // the Cow with `.as_ref()` (fn-arg sites) or deref it directly
+    // across column advances). When only one tier holds floats (the
+    // common case, and EVERY float-free / column-only page) this is
+    // that tier — Cow::Borrowed, zero-alloc, byte-identical to pre-split.
+    // Only a page whose floats sit in two tiers or more pays the concat
+    // (order: column, page, band, deterministic). Readers hold the Cow
+    // with `.as_ref()` (fn-arg sites) or deref it directly
     // (`.iter()`/`.is_empty()`).
     fn floats(&self) -> std::borrow::Cow<'_, [ActiveFloat]> {
-        if self.page_floats.is_empty() {
-            std::borrow::Cow::Borrowed(&self.column_floats)
-        } else if self.column_floats.is_empty() {
-            std::borrow::Cow::Borrowed(&self.page_floats)
-        } else {
-            let mut v = Vec::with_capacity(
-                self.column_floats.len() + self.page_floats.len());
-            v.extend_from_slice(&self.column_floats);
-            v.extend_from_slice(&self.page_floats);
-            std::borrow::Cow::Owned(v)
+        let tiers = [self.column_floats.as_slice(), &self.page_floats, &self.band_floats];
+        let mut live = tiers.iter().filter(|t| !t.is_empty());
+        match (live.next(), live.next()) {
+            (None, _) => std::borrow::Cow::Borrowed(&self.column_floats),
+            (Some(only), None) => std::borrow::Cow::Borrowed(only),
+            _ => std::borrow::Cow::Owned(tiers.concat()),
+        }
+    }
+    // `clear_below_floats` over every tier, guarded for the band. A header
+    // or footer float is on every page that uses its band, so one that
+    // leaves an EMPTY page no room for the line above the page bottom leaves
+    // none on the next page either: the text would move on, a line a page,
+    // off the bottom of each. Declared, not measured in Word: on such a page
+    // the band tier is dropped for the rest of the page, and the text runs
+    // under the float.
+    #[allow(clippy::too_many_arguments)]
+    fn clear_below(&mut self, y_in_page: &mut f64, margin_top: f64, band_h: f64,
+                   dleft: f64, dright: f64, min_room: f64, content_height: f64,
+                   page_has_content: bool) {
+        let start = *y_in_page;
+        clear_below_floats(&self.floats(), y_in_page, margin_top, band_h, dleft, dright,
+            min_room, content_height, page_has_content);
+        if !page_has_content && !self.band_floats.is_empty() && *y_in_page + band_h > content_height {
+            self.band_floats.clear();
+            *y_in_page = start;
+            clear_below_floats(&self.floats(), y_in_page, margin_top, band_h, dleft, dright,
+                min_room, content_height, page_has_content);
         }
     }
 }
@@ -998,12 +1029,12 @@ impl FloatScope {
 // while doing it. That pass is gone (subsumed by the fixpoint — see
 // `run_layout_impl`), and the one reflow that survives, the empty-para full-width reflow, does not
 // touch block_tops. So within a page `block_tops` is APPEND-ONLY:
-// cleared on page/section advance (`clear_page`), pushed once at each
+// cleared on page/section advance (`start_page`), pushed once at each
 // Paragraph block's top (in `run_layout_impl`), touched nowhere else.
 // Known limitation (out of scope): block_tops records only Paragraph
 // blocks, so table content above an anchor is invisible.
-// block_tops is PAGE-scoped and the scan covers BOTH float
-// tiers, so a col-1 page float above col-0 text IS seen.
+// block_tops is PAGE-scoped and the scan covers BOTH id-carrying
+// float tiers, so a col-1 page float above col-0 text IS seen.
 //
 // DEFERRED (over-tall) FLOATS ARE CORRECTLY SILENT HERE — and that
 // is load-bearing, because it is what lets `apply_pending_floats`'s
@@ -1029,9 +1060,10 @@ fn seal_page(scope: &FloatScope,
              ledger: &HashSet<FloatId>, page_preset: &[FrozenFloat]) -> SealVerdict {
     let mut pre_register = Vec::new();
     let mut demote = Vec::new();
-    // Scan BOTH tiers. page_floats persists across
+    // Scan BOTH id-carrying tiers. page_floats persists across
     // column advances (a page float in col 1 above col-0 text is only
     // visible via this tier); column_floats is today's per-column set.
+    // The band tier has no anchor on the page, so nothing to seal.
     for (af, id) in scope.column_floats.iter().zip(scope.column_ids.iter())
         .chain(scope.page_floats.iter().zip(scope.page_ids.iter()))
     {
@@ -1117,6 +1149,37 @@ fn effective_margin_bottom(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
     } else {
         geo.margin_bottom_px
     }
+}
+
+/// The frame a page's header and footer and their floats are placed
+/// against: the page's, with its body band. PURE in the same inputs as
+/// `effective_margin_top`, so the floats a page starts with
+/// (`band_exclusions`) are where `finish_page` draws them.
+fn band_frame(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, section_page_idx: usize) -> PageFrame {
+    PageFrame::of(
+        geo,
+        laid_out_hf.page_number(section_page_idx),
+        effective_margin_top(laid_out_hf, geo, section_page_idx),
+        effective_content_height(laid_out_hf, geo, section_page_idx),
+    )
+}
+
+/// What the floats of the header and footer a page uses keep out of its body
+/// (`Band::body_exclusions`), for `FloatScope::start_page`. Empty, and
+/// allocation-free, unless one of the two bands holds a float that wraps.
+fn band_exclusions(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, section_page_idx: usize) -> Vec<ActiveFloat> {
+    let mut out = Vec::new();
+    let header = laid_out_hf.header_for_page(section_page_idx);
+    let footer = laid_out_hf.footer_for_page(section_page_idx);
+    if header.is_some() || footer.is_some() {
+        let frame = band_frame(laid_out_hf, geo, section_page_idx);
+        for (is_header, band) in [(true, header), (false, footer)] {
+            if let Some(band) = band {
+                band.body_exclusions(is_header, geo, frame, &mut out);
+            }
+        }
+    }
+    out
 }
 
 /// Word's automatic text colour (§17.3.2.6 `auto`) on one line: black, or
@@ -1590,11 +1653,12 @@ struct CheckpointResume {
 /// including document page 1). Owned data only — no borrows into block_caches,
 /// no RefCell borrows (rollback-safe across awaits by construction).
 ///
-/// Deliberately ABSENT: `scope` (FloatScope) — empty at every capture site by
-/// construction (post clear_page, pre drain; debug_asserted at capture) — and
-/// `list_counters`, which are cache-build-scoped: re-entry re-runs every
-/// section prologue in document order, so numbering advances deterministically
-/// without a snapshot.
+/// Deliberately ABSENT: `scope` (FloatScope) — empty of id-carrying floats at
+/// every capture site by construction (post start_page, pre drain;
+/// debug_asserted at capture), its band tier rebuilt from the page by the
+/// restore's own start_page — and `list_counters`, which are
+/// cache-build-scoped: re-entry re-runs every section prologue in document
+/// order, so numbering advances deterministically without a snapshot.
 #[allow(dead_code)]
 #[derive(Clone)]
 struct PageCheckpoint {
@@ -1720,7 +1784,8 @@ impl Viewer {
             page_base, block_entry_content_height,
         } = i;
         // FloatScope is empty at every page start by construction (post
-        // clear_page, pre drain) — the checkpoint deliberately does not carry it.
+        // start_page, pre drain) — the checkpoint deliberately does not carry it.
+        // Its band tier is derived from the page, and the restore rebuilds it.
         debug_assert!(
             scope.is_empty() && scope.block_tops.is_empty(),
             "FloatScope must be empty at checkpoint capture"
@@ -3270,12 +3335,14 @@ impl Viewer {
                 } else {
                     (None, section_page_idx)
                 };
-            // Per-page/column float state — the two-tier `FloatScope` and the
+            // Per-page/column float state — the tiered `FloatScope` and the
             // `seal_page` verdict that reads it are module-scope (hoisted out of
             // this loop so a module-scope cursor type can name
-            // them); their contracts live at the definitions.
+            // them); their contracts live at the definitions. The section's
+            // first page starts here, carried in or fresh.
             let mut scope = FloatScope {
                 column_floats: Vec::new(), page_floats: Vec::new(),
+                band_floats: band_exclusions(&laid_out_hf, geo, section_page_idx),
                 column_ids: Vec::new(), page_ids: Vec::new(), block_tops: Vec::new(),
             };
 
@@ -3309,12 +3376,7 @@ impl Viewer {
                 // placed against it. Page-dependent fields keep their cached
                 // text until the page count is known (the post-loop field
                 // pass places such a band again, in the same frame).
-                let band_frame = PageFrame::of(
-                    geo,
-                    laid_out_hf.page_number(*section_page_idx),
-                    effective_margin_top(laid_out_hf, geo, *section_page_idx),
-                    effective_content_height(laid_out_hf, geo, *section_page_idx),
-                );
+                let frame = band_frame(laid_out_hf, geo, *section_page_idx);
                 for header in [true, false] {
                     let band = if header {
                         laid_out_hf.header_for_page(*section_page_idx)
@@ -3322,10 +3384,10 @@ impl Viewer {
                         laid_out_hf.footer_for_page(*section_page_idx)
                     };
                     if let Some(band) = band {
-                        current.set_band(header, band.place(header, geo, band_frame));
+                        current.set_band(header, band.place(header, geo, frame));
                     }
                 }
-                current.band_frame = Some(band_frame);
+                current.band_frame = Some(frame);
                 current.page_number = *global_page_idx + 1;
                 current.number = laid_out_hf.page_number(*section_page_idx);
                 current.number_style = section.page_numbering.style;
@@ -3568,12 +3630,17 @@ impl Viewer {
                 // forcing this branch to ACCEPT unconditionally (a kill-switch on
                 // the condition below) and running the suite:
                 //
-                //   BLIND — all 33 `restart_*` restartability tests pass.
+                //   BLIND — 34 of the 35 `restart_*` restartability tests
+                //   pass; the 35th, restart_header_float_with_a_page_float_
+                //   rollback, asserts that its page rolls back.
                 //   BLIND — `violation_detector_precision_recall` passes.
-                //   SIGHTED — exactly 13 tests fail, and they are the net.
-                //   RE-MEASURED 2026-07-28 (earlier counts in this comment
+                //   SIGHTED — exactly 16 tests fail, and they are the net.
+                //   RE-MEASURED 2026-12-13 (earlier counts in this comment
                 //   went stale as tests were added, which is why the
                 //   re-measure instruction below exists):
+                //     a_float_on_any_page_margin_base_excludes_text_above_its_anchor
+                //     a_wrapnone_float_on_a_relaid_page_is_drawn_once
+                //     restart_header_float_with_a_page_float_rollback
                 //     fullwidth_float_above_anchor_wraps_below_fixpoint
                 //     multicol_page_float_excludes_other_column
                 //     multicol_page_float_cascades_to_demotion
@@ -3733,7 +3800,7 @@ impl Viewer {
                         global_page_idx += 1;
                         y_in_page = 0.0;
                         col_idx = 0;
-                        scope.clear_page();
+                        scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
                         last_page_start_block = $block_idx + 1;
                         // Site (a): capture the new page's checkpoint AFTER the
                         // resets + last_page_start_block, BEFORE the drain
@@ -3814,8 +3881,8 @@ impl Viewer {
                             .find(|it| !it.is_only_whitespace())
                             .map(|it| it.content_width)
                             .unwrap_or(WRAP_EPS * 2.0);
-                        clear_below_floats(
-                            scope.floats().as_ref(), &mut y_in_page, margin_top, nominal_lh,
+                        scope.clear_below(
+                            &mut y_in_page, margin_top, nominal_lh,
                             dleft, dright, first_word_w, content_height, !current.is_empty());
                         let y_first_top = margin_top + y_in_page;
                         let batch = std::mem::take(&mut remaining);
@@ -3958,8 +4025,8 @@ impl Viewer {
                             let dleft = cur_col.x_offset_px + $cache.layout.indent_left_px;
                             let dright = page_w - (page_w - cur_col.x_offset_px - cur_col.width_px)
                                 - $cache.layout.indent_right_px;
-                            clear_below_floats(
-                                scope.floats().as_ref(), &mut y_in_page, margin_top, lh,
+                            scope.clear_below(
+                                &mut y_in_page, margin_top, lh,
                                 dleft, dright, 2.0 * WRAP_EPS, content_height, !current.is_empty());
                         }
                         if y_in_page + lh > content_height && !current.is_empty() {
@@ -4242,8 +4309,9 @@ impl Viewer {
             // ── restore_checkpoint! ── re-enter the
             // resumed section's block loop from the directive's checkpoint.
             // Clones from &PageCheckpoint (a future fixpoint rolls back
-            // repeatedly from one checkpoint). scope is cleared, never
-            // restored (empty at capture by construction); pending_floats is
+            // repeatedly from one checkpoint). scope is started afresh, never
+            // restored (empty at capture by construction, and its band tier
+            // derived from the restored page); pending_floats is
             // the pre-drain snapshot, so the loop-top drain below replays the
             // original page-arm drain.
             // ⚠️ THIS ONE STAYS A MACRO, DELIBERATELY. Recorded here so
@@ -4277,7 +4345,7 @@ impl Viewer {
                     prev_para_style = ck.prev_para_style.clone();
                     prev_space_after_px = ck.prev_space_after_px;
                     pending_floats = ck.pending_floats.clone();
-                    scope.clear_page();
+                    scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
                     // Loop-phase carrier seed: the prologues re-ran from empty
                     // and reproduced the build-phase evolution; the snapshot
                     // now overwrites with the PAGE-START state (build state +
@@ -4455,7 +4523,7 @@ impl Viewer {
                             global_page_idx += 1;
                             y_in_page = 0.0;
                             col_idx = 0;
-                            scope.clear_page();
+                            scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
                             last_page_start_block = block_idx + 1;
                             prev_space_after_px = 0.0;
                             // Site (b): this page start is pending_floats-un-
@@ -4834,8 +4902,8 @@ impl Viewer {
                                     y_in_page = y_in_page.max(reflow_top - margin_top);
                                     // page_has_content is re-evaluated each iteration: the
                                     // `current.push` below mutates it between popped lines.
-                                    clear_below_floats(
-                                        scope.floats().as_ref(), &mut y_in_page, margin_top, lh,
+                                    scope.clear_below(
+                                        &mut y_in_page, margin_top, lh,
                                         dom_left, dom_right, 2.0 * WRAP_EPS, content_height,
                                         !current.is_empty());
                                     pl.baseline_y = margin_top + y_in_page + ascent;
@@ -5433,7 +5501,10 @@ impl Viewer {
                     current = PageLayout::new();
                     y_in_page = 0.0;
                     col_idx = 0;
-                    scope.clear_page();
+                    // Nothing below reads the floats. Declared: the balanced
+                    // columns wrap around no float, the page's header and
+                    // footer floats included.
+                    scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
                     // If this final page is still the section's first page and the
                     // section was seeded from a preceding continuous section, the
                     // carried-in band (e.g. a full-width title) lives in the old
