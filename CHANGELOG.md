@@ -16,6 +16,10 @@ are held stable regardless.
   every page but the first.
 - Documents: EMF pictures in headers and footers are drawn, as in the body.
   They showed a placeholder.
+- Documents: text after a right tab stop at the right margin stays on its
+  line, flush with the margin. Depending on the exact text widths, a rounding
+  error could wrap it to a line of its own, as with the right-hand part of a
+  three-part header or a page number in a footer.
 
 ## [0.1.3] — 2026-12-07
 

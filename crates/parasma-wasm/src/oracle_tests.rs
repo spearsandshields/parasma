@@ -10071,6 +10071,24 @@ fn a_right_to_left_run_is_drawn_whole() {
     }
 }
 
+/// A right tab stop at the right margin puts the text after it flush against
+/// the margin, on the same line (§17.3.1.37). The fit test compared the
+/// line's summed widths exactly, and the tab's advance (stop minus the
+/// following text) plus that text's advances can come out a rounding error
+/// past the stop, which wrapped the text to a line of its own.
+#[test]
+fn text_after_a_right_tab_at_the_margin_stays_on_its_line() {
+    let line = |left: &str, right: &str| format!(
+        r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="9360"/></w:tabs></w:pPr><w:r><w:t xml:space="preserve">{left}</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>{right}</w:t></w:r></w:p>"#);
+    let pairs = [("Page 1", "Introduction"), ("Chapter 2", "Methods"), ("Page 3", "Results and discussion")];
+    let body: String = pairs.iter().map(|(l, r)| line(l, r)).collect();
+    let v = layout(numbering_docx("", "", &body));
+    let lines: Vec<String> = body_lines(&v).iter()
+        .map(|l| l.segments.iter().flat_map(|s| s.items.iter()).map(|i| i.text.as_str()).collect())
+        .collect();
+    assert_eq!(lines.len(), pairs.len(), "each paragraph is one line: {lines:?}");
+}
+
 /// §17.6.10 `w:pgBorders w:display="firstPage"`: the border shows on the
 /// first page of its own section. It was keyed to the document's first page,
 /// so a later section that asked for it drew it on none of its pages.

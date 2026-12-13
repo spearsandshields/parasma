@@ -1542,10 +1542,20 @@ pub(crate) fn trailing_blank_reserve() -> f64 {
 /// punct-terminated boundary words, which would move every punct-terminated
 /// boundary line in the Word-calibrated 500kB / C1 fits — revisit only with
 /// Word-side evidence of a diverging line.
+///
+/// [`FIT_SLACK`] absorbs rounding in the summed advances and nothing more.
 #[inline]
 pub(crate) fn item_fits(used: f64, item: &Item, avail: f64, trail_reserve: f64) -> bool {
-    used + item.content_width + (item.width - item.content_width) * trail_reserve <= avail
+    used + item.content_width + (item.width - item.content_width) * trail_reserve <= avail + FIT_SLACK
 }
+
+/// How far past the line's end the summed advances may land and still fit:
+/// float rounding only. A right or decimal tab's advance is its stop minus
+/// the text after it, and adding that text back can land a few ulps past the
+/// stop, so text after a right tab at the margin wrapped to a line of its
+/// own. A millionth of a pixel is many orders above that rounding and far
+/// below any calibrated slack (the smallest measured is 0.69 px, C5 above).
+const FIT_SLACK: f64 = 1e-6;
 
 /// Greedily pack shaped [`Item`]s into lines that fit the content width: fill
 /// the current line until the next item would overflow, then start a new one
