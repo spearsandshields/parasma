@@ -157,7 +157,7 @@ pub(crate) use wml::paragraph::{
     collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts,
     ParagraphCache, ResolvedTabStops, TabAlignment, TabLeader,
 };
-use wml::render::{layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
+use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{PageGeometry, SectionBreakType};
 use wml::table::{flatten_cell_lines, layout_table, CellLineProto, CellVAlign};
 use wml::watermark::{find_watermark_in_blocks, Watermark};
@@ -5728,18 +5728,16 @@ impl Viewer {
                     resolve_band_auto_colours(page, header, w.page_color.as_deref());
                 }
                 let (foot_ids, end_ids) = (page.footnote_ids.clone(), page.endnote_ids.clone());
+                let mut sub = |line: &mut wml::page::PagedLine| {
+                    substitute_page_text(line, &fields, &foot_ids, &end_ids, &self.font_cache)
+                };
                 for el in &mut page.elements {
                     match el {
-                        PageElement::Line(line) => substitute_page_text(line, &fields, &foot_ids, &end_ids, &self.font_cache),
-                        PageElement::TableRow(row) => {
-                            for cell in &mut row.cells {
-                                for line in &mut cell.lines {
-                                    substitute_page_text(line, &fields, &foot_ids, &end_ids, &self.font_cache);
-                                }
-                            }
-                        }
+                        PageElement::Line(line) => for_each_story_line(std::slice::from_mut(line), &mut [], &mut [], &mut sub),
+                        PageElement::TableRow(row) => for_each_story_line(&mut [], std::slice::from_mut(row), &mut [], &mut sub),
                     }
                 }
+                for_each_story_line(&mut [], &mut [], &mut page.positioned_text_boxes, &mut sub);
             }
         }
 

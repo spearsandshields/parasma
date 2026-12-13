@@ -126,6 +126,28 @@ pub(crate) fn substitute_page_text(
     });
 }
 
+/// Apply `f` to every line of a story: its lines, its table cells' lines, and
+/// those of every text box set in one of them or floating in it, at any
+/// depth. The body's page pass uses it so a field in a text box takes the
+/// page's value as one in the text does.
+pub(crate) fn for_each_story_line(
+    lines: &mut [PagedLine],
+    rows: &mut [PagedTableRow],
+    boxes: &mut [PositionedTextBox],
+    f: &mut dyn FnMut(&mut PagedLine),
+) {
+    let cell_lines = rows.iter_mut().flat_map(|r| &mut r.cells).flat_map(|c| &mut c.lines);
+    for line in lines.iter_mut().chain(cell_lines) {
+        f(line);
+        for tb in line.segments.iter_mut().flat_map(|s| &mut s.items).filter_map(|i| i.text_box.as_mut()) {
+            for_each_story_line(&mut tb.lines, &mut tb.rows, &mut tb.floats.text_boxes, f);
+        }
+    }
+    for tb in boxes {
+        for_each_story_line(&mut tb.lines, &mut tb.rows, &mut tb.floats.text_boxes, f);
+    }
+}
+
 /// Give each item of `line` the text `text_of` returns for it, re-measured,
 /// and keep a right-aligned or centred segment on its edge.
 fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: impl Fn(&Item) -> Option<String>) {

@@ -20,6 +20,9 @@ are held stable regardless.
   line, flush with the margin. Depending on the exact text widths, a rounding
   error could wrap it to a line of its own, as with the right-hand part of a
   three-part header or a page number in a footer.
+- Documents: page numbers, page counts and note marks inside a text box in
+  the body, set in the text or floating, show their page's values, as they
+  already did in headers and footers.
 
 ## [0.1.3] — 2026-12-07
 

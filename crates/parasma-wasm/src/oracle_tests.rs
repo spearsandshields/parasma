@@ -15839,6 +15839,30 @@ fn a_page_field_in_a_footer_text_box_shows_each_pages_number() {
     }
 }
 
+/// A text box in the body, set in a line or floating, shows its page's number
+/// in a PAGE field (§17.16.5), as one in a header or footer does. The body's
+/// field pass rewrote only the page's own lines and table cells, so a box on
+/// page 2 kept the number saved in the file.
+#[test]
+fn a_page_field_in_a_body_text_box_shows_its_pages_number() {
+    let page_field = concat!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+    );
+    let boxes = format!("{}{}", inline_vml_box(&p("", page_field)), story_box_drawing(true, NO_INSETS, &p("", page_field)));
+    let body = format!("{}{}", p("", &r("", "one")), p("<w:pageBreakBefore/>", &boxes));
+    let v = layout(band_docx("<w:p/>", "<w:p/>", &body, ""));
+    let pages = v.pages.borrow();
+    assert_eq!(pages.len(), 2, "fixture: the boxes are on page 2");
+    let lines: Vec<PagedLine> = pages[1].elements.iter().filter_map(|e| match e {
+        PageElement::Line(l) => Some(l.clone()),
+        PageElement::TableRow(_) => None,
+    }).collect();
+    assert_eq!(inline_box_texts(&lines), ["2"], "the box set in the line");
+    let floating: Vec<String> = pages[1].positioned_text_boxes.iter().map(box_label).collect();
+    assert_eq!(floating, ["2"], "the floating box");
+}
+
 /// A band's floats take their side of the text by `behindDoc` (§20.4.2.3),
 /// as the body's do: a header picture behind the text paints before the
 /// body's behind it and before any text, one in front of the text after all
