@@ -294,7 +294,7 @@ fn ext_text_out_w_body(refx: i32, refy: i32, s: &str) -> Vec<u8> {
 }
 
 /// A small canonical EMF: a pen, a MOVETO/LINETO polyline, and a text run.
-fn synth_emf() -> Vec<u8> {
+pub(crate) fn synth_emf() -> Vec<u8> {
     let mut w = EmfWriter::new();
     w.record(records::EMR_HEADER, &header_body((0, 0, 100, 50)));
     w.record(records::EMR_SETMAPMODE, &b_u32(1)); // MM_TEXT

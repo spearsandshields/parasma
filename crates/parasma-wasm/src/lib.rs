@@ -2257,18 +2257,6 @@ impl Viewer {
             }
             match doc.get_image_data(&rel_id) {
                 Ok(image_data) => {
-                    // Parse an inline EMF ONCE into the cached drawing program
-                    // (parse-once, not per repaint/zoom). Feature-off: this cfg
-                    // block vanishes and the arm is byte-identical to today.
-                    #[cfg(feature = "emf")]
-                    if image_data.content_type == "image/x-emf" {
-                        if let Some(mut pic) = emf::parse(&image_data.data) {
-                            pic.rel = rel_id.clone();
-                            self.emf_pics
-                                .borrow_mut()
-                                .insert(rel_id.clone(), std::rc::Rc::new(pic));
-                        }
-                    }
                     self.images.borrow_mut().insert(
                         rel_id,
                         ImageBytes {
@@ -2340,14 +2328,8 @@ impl Viewer {
                     if self.images.borrow().contains_key(&fallback_key) { break; }
 
                     if let Ok(data) = doc.package_mut().read_part(&image_path) {
-                        let ext = image_path.rsplit('.').next().unwrap_or("png");
-                        let mime = match ext {
-                            "jpg" | "jpeg" => "image/jpeg",
-                            "gif" => "image/gif",
-                            _ => "image/png",
-                        };
                         self.images.borrow_mut().insert(fallback_key, ImageBytes {
-                            mime: mime.to_string(),
+                            mime: crate::engine::images::mime_from_path(&image_path),
                             data,
                         });
                     }
@@ -2470,6 +2452,20 @@ impl Viewer {
             );
         }
         HYPERLINK_RELS.with(|h| *h.borrow_mut() = links);
+
+        // Decode every EMF picture once, now that the body's, the chart
+        // fallbacks' and the header and footer parts' are all loaded, into
+        // the drawing program the painter replays (not per repaint or zoom).
+        #[cfg(feature = "emf")]
+        {
+            let mut pics = self.emf_pics.borrow_mut();
+            for (key, img) in self.images.borrow().iter().filter(|(_, img)| img.mime == "image/x-emf") {
+                if let Some(mut pic) = emf::parse(&img.data) {
+                    pic.rel = key.clone();
+                    pics.insert(key.clone(), std::rc::Rc::new(pic));
+                }
+            }
+        }
 
         let image_keys: HashSet<String> = self.images.borrow().keys().cloned().collect();
         // Retain the image-rel SET independently of

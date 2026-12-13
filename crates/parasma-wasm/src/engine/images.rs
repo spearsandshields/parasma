@@ -14,11 +14,12 @@ use crate::engine::paint::Painter;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::emu_to_px;
 
-/// Derive an image mime type from a media part's file extension. Lives in
-/// engine/ (always compiled, format-agnostic) so both the `sml` and `pml`
-/// feature builds share ONE copy — the previous per-format duplicates existed
-/// only because `pml::mime_from_path` was feature-gated out of an sml-only
-/// build.
+/// Derive an image mime type from a media part's file extension, for every
+/// picture the engine reads from a part itself: sheets, slides, Word header
+/// and footer parts and chart fallbacks. Word body pictures take theirs from
+/// the parser's `get_image_data`, which applies the same table. Lives in
+/// engine/ (always compiled, format-agnostic) so every feature build shares
+/// one copy.
 pub(crate) fn mime_from_path(path: &str) -> String {
     let ext = path
         .rsplit('.')
@@ -31,7 +32,10 @@ pub(crate) fn mime_from_path(path: &str) -> String {
         "gif" => "image/gif",
         "bmp" => "image/bmp",
         "tif" | "tiff" => "image/tiff",
+        "webp" => "image/webp",
         "svg" => "image/svg+xml",
+        "emf" => "image/x-emf",
+        "wmf" => "image/x-wmf",
         _ => "application/octet-stream",
     }
     .to_string()

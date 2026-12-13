@@ -673,19 +673,8 @@ pub(crate) fn extract_hdr_ftr_rels<R: std::io::Read + std::io::Seek>(
 
             match doc.package_mut().read_part(&image_path) {
                 Ok(data) => {
-                    let ext = image_path.rsplit('.').next().unwrap_or("png");
-                    let mime = match ext {
-                        "jpg" | "jpeg" => "image/jpeg",
-                        "gif" => "image/gif",
-                        "bmp" => "image/bmp",
-                        "tiff" | "tif" => "image/tiff",
-                        "svg" => "image/svg+xml",
-                        "emf" => "image/x-emf",
-                        "wmf" => "image/x-wmf",
-                        _ => "image/png",
-                    };
                     images.insert(namespaced_id.clone(), ImageBytes {
-                        mime: mime.to_string(),
+                        mime: crate::engine::images::mime_from_path(&image_path),
                         data,
                     });
                 }

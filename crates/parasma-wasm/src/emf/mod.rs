@@ -18,7 +18,7 @@ pub(crate) mod render;
 pub(crate) mod transform;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

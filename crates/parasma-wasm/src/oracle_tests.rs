@@ -10459,7 +10459,7 @@ fn unzip_replace(docx: Vec<u8>, part: &str, from: &str, to: &str) -> Vec<u8> {
 }
 
 /// `docx` with one more part.
-fn unzip_add(docx: Vec<u8>, part: &str, content: &str) -> Vec<u8> {
+fn unzip_add(docx: Vec<u8>, part: &str, content: impl AsRef<[u8]>) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(docx)).expect("zip");
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
     for i in 0..archive.len() {
@@ -10468,7 +10468,7 @@ fn unzip_add(docx: Vec<u8>, part: &str, content: &str) -> Vec<u8> {
         std::io::Read::read_to_end(&mut entry, &mut bytes).expect("read");
         parts.push((entry.name().expect("name").into_owned(), bytes));
     }
-    parts.push((part.to_owned(), content.as_bytes().to_vec()));
+    parts.push((part.to_owned(), content.as_ref().to_vec()));
     let refs: Vec<(&str, Vec<u8>)> = parts.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
     build_docx(&refs)
 }
@@ -11188,6 +11188,24 @@ fn two_header_docx(title_pg: bool, first: bool, settings: Option<&str>) -> Vec<u
         docx = unzip_add(docx, "word/settings.xml", xml);
     }
     docx
+}
+
+/// An EMF picture in a header is drawn from its decoded metafile, as one in
+/// the body is. Header pictures were loaded but never decoded, so they drew
+/// as a placeholder.
+#[cfg(feature = "emf")]
+#[test]
+fn an_emf_picture_in_a_header_is_drawn() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let docx = unzip_replace(two_header_docx(false, false, None), "word/_rels/header1.xml.rels", "media/a.png", "media/a.emf");
+    let v = layout(unzip_add(docx, "word/media/a.emf", crate::emf::tests::synth_emf()));
+    let rec = RecordingPainter::new();
+    v.paint_wml_page(0, &rec, None).expect("paint");
+    let keys: Vec<String> = rec.cmds().iter().filter_map(|c| match c {
+        DrawCmd::DrawImage { key, .. } => Some(key.clone()),
+        _ => None,
+    }).collect();
+    assert!(keys.iter().any(|k| k.starts_with("emf-pic:")), "the header's EMF draws from its metafile: {keys:?}");
 }
 
 /// The picture ids in a page's header, at any depth.

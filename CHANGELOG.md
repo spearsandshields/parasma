@@ -14,6 +14,8 @@ are held stable regardless.
   page but the first, counts the pages of its own section. A later section's
   first page went without a first-page-only border, and drew one meant for
   every page but the first.
+- Documents: EMF pictures in headers and footers are drawn, as in the body.
+  They showed a placeholder.
 
 ## [0.1.3] — 2026-12-07
 
