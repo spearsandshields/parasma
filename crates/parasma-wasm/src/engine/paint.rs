@@ -752,7 +752,7 @@ impl Painter for CanvasPainter<'_> {
     }
 
     fn set_linear_gradient(&self, x0: f64, y0: f64, x1: f64, y1: f64, stops: &[(f64, String)]) -> Result<(), JsValue> {
-        // Verbatim from the old `pml::set_linear_gradient_fill_style` (minus the
+        // Verbatim from the old `set_linear_gradient_fill_style` (minus the
         // axis math, now resolved by the caller): createLinearGradient(endpoints)
         // + addColorStop loop (source order) + set fillStyle. Reflect for the same
         // web-sys-feature reason as the old helper.

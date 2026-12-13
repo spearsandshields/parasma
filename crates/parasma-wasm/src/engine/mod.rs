@@ -59,6 +59,11 @@ pub(crate) mod paint;
 /// never CALL the pattern path, so docx pixels stay byte-identical). The
 /// mappers await a second caller (WML `w:shd` patterns / SML pattern fills).
 pub(crate) mod pattern;
+/// A DrawingML shape's geometry, fill, outline and shadow, read from its typed
+/// shape properties and style, and the paint that draws them in its frame.
+///
+/// LAYERING-EXCEPTION(shape): only PowerPoint slides reach it so far; Word's text boxes and pictures move onto it next, which deletes this exception.
+pub(crate) mod shape;
 /// How a drawing turns on its frame (`a:xfrm`): pictures, shapes and their
 /// text, connectors, graphic frames and text boxes in all three formats.
 pub(crate) mod transform;

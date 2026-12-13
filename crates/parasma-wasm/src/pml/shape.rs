@@ -19,8 +19,9 @@ use std::collections::HashMap;
 use crate::engine::counter;
 use crate::engine::effect::OuterShadow;
 use crate::engine::fonts::{self, font_metrics, DEFAULT_FONT_FAMILY, FontCache};
-use crate::engine::geom::{preset_path, PathCmd, PictureShape};
+use crate::engine::geom::{PathCmd, PictureShape};
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
+use crate::engine::shape::{arrowhead_for, line_dash, outer_shadow, style_ln_color, ShapeOutline, ShapePaint, DEFAULT_OUTLINE_PX};
 use crate::engine::transform::{Mat, Transform, Xywh};
 use crate::engine::units::{emu_to_px, pt_to_px};
 
@@ -90,11 +91,6 @@ impl SlideTheme {
         self.scheme.get(slot).map(|h| format!("#{}", h.to_lowercase()))
     }
 }
-
-/// Default outline width in CSS px when a shape carries an `a:ln` with a colour
-/// but no explicit `@w` (§20.1.2.2.24 — the spec default is a hairline). EMU
-/// widths (`STLineWidth`) convert via `emu_to_px`; a 0-width line is dropped.
-pub(crate) const DEFAULT_OUTLINE_PX: f64 = 1.0;
 
 /// Default run colour when a run sets no `solidFill` (near-black, matches the
 /// SML cell-text tone). PowerPoint's true default comes from the theme/txStyles
@@ -262,38 +258,6 @@ pub(crate) struct PictureItem {
     pub style: Option<Box<PictureStyle>>,
 }
 
-/// A resolved shape fill. Mirrors [`SlideBg`]'s solid/gradient split
-/// but is shape-scoped: the painter spans the gradient across the SHAPE box,
-/// not the page. Sources, in precedence order (§20.1.8 / §19.3.1.49):
-/// explicit `spPr` fill (`solidFill` → `Solid`, `gradFill` → `Gradient`,
-/// `pattFill` → fg/bg 50/50-blend `Solid` — documented v1) → the style-matrix
-/// `fillRef` (idx ≥ 1 → solid of the ref's phClr-substitute colour — v1, no
-/// fmtScheme fill-style lookup). An explicit `noFill` yields no fill and does
-/// NOT fall back to the style.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ShapeFill {
-    /// `#rrggbb`.
-    Solid(String),
-    /// 2+-stop linear gradient: `(pos ∈ 0..=1, #rrggbb)` sorted by pos +
-    /// degrees clockwise from 3-o'clock (`a:lin@ang` / 60000; absent or a
-    /// path/radial gradient → 45° — same v1 approximation as [`SlideBg`]).
-    Gradient {
-        stops: Vec<(f64, String)>,
-        angle_deg: f64,
-    },
-    /// A repeating preset pattern (`a:pattFill`, §20.1.8.47): the preset name
-    /// (`ST_PresetPatternVal`) + resolved foreground/background `#rrggbb`. The
-    /// painter rasterises a small offscreen tile (via
-    /// [`crate::engine::pattern::pattern_tile`]) and `createPattern`s it; a
-    /// preset outside the tier-1 set falls back to the 50/50 fg/bg blend
-    /// (carried as `Solid`, so this variant is only ever a KNOWN pattern).
-    Pattern {
-        prst: String,
-        fg: String,
-        bg: String,
-    },
-}
-
 /// Vertical anchoring of a shape's text block within its box (`bodyPr@anchor`,
 /// §21.1.2.1.1). Absent → top (the DrawingML default); `ctr` → centred; `b` →
 /// bottom. `just`/`dist` collapse to top (no vertical justification).
@@ -335,8 +299,8 @@ pub(crate) const DEFAULT_B_INS_EMU: i64 = 45_720;
 
 /// One positioned shape on a slide. Carries the pixel box (resolved from the
 /// shape's own `a:xfrm`, else the inherited layout-placeholder box, else a
-/// `sldSz`-derived default) plus the laid-out text lines. Fill/outline are
-/// optional (painted behind the text when present).
+/// `sldSz`-derived default) plus the laid-out text lines. Its paint (fill,
+/// outline, geometry, shadow) is drawn behind the text.
 #[derive(Debug, Clone)]
 pub(crate) struct SlideShape {
     /// Box top-left x in CSS px.
@@ -347,30 +311,8 @@ pub(crate) struct SlideShape {
     pub w: f64,
     /// Box height in CSS px.
     pub h: f64,
-    /// Shape fill (solid or linear gradient), resolved from the explicit
-    /// `spPr` fill or the `<p:style>` fillRef.
-    pub fill: Option<ShapeFill>,
-    /// Outline (`#rrggbb`, width-px) stroked around the box when the shape
-    /// carries an `a:ln` with a solid line fill (§20.1.2.2.24). `None` = no
-    /// outline / a `noFill` line.
-    pub outline: Option<ShapeOutline>,
-    /// The shape's preset-geometry path (§20.1.9.18 `a:prstGeom` → tier-1
-    /// `preset_path`), in SHAPE-LOCAL px (the painter translates to `(x, y)`).
-    /// `None` = no `prstGeom` (placeholders without explicit geometry),
-    /// an unparseable custGeom, or an unknown preset — all paint the
-    /// rectangle fallback.
-    pub geometry: Option<Vec<PathCmd>>,
-    /// The 3-D per-face shaded interior regions (cube/can/bevel presets), in the
-    /// same shape-local px space as [`Self::geometry`]. `Some` only for those
-    /// presets; the painter, when this is present AND the base fill is solid,
-    /// fills each face with its shade-multiplied base colour (painter's order)
-    /// instead of the single flat geometry fill, then strokes the silhouette.
-    /// A gradient/none base fill falls back to the flat silhouette.
-    pub faces: Option<Vec<crate::engine::geom::ShadedFace>>,
-    /// The preset name when a `prstGeom` was present but NOT in the tier-1
-    /// builder (geometry stayed `None`): the measurable field-gap signal the
-    /// painter logs under debug-probe.
-    pub unknown_preset: Option<String>,
+    /// Its geometry, fill, outline and shadow, drawn upright in the frame.
+    pub paint: ShapePaint,
     /// Text paragraphs, each a list of styled runs. Empty for fill-only shapes.
     pub paragraphs: Vec<SlideParagraph>,
     /// Vertical anchoring of the text block within the box (`bodyPr@anchor`).
@@ -391,9 +333,6 @@ pub(crate) struct SlideShape {
     /// Where its text, drawn upright in the same frame, lands: with the
     /// shape, never mirrored ([`Transform::text`]).
     pub text_transform: Mat,
-    /// The shadow the shape casts (`a:effectLst/a:outerShdw`, §20.1.8.45),
-    /// `None` for a shape that casts none.
-    pub shadow: Option<OuterShadow>,
 }
 
 impl SlideShape {
@@ -401,23 +340,7 @@ impl SlideShape {
     pub(crate) fn frame(&self) -> Xywh {
         (self.x, self.y, self.w, self.h)
     }
-
-    /// The solid fill hex when the fill is [`ShapeFill::Solid`] (`None` for a
-    /// gradient/no fill) — the painter's fast path + the test pin surface.
-    pub(crate) fn solid_fill_hex(&self) -> Option<&str> {
-        match &self.fill {
-            Some(ShapeFill::Solid(h)) => Some(h.as_str()),
-            _ => None,
-        }
-    }
 }
-
-/// A shape outline: a colour + a stroke width in CSS px (§20.1.2.2.24) + an
-/// optional dash pattern (on/off array in MULTIPLES OF THE LINE WIDTH from
-/// `<a:ln>`'s `prstDash`/`custDash`, §20.1.10.48 / §20.1.8.21; `None` = solid,
-/// the painter scales each entry by `width_px` before `setLineDash`). This is
-/// the shared [`Edge`]; PML is the only format that populates `dash`.
-pub(crate) use crate::engine::border::Edge as ShapeOutline;
 
 /// One connection shape on a slide (§19.3.1.19 `p:cxnSp`): a positioned
 /// connector line with its outline (colour + width + dash), the shadow it
@@ -1150,7 +1073,7 @@ pub(crate) fn slide_picture_items(
 /// (`a:tile`) is drawn stretched. A picture's `a:custGeom` is not read, so a
 /// hand-drawn silhouette draws as the whole rectangle — the fork mis-parses
 /// one (a slide SHAPE's freeform path is rebuilt from the pre-repair bytes
-/// instead, see [`shape_geometry`]), and no corpus picture carried one.
+/// instead, see [`ShapePaint::of`]), and no corpus picture carried one.
 fn picture_style(pic: &ooxml_pml::types::Picture, theme: &SlideTheme) -> Option<Box<PictureStyle>> {
     use ooxml_dml::types::{CTRelativeRect, EGFillModeProperties, EGGeometry, EGLineFillProperties as LF};
     let rect = |r: Option<&CTRelativeRect>| {
@@ -1191,37 +1114,8 @@ fn picture_style(pic: &ooxml_pml::types::Picture, theme: &SlideTheme) -> Option<
         preset.as_deref(),
         prst.and_then(|pg| pg.av_lst.as_deref()).into_iter().flat_map(|l| &l.gd).map(|g| (g.name.as_str(), g.fmla.as_str())),
     );
-    let shadow = outer_shadow(&pic.shape_properties, theme, transform);
+    let shadow = outer_shadow(&pic.shape_properties, &|v| resolve_scheme_color(v, theme), transform);
     PictureStyle::of(crop, alpha_mod_fix, color, ln.and_then(|l| l.width).map(i64::from), transform, shape, shadow)
-}
-
-/// The shadow `sp_pr` casts (`a:effectLst/a:outerShdw`, §20.1.8.26,
-/// §20.1.8.45), turned with the object by `turn`, read by
-/// [`OuterShadow::of`]. `None` for properties with no effect list, an effect
-/// list with no outer shadow, or a shadow that draws nothing.
-///
-/// Deviations, declared: an `a:effectDag` (§20.1.8.25) is not read, so a
-/// shadow inside an effect graph draws nothing; neither is a shadow that comes
-/// only from the theme's effect matrix (`a:effectRef`, §20.1.4.2.8), which
-/// PowerPoint's shape styles reference.
-fn outer_shadow(
-    sp_pr: &ooxml_dml::types::CTShapeProperties,
-    theme: &SlideTheme,
-    turn: Transform,
-) -> Option<OuterShadow> {
-    use ooxml_dml::types::EGEffectProperties;
-    let Some(EGEffectProperties::EffectLst(list)) = sp_pr.effect_properties.as_deref() else {
-        return None;
-    };
-    let shdw = list.outer_shdw.as_deref()?;
-    OuterShadow::of(
-        color_choice_css(shdw.color_choice.as_deref(), theme),
-        shdw.blur_rad,
-        shdw.dist,
-        shdw.dir.map(i64::from),
-        shdw.rot_with_shape,
-        turn,
-    )
 }
 
 /// The transform of a parsed `a:xfrm` (§20.1.7.6): its rotation and flips,
@@ -1353,27 +1247,30 @@ pub(crate) fn build_slide_page(
 
         let paragraphs =
             build_paragraphs(sp, ph_type_ref, ph_idx, layout, master_txs, theme, font_cache);
-        let fill = shape_fill(sp, theme);
-        let outline = shape_outline(sp, theme);
-        // The shadow turns with the shape's own `a:xfrm`; a group's turn of it
-        // is not read (see `outer_shadow`).
-        let shadow = outer_shadow(&sp.shape_properties, theme, xfrm_transform(sp.shape_properties.transform.as_deref()));
         let (w_px, h_px) = (emu_to_px(bx.ext_cx), emu_to_px(bx.ext_cy));
         // A raw-scanned `<a:custGeom>` for THIS spTree-ordered shape (RULE 3
         // stripped it to a rect in the parsed `sp`, so the real path lives only
         // in the original bytes). Keyed by `sp_idx` = the `Slide::shapes()` index.
         let custgeom_xml = custgeom_paths.get(sp_idx).and_then(|o| o.as_deref());
-        let (geometry, unknown_preset) = shape_geometry(sp, w_px, h_px, custgeom_xml);
-        let faces = shape_faces(sp, w_px, h_px, custgeom_xml);
+        // The shadow turns with the shape's own `a:xfrm`; a group's turn of it
+        // is not read (see `OuterShadow::of`).
+        let paint = ShapePaint::of(
+            &sp.shape_properties,
+            sp.style.as_deref(),
+            (w_px, h_px),
+            custgeom_xml,
+            xfrm_transform(sp.shape_properties.transform.as_deref()),
+            &|v| resolve_scheme_color(v, theme),
+        );
         // Skip shapes contributing nothing: no text, no fill, no outline, AND
         // neither a geometry nor a `<p:style>` ref (a style-matrix shape always
         // renders, and a geometry-only shape is kept so a later fill source
         // can't silently vanish it). A shadow alone draws nothing: it is cast
         // by the fill or the outline.
         if paragraphs.is_empty()
-            && fill.is_none()
-            && outline.is_none()
-            && geometry.is_none()
+            && paint.fill.is_none()
+            && paint.outline.is_none()
+            && paint.geometry.is_none()
             && sp.style.is_none()
         {
             continue;
@@ -1386,18 +1283,13 @@ pub(crate) fn build_slide_page(
             y: emu_to_px(bx.off_y),
             w: w_px,
             h: h_px,
-            fill,
-            outline,
-            geometry,
-            faces,
-            unknown_preset,
+            paint,
             paragraphs,
             anchor: text_anchor(sp),
             wrap: text_wrap(sp),
             insets: text_insets(sp),
             transform,
             text_transform,
-            shadow,
         });
     }
 
@@ -1467,7 +1359,7 @@ fn build_slide_connector(
         }
     }
     let explicit = ln.and_then(|l| solid_line_fill_hex(l.line_fill_properties.as_deref(), theme));
-    let color = explicit.or_else(|| connector_style_ln_color(c, theme))?;
+    let color = explicit.or_else(|| style_ln_color(c.style.as_deref(), &|v| resolve_scheme_color(v, theme)))?;
     let width_px = ln
         .and_then(|l| l.width)
         .map(|w| emu_to_px(w as i64))
@@ -1497,56 +1389,8 @@ fn build_slide_connector(
         outline,
         head_arrow,
         tail_arrow,
-        shadow: outer_shadow(spr, theme, Transform { rot, ..Transform::default() }),
+        shadow: outer_shadow(spr, &|v| resolve_scheme_color(v, theme), Transform { rot, ..Transform::default() }),
     })
-}
-
-/// The style-matrix line colour for a CONNECTOR (the `Connector`-typed twin of
-/// [`style_ln_color`] — `Connector.style` is the same `ShapeStyle`, but it is a
-/// distinct type so the shape helper can't take it). idx 0 → no style colour.
-fn connector_style_ln_color(
-    c: &ooxml_pml::types::Connector,
-    theme: &SlideTheme,
-) -> Option<String> {
-    let style = c.style.as_deref()?;
-    if style.ln_ref.idx == 0 {
-        return None;
-    }
-    color_choice_css(style.ln_ref.color_choice.as_deref(), theme)
-}
-
-/// Build the filled arrowhead triangle for one line end (`a:headEnd`/`a:tailEnd`)
-/// at `(tip, dir)` (the connector endpoint + its outward unit direction).
-/// `type="none"` (or absent type) → `None`. All other types
-/// (triangle/arrow/stealth/diamond/oval) render as a filled triangle (v1, see
-/// [`crate::engine::geom::arrowhead_path`]). The triangle is sized from the pen
-/// width × the sm/med/lg `@w`/`@len` multipliers (PowerPoint's defaults are ~3–5
-/// pen widths for a med head).
-fn arrowhead_for(
-    e: &ooxml_dml::types::CTLineEndProperties,
-    endpoint: ((f64, f64), (f64, f64)),
-    width_px: f64,
-) -> Option<Vec<PathCmd>> {
-    use ooxml_dml::types::{STLineEndLength as L, STLineEndType as T, STLineEndWidth as W};
-    match e.r#type {
-        None | Some(T::None) => return None,
-        _ => {}
-    }
-    // sm/med/lg → small multipliers on the pen width (med is the spec default).
-    let wmul = match e.width {
-        Some(W::Sm) => 3.0,
-        Some(W::Lg) => 6.0,
-        _ => 4.5,
-    };
-    let lmul = match e.len {
-        Some(L::Sm) => 3.0,
-        Some(L::Lg) => 6.0,
-        _ => 4.5,
-    };
-    // Floor the pen width so a hairline still yields a visible head.
-    let pen = width_px.max(1.0);
-    let (tip, dir) = endpoint;
-    Some(crate::engine::geom::arrowhead_path(tip, dir, pen * lmul, pen * wmul))
 }
 
 /// Build the styled paragraph list for a shape's text body. Each `a:p` becomes
@@ -1958,14 +1802,6 @@ fn run_color(r: &ooxml_dml::types::TextRun, theme: &SlideTheme) -> Option<String
     solid_fill_hex(rpr.fill_properties.as_deref(), theme)
 }
 
-// Shape fill resolution (`shape_fill`, below): the explicit `spPr` fill wins
-// (`solidFill` → solid, `gradFill` → gradient, `pattFill` → tile or blend —
-// documented v1; `noFill` → none, NO style fallback per §20.1.8 explicit-
-// beats-inherited); a shape with NO explicit fill falls back to its
-// `<p:style>` fillRef (§19.3.1.49 → §20.1.4.2.10): idx ≥ 1 → a solid of the
-// ref's colour child (the phClr substitute, transforms applied) — the v1
-// approximation of the theme fmtScheme fill-style lookup. blip (picture) and
-// group fills stay unrendered.
 /// A shape's vertical text anchor (`txBody/bodyPr@anchor`, §21.1.2.1.1).
 /// Mirrors the table cell's [`super::table::cell_anchor`]; absent/`t`/`just`/
 /// `dist` → top, `ctr` → centre, `b` → bottom.
@@ -2013,306 +1849,6 @@ fn text_insets(sp: &Shape) -> TextInsets {
     }
 }
 
-fn shape_fill(sp: &Shape, theme: &SlideTheme) -> Option<ShapeFill> {
-    use ooxml_dml::types::EGFillProperties as F;
-    match sp.shape_properties.fill_properties.as_deref() {
-        Some(F::NoFill(_)) => None,
-        Some(F::SolidFill(sf)) => color_choice_css(sf.color_choice.as_deref(), theme).map(ShapeFill::Solid),
-        Some(F::GradFill(gf)) => gradient_shape_fill(gf, theme),
-        Some(F::PattFill(pf)) => pattern_shape_fill(pf, theme),
-        Some(F::BlipFill(_)) | Some(F::GrpFill(_)) => None,
-        None => style_fill_ref(sp, theme),
-    }
-}
-
-/// The style-matrix fill: `<p:style>/<a:fillRef>`. `idx="0"` means "no
-/// fill from the style"; any other idx (fill or bg-fill matrix column) paints
-/// a solid of the ref's colour child — v1, no fmtScheme gradient lookup.
-fn style_fill_ref(sp: &Shape, theme: &SlideTheme) -> Option<ShapeFill> {
-    let style = sp.style.as_deref()?;
-    if style.fill_ref.idx == 0 {
-        return None;
-    }
-    color_choice_css(style.fill_ref.color_choice.as_deref(), theme).map(ShapeFill::Solid)
-}
-
-/// An explicit `spPr/gradFill` (§20.1.8.33) on a SHAPE: every `gsLst/gs`
-/// stop (`@pos` is a DML positive-fixed-percentage — thousandths or `%`) with
-/// a resolvable colour, sorted by pos; the `a:lin@ang` angle (60000ths of a
-/// degree clockwise from 3-o'clock), 45° when absent or a path/radial
-/// gradient. One stop degrades to a solid; zero resolvable stops → `None`.
-fn gradient_shape_fill(
-    gf: &ooxml_dml::types::GradientFill,
-    theme: &SlideTheme,
-) -> Option<ShapeFill> {
-    use crate::engine::color::parse_dml_pct;
-    use ooxml_dml::types::EGShadeProperties;
-    let mut stops: Vec<(f64, String)> = gf
-        .gs_lst
-        .as_ref()?
-        .gs
-        .iter()
-        .filter_map(|g| {
-            let pos = parse_dml_pct(&g.pos)?.clamp(0.0, 1.0);
-            Some((pos, color_choice_css(g.color_choice.as_deref(), theme)?))
-        })
-        .collect();
-    stops.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    match stops.len() {
-        0 => None,
-        1 => Some(ShapeFill::Solid(stops.remove(0).1)),
-        _ => {
-            let angle_deg = match gf.shade_properties.as_deref() {
-                Some(EGShadeProperties::Lin(l)) => {
-                    l.ang.map(|a| f64::from(a) / 60_000.0).unwrap_or(45.0)
-                }
-                _ => 45.0,
-            };
-            Some(ShapeFill::Gradient { stops, angle_deg })
-        }
-    }
-}
-
-/// An explicit `spPr/pattFill` (§20.1.8.47) on a SHAPE: a tier-1 preset
-/// (`@prst`) with BOTH colours resolves to a real repeating [`ShapeFill::Pattern`]
-/// the painter rasterises; otherwise (an unmapped preset, or a single colour)
-/// it degrades to the 50/50 fg/bg blend `Solid` — the documented
-/// stand-in. One colour missing → the default (`bgClr` → white, `fgClr` →
-/// black) per §20.1.8.47 so the pattern still reads.
-fn pattern_shape_fill(
-    pf: &ooxml_dml::types::PatternFill,
-    theme: &SlideTheme,
-) -> Option<ShapeFill> {
-    // Opaque hex: the pattern's colours are blended and rasterised as RGB.
-    // Declared: pattern colours ignore alpha.
-    let resolve = |c: Option<&ooxml_dml::types::CTColor>| {
-        c.and_then(|c| color_choice_to_hex(c.color_choice.as_deref(), theme))
-            .map(|(hex, _alpha)| hex)
-    };
-    let fg = resolve(pf.fg_clr.as_deref());
-    let bg = resolve(pf.bg_clr.as_deref());
-    // Both colours absent → no fill at all (nothing to blend or tile).
-    if fg.is_none() && bg.is_none() {
-        return None;
-    }
-    let fg = fg.unwrap_or_else(|| "#000000".to_string());
-    let bg = bg.unwrap_or_else(|| "#ffffff".to_string());
-    // A tier-1 preset → a real tile; an unmapped one → the blend fallback.
-    if let Some(prst) = pf.preset.as_ref() {
-        let name = prst.to_string();
-        if crate::engine::pattern::pattern_tile(&name).is_some() {
-            return Some(ShapeFill::Pattern { prst: name, fg, bg });
-        }
-        #[cfg(feature = "debug-probe")]
-        crate::console_log(&format!(
-            "pml pattFill: unmapped preset '{name}' → 50/50 blend fallback"
-        ));
-    }
-    Some(ShapeFill::Solid(blend_hex_50(&fg, &bg)))
-}
-
-/// 50/50 per-channel blend of two `#rrggbb` colours (the pattFill v1 tone).
-fn blend_hex_50(a: &str, b: &str) -> String {
-    let parse = |h: &str| {
-        let h = h.trim_start_matches('#');
-        // ASCII-hex gate before the byte slices: `len()` counts BYTES, so a
-        // 6-byte multi-byte value (`"aé字"`, 6 bytes / 3 chars) reaching here
-        // from a document-controlled `<a:srgbClr val=…>` would slice
-        // mid-codepoint and panic. `ST_HexColorRGB` is six ASCII hex digits
-        // (§20.1.10.19), so this rejects nothing a real document can carry.
-        if h.len() != 6 || !h.as_bytes().iter().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        let r = u8::from_str_radix(&h[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&h[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&h[4..6], 16).ok()?;
-        Some((u16::from(r), u16::from(g), u16::from(b)))
-    };
-    match (parse(a), parse(b)) {
-        (Some((r1, g1, b1)), Some((r2, g2, b2))) => format!(
-            "#{:02x}{:02x}{:02x}",
-            (r1 + r2) / 2,
-            (g1 + g2) / 2,
-            (b1 + b2) / 2
-        ),
-        _ => a.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod blend_hex_tests {
-    use super::blend_hex_50;
-
-    #[test]
-    fn blends_valid_hex() {
-        assert_eq!(blend_hex_50("#000000", "#FFFFFF"), "#7f7f7f");
-    }
-
-    /// A document-controlled `<a:srgbClr val="aé字"/>` is 6 BYTES but 3
-    /// CHARS; a byte-length-only gate slices mid-codepoint and panics.
-    #[test]
-    fn multibyte_six_byte_hex_does_not_panic() {
-        assert_eq!(blend_hex_50("aé字", "#FFFFFF"), "aé字");
-        assert_eq!(blend_hex_50("#FFFFFF", "aé字"), "#FFFFFF");
-    }
-}
-
-/// A shape's outline (`spPr/ln`, §20.1.2.2.24) as a colour + stroke width. An
-/// explicit solid line fill wins; a line with NO fill child (or no `a:ln` at
-/// all) falls back to the `<p:style>` lnRef colour (the ref's colour
-/// child stands in for the theme lnStyleLst entry, so heavily-shaded theme
-/// lines read slightly lighter, v1). An explicit `noFill` line kills the
-/// outline and does NOT consult the style. The width is `ln@w` (EMU,
-/// `STLineWidth`) → px, floored to a 1px hairline; absent → the spec hairline
-/// default. Reading `ln` requires the `dml-lines` feature the `pml` feature
-/// arms.
-fn shape_outline(sp: &Shape, theme: &SlideTheme) -> Option<ShapeOutline> {
-    use ooxml_dml::types::EGLineFillProperties as LF;
-    let ln = sp.shape_properties.line.as_deref();
-    if let Some(l) = ln {
-        if matches!(l.line_fill_properties.as_deref(), Some(LF::NoFill(_))) {
-            return None;
-        }
-    }
-    let explicit = ln.and_then(|l| solid_line_fill_hex(l.line_fill_properties.as_deref(), theme));
-    let color = explicit.or_else(|| style_ln_color(sp, theme))?;
-    // `ln@w` is an EMU line width; convert to px. A 0 or absent width falls back
-    // to a 1px hairline so a present outline always renders visibly.
-    let width_px = ln
-        .and_then(|l| l.width)
-        .map(|w| emu_to_px(w as i64))
-        .filter(|w| *w > 0.0)
-        .unwrap_or(DEFAULT_OUTLINE_PX)
-        .max(DEFAULT_OUTLINE_PX);
-    let dash = ln.and_then(|l| line_dash(l.line_dash_properties.as_deref()));
-    Some(ShapeOutline { color, width_px, dash, ..Default::default() })
-}
-
-/// The line's dash pattern: `<a:ln>/<a:prstDash val="…">` → a canonical
-/// on/off array (line-width multiples) via [`crate::engine::pattern::preset_dash`],
-/// or `<a:custDash>` → the `<a:ds d sp>` list mapped through
-/// [`crate::engine::pattern::cust_dash`]. Absent / `solid` / an unmapped preset
-/// → `None` (a solid stroke).
-pub(super) fn line_dash(
-    dash: Option<&ooxml_dml::types::EGLineDashProperties>,
-) -> Option<Vec<f64>> {
-    use ooxml_dml::types::EGLineDashProperties as D;
-    match dash? {
-        D::PrstDash(p) => crate::engine::pattern::preset_dash(&p.value.as_ref()?.to_string()),
-        D::CustDash(c) => {
-            let stops: Vec<(f64, f64)> = c
-                .ds
-                .iter()
-                .filter_map(|s| {
-                    Some((
-                        crate::engine::color::parse_dml_pct(&s.d)?,
-                        crate::engine::color::parse_dml_pct(&s.sp)?,
-                    ))
-                })
-                .collect();
-            crate::engine::pattern::cust_dash(&stops)
-        }
-    }
-}
-
-/// The style-matrix line colour: `<p:style>/<a:lnRef>`, idx ≥ 1 → the
-/// ref's colour child with its transforms (the `<a:shade>` PowerPoint writes
-/// on lnRef children lands here, so the v1 line tone tracks the deck's).
-fn style_ln_color(sp: &Shape, theme: &SlideTheme) -> Option<String> {
-    let style = sp.style.as_deref()?;
-    if style.ln_ref.idx == 0 {
-        return None;
-    }
-    color_choice_css(style.ln_ref.color_choice.as_deref(), theme)
-}
-
-/// Resolve a shape's preset geometry: read the fork-parsed
-/// `spPr/prstGeom` (`CTShapeProperties.geometry` — the fork parses
-/// `prstGeom@prst` into the full `STShapeType` enum + `avLst` unconditionally,
-/// fork generated.rs:12674/:12892; there is NO ext-trait accessor for it, so we
-/// read the pub field directly, the same pattern as `fill_properties` above)
-/// and build the tier-1 path in shape-local px.
-///
-/// Returns `(geometry, unknown_preset)`:
-///  - `(Some(path), None)` — tier-1 preset or raw custGeom, path built;
-///  - `(None, Some(name))` — a preset NOT in tier 1, or `"custGeom"` for an
-///    unparseable freeform (the debug-probe field-gap signal); rectangle;
-///  - `(None, None)` — no `prstGeom` and no raw custGeom at all.
-///
-/// Adjust values: only `gd@fmla="val N"` guides are honoured (covers
-/// PowerPoint's own output); guide FORMULA chains fall back to the preset's
-/// spec default inside `preset_path` — never an error.
-fn shape_geometry(
-    sp: &Shape,
-    w_px: f64,
-    h_px: f64,
-    custgeom_xml: Option<&str>,
-) -> (Option<Vec<PathCmd>>, Option<String>) {
-    use ooxml_dml::types::EGGeometry;
-    // A raw-scanned `<a:custGeom>` (from the ORIGINAL pre-repair bytes) wins
-    // over the parsed `prstGeom` — which RULE 3 forced to a "rect" placeholder
-    // because the fork mis-parses `<a:moveTo>`/`<a:pt>`. Parse the real freeform
-    // path here so the SAME preset painter fills+strokes it. An unparseable / over-
-    // complex custGeom falls through to the placeholder rect + a debug-probe
-    // signal (`unknown_preset = "custGeom"`).
-    if let Some(xml) = custgeom_xml {
-        match crate::engine::geom::custom_path(xml, w_px, h_px) {
-            Some(path) => return (Some(path), None),
-            None => return (None, Some("custGeom".to_string())),
-        }
-    }
-    let Some(EGGeometry::PrstGeom(pg)) = sp.shape_properties.geometry.as_deref() else {
-        return (None, None);
-    };
-    let preset = pg.preset.to_string();
-    let adj: Vec<(String, f64)> = pg
-        .av_lst
-        .as_ref()
-        .map(|l| {
-            l.gd
-                .iter()
-                .filter_map(|g| crate::engine::geom::adjust_value(&g.fmla).map(|v| (g.name.clone(), v)))
-                .collect()
-        })
-        .unwrap_or_default();
-    match preset_path(&preset, w_px, h_px, &adj) {
-        Some(path) => (Some(path), None),
-        None => (None, Some(preset)),
-    }
-}
-
-/// The 3-D per-face shaded regions for a shape whose `prstGeom` is a
-/// cube/can/bevel (else `None`). Reads the SAME preset name + `avLst` guides as
-/// [`shape_geometry`]; a custGeom shape never has preset faces (its silhouette
-/// is freeform). The painter shades each face against the shape's solid base
-/// fill — see [`SlideShape::faces`].
-fn shape_faces(
-    sp: &Shape,
-    w_px: f64,
-    h_px: f64,
-    custgeom_xml: Option<&str>,
-) -> Option<Vec<crate::engine::geom::ShadedFace>> {
-    use ooxml_dml::types::EGGeometry;
-    if custgeom_xml.is_some() {
-        return None;
-    }
-    let EGGeometry::PrstGeom(pg) = sp.shape_properties.geometry.as_deref()? else {
-        return None;
-    };
-    let preset = pg.preset.to_string();
-    let adj: Vec<(String, f64)> = pg
-        .av_lst
-        .as_ref()
-        .map(|l| {
-            l.gd
-                .iter()
-                .filter_map(|g| crate::engine::geom::adjust_value(&g.fmla).map(|v| (g.name.clone(), v)))
-                .collect()
-        })
-        .unwrap_or_default();
-    crate::engine::geom::preset_faces(&preset, w_px, h_px, &adj)
-}
-
 /// The CSS colour of an `EGFillProperties` that is a `solidFill` (see
 /// [`color_choice_css`]); gradient and pattern fills return `None`.
 pub(crate) fn solid_fill_hex(
@@ -2326,37 +1862,26 @@ pub(crate) fn solid_fill_hex(
     color_choice_css(sf.color_choice.as_deref(), theme)
 }
 
-/// The CSS colour of an `EGLineFillProperties` that is a `solidFill` (the
-/// line-fill twin of [`solid_fill_hex`]).
+/// The CSS colour of an `EGLineFillProperties` that is a `solidFill` through
+/// the slide theme (the line-fill twin of [`solid_fill_hex`]; see
+/// [`crate::engine::shape::solid_line_fill_css`]).
 pub(crate) fn solid_line_fill_hex(
     fill: Option<&ooxml_dml::types::EGLineFillProperties>,
     theme: &SlideTheme,
 ) -> Option<String> {
-    use ooxml_dml::types::EGLineFillProperties;
-    let EGLineFillProperties::SolidFill(sf) = fill? else {
-        return None;
-    };
-    color_choice_css(sf.color_choice.as_deref(), theme)
+    crate::engine::shape::solid_line_fill_css(fill, &|v| resolve_scheme_color(v, theme))
 }
 
-/// Resolve any `EGColorChoice` to `#rrggbb` + alpha (0.0–1.0), a `schemeClr`
-/// through the slide theme (clrMap for `bg/tx`, the scheme slot otherwise);
-/// see [`crate::engine::color::resolve_color_choice`]. `phClr` has no colour
-/// of its own here (style-matrix fills are out of scope).
-/// [`color_choice_to_hex`] as a CSS colour: `#rrggbb`, or `rgba()` when the
-/// colour is translucent (`alpha`, `alphaMod`, `alphaOff`).
+/// Resolve any `EGColorChoice` as CSS (`#rrggbb`, or `rgba()` when the colour
+/// is translucent), a `schemeClr` through the slide theme (clrMap for
+/// `bg/tx`, the scheme slot otherwise); see
+/// [`crate::engine::shape::color_css`]. `phClr` has no colour of its own
+/// here (style-matrix fills are out of scope).
 pub(crate) fn color_choice_css(
     choice: Option<&ooxml_dml::types::EGColorChoice>,
     theme: &SlideTheme,
 ) -> Option<String> {
-    color_choice_to_hex(choice, theme).map(|(hex, alpha)| crate::engine::color::css_color(&hex, alpha))
-}
-
-pub(crate) fn color_choice_to_hex(
-    choice: Option<&ooxml_dml::types::EGColorChoice>,
-    theme: &SlideTheme,
-) -> Option<(String, f64)> {
-    crate::engine::color::resolve_color_choice(choice?, |v| resolve_scheme_color(v, theme))
+    crate::engine::shape::color_css(choice, &|v| resolve_scheme_color(v, theme))
 }
 
 /// Resolve a `<a:schemeClr@val>` to a base `#rrggbb` against the slide theme.

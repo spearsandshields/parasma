@@ -56,17 +56,13 @@ use crate::engine::fonts::{FaceCache, FontCache};
 use crate::engine::geom::trace_path;
 use crate::engine::opc;
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
+use crate::engine::shape::{apply_line_dash, set_linear_gradient_fill_style, AT_SHAPE};
 use crate::engine::units::emu_to_px;
 
 use ooxml_dml::ext::TextParagraphExt;
 use ooxml_pml::ext::{GroupShapeExt, ShapeExt};
 
 use shape::{LayoutGeom, SlidePage, SlideRun};
-
-/// Where [`trace_path`] lands a shape-local path for every slide painter
-/// below: at the origin, because each has already translated the context to
-/// its shape's (or connector's) top-left corner.
-const AT_SHAPE: (f64, f64) = (0.0, 0.0);
 
 /// Search-highlight descriptor for the PML slide painter (full-text search)
 /// — the PML twin of `sml::render::SearchHighlight`. Paints a
@@ -720,125 +716,8 @@ impl PmlRenderer {
             }
             // The geometry, its fill and its outline turn with the shape
             // (`a:xfrm`, §20.1.7.6): drawn upright under the shape's turn.
-            //
-            // Deviation, declared: a gradient or pattern fill turns with the
-            // shape whatever its `rotWithShape` (§20.1.8.33, §20.1.8.47).
-            //
-            // The shadow (§20.1.8.45) is cast ONCE, by the draw that paints
-            // what the shape IS: its fill, or its outline when it has no
-            // fill, or one pass of its silhouette when 3-D faces tile it.
-            // Declared: where §20.1.8.26 shadows the shape composited, a
-            // filled AND outlined shape's shadow is the outline's outer half
-            // too narrow, because a second shadow would darken the first
-            // where they meet and land inside the shape; and a shape that is
-            // only text casts none.
-            let shadow = sh.shadow.as_ref();
             sh.transform.paint(p, || {
-                if let Some(cmds) = &sh.geometry {
-                    // The preset-geometry path painter — ONE path, filled AND
-                    // stroked (§20.1.9.18). Commands are shape-local px; save/
-                    // translate puts them at the box. Holes (donut/frame) carry
-                    // reversed-winding inner contours, so the default nonzero fill
-                    // leaves them empty.
-                    p.save();
-                    let _ = p.translate(sh.x, sh.y);
-                    // A 3-D preset (cube/can/bevel) with a SOLID base fill paints
-                    // its per-face shaded regions (painter's order) instead of the
-                    // single flat geometry fill — each face's base colour scaled by
-                    // its shade multiplier. A gradient/none base fill has no single
-                    // colour to shade, so we fall through to the flat silhouette fill.
-                    // Declared: a translucent base (an `rgba()` fill) is not shaded;
-                    // every face draws the base colour.
-                    let painted_faces = match (&sh.faces, sh.solid_fill_hex()) {
-                        (Some(faces), Some(base)) if !faces.is_empty() => {
-                            // The faces tile the silhouette opaquely and hide
-                            // it, so one silhouette fill in the base colour
-                            // casts the shadow for all of them; a shadow per
-                            // face would darken every shared edge.
-                            if let Some(s) = shadow {
-                                let _ = effect::cast(p, Some(s), || {
-                                    p.begin_path();
-                                    trace_path(p, cmds, AT_SHAPE);
-                                    p.set_fill_style_str(base);
-                                    p.fill();
-                                    Ok(())
-                                });
-                            }
-                            for face in faces {
-                                p.begin_path();
-                                trace_path(p, &face.path, AT_SHAPE);
-                                let hex = crate::engine::color::shade_hex(base, face.shade);
-                                p.set_fill_style_str(&hex);
-                                p.fill();
-                            }
-                            true
-                        }
-                        _ => false,
-                    };
-                    p.begin_path();
-                    trace_path(p, cmds, AT_SHAPE);
-                    // Solid → fillStyle string; gradient → a canvas linear
-                    // gradient spanning the SHAPE box (shape-local space after the
-                    // translate). Gradient-surface miss → first stop as a solid.
-                    let filled = !painted_faces && set_shape_fill_style(p, &sh.fill, 0.0, 0.0, sh.w, sh.h);
-                    if filled {
-                        let _ = effect::cast(p, shadow, || {
-                            p.fill();
-                            Ok(())
-                        });
-                    }
-                    if let Some(out) = &sh.outline {
-                        p.set_stroke_style_str(&out.color);
-                        p.set_line_width(out.width_px);
-                        // Dashed stroke — scale the canonical line-width-multiple
-                        // array by the pen width, then clear it after so the next
-                        // shape strokes solid.
-                        apply_line_dash(p, out.dash.as_deref(), out.width_px);
-                        let _ = effect::cast(p, shadow.filter(|_| !filled && !painted_faces), || {
-                            p.stroke();
-                            Ok(())
-                        });
-                        p.clear_line_dash();
-                    }
-                    p.restore();
-                } else {
-                    // Fallback: no prstGeom / unparseable custGeom / unknown
-                    // preset → the honest rectangle.
-                    #[cfg(feature = "debug-probe")]
-                    if let Some(name) = &sh.unknown_preset {
-                        crate::console_log(&format!(
-                            "pml geom: unknown preset '{name}' → rect fallback"
-                        ));
-                    }
-                    // Shape fill behind the text (solid or box-spanning
-                    // linear gradient).
-                    let filled = set_shape_fill_style(p, &sh.fill, sh.x, sh.y, sh.w, sh.h);
-                    if filled {
-                        let _ = effect::cast(p, shadow, || {
-                            p.fill_rect(sh.x, sh.y, sh.w, sh.h);
-                            Ok(())
-                        });
-                    }
-                    // Solid outline stroked on the box edge (§20.1.2.2.24). Inset by
-                    // half the stroke so the line sits on the box rather than
-                    // straddling it.
-                    if let Some(out) = &sh.outline {
-                        p.set_stroke_style_str(&out.color);
-                        p.set_line_width(out.width_px);
-                        apply_line_dash(p, out.dash.as_deref(), out.width_px);
-                        let half = out.width_px / 2.0;
-                        let _ = effect::cast(p, shadow.filter(|_| !filled), || {
-                            p.stroke_rect(
-                                sh.x + half,
-                                sh.y + half,
-                                sh.w - out.width_px,
-                                sh.h - out.width_px,
-                            );
-                            Ok(())
-                        });
-                        p.clear_line_dash();
-                    }
-                }
+                sh.paint.paint(p, sh.frame());
                 Ok(())
             })?;
 
@@ -2667,123 +2546,6 @@ fn paint_bg_radial(
         p.fill_rect(bx, by, bw, bh);
     }
     Ok(())
-}
-
-/// Set the `fillStyle` for a shape fill: a solid sets the colour string; a
-/// gradient builds a linear gradient spanning the `(x, y, w, h)` box (falling
-/// back to the first stop as a solid on a surface miss); a pattern rasterises a
-/// tile (falling back to the 50/50 fg/bg blend). Returns `false` when there is
-/// no fill to paint.
-fn set_shape_fill_style(
-    p: &dyn Painter,
-    fill: &Option<shape::ShapeFill>,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-) -> bool {
-    match fill {
-        Some(shape::ShapeFill::Solid(hex)) => {
-            p.set_fill_style_str(hex);
-            true
-        }
-        Some(shape::ShapeFill::Gradient { stops, angle_deg }) => {
-            if set_linear_gradient_fill_style(p, x, y, w, h, stops, *angle_deg).is_err() {
-                let hex = stops.first().map(|(_, h)| h.as_str()).unwrap_or("#ffffff");
-                p.set_fill_style_str(hex);
-            }
-            true
-        }
-        Some(shape::ShapeFill::Pattern { prst, fg, bg }) => {
-            // TWO distinct misses, both degrading to the 50/50 fg/bg blend:
-            //   1. UNMAPPED preset — decided HERE (before any `set_pattern_fill`),
-            //      so both backends emit a plain solid fill (byte-identical). The
-            //      recorder records no pattern opcode.
-            //   2. MAPPED preset but the pattern surface misses (`createPattern`
-            //      null) — the canvas backend Errs and the `unwrap_or_else` blends
-            //      (today's flow). The recorder ALWAYS records the pattern opcode
-            //      for a mapped preset; replay applies the SAME blend on a miss.
-            match crate::engine::pattern::pattern_tile(prst) {
-                None => p.set_fill_style_str(&blend_hex_50_str(fg, bg)),
-                Some(tile) => {
-                    let key = format!("{prst}|{fg}|{bg}");
-                    p.set_pattern_fill(&key, &tile, fg, bg)
-                        .unwrap_or_else(|_| p.set_fill_style_str(&blend_hex_50_str(fg, bg)));
-                }
-            }
-            true
-        }
-        None => false,
-    }
-}
-
-/// Scale a dash array (line-width multiples) by the pen width and set it via
-/// `p.set_line_dash` (the canvas backend forwards to `setLineDash`; the recorder
-/// emits the opcode). A `None`/empty array clears the dash (the canonical
-/// empty-dash op, matching `clear_line_dash`). Floors each segment at a
-/// sub-pixel minimum so a hairline dash still renders.
-fn apply_line_dash(p: &dyn Painter, dash: Option<&[f64]>, width_px: f64) {
-    match dash {
-        Some(d) if !d.is_empty() => {
-            let scale = width_px.max(1.0);
-            let scaled: Vec<f64> = d.iter().map(|seg| (seg * scale).max(0.1)).collect();
-            p.set_line_dash(&scaled);
-        }
-        // None or empty ⇒ ONE canonical empty-dash opcode (matches the in-process
-        // `setLineDash([])` and the `ClearLineDash` op the caller's `p.clear_line_dash()` emits).
-        _ => p.clear_line_dash(),
-    }
-}
-
-/// 50/50 blend of two `#rrggbb` colours (the pattFill surface-miss fallback,
-/// mirroring `shape::blend_hex_50`). Defined here to keep the painter
-/// self-contained; on a bad hex it returns the foreground.
-fn blend_hex_50_str(a: &str, b: &str) -> String {
-    let parse = |h: &str| -> Option<(u16, u16, u16)> {
-        let h = h.trim_start_matches('#');
-        // ASCII-hex gate before the byte slices: `len()` counts BYTES, so a
-        // 6-byte multi-byte value (`"aé字"`, 6 bytes / 3 chars) reaching here
-        // from a document-controlled `<a:srgbClr val=…>` would slice
-        // mid-codepoint and panic. `ST_HexColorRGB` is six ASCII hex digits
-        // (§20.1.10.19), so this rejects nothing a real document can carry.
-        if h.len() != 6 || !h.as_bytes().iter().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        Some((
-            u16::from(u8::from_str_radix(&h[0..2], 16).ok()?),
-            u16::from(u8::from_str_radix(&h[2..4], 16).ok()?),
-            u16::from(u8::from_str_radix(&h[4..6], 16).ok()?),
-        ))
-    };
-    match (parse(a), parse(b)) {
-        (Some((r1, g1, b1)), Some((r2, g2, b2))) => {
-            format!("#{:02x}{:02x}{:02x}", (r1 + r2) / 2, (g1 + g2) / 2, (b1 + b2) / 2)
-        }
-        _ => a.to_string(),
-    }
-}
-
-/// Resolve the linear-gradient axis through the centre of the `(x, y, w, h)` box
-/// at `angle_deg` into concrete endpoints, then hand them + the stops to
-/// `p.set_linear_gradient` (shared by the slide background and the shape
-/// fills). The pure axis math lives here; the backend builds the gradient.
-fn set_linear_gradient_fill_style(
-    p: &dyn Painter,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    stops: &[(f64, String)],
-    angle_deg: f64,
-) -> Result<(), JsValue> {
-    let theta = angle_deg.to_radians();
-    let (dx, dy) = (theta.cos(), theta.sin());
-    // Half-length of the box's projection onto the gradient axis.
-    let half = ((w * dx).abs() + (h * dy).abs()) / 2.0;
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-    let (x0, y0) = (cx - dx * half, cy - dy * half);
-    let (x1, y1) = (cx + dx * half, cy + dy * half);
-    p.set_linear_gradient(x0, y0, x1, y1, stops)
 }
 
 /// Read a string attribute `name="…"` out of a single start tag.

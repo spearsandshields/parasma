@@ -789,7 +789,7 @@ const PRESET_COLORS: &[(&str, &str)] = &[
 /// the base unchanged. The multiply runs on the HSL luminance (hue/saturation
 /// preserved), so a brown cube top reads as a lighter brown — not a desaturated
 /// grey. Returns `#RRGGBB`; a malformed base hex passes through unchanged.
-#[cfg(feature = "pml")]
+#[cfg_attr(not(feature = "pml"), allow(dead_code))]
 pub(crate) fn shade_hex(hex: &str, shade: f64) -> String {
     let Some((r, g, b)) = hex_to_rgb(hex) else {
         return hex.to_string();

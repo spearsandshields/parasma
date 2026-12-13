@@ -50,13 +50,14 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::engine::fonts::FontCache;
+use crate::engine::shape::{line_dash, ShapeOutline, DEFAULT_OUTLINE_PX};
 use crate::engine::units::emu_to_px;
 
 use ooxml_dml::types::CTTable;
 
 use super::shape::{
     build_paragraphs_from_styled, color_choice_css, solid_fill_hex, solid_line_fill_hex,
-    CellTextDefaults, ShapeOutline, SlideParagraph, SlideTheme, BODY_DEFAULT_PT, DEFAULT_OUTLINE_PX,
+    CellTextDefaults, SlideParagraph, SlideTheme, BODY_DEFAULT_PT,
 };
 
 /// Default cell text inset (EMU) when `tcPr` omits a `marL/R/T/B` (§21.1.3.17 —
@@ -593,7 +594,7 @@ fn line_to_outline(
         .filter(|w| *w > 0.0)
         .unwrap_or(DEFAULT_OUTLINE_PX)
         .max(DEFAULT_OUTLINE_PX);
-    let dash = super::shape::line_dash(ln.line_dash_properties.as_deref());
+    let dash = line_dash(ln.line_dash_properties.as_deref());
     Some(ShapeOutline { color, width_px, dash, ..Default::default() })
 }
 

@@ -46,13 +46,6 @@ sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout
 # crate only links when armed — docx-only (--no-default-features) stays
 # byte-identical (verified by check-wasm-identity.sh).
 #
-# The feature adds ooxml-dml/dml-lines so `spPr/ln` (the shape OUTLINE — §20.1.2.2.24)
-# becomes a readable field on CTShapeProperties (the `line` field is dml-lines-
-# gated). The dml-lines parsers are all tolerant (`.parse().ok()`, no
-# MissingAttribute), so arming it does NOT re-arm a #56-style strict parse. It is
-# added ONLY here on the `pml` feature (NOT on the base ooxml-dml dep) so the
-# docx-only build's dml feature set is unchanged and stays byte-identical.
-#
 # Tables: `ooxml-pml/extra-children` is added on the dep line below
 # (NOT here — it is a pml-crate feature, not a parasma-wasm feature). It is THE
 # enabling change for tables: `Slide::tables()` is populated by
@@ -68,11 +61,8 @@ sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout
 # byte-identical (extra-children is on the dep-gated ooxml-pml crate only).
 # Style-matrix shape fills arm `ooxml-pml/pml-styling` (the dep line
 # below) so `Shape.style` (`<p:style>` fillRef/lnRef — §19.3.1.49) compiles.
-# The ShapeStyle FIELDS live in ooxml-dml behind dml-shapes, and the refs'
-# strict-required `@idx` behind dml-themes, so BOTH must be armed here or the
-# style field parses to an empty struct. They are armed ONLY on the `pml`
-# feature (the dml-text/dml-lines precedent) — docx-only builds keep the dml
-# feature set unchanged and stay byte-identical.
+# The ShapeStyle FIELDS it holds are armed on the base ooxml-dml dependency
+# (see the note there).
 # ⚠️ #56-class check: the strict parsers pml-styling makes reachable
 # from our parse paths are ShapeStyle (4 required children) + the refs' @idx
 # (dml-themes). PowerPoint always writes all four refs with idx; checked
@@ -83,7 +73,7 @@ sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout
 # they stay unreachable. dml-themes' strict theme parsers (clrScheme/
 # fmtScheme/themeElements) only run on typed theme parts — we self-parse
 # theme1.xml with raw scans, so also unreachable.
-pml = ["dep:ooxml-pml", "dep:ooxml-opc", "ooxml-dml/dml-text", "ooxml-dml/dml-lines", "ooxml-dml/dml-shapes", "ooxml-dml/dml-themes"]
+pml = ["dep:ooxml-pml", "dep:ooxml-opc", "ooxml-dml/dml-text"]
 # Enhanced Metafile (EMF, MS-EMF) vector renderer for inline `image/x-emf`
 # picture parts. OFF by default and HAND-ROLLED (no new deps — the DIB decode is
 # a byte loop and the RGBA handoff reuses the existing ImageBitmap pipeline), so
@@ -132,7 +122,16 @@ js-sys = "0.3"
 ooxml-sml = { version = "0.1.1-alpha.2", default-features = false }
 ooxml-wml = { version = "0.1.1-alpha.2", default-features = false, features = ["wml-styling", "wml-numbering", "wml-track-changes", "wml-layout", "wml-drawings", "wml-tables", "wml-fields", "wml-hyperlinks", "wml-comments", "extra-children", "wml-math"] }
 ooxml-xml = { version = "0.1.1-alpha.2", default-features = false }
-ooxml-dml = { version = "0.1.1-alpha.2", default-features = false, features = ["dml-charts", "dml-fills", "dml-colors"] }
+# The DrawingML shape model (`engine/shape.rs`) compiles in every build and reads
+# a shape's outline (`ln`, dml-lines), geometry and style references
+# (`prstGeom`, `ShapeStyle`, dml-shapes), the references' `@idx` (dml-themes)
+# and its outer shadow (`effectLst`, dml-effects), so all four are armed here
+# rather than only by `pml`; that grew the docx-only build's DrawingML feature
+# set (re-record `check-wasm-identity.sh`'s baseline across it). The dml-lines
+# and dml-effects parsers are tolerant (`.parse().ok()`). The strict ones these
+# reach are a `ShapeStyle`'s four required references and their `@idx`: a
+# style that omits one fails its own parse and the shape draws without it.
+ooxml-dml = { version = "0.1.1-alpha.2", default-features = false, features = ["dml-charts", "dml-fills", "dml-colors", "dml-lines", "dml-shapes", "dml-themes", "dml-effects"] }
 # OMML (Office Math) typed tree — consumed directly by wml/math.rs.
 # ooxml-wml re-exports only `MathZone`; the per-construct enum + structs live
 # here. Resolves via [patch.crates-io] to the same fork rev. Zero size cost when
@@ -146,8 +145,9 @@ ooxml-omml = { version = "0.1.1-alpha.2", default-features = false }
 # keep the strict-required-attr parsers out of the build (#56-style risk).
 # `pml-styling` arms `Shape.style` (`<p:style>`, §19.3.1.49) plus the
 # typed `cSld/bg` (CTBackground — tolerant parser, no required fields) and
-# clrMapOvr. Field types come from ooxml-dml (see the `pml` feature note above
-# for the dml-shapes/dml-themes pairing + the #56-class check).
+# clrMapOvr. Field types come from ooxml-dml (see the base ooxml-dml note for
+# the dml-shapes/dml-themes pairing, and the `pml` feature note above for the
+# strict-parser check).
 ooxml-pml = { version = "0.1.1-alpha.2", default-features = false, features = ["dml-tables", "extra-children", "pml-styling"], optional = true }
 
 # OPC package reader — PML self-parses slide-layout parts itself (the high-level

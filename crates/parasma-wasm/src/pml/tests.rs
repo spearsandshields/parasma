@@ -21,6 +21,7 @@
 use std::io::{Cursor, Write};
 
 use super::{shape, PmlRenderer};
+use crate::engine::shape::ShapeFill;
 use crate::engine::units::emu_to_px;
 
 // ─── pptx builder ──────────────────────────────────────────────────────────
@@ -651,7 +652,7 @@ fn generated_fixture_loads_from_disk() {
     let boxed = pages[0]
         .shapes
         .iter()
-        .find(|s| s.solid_fill_hex() == Some("#2563eb"))
+        .find(|s| s.paint.solid_fill_hex() == Some("#2563eb"))
         .expect("boxed rect with own fill");
     assert_eq!(boxed.x, emu_to_px(685_800));
     assert_eq!(boxed.y, emu_to_px(6_096_000));
@@ -669,7 +670,7 @@ fn fills_colors_distinct_shape_fills_resolve() {
     let fills: std::collections::HashSet<&str> = pages[0]
         .shapes
         .iter()
-        .filter_map(|s| s.solid_fill_hex())
+        .filter_map(|s| s.paint.solid_fill_hex())
         .collect();
     assert!(fills.contains("#2563eb"), "blue rect fill");
     assert!(fills.contains("#16a34a"), "green rect fill");
@@ -687,14 +688,14 @@ fn fills_colors_shape_outline_resolves() {
     let outlined: Vec<_> = pages[0]
         .shapes
         .iter()
-        .filter(|s| s.outline.is_some())
+        .filter(|s| s.paint.outline.is_some())
         .collect();
     assert_eq!(outlined.len(), 1, "only the green rect is outlined");
-    let out = outlined[0].outline.as_ref().unwrap();
+    let out = outlined[0].paint.outline.as_ref().unwrap();
     assert_eq!(out.color, "#14532d", "outline colour from ln/solidFill/srgbClr");
     assert_eq!(out.width_px, emu_to_px(38_100), "outline width ln@w EMU → px");
     // The outlined rect is also the green-filled one.
-    assert_eq!(outlined[0].solid_fill_hex(), Some("#16a34a"));
+    assert_eq!(outlined[0].paint.solid_fill_hex(), Some("#16a34a"));
 }
 
 #[test]
@@ -3319,7 +3320,7 @@ fn shape_fills_keep_transparency_and_hue_offsets() {
         ("ppt/slides/_rels/slide1.xml.rels", SLIDE_RELS),
     ]);
     let pages = PmlRenderer::from_pptx(pptx).expect("pptx loads").build_pages_for_test(&FontCache::new());
-    let fills: Vec<_> = pages[0].shapes.iter().filter_map(|s| s.solid_fill_hex()).collect();
+    let fills: Vec<_> = pages[0].shapes.iter().filter_map(|s| s.paint.solid_fill_hex()).collect();
     assert!(fills.contains(&"rgba(68,114,196,0.500)"), "accent 1 at 50 % opacity: {fills:?}");
     // accent 1 (hue 219°) turned back 180° to an orange: the complement.
     assert!(fills.contains(&"#C49644"), "hue offset applied: {fills:?}");
@@ -3331,9 +3332,9 @@ fn schemeclr_shape_fill_resolves_to_theme_color() {
     let renderer = PmlRenderer::from_pptx(theme_pptx()).expect("theme pptx must load");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     // accent1 (4472C4) on the first rect — None here would paint it invisible.
-    let r1 = pages[0].shapes.iter().find(|s| s.solid_fill_hex() == Some("#4472c4"));
+    let r1 = pages[0].shapes.iter().find(|s| s.paint.solid_fill_hex() == Some("#4472c4"));
     assert!(r1.is_some(), "bare schemeClr accent1 fill resolves to #4472c4; got {:?}",
-        pages[0].shapes.iter().map(|s| s.fill.clone()).collect::<Vec<_>>());
+        pages[0].shapes.iter().map(|s| s.paint.fill.clone()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -3343,9 +3344,9 @@ fn schemeclr_lummod_darkens_the_fill() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
     // accent1 + lumMod 50% → the naive-HSL darkened blue #203864 (matches the
     // engine::color unit test).
-    let r2 = pages[0].shapes.iter().find(|s| s.solid_fill_hex() == Some("#203864"));
+    let r2 = pages[0].shapes.iter().find(|s| s.paint.solid_fill_hex() == Some("#203864"));
     assert!(r2.is_some(), "schemeClr accent1 + lumMod 50% resolves to #203864; got {:?}",
-        pages[0].shapes.iter().map(|s| s.fill.clone()).collect::<Vec<_>>());
+        pages[0].shapes.iter().map(|s| s.paint.fill.clone()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -3568,7 +3569,7 @@ fn geom_pptx() -> Vec<u8> {
 }
 
 /// Preset geometry end-to-end: the fork-parsed `prstGeom` (preset + avLst) flows through
-/// `shape_geometry` into a SHAPE-LOCAL PathCmd list on every SlideShape, and
+/// `ShapePaint::of` into a SHAPE-LOCAL PathCmd list on every SlideShape, and
 /// the paths cover non-rect pixels (the native point-in-fill proxy for the
 /// canvas painter — same nonzero rule). The unknown preset stays rect (None)
 /// and reports its name for the debug-probe field-gap log.
@@ -3583,15 +3584,15 @@ fn preset_geometry_resolves_pie_arrow_roundrect_and_flags_unknown() {
         pages[0]
             .shapes
             .iter()
-            .find(|s| s.solid_fill_hex() == Some(fill))
+            .find(|s| s.paint.solid_fill_hex() == Some(fill))
             .unwrap_or_else(|| panic!("shape with fill {fill} present"))
     };
 
     // PIE (914400 EMU square = 96×96 px): default 0°→270° wedge — the corner
     // pixel a rect would fill (top-right quadrant) is OUTSIDE the path.
     let pie = find("#7030a0");
-    let pie_path = pie.geometry.as_ref().expect("pie geometry resolved");
-    assert_eq!(pie.unknown_preset, None);
+    let pie_path = pie.paint.geometry.as_ref().expect("pie geometry resolved");
+    assert_eq!(pie.paint.unknown_preset, None);
     assert!((pie.w - emu_to_px(914_400)).abs() < 1e-9);
     assert!(
         !point_in_path(pie_path, pie.w * 0.9, pie.h * 0.1),
@@ -3603,7 +3604,7 @@ fn preset_geometry_resolves_pie_arrow_roundrect_and_flags_unknown() {
     // values must reach preset_path — tail corner (0,0) IS in the path (dy =
     // h/2), while the head corner stays empty.
     let arrow = find("#4472c4");
-    let arrow_path = arrow.geometry.as_ref().expect("arrow geometry resolved");
+    let arrow_path = arrow.paint.geometry.as_ref().expect("arrow geometry resolved");
     assert!(
         point_in_path(arrow_path, 1.0, 1.0),
         "adj1=100000 widens the shaft to the full height (avLst parsed)"
@@ -3615,14 +3616,14 @@ fn preset_geometry_resolves_pie_arrow_roundrect_and_flags_unknown() {
 
     // roundRect: corner pixel shaved by the default-radius arc.
     let rr = find("#ed7d31");
-    let rr_path = rr.geometry.as_ref().expect("roundRect geometry resolved");
+    let rr_path = rr.paint.geometry.as_ref().expect("roundRect geometry resolved");
     assert!(!point_in_path(rr_path, 1.0, 1.0), "rounded corner shaved");
     assert!(point_in_path(rr_path, rr.w / 2.0, rr.h / 2.0));
 
     // Unknown preset (mathPlus, outside tier 1): no path, name surfaced.
     let unk = find("#70ad47");
-    assert!(unk.geometry.is_none(), "unknown preset paints the rect fallback");
-    assert_eq!(unk.unknown_preset.as_deref(), Some("mathPlus"));
+    assert!(unk.paint.geometry.is_none(), "unknown preset paints the rect fallback");
+    assert_eq!(unk.paint.unknown_preset.as_deref(), Some("mathPlus"));
 }
 
 // ─── Style-matrix fills + gradient/pattern shape fills ──────────────────────
@@ -3709,10 +3710,10 @@ fn style_ref_only_shape_renders_with_accent_fill_and_outline() {
     let arrow = pages[0]
         .shapes
         .iter()
-        .find(|s| s.solid_fill_hex() == Some("#4472c4"))
+        .find(|s| s.paint.solid_fill_hex() == Some("#4472c4"))
         .expect("style-ref-only shape kept and filled with fillRef accent1");
-    assert!(arrow.geometry.is_some(), "rightArrow geometry resolved");
-    let out = arrow.outline.as_ref().expect("lnRef outlines the shape");
+    assert!(arrow.paint.geometry.is_some(), "rightArrow geometry resolved");
+    let out = arrow.paint.outline.as_ref().expect("lnRef outlines the shape");
     assert_eq!(out.color, "#ed7d31", "lnRef idx=2 accent2 line colour");
 }
 
@@ -3726,21 +3727,21 @@ fn gradfill_shape_resolves_sorted_stops_and_angle() {
     let grad = pages[0]
         .shapes
         .iter()
-        .find(|s| matches!(s.fill, Some(shape::ShapeFill::Gradient { .. })))
+        .find(|s| matches!(s.paint.fill, Some(ShapeFill::Gradient { .. })))
         .expect("gradFill shape present");
     assert_eq!(
-        grad.fill,
-        Some(shape::ShapeFill::Gradient {
+        grad.paint.fill,
+        Some(ShapeFill::Gradient {
             stops: vec![(0.0, "#ff0000".to_string()), (1.0, "#4472c4".to_string())],
             angle_deg: 90.0,
         }),
         "stops sorted by pos; schemeClr stop theme-resolved; ang 5400000 → 90°"
     );
-    assert!(grad.geometry.is_some(), "ellipse geometry resolved");
+    assert!(grad.paint.geometry.is_some(), "ellipse geometry resolved");
 }
 
 /// pattFill: a tier-1 preset (`pct5`) now resolves to a real repeating
-/// [`shape::ShapeFill::Pattern`] (the painter rasterises a tile), carrying the
+/// [`ShapeFill::Pattern`] (the painter rasterises a tile), carrying the
 /// resolved fg/bg — NOT the 50/50 blend (that's only the fallback for
 /// unmapped presets). And an explicit `noFill` beats the style fillRef (no
 /// fill), while the lnRef still outlines.
@@ -3751,25 +3752,25 @@ fn pattfill_tier1_makes_a_pattern_and_nofill_beats_style_fillref() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
     assert!(
         pages[0].shapes.iter().any(|s| matches!(
-            &s.fill,
-            Some(shape::ShapeFill::Pattern { prst, fg, bg })
+            &s.paint.fill,
+            Some(ShapeFill::Pattern { prst, fg, bg })
                 if prst == "pct5" && fg == "#ff0000" && bg == "#0000ff"
         )),
         "pct5 pattFill → a real Pattern with resolved fg/bg, got fills {:?}",
-        pages[0].shapes.iter().map(|s| s.fill.clone()).collect::<Vec<_>>()
+        pages[0].shapes.iter().map(|s| s.paint.fill.clone()).collect::<Vec<_>>()
     );
     // An UNMAPPED preset (sphere) still falls back to the 50/50 blend
     // (#FF0000 + #0000FF → #7f007f) so the shape never silently vanishes.
     assert!(
-        pages[0].shapes.iter().any(|s| s.solid_fill_hex() == Some("#7f007f")),
+        pages[0].shapes.iter().any(|s| s.paint.solid_fill_hex() == Some("#7f007f")),
         "unmapped 'sphere' pattFill → 50/50 blend fallback"
     );
     let nofill = pages[0]
         .shapes
         .iter()
-        .find(|s| s.outline.as_ref().is_some_and(|o| o.color == "#70ad47"))
+        .find(|s| s.paint.outline.as_ref().is_some_and(|o| o.color == "#70ad47"))
         .expect("noFill shape kept via its lnRef outline (accent6)");
-    assert!(nofill.fill.is_none(), "explicit noFill beats the style fillRef");
+    assert!(nofill.paint.fill.is_none(), "explicit noFill beats the style fillRef");
 }
 
 /// An `<a:ln>` with `<a:prstDash val="dashDot"/>` threads the canonical
@@ -3783,10 +3784,10 @@ fn prstdash_threads_a_dash_array_onto_the_outline() {
     let dashed = pages[0]
         .shapes
         .iter()
-        .find(|s| s.outline.as_ref().and_then(|o| o.dash.as_ref()).is_some())
+        .find(|s| s.paint.outline.as_ref().and_then(|o| o.dash.as_ref()).is_some())
         .expect("the dashDot-outlined shape carries a dash array");
     assert_eq!(
-        dashed.outline.as_ref().unwrap().dash.as_deref(),
+        dashed.paint.outline.as_ref().unwrap().dash.as_deref(),
         Some([4.0, 3.0, 1.0, 3.0].as_slice()),
         "dashDot → 4-on/3-off/1-on/3-off line-width multiples"
     );
@@ -3795,7 +3796,7 @@ fn prstdash_threads_a_dash_array_onto_the_outline() {
         pages[0]
             .shapes
             .iter()
-            .any(|s| s.outline.as_ref().is_some_and(|o| o.dash.is_none())),
+            .any(|s| s.paint.outline.as_ref().is_some_and(|o| o.dash.is_none())),
         "non-dashed outlines stay solid (dash None)"
     );
 }
@@ -4078,11 +4079,11 @@ fn custgeom_overlay_yields_the_real_freeform_path_not_a_rect() {
     let sh = page
         .shapes
         .iter()
-        .find(|s| s.geometry.is_some())
+        .find(|s| s.paint.geometry.is_some())
         .expect("the freeform shape must carry overlaid geometry, not a rect fallback");
     // Exact PathCmd sequence: 100×100 path → 100×100 px box (1:1 scale).
     assert_eq!(
-        sh.geometry.as_deref().unwrap(),
+        sh.paint.geometry.as_deref().unwrap(),
         &[
             MoveTo { x: 0.0, y: 0.0 },
             LineTo { x: 100.0, y: 0.0 },
@@ -4092,7 +4093,7 @@ fn custgeom_overlay_yields_the_real_freeform_path_not_a_rect() {
         "the custGeom overlay must apply the real moveTo/lnTo/cubicBezTo/close path"
     );
     // unknown_preset must be clear (a successful overlay, not the rect signal).
-    assert!(sh.unknown_preset.is_none());
+    assert!(sh.paint.unknown_preset.is_none());
 }
 
 #[test]
@@ -4104,9 +4105,9 @@ fn custgeom_overlay_paints_non_rect_pixels() {
     let sh = pages[0]
         .shapes
         .iter()
-        .find(|s| s.geometry.is_some())
+        .find(|s| s.paint.geometry.is_some())
         .expect("overlaid geometry");
-    let cmds = sh.geometry.as_deref().unwrap();
+    let cmds = sh.paint.geometry.as_deref().unwrap();
     // The path covers the top-left bulk; the FAR top-right corner is outside the
     // curved hypotenuse — a rect fallback would have filled it (proves the
     // freeform actually replaced the placeholder rect).
@@ -4311,13 +4312,13 @@ fn smartart_diagram_renders_fallback_dsp_shapes() {
     let rr = page
         .shapes
         .iter()
-        .find(|s| s.solid_fill_hex() == Some("#c0504d"))
+        .find(|s| s.paint.solid_fill_hex() == Some("#c0504d"))
         .expect("roundRect dsp:sp present with its srgb fill");
     assert_eq!(rr.x, emu_to_px(1_000_000), "roundRect off x = frame off + child 0");
     assert_eq!(rr.y, emu_to_px(2_000_000), "roundRect off y = frame off + child 0");
     assert_eq!(rr.w, emu_to_px(2_000_000), "roundRect box width (scale 1×)");
     assert_eq!(rr.h, emu_to_px(2_000_000));
-    let geo = rr.geometry.as_ref().expect("roundRect built a tier-1 geometry");
+    let geo = rr.paint.geometry.as_ref().expect("roundRect built a tier-1 geometry");
     // A roundRect path carries arc-rounded corners (the bare rect fallback would
     // be straight MoveTo/LineTo only) — assert it has a curve, proving the dsp:sp
     // prstGeom resolved through the same preset builder.
@@ -4332,7 +4333,7 @@ fn smartart_diagram_renders_fallback_dsp_shapes() {
         .iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "NodeText"))
         .expect("ellipse dsp:sp present with its text run");
-    assert_eq!(el.solid_fill_hex(), Some("#00b050"), "ellipse green fill resolved");
+    assert_eq!(el.paint.solid_fill_hex(), Some("#00b050"), "ellipse green fill resolved");
     assert_eq!(el.x, emu_to_px(3_000_000), "ellipse off x = frame off 1M + child 2M");
     assert_eq!(el.y, emu_to_px(2_000_000), "ellipse off y = frame off 2M + child 0");
     assert_eq!(el.w, emu_to_px(2_000_000));
@@ -4623,19 +4624,6 @@ fn paint_search_text_excludes_the_bullet_prefix() {
         "paint-side and search-side match counts agree for a numeric needle"
     );
     assert_eq!(crate::find_matches(searchable, "1", opts).len(), 2);
-}
-
-
-
-/// `blend_hex_50_str` (the painter's pattFill surface-miss fallback)
-/// once gated on BYTE length before slicing `&h[0..2]`, so a document-controlled
-/// `<a:srgbClr val="aé字"/>` — 6 bytes, 3 chars — panicked on the char
-/// boundary. It must fall back to the foreground instead.
-#[test]
-fn blend_hex_50_str_multibyte_six_byte_hex_does_not_panic() {
-    assert_eq!(super::blend_hex_50_str("#000000", "#FFFFFF"), "#7f7f7f");
-    assert_eq!(super::blend_hex_50_str("aé字", "#FFFFFF"), "aé字");
-    assert_eq!(super::blend_hex_50_str("#FFFFFF", "aé字"), "#FFFFFF");
 }
 
 /// O(1)-opens pin (synthetic deck, always runs): one `from_pptx` load of
