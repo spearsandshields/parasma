@@ -249,6 +249,9 @@ are held stable regardless.
   Their text was drawn in a fallback font, unless the body used the same one.
   The font for the bullets of symbol fonts is loaded only where a list level
   in use needs it.
+- Documents: a search match in a floating text box, shape or group with a fill
+  is marked, and so is one on shading in a footer. The mark was painted under
+  the fill.
 
 ## [0.1.3] — 2026-12-07
 

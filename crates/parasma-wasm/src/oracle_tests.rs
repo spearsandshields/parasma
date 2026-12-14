@@ -11510,6 +11510,81 @@ fn search_finds_the_text_of_a_text_boxs_table() {
     }
 }
 
+/// A 200×40 px text box filled in `hex` whose one line is `text`, set in the
+/// text or floating (`wrap`).
+fn filled_text_box(wrap: Option<&str>, hex: &str, text: &str) -> String {
+    bare_shape(wrap, (200, 40), "", &filled_rect(hex), &format!(
+        "<wps:txbx><w:txbxContent>{}</w:txbxContent></wps:txbx>", p("", &r("", text))))
+}
+
+/// The marks page 0 of `v` paints for the search "needle", match `active`
+/// the current one, in paint order: each with its colour, its middle, and
+/// whether a fill painted after it covers that.
+fn needle_marks(v: &Viewer, active: usize) -> Vec<(String, (f64, f64), bool)> {
+    *v.search_query.borrow_mut() = "needle".to_owned();
+    v.search_active.set(Some((0, active)));
+    let fills: Vec<LandedMark> = landed_marks(&page_ops(v, 0, None)).into_iter().filter(|m| !m.stroke).collect();
+    let is_mark = |m: &LandedMark| [crate::SEARCH_FILL_COLOR, crate::SEARCH_ACTIVE_COLOR].iter().any(|c| m.paint.eq_ignore_ascii_case(c));
+    fills.iter().enumerate().filter(|(_, m)| is_mark(m)).map(|(i, m)| {
+        let (x, y, w, h) = bounds_of(&m.points);
+        let middle = (x + w / 2.0, y + h / 2.0);
+        let covered = fills[i + 1..].iter().any(|later| {
+            let (lx, ly, lw, lh) = bounds_of(&later.points);
+            middle.0 > lx && middle.0 < lx + lw && middle.1 > ly && middle.1 < ly + lh
+        });
+        (m.paint.clone(), middle, covered)
+    }).collect()
+}
+
+/// A match is marked wherever its text is drawn: the mark is painted over the
+/// fill the text stands on, be it a box, a group's member, or the shading of a
+/// footer, which is painted after the body.
+#[test]
+fn search_marks_are_painted_over_the_fill_behind_their_text() {
+    const TALL: &str = r#"<w:spacing w:line="900" w:lineRule="exact"/>"#;
+    const SHADED: &str = r#"<w:shd w:val="clear" w:color="auto" w:fill="DDEBF7"/>"#;
+    let row = |content: &str| p(TALL, content);
+    let group = plain_group(NO_WRAP, (300, 40), &member_text("", (0, 0, 200, 40), &p("", &r("", "needle"))))
+        .replace(r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx>"#, &format!("{}</wps:spPr><wps:txbx>", filled_rect("FCE4D6")));
+    let body = [
+        row(&r("", "The needle in the body")),
+        row(&filled_text_box(NO_WRAP, "FFF2CC", "needle")),
+        row(&filled_text_box(None, "E2F0D9", "needle")),
+        row(&filled_text_box(NO_WRAP, "D9D2E9", "needle").replace(r#"behindDoc="0""#, r#"behindDoc="1""#)),
+        row(&group),
+        tbl(&format!("<w:tr><w:trPr><w:trHeight w:val=\"900\"/></w:trPr>{}</w:tr>", tc(&p("", &filled_text_box(NO_WRAP, "FFD9EC", "needle"))))),
+        p(SHADED, &r("", "A shaded needle")),
+    ].concat();
+    let header = p("", &filled_text_box(NO_WRAP, "D0E0E3", "needle"));
+    let footer = [
+        p(SHADED, &r("", "A needle in the footer")),
+        p("", &filled_text_box(None, "EAD1DC", "needle")),
+        p("", &filled_text_box(NO_WRAP, "CFE2F3", "needle")),
+    ].concat();
+    let v = layout(band_docx(&header, &footer, &body, ""));
+    let marks = needle_marks(&v, 0);
+    assert_eq!(marks.len(), 11, "one mark for each place: {marks:?}");
+    let covered: Vec<_> = marks.iter().filter(|(_, _, covered)| *covered).collect();
+    assert!(covered.is_empty(), "marks under a fill: {covered:?}");
+
+    // The current match is the one the search lists there, whatever it is
+    // painted with: here the last, the footer's floating box.
+    let page = v.pages.borrow()[0].clone();
+    let hits = v.collect_search_rects(0, &page, "needle", crate::SearchOpts::default());
+    let r = hits.last().expect("hits").rects[0];
+    let current: Vec<_> = needle_marks(&v, hits.len() - 1).into_iter()
+        .filter(|(paint, _, _)| paint.eq_ignore_ascii_case(crate::SEARCH_ACTIVE_COLOR)).map(|(_, middle, _)| middle).collect();
+    assert!(same_points(&current, &[(r.x + r.w / 2.0, r.y + r.h / 2.0)]), "{current:?} on {:?}", (r.x, r.y, r.w, r.h));
+}
+
+/// Text that a box in front of it hides keeps its mark hidden with it.
+#[test]
+fn a_mark_on_text_under_a_text_box_stays_under_it() {
+    let body = p("", &(filled_text_box(NO_WRAP, "FFF2CC", "Nothing here") + &r("", "A needle")));
+    let marks = needle_marks(&layout(numbering_docx("", "", &body)), 0);
+    assert_eq!(marks.iter().map(|(_, _, covered)| *covered).collect::<Vec<_>>(), [true], "{marks:?}");
+}
+
 /// A box anchored to its centre centres everything it holds, its table
 /// included (§20.4.2.22 `anchor="ctr"`): as much space below the stack as
 /// above it.

@@ -397,6 +397,20 @@ struct SearchRect {
     h: f64,
 }
 
+/// The parts of a Word page that can fill the ground under their own text, in
+/// the order they are painted. A search mark goes on right after the part that
+/// holds its text: earlier, and the part's fill hides it; later, and it shows
+/// on whatever was painted over the text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaintLayer {
+    /// The floats behind the text, the header and the body.
+    Body,
+    /// The footer's lines and tables.
+    Footer,
+    /// The floats in front of the text (§20.4.2.3 `behindDoc`).
+    Front,
+}
+
 /// One full-text-search match on a page — the cross-boundary result of
 /// `search_page`. `rects` are the per-line-portion highlight rects (≥1; >1 when
 /// the match wraps). `y` is the top of the first rect, the scroll target the TS
@@ -407,6 +421,8 @@ struct SearchMatch {
     rects: Vec<SearchRect>,
     y: f64,
     sheet: Option<String>,
+    /// What its text is painted with; read for WML only.
+    layer: PaintLayer,
     /// SML-only navigation aids (`None`/`0.0` for WML & PML, serialized as
     /// `null` / absent so the JS shape is a superset). `cell_ref` is the matched
     /// cell's A1 ref (the active-emphasis identity); `grid_x`/`grid_y` are the
@@ -6895,9 +6911,12 @@ impl Viewer {
         }
 
         // Search highlights (full-text search) — a SECOND additive
-        // translucent pass after the comment pass, painted over body text the
+        // translucent pass after the comment pass, painted over the text the
         // same way (read-only over the page model; `globalAlpha`/fill saved &
-        // restored). The active query comes from the viewer-held search state set
+        // restored), and again after each later layer that holds matches of its
+        // own ([`PaintLayer`]). Declared: of two floats in front of the text,
+        // one over the other, a mark in the lower one shows on the upper one.
+        // The active query comes from the viewer-held search state set
         // by `set_search_highlight` — so a keystroke repaints highlights without
         // ever touching layout. Every match gets the base swipe; the single
         // ACTIVE match (focused by next/prev) gets the hotter emphasis, so alpha
@@ -6905,34 +6924,34 @@ impl Viewer {
         // alpha). Culled by the same `cull::keep`, so the windowed path
         // inherits it. `active` indexes `collect_search_rects`'s match order,
         // which is identical to the JS `searchPage` order (same accessor core).
-        let query = self.search_query.borrow();
-        if !query.is_empty() {
-            let opts = self.search_opts.get();
-            let active = match self.search_active.get() {
-                Some((pg, i)) if pg == idx as usize => Some(i),
-                _ => None,
-            };
-            let matches = self.collect_search_rects(idx as usize, page, &query, opts);
-            if !matches.is_empty() {
-                // Through the painter (not the raw ctx) so the worker's
-                // RecordingPainter captures these highlight rects into the
-                // display list — the search canary. SML/PML
-                // already paint their highlights through `&dyn Painter`.
-                p.save();
-                for (mi, m) in matches.iter().enumerate() {
-                    let is_active = active == Some(mi);
-                    p.set_global_alpha(if is_active { SEARCH_ACTIVE_ALPHA } else { SEARCH_FILL_ALPHA });
-                    p.set_fill_style_str(if is_active { SEARCH_ACTIVE_COLOR } else { SEARCH_FILL_COLOR });
-                    for r in &m.rects {
-                        if !cull::keep(clip, r.x, r.y, r.x + r.w, r.y + r.h) {
-                            continue;
-                        }
-                        p.fill_rect(r.x, r.y, r.w, r.h);
-                    }
-                }
-                p.restore();
+        let active = match self.search_active.get() {
+            Some((pg, i)) if pg == idx as usize => Some(i),
+            _ => None,
+        };
+        let matches = self.collect_search_rects(idx as usize, page, &self.search_query.borrow(), self.search_opts.get());
+        let paint_search_marks = |layer: PaintLayer| {
+            if !matches.iter().any(|m| m.layer == layer) {
+                return;
             }
-        }
+            // Through the painter (not the raw ctx) so the worker's
+            // RecordingPainter captures these highlight rects into the
+            // display list — the search canary. SML/PML
+            // already paint their highlights through `&dyn Painter`.
+            p.save();
+            for (mi, m) in matches.iter().enumerate().filter(|(_, m)| m.layer == layer) {
+                let is_active = active == Some(mi);
+                p.set_global_alpha(if is_active { SEARCH_ACTIVE_ALPHA } else { SEARCH_FILL_ALPHA });
+                p.set_fill_style_str(if is_active { SEARCH_ACTIVE_COLOR } else { SEARCH_FILL_COLOR });
+                for r in &m.rects {
+                    if !cull::keep(clip, r.x, r.y, r.x + r.w, r.y + r.h) {
+                        continue;
+                    }
+                    p.fill_rect(r.x, r.y, r.w, r.h);
+                }
+            }
+            p.restore();
+        };
+        paint_search_marks(PaintLayer::Body);
 
         // Selection highlight — THIRD additive translucent
         // pass, AFTER the search pass. Through `&dyn Painter`, so the worker
@@ -7038,6 +7057,7 @@ impl Viewer {
                 render_table_row(p, row, &bitmaps, &charts, ul_trail_space)?;
             }
         }
+        paint_search_marks(PaintLayer::Footer);
 
         // Column separator lines (§17.6.4 w:sep) — O(1) per page (one short
         // vertical rule per column gap), so paint unconditionally (windowed
@@ -7053,6 +7073,7 @@ impl Viewer {
 
         // Render in-front anchored images and text boxes
         paint_floats(false)?;
+        paint_search_marks(PaintLayer::Front);
 
         // Anchored-float selection TINT (anchored-image copy) — must
         // paint AFTER the in-front anchored image draw above, or the opaque
@@ -7396,6 +7417,7 @@ impl Viewer {
                     rects: vec![SearchRect { x, y, w: hit.w, h: hit.h }],
                     y,
                     sheet: Some(hit.sheet_name),
+                    layer: PaintLayer::Body,
                     cell_ref: Some(hit.ref_a1),
                     grid_x: hit.grid_x,
                     grid_y: hit.grid_y,
@@ -7459,6 +7481,7 @@ impl Viewer {
                     rects: vec![SearchRect { x, y, w, h }],
                     y,
                     sheet: None,
+                    layer: PaintLayer::Body,
                     cell_ref: None,
                     grid_x: 0.0,
                     grid_y: 0.0,
@@ -7669,6 +7692,11 @@ impl Viewer {
                 }
             }
         };
+        fn put_on_layer(matches: &mut [SearchMatch], layer: PaintLayer) {
+            for m in matches {
+                m.layer = layer;
+            }
+        }
         // Floating text boxes (§17.3.3 `w:txbxContent`) — their lines and table
         // rows are stored BOX-RELATIVE (render_text_box offsets each by
         // tb.x/tb.y), so search them then translate the resulting rects into
@@ -7676,7 +7704,11 @@ impl Viewer {
         // visible but unfindable.
         let search_boxes = |boxes: &[PositionedTextBox], out: &mut Vec<SearchMatch>| {
             for tb in boxes {
+                let before = out.len();
                 search_placed_box(self, tb, needle, opts, out);
+                if !tb.behind_text {
+                    put_on_layer(&mut out[before..], PaintLayer::Front);
+                }
             }
         };
         // HEADER first (it sits at the top of the page) so matches come back in
@@ -7716,8 +7748,10 @@ impl Viewer {
 
         // FOOTER last (bottom of the page).
         let footer_lines: Vec<&PagedLine> = page.footer_lines.iter().collect();
+        let before = matches.len();
         search_lines(&footer_lines, &mut matches);
         search_rows(&page.footer_rows, &mut matches);
+        put_on_layer(&mut matches[before..], PaintLayer::Footer);
         search_boxes(&page.footer_floats.text_boxes, &mut matches);
         // Stamp the 0-based page index + scroll-y (top of the first rect) on each
         // match. The index MUST be the 0-based vector index (what `searchPage` is
@@ -7830,6 +7864,7 @@ impl Viewer {
                     rects,
                     y: 0.0,
                     sheet: None,
+                    layer: PaintLayer::Body,
                     cell_ref: None,
                     grid_x: 0.0,
                     grid_y: 0.0,
