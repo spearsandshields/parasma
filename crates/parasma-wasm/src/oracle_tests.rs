@@ -19208,6 +19208,28 @@ fn a_cut_row_starts_where_its_first_line_fits() {
     assert!(wrong.is_empty(), "below the text area:\n{}", wrong.join("\n"));
 }
 
+/// An empty paragraph that closes a cell right after a nested table, which the
+/// format requires there (§17.4.65), takes no room in Word, nor does the space
+/// around it (measured by page counts, in compatibility modes 12 and 15). Two
+/// empty paragraphs there take theirs, and so does one with text.
+#[test]
+fn the_empty_paragraph_that_closes_a_cell_after_a_nested_table_takes_no_room() {
+    let inner = fixed_tbl(1, &text_row(&["inner"]));
+    let spaced = r#"<w:spacing w:before="240" w:after="240"/>"#;
+    let outer_height = |after: &str| {
+        let v = layout(numbering_docx("", "", &[&fixed_tbl(1, &format!("<w:tr><w:tc>{inner}{after}</w:tc></w:tr>")), "<w:p/>"].concat()));
+        let pages = v.pages.borrow();
+        let PageElement::TableRow(row) = &pages[0].elements[0] else { panic!("a table row") };
+        (row.height_px, row.cells[0].nested[0].height_px)
+    };
+    let (row, nested) = outer_height("<w:p/>");
+    assert_px(row, nested, "the cell ends with the nested table");
+    assert_px(outer_height(&p(spaced, "")).0, nested, "and its space goes with it");
+    let (line, _) = outer_height(&p("", &r("", "x")));
+    assert!(line > nested + 10.0, "a paragraph with text has its line: {line}");
+    assert_px(outer_height("<w:p/><w:p/>").0, nested + 2.0 * (line - nested), "and so have two empty ones");
+}
+
 // ── The text under a click ──────────────────────────────────────────────────
 
 /// Every word on `v`'s pages that a click in its middle does not find, as

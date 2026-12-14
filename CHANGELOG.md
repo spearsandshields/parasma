@@ -128,6 +128,9 @@ are held stable regardless.
 - Documents: a table row starts on a page only when its first line fits there
   with the space above it. The line could be drawn in the bottom margin, or
   below the page.
+- Documents: a cell that ends with a table is as tall as that table, as in
+  Word. The empty paragraph the format requires after the inner table took a
+  line.
 - Documents: a click or a drag in a table, or in text in columns, selects the
   text under the pointer, or the nearest in the same cell or column. It
   selected text of the first cell or column level with it. In a merged cell

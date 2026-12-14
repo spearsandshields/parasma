@@ -1389,6 +1389,13 @@ fn build_table<'a>(
                     }
                 }
             }
+            // The format requires a paragraph after a nested table that ends
+            // its cell (§17.4.65). An empty one takes no room there, nor does
+            // the space around it, in any compatibility mode (measured in
+            // Word); two empty ones take theirs.
+            if matches!(&cell_blocks[..], [.., CellBlock::Table(_), CellBlock::Paragraph(pc)] if pc.is_empty()) {
+                cell_blocks.pop();
+            }
             contents.push(content.beside(mar.left + mar.right));
 
             // Identically bordered paragraphs in the cell share one box.

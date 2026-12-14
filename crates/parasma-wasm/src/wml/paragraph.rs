@@ -219,6 +219,12 @@ impl ParagraphCache {
         kept.chain(lines.iter().flat_map(LayoutLine::unbroken))
     }
 
+    /// Whether the paragraph has nothing but its mark: no text, and no object
+    /// in its line or floating.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lines.iter().all(|l| l.items.is_empty()) && self.anchored_images.is_empty() && self.anchored_text_boxes.is_empty()
+    }
+
     /// Break the paragraph's lines again for a content box `content_width`
     /// wide: the lines, and the tab edges (§17.3.3.23), that laying it out at
     /// that width would have given. Nothing else depends on the width, so
