@@ -3478,6 +3478,10 @@ impl Viewer {
             // Current column index within the page (0-based). Advances before a new page
             // when the section has multiple columns.
             let mut col_idx: usize = 0;
+            // The lowest end of the columns already left on this page: a
+            // continuous section starts below the tallest (§17.6.22). Zero at
+            // every page start, so no checkpoint carries it.
+            let mut columns_end: f64 = 0.0;
             // First block index of the current page (used for last-page balancing).
             let mut last_page_start_block: usize = 0;
 
@@ -3876,6 +3880,7 @@ impl Viewer {
                     resume_at = $resume;
                     if col_idx + 1 < geo.columns.len() {
                         col_idx += 1;
+                        columns_end = columns_end.max(y_in_page);
                         // A column starts where the section's columns do on
                         // this page: below a band carried in from a preceding
                         // continuous section, else the page top.
@@ -3903,6 +3908,7 @@ impl Viewer {
                         global_page_idx += 1;
                         y_in_page = 0.0;
                         col_idx = 0;
+                        columns_end = 0.0;
                         scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
                         last_page_start_block = $block_idx + 1;
                         // Site (a): capture the new page's checkpoint AFTER the
@@ -4605,6 +4611,7 @@ impl Viewer {
                             global_page_idx += 1;
                             y_in_page = 0.0;
                             col_idx = 0;
+                            columns_end = 0.0;
                             scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
                             last_page_start_block = block_idx + 1;
                             prev_space_after_px = 0.0;
@@ -5577,6 +5584,7 @@ impl Viewer {
                     current = PageLayout::new();
                     y_in_page = 0.0;
                     col_idx = 0;
+                    columns_end = 0.0;
                     // Nothing below reads the floats. Declared: the balanced
                     // columns wrap around no float, the page's header and
                     // footer floats included.
@@ -5627,6 +5635,7 @@ impl Viewer {
                                     if y_in_page + line_height > target_col_h && !current.is_empty()
                                         && col_idx + 1 < num_cols {
                                             col_idx += 1;
+                                            columns_end = columns_end.max(y_in_page);
                                             y_in_page = 0.0;
                                             scope.clear_column();
                                         }
@@ -5671,6 +5680,7 @@ impl Viewer {
                                     if y_in_page + row.height_px > target_col_h && !current.is_empty()
                                         && col_idx + 1 < num_cols {
                                             col_idx += 1;
+                                            columns_end = columns_end.max(y_in_page);
                                             y_in_page = 0.0;
                                             scope.clear_column();
                                         }
@@ -5690,6 +5700,9 @@ impl Viewer {
                             }
                         }
                     }
+                    // From the columns' own cursor back to the page's.
+                    y_in_page += balance_band_offset;
+                    columns_end += balance_band_offset;
                 }
             }
 
@@ -5709,7 +5722,7 @@ impl Viewer {
                 // Carry the in-progress page + cursor into the next section;
                 // do NOT flush. The next section's content (often a different
                 // column layout) continues below on the same page.
-                carry = Some((std::mem::replace(&mut current, PageLayout::new()), y_in_page, section_page_idx));
+                carry = Some((std::mem::replace(&mut current, PageLayout::new()), y_in_page.max(columns_end), section_page_idx));
                 // Exits BOTH 'relay and continues the section loop (continuous-
                 // carry pages are v1-excluded from the fixpoint — they never seal
                 // here). Bare `continue` would target 'relay and hang.

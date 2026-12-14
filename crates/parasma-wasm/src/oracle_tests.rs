@@ -13297,6 +13297,39 @@ fn balanced_columns_share_the_lines_out() {
     }
 }
 
+/// A continuous section starts below all the text above it on the page
+/// (§17.6.22), so below the tallest column of the section before it and not
+/// below the last one.
+#[test]
+fn a_continuous_section_starts_below_the_tallest_column() {
+    const TWO: &str = r#"<w:cols w:num="2" w:space="720"/>"#;
+    let sect = |cols: &str| format!(r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>{cols}</w:sectPr>"#);
+    let t = |t: &str| format!("<w:r><w:t>{t}</w:t></w:r>");
+    let br = r#"<w:r><w:br w:type="column"/></w:r>"#;
+    let ends = |cols: &str, last: &str| format!("<w:p><w:pPr>{}</w:pPr>{last}</w:p>", sect(cols));
+    let l = |n: usize| (0..n).map(|i| p("", &t(&format!("l{i}")))).collect::<String>();
+    let mut wrong = Vec::new();
+    for (what, sections) in [
+        ("a column break", [l(4), format!("<w:p>{}{br}</w:p>", t("l4")), ends(TWO, &t("r"))].concat()),
+        ("a column break that ends the section", [l(4), ends(TWO, &[&t("l4"), br].concat())].concat()),
+        ("balanced columns", [l(6), ends(TWO, &t("l6"))].concat()),
+        ("balanced columns under a title", [ends("", &t("title")), l(6), ends(TWO, &t("l6"))].concat()),
+    ] {
+        let docx = unzip_replace(
+            numbering_docx("", "", &(sections + &p("", &t("after")))), "word/document.xml",
+            "after</w:t></w:r></w:p><w:sectPr>", r#"after</w:t></w:r></w:p><w:sectPr><w:type w:val="continuous"/>"#);
+        let v = layout(docx);
+        assert_eq!(v.pages.borrow().len(), 1, "{what}");
+        let lines = body_lines(&v);
+        let (after, above) = lines.split_last().expect("lines");
+        let lowest = above.iter().map(|l| l.baseline_y).fold(0.0, f64::max);
+        if (after.baseline_y - lowest - after.line_height).abs() > 0.5 {
+            wrong.push(format!("{what}: the text after is at {:.1}, the lowest line above at {lowest:.1}", after.baseline_y));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
 // ── Spaces that fall at a wrap, when the lines are broken again ─────────────
 
 /// `n` numbered words of uneven length, each word and each space a run of its
