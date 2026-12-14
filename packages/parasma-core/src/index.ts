@@ -1626,10 +1626,9 @@ export class Viewer {
     // document switch. Chaining keeps each load's critical section atomic.
     // We swallow the previous load's error on the chain (its own caller already
     // received the rejection) so one failed load doesn't poison later switches.
-    // Branch on the detected format. docx and xlsx are
-    // both ZIP packages; the distinguishing part name (`xl/workbook.xml` vs
-    // `word/document.xml`) appears verbatim in the ZIP's (uncompressed) file
-    // headers, so a substring sniff classifies without unzipping.
+    // Branch on the detected format. docx, xlsx and pptx are all ZIP packages;
+    // the name of the main part, read from the ZIP's directory, tells them
+    // apart without unzipping (./formats).
     // CSV routes through the browser-side converter into the same xlsx path
     // (Excel-style import: the engine needs zero CSV knowledge).
     // Claim this load's generation SYNCHRONOUSLY, before queueing on the chain.

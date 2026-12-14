@@ -15,6 +15,7 @@
  * resolves deterministically without hitting the network.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { strToU8, zipSync } from "fflate";
 import { Viewer } from "./index";
 
 /**
@@ -142,6 +143,20 @@ describe("load() document-kind dispatch", () => {
     expect(wasm.log).toContain("loadDocx");
     expect(wasm.log).not.toContain("loadXlsx");
     expect(info.pageSize).toEqual({ widthPx: 800, heightPx: 600 });
+  });
+
+  it("routes a docx with a chart's workbook stored inside it to loadDocx", async () => {
+    const workbook = zipSync({ "xl/workbook.xml": strToU8("<workbook/>") }, { level: 0 });
+    const wasm = new FakeWasm();
+
+    const info = await makeViewer(wasm).load(zipSync({
+      "word/embeddings/Microsoft_Excel_Sheet1.xlsx": workbook,
+      "word/document.xml": strToU8("<w:document/>"),
+    }, { level: 0 }));
+
+    expect(info.documentKind).toBe("word");
+    expect(wasm.log).toContain("loadDocx");
+    expect(wasm.log).not.toContain("loadXlsx");
   });
 
   it("treats a non-ZIP blob as docx (parser surfaces any real error)", async () => {

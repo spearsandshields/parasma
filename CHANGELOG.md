@@ -239,6 +239,10 @@ are held stable regardless.
 - Documents: a paragraph set to start a new page wraps beside a floating
   picture that moved to that page from the one before. It ran underneath the
   picture.
+- A document or presentation that holds a workbook or another Office file,
+  such as the numbers behind a chart, opens as what it is. Where the file
+  inside was saved uncompressed, the whole was taken for a spreadsheet or a
+  presentation, and did not open. `sniffKind` had the same fault.
 
 ## [0.1.3] — 2026-12-07
 

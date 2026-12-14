@@ -8,17 +8,55 @@
  * is the typed rejection a wrapper can throw/branch on, so "not previewable"
  * and "previewable but broken" stop being the same catch-all.
  */
+import { strFromU8 } from "fflate";
 import { sniffIsCsv } from "./csv";
 import type { DocumentKind } from "./index";
 
 // ── the one spelling of the OPC sniff rule ───────────────────────────────────
-// Every OOXML format is an OPC ZIP whose MAIN PART name is stored verbatim
-// (uncompressed) in the ZIP's local-file + central-directory headers, so a
-// byte-substring scan classifies without inflating any entry. Moved here from
-// index.ts (which now imports these) so the rule and its needles live once.
+// Every OOXML format is an OPC package, a ZIP whose entries are its parts
+// (ECMA-376 Part 2), so the name of its main part classifies it without
+// inflating any entry. `load()` in index.ts routes on the same functions.
+
+/**
+ * The names of a ZIP's own entries, from the directory at its end. `null` for
+ * a ZIP whose directory cannot be read: cut off, damaged, or not where its end
+ * record says.
+ *
+ * Only the directory says what is an entry. The same names can stand anywhere
+ * else in the bytes: a chart's workbook is a package of its own, and one that
+ * is stored uncompressed brings its names along.
+ */
+function entryNames(bytes: Uint8Array): string[] | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u32 = (at: number): number => (at >= 0 && at + 4 <= bytes.length ? view.getUint32(at, true) : 0);
+  // The end record is the last 22 bytes, before a comment of 64 KiB at most.
+  let end = bytes.length - 22;
+  const last = Math.max(0, end - 0xffff);
+  while (end >= last && u32(end) !== 0x06054b50) end--;
+  if (end < last) return null;
+  // A ZIP64 package keeps the place of its directory in a record of its own,
+  // and the place of that one just before the end record.
+  let at = u32(end + 16);
+  if (at === 0xffffffff) at = u32(u32(end - 20 + 8) + 48);
+  const names: string[] = [];
+  while (u32(at) === 0x02014b50 && at + 46 <= end) {
+    const nameEnd = at + 46 + view.getUint16(at + 28, true);
+    names.push(strFromU8(bytes.subarray(at + 46, nameEnd), true));
+    at = nameEnd + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+  }
+  // Read whole, it ends where the end record starts, or the ZIP64 one.
+  return at === end || u32(at) === 0x06064b50 ? names : null;
+}
+
+/** Whether the package `bytes` has the part `name`. In a damaged one, without
+ *  a directory to read, the name may stand anywhere in the bytes: there is
+ *  nothing better to go on, and what is wrong with it is the parser's to say. */
+function hasPart(bytes: Uint8Array, name: string): boolean {
+  if (!sniffIsZip(bytes)) return false;
+  return entryNames(bytes)?.includes(name) ?? hasNeedle(bytes, name);
+}
 
 function hasNeedle(bytes: Uint8Array, ascii: string): boolean {
-  if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return false; // "PK"
   const needle = Array.from(ascii, (c) => c.charCodeAt(0));
   const last = bytes.length - needle.length;
   for (let i = 0; i <= last; i++) {
@@ -35,15 +73,15 @@ export function sniffIsZip(bytes: Uint8Array): boolean {
 }
 /** SpreadsheetML main part present. */
 export function sniffIsXlsxBytes(bytes: Uint8Array): boolean {
-  return hasNeedle(bytes, "xl/workbook.xml");
+  return hasPart(bytes, "xl/workbook.xml");
 }
 /** PresentationML main part present. */
 export function sniffIsPptxBytes(bytes: Uint8Array): boolean {
-  return hasNeedle(bytes, "ppt/presentation.xml");
+  return hasPart(bytes, "ppt/presentation.xml");
 }
 /** WordprocessingML main part present. */
 export function sniffHasWordPart(bytes: Uint8Array): boolean {
-  return hasNeedle(bytes, "word/document.xml");
+  return hasPart(bytes, "word/document.xml");
 }
 
 /** One openable format's metadata. */
