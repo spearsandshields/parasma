@@ -155,8 +155,8 @@ use wml::page::{
 // `collect_paragraph_style_rprs`/`ResolvedTabStops`/`TabAlignment`/`TabLeader`.
 // lib.rs's own page-assembly/render code also uses several of these.
 pub(crate) use wml::paragraph::{
-    collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts, space_below, PageStart,
-    LineHeight, ParaPlace, ParagraphCache, ResolvedTabStops, TabAlignment, TabLeader,
+    collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, PageStart, LineHeight, ParaPlace,
+    ParagraphCache, ParagraphGap, ParagraphLayout, ResolvedTabStops, TabAlignment, TabLeader,
 };
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{ColumnDef, PageGeometry, SectionBreakType};
@@ -1762,6 +1762,43 @@ struct PageCheckpoint {
     resume: Option<CheckpointResume>,
 }
 
+/// The page a section ends on, for the continuous section after it to start on
+/// (§17.6.22), and where the text on it ends.
+struct Handover {
+    page: PageLayout,
+    /// The page, by `section_page_idx`.
+    page_idx: usize,
+    /// Where the last column ends, without the space below `last`.
+    y: f64,
+    /// Where the tallest column before it ends, with the space above the
+    /// paragraph that moved on to the next. Word counts that space (measured
+    /// where the second of two balanced columns starts with it). Declared, not
+    /// measured: it is left in the column above, as at the end of a page, and
+    /// the paragraph stands at the top of its own.
+    columns_end: f64,
+    /// The section's last paragraph.
+    last: Option<ParagraphLayout>,
+}
+
+impl Handover {
+    /// Where the columns of the section that opens with `first` start on the
+    /// page, and the space its first block has below that. The break changes
+    /// nothing about the space between two paragraphs, or a paragraph and a
+    /// table (measured in Word, in compatibility modes 12 and 15, also into two
+    /// balanced columns and out of them).
+    ///
+    /// Declared, not measured: the space after `last` is above all the columns,
+    /// so they start at one height; the first paragraph's own space is in its
+    /// column only. Where the columns above end in unlike spaces, each column's
+    /// end counts with its own.
+    fn below(&self, first: Option<&BlockCache>) -> (f64, f64) {
+        // A page with no text yet has no paragraph above its first.
+        let last = self.last.as_ref().filter(|_| !self.page.elements.is_empty());
+        let gap = first.map_or_else(ParagraphGap::default, |b| b.gap_above(last));
+        (self.columns_end.max(self.y + gap.above_edge), gap.total - gap.above_edge)
+    }
+}
+
 /// What a preceding continuous section left on the page this one starts on
 /// (§17.6.22), above this one's columns.
 #[derive(Clone, Copy)]
@@ -1770,6 +1807,9 @@ struct CarriedBand {
     mark: PageMark,
     /// Its height, where the columns start on that page.
     height: f64,
+    /// The space above the section's first block, below that
+    /// ([`Handover::below`]).
+    space: f64,
     /// The page, by `section_page_idx`.
     page: usize,
 }
@@ -3218,9 +3258,9 @@ impl Viewer {
         let mut heads_seen: Option<u32> = None;
 
         // Carried across a continuous section break (§17.6.22): the in-progress
-        // page and vertical cursor, so the next section continues on the same
-        // page. `None` means the next section starts fresh (NextPage).
-        let mut carry: Option<(PageLayout, f64, usize)> = None;
+        // page and where its text ends, so the next section continues on the
+        // same page. `None` means the next section starts fresh (NextPage).
+        let mut carry: Option<Handover> = None;
 
         // Demotion ledger. Doc-scoped HashSet keyed by
         // the doc-unique FloatId; a float may demote at most once EVER (the
@@ -3327,9 +3367,12 @@ impl Viewer {
 
             // Seed from a carried continuous break, or start fresh.
             let carried = carry.is_some();
-            let (mut current, mut y_in_page, mut section_page_idx) = match carry.take() {
-                Some((page, y, spi)) => (page, y, spi),
-                None => (PageLayout::new(), 0.0_f64, 0usize),
+            let (mut current, mut y_in_page, mut section_page_idx, first_space) = match carry.take() {
+                Some(from) => {
+                    let (top, space) = from.below(block_caches.first());
+                    (from.page, top, from.page_idx, space)
+                }
+                None => (PageLayout::new(), 0.0_f64, 0usize, 0.0),
             };
 
             // §17.6.12 page numbering: the section's first page shows its
@@ -3379,7 +3422,7 @@ impl Viewer {
             let carried_in = if resuming_here {
                 resume_from.as_ref().unwrap().carried_in
             } else {
-                (!current.is_empty()).then(|| CarriedBand { mark: current.mark(), height: y_in_page, page: section_page_idx })
+                (!current.is_empty()).then(|| CarriedBand { mark: current.mark(), height: y_in_page, space: first_space, page: section_page_idx })
             };
             // Per-page/column float state — the tiered `FloatScope` and the
             // `seal_page` verdict that reads it are module-scope (hoisted out of
@@ -3460,8 +3503,9 @@ impl Viewer {
             // when the section has multiple columns.
             let mut col_idx: usize = 0;
             // The lowest end of the columns already left on this page: a
-            // continuous section starts below the tallest (§17.6.22). Zero at
-            // every page start, so no checkpoint carries it.
+            // continuous section starts below the tallest (§17.6.22,
+            // `Handover::columns_end`). Zero at every page start, so no
+            // checkpoint carries it.
             let mut columns_end: f64 = 0.0;
             // Where the current page opens: `resume_at` as the page was started,
             // which a later column or block does not move.
@@ -3855,11 +3899,15 @@ impl Viewer {
                 };
                 (@impl $relay:lifetime, $block_idx:expr, $resume:expr, $(remainder = $rem:ident)?) => {{
                     resume_at = $resume;
-                    // A band carried in from a preceding section whose last line
-                    // hangs over the bottom leaves no room in any column.
-                    // Declared: one that leaves less than a line still gets
-                    // that line in the last column, over the margin.
-                    let room_below = column_top(section_page_idx) < effective_content_height(&laid_out_hf, geo, section_page_idx);
+                    // Where a band carried in from a preceding section leaves no
+                    // room for this one's first line or row, no other column has
+                    // more. Declared: nor is another column tried where it is the
+                    // first paragraph's own space that takes the room; and a first
+                    // paragraph with a float still gets its line in the last
+                    // column, over the margin, unless the band itself hangs over.
+                    let room_below = band_on(section_page_idx).is_none_or(|band| {
+                        current.mark() != band.mark && band.height < effective_content_height(&laid_out_hf, geo, section_page_idx)
+                    });
                     if col_idx + 1 < geo.columns.len() && room_below {
                         col_idx += 1;
                         columns_end = columns_end.max(y_in_page);
@@ -4406,6 +4454,12 @@ impl Viewer {
                 let entry_now = entry.take();
                 let block = &block_caches[block_idx];
                 let para_before = BlockCache::paragraph_before(&block_caches, block_idx);
+                // The space above the block, where it does not start a page. Under
+                // another section the first block has what the band left of it.
+                let gap = match band_on(section_page_idx) {
+                    Some(band) if block_idx == 0 => ParagraphGap { total: band.space, above_edge: 0.0 },
+                    _ => block.gap_above(para_before),
+                };
                 // Reified hoist: one evaluation, captured verbatim by the next
                 // checkpoint. Never recompute it after a mid-block advance —
                 // the staleness is part of today's byte contract; mid-block
@@ -4544,7 +4598,6 @@ impl Viewer {
                                     y_in_page += cache.layout.space_at_page_top(para_before, page_opens_at.page_start());
                                 }
                             } else {
-                                let gap = paragraph_gap_parts(para_before, &cache.layout);
                                 para_top += gap.above_edge;
                                 y_in_page += gap.total;
                             }
@@ -5238,7 +5291,7 @@ impl Viewer {
                         if !tbl_resumed {
                             let table_at_page_top = current.elements.is_empty() && y_in_page == 0.0;
                             if !table_at_page_top {
-                                y_in_page += space_below(para_before);
+                                y_in_page += gap.total;
                             }
                         }
                         'row_loop: for (row_idx, row) in table.rows.iter().enumerate().skip(start_row) {
@@ -5413,7 +5466,7 @@ impl Viewer {
                 let band = band_on(section_page_idx);
                 let (mark, band_height) = band.map_or_else(Default::default, |b| (b.mark, b.height));
                 let top = PageTop {
-                    below_band: band.is_some(),
+                    below_band: band.map(|b| b.space),
                     room: effective_content_height(&laid_out_hf, geo, section_page_idx) - band_height,
                     suppress_spacing: w.suppress_top_spacing,
                 };
@@ -5458,9 +5511,9 @@ impl Viewer {
                         Ok(())
                     };
                     current.rewind(mark);
-                    let end = balance::place(held, &geo.columns, target, page_w, margin_top + band_height, &mut current, place_floats)?;
+                    let (end, tallest) = balance::place(held, &geo.columns, target, page_w, margin_top + band_height, &mut current, place_floats)?;
                     y_in_page = band_height + end;
-                    columns_end = y_in_page;
+                    columns_end = band_height + tallest;
                 }
             }
 
@@ -5477,10 +5530,19 @@ impl Viewer {
             });
 
             if next_is_continuous {
-                // Carry the in-progress page + cursor into the next section;
-                // do NOT flush. The next section's content (often a different
-                // column layout) continues below on the same page.
-                carry = Some((std::mem::replace(&mut current, PageLayout::new()), y_in_page.max(columns_end), section_page_idx));
+                // Carry the in-progress page into the next section; do NOT
+                // flush. The next section's content (often a different column
+                // layout) continues below on the same page.
+                carry = Some(Handover {
+                    page: std::mem::replace(&mut current, PageLayout::new()),
+                    page_idx: section_page_idx,
+                    y: y_in_page,
+                    columns_end,
+                    last: match block_caches.pop() {
+                        Some(BlockCache::Paragraph(cache)) => Some(cache.layout),
+                        _ => None,
+                    },
+                });
                 // Exits BOTH 'relay and continues the section loop (continuous-
                 // carry pages are v1-excluded from the fixpoint — they never seal
                 // here). Bare `continue` would target 'relay and hang.

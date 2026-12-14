@@ -178,7 +178,9 @@ are held stable regardless.
   setting "Don't use HTML paragraph auto spacing" take the numbers saved for
   automatic spacing, and add the space after a paragraph to the space before
   the next. Balanced columns space their paragraphs as the rest of the page
-  does; they always added the two.
+  does; they always added the two. A continuous section break leaves the space
+  at it as it is; the space after the paragraph above it was lost, so a
+  section stood too close below the one before.
 - Documents: where two cells name different thin borders for the edge between
   them, the wider one shows. Borders under 0.75 pt all counted as equal.
 - Documents: a page or column break inside a table cell does nothing, as in

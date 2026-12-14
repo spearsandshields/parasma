@@ -16,9 +16,7 @@ use crate::wml::linebreak::{justify_line, pack_lines, Item, LayoutLine};
 use crate::wml::page::{
     BlockCache, PageElement, PageLayout, PagedLine, StoryFloats, PARA_SENTINEL,
 };
-use crate::wml::paragraph::{
-    paragraph_gap, paragraph_gap_parts, space_below, PageStart, ParagraphCache, ParagraphLayout,
-};
+use crate::wml::paragraph::{space_below, PageStart, ParagraphCache, ParagraphLayout};
 use crate::wml::section::ColumnDef;
 use crate::wml::table::{OpenMerges, TableCache};
 use crate::ResumeAt;
@@ -26,9 +24,9 @@ use crate::ResumeAt;
 /// The columns of the page, as the loop left it: what decides how its first
 /// piece starts.
 pub(crate) struct PageTop {
-    /// Whether the section before ends on the page, above the columns
-    /// (§17.6.22).
-    pub(crate) below_band: bool,
+    /// The space above the section's first block where the section before ends
+    /// on the page, above the columns (§17.6.22, `CarriedBand::space`).
+    pub(crate) below_band: Option<f64>,
     /// The height of the columns when they are full.
     pub(crate) room: f64,
     /// `w:suppressTopSpacing` (§17.15.3.1).
@@ -201,7 +199,7 @@ pub(crate) fn held<'a>(
         text = Text::whole(blocks.get(at)?);
         starts = Some(PageStart::BreakCharacter);
     }
-    let before = match (&text, text.opens(), starts) {
+    let before = match (&text, top.below_band) {
         (
             Text::Rows {
                 table,
@@ -209,7 +207,7 @@ pub(crate) fn held<'a>(
                 header: true,
                 ..
             },
-            ..,
+            _,
         ) => {
             table.rows[..table.header_rows]
                 .iter()
@@ -217,11 +215,13 @@ pub(crate) fn held<'a>(
                 .sum::<f64>()
                 + table.header_gap(*from)
         }
-        (_, Some(layout), Some(_)) if top.below_band => paragraph_gap(None, layout),
-        (_, Some(layout), Some(start)) if !top.suppress_spacing => {
-            layout.space_at_page_top(BlockCache::paragraph_before(blocks, at), start)
-        }
-        _ => 0.0,
+        (_, Some(space)) => space,
+        (_, None) => match (text.opens(), starts) {
+            (Some(layout), Some(start)) if !top.suppress_spacing => {
+                layout.space_at_page_top(BlockCache::paragraph_before(blocks, at), start)
+            }
+            _ => 0.0,
+        },
     };
     let mut pieces = vec![Piece {
         text,
@@ -229,16 +229,12 @@ pub(crate) fn held<'a>(
         inside: before,
     }];
     for (i, block) in blocks.iter().enumerate().skip(at + 1) {
-        let (mut before, mut inside) = (0.0, 0.0);
-        if let BlockCache::Paragraph(cache) = block {
-            let prev = BlockCache::paragraph_before(blocks, i);
-            let gap = paragraph_gap_parts(prev, &cache.layout);
-            (before, inside) = (gap.total - space_below(prev), gap.total - gap.above_edge);
-        }
+        let prev = BlockCache::paragraph_before(blocks, i);
+        let gap = block.gap_above(prev);
         pieces.push(Piece {
             text: Text::whole(block),
-            before,
-            inside,
+            before: gap.total - space_below(prev),
+            inside: gap.total - gap.above_edge,
         });
     }
     Some(pieces)
@@ -356,7 +352,8 @@ pub(crate) fn column_height(pieces: &[Piece<'_>], cols: usize, room: f64) -> Opt
 }
 
 /// Place `pieces` on `page` in `columns` whose top is at `top`, each but the
-/// last `target` high. Returns how far down the tallest goes.
+/// last `target` high. Returns how far down the last one that is used goes and
+/// how far the tallest before it, as `Handover::y` and `columns_end` count them.
 ///
 /// `place_floats` places the floats a paragraph anchors, given the column the
 /// paragraph starts in, its top edge and the top of its first line
@@ -378,8 +375,9 @@ pub(crate) fn place(
         f64,
         &mut PageLayout,
     ) -> Result<(), JsValue>,
-) -> Result<f64, JsValue> {
-    let (mut col, mut y, mut taken, mut tallest) = (0, 0.0_f64, false, 0.0_f64);
+) -> Result<(f64, f64), JsValue> {
+    let (mut col, mut y, mut taken) = (0, 0.0_f64, false);
+    let (mut end, mut tallest) = (0.0, 0.0_f64);
     for (i, piece) in pieces.into_iter().enumerate() {
         let mut edge = y;
         if y > 0.0 || i == 0 {
@@ -448,7 +446,8 @@ pub(crate) fn place(
                     }));
                     y += height;
                 }
-                y += layout.border_reserve_bottom() + space_below(Some(layout));
+                end = y + layout.border_reserve_bottom();
+                y = end + space_below(Some(layout));
             }
             Text::Rows {
                 table,
@@ -497,6 +496,7 @@ pub(crate) fn place(
                     y += height;
                 }
                 y += table.closing_border();
+                end = y;
                 rows.into_iter()
                     .for_each(|row| page.push(PageElement::TableRow(row)));
                 page.anchored_images.append(&mut floats.images);
@@ -504,5 +504,5 @@ pub(crate) fn place(
             }
         }
     }
-    Ok(tallest.max(y))
+    Ok((end, tallest))
 }

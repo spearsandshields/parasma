@@ -1017,7 +1017,7 @@ pub(crate) fn join_border_boxes(mut layouts: Vec<Option<&mut ParagraphLayout>>) 
 
 /// The space between a paragraph and the one before it, and how much of it
 /// lies above the lower paragraph's own top edge.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ParagraphGap {
     /// The whole gap, from the upper paragraph's space-after and the lower
     /// one's space-before ([`paragraph_gap_parts`]).

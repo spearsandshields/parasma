@@ -11,7 +11,9 @@
 use crate::engine::transform::{Transform, Xywh};
 use crate::wml::border::BorderEdge;
 use crate::wml::linebreak::{Item, LineSegment};
-use crate::wml::paragraph::{ParagraphCache, ParagraphLayout};
+use crate::wml::paragraph::{
+    paragraph_gap_parts, space_below, ParagraphCache, ParagraphGap, ParagraphLayout,
+};
 use crate::wml::table::{CellBorderEdge, TableCache};
 
 // Table layout caches (§17.4) relocated to wml::table (TableCache /
@@ -43,6 +45,21 @@ impl BlockCache {
         match blocks.get(at.checked_sub(1)?)? {
             BlockCache::Paragraph(cache) => Some(&cache.layout),
             BlockCache::Table(_) => None,
+        }
+    }
+
+    /// The space above the block where `prev` is the paragraph before it. A
+    /// table has no space of its own, so above one it is what `prev` has below.
+    pub(crate) fn gap_above(&self, prev: Option<&ParagraphLayout>) -> ParagraphGap {
+        match self {
+            BlockCache::Paragraph(cache) => paragraph_gap_parts(prev, &cache.layout),
+            BlockCache::Table(_) => {
+                let after = space_below(prev);
+                ParagraphGap {
+                    total: after,
+                    above_edge: after,
+                }
+            }
         }
     }
 }
@@ -101,7 +118,7 @@ pub(crate) struct PageLayout {
 }
 
 /// See [`PageLayout::mark`]. The default is an empty page's.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct PageMark {
     elements: usize,
     images: usize,

@@ -1452,7 +1452,11 @@ fn oracle_objects_layout_snapshot() {
     // middle of a paragraph, and balancing the columns had dropped the rest of
     // it, seven lines. The section now has all 1,640 of its words and marks (44
     // were missing); the text below it starts lower; page count held at 5.
-    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0xe6ae39c6c59a353b);
+    // Re-baselined for §17.18.77: the 6 pt after the paragraph above the two
+    // columns is above both, so the second starts 8 px lower on page 1, with its
+    // rule. The heading below them keeps the larger of its 12 pt and the 6 pt
+    // after the paragraph above it, not both: it and its page stand 8 px higher.
+    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0x94b13e6b4901286a);
 }
 
 // ─── oracle document: "hdr-ftr-inherit" ─────────────────────────────────────
@@ -4448,7 +4452,9 @@ fn restart_balanced_columns() {
         (merged_over("", &exact_lines(120), 120, &exact_lines(1)), TWO_COLUMNS, |r| matches!(r, ResumeAt::RowWhole { .. })),
     ];
     for (i, (blocks, cols, opens)) in shapes.into_iter().enumerate() {
-        let body = [ends_section(&exact_lines(1), ""), blocks, exact_lines(6), ends_section(&exact_lines(1), cols), exact_lines(1)].concat();
+        // The section starts below another, with space on both sides of the break.
+        let start = ends_section(&line_between("0", "10"), "") + &line_between("20", "0");
+        let body = [start, blocks, exact_lines(6), ends_section(&exact_lines(1), cols), exact_lines(1)].concat();
         let (log, skipped) = assert_restartable("restart_balanced_columns", last_section_continuous(numbering_docx("", "", &body)));
         assert_eq!(skipped, 0, "shape {i}");
         assert!(log_has(&log, opens), "shape {i} opens its last page as it should");
@@ -20704,6 +20710,101 @@ fn balanced_columns_space_their_paragraphs_as_a_page_does() {
         for right in [false, true] {
             let column: Vec<f64> = tops[..6].iter().filter(|t| t.0 == right).map(|t| t.1).collect();
             assert!(column.len() == 3 && column.windows(2).all(|w| (w[1] - w[0] - step).abs() < 0.01), "{what}: {column:?}, want {step} apart");
+        }
+    }
+}
+
+/// A continuous section break (§17.18.77) changes nothing about the space at
+/// it: between the two paragraphs on its sides, be they in a list or of one
+/// style, and above a table that opens the next section. With the break and
+/// without it, it is what it is in Word.
+#[test]
+fn a_continuous_section_break_leaves_the_space_at_it_alone() {
+    let line = |before: &str, after: &str, text: &str| line_between(before, after).replace(">x<", &format!(">{text}<"));
+    let alike = |line: String| line.replace("<w:pPr>", r#"<w:pPr><w:pStyle w:val="A"/>"#).replace("</w:pPr>", "<w:contextualSpacing/></w:pPr>");
+    let item = |text: &str| items_of(1, 0, &line("auto", "auto", text));
+    let table = bare_rows(0, &[("", &line("0", "0", "below"))]);
+    for mode in [12, 15] {
+        for (what, above, below, points) in [
+            ("none", line("0", "0", "above"), line("0", "0", "below"), 0.0),
+            ("20 pt after", line("0", "20", "above"), line("0", "0", "below"), 20.0),
+            ("20 pt before", line("0", "0", "above"), line("20", "0", "below"), 20.0),
+            ("20 pt after, 10 pt before", line("0", "20", "above"), line("10", "0", "below"), 20.0),
+            ("10 pt after, 20 pt before", line("0", "10", "above"), line("20", "0", "below"), 20.0),
+            ("automatic", line("auto", "auto", "above"), line("auto", "auto", "below"), 14.0),
+            ("two items of a list", item("above"), item("below"), 0.0),
+            ("two of one style", alike(line("0", "0", "above")), alike(line("20", "0", "below")), 0.0),
+            ("20 pt after, a table", line("0", "20", "above"), table.clone(), 20.0),
+        ] {
+            for (broken, above) in [("with", ends_section(&above, "")), ("without", above)] {
+                let docx = last_section_continuous(numbering_docx("", TWO_LISTS, &(above + &below + &exact_lines(1))));
+                let v = layout(in_compat_mode(Some(mode), docx));
+                let gap = drawn_at(&v, "below").2 - drawn_at(&v, "above").2 - 16.0;
+                assert_px(gap * 3.0 / 4.0, points, &format!("mode {mode}, {what}, {broken} the break"));
+            }
+        }
+    }
+}
+
+/// So it does into a section of two balanced columns and out of it. How tall
+/// the whole is there is measured in Word, but for the last two, where the
+/// columns end in unlike spaces. Declared: the second column starts below the
+/// space after the paragraph above the two, as the first does, and the space
+/// before its own first paragraph is left in the column before it.
+#[test]
+fn a_section_in_columns_has_the_space_of_its_paragraphs_around_it() {
+    let line = |before: &str, after: &str, text: &str| line_between(before, after).replace(">x<", &format!(">{text}<"));
+    // Where the four lines stand, in points from the top of the first: above
+    // the columns, the first in each, below them.
+    for (what, [above, left, right, below], tops) in [
+        ("none", [("0", "0"); 4], [12.0, 12.0, 24.0]),
+        ("after the line above", [("0", "20"), ("0", "0"), ("0", "0"), ("0", "0")], [32.0, 32.0, 44.0]),
+        ("before the first line", [("0", "0"), ("20", "0"), ("0", "0"), ("0", "0")], [32.0, 12.0, 44.0]),
+        ("after the line above and before the first", [("0", "20"), ("10", "0"), ("0", "0"), ("0", "0")], [32.0, 32.0, 44.0]),
+        ("before the first line and after the one above", [("0", "10"), ("20", "0"), ("0", "0"), ("0", "0")], [32.0, 22.0, 44.0]),
+        ("before the second column's", [("0", "0"), ("0", "0"), ("20", "0"), ("0", "0")], [12.0, 12.0, 44.0]),
+        ("after the columns", [("0", "0"), ("0", "20"), ("0", "20"), ("0", "0")], [12.0, 12.0, 44.0]),
+        ("before the line below", [("0", "0"), ("0", "0"), ("0", "0"), ("20", "0")], [12.0, 12.0, 44.0]),
+        ("after the columns and before the line below", [("0", "0"), ("0", "20"), ("0", "20"), ("10", "0")], [12.0, 12.0, 44.0]),
+        ("automatic", [("auto", "auto"); 4], [26.0, 26.0, 52.0]),
+        ("after the first column only", [("0", "0"), ("0", "20"), ("0", "0"), ("0", "0")], [12.0, 12.0, 44.0]),
+        ("after the second column only", [("0", "0"), ("0", "0"), ("0", "20"), ("0", "0")], [12.0, 12.0, 44.0]),
+    ] {
+        let [above, left, right, below] = [(above, "above"), (left, "left"), (right, "right"), (below, "below")].map(|((before, after), text)| line(before, after, text));
+        let body = [ends_section(&above, ""), left, ends_section(&right, TWO_COLUMNS), below].concat();
+        let docx = last_section_continuous(numbering_docx("", "", &body));
+        for mode in [12, 15] {
+            let v = layout(in_compat_mode(Some(mode), docx.clone()));
+            let top = drawn_at(&v, "above").2;
+            assert!(drawn_at(&v, "right").1 > 400.0, "{what}: the second line starts the second column");
+            for (text, want) in ["left", "right", "below"].into_iter().zip(tops) {
+                assert_px((drawn_at(&v, text).2 - top) * 3.0 / 4.0, want, &format!("mode {mode}, {what}: {text}"));
+            }
+        }
+        // Columns that fill one after another hold it all in the first, as a
+        // page with no break does.
+        let placed = |docx: Vec<u8>| { let v = layout(docx); ["above", "left", "right", "below"].map(|t| drawn_at(&v, t)).map(|(page, _, y)| format!("{page} {y:.2}")) };
+        let filled = placed(in_compat("<w:noColumnBalance/>", docx));
+        assert_eq!(filled, placed(numbering_docx("", "", &body.replace(&continuous_section(""), "").replace(&continuous_section(TWO_COLUMNS), ""))), "{what}, filled");
+    }
+}
+
+/// Where the space below a paragraph leaves no room for a line, the next
+/// section starts at the top of the next page, in columns or not, as the next
+/// paragraph does, without any of that space or its own.
+#[test]
+fn a_section_the_page_has_no_room_for_starts_the_next_at_its_top() {
+    let above = line_between("0", "20").replace(">x<", ">above<");
+    let below = line_between("10", "0").replace(">x<", ">below<");
+    let table = bare_rows(0, &[("", &below.replace(r#"w:before="200""#, r#"w:before="0""#))]).replace("8000", "2000");
+    for (what, below) in [("a paragraph", &below), ("a paragraph kept with the next", &below.replace("<w:pPr>", "<w:pPr><w:keepNext/>")), ("a table", &table)] {
+        for (cols, text) in [("", "one column"), (TWO_COLUMNS, "two columns")] {
+            let body = [&exact_lines(51), &ends_section(&above, ""), below, &exact_lines(2), &ends_section(&exact_lines(1), cols), &exact_lines(1)].map(String::as_str).concat();
+            let v = layout(last_section_continuous(numbering_docx("", "", &body)));
+            let ((page, x, y), above) = (drawn_at(&v, "below"), drawn_at(&v, "above"));
+            assert_eq!((above.0, page), (0, 1), "{what}, {text}");
+            assert!(x < 300.0, "{what}, {text}: it is at {x}");
+            assert_px(y, above.2 - 51.0 * 16.0, &format!("{what}, {text}"));
         }
     }
 }
