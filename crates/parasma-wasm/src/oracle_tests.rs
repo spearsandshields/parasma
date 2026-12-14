@@ -12394,6 +12394,14 @@ fn a_table_styles_font_reaches_the_font_plan() {
     assert_eq!(fonts_not_planned(numbering_docx(&styles, "", &table), &wanted), wanted[2..], "the style in use and its base");
 }
 
+/// A watermark's font is named in its shape, not by a run of its header.
+#[test]
+fn a_watermarks_font_reaches_the_font_plan() {
+    let header = wm_text("DRAFTMARK").replace("Calibri", "Watermark Font");
+    let docx = wm_docx(&[header], &para("Body"), &wm_sect(&[("default", 1)], "", ""), None);
+    assert_eq!(fonts_not_planned(docx, &["Watermark Font"]), [""; 0]);
+}
+
 #[test]
 fn a_watermark_inside_a_content_control_is_found() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/watermark/watermark-text.docx");
@@ -12582,6 +12590,75 @@ fn an_image_watermark_reads_its_own_parts_relationship() {
     let last = wm_sect(&[("first", 1), ("default", 2)], "", "<w:titlePg/>");
     let v = layout(wm_docx(&headers, &wm_pages(2), &last, None));
     assert_eq!(all_watermarks(&v), [vec!["word/header1.xml::rId1"], vec!["word/header2.xml::rId1"]]);
+}
+
+/// The CSS font page 1's watermark is drawn in, and the factor its width is
+/// stretched by, where it is.
+fn watermark_type(v: &Viewer) -> (String, Option<f64>) {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let rec = RecordingPainter::new();
+    v.paint_wml_page(0, &rec, None).expect("paint");
+    let (mut font, mut stretch) = (String::new(), None);
+    for c in rec.cmds().iter() {
+        match c {
+            DrawCmd::SetFont(f) => font = f.clone(),
+            DrawCmd::Scale { x, .. } => stretch = Some(*x),
+            DrawCmd::FillText { text, .. } if text.ends_with("MARK") => return (font, stretch),
+            _ => {}
+        }
+    }
+    panic!("no watermark drawn");
+}
+
+/// VML §19.1.2.23 (Part 4): a watermark draws in the font its text path
+/// names, bold and italic too, through the substitute every other text gets,
+/// and is stretched to its box by the width it has in that face.
+#[test]
+fn a_watermark_draws_in_the_font_loaded_for_it() {
+    let face_file = |face: &str| {
+        let path = format!("{}/test-fonts/{face}.ttf", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(&path).unwrap_or_else(|_| panic!("test font missing: {path}\n  run: ./scripts/fetch-test-fonts.sh"))
+    };
+    let drawn = |mark: &str, style: &str| {
+        let mut v = Viewer::new().unwrap_or_else(|_| panic!("Viewer::new failed"));
+        load_test_fonts(&mut v);
+        for (cut, weight, italic) in [("Regular", 400, false), ("Bold", 700, false), ("Italic", 400, true), ("BoldItalic", 700, true)] {
+            v.load_font("Carlito", face_file(&format!("Carlito-{cut}")), weight, italic).expect("load Carlito");
+        }
+        v.add_font_alias("Calibri", "Carlito");
+        let header = wm_text(mark).replace("font-family:&quot;Calibri&quot;", style);
+        v.load_docx(wm_docx(&[header], &para("Body"), &wm_sect(&[("default", 1)], "", ""), None)).expect("load");
+        v.run_layout_native().expect("layout");
+        watermark_type(&v)
+    };
+    // The advances of the face itself: no kerning, as the page draws.
+    let natural_em = |face: &str| {
+        let bytes = face_file(face);
+        let face = ttf_parser::Face::parse(&bytes, 0).expect("font");
+        let units: u32 = "DRAFTMARK".chars().map(|c| u32::from(face.glyph_hor_advance(face.glyph_index(c).unwrap()).unwrap())).sum();
+        f64::from(units) / f64::from(face.units_per_em())
+    };
+    for (style, face, css) in [
+        ("font-family:&quot;Calibri&quot;", "Carlito-Regular", "normal normal "),
+        ("font-family:&quot;Calibri&quot;;font-weight:bold;font-style:italic", "Carlito-BoldItalic", "italic bold "),
+        ("font-family:Calibri;font-weight:700", "Carlito-Bold", "normal bold "),
+        ("font-family:Calibri;font-weight:400;font-style:oblique", "Carlito-Italic", "italic normal "),
+        ("font-family:&quot;A Font Nobody Has&quot;", "Carlito-Regular", "normal normal "),
+        ("font-family:&quot;A Font Nobody Has&quot;, Arimo", "Arimo-Regular", "normal normal "),
+        ("v-text-kern:f", "Carlito-Regular", "normal normal "),
+    ] {
+        let (font, stretch) = drawn("DRAFTMARK", style);
+        let (size, family) = font.strip_prefix(css).and_then(|f| f.split_once("pt ")).unwrap_or_else(|| panic!("{style}: {font}"));
+        let drawn = family.split('"').nth(1).unwrap_or_default();
+        assert!(drawn.eq_ignore_ascii_case(face.split('-').next().unwrap()), "{style}: {font}");
+        let size_px = size.parse::<f64>().unwrap() * 96.0 / 72.0;
+        let width = natural_em(face) * size_px * stretch.expect("stretched to its box");
+        assert!((width - 624.0).abs() < 0.01, "{style}: {width} px wide in a box of 468 pt");
+    }
+    // The face has no such characters: only the browser knows how wide its
+    // own font draws them, and a recorded page has no browser to ask.
+    let (font, stretch) = drawn("\u{673a}\u{5bc6}MARK", "font-family:Calibri");
+    assert!(font.contains("\"carlito\"") && stretch.is_none(), "{font} {stretch:?}");
 }
 
 /// Two sections, the second starting on an odd page after a one-page first

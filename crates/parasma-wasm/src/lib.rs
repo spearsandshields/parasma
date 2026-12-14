@@ -113,7 +113,7 @@ use engine::color::highlight_color_to_css;
 use engine::fonts::{
     parse_theme_fonts, resolve_font_with_fallbacks,
     text_has_complex, text_has_east_asia, DEFAULT_COMPLEX_FAMILY, DEFAULT_EAST_ASIA_FAMILY,
-    DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT, FontCache, ThemeFonts,
+    DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT, FaceCache, FontCache, ThemeFonts,
 };
 use engine::images::ImageBytes;
 use engine::units::{pt_to_px, twips_to_px};
@@ -129,7 +129,8 @@ use wml::content_walk::{all_paragraphs, flatten_blocks, FlatBlock};
 use wml::hdr_ftr::{layout_section_hdr_ftr, HdrFtrSlot, LaidOutHdrFtr};
 use wml::story::position_story;
 use wml::linebreak::{
-    author_color, comment_anchor_name, justify_line, pack_lines, BreakAfter, LineSegment, OPEN_COMMENT_IDS,
+    author_color, comment_anchor_name, justify_line, measure_item_text, pack_lines, BreakAfter, LineSegment,
+    OPEN_COMMENT_IDS,
 };
 use wml::loader::{
     build_numbering_lookup, build_sections, extract_core_date, extract_hdr_ftr_rels,
@@ -2856,6 +2857,12 @@ impl Viewer {
                 }
             }
         });
+        // A watermark's font is named in its shape, which holds no story.
+        for watermark in w.sections.iter().flat_map(|s| &s.hdr_ftr.watermarks).flatten() {
+            if let Watermark::Text(t) = watermark {
+                add_families(&mut families, &t.font_family);
+            }
+        }
 
         // Always include the fonts the layout falls back to when a run declares
         // no explicit font (collect_para_fonts only emits *explicit* families).
@@ -6695,9 +6702,8 @@ impl Viewer {
         // Watermark (VML WordArt / image) — the one the header this page uses
         // holds (none on a page without a header band), page-centered, behind
         // all content.
-        // CULL FIRST: the text watermark calls `p.measure_text_width`, a
-        // SYNC browser round-trip on the canvas backend, so it must NOT run when
-        // the page-centred box is off-screen. The box is centred at (w/2, h/2) sized width×height,
+        // CULL FIRST: the text watermark is measured for every paint, so not
+        // when the page-centred box is off-screen. The box is centred at (w/2, h/2) sized width×height,
         // possibly rotated about that centre — cull by the upright box it then
         // covers.
         let watermark_visible = |bw: f64, bh: f64, rotation_deg: f64| -> bool {
@@ -6723,14 +6729,28 @@ impl Viewer {
                     // Box height drives the glyph size; cap height fills ~0.7 em,
                     // so scale the em up to fill the box vertically, then stretch
                     // horizontally to fill the box width (t136 "plain text").
-                    let font_px = (t.height_px / 0.72).max(1.0);
-                    p.set_font(&format!("{font_px}px {}", t.font_family));
-                    // `measure_text_width` is the painter's only sync browser
-                    // query; the recording backend returns 0.0 (≤ 1.0 → no scale),
-                    // so the worker path simply skips the horizontal fit.
-                    let natural = Some(p.measure_text_width(&t.text)).filter(|w| *w > 1.0);
-                    if let Some(nat) = natural {
-                        let _ = p.scale(t.width_px / nat, 1.0);
+                    // Declared, not measured in Word: 0.72 em whatever the
+                    // face's own capitals are, and no room for ascenders and
+                    // descenders, which the box holds too where the path does
+                    // not `trim` it (VML §19.1.2.23).
+                    let style = RunStyle {
+                        bold: t.bold,
+                        italic: t.italic,
+                        font_pt: (t.height_px / 0.72).max(1.0) * 72.0 / 96.0,
+                        family: resolve_font_with_fallbacks(&t.font_family, &self.font_cache),
+                        // As `fill_text` draws on this page.
+                        glyph_features: GlyphFeatures { kerning: Kerning::Off, ligatures: true },
+                        ..RunStyle::default()
+                    };
+                    p.set_font(&style.font_css());
+                    // Text the face has no glyphs for draws in a font of the
+                    // browser's, which alone knows its width. A recorded page
+                    // has no browser to ask (0.0), and that text stays as wide
+                    // as it is.
+                    let (_, _, shaped) = measure_item_text(&t.text, &style, &self.font_cache, &FaceCache::new());
+                    let natural = shaped.map_or_else(|| p.measure_text_width(&t.text), |run| run.total_advance);
+                    if natural > 1.0 {
+                        let _ = p.scale(t.width_px / natural, 1.0);
                     }
                     let _ = p.fill_text(&t.text, 0.0, 0.0);
                     p.restore();

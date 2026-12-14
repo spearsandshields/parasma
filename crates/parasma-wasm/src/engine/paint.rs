@@ -18,10 +18,11 @@
 //! `draw_image` takes a string KEY, not an `ImageBitmap` (the worker holds no
 //! bitmaps — the main thread resolves the key at replay time). One method is not
 //! a primitive draw and gates the worker port: `measure_text_width` (a sync
-//! browser query — only the watermark uses it; the recording backend returns
-//! 0.0). `RunStyle` lives here as the format-neutral "what to draw" payload (SML
-//! cell text constructs one too); the WML style-cascade `impl RunStyle` block
-//! stays in lib.rs (classification/policy split).
+//! browser query — for a chart's legend, and a watermark whose face lacks its
+//! characters; the recording backend returns 0.0). `RunStyle` lives here as the
+//! format-neutral "what to draw" payload (SML cell text constructs one too);
+//! the WML style-cascade `impl RunStyle` block stays in lib.rs
+//! (classification/policy split).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -402,8 +403,9 @@ pub(crate) trait Painter {
 
     // ── worker-gating query (no recording equivalent) ───────────────────────────--
     /// Width of `text` under the currently-set font. A SYNC browser query with no
-    /// recording equivalent — only the watermark uses it. The recording backend
-    /// returns 0.0 (watermark sizing is resolved on the main thread for now).
+    /// recording equivalent: the recording backend returns 0.0, and a caller
+    /// does without. For text the engine has no face for; the rest is measured
+    /// by shaping it (`engine::fonts::FaceCache`).
     fn measure_text_width(&self, text: &str) -> f64;
 
     // ── gradient / pattern / dash (PML fidelity) ──────────────────────────────--

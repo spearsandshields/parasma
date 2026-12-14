@@ -249,6 +249,11 @@ are held stable regardless.
   Their text was drawn in a fallback font, unless the body used the same one.
   The font for the bullets of symbol fonts is loaded only where a list level
   in use needs it.
+- Documents: a text watermark draws in its font, bold and italic too, or in the
+  substitute that other text in that font gets. Where the font was not
+  installed, it drew in the browser's default one. It is also as wide as its
+  shape. Unless the viewer was set to run without a worker, a long one ran off
+  the page.
 - Documents: a search match in a floating text box, shape or group with a fill
   is marked, and so is one on shading in a footer. The mark was painted under
   the fill.

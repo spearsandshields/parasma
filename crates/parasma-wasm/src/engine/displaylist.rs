@@ -18,8 +18,8 @@
 //!
 //! The image draws record only the KEY: the worker holds no bitmaps, so the
 //! present-vs-placeholder decision is deferred to the main-thread replay (which
-//! owns the bitmap cache). `measure_text_width` returns 0.0 — the only sync
-//! browser query, used by the watermark, whose sizing is resolved main-thread.
+//! owns the bitmap cache). `measure_text_width`, the only sync browser query,
+//! returns 0.0.
 
 use std::cell::RefCell;
 
@@ -624,7 +624,7 @@ impl Painter for RecordingPainter {
         Ok(())
     }
     fn measure_text_width(&self, _text: &str) -> f64 {
-        // No recording equivalent; watermark sizing is resolved main-thread.
+        // No recording equivalent: there is no browser here to ask.
         0.0
     }
 

@@ -18,6 +18,7 @@
 use std::collections::HashSet;
 
 use crate::engine::color::vml_color_to_css;
+use crate::engine::fonts::DEFAULT_FONT_FAMILY;
 use crate::engine::vml::{
     decode_xml_entities, parse_vml_opacity, vml_attr, vml_find_descendant, vml_shape_box,
     xml_local_name,
@@ -35,7 +36,14 @@ pub(crate) enum Watermark {
 /// t136 "plain text" behaviour).
 pub(crate) struct TextWatermark {
     pub(crate) text: String,
+    /// The font as the text path's style names it (VML §19.1.2.23), a list
+    /// separated by semicolons; the paint asks the font cache for its face, as
+    /// for any other text.
+    /// Declared: only `font-family`, `font-weight` and `font-style` are read,
+    /// not the `font` shorthand, and not kerning or letter spacing.
     pub(crate) font_family: String,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
     /// Resolved CSS colour (hex or VML named colour → hex), default Word silver.
     pub(crate) color: String,
     /// Fill opacity 0..=1 (from `<v:fill opacity>`; default 1 — silver is faint).
@@ -87,21 +95,38 @@ pub(crate) fn extract_watermark(
                     .and_then(|f| vml_attr(f, "opacity"))
                     .map(parse_vml_opacity)
                     .unwrap_or(1.0);
-                let mut font_family = "sans-serif".to_string();
+                // A path that names no font gets the one a run does. Declared:
+                // not measured in Word.
+                let mut font_family = DEFAULT_FONT_FAMILY.to_string();
+                let (mut bold, mut italic) = (false, false);
                 for part in decode_xml_entities(vml_attr(textpath, "style").unwrap_or("")).split(';')
                 {
                     if let Some((k, v)) = part.split_once(':') {
-                        if k.trim() == "font-family" {
-                            let fam = v.trim().trim_matches('"').trim_matches('\'').trim();
-                            if !fam.is_empty() {
-                                font_family = fam.to_string();
+                        let v = v.trim();
+                        match k.trim() {
+                            "font-family" => {
+                                let names: Vec<&str> = v
+                                    .split(',')
+                                    .map(|name| name.trim().trim_matches(['"', '\'']).trim())
+                                    .filter(|name| !name.is_empty())
+                                    .collect();
+                                if !names.is_empty() {
+                                    font_family = names.join(";");
+                                }
                             }
+                            "font-weight" => {
+                                bold = matches!(v, "bold" | "bolder") || v.parse::<u16>().is_ok_and(|w| w >= 500);
+                            }
+                            "font-style" => italic = matches!(v, "italic" | "oblique"),
+                            _ => {}
                         }
                     }
                 }
                 return Some(Watermark::Text(TextWatermark {
                     text,
                     font_family,
+                    bold,
+                    italic,
                     color,
                     opacity,
                     rotation_deg,
