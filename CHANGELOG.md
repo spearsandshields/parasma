@@ -59,6 +59,11 @@ are held stable regardless.
   draw their arrowheads. A shape filled with a picture shows the picture
   inside its outline, cropped as saved, where it was drawn as a separate
   picture stretched over the shape's frame.
+- Documents: a shape styled by the document's theme takes the theme's line
+  width, line colour and dash, gradient fill and shadow. Its outline was
+  drawn at the widths of Office 2013's theme, half as wide as it should be
+  on most shapes in documents made with Word 2007 or 2010; a theme gradient
+  drew as one colour, and a theme shadow not at all.
 - Documents: a text box, shape or equation set in a line of text, too wide
   for what is left of that line, starts the next line, as a picture does. It
   was left off the page, with everything in it.

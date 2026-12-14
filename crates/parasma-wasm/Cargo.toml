@@ -71,8 +71,9 @@ sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout
 # pml-styling parsers (CTKinsoku invalStChars, embeddedFontLst font) sit in
 # presentation.xml, which the fork reads via a scan — never typed-parsed, so
 # they stay unreachable. dml-themes' strict theme parsers (clrScheme/
-# fmtScheme/themeElements) only run on typed theme parts — we self-parse
-# theme1.xml with raw scans, so also unreachable.
+# themeElements) only run on typed theme parts — we self-parse theme1.xml
+# with raw scans, so also unreachable. Word's theme alone has its fmtScheme
+# parsed typed (see the base ooxml-dml note).
 pml = ["dep:ooxml-pml", "dep:ooxml-opc", "ooxml-dml/dml-text"]
 # Enhanced Metafile (EMF, MS-EMF) vector renderer for inline `image/x-emf`
 # picture parts. OFF by default and HAND-ROLLED (no new deps — the DIB decode is
@@ -124,13 +125,15 @@ ooxml-wml = { version = "0.1.1-alpha.2", default-features = false, features = ["
 ooxml-xml = { version = "0.1.1-alpha.2", default-features = false }
 # The DrawingML shape model (`engine/shape.rs`) compiles in every build and reads
 # a shape's outline (`ln`, dml-lines), geometry and style references
-# (`prstGeom`, `ShapeStyle`, dml-shapes), the references' `@idx` (dml-themes)
-# and its outer shadow (`effectLst`, dml-effects), so all four are armed here
-# rather than only by `pml`; that grew the docx-only build's DrawingML feature
-# set (re-record `check-wasm-identity.sh`'s baseline across it). The dml-lines
-# and dml-effects parsers are tolerant (`.parse().ok()`). The strict ones these
-# reach are a `ShapeStyle`'s four required references and their `@idx`: a
-# style that omits one fails its own parse and the shape draws without it.
+# (`prstGeom`, `ShapeStyle`, dml-shapes), the references' `@idx` and the
+# theme's styles they name (`CTStyleMatrix`, dml-themes) and its outer shadow
+# (`effectLst`, dml-effects), so all four are armed here rather than only by
+# `pml`; that grew the docx-only build's DrawingML feature set (re-record
+# `check-wasm-identity.sh`'s baseline across it). The dml-lines and dml-effects
+# parsers are tolerant (`.parse().ok()`). The strict ones these reach are a
+# `ShapeStyle`'s four required references and their `@idx`, and a theme's
+# `fmtScheme` with its four required lists: a style or a theme that omits one
+# fails its own parse and the shape draws without it.
 ooxml-dml = { version = "0.1.1-alpha.2", default-features = false, features = ["dml-charts", "dml-fills", "dml-colors", "dml-lines", "dml-shapes", "dml-themes", "dml-effects"] }
 # OMML (Office Math) typed tree — consumed directly by wml/math.rs.
 # ooxml-wml re-exports only `MathZone`; the per-construct enum + structs live

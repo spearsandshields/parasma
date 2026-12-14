@@ -6,8 +6,7 @@
 //! composited with the effects before it, so reading one effect and casting it
 //! from the shape alone is right only while that one is the only effect drawn.
 //! The list's other effects (blur, glow, inner shadow, soft edge, reflection,
-//! the preset shadow and `a:effectDag`) are not drawn at all, and neither is a
-//! theme effect reference (`a:effectRef`, §20.1.4.2.8).
+//! the preset shadow and `a:effectDag`) are not drawn at all.
 
 use wasm_bindgen::JsValue;
 

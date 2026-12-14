@@ -578,7 +578,7 @@ fn cell_borders(
 
 /// Convert a `LineProperties` (a cell edge or any DML line) into a
 /// [`ShapeOutline`]: the colour of its fill ([`line_fill_hex`]) and its width
-/// and dash, read as a shape outline's are (`line_width_px`, with no style).
+/// and dash, read as a shape outline's are (`line_width_px`, `line_dash`).
 /// A line with no fill drawn here returns `None` (no border drawn).
 fn line_to_outline(
     ln: Option<&ooxml_dml::types::LineProperties>,
@@ -586,7 +586,7 @@ fn line_to_outline(
 ) -> Option<ShapeOutline> {
     let ln = ln?;
     let color = line_fill_hex(ln.line_fill_properties.as_deref(), theme)?;
-    let width_px = line_width_px(ln.width, None);
+    let width_px = line_width_px(ln.width);
     let dash = line_dash(ln.line_dash_properties.as_deref());
     Some(ShapeOutline { color, width_px, dash, ..Default::default() })
 }

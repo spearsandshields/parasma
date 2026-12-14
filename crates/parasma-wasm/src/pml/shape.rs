@@ -22,7 +22,7 @@ use crate::engine::fonts::{self, font_metrics, DEFAULT_FONT_FAMILY, FontCache};
 use crate::engine::geom::PathCmd;
 use crate::engine::images::PictureStyle;
 use crate::engine::shape::{
-    arrowhead_for, blip_alpha_mod_fix, blip_fill_crop, line_dash, line_width_px, outer_shadow, style_ln_color, ShapeFill,
+    blip_alpha_mod_fix, blip_fill_crop, outer_shadow, shape_line, LineEnds, ShapeFill,
     ShapeOutline, ShapePaint,
 };
 use crate::engine::transform::{Mat, Transform, Xywh};
@@ -1208,9 +1208,15 @@ pub(crate) fn build_slide_page(
         let custgeom_xml = custgeom_paths.get(sp_idx).and_then(|o| o.as_deref());
         // The shadow turns with the shape's own `a:xfrm`; a group's turn of it
         // is not read (see `OuterShadow::of`).
+        //
+        // Deviation, declared: a deck's format scheme (`a:fmtScheme`,
+        // §20.1.4.1.14) is not read, so a shape or connector styled by its
+        // theme draws `ShapePaint`'s approximations: a solid fill, Office
+        // 2013's line widths, and no shadow.
         let mut paint = ShapePaint::of(
             &sp.shape_properties,
             sp.style.as_deref(),
+            None,
             (w_px, h_px),
             custgeom_xml,
             Transform::of_xfrm(sp.shape_properties.transform.as_deref()),
@@ -1288,7 +1294,7 @@ fn build_slide_connector(
     theme: &SlideTheme,
 ) -> Option<SlideConnector> {
     use ooxml_dml::ext::ShapePropertiesExt;
-    use ooxml_dml::types::{EGGeometry, EGLineFillProperties as LF};
+    use ooxml_dml::types::EGGeometry;
 
     let spr = c.shape_properties.as_ref();
     let (ox, oy) = spr.offset_emu()?;
@@ -1311,30 +1317,10 @@ fn build_slide_connector(
     };
     let geom = crate::engine::geom::connector_path(&preset, w_px, h_px, flip_h, flip_v);
 
-    // Outline: its own line fill wins; else the style lnRef colour.
-    // No resolvable colour → no connector (a connector is its line).
-    let ln = spr.line.as_deref();
-    if let Some(l) = ln {
-        if matches!(l.line_fill_properties.as_deref(), Some(LF::NoFill(_))) {
-            return None;
-        }
-    }
-    let style = c.style.as_deref();
-    let explicit = ln.and_then(|l| line_fill_hex(l.line_fill_properties.as_deref(), theme));
-    let color = explicit.or_else(|| style_ln_color(style, &|v| resolve_scheme_color(v, theme)))?;
-    let width_px = line_width_px(ln.and_then(|l| l.width), style.map(|s| s.ln_ref.idx));
-    let dash = ln.and_then(|l| line_dash(l.line_dash_properties.as_deref()));
-    let outline = ShapeOutline { color, width_px, dash, ..Default::default() };
-
-    // Arrowheads (§20.1.8.30/.43): headEnd at the line START, tailEnd at the END.
-    // The triangle size scales with the pen width and the sm/med/lg @w/@len
-    // hints; `none`/absent → no head.
-    let head_arrow = ln
-        .and_then(|l| l.head_end.as_deref())
-        .and_then(|e| arrowhead_for(e, geom.head, width_px));
-    let tail_arrow = ln
-        .and_then(|l| l.tail_end.as_deref())
-        .and_then(|e| arrowhead_for(e, geom.tail, width_px));
+    // No line → no connector (a connector is its line).
+    let scheme = |v: &ooxml_dml::types::STSchemeColorVal| resolve_scheme_color(v, theme);
+    let line = shape_line(spr, c.style.as_deref(), None, &scheme)?;
+    let LineEnds { head: head_arrow, tail: tail_arrow } = line.ends((geom.head, geom.tail));
 
     Some(SlideConnector {
         x: emu_to_px(ox),
@@ -1343,10 +1329,10 @@ fn build_slide_connector(
         h: h_px,
         transform: Transform { rot, ..Transform::default() },
         path: geom.path,
-        outline,
+        outline: line.outline,
         head_arrow,
         tail_arrow,
-        shadow: outer_shadow(spr, &|v| resolve_scheme_color(v, theme), Transform { rot, ..Transform::default() }),
+        shadow: spr.effect_properties.as_deref().and_then(|e| outer_shadow(e, &scheme, Transform { rot, ..Transform::default() })),
     })
 }
 

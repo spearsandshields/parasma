@@ -5,6 +5,9 @@
 
 use std::collections::HashMap;
 
+use ooxml_dml::types::CTStyleMatrix;
+use ooxml_xml::FromXml;
+
 use super::color::extract_theme_color_hex;
 use super::units::pt_to_px;
 
@@ -45,11 +48,15 @@ pub(crate) struct ThemeFonts {
     /// mapped name (`tx1`, `bg1`, `accent1`, `hlink`, …) to scheme slot.
     /// Absent names map as Word's default does (see [`ThemeFonts::slot`]).
     mapping: HashMap<String, String>,
+    /// The theme's lines, fills and effects (`a:fmtScheme`, §20.1.4.1.14),
+    /// which a shape's style references; `None` when the theme has none or it
+    /// does not parse.
+    pub(crate) format_scheme: Option<Box<CTStyleMatrix>>,
 }
 
 impl ThemeFonts {
     pub(crate) fn empty() -> Self {
-        Self { major_latin: None, minor_latin: None, colors: HashMap::new(), mapping: HashMap::new() }
+        Self { major_latin: None, minor_latin: None, colors: HashMap::new(), mapping: HashMap::new(), format_scheme: None }
     }
 
     /// The scheme slot a mapped colour name uses: the document's
@@ -269,7 +276,23 @@ pub(crate) fn parse_theme_fonts(xml: &str) -> ThemeFonts {
             }
         }
     }
-    ThemeFonts { major_latin: major, minor_latin: minor, colors, mapping: HashMap::new() }
+    ThemeFonts { major_latin: major, minor_latin: minor, colors, mapping: HashMap::new(), format_scheme: parse_format_scheme(xml) }
+}
+
+/// The `a:fmtScheme` of a theme part (§20.1.4.1.14), `None` when it has none
+/// or it does not parse: the typed parser wants all four of its lists.
+fn parse_format_scheme(theme_xml: &str) -> Option<Box<CTStyleMatrix>> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(theme_xml);
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(e) if e.local_name().as_ref() == b"fmtScheme" => {
+                return CTStyleMatrix::from_xml(&mut reader, &e, false).ok().map(Box::new);
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
 }
 
 // ─── Font storage ───────────────────────────────────────────────────────────

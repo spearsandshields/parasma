@@ -10625,7 +10625,7 @@ fn a_choice_the_engine_cannot_draw_falls_back() {
     assert_eq!(occurrences(&v, "Fallbackbranch"), 1, "the VML Fallback is laid out instead");
 }
 
-// ─── A Word shape's geometry, fill and outline (§20.1.2.2.35, §20.1.4.2.19) ──
+// ─── A Word shape's geometry, fill and outline (§20.1.2.2.35, §20.1.2.2.37) ──
 
 /// The theme the shape tests resolve `schemeClr` against (Office's 2013
 /// colours: accent1 is 4472C4).
@@ -10636,11 +10636,16 @@ const SHAPE_THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org
 /// `sp_pr` in its `wps:spPr` after the `a:xfrm`, and `style` (a whole
 /// `wps:style`, or nothing) after it.
 fn shape_box_paint(sp_pr: &str, style: &str) -> Vec<crate::engine::displaylist::DrawCmd> {
+    themed_box_paint(SHAPE_THEME, sp_pr, style)
+}
+
+/// [`shape_box_paint`] in a document whose theme part is `theme`.
+fn themed_box_paint(theme: &str, sp_pr: &str, style: &str) -> Vec<crate::engine::displaylist::DrawCmd> {
     let ns = r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#;
     let (cx, cy) = (200 * 9525, 150 * 9525);
     let drawing = format!(r#"<w:r><w:drawing><wp:anchor {ns} distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="1" name="Shape 1"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>{sp_pr}</wps:spPr>{style}<wps:txbx><w:txbxContent><w:p><w:r><w:t>Boxed.</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#);
     let body = format!("<w:p>{drawing}<w:r><w:t>Body text.</w:t></w:r></w:p>");
-    let v = layout(unzip_add(numbering_docx("", "", &body), "word/theme/theme1.xml", SHAPE_THEME));
+    let v = layout(unzip_add(numbering_docx("", "", &body), "word/theme/theme1.xml", theme));
     let rec = crate::engine::displaylist::RecordingPainter::new();
     v.paint_wml_page(0, &rec, None).expect("paint page 0");
     rec.take()
@@ -10758,8 +10763,8 @@ fn a_text_box_in_a_triangle_fills_and_outlines_the_triangle() {
 }
 
 /// Word's Insert > Shapes oval with text: no fill or line of its own, its
-/// style's references (§20.1.4.2.19) give it an accent1 fill and an accent1
-/// line shaded by half, at the theme's second line width, on the ellipse.
+/// style's references (§20.1.2.2.37) give it an accent1 fill and an accent1
+/// line shaded by half, on the ellipse, as wide as Office's second theme line.
 #[test]
 fn a_styled_oval_takes_its_theme_colours_on_the_oval() {
     let style = r#"<wps:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="50000"/></a:schemeClr></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></wps:style>"#;
@@ -10768,7 +10773,184 @@ fn a_styled_oval_takes_its_theme_colours_on_the_oval() {
     assert!(all.iter().any(|m| !m.stroke && m.paint == "#4472c4" && curved(m)), "accent1 fills the oval: {all:?}");
     let line = all.iter().find(|m| m.stroke && m.paint == shaded).unwrap_or_else(|| panic!("a {shaded} outline: {all:?}"));
     assert!(curved(line), "the outline is the oval: {line:?}");
-    assert_px(line.width, 12_700.0 / 9_525.0, "lnRef 2 is the theme's 1 pt line");
+    assert_px(line.width, 12_700.0 / 9_525.0, "lnRef 2 is Office's 1 pt line in a theme with no format scheme");
+}
+
+// ─── A Word shape styled by its theme's format scheme (§20.1.4.1.14) ────────
+
+/// The format scheme of the theme Office 2007 and 2010 gave new documents.
+const OFFICE_2007: &str = r#"<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"><a:tint val="50000"/><a:satMod val="300000"/></a:schemeClr></a:gs><a:gs pos="35000"><a:schemeClr val="phClr"><a:tint val="37000"/><a:satMod val="300000"/></a:schemeClr></a:gs><a:gs pos="100000"><a:schemeClr val="phClr"><a:tint val="15000"/><a:satMod val="350000"/></a:schemeClr></a:gs></a:gsLst><a:lin ang="16200000" scaled="1"/></a:gradFill><a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"><a:shade val="51000"/><a:satMod val="130000"/></a:schemeClr></a:gs><a:gs pos="80000"><a:schemeClr val="phClr"><a:shade val="93000"/><a:satMod val="130000"/></a:schemeClr></a:gs><a:gs pos="100000"><a:schemeClr val="phClr"><a:shade val="94000"/><a:satMod val="135000"/></a:schemeClr></a:gs></a:gsLst><a:lin ang="16200000" scaled="0"/></a:gradFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"><a:shade val="95000"/><a:satMod val="105000"/></a:schemeClr></a:solidFill><a:prstDash val="solid"/></a:ln><a:ln w="25400" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/></a:ln><a:ln w="38100" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst><a:outerShdw blurRad="40000" dist="20000" dir="5400000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="38000"/></a:srgbClr></a:outerShdw></a:effectLst></a:effectStyle><a:effectStyle><a:effectLst><a:outerShdw blurRad="40000" dist="23000" dir="5400000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="35000"/></a:srgbClr></a:outerShdw></a:effectLst></a:effectStyle><a:effectStyle><a:effectLst><a:outerShdw blurRad="40000" dist="23000" dir="5400000" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="35000"/></a:srgbClr></a:outerShdw></a:effectLst><a:scene3d><a:camera prst="orthographicFront"><a:rot lat="0" lon="0" rev="0"/></a:camera><a:lightRig rig="threePt" dir="t"><a:rot lat="0" lon="0" rev="1200000"/></a:lightRig></a:scene3d><a:sp3d><a:bevelT w="63500" h="25400"/></a:sp3d></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"><a:tint val="40000"/><a:satMod val="350000"/></a:schemeClr></a:gs><a:gs pos="40000"><a:schemeClr val="phClr"><a:tint val="45000"/><a:shade val="99000"/><a:satMod val="350000"/></a:schemeClr></a:gs><a:gs pos="100000"><a:schemeClr val="phClr"><a:shade val="20000"/><a:satMod val="255000"/></a:schemeClr></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="50000" t="-80000" r="50000" b="180000"/></a:path></a:gradFill><a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"><a:tint val="80000"/><a:satMod val="300000"/></a:schemeClr></a:gs><a:gs pos="100000"><a:schemeClr val="phClr"><a:shade val="30000"/><a:satMod val="200000"/></a:schemeClr></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill></a:bgFillStyleLst></a:fmtScheme>"#;
+
+/// The format scheme of the theme Office 2013 and later give new documents.
+const OFFICE_2013: &str = r#"<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"><a:lumMod val="110000"/><a:satMod val="105000"/><a:tint val="67000"/></a:schemeClr></a:gs><a:gs pos="50000"><a:schemeClr val="phClr"><a:lumMod val="105000"/><a:satMod val="103000"/><a:tint val="73000"/></a:schemeClr></a:gs><a:gs pos="100000"><a:schemeClr val="phClr"><a:lumMod val="105000"/><a:satMod val="109000"/><a:tint val="81000"/></a:schemeClr></a:gs></a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill><a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"><a:satMod val="103000"/><a:lumMod val="102000"/><a:tint val="94000"/></a:schemeClr></a:gs><a:gs pos="50000"><a:schemeClr val="phClr"><a:satMod val="110000"/><a:lumMod val="100000"/><a:shade val="100000"/></a:schemeClr></a:gs><a:gs pos="100000"><a:schemeClr val="phClr"><a:lumMod val="99000"/><a:satMod val="120000"/><a:shade val="78000"/></a:schemeClr></a:gs></a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/><a:miter lim="800000"/></a:ln><a:ln w="12700" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/><a:miter lim="800000"/></a:ln><a:ln w="19050" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="solid"/><a:miter lim="800000"/></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst><a:outerShdw blurRad="57150" dist="19050" dir="5400000" algn="ctr" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="63000"/></a:srgbClr></a:outerShdw></a:effectLst></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"><a:tint val="95000"/><a:satMod val="170000"/></a:schemeClr></a:solidFill><a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:schemeClr val="phClr"><a:tint val="93000"/><a:satMod val="150000"/><a:shade val="98000"/><a:lumMod val="102000"/></a:schemeClr></a:gs><a:gs pos="50000"><a:schemeClr val="phClr"><a:tint val="98000"/><a:satMod val="130000"/><a:shade val="90000"/><a:lumMod val="103000"/></a:schemeClr></a:gs><a:gs pos="100000"><a:schemeClr val="phClr"><a:shade val="63000"/><a:satMod val="120000"/></a:schemeClr></a:gs></a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill></a:bgFillStyleLst></a:fmtScheme>"#;
+
+/// A rectangle with no fill, line or effect of its own.
+const PLAIN_RECT: &str = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+
+/// The paint of a text box with the shape properties `sp_pr` ([`shape_box_paint`]),
+/// in a document whose theme has the format scheme `format` and whose style
+/// takes the theme's line `ln`, fill `fill` and effect `effect`, in accent1.
+fn styled_box_paint(format: &str, (ln, fill, effect): (u32, u32, u32), sp_pr: &str) -> Vec<crate::engine::displaylist::DrawCmd> {
+    let theme = SHAPE_THEME.replace("</a:themeElements>", &format!("{format}</a:themeElements>"));
+    let accent = r#"<a:schemeClr val="accent1"/>"#;
+    let style = format!(r#"<wps:style><a:lnRef idx="{ln}">{accent}</a:lnRef><a:fillRef idx="{fill}">{accent}</a:fillRef><a:effectRef idx="{effect}">{accent}</a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></wps:style>"#);
+    themed_box_paint(&theme, sp_pr, &style)
+}
+
+/// The fill (or with `stroke` the outline) a recorded paint gives its one
+/// shape, whose silhouette is a path where the page's background is a
+/// rectangle; `None` when it draws none.
+fn shape_mark(ops: &[crate::engine::displaylist::DrawCmd], stroke: bool) -> Option<Mark> {
+    use crate::engine::displaylist::DrawCmd as C;
+    let mut found: Vec<Mark> = marks(ops).into_iter().filter(|m| m.stroke == stroke && matches!(m.path.first(), Some(C::MoveTo { .. }))).collect();
+    assert!(found.len() <= 1, "one mark: {found:?}");
+    found.pop()
+}
+
+/// Accent1 with the transforms `xs` applied, as a [`Mark`] spells a colour.
+fn accent1(xs: &[crate::engine::color::DmlTransform]) -> String {
+    crate::engine::color::apply_color_transforms("#4472C4", xs).0.to_ascii_lowercase()
+}
+
+/// A shape that takes its line from its theme (`a:lnRef`, §20.1.4.2.19) is
+/// outlined at that theme's width, in the reference's colour as the theme
+/// adjusts it. Word's Insert > Shapes takes the second line: 2 pt under the
+/// Office 2007 theme, 1 pt under Office 2013's.
+#[test]
+fn a_styled_shape_is_outlined_as_its_theme_says() {
+    use crate::engine::color::DmlTransform::{SatMod, Shade};
+    for (office, format, idx, emu, colour) in [
+        ("2007", OFFICE_2007, 1, 9_525.0, accent1(&[Shade(0.95), SatMod(1.05)])),
+        ("2007", OFFICE_2007, 2, 25_400.0, accent1(&[])),
+        ("2007", OFFICE_2007, 3, 38_100.0, accent1(&[])),
+        ("2013", OFFICE_2013, 1, 6_350.0, accent1(&[])),
+        ("2013", OFFICE_2013, 2, 12_700.0, accent1(&[])),
+        ("2013", OFFICE_2013, 3, 19_050.0, accent1(&[])),
+    ] {
+        let line = shape_mark(&styled_box_paint(format, (idx, 1, 0), PLAIN_RECT), true).expect("an outline");
+        assert_px(line.width, emu / 9_525.0, &format!("Office {office}, line {idx}"));
+        assert_eq!((line.paint, line.dash), (colour, vec![]), "Office {office}, line {idx}: a solid line");
+    }
+}
+
+/// A shape that takes its fill from its theme (`a:fillRef`, §20.1.4.2.10)
+/// fills with the theme's gradient in the reference's colour: the first stop
+/// at the bottom under the Office 2007 theme (270°), at the top under Office
+/// 2013's (90°).
+#[test]
+fn a_styled_shape_fills_with_its_themes_gradient() {
+    use crate::engine::color::DmlTransform::{LumMod, SatMod, Shade, Tint};
+    use crate::engine::displaylist::DrawCmd as C;
+    let moderate_2007 = [(0.0, accent1(&[Tint(0.5), SatMod(3.0)])), (0.35, accent1(&[Tint(0.37), SatMod(3.0)])), (1.0, accent1(&[Tint(0.15), SatMod(3.5)]))];
+    let intense_2013 = [(0.0, accent1(&[SatMod(1.03), LumMod(1.02), Tint(0.94)])), (0.5, accent1(&[SatMod(1.1), LumMod(1.0), Shade(1.0)])), (1.0, accent1(&[LumMod(0.99), SatMod(1.2), Shade(0.78)]))];
+    for (office, format, idx, stops, up) in [("2007", OFFICE_2007, 2, moderate_2007, true), ("2013", OFFICE_2013, 3, intense_2013, false)] {
+        let ops = styled_box_paint(format, (0, idx, 0), PLAIN_RECT);
+        let fill = shape_mark(&ops, false).expect("a fill");
+        assert_eq!(fill.paint, format!("gradient {:?}", stops.to_vec()), "Office {office}, fill {idx}");
+        let (y0, y1) = ops.iter().find_map(|c| match c { C::SetLinearGradient { y0, y1, .. } => Some((*y0, *y1)), _ => None }).expect("a gradient");
+        assert_px(y1 - y0, if up { -150.0 } else { 150.0 }, &format!("Office {office}: across the shape's height"));
+    }
+}
+
+/// `a:fillRef` counts the theme's background fills from 1001 (§20.1.4.2.10),
+/// and 1000 is no fill, as 0 is.
+#[test]
+fn a_fill_reference_past_1000_takes_a_background_fill_of_the_theme() {
+    use crate::engine::color::DmlTransform::{SatMod, Tint};
+    let fill = |idx| shape_mark(&styled_box_paint(OFFICE_2013, (2, idx, 0), PLAIN_RECT), false).map(|m| m.paint);
+    assert_eq!(fill(1001), Some(accent1(&[])), "the first background fill is the plain colour");
+    assert_eq!(fill(1002), Some(accent1(&[Tint(0.95), SatMod(1.7)])), "the second is a tint of it");
+    assert_eq!((fill(0), fill(1000)), (None, None), "no fill");
+}
+
+/// A shape that takes its effect from its theme (`a:effectRef`, §20.1.4.2.8)
+/// casts the theme's outer shadow, once, from its fill. Its own effect list
+/// replaces the theme's, an empty one leaving it no shadow.
+#[test]
+fn a_styled_shape_casts_its_themes_shadow() {
+    use crate::engine::displaylist::{shadowed_draws, DrawCmd as C};
+    let shadows = |format, effect, sp_pr: &str| {
+        let ops = styled_box_paint(format, (2, 1, effect), sp_pr);
+        shadowed_draws(&ops).into_iter().map(|(s, c)| (s, c.clone())).collect::<Vec<_>>()
+    };
+    for (office, format, idx, alpha, dist, blur) in [("2007", OFFICE_2007, 1, "0.380", 20_000.0, 40_000.0), ("2007", OFFICE_2007, 3, "0.350", 23_000.0, 40_000.0), ("2013", OFFICE_2013, 3, "0.630", 19_050.0, 57_150.0)] {
+        let cast = shadows(format, idx, PLAIN_RECT);
+        let [((colour, dx, dy, b), C::Fill)] = cast.as_slice() else { panic!("Office {office}, effect {idx}: one shadow, from the fill: {cast:?}") };
+        assert_eq!(*colour, format!("rgba(0,0,0,{alpha})"), "Office {office}, effect {idx}");
+        assert_px(*dx, 0.0, "straight down");
+        assert_px(*dy, dist / 9_525.0, "its distance");
+        assert_px(*b, blur / 9_525.0 * 2.0 / 3.0, "its blur");
+    }
+    assert_eq!(shadows(OFFICE_2013, 2, PLAIN_RECT), [], "Office 2013's second effect is none");
+    assert_eq!(shadows(OFFICE_2007, 0, PLAIN_RECT), [], "effect 0 is none");
+    assert_eq!(shadows(OFFICE_2007, 3, &format!("{PLAIN_RECT}<a:effectLst/>")), [], "the shape's own empty list");
+}
+
+/// What a shape's own `a:ln` says wins over its theme's line, and what it
+/// leaves out the theme still gives, property by property: a width alone
+/// keeps the theme's colour, a colour alone its width, a dash alone both.
+#[test]
+fn a_shapes_own_line_replaces_only_what_it_says_of_its_themes() {
+    let line = |format: &str, ln: &str| shape_mark(&styled_box_paint(format, (2, 1, 0), &format!("{PLAIN_RECT}{ln}")), true);
+    let seen = |format: &str, ln: &str| {
+        let m = line(format, ln).unwrap_or_else(|| panic!("an outline for {ln}"));
+        (m.paint, (m.width * 100.0).round() / 100.0, m.dash.iter().map(|d| (d / m.width).round()).collect::<Vec<_>>())
+    };
+    let px = |emu: f64| (emu / 9_525.0 * 100.0).round() / 100.0;
+    assert_eq!(seen(OFFICE_2007, r#"<a:ln w="12700"/>"#), (accent1(&[]), px(12_700.0), vec![]), "its own width, the theme's colour");
+    assert_eq!(seen(OFFICE_2007, r#"<a:ln><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>"#), ("#ff0000".into(), px(25_400.0), vec![]), "its own colour, the theme's width");
+    assert_eq!(seen(OFFICE_2007, r#"<a:ln><a:prstDash val="dash"/></a:ln>"#), (accent1(&[]), px(25_400.0), vec![4.0, 3.0]), "its own dash, the theme's colour and width");
+    assert!(line(OFFICE_2007, "<a:ln><a:noFill/></a:ln>").is_none(), "its own noFill draws no line");
+    let dashed = OFFICE_2007.replace(r#"<a:prstDash val="solid"/>"#, r#"<a:prstDash val="dash"/><a:tailEnd type="triangle"/>"#);
+    assert_eq!(seen(&dashed, "").2, [4.0, 3.0], "the theme's dash");
+    assert_eq!(seen(&dashed, r#"<a:ln><a:prstDash val="solid"/></a:ln>"#).2, [], "its own solid line");
+    // The theme's arrowhead, on a connector, 4.5 pens long; none of its own.
+    let connector = |ln: &str| shape_mark(&styled_box_paint(&dashed, (2, 0, 0), &format!(r#"<a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>{ln}"#)), false);
+    let head = connector("").expect("the theme's arrowhead");
+    assert_eq!(head.path.len(), 4, "a triangle, closed: {:?}", head.path);
+    assert!(connector(r#"<a:ln><a:tailEnd type="none"/></a:ln>"#).is_none(), "its own plain end");
+}
+
+/// A theme line saved with no fill of its own, as some programs other than
+/// Office save them, draws in the reference's colour at the theme's width.
+/// Declared: §20.1.2.2.24 does not say what a line with no fill draws.
+#[test]
+fn a_theme_line_with_no_fill_draws_in_the_references_colour() {
+    let bare = OFFICE_2013.replace(r#"<a:ln w="12700" cap="flat" cmpd="sng" algn="ctr"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#, r#"<a:ln w="28575">"#);
+    let line = shape_mark(&styled_box_paint(&bare, (2, 1, 0), PLAIN_RECT), true).expect("an outline");
+    assert_eq!(line.paint, accent1(&[]));
+    assert_px(line.width, 3.0, "2.25 pt");
+}
+
+/// A theme's picture fill names a picture of the theme, which is not loaded:
+/// the shape is filled with the reference's colour, and not with the picture
+/// the document has under the same relationship id.
+#[test]
+fn a_theme_picture_fill_draws_the_references_colour() {
+    use crate::engine::displaylist::DrawCmd as C;
+    let first = r#"<a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#;
+    let picture = OFFICE_2013.replace(first, r#"<a:fillStyleLst><a:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rId1"/><a:stretch/></a:blipFill>"#);
+    assert_ne!(picture, OFFICE_2013);
+    let ops = styled_box_paint(&picture, (2, 1, 0), PLAIN_RECT);
+    assert_eq!(shape_mark(&ops, false).expect("a fill").paint, accent1(&[]));
+    assert!(!ops.iter().any(|c| matches!(c, C::DrawImage { .. } | C::DrawImageCrop { .. })), "no picture of the document's");
+}
+
+/// With no format scheme to read, missing or broken, or an index past its
+/// lists, a reference draws the plain approximation: a solid of its colour,
+/// and Office 2013's width for its line.
+#[test]
+fn a_styled_shape_in_a_theme_without_its_styles_draws_plain() {
+    let broken = r#"<a:fmtScheme name="x"><a:fillStyleLst/></a:fmtScheme>"#;
+    let short = r#"<a:fmtScheme name="x"><a:fillStyleLst/><a:lnStyleLst/><a:effectStyleLst/><a:bgFillStyleLst/></a:fmtScheme>"#;
+    for format in ["", broken, short] {
+        let ops = styled_box_paint(format, (3, 2, 3), PLAIN_RECT);
+        assert_eq!(shape_mark(&ops, false).expect("a fill").paint, accent1(&[]), "{format}");
+        let line = shape_mark(&ops, true).expect("an outline");
+        assert_eq!(line.paint, accent1(&[]), "{format}");
+        assert_px(line.width, 19_050.0 / 9_525.0, "1.5 pt");
+        assert!(crate::engine::displaylist::shadowed_draws(&ops).is_empty(), "no shadow");
+    }
 }
 
 // ─── A Word shape with no text (§20.4.2.3, §20.4.2.8) ──────────────────────

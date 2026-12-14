@@ -575,21 +575,21 @@ pub(crate) fn extract_drawing_shape(
 }
 
 /// The frame of a Word 2010 shape (`wps:wsp`) `size` px big: its silhouette,
-/// fill, outline and shadow from its shape properties (`wps:spPr`) and style
-/// (`wps:style`), read by the shared [`ShapePaint::of`]; the colour of its
-/// text from the style's font reference (§20.1.4.1.17); its margins and
-/// vertical position from its `bodyPr`; and, unless it is `grouped`, how it
-/// turns: by the `spPr` transform (`a:xfrm`, §20.1.7.6), its text further by
+/// fill, outline and shadow from its shape properties (`wps:spPr`), and what
+/// they leave out from the theme's styles its own style (`wps:style`) names,
+/// read by the shared [`ShapePaint::of`]; the colour of its text from the
+/// style's font reference (§20.1.4.1.17); its margins and vertical position
+/// from its `bodyPr`; and, unless it is `grouped`, how it turns: by the
+/// `spPr` transform (`a:xfrm`, §20.1.7.6), its text further by
 /// the `bodyPr` (`rot` and `upright`, §21.1.2.1.1), as [`Transform::text`]
 /// reads them. Shape properties that do not parse give it no silhouette,
 /// fill, outline, shadow or turn; absent ones leave it what its style gives.
 ///
 /// Deviations, declared:
-/// - The theme's style matrix is not read: a fill or outline that comes only
-///   from the style (`fillRef`/`lnRef`) is drawn as a solid of the
-///   reference's colour, the line at Office's width for its index.
+/// - What the theme's styles give a shape (its line, gradient and shadow)
+///   follows the specification and is not measured in Word.
 /// - A style that lacks one of the four references the schema requires
-///   (§20.1.4.2.19) is not read at all.
+///   (§20.1.2.2.37) is not read at all.
 /// - A shape with neither a fill nor an outline casts no shadow, where Word
 ///   shadows the text of a shape that is only text.
 /// - Text in a shape that is not a rectangle is laid out in the frame inside
@@ -612,7 +612,7 @@ fn wsp_frame(wsp: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, grouped: bool, 
         frame.text_transform = frame.transform.text(body_rot, upright);
     }
     if let Some(sp_pr) = &sp_pr {
-        frame.paint = ShapePaint::of(sp_pr, style.as_ref(), size, custgeom.as_deref(), frame.transform, &scheme);
+        frame.paint = ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), size, custgeom.as_deref(), frame.transform, &scheme);
     }
     // Text colour from the style's font reference, whatever the geometry.
     frame.text_color = style.as_ref().and_then(|st| color_css(st.font_ref.color_choice.as_deref(), &scheme));
@@ -1012,7 +1012,7 @@ mod text_box_frame_tests {
         let f = wsp(r#"<wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="50000"/></a:schemeClr></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"/><a:fontRef idx="minor"/></wps:style>"#);
         assert_eq!(fill(&f), Some("#4472C4"));
         let (_, width) = line(&f).expect("the style's line");
-        assert!((width - emu_to_px(12_700)).abs() < 1e-9, "lnRef 2 is 1 pt");
+        assert!((width - emu_to_px(12_700)).abs() < 1e-9, "lnRef 2 is 1 pt in a theme with no format scheme");
         let none = wsp(r#"<wps:spPr><a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr><wps:style><a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"/><a:fontRef idx="minor"/></wps:style>"#);
         assert_eq!((fill(&none), line(&none)), (None, None), "the shape's own noFill wins");
     }
