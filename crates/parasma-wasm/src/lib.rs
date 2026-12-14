@@ -1439,11 +1439,10 @@ fn page_room(hoisted: f64, laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
 /// page and register its wrap band, so this page's text flows below it.
 ///
 /// Called at each block's loop-top, below the block loop, AND on every page
-/// advance inside `overflow_col!` — the last is essential: a paragraph that
-/// breaks mid-iteration onto the float's target page must see the float in
-/// `scope.column_floats` *before* it places its continuation, or that
-/// continuation overlaps the image (§20.4.2.17 — text wraps around, never
-/// under, the object).
+/// advance — the last is essential: a paragraph that breaks mid-iteration onto
+/// the float's target page, or that starts it, must see the float in
+/// `scope.column_floats` *before* it places its lines there, or they overlap
+/// the image (§20.4.2.17 — text wraps around, never under, the object).
 ///
 /// A free function and not a macro — the first of the `run_layout_impl`
 /// macros to become a function (the other free fns nearby only prepared the
@@ -1565,11 +1564,8 @@ enum ResumeAt {
     // which record ParaItems{items_remaining: 0} / ParaLines{len}).
     BlockBoundary { next_block: usize },
     // page_break_before inline advance: `block` runs its full
-    // preamble on the new page, but this page start — uniquely —
-    // does NOT drain pending_floats (real flow defers the drain to
-    // the NEXT block's loop-top, so the break-bearing paragraph
-    // lays float-blind). A replay must reproduce that deferral,
-    // not the canonical drain-at-page-start recipe.
+    // preamble on the new page, and must not break again: the floats
+    // placed at the page's start leave it non-empty.
     PageBreakBeforeTop { block: usize },
     // keepLines/keepNext push (need_break): `block` starts the new
     // page at its first line, but its inter-block spacing was
@@ -1740,8 +1736,7 @@ struct PageCheckpoint {
     col_idx: usize,
     /// Whole-struct clone; empty except carry-seeded site (c).
     current: PageLayout,
-    /// Pre-drain clone (capture precedes apply_pending_floats); un-drained
-    /// by design at a page_break_before start (variant contract).
+    /// Pre-drain clone (capture precedes apply_pending_floats).
     pending_floats: Vec<DeferredFloat>,
     carried_in: Option<CarriedBand>,
     /// The section's `LaidOutHdrFtr::page_base`: derived from the pages
@@ -3849,8 +3844,7 @@ impl Viewer {
             // One canonical capture for the three page-start shapes:
             //   (a) overflow_col!'s page arm — AFTER the resets, BEFORE
             //       apply_pending_floats (the drain must replay on re-entry);
-            //   (b) the page_break_before inline advance (no drain — variant
-            //       contract);
+            //   (b) the page_break_before inline advance, BEFORE its drain too;
             //   (c) section entry before the block loop (carry-seeded page
             //       starts, including document page 1).
             // NON-sites, by design: the section flush pushes a page but starts
@@ -4474,17 +4468,11 @@ impl Viewer {
 
                 // Emit any image deferred from an earlier page at the top of this
                 // page and register its wrap band, so this page's text flows below it.
-                // PageBreakBeforeTop pages uniquely DEFER the drain to the NEXT
-                // block's loop-top (variant contract); every other entry replays
-                // here the drain overflow_col!'s page arm performed right after
-                // capture — equivalent: nothing touches layout state between the
-                // two points on either path.
-                if !matches!(&entry_now,
-                    Some(e) if matches!(e.resume, ResumeAt::PageBreakBeforeTop { .. }))
-                {
-                    apply_pending_floats(&mut pending_floats, &mut scope, &mut current,
-                                         &laid_out_hf, geo, section_page_idx, col_idx);
-                }
+                // A re-entered page replays here the drain its page start performed
+                // right after capture — equivalent: nothing touches layout state
+                // between the two points on either path.
+                apply_pending_floats(&mut pending_floats, &mut scope, &mut current,
+                                     &laid_out_hf, geo, section_page_idx, col_idx);
                 // Fixpoint pre-set injection. AFTER the pending
                 // drain (required ordering), once per page (`preset_injected`
                 // guards; reset on every page advance + in the rollback path). On
@@ -4554,9 +4542,9 @@ impl Viewer {
                             && cache.layout.page_break_before && !current.is_empty() {
                             // page_break_before always forces a new page, not just next column.
                             // The break-bearing paragraph itself opens the new page and runs
-                            // its full block preamble there (unlike need_break's ParaTop) —
-                            // but this page start skips the pending-float drain (see the
-                            // PageBreakBeforeTop variant doc), so it gets its own cursor.
+                            // its full block preamble there (unlike need_break's ParaTop),
+                            // all but the break (see the PageBreakBeforeTop variant doc), so
+                            // it gets its own cursor.
                             resume_at = ResumeAt::PageBreakBeforeTop { block: block_idx };
                             seal_or_rollback!('relay);
                             finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &laid_out_hf, geo)?;
@@ -4582,9 +4570,12 @@ impl Viewer {
                             columns_end = 0.0;
                             scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
                             page_opens_at = resume_at.clone();
-                            // Site (b): this page start is pending_floats-un-
-                            // drained by design (variant contract).
+                            // Site (b): as at site (a), captured before the drain.
                             capture_checkpoint!();
+                            // A float deferred to this page must be registered now,
+                            // before the paragraph places its first line.
+                            apply_pending_floats(&mut pending_floats, &mut scope, &mut current,
+                                                 &laid_out_hf, geo, section_page_idx, col_idx);
                         }
                         let at_page_top = current.elements.is_empty() && y_in_page == 0.0;
                         // The paragraph's own top edge, which its `paragraph`-based
@@ -5554,8 +5545,7 @@ impl Viewer {
             // A picture that moved off the section's last page still needs the
             // page it moved to, and no block is left to start it. Placed here
             // first where that page is already started: a rollback re-enters it
-            // below the block loop, and no block follows a paragraph that broke
-            // to it (pageBreakBefore) as the section's last.
+            // below the block loop, which places it on every other page.
             apply_pending_floats(&mut pending_floats, &mut scope, &mut current,
                                  &laid_out_hf, geo, section_page_idx, col_idx);
             if !pending_floats.is_empty() {

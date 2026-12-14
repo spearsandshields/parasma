@@ -236,6 +236,9 @@ are held stable regardless.
   the next page, is drawn there when no text follows it. At the end of a
   document or of a section it was left out, unless the text after it ran on to
   that page; now it gets a page of its own.
+- Documents: a paragraph set to start a new page wraps beside a floating
+  picture that moved to that page from the one before. It ran underneath the
+  picture.
 
 ## [0.1.3] — 2026-12-07
 

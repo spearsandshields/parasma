@@ -3982,7 +3982,7 @@ fn restart_mid_paragraph_straddle() {
 
 #[test]
 fn restart_page_break_before() {
-    // PageBreakBeforeTop: the page start that does NOT drain pending_floats.
+    // PageBreakBeforeTop: the page start whose paragraph must not break again.
     let body = format!(
         "{}{}",
         p("", &r("", &filler(0, 5))),
@@ -4326,11 +4326,28 @@ fn a_picture_moved_into_the_next_section_is_not_taken_for_one_of_its_own() {
     assert_eq!(pictures_at(&v, 1), [(96.0, 96.0), (96.0, 480.0)], "each once, where it belongs");
 }
 
-/// A page laid for a moved picture alone is laid again the same from its start.
+/// A paragraph that starts a page by itself (pageBreakBefore, §17.3.1.23)
+/// wraps beside a picture moved to that page, and the last one of the document
+/// as any other.
+#[test]
+fn a_paragraph_that_breaks_the_page_wraps_beside_a_picture_moved_there() {
+    let starts = p("<w:pageBreakBefore/>", &r("", "Starts"));
+    for after in [starts.clone(), format!("{starts}{}", fillers(2))] {
+        let v = layout(moved_picture_docx(&fillers(BEFORE_MOVED), "", "Anchor", &format!("{after}{SECT_1COL}")));
+        assert_eq!(v.page_count(), 2);
+        assert_eq!((pictures_at(&v, 0), pictures_at(&v, 1)), (vec![], vec![(96.0, 96.0)]));
+        let PageElement::Line(first) = &v.pages.borrow()[1].elements[0] else { panic!("a line") };
+        assert_px(first.segments[0].x_start, 96.0 + 192.0, "beside the picture");
+    }
+}
+
+/// A page a picture moved to is laid again the same from its start: one for
+/// the picture alone, and one that a paragraph breaks to.
 #[test]
 fn restart_moved_picture_page() {
     let second = p("", &r("", "Second"));
-    for (section, after) in [("", ""), (SECT_1COL, second.as_str())] {
+    let starts = p("<w:pageBreakBefore/>", &r("", "Starts"));
+    for (section, after) in [("", ""), (SECT_1COL, second.as_str()), ("", starts.as_str())] {
         let after = format!("{after}{SECT_1COL}");
         let doc = moved_picture_docx(&fillers(BEFORE_MOVED), section, "Anchor", &after);
         assert_eq!(assert_restartable("restart_moved_picture_page", doc).1, 0);
@@ -9242,14 +9259,9 @@ fn rollback_reenters_through_paratop_checkpoint() {
 }
 
 /// F4: a `pageBreakBefore` paragraph B opens page 2 through the inline advance
-/// (§17.3.1.23 — the only page start that defers the pending-float drain, so it
-/// carries its own PageBreakBeforeTop cursor), then P, then the anchor.
-///
-/// LIMIT, stated so nobody reads more coverage into this than it has: what makes
-/// the variant unique is the DEFERRED `pending_floats` drain, and this document
-/// has no deferred float, so the deferral itself is uncontested. Pairing an
-/// over-tall deferred image with a pageBreakBefore page start is a strictly
-/// harder tuning problem, left as a known residual.
+/// (§17.3.1.23 — its own PageBreakBeforeTop cursor, because the re-entered
+/// paragraph must not break again), then P, then the anchor. No float moves to
+/// page 2 here; `restart_moved_picture_page` re-enters such a page start.
 fn w62_pagebreakbefore_docx(b_sentences: usize) -> Vec<u8> {
     const INSET_EMU: i64 = 1_828_800; // 2in
     const PIN_H_EMU: i64 = 3_657_600; // 4in
