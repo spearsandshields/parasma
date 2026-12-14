@@ -31,7 +31,7 @@ use crate::wml::float::{
     build_active_float, clear_below_floats, pack_lines_around_floats, ActiveFloat, WRAP_EPS,
 };
 use crate::wml::float_resolve::{resolve_anchor_position, FrameCtx};
-use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, StoryFloats, PARA_SENTINEL};
+use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{gap_prev, paragraph_gap, paragraph_gap_parts, style_chain, ParagraphLayout};
 use crate::wml::render::layout_text_box;
@@ -593,6 +593,30 @@ pub(crate) fn build_table_meta(cache: &TableCache) -> crate::wml::select::TableM
     TableMeta { rows }
 }
 
+/// The stories of the text boxes floating in a cell, in document order. Each
+/// is laid out at its box's own size, so the cell's width does not enter.
+#[allow(clippy::too_many_arguments)]
+fn floating_box_stories(
+    blocks: &[CellBlock],
+    font_cache: &FontCache,
+    style_ctx: &StyleContext,
+    default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
+    default_tab_stop_px: f64,
+    theme_fonts: &ThemeFonts,
+    numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
+) -> Result<Vec<PlacedStory>, JsValue> {
+    let paragraphs = blocks.iter().filter_map(|block| match block {
+        CellBlock::Paragraph(pc) => Some(pc),
+        CellBlock::Table(_) => None,
+    });
+    paragraphs.flat_map(|pc| &pc.anchored_text_boxes)
+        .map(|tb| layout_text_box(
+            tb.raw.as_ref(), tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
+            default_tab_stop_px, theme_fonts, numbering_levels,
+        ))
+        .collect()
+}
+
 /// Resolve a cell's WRAPPING anchored floats and re-pack its paragraph text
 /// around them, all in CELL-LOCAL coordinates (origin = cell content top-left;
 /// the in-cell float-wrap path). Returns `None` (the zero-cost fast path) unless
@@ -624,19 +648,17 @@ pub(crate) fn build_table_meta(cache: &TableCache) -> crate::wml::select::TableM
 /// `compatibilityMode` 14 and 15 agreed throughout. Parasma follows Word, so
 /// the attribute selects nothing and parsing it would be dead weight. Do not
 /// wire it up without re-measuring.
-#[allow(clippy::too_many_arguments)]
+///
+/// `box_stories` are the cell's [`floating_box_stories`]. Nothing is laid out
+/// here, only placed, so this can run once the cell's width is final.
 fn build_cell_float_layout(
     blocks: &[CellBlock],
+    box_stories: Vec<PlacedStory>,
     cell_width: f64,
     mar_left: f64,
     mar_right: f64,
     font_cache: &FontCache,
-    style_ctx: &StyleContext,
-    default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
-    default_tab_stop_px: f64,
-    theme_fonts: &ThemeFonts,
-    numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
-) -> Result<Option<CellFloatLayout>, JsValue> {
+) -> Option<CellFloatLayout> {
     // GATE: need ≥1 anchored object. An empty-Vec scan — zero cost for the
     // overwhelmingly common float-free cell.
     let has_anchor = blocks.iter().any(|block| match block {
@@ -646,7 +668,7 @@ fn build_cell_float_layout(
         CellBlock::Table(_) => false,
     });
     if !has_anchor {
-        return Ok(None);
+        return None;
     }
     // Only a float that WRAPS can move the cell's text or grow the cell, so a
     // cell whose anchors all sit over the content skips the re-pack entirely
@@ -666,6 +688,7 @@ fn build_cell_float_layout(
     // finite box also keeps the arithmetic free of INF and NaN.
     let frame_extent = (dom_right - dom_left).max(1.0);
 
+    let mut box_stories = box_stories.into_iter();
     let mut floats: Vec<ActiveFloat> = Vec::new();
     let mut draws: Vec<CellFloatDraw> = Vec::new();
     let mut lines: Vec<PagedLine> = Vec::new();
@@ -730,7 +753,7 @@ fn build_cell_float_layout(
             }
             draws.push(CellFloatDraw::Image(ai.placed(fx, fy, pc.para_id)));
         }
-        for tb in &pc.anchored_text_boxes {
+        for (tb, story) in pc.anchored_text_boxes.iter().zip(box_stories.by_ref()) {
             let wraps = !matches!(tb.wrap.mode, WrapMode::None);
             let (tx, ty) = resolve_anchor_position(
                 &tb.pos_h, &tb.pos_v, tb.h_relative_from, tb.v_relative_from,
@@ -744,11 +767,7 @@ fn build_cell_float_layout(
                 }
                 float_bottom = float_bottom.max(by + bh);
             }
-            let content = layout_text_box(
-                tb.raw.as_ref(), tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
-                default_tab_stop_px, theme_fonts, numbering_levels,
-            )?;
-            draws.push(CellFloatDraw::TextBox(tb.placed(content, tx, ty)));
+            draws.push(CellFloatDraw::TextBox(tb.placed(story, tx, ty)));
         }
 
         // (2) Re-pack this paragraph's items around ALL floats resolved so far,
@@ -831,13 +850,13 @@ fn build_cell_float_layout(
     // (incl. the last paragraph's after-spacing, matching content_height) and
     // the bottom of any float that wraps text must fit, so take the max.
     let text_bottom = cursor + prev_after;
-    Ok(Some(CellFloatLayout {
+    Some(CellFloatLayout {
         draws,
         wrapped: any_wrap.then(|| WrappedCellText {
             lines,
             content_height: text_bottom.max(float_bottom),
         }),
-    }))
+    })
 }
 
 /// A cell's four margins, in px.
@@ -1123,11 +1142,8 @@ fn layout_table_in(
             let float_layout = if v_merged_away {
                 None
             } else {
-                build_cell_float_layout(
-                    &cell_blocks, cell_width, mar.left, mar.right,
-                    font_cache, style_ctx, default_ppr, default_tab_stop_px,
-                    theme_fonts, numbering_levels,
-                )?
+                let stories = floating_box_stories(&cell_blocks, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)?;
+                build_cell_float_layout(&cell_blocks, stories, cell_width, mar.left, mar.right, font_cache)
             };
             cells.push(TableCellCache {
                 blocks: cell_blocks,
