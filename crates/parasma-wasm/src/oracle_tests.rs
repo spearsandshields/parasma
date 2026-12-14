@@ -13939,6 +13939,19 @@ fn a_keep_with_next_chain_moves_together() {
     assert_eq!((page_of(&v, "H1"), page_of(&v, "H2"), page_of(&v, "Body")), (1, 1, 1));
 }
 
+/// The space between a kept paragraph and the table after it has to fit as well
+/// (§17.3.1.15). On a page with room for two more lines, a heading and a row
+/// stay, and with 20 pt between them both start the next page.
+#[test]
+fn a_heading_goes_with_its_table_for_the_space_between_them() {
+    let table = bare_rows(0, &[("", &p("", &r("", "cell")))]);
+    for (after, page) in [(0, 0), (400, 1)] {
+        let heading = p(&format!(r#"<w:keepNext/><w:spacing w:after="{after}"/>"#), &r("", "Heading"));
+        let v = layout(paged_docx(&(fillers(52) + &heading + &table)));
+        assert_eq!((drawn_at(&v, "Heading").0, drawn_at(&v, "cell").0), (page, page), "{after} twips after the heading");
+    }
+}
+
 /// An orphan: only the first of a two-line paragraph's lines fits, so the
 /// paragraph starts the next page.
 #[test]

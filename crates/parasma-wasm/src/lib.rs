@@ -1385,11 +1385,10 @@ fn keep_next_chain_height(first: &ParagraphCache, after: &[BlockCache]) -> LineH
     let mut prev = first;
     let mut chain = first.height(0..first.lines.len());
     for next in after {
-        let border = prev.layout.border_reserve_bottom();
+        let gap = prev.layout.border_reserve_bottom() + next.gap_above(Some(&prev.layout)).total;
         match next {
             BlockCache::Paragraph(nc) if nc.layout.page_break_before => break,
             BlockCache::Paragraph(nc) => {
-                let gap = border + paragraph_gap(Some(&prev.layout), &nc.layout);
                 if !nc.layout.keep_next {
                     return chain.then(gap, nc.height(0..1));
                 }
@@ -1398,7 +1397,7 @@ fn keep_next_chain_height(first: &ParagraphCache, after: &[BlockCache]) -> LineH
             }
             BlockCache::Table(tc) => {
                 let row = tc.rows.first().map_or(0.0, |r| r.height_px + tc.border_below(0));
-                return chain.then(border, LineHeight::whole(row));
+                return chain.then(gap, LineHeight::whole(row));
             }
         }
     }
