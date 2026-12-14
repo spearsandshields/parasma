@@ -3937,6 +3937,13 @@ fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usiz
                         cell.x, cell.width_px,
                         cell.border_top.is_some(), cell.border_bottom.is_some()
                     ));
+                    for n in &cell.nested {
+                        out.push_str(&format!("  N y{:?} h{:?}", n.y_top, n.height_px));
+                        for c in &n.cells {
+                            out.push_str(&format!(" x{:?} w{:?} bt{} bb{}", c.x, c.width_px, c.border_top.is_some(), c.border_bottom.is_some()));
+                        }
+                        out.push('\n');
+                    }
                     for l in &cell.lines {
                         line(&mut out, "  CL", l);
                     }
@@ -18826,9 +18833,12 @@ fn a_page_break_cuts_every_column_of_a_nested_row() {
 
 #[test]
 fn restart_nested_table_split_row() {
-    let (log, skipped) = assert_restartable("restart_nested_table_split_row", nested_columns_docx());
-    assert_eq!(skipped, 0);
-    assert!(log_has(&log, |r| matches!(r, super::ResumeAt::RowSplit { .. })));
+    let docs = [("columns", nested_columns_docx()), ("rows", nested_rows_docx(0, 90))];
+    for (name, docx) in docs {
+        let (log, skipped) = assert_restartable(&format!("restart_nested_table_split_row: {name}"), docx);
+        assert_eq!(skipped, 0, "{name}");
+        assert!(log_has(&log, |r| matches!(r, super::ResumeAt::RowSplit { .. })), "{name}");
+    }
 }
 
 /// `inner` in a one-cell table at the left margin, its cell without margins
@@ -19084,4 +19094,88 @@ fn automatic_text_in_a_nested_cell_reads_the_fill_under_it() {
     assert_eq!(colours(&on("FFFFFF", &table)), want("#FFFFFF", "#000000", "#000000"));
     assert_eq!(colours(&on("202020", &table)), want("#FFFFFF", "#000000", "#FFFFFF"));
     assert_eq!(colours(&on("202020", &in_a_bare_cell(&table))), want("#FFFFFF", "#000000", "#FFFFFF"), "two deep");
+}
+
+/// `lead` points of space, then a cell holding a [`drawn`] table of `rows`
+/// rows of one line each, with space after the line and a bottom margin.
+fn nested_rows_docx(lead: usize, rows: usize) -> Vec<u8> {
+    let row = |k: usize| format!(
+        r#"<w:tr><w:tc><w:tcPr><w:tcMar><w:bottom w:w="100" w:type="dxa"/></w:tcMar></w:tcPr>{}</w:tc></w:tr>"#,
+        p(r#"<w:spacing w:before="0" w:after="200"/>"#, &r("", &format!("row{k}"))),
+    );
+    let table = format!(
+        r#"<w:tbl><w:tblPr>{FULL}</w:tblPr><w:tblGrid>{}</w:tblGrid>{}</w:tbl>"#,
+        grid_of(1, 9000), (0..rows).map(row).collect::<String>(),
+    );
+    let space = p(&format!(r#"<w:spacing w:before="0" w:after="0" w:line="{}" w:lineRule="exact"/>"#, 20 * (lead + 10)), &r("", "Lead"));
+    numbering_docx("", "", &(space + &in_a_cell(&drawn(&table))))
+}
+
+/// A nested row cut by a page break draws its part on each page, down to the
+/// cut and from it: its fill and side borders on both, its top border where
+/// it starts and its bottom border where it ends, as the row around it does.
+#[test]
+fn a_page_break_cuts_a_nested_rows_fill_and_borders() {
+    let nested = format!(
+        r#"<w:tbl><w:tblPr>{FULL}</w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"#,
+        grid_of(2, 4600), tc(&numbered("a", 60)), tc(&numbered("b", 70)),
+    ).replace("<w:tc>", "<w:tc><w:tcPr></w:tcPr>");
+    let v = layout(numbering_docx("", "", &in_a_cell(&in_a_bare_cell(&drawn(&nested)))));
+    let rows = rows_by_page(&v);
+    assert_eq!(rows.len(), 2, "70 lines take two pages");
+    let mut drawn_height = 0.0;
+    for (page, rows) in rows.iter().enumerate() {
+        let [row] = &rows[..] else { panic!("one part of the row a page: {}", rows.len()) };
+        let marks = landed_marks(&page_ops(&v, page as u32, None));
+        let fills: Vec<_> = marks.iter().filter(|m| m.paint == "#00c000").map(|m| bounds_of(&m.points)).collect();
+        assert_eq!(fills.len(), 2, "page {page}: both cells");
+        let (_, top, _, height) = fills[0];
+        assert_eq!((fills[1].1, fills[1].3), (top, height), "page {page}: the cells are cut alike");
+        near(top, row.y_top, "the part starts with the outer row's");
+        let texts: Vec<f64> = row.cells[0].lines.iter().filter(|l| !line_text(l).is_empty()).map(|l| l.baseline_y).collect();
+        assert!(texts.iter().all(|y| (top..top + height).contains(y)), "page {page}: the text is on the fill, {top} + {height}: {texts:?}");
+        assert!(top + height <= 960.5, "page {page}: the part ends on the page, {top} + {height}");
+        drawn_height += height;
+        let strokes: Vec<_> = marks.iter().filter(|m| m.paint == "#c00000").map(|m| bounds_of(&m.points)).collect();
+        let level: Vec<f64> = strokes.iter().filter(|b| b.3 == 0.0).map(|b| b.1).collect();
+        let upright = strokes.iter().filter(|b| b.2 == 0.0).count();
+        assert!(upright >= 3, "page {page}: the sides are drawn, {upright}");
+        let want = if page == 0 { top } else { top + height };
+        assert!(level.len() == 2 && level.iter().all(|y| (y - want).abs() < 0.01), "page {page}: {level:?}, want {want}");
+    }
+    near(drawn_height, 70.0 * rows[0][0].cells[0].lines[0].line_height, "the parts add up to the row");
+}
+
+/// Where a page has room for a nested row's text but not for all the empty
+/// space under it, the row ends on that page and the next one opens with the
+/// row after it. Declared: Word has not been measured on it. Each row is
+/// drawn once, whole but for that space, wherever the page breaks.
+#[test]
+fn a_nested_row_ends_with_its_text_at_a_page_break() {
+    let mut shortened = 0;
+    for lead in 0..40 {
+        let v = layout(nested_rows_docx(lead, 40));
+        let pages = rows_by_page(&v);
+        assert_eq!(pages.len(), 2, "lead {lead}");
+        let mut seen = Vec::new();
+        for (page, rows) in pages.iter().enumerate() {
+            let [row] = &rows[..] else { panic!("lead {lead}: one part of the row a page: {}", rows.len()) };
+            let cell = &row.cells[0];
+            let texts: Vec<(String, f64)> = cell.lines.iter().map(|l| (line_text(l), l.baseline_y)).filter(|(t, _)| !t.is_empty()).collect();
+            assert_eq!(cell.nested.len(), texts.len(), "lead {lead}, page {page}: a row for each line");
+            near(cell.nested[0].y_top, row.y_top, &format!("lead {lead}, page {page}: the first row starts the part"));
+            for (n, (text, baseline)) in cell.nested.iter().zip(&texts) {
+                let place = format!("lead {lead}, page {page}, {text}: {} + {}, text at {baseline}", n.y_top, n.height_px);
+                assert!(*baseline > n.y_top && *baseline < n.y_top + n.height_px, "{place}");
+                assert!(n.y_top + n.height_px <= 960.01, "{place}");
+                assert!(n.cells[0].border_top.is_some() && n.cells[0].border_bottom.is_some(), "{place}");
+            }
+            if page == 0 && cell.nested.last().unwrap().height_px < cell.nested[0].height_px - 0.01 {
+                shortened += 1;
+            }
+            seen.extend(texts.into_iter().map(|(t, _)| t));
+        }
+        assert_eq!(seen, (0..40).map(|k| format!("row{k}")).collect::<Vec<_>>(), "lead {lead}");
+    }
+    assert!((5..40).contains(&shortened), "some of the breaks fall in the space: {shortened}");
 }
