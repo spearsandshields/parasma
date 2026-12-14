@@ -201,10 +201,17 @@ impl<'a> Arrival<'a, '_> {
                 let here = lines(n);
                 order[held.min(n)..n].iter().all(|&(item, i)| !no_room(&objects[i]) && here.holding(item).is_some())
             };
-            let standing = (held..order.len()).take_while(|&n| stand(n + 1)).count() + held;
+            // Each try breaks the text anew, so they are doubled and then halved,
+            // not counted up. The fewer objects stand, the more room the text has.
+            let mut reach = 1;
+            while held + reach <= order.len() && stand(held + reach) { reach *= 2; }
+            let between: Vec<usize> = (held + reach / 2 + 1..(held + reach).min(order.len() + 1)).collect();
+            let standing = held + reach / 2 + between.partition_point(|&n| stand(n));
             if standing == order.len() { return None; }
             let mut n = standing;
             let cut = loop {
+                // Those at one place in the text go together.
+                n = order[..n].partition_point(|&(item, _)| item < order[n].0);
                 let here = lines(n);
                 let line = self.break_line(&here, order[n].0);
                 // One that stands by itself goes where its line does.
