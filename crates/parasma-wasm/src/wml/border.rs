@@ -22,8 +22,7 @@ pub(crate) struct BorderEdge {
 /// A WML border's drawn line (§17.18.2 `ST_Border`), or `None` for none and
 /// nil. `sz` is in eighths of a point (§17.18.3), 2 to 96 for a line style;
 /// an art border's `sz` is in points (1 to 31), and the art itself is drawn
-/// as a single line (FLOOR). A line is never thinner than 1px, the nearest
-/// this CSS-pixel layout comes to Word's one-device-pixel hairline.
+/// as a single line (FLOOR).
 pub(crate) fn border_line(value: STBorder, color: String, size: Option<u64>) -> Option<Edge> {
     use LineStyle as S;
     use STBorder as B;
@@ -56,11 +55,11 @@ pub(crate) fn border_line(value: STBorder, color: String, size: Option<u64>) -> 
         B::Inset => S::Inset,
         _ => {
             let pt = size.unwrap_or(1).clamp(1, 31) as f64;
-            return Some(Edge { color, width_px: pt_to_px(pt).max(1.0), dash: None, style: S::Single });
+            return Some(Edge { color, width_px: pt_to_px(pt), dash: None, style: S::Single });
         }
     };
     let eighths = size.unwrap_or(4).clamp(2, 96) as f64;
-    Some(Edge { color, width_px: pt_to_px(eighths / 8.0).max(1.0), dash: None, style })
+    Some(Edge { color, width_px: pt_to_px(eighths / 8.0), dash: None, style })
 }
 
 /// A `CT_Border` (paragraph or table border element) as a drawn line.
@@ -149,12 +148,13 @@ mod page_border_tests {
 
     #[test]
     fn auto_colour_falls_back_to_black_and_defaults() {
-        // "auto" colour → black; absent sz defaults to 4 (0.5pt, at the 1px
-        // floor); absent space → 0.
+        // "auto" colour → black; absent sz defaults to 4 (0.5pt, drawn at the
+        // 1px floor); absent space → 0.
         let auto = crate::engine::fonts::ThemeFonts::empty().wml_border_color(Some("auto"), None, None, None);
         let e = page_border_edge(&STBorder::Single, auto, None, None).unwrap();
         assert_eq!(e.line.color, "#000000");
-        assert!((e.line.width_px - 1.0).abs() < 1e-9);
+        assert!((e.line.width_px - 2.0 / 3.0).abs() < 1e-9);
+        assert_eq!(e.line.band_width(), 1.0);
         assert_eq!(e.space_px, 0.0);
     }
 }

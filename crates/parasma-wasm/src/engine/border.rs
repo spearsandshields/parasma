@@ -19,7 +19,8 @@
 //!   - PML: order [top, bottom, left, right], `snap = false`, raw `web_sys`
 //!     context closure that additionally applies the `<a:ln>` line dash.
 
-/// One drawable box edge: a colour + pixel stroke width, plus an optional dash
+/// One drawable box edge: a colour + its width in pixels (`stroke_styled` draws
+/// one thinner than a pixel a pixel wide), plus an optional dash
 /// pattern (an on/off array already scaled in units the caller understands —
 /// only PML currently populates it; WML/SML leave it `None`), and the line
 /// style WML borders draw in (`stroke_styled` composes it).
@@ -128,15 +129,16 @@ pub(crate) struct LinePart {
 
 impl Edge {
     /// The parallel strokes this edge draws on `side`, from its line style
-    /// and its base width `w` (§17.18.2). A compound style's lines are `w`
-    /// thick with `w` gaps (double, triple). DEVIATION, declared: Word's
-    /// thin/thick proportions are not published; the thin line is a quarter
-    /// of `w` (at least 1px) and the small, medium and large gaps are the thin
-    /// line, half `w` and `w`; dash lengths are multiples of `w`.
+    /// and its base width `w` (§17.18.2), never thinner than 1px, the nearest
+    /// this CSS-pixel layout comes to Word's one-device-pixel hairline. A
+    /// compound style's lines are `w` thick with `w` gaps (double, triple).
+    /// DEVIATION, declared: Word's thin/thick proportions are not published;
+    /// the thin line is a quarter of `w` (at least 1px) and the small, medium
+    /// and large gaps are the thin line, half `w` and `w`; dash lengths are
+    /// multiples of `w`.
     pub(crate) fn parts(&self, side: EdgeSide) -> Vec<LinePart> {
         use LineStyle as S;
-        let w = self.width_px;
-        let unit = w.max(1.0);
+        let w = self.width_px.max(1.0);
         let line = |offset: f64, width: f64| LinePart { offset, width, dash: None, tone: Tone::Base, wave: false };
         let dashed = |dash: Vec<f64>| vec![LinePart { dash: Some(dash), ..line(0.0, w) }];
         let thin = (w / 4.0).max(1.0);
@@ -162,11 +164,11 @@ impl Edge {
             S::Single | S::Thick => vec![line(0.0, w)],
             S::Double => stack(&[w, w], w),
             S::Triple => stack(&[w, w, w], w),
-            S::Dotted => dashed(vec![unit, unit]),
-            S::Dashed => dashed(vec![unit * 4.0, unit * 2.0]),
-            S::DashSmallGap => dashed(vec![unit * 4.0, unit]),
-            S::DotDash | S::DashDotStroked => dashed(vec![unit * 4.0, unit, unit, unit]),
-            S::DotDotDash => dashed(vec![unit * 4.0, unit, unit, unit, unit, unit]),
+            S::Dotted => dashed(vec![w, w]),
+            S::Dashed => dashed(vec![w * 4.0, w * 2.0]),
+            S::DashSmallGap => dashed(vec![w * 4.0, w]),
+            S::DotDash | S::DashDotStroked => dashed(vec![w * 4.0, w, w, w]),
+            S::DotDotDash => dashed(vec![w * 4.0, w, w, w, w, w]),
             S::ThinThickSmallGap => stack(&[thin, w], thin),
             S::ThickThinSmallGap => stack(&[w, thin], thin),
             S::ThinThickThinSmallGap => stack(&[thin, w, thin], thin),

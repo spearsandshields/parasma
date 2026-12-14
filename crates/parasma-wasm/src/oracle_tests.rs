@@ -14062,6 +14062,17 @@ fn a_cell_border_wins_its_shared_edge() {
     assert_eq!(b.border_left, a.border_right, "the neighbour draws the same winning line");
 }
 
+/// §17.4.66: of two cells' own borders the wider shows, also where both are
+/// thinner than a pixel and so drawn alike.
+#[test]
+fn the_wider_of_two_hairlines_wins_their_shared_edge() {
+    let black = r#"<w:tcBorders><w:right w:val="single" w:sz="2" w:color="000000"/></w:tcBorders>"#;
+    let red = r#"<w:tcBorders><w:left w:val="single" w:sz="4" w:color="C00000"/></w:tcBorders>"#;
+    let v = layout(bordered_table_docx(GRID, &[&format!("{}{}", bcell(black, "a"), bcell(red, "b"))], ""));
+    let rows = table_rows_of(&v);
+    assert_eq!(rows[0].cells[0].border_right.as_ref().map(|e| e.color.as_str()), Some("#C00000"));
+}
+
 /// A table-style header region's borders draw its outline; its insideV
 /// (nil here) governs the edges between header cells.
 #[test]
