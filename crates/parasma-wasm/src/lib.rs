@@ -155,7 +155,7 @@ use wml::page::{
 // lib.rs's own page-assembly/render code also uses several of these.
 pub(crate) use wml::paragraph::{
     collect_paragraph_style_rprs, gap_beyond_after, layout_paragraph, paragraph_gap, paragraph_gap_parts, PageStart,
-    ParaPlace, ParagraphCache, ParagraphLayout, ResolvedTabStops, TabAlignment, TabLeader,
+    LineHeight, ParaPlace, ParagraphCache, ParagraphLayout, ResolvedTabStops, TabAlignment, TabLeader,
 };
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{PageGeometry, SectionBreakType};
@@ -991,16 +991,16 @@ impl FloatScope {
     // the band tier is dropped for the rest of the page, and the text runs
     // under the float.
     #[allow(clippy::too_many_arguments)]
-    fn clear_below(&mut self, y_in_page: &mut f64, margin_top: f64, band_h: f64,
+    fn clear_below(&mut self, y_in_page: &mut f64, margin_top: f64, line: LineHeight,
                    dleft: f64, dright: f64, min_room: f64, content_height: f64,
                    page_has_content: bool) {
         let start = *y_in_page;
-        clear_below_floats(&self.floats(), y_in_page, margin_top, band_h, dleft, dright,
+        clear_below_floats(&self.floats(), y_in_page, margin_top, line.advance, dleft, dright,
             min_room, content_height, page_has_content);
-        if !page_has_content && !self.band_floats.is_empty() && *y_in_page + band_h > content_height {
+        if !page_has_content && !self.band_floats.is_empty() && line.overflows(*y_in_page, content_height) {
             self.band_floats.clear();
             *y_in_page = start;
-            clear_below_floats(&self.floats(), y_in_page, margin_top, band_h, dleft, dright,
+            clear_below_floats(&self.floats(), y_in_page, margin_top, line.advance, dleft, dright,
                 min_room, content_height, page_has_content);
         }
     }
@@ -1361,51 +1361,49 @@ fn shift_page_body(page: &mut PageLayout, dy: f64) {
     }
 }
 
+/// The height that the keepNext paragraph `first` must find room for on its
+/// page (§17.3.1.15): its own lines, each following keepNext paragraph whole,
+/// then the first line, or first table row, of the block that ends the chain,
+/// with the gaps between them. `after` are the blocks that follow it. A
+/// paragraph that starts on a new page (pageBreakBefore) ends the chain
+/// without joining it: Word cannot keep with it, and does not try.
+///
+/// DEVIATION, accepted: a splittable multi-line first table row is reserved
+/// whole, not its first line, which errs toward keeping a heading with its
+/// table; a table's own keepNext rows are not read.
+fn keep_next_chain_height(first: &ParagraphCache, after: &[BlockCache]) -> LineHeight {
+    let mut prev = first;
+    let mut chain = first.height(0..first.lines.len());
+    for next in after {
+        let border = prev.layout.border_reserve_bottom();
+        match next {
+            BlockCache::Paragraph(nc) if nc.layout.page_break_before => break,
+            BlockCache::Paragraph(nc) => {
+                let gap = border + paragraph_gap(
+                    Some((prev.layout.style_id.as_deref(), prev.layout.contextual_spacing, prev.layout.space_after.px())),
+                    &nc.layout,
+                );
+                if !nc.layout.keep_next {
+                    return chain.then(gap, nc.height(0..1));
+                }
+                chain = chain.then(gap, nc.height(0..nc.lines.len()));
+                prev = nc;
+            }
+            BlockCache::Table(tc) => {
+                let row = tc.rows.first().map_or(0.0, |r| r.height_px + tc.border_below(0));
+                return chain.then(border, LineHeight::whole(row));
+            }
+        }
+    }
+    chain
+}
+
 /// The height of a page's body band — `effective_margin_top`'s rule applied at
 /// both edges, subtracted from the page height. Same purity contract.
 ///
 /// Spelled as `page_height - top - bottom`, in that order: the arithmetic is
 /// pinned by the byte-identity oracle and f64 addition is not associative, so
 /// do not regroup it (for example as `page_height - (top + bottom)`).
-/// The height a keepNext paragraph at `from` must find room for after
-/// itself on its page (§17.3.1.15): each following keepNext paragraph
-/// whole, then the first line, or first table row, of the block that ends
-/// the chain, with the gaps between them. A paragraph that starts on a new
-/// page (pageBreakBefore) ends the chain without joining it: Word cannot keep
-/// with it, and does not try.
-///
-/// DEVIATION, accepted: a splittable multi-line first table row is reserved
-/// whole, not its first line, which errs toward keeping a heading with its
-/// table; a table's own keepNext rows are not read.
-fn keep_next_chain_height(caches: &[BlockCache], from: usize) -> f64 {
-    let line_h = |pc: &ParagraphCache, l: &crate::wml::linebreak::LayoutLine| {
-        pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra)
-    };
-    let Some(BlockCache::Paragraph(first)) = caches.get(from) else { return 0.0 };
-    let mut prev: &ParagraphCache = first;
-    let mut total = 0.0;
-    for next in &caches[from + 1..] {
-        match next {
-            BlockCache::Paragraph(nc) => {
-                if nc.layout.page_break_before {
-                    return total;
-                }
-                let gap = paragraph_gap(
-                    Some((prev.layout.style_id.as_deref(), prev.layout.contextual_spacing, prev.layout.space_after.px())),
-                    &nc.layout,
-                );
-                if !nc.layout.keep_next {
-                    return total + gap + nc.lines.first().map_or(0.0, |l| line_h(nc, l));
-                }
-                total += gap + nc.lines.iter().map(|l| line_h(nc, l)).sum::<f64>();
-                prev = nc;
-            }
-            BlockCache::Table(tc) => return total + tc.rows.first().map_or(0.0, |r| r.height_px + tc.border_below(0)),
-        }
-    }
-    total
-}
-
 fn effective_content_height(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
                            section_page_idx: usize) -> f64 {
     geo.height_px
@@ -3881,7 +3879,12 @@ impl Viewer {
                 };
                 (@impl $relay:lifetime, $block_idx:expr, $resume:expr, $(remainder = $rem:ident)?) => {{
                     resume_at = $resume;
-                    if col_idx + 1 < geo.columns.len() {
+                    // A band carried in from a preceding section whose last line
+                    // hangs over the bottom leaves no room in any column.
+                    // Declared: one that leaves less than a line still gets
+                    // that line in the last column, over the margin.
+                    let room_below = column_top(section_page_idx) < effective_content_height(&laid_out_hf, geo, section_page_idx);
+                    if col_idx + 1 < geo.columns.len() && room_below {
                         col_idx += 1;
                         columns_end = columns_end.max(y_in_page);
                         // A column starts where the section's columns do on
@@ -3950,11 +3953,9 @@ impl Viewer {
                         let dleft = col_ml + $cache.layout.indent_left_px;
                         let dright = page_w - col_mr - $cache.layout.indent_right_px;
                         let fli = if is_first_batch { $cache.layout.indent_first_line_px } else { 0.0 };
-                        // nominal_lh drives only the float-band geometry; each placed
-                        // line uses its own height (step 1).
-                        let nominal_lh = $cache.lines.first()
-                            .map(|l| $cache.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra))
-                            .unwrap_or_else(|| $cache.layout.line_height(DEFAULT_FONT_PT, 0.0, 0.0));
+                        // The nominal height drives only the float-band geometry; each
+                        // placed line uses its own (step 1).
+                        let nominal = $cache.height(0..1);
                         // Clear past any float that leaves no usable room on this
                         // column line (e.g. a full-width image — whether it fills the
                         // column exactly, or sits offset leaving only a sub-pixel
@@ -3975,12 +3976,12 @@ impl Viewer {
                             .map(|it| it.content_width)
                             .unwrap_or(WRAP_EPS * 2.0);
                         scope.clear_below(
-                            &mut y_in_page, margin_top, nominal_lh,
+                            &mut y_in_page, margin_top, nominal,
                             dleft, dright, first_word_w, content_height, !current.is_empty());
                         let y_first_top = margin_top + y_in_page;
                         let wrapped = pack_lines_around_floats(
                             remaining.clone(), scope.floats().as_ref(), dleft, dright,
-                            fli, nominal_lh, y_first_top, $cache.layout.alignment, &self.font_cache,
+                            fli, nominal.advance, y_first_top, $cache.layout.alignment, &self.font_cache,
                             &$cache.tab_stops,
                         );
                         let n = wrapped.len();
@@ -3996,11 +3997,12 @@ impl Viewer {
                             // height is that run's total. Geometry is unchanged versus
                             // the N empty lines it replaces (N·pitch == walk_height, and
                             // an empty line draws nothing) — see WrappedLine::walk_height.
-                            let lh = wl.walk_height.unwrap_or_else(|| $cache.layout.line_height(
-                                wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.drawing_extra));
-                            if y_in_page + lh > content_height && !current.is_empty() {
+                            let height = wl.walk_height.map_or_else(|| $cache.layout.line_height(
+                                wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.drawing_extra), LineHeight::whole);
+                            if $cache.layout.over_border(height, i + 1 == n).overflows(y_in_page, content_height) && !current.is_empty() {
                                 break;
                             }
+                            let lh = height.advance;
                             placed = wl.items_end;
                             let baseline_y = margin_top + y_in_page + wl.max_ascent;
                             let hard = wl.ends_with;
@@ -4103,8 +4105,8 @@ impl Viewer {
                     let mut skip_check: bool = $skip_first_check;
                     let n = $cache.lines.len();
                     for (i, line) in $cache.lines.iter().enumerate().skip($start) {
-                        let lh = $cache.layout.line_height(
-                            line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
+                        let height = $cache.height(i..i + 1);
+                        let lh = height.advance;
                         if !std::mem::replace(&mut skip_check, false) {
                         {
                             // margin_top / dleft / dright are loop-invariant within a
@@ -4117,10 +4119,10 @@ impl Viewer {
                             let dright = page_w - (page_w - cur_col.x_offset_px - cur_col.width_px)
                                 - $cache.layout.indent_right_px;
                             scope.clear_below(
-                                &mut y_in_page, margin_top, lh,
+                                &mut y_in_page, margin_top, height,
                                 dleft, dright, 2.0 * WRAP_EPS, content_height, !current.is_empty());
                         }
-                        if y_in_page + lh > content_height && !current.is_empty() {
+                        if height.overflows(y_in_page, content_height) && !current.is_empty() {
                             // Mark line `i` did not fit; it opens the new page.
                             // EmptyPara carries the MACRO-ENTRY content_height
                             // (this macro's own hoist) — a second stale value,
@@ -4602,21 +4604,18 @@ impl Viewer {
                             y_in_page += cache.layout.border_reserve_top();
                         }
 
-                        let para_height: f64 = cache.lines.iter()
-                            .map(|l| cache.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra))
-                            .sum::<f64>()
-                            + cache.layout.border_reserve_bottom();
+                        let whole = cache.height(0..cache.lines.len());
 
                         if !skip_spacing_and_break {
                             let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
-                            let need_break = if cache.layout.keep_lines && y_in_page + para_height > room {
+                            let need_break = if cache.layout.keep_lines && whole.overflows(y_in_page, room) {
                                 true
                             } else if cache.layout.keep_next {
                                 // The paragraph and the rest of its chain must
                                 // share this page. A chain taller than a page
                                 // cannot, and Word lets it break.
-                                let together = para_height + keep_next_chain_height(&block_caches, block_idx);
-                                y_in_page + together > room && together <= room
+                                let together = keep_next_chain_height(cache, &block_caches[block_idx + 1..]);
+                                together.overflows(y_in_page, room) && !together.overflows(0.0, room)
                             } else {
                                 false
                             };
@@ -4935,7 +4934,7 @@ impl Viewer {
                                     // page_has_content is re-evaluated each iteration: the
                                     // `current.push` below mutates it between popped lines.
                                     scope.clear_below(
-                                        &mut y_in_page, margin_top, lh,
+                                        &mut y_in_page, margin_top, LineHeight::whole(lh),
                                         dom_left, dom_right, 2.0 * WRAP_EPS, content_height,
                                         !current.is_empty());
                                     pl.baseline_y = margin_top + y_in_page + ascent;
@@ -4962,6 +4961,7 @@ impl Viewer {
                         // clear_below_floats, block_tops, seal_page) stays — block_tops now feeds
                         // seal_page, not this block.
 
+                        let para_height = whole.advance + cache.layout.border_reserve_bottom();
                         para_floated = scope.floats().iter()
                             .any(|f| f.overlaps_band(text_top_page, text_top_page + para_height));
                         }
@@ -5026,13 +5026,15 @@ impl Viewer {
                                 // The page or column break that ends the last line placed.
                                 let mut hard = None;
                                 for (pidx, line) in packed.iter().enumerate() {
-                                    let lh = cache.layout.line_height(
+                                    let height = cache.layout.line_height(
                                         line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
-                                    if y_in_page + lh > page_room(content_height, &laid_out_hf, geo, section_page_idx)
+                                    let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
+                                    if cache.layout.over_border(height, pidx + 1 == packed.len()).overflows(y_in_page, room)
                                         && !current.is_empty()
                                     {
                                         break;
                                     }
+                                    let lh = height.advance;
                                     let cur = &geo.columns[col_idx];
                                     let cml = cur.x_offset_px;
                                     let cmr = page_w - cur.x_offset_px - cur.width_px;
@@ -5095,31 +5097,27 @@ impl Viewer {
                         // placed unconditionally at the current y.
                         let mut resume_after_break = resume_after_break;
                         for (line_idx, line) in cache.lines.iter().enumerate().skip(start) {
-                            let line_height = cache.layout.line_height(line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
+                            let line_height = cache.height(line_idx..line_idx + 1).advance;
                             let run_handoff = if std::mem::replace(&mut resume_after_break, false) {
                                 true
                             } else {
                             let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
-                            let mut should_break = y_in_page + line_height > room && !current.is_empty();
+                            let overflows = |last: usize| cache.height(line_idx..last + 1).overflows(y_in_page, room);
+                            let mut should_break = overflows(line_idx) && !current.is_empty();
 
                             // §17.3.1.44 widowControl: no line of the paragraph
                             // alone on a page, first (an orphan) or last (a widow).
                             if !should_break && cache.layout.widow_control {
                                 let n = cache.lines.len();
-                                let lh = |i: usize| {
-                                    let l = &cache.lines[i];
-                                    cache.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra)
-                                };
-                                let fit_through = |last: usize| y_in_page + (line_idx..=last).map(lh).sum::<f64>() <= room;
                                 if line_idx == 0 && n >= 2 && !current.is_empty() {
                                     // Only the first line would fit here; or, in a
                                     // three-line paragraph, moving the last line
                                     // would strand the first: the whole paragraph
                                     // starts the next page.
-                                    if !fit_through(1) || (n == 3 && !fit_through(2)) {
+                                    if overflows(1) || (n == 3 && overflows(2)) {
                                         should_break = true;
                                     }
-                                } else if n > 2 && n - line_idx == 2 && !fit_through(line_idx + 1) {
+                                } else if n > 2 && n - line_idx == 2 && overflows(line_idx + 1) {
                                     should_break = true;
                                 }
                             }
@@ -5148,10 +5146,7 @@ impl Viewer {
                                 if !scope.floats().is_empty() {
                                     let mtop = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                                     let band_top = mtop + y_in_page;
-                                    let rem_h: f64 = cache.lines[line_idx..].iter()
-                                        .map(|l| cache.layout.line_height(
-                                            l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra))
-                                        .sum();
+                                    let rem_h = cache.height(line_idx..cache.lines.len()).advance;
                                     if scope.floats().iter().any(|f| f.overlaps_band(band_top, band_top + rem_h)) {
                                         let placed = cache.lines[..line_idx].iter().map(|l| l.unbroken().count()).sum();
                                         let remaining: Vec<Item> = cache.logical().skip(placed).cloned().collect();
@@ -5531,8 +5526,7 @@ impl Viewer {
                                 }
                                 y_in_page += cache.layout.border_reserve_top();
                                 for (line_idx, line) in cache.lines.iter().enumerate() {
-                                    let line_height = cache.layout.line_height(
-                                        line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
+                                    let line_height = cache.height(line_idx..line_idx + 1).advance;
                                     if y_in_page + line_height > target_col_h && !current.is_empty()
                                         && col_idx + 1 < num_cols {
                                             col_idx += 1;
@@ -7079,9 +7073,10 @@ impl Viewer {
             // (§17.11.10 `w:type`). Declared: each note counts its lists
             // afresh (`wml::story::layout_story`), endnotes sit with the
             // footnotes of the page that references them, the body does not
-            // make room for the band, and a picture or text box floating in a
-            // note, in its paragraphs or its table cells, is not drawn (a
-            // note part's pictures are not read either).
+            // make room for the band (once it does, the last line above it
+            // needs what `LineHeight::overflows` declares), and a picture or
+            // text box floating in a note, in its paragraphs or its table
+            // cells, is not drawn (a note part's pictures are not read either).
             let content_width = geo.content_width_px();
             let mut bands = Vec::new();
             for (kind, ids, entries) in [

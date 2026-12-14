@@ -203,7 +203,66 @@ pub(crate) struct ParagraphCache {
     pub(crate) logical_items: Option<Vec<Item>>,
 }
 
+/// The height of a line, or of lines below one another: how far down they move
+/// what follows, and how much room they need on a page that ends with them.
+///
+/// The two differ by what automatic spacing above one line adds to a line
+/// (§17.3.1.33), which lies below its text. The last line of a page or column
+/// may hang that over the bottom margin. MEASURED IN WORD at 1.15, 1.5 and 2
+/// lines, with a drawing in the line and without, and at 2 lines in
+/// compatibility modes 12, 14 and 15. Exact and least heights, and spacing
+/// below one line, are needed whole.
+///
+/// Only [`overflows`](Self::overflows) asks for the second. Everything else
+/// counts a last line whole, as `advance`: a table row (measured) and, declared
+/// and not measured, the part of a row that a page cuts off, a text box, a
+/// header, a footer and the height that balanced columns even out to
+/// (`balanced_column_height`). Not measured either is where the shading and the
+/// borders of a line that hangs over end: they are drawn as around any line, so
+/// over the margin.
+#[derive(Clone, Copy)]
+pub(crate) struct LineHeight {
+    pub(crate) advance: f64,
+    needs: f64,
+}
+
+impl LineHeight {
+    /// Lines, or a table row, that a page has to hold whole.
+    pub(crate) fn whole(height: f64) -> Self {
+        Self { advance: height, needs: height }
+    }
+
+    /// `next` set `gap` below these lines.
+    pub(crate) fn then(self, gap: f64, next: Self) -> Self {
+        let above = self.advance + gap;
+        Self { advance: above + next.advance, needs: above + next.needs }
+    }
+
+    /// Whether the lines, set at `y`, run over the bottom of a page or column
+    /// that ends at `room`. The one test of a line against that bottom.
+    ///
+    /// Deviation, declared: above footnotes a page of a document in
+    /// compatibility mode 15 needs its last line whole in Word (measured at
+    /// 1.15 and 2 lines; in modes 12 and 14 it hangs over into the notes).
+    /// That is not done, because the body makes no room for its notes yet
+    /// (`paint_wml_page_body` in `lib.rs` declares it).
+    pub(crate) fn overflows(self, y: f64, room: f64) -> bool {
+        y + self.needs > room
+    }
+}
+
 impl ParagraphCache {
+    /// The height of some of the paragraph's `lines`, which are one at the least
+    /// (its mark's).
+    pub(crate) fn height(&self, lines: std::ops::Range<usize>) -> LineHeight {
+        let line = |i: usize| {
+            let l = &self.lines[i];
+            let height = self.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra);
+            self.layout.over_border(height, i + 1 == self.lines.len())
+        };
+        lines.map(line).reduce(|above, below| above.then(0.0, below)).unwrap_or(LineHeight::whole(0.0))
+    }
+
     /// The paragraph's items in logical order, as they were before any line
     /// was broken: the spaces dropped at the wraps are back in their places.
     /// Every re-pack of the whole paragraph starts from these.
@@ -873,6 +932,14 @@ impl ParagraphLayout {
         self.border_bottom.as_ref().map_or(0.0, |b| b.space_px + b.line.band_width())
     }
 
+    /// `height`, of a line of the paragraph, with the room its bottom border
+    /// needs under the `last` one: a page has to hold the border too, though
+    /// not what the spacing adds to the line (measured in Word at 2 lines).
+    pub(crate) fn over_border(&self, height: LineHeight, last: bool) -> LineHeight {
+        let border = if last { self.border_reserve_bottom() } else { 0.0 };
+        LineHeight { needs: height.needs + border, ..height }
+    }
+
     /// Whether `next` continues this paragraph's border box: the same
     /// borders, between rule included, and the same indents (§17.3.1.24).
     fn shares_border_box(&self, next: &Self) -> bool {
@@ -1282,7 +1349,7 @@ impl ParagraphLayout {
     /// The height of a line whose largest font is `max_font_pt` and whose
     /// content is `content_height` tall, `drawing_extra` of that more than a
     /// line of its text (`LayoutLine::drawing_extra`; 0 without a drawing).
-    pub(crate) fn line_height(&self, max_font_pt: f64, content_height: f64, drawing_extra: f64) -> f64 {
+    pub(crate) fn line_height(&self, max_font_pt: f64, content_height: f64, drawing_extra: f64) -> LineHeight {
         let font_px = pt_to_px(max_font_pt);
         // Document line grid (§17.6.5): when this paragraph snaps to a line grid,
         // each line occupies at least the grid pitch, so a fixed number of
@@ -1300,11 +1367,11 @@ impl ParagraphLayout {
         };
         let Some(spacing_twips) = self.line_spacing_twips else {
             // No explicit line rule → single spacing.
-            return snap((font_px * 1.2).max(content_height));
+            return LineHeight::whole(snap((font_px * 1.2).max(content_height)));
         };
         match self.line_spacing_rule {
-            STLineSpacingRule::Exact => twips_to_px(spacing_twips),
-            STLineSpacingRule::AtLeast => snap(twips_to_px(spacing_twips).max(content_height)),
+            STLineSpacingRule::Exact => LineHeight::whole(twips_to_px(spacing_twips)),
+            STLineSpacingRule::AtLeast => LineHeight::whole(snap(twips_to_px(spacing_twips).max(content_height))),
             STLineSpacingRule::Auto => {
                 let multiplier = (spacing_twips as f64) / 240.0;
                 // §17.3.1.33: `line` is 240ths of a *single line height*, and the
@@ -1315,24 +1382,15 @@ impl ParagraphLayout {
                 // Previously we multiplied the em, making every auto-spaced line
                 // ~13% short and accumulating a large vertical shortfall per page.
                 let single = if content_height > 0.0 { content_height } else { font_px };
-                // The spacing scales the line's TEXT, not a drawing: what a
-                // drawing needs is a floor under that, and all there is where
-                // it stands alone and lower than text.
-                //
-                // Deviation, declared: in Word the spacing adds its part of one
-                // text line below a drawing as well (0.15 of it at 1.15 lines),
-                // and a page's last line may hang that part over the bottom
-                // margin. Both are measured there at 1.15, 1.5 and 2 lines, and
-                // neither is done here: the first without the second would move
-                // a figure that fills its page to the next one.
-                let text = (single - drawing_extra) * multiplier;
-                snap(if drawing_extra > 0.0 {
-                    text.max(single)
-                } else if drawing_extra < 0.0 {
-                    single
-                } else {
-                    text
-                })
+                // The spacing scales one line of TEXT, not what drawings add to
+                // it. MEASURED IN WORD at 1.15, 1.5 and 2 lines, with words
+                // beside the drawing and without. Declared, not measured: less
+                // than one line, and text of several sizes beside a drawing,
+                // whose line is taken to be as tall as the largest one's.
+                let advance = snap(single * multiplier - drawing_extra * (multiplier - 1.0));
+                // Under a line grid, a line needs the grid's pitch at the
+                // least. Declared, not measured.
+                LineHeight { advance, needs: snap(single).min(advance) }
             }
         }
     }
@@ -1445,15 +1503,15 @@ mod line_height_tests {
         }
     }
 
-    /// 1.15 spacing (line=276) scales the text of a line, never its drawing: a
-    /// line 618.8 px tall for its drawing, with text 18 px tall, stays so (and
-    /// not 711.7, a Word-calibrated over-count), and text 600 px tall beside it
-    /// is scaled. Nor is a drawing scaled that is alone and lower than text.
+    /// 1.15 spacing (line=276) adds 0.15 of a line's text, never of its
+    /// drawing: 2.7 px to a line 618.8 px tall for its drawing with text 18 px
+    /// tall (and not 92.9, a Word-calibrated over-count), as much to a drawing
+    /// alone and lower than text, and 90 px beside text 600 px tall.
     #[test]
     fn auto_spacing_scales_the_text_beside_a_drawing() {
         let p = para(Some(276), STLineSpacingRule::Auto);
-        for (line, text, want) in [(618.8, 18.0, 618.8), (618.8, 600.0, 690.0), (8.0, 18.0, 8.0)] {
-            let lh = p.line_height(11.0, line, line - text);
+        for (line, text, want) in [(618.8, 18.0, 621.5), (618.8, 600.0, 708.8), (8.0, 18.0, 10.7)] {
+            let lh = p.line_height(11.0, line, line - text).advance;
             assert!((lh - want).abs() < 1e-6, "{line} tall, text {text}: got {lh}, want {want}");
         }
     }
@@ -1463,7 +1521,7 @@ mod line_height_tests {
         // Wider and narrower than one line (1.15 and 0.8).
         for line in [276, 192] {
             let p = para(Some(line), STLineSpacingRule::Auto);
-            let lh = p.line_height(12.0, 20.0, 0.0);
+            let lh = p.line_height(12.0, 20.0, 0.0).advance;
             assert!((lh - 20.0 * line as f64 / 240.0).abs() < 1e-6, "{line}/240: {lh}");
         }
     }
@@ -1472,7 +1530,7 @@ mod line_height_tests {
     #[test]
     fn no_explicit_spacing_takes_the_content_as_it_is() {
         let p = para(None, STLineSpacingRule::Auto);
-        let lh = p.line_height(11.0, 568.0, 550.0);
+        let lh = p.line_height(11.0, 568.0, 550.0).advance;
         assert!((lh - 568.0).abs() < 1e-6, "got {lh}");
     }
 
@@ -1480,7 +1538,7 @@ mod line_height_tests {
     fn no_explicit_spacing_text_only_unchanged() {
         // Text alone: never less than 1.2 times its font.
         let p = para(None, STLineSpacingRule::Auto);
-        let lh = p.line_height(12.0, 20.0, 0.0);
+        let lh = p.line_height(12.0, 20.0, 0.0).advance;
         let expected = (pt_to_px(12.0) * 1.2).max(20.0);
         assert!((lh - expected).abs() < 1e-6, "None text-only changed: {lh} vs {expected}");
     }
@@ -1492,10 +1550,13 @@ mod line_height_tests {
         // already taller) is left alone — NOT ceil'd to 48px.
         let mut p = para(Some(288), STLineSpacingRule::Auto);
         p.grid_pitch_px = Some(24.0);
-        let body = p.line_height(10.5, 15.6, 0.0); // 15.6 × 1.2 = 18.72 → snap to 24
+        let body = p.line_height(10.5, 15.6, 0.0).advance; // 15.6 × 1.2 = 18.72 → snap to 24
         assert!((body - 24.0).abs() < 0.5, "short body line should snap to pitch, got {body}");
-        let heading = p.line_height(18.0, 24.0, 0.0); // 24 × 1.2 = 28.8, taller than pitch
+        let heading = p.line_height(18.0, 24.0, 0.0).advance; // 24 × 1.2 = 28.8, taller than pitch
         assert!((heading - 28.8).abs() < 0.5, "heading should keep its height, got {heading}");
+        // A page that ends with the body line has to hold its whole pitch.
+        let body = p.line_height(10.5, 15.6, 0.0);
+        assert!(!body.overflows(0.0, 24.0) && body.overflows(0.0, 23.0));
     }
 
     #[test]
@@ -1503,7 +1564,7 @@ mod line_height_tests {
         // Exact spacing pins the height; the grid must not touch it (§17.6.5).
         let mut p = para(Some(200), STLineSpacingRule::Exact); // 10pt = 13.33px
         p.grid_pitch_px = Some(24.0);
-        let lh = p.line_height(10.0, 13.0, 0.0);
+        let lh = p.line_height(10.0, 13.0, 0.0).advance;
         assert!((lh - twips_to_px(200)).abs() < 1e-6, "exact spacing must ignore grid: {lh}");
     }
 }

@@ -16754,25 +16754,38 @@ fn auto_spaced(line: u32) -> String {
     format!(r#"<w:spacing w:before="0" w:after="0" w:line="{line}" w:lineRule="auto"/>"#)
 }
 
-/// Each case is a document measured in Word: 40 single-spaced paragraphs, each
-/// a drawing 108 pt tall between `before` and `after`. Six such rooms fill a
-/// page to the last point, so the pages say whether the line is taller than its
-/// drawing: by the descent of a word beside it, and not where there is none.
+/// Each case is a document measured in Word: 40 paragraphs of lines `line`
+/// 240ths of a line apart, each a drawing `tall` pt tall between `before` and
+/// `after`. The pages say how much taller than the drawing its line is: by the
+/// descent of a word beside it, none where there is none, and by what the
+/// spacing adds to one line of text. Left out is a document whose sixth line
+/// misses its page by 1.4 pt in Word: it fits in the font of these tests, which
+/// is lower.
 #[test]
 fn a_line_with_a_drawing_is_as_tall_as_in_word() {
     let cases = [
-        ("shape", "Lorem ", " ipsum", 8),
-        ("shape", "", "", 7),
-        ("picture", "", "", 7),
-        ("picture", "", " ", 7),
-        ("picture", " ", "", 7),
+        ("shape", 240, 108.0, "Lorem ", " ipsum", 8),
+        ("shape", 240, 108.0, "", "", 7),
+        ("picture", 240, 108.0, "", "", 7),
+        ("picture", 240, 108.0, "", " ", 7),
+        ("picture", 240, 108.0, " ", "", 7),
+        ("shape", 276, 126.0, "Lorem ", " ipsum", 10),
+        ("shape", 276, 126.4, "Lorem ", " ipsum", 10),
+        ("shape", 276, 102.5, "Lorem ", " ipsum", 7),
+        ("shape", 480, 91.0, "Lorem ", " ipsum", 7),
+        ("shape", 480, 92.5, "Lorem ", " ipsum", 7),
+        ("shape", 480, 91.0, "", "", 7),
+        ("shape", 480, 93.0, "", "", 7),
+        ("picture", 480, 91.0, "", " ", 7),
+        ("picture", 480, 93.0, "", " ", 7),
     ];
     let run = |text: &str| if text.is_empty() { String::new() } else { r("", text) };
-    let wrong: Vec<String> = cases.iter().filter_map(|&(kind, before, after, want)| {
-        let drawing = room_drawing(kind, None, (96, 144), 0, [0; 4]);
-        let body = p(&auto_spaced(240), &format!("{}{drawing}{}", run(before), run(after))).repeat(40);
+    let wrong: Vec<String> = cases.iter().filter_map(|&(kind, line, tall, before, after, want)| {
+        let emu = (tall * 12_700.0) as i64;
+        let drawing = room_drawing(kind, None, (96, 96), 0, [0; 4]).replace(r#"cy="914400""#, &format!(r#"cy="{emu}""#));
+        let body = p(&auto_spaced(line), &format!("{}{drawing}{}", run(before), run(after))).repeat(40);
         let got = layout_today(&body).pages.borrow().len();
-        (got != want).then(|| format!("{kind} between {before:?} and {after:?}: {got} pages, {want} in Word"))
+        (got != want).then(|| format!("{kind} {tall} pt tall, {line}/240, between {before:?} and {after:?}: {got} pages, {want} in Word"))
     }).collect();
     assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
 }
@@ -16807,6 +16820,136 @@ fn a_line_with_a_drawing_is_as_tall_beside_a_float() {
         assert_px(beside.segments[0].x_start - plain.segments[0].x_start, 100.0, "it wraps");
         assert_px(beside.line_height, plain.line_height, &format!("between {before:?} and {after:?}"));
         assert_px(beside.ascent, 70.0, "the room stands on the baseline");
+    }
+}
+
+// ── The last line of a page ─────────────────────────────────────────────────
+
+/// The height, in pt, of a single-spaced line of the test documents' text.
+fn text_line_pt() -> f64 {
+    only_line(&layout_today(&p(&auto_spaced(240), &r("", "x")))).line_height * 0.75
+}
+
+/// `body` under an exact line that leaves it `room` pt of the 648 pt page, in
+/// the columns `cols`: how many lines and rows the first page holds, in its
+/// first column if it has more.
+fn held_by_the_first_column(mode: u32, cols: &str, body: &str, room: f64) -> usize {
+    let filler = format!(r#"<w:spacing w:before="0" w:after="0" w:line="{}" w:lineRule="exact"/>"#, 12_960 - (room * 20.0).ceil() as i64);
+    let docx = unzip_replace(picture_docx(&(p(&filler, "") + body)), "word/document.xml",
+        r#"<w:pgSz w:w="12240" w:h="15840"/>"#, &format!(r#"<w:pgSz w:w="12240" w:h="15840"/>{cols}"#));
+    let v = layout(in_compat_mode(Some(mode), docx));
+    let pages = v.pages.borrow();
+    pages[0].elements.iter().filter(|e| match e {
+        PageElement::Line(l) => l.content_left < 300.0,
+        PageElement::TableRow(_) => true,
+    }).count() - 1
+}
+
+/// Each case is a body of so many lines or rows, in a compatibility mode and
+/// in columns, and the room in pt that they need to stay on one page: there,
+/// they all do, and in 1 pt less they do not.
+fn assert_need(cases: &[(&str, u32, &str, String, usize, f64)]) {
+    let wrong: Vec<String> = cases.iter().filter_map(|(what, mode, cols, body, lines, need)| {
+        let held = [0.0, 1.0].map(|less| held_by_the_first_column(*mode, cols, body, need - less));
+        (held[0] != *lines || held[1] >= *lines)
+            .then(|| format!("{what}, mode {mode}: of {lines} lines {need:.2} pt hold {}, 1 pt less {}", held[0], held[1]))
+    }).collect();
+    assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+}
+
+const EQUAL_COLUMNS: &str = r#"<w:cols w:num="2" w:space="720"/>"#;
+
+/// Ten lines of text, `line` 240ths of a line apart, as one paragraph with
+/// the properties `props` and the run `first` before its text.
+fn ten_lines(line: u32, props: &str, first: &str) -> String {
+    p(&format!("{props}{}", auto_spaced(line)), &format!("{first}{}", [r("", "x").as_str(); 10].join("<w:r><w:br/></w:r>")))
+}
+
+/// What automatic line spacing above one line adds to the last line of a page
+/// or column hangs over the bottom (§17.3.1.33), as each case has it in Word,
+/// which the pages of a ladder of fillers gave to 2 pt. A bottom border under
+/// that line has to fit, and so has a table row, a line of exact or least
+/// height, and one set lower than a single line.
+#[test]
+fn a_page_ends_with_the_last_line_it_ends_with_in_word() {
+    let t = text_line_pt();
+    let line = |props: &str| p(props, &r("", "x"));
+    let ten = |spacing: &str| line(spacing).repeat(10);
+    let ruled = |rule: &str| auto_spaced(537).replace("auto", rule);
+    let after = auto_spaced(480).replace(r#"w:after="0""#, r#"w:after="120""#);
+    let border = r#"<w:pBdr><w:bottom w:val="single" w:sz="48" w:space="0" w:color="000000"/></w:pBdr>"#;
+    let rows = bare_rows(0, &[("", line(&auto_spaced(480)).as_str()); 10]);
+    let drawing = |line: u32, before: &str, after: &str| {
+        let shape = room_drawing("shape", None, (96, 96), 0, [0; 4]).replace(r#"cy="914400""#, r#"cy="1174750""#);
+        p(&auto_spaced(line), &format!("{before}{shape}{after}")).repeat(6)
+    };
+    // The descent of the words beside a 92.5 pt drawing, with Arimo's line gap.
+    let hangs = t - 0.905 * 11.0;
+    assert_need(&[
+        ("single lines", 15, "", ten(&auto_spaced(240)), 10, 10.0 * t),
+        ("1.15 lines", 15, "", ten(&auto_spaced(276)), 10, 9.0 * 1.15 * t + t),
+        ("1.5 lines", 15, "", ten(&auto_spaced(360)), 10, 9.0 * 1.5 * t + t),
+        ("double lines", 15, "", ten(&auto_spaced(480)), 10, 19.0 * t),
+        ("double lines", 12, "", ten(&auto_spaced(480)), 10, 19.0 * t),
+        ("double lines and space after them", 15, "", line(&auto_spaced(480)).repeat(9) + &line(&after), 10, 19.0 * t),
+        ("a paragraph of ten double lines", 15, "", ten_lines(480, "", ""), 10, 19.0 * t),
+        ("double lines over a border", 15, "", line(&auto_spaced(480)).repeat(9) + &line(&(border.to_owned() + &auto_spaced(480))), 10, 19.0 * t + 6.0),
+        ("double lines in table rows", 15, "", rows.clone() + "<w:p/>", 10, 20.0 * t),
+        ("double lines in table rows", 12, "", rows + "<w:p/>", 10, 20.0 * t),
+        ("lines of at least 26.85 pt", 15, "", ten(&ruled("atLeast")), 10, 268.5),
+        ("lines of exactly 26.85 pt", 15, "", ten(&ruled("exact")), 10, 268.5),
+        ("0.8 lines", 15, "", ten(&auto_spaced(192)), 10, 8.0 * t),
+        ("single lines in a column", 15, EQUAL_COLUMNS, ten(&auto_spaced(240)), 10, 10.0 * t),
+        ("double lines in a column", 15, EQUAL_COLUMNS, ten(&auto_spaced(480)), 10, 19.0 * t),
+        ("double lines in a column", 14, EQUAL_COLUMNS, ten(&auto_spaced(480)), 10, 19.0 * t),
+        ("double lines in a column", 12, EQUAL_COLUMNS, ten(&auto_spaced(480)), 10, 19.0 * t),
+        ("drawings on 1.15 lines", 15, "", drawing(276, "", ""), 6, 6.0 * 92.5 + 5.0 * 0.15 * t),
+        ("drawings on double lines", 15, "", drawing(480, "", &r("", " ")), 6, 6.0 * 92.5 + 5.0 * t),
+        ("drawings between words on double lines", 15, "", drawing(480, &r("", "x "), &r("", " x")), 6, 6.0 * (92.5 + hangs) + 5.0 * t),
+    ]);
+}
+
+/// The last line of a page hangs its spacing over the bottom however it got
+/// there: beside a floating drawing, in an empty paragraph there, in columns
+/// of unequal width, and where a paragraph or a chain of them must stay whole.
+#[test]
+fn a_last_line_hangs_over_however_the_page_is_filled() {
+    let t = text_line_pt();
+    let double = auto_spaced(480);
+    let line = |props: &str| p(&format!("{props}{double}"), &r("", "x"));
+    let float = room_drawing("shape", Some(r#"<wp:wrapSquare wrapText="bothSides"/>"#), (60, 318), 0, [0; 4]);
+    let (keep, border) = ("<w:keepNext/>", r#"<w:pBdr><w:bottom w:val="single" w:sz="48" w:space="0" w:color="000000"/></w:pBdr>"#);
+    let unequal = r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#;
+    let need = 19.0 * t;
+    assert_need(&[
+        ("beside a drawing", 15, "", ten_lines(480, "", &float), 10, need),
+        ("beside a drawing, over a border", 15, "", ten_lines(480, border, &float), 10, need + 6.0),
+        ("empty paragraphs beside a drawing", 15, "", p(&double, &float) + &p(&double, "").repeat(9), 10, need),
+        ("unequal columns", 15, unequal, ten_lines(480, "", ""), 10, need),
+        ("unequal columns, over a border", 15, unequal, ten_lines(480, border, ""), 10, need + 6.0),
+        ("lines kept together", 15, "", ten_lines(480, "<w:keepLines/>", ""), 10, need),
+        ("lines kept together over a border", 15, "", ten_lines(480, &format!("<w:keepLines/>{border}"), ""), 10, need + 6.0),
+        ("kept with the next", 15, "", line(keep).repeat(9) + &line(""), 10, need),
+        ("kept with the next over a border", 15, "", line(keep).repeat(9) + &line(border), 10, need + 6.0),
+        ("kept with one that starts a page", 15, "", line(keep).repeat(10) + &line("<w:pageBreakBefore/>"), 10, need),
+    ]);
+}
+
+/// A section that would start below another on its page starts the next one
+/// where the last line above hangs over the bottom, in columns or not.
+#[test]
+fn a_section_below_a_line_that_hangs_over_starts_the_next_page() {
+    let double = auto_spaced(480);
+    let sect = r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
+    let filler = 12_960 - (text_line_pt() * 20.0).ceil() as i64;
+    let filler = p(&format!(r#"<w:spacing w:before="0" w:after="0" w:line="{filler}" w:lineRule="exact"/>"#), "");
+    let body = filler + &p(&(double.clone() + sect), &r("", "above")) + &p(&double, &r("", "below")).repeat(3);
+    for cols in ["", EQUAL_COLUMNS] {
+        let docx = unzip_replace(numbering_docx("", "", &body), "word/document.xml", "<w:sectPr>\n  <w:pgSz w:w=\"12240\" w:h=\"15840\"/>",
+            &format!(r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/>{cols}"#));
+        let v = layout(docx);
+        let held: Vec<Vec<String>> = v.pages.borrow().iter().map(|page| page_lines(page).into_iter().map(line_text).collect()).collect();
+        assert_eq!(held, [vec!["", "above"], vec!["below"; 3]], "in {cols:?}");
     }
 }
 

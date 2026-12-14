@@ -58,8 +58,8 @@ pub(crate) fn balanced_column_height(blocks: &[BlockCache], cols: usize) -> f64 
         match block {
             BlockCache::Paragraph(c) => {
                 let first = units.len();
-                units.extend(c.lines.iter().map(|l| Unit {
-                    height: c.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra),
+                units.extend((0..c.lines.len()).map(|l| Unit {
+                    height: c.height(l..l + 1).advance,
                     ..Default::default()
                 }));
                 if let Some(u) = units.get_mut(first) {

@@ -137,12 +137,8 @@ pub(crate) fn layout_story(
                     .map_or((None, false), |(id, flag)| (id.as_deref(), *flag));
                 total_height +=
                     paragraph_gap(Some((gap_from.0, gap_from.1, prev_after)), &cache.layout);
-                for line in &cache.lines {
-                    total_height += cache.layout.line_height(
-                        line.max_font_pt,
-                        line.max_ascent + line.max_descent,
-                        line.drawing_extra,
-                    );
+                for li in 0..cache.lines.len() {
+                    total_height += cache.height(li..li + 1).advance;
                 }
                 // Paragraph borders (e.g. the footer's top rule) reserve their
                 // own space and width, which count toward the height.
@@ -244,11 +240,7 @@ pub(crate) fn position_story(
                     let x_start =
                         pc.layout
                             .x_start(outer_width, inset_left, inset_right, line_w, indent);
-                    let lh = pc.layout.line_height(
-                        line.max_font_pt,
-                        line.max_ascent + line.max_descent,
-                        line.drawing_extra,
-                    );
+                    let lh = pc.height(li..li + 1).advance;
                     lines.push(
                         PagedLine {
                             segments: PagedLine::single(items, x_start),

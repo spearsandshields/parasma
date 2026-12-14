@@ -201,9 +201,15 @@ are held stable regardless.
   turn. In a document in Word 2007's compatibility mode that is the unturned
   box at any angle. A link on a picture or shape can be clicked on the object
   itself, and not beside it.
+- Documents: a page or column whose lines are more than one line apart holds
+  as many of them as in Word. The last line needs room for its text and for a
+  border under it; the space that the line spacing adds below it may run into
+  the bottom margin. That space had to fit too, so a page could end a line
+  early, and the text after it moved on.
 - Documents: a line with a picture, shape or chart and words beside it is
-  taller by what hangs below the words, as in Word. A line whose picture is
-  lower than its text was too low for the text, so lines ran into each other.
+  taller by what hangs below the words, and by the line spacing of one line of
+  text, as in Word. A line whose picture is lower than its text was too low
+  for the text, so lines ran into each other.
 - Documents: a text box that floats in a table cell of another text box
   shows its page's number, search finds its text, and its links can be
   clicked. The number was the one saved with the document.
