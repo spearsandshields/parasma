@@ -14,6 +14,8 @@
 //! Purity is enforced by the oracle snapshot tests — their geometry hashes
 //! must not drift on a pure move.
 
+use std::borrow::Borrow;
+
 use smallvec::SmallVec;
 use wasm_bindgen::JsValue;
 
@@ -1101,6 +1103,22 @@ pub(crate) struct EaToggles {
     pub(crate) word_wrap: bool,
 }
 
+impl EaToggles {
+    /// Whether the paragraph allows a line break between `before` and `after`
+    /// whatever UAX #14 says, because it turned a rule off: anywhere with
+    /// wordWrap off, between two East Asian characters with kinsoku off. See
+    /// `apply_east_asian_refinements` for both, and for the clusters no break
+    /// divides.
+    fn allow_break(self, before: char, after: char) -> bool {
+        if self.word_wrap && self.kinsoku {
+            return false;
+        }
+        let slots = [font_slot_class(before), font_slot_class(after)];
+        let in_cluster = slots.contains(&FontSlot::ComplexScript) || is_combining_mark(after);
+        !in_cluster && (!self.word_wrap || (!self.kinsoku && slots == [FontSlot::EastAsia; 2]))
+    }
+}
+
 impl Default for EaToggles {
     fn default() -> Self {
         Self { auto_space_de: true, auto_space_dn: true, kinsoku: true, word_wrap: true }
@@ -1218,21 +1236,8 @@ pub(crate) fn apply_east_asian_refinements<'f>(
             let mut starts: Vec<usize> = vec![0];
             let mut prev: Option<char> = None;
             for (off, c) in item.text.char_indices() {
-                if off > 0 {
-                    let cluster_glue = font_slot_class(c) == FontSlot::ComplexScript
-                        || prev.is_some_and(|p| font_slot_class(p) == FontSlot::ComplexScript)
-                        || is_combining_mark(c);
-                    let cut = if cluster_glue {
-                        false
-                    } else if !ea.word_wrap {
-                        true
-                    } else {
-                        prev.is_some_and(|p| font_slot_class(p) == FontSlot::EastAsia)
-                            && font_slot_class(c) == FontSlot::EastAsia
-                    };
-                    if cut {
-                        starts.push(off);
-                    }
+                if prev.is_some_and(|p| ea.allow_break(p, c)) {
+                    starts.push(off);
                 }
                 prev = Some(c);
             }
@@ -1332,9 +1337,10 @@ pub(crate) fn apply_east_asian_refinements<'f>(
 /// fallback). Per-item partial widths come from the shaped glyph advances
 /// (`cluster` = byte offset into the visible text); the no-font estimate path
 /// falls back to a proportional char-count split.
-fn decimal_pre_separator_width(span: &[Item]) -> f64 {
+fn decimal_pre_separator_width<I: Borrow<Item>>(span: &[I]) -> f64 {
     let mut acc = 0.0;
     for it in span {
+        let it: &Item = it.borrow();
         // Images/tabs/boxes have no separable text; count their full width.
         let sep_byte = it.visible_text()
             .char_indices()
@@ -1417,19 +1423,20 @@ pub(crate) struct TabLookahead {
 /// One [`TabLookahead`] per item, indexed in parallel with `items` (the entries
 /// for non-tab items are unread). Returns empty when the paragraph has no tab,
 /// so the overwhelmingly common case allocates nothing.
-pub(crate) fn tab_lookaheads(items: &[Item]) -> Vec<TabLookahead> {
-    if !items.iter().any(|it| it.tab.is_some()) {
+pub(crate) fn tab_lookaheads<I: Borrow<Item>>(items: &[I]) -> Vec<TabLookahead> {
+    let is_tab = |it: &I| <I as Borrow<Item>>::borrow(it).tab.is_some();
+    if !items.iter().any(is_tab) {
         return Vec::new();
     }
     items.iter().enumerate().map(|(i, it)| {
-        if it.tab.is_none() {
+        if !is_tab(it) {
             return TabLookahead::default();
         }
         let following = &items[i + 1..];
-        let span_end = following.iter().take_while(|f| f.tab.is_none()).count();
+        let span_end = following.iter().take_while(|f| !is_tab(f)).count();
         let span = &following[..span_end];
         TabLookahead {
-            following_width: span.iter().map(|f| f.width).sum(),
+            following_width: span.iter().map(|f| <I as Borrow<Item>>::borrow(f).width).sum(),
             pre_sep: decimal_pre_separator_width(span),
         }
     }).collect()
@@ -1547,7 +1554,42 @@ pub(crate) fn trailing_blank_reserve() -> f64 {
 /// [`FIT_SLACK`] absorbs rounding in the summed advances and nothing more.
 #[inline]
 pub(crate) fn item_fits(used: f64, item: &Item, avail: f64, trail_reserve: f64) -> bool {
-    used + item.content_width + (item.width - item.content_width) * trail_reserve <= avail + FIT_SLACK
+    line_end(used, item, trail_reserve) <= avail + FIT_SLACK
+}
+
+/// Where a line that has consumed `used` px ends with `item` last on it: past
+/// the item's content, and past `trail_reserve` of the blank after it.
+#[inline]
+pub(crate) fn line_end(used: f64, item: &Item, trail_reserve: f64) -> f64 {
+    used + item.content_width + (item.width - item.content_width) * trail_reserve
+}
+
+/// Whether a line may end between two items that follow one another in the
+/// paragraph's logical order: after a break, a tab, an inline object or a list
+/// number, at a space, where the paragraph allows it (`ea`), and where UAX #14
+/// does, which is also before an inline object, whose text is empty.
+///
+/// The packers do not ask: to them any item boundary is a break, so they
+/// break a word split across runs. The width a table's content needs does
+/// (`wml::content_width`).
+///
+/// Declared: a space breaks here even before a slash or an exclamation mark,
+/// where UAX #14 finds no break, and so none is made inside one run. A note
+/// reference is text to UAX #14, so it stays with the word before it. A
+/// non-breaking hyphen (§17.3.3.18) at the end of a run is a plain one here
+/// and ends the word.
+pub(crate) fn can_break_between(before: &Item, after: &Item, ea: EaToggles) -> bool {
+    let at_space = before.text.ends_with(' ') || after.text.starts_with(' ');
+    if at_space || before.break_after != BreakAfter::Allowed || before.stands_alone() {
+        return true;
+    }
+    let seam = before.text.chars().next_back().zip(after.text.chars().next());
+    if seam.is_some_and(|(b, a)| ea.allow_break(b, a)) {
+        return true;
+    }
+    let joined = [before.text.as_str(), after.text.as_str()].concat();
+    let allowed = unicode_linebreak::linebreaks(&joined).any(|(at, _)| at == before.text.len());
+    allowed
 }
 
 /// How far past the line's end the summed advances may land and still fit:
@@ -2697,7 +2739,19 @@ impl Item {
     /// picture, a text box or shape and an equation carry no text of their
     /// own, and are content.
     pub(crate) fn is_only_whitespace(&self) -> bool {
-        self.image.is_none() && self.text_box.is_none() && self.math.is_none() && self.text.chars().all(char::is_whitespace)
+        !self.is_inline_object() && self.text.chars().all(char::is_whitespace)
+    }
+
+    /// A picture, a text box or shape, or an equation set in the line.
+    fn is_inline_object(&self) -> bool {
+        self.image.is_some() || self.text_box.is_some() || self.math.is_some()
+    }
+
+    /// Whether no word runs through the item: a tab, an inline object, or a
+    /// list number (text that is not the paragraph's, and no note's).
+    fn stands_alone(&self) -> bool {
+        let number = self.char_start == CHAR_START_SENTINEL && !self.text.is_empty() && self.footnote_id.is_none() && self.endnote_id.is_none();
+        self.tab.is_some() || self.is_inline_object() || number
     }
 }
 

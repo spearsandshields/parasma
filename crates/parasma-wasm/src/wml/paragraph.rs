@@ -204,6 +204,14 @@ pub(crate) struct ParagraphCache {
 }
 
 impl ParagraphCache {
+    /// The paragraph's items in logical order, as they were before any line
+    /// was broken: the spaces dropped at the wraps are back in their places.
+    pub(crate) fn logical(&self) -> impl Iterator<Item = &Item> {
+        let kept = self.logical_items.iter().flatten();
+        let lines = if self.logical_items.is_none() { self.lines.as_slice() } else { &[] };
+        kept.chain(lines.iter().flat_map(|l| l.items.iter().chain(l.dropped_space.as_deref())))
+    }
+
     /// Break the paragraph's lines again for a content box `content_width`
     /// wide: the lines, and the tab edges (§17.3.3.23), that laying it out at
     /// that width would have given. Nothing else depends on the width, so
@@ -488,7 +496,9 @@ pub(crate) fn layout_paragraph(
         // glyphs likewise — the marker inherits highlight from its base run
         // clone, and lvlText scoping is the faithful extent for it too;
         // `justify_line` excludes sentinel items entirely (a marker is never a
-        // justification gap-carrier — Word does not stretch the marker slot).
+        // justification gap-carrier — Word does not stretch the marker slot);
+        // the paragraph's minimum content width (content_width.rs) counts the
+        // glyphs alone, as it counts no word's trailing space.
         let marker_deco = style.underline != Underline::None
             || style.strikethrough
             || style.double_strike;

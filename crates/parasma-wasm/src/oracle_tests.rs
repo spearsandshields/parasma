@@ -14340,6 +14340,256 @@ fn a_repacked_table_cell_is_the_cell_laid_out_at_that_width() {
     }
 }
 
+// ── The width a cell's content needs (§17.18.87) ────────────────────────────
+//
+// The minimum is the widest content that cannot be broken, the maximum the
+// widest paragraph on one line. The documents' text is Arimo 11 pt, whose
+// advances are Arial's, so a word's width here is the width Word gave the
+// column it was measured in.
+
+/// Word's probe paragraph: its widest word is "shadows".
+const PROBE_TEXT: &str = "The evening sun sinks behind the distant purple hills and long shadows stretch over";
+
+/// "shadows" at 11 pt, px.
+const SHADOWS: f64 = 57.886;
+
+/// The minimum and maximum content width of each paragraph of `body`, laid
+/// out 100 px wide in compatibilityMode `mode`.
+fn content_widths_in(mode: Option<u32>, body: &str) -> Vec<(f64, f64)> {
+    let docx = unzip_replace(picture_docx(body), "word/numbering.xml", "</w:numbering>", &format!("{REPACK_LISTS}</w:numbering>"));
+    let v = layout(in_compat_mode(mode, docx));
+    para_caches(&v, 100.0).iter().map(|pc| pc.content_px()).map(|w| (w.min, w.max)).collect()
+}
+
+/// The one paragraph's content widths.
+fn content_width(ppr: &str, runs: &str) -> (f64, f64) {
+    content_widths_in(None, &p(ppr, runs))[0]
+}
+
+/// The least content width is the widest word's, whatever width the
+/// paragraph is laid out in and without the space after the word. Word
+/// keeps a column that wide (measured: 43.4 pt for "shadows", 311.5 pt for 30
+/// of "W", in compatibilityMode 14 and 15 alike).
+#[test]
+fn the_widest_word_is_the_minimum() {
+    for mode in [None, Some(14), Some(15)] {
+        let body: String = [PROBE_TEXT, "x", &"W".repeat(30), &"W".repeat(24)].iter().map(|t| p("", &r("", t))).collect();
+        let widths = content_widths_in(mode, &body);
+        for ((min, _), want) in widths.iter().zip([SHADOWS, 7.333, 415.293, 332.234]) {
+            assert_px(*min, want, &format!("mode {mode:?}"));
+        }
+    }
+}
+
+/// The greatest content width is the widest line the paragraph has when only
+/// its own line breaks end one.
+#[test]
+fn the_widest_unbroken_line_is_the_maximum() {
+    let one_line = |text: &str| content_width("", &r("", text)).1;
+    let sum = content_width("", &r("", &PROBE_TEXT.replace(' ', "\u{A0}"))).0;
+    assert_px(one_line(PROBE_TEXT), sum, "the same text with no place to break");
+    let broken = content_width("", &format!("{}<w:r><w:br/></w:r>{}", r("", "x"), r("", PROBE_TEXT))).1;
+    assert_px(broken, sum, "the wider of two lines");
+    assert_px(one_line("x"), 7.333, "a word");
+}
+
+/// A word split across runs is one word (UAX #14 finds no break in it), and
+/// so is one with a no-break space in it; a hyphen or a space at the seam
+/// still ends one.
+#[test]
+fn a_word_split_across_runs_is_one_minimum() {
+    let min = |runs: &str| content_width("", runs).0;
+    assert_px(min(&format!("{}{}", r("", "long sha"), r("", "dows stretch"))), SHADOWS, "two runs");
+    assert_px(min(&format!("{}{}{}", r("", "s"), r("", "hadow"), r("", "s "))), SHADOWS, "three runs");
+    let bold = r("<w:b/>", "dows");
+    assert_px(min(&format!("{}{bold}", r("", "sha"))), min(&r("", "sha")) + min(&bold), "two faces");
+    let (ten, nbsp, km) = (min(&r("", "10")), min(&r("", "x\u{A0}x")) - 2.0 * 7.333, min(&r("", "km")));
+    assert_px(min(&format!("{}{}", r("", "10\u{A0}"), r("", "km"))), ten + nbsp + km, "a no-break space at the seam");
+    assert_px(min(&format!("{}{}", r("", "shadows-"), r("", "xx"))), min(&r("", "shadows-")), "a hyphen at the seam");
+    assert_px(min(&format!("{}{}{}", r("", "shadows"), r("", " "), r("", "xx"))), SHADOWS, "a space of its own");
+    assert_px(min(&format!("{}{}", r("", "xx"), r("", "  shadows"))), SHADOWS, "spaces before the word");
+    assert_px(min(&format!("{}{}", r("", "( "), r("", "shadows"))), SHADOWS, "a space after a parenthesis, where UAX #14 finds no break");
+    assert_px(min(&format!("{}{}", r("", "shadows"), r("", " / x"))), SHADOWS, "a space before a slash, where it finds none either");
+    let marked: String = (1..=2).map(|i| format!(r#"<w:bookmarkStart w:id="{i}" w:name="b{i}"/><w:bookmarkEnd w:id="{i}"/>"#)).collect();
+    assert_px(min(&format!("{}{marked}{}", r("", "sha"), r("", "dows"))), SHADOWS, "bookmarks inside the word");
+}
+
+/// The side indents add to the minimum, and the first-line indent to the
+/// first word alone (§17.3.1.12): a hanging indent lets that word be wider
+/// than the others, a first-line indent leaves it less room.
+#[test]
+fn hanging_indent_lowers_the_first_minimum() {
+    let min = |ind: &str, text: &str| content_width(ind, &r("", text)).0;
+    let hanging = r#"<w:ind w:left="720" w:right="360" w:hanging="720"/>"#;
+    assert_px(min(hanging, "shadows x"), 72.0 + SHADOWS - 48.0, "the first word hangs");
+    assert_px(min(hanging, "x shadows"), 72.0 + SHADOWS, "the second does not");
+    assert_px(content_width(hanging, &r("", "x shadows")).1, 72.0 + SHADOWS, "nor is the maximum less, though one line would be");
+    let first = r#"<w:ind w:firstLine="360"/>"#;
+    assert_px(min(first, "shadows x"), SHADOWS + 24.0, "the first word is indented");
+    assert_px(min(first, "x shadows"), SHADOWS, "the second can start a line");
+    assert_px(min(hanging, "x x"), 72.0 + 7.333, "narrower than the hang");
+    assert_px(min(hanging, ""), 72.0, "no text: the indents");
+    // Every bookmark but a paragraph's first is an item of no width before
+    // its text; the first word is still the first.
+    let bookmarks: String = (1..=3).map(|i| format!(r#"<w:bookmarkStart w:id="{i}" w:name="b{i}"/><w:bookmarkEnd w:id="{i}"/>"#)).collect();
+    assert_px(content_width(hanging, &format!("{bookmarks}{}", r("", "shadows x"))).0, 72.0 + SHADOWS - 48.0, "bookmarks before the first word");
+}
+
+/// A tab takes no room in the minimum, as the text after it can start a
+/// line, and its advance to its stop in the maximum (§17.3.1.37).
+#[test]
+fn tab_counts_zero_in_the_minimum() {
+    let tab = "<w:r><w:tab/></w:r>";
+    let runs = format!("{}{tab}{}", r("", "x"), r("", "shadows"));
+    let (min, max) = content_width("", &runs);
+    assert_px(min, SHADOWS, "the minimum");
+    assert_px(max, 48.0 + SHADOWS, "to the default stop and on");
+    let right = content_width(r#"<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="4500"/></w:tabs>"#, &runs);
+    assert_px(right.0, SHADOWS, "the minimum before a right tab");
+    assert_px(right.1, 300.0, "the text ends at the right tab stop");
+    let absolute = r#"<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r>"#;
+    assert_px(content_width("", &format!("{}{absolute}{}", r("", "x"), r("", "shadows"))).1, 7.333 + SHADOWS, "an absolute tab has no place of its own");
+}
+
+/// An inline object is not broken and no word runs through it: a picture, a
+/// shape, a text box and an equation are minimums of their own.
+#[test]
+fn inline_picture_is_its_own_minimum() {
+    let between = |object: &str| format!("{}{object}{}", r("", "shadows"), r("", "shadows"));
+    let (min, max) = content_width("", &between(&picture_drawing(false, "")));
+    assert_px(min, 100.0, "a 100 px picture");
+    assert_px(max, 100.0 + 2.0 * SHADOWS, "on one line with the words beside it");
+    let boxed = content_width("", &between(&story_box_drawing(false, NO_INSETS, &p("", &r("", &"W".repeat(30))))));
+    assert_px(boxed.0, 200.0, "a 200 px text box, whatever it holds");
+    assert_px(content_width("", &between(&bare_shape(None, (150, 20), "", &filled_rect("C00000"), ""))).0, 150.0, "a shape");
+    let v = layout(math_docx(&p("", &between("<m:oMath><m:r><m:t>abcdefghijklmnop</m:t></m:r></m:oMath>"))));
+    let math = &para_caches(&v, 100.0)[0];
+    let equation = math.lines.iter().flat_map(|l| &l.items).find(|it| it.math.is_some()).expect("the equation").width;
+    assert!(equation > SHADOWS, "wider than the words");
+    assert_px(math.content_px().min, equation, "an equation");
+    assert_px(content_width("", &format!("{}{}", picture_drawing(true, ""), r("", "x"))).0, 7.333, "a floating picture is not in the line");
+}
+
+/// A list number and the word after it can stand on lines of their own, and
+/// the number's slot ends where the text's lines begin (§17.9.28).
+#[test]
+fn a_list_number_adds_its_indent_to_the_minimum() {
+    let (min, max) = content_width(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#, &r("", "shadows x"));
+    assert_px(min, 48.0 + SHADOWS, "the text's indent and the word");
+    assert_px(max, 48.0 + content_width("", &r("", "shadows x")).1, "the number stands in the hanging indent");
+    // "Article 1" and a space, 16 px in: wider than the word, and not joined
+    // to it.
+    let number = content_width("", &r("", "Article\u{A0}1\u{A0}x")).0 - 7.333;
+    let spaced = content_width(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>"#, &r("", "shadows"));
+    assert_px(spaced.0, 16.0 + number, "a number and a space");
+    assert_px(spaced.1, 16.0 + number + SHADOWS, "on one line with the word");
+}
+
+/// East Asian text breaks between most characters and not before closing
+/// punctuation (UAX #14, §17.3.1.16 kinsoku), unless the paragraph turns the
+/// rule off; with §17.3.1.45 wordWrap off, words break anywhere.
+#[test]
+fn east_asian_minimums_follow_the_paragraphs_break_rules() {
+    let min = |ppr: &str, text: &str| content_width(ppr, &r("", text)).0;
+    let (one, two) = (min("", "語"), min("", "語。"));
+    assert!(two > one * 1.5, "the full stop stays with its character: {two} over {one}");
+    assert_px(min("", "日本語"), one, "one character");
+    assert_px(min(r#"<w:kinsoku w:val="0"/>"#, "日本語。"), one, "kinsoku off");
+    assert_px(min(r#"<w:wordWrap w:val="0"/>"#, "WxxxWxxx"), min("", "W"), "wordWrap off");
+    let split = format!("{}{}", r("", "日本語"), r("", "。"));
+    assert_px(content_width("", &split).0, two, "a full stop in the next run stays too");
+}
+
+/// A paragraph given its maximum keeps every line it would not break itself
+/// whole, and given its minimum it has no item wider than its line: the
+/// widths are the ones the line packer goes by, trailing spaces included
+/// (which count in part below compatibilityMode 15).
+#[test]
+fn a_paragraph_at_its_content_widths_breaks_as_they_say() {
+    let trailing = [("a trailing space", p("", &r("", "three short words "))), ("trailing runs of spaces", p("", &format!("{}{}", r("", "three short words"), r("", " ").repeat(3))))];
+    let cases: Vec<_> = repack_paragraphs().into_iter().chain(trailing)
+        // An absolute tab's place depends on the width itself, so there is no
+        // width of its own to ask for.
+        .filter(|(name, _)| !name.contains("absolute tabs"))
+        .collect();
+    let body: String = cases.iter().map(|(_, p)| p.as_str()).collect();
+    for mode in [None, Some(15)] {
+        let docx = unzip_replace(picture_docx(&body), "word/numbering.xml", "</w:numbering>", &format!("{REPACK_LISTS}</w:numbering>"));
+        let v = layout(in_compat_mode(mode, docx));
+        for ((name, _), mut pc) in cases.iter().zip(para_caches(&v, 333.0)) {
+            let super::wml::content_width::ContentWidth { min, max } = pc.content_px();
+            pc.repack(max, &v.font_cache);
+            let own_breaks = pc.lines.iter().filter(|l| l.ends_with != super::BreakAfter::Allowed).count();
+            assert_eq!(pc.lines.len(), own_breaks + 1, "{name}, mode {mode:?}: one line but for its own breaks at {max} px");
+            let same = pc.content_px();
+            assert_eq!((same.min, same.max), (min, max), "{name}, mode {mode:?}: the same at any width");
+            pc.repack(min, &v.font_cache);
+            let room = min - pc.layout.indent_left_px - pc.layout.indent_right_px;
+            for (i, line) in pc.lines.iter().enumerate() {
+                let room = room - if i == 0 { pc.layout.indent_first_line_px } else { 0.0 };
+                for item in line.items.iter().filter(|it| it.tab.is_none()) {
+                    assert!(item.content_width <= room + 1e-6, "{name}, mode {mode:?}: {:?} is {} px wide in {room}", item.text, item.content_width);
+                }
+            }
+        }
+    }
+}
+
+/// The one table of `body`, laid out in the page's text width.
+fn table_cache(body: &str) -> super::wml::table::TableCache {
+    let v = layout(numbering_docx("", "", body));
+    body_caches(&v, 624.0).into_iter().find_map(|b| match b {
+        super::BlockCache::Table(t) => Some(t),
+        super::BlockCache::Paragraph(_) => None,
+    }).expect("a table")
+}
+
+/// A cell needs its widest block and its side margins (§17.4.42, 108
+/// twentieths of a point each by default, 14.4 px together).
+#[test]
+fn a_cell_needs_its_widest_block_and_its_margins() {
+    let cell = |tc_pr: &str, blocks: &str| format!(r#"<w:tc><w:tcPr>{tc_pr}</w:tcPr>{blocks}</w:tc>"#);
+    let words = p("", &r("", "x")) + &p("", &r("", "long shadows"));
+    let margins = r#"<w:tcMar><w:left w:w="300" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tcMar>"#;
+    let t = table_cache(&format!(r#"<w:tbl><w:tblPr/><w:tblGrid/><w:tr>{}{}{}</w:tr></w:tbl><w:p/>"#,
+        cell("", &words), cell(margins, &words), cell("", "<w:p/>")));
+    let got: Vec<(f64, f64)> = t.rows[0].cells.iter().map(|c| c.content_px()).map(|w| (w.min, w.max)).collect();
+    let line = content_width("", &r("", "long shadows")).1;
+    for ((got, want), what) in got.iter().zip([(14.4 + SHADOWS, 14.4 + line), (20.0 + SHADOWS, 20.0 + line), (14.4, 14.4)])
+        .zip(["default margins", "its own margins", "an empty cell"])
+    {
+        assert_px(got.0, want.0, &format!("{what}: the minimum"));
+        assert_px(got.1, want.1, &format!("{what}: the maximum"));
+    }
+}
+
+/// A nested table needs the room its columns need together, each its widest
+/// cell, and more when a cell spanning them needs it (§17.4.17); it would
+/// take the width it has.
+#[test]
+fn nested_table_minimum_is_its_columns() {
+    let row = |cells: &[String]| format!("<w:tr>{}</w:tr>", cells.concat());
+    let span = |n: u32, text: &str| gcell(&format!(r#"<w:gridSpan w:val="{n}"/>"#), text);
+    let nested = |rows: &str| {
+        let t = table_cache(&format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr><w:tc><w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid>{}</w:tblGrid>{rows}</w:tbl>{}</w:tc></w:tr></w:tbl><w:p/>"#,
+            grid_of(1, 9360), grid_of(3, 2000), p("", &r("", "x")),
+        ));
+        let cell = t.rows[0].cells[0].content_px();
+        (cell.min - 14.4, cell.max - 14.4)
+    };
+    let words = [row(&[gcell("", "x"), gcell("", "long shadows"), gcell("", "x")]), row(&[gcell("", "x x"), gcell("", "x"), gcell("", "")])].concat();
+    let columns = 3.0 * 14.4 + 7.333 + SHADOWS + 7.333;
+    let (min, max) = nested(&words);
+    assert_px(min, columns, "the columns' widest words and margins");
+    assert_px(max, 400.0, "the width it is laid out in");
+    let w30 = "W".repeat(30);
+    assert_px(nested(&(words.clone() + &row(&[span(2, &w30), gcell("", "x")]))).0, 415.293 + 14.4 + 7.333 + 14.4, "a wide word over two columns");
+    assert_px(nested(&(words.clone() + &row(&[span(3, "shadows")]))).0, columns, "a word the columns hold");
+    assert_px(nested(&(words + &row(&[gcell("", "x"), span(2, &w30)]))).1, 415.293 + 2.0 * 14.4 + 7.333, "never less than the minimum");
+    assert_px(nested(&row(&[gcell("", "x"), gcell("", "shadows")])).0, 2.0 * 14.4 + 7.333 + SHADOWS, "a column no cell covers needs nothing");
+}
+
 // ── Rows taller than a page (§17.4.6 cantSplit) ─────────────────────────────
 
 /// A one-cell table whose single row holds 80 one-line paragraphs: taller
