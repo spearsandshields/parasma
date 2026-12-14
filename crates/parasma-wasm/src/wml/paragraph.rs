@@ -203,6 +203,28 @@ pub(crate) struct ParagraphCache {
     pub(crate) logical_items: Option<Vec<Item>>,
 }
 
+impl ParagraphCache {
+    /// Break the paragraph's lines again for a content box `content_width`
+    /// wide: the lines, and the tab edges (§17.3.3.23), that laying it out at
+    /// that width would have given. Nothing else depends on the width, so
+    /// nothing is shaped or resolved again, and no list counter, paragraph id
+    /// or comment range moves on.
+    #[cfg_attr(not(test), expect(dead_code, reason = "sizing an autofit table's columns from their content will call it"))]
+    pub(crate) fn repack(&mut self, content_width: f64, font_cache: &FontCache) {
+        self.tab_stops.edges = TabEdges::of(&self.layout, content_width);
+        let items: Vec<Item> = match &self.logical_items {
+            Some(items) => items.clone(),
+            None => self.lines.iter_mut()
+                .flat_map(|l| l.items.drain(..).chain(l.dropped_space.take().map(|it| *it)))
+                .collect(),
+        };
+        // A paragraph that holds nothing keeps its one line, its mark's.
+        if !items.is_empty() {
+            self.lines = self.layout.pack(items, content_width, &self.tab_stops, font_cache);
+        }
+    }
+}
+
 /// Width of the slot a numbering marker takes on the first line; the text
 /// begins at its end (§17.9.28 `w:suff`):
 ///

@@ -1625,12 +1625,15 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
         } else if item_fits(current.width(), &item, line_width(lines.len()), trail_reserve) {
             current.push(item, font_cache);
         } else {
-            lines.push(std::mem::replace(&mut current, LayoutLine::new()));
+            let mut full = std::mem::replace(&mut current, LayoutLine::new());
             // A space at the wrap is dropped; an inline object there, which
             // carries no text, starts the new line.
             if item.is_only_whitespace() {
+                full.dropped_space = Some(Box::new(item));
+                lines.push(full);
                 continue;
             }
+            lines.push(full);
             current.push(item, font_cache);
         }
 
@@ -2711,6 +2714,11 @@ pub(crate) struct LayoutLine {
     /// The break that ends the line: `PageBreak` closes the page after it,
     /// `ColumnBreak` the column; `Allowed` when the line simply filled.
     pub(crate) ends_with: BreakAfter,
+    /// The blank item the wrap after this line dropped, if one was there: it
+    /// takes no room and is not drawn, but stands between the words again
+    /// when the paragraph's lines are broken at another width
+    /// (`ParagraphCache::repack`).
+    pub(crate) dropped_space: Option<Box<Item>>,
 }
 
 impl LayoutLine {
@@ -2723,6 +2731,7 @@ impl LayoutLine {
             max_font_pt: DEFAULT_FONT_PT,
             max_image_height: 0.0,
             ends_with: BreakAfter::Allowed,
+            dropped_space: None,
         }
     }
     fn is_empty(&self) -> bool {

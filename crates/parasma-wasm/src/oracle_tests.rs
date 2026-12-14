@@ -13903,16 +13903,18 @@ fn grid_geometry(tbl_pr: &str, grid: &str, rows: &[String]) -> Vec<Vec<(f64, f64
 fn grid_geometry_in(mode: Option<u32>, tbl_pr: &str, grid: &str, rows: &[String]) -> Vec<Vec<(f64, f64)>> {
     let rows: String = rows.iter().map(|r| format!("<w:tr>{r}</w:tr>")).collect();
     let body = format!(r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl><w:p/>"#);
-    let mut docx = numbering_docx("", "", &body);
-    if let Some(mode) = mode {
-        let settings = format!(
-            r#"<w:settings {W_NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{mode}"/></w:compat></w:settings>"#
-        );
-        docx = unzip_add(docx, "word/settings.xml", settings);
-    }
-    let v = layout(docx);
+    let v = layout(in_compat_mode(mode, numbering_docx("", "", &body)));
     let left = 1440.0 * PX_PER_TWIP;
     table_rows_of(&v).iter().map(|r| r.cells.iter().map(|c| (c.x - left, c.width_px)).collect()).collect()
+}
+
+/// `docx` with settings naming `compatibilityMode` `mode`, when there is one.
+fn in_compat_mode(mode: Option<u32>, docx: Vec<u8>) -> Vec<u8> {
+    let Some(mode) = mode else { return docx };
+    let settings = format!(
+        r#"<w:settings {W_NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{mode}"/></w:compat></w:settings>"#
+    );
+    unzip_add(docx, "word/settings.xml", settings)
 }
 
 fn assert_cells(got: &[(f64, f64)], want: &[(f64, f64)], what: &str) {
@@ -14167,6 +14169,175 @@ fn auto_width_table_fits_the_text_width_less_its_indent() {
     let pct = r#"<w:tblW w:w="5000" w:type="pct"/><w:tblInd w:w="1440" w:type="dxa"/>"#;
     let got = grid_geometry_in(Some(15), pct, &grid_of(3, 3120), &[row(3120)]);
     assert_cells(&got[0], &three_columns(96.0, 208.0), "100% of 468 pt");
+}
+
+// ── Breaking a laid-out paragraph's lines again at another width ────────────
+//
+// An autofit table is sized from its cells' content (§17.4.52, §17.18.87), so
+// its cells are laid out before their final width is known. Breaking a
+// paragraph's lines again must then give what laying it out at that width
+// from the start gives.
+
+/// The body of `v`, a document already laid out, as the layout caches it
+/// before any page is made: each block laid out on its own in
+/// `content_width`.
+fn body_caches(v: &Viewer, content_width: f64) -> Vec<super::BlockCache> {
+    use super::wml::content_walk::{flatten_blocks, FlatBlock};
+    let super::LoadedDoc::Wml(w) = &v.loaded else { panic!("a Word document") };
+    let mut counters = super::wml::numbering::ListCounters::default();
+    let mut blocks = Vec::new();
+    for section in &w.sections {
+        flatten_blocks(&section.blocks, &mut blocks);
+    }
+    blocks.iter().map(|block| match block {
+        FlatBlock::Para(para) => {
+            let marker = super::wml::numbering::resolve_numbering_marker(para, &w.numbering_levels, &mut counters, &w.style_ctx);
+            let mut cache = super::layout_paragraph(
+                &v.font_cache, para, content_width, marker.as_ref(), &w.style_ctx, w.default_ppr.as_ref(),
+                w.default_tab_stop_px, &w.theme_fonts, &[], &[], None, false, None,
+            ).expect("layout_paragraph");
+            super::wml::render::layout_inline_text_boxes(
+                &mut cache, &v.font_cache, &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels,
+            ).expect("layout_inline_text_boxes");
+            super::BlockCache::Paragraph(cache)
+        }
+        FlatBlock::Table(table) => super::BlockCache::Table(super::layout_table(
+            &v.font_cache, table, content_width, &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px,
+            &w.theme_fonts, &w.numbering_levels, &mut counters, None,
+        ).expect("layout_table")),
+    }).collect()
+}
+
+/// The paragraphs among [`body_caches`].
+fn para_caches(v: &Viewer, content_width: f64) -> Vec<super::ParagraphCache> {
+    body_caches(v, content_width).into_iter().filter_map(|b| match b {
+        super::BlockCache::Paragraph(pc) => Some(pc),
+        super::BlockCache::Table(_) => None,
+    }).collect()
+}
+
+/// Everything the lines of `pc` hold, every number to its last bit: the line
+/// boxes, the items with their glyphs, and the edges its tabs aim at.
+fn lines_dump(pc: &super::ParagraphCache) -> String {
+    use std::fmt::Write;
+    let (mut styles, mut glyphs) = (Vec::new(), GlyphStream::default());
+    let mut out = format!("{:?}\n", pc.tab_stops.edges);
+    for line in &pc.lines {
+        glyphs.begin_line("", "L");
+        let _ = writeln!(out, "L w{:?} a{:?} d{:?} f{:?} i{:?} end{}", line.width(), line.max_ascent,
+            line.max_descent, line.max_font_pt, line.max_image_height, line.ends_with as u8);
+        for item in &line.items {
+            let _ = write!(out, "  w{:?} cw{:?} ", item.width, item.content_width);
+            item.dump_into(&mut out, &mut styles, &mut glyphs);
+            out.push('\n');
+        }
+        glyphs.end_line();
+    }
+    out + &styles.join("\n") + &glyphs.finish()
+}
+
+/// Assert that `got` holds the lines `want` holds, or show the first
+/// difference.
+fn assert_same_lines(got: &super::ParagraphCache, want: &super::ParagraphCache, what: &str) {
+    let (got, want) = (lines_dump(got), lines_dump(want));
+    if got != want {
+        let (at, got, want) = first_diff_line(&got, &want);
+        panic!("{what}: dump line {at}\n   got {got}\n  want {want}");
+    }
+}
+
+/// A list with a hanging decimal number, one whose number ends at its
+/// position (§17.9.7 lvlJc), and one with a space after it (§17.9.28 suff).
+const REPACK_LISTS: &str = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="98"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1."/><w:lvlJc w:val="right"/><w:pPr><w:ind w:left="1080" w:hanging="180"/></w:pPr></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="space"/><w:lvlText w:val="Article %1"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="0" w:firstLine="240"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>"#;
+
+/// Paragraphs whose lines depend on the width in every way the line packer
+/// knows, each named by what it tries.
+fn repack_paragraphs() -> Vec<(&'static str, String)> {
+    let text = filler(0, 3);
+    // Every word and every space a run of its own: the space at a wrap is
+    // then an item the packer drops.
+    let spaced: String = text.split_whitespace().map(|w| r("", w) + &r("", " ")).collect();
+    let hebrew = "שלום עולם ואלה הדברים אשר דבר אל כל העם בעבר הירדן ";
+    let tabs = r#"<w:tabs><w:tab w:val="left" w:pos="900"/><w:tab w:val="center" w:pos="2400"/><w:tab w:val="decimal" w:pos="4000"/><w:tab w:val="right" w:leader="dot" w:pos="6000"/><w:tab w:val="bar" w:pos="300"/></w:tabs>"#;
+    let tabbed = format!(r#"{}<w:r><w:tab/></w:r>{}<w:r><w:tab/></w:r>{}<w:r><w:tab/></w:r>{}<w:r><w:tab/></w:r>{}"#,
+        r("", "a"), r("", "centred words"), r("", "12.345"), r("", "ends at the right"), r("", "and runs on past it"));
+    let ptab = |to: &str, jc: &str| format!(r#"<w:r><w:ptab w:relativeTo="{to}" w:alignment="{jc}" w:leader="dot"/></w:r>"#);
+    let absolute = format!("{}{}{}{}{}{}{}", r("", "start "), ptab("margin", "center"), r("", "middle"), ptab("margin", "right"), r("", "margin"), ptab("indent", "right"), r("", "indent"));
+    let num = |id: u32| format!(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{id}"/></w:numPr>"#);
+    let rtl = r#"<w:bidi/>"#;
+    vec![
+        ("plain text", p("", &r("", &text))),
+        ("a run per word and per space", p("", &spaced)),
+        ("centred", p(r#"<w:jc w:val="center"/>"#, &spaced)),
+        ("justified, first line indented", p(r#"<w:ind w:left="200" w:right="300" w:firstLine="400"/><w:jc w:val="both"/>"#, &r("", &text))),
+        ("hanging", p(r#"<w:ind w:left="720" w:hanging="720"/>"#, &format!("{}<w:r><w:tab/></w:r>{spaced}", r("", "Term")))),
+        ("tab stops", p(tabs, &tabbed)),
+        ("tab stops, indented", p(&format!(r#"{tabs}<w:ind w:left="500" w:hanging="250"/>"#), &tabbed)),
+        ("default tab stops", p("", &format!("{}<w:r><w:tab/></w:r>{}<w:r><w:tab/></w:r>{}", r("", "one"), r("", &text), r("", "two")))),
+        ("absolute tabs", p(r#"<w:ind w:left="300" w:right="600"/>"#, &absolute)),
+        ("a numbered item", p(&num(1), &r("", &text))),
+        ("a number that ends at its place", p(&num(2), &spaced)),
+        ("a number and a space", p(&num(3), &r("", &text))),
+        ("right to left", p(rtl, &r("", &hebrew.repeat(3)))),
+        ("right to left, indented, with tabs", p(&format!(r#"{tabs}{rtl}<w:ind w:left="300" w:right="700" w:firstLine="200"/>"#), &format!("{}<w:r><w:tab/></w:r>{}", r("", hebrew), r("", "שלום Latin words 12.5 עולם")))),
+        ("right to left, absolute tabs", p(&format!(r#"{rtl}<w:ind w:left="300" w:right="600"/>"#), &format!("{}{}{}", r("", hebrew), ptab("margin", "right"), r("", "שלום")))),
+        ("right-to-left words in left-to-right text", p("", &format!("{}{}{}{}", r("", "The words "), r("", " "), r("", hebrew), r("", &text)))),
+        ("East Asian text", p("", &r("", "日本語の文章。「引用」とLatin 123の混在、行末の処理を確認する。"))),
+        ("East Asian text, break anywhere", p(r#"<w:wordWrap w:val="0"/>"#, &r("", "日本語 unbreakable words 123の混在。"))),
+        ("line, column and page breaks", p("", &format!(r#"{}{}<w:r><w:br/></w:r>{spaced}<w:r><w:br w:type="column"/></w:r>{}<w:r><w:br w:type="page"/></w:r>{}"#, r("", &text), r("", "  "), r("", &text), r("", "last")))),
+        ("inline objects", p("", &format!("{}{}{}{}{}", spaced, picture_drawing(false, ""), r("", " "), story_box_drawing(false, NO_INSETS, &p("", &r("", "Boxed text that wraps in its box"))), r("", &text)))),
+        ("a box in right-to-left text", p(rtl, &format!("{}{}{}", r("", hebrew), story_box_drawing(false, NO_INSETS, &p("", &r("", "Boxed"))), r("", hebrew)))),
+        ("nothing", p(r#"<w:ind w:left="400"/><w:rPr><w:sz w:val="40"/></w:rPr>"#, "")),
+        ("nothing, right to left", p(&format!(r#"{rtl}<w:rPr><w:sz w:val="40"/></w:rPr>"#), "")),
+    ]
+}
+
+/// Breaking a laid-out paragraph's lines again at another width gives the
+/// lines of laying it out at that width from the start, bit for bit, after
+/// any number of widths before it.
+#[test]
+fn a_repacked_paragraph_is_the_paragraph_laid_out_at_that_width() {
+    let (names, paras): (Vec<&str>, Vec<String>) = repack_paragraphs().into_iter().unzip();
+    for mode in [None, Some(15)] {
+        let docx = unzip_replace(picture_docx(&paras.concat()), "word/numbering.xml", "</w:numbering>", &format!("{REPACK_LISTS}</w:numbering>"));
+        let v = layout(in_compat_mode(mode, docx));
+        let mut repacked = para_caches(&v, 624.0);
+        assert_eq!(repacked.len(), names.len(), "one cache per paragraph");
+        for width in [624.0, 411.3, 250.0, 97.7, 20.0, 333.3, 624.0] {
+            for ((name, got), want) in names.iter().zip(&mut repacked).zip(&para_caches(&v, width)) {
+                got.repack(width, &v.font_cache);
+                assert_same_lines(got, want, &format!("{name}, {width} px wide, mode {mode:?}"));
+            }
+        }
+    }
+}
+
+/// Every cell of a whole document's table keeps its lines, bit for bit, when
+/// they are broken again at the width they were laid out in, and takes a
+/// narrower table's lines at that table's width.
+#[test]
+fn a_repacked_table_cell_is_the_cell_laid_out_at_that_width() {
+    // Each cell's content width and its one paragraph.
+    let cells = |v: &Viewer| -> Vec<(f64, super::ParagraphCache)> {
+        body_caches(v, 624.0).into_iter()
+            .filter_map(|b| match b { super::BlockCache::Table(t) => Some(t), super::BlockCache::Paragraph(_) => None })
+            .flat_map(|t| t.rows).flat_map(|r| r.cells)
+            .map(|mut c| match c.blocks.remove(0) {
+                super::CellBlock::Paragraph(pc) => (c.width_px - c.mar_left - c.mar_right, pc),
+                super::CellBlock::Table(_) => panic!("the table's cells hold text"),
+            })
+            .collect()
+    };
+    let wide = layout(oracle_flow_docx());
+    let narrow = layout(unzip_replace(oracle_flow_docx(), "word/document.xml", r#"<w:tblW w:w="9360""#, r#"<w:tblW w:w="3000""#));
+    let mut repacked = cells(&wide);
+    assert_eq!(repacked.len(), 36 * 3, "every cell of the 36-row table");
+    for (what, fixed) in [("the same width", cells(&wide)), ("a narrower table", cells(&narrow)), ("and back", cells(&wide))] {
+        for ((_, got), (width, want)) in repacked.iter_mut().zip(&fixed) {
+            got.repack(*width, &wide.font_cache);
+            assert_same_lines(got, want, what);
+        }
+    }
 }
 
 // ── Rows taller than a page (§17.4.6 cantSplit) ─────────────────────────────
