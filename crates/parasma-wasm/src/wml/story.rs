@@ -23,7 +23,7 @@ use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLev
 use crate::wml::page::{BlockCache, PagedLine, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::paragraph::{
     gap_prev, join_border_boxes, layout_paragraph, paragraph_gap, paragraph_gap_parts, ParagraphCache,
-    ParagraphLayout,
+    ParaPlace, ParagraphLayout,
 };
 use crate::wml::render::layout_inline_text_boxes;
 use crate::wml::table::layout_table;
@@ -78,7 +78,7 @@ pub(crate) fn layout_story(
                     &[],
                     &[],
                     None,
-                    false,
+                    ParaPlace::Flow,
                     None,
                 )?;
                 layout_inline_text_boxes(

@@ -40,7 +40,7 @@ use crate::wml::loader::DEFAULT_PARAGRAPH_STYLE_KEY;
 use crate::wml::border::{resolve_border_edge, BorderEdge};
 use crate::wml::linebreak::{
     apply_east_asian_refinements, collect_items, pack_lines, AnchoredImageInfo,
-    AnchoredTextBoxInfo, EaToggles, LayoutLine,
+    AnchoredTextBoxInfo, BreakAfter, EaToggles, LayoutLine,
 };
 use crate::wml::numbering::NumberingMarker;
 use crate::{check_toggle, resolve_run_option, Item};
@@ -277,6 +277,15 @@ fn marker_slot_width(
     }
 }
 
+/// Where a paragraph stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParaPlace {
+    /// In the body, a header or footer, a note or a text box.
+    Flow,
+    /// In a table cell, its row perhaps of exact height (§17.4.80).
+    Cell { exact_row: bool },
+}
+
 /// Lay out ONE paragraph into a [`ParagraphCache`]: the shaped, wrapped lines
 /// plus the resolved line-box metrics (indents, before/after spacing, line
 /// height, shading, numbering marker) the page assembler needs to place and
@@ -299,7 +308,7 @@ pub(crate) fn layout_paragraph(
     table_style_rprs: &[&ooxml_wml::types::RunProperties],
     table_style_pprs: &[&ooxml_wml::types::CTPPrGeneral],
     grid_pitch_px: Option<f64>,
-    exact_row: bool,
+    place: ParaPlace,
     // Selection capture — `Some` ONLY on the cache-build walk (body + table cells);
     // `None` on every re-runnable call site (hdr/ftr, footnote band, textbox).
     capture: Option<&mut crate::wml::select::ParaCapture>,
@@ -309,9 +318,19 @@ pub(crate) fn layout_paragraph(
     // its own (its run walk is the bulk of the shaping).
     let faces = FaceCache::new();
     let list = marker.and_then(|m| m.p_pr.as_deref().map(|ppr| ListPpr { ppr, direct: m.direct }));
-    let mut layout = ParagraphLayout::from_resolved(paragraph, style_ctx, default_ppr, list, table_style_pprs, grid_pitch_px, exact_row, theme_fonts);
+    let mut layout = ParagraphLayout::from_resolved(paragraph, style_ctx, default_ppr, list, table_style_pprs, grid_pitch_px, place == ParaPlace::Cell { exact_row: true }, theme_fonts);
 
     let (mut items, anchored_images, anchored_text_boxes, footnote_ids, endnote_ids) = collect_items(font_cache, paragraph, style_ctx, theme_fonts, table_style_rprs)?;
+
+    // A page or column break (§17.3.3.1) inside a cell does nothing in Word
+    // (measured). Declared, not measured: a line may wrap at it.
+    if matches!(place, ParaPlace::Cell { .. }) {
+        for item in &mut items {
+            if matches!(item.break_after, BreakAfter::PageBreak | BreakAfter::ColumnBreak) {
+                item.break_after = BreakAfter::Allowed;
+            }
+        }
+    }
 
     // East Asian refinements (§17.3.1.2/.3/.16/.45) — one post-pass, BEFORE
     // the ParaMeta capture: the splits preserve the concatenated logical text

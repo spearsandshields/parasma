@@ -135,6 +135,8 @@ are held stable regardless.
   after it does not fit. Each cell is cut where its own lines end, and goes
   on at the top of the next page. Rows of a table inside a cell follow the
   same rules, and one that may not break moves to the next page whole.
+- Documents: a page or column break inside a table cell does nothing, as in
+  Word. The text after it started a new line.
 - Documents: a cell that ends with a table is as tall as that table, as in
   Word. The empty paragraph the format requires after the inner table took a
   line.

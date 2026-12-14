@@ -33,7 +33,7 @@ use crate::wml::float::{
 use crate::wml::float_resolve::{resolve_anchor_position, FrameCtx};
 use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
-use crate::wml::paragraph::{gap_prev, paragraph_gap, paragraph_gap_parts, style_chain, ParagraphLayout};
+use crate::wml::paragraph::{gap_prev, paragraph_gap, paragraph_gap_parts, style_chain, ParaPlace, ParagraphLayout};
 use crate::wml::render::layout_text_box;
 use crate::wml::table_grid::{resolve_grid, tbl_width, CellSlot, TableFit, TableGrid, TableHost, TblWidth, PX_PER_TWIP};
 
@@ -1492,7 +1492,7 @@ fn build_table<'a>(
                             if let Some(cap) = capture.as_deref_mut() {
                                 cap.location = cell_para_location(cap.nested, cap_sec, cap_block, row_idx, cell_idx);
                             }
-                            let mut cache = layout_paragraph(font_cache, p, cell_content_width, marker.as_ref(), style_ctx, default_ppr, default_tab_stop_px, theme_fonts, &style_rprs, &style_pprs, None, is_exact_row, capture.as_deref_mut())?;
+                            let mut cache = layout_paragraph(font_cache, p, cell_content_width, marker.as_ref(), style_ctx, default_ppr, default_tab_stop_px, theme_fonts, &style_rprs, &style_pprs, None, ParaPlace::Cell { exact_row: is_exact_row }, capture.as_deref_mut())?;
                             crate::wml::render::layout_inline_text_boxes(&mut cache, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)?;
                             content = content.or_wider(cache.content_px());
                             cell_blocks.push(CellBlock::Paragraph(cache));

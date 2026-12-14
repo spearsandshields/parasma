@@ -155,7 +155,7 @@ use wml::page::{
 // lib.rs's own page-assembly/render code also uses several of these.
 pub(crate) use wml::paragraph::{
     collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts,
-    ParagraphCache, ResolvedTabStops, TabAlignment, TabLeader,
+    ParaPlace, ParagraphCache, ResolvedTabStops, TabAlignment, TabLeader,
 };
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{PageGeometry, SectionBreakType};
@@ -3285,7 +3285,7 @@ impl Viewer {
                             &w.style_ctx, w.default_ppr.as_ref(),
                             w.default_tab_stop_px, &w.theme_fonts, &[], &[],
                             if w.grid_enabled { geo.grid_pitch_px } else { None },
-                            false,
+                            ParaPlace::Flow,
                             Some(&mut cap),
                         )?;
                         layout_inline_text_boxes(

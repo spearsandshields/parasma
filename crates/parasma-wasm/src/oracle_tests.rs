@@ -14850,7 +14850,7 @@ fn body_caches(v: &Viewer, content_width: f64) -> Vec<super::BlockCache> {
             let marker = super::wml::numbering::resolve_numbering_marker(para, &w.numbering_levels, &mut counters, &w.style_ctx);
             let mut cache = super::layout_paragraph(
                 &v.font_cache, para, content_width, marker.as_ref(), &w.style_ctx, w.default_ppr.as_ref(),
-                w.default_tab_stop_px, &w.theme_fonts, &[], &[], None, false, None,
+                w.default_tab_stop_px, &w.theme_fonts, &[], &[], None, crate::wml::paragraph::ParaPlace::Flow, None,
             ).expect("layout_paragraph");
             super::wml::render::layout_inline_text_boxes(
                 &mut cache, &v.font_cache, &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels,
@@ -19317,6 +19317,20 @@ fn each_cell_of_a_cut_row_is_cut_where_its_own_lines_end() {
         assert_px(cell.lines[0].top(), parts[1].y_top, "the cell goes on at the top of the page");
     }
     near(parts[1].height_px, 31.0 * 16.0, "the second part is as tall as the lines it has left");
+}
+
+/// A page or column break (§17.3.3.1) inside a cell does nothing in Word
+/// (measured by page counts and line totals): the text goes on in the line. A
+/// text-wrapping break starts a line there as anywhere.
+#[test]
+fn a_page_or_column_break_inside_a_cell_starts_no_line() {
+    for (kind, lines) in [("page", vec!["onetwo"]), ("column", vec!["onetwo"]), ("textWrapping", vec!["one", "two"])] {
+        let text = p("", &format!(r#"<w:r><w:t>one</w:t><w:br w:type="{kind}"/><w:t>two</w:t></w:r>"#));
+        let v = layout(numbering_docx("", "", &(fixed_tbl(1, &format!("<w:tr><w:tc>{text}</w:tc></w:tr>")) + "<w:p/>")));
+        let pages = rows_by_page(&v);
+        assert_eq!(pages.len(), 1, "{kind}");
+        assert_eq!(pages[0][0].cells[0].lines.iter().map(|l| line_text(l).trim_end().to_string()).collect::<Vec<_>>(), lines, "{kind}");
+    }
 }
 
 // ── The text under a click ──────────────────────────────────────────────────
