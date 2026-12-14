@@ -789,6 +789,10 @@ pub(crate) struct WmlRenderer {
     /// table's side cell margins. Gates the half-space reserve in `pack_lines`
     /// and the table grid's available width.
     legacy_layout: bool,
+    /// The `growAutofit` compatibility setting (Part 4 §14.8.3.22) of a
+    /// document in legacy layout: an autofit table whose words do not fit its
+    /// room grows to hold them.
+    grow_autofit: bool,
     /// §17.15.1.x `suppressTopSpacing` — when set, Word suppresses the
     /// before-spacing of the first paragraph at the top of a page. Absent (the
     /// common case, incl. compat-less docs) → Word DOES apply the first
@@ -2356,6 +2360,8 @@ impl Viewer {
                 after[vi..vi + ve].trim().parse::<u32>().ok()
             })
             .is_none_or(|mode| mode < 15);
+        // Word reads it in legacy layout only (measured).
+        let grow_autofit = legacy_layout && setting("growAutofit");
         // §17.15.1.x suppressTopSpacing: suppress the first paragraph's
         // before-spacing at a page top. Absent → false → apply it (Word's
         // default; the prior unconditional page-top suppression dropped e.g. a
@@ -2642,6 +2648,7 @@ impl Viewer {
             grid_enabled,
             ul_trail_space,
             legacy_layout,
+            grow_autofit,
             suppress_top_spacing,
             no_column_balance,
             numbering_levels,
@@ -3130,6 +3137,7 @@ impl Viewer {
         wml::notes::publish(&w.note_marks);
         w.comment_ranges.publish();
         LEGACY_LAYOUT.with(|c| c.set(w.legacy_layout));
+        GROW_AUTOFIT.with(|c| c.set(w.grow_autofit));
         // Reset the cross-paragraph open-comment-range carrier so this layout
         // (a fresh document, or a re-layout after a switch) starts with none open.
         OPEN_COMMENT_IDS.with(|c| c.borrow_mut().clear());
@@ -9170,6 +9178,10 @@ thread_local! {
     /// FIELD_DATES (avoids threading through `layout_paragraph`'s and
     /// `layout_table`'s call sites).
     pub(crate) static LEGACY_LAYOUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// `WmlRenderer::grow_autofit`, published with LEGACY_LAYOUT and read in
+    /// the table grid.
+    pub(crate) static GROW_AUTOFIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// External leading (hhea lineGap) folded into a line's descent so the single

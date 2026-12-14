@@ -12,6 +12,7 @@
 //! live in `wml::border`; cell borders are §17.4).
 
 use crate::wml::content_walk::{flatten_blocks, FlatBlock};
+use crate::wml::content_width::ContentWidth;
 use std::collections::HashMap;
 
 use wasm_bindgen::prelude::*;
@@ -35,7 +36,7 @@ use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedStory, St
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{gap_prev, paragraph_gap, paragraph_gap_parts, style_chain, ParagraphLayout};
 use crate::wml::render::layout_text_box;
-use crate::wml::table_grid::{resolve_grid, tbl_width, GridSpace, TableGrid, TableHost, TblWidth, PX_PER_TWIP};
+use crate::wml::table_grid::{resolve_grid, tbl_width, CellSlot, TableFit, TableGrid, TableHost, TblWidth, PX_PER_TWIP};
 
 // ─── Table layout cache ─────────────────────────────────────────────────────
 
@@ -899,12 +900,108 @@ impl CellMargins {
     }
 }
 
+/// What settles a table's widths, and what waits for them: kept from when its
+/// cells are laid out until [`TableCache::settle`].
+struct TableDraft<'a> {
+    grid: TableGrid,
+    rows: Vec<&'a ooxml_wml::types::CTRow>,
+    /// What each cell needs, row by row.
+    contents: Vec<ContentWidth>,
+    /// The cells, row by row.
+    cells: Vec<CellDraft<'a>>,
+}
+
+struct CellDraft<'a> {
+    /// §17.4.21 hideMark.
+    hide_mark: bool,
+    /// The cell's [`floating_box_stories`].
+    box_stories: Vec<PlacedStory>,
+    /// The tables nested in the cell, in order.
+    nested: Vec<TableDraft<'a>>,
+}
+
+impl TableCache {
+    /// Give a table whose cells are laid out its widths in text `text_width`
+    /// wide, and then all that waits for them: the cells' places and floats,
+    /// the row heights, and the order of a right-to-left table.
+    ///
+    /// A paragraph whose width changes only has its lines broken again, so
+    /// nothing that runs on through the document (list numbers, paragraph ids,
+    /// comment ranges) moves. A nested table is settled once, after the cell
+    /// that holds it, so the cost does not grow with its depth.
+    fn settle(&mut self, draft: TableDraft, text_width: f64, font_cache: &FontCache) {
+        self.col_widths_px = draft.grid.widths(text_width, &draft.contents);
+        let mut drafts = draft.cells.into_iter();
+        for (row, source) in self.rows.iter_mut().zip(draft.rows) {
+            // The cells that take no part in the row's height (hideMark).
+            let mut no_height: Vec<bool> = Vec::new();
+            for (cell, draft) in row.cells.iter_mut().zip(drafts.by_ref()) {
+                no_height.push(cell.settle(draft, &self.col_widths_px, font_cache));
+            }
+            row.height_px = row_height_px(source, &row.cells, &no_height);
+        }
+        // §17.4.1 bidiVisual: everything above treats the table as left to
+        // right; the cells are then shown right to left, each with its sides
+        // swapped. Declared: a float hosted in a cell keeps its unmirrored
+        // place.
+        if self.rtl {
+            let table_width: f64 = self.col_widths_px.iter().sum();
+            for cell in self.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+                cell.x_px = table_width - cell.x_px - cell.width_px;
+                std::mem::swap(&mut cell.border_left, &mut cell.border_right);
+                std::mem::swap(&mut cell.mar_left, &mut cell.mar_right);
+                if let Some(d) = cell.diagonals.as_deref_mut() {
+                    std::mem::swap(&mut d.down, &mut d.up);
+                }
+            }
+        }
+    }
+}
+
+impl TableCellCache {
+    /// Place the cell on columns `col_widths_px` wide and settle what is in
+    /// it. Returns whether its content counts for no height (§17.4.21
+    /// hideMark): only printing characters do, so a cell with none adds
+    /// nothing but its margins.
+    fn settle(&mut self, draft: CellDraft, col_widths_px: &[f64], font_cache: &FontCache) -> bool {
+        let slot = CellSlot { col: self.col_start, span: self.col_span };
+        let width_px: f64 = col_widths_px[slot.columns(col_widths_px.len())].iter().sum();
+        let resized = width_px != self.width_px;
+        self.width_px = width_px;
+        self.x_px = col_widths_px[..self.col_start].iter().sum();
+        let text_width = cell_text_width(width_px, self.mar_left, self.mar_right);
+        let mut nested = draft.nested.into_iter();
+        for block in &mut self.blocks {
+            match block {
+                CellBlock::Paragraph(para) if resized => para.repack(text_width, font_cache),
+                CellBlock::Paragraph(_) => {}
+                CellBlock::Table(table) => {
+                    if let Some(draft) = nested.next() {
+                        table.settle(draft, text_width, font_cache);
+                    }
+                }
+            }
+        }
+        self.float_layout = build_cell_float_layout(&self.blocks, draft.box_stories, width_px, self.mar_left, self.mar_right, font_cache);
+        draft.hide_mark && self.blocks.iter().all(|b| match b {
+            CellBlock::Paragraph(pc) => pc.lines.iter().all(|l| l.items.is_empty()),
+            CellBlock::Table(_) => false,
+        })
+    }
+}
+
+/// The width a cell `width` wide has for text between its side margins, px.
+fn cell_text_width(width: f64, mar_left: f64, mar_right: f64) -> f64 {
+    (width - mar_left - mar_right).max(0.0)
+}
+
 /// Lay out ONE table into a [`TableCache`]: resolved column widths, per-row
 /// cell geometry (x / width / margins / spans), each cell's laid-out block
 /// content, and the resolved borders/fills — everything the page assembler
 /// needs to place rows (with cross-page row splitting handled by the caller).
-/// The table-level orchestrator: resolves the grid + `tblStyle` conditional
-/// formatting, then lays out each cell's paragraphs/nested tables. Governing
+/// The table-level orchestrator: [`build_table`] resolves the grid + `tblStyle`
+/// conditional formatting and lays out each cell's paragraphs/nested tables,
+/// then [`TableCache::settle`] sizes the columns from what they need. Governing
 /// spec: §17.4 tables (grid §17.4.48, cell margins §17.4.42, borders §17.4.66).
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 #[allow(clippy::too_many_arguments)]
@@ -922,15 +1019,20 @@ pub(crate) fn layout_table(
     // `run_layout_impl`), `None` on the hdr/ftr build.
     capture: Option<&mut crate::wml::select::ParaCapture>,
 ) -> Result<TableCache, JsValue> {
-    layout_table_in(TableHost::Story, font_cache, table, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture)
+    let (mut cache, draft) = build_table(TableHost::Story, font_cache, table, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture)?;
+    cache.settle(draft, content_width, font_cache);
+    Ok(cache)
 }
 
-/// [`layout_table`] for a table in `host`, whose text is `content_width` wide.
+/// Lay out the cells of a table in `host`, whose text is `content_width` wide,
+/// once, at provisional widths, and measure them. The cache is complete but
+/// for what [`TableCache::settle`] fills in from the draft: the cells' places
+/// and floats, and the row heights.
 #[allow(clippy::too_many_arguments)]
-fn layout_table_in(
+fn build_table<'a>(
     host: TableHost,
     font_cache: &FontCache,
-    table: &ooxml_wml::types::Table,
+    table: &'a ooxml_wml::types::Table,
     content_width: f64,
     style_ctx: &StyleContext,
     default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
@@ -942,7 +1044,7 @@ fn layout_table_in(
     // location's `sec`/`block` are the node-path prefix; per-cell `row`/`cell`
     // are stamped below.
     mut capture: Option<&mut crate::wml::select::ParaCapture>,
-) -> Result<TableCache, JsValue> {
+) -> Result<(TableCache, TableDraft<'a>), JsValue> {
     use crate::wml::select::ParaLocation;
     // Extract the sec/block prefix the caller seeded (Body or TableCell both
     // carry it); cells rewrite `row`/`cell` onto this prefix.
@@ -988,14 +1090,15 @@ fn layout_table_in(
     let table_rows: Vec<&ooxml_wml::types::CTRow> = table_rows(table).into_iter()
         .filter(|r| !r.row_properties.as_ref().and_then(|p| crate::check_toggle(&p.hidden)).unwrap_or(false))
         .collect();
-    // §17.4.52 tblLayout: the table's own, else its style hierarchy's. A table
-    // nested in a fixed table is fixed whatever its own says (measured).
-    let fixed = matches!(host, TableHost::Cell { fixed: true }) || props.tbl_layout.as_deref()
+    // §17.4.52 tblLayout: the table's own, else its style hierarchy's.
+    let fixed = props.tbl_layout.as_deref()
         .or_else(|| style.tbl_prs().filter_map(|tp| tp.tbl_layout.as_deref()).last())
         .and_then(|layout| layout.r#type.as_ref())
         .is_some_and(|t| matches!(t, STTblLayoutType::Fixed));
-    let space = GridSpace { host, text_width: content_width, side_margins: table_mar.left + table_mar.right, indent: indent_px, fixed };
-    let TableGrid { widths_px: col_widths_px, rows: row_shapes } = resolve_grid(table, props, &table_rows, &space);
+    let fit = TableFit::new(host, fixed, table_mar.left + table_mar.right, indent_px);
+    let cells_host = TableHost::Cell { fixed: fit.is_fixed() };
+    let grid = resolve_grid(table, props, &table_rows, fit);
+    let col_widths_px = grid.provisional_widths(content_width);
 
     let (border_color, has_borders) = extract_table_border_info(props);
     let table_border_edges = extract_table_border_edges(theme_fonts, props, &style, None);
@@ -1011,11 +1114,10 @@ fn layout_table_in(
     // Which of each cell's edges its own tcBorders set: a cell border beats
     // a table border in a conflict (§17.4.66).
     let mut direct_edges: Vec<Vec<[bool; 4]>> = Vec::new();
-    for ((row_idx, row), shape) in table_rows.iter().enumerate().zip(&row_shapes) {
+    let (mut contents, mut cell_drafts) = (Vec::new(), Vec::new());
+    for ((row_idx, row), shape) in table_rows.iter().enumerate().zip(&grid.rows) {
         let mut cells = Vec::new();
         let mut row_direct = Vec::new();
-        // The cells that take no part in the row's height (hideMark).
-        let mut no_height: Vec<bool> = Vec::new();
         let row_cells = collect_row_cells(row);
         let num_cols = row_cells.len();
 
@@ -1061,9 +1163,11 @@ fn layout_table_in(
             for m in style_tc_mars.chain(cell.properties().and_then(|p| p.tc_mar.as_deref())) {
                 mar.overlay(m.top.as_deref(), m.bottom.as_deref(), m.start.as_deref().or(m.left.as_deref()), m.end.as_deref().or(m.right.as_deref()));
             }
-            let cell_content_width = (cell_width - mar.left - mar.right).max(0.0);
+            let cell_content_width = cell_text_width(cell_width, mar.left, mar.right);
 
             let mut cell_blocks: Vec<CellBlock> = Vec::new();
+            let mut content = ContentWidth::default();
+            let mut nested_drafts = Vec::new();
             if !v_merged_away {
                 // Content controls and custom XML around a cell's blocks are
                 // unwrapped at any depth, tables included.
@@ -1078,6 +1182,7 @@ fn layout_table_in(
                             }
                             let mut cache = layout_paragraph(font_cache, p, cell_content_width, marker.as_ref(), style_ctx, default_ppr, default_tab_stop_px, theme_fonts, &style_rprs, &style_pprs, None, is_exact_row, capture.as_deref_mut())?;
                             crate::wml::render::layout_inline_text_boxes(&mut cache, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)?;
+                            content = content.or_wider(cache.content_px());
                             cell_blocks.push(CellBlock::Paragraph(cache));
                         }
                         FlatBlock::Table(nested) => {
@@ -1087,13 +1192,16 @@ fn layout_table_in(
                             // outer cell's remaining sibling blocks.
                             let prev_nested = capture.as_deref().map(|c| c.nested).unwrap_or(false);
                             if let Some(cap) = capture.as_deref_mut() { cap.nested = true; }
-                            let nested_cache = layout_table_in(TableHost::Cell { fixed }, font_cache, nested, cell_content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture.as_deref_mut())?;
+                            let (nested_cache, draft) = build_table(cells_host, font_cache, nested, cell_content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture.as_deref_mut())?;
                             if let Some(cap) = capture.as_deref_mut() { cap.nested = prev_nested; }
+                            content = content.or_wider(draft.grid.content(&draft.contents));
                             cell_blocks.push(CellBlock::Table(nested_cache));
+                            nested_drafts.push(draft);
                         }
                     }
                 }
             }
+            contents.push(content.beside(mar.left + mar.right));
 
             // Identically bordered paragraphs in the cell share one box.
             crate::wml::paragraph::join_border_boxes(cell_blocks.iter_mut().map(|b| match b {
@@ -1126,30 +1234,20 @@ fn layout_table_in(
                 extract_cell_borders(theme_fonts, cell, row_border_edges, &cond_borders, row_idx, cell_idx, num_rows, num_cols);
             row_direct.push(direct_cell_edges(cell));
 
-            // §17.4.21 hideMark: only printing characters count toward the
-            // row's height, so a cell with none adds nothing but its margins.
             let hide_mark = cell.properties()
                 .and_then(|p| crate::check_toggle(&p.hide_mark))
                 .or_else(|| sources.iter().find_map(|src| crate::check_toggle(&src.tc_pr?.hide_mark)))
                 .unwrap_or(false);
-            no_height.push(hide_mark && cell_blocks.iter().all(|b| match b {
-                CellBlock::Paragraph(pc) => pc.lines.iter().all(|l| l.items.is_empty()),
-                CellBlock::Table(_) => false,
-            }));
-
-            // Pre-resolve a cell-hosted wrapping float (None = fast path). Built
-            // before `cell_blocks` is moved into the cache.
-            let float_layout = if v_merged_away {
-                None
-            } else {
-                let stories = floating_box_stories(&cell_blocks, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)?;
-                build_cell_float_layout(&cell_blocks, stories, cell_width, mar.left, mar.right, font_cache)
-            };
+            cell_drafts.push(CellDraft {
+                hide_mark,
+                box_stories: floating_box_stories(&cell_blocks, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)?,
+                nested: nested_drafts,
+            });
             cells.push(TableCellCache {
                 blocks: cell_blocks,
                 col_start: slot.col,
                 col_span: slot.span,
-                x_px: col_widths_px[..slot.col].iter().sum(),
+                x_px: 0.0,
                 width_px: cell_width,
                 fill_color: if v_merged_away { None } else { fill_color },
                 v_align,
@@ -1163,11 +1261,9 @@ fn layout_table_in(
                 mar_bottom: mar.bottom,
                 mar_left: mar.left,
                 mar_right: mar.right,
-                float_layout,
+                float_layout: None,
             });
         }
-
-        let height_px = row_height_px(row, &cells, &no_height);
 
         // §17.4.6 cantSplit: the row's own, else its style's for the row.
         let row_place = CellPlace { row_idx, col_idx: 0, num_rows, num_cols };
@@ -1179,7 +1275,7 @@ fn layout_table_in(
 
         rows.push(TableRowCache {
             cells,
-            height_px,
+            height_px: 0.0,
             cant_split,
             alignment: row.row_properties.as_ref().and_then(|p| p.justification.as_deref())
                 .or_else(|| exception.and_then(|ex| ex.justification.as_deref()))
@@ -1194,24 +1290,12 @@ fn layout_table_in(
     // trPr.
     let header_rows = Some(leading_header_rows(&table_rows)).filter(|n| *n < rows.len()).unwrap_or(0);
 
-    // §17.4.1 bidiVisual: everything above treats the table as left to right;
-    // the cells are then shown right to left, each with its sides swapped.
-    // Declared: a float hosted in a cell keeps its unmirrored place.
+    // §17.4.1 bidiVisual.
     let rtl = crate::check_toggle(&props.bidi_visual)
         .or_else(|| style.tbl_prs().filter_map(|tp| crate::check_toggle(&tp.bidi_visual)).last())
         .unwrap_or(false);
-    if rtl {
-        let table_width: f64 = col_widths_px.iter().sum();
-        for cell in rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
-            cell.x_px = table_width - cell.x_px - cell.width_px;
-            std::mem::swap(&mut cell.border_left, &mut cell.border_right);
-            std::mem::swap(&mut cell.mar_left, &mut cell.mar_right);
-            if let Some(d) = cell.diagonals.as_deref_mut() {
-                std::mem::swap(&mut d.down, &mut d.up);
-            }
-        }
-    }
-    Ok(TableCache { col_widths_px, rows, border_color, has_borders, rtl, header_rows })
+    let cache = TableCache { col_widths_px, rows, border_color, has_borders, rtl, header_rows };
+    Ok((cache, TableDraft { grid, rows: table_rows, contents, cells: cell_drafts }))
 }
 
 /// One place a table style formats a cell from: a tblStylePr region, or

@@ -1,25 +1,21 @@
 //! The table grid (ECMA-376 §17.4.48): the columns a table's cells are placed
 //! on, and their widths.
 //!
-//! The stored grid is Word's own last layout, which Word recomputes: it reads
-//! a `gridCol` width only in a fixed table, for a column no cell's preferred
-//! width sizes, and sizes an autofit table from its cells' preferred widths
-//! and content (measured). DEVIATION, declared: content is not measured yet,
-//! so an autofit table keeps a usable `gridCol` width, even where a cell's
-//! preferred width disagrees with it, in place of Word's content sizing. What
-//! the stored grid lacks is built from the rows: columns for rows that need
-//! more than it has (§17.4.17), and widths for columns saved without one
-//! (§17.4.16), from the preferred widths of the cells and skipped columns over
-//! them (§17.4.71, §17.4.86, §17.4.85), else from an even share of what is left.
-//! The widths are then fitted to the width the table is laid out in
-//! ([`GridSpace`]).
+//! The columns are built from the rows ([`resolve_grid`]): those the stored
+//! grid has, and those a row needs beyond them (§17.4.17). Their widths are
+//! solved from what each column prefers and what its cells' content needs
+//! ([`solve_widths`]), as Word does on every layout: the stored grid is only
+//! its own last result. It is read for a column that nothing else sizes, in a
+//! fixed table where no tcW does (measured), in an autofit table where no
+//! cell stands in the column alone (declared: not measured).
 
 use std::ops::Range;
 
 use ooxml_wml::ext::CellExt;
-use ooxml_wml::types::{CTRow, CTTblWidth, STTblWidth, Table, TableCell, TableProperties};
+use ooxml_wml::types::{CTRow, CTTblWidth, STTblWidth, Table, TableProperties};
 
 use crate::engine::units::twips_to_px;
+use crate::wml::content_width::ContentWidth;
 use crate::wml::table::collect_row_cells;
 
 pub(crate) const PX_PER_TWIP: f64 = 96.0 / 1440.0;
@@ -35,6 +31,7 @@ pub(crate) const MAX_GRID_COLUMNS: usize = 63;
 
 /// A table measurement (§17.4.87 CT_TblWidth), read by its lexical form
 /// first and its type second (§17.18.90).
+#[derive(Clone, Copy)]
 pub(crate) enum TblWidth {
     /// A length, in px.
     Px(f64),
@@ -70,17 +67,6 @@ pub(crate) fn tbl_width(w: &CTTblWidth) -> TblWidth {
         (Some(n), Some(STTblWidth::Dxa) | None) => TblWidth::Px(n * PX_PER_TWIP),
         _ => TblWidth::Auto,
     }
-}
-
-/// A preferred width (§17.4.87) in px, a percentage as a share of `whole`.
-/// `None` for `auto` and `nil`, and for a length too large for an f64.
-fn preferred_px(w: &CTTblWidth, whole: f64) -> Option<f64> {
-    match tbl_width(w) {
-        TblWidth::Px(px) => Some(px),
-        TblWidth::Fraction(f) => Some(f * whole),
-        TblWidth::Auto | TblWidth::Nil => None,
-    }
-    .filter(|px| px.is_finite())
 }
 
 /// How many grid columns a cell occupies, from `<w:gridSpan w:val="…">`
@@ -151,16 +137,16 @@ impl CellSlot {
 /// gridSpan), and the columns it leaves empty after its last (§17.4.14
 /// gridAfter).
 pub(crate) struct RowShape {
-    pub(crate) before: usize,
+    before: SkippedColumns,
     pub(crate) cells: Vec<CellSlot>,
-    pub(crate) after: usize,
+    after: SkippedColumns,
 }
 
-/// The resolved grid: one width per column, px, as many columns as the widest
-/// row needs, and each row's shape on it.
-pub(crate) struct TableGrid {
-    pub(crate) widths_px: Vec<f64>,
-    pub(crate) rows: Vec<RowShape>,
+/// Columns a row leaves empty, and their preferred width (§17.4.86 wBefore,
+/// §17.4.85 wAfter).
+struct SkippedColumns {
+    cols: Range<usize>,
+    width: TblWidth,
 }
 
 /// What a table is laid out in.
@@ -172,65 +158,89 @@ pub(crate) enum TableHost {
     Cell { fixed: bool },
 }
 
-/// What a table's grid is fitted to.
-pub(crate) struct GridSpace {
-    pub(crate) host: TableHost,
-    /// The text width the table sits in, px: its column's for a body table,
-    /// the page's for a header or footer, its cell's for a nested table.
-    pub(crate) text_width: f64,
-    /// The table's default left and right cell margins together (§17.4.42), px.
-    pub(crate) side_margins: f64,
-    /// §17.4.50 tblInd, px.
-    pub(crate) indent: f64,
-    /// The table is laid out as fixed, not autofit: by its tblLayout
-    /// (§17.4.52), or because the table it is nested in is (measured).
-    pub(crate) fixed: bool,
+/// How a table's columns are sized (§17.4.52 tblLayout).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum TableLayout {
+    /// By their preferred widths alone, which may run past the margin.
+    Fixed,
+    /// By their preferred widths and their content, within the table's room.
+    Autofit,
+    /// The same, but past its room where words too long for it need that.
+    GrowingAutofit,
 }
 
-impl GridSpace {
-    /// The width Word lays the table out in: the text width in
-    /// compatibilityMode 15, and the text width plus the table's two default
-    /// side cell margins below it (measured in mode 14, with the default 108
-    /// twentieths of a point). A nested table gains no margins in either
+/// How a table's columns are sized, and what beside the text width it has
+/// for them.
+pub(crate) struct TableFit {
+    layout: TableLayout,
+    /// What the table may take beyond the text width, px.
+    beyond_text: f64,
+    /// §17.4.50 tblInd, px.
+    indent: f64,
+}
+
+impl TableFit {
+    /// The fit of a table in `host` whose tblLayout is `fixed` or autofit,
+    /// with its default left and right cell margins together (§17.4.42) and
+    /// its indent (§17.4.50), both px.
+    ///
+    /// A table nested in a fixed table is fixed whatever its own tblLayout
+    /// (measured). Below compatibilityMode 15 a table may take its two side
+    /// margins beyond the text width (measured in mode 14, with the default
+    /// 108 twentieths of a point); a nested table may not in any mode
     /// (measured). DEVIATION, declared: the lower modes, and a document that
     /// names none, are taken to be mode 14, and margins other than the
-    /// default are added as they are; neither is measured.
-    fn available(&self) -> f64 {
-        match self.host {
-            TableHost::Story if crate::LEGACY_LAYOUT.with(|c| c.get()) => self.text_width + self.side_margins,
-            TableHost::Story | TableHost::Cell { .. } => self.text_width,
+    /// default count as they are; neither is measured.
+    pub(crate) fn new(host: TableHost, fixed: bool, side_margins: f64, indent: f64) -> Self {
+        let legacy = crate::LEGACY_LAYOUT.with(|c| c.get());
+        Self {
+            layout: match host {
+                TableHost::Cell { fixed: true } => TableLayout::Fixed,
+                _ if fixed => TableLayout::Fixed,
+                _ if crate::GROW_AUTOFIT.with(|c| c.get()) => TableLayout::GrowingAutofit,
+                _ => TableLayout::Autofit,
+            },
+            beyond_text: if legacy && matches!(host, TableHost::Story) { side_margins } else { 0.0 },
+            indent,
         }
+    }
+
+    pub(crate) fn is_fixed(&self) -> bool {
+        self.layout == TableLayout::Fixed
     }
 }
 
-/// Build the grid `rows` are placed on (§17.4.48), in `space`.
+/// What a cell asks of the grid columns it covers.
+struct CellAsk {
+    cols: Range<usize>,
+    /// §17.4.71 tcW.
+    width: TblWidth,
+    /// §17.4.29 noWrap.
+    no_wrap: bool,
+}
+
+/// A table's columns: what each row covers of them, and what sizes them.
+pub(crate) struct TableGrid {
+    pub(crate) rows: Vec<RowShape>,
+    fit: TableFit,
+    /// §17.4.63 tblW.
+    width: TblWidth,
+    /// Each column's gridCol width (§17.4.16), px: `None` for one saved at 0,
+    /// or without a width that reads as twentieths of a point, or added here.
+    stored: Vec<Option<f64>>,
+    /// What each cell asks, row by row.
+    cells: Vec<CellAsk>,
+}
+
+/// Build the grid `rows` are placed on (§17.4.48).
 ///
 /// The column count is the most any row needs: its skipped columns before its
 /// cells plus its cells' spans (§17.4.17, §17.18.87 "the grid is dynamically
 /// increased"), up to [`MAX_GRID_COLUMNS`]. A gridBefore that leaves no column
 /// of the grid the cells need is ignored (§17.4.15), and so is a gridAfter the
 /// grid has no room for (§17.4.14); neither adds columns.
-///
-/// Widths, grid first: a `gridCol` with a positive width keeps it. The other
-/// columns (saved without a width, at 0, or added) are unsized. Then, row by
-/// row, every preferred width over unsized columns (a row's wBefore, each
-/// cell's tcW, its wAfter) gives them, in equal parts, what it asks beyond the
-/// sized columns it also covers, when it asks for more. A later row sees the
-/// columns an earlier one sized. What is still unsized shares what is left
-/// ([`share_unsized_columns`]). Last, the widths are fitted to the available
-/// width ([`GridSpace::available`]): a fixed table's columns take their cells'
-/// preferred widths over this grid; a preferred table width (§17.4.63) scales
-/// either layout's columns to it, up or down; and without one an autofit
-/// table's are scaled down into the available width less its indent.
-pub(crate) fn resolve_grid(
-    table: &Table,
-    props: &TableProperties,
-    rows: &[&CTRow],
-    space: &GridSpace,
-) -> TableGrid {
-    // §17.4.16: a gridCol saved with no width was saved at 0. A column at 0,
-    // or whose width does not read as twentieths of a point, is unsized.
-    let mut widths: Vec<Option<f64>> = table.tbl_grid.grid_col.iter()
+pub(crate) fn resolve_grid(table: &Table, props: &TableProperties, rows: &[&CTRow], fit: TableFit) -> TableGrid {
+    let mut stored: Vec<Option<f64>> = table.tbl_grid.grid_col.iter()
         .map(|gc| gc.width.as_deref().and_then(|w| w.parse::<i64>().ok()).filter(|w| *w > 0).map(twips_to_px))
         .collect();
     let row_cells: Vec<_> = rows.iter().map(|r| collect_row_cells(r)).collect();
@@ -238,7 +248,7 @@ pub(crate) fn resolve_grid(
     let count = |n: Option<&ooxml_wml::types::CTDecimalNumber>| n.and_then(|n| usize::try_from(n.value).ok()).unwrap_or(0);
 
     // The grid the stored columns and the cells' spans as written need.
-    let grown = |need: usize| widths.len().max(need.min(MAX_GRID_COLUMNS));
+    let grown = |need: usize| stored.len().max(need.min(MAX_GRID_COLUMNS));
     let cells_need: Vec<usize> = row_cells.iter()
         .map(|cells| cells.iter().fold(0usize, |n, c| n.saturating_add(grid_span_columns(span_of(c), usize::MAX))))
         .collect();
@@ -248,144 +258,314 @@ pub(crate) fn resolve_grid(
         .map(|before| if before < cells_grid { before } else { 0 })
         .collect();
     let cols = grown(befores.iter().zip(&cells_need).map(|(b, n)| b.saturating_add(*n)).max().unwrap_or(0));
-    widths.resize(cols, None);
+    stored.resize(cols, None);
 
+    let width = |w: Option<&CTTblWidth>| w.map_or(TblWidth::Auto, tbl_width);
+    let mut asks = Vec::new();
     let shapes: Vec<RowShape> = rows.iter().zip(&row_cells).zip(&befores).map(|((row, cells), &before)| {
+        let tr_pr = row.row_properties.as_ref();
         let mut col = before;
-        let cells: Vec<CellSlot> = cells.iter().map(|c| {
+        let slots: Vec<CellSlot> = cells.iter().map(|c| {
             let slot = CellSlot { col, span: grid_span_columns(span_of(c), cols - col) };
             col = slot.columns(cols).end;
+            asks.push(CellAsk {
+                cols: slot.columns(cols),
+                width: width(c.properties().and_then(|p| p.tc_w.as_deref())),
+                no_wrap: c.properties().and_then(|p| crate::check_toggle(&p.no_wrap)).unwrap_or(false),
+            });
             slot
         }).collect();
-        let after = Some(count(row.row_properties.as_ref().and_then(|p| p.grid_after.as_deref())))
+        let after = Some(count(tr_pr.and_then(|p| p.grid_after.as_deref())))
             .filter(|after| *after <= cols - col)
             .unwrap_or(0);
-        RowShape { before, cells, after }
-    }).collect();
-
-    // §17.4.63: a positive preferred table width is the table's target, a
-    // percentage being a share of the available width (DEVIATION, declared:
-    // that below mode 15 the share includes the side margins is read from
-    // Word-saved files, not measured). A width of 0, `auto` or `nil` is no
-    // preference, not a table of width 0: the table then sizes from its grid.
-    let avail = space.available();
-    let preferred = props.tbl_w.as_deref().and_then(|w| preferred_px(w, avail)).filter(|px| *px > 0.0);
-    // §17.4.71: a pct tcW is a share of the table's width. §17.4.86, §17.4.85:
-    // a pct wBefore or wAfter is a share of the text width.
-    let table_width = preferred.unwrap_or(avail);
-    for ((row, cells), shape) in rows.iter().zip(&row_cells).zip(&shapes) {
-        let tr_pr = row.row_properties.as_ref();
-        size_from_preference(&mut widths, 0..shape.before, tr_pr.and_then(|p| p.w_before.as_deref()), space.text_width);
-        for (cell, slot) in cells.iter().zip(&shape.cells) {
-            size_from_preference(&mut widths, slot.columns(cols), cell.properties().and_then(|p| p.tc_w.as_deref()), table_width);
+        RowShape {
+            before: SkippedColumns { cols: 0..before, width: width(tr_pr.and_then(|p| p.w_before.as_deref())) },
+            cells: slots,
+            after: SkippedColumns { cols: col..col + after, width: width(tr_pr.and_then(|p| p.w_after.as_deref())) },
         }
-        let end = shape.cells.last().map_or(shape.before, |slot| slot.columns(cols).end);
-        size_from_preference(&mut widths, end..end + shape.after, tr_pr.and_then(|p| p.w_after.as_deref()), space.text_width);
-    }
-    share_unsized_columns(&mut widths, table_width);
-    let built: Vec<f64> = widths.into_iter().map(|w| w.unwrap_or(0.0)).collect();
-    let scaled = |widths: Vec<f64>, to: f64, total: f64| -> Vec<f64> {
-        let scale = to / total;
-        widths.into_iter().map(|w| w * scale).collect()
-    };
-
-    // §17.4.52, §17.18.87 fixed: a column takes its cells' preferred width and
-    // the grid sizes only a column no tcW sizes (measured).
-    let widths: Vec<f64> = if space.fixed {
-        column_preferences(&row_cells, &shapes, cols, table_width).into_iter()
-            .zip(built)
-            .map(|(pref, built)| pref.unwrap_or(built))
-            .collect()
-    } else {
-        built
-    };
-    let total: f64 = widths.iter().sum();
-    // §17.4.50: an autofit table's indent narrows its room, or widens it when
-    // negative (measured). An indent that leaves no width does not narrow it.
-    let fit = Some(avail - space.indent).filter(|w| *w > 0.0).unwrap_or(avail);
-    let widths_px = match preferred {
-        // Both layouts scale to a preferred table width, up or down, in
-        // proportion (measured for a fixed table). DEVIATION, declared: Word
-        // shrinks an autofit table's columns towards their content's
-        // minimums, not in proportion (measured), here and into its room.
-        Some(target) if total > 0.0 => scaled(widths, target, total),
-        None if total > fit && !space.fixed => scaled(widths, fit, total),
-        // A fixed table wider than its room keeps its width and runs past
-        // the margin (measured).
-        _ => widths,
-    };
-    TableGrid { widths_px, rows: shapes }
+    }).collect();
+    TableGrid { rows: shapes, fit, width: width(props.tbl_w.as_deref()), stored, cells: asks }
 }
 
-/// Each grid column's preferred width from its cells' tcW (§17.4.71), px, a
-/// percentage being a share of `whole`: the widest asked by a cell in that
-/// column alone, as §17.18.87's guidance keeps the widest where rows
-/// disagree (measured). Then a cell spanning columns of which only one has no
-/// preferred width gives it what the cell asks beyond the others, when it
-/// asks for more, until no column changes (declared: not measured). A
-/// spanning cell over two or more such columns sizes none of them
-/// (measured), so they keep the grid's widths.
-fn column_preferences(row_cells: &[Vec<&TableCell>], shapes: &[RowShape], cols: usize, whole: f64) -> Vec<Option<f64>> {
-    let asks: Vec<(Range<usize>, f64)> = row_cells.iter().zip(shapes)
-        .flat_map(|(cells, shape)| cells.iter().zip(&shape.cells))
-        .filter_map(|(cell, slot)| {
-            let want = cell.properties().and_then(|p| p.tc_w.as_deref()).and_then(|w| preferred_px(w, whole))?;
-            Some((slot.columns(cols), want)).filter(|(span, want)| !span.is_empty() && *want > 0.0)
-        })
-        .collect();
-    let mut prefs: Vec<Option<f64>> = vec![None; cols];
-    for (span, want) in asks.iter().filter(|(span, _)| span.len() == 1) {
-        let pref = &mut prefs[span.start];
-        *pref = Some(pref.map_or(*want, |have| have.max(*want)));
+impl TableGrid {
+    /// The columns' widths, px, in text `text_width` wide, with `contents`
+    /// what each cell needs, row by row.
+    pub(crate) fn widths(&self, text_width: f64, contents: &[ContentWidth]) -> Vec<f64> {
+        self.solve(self.fit.layout, text_width, contents)
     }
-    loop {
-        let mut changed = false;
-        for (span, want) in asks.iter().filter(|(span, _)| span.len() > 1) {
-            let mut open = span.clone().filter(|&c| prefs[c].is_none());
-            if let (Some(col), None) = (open.next(), open.next()) {
-                let rest = want - span.clone().filter_map(|c| prefs[c]).sum::<f64>();
-                if rest > 0.0 {
-                    prefs[col] = Some(rest);
-                    changed = true;
-                }
+
+    /// The widths to lay the cells out at before what they need is known:
+    /// those of a fixed table, so final for one, and for an autofit table
+    /// that its cells' preferred widths suit.
+    pub(crate) fn provisional_widths(&self, text_width: f64) -> Vec<f64> {
+        self.solve(TableLayout::Fixed, text_width, &[])
+    }
+
+    /// The width the table needs of a cell it is nested in: at the least its
+    /// columns' minimums, at the most its preferred length, or else what they
+    /// would take. Declared: not measured, for a fixed table neither, and a
+    /// percentage, a share of a width not known yet, counts for nothing; the
+    /// table's indent (§17.4.50) is not counted.
+    pub(crate) fn content(&self, contents: &[ContentWidth]) -> ContentWidth {
+        let columns = self.columns(self.fit.layout, 0.0, 0.0, contents);
+        let min = columns.iter().map(|c| c.content.min).sum();
+        let max = Preference::read(self.width, 0.0)
+            .map_or_else(|| columns.iter().map(ColumnNeed::natural).sum(), Preference::px);
+        ContentWidth { min, max: f64::max(max, min) }
+    }
+
+    fn solve(&self, layout: TableLayout, text_width: f64, contents: &[ContentWidth]) -> Vec<f64> {
+        let available = (text_width + self.fit.beyond_text).max(0.0);
+        // §17.4.63: a percentage is a share of the available width, whatever
+        // the indent (measured). A width of 0, `auto` or `nil` is none.
+        let target = Preference::read(self.width, available).map(Preference::px);
+        // §17.4.71: a tcW percentage is a share of the table's width.
+        // §17.4.86, §17.4.85: a wBefore or wAfter one is of the text width.
+        let columns = self.columns(layout, target.unwrap_or(available), text_width, contents);
+        solve_widths(&columns, layout, available, self.fit.indent, target)
+    }
+
+    /// What sizes each column, a tcW percentage being a share of `whole` and a
+    /// wBefore or wAfter one of `text_width`.
+    ///
+    /// A column prefers the widest tcW of the cells in it alone (measured).
+    /// Then a cell spanning columns of which only one has no preferred width
+    /// gives it what its tcW asks beyond the others, until no column changes;
+    /// one over two or more such columns sizes none of them (measured). Skipped
+    /// columns' widths count as a spanning cell's. Last, a fixed table's column
+    /// prefers its gridCol (measured). Declared: only the rules marked are
+    /// measured.
+    ///
+    /// A column's content is that of the cells in it alone, then widened for
+    /// the cells spanning it, the narrowest spans first: what one needs beyond
+    /// its columns is shared in proportion to their preferred widths, or else
+    /// to their content's. Declared: not measured.
+    fn columns(&self, layout: TableLayout, whole: f64, text_width: f64, contents: &[ContentWidth]) -> Vec<ColumnNeed> {
+        let mut preferred: Vec<Option<Preference>> = vec![None; self.stored.len()];
+        for cell in self.cells.iter().filter(|c| c.cols.len() == 1) {
+            let have = &mut preferred[cell.cols.start];
+            let want = Preference::read(cell.width, whole);
+            if want.map(Preference::px) > have.map(Preference::px) {
+                *have = want;
             }
         }
-        if !changed {
-            return prefs;
+        let spanning = self.cells.iter().filter(|c| c.cols.len() > 1).map(|c| (&c.cols, Preference::read(c.width, whole)));
+        let skipped = self.rows.iter().flat_map(|r| [&r.before, &r.after]).map(|s| (&s.cols, Preference::read(s.width, text_width)));
+        let over: Vec<(&Range<usize>, f64)> = spanning.chain(skipped)
+            .filter_map(|(cols, want)| Some((cols, want?.px())))
+            .collect();
+        loop {
+            let mut changed = false;
+            for (cols, want) in &over {
+                let mut open = (*cols).clone().filter(|&c| preferred[c].is_none());
+                if let (Some(col), None) = (open.next(), open.next()) {
+                    let rest = want - preferred[(*cols).clone()].iter().flatten().map(|p| p.px()).sum::<f64>();
+                    if rest > 0.0 {
+                        preferred[col] = Some(Preference::Length(rest));
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let mut alone: Vec<Option<ContentWidth>> = vec![None; self.stored.len()];
+        let mut spanning = Vec::new();
+        for (cell, content) in self.cells.iter().zip(contents) {
+            // §17.4.29: without a preferred length, content that does not wrap
+            // is one unbreakable line. Declared: with one, §17.4.29 keeps it
+            // until the other columns are at their minimums, which is not done.
+            let wraps = !cell.no_wrap || matches!(Preference::read(cell.width, whole), Some(Preference::Length(_)));
+            let content = if wraps { *content } else { ContentWidth { min: content.max, ..*content } };
+            match cell.cols.len() {
+                0 => {}
+                1 => {
+                    let col = &mut alone[cell.cols.start];
+                    *col = Some(col.map_or(content, |c| c.or_wider(content)));
+                }
+                _ => spanning.push((&cell.cols, content)),
+            }
+        }
+        let mut columns: Vec<ColumnNeed> = preferred.into_iter().zip(alone).zip(&self.stored).map(|((preferred, alone), stored)| ColumnNeed {
+            preferred: preferred.or(stored.filter(|_| layout == TableLayout::Fixed).map(Preference::Length)),
+            content: alone.unwrap_or(ContentWidth { min: 0.0, max: stored.unwrap_or(0.0) }),
+        }).collect();
+        spanning.sort_by_key(|(cols, _)| cols.len());
+        for (cols, need) in spanning {
+            let under = &mut columns[cols.clone()];
+            let weights: Vec<f64> = under.iter().map(|c| c.preferred.map_or(c.content.max.max(1.0), Preference::px)).collect();
+            let weight: f64 = weights.iter().sum();
+            let more = |have: f64, need: f64| (need - have).max(0.0);
+            let more_min = more(under.iter().map(|c| c.content.min).sum(), need.min);
+            let more_max = more(under.iter().map(|c| c.content.max).sum(), need.max);
+            for (column, w) in under.iter_mut().zip(weights) {
+                column.content.min += more_min * w / weight;
+                column.content.max += more_max * w / weight;
+            }
+        }
+        columns
+    }
+}
+
+/// A column's preferred width, px: never 0, which is no preference.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Preference {
+    Length(f64),
+    /// A percentage, already taken of the table's width. An autofit table
+    /// serves these before any other width.
+    Share(f64),
+}
+
+impl Preference {
+    /// `width` as a preference, a percentage being a share of `whole`. `None`
+    /// for `auto` and `nil`, and for what does not come to a positive length.
+    fn read(width: TblWidth, whole: f64) -> Option<Self> {
+        match width {
+            TblWidth::Px(px) => Some(Self::Length(px)),
+            TblWidth::Fraction(f) => Some(Self::Share(f * whole)),
+            TblWidth::Auto | TblWidth::Nil => None,
+        }
+        .filter(|p| p.px() > 0.0 && p.px().is_finite())
+    }
+
+    fn px(self) -> f64 {
+        match self {
+            Self::Length(px) | Self::Share(px) => px,
         }
     }
 }
 
-/// Size the unsized columns among `cols` from a preferred width over all of
-/// them: each takes an equal part of what the width asks beyond the sized
-/// columns' widths, when it asks for more. A percentage is a share of `whole`.
-fn size_from_preference(widths: &mut [Option<f64>], cols: Range<usize>, pref: Option<&CTTblWidth>, whole: f64) {
-    let Some(want) = pref.and_then(|w| preferred_px(w, whole)) else { return };
-    let cols = &mut widths[cols];
-    let to_size = cols.iter().filter(|w| w.is_none()).count();
-    if to_size == 0 {
-        return;
-    }
-    let share = (want - cols.iter().flatten().sum::<f64>()) / to_size as f64;
-    if share > 0.0 {
-        cols.iter_mut().filter(|w| w.is_none()).for_each(|w| *w = Some(share));
+/// What sizes one column.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ColumnNeed {
+    pub(crate) preferred: Option<Preference>,
+    /// The least and the most its cells' content needs, margins included.
+    pub(crate) content: ContentWidth,
+}
+
+impl ColumnNeed {
+    /// The width the column takes where there is room: its preferred width,
+    /// else all its content can use, but never less than its content needs.
+    fn natural(&self) -> f64 {
+        self.preferred.map_or(self.content.max, Preference::px).max(self.content.min)
     }
 }
 
-/// The width of each column that neither the grid nor any preference sized:
-/// an equal part of what the sized columns leave of `whole` (the table's
-/// width), or, when they leave nothing, an equal part of `whole` itself; the
-/// grid is then scaled to fit.
+/// The widest an autofit table grows for its words, px: 22 inches, the widest
+/// Word lets a table be set. Declared: Word stops somewhere between 841 and
+/// 1672 pt (measured); where is not known.
+const WIDEST_GROWN_TABLE_PX: f64 = 22.0 * 96.0;
+
+/// The columns' widths, px, in a table laid out as `layout` in `available` px,
+/// `indent` px from their start, with the preferred width `target` if it has
+/// one (§17.4.63). Every rule not marked declared is measured in Word.
 ///
-/// DEVIATION, declared: an even split. Word sizes a column it must size
-/// itself (an empty or all-zero `tblGrid` and no `tcW`) by its content
-/// (measured), and content is not measured here yet.
-fn share_unsized_columns(widths: &mut [Option<f64>], whole: f64) {
-    let to_size = widths.iter().filter(|w| w.is_none()).count();
-    if to_size == 0 {
-        return;
+/// A fixed table's columns take their preferred widths, whether or not they
+/// fit. Declared: one without shares evenly what the others leave, or gets an
+/// even part of the whole when they leave nothing. A preferred table width
+/// then scales them all, up or down.
+///
+/// An autofit table's room is its preferred width, or else the available width
+/// less its indent, which widens it when negative. Declared: an indent that
+/// leaves nothing is ignored. Within it:
+///
+/// 1. Minimums past the room are scaled down to it, or kept by a table that
+///    grows, up to [`WIDEST_GROWN_TABLE_PX`].
+/// 2. Percentages are served first ([`serve_shares`]).
+/// 3. The other columns take their natural widths, or, past what is left,
+///    each its minimum and the same part of what it would take beyond it.
+/// 4. A table with a preferred width fills it, and one whose columns all
+///    prefer percentages fills its room. Declared: columns with no preferred
+///    width take all the slack, in proportion to their widths; this is read
+///    from Word-saved files. Without such a column they all scale.
+pub(crate) fn solve_widths(columns: &[ColumnNeed], layout: TableLayout, available: f64, indent: f64, target: Option<f64>) -> Vec<f64> {
+    let all: Vec<usize> = (0..columns.len()).collect();
+    if layout == TableLayout::Fixed {
+        let whole = target.unwrap_or(available);
+        let sized: f64 = columns.iter().filter_map(|c| c.preferred).map(Preference::px).sum();
+        let open = columns.iter().filter(|c| c.preferred.is_none()).count();
+        let share = if sized < whole { (whole - sized) / open as f64 } else { whole / columns.len() as f64 };
+        let mut widths: Vec<f64> = columns.iter().map(|c| c.preferred.map_or(share, Preference::px)).collect();
+        if let Some(target) = target {
+            scale_to(&mut widths, &all, target);
+        }
+        return widths;
     }
-    let left = whole - widths.iter().flatten().sum::<f64>();
-    let share = if left > 0.0 { left / to_size as f64 } else { whole / widths.len() as f64 };
-    widths.iter_mut().filter(|w| w.is_none()).for_each(|w| *w = Some(share));
+
+    let room = target.unwrap_or_else(|| Some(available - indent).filter(|w| *w > 0.0).unwrap_or(available));
+    let least = |cols: &[usize]| cols.iter().map(|&c| columns[c].content.min).sum::<f64>();
+    let minimum = least(&all);
+    if minimum > room {
+        let limit = if layout == TableLayout::GrowingAutofit { room.max(WIDEST_GROWN_TABLE_PX) } else { room };
+        let mut widths: Vec<f64> = columns.iter().map(|c| c.content.min).collect();
+        scale_to(&mut widths, &all, minimum.min(limit));
+        return widths;
+    }
+
+    let mut widths: Vec<f64> = columns.iter().map(ColumnNeed::natural).collect();
+    let (shares, others): (Vec<usize>, Vec<usize>) = all.iter().partition(|&&c| matches!(columns[c].preferred, Some(Preference::Share(_))));
+    let (least_others, natural) = (least(&others), others.iter().map(|&c| widths[c]).sum::<f64>());
+    let left = room - serve_shares(&mut widths, columns, &shares, (room - least_others).max(0.0));
+    if natural > left && natural > least_others {
+        let part = ((left - least_others) / (natural - least_others)).max(0.0);
+        for &c in &others {
+            let min = columns[c].content.min;
+            widths[c] = min + (widths[c] - min) * part;
+        }
+        return widths;
+    }
+    let total: f64 = widths.iter().sum();
+    let fill = target.or(Some(room).filter(|_| others.is_empty())).unwrap_or(total);
+    if fill > total {
+        let open: Vec<usize> = all.iter().copied().filter(|&c| columns[c].preferred.is_none()).collect();
+        if open.is_empty() {
+            scale_to(&mut widths, &all, fill);
+        } else {
+            let open_width: f64 = open.iter().map(|&c| widths[c]).sum();
+            scale_to(&mut widths, &open, open_width + (fill - total));
+        }
+    }
+    widths
+}
+
+/// Give the columns `shares`, which prefer percentages, their widths out of
+/// `room` px, which holds their minimums, and return what they take together.
+/// In column order each gets its share or what is left of the room (measured).
+/// One below its minimum is raised to it, and the others give that up in equal
+/// parts (measured), from left to right, so that what one cannot give without
+/// going below its own minimum falls to those after it (declared: read from a
+/// Word-saved file).
+fn serve_shares(widths: &mut [f64], columns: &[ColumnNeed], shares: &[usize], room: f64) -> f64 {
+    let mut left = room;
+    let mut short = 0.0;
+    for &c in shares {
+        let min = columns[c].content.min;
+        let share = columns[c].preferred.map_or(0.0, Preference::px).min(left);
+        left -= share;
+        short += (min - share).max(0.0);
+        widths[c] = share.max(min);
+    }
+    short -= left;
+    let spare = |widths: &[f64], c: usize| widths[c] - columns[c].content.min;
+    let mut givers: Vec<usize> = shares.iter().copied().filter(|&c| spare(widths, c) > 0.0).collect();
+    while short > 0.0 && !givers.is_empty() {
+        for (i, &c) in givers.iter().enumerate() {
+            let gives = (short / (givers.len() - i) as f64).min(spare(widths, c));
+            widths[c] -= gives;
+            short -= gives;
+        }
+        givers.retain(|&c| spare(widths, c) > 0.0);
+    }
+    shares.iter().map(|&c| widths[c]).sum()
+}
+
+/// Scale the widths of `columns` in proportion, to `total` px together: in
+/// equal parts when they have none.
+fn scale_to(widths: &mut [f64], columns: &[usize], total: f64) {
+    let have: f64 = columns.iter().map(|&c| widths[c]).sum();
+    for &c in columns {
+        widths[c] = if have > 0.0 { widths[c] * (total / have) } else { total / columns.len() as f64 };
+    }
 }

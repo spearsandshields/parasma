@@ -15,10 +15,7 @@
 use crate::wml::linebreak::{
     can_break_between, line_end, resolve_tab, tab_lookaheads, trailing_blank_reserve, BreakAfter, EaToggles, Item,
 };
-use crate::wml::page::CellBlock;
 use crate::wml::paragraph::{ParagraphCache, ResolvedTabStops};
-use crate::wml::table::{TableCache, TableCellCache};
-use crate::wml::table_grid::CellSlot;
 
 /// The least and the most width some content needs, px. `max` is never less
 /// than `min`.
@@ -26,6 +23,18 @@ use crate::wml::table_grid::CellSlot;
 pub(crate) struct ContentWidth {
     pub(crate) min: f64,
     pub(crate) max: f64,
+}
+
+impl ContentWidth {
+    /// The width that holds this content and `other`, one above the other.
+    pub(crate) fn or_wider(self, other: Self) -> Self {
+        Self { min: self.min.max(other.min), max: self.max.max(other.max) }
+    }
+
+    /// The width with `px` more beside the content.
+    pub(crate) fn beside(self, px: f64) -> Self {
+        Self { min: self.min + px, max: self.max + px }
+    }
 }
 
 impl ParagraphCache {
@@ -107,53 +116,4 @@ fn widest_line(items: &[&Item], first_line: f64, tab_stops: &ResolvedTabStops) -
         }
     }
     widest
-}
-
-impl TableCellCache {
-    /// The cell's width, its side margins included: its widest block's. A
-    /// cell merged into the one above holds nothing, so only its margins
-    /// count.
-    // `allow`, as `expect` does not hold for a function that calls itself
-    // through a nested table.
-    #[cfg_attr(not(test), allow(dead_code, reason = "sizing an autofit table's columns from their content will call it"))]
-    pub(crate) fn content_px(&self) -> ContentWidth {
-        let margins = self.mar_left + self.mar_right;
-        self.blocks.iter()
-            .map(|block| match block {
-                CellBlock::Paragraph(para) => para.content_px(),
-                CellBlock::Table(table) => table.content_px(),
-            })
-            .fold(ContentWidth { min: margins, max: margins }, |cell, block| ContentWidth {
-                min: cell.min.max(block.min + margins),
-                max: cell.max.max(block.max + margins),
-            })
-    }
-}
-
-impl TableCache {
-    /// A nested table's width: at the least the narrowest grid that gives
-    /// every cell its own minimum, at the most the width it is laid out in.
-    ///
-    /// Its indent (§17.4.50) is not counted, nor is a column no cell covers.
-    pub(crate) fn content_px(&self) -> ContentWidth {
-        let columns = self.col_widths_px.len();
-        let mut cells: Vec<_> = self.rows.iter().flat_map(|row| &row.cells)
-            .map(|cell| (CellSlot { col: cell.col_start, span: cell.col_span }.columns(columns), cell.content_px().min))
-            .filter(|(slot, _)| !slot.is_empty())
-            .collect();
-        // Each column edge's least distance from the table's left edge: a
-        // cell's right edge is its minimum past its left one, so the edges to
-        // the left of a cell have to be settled before it.
-        cells.sort_by_key(|(slot, _)| slot.end);
-        let mut edges = vec![0.0_f64; columns + 1];
-        let mut cells = cells.into_iter().peekable();
-        for right in 1..=columns {
-            edges[right] = edges[right - 1];
-            while let Some((slot, min)) = cells.next_if(|(slot, _)| slot.end == right) {
-                edges[right] = edges[right].max(edges[slot.start] + min);
-            }
-        }
-        let min = edges[columns];
-        ContentWidth { min, max: self.col_widths_px.iter().sum::<f64>().max(min) }
-    }
 }

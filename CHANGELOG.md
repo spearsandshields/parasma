@@ -44,8 +44,8 @@ are held stable regardless.
 - Documents: a table saved without column widths, or with fewer columns than
   its rows use, draws every cell. Only the first column was drawn: each cell
   after it had no width. Such a table now gets a column per cell, as wide as
-  the cell asks or else an equal share of the width, and its preferred width
-  is honoured; it was drawn across the whole text width.
+  the cell asks or else as its text needs, and its preferred width is
+  honoured; it was drawn across the whole text width.
 - Documents: a text box drawn in a shape keeps that shape: rounded corners,
   an oval, a triangle, an arrow or a freehand outline, with its gradient or
   pattern fill and its dashed outline. A rounded box drew square, a box in
@@ -62,6 +62,16 @@ are held stable regardless.
 - Documents: a text box, shape or equation set in a line of text, too wide
   for what is left of that line, starts the next line, as a picture does. It
   was left off the page, with everything in it.
+- Documents: a table that fits its contents, as Word's tables do unless set
+  to fixed widths, sizes its columns as Word does: from the widths its cells
+  ask for and what is in them, not from the column widths saved with the
+  file, which go out of date when another program edits it. A column grows to
+  hold its longest word, and one whose cells ask for no width is as wide as
+  its text. Where the columns ask for more than the page has, each gives up
+  the same part of what it has beyond its longest word. Percentages are
+  shared out first, from left to right. A table inside another table's cell
+  can widen that cell. In a document Word opens in Compatibility Mode, the
+  setting "Allow tables to extend into margins" is honoured.
 - Documents: tables are as wide as Word makes them. In a document Word opens
   in Compatibility Mode, a table is laid out in the text width plus its two
   side cell margins: a table set to 100% is that wide, and columns that add

@@ -217,7 +217,6 @@ impl ParagraphCache {
     /// that width would have given. Nothing else depends on the width, so
     /// nothing is shaped or resolved again, and no list counter, paragraph id
     /// or comment range moves on.
-    #[cfg_attr(not(test), expect(dead_code, reason = "sizing an autofit table's columns from their content will call it"))]
     pub(crate) fn repack(&mut self, content_width: f64, font_cache: &FontCache) {
         self.tab_stops.edges = TabEdges::of(&self.layout, content_width);
         let items: Vec<Item> = match &self.logical_items {

@@ -13910,11 +13910,20 @@ fn grid_geometry_in(mode: Option<u32>, tbl_pr: &str, grid: &str, rows: &[String]
 
 /// `docx` with settings naming `compatibilityMode` `mode`, when there is one.
 fn in_compat_mode(mode: Option<u32>, docx: Vec<u8>) -> Vec<u8> {
-    let Some(mode) = mode else { return docx };
-    let settings = format!(
-        r#"<w:settings {W_NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{mode}"/></w:compat></w:settings>"#
-    );
-    unzip_add(docx, "word/settings.xml", settings)
+    match mode {
+        Some(mode) => in_compat(&compat_mode(mode), docx),
+        None => docx,
+    }
+}
+
+/// The compatibility setting that names `compatibilityMode` `mode`.
+fn compat_mode(mode: u32) -> String {
+    format!(r#"<w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{mode}"/>"#)
+}
+
+/// `docx` with `compat` in its settings' `w:compat`.
+fn in_compat(compat: &str, docx: Vec<u8>) -> Vec<u8> {
+    unzip_add(docx, "word/settings.xml", format!(r#"<w:settings {W_NS}><w:compat>{compat}</w:compat></w:settings>"#))
 }
 
 fn assert_cells(got: &[(f64, f64)], want: &[(f64, f64)], what: &str) {
@@ -13924,15 +13933,14 @@ fn assert_cells(got: &[(f64, f64)], want: &[(f64, f64)], what: &str) {
 }
 
 /// §17.4.48: an empty grid is built from the rows, one column per cell,
-/// here sharing the available width (638.4 px) evenly. Every cell after a
-/// row's first used to get no width and sat at the table's right edge.
+/// each as wide as the text in it.
 #[test]
-fn an_empty_grid_gives_each_cell_an_equal_column() {
+fn an_empty_grid_gives_each_cell_a_column() {
     let row = format!("{}{}{}", gcell("", "r0c0"), gcell("", "r0c1"), gcell("", "r0c2"));
     let got = grid_geometry("", "", &[row.clone(), row]);
-    let third = 638.4 / 3.0;
+    let col = content_width("", &r("", "r0c0")).1 + 14.4;
     for cells in &got {
-        assert_cells(cells, &[(0.0, third), (third, third), (2.0 * third, third)], "three equal columns");
+        assert_cells(cells, &three_columns(0.0, col), "three columns as wide as their cells");
     }
 }
 
@@ -14004,19 +14012,19 @@ fn wbefore_and_wafter_size_the_columns_a_row_skips() {
     assert_cells(&got[1], &[(0.0, before), (before, cell), (before + cell, cell), (before + 2.0 * cell, after)], "the full row");
 }
 
-/// Columns nothing sizes share evenly what the sized columns leave of the
-/// available width (638.4 px). When nothing is left, each takes an even
-/// share of the whole, and the table is then scaled back into it.
+/// The columns of a fixed table (§17.4.52) that neither its grid nor a tcW
+/// sizes share evenly what the sized columns leave of the available width
+/// (638.4 px). When nothing is left, each takes an even share of the whole.
+/// Declared: not measured in Word.
 #[test]
-fn columns_nothing_sizes_share_the_rest_evenly() {
+fn fixed_columns_nothing_sizes_share_the_rest_evenly() {
+    let fixed = r#"<w:tblLayout w:type="fixed"/>"#;
     let three = format!("{}{}{}", gcell("", "a"), gcell("", "b"), gcell("", "c"));
-    let got = grid_geometry("", r#"<w:gridCol w:w="3000"/>"#, &[three]);
+    let got = grid_geometry(fixed, r#"<w:gridCol w:w="3000"/>"#, &[three]);
     assert_cells(&got[0], &[(0.0, 200.0), (200.0, 219.2), (419.2, 219.2)], "the rest of the available width");
     let two = format!("{}{}", gcell("", "a"), gcell("", "b"));
-    let full = grid_geometry("", r#"<w:gridCol w:w="9600"/>"#, &[two]);
-    let (first, second) = (640.0, 638.4 / 2.0);
-    let fit = 638.4 / (first + second);
-    assert_cells(&full[0], &[(0.0, first * fit), (first * fit, second * fit)], "half the width, then scaled to fit");
+    let full = grid_geometry(fixed, r#"<w:gridCol w:w="9600"/>"#, &[two]);
+    assert_cells(&full[0], &[(0.0, 640.0), (640.0, 319.2)], "half the width");
 }
 
 /// §17.4.16: an all-zero grid is unsized, so a preferred table width gives
@@ -14027,19 +14035,6 @@ fn an_all_zero_grid_with_a_table_width_has_finite_widths() {
     let row = format!("{}{}", gcell("", "a"), gcell("", "b"));
     let got = grid_geometry(r#"<w:tblW w:w="5000" w:type="pct"/>"#, grid, &[row]);
     assert_cells(&got[0], &[(0.0, 319.2), (319.2, 319.2)], "two halves of the available width");
-}
-
-/// In a table Word fits to its content (§17.4.52 autofit), a stored column
-/// width still stands where a cell's tcW disagrees. DEVIATION, declared:
-/// Word takes the tcW, in both layouts, and widens a column whose content
-/// does not fit it (measured). Until content is measured, the grid, Word's
-/// own last layout in a Word-saved file, stands in for that widening.
-#[test]
-fn known_grid_widths_are_not_overridden_by_tcw() {
-    let grid = r#"<w:gridCol w:w="2000"/><w:gridCol w:w="4000"/>"#;
-    let row = format!("{}{}", gcell_w(4000, "a"), gcell_w(2000, "b"));
-    let (a, b) = (2000.0 * PX_PER_TWIP, 4000.0 * PX_PER_TWIP);
-    assert_cells(&grid_geometry("", grid, &[row])[0], &[(0.0, a), (a, b)], "the grid's widths");
 }
 
 // ── The width a table is laid out in, and fixed tables (§17.4.63, §17.4.52) ─
@@ -14092,17 +14087,6 @@ fn legacy_grid_up_to_the_side_margins_is_kept() {
     let row = three_cells([&tcw(3192), &tcw(3192), &tcw(3192)]);
     let got = grid_geometry_in(Some(14), r#"<w:tblW w:w="0" w:type="auto"/>"#, &grid_of(3, 3192), &[row]);
     assert_cells(&got[0], &three_columns(0.0, 3192.0 * PX_PER_TWIP), "3 x 159.6 pt");
-}
-
-/// The same grid in compatibilityMode 15 is wider than the text and
-/// shrinks into it. Word gives the column holding text 156.77 pt and keeps
-/// each column at its content's minimum (measured); until content is
-/// measured, the columns shrink in proportion to 156 pt each.
-#[test]
-fn mode_15_grid_past_the_text_width_shrinks() {
-    let row = three_cells([&tcw(3192), &tcw(3192), &tcw(3192)]);
-    let got = grid_geometry_in(Some(15), r#"<w:tblW w:w="0" w:type="auto"/>"#, &grid_of(3, 3192), &[row]);
-    assert_cells(&got[0], &three_columns(0.0, 208.0), "3 x 156 pt");
 }
 
 /// §17.4.52: a fixed table keeps its widths where they run past the
@@ -14201,25 +14185,10 @@ fn a_table_nested_in_a_fixed_table_is_fixed() {
     assert_widths_pt(&nested_widths_pt(15, fixed, "", &grid_of(3, 3120), &three_cells([""; 3])), &[156.0; 3], "sized by its grid");
 }
 
-/// A nested table is laid out in the width between its cell's side margins,
-/// 457.2 pt here, and gains no side margins of its own in any
-/// compatibilityMode (measured in 14 and 15).
-#[test]
-fn a_nested_table_has_its_cells_content_width() {
-    let row = three_cells([&tcw(3600), &tcw(3600), &tcw(3600)]);
-    for mode in [14, 15] {
-        for tbl_pr in ["", r#"<w:tblW w:w="5000" w:type="pct"/>"#] {
-            let got = nested_widths_pt(mode, "", tbl_pr, &grid_of(3, 3600), &row);
-            assert_widths_pt(&got, &[152.4; 3], &format!("3 x 180 pt, tblPr {tbl_pr:?}, mode {mode}"));
-        }
-    }
-}
-
 /// §17.4.50: a table with no preferred width fits the available width less
 /// its indent, so a table of the text width indented 1 in shrinks, and one
 /// indented -0.5 in may be wider than the text. A pct tblW is a share of
-/// the available width whatever the indent. DEVIATION, declared: read from
-/// Word-saved files, not measured.
+/// the available width whatever the indent (measured).
 #[test]
 fn auto_width_table_fits_the_text_width_less_its_indent() {
     let row = |w: u32| three_cells([&tcw(w), &tcw(w), &tcw(w)]);
@@ -14231,6 +14200,415 @@ fn auto_width_table_fits_the_text_width_less_its_indent() {
     let pct = r#"<w:tblW w:w="5000" w:type="pct"/><w:tblInd w:w="1440" w:type="dxa"/>"#;
     let got = grid_geometry_in(Some(15), pct, &grid_of(3, 3120), &[row(3120)]);
     assert_cells(&got[0], &three_columns(96.0, 208.0), "100% of 468 pt");
+}
+
+// ── Tables sized by their cells' preferred widths and content (§17.4.52) ────
+//
+// Word's widths again, with its probe sentence in one cell and a short word in
+// the others: each expected width is the one Word's line counts pinned, to
+// within 0.6 pt.
+
+/// Word's probe sentence: 2203.3 pt on one line, and no word wider than
+/// "shadows".
+const PROBE_SENTENCE: &str = "The quick brown fox jumps over the lazy dog while seven bright orange birds sing softly near the stone bridge and a tall farmer walks slowly across the green field carrying a heavy basket of fresh apples pears and plums toward the small wooden house where his family waits patiently for supper as the warm evening sun sinks behind the distant purple hills and long shadows stretch over the quiet valley below while children laugh and play near the water";
+
+const AUTO: &str = r#"<w:tblW w:w="0" w:type="auto"/>"#;
+
+/// tblW 100 %.
+const FULL: &str = r#"<w:tblW w:w="5000" w:type="pct"/>"#;
+
+/// tcW `w` fiftieths of a percent.
+fn tcw_pct(w: u32) -> String {
+    format!(r#"<w:tcW w:w="{w}" w:type="pct"/>"#)
+}
+
+/// A row of cells, each its tcPr and its text.
+fn row_of(cells: &[(&str, &str)]) -> String {
+    cells.iter().map(|(pr, text)| gcell(pr, text)).collect()
+}
+
+/// The compatibility settings of a document in compatibilityMode `mode`,
+/// with Word 97's growAutofit on.
+fn growing(mode: u32) -> String {
+    format!(r#"<w:growAutofit/>{}"#, compat_mode(mode))
+}
+
+/// The column widths, pt, of a body table in a 468 pt text width, with
+/// `compat` in its document's compatibility settings.
+fn widths_pt(compat: &str, tbl_pr: &str, grid: &str, rows: &[String]) -> Vec<f64> {
+    let rows: String = rows.iter().map(|r| format!("<w:tr>{r}</w:tr>")).collect();
+    let body = format!(r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl><w:p/>"#);
+    let t = table_cache_of(in_compat(compat, numbering_docx("", "", &body)));
+    t.col_widths_px.iter().map(|w| w * 0.75).collect()
+}
+
+/// [`widths_pt`] in compatibilityMode 15, for a table of one row.
+fn row_widths_pt(tbl_pr: &str, grid: &str, cells: &[(&str, &str)]) -> Vec<f64> {
+    widths_pt(&compat_mode(15), tbl_pr, grid, &[row_of(cells)])
+}
+
+/// §17.4.71: a cell's preferred width beats the stored grid in an autofit
+/// table too, and where rows disagree the widest sizes the column, whichever
+/// row it is in: 234 + 396 pt, shrunk to 170.96 + 297.04 (measured).
+#[test]
+fn autofit_tcw_beats_the_grid() {
+    let p = PROBE_SENTENCE;
+    let got = row_widths_pt(AUTO, &grid_of(3, 3120), &[(&tcw(1440), "x"), (&tcw(6480), p), (&tcw(1440), "x")]);
+    assert_widths_pt(&got, &[72.0, 324.0, 72.0], "tcW 1440 / 6480 / 1440 on a 3 x 3120 grid");
+    let odd = row_of(&[(&tcw(1440), "x"), (&tcw(7920), p)]);
+    let even = row_of(&[(&tcw(4680), "x"), (&tcw(4680), p)]);
+    for rows in [[odd.clone(), even.clone()], [even, odd]] {
+        assert_widths_pt(&widths_pt(&compat_mode(15), AUTO, &grid_of(2, 4680), &rows), &[170.96, 297.04], "rows that disagree");
+    }
+}
+
+/// An autofit table does not read its grid: a column no tcW sizes is as wide
+/// as its content, and a tcW of type auto sizes none. The sentence takes what
+/// the short words leave, whether the grid is stored, empty or all zero
+/// (measured).
+#[test]
+fn columns_without_a_preferred_width_are_sized_by_their_content() {
+    let p = PROBE_SENTENCE;
+    let auto = r#"<w:tcW w:w="0" w:type="auto"/>"#;
+    for pr in ["", auto] {
+        let got = row_widths_pt(AUTO, &grid_of(3, 3120), &[(pr, "x"), (pr, p), (pr, "x")]);
+        assert_widths_pt(&got, &[16.3, 435.4, 16.3], "the grid alone");
+    }
+    for grid in ["", r#"<w:gridCol w:w="0"/><w:gridCol w:w="0"/>"#, &grid_of(2, 6000)] {
+        assert_widths_pt(&row_widths_pt("", grid, &[("", p), ("", "x")]), &[451.7, 16.3], "no usable grid");
+        let legacy = widths_pt(&compat_mode(14), "", grid, &[row_of(&[("", p), ("", "x")])]);
+        assert_widths_pt(&legacy, &[462.5, 16.3], "in compatibilityMode 14");
+    }
+    assert_widths_pt(&row_widths_pt(AUTO, &grid_of(1, 6000), &[("", "x")]), &[16.3], "a table narrower than its room stays so");
+}
+
+/// Preferred widths past the table's room shrink, each towards its content's
+/// minimum by the same part of what it has above it: not in proportion, which
+/// would give 3 x 156 pt in the first case. The room is the text width, plus
+/// the side margins below compatibilityMode 15, less the indent, or else the
+/// table's own preferred width (measured).
+#[test]
+fn preferred_widths_past_the_room_shrink_towards_their_minimums() {
+    let p = PROBE_SENTENCE;
+    let three = |w: u32, text: &str, rest: &str| row_of(&[(&tcw(w), text), (&tcw(w), rest), (&tcw(w), rest)]);
+    let ind = |tw: i32| format!(r#"{AUTO}<w:tblInd w:w="{tw}" w:type="dxa"/>"#);
+    for (mode, tbl_pr, w, rest, want, what) in [
+        (15, AUTO.to_string(), 6000, "x", [169.43, 149.29, 149.29], "3 x 300 pt"),
+        (15, AUTO.to_string(), 6000, "", [171.17, 148.41, 148.41], "the same beside empty cells"),
+        (14, AUTO.to_string(), 6000, "x", [172.69, 153.06, 153.06], "the same in compatibilityMode 14"),
+        (15, AUTO.to_string(), 3192, "", [156.78, 155.61, 155.61], "3 x 159.6 pt beside empty cells"),
+        (15, ind(1440), 3120, "x", [136.77, 129.61, 129.61], "3 x 156 pt indented 1 in"),
+        (15, ind(-720), 3360, "x", [168.0, 168.0, 168.0], "3 x 168 pt indented -0.5 in"),
+        (15, FULL.to_string(), 3600, "x", [160.0, 154.0, 154.0], "3 x 180 pt in a 100% table"),
+    ] {
+        let got = widths_pt(&compat_mode(mode), &tbl_pr, &grid_of(3, w), &[three(w, p, rest)]);
+        assert_widths_pt(&got, &want, what);
+    }
+    let two = |tbl_pr: &str, first: &str| {
+        let first = format!("<w:tc><w:tcPr>{}</w:tcPr>{}{}</w:tc>", tcw(2880), p_of("x"), p_of(first));
+        widths_pt(&compat_mode(15), tbl_pr, &grid_of(2, 4680), &[first + &gcell(&tcw(7200), p)])
+    };
+    let tbl_w = |w: u32| format!(r#"<w:tblW w:w="{w}" w:type="dxa"/>"#);
+    assert_widths_pt(&two(&tbl_w(9360), "x"), &[133.39, 334.61], "144 + 360 pt in a 468 pt table");
+    assert_widths_pt(&two(FULL, "x"), &[133.39, 334.61], "the same in a 100% table");
+    assert_widths_pt(&two(&tbl_w(9360), "WWWWWWWWWWWx"), &[142.48, 325.52], "with a 119.7 pt word in the first column");
+    assert_widths_pt(&two(&tbl_w(7200), "x"), &[101.58, 258.42], "in a 360 pt table, narrower than the text");
+}
+
+/// A paragraph holding `text`.
+fn p_of(text: &str) -> String {
+    p("", &r("", text))
+}
+
+/// A column is widened to its longest word and no further: text that can be
+/// broken never widens a column that has a preferred width (measured).
+#[test]
+fn a_preferred_column_widens_to_its_longest_word() {
+    let cells = |text: &str| row_widths_pt(AUTO, &grid_of(2, 1440), &[(&tcw(1440), text), (&tcw(1440), "x")]);
+    assert_widths_pt(&cells(&"W".repeat(30)), &[322.27, 72.0], "a 311.5 pt word");
+    assert_widths_pt(&cells(&["x"; 72].join(" ")), &[72.0, 72.0], "72 short words");
+}
+
+/// Words too wide for the table's room leave it its width, split by the
+/// columns' minimums. With growAutofit (Part 4 §14.8.3.22), below
+/// compatibilityMode 15, it grows to hold them, past the page's edge where it
+/// has to (measured), but not without a limit. Declared: the limit, between
+/// 841 and 1672 pt in Word, is taken to be Word's widest table, 1584 pt.
+#[test]
+fn words_wider_than_the_room_split_it_or_grow_the_table() {
+    let pair = |compat: &str, n: usize| {
+        let w = "W".repeat(n);
+        widths_pt(compat, AUTO, &grid_of(2, 1440), &[row_of(&[(&tcw(1440), &w), (&tcw(1440), &w)])])
+    };
+    assert_widths_pt(&pair(&compat_mode(15), 24), &[234.0; 2], "2 x 260 pt in 468");
+    assert_widths_pt(&pair(&compat_mode(14), 24), &[239.4; 2], "in 478.8 pt, compatibilityMode 14");
+    assert_widths_pt(&pair(&growing(15), 24), &[234.0; 2], "growAutofit does nothing in compatibilityMode 15");
+    for mode in [11, 12, 14] {
+        assert_widths_pt(&pair(&growing(mode), 24), &[259.98; 2], &format!("growAutofit in compatibilityMode {mode}"));
+    }
+    assert_widths_pt(&pair(&growing(14), 36), &[384.56; 2], "2 x 384.6 pt, past the page's edge");
+    let one = |n: usize| widths_pt(&growing(14), AUTO, &grid_of(1, 1440), &[row_of(&[(&tcw(1440), &"W".repeat(n))])]);
+    assert_widths_pt(&one(60), &[633.74], "a 623 pt word");
+    assert_widths_pt(&one(160), &[1584.0], "a 1661 pt word");
+    let over = row_of(&[(&tcw(6000), PROBE_SENTENCE), (&tcw(6000), "x"), (&tcw(6000), "x")]);
+    let got = widths_pt(&growing(14), AUTO, &grid_of(3, 6000), &[over]);
+    assert_widths_pt(&got, &[172.69, 153.06, 153.06], "growAutofit keeps no preferred width past the room");
+}
+
+/// §17.4.63: a table widened to its preferred width scales its columns'
+/// preferred widths in proportion (measured). Columns without one take all of
+/// it, in proportion to their content. Declared: that is read from tables
+/// Word saved, not measured.
+#[test]
+fn a_wider_preferred_table_width_is_shared_out() {
+    let tbl_w = r#"<w:tblW w:w="9360" w:type="dxa"/>"#;
+    let (p, one, two) = (PROBE_SENTENCE, tcw(1440), tcw(2880));
+    assert_widths_pt(&row_widths_pt(tbl_w, &grid_of(2, 1440), &[(&one, p), (&one, "x")]), &[234.0; 2], "72 + 72 pt in 468");
+    assert_widths_pt(&row_widths_pt(tbl_w, &grid_of(2, 1440), &[(&one, p), (&two, p)]), &[156.0, 312.0], "72 + 144 pt in 468");
+    let got = row_widths_pt(tbl_w, "", &[(&two, "a"), ("", "x"), ("", "long shadows")]);
+    assert_px(got[0], 144.0, "the column with a tcW keeps it");
+    assert_px(got.iter().sum(), 468.0, "the table is as wide as its tblW");
+    let natural = |text: &str| content_width("", &r("", text)).1 * 0.75 + 10.8;
+    assert_px(got[2] / got[1], natural("long shadows") / natural("x"), "the others share the rest by their content");
+}
+
+/// Percentages are served before any other preferred width: in column order,
+/// each its share of the table's width (its tblW, else the room) or what is
+/// left of it. A column below its minimum is raised to it, and the other
+/// percentages give that up in equal parts. The columns without a percentage
+/// then fit what is left, as any columns fit their room (measured).
+#[test]
+fn percentages_are_served_first_in_column_order() {
+    let p = PROBE_SENTENCE;
+    let (p30, p60, p80) = (tcw_pct(1500), tcw_pct(3000), tcw_pct(4000));
+    for (tbl_pr, cells, want, what) in [
+        (FULL, &[(&*p30, "x"), (&*p80, p)][..], &[140.4, 327.6][..], "30 / 80%"),
+        (FULL, &[(&*p80, p), (&*p30, "x")], &[374.4, 93.6], "80 / 30%"),
+        (AUTO, &[(&*p30, "x"), (&*p80, p)], &[140.4, 327.6], "30 / 80% without a tblW"),
+        (FULL, &[(&*p60, "x"), (&*p60, p), (&*p30, "x")], &[272.65, 179.05, 16.3], "60 / 60 / 30%"),
+        (FULL, &[(&*p60, "x"), (&*p60, "x"), (&*p30, p)], &[253.7, 160.09, 54.21], "the sentence in the last column"),
+        (AUTO, &[(&*p30, "x"), (&*tcw_pct(2000), p)], &[200.57, 267.43], "30 / 40% fill the room"),
+        (FULL, &[(&*tcw(2808), "x"), (&*p80, p)], &[93.6, 374.4], "a length before 80%"),
+        (FULL, &[(&*p30, "x"), (&*tcw(7488), p)], &[140.4, 327.6], "30% before a length"),
+        (FULL, &[(&*p30, "x"), (&*tcw(4680), p), (&*tcw(4680), "x")], &[140.4, 170.5, 157.1], "30% before two lengths"),
+    ] {
+        assert_widths_pt(&row_widths_pt(tbl_pr, &grid_of(cells.len(), 3120), cells), want, what);
+    }
+    // The third column's word needs 41.8 pt over its 20%. From left to right,
+    // the first gives a third of it, the second the 10.1 pt it can, and the
+    // last the rest. Declared: the order is read from a Word-saved file.
+    let (p20, w7, w12) = (tcw_pct(1000), "W".repeat(7), "W".repeat(12));
+    let got = row_widths_pt(FULL, "", &[(&p30, "x"), (&p20, &w7), (&p20, &w12), (&p30, "x")]);
+    assert_widths_pt(&got, &[126.47, 83.48, 135.39, 122.67], "a column that can give little");
+}
+
+/// A preferred width over several columns that have none of their own sizes
+/// none of them: the columns stay as wide as their content (measured).
+#[test]
+fn a_spanning_tcw_sizes_no_two_columns() {
+    let body = row_of(&[("", "x"), ("", PROBE_SENTENCE), ("", "x")]);
+    for pr in [tcw(9360), tcw(7200), String::new()] {
+        let span = gcell(&format!(r#"{pr}<w:gridSpan w:val="3"/>"#), "x");
+        let got = widths_pt(&compat_mode(15), AUTO, &grid_of(3, 3120), &[span, body.clone()]);
+        assert_widths_pt(&got, &[16.3, 435.4, 16.3], &format!("a spanning cell with {pr:?}"));
+    }
+}
+
+/// A cell spanning columns widens them, in proportion to what they have, when
+/// they cannot hold its longest word. Declared: not measured in Word.
+#[test]
+fn a_spanning_cell_widens_its_columns() {
+    let span = gcell(&format!(r#"{}<w:gridSpan w:val="2"/>"#, tcw(2880)), &"W".repeat(30));
+    let cells = row_of(&[(&tcw(720), "x"), (&tcw(2160), "x"), (&tcw(1440), "x")]);
+    let got = widths_pt(&compat_mode(15), AUTO, &grid_of(3, 1440), &[span + &gcell(&tcw(1440), "x"), cells]);
+    assert_px(got[0] + got[1], 322.27, "the spanned columns hold the word");
+    assert_px(got[2], 72.0, "the third column keeps its tcW");
+    let above = |j: usize, w: f64| (got[j] - 16.3) / w;
+    assert!((above(0, 36.0) - above(1, 108.0)).abs() < 0.01, "what they gain is in proportion to 36 and 108 pt: {got:?}");
+}
+
+/// §17.4.29 noWrap: a cell that does not wrap makes its column as wide as its
+/// text, unless it has a preferred length. Declared: §17.4.29 then keeps the
+/// length until the other columns are at their minimums, which is not done.
+#[test]
+fn a_nowrap_cell_needs_its_whole_line() {
+    let text = "long shadows stretch over";
+    let line = content_width("", &r("", text)).1 * 0.75 + 10.8;
+    let pct = format!("{}<w:noWrap/>", tcw_pct(500));
+    let got = row_widths_pt(FULL, "", &[(&pct, text), ("", PROBE_SENTENCE)]);
+    assert_widths_pt(&got, &[line, 468.0 - line], "10% and noWrap");
+    let length = |no_wrap: &str| row_widths_pt(FULL, "", &[(&format!("{}{no_wrap}", tcw(1440)), text), ("", PROBE_SENTENCE)]);
+    assert_eq!(length("<w:noWrap/>"), length(""), "1 in, with noWrap and without");
+}
+
+/// A nested autofit table is sized in its cell's content width, 457.2 pt
+/// here, by the same rules and in every compatibilityMode (measured).
+#[test]
+fn a_nested_table_is_sized_in_its_cell() {
+    let row = row_of(&[(&tcw(3600), PROBE_SENTENCE), (&tcw(3600), "x"), (&tcw(3600), "x")]);
+    for mode in [14, 15] {
+        for tbl_pr in [AUTO, FULL] {
+            let got = nested_widths_pt(mode, "", tbl_pr, &grid_of(3, 3600), &row);
+            assert_widths_pt(&got, &[157.0, 150.1, 150.1], &format!("3 x 180 pt, tblPr {tbl_pr}, mode {mode}"));
+        }
+    }
+    let free = row_of(&[("", PROBE_SENTENCE), ("", "x"), ("", "x")]);
+    assert_widths_pt(&nested_widths_pt(15, "", AUTO, &grid_of(3, 3120), &free), &[424.6, 16.3, 16.3], "sized by its content");
+}
+
+/// A table in a header or a text box is sized by the same rules in the width
+/// it has there: the page's text width, or the box's between its insets.
+#[test]
+fn a_table_in_a_header_or_a_text_box_is_sized_in_its_own_room() {
+    let wide = tcw(6000);
+    let table = format!(r#"<w:tbl><w:tblPr>{AUTO}</w:tblPr><w:tblGrid/><w:tr>{}</w:tr></w:tbl><w:p/>"#, three_cells([&wide, &wide, &wide]));
+    let boxed = text_box_body(true, (200, 50), (0, 0), "", "").replace("<w:p><w:r><w:t>Boxed.</w:t></w:r></w:p>", &table);
+    let docx = unzip_replace(picture_docx(&boxed), "word/document.xml", "<w:pgSz", r#"<w:headerReference w:type="default" r:id="rId41"/><w:pgSz"#);
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>",
+        r#"<Relationship Id="rId41" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#);
+    let v = layout(in_compat_mode(Some(15), unzip_add(docx, "word/header1.xml", format!("<w:hdr {W_NS}>{table}</w:hdr>"))));
+    let pages = v.pages.borrow();
+    let in_box = &pages[0].positioned_text_boxes[0].rows[0];
+    for (row, room, what) in [(&pages[0].header_rows[0], 624.0, "the header"), (in_box, 200.0 - 2.0 * 9.6, "the box")] {
+        for cell in &row.cells {
+            assert_px(cell.width_px, room / 3.0, what);
+        }
+    }
+}
+
+/// A nested table makes its cell as wide as it needs: at the least its
+/// columns' longest words, whatever the cell's preferred width, and in a cell
+/// without one its own preferred width. It is then sized in the cell that
+/// gives it. Declared: not measured in Word; the second case is how the files
+/// Word saved have it.
+#[test]
+fn a_nested_table_widens_its_cell() {
+    let outer = |tc_pr: &str, tbl_pr: &str, text: &str| {
+        let nested = format!(r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr></w:tbl><w:p/>"#, grid_of(1, 1440), gcell(&tcw(1440), text));
+        let body = format!(r#"<w:tbl><w:tblPr>{AUTO}</w:tblPr><w:tblGrid/><w:tr><w:tc><w:tcPr>{tc_pr}</w:tcPr>{nested}</w:tc>{}</w:tr></w:tbl><w:p/>"#, gcell(&tcw(1440), "x"));
+        let t = table_cache_in(Some(15), &body);
+        let super::CellBlock::Table(nested) = &t.rows[0].cells[0].blocks[0] else { panic!("a nested table") };
+        (t.col_widths_px[0] * 0.75, nested.col_widths_px[0] * 0.75)
+    };
+    let (cell, nested) = outer(&tcw(1440), AUTO, &"W".repeat(30));
+    assert_px(nested, 322.27, "the nested column holds its word");
+    assert_px(cell, 333.07, "the cell holds the nested table and its own margins");
+    let (cell, nested) = outer("", r#"<w:tblW w:w="4000" w:type="dxa"/>"#, "x");
+    assert_px(nested, 200.0, "the nested table's preferred width");
+    assert_px(cell, 210.8, "a cell without one is as wide as it asks");
+}
+
+/// Tables nested 32 deep, each with a 120 pt tcW, widen every cell around them
+/// for the innermost word and fill it. Each table is settled once; doing it
+/// again at every level would take 2^32 times as long.
+#[test]
+fn deeply_nested_tables_are_each_sized_once() {
+    let depth = 32;
+    let body = (0..depth).fold(p_of("shadows"), |inner, _| format!(
+        r#"<w:tbl><w:tblPr>{AUTO}</w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr><w:tc><w:tcPr>{}</w:tcPr>{inner}</w:tc></w:tr></w:tbl>{}"#,
+        grid_of(1, 2400), tcw(2400), p_of("x"),
+    ));
+    let mut t = &table_cache_in(Some(15), &body);
+    for level in (1..=depth).rev() {
+        let want = SHADOWS * 0.75 + 10.8 * level as f64;
+        assert_px(t.col_widths_px[0] * 0.75, want, &format!("{level} tables from the innermost word"));
+        if let Some(super::CellBlock::Table(nested)) = t.rows[0].cells[0].blocks.first() {
+            t = nested;
+        }
+    }
+}
+
+/// A two-page table whose cells hold everything that depends on their width:
+/// numbered, centred and justified text, tabs, floats, a nested table, rows
+/// of an exact height and hidden end-of-cell marks, inside a comment's range.
+/// Its columns are autofit and narrower than their words, or, with `widths`
+/// (its own and its nested table's, pt), fixed at those.
+fn busy_table_docx(widths: Option<(&[f64], &[f64])>) -> Vec<u8> {
+    let layout = if widths.is_some() { r#"<w:tblLayout w:type="fixed"/>"# } else { "" };
+    let tc_w = |nested: bool, col: usize, narrow: u32| match widths {
+        Some((outer, inner)) => format!(r#"<w:tcW w:w="{}pt" w:type="dxa"/>"#, if nested { inner[col] } else { outer[col] }),
+        None => tcw(narrow),
+    };
+    let cell = |col: usize, pr: &str, blocks: &str| format!("<w:tc><w:tcPr>{}{pr}</w:tcPr>{blocks}</w:tc>", tc_w(false, col, 1200 + 900 * col as u32));
+    let list = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
+    let nested = format!(
+        r#"<w:tbl><w:tblPr>{layout}</w:tblPr><w:tblGrid/><w:tr><w:tc><w:tcPr>{}</w:tcPr>{}</w:tc><w:tc><w:tcPr>{}</w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+        tc_w(true, 0, 400), p(list, &r("", "nested item")), tc_w(true, 1, 600), p_of("incomprehensibilities of it"),
+    );
+    let rows: String = (0..8).map(|i| {
+        let float = if i % 2 == 0 { picture_body(true, "") } else { text_box_body(true, (60, 30), (0, 0), "", "").replace(&"Text beside the box ".repeat(40), "") };
+        format!(
+            r#"<w:tr>{}{}{}</w:tr><w:tr><w:trPr><w:trHeight w:val="500" w:hRule="exact"/></w:trPr>{}{}{}</w:tr><w:tr>{}{}{}</w:tr>"#,
+            cell(0, "", &p(list, &r("", &filler(i, 1)))),
+            cell(1, "", &(nested.clone() + &p(r#"<w:jc w:val="both"/>"#, &r("", &filler(i + 1, 2))))),
+            cell(2, "", &float),
+            cell(0, "", &p(r#"<w:jc w:val="center"/>"#, &r("", "straightforwardly"))),
+            cell(1, "", &p(r#"<w:tabs><w:tab w:val="right" w:pos="2000"/></w:tabs>"#, "<w:r><w:t>left</w:t><w:tab/><w:t>right</w:t></w:r>")),
+            cell(2, "", &p_of("exact")),
+            cell(0, "<w:hideMark/>", "<w:p/>"), cell(1, "<w:hideMark/>", "<w:p/>"), cell(2, "<w:hideMark/>", "<w:p/>"),
+        )
+    }).collect();
+    let body = format!(
+        r#"<w:p><w:commentRangeStart w:id="1"/>{}</w:p><w:tbl><w:tblPr>{AUTO}{layout}</w:tblPr><w:tblGrid/>{rows}</w:tbl><w:p><w:pPr>{list}</w:pPr>{}<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r></w:p>"#,
+        r("", "before"), r("", "the list goes on"),
+    );
+    let docx = unzip_replace(picture_docx(&body), "word/numbering.xml", "</w:numbering>", &format!("{REPACK_LISTS}</w:numbering>"));
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>",
+        r#"<Relationship Id="rId41" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#);
+    let comments = format!(r#"<w:comments {W_NS}>{}</w:comments>"#, comment(1, &p_of("note")));
+    in_compat_mode(Some(15), unzip_add(docx, "word/comments.xml", comments))
+}
+
+/// What `v` lays out, page by page, its numbers rounded to a millionth of a
+/// pixel.
+fn rounded_dump(v: &Viewer) -> String {
+    let pages: String = v.push_records.borrow().iter().map(|r| restart_dump(&r.page, &r.open_comment_ids, r.section_page_idx)).collect();
+    let mut out = String::new();
+    let mut rest = pages.as_str();
+    while let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
+        let len = rest[at..].find(|c: char| !matches!(c, '0'..='9' | '.' | 'e' | '-')).unwrap_or(rest.len() - at);
+        out.push_str(&rest[..at]);
+        match rest[at..at + len].parse::<f64>() {
+            Ok(n) => out.push_str(&format!("{n:.6}")),
+            Err(_) => out.push_str(&rest[at..at + len]),
+        }
+        rest = &rest[at + len..];
+    }
+    out + rest
+}
+
+/// An autofit table draws what a fixed table of the widths it comes to draws,
+/// to the last line break, list number, comment mark, float and row height:
+/// nothing is left of the widths its cells were first laid out at, and
+/// nothing that runs on through the document has run twice.
+#[test]
+fn an_autofit_table_draws_what_a_fixed_table_of_its_widths_draws() {
+    let autofit = layout(busy_table_docx(None));
+    let table = body_caches(&autofit, 624.0).into_iter().find_map(|b| match b {
+        super::BlockCache::Table(t) => Some(t),
+        super::BlockCache::Paragraph(_) => None,
+    }).expect("a table");
+    let super::CellBlock::Table(nested) = &table.rows[0].cells[1].blocks[0] else { panic!("a nested table") };
+    let pt = |widths: &[f64]| widths.iter().map(|w| w * 0.75).collect::<Vec<_>>();
+    let (outer, inner) = (pt(&table.col_widths_px), pt(&nested.col_widths_px));
+    assert!(outer[0] > 60.5 && outer[1] > 105.5, "the columns are widened by their words: {outer:?}");
+    let fixed = layout(busy_table_docx(Some((&outer, &inner))));
+    assert!(autofit.page_count() > 1, "the table spans pages");
+    let (got, want) = (rounded_dump(&autofit), rounded_dump(&fixed));
+    if got != want {
+        let (at, got, want) = first_diff_line(&got, &want);
+        panic!("dump line {at}\n  autofit {got}\n  fixed   {want}");
+    }
+    let texts = |v: &Viewer| v.para_meta.borrow().iter().map(|m| (m.para_id, m.logical_text.clone())).collect::<Vec<_>>();
+    assert_eq!(texts(&autofit), texts(&fixed), "the paragraphs captured for selection");
+}
+
+/// Pages that start inside an autofit table are laid out again the same.
+#[test]
+fn restart_inside_an_autofit_table() {
+    let (log, skipped) = assert_restartable("restart_autofit_table", busy_table_docx(None));
+    assert_eq!(skipped, 0);
+    assert!(log.len() > 1, "a page starts inside the table");
 }
 
 // ── Breaking a laid-out paragraph's lines again at another width ────────────
@@ -14605,52 +14983,59 @@ fn table_cache(body: &str) -> super::wml::table::TableCache {
 /// [`table_cache`] in a document whose settings name `compatibilityMode`
 /// `mode`, when there is one.
 fn table_cache_in(mode: Option<u32>, body: &str) -> super::wml::table::TableCache {
-    let v = layout(in_compat_mode(mode, numbering_docx("", "", body)));
-    body_caches(&v, 624.0).into_iter().find_map(|b| match b {
+    table_cache_of(in_compat_mode(mode, numbering_docx("", "", body)))
+}
+
+/// The first table in the body of `docx`, laid out in a 468 pt text width.
+fn table_cache_of(docx: Vec<u8>) -> super::wml::table::TableCache {
+    body_caches(&layout(docx), 624.0).into_iter().find_map(|b| match b {
         super::BlockCache::Table(t) => Some(t),
         super::BlockCache::Paragraph(_) => None,
     }).expect("a table")
 }
 
 /// A cell needs its widest block and its side margins (§17.4.42, 108
-/// twentieths of a point each by default, 14.4 px together).
+/// twentieths of a point each by default, 14.4 px together): its whole lines
+/// where there is room, and its widest words in a table only that wide.
 #[test]
 fn a_cell_needs_its_widest_block_and_its_margins() {
     let cell = |tc_pr: &str, blocks: &str| format!(r#"<w:tc><w:tcPr>{tc_pr}</w:tcPr>{blocks}</w:tc>"#);
     let words = p("", &r("", "x")) + &p("", &r("", "long shadows"));
     let margins = r#"<w:tcMar><w:left w:w="300" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tcMar>"#;
-    let t = table_cache(&format!(r#"<w:tbl><w:tblPr/><w:tblGrid/><w:tr>{}{}{}</w:tr></w:tbl><w:p/>"#,
-        cell("", &words), cell(margins, &words), cell("", "<w:p/>")));
-    let got: Vec<(f64, f64)> = t.rows[0].cells.iter().map(|c| c.content_px()).map(|w| (w.min, w.max)).collect();
+    let widths = |tbl_pr: &str| table_cache(&format!(r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid/><w:tr>{}{}{}</w:tr></w:tbl><w:p/>"#,
+        cell("", &words), cell(margins, &words), cell("", "<w:p/>"))).col_widths_px;
     let line = content_width("", &r("", "long shadows")).1;
-    for ((got, want), what) in got.iter().zip([(14.4 + SHADOWS, 14.4 + line), (20.0 + SHADOWS, 20.0 + line), (14.4, 14.4)])
-        .zip(["default margins", "its own margins", "an empty cell"])
-    {
-        assert_px(got.0, want.0, &format!("{what}: the minimum"));
-        assert_px(got.1, want.1, &format!("{what}: the maximum"));
+    let least: f64 = 2.0 * SHADOWS + 14.4 + 20.0 + 14.4;
+    let squeezed = format!(r#"<w:tblW w:w="{}pt" w:type="dxa"/>"#, least * 0.75);
+    for (tbl_pr, text) in [("", line), (&*squeezed, SHADOWS)] {
+        let got = widths(tbl_pr);
+        for ((got, want), what) in got.iter().zip([14.4 + text, 20.0 + text, 14.4]).zip(["default margins", "its own margins", "an empty cell"]) {
+            assert_px(*got, want, what);
+        }
     }
 }
 
 /// A nested table needs the room its columns need together, each its widest
-/// cell, and more when a cell spanning them needs it (§17.4.17); it would
-/// take the width it has.
+/// cell, and more when a cell spanning them needs it (§17.4.17). It would
+/// take its preferred width (§17.4.63).
 #[test]
 fn nested_table_minimum_is_its_columns() {
     let row = |cells: &[String]| format!("<w:tr>{}</w:tr>", cells.concat());
     let span = |n: u32, text: &str| gcell(&format!(r#"<w:gridSpan w:val="{n}"/>"#), text);
+    // The cell's column is as narrow as the nested table lets it be with a
+    // tcW next to nothing, and as wide as it would take without one.
     let nested = |rows: &str| {
-        let t = table_cache(&format!(
-            r#"<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr><w:tc><w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid>{}</w:tblGrid>{rows}</w:tbl>{}</w:tc></w:tr></w:tbl><w:p/>"#,
+        let cell_px = |tc_pr: &str| table_cache(&format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr><w:tc><w:tcPr>{tc_pr}</w:tcPr><w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid>{}</w:tblGrid>{rows}</w:tbl>{}</w:tc></w:tr></w:tbl><w:p/>"#,
             grid_of(1, 9360), grid_of(3, 2000), p("", &r("", "x")),
-        ));
-        let cell = t.rows[0].cells[0].content_px();
-        (cell.min - 14.4, cell.max - 14.4)
+        )).col_widths_px[0] - 14.4;
+        (cell_px(&tcw(1)), cell_px(""))
     };
     let words = [row(&[gcell("", "x"), gcell("", "long shadows"), gcell("", "x")]), row(&[gcell("", "x x"), gcell("", "x"), gcell("", "")])].concat();
     let columns = 3.0 * 14.4 + 7.333 + SHADOWS + 7.333;
     let (min, max) = nested(&words);
     assert_px(min, columns, "the columns' widest words and margins");
-    assert_px(max, 400.0, "the width it is laid out in");
+    assert_px(max, 400.0, "its preferred width");
     let w30 = "W".repeat(30);
     assert_px(nested(&(words.clone() + &row(&[span(2, &w30), gcell("", "x")]))).0, 415.293 + 14.4 + 7.333 + 14.4, "a wide word over two columns");
     assert_px(nested(&(words.clone() + &row(&[span(3, "shadows")]))).0, columns, "a word the columns hold");
