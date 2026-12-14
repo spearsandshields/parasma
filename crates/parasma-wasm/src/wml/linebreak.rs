@@ -1585,8 +1585,8 @@ fn text_line(style: &RunStyle, font_cache: &FontCache) -> (f64, f64) {
 /// the descent of the words beside it hangs below. Blanks hang nothing there,
 /// so a drawing with no word beside it makes the line as tall as its room. But
 /// a line is as tall as its text at the least, with no word in it too and
-/// however low its drawings are (in compatibility mode 15, single-spaced). The
-/// extra is the part `ParagraphLayout::line_height` does not scale.
+/// however low its drawings are (single-spaced, in compatibility modes 12, 14
+/// and 15). The extra is the part `ParagraphLayout::line_height` does not scale.
 ///
 /// Declared, not measured:
 /// - In a line with no text at all, that text is the drawing's own run's.
