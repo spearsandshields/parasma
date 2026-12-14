@@ -95,6 +95,15 @@ pub(crate) struct TabEdges {
     pub(crate) margin_end: f64,
 }
 
+impl TabEdges {
+    /// The edges of a paragraph laid out in `content_width`.
+    fn of(layout: &ParagraphLayout, content_width: f64) -> Self {
+        let (leading, trailing) = layout.side_indents();
+        let indent_end = layout.text_width(content_width);
+        Self { margin_start: -leading, indent_end, margin_end: indent_end + trailing }
+    }
+}
+
 /// An absolute position tab (§17.3.3.23 `w:ptab`): it advances to the start,
 /// centre or end of the text margins or the paragraph's indents, whatever
 /// tab stops the paragraph has.
@@ -322,7 +331,7 @@ pub(crate) fn layout_paragraph(
     // otherwise double-count the indent. Un-indented paragraphs (LEADING == 0, incl.
     // every hdr/ftr default-tab and body tab in the oracle snapshots) are untouched:
     // the two frames coincide, so the render is byte-identical.
-    let leading_indent = if layout.base_rtl { layout.indent_right_px } else { layout.indent_left_px };
+    let (leading_indent, _) = layout.side_indents();
     // A hanging first line starts left of the leading edge, so stops between
     // its start and the edge are live on it.
     let first_line_start = layout.indent_first_line_px.min(0.0);
@@ -344,13 +353,7 @@ pub(crate) fn layout_paragraph(
     // §17.15.1.25: automatic stops are multiples of the default interval
     // measured from the margin, not from this paragraph's indent.
     tab_stops.default_origin = leading_indent;
-    let trailing_indent = if layout.base_rtl { layout.indent_left_px } else { layout.indent_right_px };
-    let indent_end = content_width - layout.indent_left_px - layout.indent_right_px;
-    tab_stops.edges = TabEdges {
-        margin_start: -leading_indent,
-        indent_end,
-        margin_end: indent_end + trailing_indent,
-    };
+    tab_stops.edges = TabEdges::of(&layout, content_width);
 
     if let Some(m) = marker {
         // NOTE: unlike RunStyle::default() (empty font-slot families), this
@@ -481,7 +484,6 @@ pub(crate) fn layout_paragraph(
         });
     }
 
-    let available = content_width - layout.indent_left_px - layout.indent_right_px;
     // `pack_lines` reorders each finished line into UAX#9 VISUAL order, so
     // its output is no longer a faithful logical stream. Every re-pack site (the
     // float-aware packer, the unequal-columns reflow, float-aware table cells)
@@ -493,7 +495,7 @@ pub(crate) fn layout_paragraph(
     // actually touch, so the Latin/CJK majority pays one scan and no clone.
     let logical_items = crate::wml::bidi::may_reorder(&items, layout.base_rtl)
         .then(|| items.clone());
-    let mut lines = pack_lines(items, available, layout.indent_first_line_px, font_cache, &tab_stops, layout.base_rtl);
+    let mut lines = layout.pack(items, content_width, &tab_stops, font_cache);
     if lines.is_empty() {
         // Empty paragraph: its height is the paragraph mark's natural line
         // height (§17.3.1.29 — the mark is a formattable character), not the em
@@ -729,12 +731,30 @@ impl IndentLayers {
     }
 }
 
-/// The space between two consecutive paragraphs (§17.3.1.33): the larger of
-/// the first's after-spacing and the second's before-spacing. Each side is
-/// dropped when its own paragraph has contextual spacing and the two share a
-/// style (§17.3.1.9). `prev` is the earlier paragraph's style, its
-/// contextual-spacing flag and its after-spacing.
 impl ParagraphLayout {
+    /// The indents at the paragraph's leading and trailing edges (§17.3.1.12):
+    /// left and right, or right and left in a right-to-left paragraph
+    /// (§17.3.1.6).
+    fn side_indents(&self) -> (f64, f64) {
+        if self.base_rtl {
+            (self.indent_right_px, self.indent_left_px)
+        } else {
+            (self.indent_left_px, self.indent_right_px)
+        }
+    }
+
+    /// The width between the indents of a paragraph laid out in
+    /// `content_width`, before its first-line offset.
+    fn text_width(&self, content_width: f64) -> f64 {
+        content_width - self.indent_left_px - self.indent_right_px
+    }
+
+    /// Break `items`, in logical order, into the paragraph's lines in
+    /// `content_width`.
+    fn pack(&self, items: Vec<Item>, content_width: f64, tab_stops: &ResolvedTabStops, font_cache: &FontCache) -> Vec<LayoutLine> {
+        pack_lines(items, self.text_width(content_width), self.indent_first_line_px, font_cache, tab_stops, self.base_rtl)
+    }
+
     /// The height a top border takes above the paragraph's first line: its
     /// distance from the text and its width (§17.3.1.42).
     pub(crate) fn border_reserve_top(&self) -> f64 {
@@ -807,6 +827,11 @@ pub(crate) struct ParagraphGap {
     pub above_edge: f64,
 }
 
+/// The space between two consecutive paragraphs (§17.3.1.33): the larger of
+/// the first's after-spacing and the second's before-spacing. Each side is
+/// dropped when its own paragraph has contextual spacing and the two share a
+/// style (§17.3.1.9). `prev` is the earlier paragraph's style, its
+/// contextual-spacing flag and its after-spacing.
 pub(crate) fn paragraph_gap_parts(prev: Option<(Option<&str>, bool, f64)>, cur: &ParagraphLayout) -> ParagraphGap {
     let Some((prev_style, prev_contextual, prev_after)) = prev else {
         return ParagraphGap { total: cur.space_before_px, above_edge: 0.0 };

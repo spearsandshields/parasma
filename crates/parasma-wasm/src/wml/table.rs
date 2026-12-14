@@ -296,6 +296,26 @@ fn leading_header_rows(rows: &[&ooxml_wml::types::CTRow]) -> usize {
         .count()
 }
 
+/// A row's height, px: its tallest cell's content and vertical margins,
+/// under the row's own height rule (§17.4.80 trHeight, §17.18.37). `no_height`
+/// marks the cells whose content does not count (§17.4.21 hideMark), only
+/// their margins.
+fn row_height_px(row: &ooxml_wml::types::CTRow, cells: &[TableCellCache], no_height: &[bool]) -> f64 {
+    let content = cells.iter().zip(no_height)
+        .map(|(c, empty)| if *empty { c.mar_top + c.mar_bottom } else { c.content_height(c.mar_top + c.mar_bottom) })
+        .fold(0.0_f64, f64::max);
+    let Some(height) = row.row_properties.as_ref().and_then(|p| p.tr_height.as_ref()) else { return content };
+    let specified = height.value.as_deref()
+        .and_then(|v| v.parse::<i64>().ok())
+        .map(twips_to_px)
+        .unwrap_or(0.0);
+    match height.h_rule {
+        Some(ooxml_wml::types::STHeightRule::Exact) => specified,
+        Some(ooxml_wml::types::STHeightRule::AtLeast) | None => content.max(specified),
+        Some(ooxml_wml::types::STHeightRule::Auto) => content,
+    }
+}
+
 impl TableCellCache {
     pub(crate) fn content_height(&self, v_margin_total: f64) -> f64 {
         // A cell whose float WRAPS carries a pre-computed, float-aware height
@@ -1111,27 +1131,7 @@ pub(crate) fn layout_table(
             });
         }
 
-        let content_height = cells.iter().zip(&no_height)
-            .map(|(c, empty)| if *empty { c.mar_top + c.mar_bottom } else { c.content_height(c.mar_top + c.mar_bottom) })
-            .fold(0.0_f64, f64::max);
-
-        let row_height = if let Some(ref trpr) = row.row_properties {
-            if let Some(ref trh) = trpr.tr_height {
-                let specified_px = trh.value.as_deref()
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .map(twips_to_px)
-                    .unwrap_or(0.0);
-                match trh.h_rule {
-                    Some(ooxml_wml::types::STHeightRule::Exact) => specified_px,
-                    Some(ooxml_wml::types::STHeightRule::AtLeast) | None => content_height.max(specified_px),
-                    Some(ooxml_wml::types::STHeightRule::Auto) => content_height,
-                }
-            } else {
-                content_height
-            }
-        } else {
-            content_height
-        };
+        let height_px = row_height_px(row, &cells, &no_height);
 
         // §17.4.6 cantSplit: the row's own, else its style's for the row.
         let row_place = CellPlace { row_idx, col_idx: 0, num_rows, num_cols };
@@ -1143,7 +1143,7 @@ pub(crate) fn layout_table(
 
         rows.push(TableRowCache {
             cells,
-            height_px: row_height,
+            height_px,
             cant_split,
             alignment: row.row_properties.as_ref().and_then(|p| p.justification.as_deref())
                 .or_else(|| exception.and_then(|ex| ex.justification.as_deref()))
