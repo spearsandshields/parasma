@@ -2136,14 +2136,14 @@ fn bookmark_page_y(page: &PageLayout, name: &str) -> Option<f64> {
         match el {
             PageElement::Line(line) => {
                 if line_has(line, name) {
-                    return Some(line.baseline_y - line.line_height * 0.85);
+                    return Some(line.top());
                 }
             }
             PageElement::TableRow(row) => {
                 for cell in &row.cells {
                     for line in &cell.lines {
                         if line_has(line, name) {
-                            return Some(line.baseline_y - line.line_height * 0.85);
+                            return Some(line.top());
                         }
                     }
                 }
@@ -4027,6 +4027,7 @@ impl Viewer {
                                 segments,
                                 para: $cache.para_id.unwrap_or(PARA_SENTINEL),
                                 baseline_y,
+                                ascent: wl.max_ascent,
                                 para_shading: $cache.layout.shading_color.clone(),
                                 line_height: lh,
                                 content_left: dleft,
@@ -4145,6 +4146,7 @@ impl Viewer {
                             segments: PagedLine::single(line.items.clone(), x_start),
                             para: $cache.para_id.unwrap_or(PARA_SENTINEL),
                             baseline_y,
+                            ascent: line.max_ascent,
                             para_shading: $cache.layout.shading_color.clone(),
                             line_height: lh,
                             content_left: col_ml + $cache.layout.indent_left_px,
@@ -5052,6 +5054,7 @@ impl Viewer {
                                         segments: PagedLine::single(items, x_start),
                                         para: cache.para_id.unwrap_or(PARA_SENTINEL),
                                         baseline_y,
+                                        ascent: line.max_ascent,
                                         para_shading: cache.layout.shading_color.clone(),
                                         line_height: lh,
                                         content_left: cml + cache.layout.indent_left_px,
@@ -5188,6 +5191,7 @@ impl Viewer {
                                 segments: PagedLine::single(items, x_start),
                                 para: cache.para_id.unwrap_or(PARA_SENTINEL),
                                 baseline_y,
+                                ascent: line.max_ascent,
                                 para_shading: cache.layout.shading_color.clone(),
                                 line_height,
                                 content_left: col_ml + cache.layout.indent_left_px,
@@ -5555,6 +5559,7 @@ impl Viewer {
                                         segments: PagedLine::single(items, x_start),
                                         para: cache.para_id.unwrap_or(PARA_SENTINEL),
                                         baseline_y,
+                                        ascent: line.max_ascent,
                                         para_shading: cache.layout.shading_color.clone(),
                                         line_height,
                                         content_left: col_ml + cache.layout.indent_left_px,
@@ -7590,7 +7595,7 @@ impl Viewer {
         let collect_line = |line: &PagedLine, rects: &mut Vec<CommentRect>| {
             // Highlight band: span the full line height (matches the run-shading
             // band) so a multi-line range reads as a continuous marker.
-            let top = line.baseline_y - line.line_height * 0.85;
+            let top = line.top();
             let h = line.line_height;
             for seg in &line.segments {
                 let mut x = seg.x_start;
@@ -7657,8 +7662,7 @@ impl Viewer {
     /// packer stamps); each table cell's lines form their own paragraph group.
     /// Each match's char-range is mapped back to the covering items and SPLIT by
     /// display line, emitting one `SearchMatch` whose `rects` carry one rect per
-    /// line-portion (band math reused from `collect_comment_rects`: top =
-    /// `baseline_y − line_height·0.85`, height = `line_height`). The first/last
+    /// line-portion (as tall as the line, like `collect_comment_rects`). The first/last
     /// covered item are SLICED to the matched characters via `item_width_to_byte`
     /// (shaped glyph advances), so the rect hugs the search TERM, not the whole
     /// word — the find standard. (Comment rects stay whole-item.)
@@ -7859,7 +7863,7 @@ impl Viewer {
                 let l = lines[line];
                 rects.push(SearchRect {
                     x: rx0,
-                    y: l.baseline_y - l.line_height * 0.85,
+                    y: l.top(),
                     w: (rx1 - rx0).max(0.0),
                     h: l.line_height,
                 });
@@ -8310,7 +8314,7 @@ fn dbg_lines_array(lines: &[PagedLine]) -> JsValue {
     for l in lines {
         let e = js_sys::Object::new();
         dbg_set(&e, "x", l.content_left.into());
-        dbg_set(&e, "y", (l.baseline_y - l.line_height * 0.85).into());
+        dbg_set(&e, "y", l.top().into());
         dbg_set(&e, "w", (l.content_right - l.content_left).into());
         dbg_set(&e, "h", l.line_height.into());
         dbg_set(&e, "text", dbg_line_text(l).into());
@@ -8325,7 +8329,7 @@ fn dbg_lines_array(lines: &[PagedLine]) -> JsValue {
 #[cfg(feature = "debug-probe")]
 fn dbg_line_fields(e: &js_sys::Object, l: &PagedLine, fc: &FontCache) {
     dbg_set(e, "x", l.content_left.into());
-    dbg_set(e, "y", (l.baseline_y - l.line_height * 0.85).into());
+    dbg_set(e, "y", l.top().into());
     dbg_set(e, "w", (l.content_right - l.content_left).into());
     dbg_set(e, "h", l.line_height.into());
     dbg_set(e, "baselineY", l.baseline_y.into());

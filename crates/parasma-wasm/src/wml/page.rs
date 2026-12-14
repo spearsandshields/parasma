@@ -358,7 +358,7 @@ pub(crate) fn rect_in_box(frame: Xywh, turn: Transform, rect: Xywh) -> Xywh {
 fn link_rects_in(lines: &[PagedLine], rows: &[PagedTableRow], out: &mut Vec<LinkRect>) {
     let cell_lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
     for line in lines.iter().chain(cell_lines) {
-        let (y, h) = (line.baseline_y - line.line_height * 0.85, line.line_height);
+        let (y, h) = (line.top(), line.line_height);
         for seg in &line.segments {
             let mut x = seg.x_start;
             let mut run: Option<LinkRect> = None;
@@ -417,6 +417,8 @@ pub(crate) struct PagedLine {
     /// filter lines by paragraph range.
     pub(crate) para: u32,
     pub(crate) baseline_y: f64,
+    /// How far below the line's top its baseline is.
+    pub(crate) ascent: f64,
     pub(crate) para_shading: Option<String>,
     pub(crate) line_height: f64,
     pub(crate) content_left: f64,
@@ -443,6 +445,12 @@ impl PagedLine {
     /// many construction sites pass `items`/`x_start` as before.
     pub(crate) fn single(items: Vec<Item>, x_start: f64) -> Vec<LineSegment> {
         vec![LineSegment { x_start, items }]
+    }
+
+    /// Where the line starts, and with it what marks the line: a selection, a
+    /// link, the area a click reads. It is `line_height` tall.
+    pub(crate) fn top(&self) -> f64 {
+        self.baseline_y - self.ascent
     }
 
     /// Give line `li` of a paragraph's `n` lines its paragraph decoration:
@@ -477,6 +485,7 @@ impl PagedLine {
             para: self.para,
             segments: self.segments.iter().map(|s| LineSegment { x_start: dx + s.x_start, items: s.items.clone() }).collect(),
             baseline_y: dy + self.baseline_y,
+            ascent: self.ascent,
             para_shading: self.para_shading.clone(),
             line_height: self.line_height,
             content_left: dx + self.content_left,
@@ -506,7 +515,7 @@ impl PagedLine {
     /// border, every shading and every bar-tab rule left all 21 pins green
     /// (measured).
     ///
-    /// The four `_`-bound fields are the LINE stream's, deliberately: this stream
+    /// The `_`-bound fields are the LINE stream's, deliberately: this stream
     /// is COORDINATE-FREE so that a pure repositioning reds `geometry_dump` alone
     /// and leaves the item snapshot byte-identical. `bar_tabs` contributes its
     /// COUNT only for the same reason (its values are absolute page-x).
@@ -520,7 +529,7 @@ impl PagedLine {
             segments, para, para_shading, border_top, border_bottom, border_left,
             border_right, bar_tabs, is_first_line, is_last_line,
             // ── owned by the LINE stream (`geometry_dump`) — see the doc above ──
-            baseline_y: _, line_height: _, content_left: _, content_right: _,
+            baseline_y: _, ascent: _, line_height: _, content_left: _, content_right: _,
         } = self;
         let _ = write!(out, "{indent}{tag} p{para} f{} l{} segs{}",
             *is_first_line as u8, *is_last_line as u8, segments.len());

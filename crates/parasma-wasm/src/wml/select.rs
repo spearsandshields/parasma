@@ -457,12 +457,6 @@ impl Granularity {
     }
 }
 
-/// Vertical band of a line: `[baseline_y − line_height·0.85, +line_height)` —
-/// the `collect_comment_rects` idiom. `top` is the highlight/hit top edge.
-fn line_band_top(line: &PagedLine) -> f64 {
-    line.baseline_y - line.line_height * 0.85
-}
-
 /// Walk every selectable body/table-cell line on a page in paint order
 /// (headers/footers/footnote bands/textboxes are NOT selectable and carry
 /// `PARA_SENTINEL`, so they are excluded here by construction). Yields each
@@ -561,9 +555,9 @@ fn nearest_area<T: Copy>(areas: &[(Xywh, T)], x: f64, y: f64) -> Option<T> {
     }
 }
 
-/// The box a line takes up: its band, as wide as its paragraph.
+/// The box a line takes up, as wide as its paragraph.
 fn line_area(line: &PagedLine) -> Xywh {
-    (line.content_left, line_band_top(line), line.content_right - line.content_left, line.line_height)
+    (line.content_left, line.top(), line.content_right - line.content_left, line.line_height)
 }
 
 /// The line a click at `(x, y)` reads in the last table row of `elements`, the
@@ -692,7 +686,7 @@ fn selection_tints(page: &PageLayout, start: TextPos, end: TextPos) -> Vec<Place
         }
         // Merge overlapping/adjacent intervals → disjoint rects (linkRects idiom).
         intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        let top = line_band_top(line);
+        let top = line.top();
         let h = line.line_height;
         let mut cur = intervals[0];
         for &(l, r) in &intervals[1..] {
@@ -1429,6 +1423,7 @@ mod tests {
             segments: vec![LineSegment { x_start: 0.0, items }],
             para,
             baseline_y: 20.0,
+            ascent: 17.0,
             para_shading: None,
             line_height: 20.0,
             content_left: 0.0,
@@ -1781,9 +1776,9 @@ mod tests {
         // Two lines on one page, same para, at separated y (baseline 20 and 100).
         let g = [(0u32, 10.0f64), (1, 10.0), (2, 10.0), (3, 10.0)];
         let mut top_line = line_with(vec![mk_item("abcd", 40.0, &g, false, 0)], 0);
-        top_line.baseline_y = 20.0; // band top = 20 - 20*0.85 = 3.0
+        top_line.baseline_y = 20.0; // top = 20 - 17 = 3.0
         let mut bot_line = line_with(vec![mk_item("abcd", 40.0, &g, false, 0)], 0);
-        bot_line.baseline_y = 100.0; // band top = 83.0
+        bot_line.baseline_y = 100.0; // top = 83.0
         let mut page = PageLayout::new();
         page.push(PageElement::Line(top_line));
         page.push(PageElement::Line(bot_line));
@@ -2498,7 +2493,7 @@ mod tests {
             .find(|r| (r.h - 216.0).abs() < 1e-9)
             .expect("object-box rect present");
         assert!((ob.x - 40.0).abs() < 1e-9 && (ob.y - -196.0).abs() < 1e-9 && (ob.w - 60.0).abs() < 1e-9);
-        // The text rect keeps the LINE band (top = 20 − 20·0.85 = 3, h = 20).
+        // The text rect keeps the LINE band (top = 20 − 17 = 3, h = 20).
         let tr = rects
             .iter()
             .find(|r| (r.h - 20.0).abs() < 1e-9)

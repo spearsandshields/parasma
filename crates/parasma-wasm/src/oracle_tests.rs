@@ -5432,6 +5432,7 @@ fn bar_tab_paints_vertical_rule_spanning_line_box() {
         segments: Vec::new(),
         para: 0,
         baseline_y: 120.0,
+        ascent: 17.0,
         para_shading: None,
         line_height: 20.0,
         content_left: 96.0,
@@ -13097,10 +13098,7 @@ fn a_link_in_a_text_box_is_clickable_where_the_box_draws_it() {
     for ((fx, fy, fw, fh), target) in &frames {
         let target = target.as_deref().expect("a link");
         let r = rects.iter().find(|r| r.target == target).unwrap_or_else(|| panic!("no rect for {target}: {rects:?}"));
-        // A link's rect reaches a little above its line (the rect is a line
-        // tall from 0.85 of it above the baseline), so its centre is checked.
-        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        assert!(r.w > 0.0 && cx > *fx && cx < fx + fw && cy > *fy && cy < fy + fh,
+        assert!(r.w > 0.0 && r.x >= *fx && r.x + r.w <= fx + fw && r.y >= *fy && r.y + r.h <= fy + fh,
             "{target}'s rect {r:?} lies in its box ({fx}, {fy}, {fw}, {fh})");
     }
 }
@@ -19268,6 +19266,7 @@ fn a_click_finds_the_word_under_it() {
         ("a table", numbering_docx("", "", &[&before, &table, "<w:p/>"].concat())),
         ("a right-to-left table", numbering_docx("", "", &[&before, &table.replace("<w:tblPr>", "<w:tblPr><w:bidiVisual/>"), "<w:p/>"].concat())),
         ("a nested table", numbering_docx("", "", &[&nested, "<w:p/>"].concat())),
+        ("a caption under a tall picture", shape_docx(&(tall_picture("beside it") + &p("", &r("", "the caption below it"))))),
         ("two columns", columns.clone()),
         ("columns of unequal width", unequal(columns)),
     ] {
@@ -19275,6 +19274,26 @@ fn a_click_finds_the_word_under_it() {
         assert!(words > 3, "{what}: {words} words");
         assert_eq!(missed, [], "{what}");
     }
+}
+
+/// A paragraph of a 300 px tall picture and `text` after it on its line.
+fn tall_picture(text: &str) -> String {
+    p("", &(bare_shape(None, (300, 300), "", &filled_rect("C00000"), "") + &r("", text)))
+}
+
+/// What marks a line's text (a selection, a search match, a comment or a
+/// link) covers the line from its top to the top of the next, however little
+/// of a tall line is above its text.
+#[test]
+fn a_mark_on_a_tall_pictures_line_ends_where_the_next_line_starts() {
+    let v = layout(shape_docx(&(p("", &r("", "before")) + &tall_picture("beside") + &p("", &r("", "after")))));
+    let pages = v.pages.borrow();
+    let [before, beside, after] = ["before", "beside", "after"].map(|word| {
+        let at = &v.collect_search_rects(0, &pages[0], word, crate::SearchOpts::default())[0].rects[0];
+        (at.y, at.y + at.h)
+    });
+    assert_px(before.1, beside.0, "the picture's line starts where the line before it ends");
+    assert_px(beside.1, after.0, "and ends where the next line starts");
 }
 
 /// A click beside or below text reads the nearest text of the cell or column

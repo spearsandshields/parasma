@@ -254,6 +254,7 @@ pub(crate) fn position_story(
                             segments: PagedLine::single(items, x_start),
                             para: PARA_SENTINEL,
                             baseline_y,
+                            ascent: line.max_ascent,
                             para_shading: None,
                             line_height: lh,
                             content_left: 0.0,

@@ -132,6 +132,11 @@ are held stable regardless.
   text under the pointer, or the nearest in the same cell or column. It
   selected text of the first cell or column level with it. In a merged cell
   it selects that cell's text at any height.
+- Documents: a selection, search match, comment or link on the line of a
+  picture, chart or equation is marked where the line is, and a click on the
+  text below a tall picture selects that text. The mark was too low by up to
+  a seventh of the line's height, and the click selected the picture's
+  paragraph.
 
 ## [0.1.3] — 2026-12-07
 

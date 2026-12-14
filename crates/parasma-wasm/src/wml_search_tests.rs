@@ -37,6 +37,7 @@ fn line(items: Vec<Item>, baseline_y: f64, is_first_line: bool) -> PagedLine {
         segments: vec![LineSegment { x_start: 0.0, items }],
         para: PARA_SENTINEL,
         baseline_y,
+        ascent: 17.0,
         para_shading: None,
         line_height: 20.0,
         content_left: 0.0,
@@ -80,7 +81,7 @@ fn case_insensitive_hit_within_a_line() {
     assert_eq!(matches[0].rects.len(), 1, "single line → single rect");
     assert_eq!(matches[0].page, 3, "result page = queried 0-based index, not page_number");
     // The match covers the "World" item: x starts at 60 (after "Hello "),
-    // width 50, band top = baseline_y - line_height*0.85 = 100 - 17 = 83.
+    // width 50, top = baseline_y - ascent = 100 - 17 = 83.
     let r = matches[0].rects[0];
     assert!((r.x - 60.0).abs() < 1e-6, "x={}", r.x);
     assert!((r.w - 50.0).abs() < 1e-6, "w={}", r.w);
