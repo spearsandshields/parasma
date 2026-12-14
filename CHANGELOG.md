@@ -201,6 +201,11 @@ are held stable regardless.
   a grouped text box, and its links can be clicked. Most groups showed
   nothing, or a simplified older copy the document carries; in the others one
   text box or picture was stretched over the whole group.
+- Documents: drawing canvases are drawn. Every shape, text box, picture,
+  chart and group on a canvas stands where it was put, over the canvas's
+  background and inside its border, and the canvas takes its room on the page,
+  in a line or with text wrapped around it, as in Word. Most canvases showed
+  nothing and took no space, so the text after one moved up over its place.
 - Documents: a picture, shape or group takes the room Word gives it, so the
   lines and pages around it break where they do in Word. The room its shadow,
   glow or other effects ask for counts, in the line it is set in and for the

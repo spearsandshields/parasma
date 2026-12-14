@@ -48,8 +48,8 @@ pub(crate) enum WrapTextSide { BothSides, Left, Right, Largest }
 
 /// The room a drawing takes beyond its frame, px on each side: a line holds
 /// its frame grown by it, and wrapped text keeps out of the same box. One
-/// value for pictures, charts, diagrams, shapes and groups, inline and
-/// anchored, read once with the drawing. What marks a drawing (a click, a
+/// value for pictures, charts, diagrams, shapes, groups and canvases, inline
+/// and anchored, read once with the drawing. What marks a drawing (a click, a
 /// selection, a link) is on its frame, not on its room.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Room {
@@ -63,8 +63,8 @@ impl Room {
     /// The room of `drawing`, whose frame is `size` px big (`wp:extent`,
     /// §20.4.2.7) and turns by `turn`.
     ///
-    /// MEASURED IN WORD, for pictures, shapes and groups, in a line and
-    /// anchored:
+    /// MEASURED IN WORD, for pictures, shapes, groups and canvases, in a line
+    /// and anchored (a canvas never turns):
     /// - Its own `wp:effectExtent` (§20.4.2.6) on every side, not the one of
     ///   its wrap element (§20.4.2.20). A negative one takes room away.
     /// - From compatibility mode 14 on, what standing its frame on end adds:
@@ -247,13 +247,13 @@ pub(crate) const UNDRAWN_DIAGRAM_KEY: &str = "\u{0}diagram";
 /// shape's fill, which the shape's own paint draws inside its silhouette, and
 /// a picture, chart or diagram in its text box's content (`w:txbxContent`,
 /// §20.4.2.38) is the box's story's, which draws it in its paragraphs. Nor is
-/// a group (`wpg:wgp`, §20.4.2.39), which draws what it holds at its place in
-/// the group ([`group_members`]). Taken here as well, each was drawn a second
-/// time, stretched over the whole drawing.
+/// a group (`wpg:wgp`, §20.4.2.39) or a canvas (`wpc:wpc`, §20.4.2.41): each
+/// draws what it holds, where that stands in it ([`group_members`]). Taken here
+/// as well, each was drawn a second time, stretched over the whole drawing.
 fn own_elements<'a>(drawing: &'a ooxml_wml::types::CTDrawing, anchored: bool, name: &str) -> Vec<&'a ooxml_xml::RawXmlElement> {
     fn collect<'a>(e: &'a ooxml_xml::RawXmlElement, name: &str, out: &mut Vec<&'a ooxml_xml::RawXmlElement>) {
         let local = xml_local_name(&e.name);
-        if matches!(local, "wsp" | "wgp") {
+        if matches!(local, "wsp" | "wgp" | "wpc") {
             return;
         }
         if local == name {
@@ -468,19 +468,20 @@ fn parse_pos_child(parent: &ooxml_xml::RawXmlElement) -> AnchorPos {
     AnchorPos::Offset(0.0)
 }
 
-/// What a text box holds, or a Word shape or group drawn as one.
+/// What a text box holds, or a Word shape, group or canvas drawn as one.
 #[derive(Clone)]
 pub(crate) enum BoxContent {
     /// Its story (`w:txbxContent`, §20.4.2.38).
     Story(CTTxbxContent),
-    /// What a drawing group holds (`wpg:wgp`, §20.4.2.39), in document order,
-    /// which is the order it paints in.
+    /// What a drawing group (`wpg:wgp`, §20.4.2.39) or a drawing canvas
+    /// (`wpc:wpc`, §20.4.2.41) holds, in document order, which is the order it
+    /// paints in.
     Group(Vec<GroupMember>),
 }
 
-/// One drawing of a group, or of a group nested in it, where it is drawn:
-/// its frame in px from the corner of the outermost group's box, before it
-/// turns, and how it turns there, by itself and by every group around it
+/// One drawing of a group or a canvas, or of a group nested in it, where it is
+/// drawn: its frame in px from the corner of the outermost one's box, before
+/// it turns, and how it turns there, by itself and by every group around it
 /// ([`GroupTransform::place`]).
 #[derive(Clone)]
 pub(crate) enum GroupMember {
@@ -490,9 +491,9 @@ pub(crate) enum GroupMember {
     Picture(AnchoredImageLayout),
 }
 
-/// A Word shape, a drawing group or a legacy text box as read from its
-/// drawing: a text box whose content may be absent, for a shape that holds no
-/// text.
+/// A Word shape, a drawing group or canvas, or a legacy text box as read from
+/// its drawing: a text box whose content may be absent, for a shape that holds
+/// no text.
 pub(crate) struct ExtractedTextBox {
     /// What the box holds; `None` for a shape with no text box, or one that
     /// continues a linked story (`wps:linkedTxbx`, §20.4.2.34), which lays
@@ -636,54 +637,63 @@ impl TextBoxFrame {
     }
 }
 
-/// The Word shape or group a drawing holds (`wp:inline` or `wp:anchor` →
-/// `a:graphic` → `a:graphicData` → `wps:wsp`, §20.4.2.42, or `wpg:wgp`,
-/// §20.4.2.39), a shape with or without a text box: drawn as a text box whose
-/// content may be absent, so it is placed, wraps text, takes its space in a
-/// line and paints as one.
-///
-/// Deviation, declared: a canvas written without a markup compatibility
-/// fallback (`wpc:wpc`, §20.4.2.41) is not drawn. When its first shape holds
-/// text, that shape alone is read, and drawn over the canvas's whole extent;
-/// otherwise nothing of it is.
+/// The Word shape, group or canvas a drawing holds (`wp:inline` or
+/// `wp:anchor` → `a:graphic` → `a:graphicData` → `wps:wsp`, §20.4.2.42,
+/// `wpg:wgp`, §20.4.2.39, or `wpc:wpc`, §20.4.2.41), a shape with or without a
+/// text box: drawn as a text box whose content may be absent, so it is placed,
+/// wraps text, takes its space in a line and paints as one.
 pub(crate) fn extract_drawing_shape(
     drawing: &ooxml_wml::types::CTDrawing,
     theme: &ThemeFonts,
 ) -> Option<ExtractedTextBox> {
     let (cx, cy) = drawing.extent_emu().unwrap_or((200 * 9525, 100 * 9525));
     let size = (emu_to_px(cx), emu_to_px(cy));
-    for node in &drawing.extra_children {
-        let ooxml_xml::RawXmlNode::Element(ref elem) = node.node else { continue };
-        let ln = xml_local_name(&elem.name);
-        let is_anchored = ln == "anchor";
-        if ln != "anchor" && ln != "inline" { continue; }
-
-        let data = ["graphic", "graphicData"].iter().try_fold(elem, |e, name| child(e, name));
-        if let Some(wsp) = data.and_then(|d| child(d, "wsp")) {
-            let content = find_txbx_content_in(wsp).map(BoxContent::Story);
-            return Some(ExtractedTextBox { content, is_anchored, size, frame: wsp_frame(wsp, theme, None, None, size) });
-        }
-        if let Some(wgp) = data.and_then(|d| child(d, "wgp")) {
-            let (members, transform) = group_members(wgp, theme, (cx, cy));
-            // The members stand where the group's turn puts them already, so
-            // the turn here only gives the box the group takes.
-            let frame = TextBoxFrame { transform, ..TextBoxFrame::default() };
-            return Some(ExtractedTextBox { content: Some(BoxContent::Group(members)), is_anchored, size, frame });
-        }
-        // A shape in a canvas lies in the canvas's space, where it is not
-        // placed yet, nor turned.
-        if let Some(wsp) = vml_find_descendant(elem, "wsp") {
-            let content = Some(BoxContent::Story(find_txbx_content_in(wsp)?));
-            let frame = wsp_frame(wsp, theme, Some(Transform::default()), None, size);
-            return Some(ExtractedTextBox { content, is_anchored, size, frame });
-        }
-    }
-    None
+    let data = ["graphic", "graphicData"].iter().try_fold(holder(drawing)?, |e, name| child(e, name))?;
+    let (content, frame) = if let Some(wsp) = child(data, "wsp") {
+        (find_txbx_content_in(wsp).map(BoxContent::Story), wsp_frame(wsp, theme, None, None, size))
+    } else {
+        let root = child(data, "wgp").or_else(|| child(data, "wpc"))?;
+        let (members, transform) = group_members(root, theme, (cx, cy));
+        // The members stand where the group's turn puts them already, so the
+        // turn here only gives the box the group takes.
+        let frame = TextBoxFrame { paint: canvas_paint(root, theme, size), transform, ..TextBoxFrame::default() };
+        (Some(BoxContent::Group(members)), frame)
+    };
+    Some(ExtractedTextBox { content, is_anchored: is_anchored(drawing), size, frame })
 }
 
-/// What a drawing group (`wpg:wgp`, §20.4.2.39) with the `wp:extent` `extent`
-/// (EMU) holds, the members of the groups nested in it among them, each where
-/// the groups put it; and how the group's own box turns.
+/// How a drawing canvas (`wpc:wpc`, §20.4.2.41) `size` px big is drawn around
+/// what it holds: filled as its background says (`wpc:bg`, §20.4.2.21) and
+/// outlined as its border says (`wpc:whole`, §20.4.2.40), on the rectangle of
+/// its frame, as a shape with the same fill and line and no geometry is. A
+/// group has neither element and draws nothing of its own.
+///
+/// Deviations, declared, none measured in Word:
+/// - The background covers the whole extent, and the border is centred on its
+///   edge and drawn over what the canvas holds.
+/// - A canvas casts one outer shadow, that of its `wpc:whole`, or of its
+///   `wpc:bg` when that has no effects; one with neither fill nor border casts
+///   none. Other effects are not drawn.
+fn canvas_paint(canvas: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, size: (f64, f64)) -> ShapePaint {
+    // The two elements hold between them what shape properties do. The last
+    // effects of several are the ones read.
+    let parts = ["bg", "whole"].iter().filter_map(|name| child(canvas, name));
+    let sp_pr = ooxml_xml::RawXmlElement {
+        name: "wps:spPr".to_owned(),
+        attributes: Vec::new(),
+        children: parts.flat_map(|e| e.children.iter().cloned()).collect(),
+        self_closing: false,
+    };
+    let (sp_pr, _) = typed_sp_pr(&sp_pr, None);
+    sp_pr.map_or_else(ShapePaint::default, |sp_pr| {
+        ShapePaint::of(&sp_pr, None, None, size, None, Transform::default(), &|v| scheme_hex(theme, v))
+    })
+}
+
+/// What a drawing group (`wpg:wgp`, §20.4.2.39) or a drawing canvas
+/// (`wpc:wpc`, §20.4.2.41) with the `wp:extent` `extent` (EMU) holds, the
+/// members of the groups nested in it among them, each where the groups put
+/// it; and how the root's own box turns.
 ///
 /// A group's size is its drawing's `wp:extent` (§20.4.2.7), and its place the
 /// drawing's: its child space is laid onto that, not onto the box of its own
@@ -691,22 +701,29 @@ pub(crate) fn extract_drawing_shape(
 /// the `a:xfrm` turns it. MEASURED IN WORD for the room, in a line and for
 /// wrapping; that a group draws at the size it takes follows from it.
 ///
+/// A canvas has no `a:xfrm`: it never turns, and its child space is its own
+/// extent from 0, so what it holds stands at its own size from its corner.
+///
 /// Deviations, declared, none measured in Word:
+/// - A member that reaches out of the canvas is drawn whole, as it is out of a
+///   group, not cut at the canvas's edge. That it takes no room there is
+///   measured.
 /// - A group's scale applies to the frames it holds only. Line widths, text
 ///   and text margins keep their own size.
 /// - A member whose transform gives no box is not drawn.
 /// - A group's effects (`a:effectLst` in its `wpg:grpSpPr`) are not drawn.
-/// - Ink (`wpg:contentPart`) is not drawn, and a SmartArt diagram is its
-///   placeholder, as outside a group.
-fn group_members(wgp: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, extent: (i64, i64)) -> (Vec<GroupMember>, Transform) {
-    let props = child(wgp, "grpSpPr");
+/// - Ink (`wpg:contentPart`, `w14:contentPart` in a canvas) is not drawn; a
+///   picture in its markup compatibility fallback is. A SmartArt diagram is
+///   its placeholder, as outside a group.
+fn group_members(root: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, extent: (i64, i64)) -> (Vec<GroupMember>, Transform) {
+    let props = child(root, "grpSpPr");
     let (own, turn) = props.and_then(xfrm_of).unzip();
     let frame = EmuBox { off_x: 0, off_y: 0, ext_cx: extent.0, ext_cy: extent.1 };
     let turn = turn.unwrap_or_default();
     let mut members = Vec::new();
     let place = GroupTransform::IDENTITY.inside(frame, child_space(props, own.unwrap_or(frame)), turn);
     if let Some(place) = place {
-        collect_members(wgp, place, props.and_then(fill_of), theme, &mut members);
+        collect_members(root, place, props.and_then(fill_of), theme, &mut members);
     }
     (members, turn)
 }
@@ -733,7 +750,8 @@ fn collect_members<'a>(
     };
     for e in elements.filter(|e| !member_is_hidden(e)) {
         match xml_local_name(&e.name) {
-            "grpSp" => {
+            // A group in a group is a `wpg:grpSp`, one in a canvas a `wpg:wgp`.
+            "grpSp" | "wgp" => {
                 let props = child(e, "grpSpPr");
                 let Some((frame, turn)) = props.and_then(xfrm_of) else { continue };
                 let Some(place) = place.inside(frame, child_space(props, frame), turn) else { continue };
@@ -938,8 +956,6 @@ fn child<'a>(parent: &'a ooxml_xml::RawXmlElement, name: &str) -> Option<&'a oox
 /// The style ([`pic_style`]) of the picture a drawing holds (`wp:inline` or
 /// `wp:anchor` → `a:graphic` → `a:graphicData` → `pic:pic`, §20.4.2.8,
 /// §20.4.2.3), turned by its own `a:xfrm`.
-///
-/// Deviation, declared: pictures in a canvas take no style.
 pub(crate) fn picture_style(drawing: &ooxml_wml::types::CTDrawing, theme: &ThemeFonts) -> Option<Box<PictureStyle>> {
     let pic = ["graphic", "graphicData", "pic"].iter().try_fold(holder(drawing)?, |e, name| child(e, name))?;
     pic_style(pic, None, theme)

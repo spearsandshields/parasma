@@ -110,14 +110,15 @@ pub(crate) struct PageMark {
 
 /// The floating pictures and text boxes a story places (§20.4.2.3): a
 /// header's or footer's on the page, or those of a text box's table cells.
-/// Or what a drawing group holds in place of a story.
+/// Or what a drawing group or canvas holds in place of a story.
 #[derive(Clone, Default)]
 pub(crate) struct StoryFloats {
     pub(crate) images: Vec<AnchoredImageLayout>,
     pub(crate) text_boxes: Vec<PositionedTextBox>,
-    /// The members of a drawing group (§20.4.2.39), in the order they paint,
-    /// pictures and shapes among each other. Only a group's box has any, and
-    /// it has nothing else.
+    /// The members of a drawing group (§20.4.2.39) or canvas (§20.4.2.41), in
+    /// the order they paint, pictures and shapes among each other. Only the
+    /// box of one of these has any, and it has nothing else. Where the code
+    /// speaks of a placed group, a canvas is one too.
     pub(crate) members: Vec<PlacedDrawing>,
 }
 
@@ -150,7 +151,7 @@ pub(crate) struct PlacedStory {
     pub(crate) floats: StoryFloats,
 }
 
-/// A floating text box placed on a page, or a Word shape or drawing group
+/// A floating text box placed on a page, or a Word shape, group or canvas
 /// placed as one: its frame at `(x, y)`, and its story's lines, table rows
 /// and the floats its table cells hold, or a group's members, in box-local
 /// coordinates.

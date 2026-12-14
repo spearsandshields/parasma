@@ -258,8 +258,8 @@ thread_local! {
     static TEXT_BOX_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Lay out the content of each text box, shape or group set in a paragraph
-/// (§20.4.2.38, §20.4.2.39), in its frame. Every host of a paragraph's layout
+/// Lay out the content of each text box, shape, group or canvas set in a
+/// paragraph (§20.4.2.38, §20.4.2.39, §20.4.2.41), in its frame. Every host of a paragraph's layout
 /// calls it on the cache it gets back (the body, a story, a table cell), so a
 /// box draws its text wherever its line is: in a header, a footer, a note, a
 /// cell or another box. A box's frame size is fixed when its item is made, so
@@ -301,7 +301,7 @@ pub(crate) fn layout_inline_text_boxes(
 /// the margins leave when the frame anchors it to the centre or bottom
 /// (§20.4.2.22). Content taller than that space starts at the top margin when
 /// top-anchored and overflows evenly or upward otherwise, as anchoring
-/// specifies; the paint clips it to the box. A group's members
+/// specifies; the paint clips it to the box. A group's or a canvas's members
 /// ([`GroupMember`]) stand where they are, each laid out in its own frame. A
 /// shape that holds nothing (`raw` `None`) lays out nothing.
 ///
@@ -393,7 +393,7 @@ pub(crate) fn layout_text_box(
     Ok(PlacedStory { lines, rows, floats })
 }
 
-/// Paint a text box, or a Word shape or group drawn as one: its fill, its
+/// Paint a text box, or a Word shape, group or canvas drawn as one: its fill, its
 /// content clipped to the box, then its outline and line ends, the fill and
 /// outline on the box's silhouette by the shared shape paint
 /// ([`ShapePaint`](crate::engine::shape::ShapePaint), which casts the box's
@@ -402,9 +402,10 @@ pub(crate) fn layout_text_box(
 /// shape with no story has none, and nothing is clipped. The fill and
 /// outline turn with the box, the clipped content with its text
 /// ([`TextBoxFrame::text_transform`](crate::wml::drawing::TextBoxFrame)),
-/// each about the frame's centre. A group has no fill or outline of its own:
-/// its members paint in order, each turned where it stands, and the group's
-/// box clips none of them.
+/// each about the frame's centre. The members of a group or a canvas paint in
+/// order in place of a story, each turned where it stands, and its box clips
+/// none of them. A group has no fill or outline of its own; a canvas's are its
+/// background, under its members, and its border, over them.
 ///
 /// Deviation, declared: the outline is drawn over the text, where DrawingML
 /// draws a shape's text over the shape. It keeps the edge crisp over text

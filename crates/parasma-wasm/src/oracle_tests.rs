@@ -10373,7 +10373,7 @@ fn wrapped_text_box_docx(requires: &str, choice_text: &str, fallback_text: &str)
         txbx(choice_text),
         txbx(fallback_text),
     );
-    let ns = r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas" xmlns:v="urn:schemas-microsoft-com:vml" mc:Ignorable="wps wpc""#;
+    let ns = r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpi="http://schemas.microsoft.com/office/word/2010/wordprocessingInk" xmlns:v="urn:schemas-microsoft-com:vml" mc:Ignorable="wps wpi""#;
     let document = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document {W_NS} {ns}><w:body><w:p><w:r><w:t xml:space="preserve">Before </w:t></w:r>{run}<w:r><w:t xml:space="preserve"> after</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#
@@ -10490,7 +10490,7 @@ fn a_text_box_places_its_text_by_its_margins_and_anchor() {
 
 #[test]
 fn a_choice_the_engine_cannot_draw_falls_back() {
-    let v = layout(wrapped_text_box_docx("wpc", "Chosenbranch", "Fallbackbranch"));
+    let v = layout(wrapped_text_box_docx("wpi", "Chosenbranch", "Fallbackbranch"));
     assert_eq!(occurrences(&v, "Chosenbranch"), 0);
     assert_eq!(occurrences(&v, "Fallbackbranch"), 1, "the VML Fallback is laid out instead");
 }
@@ -21083,18 +21083,20 @@ fn member_chart(attrs: &str, at: (i64, i64, i64, i64)) -> String {
         box_xfrm("wpg:xfrm", attrs, at, ""))
 }
 
-/// The run of a drawing `(w, h)` px big whose graphic is a group with `props`
-/// ([`grp_sp_pr`]) holding `members`. Inline when `wrap` is `None`; else
+/// The run of a drawing `(w, h)` px big whose graphic is `root`, a group or a
+/// canvas. Placed as [`bare_shape`] is: inline when `wrap` is `None`, else
 /// anchored at the column's left edge and its paragraph's top.
-fn group_drawing(wrap: Option<&str>, (w, h): (i64, i64), props: &str, members: &str) -> String {
-    bare_shape(wrap, (w, h), "", "", "")
-        .replace("<w:r>", &format!(r#"<w:r {R_NS} xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">"#))
-        .split_once("<wps:wsp>")
-        .map(|(before, shape)| {
-            let (_, after) = shape.split_once("</wps:wsp>").expect("a shape");
-            format!("{before}<wpg:wgp>{props}{members}</wpg:wgp>{after}")
-        })
-        .expect("a shape")
+fn held_drawing(wrap: Option<&str>, size: (i64, i64), root: &str) -> String {
+    let drawing = bare_shape(wrap, size, "", "", "")
+        .replace("<w:r>", &format!(r#"<w:r {R_NS} xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas">"#));
+    let (before, shape) = drawing.split_once("<wps:wsp>").expect("a shape");
+    let (_, after) = shape.split_once("</wps:wsp>").expect("a shape");
+    format!("{before}{root}{after}")
+}
+
+/// The run of a group with `props` ([`grp_sp_pr`]) holding `members`.
+fn group_drawing(wrap: Option<&str>, size: (i64, i64), props: &str, members: &str) -> String {
+    held_drawing(wrap, size, &format!("<wpg:wgp>{props}{members}</wpg:wgp>"))
 }
 
 /// A group whose child space is its own box, unturned: members at their
@@ -21447,17 +21449,23 @@ fn a_group_without_a_child_space_holds_its_members_from_its_corner() {
     assert_eq!((x - COLUMN_X, y - COLUMN_Y, w, h), (50.0, 0.0, 25.0, 0.0));
 }
 
+/// A paragraph of `drawing` as Word writes one: in an `AlternateContent`
+/// whose `Choice` requires `requires`, with an older text box that reads
+/// "Fallbackbranch" as its `Fallback`.
+fn with_vml_fallback(requires: &str, drawing: &str) -> String {
+    let (open, rest) = drawing.split_at(drawing.find("<w:drawing>").expect("a drawing"));
+    let (drawing, close) = rest.split_at(rest.rfind("</w:r>").expect("a run"));
+    p("", &format!(
+        r#"{open}<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="{requires}">{drawing}</mc:Choice><mc:Fallback><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:144pt;height:36pt"><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent>{close}"#,
+        p("", &r("", "Fallbackbranch"))))
+}
+
 /// A group that Word writes with a fallback in older markup is drawn from
 /// its own markup, and the fallback is not.
 #[test]
 fn a_group_is_drawn_from_its_own_markup_and_not_its_fallback() {
     let group = plain_group(None, (200, 100), &member_text("", (0, 0, 200, 100), &p("", &r("", "Chosenbranch"))));
-    let (open, rest) = group.split_at(group.find("<w:drawing>").expect("a drawing"));
-    let (drawing, close) = rest.split_at(rest.find("</w:r></w:p>").map_or(rest.len() - "</w:r>".len(), |_| rest.rfind("</w:r>").expect("a run")));
-    let body = p("", &format!(
-        r#"{open}<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wpg">{drawing}</mc:Choice><mc:Fallback><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:144pt;height:36pt"><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent>{close}"#,
-        p("", &r("", "Fallbackbranch"))));
-    let texts: Vec<String> = texts_in_column(&layout(shape_docx(&body))).into_iter().map(|(t, ..)| t).collect();
+    let texts: Vec<String> = texts_in_column(&layout(shape_docx(&with_vml_fallback("wpg", &group)))).into_iter().map(|(t, ..)| t).collect();
     assert_eq!(texts, ["Chosenbranch"]);
 }
 
@@ -21480,18 +21488,217 @@ fn automatic_text_in_a_grouped_box_turns_white_over_its_dark_fill() {
     assert_eq!(colours, ["#ffffff", "#000000"], "over its own dark fill, then over the page");
 }
 
-/// A group member that reaches out of its group's box is drawn whole, whether
-/// the group floats or is set in a line, and a windowed paint that sees only
-/// the member still draws it.
+/// A member that reaches out of its group's or its canvas's box is drawn
+/// whole, floating or in a line, and a windowed paint that sees only the
+/// member still draws it.
 #[test]
-fn a_group_member_outside_its_groups_box_draws_in_a_window_over_it() {
+fn a_member_outside_its_groups_or_canvas_box_draws_in_a_window_over_it() {
     let member = member_rect("", (0, 400, 50, 50), "C00000");
     for wrap in [NO_WRAP, None] {
-        let v = layout(shape_docx(&p("", &plain_group(wrap, (100, 50), &member))));
-        let window = |y0: f64, y1: f64| crate::cull::Rect { x0: 0.0, y0, x1: 816.0, y1 };
-        let drawn = |clip: &crate::cull::Rect| landed_marks(&page_ops(&v, 0, Some(clip))).iter().filter(|m| m.paint == "#c00000").count();
-        assert_eq!(drawn(&window(COLUMN_Y + 390.0, COLUMN_Y + 460.0)), 1, "over the member, wrap {wrap:?}");
-        assert_eq!(drawn(&window(COLUMN_Y + 600.0, COLUMN_Y + 700.0)), 0, "below it, wrap {wrap:?}");
+        for drawing in [plain_group(wrap, (100, 50), &member), canvas_drawing(wrap, (100, 50), "", "", &member)] {
+            let v = layout(shape_docx(&p("", &drawing)));
+            let top = match wrap {
+                Some(_) => 0.0,
+                None => only_line(&v).baseline_y - 50.0 - COLUMN_Y,
+            };
+            let at = rect_in_column(&v, "#c00000");
+            assert!(same_points(&at, &corners_of((0.0, top + 400.0, 50.0, 50.0))), "whole, wrap {wrap:?}: {at:?}");
+            let window = |y0: f64, y1: f64| crate::cull::Rect { x0: 0.0, y0, x1: 816.0, y1 };
+            let drawn = |clip: &crate::cull::Rect| landed_marks(&page_ops(&v, 0, Some(clip))).iter().filter(|m| m.paint == "#c00000").count();
+            assert_eq!(drawn(&window(COLUMN_Y + 390.0, COLUMN_Y + 460.0)), 1, "over the member, wrap {wrap:?}");
+            assert_eq!(drawn(&window(COLUMN_Y + 600.0, COLUMN_Y + 700.0)), 0, "below it, wrap {wrap:?}");
+        }
+    }
+}
+
+// ── Drawing canvases (`wpc:wpc`, §20.4.2.41) ────────────────────────────────
+//
+// A canvas holds its members in a space of its own size that starts at 0, so
+// they stand in px from its corner, at their own size.
+
+/// The run of a canvas `size` px big holding `members`, with what its
+/// background (`wpc:bg`) and its border (`wpc:whole`) hold. Placed as
+/// [`bare_shape`] is.
+fn canvas_drawing(wrap: Option<&str>, size: (i64, i64), bg: &str, whole: &str, members: &str) -> String {
+    held_drawing(wrap, size, &format!("<wpc:wpc><wpc:bg>{bg}</wpc:bg><wpc:whole>{whole}</wpc:whole>{members}</wpc:wpc>"))
+}
+
+/// A canvas draws every shape, text box, picture and chart it holds at its own
+/// place and size from the canvas's corner, once, and a group in it
+/// (`wpg:wgp`) at its box with its own child space.
+#[test]
+fn a_canvas_places_its_children_unscaled() {
+    use crate::engine::displaylist::{corners_of_each_rect, DrawCmd};
+    let group = format!("<wpg:wgp>{}{}</wpg:wgp>",
+        grp_sp_pr("", (200, 100, 100, 50), (0, 0, 200, 100), ""), member_rect("", (20, 20, 100, 40), "00B050"));
+    let label = |at, text: &str| member_text("", at, &p("", &r("", text)));
+    let members = format!("{}{}{}{group}{}",
+        member_rect("", (30, 40, 50, 20), "C00000"),
+        label((0, 0, 100, 30), "First"), label((150, 60, 100, 30), "Second"),
+        member_pic("", (300, 20, 80, 40)));
+    for wrap in [NO_WRAP, None] {
+        let v = layout(picture_docx(&p("", &canvas_drawing(wrap, (400, 200), "", "", &members))));
+        // An inline canvas stands on its line; an anchored one at the column's top.
+        let top = match wrap {
+            Some(_) => 0.0,
+            None => only_line(&v).baseline_y - 200.0 - COLUMN_Y,
+        };
+        let at = |(x, y, w, h): (f64, f64, f64, f64)| corners_of((x, top + y, w, h));
+        let rect = rect_in_column(&v, "#c00000");
+        assert!(same_points(&rect, &at((30.0, 40.0, 50.0, 20.0))), "its own place and size, wrap {wrap:?}: {rect:?}");
+        let rect = rect_in_column(&v, "#00b050");
+        assert!(same_points(&rect, &at((210.0, 110.0, 50.0, 20.0))), "in the group at (200, 100), at half size: {rect:?}");
+        let cmds = page_ops(&v, 0, None);
+        let pictures: Vec<_> = corners_of_each_rect(&cmds).into_iter().filter(|(c, _)| matches!(c, DrawCmd::DrawImage { .. })).map(|(_, at)| at).collect();
+        assert_eq!(pictures.len(), 1, "the picture once: {pictures:?}");
+        let (x, y, w, h) = bounds_of(&pictures[0]);
+        assert_px(x - COLUMN_X, 300.0, "the picture's place across");
+        assert_px(y - COLUMN_Y, top + 20.0, "and down");
+        assert_eq!((w, h), (80.0, 40.0), "its own size, not the canvas's");
+        let texts = texts_in_column(&v);
+        assert_eq!(texts.iter().map(|(t, ..)| t.as_str()).collect::<Vec<_>>(), ["First", "Second"], "every text box");
+        assert_px(texts[1].1.0 - texts[0].1.0, 150.0, "the second at its own place across");
+        assert_px(texts[1].1.1 - texts[0].1.1, 60.0, "and down");
+    }
+}
+
+/// A chart in a canvas (its graphic frame, `wpc:graphicFrame`) draws once at
+/// its own frame, as it does alone in a frame that size.
+#[test]
+fn a_chart_in_a_canvas_draws_at_its_frame() {
+    let alone = layout(chart_docx(&p("", &chart_drawing(true, "rId30"))));
+    let want = texts_in_column(&alone);
+    assert!(!want.is_empty(), "control: the chart draws its labels");
+    let chart = member_chart("", (10, 20, 288, 192)).replace("wpg:graphicFrame", "wpc:graphicFrame");
+    let got = texts_in_column(&layout(chart_docx(&p("", &canvas_drawing(NO_WRAP, (400, 300), "", "", &chart)))));
+    assert!(same_texts(&got, &shifted_texts(&want, 10.0, 20.0)), "{got:?}");
+}
+
+/// A canvas paints its background (`wpc:bg`, §20.4.2.21) over its whole
+/// extent under what it holds, and its border (`wpc:whole`, §20.4.2.40) on
+/// its edge. One that names neither paints neither.
+#[test]
+fn a_canvas_paints_its_background_and_border() {
+    let fill = r#"<a:solidFill><a:srgbClr val="FFF2CC"/></a:solidFill>"#;
+    let line = r#"<a:ln w="28575"><a:solidFill><a:schemeClr val="accent1"/></a:solidFill><a:prstDash val="solid"/></a:ln>"#;
+    let marks = |bg: &str, whole: &str| {
+        let v = layout(shape_docx(&p("", &canvas_drawing(NO_WRAP, (300, 200), bg, whole, &member_rect("", (30, 40, 50, 20), "C00000")))));
+        landed_marks(&page_ops(&v, 0, None)).into_iter()
+            .filter(|m| m.paint != "#ffffff") // the page
+            .map(|m| (m.stroke, m.paint, m.width, bounds_of(&m.points)))
+            .collect::<Vec<_>>()
+    };
+    let child = (false, "#c00000".to_string(), (COLUMN_X + 30.0, COLUMN_Y + 40.0, 50.0, 20.0));
+    let whole = (COLUMN_X, COLUMN_Y, 300.0, 200.0);
+    let drawn = marks(fill, line);
+    let what: Vec<_> = drawn.iter().map(|(stroke, paint, _, at)| (*stroke, paint.clone(), *at)).collect();
+    assert_eq!(what, [(false, "#fff2cc".to_string(), whole), child.clone(), (true, "#4472c4".to_string(), whole)]);
+    assert_px(drawn[2].2, 3.0, "the border's own width");
+    for (bg, line) in [("", ""), ("<a:noFill/>", "<a:ln><a:noFill/></a:ln>")] {
+        let what: Vec<_> = marks(bg, line).into_iter().map(|(stroke, paint, _, at)| (stroke, paint, at)).collect();
+        assert_eq!(what, [child.clone()], "bg {bg:?}, line {line:?}");
+    }
+    let picture = r#"<a:blipFill><a:blip r:embed="rId40"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#;
+    let v = layout(picture_docx(&p("", &canvas_drawing(NO_WRAP, (300, 200), picture, "", ""))));
+    assert_eq!(picture_draws(&page_ops(&v, 0, None), "rId40"), [(COLUMN_X, COLUMN_Y)], "a picture background, once");
+}
+
+/// A canvas casts one outer shadow (§20.1.8.45), that of its `wpc:whole`,
+/// which is for the canvas as a whole, or else that of its `wpc:bg`.
+#[test]
+fn a_canvas_casts_the_shadow_of_its_whole_or_else_of_its_background() {
+    use crate::engine::displaylist::shadowed_draws;
+    let effects = |hex: &str| format!(r#"<a:effectLst><a:outerShdw blurRad="0" dist="38100" dir="0"><a:srgbClr val="{hex}"/></a:outerShdw></a:effectLst>"#);
+    let fill = r#"<a:solidFill><a:srgbClr val="FFF2CC"/></a:solidFill>"#;
+    let cast = |bg: &str, whole: &str| {
+        let v = layout(shape_docx(&p("", &canvas_drawing(NO_WRAP, (300, 200), &format!("{fill}{bg}"), whole, ""))));
+        shadowed_draws(&page_ops(&v, 0, None)).into_iter().map(|((color, ..), _)| color.to_ascii_lowercase()).collect::<Vec<_>>()
+    };
+    assert_eq!(cast("", ""), Vec::<String>::new());
+    assert_eq!(cast(&effects("0070C0"), ""), ["#0070c0"]);
+    assert_eq!(cast("", &effects("7030A0")), ["#7030a0"]);
+    assert_eq!(cast(&effects("0070C0"), &effects("7030A0")), ["#7030a0"], "one, the whole's");
+}
+
+/// An inline canvas takes its `wp:extent` (§20.4.2.7) in its line, and its
+/// `wp:effectExtent` on top, whether it holds anything or not. A child that
+/// reaches out of it takes no room, nor does its own border. Measured in
+/// Word, in compatibility modes 12 and 15.
+#[test]
+fn an_inline_canvas_takes_its_extent() {
+    let body = |drawing: &str| p("", &format!("{}{drawing}{}", r("", "Lorem "), r("", " ipsum")));
+    let room = |mode: u32, drawing: &str| {
+        let line = only_line(&layout(in_compat_mode(Some(mode), shape_docx(&body(drawing)))));
+        (word_span(&line, "ipsum").0, line.line_height)
+    };
+    let thick = r#"<a:ln w="457200"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>"#;
+    for mode in [12, 15] {
+        let (without, _) = room(mode, "");
+        let (x, height) = room(mode, &canvas_drawing(None, (72, 144), "", "", &member_rect("", (0, 0, 72, 144), "C00000")));
+        assert_px(x - without, 72.0, "its width in the line");
+        assert!((144.0..170.0).contains(&height), "as tall as the extent: {height}");
+        let out = member_rect("", (36, 72, 144, 288), "C00000");
+        for (what, drawing) in [
+            ("empty", canvas_drawing(None, (72, 144), "", "", "")),
+            ("a child out of it", canvas_drawing(None, (72, 144), "", "", &out)),
+            ("a thick border", canvas_drawing(None, (72, 144), "", thick, "")),
+        ] {
+            assert_eq!(room(mode, &drawing), (x, height), "{what}, mode {mode}");
+        }
+        let effect = canvas_drawing(None, (72, 144), "", "", "").replacen(r#"r="0" b="0"/>"#, r#"r="190500" b="285750"/>"#, 1);
+        let (ex, eheight) = room(mode, &effect);
+        assert_px(ex - x, 20.0, "effectExtent at the right");
+        assert_px(eheight - height, 30.0, "and below");
+    }
+}
+
+/// A wrapping canvas keeps text out of its `wp:extent` and its
+/// `wp:effectExtent` (§20.4.2.17), and a child that reaches out of it does
+/// not. Measured in Word.
+#[test]
+fn a_wrapping_canvas_keeps_text_out_by_its_extent() {
+    let text = "Text beside the canvas ".repeat(120);
+    let beside = |members: &str, right: i64| {
+        let canvas = canvas_drawing(Some(r#"<wp:wrapSquare wrapText="bothSides"/>"#), (100, 300), "", "", members)
+            .replacen(r#"r="0" b="0"/>"#, &format!(r#"r="{}" b="0"/>"#, right * 9525), 1);
+        let v = layout(in_compat_mode(Some(15), shape_docx(&p("", &format!("{canvas}{}", r("", text.trim_end()))))));
+        let lines: Vec<(f64, f64)> = body_lines(&v).iter().map(|l| (l.segments[0].x_start - COLUMN_X, l.baseline_y - COLUMN_Y)).collect();
+        let moved: Vec<&(f64, f64)> = lines.iter().filter(|(x, _)| *x > 0.5).collect();
+        (moved.first().expect("a line beside it").0, moved.last().expect("a line beside it").1, lines.len() > moved.len())
+    };
+    for members in ["", &member_rect("", (50, 150, 100, 300), "C00000")] {
+        let (x, last, below) = beside(members, 0);
+        assert_px(x, 100.0, "text starts at its right edge");
+        assert!(below && (270.0..325.0).contains(&last), "to its bottom, 300 px down: {last}");
+    }
+    assert_px(beside("", 40).0, 140.0, "past its effectExtent");
+}
+
+/// A canvas that Word writes with a fallback in older markup is drawn from
+/// its own markup, in every compatibility mode (measured in Word in mode 12),
+/// and the fallback is not.
+#[test]
+fn a_canvas_is_drawn_from_its_own_markup_and_not_its_fallback() {
+    let canvas = canvas_drawing(None, (200, 100), "", "", &member_text("", (0, 0, 200, 100), &p("", &r("", "Chosenbranch"))));
+    let texts: Vec<String> = texts_in_column(&layout(shape_docx(&with_vml_fallback("wpc", &canvas)))).into_iter().map(|(t, ..)| t).collect();
+    assert_eq!(texts, ["Chosenbranch"]);
+}
+
+/// Automatic text in a canvas's text box is read against the canvas's own
+/// background when the box has no fill (§17.3.2.6).
+#[test]
+fn automatic_text_in_a_canvas_turns_white_over_its_dark_background() {
+    use crate::engine::displaylist::DrawCmd;
+    let dark = r#"<a:solidFill><a:srgbClr val="1F3864"/></a:solidFill>"#;
+    for wrap in [NO_WRAP, None] {
+        let v = layout(shape_docx(&p("", &canvas_drawing(wrap, (200, 50), dark, "", &member_text("", (0, 0, 100, 50), &p("", &r("", "Label")))))));
+        let mut fill = String::new();
+        let over = page_ops(&v, 0, None).into_iter().find_map(|c| match c {
+            DrawCmd::SetFillStyle(s) => { fill = s.to_ascii_lowercase(); None }
+            DrawCmd::FillText { .. } => Some(fill.clone()),
+            _ => None,
+        });
+        assert_eq!(over.as_deref(), Some("#ffffff"), "wrap {wrap:?}");
     }
 }
 

@@ -42,8 +42,10 @@ const UNDERSTOOD: &[&str] = &[
     // Word 2010 shapes and text boxes (`wps:wsp`), read by
     // `wml::drawing::extract_drawing_shape`.
     "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
-    // Word 2010 drawing groups (`wpg:wgp`), read there too.
+    // Word 2010 drawing groups (`wpg:wgp`) and drawing canvases (`wpc:wpc`),
+    // read there too.
     "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
 ];
 
 /// Word 2010's main namespace. In the numbering part its only `Choice` is a
@@ -281,7 +283,7 @@ fn rewrite_parts(original: &[u8], replacements: &[(String, Vec<u8>)]) -> Option<
 mod tests {
     use super::*;
 
-    const ROOT_OPEN: &str = r#"<w:document xmlns:w="w" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas" xmlns:v="v">"#;
+    const ROOT_OPEN: &str = r#"<w:document xmlns:w="w" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas" xmlns:wpi="http://schemas.microsoft.com/office/word/2010/wordprocessingInk" xmlns:v="v">"#;
 
     fn resolve(body: &str) -> String {
         let xml = format!("{ROOT_OPEN}{body}</w:document>");
@@ -297,7 +299,7 @@ mod tests {
 
     #[test]
     fn an_understood_choice_is_selected() {
-        for requires in ["wps", "wpg", "wpg wps"] {
+        for requires in ["wps", "wpg", "wpc", "wpc wpg wps"] {
             let ac = format!(r#"<w:r><mc:AlternateContent><mc:Choice Requires="{requires}"><w:drawing>NEW</w:drawing></mc:Choice><mc:Fallback><w:pict>OLD</w:pict></mc:Fallback></mc:AlternateContent></w:r>"#);
             assert_eq!(resolve(&ac), "<w:r><w:drawing>NEW</w:drawing></w:r>", "{requires}");
         }
@@ -305,9 +307,9 @@ mod tests {
 
     #[test]
     fn a_choice_needing_anything_not_understood_falls_back() {
-        let ac = r#"<mc:AlternateContent><mc:Choice Requires="wpc"><a/></mc:Choice><mc:Fallback><w:pict>OLD</w:pict></mc:Fallback></mc:AlternateContent>"#;
+        let ac = r#"<mc:AlternateContent><mc:Choice Requires="wpi"><a/></mc:Choice><mc:Fallback><w:pict>OLD</w:pict></mc:Fallback></mc:AlternateContent>"#;
         assert_eq!(resolve(ac), "<w:pict>OLD</w:pict>");
-        let both = r#"<mc:AlternateContent><mc:Choice Requires="wps wpc"><a/></mc:Choice><mc:Fallback><b/></mc:Fallback></mc:AlternateContent>"#;
+        let both = r#"<mc:AlternateContent><mc:Choice Requires="wps wpi"><a/></mc:Choice><mc:Fallback><b/></mc:Fallback></mc:AlternateContent>"#;
         assert_eq!(resolve(both), "<b/>", "every required namespace must be understood");
         let unknown = r#"<mc:AlternateContent><mc:Choice Requires="nope"><a/></mc:Choice><mc:Fallback><b/></mc:Fallback></mc:AlternateContent>"#;
         assert_eq!(resolve(unknown), "<b/>", "an undeclared prefix is not understood");
@@ -315,9 +317,9 @@ mod tests {
 
     #[test]
     fn the_first_understood_choice_wins_and_nothing_selected_means_removed() {
-        let ac = r#"<mc:AlternateContent><mc:Choice Requires="wpc"><a/></mc:Choice><mc:Choice Requires="wps"><b/></mc:Choice><mc:Choice Requires="wps"><c/></mc:Choice></mc:AlternateContent>"#;
+        let ac = r#"<mc:AlternateContent><mc:Choice Requires="wpi"><a/></mc:Choice><mc:Choice Requires="wps"><b/></mc:Choice><mc:Choice Requires="wps"><c/></mc:Choice></mc:AlternateContent>"#;
         assert_eq!(resolve(ac), "<b/>");
-        let none = r#"x<mc:AlternateContent><mc:Choice Requires="wpc"><a/></mc:Choice></mc:AlternateContent>y"#;
+        let none = r#"x<mc:AlternateContent><mc:Choice Requires="wpi"><a/></mc:Choice></mc:AlternateContent>y"#;
         assert_eq!(resolve(none), "xy");
         assert_eq!(resolve("x<mc:AlternateContent/>y"), "xy");
     }
@@ -336,7 +338,7 @@ mod tests {
 
     #[test]
     fn nested_alternate_content_is_resolved_inside_the_selection() {
-        let ac = r#"<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><mc:AlternateContent><mc:Choice Requires="wpc"><a/></mc:Choice><mc:Fallback><inner/></mc:Fallback></mc:AlternateContent></w:drawing></mc:Choice><mc:Fallback/></mc:AlternateContent>"#;
+        let ac = r#"<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><mc:AlternateContent><mc:Choice Requires="wpi"><a/></mc:Choice><mc:Fallback><inner/></mc:Fallback></mc:AlternateContent></w:drawing></mc:Choice><mc:Fallback/></mc:AlternateContent>"#;
         assert_eq!(resolve(ac), "<w:drawing><inner/></w:drawing>");
     }
 

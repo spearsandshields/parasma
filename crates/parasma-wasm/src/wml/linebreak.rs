@@ -57,7 +57,7 @@ pub(crate) struct TabInfo {
     pub(crate) absolute: Option<AbsoluteTab>,
 }
 
-/// A floating text box, or a Word shape or group drawn as one, as its
+/// A floating text box, or a Word shape, group or canvas drawn as one, as its
 /// paragraph collects it, before it is placed.
 pub(crate) struct AnchoredTextBoxInfo {
     /// What it holds, `None` for a shape with no text of its own.
@@ -797,8 +797,9 @@ pub(crate) fn collect_items(
                 }
             }
 
-            // Word shapes, a text box or not, and groups: placed, wrapped and
-            // set in the line as a text box whose content may be absent.
+            // Word shapes, a text box or not, groups and canvases: placed,
+            // wrapped and set in the line as a text box whose content may be
+            // absent.
             if let Some(etb) = extract_drawing_shape(drawing, theme_fonts) {
                 let (tw, th) = etb.size;
                 if etb.is_anchored {
@@ -1998,7 +1999,7 @@ pub(crate) type CommentIds = SmallVec<[i64; 1]>;
 /// page breaks, bookmarks). Hit-test snaps a sentinel to paragraph-start.
 pub(crate) const CHAR_START_SENTINEL: u32 = u32::MAX;
 
-/// A text box set in a line, or a Word shape or group set as one: its
+/// A text box set in a line, or a Word shape, group or canvas set as one: its
 /// content's markup until the line's host lays it out
 /// (`wml::render::layout_inline_text_boxes`), then its story's lines, table
 /// rows and the floats its table cells hold, or a group's members, box-local.
