@@ -18,9 +18,8 @@ use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 use ooxml_wml::ext::{CellExt, StyleContext, TableExt};
-use ooxml_wml::types::{STBorder, STJcTable, STTblLayoutType};
+use ooxml_wml::types::{STJcTable, STTblLayoutType};
 
-use crate::engine::color::ooxml_color_to_css;
 use crate::engine::fonts::{FontCache, ThemeFonts, DEFAULT_FONT_PT};
 use crate::engine::units::twips_to_px;
 use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLevelDef};
@@ -43,8 +42,6 @@ use crate::wml::table_grid::{resolve_grid, tbl_width, CellSlot, TableFit, TableG
 pub(crate) struct TableCache {
     pub(crate) col_widths_px: Vec<f64>,
     pub(crate) rows: Vec<TableRowCache>,
-    pub(crate) border_color: String,
-    pub(crate) has_borders: bool,
     /// §17.4.1 bidiVisual: the table is shown right to left. Its cells are
     /// already mirrored in the cache; a row's offset is mirrored when placed.
     pub(crate) rtl: bool,
@@ -242,26 +239,9 @@ impl TableCache {
                     line
                 }).collect(),
             };
-            PagedTableCell {
-                lines,
-                x: cell_x,
-                width_px: cell.width_px,
-                fill_color: cell.fill_color.clone(),
-                v_merged_away: cell.v_merged_away,
-                border_top: cell.border_top.clone(),
-                border_bottom: cell.border_bottom.clone(),
-                border_left: cell.border_left.clone(),
-                border_right: cell.border_right.clone(),
-                diagonals: cell.diagonals.clone(),
-            }
+            cell.paged(cell_x, lines)
         }).collect();
-        PagedTableRow {
-            cells,
-            y_top: row_y_top,
-            height_px: row.height_px,
-            border_color: self.border_color.clone(),
-            has_borders: self.has_borders,
-        }
+        PagedTableRow { cells, y_top: row_y_top, height_px: row.height_px }
     }
 
     /// The header rows as they are drawn again where the table continues,
@@ -318,6 +298,22 @@ fn row_height_px(row: &ooxml_wml::types::CTRow, cells: &[TableCellCache], no_hei
 }
 
 impl TableCellCache {
+    /// The cell as it is drawn with its left edge at `x`, holding `lines`.
+    pub(crate) fn paged(&self, x: f64, lines: Vec<PagedLine>) -> PagedTableCell {
+        PagedTableCell {
+            lines,
+            x,
+            width_px: self.width_px,
+            fill_color: self.fill_color.clone(),
+            v_merged_away: self.v_merged_away,
+            border_top: self.border_top.clone(),
+            border_bottom: self.border_bottom.clone(),
+            border_left: self.border_left.clone(),
+            border_right: self.border_right.clone(),
+            diagonals: self.diagonals.clone(),
+        }
+    }
+
     pub(crate) fn content_height(&self, v_margin_total: f64) -> f64 {
         // A cell whose float WRAPS carries a pre-computed, float-aware height
         // (so the size pass and the emit pass agree). Every other cell — float
@@ -1095,7 +1091,6 @@ fn build_table<'a>(
     let grid = resolve_grid(table, props, &table_rows, fit);
     let col_widths_px = grid.provisional_widths(content_width);
 
-    let (border_color, has_borders) = extract_table_border_info(props);
     let table_border_edges = extract_table_border_edges(theme_fonts, props, &style, None);
     // §17.4.28 jc: the table's own, else its style hierarchy's.
     let alignment = props.justification.as_deref()
@@ -1289,7 +1284,7 @@ fn build_table<'a>(
     let rtl = crate::check_toggle(&props.bidi_visual)
         .or_else(|| style.tbl_prs().filter_map(|tp| crate::check_toggle(&tp.bidi_visual)).last())
         .unwrap_or(false);
-    let cache = TableCache { col_widths_px, rows, border_color, has_borders, rtl, header_rows };
+    let cache = TableCache { col_widths_px, rows, rtl, header_rows };
     Ok((cache, TableDraft { grid, rows: table_rows, contents, cells: cell_drafts }))
 }
 
@@ -1628,24 +1623,6 @@ pub(crate) fn collect_row_cells(row: &ooxml_wml::types::CTRow) -> Vec<&ooxml_wml
     let mut out = Vec::new();
     collect(&row.cells, &mut out);
     out
-}
-
-fn extract_table_border_info(props: &ooxml_wml::types::TableProperties) -> (String, bool) {
-    let borders = props.tbl_borders.as_ref();
-    let has_borders = borders.is_none_or(|b| {
-        let not_none = |border: &Option<Box<ooxml_wml::types::CTBorder>>| {
-            border.as_ref().is_some_and(|b| !matches!(b.value, STBorder::None | STBorder::Nil))
-        };
-        not_none(&b.top) || not_none(&b.bottom)
-            || not_none(&b.left) || not_none(&b.right)
-            || not_none(&b.inside_h) || not_none(&b.inside_v)
-    });
-    let color = borders
-        .and_then(|b| b.top.as_ref())
-        .and_then(|b| b.color.as_deref())
-        .and_then(ooxml_color_to_css)
-        .unwrap_or_else(|| "#000000".to_string());
-    (color, has_borders)
 }
 
 struct TableBorderEdges {
@@ -2049,8 +2026,6 @@ mod tests {
                     indent_px: 0.0,
                 },
             ],
-            border_color: "#000000".to_string(),
-            has_borders: true,
             rtl: false,
             header_rows: 0,
         };

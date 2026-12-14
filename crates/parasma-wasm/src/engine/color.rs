@@ -858,22 +858,6 @@ pub(crate) fn vml_color_to_css(s: &str) -> String {
     s.to_string()
 }
 
-/// OOXML hex colour attribute (`ST_HexColor`: a fill/shading/border `val`,
-/// `fill`, or border `color`) → CSS `#RRGGBB`. Returns `None` for the sentinel
-/// `"auto"` (let-the-consumer-decide) and for any value that is not pure ASCII
-/// hex — matching the stricter run-colour path (in lib.rs), which relies on
-/// the hex check to also reject `"auto"`. Callers that need a default colour
-/// (e.g. borders defaulting to black) apply their own `unwrap_or_else`.
-pub(crate) fn ooxml_color_to_css(raw: &str) -> Option<String> {
-    if raw == "auto" {
-        return None;
-    }
-    if !raw.as_bytes().iter().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(format!("#{raw}"))
-}
-
 pub(crate) fn highlight_color_to_css(color: ooxml_wml::types::STHighlightColor) -> Option<String> {
     use ooxml_wml::types::STHighlightColor::*;
     let css = match color {
@@ -1253,28 +1237,5 @@ mod excel_tint_tests {
     #[test]
     fn multibyte_six_byte_hex_does_not_panic() {
         assert_eq!(apply_excel_tint("aé字", 0.5), "aé字");
-    }
-}
-
-#[cfg(test)]
-mod ooxml_color_tests {
-    use super::ooxml_color_to_css;
-
-    #[test]
-    fn auto_is_none() {
-        assert_eq!(ooxml_color_to_css("auto"), None);
-    }
-
-    #[test]
-    fn valid_hex_is_prefixed() {
-        assert_eq!(ooxml_color_to_css("FF0000").as_deref(), Some("#FF0000"));
-        assert_eq!(ooxml_color_to_css("4472c4").as_deref(), Some("#4472c4"));
-    }
-
-    #[test]
-    fn non_hex_is_rejected() {
-        // matches the run-colour path: anything with non-hex bytes → None
-        assert_eq!(ooxml_color_to_css("red"), None);
-        assert_eq!(ooxml_color_to_css("#FF0000"), None); // a '#' is not hex
     }
 }

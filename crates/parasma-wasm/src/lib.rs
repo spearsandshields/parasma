@@ -4344,16 +4344,9 @@ impl Viewer {
                             let border_top = if is_first_fragment { cell.border_top.clone() } else { None };
                             let border_bottom = if is_last_fragment { cell.border_bottom.clone() } else { None };
                             paged_cells.push(PagedTableCell {
-                                lines: cell_lines,
-                                x: cell_xs[ci],
-                                width_px: cell.width_px,
-                                fill_color: cell.fill_color.clone(),
-                                v_merged_away: cell.v_merged_away,
                                 border_top,
                                 border_bottom,
-                                border_left: cell.border_left.clone(),
-                                border_right: cell.border_right.clone(),
-                                diagonals: cell.diagonals.clone(),
+                                ..cell.paged(cell_xs[ci], cell_lines)
                             });
                         }
 
@@ -4361,8 +4354,6 @@ impl Viewer {
                             cells: paged_cells,
                             y_top: frag_top_page,
                             height_px: frag_height,
-                            border_color: table.border_color.clone(),
-                            has_borders: table.has_borders,
                         }));
 
                         consumed = frag_bottom;
@@ -5526,26 +5517,13 @@ impl Viewer {
                                     }
                                 }
 
-                                paged_cells.push(PagedTableCell {
-                                    lines: cell_lines,
-                                    x: cell_x,
-                                    width_px: cell.width_px,
-                                    fill_color: cell.fill_color.clone(),
-                                    v_merged_away: cell.v_merged_away,
-                                    border_top: cell.border_top.clone(),
-                                    border_bottom: cell.border_bottom.clone(),
-                                    border_left: cell.border_left.clone(),
-                                    border_right: cell.border_right.clone(),
-                                diagonals: cell.diagonals.clone(),
-                                });
+                                paged_cells.push(cell.paged(cell_x, cell_lines));
                             }
 
                             current.push(PageElement::TableRow(PagedTableRow {
                                 cells: paged_cells,
                                 y_top: row_y_top,
                                 height_px: row.height_px,
-                                border_color: table.border_color.clone(),
-                                has_borders: table.has_borders,
                             }));
                             y_in_page += row.height_px;
                         }

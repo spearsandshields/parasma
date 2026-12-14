@@ -690,13 +690,6 @@ pub(crate) struct PagedTableRow {
     pub(crate) cells: Vec<PagedTableCell>,
     pub(crate) y_top: f64,
     pub(crate) height_px: f64,
-    // Row-level border summary retained on the paged row; per-cell
-    // resolved edges (`PagedTableCell::border_*`) are what the painter reads,
-    // so these row aggregates are currently unread.
-    #[allow(dead_code)]
-    pub(crate) border_color: String,
-    #[allow(dead_code)]
-    pub(crate) has_borders: bool,
 }
 
 #[derive(Clone)]
@@ -737,13 +730,7 @@ impl PagedTableRow {
             border_right: c.border_right.clone(),
             diagonals: c.diagonals.clone(),
         }).collect();
-        PagedTableRow {
-            cells,
-            y_top: dy + self.y_top,
-            height_px: self.height_px,
-            border_color: self.border_color.clone(),
-            has_borders: self.has_borders,
-        }
+        PagedTableRow { cells, y_top: dy + self.y_top, height_px: self.height_px }
     }
 }
 

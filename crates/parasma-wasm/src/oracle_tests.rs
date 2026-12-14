@@ -772,10 +772,6 @@ fn geometry_dump(viewer: &Viewer) -> String {
                     // REST-DOTS, installed at THIS walk (the canonical body
                     // one; the header/footer walks carry the same shapes and
                     // inherit the guarantee). Decisions for the `_` fields:
-                    //  - row `border_color`/`has_borders`:
-                    //    declared-unread aggregates (the painter reads the
-                    //    per-cell resolved edges; see #[allow(dead_code)] at
-                    //    the struct).
                     //  - cell `fill_color`/`v_merged_away`/`border_*`/`diagonals`:
                     //    pinned by targeted table tests (row-split border
                     //    repetition, shading fixtures, the table-border tests),
@@ -785,8 +781,6 @@ fn geometry_dump(viewer: &Viewer) -> String {
                         cells,
                         y_top,
                         height_px,
-                        border_color: _,
-                        has_borders: _,
                     } = row;
                     out.push_str(&format!("T y{y_top:.2} h{height_px:.2}\n"));
                     for cell in cells {
@@ -3673,8 +3667,8 @@ fn header_table_renders_in_header_band() {
     // Borders resolved (the 2x2 table is bordered) and the table sits in the
     // header band — above the body content top.
     let row0 = &page.header_rows[0];
-    assert!(row0.has_borders, "header table should carry borders");
     assert_eq!(row0.cells.len(), 2, "row 0 should have two cells");
+    assert!(row0.cells.iter().all(|c| c.border_top.is_some() && c.border_left.is_some()), "header table should carry borders");
     let body_top = page.elements.iter().find_map(|e| match e {
         PageElement::Line(l) => Some(l.baseline_y),
         _ => None,

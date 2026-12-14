@@ -144,8 +144,6 @@ fn table_cell_text_participates() {
         cells: vec![cell],
         y_top: 190.0,
         height_px: 24.0,
-        border_color: "#000".to_string(),
-        has_borders: false,
     }));
     let matches = v.collect_search_rects(0, &page, "invoice", opts());
     assert_eq!(matches.len(), 1, "table-cell text is searched");
