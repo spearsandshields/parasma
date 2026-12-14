@@ -51,6 +51,15 @@ are held stable regardless.
   pattern fill and its dashed outline. A rounded box drew square, a box in
   any other shape showed its text with no frame at all, a gradient drew as
   one colour and a pattern not at all.
+- Documents: tables are as wide as Word makes them. In a document Word opens
+  in Compatibility Mode, a table is laid out in the text width plus its two
+  side cell margins: a table set to 100% is that wide, and columns that add
+  up to no more than that keep their widths. Such tables were narrowed to the
+  text width, which could rewrap their text and add a page. A table with a
+  fixed layout takes each cell's own width over the column widths saved with
+  it, grows to a wider table width, and is never narrowed: one wider than the
+  text runs past the margin, as in Word. An indented table with no width of
+  its own fits the text width less its indent.
 - Presentations: shape outlines, connectors and table borders read their line
   as Word shapes do. A line thinner than a pixel is drawn at its width rather
   than a pixel wide; a shape style's line with no width of its own is drawn at

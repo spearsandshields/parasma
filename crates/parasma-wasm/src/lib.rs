@@ -781,13 +781,14 @@ pub(crate) struct WmlRenderer {
     /// drawn beneath end-of-line trailing spaces too. Default (absent) = off,
     /// i.e. trailing spaces are not underlined.
     ul_trail_space: bool,
-    /// `compatibilityMode` < 15 (Word 2007/2010 legacy layout). Word's legacy
-    /// line-fitter reserves part of a word's trailing space when deciding fit
-    /// (the `wrapTrailSpaces` / "Word-compatible trailing blanks" behavior),
-    /// which the modern (mode-15) engine and standard hanging-space layout do
-    /// not. Gates the half-space reserve in `pack_lines`. Absent → false
-    /// (treat as modern/standard).
-    reserve_trailing_blanks: bool,
+    /// `compatibilityMode` < 15 or absent (Word 2007/2010 legacy layout).
+    /// Word's legacy line-fitter reserves part of a word's trailing space when
+    /// deciding fit (the `wrapTrailSpaces` / "Word-compatible trailing blanks"
+    /// behavior), which the modern (mode-15) engine and standard hanging-space
+    /// layout do not; and it lays a table out in the text width plus the
+    /// table's side cell margins. Gates the half-space reserve in `pack_lines`
+    /// and the table grid's available width.
+    legacy_layout: bool,
     /// §17.15.1.x `suppressTopSpacing` — when set, Word suppresses the
     /// before-spacing of the first paragraph at the top of a page. Absent (the
     /// common case, incl. compat-less docs) → Word DOES apply the first
@@ -2339,15 +2340,14 @@ impl Viewer {
         // §17.15.3.8 ulTrailSpace: underline end-of-line trailing spaces too
         // (default off when the element is absent).
         let ul_trail_space = setting("ulTrailSpace");
-        // `compatibilityMode` < 15 → Word's legacy line-fitter, which reserves
-        // part of a word's trailing space at line end (gates pack_lines'
-        // half-space reserve). Parse the value of the `compatibilityMode`
-        // compatSetting; absent → treat as legacy (reserve ON): Word opens a
-        // compatibilityMode-less docx in Compatibility Mode (e.g. files from
-        // third-party generators), so the legacy fitter is the Word-matching default.
+        // `compatibilityMode` < 15 → Word's legacy layout (`legacy_layout`).
+        // Parse the value of the `compatibilityMode` compatSetting; absent →
+        // treat as legacy: Word opens a compatibilityMode-less docx in
+        // Compatibility Mode (e.g. files from third-party generators), so the
+        // legacy layout is the Word-matching default.
         // NB: `compatibilityMode` is a Word/MS-DOCX convention, not ECMA-376
         // Part 1 normative text — the absent-default is implementation-defined.
-        let reserve_trailing_blanks = doc.package_mut().read_part("word/settings.xml").ok()
+        let legacy_layout = doc.package_mut().read_part("word/settings.xml").ok()
             .and_then(|xml| {
                 let s = std::str::from_utf8(&xml).ok()?;
                 let after = &s[s.find("compatibilityMode")?..];
@@ -2640,7 +2640,7 @@ impl Viewer {
             default_tab_stop_px,
             grid_enabled,
             ul_trail_space,
-            reserve_trailing_blanks,
+            legacy_layout,
             suppress_top_spacing,
             no_column_balance,
             numbering_levels,
@@ -3128,7 +3128,7 @@ impl Viewer {
         FIELD_DATES.with(|d| d.set(*self.doc_dates.borrow()));
         wml::notes::publish(&w.note_marks);
         w.comment_ranges.publish();
-        RESERVE_TRAILING_BLANKS.with(|c| c.set(w.reserve_trailing_blanks));
+        LEGACY_LAYOUT.with(|c| c.set(w.legacy_layout));
         // Reset the cross-paragraph open-comment-range carrier so this layout
         // (a fresh document, or a re-layout after a switch) starts with none open.
         OPEN_COMMENT_IDS.with(|c| c.borrow_mut().clear());
@@ -9159,12 +9159,12 @@ thread_local! {
     pub(crate) static HYPERLINK_RELS: std::cell::RefCell<HashMap<String, String>> =
         std::cell::RefCell::new(HashMap::new());
 
-    /// Whether the document uses Word's legacy line-fitter (compatibilityMode
-    /// < 15), which reserves part of a word's trailing space at line end (the
-    /// `wrapTrailSpaces`/"Word-compatible trailing blanks" behavior). Published
-    /// at `run_layout` start and read in `pack_lines`; same rationale as
-    /// FIELD_DATES (avoids threading through `layout_paragraph`'s call sites).
-    pub(crate) static RESERVE_TRAILING_BLANKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the document uses Word's legacy layout (compatibilityMode < 15
+    /// or absent; see `WmlRenderer::legacy_layout`). Published at `run_layout`
+    /// start and read in `pack_lines` and the table grid; same rationale as
+    /// FIELD_DATES (avoids threading through `layout_paragraph`'s and
+    /// `layout_table`'s call sites).
+    pub(crate) static LEGACY_LAYOUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// External leading (hhea lineGap) folded into a line's descent so the single

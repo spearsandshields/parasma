@@ -13525,11 +13525,26 @@ fn gcell_w(w: u32, text: &str) -> String {
 
 /// Lay out a body table with `tbl_pr` in its tblPr, `grid` in its tblGrid
 /// and one `<w:tr>` per entry of `rows`. Each row's cells as (x from the
-/// left margin, width), px. The text is 624 px wide.
+/// left margin, width), px. The text is 624 px wide. The document has no
+/// settings, so it is laid out in Word's legacy mode, where a table is laid
+/// out in the text width plus its two side cell margins: 638.4 px.
 fn grid_geometry(tbl_pr: &str, grid: &str, rows: &[String]) -> Vec<Vec<(f64, f64)>> {
+    grid_geometry_in(None, tbl_pr, grid, rows)
+}
+
+/// `grid_geometry` in a document whose settings name `compatibilityMode`
+/// `mode`, when there is one.
+fn grid_geometry_in(mode: Option<u32>, tbl_pr: &str, grid: &str, rows: &[String]) -> Vec<Vec<(f64, f64)>> {
     let rows: String = rows.iter().map(|r| format!("<w:tr>{r}</w:tr>")).collect();
     let body = format!(r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl><w:p/>"#);
-    let v = layout(numbering_docx("", "", &body));
+    let mut docx = numbering_docx("", "", &body);
+    if let Some(mode) = mode {
+        let settings = format!(
+            r#"<w:settings {W_NS}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{mode}"/></w:compat></w:settings>"#
+        );
+        docx = unzip_add(docx, "word/settings.xml", settings);
+    }
+    let v = layout(docx);
     let left = 1440.0 * PX_PER_TWIP;
     table_rows_of(&v).iter().map(|r| r.cells.iter().map(|c| (c.x - left, c.width_px)).collect()).collect()
 }
@@ -13541,13 +13556,13 @@ fn assert_cells(got: &[(f64, f64)], want: &[(f64, f64)], what: &str) {
 }
 
 /// §17.4.48: an empty grid is built from the rows, one column per cell,
-/// here sharing the text width evenly. Every cell after a row's first used
-/// to get no width and sat at the table's right edge.
+/// here sharing the available width (638.4 px) evenly. Every cell after a
+/// row's first used to get no width and sat at the table's right edge.
 #[test]
 fn an_empty_grid_gives_each_cell_an_equal_column() {
     let row = format!("{}{}{}", gcell("", "r0c0"), gcell("", "r0c1"), gcell("", "r0c2"));
     let got = grid_geometry("", "", &[row.clone(), row]);
-    let third = 624.0 / 3.0;
+    let third = 638.4 / 3.0;
     for cells in &got {
         assert_cells(cells, &[(0.0, third), (third, third), (2.0 * third, third)], "three equal columns");
     }
@@ -13596,14 +13611,14 @@ fn a_grid_column_without_a_width_takes_the_cell_tcw() {
 }
 
 /// §17.4.71: a pct tcW is a share of the table's width: its preferred
-/// width when it has one, else the text width.
+/// width when it has one, else the available width (638.4 px).
 #[test]
 fn a_pct_tcw_is_a_share_of_the_table_width() {
     let row = format!("{}{}", gcell(r#"<w:tcW w:w="1250" w:type="pct"/>"#, "a"), gcell(r#"<w:tcW w:w="3750" w:type="pct"/>"#, "b"));
     let sized = grid_geometry(r#"<w:tblW w:w="6000" w:type="dxa"/>"#, "", &[row.clone()]);
     assert_cells(&sized[0], &[(0.0, 100.0), (100.0, 300.0)], "a quarter and three quarters of 400 px");
     let auto = grid_geometry("", "", &[row]);
-    assert_cells(&auto[0], &[(0.0, 156.0), (156.0, 468.0)], "a quarter and three quarters of the text width");
+    assert_cells(&auto[0], &[(0.0, 159.6), (159.6, 478.8)], "a quarter and three quarters of the available width");
 }
 
 /// §17.4.86 wBefore and §17.4.85 wAfter size the grid columns a row leaves
@@ -13622,16 +13637,18 @@ fn wbefore_and_wafter_size_the_columns_a_row_skips() {
 }
 
 /// Columns nothing sizes share evenly what the sized columns leave of the
-/// width. When nothing is left, each takes an even share of the whole, and
-/// the table is then scaled back into the text width.
+/// available width (638.4 px). When nothing is left, each takes an even
+/// share of the whole, and the table is then scaled back into it.
 #[test]
 fn columns_nothing_sizes_share_the_rest_evenly() {
     let three = format!("{}{}{}", gcell("", "a"), gcell("", "b"), gcell("", "c"));
     let got = grid_geometry("", r#"<w:gridCol w:w="3000"/>"#, &[three]);
-    assert_cells(&got[0], &[(0.0, 200.0), (200.0, 212.0), (412.0, 212.0)], "the rest of the text width");
+    assert_cells(&got[0], &[(0.0, 200.0), (200.0, 219.2), (419.2, 219.2)], "the rest of the available width");
     let two = format!("{}{}", gcell("", "a"), gcell("", "b"));
-    let full = grid_geometry("", r#"<w:gridCol w:w="9360"/>"#, &[two]);
-    assert_cells(&full[0], &[(0.0, 416.0), (416.0, 208.0)], "half the width, then scaled to fit");
+    let full = grid_geometry("", r#"<w:gridCol w:w="9600"/>"#, &[two]);
+    let (first, second) = (640.0, 638.4 / 2.0);
+    let fit = 638.4 / (first + second);
+    assert_cells(&full[0], &[(0.0, first * fit), (first * fit, second * fit)], "half the width, then scaled to fit");
 }
 
 /// §17.4.16: an all-zero grid is unsized, so a preferred table width gives
@@ -13641,18 +13658,149 @@ fn an_all_zero_grid_with_a_table_width_has_finite_widths() {
     let grid = r#"<w:gridCol w:w="0"/><w:gridCol w:w="0"/>"#;
     let row = format!("{}{}", gcell("", "a"), gcell("", "b"));
     let got = grid_geometry(r#"<w:tblW w:w="5000" w:type="pct"/>"#, grid, &[row]);
-    assert_cells(&got[0], &[(0.0, 312.0), (312.0, 312.0)], "two halves of the text width");
+    assert_cells(&got[0], &[(0.0, 319.2), (319.2, 319.2)], "two halves of the available width");
 }
 
-/// A stored column width stands even where a cell's tcW disagrees: Word
-/// writes the grid from its own last layout, so the grid is the better
-/// guide (and a table whose grid covers its rows lays out as before).
+/// In a table Word fits to its content (§17.4.52 autofit), a stored column
+/// width still stands where a cell's tcW disagrees. DEVIATION, declared:
+/// Word takes the tcW, in both layouts, and widens a column whose content
+/// does not fit it (measured). Until content is measured, the grid, Word's
+/// own last layout in a Word-saved file, stands in for that widening.
 #[test]
 fn known_grid_widths_are_not_overridden_by_tcw() {
     let grid = r#"<w:gridCol w:w="2000"/><w:gridCol w:w="4000"/>"#;
     let row = format!("{}{}", gcell_w(4000, "a"), gcell_w(2000, "b"));
     let (a, b) = (2000.0 * PX_PER_TWIP, 4000.0 * PX_PER_TWIP);
     assert_cells(&grid_geometry("", grid, &[row])[0], &[(0.0, a), (a, b)], "the grid's widths");
+}
+
+// ── The width a table is laid out in, and fixed tables (§17.4.63, §17.4.52) ─
+//
+// Word's widths, measured in Word 16.109 with Arial 11 pt in a 468 pt text
+// width and Word's default 108 tw side cell margins.
+
+/// Three cells of `tc_pr` in their tcPr.
+fn three_cells(tc_pr: [&str; 3]) -> String {
+    tc_pr.iter().map(|pr| gcell(pr, "x")).collect()
+}
+
+/// tcW `w` twentieths of a point.
+fn tcw(w: u32) -> String {
+    format!(r#"<w:tcW w:w="{w}" w:type="dxa"/>"#)
+}
+
+/// `count` gridCols of `w` twentieths of a point.
+fn grid_of(count: usize, w: u32) -> String {
+    format!(r#"<w:gridCol w:w="{w}"/>"#).repeat(count)
+}
+
+/// Three equal columns `w` px wide from the table's left edge `x`.
+fn three_columns(x: f64, w: f64) -> [(f64, f64); 3] {
+    [(x, w), (x + w, w), (x + 2.0 * w, w)]
+}
+
+/// §17.4.63: a pct tblW is a share of the width the table is laid out in.
+/// Below compatibilityMode 15 Word lays a table out in the text width plus
+/// its two side cell margins, so a 100% table is 9360 + 216 tw wide (mode
+/// 14, measured). The margins are the table's own: with none, it is the
+/// text width.
+#[test]
+fn legacy_pct_table_is_the_text_width_plus_its_side_margins() {
+    let row = three_cells([""; 3]);
+    let pct = r#"<w:tblW w:w="5000" w:type="pct"/>"#;
+    let col = 9576.0 / 3.0 * PX_PER_TWIP;
+    for mode in [Some(14), Some(12), None] {
+        assert_cells(&grid_geometry_in(mode, pct, &grid_of(3, 3120), std::slice::from_ref(&row))[0], &three_columns(0.0, col), &format!("mode {mode:?}"));
+    }
+    assert_cells(&grid_geometry_in(Some(15), pct, &grid_of(3, 3120), std::slice::from_ref(&row))[0], &three_columns(0.0, 208.0), "mode 15: the text width");
+    let no_margins = format!(r#"{pct}<w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>"#);
+    assert_cells(&grid_geometry_in(Some(14), &no_margins, &grid_of(3, 3120), &[row])[0], &three_columns(0.0, 208.0), "no side margins");
+}
+
+/// A grid of the text width plus the side margins (3 x 3192 tw) is kept as
+/// it is in compatibilityMode 14: Word draws 3 x 159.6 pt (measured).
+#[test]
+fn legacy_grid_up_to_the_side_margins_is_kept() {
+    let row = three_cells([&tcw(3192), &tcw(3192), &tcw(3192)]);
+    let got = grid_geometry_in(Some(14), r#"<w:tblW w:w="0" w:type="auto"/>"#, &grid_of(3, 3192), &[row]);
+    assert_cells(&got[0], &three_columns(0.0, 3192.0 * PX_PER_TWIP), "3 x 159.6 pt");
+}
+
+/// The same grid in compatibilityMode 15 is wider than the text and
+/// shrinks into it. Word gives the column holding text 156.77 pt and keeps
+/// each column at its content's minimum (measured); until content is
+/// measured, the columns shrink in proportion to 156 pt each.
+#[test]
+fn mode_15_grid_past_the_text_width_shrinks() {
+    let row = three_cells([&tcw(3192), &tcw(3192), &tcw(3192)]);
+    let got = grid_geometry_in(Some(15), r#"<w:tblW w:w="0" w:type="auto"/>"#, &grid_of(3, 3192), &[row]);
+    assert_cells(&got[0], &three_columns(0.0, 208.0), "3 x 156 pt");
+}
+
+/// §17.4.52: a fixed table keeps its widths where they run past the
+/// margin. Word draws 3 x 300 pt in a 468 pt text width (measured).
+#[test]
+fn fixed_table_is_never_shrunk() {
+    let row = three_cells([&tcw(6000), &tcw(6000), &tcw(6000)]);
+    let fixed = r#"<w:tblW w:w="0" w:type="auto"/><w:tblLayout w:type="fixed"/>"#;
+    assert_cells(&grid_geometry_in(Some(15), fixed, &grid_of(3, 6000), &[row])[0], &three_columns(0.0, 400.0), "3 x 300 pt");
+}
+
+/// §17.4.71: a fixed table's columns take their cells' preferred widths
+/// over the grid: tcW 1440 / 6480 / 1440 on a 3 x 3120 grid draws 72 / 324
+/// / 72 pt (measured).
+#[test]
+fn fixed_tcw_beats_grid() {
+    let row = three_cells([&tcw(1440), &tcw(6480), &tcw(1440)]);
+    let fixed = r#"<w:tblW w:w="0" w:type="auto"/><w:tblLayout w:type="fixed"/>"#;
+    let got = grid_geometry_in(Some(15), fixed, &grid_of(3, 3120), &[row]);
+    assert_cells(&got[0], &[(0.0, 96.0), (96.0, 432.0), (528.0, 96.0)], "72 / 324 / 72 pt");
+}
+
+/// §17.4.16: a fixed table reads its grid for a column no tcW sizes: a
+/// 3 x 3120 grid without tcW draws 3 x 156 pt (measured). With tcW on the
+/// outer columns only, the middle one keeps its gridCol.
+#[test]
+fn fixed_grid_without_tcw_is_used() {
+    let fixed = r#"<w:tblW w:w="0" w:type="auto"/><w:tblLayout w:type="fixed"/>"#;
+    let got = grid_geometry_in(Some(15), fixed, &grid_of(3, 3120), &[three_cells([""; 3])]);
+    assert_cells(&got[0], &three_columns(0.0, 208.0), "3 x 156 pt");
+    let outer = three_cells([&tcw(1440), "", &tcw(1440)]);
+    let got = grid_geometry_in(Some(15), fixed, &grid_of(3, 3120), &[outer]);
+    assert_cells(&got[0], &[(0.0, 96.0), (96.0, 208.0), (304.0, 96.0)], "the middle column from the grid");
+}
+
+/// §17.4.63: a fixed table grows to a wider preferred table width, in
+/// proportion to its columns, and keeps its columns under a narrower one.
+/// DEVIATION, declared: the growth is read from a Word-saved file, not
+/// measured; whether Word shrinks a fixed table to a narrower tblW is not
+/// measured.
+#[test]
+fn fixed_table_scales_up_to_tblw() {
+    let row = format!("{}{}", gcell(&tcw(1440), "a"), gcell(&tcw(2880), "b"));
+    let fixed = |w: u32| format!(r#"<w:tblW w:w="{w}" w:type="dxa"/><w:tblLayout w:type="fixed"/>"#);
+    let got = grid_geometry_in(Some(15), &fixed(8640), &grid_of(2, 1440), std::slice::from_ref(&row));
+    assert_cells(&got[0], &[(0.0, 192.0), (192.0, 384.0)], "tcW 1440 / 2880 doubled to 8640");
+    let got = grid_geometry_in(Some(15), &fixed(2880), &grid_of(2, 1440), &[row]);
+    assert_cells(&got[0], &[(0.0, 96.0), (96.0, 192.0)], "kept under a narrower tblW");
+}
+
+/// §17.4.50: a table with no preferred width fits the available width less
+/// its indent, so a table of the text width indented 1 in shrinks, and one
+/// indented -0.5 in may be wider than the text. A pct tblW is a share of
+/// the available width whatever the indent. DEVIATION, declared: read from
+/// Word-saved files, not measured.
+#[test]
+fn auto_width_table_fits_the_text_width_less_its_indent() {
+    let row = |w: u32| three_cells([&tcw(w), &tcw(w), &tcw(w)]);
+    let auto = |ind: i32| format!(r#"<w:tblW w:w="0" w:type="auto"/><w:tblInd w:w="{ind}" w:type="dxa"/>"#);
+    let got = grid_geometry_in(Some(15), &auto(1440), &grid_of(3, 3120), &[row(3120)]);
+    assert_cells(&got[0], &three_columns(96.0, 176.0), "396 pt in three");
+    let got = grid_geometry_in(Some(15), &auto(-720), &grid_of(3, 3360), &[row(3360)]);
+    assert_cells(&got[0], &three_columns(-48.0, 224.0), "kept at 3 x 168 pt");
+    let pct = r#"<w:tblW w:w="5000" w:type="pct"/><w:tblInd w:w="1440" w:type="dxa"/>"#;
+    let got = grid_geometry_in(Some(15), pct, &grid_of(3, 3120), &[row(3120)]);
+    assert_cells(&got[0], &three_columns(96.0, 208.0), "100% of 468 pt");
 }
 
 // ── Rows taller than a page (§17.4.6 cantSplit) ─────────────────────────────

@@ -42,7 +42,7 @@ use crate::wml::symbol_font::SymbolFont;
 use crate::{
     collect_char_style_rprs, collect_paragraph_style_rprs, field, PagedLine,
     ResolvedTabStops, TabAlignment, TabLeader, FIELD_DATES,
-    HYPERLINK_RELS, RESERVE_TRAILING_BLANKS,
+    HYPERLINK_RELS, LEGACY_LAYOUT,
 };
 
 #[derive(Clone)]
@@ -1519,7 +1519,7 @@ pub(crate) fn resolve_tab(
 ///
 /// Gated on the compat mode so non-legacy docs keep standard line breaking.
 pub(crate) fn trailing_blank_reserve() -> f64 {
-    if RESERVE_TRAILING_BLANKS.with(|c| c.get()) { 0.5 } else { 0.0 }
+    if LEGACY_LAYOUT.with(|c| c.get()) { 0.5 } else { 0.0 }
 }
 
 /// Does `item` still fit on a line (or float segment) that has already consumed

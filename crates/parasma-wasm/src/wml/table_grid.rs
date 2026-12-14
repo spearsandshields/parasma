@@ -1,17 +1,23 @@
 //! The table grid (ECMA-376 §17.4.48): the columns a table's cells are placed
 //! on, and their widths.
 //!
-//! Grid first. Word writes `tblGrid` from its own last layout, so a usable
-//! `gridCol` width stands, even where a cell's preferred width disagrees with
-//! it. What the stored grid lacks is built from the rows: columns for rows that
-//! need more than it has (§17.4.17), and widths for columns saved without one
+//! The stored grid is Word's own last layout, which Word recomputes: it reads
+//! a `gridCol` width only in a fixed table, for a column no cell's preferred
+//! width sizes, and sizes an autofit table from its cells' preferred widths
+//! and content (measured). DEVIATION, declared: content is not measured yet,
+//! so an autofit table keeps a usable `gridCol` width, even where a cell's
+//! preferred width disagrees with it, in place of Word's content sizing. What
+//! the stored grid lacks is built from the rows: columns for rows that need
+//! more than it has (§17.4.17), and widths for columns saved without one
 //! (§17.4.16), from the preferred widths of the cells and skipped columns over
 //! them (§17.4.71, §17.4.86, §17.4.85), else from an even share of what is left.
+//! The widths are then fitted to the width the table is laid out in
+//! ([`GridSpace`]).
 
 use std::ops::Range;
 
 use ooxml_wml::ext::CellExt;
-use ooxml_wml::types::{CTRow, CTTblWidth, STTblWidth, Table, TableProperties};
+use ooxml_wml::types::{CTRow, CTTblWidth, STTblWidth, Table, TableCell, TableProperties};
 
 use crate::engine::units::twips_to_px;
 use crate::wml::table::collect_row_cells;
@@ -157,8 +163,32 @@ pub(crate) struct TableGrid {
     pub(crate) rows: Vec<RowShape>,
 }
 
-/// Build the grid `rows` are placed on (§17.4.48), `content_width` px being
-/// the width the table is laid out in.
+/// What a table's grid is fitted to.
+pub(crate) struct GridSpace {
+    /// The text width the table sits in, px: its column's for a body table,
+    /// the page's for a header or footer, its cell's for a nested table.
+    pub(crate) text_width: f64,
+    /// The table's default left and right cell margins together (§17.4.42), px.
+    pub(crate) side_margins: f64,
+    /// §17.4.50 tblInd, px.
+    pub(crate) indent: f64,
+    /// §17.4.52 tblLayout: the table is fixed, not autofit.
+    pub(crate) fixed: bool,
+}
+
+impl GridSpace {
+    /// The width Word lays the table out in: the text width in
+    /// compatibilityMode 15, and the text width plus the table's two default
+    /// side cell margins below it (measured in mode 14, with the default 108
+    /// twentieths of a point). DEVIATION, declared: the lower modes, and a
+    /// document that names none, are taken to be mode 14, and margins other
+    /// than the default are added as they are; neither is measured.
+    fn available(&self) -> f64 {
+        if crate::LEGACY_LAYOUT.with(|c| c.get()) { self.text_width + self.side_margins } else { self.text_width }
+    }
+}
+
+/// Build the grid `rows` are placed on (§17.4.48), in `space`.
 ///
 /// The column count is the most any row needs: its skipped columns before its
 /// cells plus its cells' spans (§17.4.17, §17.18.87 "the grid is dynamically
@@ -172,14 +202,17 @@ pub(crate) struct TableGrid {
 /// cell's tcW, its wAfter) gives them, in equal parts, what it asks beyond the
 /// sized columns it also covers, when it asks for more. A later row sees the
 /// columns an earlier one sized. What is still unsized shares what is left
-/// ([`share_unsized_columns`]). Last, a preferred table width (§17.4.63) scales
-/// the whole grid to it, up or down; without one, a grid wider than
-/// `content_width` is scaled down into it.
+/// ([`share_unsized_columns`]). Last, the widths are fitted to the available
+/// width ([`GridSpace::available`]): a fixed table's columns take their cells'
+/// preferred widths over this grid, and grow to a wider preferred table width
+/// (§17.4.63); an autofit table's grid is scaled to its preferred table width,
+/// up or down, or, without one, down into the available width less its
+/// indent.
 pub(crate) fn resolve_grid(
     table: &Table,
     props: &TableProperties,
     rows: &[&CTRow],
-    content_width: f64,
+    space: &GridSpace,
 ) -> TableGrid {
     // §17.4.16: a gridCol saved with no width was saved at 0. A column at 0,
     // or whose width does not read as twentieths of a point, is unsized.
@@ -216,38 +249,106 @@ pub(crate) fn resolve_grid(
         RowShape { before, cells, after }
     }).collect();
 
-    // §17.4.63: a positive preferred table width is the table's target. A
-    // width of 0, `auto` or `nil` is no preference, not a table of width 0:
-    // the table then sizes from its grid.
-    let preferred = props.tbl_w.as_deref().and_then(|w| preferred_px(w, content_width)).filter(|px| *px > 0.0);
+    // §17.4.63: a positive preferred table width is the table's target, a
+    // percentage being a share of the available width (DEVIATION, declared:
+    // that below mode 15 the share includes the side margins is read from
+    // Word-saved files, not measured). A width of 0, `auto` or `nil` is no
+    // preference, not a table of width 0: the table then sizes from its grid.
+    let avail = space.available();
+    let preferred = props.tbl_w.as_deref().and_then(|w| preferred_px(w, avail)).filter(|px| *px > 0.0);
     // §17.4.71: a pct tcW is a share of the table's width. §17.4.86, §17.4.85:
     // a pct wBefore or wAfter is a share of the text width.
-    let table_width = preferred.unwrap_or(content_width);
+    let table_width = preferred.unwrap_or(avail);
     for ((row, cells), shape) in rows.iter().zip(&row_cells).zip(&shapes) {
         let tr_pr = row.row_properties.as_ref();
-        size_from_preference(&mut widths, 0..shape.before, tr_pr.and_then(|p| p.w_before.as_deref()), content_width);
+        size_from_preference(&mut widths, 0..shape.before, tr_pr.and_then(|p| p.w_before.as_deref()), space.text_width);
         for (cell, slot) in cells.iter().zip(&shape.cells) {
             size_from_preference(&mut widths, slot.columns(cols), cell.properties().and_then(|p| p.tc_w.as_deref()), table_width);
         }
         let end = shape.cells.last().map_or(shape.before, |slot| slot.columns(cols).end);
-        size_from_preference(&mut widths, end..end + shape.after, tr_pr.and_then(|p| p.w_after.as_deref()), content_width);
+        size_from_preference(&mut widths, end..end + shape.after, tr_pr.and_then(|p| p.w_after.as_deref()), space.text_width);
     }
     share_unsized_columns(&mut widths, table_width);
+    let built: Vec<f64> = widths.into_iter().map(|w| w.unwrap_or(0.0)).collect();
+    let scaled = |widths: Vec<f64>, to: f64, total: f64| -> Vec<f64> {
+        let scale = to / total;
+        widths.into_iter().map(|w| w * scale).collect()
+    };
 
-    let widths: Vec<f64> = widths.into_iter().map(|w| w.unwrap_or(0.0)).collect();
-    let total: f64 = widths.iter().sum();
-    let widths_px = match preferred {
-        Some(target) if total > 0.0 => {
-            let scale = target / total;
-            widths.iter().map(|w| w * scale).collect()
+    let widths_px = if space.fixed {
+        // §17.4.52, §17.18.87 fixed: a column takes its cells' preferred width
+        // and the grid sizes only a column no tcW sizes. A table wider than
+        // the text keeps its width and runs past the margin (measured). It
+        // grows to a wider preferred table width, in proportion. DEVIATION,
+        // declared: that growth is read from a Word-saved file, and the
+        // spec's guidance to shrink the columns into a narrower tblW is not
+        // followed; neither is measured.
+        let widths: Vec<f64> = column_preferences(&row_cells, &shapes, cols, table_width).into_iter()
+            .zip(built)
+            .map(|(pref, built)| pref.unwrap_or(built))
+            .collect();
+        let total: f64 = widths.iter().sum();
+        match preferred {
+            Some(target) if target > total && total > 0.0 => scaled(widths, target, total),
+            _ => widths,
         }
-        _ if total > content_width => {
-            let scale = content_width / total;
-            widths.iter().map(|w| w * scale).collect()
+    } else {
+        // Autofit, grid first (the module doc's deviation): a preferred table
+        // width scales the grid to it, up or down. Without one, a grid wider
+        // than the available width less the table's indent (§17.4.50) is
+        // scaled down into it. DEVIATION, declared: Word shrinks an autofit
+        // table's columns towards their content's minimums, not in proportion
+        // (measured); that the indent narrows the width is read from
+        // Word-saved files, not measured. An indent that leaves no width does
+        // not narrow it.
+        let total: f64 = built.iter().sum();
+        let fit = Some(avail - space.indent).filter(|w| *w > 0.0).unwrap_or(avail);
+        match preferred {
+            Some(target) if total > 0.0 => scaled(built, target, total),
+            _ if total > fit => scaled(built, fit, total),
+            _ => built,
         }
-        _ => widths,
     };
     TableGrid { widths_px, rows: shapes }
+}
+
+/// Each grid column's preferred width from its cells' tcW (§17.4.71), px, a
+/// percentage being a share of `whole`: the widest asked by a cell in that
+/// column alone, as §17.18.87's guidance keeps the widest where rows
+/// disagree. Then a cell spanning columns of which only one has no preferred
+/// width gives it what the cell asks beyond the others, when it asks for
+/// more, until no column changes. Declared: neither rule is measured in
+/// Word, and a spanning cell over two or more such columns sizes none of
+/// them, so they keep the grid's widths.
+fn column_preferences(row_cells: &[Vec<&TableCell>], shapes: &[RowShape], cols: usize, whole: f64) -> Vec<Option<f64>> {
+    let asks: Vec<(Range<usize>, f64)> = row_cells.iter().zip(shapes)
+        .flat_map(|(cells, shape)| cells.iter().zip(&shape.cells))
+        .filter_map(|(cell, slot)| {
+            let want = cell.properties().and_then(|p| p.tc_w.as_deref()).and_then(|w| preferred_px(w, whole))?;
+            Some((slot.columns(cols), want)).filter(|(span, want)| !span.is_empty() && *want > 0.0)
+        })
+        .collect();
+    let mut prefs: Vec<Option<f64>> = vec![None; cols];
+    for (span, want) in asks.iter().filter(|(span, _)| span.len() == 1) {
+        let pref = &mut prefs[span.start];
+        *pref = Some(pref.map_or(*want, |have| have.max(*want)));
+    }
+    loop {
+        let mut changed = false;
+        for (span, want) in asks.iter().filter(|(span, _)| span.len() > 1) {
+            let mut open = span.clone().filter(|&c| prefs[c].is_none());
+            if let (Some(col), None) = (open.next(), open.next()) {
+                let rest = want - span.clone().filter_map(|c| prefs[c]).sum::<f64>();
+                if rest > 0.0 {
+                    prefs[col] = Some(rest);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return prefs;
+        }
+    }
 }
 
 /// Size the unsized columns among `cols` from a preferred width over all of
@@ -271,9 +372,9 @@ fn size_from_preference(widths: &mut [Option<f64>], cols: Range<usize>, pref: Op
 /// width), or, when they leave nothing, an equal part of `whole` itself; the
 /// grid is then scaled to fit.
 ///
-/// DEVIATION, declared: an even split, not by content. What Word gives a
-/// column it must size itself (an empty `tblGrid` and no `tcW`) is not
-/// measured; it may size such columns by their content.
+/// DEVIATION, declared: an even split. Word sizes a column it must size
+/// itself (an empty or all-zero `tblGrid` and no `tcW`) by its content
+/// (measured), and content is not measured here yet.
 fn share_unsized_columns(widths: &mut [Option<f64>], whole: f64) {
     let to_size = widths.iter().filter(|w| w.is_none()).count();
     if to_size == 0 {

@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 use ooxml_wml::ext::{CellExt, StyleContext, TableExt};
-use ooxml_wml::types::{STBorder, STJcTable};
+use ooxml_wml::types::{STBorder, STJcTable, STTblLayoutType};
 
 use crate::engine::color::ooxml_color_to_css;
 use crate::engine::fonts::{FontCache, ThemeFonts, DEFAULT_FONT_PT};
@@ -35,7 +35,7 @@ use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, StoryFloats, PA
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{gap_prev, paragraph_gap, paragraph_gap_parts, style_chain, ParagraphLayout};
 use crate::wml::render::layout_text_box;
-use crate::wml::table_grid::{resolve_grid, tbl_width, TableGrid, TblWidth, PX_PER_TWIP};
+use crate::wml::table_grid::{resolve_grid, tbl_width, GridSpace, TableGrid, TblWidth, PX_PER_TWIP};
 
 // ─── Table layout cache ─────────────────────────────────────────────────────
 
@@ -930,7 +930,13 @@ pub(crate) fn layout_table(
     let table_rows: Vec<&ooxml_wml::types::CTRow> = table_rows(table).into_iter()
         .filter(|r| !r.row_properties.as_ref().and_then(|p| crate::check_toggle(&p.hidden)).unwrap_or(false))
         .collect();
-    let TableGrid { widths_px: col_widths_px, rows: row_shapes } = resolve_grid(table, props, &table_rows, content_width);
+    // §17.4.52 tblLayout: the table's own, else its style hierarchy's.
+    let fixed = props.tbl_layout.as_deref()
+        .or_else(|| style.tbl_prs().filter_map(|tp| tp.tbl_layout.as_deref()).last())
+        .and_then(|layout| layout.r#type.as_ref())
+        .is_some_and(|t| matches!(t, STTblLayoutType::Fixed));
+    let space = GridSpace { text_width: content_width, side_margins: table_mar.left + table_mar.right, indent: indent_px, fixed };
+    let TableGrid { widths_px: col_widths_px, rows: row_shapes } = resolve_grid(table, props, &table_rows, &space);
 
     let (border_color, has_borders) = extract_table_border_info(props);
     let table_border_edges = extract_table_border_edges(theme_fonts, props, &style, None);
