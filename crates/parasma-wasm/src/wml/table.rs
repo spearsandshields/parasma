@@ -218,22 +218,13 @@ impl TableCache {
         let cells = row.cells.iter().map(|cell| {
             let cell_x = table_x + cell.x_px;
             let content_top = row_y_top + cell.mar_top + cell.v_offset(row.height_px);
-            let float_layout = cell.float_layout.as_ref();
-            if let (Some(sink), Some(fl)) = (floats.as_deref_mut(), float_layout) {
+            if let (Some(sink), Some(fl)) = (floats.as_deref_mut(), &cell.float_layout) {
                 for d in &fl.draws {
                     let (dx, dy) = d.origin();
                     d.emit_at(cell_x + dx, content_top + dy, &mut sink.images, &mut sink.text_boxes);
                 }
             }
-            let lines = match float_layout.and_then(|fl| fl.wrapped.as_ref()) {
-                Some(wrapped) => wrapped.lines.iter().map(|l| l.offset(cell_x, content_top)).collect(),
-                None => flatten_cell_lines(cell, cell_x).into_iter().map(|proto| {
-                    let mut line = proto.line;
-                    line.baseline_y += content_top;
-                    line
-                }).collect(),
-            };
-            cell.paged(cell_x, lines)
+            cell.placed(cell_x, content_top)
         }).collect();
         PagedTableRow { cells, y_top: row_y_top, height_px: row.height_px }
     }
@@ -292,6 +283,22 @@ fn row_height_px(row: &ooxml_wml::types::CTRow, cells: &[TableCellCache], no_hei
 }
 
 impl TableCellCache {
+    /// The cell as it is drawn whole, with its left edge at `x` and its
+    /// content's top at `content_top`: its lines as the pack around a float
+    /// that WRAPS (§20.4.2.17) left them, else by the shared cell walk
+    /// ([`flatten_cell_lines`]).
+    pub(crate) fn placed(&self, x: f64, content_top: f64) -> PagedTableCell {
+        let lines = match self.float_layout.as_ref().and_then(|fl| fl.wrapped.as_ref()) {
+            Some(wrapped) => wrapped.lines.iter().map(|l| l.offset(x, content_top)).collect(),
+            None => flatten_cell_lines(self, x).into_iter().map(|proto| {
+                let mut line = proto.line;
+                line.baseline_y += content_top;
+                line
+            }).collect(),
+        };
+        self.paged(x, lines)
+    }
+
     /// The cell as it is drawn with its left edge at `x`, holding `lines`.
     pub(crate) fn paged(&self, x: f64, lines: Vec<PagedLine>) -> PagedTableCell {
         PagedTableCell {

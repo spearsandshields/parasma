@@ -5435,7 +5435,6 @@ impl Viewer {
                             // by an ulp.
                             for cell in &row.cells {
                                 let cell_x = cell_x_start + cell.x_px;
-                                let mut cell_lines = Vec::new();
                                 let cell_vmar = cell.mar_top + cell.mar_bottom;
                                 let v_offset = match cell.v_align {
                                     CellVAlign::Center => {
@@ -5460,38 +5459,7 @@ impl Viewer {
                                             &mut current.positioned_text_boxes);
                                     }
                                 }
-
-                                // The cell's lines: re-packed around a float that
-                                // WRAPS (§20.4.2.17), else the verbatim shared
-                                // walk (`flatten_cell_lines`) — byte-identical for
-                                // a float-free cell and for one whose floats only
-                                // sit over its content. Branch, do not merge.
-                                match cell.float_layout.as_ref().and_then(|fl| fl.wrapped.as_ref()) {
-                                    Some(w) => {
-                                        for pl in &w.lines {
-                                            let mut pl = pl.clone();
-                                            for s in &mut pl.segments {
-                                                s.x_start += cell_x;
-                                            }
-                                            pl.baseline_y += cell_y_origin;
-                                            pl.content_left += cell_x;
-                                            pl.content_right += cell_x;
-                                            for bx in &mut pl.bar_tabs {
-                                                *bx += cell_x;
-                                            }
-                                            cell_lines.push(pl);
-                                        }
-                                    }
-                                    None => {
-                                        for proto in flatten_cell_lines(cell, cell_x) {
-                                            let mut line = proto.line;
-                                            line.baseline_y += cell_y_origin;
-                                            cell_lines.push(line);
-                                        }
-                                    }
-                                }
-
-                                paged_cells.push(cell.paged(cell_x, cell_lines));
+                                paged_cells.push(cell.placed(cell_x, cell_y_origin));
                             }
 
                             current.push(PageElement::TableRow(PagedTableRow {
