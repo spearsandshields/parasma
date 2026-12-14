@@ -1060,9 +1060,12 @@ impl FloatScope {
 //       emitted in increasing index order, so the `bi < id.block_idx`
 //       scan below would find nothing even if (1) and (2) failed.
 // Nothing enforces any leg. The tripwire is what notices if a future
-// change breaks all three at once.
+// change breaks all three at once. They reason within one section: a float
+// that a continuous section drained for the section before it is anchored in
+// THAT section's blocks, so `sec_idx` drops it before its block index is read
+// against this section's.
 #[inline(always)]
-fn seal_page(scope: &FloatScope,
+fn seal_page(scope: &FloatScope, sec_idx: usize,
              block_caches: &[BlockCache], margin_top: f64,
              ledger: &HashSet<FloatId>, page_preset: &[FrozenFloat]) -> SealVerdict {
     let mut pre_register = Vec::new();
@@ -1073,6 +1076,7 @@ fn seal_page(scope: &FloatScope,
     // The band tier has no anchor on the page, so nothing to seal.
     for (af, id) in scope.column_floats.iter().zip(scope.column_ids.iter())
         .chain(scope.page_floats.iter().zip(scope.page_ids.iter()))
+        .filter(|(_, id)| id.section_idx == sec_idx)
     {
         // (1) cursor-independent? recover v_rel via the anchor block cache.
         let independent = match block_caches.get(id.block_idx) {
@@ -1434,9 +1438,9 @@ fn page_room(hoisted: f64, laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
 /// Emit any image deferred from an earlier page at the top of the *current*
 /// page and register its wrap band, so this page's text flows below it.
 ///
-/// Called both at each block's loop-top AND on every page advance inside
-/// `overflow_col!` — the latter is essential: a paragraph that breaks
-/// mid-iteration onto the float's target page must see the float in
+/// Called at each block's loop-top, below the block loop, AND on every page
+/// advance inside `overflow_col!` — the last is essential: a paragraph that
+/// breaks mid-iteration onto the float's target page must see the float in
 /// `scope.column_floats` *before* it places its continuation, or that
 /// continuation overlaps the image (§20.4.2.17 — text wraps around, never
 /// under, the object).
@@ -1447,7 +1451,7 @@ fn page_room(hoisted: f64, laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
 /// caller (no `continue`/`break`/`return`/`.await`) nor expands another macro,
 /// so the caller's locals can simply be threaded in. `pending`, `scope` and
 /// `current` are three distinct locals of `run_layout_impl`, so the three `&mut`
-/// stay disjoint at both call sites. Seven arguments is exactly clippy's default
+/// stay disjoint at every call site. Seven arguments is exactly clippy's default
 /// ceiling; an eighth would need a grouping type, not an `#[allow]`.
 fn apply_pending_floats(pending: &mut Vec<DeferredFloat>, scope: &mut FloatScope,
                         current: &mut PageLayout, laid_out_hf: &LaidOutHdrFtr,
@@ -3260,6 +3264,11 @@ impl Viewer {
         // page and where its text ends, so the next section continues on the
         // same page. `None` means the next section starts fresh (NextPage).
         let mut carry: Option<Handover> = None;
+        // Cross-page deferral queue (see the module-scope `DeferredFloat` doc).
+        // Kept across sections: after a continuous break the next section goes
+        // on below, and its text may be what reaches the page a picture waits
+        // for. Before any other break the section's end gives it that page.
+        let mut pending_floats: Vec<DeferredFloat> = Vec::new();
 
         // Demotion ledger. Doc-scoped HashSet keyed by
         // the doc-unique FloatId; a float may demote at most once EVER (the
@@ -3552,12 +3561,6 @@ impl Viewer {
             };
             let hard_cap: u32 = (2 * sec_cursor_indep_float_count + 1 + running_head_relays) as u32;
 
-            // Cross-page deferral queue (see the module-scope `DeferredFloat`
-            // doc). Declared above the macros below so they can reference it
-            // (macro_rules! resolves outer locals at the definition site,
-            // which must be textually before the macro).
-            let mut pending_floats: Vec<DeferredFloat> = Vec::new();
-
             // ResumeCursor state (see the module-scope `ResumeAt` doc — the
             // variant contracts and replay recipes live there and are binding).
             let mut resume_at: ResumeAt = ResumeAt::BlockBoundary { next_block: 0 };
@@ -3605,7 +3608,7 @@ impl Viewer {
             // suspend; the sole layout await (yield_to_browser) stays on the
             // ACCEPT path with its layout_gen gen-check intact.
             macro_rules! seal_or_rollback { ($relay:lifetime) => {{
-                let verdict = seal_page(&scope, &block_caches,
+                let verdict = seal_page(&scope, sec_idx, &block_caches,
                     effective_margin_top(&laid_out_hf, geo, section_page_idx), &demotion_ledger, &page_preset);
                 // violations_detected / violation_log are PER-PAGE observability:
                 // count only the FIRST seal of a page (relay_iters == 0). A page's
@@ -5546,6 +5549,24 @@ impl Viewer {
                 // carry pages are v1-excluded from the fixpoint — they never seal
                 // here). Bare `continue` would target 'relay and hang.
                 continue 'sec;
+            }
+
+            // A picture that moved off the section's last page still needs the
+            // page it moved to, and no block is left to start it. Placed here
+            // first where that page is already started: a rollback re-enters it
+            // below the block loop, and no block follows a paragraph that broke
+            // to it (pageBreakBefore) as the section's last.
+            apply_pending_floats(&mut pending_floats, &mut scope, &mut current,
+                                 &laid_out_hf, geo, section_page_idx, col_idx);
+            if !pending_floats.is_empty() {
+                // It moved to a page, so no column that is left will do, and
+                // the macro's column arm, whose stores the allow is for, never
+                // runs.
+                col_idx = geo.columns.len() - 1;
+                #[allow(unused_assignments)]
+                {
+                    overflow_col!('relay, block_idx, ResumeAt::BlockBoundary { next_block: block_idx });
+                }
             }
 
             // End of section — flush current page. MIN-ONE-PAGE: an EMPTY body

@@ -232,6 +232,10 @@ are held stable regardless.
 - Documents: a text box that floats in a table cell of another text box
   shows its page's number, search finds its text, and its links can be
   clicked. The number was the one saved with the document.
+- Documents: a floating picture with no room left on its page, which moves to
+  the next page, is drawn there when no text follows it. At the end of a
+  document or of a section it was left out, unless the text after it ran on to
+  that page; now it gets a page of its own.
 
 ## [0.1.3] — 2026-12-07
 

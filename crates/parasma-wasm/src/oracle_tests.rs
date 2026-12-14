@@ -4162,18 +4162,19 @@ fn restart_header_table() {
 /// it takes the DeferredFloat path (pending_floats → apply_pending_floats on
 /// the next page). Text after the anchor wraps around the re-emitted image.
 fn deferred_image_docx() -> Vec<u8> {
+    let lines = |range: std::ops::Range<usize>| range.map(|i| p("", &r("", &filler(i, 5)))).collect::<String>();
+    moved_picture_docx(&lines(0..6), "", &filler(6, 6), &format!("{}{SECT_1COL}", lines(7..10)))
+}
+
+/// A floating picture 2in square that wraps text on its right, at the left of
+/// its column and `y` EMU below the `v_from` box's top.
+fn right_wrapping_picture(v_from: &str, y: i64) -> String {
     const IMG_EMU: i64 = 1_828_800; // 2in
-    let styles = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr>
-  <w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:cs="Arimo"/><w:sz w:val="22"/><w:szCs w:val="22"/>
-</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120"/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>"#
-    );
-    let anchor = format!(
+    format!(
         r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="0">
   <wp:simplePos x="0" y="0"/>
   <wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>
-  <wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>
+  <wp:positionV relativeFrom="{v_from}"><wp:posOffset>{y}</wp:posOffset></wp:positionV>
   <wp:extent cx="{IMG_EMU}" cy="{IMG_EMU}"/>
   <wp:effectExtent l="0" t="0" r="0" b="0"/>
   <wp:wrapSquare wrapText="right"/>
@@ -4186,18 +4187,20 @@ fn deferred_image_docx() -> Vec<u8> {
     <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>
   </a:graphicData></a:graphic>
 </wp:anchor></w:drawing></w:r>"#
+    )
+}
+
+/// `before`, then a paragraph with the properties `ppr`, the text `text` and a
+/// [`right_wrapping_picture`] at its own top, then `after`, the last section's
+/// properties included.
+fn moved_picture_docx(before: &str, ppr: &str, text: &str, after: &str) -> Vec<u8> {
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr>
+  <w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:cs="Arimo"/><w:sz w:val="22"/><w:szCs w:val="22"/>
+</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120"/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>"#
     );
-    let mut body = String::new();
-    for i in 0..6 {
-        body.push_str(&p("", &r("", &filler(i, 5))));
-    }
-    body.push_str(&format!("<w:p>{anchor}{}</w:p>", r("", &filler(6, 6))));
-    for i in 7..10 {
-        body.push_str(&p("", &r("", &filler(i, 5))));
-    }
-    body.push_str(
-        r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="1"/></w:sectPr>"#,
-    );
+    let body = format!("{before}{}{after}", p(ppr, &format!("{}{}", right_wrapping_picture("paragraph", 0), r("", text))));
     let document = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document {W_NS} {R_NS}
@@ -4242,6 +4245,96 @@ fn restart_deferred_pending_float() {
         log.iter().any(|(_, ck)| !ck.pending_floats.is_empty()),
         "fixture must capture a checkpoint with a live deferred float"
     );
+}
+
+/// The paragraphs of a first page that has no room left for the picture of
+/// [`moved_picture_docx`].
+const BEFORE_MOVED: usize = 30;
+
+/// Where the pictures of page `idx` are painted.
+fn pictures_at(v: &Viewer, idx: u32) -> Vec<(f64, f64)> {
+    page_ops(v, idx, None).into_iter().filter_map(|c| match c {
+        crate::engine::displaylist::DrawCmd::DrawImage { dx, dy, .. } => Some((dx, dy)),
+        _ => None,
+    }).collect()
+}
+
+/// A picture with no room on its page moves to the next one (§20.4.2.17), at
+/// the end of the document too: the page is there for the picture alone, with
+/// the header of its section, and the picture stands where it does when text
+/// follows it.
+#[test]
+fn a_picture_moved_past_the_end_of_the_document_is_drawn() {
+    let with_after = |after: &str| layout(moved_picture_docx(&fillers(BEFORE_MOVED), "", "Anchor", &format!("{after}{SECT_1COL}")));
+    let control = with_after(&fillers(8));
+    assert_eq!(control.page_count(), 2, "control: text after it");
+    assert_eq!((pictures_at(&control, 0), pictures_at(&control, 1)), (vec![], vec![(96.0, 96.0)]));
+    let v = with_after("");
+    assert_eq!(v.page_count(), 2, "the picture's page");
+    assert_eq!((pictures_at(&v, 0), pictures_at(&v, 1)), (vec![], vec![(96.0, 96.0)]));
+    assert_eq!(w62_page_text(&v.pages.borrow()[1]), "", "the picture alone");
+    assert!(w62_page_text(&v.pages.borrow()[0]).ends_with("Anchor"), "its paragraph stays");
+}
+
+/// The same at the end of a section. One that starts a page leaves the
+/// picture a page of its own before it. One that goes on below (a continuous
+/// break, §17.6.22) runs on to the picture's page and wraps beside it there,
+/// or, where it ends first, leaves the picture to a page after it.
+#[test]
+fn a_picture_moved_past_the_end_of_its_section_is_drawn() {
+    let two_sections = |start: &str, cols: u8, second: &str| {
+        let sect = |cols: u8, start: &str| SECT_1COL
+            .replace("<w:sectPr>", &format!(r#"<w:sectPr><w:type w:val="{start}"/>"#))
+            .replace(r#"w:num="1""#, &format!(r#"w:num="{cols}""#));
+        let v = layout(moved_picture_docx(
+            &fillers(BEFORE_MOVED), &sect(cols, "nextPage"), "Anchor", &format!("{second}{}", sect(1, start)),
+        ));
+        let at: Vec<_> = (0..v.page_count()).map(|i| pictures_at(&v, i)).collect();
+        let text: Vec<String> = v.pages.borrow().iter().map(w62_page_text).collect();
+        (at, text)
+    };
+    let moved = vec![(96.0, 96.0)];
+
+    for cols in [1, 2] {
+        let (at, text) = two_sections("nextPage", cols, &p("", &r("", "Second")));
+        assert_eq!(at, [vec![], moved.clone(), vec![]], "{cols} columns");
+        assert!(text[0].ends_with("Anchor"), "{cols} columns: {text:?}");
+        assert_eq!(text[1..], ["", "Second"], "{cols} columns: the next section starts after the picture's page");
+    }
+
+    let (at, text) = two_sections("continuous", 1, &fillers(8));
+    assert_eq!(at, [vec![], moved.clone()], "the next section's second page is the picture's");
+    assert!(text[0].contains("Anchorf0") && text[1].ends_with("f7"), "{text:?}");
+
+    let (at, text) = two_sections("continuous", 1, &p("", &r("", "Second")));
+    assert_eq!(at, [vec![], moved.clone()]);
+    assert!(text[0].ends_with("AnchorSecond") && text[1].is_empty(), "{text:?}");
+}
+
+/// A picture that moved into the next section's page is anchored in none of
+/// that section's paragraphs, the one with the same number and a picture of
+/// its own, fixed to the page, included.
+#[test]
+fn a_picture_moved_into_the_next_section_is_not_taken_for_one_of_its_own() {
+    let section = SECT_1COL.replace("<w:sectPr>", r#"<w:sectPr><w:type w:val="continuous"/>"#);
+    let own = p("", &format!("{}{}", right_wrapping_picture("margin", 4 * 914_400), r("", "Own")));
+    let v = layout(moved_picture_docx(
+        &fillers(BEFORE_MOVED), SECT_1COL, "Anchor", &format!("{}{own}{section}", fillers(BEFORE_MOVED)),
+    ));
+    assert_eq!(v.page_count(), 2);
+    assert_eq!(pictures_at(&v, 0), []);
+    assert_eq!(pictures_at(&v, 1), [(96.0, 96.0), (96.0, 480.0)], "each once, where it belongs");
+}
+
+/// A page laid for a moved picture alone is laid again the same from its start.
+#[test]
+fn restart_moved_picture_page() {
+    let second = p("", &r("", "Second"));
+    for (section, after) in [("", ""), (SECT_1COL, second.as_str())] {
+        let after = format!("{after}{SECT_1COL}");
+        let doc = moved_picture_docx(&fillers(BEFORE_MOVED), section, "Anchor", &after);
+        assert_eq!(assert_restartable("restart_moved_picture_page", doc).1, 0);
+    }
 }
 
 #[test]
@@ -19452,6 +19545,23 @@ fn a_taller_running_head_moves_the_body_down_on_its_page() {
     let first = |page: &PageLayout| page_lines(page)[0].baseline_y;
     near(first(&pages[1]) - first(&pages[0]), tall - 48.0, "page 2's text moves down with its band");
     near(first(&pages[2]), first(&pages[0]), "page 3's text stays");
+}
+
+/// A page that holds nothing but a picture moved there has a running head too,
+/// and the picture stands below it when it is laid out again for a taller one.
+#[test]
+fn a_taller_running_head_moves_a_picture_alone_on_its_page() {
+    let header = narrow(&styleref(r#""heading 1""#, "Short"));
+    let lines: String = (0..40).map(|_| plain("Body", false)).collect();
+    let anchor = p("", &format!("{}{}", right_wrapping_picture("paragraph", 0), r("", "Anchor")));
+    let body = [heading("Short", false), heading(TALL_HEAD, false), lines, anchor].concat();
+    let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
+    let pages = v.pages.borrow();
+    assert_eq!(pages.iter().map(|p| p.anchored_images.len()).collect::<Vec<_>>(), [0, 1]);
+    assert!(pages[1].elements.is_empty(), "the picture alone");
+    let tall = band_height(&pages[1], true);
+    assert!(tall > 48.0 + 10.0, "the band outgrows the gap: {tall:.2}");
+    near(pages[1].anchored_images[0].y, 48.0 + tall, "the picture starts below it");
 }
 
 /// Page 1 shows its first heading, "Short", over a tall heading and a long
