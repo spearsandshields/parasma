@@ -152,6 +152,12 @@ are held stable regardless.
   on with them on the next page. A cell marked to continue a merge shows its
   text where there is none above it to continue; it was left empty. Row
   heights and page breaks around merged cells follow Word's.
+- Documents: a table is as tall with its borders as in Word. Each horizontal
+  border adds its width to the row below it, and the last one closes the table,
+  so what follows starts lower and pages break earlier. Where a page cuts a
+  table, each part has a border above and below it. This holds in cells,
+  headers, footers and text boxes as well, and a border is no longer drawn over
+  the text beside it.
 - Documents: where two cells name different thin borders for the edge between
   them, the wider one shows. Borders under 0.75 pt all counted as equal.
 - Documents: a page or column break inside a table cell does nothing, as in

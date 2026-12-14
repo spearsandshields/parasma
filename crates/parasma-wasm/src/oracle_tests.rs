@@ -1410,7 +1410,11 @@ fn oracle_flow_layout_snapshot() {
     // Re-baselined for §17.3.1.44 orphan control: a list paragraph's first
     // line, alone at the foot of page 2, now opens page 3 with its paragraph.
     // One line moved; page count held at 5.
-    assert_oracle("oracle-flow", oracle_flow_docx(), 5, 0x6950e46561868218);
+    // Re-baselined for the height of table borders: each row of its table stands
+    // its half-point border lower than the one above did, so the last that was
+    // on page 3 opens page 4. Nothing outside the table moved, and the page count
+    // held at 5.
+    assert_oracle("oracle-flow", oracle_flow_docx(), 5, 0xa69d20ec97822984);
 }
 
 #[test]
@@ -3548,9 +3552,9 @@ fn row_split_across_page_breaks() {
     assert!(frags.len() >= 4, "expected control + ≥2 split fragments + cantSplit (got {})", frags.len());
 
     // The tall splittable row's fragments are the ones whose left (shaded) cell
-    // carries the FDE9D9 fill. They must span ≥2 distinct pages, repeat the fill
-    // on every fragment, defer the bottom border (None) on all but the last
-    // fragment, and drop the top border (None) on all but the first.
+    // carries the FDE9D9 fill. They must span ≥2 distinct pages, and repeat the
+    // fill and every border on each fragment: Word leaves room for one above and
+    // one below each (measured by page counts).
     let shaded: Vec<&(usize, &super::wml::page::PagedTableRow)> = frags.iter()
         .filter(|(_, r)| r.cells.first().and_then(|c| c.fill_color.as_deref()) == Some("#FDE9D9"))
         .collect();
@@ -3558,20 +3562,12 @@ fn row_split_across_page_breaks() {
     let split_pages: std::collections::BTreeSet<usize> = shaded.iter().map(|(pi, _)| *pi).collect();
     assert!(split_pages.len() >= 2, "split fragments share one page — no real break");
 
-    let last = shaded.len() - 1;
     for (i, (_, r)) in shaded.iter().enumerate() {
         let lc = &r.cells[0];
         assert_eq!(lc.fill_color.as_deref(), Some("#FDE9D9"), "fill must repeat on every fragment");
-        // Left/right side borders repeat on every fragment.
         assert!(lc.border_left.is_some(), "left border must repeat (fragment {i})");
-        if i != last {
-            assert!(lc.border_bottom.is_none(), "non-final fragment must defer bottom border (fragment {i})");
-        } else {
-            assert!(lc.border_bottom.is_some(), "final fragment must draw the real bottom border");
-        }
-        if i != 0 {
-            assert!(lc.border_top.is_none(), "continuation fragment must drop the top border (fragment {i})");
-        }
+        assert!(lc.border_top.is_some(), "top border must repeat (fragment {i})");
+        assert!(lc.border_bottom.is_some(), "bottom border must repeat (fragment {i})");
     }
 
     // The cantSplit row (its left cell's first line is "CantSplit line 0") is a
@@ -11557,8 +11553,10 @@ fn a_centred_text_box_centres_its_tables_too() {
     let (top, centred) = (at("t"), at("ctr"));
     let above = centred.lines[0].baseline_y - top.lines[0].baseline_y;
     assert_px(centred.rows[0].y_top - top.rows[0].y_top, above, "the table moves with the title");
+    // The last row is drawn to the middle of the border that closes the table.
     let last = centred.rows.last().expect("rows");
-    assert_px(150.0 - (last.y_top + last.height_px), above, "as much space below the stack as above it");
+    let border = last.cells[0].border_bottom.as_ref().expect("a border").own_band_width();
+    assert_px(150.0 - (last.y_top + last.height_px + border / 2.0), above, "as much space below the stack as above it");
 }
 
 // ─── Paragraph content at any depth (wml/content_walk.rs) ───────────────────
@@ -19345,9 +19343,12 @@ fn nested_rows_docx(lead: usize, rows: usize) -> Vec<u8> {
     numbering_docx("", "", &(space + &in_a_cell(&drawn(&table))))
 }
 
+/// How wide the borders of a [`drawn`] table are, px.
+const DRAWN_BORDER: f64 = 4.0 / 3.0;
+
 /// A nested row cut by a page break draws its part on each page, down to the
-/// cut and from it: its fill and side borders on both, its top border where
-/// it starts and its bottom border where it ends, as the row around it does.
+/// cut and from it, with its fill and all its borders, as the row around it
+/// does.
 #[test]
 fn a_page_break_cuts_a_nested_rows_fill_and_borders() {
     let nested = format!(
@@ -19365,19 +19366,20 @@ fn a_page_break_cuts_a_nested_rows_fill_and_borders() {
         assert_eq!(fills.len(), 2, "page {page}: both cells");
         let (_, top, _, height) = fills[0];
         assert_eq!((fills[1].1, fills[1].3), (top, height), "page {page}: the cells are cut alike");
-        near(top, row.y_top, "the part starts with the outer row's");
+        near(top - DRAWN_BORDER / 2.0, row.y_top, "the part starts with the outer row's, which has no border");
         let texts: Vec<f64> = row.cells[0].lines.iter().filter(|l| !line_text(l).is_empty()).map(|l| l.baseline_y).collect();
         assert!(texts.iter().all(|y| (top..top + height).contains(y)), "page {page}: the text is on the fill, {top} + {height}: {texts:?}");
-        assert!(top + height <= 960.5, "page {page}: the part ends on the page, {top} + {height}");
+        assert!(top + height + DRAWN_BORDER / 2.0 <= 960.01, "page {page}: the part ends on the page, {top} + {height}");
         drawn_height += height;
         let strokes: Vec<_> = marks.iter().filter(|m| m.paint == "#c00000").map(|m| bounds_of(&m.points)).collect();
         let level: Vec<f64> = strokes.iter().filter(|b| b.3 == 0.0).map(|b| b.1).collect();
         let upright = strokes.iter().filter(|b| b.2 == 0.0).count();
         assert!(upright >= 3, "page {page}: the sides are drawn, {upright}");
-        let want = if page == 0 { top } else { top + height };
-        assert!(level.len() == 2 && level.iter().all(|y| (y - want).abs() < 0.01), "page {page}: {level:?}, want {want}");
+        let at = |want: f64| level.iter().filter(|y| (*y - want).abs() < 0.01).count();
+        assert!(level.len() == 4 && at(top) == 2 && at(top + height) == 2, "page {page}: {level:?}, want {top} and {}", top + height);
     }
-    near(drawn_height, 70.0 * rows[0][0].cells[0].lines[0].line_height, "the parts add up to the row");
+    let text = 70.0 * rows[0][0].cells[0].lines[0].line_height;
+    near(drawn_height, text + 2.0 * DRAWN_BORDER, "the parts hold the row's text, each between its borders");
 }
 
 /// Where a page has room for a nested row's text but not for the space under
@@ -19396,16 +19398,17 @@ fn a_nested_row_moves_on_where_only_its_text_fits() {
             let cell = &row.cells[0];
             let texts: Vec<(String, f64)> = cell.lines.iter().map(|l| (line_text(l), l.baseline_y)).filter(|(t, _)| !t.is_empty()).collect();
             assert_eq!(cell.nested.len(), texts.len(), "lead {lead}, page {page}: a row for each line");
-            near(cell.nested[0].y_top, row.y_top, &format!("lead {lead}, page {page}: the first row starts the part"));
+            near(cell.nested[0].y_top - DRAWN_BORDER / 2.0, row.y_top, &format!("lead {lead}, page {page}: the first row starts the part"));
             for (n, (text, baseline)) in cell.nested.iter().zip(&texts) {
                 let place = format!("lead {lead}, page {page}, {text}: {} + {}, text at {baseline}", n.y_top, n.height_px);
                 assert!(*baseline > n.y_top && *baseline < n.y_top + n.height_px, "{place}");
-                assert!(n.y_top + n.height_px <= 960.01, "{place}");
+                assert!(n.y_top + n.height_px + DRAWN_BORDER / 2.0 <= 960.01, "{place}");
                 assert!(n.cells[0].border_top.is_some() && n.cells[0].border_bottom.is_some(), "{place}");
                 near(n.height_px, cell.nested[0].height_px, &place);
             }
             let last = cell.nested.last().unwrap();
-            if page == 0 && 960.0 - (last.y_top + last.height_px) >= cell.lines[0].line_height {
+            let below = last.y_top + last.height_px + DRAWN_BORDER / 2.0;
+            if page == 0 && 960.0 - below >= cell.lines[0].line_height + DRAWN_BORDER {
                 moved_for_space += 1;
             }
             seen.extend(texts.into_iter().map(|(t, _)| t));
@@ -19488,10 +19491,26 @@ fn bare_rows(bottom: usize, rows: &[(&str, &str)]) -> String {
     format!(r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="8000"/></w:tblGrid>{rows}</w:tbl>"#, bottom * 20)
 }
 
-/// Rows that meet the end of a page break there as Word breaks them. Each
-/// document is one measured in Word: exact 12 pt lines, `above` pt of them
-/// over the table and `below` lines under it, so the page count says how much
-/// of the table went on to page 2.
+/// Body lines `pt` points tall in all.
+fn exact_height(pt: usize) -> String {
+    let rest = p(&format!(r#"<w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="{}" w:lineRule="exact"/>"#, pt % 12 * 20), "");
+    exact_lines(pt / 12) + if pt % 12 > 0 { &rest } else { "" }
+}
+
+/// Each case is a document measured in Word: exact 12 pt lines, `above` pt of
+/// them over `table` and `below` lines under it, and how many pages it has
+/// there, which says how tall the table is and where it breaks. `mode` is the
+/// `compatibilityMode` the documents name.
+fn assert_pages_as_in_word(mode: Option<u32>, cases: &[(&str, usize, String, usize, usize)]) {
+    let wrong: Vec<String> = cases.iter().filter_map(|(what, above, table, below, pages)| {
+        let docx = numbering_docx("", "", &(exact_height(*above) + table + &exact_lines(*below)));
+        let got = layout(in_compat_mode(mode, docx)).pages.borrow().len();
+        (got != *pages).then(|| format!("{what} ({below} lines below): {got} pages, {pages} in Word"))
+    }).collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Rows that meet the end of a page break there as Word breaks them.
 #[test]
 fn rows_at_the_end_of_a_page_break_as_in_word() {
     let (cant, tall, exact, low) = (
@@ -19504,8 +19523,7 @@ fn rows_at_the_end_of_a_page_break_as_in_word() {
     let one = |tr_pr: &str, content: String| bare_rows(0, &[(tr_pr, &content)]);
     let nested = |inner: String| bare_rows(0, &[("", &(inner + "<w:p/>"))]);
     let three = |bottom: usize, line: String| bare_rows(bottom, &[("", &line), ("", &line), ("", &line)]);
-    let mut wrong = Vec::new();
-    for (what, above, table, below, pages) in [
+    assert_pages_as_in_word(None, &[
         ("its space above fits, not its first line", 628, one("", spaced_line(24, 0) + &exact_lines(19)), 32, 2),
         ("its space above fits, not its first line", 628, one("", spaced_line(24, 0) + &exact_lines(19)), 33, 3),
         ("its first line fits", 628, one("", exact_lines(20)), 35, 2),
@@ -19528,13 +19546,249 @@ fn rows_at_the_end_of_a_page_break_as_in_word() {
         ("nested, a minimum height that does not fit", 548, nested(one(tall, exact_lines(1))), 32, 3),
         ("nested, a one-line row's space does not fit", 601, nested(three(5, spaced_line(0, 10))), 50, 3),
         ("nested, a header row is not repeated", 480, nested(bare_rows(0, &[&[("<w:tblHeader/>", exact_lines(5).as_str())][..], &[("", exact_lines(1).as_str()); 20]].concat())), 40, 2),
-    ] {
-        let rest = p(&format!(r#"<w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="{}" w:lineRule="exact"/>"#, above % 12 * 20), "");
-        let top = exact_lines(above / 12) + if above % 12 > 0 { &rest } else { "" };
-        let got = layout(numbering_docx("", "", &(top + &table + &exact_lines(below)))).pages.borrow().len();
-        if got != pages { wrong.push(format!("{what} ({below} lines below): {got} pages, {pages} in Word")); }
+    ]);
+}
+
+// ── The height of a table's horizontal borders (§17.4.38, §17.4.66) ─────────
+
+const ALL_SIDES: [&str; 6] = ["top", "left", "bottom", "right", "insideH", "insideV"];
+
+/// `table` with red borders at `sides`, `val` lines `sz` eighths of a point wide.
+fn ruled(table: &str, sides: &[&str], val: &str, sz: usize) -> String {
+    let borders: String = sides.iter().map(|side| format!(r#"<w:{side} w:val="{val}" w:sz="{sz}" w:space="0" w:color="C00000"/>"#)).collect();
+    table.replacen("</w:tblPr>", &format!("<w:tblBorders>{borders}</w:tblBorders></w:tblPr>"), 1)
+}
+
+/// A table is as tall with its borders as in Word, and breaks where it does
+/// there. 20 rows of one line are 240 pt, so 34 lines follow on the page where
+/// the borders add nothing, 24 where they add 20 x 6 pt and 23 where 21 x 6 pt.
+#[test]
+fn a_tables_borders_take_the_height_they_take_in_word() {
+    let (least, exact) = (r#"<w:trHeight w:val="480" w:hRule="atLeast"/>"#, r#"<w:trHeight w:val="480" w:hRule="exact"/>"#);
+    let one = exact_lines(1);
+    let rows = |n: usize, tr_pr: &str| bare_rows(0, &vec![(tr_pr, one.as_str()); n]);
+    let six = |tr_pr: &str, sides: &[&str]| ruled(&rows(20, tr_pr), sides, "single", 48);
+    let grid = six("", &ALL_SIDES);
+    let thin = ruled(&rows(48, ""), &ALL_SIDES, "single", 4);
+    let double = ruled(&rows(20, ""), &ALL_SIDES, "double", 12);
+    let margin = grid.replace(r#"<w:top w:w="0""#, r#"<w:top w:w="120""#);
+    let one_cell = merging("", &[&[('-', one.as_str()), ('-', one.as_str())][..]; 20])
+        .replace("</w:tc><w:tc><w:tcPr>", r#"</w:tc><w:tc><w:tcPr><w:tcBorders><w:bottom w:val="single" w:sz="48" w:space="0" w:color="C00000"/></w:tcBorders>"#);
+    let nested = bare_rows(0, &[("", &(grid.clone() + "<w:p/>"))]);
+    let long = ruled(&rows(60, ""), &ALL_SIDES, "single", 48);
+    let tall = ruled(&bare_rows(0, &[("", &exact_lines(30))]), &ALL_SIDES, "single", 48) + &exact_height(6);
+    assert_pages_as_in_word(Some(15), &[
+        ("no borders", 0, rows(20, ""), 34, 1),
+        ("one border a row and one more", 0, grid.clone(), 23, 1),
+        ("one border a row and one more", 0, grid.clone(), 24, 2),
+        ("one border a row and one more", 0, grid.clone(), 34, 2),
+        ("on top of a minimum height", 0, six(least, &ALL_SIDES), 14, 2),
+        ("on top of a minimum height", 0, six(least, &ALL_SIDES), 13, 2),
+        ("on top of a minimum height", 0, six(least, &ALL_SIDES), 4, 2),
+        ("on top of a minimum height", 0, six(least, &ALL_SIDES), 3, 1),
+        ("inside an exact height, but for the last", 0, six(exact, &ALL_SIDES), 14, 2),
+        ("inside an exact height, but for the last", 0, six(exact, &ALL_SIDES), 13, 1),
+        ("inside an exact height, but for the last", 0, six(exact, &ALL_SIDES), 4, 1),
+        ("inside an exact height, but for the last", 0, six(exact, &ALL_SIDES), 3, 1),
+        ("the top and the bottom one", 0, six("", &["top", "bottom"]), 33, 1),
+        ("those between the rows", 0, six("", &["insideH"]), 24, 1),
+        ("those between the rows", 0, six("", &["insideH"]), 25, 2),
+        ("side borders add nothing", 0, six("", &["left", "right", "insideV"]), 34, 1),
+        ("thin borders add their width", 0, thin.clone(), 3, 1),
+        ("thin borders add their width", 0, thin, 5, 2),
+        ("a double border, all three parts", 0, double.clone(), 26, 1),
+        ("a double border, all three parts", 0, double, 27, 2),
+        ("on top of a cell margin", 0, margin.clone(), 13, 1),
+        ("on top of a cell margin", 0, margin, 14, 2),
+        ("the border of one cell of the row", 0, one_cell.clone(), 23, 1),
+        ("the border of one cell of the row", 0, one_cell, 25, 2),
+        ("a top border over a minimum height", 0, six(least, &["top"]), 14, 2),
+        ("a bottom border under a minimum height", 0, six(least, &["bottom"]), 14, 2),
+        ("a top border in an exact height", 0, six(exact, &["top"]), 14, 1),
+        ("a bottom border under an exact height", 0, six(exact, &["bottom"]), 14, 2),
+        ("in a cell", 0, nested.clone(), 23, 1),
+        ("in a cell", 0, nested, 24, 2),
+        ("a page has room for a border below its last row", 0, long.clone(), 16, 2),
+        ("a page has room for a border below its last row", 0, long, 17, 3),
+        ("the rest of a cut row has a border above it", 468, tall.clone(), 37, 3),
+        ("a page has room for a border below a cut row", 474, tall, 37, 3),
+    ]);
+    assert_pages_as_in_word(Some(12), &[("mode 12", 0, grid.clone(), 23, 1), ("mode 12", 0, grid, 24, 2)]);
+}
+
+/// Where something is drawn: from and to, across the page and down it.
+#[derive(Clone, Copy, Debug)]
+struct Drawn { x: (f64, f64), y: (f64, f64) }
+
+impl Drawn {
+    fn over(&self, other: &Drawn) -> bool {
+        let meet = |a: (f64, f64), b: (f64, f64)| a.0 < b.1 - 0.01 && a.1 > b.0 + 0.01;
+        meet(self.x, other.x) && meet(self.y, other.y)
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What page `page` of `v` draws of the texts "x", each an [`exact_lines`] line,
+/// and of the level red borders, from the top down.
+fn lines_and_borders(v: &Viewer, page: u32) -> [Vec<Drawn>; 2] {
+    use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd};
+    // A line's baseline, from its top.
+    let body = layout(numbering_docx("", "", &exact_lines(1)));
+    let pages = body.pages.borrow();
+    let PageElement::Line(line) = &pages[0].elements[0] else { panic!("a line") };
+    let ascent = line.baseline_y - line.top();
+    let ops = page_ops(v, page, None);
+    let texts = transform_at_each_cmd(&ops).into_iter().filter_map(|(c, m)| match c {
+        DrawCmd::FillText { text, x, y } if text.trim() == "x" => Some(landed(&m, (*x, *y))),
+        _ => None,
+    }).map(|(x, y)| Drawn { x: (x, x + 4.0), y: (y - ascent, y - ascent + 16.0) }).collect();
+    let borders = landed_marks(&ops).iter().filter(|m| m.stroke && m.paint == "#c00000" && m.points[0].1 == m.points[1].1)
+        .map(|m| Drawn { x: (m.points[0].0, m.points[1].0), y: (m.points[0].1 - m.width / 2.0, m.points[0].1 + m.width / 2.0) }).collect();
+    [texts, borders].map(|mut all: Vec<Drawn>| {
+        all.sort_by(|a, b| a.y.0.total_cmp(&b.y.0).then(a.x.0.total_cmp(&b.x.0)));
+        // Cells that share a border each draw it.
+        all.dedup_by(|a, b| [(a.x.0, b.x.0), (a.x.1, b.x.1), (a.y.0, b.y.0), (a.y.1, b.y.1)].iter().all(|(a, b)| (a - b).abs() < 0.01));
+        all
+    })
+}
+
+fn assert_heights(got: &[Drawn], want: &[(f64, f64)], what: &str) {
+    let same = got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g.y.0 - w.0).abs() < 0.01 && (g.y.1 - w.1).abs() < 0.01);
+    assert!(same, "{what}: got {:.2?}, want {want:.2?}", got.iter().map(|g| g.y).collect::<Vec<_>>());
+}
+
+/// A table's borders are drawn in the height they take, between the texts of
+/// its rows, wherever the table stands: here three rows of a 16 px line and
+/// 8 px borders, with a line above and below.
+#[test]
+fn a_tables_borders_are_drawn_between_the_texts_of_its_rows() {
+    let line = exact_lines(1);
+    let table = ruled(&bare_rows(0, &[("", line.as_str()); 3]), &ALL_SIDES, "single", 48);
+    let content = format!("{line}{table}{line}");
+    let body = |t: &str| layout(numbering_docx("", "", t));
+    // The text size of the other documents here.
+    let styles = HF_STYLES_NO_HEADER.replace(r#"w:val="24""#, r#"w:val="22""#);
+    for (place, v) in [
+        ("the body", body(&content)),
+        ("a cell", body(&in_a_bare_cell(&content))),
+        ("two deep", body(&in_a_bare_cell(&in_a_bare_cell(&content)))),
+        ("the header", layout(hf_docx(&styles, &content, "<w:p/>", "<w:p/>"))),
+        ("the footer", layout(hf_docx(&styles, "<w:p/>", &content, "<w:p/>"))),
+        ("a text box", layout(story_box_docx("", "", NO_INSETS, &content))),
+    ] {
+        let [texts, borders] = lines_and_borders(&v, 0);
+        let top = texts[0].y.0;
+        assert_heights(&texts, &[0.0, 24.0, 48.0, 72.0, 96.0].map(|y| (top + y, top + y + 16.0)), &format!("{place}, the texts"));
+        assert_heights(&borders, &[16.0, 40.0, 64.0, 88.0].map(|y| (top + y, top + y + 8.0)), &format!("{place}, the borders"));
+    }
+}
+
+/// Where a page cuts a table, each part has its borders round it, as a table of
+/// its own has (measured in Word): one above its first line and one below its
+/// last, all on the page and none over a text.
+#[test]
+fn a_page_break_leaves_each_part_of_a_table_its_borders() {
+    let line = exact_lines(1);
+    let grid = |t: String| ruled(&t, &ALL_SIDES, "single", 48);
+    let rows = |n: usize| grid(bare_rows(0, &vec![("", line.as_str()); n]));
+    let tall = |n: usize| grid(bare_rows(0, &[("", &exact_lines(n))]));
+    let cell = |t: String| bare_rows(0, &[("", &(t + "<w:p/>"))]);
+    let merge = |tr_pr: &str| grid(merged_over(tr_pr, &exact_lines(60), 3, &line));
+    // The heights of what opens a page: a border for each table that is cut.
+    for (what, table, count, opens) in [
+        ("between rows", rows(60), 60, 8.0),
+        ("in a row", tall(60), 60, 8.0),
+        ("in a cell, between rows", cell(rows(60)), 60, 8.0),
+        ("in a cell, in a row", cell(tall(60)), 60, 8.0),
+        ("in a bordered cell, between rows", grid(cell(rows(60))), 60, 16.0),
+        ("in a bordered cell, in a row", grid(cell(tall(60))), 60, 16.0),
+        ("two deep in bordered cells, in a row", grid(cell(grid(cell(tall(60))))), 60, 24.0),
+        ("beside and under a merged cell", merge(""), 63, 8.0),
+    ] {
+        for above in (300..330).chain([0]) {
+            let what = format!("{what}, {above} pt down");
+            let v = layout(numbering_docx("", "", &(exact_height(above) + &table)));
+            let n = v.pages.borrow().len();
+            assert!(n >= 2, "{what}: {n} pages");
+            let mut drawn = 0;
+            for page in 0..n {
+                let what = format!("{what}, page {page}");
+                let [texts, borders] = lines_and_borders(&v, page as u32);
+                let texts = &texts[if page == 0 { above / 12 } else { 0 }..];
+                for b in &borders {
+                    assert!(b.y.0 > 95.99 && b.y.1 < 960.01, "{what}: {b:?} is off the page's text area");
+                    let over: Vec<_> = texts.iter().filter(|t| t.over(b)).collect();
+                    assert!(over.is_empty(), "{what}: {b:?} is over {over:?}");
+                }
+                let (first, last) = (texts[0].y.0, texts[texts.len() - 1].y.1);
+                if page > 0 {
+                    assert_px(first, 96.0 + opens, &format!("{what}: its first line"));
+                }
+                assert!(borders.iter().any(|b| (b.y.1 - first).abs() < 0.01), "{what}: a border ends where its first line starts, at {first}: {borders:?}");
+                assert!(borders.iter().any(|b| b.y.0 > last - 0.01), "{what}: a border is below its last line, which ends at {last}: {borders:?}");
+                drawn += texts.len();
+            }
+            assert_eq!(drawn, count, "{what}: every line is drawn once");
+        }
+    }
+}
+
+/// Each balanced column holds its part of a table with the borders round it,
+/// and the text after the section starts below the last of them.
+#[test]
+fn balanced_columns_have_room_for_a_tables_borders() {
+    let sect = |cols: &str| format!(r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>{cols}</w:sectPr>"#);
+    let line = exact_lines(1);
+    let table = ruled(&bare_rows(0, &[("", line.as_str()); 7]).replace("8000", "4000"), &ALL_SIDES, "single", 48);
+    let end = exact_lines(1).replace("</w:pPr>", &format!("{}</w:pPr>", sect(r#"<w:cols w:num="2" w:space="720"/>"#)));
+    let docx = unzip_replace(numbering_docx("", "", &(table + &end + &line)), "word/document.xml", "</w:p><w:sectPr>", r#"</w:p><w:sectPr><w:type w:val="continuous"/>"#);
+    let v = layout(docx);
+    assert_eq!(v.pages.borrow().len(), 1);
+    let [texts, borders] = lines_and_borders(&v, 0);
+    let in_column = |all: &[Drawn], right: bool| all.iter().copied().filter(|d| (d.x.0 > 400.0) == right).collect::<Vec<_>>();
+    // Four rows and their five borders, and beside them three and their four
+    // with the section's last line below.
+    let (left, right) = (in_column(&texts, false), in_column(&texts, true));
+    assert_heights(&left, &[104.0, 128.0, 152.0, 176.0, 200.0].map(|y| (y, y + 16.0)), "the first column, and the text after");
+    assert_heights(&right, &[104.0, 128.0, 152.0, 176.0].map(|y| (y, y + 16.0)), "the second column");
+    assert_heights(&in_column(&borders, false), &[96.0, 120.0, 144.0, 168.0, 192.0].map(|y| (y, y + 8.0)), "the borders of the first");
+    assert_heights(&in_column(&borders, true), &[96.0, 120.0, 144.0, 168.0].map(|y| (y, y + 8.0)), "the borders of the second");
+}
+
+/// The thick border below a header row is drawn over the row it is repeated
+/// above as it is over the first: clear of its text.
+#[test]
+fn a_repeated_headers_border_is_clear_of_the_row_below() {
+    let line = exact_lines(1);
+    let rows: Vec<(&str, &str)> = std::iter::once(("<w:tblHeader/>", line.as_str())).chain(vec![("", line.as_str()); 80]).collect();
+    let thick = r#"<w:tcPr><w:tcBorders><w:bottom w:val="single" w:sz="48" w:space="0" w:color="C00000"/></w:tcBorders></w:tcPr>"#;
+    let table = ruled(&bare_rows(0, &rows).replacen("<w:tcPr/>", thick, 1), &["insideH"], "single", 8);
+    let v = layout(numbering_docx("", "", &table));
+    for page in 0..2 {
+        let [texts, borders] = lines_and_borders(&v, page);
+        assert_heights(&texts[..3], &[(96.0, 112.0), (120.0, 136.0), (137.33, 153.33)], &format!("page {page}"));
+        assert!(borders.iter().any(|b| (b.y.0 - 112.0).abs() < 0.01 && (b.y.1 - 120.0).abs() < 0.01), "page {page}: {:?}", &borders[..3]);
+    }
+}
+
+/// Declared, not measured: a cell's text is aligned (§17.4.83) between the
+/// borders above and below it, and a merged cell has the height of the borders
+/// between its rows for its text as well.
+#[test]
+fn a_cells_text_has_the_room_between_its_borders() {
+    let line = exact_lines(1);
+    let aligned = |align: &str| {
+        let row = bare_rows(0, &[(r#"<w:trHeight w:val="960" w:hRule="atLeast"/>"#, &line)]);
+        let table = ruled(&row.replace("<w:tcPr/>", &format!(r#"<w:tcPr><w:vAlign w:val="{align}"/></w:tcPr>"#)), &ALL_SIDES, "single", 48);
+        lines_and_borders(&layout(numbering_docx("", "", &table)), 0)[0][0].y.0
+    };
+    assert_px(aligned("top"), 104.0, "under the border");
+    assert_px(aligned("center"), 128.0, "halfway down 48 pt");
+    assert_px(aligned("bottom"), 152.0, "on the border below");
+    // Three rows of a line hold 48 px of text and two borders of 8.
+    let height = |n: usize| table_rows_of(&layout(numbering_docx("", "", &ruled(&merged_over("", &exact_lines(n), 3, &line), &ALL_SIDES, "single", 48))))
+        .iter().map(|r| r.height_px).sum::<f64>();
+    assert_px(height(4), 3.0 * 24.0 + 8.0 - 8.0, "four lines merged over three rows do not make them taller");
+    assert_px(height(5), 5.0 * 16.0 + 8.0, "a fifth does");
 }
 
 /// The cells of a cut row are each cut where their own lines end, and go on at
@@ -19594,10 +19848,7 @@ fn merged_over(tr_pr: &str, content: &str, rows: usize, beside: &str) -> String 
     merging(tr_pr, &cells.iter().map(|c| &c[..]).collect::<Vec<_>>())
 }
 
-/// Merged cells take the height, and break over pages, as in Word. Each
-/// document is one measured there: exact 12 pt lines, `above` pt of them over
-/// the table and `below` lines under it, so the page count says how tall the
-/// rows are and how much of them went on to page 2.
+/// Merged cells take the height, and break over pages, as in Word.
 #[test]
 fn merged_cells_are_as_tall_and_break_as_in_word() {
     let (cant, exact) = ("<w:cantSplit/>", r#"<w:trHeight w:val="240" w:hRule="exact"/>"#);
@@ -19613,8 +19864,7 @@ fn merged_cells_are_as_tall_and_break_as_in_word() {
         let at = table.match_indices("<w:tcPr>").nth(if row == 0 { 0 } else { 3 }).expect("the cell").0 + "<w:tcPr>".len();
         format!(r#"{}<w:gridSpan w:val="2"/>{}"#, &table[..at], &table[at..])
     };
-    let mut wrong = Vec::new();
-    for (what, above, table, below, pages) in [
+    assert_pages_as_in_word(None, &[
         ("the rows are as tall as the merged text", 0, merged_over("", &twelve, 3, &one), 42, 1),
         ("rows that hold the merged text do not grow", 0, merged_over("", &twelve, 3, &five), 39, 1),
         ("rows of exact height do not grow", 0, merged_over(exact, &twelve, 3, &one), 51, 1),
@@ -19634,13 +19884,7 @@ fn merged_cells_are_as_tall_and_break_as_in_word() {
         ("the last row starts for its own cells, not for the merged text", 552, late.clone(), 42, 3),
         ("the last row starts for its own cells, two lines fewer", 552, late, 40, 2),
         ("the first row starts where the merged line does not fit", 624, merged_over("", &of(40, 1), 20, &one), 36, 2),
-    ] {
-        let rest = p(&format!(r#"<w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="{}" w:lineRule="exact"/>"#, above % 12 * 20), "");
-        let top = exact_lines(above / 12) + if above % 12 > 0 { &rest } else { "" };
-        let got = layout(numbering_docx("", "", &(top + &table + &exact_lines(below)))).pages.borrow().len();
-        if got != pages { wrong.push(format!("{what} ({below} lines below): {got} pages, {pages} in Word")); }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    ]);
 }
 
 /// The green fills and red rules [`drawn`] puts in a table, on page `page`:

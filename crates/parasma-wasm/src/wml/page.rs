@@ -48,9 +48,10 @@ pub(crate) enum BlockCache {
 /// The steps of the cursor are those of the balancing pass in
 /// `run_layout_impl`, so a height that fits here fits there to the last bit.
 pub(crate) fn balanced_column_height(blocks: &[BlockCache], cols: usize) -> f64 {
-    /// A line or a row, and the space its block sets around it.
+    /// A line or a row, and the space its block sets around it. `closing` is
+    /// what a row needs under it where its column ends there.
     #[derive(Default)]
-    struct Unit { before: f64, border_top: f64, height: f64, after: f64 }
+    struct Unit { before: f64, border_top: f64, height: f64, closing: f64, after: f64 }
     let mut units: Vec<Unit> = Vec::new();
     for block in blocks {
         match block {
@@ -69,7 +70,14 @@ pub(crate) fn balanced_column_height(blocks: &[BlockCache], cols: usize) -> f64 
                 }
             }
             BlockCache::Table(t) => {
-                units.extend(t.rows.iter().map(|r| Unit { height: r.height_px, ..Default::default() }));
+                units.extend(t.rows.iter().enumerate().map(|(r, row)| Unit {
+                    height: row.height_px,
+                    closing: t.border_below(r),
+                    ..Default::default()
+                }));
+                if let Some(u) = units.last_mut().filter(|_| !t.rows.is_empty()) {
+                    u.after = t.closing_border();
+                }
             }
         }
     }
@@ -81,15 +89,15 @@ pub(crate) fn balanced_column_height(blocks: &[BlockCache], cols: usize) -> f64 
         for u in &units {
             if y > 0.0 { y += u.before; }
             y += u.border_top;
-            if y + u.height > target {
-                next = next.min(y + u.height);
+            if y + u.height + u.closing > target {
+                next = next.min(y + u.height + u.closing);
                 if col < cols {
                     col += 1;
                     y = 0.0;
                 }
             }
             y += u.height;
-            tallest = tallest.max(y);
+            tallest = tallest.max(y + u.closing);
             y += u.after;
         }
         (tallest, next)
@@ -797,7 +805,9 @@ impl GlyphStream {
 }
 
 /// A table row, or the part of it on one page. Its cells stand side by side
-/// from `y_top`, each in its own box.
+/// from `y_top`, each in its own box, which runs from the middle of the border
+/// above it to the middle of the one below
+/// ([`TableCache::paged_row`](crate::wml::table::TableCache::paged_row)).
 #[derive(Clone)]
 pub(crate) struct PagedTableRow {
     pub(crate) cells: Vec<PagedTableCell>,

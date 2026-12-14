@@ -49,21 +49,24 @@ pub(crate) struct TableCache {
     /// of every page and column the table continues onto. 0 when the first
     /// row is not marked, or when every row is.
     pub(crate) header_rows: usize,
+    /// How tall each horizontal border of the table is, px: the one above each
+    /// row, and last the one below the last row ([`border_heights`]).
+    borders_px: Vec<f64>,
 }
 
 pub(crate) struct TableRowCache {
     pub(crate) cells: Vec<TableCellCache>,
-    /// The row's height where no page breaks off a cell merged into it. One
-    /// that ends a merge is as tall as the merged text still needs there
-    /// ([`OpenMerges::height`]).
+    /// The row's height with the border above it, where no page breaks off a
+    /// cell merged into it. One that ends a merge is as tall as the merged text
+    /// still needs there ([`OpenMerges::height`]).
     pub(crate) height_px: f64,
     /// The height it has from the cells that are its own.
     own_height_px: f64,
     /// §17.4.80 `hRule="exact"`: the height is that, whatever the row holds.
     exact: bool,
-    /// The least the row's height can be (§17.4.80 trHeight, atLeast), and
-    /// that of each part of it on a page of its own (measured in Word); 0 with
-    /// no such height.
+    /// The least the row's height can be under the border above it (§17.4.80
+    /// trHeight, atLeast), and that of each part of it on a page of its own
+    /// (measured in Word); 0 with no such height.
     pub(crate) min_height_px: f64,
     /// §17.4.6 `w:cantSplit` (trPr): if set, the row is not broken across a
     /// page boundary — it is placed whole, pushed to a fresh page if it does not
@@ -223,13 +226,55 @@ impl TableCache {
         if self.rtl { avail - width - offset } else { offset }
     }
 
+    /// How tall the border above row `row_idx` is, px. The row starts with it.
+    pub(crate) fn border_above(&self, row_idx: usize) -> f64 {
+        self.borders_px[row_idx]
+    }
+
+    /// How tall the border below row `row_idx` is, px: what has to fit under the
+    /// row where a page or the table ends there.
+    pub(crate) fn border_below(&self, row_idx: usize) -> f64 {
+        self.borders_px[row_idx + 1]
+    }
+
+    /// How tall the border below the table's last row is, px.
+    pub(crate) fn closing_border(&self) -> f64 {
+        self.borders_px.last().copied().unwrap_or(0.0)
+    }
+
+    /// The height of the whole table.
+    pub(crate) fn height(&self) -> f64 {
+        self.rows.iter().map(|r| r.height_px).sum::<f64>() + self.closing_border()
+    }
+
+    /// Row `row_idx`, or a part of it, as it is drawn where it takes `height` px
+    /// from `top` down, the border above it included.
+    ///
+    /// The one place that decides where in its height a border is drawn.
+    /// Declared, not measured: in the middle, however thick that of each cell
+    /// is, and the cells' boxes meet there, so a cell's fill runs to the middle
+    /// of the borders above and below it. A line thinner than a pixel is drawn a
+    /// pixel wide and reaches that little past its height.
+    pub(crate) fn paged_row(&self, row_idx: usize, cells: Vec<PagedTableCell>, top: f64, height: f64) -> PagedTableRow {
+        let (above, below) = (self.border_above(row_idx), self.border_below(row_idx));
+        PagedTableRow::new(cells, top + above / 2.0, height + (below - above) / 2.0)
+    }
+
+    /// Where the cells of row `row_idx`, or of a part of it, end as they are
+    /// drawn ([`Self::paged_row`]) when the row ends at `bottom`.
+    pub(crate) fn box_bottom(&self, row_idx: usize, bottom: f64) -> f64 {
+        bottom + self.border_below(row_idx) / 2.0
+    }
+
     /// Draw row `row_idx` whole, with its top at `y_top` and the table's left
     /// edge at `table_x`, below those `rows` already holds: every cell's lines
-    /// placed by the cell's top margin and vertical alignment, through the
-    /// shared cell walk or, in a cell whose float wraps, as that float's wrap
-    /// packed them. The floats the cells hold go into `floats`, placed at their
-    /// cells; a caller that passes none draws none. `merges` are the merged
-    /// cells the rows above run on in. Returns the row's bottom.
+    /// placed by the border above the row, the cell's top margin and its
+    /// vertical alignment, through the shared cell walk or, in a cell whose
+    /// float wraps, as that float's wrap packed them. The floats the cells hold
+    /// go into `floats`, placed at their cells; a caller that passes none draws
+    /// none. `merges` are the merged cells the rows above run on in. Returns
+    /// where what follows starts: at the row's bottom, or for the table's last
+    /// row below the border there.
     pub(crate) fn place_row(
         &self,
         row_idx: usize,
@@ -240,6 +285,7 @@ impl TableCache {
         mut floats: Option<&mut StoryFloats>,
     ) -> f64 {
         let height_px = merges.height(self, row_idx, y_top);
+        let above = self.border_above(row_idx);
         let cells = self.rows[row_idx].cells.iter().enumerate().map(|(ci, cell)| {
             let cell_x = table_x + cell.x_px;
             if cell.merge != CellMerge::None {
@@ -247,7 +293,7 @@ impl TableCache {
                 merges.place(self, (row_idx, ci), rows.len(), y_top, &mut paged);
                 return paged;
             }
-            let content_top = y_top + cell.mar_top + cell.v_offset(height_px);
+            let content_top = y_top + above + cell.mar_top + cell.v_offset(height_px - above);
             if let (Some(sink), Some(fl)) = (floats.as_deref_mut(), &cell.float_layout) {
                 for d in &fl.draws {
                     let (dx, dy) = d.origin();
@@ -256,12 +302,12 @@ impl TableCache {
             }
             cell.placed(cell_x, content_top)
         }).collect();
-        rows.push(PagedTableRow::new(cells, y_top, height_px));
+        rows.push(self.paged_row(row_idx, cells, y_top, height_px));
         let bottom = y_top + height_px;
         for merged in merges.end(self, row_idx, bottom) {
             merged.put_in(rows, floats.as_deref_mut());
         }
-        bottom
+        if row_idx + 1 == self.rows.len() { bottom + self.closing_border() } else { bottom }
     }
 
     /// The header rows as they are drawn again where the table continues,
@@ -278,7 +324,7 @@ impl TableCache {
             let x = band_x + self.row_offset(&self.rows[row_idx], avail);
             y = self.place_row(row_idx, x, y, &mut merges, &mut rows, None);
         }
-        for merged in merges.break_at(self, y) {
+        for merged in merges.break_at(self, self.header_rows.saturating_sub(1), y) {
             merged.put_in(&mut rows, None);
         }
         for line in rows.iter_mut().flat_map(|r| &mut r.cells).flat_map(|c| &mut c.lines) {
@@ -298,13 +344,33 @@ impl TableCache {
         }
     }
 
-    /// The height of rows `first` to `last`.
-    fn rows_height(&self, first: usize, last: usize) -> f64 {
-        self.rows[first..=last].iter().map(|r| r.height_px).sum()
+    /// The height a cell merged over rows `first` to `last` has between the
+    /// border above it and the one below. Declared, not measured: the borders
+    /// between its rows count, as no line is drawn there.
+    fn merged_height(&self, first: usize, last: usize) -> f64 {
+        self.rows[first..=last].iter().map(|r| r.height_px).sum::<f64>() - self.border_above(first)
     }
 
+    /// The height the header rows take when they are drawn again, with the
+    /// border below them.
     pub(crate) fn header_height(&self) -> f64 {
-        self.rows[..self.header_rows].iter().map(|r| r.height_px).sum()
+        self.rows[..self.header_rows].iter().map(|r| r.height_px).sum::<f64>() + self.borders_px[self.header_rows]
+    }
+
+    /// How much lower row `row_idx` stands below the header rows that are drawn
+    /// again over it, for the border between them to fit. Declared, not
+    /// measured: that is one border, the taller of the one below the header and
+    /// the row's own.
+    pub(crate) fn header_gap(&self, row_idx: usize) -> f64 {
+        (self.borders_px[self.header_rows] - self.border_above(row_idx)).max(0.0)
+    }
+
+    /// Whether row `row_idx` can start in `room` px of a page, the border below
+    /// it aside.
+    pub(crate) fn starts_in(&self, row_idx: usize, room: f64) -> bool {
+        let (row, above) = (&self.rows[row_idx], self.border_above(row_idx));
+        let cells = row.cells.iter().filter(|c| c.merge == CellMerge::None);
+        row.start_height(above, cells.map(|c| above + c.mar_top + flatten_cell(c, 0.0).start)) <= room
     }
 }
 
@@ -327,18 +393,20 @@ fn specified_height_px(height: &ooxml_wml::types::CTHeight) -> f64 {
     height.value.as_deref().and_then(|v| v.parse::<i64>().ok()).map(twips_to_px).unwrap_or(0.0)
 }
 
-/// The height a row has from its own cells, px: the content and vertical
-/// margins of the tallest, under the row's height rule (§17.4.80 trHeight,
-/// §17.18.37). Of a cell in a vertical merge only the margins count: what the
-/// merged text needs goes to the last of its rows ([`OpenMerges::height`]).
-fn own_height_px(row: &ooxml_wml::types::CTRow, cells: &[TableCellCache]) -> f64 {
-    let content = cells.iter()
+/// The height a row has from its own cells, px: the border `above` it, and the
+/// content and vertical margins of the tallest, under the row's height rule
+/// (§17.4.80 trHeight, §17.18.37). The border comes on top of a minimum height,
+/// and an exact one holds it (measured in Word). Of a cell in a vertical merge
+/// only the margins count: what the merged text needs goes to the last of its
+/// rows ([`OpenMerges::height`]).
+fn own_height_px(row: &ooxml_wml::types::CTRow, cells: &[TableCellCache], above: f64) -> f64 {
+    let content = above + cells.iter()
         .map(|c| if c.merge == CellMerge::None { c.needed_height() } else { c.mar_top + c.mar_bottom })
         .fold(0.0_f64, f64::max);
     let Some(height) = row.row_properties.as_ref().and_then(|p| p.tr_height.as_ref()) else { return content };
     match height.h_rule {
         Some(ooxml_wml::types::STHeightRule::Exact) => specified_height_px(height),
-        Some(ooxml_wml::types::STHeightRule::AtLeast) | None => content.max(specified_height_px(height)),
+        Some(ooxml_wml::types::STHeightRule::AtLeast) | None => content.max(above + specified_height_px(height)),
         Some(ooxml_wml::types::STHeightRule::Auto) => content,
     }
 }
@@ -348,15 +416,9 @@ impl TableRowCache {
     /// first line of each cell and the row's minimum height, or all of a row
     /// that is not cut. A cell in a vertical merge asks for nothing (all
     /// measured in Word). `starts` is what each other cell needs, from the
-    /// row's top ([`CellContent::start`]).
-    fn start_height(&self, starts: impl Iterator<Item = f64>) -> f64 {
-        if self.cant_split { self.height_px } else { starts.fold(self.min_height_px, f64::max) }
-    }
-
-    /// Whether the row can start in `room` px of a page.
-    pub(crate) fn starts_in(&self, room: f64) -> bool {
-        let cells = self.cells.iter().filter(|c| c.merge == CellMerge::None);
-        self.start_height(cells.map(|c| c.mar_top + flatten_cell(c, 0.0).start)) <= room
+    /// row's top ([`CellContent::start`]), which the border `above` it is below.
+    fn start_height(&self, above: f64, starts: impl Iterator<Item = f64>) -> f64 {
+        if self.cant_split { self.height_px } else { starts.fold(above + self.min_height_px, f64::max) }
     }
 }
 
@@ -417,7 +479,7 @@ impl TableCellCache {
     }
 
     /// How far down its vertical alignment (§17.4.83) moves the cell's
-    /// content in a box `height` tall.
+    /// content in `height` px between the borders above and below it.
     fn v_offset(&self, height: f64) -> f64 {
         let spare = || (height - self.mar_top - self.mar_bottom - self.content_height(0.0)).max(0.0);
         match self.v_align {
@@ -449,7 +511,7 @@ impl TableCellCache {
                 }
                 CellBlock::Table(tc) => {
                     total += prev_after;
-                    total += tc.rows.iter().map(|r| r.height_px).sum::<f64>();
+                    total += tc.height();
                     prev_after = 0.0;
                     prev_para = None;
                 }
@@ -479,6 +541,9 @@ pub(crate) struct CellLineProto {
     /// space after its paragraph and the cell's bottom margin. Where only the
     /// line fits, Word takes it to the next page (measured).
     under: f64,
+    /// What has to fit under that where the page ends there: the borders below
+    /// the nested rows the line is in, less what `under` holds of them.
+    closing: f64,
     pub(crate) line: PagedLine,
 }
 
@@ -515,6 +580,9 @@ pub(crate) struct CutCell {
     by_bottom: Vec<(f64, usize)>,
     /// For each line in `by_bottom`, the highest top of it and those after.
     tops: Vec<f64>,
+    /// For each, how far down a page has to have room for it to be the last
+    /// there: for its bottom and the borders that close the nested rows there.
+    needs: Vec<f64>,
     at: CellAt,
     /// The box it is drawn in, where that starts in a row above.
     over: Option<MergeBox>,
@@ -529,7 +597,11 @@ impl CutCell {
         for i in (1..tops.len()).rev() {
             tops[i - 1] = tops[i - 1].min(tops[i]);
         }
-        CutCell { content, by_bottom, tops, at, over: None }
+        let mut needs: Vec<f64> = by_bottom.iter().map(|(bottom, i)| bottom + content.lines[*i].closing).collect();
+        for i in 1..needs.len() {
+            needs[i] = needs[i].max(needs[i - 1]);
+        }
+        CutCell { content, by_bottom, tops, needs, at, over: None }
     }
 
     pub(crate) fn at(&self) -> CellAt {
@@ -557,15 +629,27 @@ impl CutCell {
         self.by_bottom.partition_point(|(bottom, _)| *bottom <= y + CUT_EPS).max(self.at.lines)
     }
 
-    /// How many lines are drawn once a page with `room` px has taken what fits
-    /// of the rest. A nested row that cannot start there goes on to the next
-    /// page ([`TableRowCache::start_height`]).
+    /// How far down its content a page with `room` px reaches.
+    fn reach(&self, room: f64) -> f64 {
+        self.at.from + room - self.reopening()
+    }
+
+    /// How many lines are drawn once a page with `room` px has taken all that
+    /// fit of the rest, with the borders that close the nested rows there.
+    fn filling(&self, room: f64) -> usize {
+        let reach = self.reach(room);
+        self.needs.partition_point(|need| *need <= reach + CUT_EPS).max(self.at.lines)
+    }
+
+    /// How many are where a nested row that cannot start on the page goes on to
+    /// the next one ([`TableRowCache::start_height`]).
     fn fitting(&self, room: f64) -> usize {
-        let room_bottom = self.at.from + room;
-        self.ending_by(self.content.nested.iter()
-            .filter(|n| self.is_to_start(n) && n.start > room_bottom + CUT_EPS)
-            .map(|n| n.row.y_top)
-            .fold(room_bottom, f64::min))
+        let reach = self.reach(room);
+        let waits = self.content.nested.iter()
+            .filter(|n| self.is_to_start(n) && n.start + n.around.below > reach + CUT_EPS)
+            .map(|n| n.top)
+            .fold(f64::INFINITY, f64::min);
+        self.filling(room).min(self.ending_by(waits))
     }
 
     /// How many lines are drawn once the next one is, whatever the room.
@@ -580,13 +664,29 @@ impl CutCell {
 
     /// Whether nothing of `nested` is drawn yet.
     fn is_to_start(&self, nested: &NestedRow) -> bool {
-        nested.row.y_top + CUT_EPS >= self.drawn_to()
+        nested.top + CUT_EPS >= self.drawn_to()
     }
 
     /// The nested rows with text left that start above `y`.
     fn nested_above(&self, y: f64) -> impl Iterator<Item = &NestedRow> {
         let drawn_to = self.drawn_to();
-        self.content.nested.iter().filter(move |n| n.text_bottom > drawn_to + CUT_EPS && n.row.y_top + CUT_EPS < y)
+        self.content.nested.iter().filter(move |n| n.text_bottom > drawn_to + CUT_EPS && n.top + CUT_EPS < y)
+    }
+
+    /// The height of the borders that open a page whose text goes on in nested
+    /// rows, above them all.
+    fn reopening(&self) -> f64 {
+        self.nested_above(f64::INFINITY).filter(|n| !self.is_to_start(n))
+            .map(|n| n.around.above + n.own.above)
+            .fold(0.0, f64::max)
+    }
+
+    /// The height of the borders that close the nested rows a page draws to
+    /// `text_bottom` and cuts at `bottom`, below them all.
+    fn closing(&self, text_bottom: f64, bottom: f64) -> f64 {
+        self.nested_above(text_bottom).filter(|n| bottom + CUT_EPS < n.end)
+            .map(|n| n.around.below + n.own.below)
+            .fold(0.0, f64::max)
     }
 
     /// The part of the cell on a page with `room` px that takes its lines up to
@@ -594,21 +694,32 @@ impl CutCell {
     fn part(&self, end: usize, room: f64) -> CellPart {
         let CellAt { lines, from } = self.at;
         if end == lines {
-            return CellPart { text_bottom: from, bottom: from, next: self.at };
+            return CellPart { text_bottom: from, bottom: from, closing: 0.0, height: 0.0, next: self.at };
         }
         let text_bottom = self.by_bottom[end - 1].0;
         // The empty height under the text of a nested row that ends here goes
         // with it, but not past the top of a line still to come.
         let next_top = self.tops.get(end).copied().unwrap_or(f64::INFINITY);
         let ended = self.nested_above(text_bottom).filter(|n| n.text_bottom <= text_bottom + CUT_EPS)
-            .map(NestedRow::bottom)
+            .map(|n| n.bottom)
             .fold(text_bottom, f64::max)
             .min(next_top);
+        let fits = |bottom: f64| bottom <= self.reach(room) - self.closing(text_bottom, bottom);
+        let bottom = if fits(ended) { ended } else { self.reach(room) - self.closing(text_bottom, text_bottom) }.max(text_bottom);
+        let closing = self.closing(text_bottom, bottom);
         CellPart {
             text_bottom,
-            bottom: ended.min(from + room).max(text_bottom),
+            bottom,
+            closing,
+            height: self.reopening() + (bottom - from) + closing,
             next: CellAt { lines: end, from: ended },
         }
+    }
+
+    /// Where on the page its content has its origin, in a part whose content's
+    /// top is at `content_top`.
+    fn origin(&self, content_top: f64) -> f64 {
+        content_top + self.reopening() - self.at.from
     }
 
     /// Whether `part` draws a float that stands at `y` in the content: the
@@ -620,23 +731,28 @@ impl CutCell {
     }
 
     /// What `part` draws, with its content's top at `content_top` on the page:
-    /// its lines, and the rows of the tables nested in it. A merged cell of
-    /// those is one box on each page, from the first of its rows there.
+    /// its lines, and the rows of the tables nested in it. Each of those has a
+    /// border above and below it on every page, the outer rows' outside the
+    /// inner ones'. A merged cell of them is one box on each page, from the
+    /// first of its rows there.
     fn drawn(&self, part: &CellPart, content_top: f64) -> (Vec<PagedLine>, Vec<PagedTableRow>) {
-        let on_page = |y: f64| content_top + (y - self.at.from);
+        let reopening = self.reopening();
+        let on_page = |y: f64| content_top + reopening + (y - self.at.from);
         let mut picked: Vec<usize> = self.by_bottom[self.at.lines..part.next.lines].iter().map(|(_, i)| *i).collect();
         picked.sort_unstable();
         let mut boxes: Vec<(f64, f64)> = Vec::new();
         let nested = if picked.is_empty() { Vec::new() } else {
             self.nested_above(part.text_bottom).map(|n| {
-                let (top, bottom) = (n.row.y_top.max(self.at.from), n.bottom().min(part.bottom));
-                let ends = n.text_bottom <= part.text_bottom + CUT_EPS;
-                let cells = n.row.cells.iter().map(|c| c.clone().cut(self.is_to_start(n), ends)).collect();
-                let mut row = PagedTableRow::new(cells, on_page(top), bottom - top);
+                // The middles of the borders that open and close it on the page,
+                // where it is cut.
+                let opens = self.at.from - reopening + n.around.above + n.own.above / 2.0;
+                let closes = part.bottom + part.closing - n.around.below - n.own.below / 2.0;
+                let (top, bottom) = (n.row.y_top.max(opens), (n.row.y_top + n.row.height_px).min(closes));
+                let mut row = PagedTableRow::new(n.row.cells.clone(), on_page(top), bottom - top);
                 for m in &n.merged {
                     let cell = &mut row.cells[m.cell];
                     cell.v_merged_away = boxes.contains(&(cell.x, m.top));
-                    cell.height_px = m.bottom.min(part.bottom) - top;
+                    cell.height_px = m.bottom.min(closes) - top;
                     boxes.push((cell.x, m.top));
                 }
                 row
@@ -651,30 +767,25 @@ impl CutCell {
     }
 }
 
-impl PagedTableCell {
-    /// The cell in one fragment of its row: a cut has no rule, so the top
-    /// border is drawn only where the row `starts` and the bottom one only
-    /// where it `ends`. The fill, the side borders and the diagonals are drawn
-    /// in every fragment.
-    fn cut(mut self, starts: bool, ends: bool) -> Self {
-        if !starts { self.border_top = None; }
-        if !ends { self.border_bottom = None; }
-        self
-    }
-}
-
 /// What one fragment of a cut row takes of one cell, in heights of the cell's
 /// content.
 struct CellPart {
     /// Where its text ends, with what has to fit under that.
     text_bottom: f64,
-    /// Where what it draws ends.
+    /// Where what it draws ends, but for the borders that close nested rows it
+    /// cuts.
     bottom: f64,
+    /// The height of those borders.
+    closing: f64,
+    /// Its height on the page, with the borders that open and close the nested
+    /// rows it cuts.
+    height: f64,
     /// Where the next fragment goes on.
     next: CellAt,
 }
 
-/// One fragment of a row cut across pages.
+/// One fragment of a row cut across pages. Like a whole row, each has the row's
+/// borders above and below it, and the room for them (measured in Word).
 ///
 /// A nested row is cut where a row of a body table is, and moves to the next
 /// page where that one does; a nested table's header rows (§17.4.49) are not
@@ -705,7 +816,7 @@ impl RowCut {
         // Every fragment draws something. Where nothing is let start here, a
         // nested row fits on no page and is cut after all; where no line fits
         // either, as one taller than a page, the next is drawn all the same.
-        let ways: [&dyn Fn(&CutCell) -> usize; 3] = [&|c| c.fitting(above(c) + room), &|c| c.ending_by(c.at.from + above(c) + room), &CutCell::one_more];
+        let ways: [&dyn Fn(&CutCell) -> usize; 3] = [&|c| c.fitting(above(c) + room), &|c| c.filling(above(c) + room), &CutCell::one_more];
         let ends = ways.iter()
             .map(|ends| cells.iter().map(ends).collect::<Vec<usize>>())
             .find(|ends| cells.iter().zip(ends).any(|(c, end)| *end > c.at.lines))
@@ -715,7 +826,7 @@ impl RowCut {
             content_top,
             first,
             last: cells.iter().zip(&ends).all(|(c, end)| *end == c.by_bottom.len()),
-            height: cells.iter().zip(&parts).map(|(c, part)| part.bottom - c.at.from - above(c)).fold(0.0, f64::max),
+            height: cells.iter().zip(&parts).map(|(c, part)| part.height - above(c)).fold(0.0, f64::max),
             parts,
         }
     }
@@ -728,14 +839,14 @@ impl RowCut {
 
     /// How far down the page cell `i` of `cells` starts over its content's top.
     pub(crate) fn origin(&self, cells: &[CutCell], i: usize) -> f64 {
-        cells[i].content_top(self.content_top) - cells[i].at.from
+        cells[i].origin(cells[i].content_top(self.content_top))
     }
 
     /// Cell `i` of `cells`, which stands in `cell`, as it is drawn in the
     /// fragment with its left edge at `x`.
     pub(crate) fn cell(&self, cells: &[CutCell], i: usize, cell: &TableCellCache, x: f64) -> PagedTableCell {
         let (lines, nested) = cells[i].drawn(&self.parts[i], cells[i].content_top(self.content_top));
-        let mut paged = cell.paged(x, lines, nested).cut(self.first, self.last);
+        let mut paged = cell.paged(x, lines, nested);
         paged.v_merged_away = cells[i].over.is_some();
         paged
     }
@@ -755,7 +866,10 @@ pub(crate) struct MergeBox {
     /// The row of its host that holds it, and the cell of that row.
     pub(crate) at: (usize, usize),
     pub(crate) x: f64,
+    /// Where it starts as it is drawn ([`TableCache::paged_row`]), and where it
+    /// does under the border above it.
     pub(crate) top: f64,
+    inner_top: f64,
     content_top: f64,
 }
 
@@ -789,9 +903,9 @@ struct OpenMerge {
 pub(crate) struct OpenMerges(Vec<OpenMerge>);
 
 impl OpenMerges {
-    /// How tall row `row_idx` is with its top at `y`: as its own cells need, or
-    /// as what is left of the text of a merge that ends there does, past the
-    /// room it has beside the rows above. So the last row of a merge makes up
+    /// How tall row `row_idx` is with its top at `y`, the border above it
+    /// included: as its own cells need, or as what is left of the text of a
+    /// merge that ends there does, past the room it has beside the rows above. So the last row of a merge makes up
     /// for all its text still lacks, where an earlier merge has made it no
     /// taller; one of exact height does not (measured in Word).
     pub(crate) fn height(&self, table: &TableCache, row_idx: usize, y: f64) -> f64 {
@@ -804,7 +918,7 @@ impl OpenMerges {
                 let cell = &table.rows[m.first.0].cells[m.first.1];
                 if cell.merge != (CellMerge::From { last: row_idx }) { return None; }
                 let drawn = if m.at == CellAt::default() { 0.0 } else { cell.mar_top + m.at.from };
-                Some(cell.needed_height() - drawn - m.here.map_or(0.0, |b| y - b.top))
+                Some(cell.needed_height() - drawn - m.here.map_or(-table.border_above(row_idx), |b| y - b.inner_top))
             })
             .fold(row.own_height_px, |height, need| if need > height + CUT_EPS { need } else { height })
     }
@@ -826,7 +940,8 @@ impl OpenMerges {
         paged.v_merged_away = merge.here.is_some();
         merge.here.get_or_insert_with(|| {
             let inset = if merge.at == CellAt::default() { table.rows[first.0].cells[first.1].mar_top } else { 0.0 };
-            MergeBox { at: (host_row, at.1), x: paged.x, top, content_top: top + inset }
+            let above = table.border_above(at.0);
+            MergeBox { at: (host_row, at.1), x: paged.x, top: top + above / 2.0, inner_top: top + above, content_top: top + above + inset }
         });
     }
 
@@ -835,17 +950,17 @@ impl OpenMerges {
     #[must_use]
     pub(crate) fn end<'t>(&mut self, table: &'t TableCache, row_idx: usize, bottom: f64) -> Vec<MergedBox<'t>> {
         let ends = |m: &OpenMerge| table.rows[m.first.0].cells[m.first.1].merge == CellMerge::From { last: row_idx };
-        let boxes = self.0.iter_mut().filter(|m| ends(m)).filter_map(|m| m.draw(table, bottom, true)).collect();
+        let boxes = self.0.iter_mut().filter(|m| ends(m)).filter_map(|m| m.draw(table, row_idx, bottom, true)).collect();
         self.0.retain(|m| !ends(m));
         boxes
     }
 
-    /// The boxes of all of them on a page or in a column whose last row ends at
-    /// `bottom`, each with the lines that fit in it. The rest goes on with the
-    /// rows on the next.
+    /// The boxes of all of them on a page or in a column whose last row is
+    /// `row_idx` and ends at `bottom`, each with the lines that fit in it. The
+    /// rest goes on with the rows on the next.
     #[must_use]
-    pub(crate) fn break_at<'t>(&mut self, table: &'t TableCache, bottom: f64) -> Vec<MergedBox<'t>> {
-        self.0.iter_mut().filter_map(|m| m.draw(table, bottom, false)).collect()
+    pub(crate) fn break_at<'t>(&mut self, table: &'t TableCache, row_idx: usize, bottom: f64) -> Vec<MergedBox<'t>> {
+        self.0.iter_mut().filter_map(|m| m.draw(table, row_idx, bottom, false)).collect()
     }
 
     /// The text that a cut of row `row_idx` cuts in its cell `cell`, whose left
@@ -885,19 +1000,20 @@ impl OpenMerges {
 }
 
 impl OpenMerge {
-    /// What its box on this page, which ends at `bottom`, draws: the rest of
-    /// its text where the merge `ends` there, else the lines that fit. None
-    /// where no row of it stands on the page.
-    fn draw<'t>(&mut self, table: &'t TableCache, bottom: f64, ends: bool) -> Option<MergedBox<'t>> {
+    /// What its box on this page draws, which ends with row `row_idx` at
+    /// `bottom`: the rest of its text where the merge `ends` there, else the
+    /// lines that fit. None where no row of it stands on the page.
+    fn draw<'t>(&mut self, table: &'t TableCache, row_idx: usize, bottom: f64, ends: bool) -> Option<MergedBox<'t>> {
         let cell = &table.rows[self.first.0].cells[self.first.1];
         let here = self.here.take()?;
-        let height_px = bottom - here.top;
+        let height_px = table.box_bottom(row_idx, bottom) - here.top;
+        let inner_height = bottom - here.inner_top;
         let starts = self.at == CellAt::default();
         let mut merged = MergedBox { at: here.at, lines: Vec::new(), nested: Vec::new(), height_px, floats: Vec::new() };
         let draws = cell.float_layout.iter().flat_map(|fl| &fl.draws);
         if cell.wrapped().is_some() {
             if starts {
-                let content_top = here.content_top + cell.v_offset(height_px);
+                let content_top = here.content_top + cell.v_offset(inner_height);
                 let placed = cell.placed(here.x, content_top);
                 (merged.lines, merged.nested) = (placed.lines, placed.nested);
                 merged.floats = draws.map(|d| (here.x, content_top, d)).collect();
@@ -910,12 +1026,12 @@ impl OpenMerge {
         let end = if ends { cut.by_bottom.len() } else { cut.fitting(room) };
         let part = cut.part(end, room);
         let ends = ends || end == cut.by_bottom.len();
-        let content_top = here.content_top + if starts && ends { cell.v_offset(height_px) } else { 0.0 };
+        let content_top = here.content_top + if starts && ends { cell.v_offset(inner_height) } else { 0.0 };
         (merged.lines, merged.nested) = cut.drawn(&part, content_top);
         if ends || end > self.at.lines {
             merged.floats = draws
                 .filter(|d| cut.holds(&part, starts, ends, d.origin().1))
-                .map(|d| (here.x, content_top - self.at.from, d))
+                .map(|d| (here.x, cut.origin(content_top), d))
                 .collect();
         }
         self.at = part.next;
@@ -978,14 +1094,31 @@ pub(crate) struct CellContent {
 /// A row of a table nested in a cell, as [`PagedTableCell::nested`] draws it.
 pub(crate) struct NestedRow {
     row: PagedTableRow,
+    /// Where it starts, with the border above it.
+    top: f64,
+    /// Where what follows it starts: the border below it, or what stands under
+    /// that where it is its table's last row.
+    bottom: f64,
+    /// Where the border below it ends.
+    end: f64,
+    /// Its borders, and those of the rows it is nested in, summed.
+    own: Borders,
+    around: Borders,
     /// The bottom of the lowest line in the row's cells, or of the row where
     /// it ends above that line or has none.
     text_bottom: f64,
     /// How far down a page has to have room for the row to start on it
-    /// ([`TableRowCache::start_height`]).
+    /// ([`TableRowCache::start_height`]), with the border below it.
     start: f64,
     /// The row's cells that are in a vertical merge.
     merged: Vec<NestedMerge>,
+}
+
+/// The heights of the borders above and below rows, px.
+#[derive(Clone, Copy, Default)]
+struct Borders {
+    above: f64,
+    below: f64,
 }
 
 /// The box of a merged cell of a nested table, whose rows hold it at `cell`.
@@ -993,12 +1126,6 @@ struct NestedMerge {
     cell: usize,
     top: f64,
     bottom: f64,
-}
-
-impl NestedRow {
-    fn bottom(&self) -> f64 {
-        self.row.y_top + self.row.height_px
-    }
 }
 
 /// Flatten a table cell's blocks into content-relative line protos (paragraphs
@@ -1045,6 +1172,7 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                         rel_top: cur,
                         height: lh,
                         under: 0.0,
+                        closing: 0.0,
                         line: PagedLine {
                             segments: PagedLine::single(line.items.clone(), x_start),
                             para: pc.para_id.unwrap_or(PARA_SENTINEL),
@@ -1083,9 +1211,11 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
     }
     let end = cur + prev_after + cell.mar_bottom;
     if let Some(last) = content.lines[first_line..].iter_mut().max_by(|a, b| a.bottom().total_cmp(&b.bottom())) {
-        last.under += (end - last.bottom()).max(0.0);
+        let under = (end - last.bottom()).max(0.0);
+        last.under += under;
+        last.closing = (last.closing - under).max(0.0);
     }
-    let first_bottom = content.lines.get(first_line).map_or(top, CellLineProto::bottom);
+    let first_bottom = content.lines.get(first_line).map_or(top, |l| l.bottom() + l.closing);
     opening_row.map_or(first_bottom, |row| first_bottom.max(content.nested[row].start))
 }
 
@@ -1116,6 +1246,7 @@ fn push_nested_table(
     for (r, row) in nested.rows.iter().enumerate() {
         let row_x = left + nested.row_offset(row, room);
         let (at, row_top) = (content.nested.len(), cur);
+        let own = Borders { above: nested.border_above(r), below: nested.border_below(r) };
         tops.push(row_top);
         cur += row.height_px;
         let merged: Vec<NestedMerge> = row.cells.iter().enumerate().filter_map(|(cell, c)| {
@@ -1127,23 +1258,30 @@ fn push_nested_table(
                     _ => return None,
                 },
             };
-            Some(NestedMerge { cell, top: tops[first], bottom: tops[first] + nested.rows_height(first, last) })
+            let bottom = tops[first] + nested.border_above(first) + nested.merged_height(first, last);
+            Some(NestedMerge { cell, top: tops[first], bottom: nested.box_bottom(last, bottom) })
         }).collect();
         let cells = row.cells.iter().map(|cell| cell.paged(row_x + cell.x_px, Vec::new(), Vec::new())).collect();
-        let mut paged = PagedTableRow::new(cells, row_top, row.height_px);
+        let mut paged = nested.paged_row(r, cells, row_top, row.height_px);
         for m in &merged {
-            paged.cells[m.cell].height_px = m.bottom - row_top;
+            paged.cells[m.cell].height_px = m.bottom - paged.y_top;
         }
-        content.nested.push(NestedRow { row: paged, text_bottom: cur, start: row_top, merged });
+        let end = cur + own.below;
+        let bottom = if r + 1 == nested.rows.len() { end } else { cur };
+        content.nested.push(NestedRow {
+            row: paged, top: row_top, bottom, end, own, around: Borders::default(),
+            text_bottom: cur, start: row_top + own.below, merged,
+        });
 
         let (mut starts, mut text_bottom) = (Vec::new(), None);
+        let first_of_row = content.lines.len();
         for cell in &row.cells {
             let first_line = content.lines.len();
             let height = match cell.merge {
-                CellMerge::From { last } => nested.rows_height(r, last),
-                _ => row.height_px,
+                CellMerge::From { last } => nested.merged_height(r, last),
+                _ => row.height_px - own.above,
             };
-            let start = push_cell(cell, row_x + cell.x_px, row_top + cell.mar_top + cell.v_offset(height), content) - row_top;
+            let start = push_cell(cell, row_x + cell.x_px, row_top + own.above + cell.mar_top + cell.v_offset(height), content) - row_top;
             match cell.merge {
                 CellMerge::None => {
                     starts.push(start);
@@ -1153,7 +1291,14 @@ fn push_nested_table(
                 CellMerge::Into { .. } => {}
             }
         }
-        content.nested[at].start += row.start_height(starts.into_iter());
+        content.nested[at].start += row.start_height(own.above, starts.into_iter());
+        for line in &mut content.lines[first_of_row..] {
+            line.closing += own.below;
+        }
+        for inner in &mut content.nested[at + 1..] {
+            inner.around.above += own.above;
+            inner.around.below += own.below;
+        }
         // Of a merged cell's lines, those that end beside the row count too.
         let beside = merged_lines.iter().filter(|(last, _)| *last >= r).flat_map(|(_, lines)| &content.lines[lines.clone()])
             .map(CellLineProto::bottom)
@@ -1162,7 +1307,7 @@ fn push_nested_table(
             content.nested[at].text_bottom = text_bottom;
         }
     }
-    cur
+    cur + nested.closing_border()
 }
 
 /// A table cell's drawable edge (§17.4): the shared [`Edge`] (colour + pixel
@@ -1565,11 +1710,11 @@ impl TableCache {
     fn settle(&mut self, draft: TableDraft, text_width: f64, font_cache: &FontCache) {
         self.col_widths_px = draft.grid.widths(text_width, &draft.contents);
         let mut drafts = draft.cells.into_iter();
-        for (row, source) in self.rows.iter_mut().zip(draft.rows) {
+        for ((row, source), above) in self.rows.iter_mut().zip(draft.rows).zip(&self.borders_px) {
             for (cell, draft) in row.cells.iter_mut().zip(drafts.by_ref()) {
                 cell.settle(draft, &self.col_widths_px, font_cache);
             }
-            row.own_height_px = own_height_px(source, &row.cells);
+            row.own_height_px = own_height_px(source, &row.cells, *above);
             row.height_px = row.own_height_px;
         }
         for r in 0..self.rows.len() {
@@ -1577,7 +1722,7 @@ impl TableCache {
                 let CellMerge::Into { row: first, cell } = self.rows[r].cells[i].merge else { continue };
                 let merged = &self.rows[first].cells[cell];
                 if merged.merge != (CellMerge::From { last: r }) || self.rows[r].exact { continue }
-                let lacks = merged.needed_height() - self.rows_height(first, r);
+                let lacks = merged.needed_height() - self.merged_height(first, r);
                 if lacks > CUT_EPS {
                     self.rows[r].height_px += lacks;
                 }
@@ -1943,6 +2088,7 @@ fn build_table<'a>(
         }
     }
     resolve_border_conflicts(&mut rows, &direct_edges);
+    let borders_px = border_heights(&rows);
 
     // Declared: tblHeader is read from the rows themselves, not from a style's
     // trPr.
@@ -1952,7 +2098,7 @@ fn build_table<'a>(
     let rtl = crate::check_toggle(&props.bidi_visual)
         .or_else(|| style.tbl_prs().filter_map(|tp| crate::check_toggle(&tp.bidi_visual)).last())
         .unwrap_or(false);
-    let cache = TableCache { col_widths_px, rows, rtl, header_rows };
+    let cache = TableCache { col_widths_px, rows, rtl, header_rows, borders_px };
     Ok((cache, TableDraft { grid, rows: table_rows, contents, cells: cell_drafts }))
 }
 
@@ -2403,6 +2549,30 @@ fn resolve_border_conflicts(rows: &mut [TableRowCache], direct: &[Vec<[bool; 4]>
     }
 }
 
+/// How tall the horizontal borders of `rows` are, px ([`TableCache::borders_px`]),
+/// their conflicts resolved. Each is as tall as the widest line any cell has
+/// there is wide, all the parts of a double one included. Side borders add no
+/// height. A row starts with the border above it and the table ends with the one
+/// below its last row, in every compatibility mode, and where a page cuts the
+/// table each part does the same (all measured in Word).
+///
+/// Declared, not measured: where a page cuts between two rows, both parts have
+/// the border that stands between the rows uncut, whichever of the two names it;
+/// a row cut inside has its own on every part; one of exact height holds the
+/// border above it at the top of a page as anywhere; and cell spacing, which is
+/// not modelled, gives the cells no borders of their own.
+fn border_heights(rows: &[TableRowCache]) -> Vec<f64> {
+    let mut heights = vec![0.0_f64; rows.len() + 1];
+    for (r, row) in rows.iter().enumerate() {
+        for cell in &row.cells {
+            for (at, border) in [(r, &cell.border_top), (r + 1, &cell.border_bottom)] {
+                heights[at] = heights[at].max(border.as_ref().map_or(0.0, CellBorderEdge::own_band_width));
+            }
+        }
+    }
+    heights
+}
+
 // Two-state (absent OR nil BOTH collapse to None). Correct for TABLE-level
 // edges, where there is no further per-edge fallback below them.
 fn border_to_edge(theme: &ThemeFonts, b: &Option<Box<ooxml_wml::types::CTBorder>>) -> Option<CellBorderEdge> {
@@ -2706,6 +2876,7 @@ mod tests {
             ],
             rtl: false,
             header_rows: 0,
+            borders_px: vec![0.0; 3],
         };
 
         let meta = build_table_meta(&cache);

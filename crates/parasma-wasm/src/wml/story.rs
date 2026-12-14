@@ -155,9 +155,9 @@ pub(crate) fn layout_story(
                 ));
             }
             BlockCache::Table(cache) => {
-                // A table adds its rows (none breaks inside the band); the
+                // A table is whole (no row breaks inside the band); the
                 // after-spacing carry resets, a table having none of its own.
-                total_height += prev_after + cache.rows.iter().map(|r| r.height_px).sum::<f64>();
+                total_height += prev_after + cache.height();
                 prev_after = 0.0;
                 prev = None;
             }

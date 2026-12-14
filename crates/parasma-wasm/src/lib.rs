@@ -1400,7 +1400,7 @@ fn keep_next_chain_height(caches: &[BlockCache], from: usize) -> f64 {
                 total += gap + nc.lines.iter().map(|l| line_h(nc, l)).sum::<f64>();
                 prev = nc;
             }
-            BlockCache::Table(tc) => return total + tc.rows.first().map_or(0.0, |r| r.height_px),
+            BlockCache::Table(tc) => return total + tc.rows.first().map_or(0.0, |r| r.height_px + tc.border_below(0)),
         }
     }
     total
@@ -4179,10 +4179,11 @@ impl Viewer {
                         let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                         let avail = effective_content_height(&laid_out_hf, geo, section_page_idx) - y_in_page;
                         if table.header_height() <= avail / 2.0 {
-                            for header in table.repeated_header_rows($band_x, $avail, margin_top + y_in_page) {
-                                y_in_page += header.height_px;
+                            for (header, row) in table.repeated_header_rows($band_x, $avail, margin_top + y_in_page).into_iter().zip(&table.rows) {
+                                y_in_page += row.height_px;
                                 current.push(PageElement::TableRow(header));
                             }
+                            y_in_page += table.header_gap($row_idx);
                         }
                     }
                 }};
@@ -4192,10 +4193,9 @@ impl Viewer {
             // page break (§17.4.6 — splitting at line granularity; a cantSplit
             // row reaches here only when it fits on no page).
             // Each fragment is a `PagedTableRow` carrying the
-            // subset of cell lines that fit on the current page: top/side borders
-            // repeat on every fragment, the bottom border is DEFERRED (None) until
-            // the final fragment, and the cell fill repeats so the column rules and
-            // shading stay continuous through the break. Split cells are treated
+            // subset of cell lines that fit on the current page. The borders and
+            // the cell fill repeat on every fragment, each with the room its top
+            // and bottom borders take (`RowCut`). Split cells are treated
             // top-aligned (a vertically-centred cell cannot be meaningfully centred
             // across a page boundary — Word tops them too). A merged cell that ends
             // in the row (§17.4.84) is cut with it; one that runs on below takes in
@@ -4248,7 +4248,9 @@ impl Viewer {
                         }
                         let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                         let content_height_now = effective_content_height(&laid_out_hf, geo, section_page_idx);
-                        let avail = content_height_now - y_in_page;
+                        // What the borders above and below the fragment leave.
+                        let border_above = table.border_above($row_idx);
+                        let avail = content_height_now - y_in_page - border_above - table.border_below($row_idx);
                         // First fragment carries the top margin; the lines have
                         // `rel_top` from the cell content top, so the usable line
                         // window is `avail - mar_top`. Use the max cell mar_top as a
@@ -4258,12 +4260,12 @@ impl Viewer {
                                 .map(|c| c.mar_top).fold(0.0_f64, f64::max)
                         } else { 0.0 };
                         let frag_top_page = margin_top + y_in_page;
-                        // Fragment content top in page space (after top margin on
-                        // the first fragment).
-                        let content_top_page = frag_top_page + mar_top_inset;
+                        // Fragment content top in page space (after the border
+                        // above, and the top margin on the first fragment).
+                        let content_top_page = frag_top_page + border_above + mar_top_inset;
                         let cut = RowCut::new(&cut_cells, is_first, content_top_page, (avail - mar_top_inset).max(0.0));
                         is_first = false;
-                        let frag_height = (mar_top_inset + cut.height).max(row.min_height_px.min(avail));
+                        let frag_height = border_above + (mar_top_inset + cut.height).max(row.min_height_px.min(avail));
 
                         let mut paged_cells = Vec::with_capacity(row.cells.len());
                         let frag_bottom_page = frag_top_page + frag_height;
@@ -4298,14 +4300,14 @@ impl Viewer {
                                     at: over.at,
                                     lines: std::mem::take(&mut paged.lines),
                                     nested: std::mem::take(&mut paged.nested),
-                                    height_px: frag_bottom_page - over.top,
+                                    height_px: table.box_bottom($row_idx, frag_bottom_page) - over.top,
                                     floats: Vec::new(),
                                 }]);
                             }
                             paged_cells.push(paged);
                         }
 
-                        current.push(PageElement::TableRow(PagedTableRow::new(paged_cells, frag_top_page, frag_height)));
+                        current.push(PageElement::TableRow(table.paged_row($row_idx, paged_cells, frag_top_page, frag_height)));
 
                         let is_last = cut.last;
                         cut.advance(&mut cut_cells);
@@ -4313,7 +4315,7 @@ impl Viewer {
                             y_in_page += frag_height;
                         } else {
                             // The fragment consumed the rest of the page; advance.
-                            put_merged_boxes(&mut current, $merges.break_at(table, frag_bottom_page));
+                            put_merged_boxes(&mut current, $merges.break_at(table, $row_idx, frag_bottom_page));
                             y_in_page = content_height_now;
                             overflow_col!($relay, $block_idx, ResumeAt::RowSplit {
                                 block: $block_idx,
@@ -5344,11 +5346,14 @@ impl Viewer {
                             // of it fits in the remainder, all of it for a
                             // cantSplit row; (d) something is already on the page
                             // (a row that opens its page is judged below).
-                            let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
+                            // The border below the row has to fit as well,
+                            // which closes the table where the page ends here.
+                            let border_below = table.border_below(row_idx);
+                            let room = page_room(content_height, &laid_out_hf, geo, section_page_idx) - border_below;
                             let remaining = room - y_in_page;
                             let want_split = height_px > remaining
                                 && splittable
-                                && row.starts_in(remaining)
+                                && table.starts_in(row_idx, remaining)
                                 && !current.is_empty();
 
                             if want_split {
@@ -5357,8 +5362,12 @@ impl Viewer {
                             }
 
                             if y_in_page + height_px > room && !current.is_empty() {
-                                // Whole-row push: row `row_idx` opens the new page.
-                                put_merged_boxes(&mut current, merges.break_at(table, page_y(section_page_idx, y_in_page)));
+                                // Whole-row push: row `row_idx` opens the new
+                                // page, and the row above ends this one.
+                                if let Some(above) = row_idx.checked_sub(1) {
+                                    put_merged_boxes(&mut current, merges.break_at(table, above, page_y(section_page_idx, y_in_page)));
+                                    y_in_page += table.border_below(above);
+                                }
                                 overflow_col!('relay, block_idx,
                                     ResumeAt::RowWhole { block: block_idx, next_row: row_idx, merges: merges.clone() });
                                 continues = true;
@@ -5377,7 +5386,7 @@ impl Viewer {
                             // setting can do for it. Judged from the row and the
                             // page alone, so a RowWhole re-entry decides the same.
                             if splittable
-                                && height_px > effective_content_height(&laid_out_hf, geo, section_page_idx) - y_in_page
+                                && height_px > effective_content_height(&laid_out_hf, geo, section_page_idx) - table.border_below(row_idx) - y_in_page
                             {
                                 place_split_row!('relay, table, row, row_idx, block_idx, merges);
                                 continue 'row_loop;
@@ -5388,6 +5397,7 @@ impl Viewer {
                             let col_cw = col.width_px;
                             let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                             let row_y_top = margin_top + y_in_page;
+                            let border_above = table.border_above(row_idx);
                             let mut paged_cells = Vec::new();
                             let cell_x_start = col_ml + table.row_offset(row, col_cw);
 
@@ -5408,18 +5418,19 @@ impl Viewer {
                                     continue;
                                 }
                                 let cell_vmar = cell.mar_top + cell.mar_bottom;
+                                let inner_height = height_px - border_above;
                                 let v_offset = match cell.v_align {
                                     CellVAlign::Center => {
                                         let ch = cell.content_height(0.0);
-                                        ((height_px - cell_vmar) - ch).max(0.0) / 2.0
+                                        ((inner_height - cell_vmar) - ch).max(0.0) / 2.0
                                     }
                                     CellVAlign::Bottom => {
                                         let ch = cell.content_height(0.0);
-                                        ((height_px - cell_vmar) - ch).max(0.0)
+                                        ((inner_height - cell_vmar) - ch).max(0.0)
                                     }
                                     CellVAlign::Top => 0.0,
                                 };
-                                let cell_y_origin = row_y_top + cell.mar_top + v_offset;
+                                let cell_y_origin = row_y_top + border_above + cell.mar_top + v_offset;
                                 // Cell-hosted float (§20.4.2.3): every one is
                                 // drawn, translated from cell-local to the
                                 // cell's page origin.
@@ -5434,10 +5445,11 @@ impl Viewer {
                                 paged_cells.push(cell.placed(cell_x, cell_y_origin));
                             }
 
-                            current.push(PageElement::TableRow(PagedTableRow::new(paged_cells, row_y_top, height_px)));
+                            current.push(PageElement::TableRow(table.paged_row(row_idx, paged_cells, row_y_top, height_px)));
                             put_merged_boxes(&mut current, merges.end(table, row_idx, row_y_top + height_px));
                             y_in_page += height_px;
                         }
+                        y_in_page += table.closing_border();
                         prev_para_style = None;
                         prev_space_after_px = 0.0;
                     }
@@ -5576,11 +5588,15 @@ impl Viewer {
                                 for (row_idx, row) in table.rows.iter().enumerate() {
                                     let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                                     let mut row_y_top = margin_top + balance_band_offset + y_in_page;
-                                    if y_in_page + merges.height(table, row_idx, row_y_top) > target_col_h
+                                    if y_in_page + merges.height(table, row_idx, row_y_top) + table.border_below(row_idx) > target_col_h
                                         && !(current.is_empty() && placed.is_empty())
                                         && col_idx + 1 < num_cols {
-                                            for merged in merges.break_at(table, row_y_top) {
-                                                merged.put_in(&mut placed, None);
+                                            // The row above ends the column.
+                                            if let Some(above) = row_idx.checked_sub(1) {
+                                                for merged in merges.break_at(table, above, row_y_top) {
+                                                    merged.put_in(&mut placed, None);
+                                                }
+                                                y_in_page += table.border_below(above);
                                             }
                                             col_idx += 1;
                                             columns_end = columns_end.max(y_in_page);
@@ -5594,9 +5610,10 @@ impl Viewer {
                                     // its blocks' lines and rows alone, so the floats
                                     // its paragraphs and cells anchor are not placed
                                     // again and do not draw.
+                                    y_in_page += merges.height(table, row_idx, row_y_top);
                                     table.place_row(row_idx, cell_x_start, row_y_top, &mut merges, &mut placed, None);
-                                    y_in_page += placed.last().map_or(0.0, |r| r.height_px);
                                 }
+                                y_in_page += table.closing_border();
                                 placed.into_iter().for_each(|row| current.push(PageElement::TableRow(row)));
                             }
                         }

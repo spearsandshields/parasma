@@ -137,8 +137,12 @@ impl Edge {
     /// and large gaps are the thin line, half `w` and `w`; dash lengths are
     /// multiples of `w`.
     pub(crate) fn parts(&self, side: EdgeSide) -> Vec<LinePart> {
+        self.composed(self.width_px.max(1.0), side)
+    }
+
+    /// [`Self::parts`] at the base width `w`, however thin.
+    fn composed(&self, w: f64, side: EdgeSide) -> Vec<LinePart> {
         use LineStyle as S;
-        let w = self.width_px.max(1.0);
         let line = |offset: f64, width: f64| LinePart { offset, width, dash: None, tone: Tone::Base, wave: false };
         let dashed = |dash: Vec<f64>| vec![LinePart { dash: Some(dash), ..line(0.0, w) }];
         let thin = (w / 4.0).max(1.0);
@@ -187,12 +191,21 @@ impl Edge {
         }
     }
 
-    /// The width the composed line covers across itself.
+    /// The width the composed line covers across itself, as it is drawn.
     pub(crate) fn band_width(&self) -> f64 {
-        self.parts(EdgeSide::Top).iter()
-            .map(|p| (p.offset.abs() + p.width / 2.0) * 2.0)
-            .fold(0.0, f64::max)
+        covered(&self.parts(EdgeSide::Top))
     }
+
+    /// The width it covers in the document, where a line thinner than a pixel
+    /// has its own width.
+    pub(crate) fn own_band_width(&self) -> f64 {
+        covered(&self.composed(self.width_px, EdgeSide::Top))
+    }
+}
+
+/// The width `parts` cover across their line.
+fn covered(parts: &[LinePart]) -> f64 {
+    parts.iter().map(|p| (p.offset.abs() + p.width / 2.0) * 2.0).fold(0.0, f64::max)
 }
 
 /// Stroke `edge` along `(x0, y0)`-`(x1, y1)` as the `side` edge of a box, in
