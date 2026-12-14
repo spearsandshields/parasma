@@ -5567,19 +5567,9 @@ impl Viewer {
             if balance && num_cols > 1 && col_idx < num_cols - 1
                 && last_page_start_block < block_caches.len()
             {
-                let total_h: f64 = block_caches[last_page_start_block..]
-                    .iter()
-                    .map(|b| match b {
-                        BlockCache::Paragraph(c) => c.lines.iter()
-                            .map(|l| c.layout.line_height(
-                                l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height))
-                            .sum::<f64>()
-                            + c.layout.space_before_px + c.layout.space_after_px,
-                        BlockCache::Table(t) => t.rows.iter().map(|r| r.height_px).sum(),
-                    })
-                    .sum();
                 let content_height_now = effective_content_height(&laid_out_hf, geo, section_page_idx);
-                let target_col_h = (total_h / num_cols as f64).max(1.0);
+                let target_col_h = crate::wml::page::balanced_column_height(
+                    &block_caches[last_page_start_block..], num_cols);
 
                 if target_col_h < content_height_now {
                     // Discard the in-progress last page and re-place from last_page_start_block

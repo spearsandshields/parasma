@@ -36,6 +36,75 @@ pub(crate) enum BlockCache {
     Table(TableCache),
 }
 
+/// The height at which a line or row of `blocks` moves on to the next of
+/// `cols` balanced columns (§17.6.3). The last column takes all that is left.
+///
+/// That is the columns' mean height, unless it leaves the last column taller
+/// than the text needs: a line does not divide, so the other columns can end
+/// well short of the mean. Then it is the smallest height that holds all the
+/// text. Where both are as short, how Word shares the lines out is not
+/// measured, and the mean stands.
+///
+/// The steps of the cursor are those of the balancing pass in
+/// `run_layout_impl`, so a height that fits here fits there to the last bit.
+pub(crate) fn balanced_column_height(blocks: &[BlockCache], cols: usize) -> f64 {
+    /// A line or a row, and the space its block sets around it.
+    #[derive(Default)]
+    struct Unit { before: f64, border_top: f64, height: f64, after: f64 }
+    let mut units: Vec<Unit> = Vec::new();
+    for block in blocks {
+        match block {
+            BlockCache::Paragraph(c) => {
+                let first = units.len();
+                units.extend(c.lines.iter().map(|l| Unit {
+                    height: c.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height),
+                    ..Default::default()
+                }));
+                if let Some(u) = units.get_mut(first) {
+                    u.before = c.layout.space_before_px;
+                    u.border_top = c.layout.border_reserve_top();
+                }
+                if let Some(u) = units[first..].last_mut() {
+                    u.after = c.layout.border_reserve_bottom() + c.layout.space_after_px;
+                }
+            }
+            BlockCache::Table(t) => {
+                units.extend(t.rows.iter().map(|r| Unit { height: r.height_px, ..Default::default() }));
+            }
+        }
+    }
+    // The tallest column when each but the last ends at `target`, and the
+    // least height that keeps one more line or row in its column.
+    let fill = |target: f64| {
+        let (mut col, mut y) = (1, 0.0);
+        let (mut tallest, mut next) = (0.0_f64, f64::INFINITY);
+        for u in &units {
+            if y > 0.0 { y += u.before; }
+            y += u.border_top;
+            if y + u.height > target {
+                next = next.min(y + u.height);
+                if col < cols {
+                    col += 1;
+                    y = 0.0;
+                }
+            }
+            y += u.height;
+            tallest = tallest.max(y);
+            y += u.after;
+        }
+        (tallest, next)
+    };
+    let mean = units.iter().map(|u| u.before + u.border_top + u.height + u.after).sum::<f64>() / cols as f64;
+    let mut least = units.iter().map(|u| u.height).sum::<f64>() / cols as f64;
+    loop {
+        let (tallest, next) = fill(least);
+        if tallest <= least || !next.is_finite() { break; }
+        least = next;
+    }
+    // Two columns as tall can differ by the rounding of their sums.
+    if fill(mean).0 <= least + 0.01 { mean } else { least }
+}
+
 // ─── Per-page layout (the streaming output) ──────────────────────────────────
 
 // Clone: per-page layout checkpoints capture `current` as a WHOLE-struct clone

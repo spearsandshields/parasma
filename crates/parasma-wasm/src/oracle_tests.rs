@@ -13278,6 +13278,25 @@ fn column_and_page_breaks_in_columns() {
     assert_eq!(page_texts(&one_col), ["one", "two"]);
 }
 
+/// Columns before a continuous section are balanced, and the last is not left
+/// with the lines the mean height did not divide into.
+#[test]
+fn balanced_columns_share_the_lines_out() {
+    let sect = |n: u32| format!(r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="{n}" w:space="720"/></w:sectPr>"#);
+    let t = |i: usize| format!("<w:r><w:t>l{i}</w:t></w:r>");
+    for (lines, cols, want) in [(7, 4, vec![2, 2, 2, 1]), (6, 2, vec![3, 3]), (6, 3, vec![2, 2, 2])] {
+        let body: String = (1..lines).map(|i| p("", &t(i))).collect();
+        let docx = unzip_replace(
+            numbering_docx("", "", &format!("{body}<w:p><w:pPr>{}</w:pPr>{}</w:p><w:p/>", sect(cols), t(lines))), "word/document.xml",
+            "<w:p/><w:sectPr>", r#"<w:p/><w:sectPr><w:type w:val="continuous"/>"#);
+        let mut held: std::collections::BTreeMap<i64, usize> = Default::default();
+        for l in body_lines(&layout(docx)).iter().filter(|l| l.segments.iter().any(|s| !s.items.is_empty())) {
+            *held.entry(l.segments[0].x_start as i64).or_default() += 1;
+        }
+        assert_eq!(held.into_values().collect::<Vec<_>>(), want, "{lines} lines in {cols} columns");
+    }
+}
+
 // ── Spaces that fall at a wrap, when the lines are broken again ─────────────
 
 /// `n` numbered words of uneven length, each word and each space a run of its

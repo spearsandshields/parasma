@@ -103,6 +103,9 @@ are held stable regardless.
 - Documents: Hebrew and Arabic text in columns of unequal width, or beside a
   picture that moved to the next page, goes on in the next column or page with
   the words that follow. Words came out of order there.
+- Documents: balanced columns share their lines out evenly when the lines do
+  not divide by the number of columns. The last column took all that was over,
+  so an index of seven entries in four columns was four lines tall, not two.
 
 ## [0.1.3] — 2026-12-07
 
