@@ -36,13 +36,21 @@ pub(crate) struct PageTop {
 /// A paragraph or a table, or what is left of one on the page.
 pub(crate) struct Piece<'a> {
     text: Text<'a>,
-    /// The space above it, past the space after the piece before it. At the
-    /// top of a column there is none, but for the page's first piece, whose
-    /// space is what the page has above it.
+    /// What stands between it and the space after the piece before it: the
+    /// rest of their gap, and the room of its top border. For the page's first
+    /// piece, what the page has above it.
     before: f64,
     /// How much of that lies inside the paragraph's own box, below its top edge
     /// (`ParagraphGap::above_edge`).
     inside: f64,
+    /// What stands above it where it opens a column after the first: the
+    /// paragraph's whole space before (`ParagraphGap::own`) and the room of
+    /// its top border. So it is in Word, in modes 12 and 15 (measured), though
+    /// a page that starts because the one before it is full has no such space
+    /// ([`PageStart`]). Declared, not measured: automatic spacing does as a
+    /// number, and a space before that the space after the piece above covers
+    /// counts whole.
+    opens: f64,
 }
 
 enum Text<'a> {
@@ -94,6 +102,11 @@ impl<'a> Text<'a> {
             } => Some(&cache.layout),
             _ => None,
         }
+    }
+
+    /// The room of the top border of the paragraph the piece starts.
+    fn border_top(&self) -> f64 {
+        self.opens().map_or(0.0, ParagraphLayout::border_reserve_top)
     }
 
     fn is_empty(&self) -> bool {
@@ -223,18 +236,23 @@ pub(crate) fn held<'a>(
             _ => 0.0,
         },
     };
+    let before = before + text.border_top();
     let mut pieces = vec![Piece {
         text,
         before,
         inside: before,
+        opens: 0.0,
     }];
     for (i, block) in blocks.iter().enumerate().skip(at + 1) {
         let prev = BlockCache::paragraph_before(blocks, i);
         let gap = block.gap_above(prev);
+        let text = Text::whole(block);
+        let border = text.border_top();
         pieces.push(Piece {
-            text: Text::whole(block),
-            before: gap.total - space_below(prev),
-            inside: gap.total - gap.above_edge,
+            before: gap.total - space_below(prev) + border,
+            inside: gap.total - gap.above_edge + border,
+            opens: gap.own + border,
+            text,
         });
     }
     Some(pieces)
@@ -255,12 +273,13 @@ pub(crate) fn held<'a>(
 /// The steps of the cursor are those of [`place`], so a height that fits here
 /// fits there to the last bit.
 pub(crate) fn column_height(pieces: &[Piece<'_>], cols: usize, room: f64) -> Option<f64> {
-    /// A line or a row, and the space its block sets around it. `closing` is
-    /// what a row needs under it where its column ends there.
+    /// A line or a row, and the space its block sets around it: `opens` instead
+    /// of `before` where it opens a column. `closing` is what a row needs under
+    /// it where its column ends there.
     #[derive(Default)]
     struct Unit {
         before: f64,
-        border_top: f64,
+        opens: f64,
         height: f64,
         closing: f64,
         after: f64,
@@ -295,11 +314,7 @@ pub(crate) fn column_height(pieces: &[Piece<'_>], cols: usize, room: f64) -> Opt
             }
         };
         if let Some(u) = units.get_mut(first) {
-            u.before = piece.before;
-            u.border_top = piece
-                .text
-                .opens()
-                .map_or(0.0, ParagraphLayout::border_reserve_top);
+            (u.before, u.opens) = (piece.before, piece.opens);
         }
         if let Some(u) = units[first..].last_mut() {
             u.after = after;
@@ -310,16 +325,16 @@ pub(crate) fn column_height(pieces: &[Piece<'_>], cols: usize, room: f64) -> Opt
     let fill = |target: f64| {
         let (mut col, mut y, mut taken) = (1, 0.0, false);
         let (mut tallest, mut next) = (0.0_f64, f64::INFINITY);
-        for (i, u) in units.iter().enumerate() {
-            if y > 0.0 || i == 0 {
-                y += u.before;
-            }
-            y += u.border_top;
+        for u in &units {
+            y += u.before;
             if y + u.height + u.closing > target {
                 next = next.min(y + u.height + u.closing);
                 if col < cols && taken {
                     col += 1;
-                    y = 0.0;
+                    y = u.opens;
+                    if y + u.height + u.closing > target {
+                        next = next.min(y + u.height + u.closing);
+                    }
                 }
             }
             taken = true;
@@ -331,7 +346,7 @@ pub(crate) fn column_height(pieces: &[Piece<'_>], cols: usize, room: f64) -> Opt
     };
     let mean = units
         .iter()
-        .map(|u| u.before + u.border_top + u.height + u.after)
+        .map(|u| u.before + u.height + u.after)
         .sum::<f64>()
         / cols as f64;
     let mut least = units.iter().map(|u| u.height).sum::<f64>() / cols as f64;
@@ -378,12 +393,11 @@ pub(crate) fn place(
 ) -> Result<(f64, f64), JsValue> {
     let (mut col, mut y, mut taken) = (0, 0.0_f64, false);
     let (mut end, mut tallest) = (0.0, 0.0_f64);
-    for (i, piece) in pieces.into_iter().enumerate() {
-        let mut edge = y;
-        if y > 0.0 || i == 0 {
-            y += piece.before;
-            edge = y - piece.inside;
-        }
+    for piece in pieces {
+        y += piece.before;
+        // The piece's top edge: below what the one before it has under it, so
+        // also where that one ends its column if this one opens the next.
+        let mut edge = y - piece.inside;
         match &piece.text {
             Text::Lines {
                 cache,
@@ -393,16 +407,14 @@ pub(crate) fn place(
             } => {
                 let layout = &cache.layout;
                 let opens = piece.text.opens().is_some();
-                if opens {
-                    y += layout.border_reserve_top();
-                }
                 let lines = lines_of(cache, *from, left);
                 for (li, line) in lines.iter().enumerate() {
                     let height = line_height(cache, line);
                     if y + height > target && taken && col + 1 < columns.len() {
                         col += 1;
-                        tallest = tallest.max(y);
-                        (y, edge) = (0.0, 0.0);
+                        let (bottom, opens) = if li == 0 { (edge, piece.opens) } else { (y, 0.0) };
+                        tallest = tallest.max(bottom);
+                        (y, edge) = (opens, 0.0);
                     }
                     taken = true;
                     let column = &columns[col];

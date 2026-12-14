@@ -1787,11 +1787,12 @@ struct Handover {
     page_idx: usize,
     /// Where the last column ends, without the space below `last`.
     y: f64,
-    /// Where the tallest column before it ends, with the space above the
-    /// paragraph that moved on to the next. Word counts that space (measured
-    /// where the second of two balanced columns starts with it). Declared, not
-    /// measured: it is left in the column above, as at the end of a page, and
-    /// the paragraph stands at the top of its own.
+    /// Where the tallest column before it ends, with the space after its last
+    /// paragraph. Where the columns are balanced, the space before the paragraph
+    /// that opens the next is in that one (`balance::Piece`). Declared, not
+    /// measured: where they fill one after another it is left in the column
+    /// above, as at the end of a page, and the paragraph stands at the top of
+    /// its own.
     columns_end: f64,
     /// The section's last paragraph.
     last: Option<ParagraphLayout>,
@@ -1804,10 +1805,14 @@ impl Handover {
     /// table (measured in Word, in compatibility modes 12 and 15, also into two
     /// balanced columns and out of them).
     ///
+    /// Where the columns above end in unlike spaces, each column's end counts
+    /// with its own (measured in mode 15). DEVIATION, declared: in mode 12 such
+    /// a section is lower in Word by a part of that space, half of 20 pt where
+    /// it was measured, and no rule for it is known.
+    ///
     /// Declared, not measured: the space after `last` is above all the columns,
     /// so they start at one height; the first paragraph's own space is in its
-    /// column only. Where the columns above end in unlike spaces, each column's
-    /// end counts with its own.
+    /// column only.
     fn below(&self, first: Option<&BlockCache>) -> (f64, f64) {
         // A page with no text yet has no paragraph above its first.
         let last = self.last.as_ref().filter(|_| !self.page.elements.is_empty());
@@ -4443,7 +4448,7 @@ impl Viewer {
                 // The space above the block, where it does not start a page. Under
                 // another section the first block has what the band left of it.
                 let gap = match band_on(section_page_idx) {
-                    Some(band) if block_idx == 0 => ParagraphGap { total: band.space, above_edge: 0.0 },
+                    Some(band) if block_idx == 0 => ParagraphGap { total: band.space, ..Default::default() },
                     _ => block.gap_above(para_before),
                 };
                 // Reified hoist: one evaluation, captured verbatim by the next

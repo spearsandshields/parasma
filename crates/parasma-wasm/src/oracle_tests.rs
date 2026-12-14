@@ -21150,11 +21150,14 @@ fn a_continuous_section_break_leaves_the_space_at_it_alone() {
     }
 }
 
-/// So it does into a section of two balanced columns and out of it. How tall
-/// the whole is there is measured in Word, but for the last two, where the
-/// columns end in unlike spaces. Declared: the second column starts below the
-/// space after the paragraph above the two, as the first does, and the space
-/// before its own first paragraph is left in the column before it.
+/// So it does into a section of two balanced columns and out of it. The space
+/// before the paragraph that opens the second column stands in that column,
+/// above its line, and each column ends below its own last paragraph's space.
+/// How tall the whole is there is measured in Word. Declared, not measured:
+/// automatic spacing does as a number there, so does a space before that meets
+/// one after in the column above, and the second column starts below the space
+/// after the paragraph above the two, as the first does. Nor do we follow Word
+/// in mode 12 where the columns end in unlike spaces ([`Handover::below`]).
 #[test]
 fn a_section_in_columns_has_the_space_of_its_paragraphs_around_it() {
     let line = |before: &str, after: &str, text: &str| line_between(before, after).replace(">x<", &format!(">{text}<"));
@@ -21166,11 +21169,12 @@ fn a_section_in_columns_has_the_space_of_its_paragraphs_around_it() {
         ("before the first line", [("0", "0"), ("20", "0"), ("0", "0"), ("0", "0")], [32.0, 12.0, 44.0]),
         ("after the line above and before the first", [("0", "20"), ("10", "0"), ("0", "0"), ("0", "0")], [32.0, 32.0, 44.0]),
         ("before the first line and after the one above", [("0", "10"), ("20", "0"), ("0", "0"), ("0", "0")], [32.0, 22.0, 44.0]),
-        ("before the second column's", [("0", "0"), ("0", "0"), ("20", "0"), ("0", "0")], [12.0, 12.0, 44.0]),
+        ("before the second column's", [("0", "0"), ("0", "0"), ("20", "0"), ("0", "0")], [12.0, 32.0, 44.0]),
+        ("after the first column and before the second's", [("0", "0"), ("0", "10"), ("20", "0"), ("0", "0")], [12.0, 32.0, 44.0]),
         ("after the columns", [("0", "0"), ("0", "20"), ("0", "20"), ("0", "0")], [12.0, 12.0, 44.0]),
         ("before the line below", [("0", "0"), ("0", "0"), ("0", "0"), ("20", "0")], [12.0, 12.0, 44.0]),
         ("after the columns and before the line below", [("0", "0"), ("0", "20"), ("0", "20"), ("10", "0")], [12.0, 12.0, 44.0]),
-        ("automatic", [("auto", "auto"); 4], [26.0, 26.0, 52.0]),
+        ("automatic", [("auto", "auto"); 4], [26.0, 40.0, 66.0]),
         ("after the first column only", [("0", "0"), ("0", "20"), ("0", "0"), ("0", "0")], [12.0, 12.0, 44.0]),
         ("after the second column only", [("0", "0"), ("0", "0"), ("0", "20"), ("0", "0")], [12.0, 12.0, 44.0]),
     ] {
@@ -21190,6 +21194,28 @@ fn a_section_in_columns_has_the_space_of_its_paragraphs_around_it() {
         let placed = |docx: Vec<u8>| { let v = layout(docx); ["above", "left", "right", "below"].map(|t| drawn_at(&v, t)).map(|(page, _, y)| format!("{page} {y:.2}")) };
         let filled = placed(in_compat("<w:noColumnBalance/>", docx));
         assert_eq!(filled, placed(numbering_docx("", "", &body.replace(&continuous_section(""), "").replace(&continuous_section(TWO_COLUMNS), ""))), "{what}, filled");
+    }
+}
+
+/// The space before the paragraph that opens the second of two balanced columns
+/// adds nothing below them while the first is the taller (measured in Word, in
+/// modes 12 and 15). The room of a top border stands there too.
+#[test]
+fn the_space_before_a_balanced_column_is_in_that_column() {
+    let line = |before: &str, text: &str| line_between(before, "0").replace(">x<", &format!(">{text}<"));
+    let tall = line("0", "left").replace(r#"w:line="240""#, r#"w:line="720""#);
+    let bordered = line("20", "right").replace("</w:pPr>", r#"<w:pBdr><w:top w:val="single" w:sz="8" w:space="5" w:color="000000"/></w:pBdr></w:pPr>"#);
+    for (what, right, top, below) in [("20 pt before", line("20", "right"), 20.0, 48.0), ("and a top border", bordered, 26.0, 50.0)] {
+        let body = [ends_section(&line("0", "above"), ""), tall.clone(), ends_section(&right, TWO_COLUMNS), line("0", "below")].concat();
+        let docx = last_section_continuous(numbering_docx("", "", &body));
+        for mode in [12, 15] {
+            let v = layout(in_compat_mode(Some(mode), docx.clone()));
+            let above = drawn_at(&v, "above").2;
+            let (_, x, y) = drawn_at(&v, "right");
+            assert!(x > 400.0, "{what}: it is at {x}");
+            assert_px((y - above) * 3.0 / 4.0 - 12.0, top, &format!("mode {mode}, {what}: above its line"));
+            assert_px((drawn_at(&v, "below").2 - above) * 3.0 / 4.0, below, &format!("mode {mode}, {what}: the line below"));
+        }
     }
 }
 

@@ -1026,6 +1026,9 @@ pub(crate) struct ParagraphGap {
     /// it, inside the lower paragraph's box. The edge is where Word measures a
     /// `paragraph`-based float from; `FrameCtx::v_span` has the measurement.
     pub above_edge: f64,
+    /// The lower paragraph's whole space-before, which is all it has above it
+    /// where it opens a balanced column (`wml::balance`).
+    pub own: f64,
 }
 
 /// The space above `cur` (§17.3.1.33), given the paragraph before it, or none
@@ -1055,7 +1058,7 @@ pub(crate) fn paragraph_gap_parts(prev: Option<&ParagraphLayout>, cur: &Paragrap
     let after = prev.map_or(0.0, |p| side(p, p.space_after));
     let before = side(cur, cur.space_before);
     let total = if crate::NO_HTML_SPACING.with(|c| c.get()) { after + before } else { after.max(before) };
-    ParagraphGap { total, above_edge: after }
+    ParagraphGap { total, above_edge: after, own: before }
 }
 
 /// [`ParagraphGap::total`], for the walks that only advance past the gap.

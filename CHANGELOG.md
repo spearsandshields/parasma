@@ -178,7 +178,10 @@ are held stable regardless.
   setting "Don't use HTML paragraph auto spacing" take the numbers saved for
   automatic spacing, and add the space after a paragraph to the space before
   the next. Balanced columns space their paragraphs as the rest of the page
-  does; they always added the two. A continuous section break leaves the space
+  does; they always added the two. The space before a paragraph that opens one
+  of them is in that column, above the paragraph; it was left at the foot of
+  the column before, so the text below the columns could start too low. A
+  continuous section break leaves the space
   at it as it is; the space after the paragraph above it was lost, so a
   section stood too close below the one before. A heading with space after it
   stays with the table it is kept with; it could stand alone at the foot of a

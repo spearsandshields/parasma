@@ -58,6 +58,7 @@ impl BlockCache {
                 ParagraphGap {
                     total: after,
                     above_edge: after,
+                    own: 0.0,
                 }
             }
         }
