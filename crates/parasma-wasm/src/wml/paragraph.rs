@@ -197,8 +197,8 @@ pub(crate) struct ParagraphCache {
     pub(crate) para_id: Option<u32>,
     /// The paragraph's items in LOGICAL order, before `pack_lines` permuted each
     /// line into UAX#9 visual order — `Some` only when `bidi::may_reorder` holds,
-    /// i.e. for base-RTL or complex-script paragraphs. Every re-pack site must
-    /// prefer this over flattening `lines`, which are visual. Its text boxes
+    /// i.e. for base-RTL or complex-script paragraphs. Re-pack sites read it
+    /// through [`ParagraphCache::logical`]. Its text boxes
     /// are filled along with the lines' (`render::layout_inline_text_boxes`).
     pub(crate) logical_items: Option<Vec<Item>>,
 }
@@ -206,10 +206,17 @@ pub(crate) struct ParagraphCache {
 impl ParagraphCache {
     /// The paragraph's items in logical order, as they were before any line
     /// was broken: the spaces dropped at the wraps are back in their places.
+    /// Every re-pack of the whole paragraph starts from these.
+    ///
+    /// `lines` hold UAX #9 visual order, as `pack_lines` permutes each finished
+    /// line, so re-packing them would break the words in the wrong order, and
+    /// a second L2 pass does not repair it: L2 is not idempotent on a visual
+    /// sequence. `logical_items` carries the stream of exactly the paragraphs
+    /// L2 can touch; in every other one the lines are in logical order.
     pub(crate) fn logical(&self) -> impl Iterator<Item = &Item> {
         let kept = self.logical_items.iter().flatten();
         let lines = if self.logical_items.is_none() { self.lines.as_slice() } else { &[] };
-        kept.chain(lines.iter().flat_map(|l| l.items.iter().chain(l.dropped_space.as_deref())))
+        kept.chain(lines.iter().flat_map(LayoutLine::unbroken))
     }
 
     /// Break the paragraph's lines again for a content box `content_width`
@@ -515,15 +522,10 @@ pub(crate) fn layout_paragraph(
         });
     }
 
-    // `pack_lines` reorders each finished line into UAX#9 VISUAL order, so
-    // its output is no longer a faithful logical stream. Every re-pack site (the
-    // float-aware packer, the unequal-columns reflow, float-aware table cells)
-    // rebuilds its input by flattening these lines, and re-packing a visual
-    // sequence is wrong twice over: the words are re-broken in the wrong order,
-    // and applying L2 again does NOT restore anything (L2 is not idempotent on a
-    // visual sequence — a second pass hands back logical order). Keep the
-    // pristine logical items for those sites, but only for paragraphs L2 can
-    // actually touch, so the Latin/CJK majority pays one scan and no clone.
+    // `pack_lines` reorders each finished line into UAX#9 VISUAL order, which
+    // the re-pack sites cannot start from (`ParagraphCache::logical`). Keep the
+    // pristine logical items for them, but only for paragraphs L2 can actually
+    // touch, so the Latin/CJK majority pays one scan and no clone.
     let logical_items = crate::wml::bidi::may_reorder(&items, layout.base_rtl)
         .then(|| items.clone());
     let mut lines = layout.pack(items, content_width, &tab_stops, font_cache);

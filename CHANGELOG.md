@@ -97,6 +97,12 @@ are held stable regardless.
 - Documents: a page or column break after a line that its text fills to the
   end starts a new page or column. The break was lost, and the text after it
   ran on.
+- Documents: the space between two words is kept where text is laid out again
+  at another width, in columns of unequal width or around a picture. A space
+  that had fallen at the end of a line was lost, and the two words joined.
+- Documents: Hebrew and Arabic text in columns of unequal width, or beside a
+  picture that moved to the next page, goes on in the next column or page with
+  the words that follow. Words came out of order there.
 
 ## [0.1.3] — 2026-12-07
 

@@ -418,6 +418,10 @@ pub(crate) fn clear_below_floats(
 /// values smuggled through `PagedLine.baseline_y`).
 pub(crate) struct WrappedLine {
     pub(crate) segments: Vec<LineSegment>,
+    /// How many of the packer's input items are used up once this line is
+    /// placed, a space dropped at a wrap included: where the text that does
+    /// not fit on the page starts again.
+    pub(crate) items_end: usize,
     pub(crate) max_ascent: f64,
     pub(crate) max_descent: f64,
     pub(crate) max_font_pt: f64,
@@ -514,12 +518,9 @@ fn next_open_band(
 /// new line. Greedy first-fit per interval, mirroring `pack_lines`.
 ///
 /// Items go IN and come OUT in LOGICAL order. Unlike `pack_lines`, this
-/// packer does not apply the UAX#9 L2 reorder, because the caller carries every
-/// line it could not place back into the next batch's input — reordering here
-/// would feed a VISUAL sequence into the next re-pack, and L2 is not idempotent
-/// on one. The caller reorders each segment as it places it (`bidi_reorder_line`
-/// at the `PagedLine` sites in `lib.rs`/`table.rs`), which is the last moment
-/// before paint and the only one where the sequence is final.
+/// packer does not apply the UAX#9 L2 reorder: the caller reorders each segment
+/// as it places it (`bidi_reorder_line` at the `PagedLine` sites in
+/// `lib.rs`/`table.rs`).
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 // `unused_assignments`: the `flush_segment!` macro resets `seg_w` after every
 // flush; the reset on the FINAL flush is never read (end of function).
@@ -538,9 +539,8 @@ pub(crate) fn pack_lines_around_floats(
 ) -> Vec<WrappedLine> {
     let mut out: Vec<WrappedLine> = Vec::new();
 
-    // Conservation bookkeeping (paragraph resume cursor): a wrap-edge whitespace drop is the
-    // ONLY path on which an input item does not reach an output segment.
     let n_in = items.len();
+    // Blanks dropped at a wrap edge: the only items no segment holds.
     let mut dropped_ws = 0usize;
 
     // BAND PITCH — used ONLY to advance the float band, never as a rendered line
@@ -585,10 +585,11 @@ pub(crate) fn pack_lines_around_floats(
         seg_w = 0.0;
     }}; }
 
-    macro_rules! finish_line { ($ends_with:expr) => {{
+    macro_rules! finish_line { ($ends_with:expr, $items_end:expr) => {{
         flush_segment!();
         out.push(WrappedLine {
             segments: std::mem::take(&mut line_segs),
+            items_end: $items_end,
             max_ascent: asc, max_descent: desc, max_font_pt: fpt, max_image_height: imgh,
             ends_with: $ends_with,
             walk_height: pending_walk.take(),
@@ -626,7 +627,7 @@ pub(crate) fn pack_lines_around_floats(
                             line_idx = next - 1;
                         }
                     }
-                    finish_line!(BreakAfter::Allowed)
+                    finish_line!(BreakAfter::Allowed, i)
                 }
                 Some((s, e)) => {
                     let avail = e - s;
@@ -676,8 +677,9 @@ pub(crate) fn pack_lines_around_floats(
                                 if item.is_only_whitespace() { dropped_ws += 1; break; } // drop ws at segment edge
                             }
                             None => {
-                                finish_line!(BreakAfter::Allowed);
-                                if item.is_only_whitespace() { dropped_ws += 1; break; } // drop ws at line edge
+                                let blank = item.is_only_whitespace(); // drop ws at line edge
+                                finish_line!(BreakAfter::Allowed, if blank { i + 1 } else { i });
+                                if blank { dropped_ws += 1; break; }
                             }
                         }
                     }
@@ -686,13 +688,14 @@ pub(crate) fn pack_lines_around_floats(
         }
 
         if hard_break != BreakAfter::Allowed {
-            finish_line!(hard_break);
+            finish_line!(hard_break, i + 1);
         }
     }
     if !seg_items.is_empty() || !line_segs.is_empty() {
         flush_segment!();
         out.push(WrappedLine {
             segments: std::mem::take(&mut line_segs),
+            items_end: n_in,
             max_ascent: asc, max_descent: desc, max_font_pt: fpt, max_image_height: imgh,
             ends_with: BreakAfter::Allowed,
             // The trailing flush closes a line that HELD items, so it is never a
@@ -701,16 +704,9 @@ pub(crate) fn pack_lines_around_floats(
         });
     }
 
-    // Item-count conservation (the ResumeToken invariant): items pass through
-    // segments unsplit and unduplicated; the ONLY loss is whitespace-only
-    // items dropped at a wrap edge (the two `drop ws` sites above). NOTE
-    // this is a GLOBAL count equation — it does NOT locate the drops
-    // relative to a later placed/unplaced cut (drops occur at tail wrap
-    // edges too), so an "N items remaining" cursor alone cannot reconstruct
-    // the live remainder from the pristine stream; see the ResumeAt::
-    // ParaItems contract-limit note in lib.rs. (Justification below mutates
-    // widths in place on non-last lines — including unplaced ones — which
-    // is lossiness vector (2) of that note.)
+    // Item-count conservation: items pass through segments unsplit, in order
+    // and unduplicated; the ONLY loss is whitespace-only items dropped at a
+    // wrap edge (the two `drop ws` sites above). `items_end` rests on it.
     debug_assert_eq!(
         out.iter().flat_map(|wl| &wl.segments).map(|s| s.items.len()).sum::<usize>() + dropped_ws,
         n_in,
@@ -1132,7 +1128,7 @@ mod packer_conservation_tests {
         }
     }
 
-    // ResumeToken precondition: `pack_lines_around_floats` conserves
+    // `WrappedLine::items_end` precondition: `pack_lines_around_floats` conserves
     // item count except for whitespace-only items dropped at a wrap edge —
     // the invariant that makes "N items consumed" a valid paragraph resume
     // cursor. These exercise the two tricky paths (mid-batch page break,
@@ -1240,5 +1236,7 @@ mod packer_conservation_tests {
         let texts: Vec<&str> = out.iter().flat_map(|wl| &wl.segments)
             .flat_map(|s| &s.items).map(|it| it.text.as_str()).collect();
         assert_eq!(texts, ["AAAAA", "BBBB"], "surviving items keep input order");
+        let ends: Vec<usize> = out.iter().map(|wl| wl.items_end).collect();
+        assert_eq!(ends, [2, 3], "the dropped space goes with the line it ended");
     }
 }

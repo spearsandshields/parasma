@@ -792,12 +792,7 @@ fn build_cell_float_layout(
         // the body (floats anchor to the column, text indents within).
         let text_left = dom_left + pc.layout.indent_left_px;
         let text_right = (dom_right - pc.layout.indent_right_px).max(text_left);
-        // LOGICAL order, not the visual order `pc.lines` hold — see
-        // `logical_para_items` / `ParagraphCache::logical_items`.
-        let items: Vec<Item> = match &pc.logical_items {
-            Some(it) => it.clone(),
-            None => pc.lines.iter().flat_map(|l| l.items.clone()).collect(),
-        };
+        let items: Vec<Item> = pc.logical().cloned().collect();
         let nominal_lh = pc.lines.first()
             .map(|l| pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height))
             .unwrap_or_else(|| pc.layout.line_height(DEFAULT_FONT_PT, 0.0, 0.0));

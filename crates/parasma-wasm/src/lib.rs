@@ -1521,17 +1521,6 @@ pub(crate) enum ParaLineSrc {
 /// cannot pick the landing pad.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ParaItemsSrc { FloatAware, UnequalCols }
-// ⚠️ RESIDUAL, declared: `ResumeAt::ParaItems` does NOT carry the
-// `$logical` flag `place_float_aware!` was entered with. The mid-paragraph
-// relay in `run_layout_impl` enters with `false` — its remainder is flattened
-// out of `ParagraphCache::lines`, which `pack_lines` already permuted into
-// VISUAL order — while the paragraph-entry site enters with `true`. A
-// remainder that checkpoints on the relay path and resumes therefore comes back
-// without that distinction. Reaching it needs a bidi paragraph that both wraps
-// around a float AND overflows a page mid-paragraph on the relay route; no
-// fixture does, so this is UNPINNED, not proven benign. Carrying the flag in the
-// variant is the fix — deliberately deferred because it touches the
-// page-checkpoint schema, which is a separate blast radius from the packer.
 
 /// ── ResumeCursor ── where the most recently started
 /// column/page's content resumes, reified out of macro-locals so the
@@ -1583,19 +1572,10 @@ enum ResumeAt {
     // has not run (trailing page break) — replay re-enters the arm so
     // the epilogue executes on the new page.
     //
-    // CONTRACT LIMIT (resolved by the owned remainder — do not build on the count
-    // alone): the live continuation is NOT the last-N items of the
-    // pristine flattened stream. Three lossiness vectors, all
-    // fixture-reachable: (1) whitespace-only items are dropped at
-    // wrap edges in the UNPLACED tail too (the placed/unplaced cut
-    // happens after packing); (2) justification mutates item widths
-    // in place on non-last lines including unplaced ones, and the
-    // carried tail keeps those widths; (3) the unequal-columns path
-    // rebuilds the remainder from packed lines AFTER per-line bidi
-    // reordering (visual order, not a logical-stream suffix). So the
-    // checkpoint OWNS the rebuilt remainder Vec (bounded: one
-    // straddling paragraph per page start; oversized remainders make
-    // the checkpoint INVALID per MAX_CHECKPOINT_REMAINDER_ITEMS).
+    // Those items are the last `items_remaining` of `ParagraphCache::logical`.
+    // The checkpoint still OWNS them (bounded: one straddling paragraph per
+    // page start; oversized remainders make the checkpoint INVALID per
+    // MAX_CHECKPOINT_REMAINDER_ITEMS).
     ParaItems { block: usize, items_remaining: usize, is_first_batch: bool, src: ParaItemsSrc },
     // Whole-row table path: resume at table.rows[next_row].
     RowWhole { block: usize, next_row: usize },
@@ -1665,21 +1645,6 @@ struct EntryPlan {
     stale_content_height: f64,
 }
 
-/// A paragraph's items in LOGICAL order for a whole-paragraph RE-PACK.
-///
-/// `ParagraphCache::lines` hold UAX#9 VISUAL order — `pack_lines` permutes each
-/// finished line — so flattening them and re-packing re-breaks the words in the
-/// wrong order, and a second L2 pass does not repair it (L2 is not idempotent on
-/// a visual sequence; it hands back logical order). `logical_items` carries the
-/// pristine stream for exactly the paragraphs L2 can touch; everywhere else the
-/// flatten IS logical, so this costs nothing on the Latin/CJK majority.
-fn logical_para_items(cache: &ParagraphCache) -> Vec<Item> {
-    match &cache.logical_items {
-        Some(items) => items.clone(),
-        None => cache.lines.iter().flat_map(|l| l.items.clone()).collect(),
-    }
-}
-
 /// Paragraph-arm routing decision: pristine runs derive it
 /// from para_floated/cols_unequal exactly as before; a mid-block re-entry
 /// derives it from the recorded ResumeAt source — the original routing
@@ -1687,8 +1652,7 @@ fn logical_para_items(cache: &ParagraphCache) -> Vec<Item> {
 /// exist at resume time.
 enum ParaRoute {
     /// Unequal-column re-pack loop; `items` is the paragraph's LOGICAL stream
-    /// (`logical_para_items`) or the checkpoint's owned remainder (post-bidi/
-    /// justify — why the checkpoint owns it).
+    /// (`ParagraphCache::logical`) or what the checkpoint says is left of it.
     UnequalCols { items: Vec<Item>, first_batch: bool },
     /// Fast-path line loop from `start`. `resume_after_break`: land
     /// MID-iteration (OverflowBreak) — replay only the deferred-float handoff,
@@ -1698,7 +1662,7 @@ enum ParaRoute {
     /// `resume_ch` = the captured MACRO-ENTRY content_height on re-entry
     /// (skip the resumed line's clearance + fit check), None when pristine.
     EmptyPara { start: usize, resume_ch: Option<f64> },
-    /// place_float_aware! with `items` (pristine flatten or owned remainder;
+    /// place_float_aware! with `items` (the whole paragraph or what is left of it;
     /// empty remainder re-enters the arm so the epilogue replays).
     FloatAware { items: Vec<Item>, first_batch: bool },
 }
@@ -3963,29 +3927,10 @@ impl Viewer {
             // remainder of a paragraph that breaks into a float (see normal path).
             // `cache` (the current Paragraph block) is resolved at each call site.
             macro_rules! place_float_aware {
-                // `$logical` — does `$items` arrive in LOGICAL order? True for the
-                // whole-paragraph routes, which read `ParagraphCache::logical_items`.
-                // FALSE for the mid-paragraph relay below, which can only flatten a
-                // SUFFIX of `cache.lines` and those are already UAX#9 VISUAL: a
-                // logical suffix cannot be recovered from them, because `pack_lines`
-                // drops wrap-edge whitespace items and the index correspondence is
-                // therefore not exact (the same limit the ResumeAt::ParaItems
-                // note records). On that route the L2 reorder is skipped rather than
-                // applied to an already-reordered sequence — today's behavior,
-                // unchanged and now stated.
-                ($relay:lifetime, $cache:ident, $block_idx:expr, $items:expr, $first_batch:expr, $logical:expr) => {{
+                // `$items` arrive in LOGICAL order, as `ParagraphCache::logical`
+                // gives them: the whole paragraph, or what is left of it.
+                ($relay:lifetime, $cache:ident, $block_idx:expr, $items:expr, $first_batch:expr) => {{
                     let mut remaining: Vec<Item> = $items;
-                    // ONE spelling of the reorder gate. `$logical` is true exactly
-                    // when `ParagraphCache::logical_items` was populated, which is
-                    // gated on `bidi::may_reorder` (base_rtl OR any complex-script
-                    // run). Re-gating here on `base_rtl` ALONE — as this line did —
-                    // meant an LTR-base paragraph containing Arabic or Hebrew kept
-                    // its items in LOGICAL order and never had L2 re-applied: RTL
-                    // text rendered in the wrong order on every float path. Two
-                    // spellings of one predicate, three lines apart in effect.
-                    // `bidi_reorder_line` self-guards with the same `may_reorder`
-                    // (bidi.rs:72), so this needs no second condition at all.
-                    let reorder_on_place: bool = $logical;
                     let mut is_first_batch: bool = $first_batch;
                     while !remaining.is_empty() {
                         let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
@@ -4024,14 +3969,14 @@ impl Viewer {
                             &mut y_in_page, margin_top, nominal_lh,
                             dleft, dright, first_word_w, content_height, !current.is_empty());
                         let y_first_top = margin_top + y_in_page;
-                        let batch = std::mem::take(&mut remaining);
                         let wrapped = pack_lines_around_floats(
-                            batch, scope.floats().as_ref(), dleft, dright,
+                            remaining.clone(), scope.floats().as_ref(), dleft, dright,
                             fli, nominal_lh, y_first_top, $cache.layout.alignment, &self.font_cache,
                             &$cache.tab_stops,
                         );
                         let n = wrapped.len();
-                        let mut overflowed = false;
+                        // How many of the batch's items are placed.
+                        let mut placed = 0usize;
                         let mut trailing_pb = false;
                         // The overflow came from a page break, which starts a
                         // new page even with columns left.
@@ -4044,15 +3989,10 @@ impl Viewer {
                             // an empty line draws nothing) — see WrappedLine::walk_height.
                             let lh = wl.walk_height.unwrap_or_else(|| $cache.layout.line_height(
                                 wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.max_image_height));
-                            if !overflowed && y_in_page + lh > content_height && !current.is_empty() {
-                                overflowed = true;
+                            if y_in_page + lh > content_height && !current.is_empty() {
+                                break;
                             }
-                            if overflowed {
-                                // Carry every unplaced line's items into the remainder
-                                // to be re-packed against the next page's floats.
-                                for seg in wl.segments { remaining.extend(seg.items); }
-                                continue;
-                            }
+                            placed = wl.items_end;
                             let baseline_y = margin_top + y_in_page + wl.max_ascent;
                             let hard = wl.ends_with;
                             let pb = matches!(hard, BreakAfter::PageBreak | BreakAfter::ColumnBreak);
@@ -4065,11 +4005,9 @@ impl Viewer {
                             // across the gap. Strictly better than this path's
                             // previous state, which applied no reorder at all.
                             let mut segments = wl.segments;
-                            if reorder_on_place {
-                                for seg in &mut segments {
-                                    crate::wml::bidi::bidi_reorder_line(
-                                        &mut seg.items, $cache.layout.base_rtl);
-                                }
+                            for seg in &mut segments {
+                                crate::wml::bidi::bidi_reorder_line(
+                                    &mut seg.items, $cache.layout.base_rtl);
                             }
                             current.push(PageElement::Line(PagedLine {
                                 segments,
@@ -4090,9 +4028,13 @@ impl Viewer {
                             y_in_page += lh;
                             if pb {
                                 to_page = hard == BreakAfter::PageBreak;
-                                if i + 1 < n { overflowed = true; } else { trailing_pb = true; }
+                                trailing_pb = i + 1 == n;
+                                break;
                             }
                         }
+                        // What is left is packed again, from the paragraph's own
+                        // items, against the next page's floats.
+                        remaining.drain(..placed);
                         if remaining.is_empty() {
                             // Trailing page break on the block's last line: content
                             // is fully placed, but the arm's epilogue (spacing/style
@@ -5101,13 +5043,13 @@ impl Viewer {
                             _ => {
                                 if !para_floated && cols_unequal {
                                     ParaRoute::UnequalCols {
-                                        items: logical_para_items(cache),
+                                        items: cache.logical().cloned().collect(),
                                         first_batch: true,
                                     }
                                 } else if !para_floated {
                                     ParaRoute::FastPath { start: 0, resume_after_break: false }
                                 } else {
-                                    let items: Vec<Item> = logical_para_items(cache);
+                                    let items: Vec<Item> = cache.logical().cloned().collect();
                                     if items.is_empty() {
                                         ParaRoute::EmptyPara { start: 0, resume_ch: None }
                                     } else {
@@ -5120,10 +5062,8 @@ impl Viewer {
                         match route {
                             ParaRoute::UnequalCols { items, first_batch } => {
                             // Unequal columns: re-pack the paragraph at each column's
-                            // actual width, re-wrapping at column boundaries. Items are
-                            // flattened from the pre-packed lines (inter-word spaces live
-                            // inside word items, so this is lossless — same approach as the
-                            // float reflow path). The paragraph's RESOLVED tab stops are
+                            // actual width, re-wrapping at column boundaries, from the
+                            // paragraph's own items. The paragraph's RESOLVED tab stops are
                             // carried on its cache so this
                             // re-pack aligns tabs exactly like the equal-column path.
                             let tab_stops = &cache.tab_stops;
@@ -5180,10 +5120,8 @@ impl Viewer {
                                     y_in_page += lh;
                                     placed += 1;
                                 }
-                                if placed == packed.len() {
-                                    remaining.clear();
-                                } else {
-                                    remaining = packed[placed..].iter().flat_map(|l| l.items.clone()).collect();
+                                remaining.drain(..packed[..placed].iter().map(|l| l.unbroken().count()).sum::<usize>());
+                                if !remaining.is_empty() {
                                     overflow_col!('relay, block_idx, ResumeAt::ParaItems {
                                         block: block_idx,
                                         items_remaining: remaining.len(),
@@ -5261,9 +5199,9 @@ impl Viewer {
                                             l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height))
                                         .sum();
                                     if scope.floats().iter().any(|f| f.overlaps_band(band_top, band_top + rem_h)) {
-                                        let remaining: Vec<Item> = cache.lines[line_idx..].iter()
-                                            .flat_map(|l| l.items.clone()).collect();
-                                        place_float_aware!('relay, cache, block_idx, remaining, line_idx == 0, false);
+                                        let placed = cache.lines[..line_idx].iter().map(|l| l.unbroken().count()).sum();
+                                        let remaining: Vec<Item> = cache.logical().skip(placed).cloned().collect();
+                                        place_float_aware!('relay, cache, block_idx, remaining, line_idx == 0);
                                         break;
                                     }
                                 }
@@ -5349,7 +5287,7 @@ impl Viewer {
                                 // ParaItems re-entry passes the checkpoint-owned
                                 // remainder with first_batch = false (an EMPTY remainder
                                 // re-enters just so the arm epilogue replays).
-                                place_float_aware!('relay, cache, block_idx, items, first_batch, true);
+                                place_float_aware!('relay, cache, block_idx, items, first_batch);
                             }
                         }
                         // A bottom border's space and width sit below the text.

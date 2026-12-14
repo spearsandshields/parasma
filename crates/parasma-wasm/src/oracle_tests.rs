@@ -3880,8 +3880,7 @@ fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usiz
             out.push_str(&format!(" s{:?} n{}", s.x_start, s.items.len()));
             for it in &s.items {
                 // Per-item widths: justify mutates item.width IN PLACE on
-                // non-last lines (including the carried tail the
-                // checkpoint-owned remainder preserves); content_width
+                // non-last lines; content_width
                 // pins the whitespace-drop channel. A count alone sees neither.
                 out.push_str(&format!(" w{:?} cw{:?} t{}",
                     it.width, it.content_width, it.text.len()));
@@ -4706,7 +4705,7 @@ fn restart_comments_in_anchored_textbox() {
     );
 }
 
-// ── remainder lossiness vectors (justify, whitespace, bidi/unequal-cols) ──
+// ── remainders: the text a page leaves over (justify, whitespace, bidi/unequal-cols) ──
 
 /// Two filler paragraphs, then a paragraph bearing a 2in wrapSquare textbox
 /// (para_floated at entry → place_float_aware!) with `text` and `tail` (raw
@@ -4729,7 +4728,7 @@ fn floated_para_docx(ppr: &str, text: &str, tail: &str) -> Vec<u8> {
 }
 
 /// True when some VALID checkpoint is ParaItems{FloatAware} with a LIVE
-/// (non-empty) remainder — the clone the lossiness fixtures exist to replay.
+/// (non-empty) remainder — the clone the remainder fixtures exist to replay.
 fn log_has_live_float_aware_remainder(log: &[(usize, super::PageCheckpoint)]) -> bool {
     log_has(log, |r| matches!(r,
         super::ResumeAt::ParaItems {
@@ -4739,10 +4738,8 @@ fn log_has_live_float_aware_remainder(log: &[(usize, super::PageCheckpoint)]) ->
 
 #[test]
 fn restart_justified_straddle_near_float() {
-    // Lossiness vector 2: justification mutates item widths IN PLACE on non-last
-    // lines — including lines of the unplaced tail — and the carried tail
-    // keeps those widths. Only the checkpoint-owned remainder clone can
-    // replay them; a re-flatten from the pristine cache could not.
+    // Justification mutates item widths IN PLACE on the lines it places; the
+    // remainder keeps the paragraph's own widths, and the replay must too.
     let (log, skipped) = assert_restartable(
         "restart_justified_straddle_near_float",
         floated_para_docx(r#"<w:jc w:val="both"/>"#, &filler(7, 60), ""),
@@ -4756,10 +4753,9 @@ fn restart_justified_straddle_near_float() {
 
 #[test]
 fn restart_whitespace_wrap_edge() {
-    // Lossiness vector 1: whitespace-only items are dropped at wrap edges in the
-    // UNPLACED tail too (the placed/unplaced cut happens after packing) —
-    // multi-space xml:space="preserve" gaps make the drops observable in the
-    // remainder the checkpoint owns.
+    // Whitespace-only items are dropped at wrap edges, and belong to the line
+    // they end — multi-space xml:space="preserve" gaps make a cut at the wrong
+    // item observable in the remainder the checkpoint owns.
     let words: String = (0..900)
         .map(|k| {
             let gap = ["  ", "   ", "    "][k % 3];
@@ -4797,10 +4793,9 @@ fn restart_floated_trailing_page_break() {
 
 /// Unequal-width 2-column section (equalWidth="0", 2800tw + 5840tw) whose one
 /// long mixed Latin/Hebrew paragraph fills both columns of page 1 and spills:
-/// the page seam is a ParaItems{UnequalCols} checkpoint whose remainder was
-/// rebuilt from packed lines AFTER per-line bidi reordering (lossiness vector 3 —
-/// visual order, not a logical-stream suffix; Arimo test font shapes Hebrew,
-/// verified 27/27 base letters).
+/// the page seam is a ParaItems{UnequalCols} checkpoint whose remainder is in
+/// LOGICAL order while the placed lines are in visual order (the Arimo test
+/// font shapes Hebrew, verified 27/27 base letters).
 fn unequal_cols_docx() -> Vec<u8> {
     let mut text = String::new();
     for i in 0..40 {
@@ -13281,6 +13276,105 @@ fn column_and_page_breaks_in_columns() {
     assert_eq!(page_texts(&two_col("page")), ["left", "right"]);
     let one_col = layout(breaks_docx(r#"<w:r><w:t>one</w:t><w:br w:type="column"/><w:t>two</w:t></w:r>"#, 1));
     assert_eq!(page_texts(&one_col), ["one", "two"]);
+}
+
+// ── Spaces that fall at a wrap, when the lines are broken again ─────────────
+
+/// `n` numbered words of uneven length, each word and each space a run of its
+/// own, as an edited document often has them.
+fn spaced_runs(n: usize) -> String {
+    (0..n).map(|i| format!("{}{}", r("", &format!("w{i}{}", "x".repeat(i * i % 13 + i % 5))), r("", " "))).collect()
+}
+
+/// The pairs of words `lines` set side by side with no space between them.
+fn joined_words<'a>(lines: impl Iterator<Item = &'a PagedLine>) -> Vec<String> {
+    let mut joined = Vec::new();
+    for items in lines.flat_map(|l| &l.segments).map(|s| &s.items) {
+        for (a, b) in items.iter().zip(items.iter().skip(1)) {
+            if [a, b].iter().all(|i| !i.is_only_whitespace()) && !a.text.ends_with(' ') {
+                joined.push(format!("{}{}", a.text, b.text));
+            }
+        }
+    }
+    joined
+}
+
+fn assert_no_joined_words(what: &str, docx: Vec<u8>, pages_at_least: usize) {
+    let v = layout(docx);
+    let pages = v.pages.borrow();
+    assert!(pages.len() >= pages_at_least, "{what}: {} pages", pages.len());
+    let joined: Vec<String> = pages.iter().flat_map(|p| joined_words(p.elements.iter().filter_map(|e| if let PageElement::Line(l) = e { Some(l) } else { None }))).collect();
+    assert_eq!(joined, Vec::<String>::new(), "{what}");
+}
+
+/// Text set in columns of unequal width is broken again at each column's own
+/// width (§17.6.4), and again where it runs on to the next one.
+#[test]
+fn unequal_columns_keep_the_spaces_between_words() {
+    let docx = unzip_replace(
+        breaks_docx(&spaced_runs(2500), 1),
+        "word/document.xml",
+        r#"<w:pgSz w:w="12240" w:h="15840"/>"#,
+        r#"<w:pgSz w:w="12240" w:h="15840"/><w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#,
+    );
+    assert_no_joined_words("unequal columns", docx, 3);
+}
+
+/// Text beside a floating object is broken again around it (§20.4.2.17), and
+/// again on the page it runs on to.
+#[test]
+fn text_around_a_float_keeps_the_spaces_between_words() {
+    assert_no_joined_words("around a float", floated_para_docx("", "", &spaced_runs(2500)), 3);
+}
+
+/// The same for a floating object in a table cell.
+#[test]
+fn text_around_a_float_in_a_cell_keeps_the_spaces_between_words() {
+    let docx = unzip_replace(
+        cell_float_nested_table_docx(false, r#"<wp:wrapSquare wrapText="right"/>"#, "1"),
+        "word/document.xml", &r("", &filler(0, 6)), &spaced_runs(400),
+    );
+    let v = layout(docx);
+    let pages = v.pages.borrow();
+    let cells: Vec<String> = pages.iter().flat_map(|p| &p.elements)
+        .filter_map(|e| if let PageElement::TableRow(r) = e { Some(r) } else { None })
+        .flat_map(|r| &r.cells).flat_map(|c| joined_words(c.lines.iter())).collect();
+    assert!(cell_has_text(&only_row(&pages[0]).cells[0], "w10"), "the cell holds the words");
+    assert_eq!(cells, Vec::<String>::new());
+}
+
+/// Right-to-left text that runs on to another column or page goes on with the
+/// words that follow (UAX #9 orders the words of a line, not the lines), also
+/// where its lines are broken again there.
+#[test]
+fn right_to_left_text_broken_again_goes_on_where_it_stopped() {
+    let hebrew = |n: usize| r("", &"שלום עולם ובדיקה נוספת ".repeat(n));
+    let columns = unzip_replace(
+        breaks_docx(&hebrew(300), 1), "word/document.xml",
+        r#"<w:pgSz w:w="12240" w:h="15840"/>"#,
+        r#"<w:pgSz w:w="12240" w:h="15840"/><w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#,
+    );
+    let float = floated_para_docx("<w:bidi/>", "", &hebrew(400));
+    // The picture does not fit under its anchor, so it waits for the page the
+    // paragraph runs on to, and the lines there are broken again around it.
+    let late_float = unzip_replace(deferred_image_docx(), "word/document.xml", &r("", &filler(6, 6)), &hebrew(80));
+
+    for (route, docx) in [("columns", columns), ("float", float), ("late float", late_float)] {
+        let v = layout(docx);
+        let mut last: Option<(u32, u32)> = None;
+        let mut lines = 0;
+        for l in body_lines(&v) {
+            let at: Vec<u32> = l.segments.iter().flat_map(|s| &s.items)
+                .filter(|i| i.text.contains(|c| ('א'..='ת').contains(&c))).map(|i| i.char_start).collect();
+            let (Some(&first), Some(&end)) = (at.iter().min(), at.iter().max()) else { continue };
+            if let Some((page_line, before)) = last {
+                assert!(first > before, "{route}: line {} starts at {first}, after {before}", page_line + 1);
+            }
+            last = Some((lines, end));
+            lines += 1;
+        }
+        assert!(lines > 20, "{route}: {lines} lines");
+    }
 }
 
 // ── Absolute position tabs (§17.3.3.23) ─────────────────────────────────────

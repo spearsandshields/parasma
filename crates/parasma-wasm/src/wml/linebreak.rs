@@ -2774,8 +2774,7 @@ pub(crate) struct LayoutLine {
     pub(crate) ends_with: BreakAfter,
     /// The blank item the wrap after this line dropped, if one was there: it
     /// takes no room and is not drawn, but stands between the words again
-    /// when the paragraph's lines are broken at another width
-    /// (`ParagraphCache::repack`).
+    /// when the lines are broken at another width ([`LayoutLine::unbroken`]).
     pub(crate) dropped_space: Option<Box<Item>>,
 }
 
@@ -2791,6 +2790,12 @@ impl LayoutLine {
             ends_with: BreakAfter::Allowed,
             dropped_space: None,
         }
+    }
+    /// The line's items and the space its wrap dropped: what breaking the
+    /// text again has to start from. `items` alone would join the last word of
+    /// this line to the first of the next.
+    pub(crate) fn unbroken(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().chain(self.dropped_space.as_deref())
     }
     fn is_empty(&self) -> bool {
         self.items.is_empty()
