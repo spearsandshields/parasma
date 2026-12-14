@@ -487,8 +487,10 @@ impl PagedTableCell {
 /// margin, the space after its last paragraph, the row's own minimum height)
 /// is drawn as far as the page has room and the rest is dropped, as the cut
 /// row drops its own. A nested row with text left is cut as the row around it
-/// is, and its cells keep the vertical alignment (§17.4.83) they have in the
-/// whole row, where those of the row around it start at the top.
+/// is, even one marked cantSplit, and its cells keep the vertical alignment
+/// (§17.4.83) they have in the whole row, where those of the row around it
+/// start at the top. A nested table's header rows (§17.4.49) are not drawn
+/// again in the next fragment.
 pub(crate) struct RowCut {
     /// Where the fragment starts; 0 in the row's first.
     from: f64,
