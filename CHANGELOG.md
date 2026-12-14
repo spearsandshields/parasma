@@ -169,10 +169,12 @@ are held stable regardless.
   Automatic spacing is 14 pt between two paragraphs, whatever the size of
   their text, and nothing above the first paragraph of a table cell or below
   the last one. It was as tall as the text, in cells too, so tables came out
-  too tall and other text too tight. Space before a paragraph that opens a page
-  is dropped after a page break, and after "Page break before" where the
-  document is not in Compatibility Mode; it moved the page's text down. In a
-  row of exact height it counts, as in any other row. Documents with the
+  too tall and other text too tight. Between two items of one list, on the
+  same level or not, it is nothing, so a list is no taller than its lines;
+  below the last item of a cell it stays. Space before a paragraph that opens
+  a page is dropped after a page break, and after "Page break before" where
+  the document is not in Compatibility Mode; it moved the page's text down.
+  In a row of exact height it counts, as in any other row. Documents with the
   setting "Don't use HTML paragraph auto spacing" take the numbers saved for
   automatic spacing, and add the space after a paragraph to the space before
   the next. Balanced columns space their paragraphs as the rest of the page

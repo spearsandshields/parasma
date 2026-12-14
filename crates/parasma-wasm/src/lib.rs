@@ -155,7 +155,7 @@ use wml::page::{
 // `collect_paragraph_style_rprs`/`ResolvedTabStops`/`TabAlignment`/`TabLeader`.
 // lib.rs's own page-assembly/render code also uses several of these.
 pub(crate) use wml::paragraph::{
-    collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts, PageStart,
+    collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts, space_below, PageStart,
     LineHeight, ParaPlace, ParagraphCache, ResolvedTabStops, TabAlignment, TabLeader,
 };
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
@@ -1389,10 +1389,7 @@ fn keep_next_chain_height(first: &ParagraphCache, after: &[BlockCache]) -> LineH
         match next {
             BlockCache::Paragraph(nc) if nc.layout.page_break_before => break,
             BlockCache::Paragraph(nc) => {
-                let gap = border + paragraph_gap(
-                    Some((prev.layout.style_id.as_deref(), prev.layout.contextual_spacing, prev.layout.space_after.px())),
-                    &nc.layout,
-                );
+                let gap = border + paragraph_gap(Some(&prev.layout), &nc.layout);
                 if !nc.layout.keep_next {
                     return chain.then(gap, nc.height(0..1));
                 }
@@ -1740,8 +1737,6 @@ struct PageCheckpoint {
     col_idx: usize,
     /// Whole-struct clone; empty except carry-seeded site (c).
     current: PageLayout,
-    prev_para_style: Option<(String, bool)>,
-    prev_space_after_px: f64,
     /// Pre-drain clone (capture precedes apply_pending_floats); un-drained
     /// by design at a page_break_before start (variant contract).
     pending_floats: Vec<DeferredFloat>,
@@ -1782,13 +1777,13 @@ struct CarriedBand {
 /// The enclosing-layout state `build_checkpoint` reads, named rather than
 /// positional. It exists so the list is spelled ONCE — in
 /// `capture_checkpoint!`, which stays a forwarding shim precisely so its three
-/// call sites do not each repeat fifteen field inits.
+/// call sites do not each repeat its field inits.
 ///
 /// All borrows are SHARED and live only for the call expression, so a capture
 /// never conflicts with the `&mut` uses that surround its call sites (notably
 /// the `apply_pending_floats` drain on the very next statement of site (a)).
-/// Nothing here is cloned by construction: of 15 fields, **10 are `Copy`** and
-/// **5 are shared borrows** — counted, not estimated; re-count when adding a
+/// Nothing here is cloned by construction: of 13 fields, **9 are `Copy`** and
+/// **4 are shared borrows** — counted, not estimated; re-count when adding a
 /// field. The borrowed ones are
 /// cloned inside the body under the caller's gate exactly as
 /// they were when this was an inline macro body.
@@ -1802,7 +1797,6 @@ struct CheckpointInputs<'a> {
     scope: &'a FloatScope,
     resume_at: &'a ResumeAt,
     current: &'a PageLayout,
-    prev_para_style: &'a Option<(String, bool)>,
     pending_floats: &'a Vec<DeferredFloat>,
     carried_in: Option<CarriedBand>,
     sec_idx: usize,
@@ -1810,7 +1804,6 @@ struct CheckpointInputs<'a> {
     section_page_idx: usize,
     y_in_page: f64,
     col_idx: usize,
-    prev_space_after_px: f64,
     page_base: i64,
     block_entry_content_height: f64,
     heads_seen: Option<u32>,
@@ -1852,9 +1845,9 @@ impl Viewer {
     /// happens on a column advance or in an ungated document.
     fn build_checkpoint(&self, i: CheckpointInputs<'_>, rem: Option<&Vec<Item>>) -> PageCheckpoint {
         let CheckpointInputs {
-            scope, resume_at, current, prev_para_style, pending_floats, carried_in,
+            scope, resume_at, current, pending_floats, carried_in,
             sec_idx, global_page_idx, section_page_idx, y_in_page, col_idx,
-            prev_space_after_px, page_base, block_entry_content_height, heads_seen,
+            page_base, block_entry_content_height, heads_seen,
         } = i;
         // FloatScope is empty at every page start by construction (post
         // start_page, pre drain) — the checkpoint deliberately does not carry it.
@@ -1896,8 +1889,6 @@ impl Viewer {
             y_in_page,
             col_idx,
             current: current.clone(),
-            prev_para_style: prev_para_style.clone(),
-            prev_space_after_px,
             pending_floats: pending_floats.clone(),
             carried_in,
             page_base,
@@ -3465,11 +3456,6 @@ impl Viewer {
                 Ok(())
             };
 
-            // Owned, not `&str` borrowed from `block_caches` — the
-            // PageCheckpoint must hold no borrows across a rollback. Cloned only
-            // on assignment; compared via `as_str`.
-            let mut prev_para_style: Option<(String, bool)> = None;
-            let mut prev_space_after_px: f64 = 0.0;
             // Current column index within the page (0-based). Advances before a new page
             // when the section has multiple columns.
             let mut col_idx: usize = 0;
@@ -3842,10 +3828,9 @@ impl Viewer {
                     if doc_has_page_margin_wrap_float || section_running_heads || self.capture_forced() {
                         page_ckpt = Some(self.build_checkpoint(CheckpointInputs {
                             scope: &scope, resume_at: &resume_at, current: &current,
-                            prev_para_style: &prev_para_style,
                             pending_floats: &pending_floats, carried_in,
                             sec_idx, global_page_idx, section_page_idx, y_in_page,
-                            col_idx, prev_space_after_px, page_base: laid_out_hf.page_base,
+                            col_idx, page_base: laid_out_hf.page_base,
                             block_entry_content_height, heads_seen,
                         }, $rem));
                     }
@@ -4311,8 +4296,6 @@ impl Viewer {
                             });
                         }
                     }
-                    prev_para_style = None;
-                    prev_space_after_px = 0.0;
                 }};
             }
 
@@ -4359,8 +4342,6 @@ impl Viewer {
                     section_page_idx = ck.section_page_idx;
                     global_page_idx = ck.global_page_idx;
                     col_idx = ck.col_idx;
-                    prev_para_style = ck.prev_para_style.clone();
-                    prev_space_after_px = ck.prev_space_after_px;
                     pending_floats = ck.pending_floats.clone();
                     heads_seen = ck.heads_seen;
                     scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
@@ -4424,6 +4405,7 @@ impl Viewer {
             while block_idx < block_caches.len() {
                 let entry_now = entry.take();
                 let block = &block_caches[block_idx];
+                let para_before = BlockCache::paragraph_before(&block_caches, block_idx);
                 // Reified hoist: one evaluation, captured verbatim by the next
                 // checkpoint. Never recompute it after a mid-block advance —
                 // the staleness is part of today's byte contract; mid-block
@@ -4544,10 +4526,8 @@ impl Viewer {
                             columns_end = 0.0;
                             scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
                             page_opens_at = resume_at.clone();
-                            prev_space_after_px = 0.0;
                             // Site (b): this page start is pending_floats-un-
-                            // drained by design (variant contract), and
-                            // prev_space_after_px is captured verbatim as 0.0.
+                            // drained by design (variant contract).
                             capture_checkpoint!();
                         }
                         let at_page_top = current.elements.is_empty() && y_in_page == 0.0;
@@ -4561,13 +4541,10 @@ impl Viewer {
                                 // The after-spacing of the paragraph on the page
                                 // before counts for nothing here.
                                 if !w.suppress_top_spacing {
-                                    let prev_style = prev_para_style.as_ref().map(|(id, _)| id.as_str());
-                                    y_in_page += cache.layout.space_at_page_top(prev_style, page_opens_at.page_start());
+                                    y_in_page += cache.layout.space_at_page_top(para_before, page_opens_at.page_start());
                                 }
                             } else {
-                                let prev = prev_para_style.as_ref()
-                                    .map_or((None, false), |(id, flag)| (Some(id.as_str()), *flag));
-                                let gap = paragraph_gap_parts(Some((prev.0, prev.1, prev_space_after_px)), &cache.layout);
+                                let gap = paragraph_gap_parts(para_before, &cache.layout);
                                 para_top += gap.above_edge;
                                 y_in_page += gap.total;
                             }
@@ -4844,13 +4821,14 @@ impl Viewer {
                                 let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                                 let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
                                 // Pop trailing empty mark lines above the float top.
-                                // Capture each line's source-paragraph after-spacing so
-                                // the §17.3.1.33 inter-paragraph gap survives the reflow
-                                // (the bare clear loop alone would drop it). The popped
+                                // Capture the space between each line's paragraph and the
+                                // one below it (§17.3.1.33) so it survives the reflow (the
+                                // bare clear loop alone would drop it). The popped
                                 // lines map 1:1 onto the consecutive empty paragraph
                                 // blocks ending at block_idx-1 (one line each).
                                 let mut popped: Vec<(PagedLine, f64, f64)> = Vec::new();
                                 let mut sidx = block_idx;
+                                let mut below = &cache.layout;
                                 #[allow(clippy::while_let_loop)] // pops while trailing empty
                                 loop {
                                     let (lh, baseline_y, is_empty) = match current.elements.last() {
@@ -4872,30 +4850,32 @@ impl Viewer {
                                     // whitespace-only, and avoids sidx drift on a
                                     // multi-line empty (<w:br/>) — either leaves the
                                     // layout untouched (conservative).
-                                    let after = match block_caches.get(sidx) {
+                                    let gap = match block_caches.get(sidx) {
                                         Some(BlockCache::Paragraph(c))
                                             if c.lines.len() == 1
                                                 && c.lines.iter().all(|l| {
                                                     l.items.iter().all(|it| it.is_only_whitespace())
                                                 }) =>
                                         {
-                                            c.layout.space_after.px()
+                                            let gap = paragraph_gap(Some(&c.layout), below);
+                                            below = &c.layout;
+                                            gap
                                         }
                                         _ => break,
                                     };
                                     if let Some(PageElement::Line(pl)) = current.elements.pop() {
                                         y_in_page -= pl.line_height;
-                                        popped.push((pl, ascent, after));
+                                        popped.push((pl, ascent, gap));
                                     } else {
                                         break;
                                     }
                                 }
                                 // Re-emit in document order, clearing below the float and
-                                // re-applying each paragraph's after-spacing as the gap to
-                                // the next (matching Word's stacked below-float empties).
-                                let reflowed = !popped.is_empty();
-                                let mut last_after = 0.0_f64;
-                                for (mut pl, ascent, after) in popped.into_iter().rev() {
+                                // re-applying the space to the paragraph below: the next
+                                // one, and at last the float-bearing one, whose own gap the
+                                // clear discarded (matching Word's stacked below-float
+                                // empties).
+                                for (mut pl, ascent, gap) in popped.into_iter().rev() {
                                     let lh = pl.line_height;
                                     // Start at/below the new float top so the clear loop's
                                     // overlap test fires (the popped line's old position was
@@ -4910,16 +4890,7 @@ impl Viewer {
                                         !current.is_empty());
                                     pl.baseline_y = margin_top + y_in_page + ascent;
                                     current.push(PageElement::Line(pl));
-                                    y_in_page += lh + after;
-                                    last_after = after;
-                                }
-                                // §17.3.1.33: the float-bearing paragraph's OWN
-                                // before-spacing (its pre-float before-gap was discarded by
-                                // the clear). Apply max(last_empty.after, this.before),
-                                // netting the `after` already added above. Zero on
-                                // calibration doc C6 (float-bearer before=0).
-                                if reflowed {
-                                    y_in_page += paragraph_gap(Some((None, false, last_after)), &cache.layout) - last_after;
+                                    y_in_page += lh + gap;
                                 }
                             }
                         }
@@ -5213,9 +5184,6 @@ impl Viewer {
                         }
                         // A bottom border's space and width sit below the text.
                         y_in_page += cache.layout.border_reserve_bottom();
-                        prev_space_after_px = cache.layout.space_after.px();
-                        prev_para_style = cache.layout.style_id.clone()
-                            .map(|id| (id, cache.layout.contextual_spacing));
                         for &fn_id in &cache.footnote_ids {
                             if !current.footnote_ids.contains(&fn_id) {
                                 current.footnote_ids.push(fn_id);
@@ -5260,19 +5228,18 @@ impl Viewer {
                             .or(whole_resume)
                             .unwrap_or(0);
                         // Consume the preceding paragraph's after-spacing before
-                        // the table. The paragraph arm only HOLDS prev_space_after_px
-                        // for the next block; a <w:tbl> must honor it like a paragraph
-                        // would, else the table sits too high (e.g. calibration doc C6's
-                        // page-2 table, preceded by an empty para with after=225, was
-                        // ~10.6pt too high). Suppressed at a page top, like paragraphs.
+                        // the table. The paragraph arm leaves it to the next block; a
+                        // <w:tbl> must honor it like a paragraph would, else the table
+                        // sits too high (e.g. calibration doc C6's page-2 table,
+                        // preceded by an empty para with after=225, was ~10.6pt too
+                        // high). Suppressed at a page top, like paragraphs.
                         // Consumed ONCE at table entry: a mid-table re-entry's original
                         // run consumed it on an earlier page — never re-add.
                         if !tbl_resumed {
                             let table_at_page_top = current.elements.is_empty() && y_in_page == 0.0;
                             if !table_at_page_top {
-                                y_in_page += prev_space_after_px;
+                                y_in_page += space_below(para_before);
                             }
-                            prev_space_after_px = 0.0;
                         }
                         'row_loop: for (row_idx, row) in table.rows.iter().enumerate().skip(start_row) {
                             // RowSplit re-entry: resume the fragment loop where
@@ -5410,8 +5377,6 @@ impl Viewer {
                             y_in_page += height_px;
                         }
                         y_in_page += table.closing_border();
-                        prev_para_style = None;
-                        prev_space_after_px = 0.0;
                     }
                 }
                 // Block complete: any mid-block resume position is now stale.

@@ -36,6 +36,17 @@ pub(crate) enum BlockCache {
     Table(TableCache),
 }
 
+impl BlockCache {
+    /// The paragraph before block `at` of `blocks`: none after a table and at
+    /// the start.
+    pub(crate) fn paragraph_before(blocks: &[Self], at: usize) -> Option<&ParagraphLayout> {
+        match blocks.get(at.checked_sub(1)?)? {
+            BlockCache::Paragraph(cache) => Some(&cache.layout),
+            BlockCache::Table(_) => None,
+        }
+    }
+}
+
 // ─── Per-page layout (the streaming output) ──────────────────────────────────
 
 // Clone: per-page layout checkpoints capture `current` as a WHOLE-struct clone

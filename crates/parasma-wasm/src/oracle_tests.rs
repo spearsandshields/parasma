@@ -20082,13 +20082,26 @@ fn exact_height(pt: usize) -> String {
     exact_lines(pt / 12) + if pt % 12 > 0 { &rest } else { "" }
 }
 
+/// Numbers 1 and 3 are of one list, number 2 is of another.
+const TWO_LISTS: &str = r#"
+  <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="-"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/><w:lvlText w:val="-"/></w:lvl></w:abstractNum>
+  <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="-"/></w:lvl></w:abstractNum>
+  <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+  <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+  <w:num w:numId="3"><w:abstractNumId w:val="0"/></w:num>"#;
+
+/// The paragraphs of `lines` as items of list number `num`, on `level`.
+fn items_of(num: u8, level: u8, lines: &str) -> String {
+    lines.replace("<w:pPr>", &format!(r#"<w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr>"#))
+}
+
 /// Each case is a document measured in Word: exact 12 pt lines, `above` pt of
 /// them over `table` and `below` lines under it, and how many pages it has
 /// there, which says how tall the table is and where it breaks. `compat` is the
 /// documents' compatibility settings.
 fn assert_pages_as_in_word(compat: &str, cases: &[(&str, usize, String, usize, usize)]) {
     let wrong: Vec<String> = cases.iter().filter_map(|(what, above, table, below, pages)| {
-        let docx = numbering_docx("", "", &(exact_height(*above) + table + &exact_lines(*below)));
+        let docx = numbering_docx("", TWO_LISTS, &(exact_height(*above) + table + &exact_lines(*below)));
         let got = layout(in_compat(compat, docx)).pages.borrow().len();
         (got != *pages).then(|| format!("{what} ({below} lines below): {got} pages, {pages} in Word"))
     }).collect();
@@ -20422,8 +20435,9 @@ fn line_between(before: &str, after: &str) -> String {
 }
 
 /// The space around paragraphs is what it is in Word, between two of them and
-/// at the edges of a table cell. Each part stands under a 1 pt line, so the
-/// height that fits under it on its page says how tall it is.
+/// at the edges of a table cell, in a list and out of it. Each part stands
+/// under a 1 pt line, so the height that fits under it on its page says how
+/// tall it is.
 #[test]
 fn the_space_between_paragraphs_is_what_it_is_in_word() {
     let body = |line: String| line.repeat(20);
@@ -20434,6 +20448,9 @@ fn the_space_between_paragraphs_is_what_it_is_in_word() {
     };
     let (plain, both) = (exact_lines(1), line_between("auto", "auto"));
     let nested = bare_rows(0, &[("", &(rows(both.clone()) + "<w:p/>"))]);
+    let item = |num: u8, level: u8| items_of(num, level, &both);
+    let item_between = |before: &str, after: &str| items_of(1, 0, &line_between(before, after));
+    let cell = |line: String| bare_rows(0, &[("", &body(line))]);
     // The most that fits under the part, of steps of 5 pt, and the pages then.
     let check = |compat: &str, cases: &[(&str, String, Option<usize>, usize)]| {
         let cases: Vec<_> = cases.iter().flat_map(|(what, part, fits, pages)| {
@@ -20461,11 +20478,27 @@ fn the_space_between_paragraphs_is_what_it_is_in_word() {
         ("in a cell, automatic after the first", rows(line_between("0", "auto") + &plain), Some(533), 2),
         ("in a cell, 6 pt", rows(line_between("6", "6")), Some(163), 1),
         ("in a nested table's cell", nested, Some(403), 1),
+        ("automatic, beside tables", (bare_rows(0, &[("", &both)]) + &both).repeat(10), Some(123), 1),
+        ("10 pt, beside tables", (bare_rows(0, &[("", &both)]) + &line_between("10", "10")).repeat(10), Some(203), 1),
+        ("a list", body(item(1, 0)), Some(378), 1),
+        ("a list on two levels", (item(1, 0) + &item(1, 1)).repeat(10), Some(378), 1),
+        ("two numbers of one list", (item(1, 0) + &item(3, 0)).repeat(10), Some(378), 1),
+        ("two lists", (item(1, 0) + &item(2, 0)).repeat(10), Some(113), 1),
+        ("a list's items between paragraphs", (item(1, 0) + &both).repeat(10), Some(113), 1),
+        ("a list, 6 pt before, automatic after", body(item_between("6", "auto")), Some(273), 1),
+        ("a list in a cell", cell(item(1, 0)), Some(393), 1),
+        ("a list in a cell, automatic before", cell(item_between("auto", "0")), Some(403), 1),
+        ("a list in a cell, automatic after", cell(item_between("0", "auto")), Some(393), 1),
+        ("a list of an item to a cell, automatic before", rows(item_between("auto", "0")), Some(403), 1),
+        ("a list of an item to a cell, automatic after", rows(item_between("0", "auto")), Some(123), 1),
     ]);
     check(&compat_mode(12), &[
         ("mode 12, automatic", body(both.clone()), Some(113), 1),
         ("mode 12, in a cell", rows(both.clone()), Some(403), 1),
         ("mode 12, in a cell, automatic after", rows(line_between("0", "auto")), Some(403), 1),
+        ("mode 12, a list", body(item(1, 0)), Some(378), 1),
+        ("mode 12, a list of an item to a cell, automatic before", rows(item_between("auto", "0")), Some(403), 1),
+        ("mode 12, a list of an item to a cell, automatic after", rows(item_between("0", "auto")), Some(123), 1),
     ]);
     check(&no_html(15), &[
         ("fixed spacing, automatic", body(both.clone()), Some(203), 1),
@@ -20473,6 +20506,91 @@ fn the_space_between_paragraphs_is_what_it_is_in_word() {
         ("fixed spacing, 6 pt before, 10 pt after", body(line_between("6", "10")), Some(83), 1),
         ("fixed spacing, in a cell", rows(both), Some(203), 1),
     ]);
+}
+
+/// A list with automatic spacing is drawn as one without any between its items,
+/// wherever it stands, its borders included.
+#[test]
+fn a_list_leaves_out_automatic_space_between_its_items_everywhere() {
+    const BOX: &str = r#"<w:pBdr><w:top w:val="single" w:sz="8" w:space="1"/><w:left w:val="single" w:sz="8" w:space="4"/><w:bottom w:val="single" w:sz="8" w:space="1"/><w:right w:val="single" w:sz="8" w:space="4"/></w:pBdr>"#;
+    let para = |before: &str, after: &str, text: &str| line_between(before, after).replace(">x<", &format!(">{text}<")).replace("</w:pPr>", &format!("{BOX}</w:pPr>"));
+    let list = |between: &str| items_of(1, 0, &(para("auto", between, "one") + &para(between, "auto", "two"))) + &para("auto", "auto", "three");
+    let body = |text: String| story_lists_docx("<w:p/>", "<w:p/>", "", "", &text);
+    let hosts: [(&str, &dyn Fn(String) -> Vec<u8>); 9] = [
+        ("the body", &body),
+        ("a cell", &|text| body(bare_rows(0, &[("", &text)]))),
+        ("a nested table's cell", &|text| body(bare_rows(0, &[("", &(bare_rows(0, &[("", &text)]) + "<w:p/>"))]))),
+        ("a header", &|text| story_lists_docx(&text, "<w:p/>", "", "", &exact_lines(1))),
+        ("a footer", &|text| story_lists_docx("<w:p/>", &text, "", "", &exact_lines(1))),
+        ("a footnote", &|text| story_lists_docx("<w:p/>", "<w:p/>", &format!(r#"<w:footnote w:id="1">{text}</w:footnote>"#), "", &p("", &note_ref("footnote", 1, false)))),
+        ("an endnote", &|text| story_lists_docx("<w:p/>", "<w:p/>", "", &format!(r#"<w:endnote w:id="1">{text}</w:endnote>"#), &p("", &note_ref("endnote", 1, false)))),
+        ("a text box", &|text| {
+            let docx = drawing_body_docx(&p("", &floating_text_box_run("box", "<wp:wrapNone/>", 0).replace("<w:p><w:r><w:t>box</w:t></w:r></w:p>", &text).replace("457200", "1828800")));
+            unzip_replace(docx, "word/numbering.xml", "</w:numbering>", &format!("{TWO_LISTS}</w:numbering>"))
+        }),
+        ("balanced columns", &|text| last_section_continuous(body(text + &exact_lines(6) + &ends_section(&exact_lines(1), TWO_COLUMNS) + &exact_lines(1)))),
+    ];
+    for (host, docx) in hosts {
+        let of = |between: &str| layout(docx(list(between)));
+        let (automatic, none) = (of("auto"), of("0"));
+        let y = |text: &str| drawn_at(&automatic, text).2;
+        assert_px(y("two") - y("one"), 16.0, &format!("{host}: between the items"));
+        assert!(y("three") - y("two") > 16.0 + 14.0 * 4.0 / 3.0, "{host}: below the list");
+        let drawn = |v: &Viewer| (0..v.page_count()).map(|page| format!("{:.2?}", page_ops(v, page, None))).collect::<Vec<_>>();
+        assert_eq!(drawn(&automatic), drawn(&none), "{host}");
+    }
+    // Nor do items that are kept together (§17.3.1.15) ask their page for it:
+    // three lines and the 14 pt above them go where 58 pt are left.
+    let item = items_of(1, 0, &para("auto", "auto", "kept").replace(BOX, ""));
+    let kept = item.replace("<w:pPr>", "<w:pPr><w:keepNext/>").repeat(2) + &item;
+    let v = layout(numbering_docx("", TWO_LISTS, &(exact_height(590) + &kept)));
+    assert_eq!(v.page_count(), 1, "items kept together");
+}
+
+/// Empty paragraphs that a float of full width moves below it keep the space to
+/// the paragraph below each, be it the one's space-after or the other's
+/// space-before (§17.3.1.33).
+#[test]
+fn empty_paragraphs_moved_below_a_float_keep_their_space() {
+    let float = floating_text_box_run("box", "<wp:wrapTopAndBottom/>", 0);
+    for (before, after) in [("10", "0"), ("0", "10"), ("10", "10")] {
+        let empty = line_between(before, after).replace(&r("", "x"), "");
+        let bearer = line_between(before, after).replace("</w:pPr>", &format!("</w:pPr>{float}"));
+        let v = layout(drawing_body_docx(&(exact_lines(1) + &empty.repeat(2) + &bearer)));
+        let lines = body_lines(&v);
+        let text_box = &v.pages.borrow()[0].positioned_text_boxes[0];
+        let below = lines[3].top() - text_box.y - text_box.height_px;
+        assert_px(below, 2.0 * (16.0 + 10.0 * 4.0 / 3.0), &format!("{before} before, {after} after: two lines and their space"));
+    }
+}
+
+/// A paragraph is in the list its number is of, its style's number included;
+/// number 0 takes it out of it (§17.9.18). Where automatic spacing is a number
+/// (`doNotUseHTMLParagraphAutoSpacing`), it stays between items, which is not
+/// measured.
+#[test]
+fn a_paragraph_is_in_the_list_its_number_names() {
+    let style = |id: &str, num: u8| format!(r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{id}"/><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{num}"/></w:numPr></w:pPr></w:style>"#);
+    let styles = style("A", 1) + &style("B", 3) + &style("C", 2);
+    let line = line_between("auto", "auto");
+    let styled = |id: &str| line.replace("<w:pPr>", &format!(r#"<w:pPr><w:pStyle w:val="{id}"/>"#));
+    let number = |compat: &str, (a, b): (&str, &str)| {
+        let v = layout(in_compat(compat, numbering_docx(&styles, TWO_LISTS, &format!("{a}{b}"))));
+        let tops: Vec<f64> = body_lines(&v).iter().map(PagedLine::top).collect();
+        (tops[1] - tops[0] - 16.0) * 3.0 / 4.0
+    };
+    for (what, a, b, points) in [
+        ("one style", styled("A"), styled("A"), 0.0),
+        ("two styles of one list", styled("A"), styled("B"), 0.0),
+        ("a style and a number", styled("A"), items_of(3, 1, &line), 0.0),
+        ("the styles of two lists", styled("A"), styled("C"), 14.0),
+        ("a style's item and one taken out", styled("A"), items_of(0, 0, &styled("A")), 14.0),
+        ("two taken out", items_of(0, 0, &styled("A")), items_of(0, 0, &styled("A")), 14.0),
+    ] {
+        assert_px(number("", (&a, &b)), points, what);
+    }
+    let one_list = items_of(1, 0, &line);
+    assert_px(number("<w:doNotUseHTMLParagraphAutoSpacing/>", (&one_list, &one_list)), 10.0, "automatic spacing that is a number");
 }
 
 /// The space before a paragraph that starts a page stays or goes as it does in

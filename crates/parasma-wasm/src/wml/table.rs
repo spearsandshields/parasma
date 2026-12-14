@@ -33,7 +33,7 @@ use crate::wml::float::{
 use crate::wml::float_resolve::{resolve_anchor_position, FrameCtx};
 use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
-use crate::wml::paragraph::{gap_prev, paragraph_gap, paragraph_gap_parts, style_chain, ParaPlace, ParagraphLayout};
+use crate::wml::paragraph::{paragraph_gap, paragraph_gap_parts, space_below, style_chain, ParaPlace, ParagraphLayout};
 use crate::wml::render::layout_text_box;
 use crate::wml::table_grid::{resolve_grid, tbl_width, CellSlot, RowShape, TableFit, TableGrid, TableHost, TblWidth, PX_PER_TWIP};
 
@@ -507,21 +507,18 @@ impl TableCellCache {
             return w.content_height + v_margin_total;
         }
         let mut total = 0.0_f64;
-        let mut prev_after = 0.0_f64;
         let mut prev_para: Option<&ParagraphLayout> = None;
         for block in &self.blocks {
             match block {
                 CellBlock::Paragraph(pc) => {
-                    total += paragraph_gap(Some(gap_prev(prev_para, prev_after)), &pc.layout);
+                    total += paragraph_gap(prev_para, &pc.layout);
                     total += pc.layout.border_reserve_top() + pc.layout.border_reserve_bottom();
                     total += pc.height(0..pc.lines.len()).advance;
-                    prev_after = pc.layout.space_after.px();
                     prev_para = Some(&pc.layout);
                 }
                 CellBlock::Table(tc) => {
-                    total += prev_after;
+                    total += space_below(prev_para);
                     total += tc.height();
-                    prev_after = 0.0;
                     prev_para = None;
                 }
             }
@@ -531,7 +528,7 @@ impl TableCellCache {
         // makes the row ~15px taller. Dropping it (only summing gaps *between*
         // paragraphs) made every such row ~15px short and the whole table
         // visibly shorter than Word's.
-        total + prev_after + v_margin_total
+        total + space_below(prev_para) + v_margin_total
     }
 }
 
@@ -1159,12 +1156,11 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
     // The nested row the cell opens with, where no text is above it.
     let mut opening_row = None;
     let mut cur = top;
-    let mut prev_after: f64 = 0.0;
     let mut prev_para: Option<&ParagraphLayout> = None;
     for block in &cell.blocks {
         match block {
             CellBlock::Paragraph(pc) => {
-                cur += paragraph_gap(Some(gap_prev(prev_para, prev_after)), &pc.layout);
+                cur += paragraph_gap(prev_para, &pc.layout);
                 cur += pc.layout.border_reserve_top();
                 let n = pc.lines.len();
                 let (box_left, box_right) = (cell_x + cell.mar_left, cell_x + cell.width_px - cell.mar_right);
@@ -1204,22 +1200,20 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                     cur += lh;
                 }
                 cur += pc.layout.border_reserve_bottom();
-                prev_after = pc.layout.space_after.px();
                 prev_para = Some(&pc.layout);
             }
             CellBlock::Table(nested) => {
-                cur += prev_after;
+                cur += space_below(prev_para);
                 prev_para = None;
                 let room = cell_text_width(cell.width_px, cell.mar_left, cell.mar_right);
                 if content.lines.len() == first_line && !nested.rows.is_empty() {
                     opening_row.get_or_insert(content.nested.len());
                 }
                 cur = push_nested_table(nested, cell_x + cell.mar_left, room, cur, content);
-                prev_after = 0.0;
             }
         }
     }
-    let end = cur + prev_after + cell.mar_bottom;
+    let end = cur + space_below(prev_para) + cell.mar_bottom;
     if let Some(last) = content.lines[first_line..].iter_mut().max_by(|a, b| a.bottom().total_cmp(&b.bottom())) {
         let under = (end - last.bottom()).max(0.0);
         last.under += under;
@@ -1484,7 +1478,6 @@ fn build_cell_float_layout(
     let mut lines: Vec<PagedLine> = Vec::new();
     let mut nested_rows: Vec<PagedTableRow> = Vec::new();
     let mut cursor = 0.0_f64; // cell-local y, origin at cell content top
-    let mut prev_after = 0.0_f64;
     let mut prev_para: Option<&ParagraphLayout> = None;
     // The lowest bottom of a float that wraps text: it grows the cell.
     let mut float_bottom = 0.0_f64;
@@ -1496,8 +1489,7 @@ fn build_cell_float_layout(
                 // A nested table is not re-flowed around a float — only text
                 // wraps (§20.4.2.17) — so it takes its own height here exactly
                 // as it does on the float-blind path.
-                cursor += prev_after;
-                prev_after = 0.0;
+                cursor += space_below(prev_para);
                 prev_para = None;
                 let mut content = CellContent::default();
                 cursor = push_nested_table(nested, dom_left, dom_right - dom_left, cursor, &mut content);
@@ -1514,7 +1506,7 @@ fn build_cell_float_layout(
         // below lays the lines from above the top border's reserve and draws no
         // paragraph border, so in a bordered paragraph there a `line` float sits
         // the reserve below the re-packed first line.
-        let gap = paragraph_gap_parts(Some(gap_prev(prev_para, prev_after)), &pc.layout);
+        let gap = paragraph_gap_parts(prev_para, &pc.layout);
         let para_top = cursor + gap.above_edge;
         cursor += gap.total;
         let fctx = FrameCtx {
@@ -1570,7 +1562,6 @@ fn build_cell_float_layout(
             cursor += pc.layout.border_reserve_top()
                 + pc.height(0..pc.lines.len()).advance
                 + pc.layout.border_reserve_bottom();
-            prev_after = pc.layout.space_after.px();
             prev_para = Some(&pc.layout);
             continue;
         }
@@ -1625,14 +1616,13 @@ fn build_cell_float_layout(
             });
             cursor += lh;
         }
-        prev_after = pc.layout.space_after.px();
         prev_para = Some(&pc.layout);
     }
 
     // Float-aware cell content height (pre v-margin): the lower of text bottom
     // (incl. the last paragraph's after-spacing, matching content_height) and
     // the bottom of any float that wraps text must fit, so take the max.
-    let text_bottom = cursor + prev_after;
+    let text_bottom = cursor + space_below(prev_para);
     Some(CellFloatLayout {
         draws,
         wrapped: any_wrap.then(|| WrappedCellText {
@@ -1989,10 +1979,10 @@ fn build_table<'a>(
                 cell_blocks.pop();
             }
             if let Some(CellBlock::Paragraph(first)) = cell_blocks.first_mut() {
-                first.layout.space_before = first.layout.space_before.at_cell_edge();
+                first.layout.space_before = first.layout.space_before.at_cell_top();
             }
             if let Some(CellBlock::Paragraph(last)) = cell_blocks.last_mut() {
-                last.layout.space_after = last.layout.space_after.at_cell_edge();
+                last.layout.space_after = last.layout.space_after.at_cell_bottom(last.layout.list);
             }
             contents.push(content.beside(mar.left + mar.right));
 

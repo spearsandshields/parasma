@@ -378,6 +378,7 @@ pub(crate) fn layout_paragraph(
     let faces = FaceCache::new();
     let list = marker.and_then(|m| m.p_pr.as_deref().map(|ppr| ListPpr { ppr, direct: m.direct }));
     let mut layout = ParagraphLayout::from_resolved(paragraph, style_ctx, default_ppr, list, table_style_pprs, grid_pitch_px, theme_fonts);
+    layout.list = marker.map(|m| m.list);
 
     let (mut items, anchored_images, anchored_text_boxes, footnote_ids, endnote_ids) = collect_items(font_cache, paragraph, style_ctx, theme_fonts, table_style_rprs)?;
 
@@ -758,13 +759,13 @@ fn resolve_paragraph_tab_stops(
 
 /// The space above or below a paragraph (§17.3.1.33), resolved once from its
 /// `w:spacing`. How it meets the space of the paragraph next to it is
-/// [`paragraph_gap_parts`]'s to say, what is left of it at the edge of a table
-/// cell [`Space::at_cell_edge`]'s, and at the top of a page
-/// [`Space::at_page_top`]'s.
+/// [`paragraph_gap_parts`]'s to say, what is left of it at the edges of a table
+/// cell [`Space::at_cell_top`]'s and [`Space::at_cell_bottom`]'s, and at the
+/// top of a page [`Space::at_page_top`]'s.
 ///
-/// Declared, not measured: next to a table, and at the top and the bottom of a
-/// text box, a header, a footer or a note, either kind is as tall as between
-/// two paragraphs.
+/// Next to a table either kind is as tall as between two paragraphs. Declared,
+/// not measured: so it is at the top and the bottom of a text box, a header, a
+/// footer or a note.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Space {
     /// A number, px: the one `w:before` or `w:after` gives. Automatic spacing
@@ -775,9 +776,9 @@ pub(crate) enum Space {
 }
 
 impl Space {
-    /// The space between two paragraphs, px. Automatic, it is 14 pt, whatever
-    /// the size of their text and the document's compatibility mode (measured
-    /// in Word).
+    /// The space between two paragraphs that are not of one list, px.
+    /// Automatic, it is 14 pt, whatever the size of their text and the
+    /// document's compatibility mode (measured in Word).
     pub(crate) fn px(self) -> f64 {
         match self {
             Space::Fixed(px) => px,
@@ -785,13 +786,23 @@ impl Space {
         }
     }
 
-    /// The space above a cell's first paragraph or below its last one: a
-    /// number stays and automatic spacing goes, in a nested table's cells too
-    /// (measured in Word, in compatibility modes 12 and 15).
-    pub(crate) fn at_cell_edge(self) -> Space {
+    /// The space above a cell's first paragraph: a number stays and automatic
+    /// spacing goes, in a nested table's cells too (measured in Word, in
+    /// compatibility modes 12 and 15).
+    pub(crate) fn at_cell_top(self) -> Space {
         match self {
             Space::Auto => Space::Fixed(0.0),
             fixed => fixed,
+        }
+    }
+
+    /// The space below a cell's last paragraph, which is of `list`: as above
+    /// its first one, but a list's item keeps automatic spacing there (measured
+    /// in Word, in compatibility modes 12 and 15; not in a nested table).
+    pub(crate) fn at_cell_bottom(self, list: Option<i64>) -> Space {
+        match list {
+            Some(_) => self,
+            None => self.at_cell_top(),
         }
     }
 
@@ -837,6 +848,10 @@ pub(crate) struct ParagraphLayout {
     pub(crate) indent_first_line_px: f64,
     pub(crate) space_before: Space,
     pub(crate) space_after: Space,
+    /// The list the paragraph is an item of, by its abstract numbering
+    /// definition (§17.9.1), from its own number or its style's; none where
+    /// that is 0 (§17.9.18). [`layout_paragraph`] sets it.
+    pub(crate) list: Option<i64>,
     line_spacing_twips: Option<i64>,
     line_spacing_rule: STLineSpacingRule,
     /// Document line-grid pitch in px this paragraph snaps its lines up to
@@ -922,14 +937,18 @@ impl ParagraphLayout {
     }
 
     /// The space above the paragraph, px, where it is the first on a page that
-    /// starts with `start` ([`Space::at_page_top`]). There is none where the
-    /// one before it has its style, `prev_style`, and it has contextual spacing
+    /// starts with `start` ([`Space::at_page_top`]). There is none where `prev`,
+    /// the one before it, has its style and it has contextual spacing
     /// (§17.3.1.9).
-    pub(crate) fn space_at_page_top(&self, prev_style: Option<&str>, start: PageStart) -> f64 {
-        if self.contextual_spacing && prev_style.is_some() && prev_style == self.style_id.as_deref() {
+    pub(crate) fn space_at_page_top(&self, prev: Option<&Self>, start: PageStart) -> f64 {
+        if self.contextual_spacing && prev.is_some_and(|p| p.shares_style(self)) {
             return 0.0;
         }
         self.space_before.at_page_top(start)
+    }
+
+    fn shares_style(&self, other: &Self) -> bool {
+        self.style_id.is_some() && self.style_id == other.style_id
     }
 
     /// The height a top border takes above the paragraph's first line: its
@@ -989,8 +1008,7 @@ pub(crate) fn join_border_boxes(mut layouts: Vec<Option<&mut ParagraphLayout>>) 
         let (Some(a), Some(b)) = (before[i - 1].as_deref_mut(), after[0].as_deref_mut()) else { continue };
         a.border_bottom = None;
         b.border_top = b.border_between.clone();
-        let reach = paragraph_gap(Some((a.style_id.as_deref(), a.contextual_spacing, a.space_after.px())), b)
-            + b.border_reserve_top();
+        let reach = paragraph_gap(Some(a), b) + b.border_reserve_top();
         for side in [&mut b.border_left, &mut b.border_right].into_iter().flatten() {
             side.reach_up = reach;
         }
@@ -1011,37 +1029,45 @@ pub(crate) struct ParagraphGap {
     pub above_edge: f64,
 }
 
-/// The space between two consecutive paragraphs (§17.3.1.33): the larger of
-/// the first's after-spacing and the second's before-spacing, or both together
-/// in a document that sets `doNotUseHTMLParagraphAutoSpacing` (Part 4
-/// §14.8.3.15, which names automatic spacing alone; Word adds fixed ones too).
-/// Both are measured in Word. Each side is dropped when its own paragraph has
-/// contextual spacing and the two share a style (§17.3.1.9). `prev` is the
-/// earlier paragraph's style, its contextual-spacing flag and its
-/// after-spacing.
-pub(crate) fn paragraph_gap_parts(prev: Option<(Option<&str>, bool, f64)>, cur: &ParagraphLayout) -> ParagraphGap {
-    let Some((prev_style, prev_contextual, prev_after)) = prev else {
-        return ParagraphGap { total: cur.space_before.px(), above_edge: 0.0 };
+/// The space above `cur` (§17.3.1.33), given the paragraph before it, or none
+/// at the top of a story and after a table: the larger of the first's
+/// after-spacing and the second's before-spacing, or both together in a
+/// document that sets `doNotUseHTMLParagraphAutoSpacing` (Part 4 §14.8.3.15,
+/// which names automatic spacing alone; Word adds fixed ones too). Both are
+/// measured in Word.
+///
+/// Automatic spacing counts for nothing between two items of one list, on one
+/// level or two; where the other side is a number, that stays (measured in
+/// Word, in compatibility modes 12 and 15). Two items are of one list when
+/// their numbers share an abstract numbering definition (§17.9.1; measured).
+///
+/// Each side is dropped when its own paragraph has contextual spacing and the
+/// two share a style (§17.3.1.9). Declared, not measured: so it is in a list,
+/// and automatic spacing that such a document makes a number ([`Space::Fixed`])
+/// stays between items, as any number does.
+pub(crate) fn paragraph_gap_parts(prev: Option<&ParagraphLayout>, cur: &ParagraphLayout) -> ParagraphGap {
+    let same_style = prev.is_some_and(|p| p.shares_style(cur));
+    let one_list = prev.is_some_and(|p| p.list.is_some() && p.list == cur.list);
+    let side = |of: &ParagraphLayout, space: Space| match space {
+        _ if same_style && of.contextual_spacing => 0.0,
+        Space::Auto if one_list => 0.0,
+        space => space.px(),
     };
-    let same = prev_style.is_some() && prev_style == cur.style_id.as_deref();
-    let after = if same && prev_contextual { 0.0 } else { prev_after };
-    let before = if same && cur.contextual_spacing { 0.0 } else { cur.space_before.px() };
+    let after = prev.map_or(0.0, |p| side(p, p.space_after));
+    let before = side(cur, cur.space_before);
     let total = if crate::NO_HTML_SPACING.with(|c| c.get()) { after + before } else { after.max(before) };
     ParagraphGap { total, above_edge: after }
 }
 
 /// [`ParagraphGap::total`], for the walks that only advance past the gap.
-pub(crate) fn paragraph_gap(prev: Option<(Option<&str>, bool, f64)>, cur: &ParagraphLayout) -> f64 {
+pub(crate) fn paragraph_gap(prev: Option<&ParagraphLayout>, cur: &ParagraphLayout) -> f64 {
     paragraph_gap_parts(prev, cur).total
 }
 
-/// The `prev` of [`paragraph_gap`] for a walk that tracks the previous
-/// paragraph (none after a table) and the after-spacing still pending.
-pub(crate) fn gap_prev(prev: Option<&ParagraphLayout>, pending_after: f64) -> (Option<&str>, bool, f64) {
-    match prev {
-        Some(p) => (p.style_id.as_deref(), p.contextual_spacing, pending_after),
-        None => (None, false, pending_after),
-    }
+/// The space below `last` where no paragraph follows it: above a table, and at
+/// the end of its story. None where a table is the last block.
+pub(crate) fn space_below(last: Option<&ParagraphLayout>) -> f64 {
+    last.map_or(0.0, |p| p.space_after.px())
 }
 
 impl ParagraphLayout {
@@ -1284,6 +1310,7 @@ impl ParagraphLayout {
             indent_first_line_px: twips_to_px(first_line),
             space_before,
             space_after,
+            list: None,
             line_spacing_twips,
             line_spacing_rule,
             grid_pitch_px,
@@ -1488,6 +1515,7 @@ mod line_height_tests {
             indent_first_line_px: 0.0,
             space_before: Space::Fixed(0.0),
             space_after: Space::Fixed(0.0),
+            list: None,
             line_spacing_twips,
             line_spacing_rule: rule,
             grid_pitch_px: None,

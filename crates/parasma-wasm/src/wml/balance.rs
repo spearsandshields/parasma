@@ -17,7 +17,7 @@ use crate::wml::page::{
     BlockCache, PageElement, PageLayout, PagedLine, StoryFloats, PARA_SENTINEL,
 };
 use crate::wml::paragraph::{
-    gap_prev, paragraph_gap_parts, PageStart, ParagraphCache, ParagraphLayout,
+    paragraph_gap, paragraph_gap_parts, space_below, PageStart, ParagraphCache, ParagraphLayout,
 };
 use crate::wml::section::ColumnDef;
 use crate::wml::table::{OpenMerges, TableCache};
@@ -217,15 +217,9 @@ pub(crate) fn held<'a>(
                 .sum::<f64>()
                 + table.header_gap(*from)
         }
-        (_, Some(layout), Some(_)) if top.below_band => {
-            paragraph_gap_parts(Some(gap_prev(None, 0.0)), layout).total
-        }
+        (_, Some(layout), Some(_)) if top.below_band => paragraph_gap(None, layout),
         (_, Some(layout), Some(start)) if !top.suppress_spacing => {
-            let above = at.checked_sub(1).and_then(|i| match &blocks[i] {
-                BlockCache::Paragraph(cache) => cache.layout.style_id.as_deref(),
-                BlockCache::Table(_) => None,
-            });
-            layout.space_at_page_top(above, start)
+            layout.space_at_page_top(BlockCache::paragraph_before(blocks, at), start)
         }
         _ => 0.0,
     };
@@ -234,19 +228,15 @@ pub(crate) fn held<'a>(
         before,
         inside: before,
     }];
-    for pair in blocks[at..].windows(2) {
+    for (i, block) in blocks.iter().enumerate().skip(at + 1) {
         let (mut before, mut inside) = (0.0, 0.0);
-        if let BlockCache::Paragraph(cache) = &pair[1] {
-            let prev = match &pair[0] {
-                BlockCache::Paragraph(cache) => Some(&cache.layout),
-                BlockCache::Table(_) => None,
-            };
-            let after = prev.map_or(0.0, |p| p.space_after.px());
-            let gap = paragraph_gap_parts(Some(gap_prev(prev, after)), &cache.layout);
-            (before, inside) = (gap.total - after, gap.total - gap.above_edge);
+        if let BlockCache::Paragraph(cache) = block {
+            let prev = BlockCache::paragraph_before(blocks, i);
+            let gap = paragraph_gap_parts(prev, &cache.layout);
+            (before, inside) = (gap.total - space_below(prev), gap.total - gap.above_edge);
         }
         pieces.push(Piece {
-            text: Text::whole(&pair[1]),
+            text: Text::whole(block),
             before,
             inside,
         });
@@ -290,7 +280,7 @@ pub(crate) fn column_height(pieces: &[Piece<'_>], cols: usize, room: f64) -> Opt
                     height: line_height(cache, l),
                     ..Default::default()
                 }));
-                cache.layout.border_reserve_bottom() + cache.layout.space_after.px()
+                cache.layout.border_reserve_bottom() + space_below(Some(&cache.layout))
             }
             Text::Rows { table, from, .. } => {
                 units.extend(
@@ -458,7 +448,7 @@ pub(crate) fn place(
                     }));
                     y += height;
                 }
-                y += layout.border_reserve_bottom() + layout.space_after.px();
+                y += layout.border_reserve_bottom() + space_below(Some(layout));
             }
             Text::Rows {
                 table,

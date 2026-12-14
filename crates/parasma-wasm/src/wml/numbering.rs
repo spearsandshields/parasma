@@ -146,6 +146,8 @@ pub(crate) struct NumberingMarker {
     pub(crate) ilvl: i64,
     pub(crate) count: i64,
     pub(crate) fmt: STNumberFormat,
+    /// See `NumberingLevelDef::list`.
+    pub(crate) list: i64,
     /// §17.9.24 — the level's own rPr digest, overlaid onto the marker's
     /// `RunStyle` in `layout_paragraph` (after the run-decoration strip).
     pub(crate) rpr: MarkerRunOverrides,
@@ -421,6 +423,7 @@ pub(crate) fn resolve_marker_for(
         ilvl,
         count: current_count,
         fmt: level.format,
+        list,
         rpr: level.rpr.clone(),
     }
 }

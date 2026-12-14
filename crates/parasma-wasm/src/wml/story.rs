@@ -22,8 +22,8 @@ use crate::wml::linebreak::{justify_line, BreakAfter, Item};
 use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLevelDef};
 use crate::wml::page::{BlockCache, PagedLine, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::paragraph::{
-    gap_prev, join_border_boxes, layout_paragraph, paragraph_gap, paragraph_gap_parts, ParagraphCache,
-    ParaPlace, ParagraphLayout,
+    join_border_boxes, layout_paragraph, paragraph_gap, paragraph_gap_parts, space_below,
+    ParaPlace, ParagraphCache, ParagraphLayout,
 };
 use crate::wml::render::layout_inline_text_boxes;
 use crate::wml::table::{layout_table, OpenMerges};
@@ -126,17 +126,11 @@ pub(crate) fn layout_story(
     // sum in different orders, and a footer's place on the page is pinned to
     // this order.
     let mut total_height = 0.0;
-    let mut prev_after: f64 = 0.0;
-    // The previous paragraph's style and contextual-spacing flag; none after a table.
-    let mut prev: Option<(Option<String>, bool)> = None;
+    let mut prev: Option<&ParagraphLayout> = None;
     for block in &out_blocks {
         match block {
             BlockCache::Paragraph(cache) => {
-                let gap_from = prev
-                    .as_ref()
-                    .map_or((None, false), |(id, flag)| (id.as_deref(), *flag));
-                total_height +=
-                    paragraph_gap(Some((gap_from.0, gap_from.1, prev_after)), &cache.layout);
+                total_height += paragraph_gap(prev, &cache.layout);
                 for li in 0..cache.lines.len() {
                     total_height += cache.height(li..li + 1).advance;
                 }
@@ -144,17 +138,12 @@ pub(crate) fn layout_story(
                 // own space and width, which count toward the height.
                 total_height +=
                     cache.layout.border_reserve_top() + cache.layout.border_reserve_bottom();
-                prev_after = cache.layout.space_after.px();
-                prev = Some((
-                    cache.layout.style_id.clone(),
-                    cache.layout.contextual_spacing,
-                ));
+                prev = Some(&cache.layout);
             }
             BlockCache::Table(cache) => {
-                // A table is whole (no row breaks inside the band); the
-                // after-spacing carry resets, a table having none of its own.
-                total_height += prev_after + cache.height();
-                prev_after = 0.0;
+                // A table is whole (no row breaks inside the band), and has no
+                // space of its own.
+                total_height += space_below(prev) + cache.height();
                 prev = None;
             }
         }
@@ -196,13 +185,12 @@ pub(crate) fn position_story(
     let mut rows = Vec::new();
     let mut floats = StoryFloats::default();
     let mut y = top;
-    let mut prev_after: f64 = 0.0;
     let mut prev: Option<&ParagraphLayout> = None;
     let band_width = outer_width - inset_left - inset_right;
     for block in &cache.blocks {
         match block {
             BlockCache::Paragraph(pc) => {
-                let gap = paragraph_gap_parts(Some(gap_prev(prev, prev_after)), &pc.layout);
+                let gap = paragraph_gap_parts(prev, &pc.layout);
                 let edge = y + gap.above_edge;
                 y += gap.total + pc.layout.border_reserve_top();
                 if let Some(place) = anchors.as_mut() {
@@ -274,12 +262,10 @@ pub(crate) fn position_story(
                     y += lh;
                 }
                 y += pc.layout.border_reserve_bottom();
-                prev_after = pc.layout.space_after.px();
                 prev = Some(&pc.layout);
             }
             BlockCache::Table(table) => {
-                y += prev_after;
-                prev_after = 0.0;
+                y += space_below(prev);
                 prev = None;
                 let (mut merges, mut placed) = (OpenMerges::default(), Vec::with_capacity(table.rows.len()));
                 for (row_idx, row) in table.rows.iter().enumerate() {

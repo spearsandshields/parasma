@@ -201,7 +201,7 @@ const MANIFEST: &[Entry] = &[
             "2026-06-20: in an hRule=\"exact\" header row, a NormalWeb title with automatic \
              before-spacing sits at the SAME level as the plain date cells — Word does not \
              push it below. Not for the row's exact height: there is no automatic spacing above \
-             the first paragraph of any cell (§17.3.1.33; Space::at_cell_edge).",
+             the first paragraph of any cell (§17.3.1.33; Space::at_cell_top).",
             "2026-12-14: that rule gave 20pp here, not 21, when it was tried on 2026-06-14 and \
              2026-06-17, because a table's borders had no height then and the spacing stood in \
              for it. With both as in Word the count is 21 and the first recorded break, \
