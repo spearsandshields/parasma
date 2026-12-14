@@ -186,6 +186,12 @@ are held stable regardless.
   section stood too close below the one before. A heading with space after it
   stays with the table it is kept with, and any heading with a paragraph that
   has a border above it; either could stand alone at the foot of a page.
+- Documents: the shading and borders of a paragraph stand where its lines do.
+  With line spacing over single they were drawn too high, by more the wider
+  the spacing: at double spacing the shading hid the line above, and the
+  paragraph's own space below stayed white. They also reach out to a first line
+  that hangs, so the number or bullet of a shaded list item is inside, as in
+  Word.
 - Documents: where two cells name different thin borders for the edge between
   them, the wider one shows. Borders under 0.75 pt all counted as equal.
 - Documents: a page or column break inside a table cell does nothing, as in

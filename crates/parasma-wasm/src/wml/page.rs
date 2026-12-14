@@ -480,6 +480,7 @@ pub(crate) struct PagedLine {
     pub(crate) ascent: f64,
     pub(crate) para_shading: Option<String>,
     pub(crate) line_height: f64,
+    /// The sides of the paragraph's box ([`ParagraphLayout::box_sides`]).
     pub(crate) content_left: f64,
     pub(crate) content_right: f64,
     /// Boxed: few lines have borders, and a line is the page's commonest
@@ -527,8 +528,8 @@ impl PagedLine {
 
     /// Give line `li` of a paragraph's `n` lines its paragraph decoration:
     /// shading, borders (the top on the first line, the bottom on the last)
-    /// and its border box, the container's text edges `left`..`right` less
-    /// the paragraph's indents. For hosts that place paragraph lines
+    /// and the sides of its box between the container's text edges
+    /// `left`..`right`. For hosts that place paragraph lines
     /// themselves: table cells, headers and footers, notes, text boxes.
     pub(crate) fn decorated(
         mut self,
@@ -545,8 +546,7 @@ impl PagedLine {
         self.border_right = layout.border_right.clone();
         self.is_first_line = li == 0;
         self.is_last_line = li + 1 == n;
-        self.content_left = left + layout.indent_left_px;
-        self.content_right = right - layout.indent_right_px;
+        (self.content_left, self.content_right) = layout.box_sides(left, right);
         self
     }
 

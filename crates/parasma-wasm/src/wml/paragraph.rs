@@ -923,6 +923,17 @@ impl ParagraphLayout {
         }
     }
 
+    /// The sides of the box the paragraph's shading (§17.3.1.31) and borders
+    /// (§17.3.1.24) are drawn in, between the text edges `left` and `right`:
+    /// its indents, and out to a first line that hangs. Measured in Word in
+    /// modes 14 and 15; the mirrored box of a right-to-left paragraph is not
+    /// measured.
+    pub(crate) fn box_sides(&self, left: f64, right: f64) -> (f64, f64) {
+        let hang = self.indent_first_line_px.min(0.0);
+        let (l, r) = if self.base_rtl { (0.0, hang) } else { (hang, 0.0) };
+        (left + self.indent_left_px + l, right - self.indent_right_px - r)
+    }
+
     /// The width between the indents of a paragraph laid out in
     /// `content_width`, before its first-line offset.
     fn text_width(&self, content_width: f64) -> f64 {

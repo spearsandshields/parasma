@@ -606,7 +606,7 @@ pub(crate) fn render_line(
     charts: &HashMap<String, Vec<u8>>,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
-    let bdr_top = line.baseline_y - line.line_height + (line.line_height * 0.15);
+    let bdr_top = line.top();
     let bdr_width = line.content_right - line.content_left;
 
     if let Some(ref shading) = line.para_shading {

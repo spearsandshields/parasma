@@ -1414,7 +1414,7 @@ fn oracle_flow_layout_snapshot() {
     // its half-point border lower than the one above did, so the last that was
     // on page 3 opens page 4. Nothing outside the table moved, and the page count
     // held at 5.
-    assert_oracle("oracle-flow", oracle_flow_docx(), 5, 0xa69d20ec97822984);
+    assert_oracle("oracle-flow", oracle_flow_docx(), 5, 0x1120228cbdd0c40a);
 }
 
 #[test]
@@ -14615,6 +14615,56 @@ fn headers_and_cells_keep_paragraph_borders_and_shading() {
     assert_eq!(line.para_shading.as_deref(), Some("#FFF2CC"));
     assert!(line.border_top.is_some() && line.is_first_line);
 }
+
+/// A shaded line is filled from its top to its bottom (§17.3.1.31): the space
+/// that line spacing adds is below the text, inside the shading, and the line
+/// above keeps its own room. Measured in Word at twice the single spacing.
+#[test]
+fn shading_covers_its_own_lines_and_not_the_line_above() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let shaded = r#"<w:shd w:val="clear" w:fill="DDE8F6"/><w:spacing w:line="480" w:lineRule="auto"/>"#;
+    let v = layout(numbering_docx("", "", &format!("{}{}", p("", &r("", "above")), p(shaded, &r("", "shaded")))));
+    let lines = body_lines(&v);
+    let rec = RecordingPainter::new();
+    v.paint_wml_page(0, &rec, None).expect("paint");
+    let mut in_shade = false;
+    let fills: Vec<(f64, f64)> = rec.take().into_iter().filter_map(|c| match c {
+        DrawCmd::SetFillStyle(s) => { in_shade = s == "#DDE8F6"; None }
+        DrawCmd::FillRect { y, h, .. } if in_shade => Some((y, y + h)),
+        _ => None,
+    }).collect();
+    let [(top, bottom)] = fills[..] else { panic!("one fill: {fills:?}") };
+    let above = &lines[0];
+    assert_px(top, above.top() + above.line_height, "from the end of the line above");
+    assert_px(bottom, lines[1].top() + lines[1].line_height, "to the end of its own");
+}
+
+/// The box of a paragraph's shading and borders reaches out to a first line
+/// that hangs (§17.3.1.12), in the body and in a cell, and not in to one that
+/// is indented. Measured in Word, modes 14 and 15.
+#[test]
+fn a_paragraphs_box_holds_its_hanging_first_line() {
+    let ind = |first: &str, more: &str| p(&format!(r#"{more}{SHADE_LEFT}<w:ind w:left="1440" w:right="720" {first}/>"#), &r("", "text"));
+    let rtl = "<w:bidi/>";
+    let body = [ind(r#"w:hanging="720""#, ""), ind(r#"w:firstLine="720""#, ""), ind("", ""), ind(r#"w:hanging="720""#, rtl)].concat();
+    let lines = body_lines(&layout(numbering_docx("", "", &body)));
+    let px = |tw: f64| tw * PX_PER_TWIP;
+    let [hanging, indented, plain, rtl] = &lines[..] else { panic!("four lines") };
+    assert_px(hanging.content_left, plain.content_left - px(720.0), "out to the hanging line");
+    assert_px(hanging.content_left, hanging.segments[0].x_start, "where its text starts");
+    assert_px(hanging.content_right, plain.content_right, "the other side stays");
+    assert_px(indented.content_left, plain.content_left, "not in to an indented one");
+    // Right to left the indents and the hanging line change sides.
+    assert_px(rtl.content_right - rtl.content_left, plain.content_right - plain.content_left + px(720.0), "as wide");
+    assert!(rtl.content_right > plain.content_right + 1.0, "out to the right");
+
+    let cell = format!(r#"<w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>{}</w:tc>"#, ind(r#"w:hanging="720""#, ""));
+    let v = layout(bordered_table_docx("", &[&cell], ""));
+    let line = &table_rows_of(&v)[0].cells[0].lines[0];
+    assert_px(line.content_left, line.segments[0].x_start, "in a cell too");
+}
+
+const SHADE_LEFT: &str = r#"<w:pBdr><w:left w:val="single" w:sz="4"/></w:pBdr><w:shd w:val="clear" w:fill="DDE8F6"/>"#;
 
 /// §17.3.2.4: two neighbouring runs with the same border share one box —
 /// four sides drawn once, in the border's colour.

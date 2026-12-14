@@ -4036,6 +4036,7 @@ impl Viewer {
                                 crate::wml::bidi::bidi_reorder_line(
                                     &mut seg.items, $cache.layout.base_rtl);
                             }
+                            let (content_left, content_right) = $cache.layout.box_sides(col_ml, page_w - col_mr);
                             current.push(PageElement::Line(PagedLine {
                                 segments,
                                 para: $cache.para_id.unwrap_or(PARA_SENTINEL),
@@ -4043,8 +4044,8 @@ impl Viewer {
                                 ascent: wl.max_ascent,
                                 para_shading: $cache.layout.shading_color.clone(),
                                 line_height: lh,
-                                content_left: dleft,
-                                content_right: dright,
+                                content_left,
+                                content_right,
                                 border_top: $cache.layout.border_top.clone(),
                                 border_bottom: $cache.layout.border_bottom.clone(),
                                 border_left: $cache.layout.border_left.clone(),
@@ -4155,6 +4156,7 @@ impl Viewer {
                         let fli = if i == 0 { $cache.layout.indent_first_line_px } else { 0.0 };
                         let x_start = $cache.layout.x_start(page_w, col_ml, col_mr, line.width(), fli);
                         let baseline_y = margin_top + y_in_page + line.max_ascent;
+                        let (content_left, content_right) = $cache.layout.box_sides(col_ml, page_w - col_mr);
                         current.push(PageElement::Line(PagedLine {
                             segments: PagedLine::single(line.items.clone(), x_start),
                             para: $cache.para_id.unwrap_or(PARA_SENTINEL),
@@ -4162,8 +4164,8 @@ impl Viewer {
                             ascent: line.max_ascent,
                             para_shading: $cache.layout.shading_color.clone(),
                             line_height: lh,
-                            content_left: col_ml + $cache.layout.indent_left_px,
-                            content_right: page_w - col_mr - $cache.layout.indent_right_px,
+                            content_left,
+                            content_right,
                             border_top: $cache.layout.border_top.clone(),
                             border_bottom: $cache.layout.border_bottom.clone(),
                             border_left: $cache.layout.border_left.clone(),
@@ -5034,6 +5036,7 @@ impl Viewer {
                                     }
                                     let x_start = cache.layout.x_start(page_w, cml, cmr, line.width(), lie);
                                     let baseline_y = margin_top + y_in_page + line.max_ascent;
+                                    let (content_left, content_right) = cache.layout.box_sides(cml, page_w - cmr);
                                     current.push(PageElement::Line(PagedLine {
                                         segments: PagedLine::single(items, x_start),
                                         para: cache.para_id.unwrap_or(PARA_SENTINEL),
@@ -5041,8 +5044,8 @@ impl Viewer {
                                         ascent: line.max_ascent,
                                         para_shading: cache.layout.shading_color.clone(),
                                         line_height: lh,
-                                        content_left: cml + cache.layout.indent_left_px,
-                                        content_right: page_w - cmr - cache.layout.indent_right_px,
+                                        content_left,
+                                        content_right,
                                         border_top: cache.layout.border_top.clone(),
                                         border_bottom: cache.layout.border_bottom.clone(),
                                         border_left: cache.layout.border_left.clone(),
@@ -5164,6 +5167,7 @@ impl Viewer {
                             );
                             let baseline_y = margin_top + y_in_page + line.max_ascent;
                             let is_first = line_idx == 0;
+                            let (content_left, content_right) = cache.layout.box_sides(col_ml, page_w - col_mr);
                             current.push(PageElement::Line(PagedLine {
                                 segments: PagedLine::single(items, x_start),
                                 para: cache.para_id.unwrap_or(PARA_SENTINEL),
@@ -5171,8 +5175,8 @@ impl Viewer {
                                 ascent: line.max_ascent,
                                 para_shading: cache.layout.shading_color.clone(),
                                 line_height,
-                                content_left: col_ml + cache.layout.indent_left_px,
-                                content_right: page_w - col_mr - cache.layout.indent_right_px,
+                                content_left,
+                                content_right,
                                 border_top: cache.layout.border_top.clone(),
                                 border_bottom: cache.layout.border_bottom.clone(),
                                 border_left: cache.layout.border_left.clone(),
