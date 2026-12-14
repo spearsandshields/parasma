@@ -694,9 +694,8 @@ pub(crate) fn render_line(
             x += item.width;
             continue;
         }
-        if let Some(ref tb) = item.text_box {
-            // A turned box's frame is centred in the box it takes in the line.
-            let (box_x, box_y, width_px, height_px) = tb.painted_frame(x, line.baseline_y - line.line_height);
+        let frame = item.drawn_at(x, line.baseline_y).map(|(frame, _)| frame);
+        if let (Some(tb), Some((box_x, box_y, width_px, height_px))) = (&item.text_box, frame) {
             let ptb = PositionedTextBox {
                 lines: tb.lines.clone(),
                 rows: tb.rows.clone(),
@@ -712,16 +711,8 @@ pub(crate) fn render_line(
             x += item.width;
             continue;
         }
-        if let Some(img) = &item.image {
-            // §20.4.2.8 text-distance padding: the item box is widened by
-            // distL+distR and the line raised by distT+distB. Draw the bitmap
-            // inset distL from the box's left edge, at its intrinsic width
-            // (box width minus the L/R padding), and lift it distB above the
-            // baseline so distB of clear space sits below it (distT clears the
-            // line above via the grown ascent); a turned picture's frame is
-            // centred in that box and turned there (`painted_box`).
-            let (img_x, top, img_w, img_h) = img.painted_box(x, item.width, line.baseline_y);
-            paint_picture(p, &img.rel_id, (img_x, top, img_w, img_h), img.style.as_deref(), charts)?;
+        if let (Some(img), Some(frame)) = (&item.image, frame) {
+            paint_picture(p, &img.rel_id, frame, img.style.as_deref(), charts)?;
         } else {
             // A word shaped right to left keeps its trailing spaces on its
             // left, its visual end, which is where its width counts them. The

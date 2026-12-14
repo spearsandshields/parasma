@@ -33,18 +33,89 @@ pub(crate) enum WrapMode {
     None,
     /// §20.4.2.17 wrapSquare — text avoids the object's bounding rectangle.
     Square,
-    /// §20.4.2.16/§20.4.2.19 wrapTight/wrapThrough — text follows a polygon
+    /// §20.4.2.19 wrapTight, §20.4.2.18 wrapThrough — text follows a polygon
     /// outline. `polygon` is the closed vertex ring in *page px* (already
     /// mapped from the 21600-relative coords against the object box). When
     /// absent (malformed doc), callers fall back to Square.
     Polygon { polygon: Option<Vec<(f64, f64)>> },
-    /// §20.4.2.18 wrapTopAndBottom — text stops above and resumes below.
+    /// §20.4.2.20 wrapTopAndBottom — text stops above and resumes below.
     TopAndBottom,
 }
 
 /// §20.4.3.7 ST_WrapText — side(s) of a float text may flow on.
 #[derive(Clone, Copy)]
 pub(crate) enum WrapTextSide { BothSides, Left, Right, Largest }
+
+/// The room a drawing takes beyond its frame, px on each side: a line holds
+/// its frame grown by it, and wrapped text keeps out of the same box. One
+/// value for pictures, charts, diagrams, shapes and groups, inline and
+/// anchored, read once with the drawing. What marks a drawing (a click, a
+/// selection, a link) is on its frame, not on its room.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Room {
+    pub(crate) left: f64,
+    pub(crate) top: f64,
+    pub(crate) right: f64,
+    pub(crate) bottom: f64,
+}
+
+impl Room {
+    /// The room of `drawing`, whose frame is `size` px big (`wp:extent`,
+    /// §20.4.2.7) and turns by `turn`.
+    ///
+    /// MEASURED IN WORD, for pictures, shapes and groups, in a line and
+    /// anchored:
+    /// - Its own `wp:effectExtent` (§20.4.2.6) on every side, not the one of
+    ///   its wrap element (§20.4.2.20). A negative one takes room away.
+    /// - From compatibility mode 14 on, what standing its frame on end adds:
+    ///   a turn counts as its nearest quarter turn, and what the drawing
+    ///   covers beyond that is not computed, because the file's
+    ///   `effectExtent` holds it.
+    /// - In mode 12, and in a document that names no mode, nothing for the
+    ///   turn: the frame counts as if it did not turn. Word 2007 wrote all of
+    ///   a turn's growth into `effectExtent`.
+    ///
+    /// Declared, not measured:
+    /// - Mode 13 counts as mode 12.
+    /// - A negative `effectExtent` was measured at the bottom of an inline
+    ///   shape only. It is read alike on every side, and anchored. The box
+    ///   [`around`](Self::around) the frame never gets smaller than nothing.
+    /// - Charts and diagrams follow the same rule.
+    ///
+    /// The distances an inline drawing keeps from the text (`wp:inline`
+    /// `distL`, `distT`, `distR`, `distB`, §20.4.2.8) are part of its room.
+    /// An anchored one's are its wrapping's ([`WrapInfo`]).
+    pub(crate) fn of(drawing: &ooxml_wml::types::CTDrawing, (w, h): (f64, f64), turn: Transform) -> Self {
+        let Some(holder) = holder(drawing) else { return Room::default() };
+        let sides = |e: Option<&ooxml_xml::RawXmlElement>, names: [&str; 4]| {
+            names.map(|name| e.and_then(|e| vml_attr(e, name)).and_then(|v| v.trim().parse().ok()).map_or(0.0, emu_to_px))
+        };
+        let effect = sides(child(holder, "effectExtent"), ["l", "t", "r", "b"]);
+        let inline = (xml_local_name(&holder.name) == "inline").then_some(holder);
+        let dist = sides(inline, ["distL", "distT", "distR", "distB"]);
+        let wider = if turn.on_end() && crate::COMPAT_MODE.with(|c| c.get()) >= 14 { (h - w) / 2.0 } else { 0.0 };
+        Room {
+            left: effect[0] + dist[0] + wider,
+            top: effect[1] + dist[1] - wider,
+            right: effect[2] + dist[2] + wider,
+            bottom: effect[3] + dist[3] - wider,
+        }
+    }
+
+    /// `frame` grown by the room: the box the drawing takes.
+    pub(crate) fn around(&self, (x, y, w, h): Xywh) -> Xywh {
+        (x - self.left, y - self.top, (self.left + w + self.right).max(0.0), (self.top + h + self.bottom).max(0.0))
+    }
+}
+
+/// The element that places a drawing: its `wp:inline` (§20.4.2.8) or its
+/// `wp:anchor` (§20.4.2.3).
+fn holder(drawing: &ooxml_wml::types::CTDrawing) -> Option<&ooxml_xml::RawXmlElement> {
+    drawing.extra_children.iter().find_map(|c| match &c.node {
+        ooxml_xml::RawXmlNode::Element(e) if matches!(xml_local_name(&e.name), "inline" | "anchor") => Some(e),
+        _ => None,
+    })
+}
 
 /// Resolved wrap data for one floating object. Distances are in px; the
 /// polygon (if any) is already mapped to absolute object-box-relative px
@@ -54,6 +125,10 @@ pub(crate) enum WrapTextSide { BothSides, Left, Right, Largest }
 pub(crate) struct WrapInfo {
     pub(crate) mode: WrapMode,
     pub(crate) wrap_text: WrapTextSide,
+    /// What the object keeps text out of beyond its frame, before its
+    /// distances. None when it wraps by a polygon, which is the outline the
+    /// file gives: `effectExtent` is for the other wrap types (§20.4.2.6).
+    pub(crate) room: Room,
     pub(crate) dist_t: f64,
     pub(crate) dist_b: f64,
     pub(crate) dist_l: f64,
@@ -66,6 +141,7 @@ impl WrapInfo {
         WrapInfo {
             mode: WrapMode::None,
             wrap_text: WrapTextSide::BothSides,
+            room: Room::default(),
             dist_t: 0.0, dist_b: 0.0, dist_l: 0.0, dist_r: 0.0,
         }
     }
@@ -75,7 +151,13 @@ pub(crate) fn is_layout_control(c: char) -> bool {
     matches!(c, '\n' | '\r' | crate::wml::linebreak::PAGE_BREAK_CHAR | crate::wml::linebreak::COLUMN_BREAK_CHAR)
 }
 
-pub(crate) fn parse_anchor_position(drawing: &ooxml_wml::types::CTDrawing, obj_w_px: f64, obj_h_px: f64)
+/// Where an anchored drawing is placed and how it wraps text: its frame is
+/// `size` px big and turns by `turn`.
+///
+/// Declared, not measured in Word: its position (`wp:positionH` and
+/// `wp:positionV`, an offset or a `wp:align`, §20.4.2.10, §20.4.2.11) places
+/// its frame, not its room.
+pub(crate) fn parse_anchor_position(drawing: &ooxml_wml::types::CTDrawing, size: (f64, f64), turn: Transform)
     -> (AnchorPos, AnchorPos, AnchorHRelFrom, AnchorVRelFrom, bool, WrapInfo)
 {
     let mut h_pos = AnchorPos::Offset(0.0);
@@ -145,7 +227,7 @@ pub(crate) fn parse_anchor_position(drawing: &ooxml_wml::types::CTDrawing, obj_w
                     wrap = WrapInfo { mode: WrapMode::None, ..WrapInfo::none() };
                 }
                 "wrapSquare" | "wrapTight" | "wrapThrough" | "wrapTopAndBottom" => {
-                    wrap = parse_wrap_child(ie, obj_w_px, obj_h_px, anchor_dists);
+                    wrap = parse_wrap_child(ie, size, turn, Room::of(drawing, size, turn), anchor_dists);
                 }
                 _ => {}
             }
@@ -248,48 +330,22 @@ pub(crate) fn pict_is_hidden(pict: &ooxml_wml::types::CTPicture) -> bool {
     })
 }
 
-/// Read the text-distance padding `(distL, distT, distR, distB)` in CSS px
-/// from a drawing's first `<wp:inline>` (or `<wp:anchor>`) element — the
-/// `distL`/`distT`/`distR`/`distB` attributes (ECMA-376 §20.4.2.8 / §20.4.2.3,
-/// type ST_WrapDistance §20.4.3.6). These specify the minimum gap Word keeps
-/// between the drawing's edges and the surrounding text/lines. Missing
-/// attributes default to 0 (the ST_WrapDistance default). Mirrors the raw-XML
-/// `extra_children` walk used by the rest of this module rather than adding a
-/// parser-fork accessor (a single new walker stays in-crate until the pattern
-/// repeats).
-pub(crate) fn inline_dist_px(drawing: &ooxml_wml::types::CTDrawing) -> (f64, f64, f64, f64) {
-    for child in &drawing.extra_children {
-        let ooxml_xml::RawXmlNode::Element(ref elem) = child.node else { continue };
-        let local = xml_local_name(&elem.name);
-        if local != "inline" && local != "anchor" { continue; }
-        let read = |key: &str| -> f64 {
-            elem.attributes
-                .iter()
-                .find(|(a, _)| xml_local_name(a) == key)
-                .and_then(|(_, v)| v.parse::<i64>().ok())
-                .map(emu_to_px)
-                .unwrap_or(0.0)
-        };
-        return (read("distL"), read("distT"), read("distR"), read("distB"));
-    }
-    (0.0, 0.0, 0.0, 0.0)
-}
-
 /// Parse a wrapSquare/wrapTight/wrapThrough/wrapTopAndBottom element into
-/// `WrapInfo`. `obj_w_px`/`obj_h_px` are the object's box dimensions, needed
-/// to map the 21600-relative wrapPolygon coords (§20.4.2.10) into px offsets
-/// from the object's upper-left corner. `anchor_dists` (left, top, right,
+/// `WrapInfo`. `size` is the object's frame, needed to map the 21600-relative
+/// wrapPolygon coords (§20.4.2.16) into px offsets from the object's
+/// upper-left corner, and `room` its room. `anchor_dists` (left, top, right,
 /// bottom px) are the anchor's distances, used for each side the wrap element
 /// does not set.
 ///
-/// Declared: `wp:effectExtent` (§20.4.2.6, room for shadows and glows) is not
-/// added to the wrap area. The growth of a turned picture, which Word also
-/// writes there, is computed from its rotation instead
-/// (`AnchoredImageInfo::wrap_box`).
+/// Deviation, declared: an object that turns by `turn` with tight or through
+/// wrapping (§20.4.2.19, §20.4.2.18) wraps the box of its room, as with square
+/// wrapping; its polygon is not turned with it, as whether Word turns it is
+/// not measured.
 fn parse_wrap_child(
     elem: &ooxml_xml::RawXmlElement,
-    obj_w_px: f64,
-    obj_h_px: f64,
+    size: (f64, f64),
+    turn: Transform,
+    room: Room,
     anchor_dists: (f64, f64, f64, f64),
 ) -> WrapInfo {
     let local = xml_local_name(&elem.name);
@@ -317,18 +373,19 @@ fn parse_wrap_child(
 
     let mode = match local {
         "wrapTopAndBottom" => WrapMode::TopAndBottom,
-        "wrapTight" | "wrapThrough" => {
-            let polygon = parse_wrap_polygon(elem, obj_w_px, obj_h_px);
+        "wrapTight" | "wrapThrough" if !turn.rotates() => {
+            let polygon = parse_wrap_polygon(elem, size.0, size.1);
             WrapMode::Polygon { polygon }
         }
         // wrapSquare (and any unexpected value) → rectangle exclusion.
         _ => WrapMode::Square,
     };
+    let room = if matches!(mode, WrapMode::Polygon { polygon: Some(_) }) { Room::default() } else { room };
 
-    WrapInfo { mode, wrap_text, dist_t, dist_b, dist_l, dist_r }
+    WrapInfo { mode, wrap_text, room, dist_t, dist_b, dist_l, dist_r }
 }
 
-/// §20.4.2.10 CT_WrapPath — parse `<wp:wrapPolygon>` into a closed vertex ring
+/// §20.4.2.16 CT_WrapPath — parse `<wp:wrapPolygon>` into a closed vertex ring
 /// in px, relative to the object's upper-left corner. Polygon coords are in a
 /// 21600-based fraction of the object box (matching VML), so each coordinate
 /// maps as `px = (coord / 21600) * object_dimension`. Returns None when the
@@ -884,11 +941,7 @@ fn child<'a>(parent: &'a ooxml_xml::RawXmlElement, name: &str) -> Option<&'a oox
 ///
 /// Deviation, declared: pictures in a canvas take no style.
 pub(crate) fn picture_style(drawing: &ooxml_wml::types::CTDrawing, theme: &ThemeFonts) -> Option<Box<PictureStyle>> {
-    let frame = drawing.extra_children.iter().find_map(|c| match &c.node {
-        ooxml_xml::RawXmlNode::Element(e) if matches!(xml_local_name(&e.name), "inline" | "anchor") => Some(e),
-        _ => None,
-    })?;
-    let pic = ["graphic", "graphicData", "pic"].iter().try_fold(frame, |e, name| child(e, name))?;
+    let pic = ["graphic", "graphicData", "pic"].iter().try_fold(holder(drawing)?, |e, name| child(e, name))?;
     pic_style(pic, None, theme)
 }
 
@@ -1056,6 +1109,12 @@ mod dist_tests {
         d
     }
 
+    /// The left, top, right and bottom room of `d`, which does not turn.
+    fn upright_room(d: &ooxml_wml::types::CTDrawing) -> [f64; 4] {
+        let Room { left, top, right, bottom } = Room::of(d, (100.0, 100.0), Transform::default());
+        [left, top, right, bottom]
+    }
+
     /// §20.4.2.3: an anchor's distances apply to each side its wrap element
     /// does not set; a side the wrap element sets keeps its own.
     #[test]
@@ -1069,7 +1128,7 @@ mod dist_tests {
             children: Vec::new(),
             self_closing: true,
         }));
-        let (_, _, _, _, _, wrap) = parse_anchor_position(&d, 100.0, 100.0);
+        let (_, _, _, _, _, wrap) = parse_anchor_position(&d, (100.0, 100.0), Transform::default());
         assert_eq!((wrap.dist_l, wrap.dist_r), (12.0, 24.0), "left from the anchor, right from the wrap element");
     }
 
@@ -1085,26 +1144,27 @@ mod dist_tests {
                 ("distB", "228600"),
             ],
         );
-        assert_eq!(inline_dist_px(&d), (48.0, 24.0, 48.0, 24.0));
+        assert_eq!(upright_room(&d), [48.0, 24.0, 48.0, 24.0]);
     }
 
     #[test]
     fn missing_dist_attrs_default_to_zero() {
         // §20.4.2.8 / ST_WrapDistance §20.4.3.6 default is 0.
         let d = drawing_with("wp:inline", &[("distL", "95250")]);
-        assert_eq!(inline_dist_px(&d), (10.0, 0.0, 0.0, 0.0));
+        assert_eq!(upright_room(&d), [10.0, 0.0, 0.0, 0.0]);
     }
 
+    /// §20.4.2.3: an anchor's distances are its wrapping's, not its room's.
     #[test]
-    fn also_reads_from_anchor_element() {
+    fn an_anchors_dist_attrs_are_no_part_of_its_room() {
         let d = drawing_with("wp:anchor", &[("distT", "95250"), ("distB", "190500")]);
-        assert_eq!(inline_dist_px(&d), (0.0, 10.0, 0.0, 20.0));
+        assert_eq!(upright_room(&d), [0.0; 4]);
     }
 
     #[test]
     fn no_inline_or_anchor_yields_all_zero() {
         let d = ooxml_wml::types::CTDrawing::default();
-        assert_eq!(inline_dist_px(&d), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!(upright_room(&d), [0.0; 4]);
     }
 }
 

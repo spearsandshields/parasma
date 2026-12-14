@@ -781,14 +781,8 @@ pub(crate) struct WmlRenderer {
     /// drawn beneath end-of-line trailing spaces too. Default (absent) = off,
     /// i.e. trailing spaces are not underlined.
     ul_trail_space: bool,
-    /// `compatibilityMode` < 15 or absent (Word 2007/2010 legacy layout).
-    /// Word's legacy line-fitter reserves part of a word's trailing space when
-    /// deciding fit (the `wrapTrailSpaces` / "Word-compatible trailing blanks"
-    /// behavior), which the modern (mode-15) engine and standard hanging-space
-    /// layout do not; and it lays a table out in the text width plus the
-    /// table's side cell margins. Gates the half-space reserve in `pack_lines`
-    /// and the table grid's available width.
-    legacy_layout: bool,
+    /// The document's `compatibilityMode` ([`COMPAT_MODE`]).
+    compat_mode: u32,
     /// The `growAutofit` compatibility setting (Part 4 §14.8.3.22) of a
     /// document in legacy layout: an autofit table whose words do not fit its
     /// room grows to hold them.
@@ -1462,11 +1456,9 @@ fn apply_pending_floats(pending: &mut Vec<DeferredFloat>, scope: &mut FloatScope
     let mut keep = Vec::new();
     for df in std::mem::take(pending) {
         if df.target <= section_page_idx {
-            // The box the picture covers, turned or not, starts at the top.
-            let turn = df.draw.transform();
-            let y = ct - turn.bounds((df.draw.x, 0.0, df.draw.width_px, df.draw.height_px)).1;
-            let draw = AnchoredImageLayout { y, ..df.draw };
-            let (bx, by, bw, bh) = turn.bounds(draw.frame());
+            // The picture's room starts at the top.
+            let draw = AnchoredImageLayout { y: ct + df.wrap.room.top, ..df.draw };
+            let (bx, by, bw, bh) = df.wrap.room.around(draw.frame());
             if let Some(af) = build_active_float(&df.wrap, bx, by, bw, bh, col_ml, geo.width_px - col_mr) {
                 scope.column_floats.push(af);
                 // Carry the deferral-time id (Copy),
@@ -2327,14 +2319,13 @@ impl Viewer {
         // §17.15.3.8 ulTrailSpace: underline end-of-line trailing spaces too
         // (default off when the element is absent).
         let ul_trail_space = setting("ulTrailSpace");
-        // `compatibilityMode` < 15 → Word's legacy layout (`legacy_layout`).
         // Parse the value of the `compatibilityMode` compatSetting; absent →
-        // treat as legacy: Word opens a compatibilityMode-less docx in
+        // 12, Word 2007's: Word opens a compatibilityMode-less docx in
         // Compatibility Mode (e.g. files from third-party generators), so the
         // legacy layout is the Word-matching default.
         // NB: `compatibilityMode` is a Word/MS-DOCX convention, not ECMA-376
         // Part 1 normative text — the absent-default is implementation-defined.
-        let legacy_layout = doc.package_mut().read_part("word/settings.xml").ok()
+        let compat_mode = doc.package_mut().read_part("word/settings.xml").ok()
             .and_then(|xml| {
                 let s = std::str::from_utf8(&xml).ok()?;
                 let after = &s[s.find("compatibilityMode")?..];
@@ -2342,9 +2333,9 @@ impl Viewer {
                 let ve = after[vi..].find('"')?;
                 after[vi..vi + ve].trim().parse::<u32>().ok()
             })
-            .is_none_or(|mode| mode < 15);
+            .unwrap_or(12);
         // Word reads it in legacy layout only (measured).
-        let grow_autofit = legacy_layout && setting("growAutofit");
+        let grow_autofit = compat_mode < 15 && setting("growAutofit");
         let no_html_spacing = setting("doNotUseHTMLParagraphAutoSpacing");
         let suppress_top_spacing = setting("suppressTopSpacing");
         let no_column_balance = setting("noColumnBalance");
@@ -2621,7 +2612,7 @@ impl Viewer {
             default_tab_stop_px,
             grid_enabled,
             ul_trail_space,
-            legacy_layout,
+            compat_mode,
             grow_autofit,
             no_html_spacing,
             suppress_top_spacing,
@@ -3111,7 +3102,7 @@ impl Viewer {
         FIELD_DATES.with(|d| d.set(*self.doc_dates.borrow()));
         wml::notes::publish(&w.note_marks);
         w.comment_ranges.publish();
-        LEGACY_LAYOUT.with(|c| c.set(w.legacy_layout));
+        COMPAT_MODE.with(|c| c.set(w.compat_mode));
         GROW_AUTOFIT.with(|c| c.set(w.grow_autofit));
         NO_HTML_SPACING.with(|c| c.set(w.no_html_spacing));
         // Reset the cross-paragraph open-comment-range carrier so this layout
@@ -4835,8 +4826,7 @@ impl Viewer {
                                     &w.numbering_levels,
                                 )?;
                                 let ptb = tb.placed(content, tx, ty);
-                                // First discovery — tier-select + FREEZE. A
-                                // turned box wraps the upright box it covers.
+                                // First discovery — tier-select + FREEZE.
                                 let (bx, by, bw, bh) = tb.wrap_box(tx, ty);
                                 if let Some(af) = build_active_float(
                                     &tb.wrap, bx, by, bw, bh, dom_left, dom_right,
@@ -6885,11 +6875,19 @@ impl Viewer {
         // A line's band is [baseline - line_height, baseline + 0.3·line_height]
         // (descenders/underline sit below the baseline) × [content_left,
         // content_right]; a table row spans [y_top, y_top + height] across its
-        // cells; an anchored image or text box is the upright box its frame
+        // cells; a line or a cell's line is kept, too, for a drawing set in it
+        // that draws out of the room it takes there, as a turned one can; an
+        // anchored image or text box is the upright box its frame
         // covers once turned (a text box's text turns on its own, so either),
         // a text box's grown by the ink its shape draws past its frame (half
         // its pen, its line ends, its shadow: `ShapePaint::ink_margin`), so a
         // line whose frame has no height is kept wherever its stroke shows.
+        let keep_drawings = |l: &PagedLine| {
+            l.drawings().any(|(_, frame, turn)| {
+                let (x, y, w, h) = turn.bounds(frame);
+                cull::keep(clip, x, y, x + w, y + h)
+            })
+        };
         let keep_line = |l: &PagedLine| {
             cull::keep(
                 clip,
@@ -6897,7 +6895,7 @@ impl Viewer {
                 l.baseline_y - l.line_height,
                 l.content_right,
                 l.baseline_y + l.line_height * 0.3,
-            )
+            ) || keep_drawings(l)
         };
         let keep_row = |row: &PagedTableRow| {
             let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -6906,6 +6904,7 @@ impl Viewer {
                 x1 = x1.max(c.x + c.width_px);
             }
             cull::keep(clip, x0, row.y_top, x1, row.drawn_bottom())
+                || row.cells.iter().flat_map(|c| &c.lines).any(keep_drawings)
         };
         let keep_ai = |ai: &AnchoredImageLayout| {
             let (x, y, w, h) = ai.transform().bounds(ai.frame());
@@ -7721,8 +7720,9 @@ impl Viewer {
         // INLINE text boxes (`w:txbxContent`, §20.4.2.38, set in a run, §17.3.3): their
         // story rides on the line's item, not in the page's text boxes, so its
         // text is otherwise unfindable. Its lines and table rows are BOX-RELATIVE
-        // (the painter offsets each by the item's x + the line top), so search
-        // them and translate the rects into the coordinates the lines are in.
+        // (the painter offsets each by the box's frame, `Item::drawn_at`), so
+        // search them and translate the rects into the coordinates the lines
+        // are in.
         // A box inside a box is searched the same way, at any depth the layout
         // filled (`wml::render::TEXT_BOX_DEPTH_LIMIT` bounds it), so the walk
         // agrees with what is drawn and with `PageLayout::link_rects`.
@@ -7736,19 +7736,12 @@ impl Viewer {
                 v.search_paragraph(&lines[p..q], needle, opts, out);
                 p = q;
             }
-            for line in lines {
-                let top = line.baseline_y - line.line_height;
-                for seg in &line.segments {
-                    let mut x = seg.x_start;
-                    for item in &seg.items {
-                        if let Some(tb) = &item.text_box {
-                            let before = out.len();
-                            search_box_in(v, &tb.lines, &tb.rows, &tb.floats, needle, opts, out);
-                            for m in out[before..].iter_mut() {
-                                place_in_box(m, tb.painted_frame(x, top), tb.frame.text_transform);
-                            }
-                        }
-                        x += item.width;
+            for (item, frame, _) in lines.iter().flat_map(|l| l.drawings()) {
+                if let Some(tb) = &item.text_box {
+                    let before = out.len();
+                    search_box_in(v, &tb.lines, &tb.rows, &tb.floats, needle, opts, out);
+                    for m in out[before..].iter_mut() {
+                        place_in_box(m, frame, tb.frame.text_transform);
                     }
                 }
             }
@@ -9058,20 +9051,30 @@ thread_local! {
     pub(crate) static HYPERLINK_RELS: std::cell::RefCell<HashMap<String, String>> =
         std::cell::RefCell::new(HashMap::new());
 
-    /// Whether the document uses Word's legacy layout (compatibilityMode < 15
-    /// or absent; see `WmlRenderer::legacy_layout`). Published at `run_layout`
-    /// start and read in `pack_lines`, the table grid and `Space::at_page_top`;
-    /// same rationale as FIELD_DATES (avoids threading through
-    /// `layout_paragraph`'s and `layout_table`'s call sites).
-    pub(crate) static LEGACY_LAYOUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The document's `compatibilityMode`: 12, Word 2007's, when it names
+    /// none. Published at `run_layout` start and read through
+    /// [`legacy_layout`] and by `wml::drawing::Room`; same rationale as
+    /// FIELD_DATES (avoids threading through `layout_paragraph`'s and
+    /// `layout_table`'s call sites).
+    pub(crate) static COMPAT_MODE: std::cell::Cell<u32> = const { std::cell::Cell::new(15) };
 
-    /// `WmlRenderer::grow_autofit`, published with LEGACY_LAYOUT and read in
+    /// `WmlRenderer::grow_autofit`, published with COMPAT_MODE and read in
     /// the table grid.
     pub(crate) static GROW_AUTOFIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 
-    /// `WmlRenderer::no_html_spacing`, published with LEGACY_LAYOUT and read
+    /// `WmlRenderer::no_html_spacing`, published with COMPAT_MODE and read
     /// where a paragraph's spaces are resolved and where two of them meet.
     pub(crate) static NO_HTML_SPACING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the document is laid out as Word 2007 and 2010 lay one out
+/// (compatibilityMode < 15). That line-fitter reserves part of a word's
+/// trailing space when deciding fit (the `wrapTrailSpaces` / "Word-compatible
+/// trailing blanks" behavior), which mode 15 and standard hanging-space layout
+/// do not; and a table is laid out in the text width plus the table's side
+/// cell margins.
+pub(crate) fn legacy_layout() -> bool {
+    COMPAT_MODE.with(|c| c.get()) < 15
 }
 
 /// External leading (hhea lineGap) folded into a line's descent so the single

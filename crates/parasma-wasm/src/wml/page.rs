@@ -442,32 +442,31 @@ fn link_rects_in_box(lines: &[PagedLine], rows: &[PagedTableRow], floats: &Story
 }
 
 /// The link rectangles of `lines` and of the lines of `rows`' cells, each
-/// run of neighbouring items with one target merged into one rectangle a
-/// line tall, and those of the text boxes set in the lines, where the box
-/// draws them.
+/// run of neighbouring items with one target merged into the one rectangle
+/// that holds them, and those of the text boxes set in the lines, where the
+/// box draws them. Text is as tall as its line; a picture or shape is the
+/// upright box it covers where it draws, without the room round it.
 fn link_rects_in(lines: &[PagedLine], rows: &[PagedTableRow], out: &mut Vec<LinkRect>) {
     let cell_lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
     for line in lines.iter().chain(cell_lines) {
-        let (y, h) = (line.top(), line.line_height);
         for seg in &line.segments {
             let mut x = seg.x_start;
             let mut run: Option<LinkRect> = None;
             for item in &seg.items {
+                let drawn = item.drawn_at(x, line.baseline_y);
+                let (ix, iy, w, h) = drawn.map_or((x, line.top(), item.width, line.line_height), |(frame, turn)| turn.bounds(frame));
                 match (&item.link, run.as_mut()) {
-                    (Some(t), Some(r)) if r.target == *t => r.w += item.width,
+                    (Some(t), Some(r)) if r.target == *t => {
+                        let (right, bottom) = ((r.x + r.w).max(ix + w), (r.y + r.h).max(iy + h));
+                        (r.x, r.y) = (r.x.min(ix), r.y.min(iy));
+                        (r.w, r.h) = (right - r.x, bottom - r.y);
+                    }
                     (link, _) => {
                         out.extend(run.take());
-                        run = link.as_ref().map(|t| LinkRect {
-                            x,
-                            y,
-                            w: item.width,
-                            h,
-                            target: t.clone(),
-                        });
+                        run = link.as_ref().map(|t| LinkRect { x: ix, y: iy, w, h, target: t.clone() });
                     }
                 }
-                if let Some(tb) = &item.text_box {
-                    let frame = tb.painted_frame(x, line.baseline_y - line.line_height);
+                if let (Some(tb), Some((frame, _))) = (&item.text_box, drawn) {
                     link_rects_in_box(&tb.lines, &tb.rows, &tb.floats, frame, tb.frame.text_transform, out);
                 }
                 x += item.width;
@@ -530,6 +529,19 @@ impl PagedLine {
     /// many construction sites pass `items`/`x_start` as before.
     pub(crate) fn single(items: Vec<Item>, x_start: f64) -> Vec<LineSegment> {
         vec![LineSegment { x_start, items }]
+    }
+
+    /// The drawings set in the line, each with where it draws
+    /// ([`Item::drawn_at`]).
+    pub(crate) fn drawings(&self) -> impl Iterator<Item = (&Item, Xywh, Transform)> {
+        self.segments.iter().flat_map(|seg| {
+            seg.items.iter().scan(seg.x_start, |x, item| {
+                let at = *x;
+                *x += item.width;
+                Some((item, at))
+            })
+        })
+        .filter_map(|(item, x)| item.drawn_at(x, self.baseline_y).map(|(frame, turn)| (item, frame, turn)))
     }
 
     /// Where the line starts, and with it what marks the line: a selection, a

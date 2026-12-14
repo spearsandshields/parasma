@@ -125,10 +125,7 @@ impl PageImage {
                 (emu_to_px(cx), emu_to_px(cy))
             }
         };
-        // The angle in whole 60000ths of a degree, so the range edges compare
-        // exactly.
-        let rot = Transform::of_style(d.style.as_deref()).angle();
-        let on_end = (2_700_000..8_100_000).contains(&rot) || (13_500_000..18_900_000).contains(&rot);
+        let on_end = Transform::of_style(d.style.as_deref()).on_end();
         let (x, y, w, h) = if on_end { (x0 + (w - h) / 2.0, y0 + (h - w) / 2.0, h, w) } else { (x0, y0, w, h) };
         Some(PageImage { x, y, w, h, key: d.image_key.clone(), style: d.style.clone() })
     }

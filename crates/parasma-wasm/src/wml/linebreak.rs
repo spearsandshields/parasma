@@ -31,9 +31,9 @@ use crate::engine::paint::{RunStyle, Underline, VertAlign};
 use crate::engine::units::{emu_to_px, pt_to_px};
 use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{
-    extract_drawing_shape, extract_pict_text_box, inline_dist_px, BoxContent,
+    extract_drawing_shape, extract_pict_text_box, BoxContent, ExtractedTextBox, Room,
     drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor_position, pict_is_hidden, picture_style, TextBoxFrame,
-    WrapInfo, WrapMode,
+    WrapInfo,
 };
 use crate::wml::float::{AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::content_walk::{self, Revision, Visit};
@@ -43,7 +43,7 @@ use crate::wml::symbol_font::SymbolFont;
 use crate::{
     collect_char_style_rprs, collect_paragraph_style_rprs, field, PagedLine,
     ResolvedTabStops, TabAlignment, TabLeader, FIELD_DATES,
-    HYPERLINK_RELS, LEGACY_LAYOUT,
+    HYPERLINK_RELS,
 };
 
 #[derive(Clone)]
@@ -75,11 +75,9 @@ pub(crate) struct AnchoredTextBoxInfo {
 
 impl AnchoredTextBoxInfo {
     /// The box this text box keeps text out of with its frame's top-left at
-    /// `(x, y)`, before its wrap distances: its frame, or the upright box its
-    /// frame covers once it turns, as for a picture
-    /// ([`AnchoredImageInfo::wrap_box`]).
+    /// `(x, y)`, before its wrap distances: its room's.
     pub(crate) fn wrap_box(&self, x: f64, y: f64) -> Xywh {
-        self.frame.transform.bounds((x, y, self.width_px, self.height_px))
+        self.wrap.room.around((x, y, self.width_px, self.height_px))
     }
 
     /// This box drawn with its frame's top-left at `(x, y)`, holding its
@@ -99,19 +97,6 @@ impl AnchoredTextBoxInfo {
     }
 }
 
-/// `wrap`, for a float that turns by `turn`.
-///
-/// Deviation, declared: a turned float with tight or through wrapping
-/// (§20.4.2.19, §20.4.2.18) wraps the upright box it covers, as with square
-/// wrapping; its wrap polygon is not turned with it, as whether Word turns it
-/// is not measured.
-fn turned_wrap(mut wrap: WrapInfo, turn: Transform) -> WrapInfo {
-    if turn.rotates() && matches!(wrap.mode, WrapMode::Polygon { .. }) {
-        wrap.mode = WrapMode::Square;
-    }
-    wrap
-}
-
 pub(crate) struct AnchoredImageInfo {
     pub(crate) rel_id: String,
     pub(crate) width_px: f64,
@@ -127,17 +112,9 @@ pub(crate) struct AnchoredImageInfo {
 
 impl AnchoredImageInfo {
     /// The box this picture keeps text out of with its frame's top-left at
-    /// `(x, y)`, before its wrap distances: its frame, or the upright box its
-    /// frame covers once it turns (`a:xfrm@rot`, §20.1.7.6).
-    ///
-    /// Word writes the same growth into `wp:effectExtent` (§20.4.2.6), which
-    /// is not read: the box is computed from the frame and the rotation.
-    ///
-    /// Deviation, declared: a turned picture aligned on its reference
-    /// (`wp:align`, §20.4.2.1, §20.4.2.2) is aligned by its frame, not by this
-    /// box; not measured in Word.
+    /// `(x, y)`, before its wrap distances: its room's.
     pub(crate) fn wrap_box(&self, x: f64, y: f64) -> Xywh {
-        Transform::of_style(self.style.as_deref()).bounds((x, y, self.width_px, self.height_px))
+        self.wrap.room.around((x, y, self.width_px, self.height_px))
     }
 
     /// This picture drawn with its frame's top-left at `(x, y)`, anchored in
@@ -786,145 +763,36 @@ pub(crate) fn collect_items(
         }
 
         for drawing in drawings.iter().filter(|d| !drawing_is_hidden(d)) {
-            // A SmartArt diagram (§21.4) is not drawn yet; without this it took
-            // no space at all and the text after it moved up by its height.
-            // It is laid out at its extent and painted as the missing-picture
-            // placeholder: inline in the line, or anchored with its wrap.
-            // Declared: the diagram itself is not drawn.
+            let anchored = crate::wml::drawing::is_anchored(drawing);
+            let extent = |missing| drawing.extent_emu().map_or(missing, |(cx, cy)| (emu_to_px(cx), emu_to_px(cy)));
+            // What it draws as itself: its pictures, its chart under its
+            // namespaced key, or a SmartArt diagram (§21.4) under a key that
+            // names no picture. Declared: a diagram is not drawn; it takes its
+            // room and paints as the missing-picture placeholder.
+            let mut pictures = Vec::new();
             if crate::wml::drawing::is_diagram(drawing) {
-                let (dw, dh) = match drawing.extent_emu() {
-                    Some((cx, cy)) => (emu_to_px(cx), emu_to_px(cy)),
-                    None => (0.0, 0.0),
-                };
-                let key = crate::wml::drawing::UNDRAWN_DIAGRAM_KEY.to_owned();
-                if crate::wml::drawing::is_anchored(drawing) {
-                    let (h_pos, v_pos, h_rel, v_rel, behind, wrap) = parse_anchor_position(drawing, dw, dh);
+                pictures.push((crate::wml::drawing::UNDRAWN_DIAGRAM_KEY.to_owned(), extent((0.0, 0.0)), None));
+            }
+            for rel_id in own_picture_rel_ids(drawing, anchored) {
+                pictures.push((rel_id.to_owned(), extent((200.0, 150.0)), picture_style(drawing, theme_fonts)));
+            }
+            for rel_id in crate::wml::drawing::own_chart_rel_ids(drawing) {
+                pictures.push((format!("chart::{rel_id}"), extent((400.0, 300.0)), None));
+            }
+            for (rel_id, (width_px, height_px), picture) in pictures {
+                let turn = Transform::of_style(picture.as_deref());
+                if anchored {
+                    let (pos_h, pos_v, h_relative_from, v_relative_from, behind_text, wrap) =
+                        parse_anchor_position(drawing, (width_px, height_px), turn);
                     anchored_images.push(AnchoredImageInfo {
-                        rel_id: key,
-                        width_px: dw,
-                        height_px: dh,
-                        pos_h: h_pos,
-                        pos_v: v_pos,
-                        h_relative_from: h_rel,
-                        v_relative_from: v_rel,
-                        behind_text: behind,
-                        wrap,
-                        style: None,
+                        rel_id, width_px, height_px, pos_h, pos_v, h_relative_from, v_relative_from, behind_text, wrap,
+                        style: picture,
                     });
                 } else {
-                    let (dist_l_px, dist_t_px, dist_r_px, dist_b_px) = inline_dist_px(drawing);
-                    let box_width = dw + dist_l_px + dist_r_px;
+                    let room = Room::of(drawing, (width_px, height_px), turn);
                     items.push(Item {
-                        style: style.clone(),
-                        width: box_width,
-                        content_width: box_width,
-                        image: Some(ImageItem { rel_id: key, width_px: dw, height_px: dh, dist_l_px, dist_t_px, dist_r_px, dist_b_px, style: None }),
-                        ..Default::default()
-                    });
-                }
-                continue;
-            }
-            let inline_rel_ids = own_picture_rel_ids(drawing, false);
-            if !inline_rel_ids.is_empty() {
-                let (width_px, height_px) = match drawing.extent_emu() {
-                    Some((cx, cy)) => (emu_to_px(cx), emu_to_px(cy)),
-                    None => (200.0, 150.0),
-                };
-                // §20.4.2.8 distL/distT/distR/distB (EMU, ST_WrapDistance
-                // §20.4.3.6): the text-distance padding Word maintains around
-                // an inline image. distL+distR widen the item box so adjacent
-                // text keeps its horizontal gap; distT/distB grow the line's
-                // vertical extent (added below in `push`). Default 0. The box
-                // between them is the picture's extent, turned if it turns.
-                let (dist_l_px, dist_t_px, dist_r_px, dist_b_px) = inline_dist_px(drawing);
-                let picture = picture_style(drawing, theme_fonts);
-                for rel_id in inline_rel_ids {
-                    let image = ImageItem {
-                        rel_id: rel_id.to_string(),
-                        width_px,
-                        height_px,
-                        dist_l_px,
-                        dist_t_px,
-                        dist_r_px,
-                        dist_b_px,
-                        style: picture.clone(),
-                    };
-                    let box_width = image.extent().0 + dist_l_px + dist_r_px;
-                    items.push(Item {
-                        style: style.clone(),
-                        width: box_width,
-                        content_width: box_width,
-                        image: Some(image),
-                        // Not born of paragraph text — sentinel.
-                        ..Default::default()
-                    });
-                }
-            }
-
-            for chart_rel_id in crate::wml::drawing::own_chart_rel_ids(drawing) {
-                let fallback_key = format!("chart::{}", chart_rel_id);
-                let (cw, ch) = match drawing.extent_emu() {
-                    Some((cx, cy)) => (emu_to_px(cx), emu_to_px(cy)),
-                    None => (400.0, 300.0),
-                };
-                // A floating chart is positioned and wrapped like a floating
-                // picture (§20.4.2.3); it was laid out in the line.
-                if crate::wml::drawing::is_anchored(drawing) {
-                    let (h_pos, v_pos, h_rel, v_rel, behind, wrap) = parse_anchor_position(drawing, cw, ch);
-                    anchored_images.push(AnchoredImageInfo {
-                        rel_id: fallback_key,
-                        width_px: cw,
-                        height_px: ch,
-                        pos_h: h_pos,
-                        pos_v: v_pos,
-                        h_relative_from: h_rel,
-                        v_relative_from: v_rel,
-                        behind_text: behind,
-                        wrap,
-                        style: None,
-                    });
-                    continue;
-                }
-                items.push(Item {
-                    style: style.clone(),
-                    width: cw,
-                    content_width: cw,
-                    image: Some(ImageItem {
-                        rel_id: fallback_key,
-                        width_px: cw,
-                        height_px: ch,
-                        dist_l_px: 0.0,
-                        dist_t_px: 0.0,
-                        dist_r_px: 0.0,
-                        dist_b_px: 0.0,
-                        style: None,
-                    }),
-                    // Not born of paragraph text — sentinel.
-                    ..Default::default()
-                });
-            }
-
-            let anchor_rel_ids = own_picture_rel_ids(drawing, true);
-            if !anchor_rel_ids.is_empty() {
-                let (aw, ah) = match drawing.extent_emu() {
-                    Some((cx, cy)) => (emu_to_px(cx), emu_to_px(cy)),
-                    None => (200.0, 150.0),
-                };
-                let (h_pos, v_pos, h_rel, v_rel, behind, wrap) = parse_anchor_position(drawing, aw, ah);
-                let picture = picture_style(drawing, theme_fonts);
-                let wrap = turned_wrap(wrap, Transform::of_style(picture.as_deref()));
-                for rel_id in anchor_rel_ids {
-                    anchored_images.push(AnchoredImageInfo {
-                        rel_id: rel_id.to_string(),
-                        width_px: aw,
-                        height_px: ah,
-                        pos_h: h_pos.clone(),
-                        pos_v: v_pos.clone(),
-                        h_relative_from: h_rel,
-                        v_relative_from: v_rel,
-                        behind_text: behind,
-                        wrap: wrap.clone(),
-                        style: picture.clone(),
+                        image: Some(ImageItem { rel_id, width_px, height_px, room, style: picture }),
+                        ..Item::drawing(&style, (width_px, height_px), room)
                     });
                 }
             }
@@ -934,8 +802,7 @@ pub(crate) fn collect_items(
             if let Some(etb) = extract_drawing_shape(drawing, theme_fonts) {
                 let (tw, th) = etb.size;
                 if etb.is_anchored {
-                    let (h_pos, v_pos, h_rel, v_rel, behind, wrap) = parse_anchor_position(drawing, tw, th);
-                    let wrap = turned_wrap(wrap, etb.frame.transform);
+                    let (h_pos, v_pos, h_rel, v_rel, behind, wrap) = parse_anchor_position(drawing, etb.size, etb.frame.transform);
                     anchored_text_boxes.push(AnchoredTextBoxInfo {
                         raw: etb.content,
                         width_px: tw,
@@ -949,24 +816,8 @@ pub(crate) fn collect_items(
                         wrap,
                     });
                 } else {
-                    let content = TextBoxContent {
-                        raw: etb.content,
-                        lines: Vec::new(),
-                        rows: Vec::new(),
-                        floats: StoryFloats::default(),
-                        width_px: tw,
-                        height_px: th,
-                        frame: etb.frame,
-                    };
-                    let (width, _) = content.extent();
-                    items.push(Item {
-                        style: style.clone(),
-                        width,
-                        content_width: width,
-                        text_box: Some(content),
-                        // Not born of paragraph text — sentinel.
-                        ..Default::default()
-                    });
+                    let room = Room::of(drawing, etb.size, etb.frame.transform);
+                    items.push(Item::text_box(&style, etb, room));
                 }
             }
         }
@@ -979,23 +830,7 @@ pub(crate) fn collect_items(
                     continue;
                 }
                 if let Some(etb) = extract_pict_text_box(pict) {
-                    let (tw, th) = etb.size;
-                    items.push(Item {
-                        style: style.clone(),
-                        width: tw,
-                        content_width: tw,
-                        text_box: Some(TextBoxContent {
-                            raw: etb.content,
-                            lines: Vec::new(),
-                            rows: Vec::new(),
-                            floats: StoryFloats::default(),
-                            width_px: tw,
-                            height_px: th,
-                            frame: etb.frame,
-                        }),
-                        // Not born of paragraph text — sentinel.
-                        ..Default::default()
-                    });
+                    items.push(Item::text_box(&style, etb, Room::default()));
                 }
             }
         }
@@ -1528,7 +1363,7 @@ pub(crate) fn resolve_tab(
 ///
 /// Gated on the compat mode so non-legacy docs keep standard line breaking.
 pub(crate) fn trailing_blank_reserve() -> f64 {
-    if LEGACY_LAYOUT.with(|c| c.get()) { 0.5 } else { 0.0 }
+    if crate::legacy_layout() { 0.5 } else { 0.0 }
 }
 
 /// Does `item` still fit on a line (or float segment) that has already consumed
@@ -1710,7 +1545,7 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
 /// because no fixture paired `m:oMath` with a `wp:anchor`. One function now, so
 /// the compiler keeps the two readers in step.
 ///
-/// Arm order is significant: `math`/`text_box`/`image` items all carry empty
+/// Arm order is significant: a math atom and an inline drawing carry empty
 /// `text`, so each must be tested before the font fallback.
 pub(crate) fn accumulate_item_metrics(
     item: &Item,
@@ -1723,19 +1558,11 @@ pub(crate) fn accumulate_item_metrics(
         // grows the line box (ascent above + descent below the text baseline).
         *asc = asc.max(m.ascent);
         *desc = desc.max(m.descent);
-    } else if let Some(ref tb) = item.text_box {
-        // Its frame's height, or the box a turned frame covers.
-        let (_, height) = tb.extent();
+    } else if let Some((size, room, _)) = item.inline_drawing() {
+        // Its room, all of it above the baseline (`Item::drawn_at`).
+        let height = room.around((0.0, 0.0, size.0, size.1)).3;
         *asc = asc.max(height);
         *imgh = imgh.max(height);
-    } else if let Some(img) = &item.image {
-        // §20.4.2.8: distT/distB pad the image vertically — the line's extent
-        // must grow by distT+distB so the lines above/below keep their gap. The
-        // picture still takes its extent's height (its frame's, or the box a
-        // turned frame covers), lifted distB above the baseline (see render.rs).
-        let vextent = img.extent().1 + img.dist_t_px + img.dist_b_px;
-        *asc = asc.max(vextent);
-        *imgh = imgh.max(vextent);
     } else if let Some(font) = font_cache.resolve(
         item.style.line_metrics_family.as_deref().unwrap_or(&item.style.family),
         if item.style.bold { 700 } else { 400 },
@@ -1991,9 +1818,9 @@ impl Item {
         // text-box inset, say) cannot reach the painter while staying
         // invisible to this stream. Every field of both affects what is drawn.
         if let Some(ImageItem {
-            rel_id, width_px, height_px, dist_l_px, dist_t_px, dist_r_px, dist_b_px, style,
+            rel_id, width_px, height_px, room: Room { left, top, right, bottom }, style,
         }) = image {
-            let _ = write!(out, " img{rel_id:?} h{height_px:.2} dist{dist_l_px:.2},{dist_t_px:.2},{dist_r_px:.2},{dist_b_px:.2}");
+            let _ = write!(out, " img{rel_id:?} h{height_px:.2} dist{left:.2},{top:.2},{right:.2},{bottom:.2}");
             // Written only when set, so pictures without one dump as before.
             let (outline, crop, alpha, transform, shape, shadow) = style.as_deref().map_or(
                 (None, None, 1.0, Transform::default(), None, None),
@@ -2015,8 +1842,8 @@ impl Item {
             if alpha < 1.0 {
                 let _ = write!(out, " alpha{alpha:.4}");
             }
-            // The frame's width is drawn only by a turned picture: an
-            // upright one is drawn as wide as its item less its padding.
+            // The frame's width only for a turned picture: an upright one's
+            // is its item's less the room at its sides.
             if transform != Transform::default() {
                 let Transform { rot, flip_h, flip_v } = transform;
                 let _ = write!(out, " turn{rot:.4}/{}/{} w{width_px:.2}", u8::from(flip_h), u8::from(flip_v));
@@ -2041,7 +1868,7 @@ impl Item {
         }
         // `lines` and `rows` are emitted as COUNTS here and walked in full by
         // `PagedLine::dump_into`, which recurses into the interior stream.
-        if let Some(TextBoxContent { raw, lines, rows, floats, width_px, height_px, frame }) = text_box {
+        if let Some(TextBoxContent { raw, lines, rows, floats, width_px, height_px, room, frame }) = text_box {
             let _ = write!(out, " tbx{width_px:.2}x{height_px:.2} raw{} lines{} ",
                 raw.is_some() as u8, lines.len());
             frame.dump_into(out);
@@ -2049,6 +1876,10 @@ impl Item {
             // without a float in one, dump as before.
             if !rows.is_empty() {
                 let _ = write!(out, " rows{}", rows.len());
+            }
+            if *room != Room::default() {
+                let Room { left, top, right, bottom } = room;
+                let _ = write!(out, " room{left:.2},{top:.2},{right:.2},{bottom:.2}");
             }
             if !floats.images.is_empty() || !floats.text_boxes.is_empty() {
                 let _ = write!(out, " floats{}+{}", floats.images.len(), floats.text_boxes.len());
@@ -2140,30 +1971,8 @@ pub(crate) struct TextBoxContent {
     pub(crate) floats: StoryFloats,
     pub(crate) width_px: f64,
     pub(crate) height_px: f64,
+    pub(crate) room: Room,
     pub(crate) frame: TextBoxFrame,
-}
-
-impl TextBoxContent {
-    /// The `(width, height)` an inline text box takes in its line: its frame,
-    /// or the upright box its frame covers once it turns, as for a picture
-    /// ([`ImageItem::extent`]).
-    ///
-    /// Deviation, declared: the distances its `wp:inline` keeps from the text
-    /// (`distL`, `distT`, `distR`, `distB`, §20.4.2.8), which a picture's
-    /// item adds round its extent, are not read. Every inline shape and text
-    /// box in the test corpus sets them to 0.
-    pub(crate) fn extent(&self) -> (f64, f64) {
-        let (_, _, w, h) = self.frame.transform.bounds((0.0, 0.0, self.width_px, self.height_px));
-        (w, h)
-    }
-
-    /// The frame this inline text box draws in, its item's left edge at
-    /// `x_left` and its line's top at `top`: the [`extent`](Self::extent) box
-    /// there, or a turned box's frame centred in it.
-    pub(crate) fn painted_frame(&self, x_left: f64, top: f64) -> Xywh {
-        let (w, h) = self.extent();
-        self.frame.transform.frame_within((x_left, top, w, h), (self.width_px, self.height_px))
-    }
 }
 
 /// A page field: a number that depends on where the page falls (§17.16.5),
@@ -2684,55 +2493,61 @@ fn resolve_field_code(instr: &str) -> Option<FieldCode> {
 pub(crate) struct ImageItem {
     pub(crate) rel_id: String,
     /// The picture's frame in CSS pixels (from `<wp:extent cx cy>`), i.e. the
-    /// size the bitmap is drawn at before it turns — NOT including the
-    /// distL/distT/distR/distB text-distance padding (§20.4.2.8). The padding
-    /// is added separately to the item's width and the line's vertical extent
-    /// so adjacent text keeps clear.
+    /// size the bitmap is drawn at before it turns.
     pub(crate) width_px: f64,
     pub(crate) height_px: f64,
-    /// Text-distance padding in CSS pixels (§20.4.2.8 distL/distT/distR/distB,
-    /// type ST_WrapDistance §20.4.3.6). distL/distR widen the item box so
-    /// surrounding text keeps its horizontal gap; distT/distB grow the line's
-    /// vertical extent so the lines above/below keep their gap. Default 0.
-    pub(crate) dist_l_px: f64,
-    pub(crate) dist_t_px: f64,
-    pub(crate) dist_r_px: f64,
-    pub(crate) dist_b_px: f64,
+    /// What it takes in the line beyond its frame.
+    pub(crate) room: Room,
     pub(crate) style: Option<Box<PictureStyle>>,
 }
 
-impl ImageItem {
-    /// The `(width, height)` the picture takes in its line before its
-    /// padding: its frame, or the upright box its frame covers once it turns
-    /// (`a:xfrm@rot`, §20.1.7.6).
-    ///
-    /// Word writes the same growth into `wp:effectExtent` (§20.4.2.6), which
-    /// is not read: the box is computed from the frame and the rotation.
-    pub(crate) fn extent(&self) -> (f64, f64) {
-        let (_, _, w, h) = Transform::of_style(self.style.as_deref()).bounds((0.0, 0.0, self.width_px, self.height_px));
-        (w, h)
-    }
-
-    /// The painted frame `(x, y, w, h)` for this inline image, given its
-    /// item's left edge `x_left`, the item box width `item_width`, and the line
-    /// `baseline_y` (§20.4.2.8). The picture takes the box inset distL from
-    /// the left, as wide as the item box less its L/R padding, lifted distB +
-    /// its [`extent`](Self::extent)'s height above the baseline; its frame is
-    /// that box, or a turned picture's frame centred in it. Single source for
-    /// the renderer's draw box and `select.rs`'s hit/outline rect.
-    pub(crate) fn painted_box(&self, x_left: f64, item_width: f64, baseline_y: f64) -> Xywh {
-        let (_, height) = self.extent();
-        let held = (
-            x_left + self.dist_l_px,
-            baseline_y - self.dist_b_px - height,
-            item_width - self.dist_l_px - self.dist_r_px,
-            height,
-        );
-        Transform::of_style(self.style.as_deref()).frame_within(held, (self.width_px, self.height_px))
-    }
-}
-
 impl Item {
+    /// The item of a drawing set in a line, in a run styled `style`: as wide
+    /// as a frame `size` px big and its `room`. The caller adds the picture or
+    /// the text box it holds. It is no paragraph text, so its `char_start` is
+    /// the sentinel.
+    fn drawing(style: &RunStyle, size: (f64, f64), room: Room) -> Self {
+        let (_, _, width, _) = room.around((0.0, 0.0, size.0, size.1));
+        Item { style: style.clone(), width, content_width: width, ..Default::default() }
+    }
+
+    /// The item of a text box, shape or group set in a line, taking `room`
+    /// there, its content not laid out yet.
+    fn text_box(style: &RunStyle, etb: ExtractedTextBox, room: Room) -> Self {
+        let (width_px, height_px) = etb.size;
+        let content = TextBoxContent {
+            raw: etb.content,
+            lines: Vec::new(),
+            rows: Vec::new(),
+            floats: StoryFloats::default(),
+            width_px,
+            height_px,
+            room,
+            frame: etb.frame,
+        };
+        Item { text_box: Some(content), ..Item::drawing(style, etb.size, room) }
+    }
+
+    /// The picture, text box, shape or group set here: its frame's size, the
+    /// room it takes beyond that, and how it turns on its frame.
+    fn inline_drawing(&self) -> Option<((f64, f64), Room, Transform)> {
+        let picture = self.image.as_ref().map(|i| ((i.width_px, i.height_px), i.room, Transform::of_style(i.style.as_deref())));
+        picture.or_else(|| self.text_box.as_ref().map(|t| ((t.width_px, t.height_px), t.room, t.frame.transform)))
+    }
+
+    /// Where the drawing set here draws, the item's left edge at `x_left` on a
+    /// line whose baseline is at `baseline_y`: its frame, and how it turns on
+    /// it. The one place that puts an inline drawing on the page, for the
+    /// paint and for what marks it there.
+    ///
+    /// Its room starts at the item's left edge and stands on the baseline.
+    /// Declared, not measured in Word: so the frame stands right of its left
+    /// effect and above its bottom one.
+    pub(crate) fn drawn_at(&self, x_left: f64, baseline_y: f64) -> Option<(Xywh, Transform)> {
+        let ((w, h), room, turn) = self.inline_drawing()?;
+        Some(((x_left + room.left, baseline_y - room.bottom - h, w, h), turn))
+    }
+
     pub(crate) fn visible_text(&self) -> String {
         self.text.chars().filter(|c| !is_layout_control(*c)).collect()
     }
@@ -2746,7 +2561,7 @@ impl Item {
 
     /// A picture, a text box or shape, or an equation set in the line.
     fn is_inline_object(&self) -> bool {
-        self.image.is_some() || self.text_box.is_some() || self.math.is_some()
+        self.inline_drawing().is_some() || self.math.is_some()
     }
 
     /// Whether no word runs through the item: a tab, an inline object, or a

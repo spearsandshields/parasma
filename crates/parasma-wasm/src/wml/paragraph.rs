@@ -748,7 +748,7 @@ impl Space {
         let Space::Fixed(px) = self else { return 0.0 };
         match start {
             PageStart::Section => px,
-            PageStart::BreakBefore if crate::LEGACY_LAYOUT.with(|c| c.get()) => px,
+            PageStart::BreakBefore if crate::legacy_layout() => px,
             PageStart::BreakBefore | PageStart::BreakCharacter => 0.0,
         }
     }

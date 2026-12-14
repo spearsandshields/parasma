@@ -899,7 +899,7 @@ mod wrap_geometry_tests {
         // sit beside it on any line within its vertical band — every in-band line
         // must get ZERO free intervals (so the packer pushes text below it).
         let wrap = WrapInfo {
-            mode: WrapMode::Square, wrap_text: WrapTextSide::Largest,
+            mode: WrapMode::Square, wrap_text: WrapTextSide::Largest, room: Default::default(),
             dist_t: 0.0, dist_b: 0.0, dist_l: 0.0, dist_r: 0.0,
         };
         let dom_left = 75.6; let dom_right = 718.1;
@@ -922,7 +922,7 @@ mod wrap_geometry_tests {
     // co-located with the production logic they protect.
 
     fn wrap(mode: WrapMode, side: WrapTextSide) -> WrapInfo {
-        WrapInfo { mode, wrap_text: side, dist_t: 0.0, dist_b: 0.0, dist_l: 0.0, dist_r: 0.0 }
+        WrapInfo { mode, wrap_text: side, room: Default::default(), dist_t: 0.0, dist_b: 0.0, dist_l: 0.0, dist_r: 0.0 }
     }
 
     #[test]
@@ -972,7 +972,7 @@ mod wrap_geometry_tests {
     fn dist_margins_expand_the_blocked_extent() {
         // distL/R/T/B (§20.4.2.* wrap distances) widen the exclusion: a 50px
         // object with distL=10, distR=15 blocks [80-10, 130+15] = [70,145].
-        let w = WrapInfo { mode: WrapMode::Square, wrap_text: WrapTextSide::BothSides,
+        let w = WrapInfo { mode: WrapMode::Square, wrap_text: WrapTextSide::BothSides, room: Default::default(),
             dist_t: 5.0, dist_b: 5.0, dist_l: 10.0, dist_r: 15.0 };
         let af = build_active_float(&w, 80.0, 40.0, 50.0, 100.0, 0.0, 200.0).unwrap();
         // band must overlap the distT-expanded top (y0 = 40-5 = 35)
@@ -1171,7 +1171,7 @@ mod packer_conservation_tests {
     fn a_blocked_band_is_jumped_not_stepped() {
         let wrap = WrapInfo {
             mode: WrapMode::TopAndBottom,
-            wrap_text: WrapTextSide::BothSides,
+            wrap_text: WrapTextSide::BothSides, room: Default::default(),
             dist_t: 0.0, dist_b: 0.0, dist_l: 0.0, dist_r: 0.0,
         };
         // A 12in-tall full-width float starting at the cursor: 1152px of blockage.

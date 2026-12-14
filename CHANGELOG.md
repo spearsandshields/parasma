@@ -191,8 +191,16 @@ are held stable regardless.
   and turns and flips with it, its text never mirrored. Search finds text in
   a grouped text box, and its links can be clicked. Most groups showed
   nothing, or a simplified older copy the document carries; in the others one
-  text box or picture was stretched over the whole group. A group takes the
-  room of its box, turned if it is turned, as in Word.
+  text box or picture was stretched over the whole group.
+- Documents: a picture, shape or group takes the room Word gives it, so the
+  lines and pages around it break where they do in Word. The room its shadow,
+  glow or other effects ask for counts, in the line it is set in and for the
+  text that wraps around it; text ran up to the object itself. An object
+  turned on its side takes a box on its side, and one turned less takes the
+  box it has unturned, in both cases with the room the file adds for the
+  turn. In a document in Word 2007's compatibility mode that is the unturned
+  box at any angle. A link on a picture or shape can be clicked on the object
+  itself, and not beside it.
 - Documents: a text box that floats in a table cell of another text box
   shows its page's number, search finds its text, and its links can be
   clicked. The number was the one saved with the document.

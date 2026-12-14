@@ -13150,7 +13150,7 @@ fn a_link_in_a_text_box_is_clickable_where_the_box_draws_it() {
         let mut x = line.segments[0].x_start;
         for item in &line.segments[0].items {
             if let Some(tb) = &item.text_box {
-                frames.push((tb.painted_frame(x, line.baseline_y - line.line_height), link_of(&tb.lines, &line_text(&tb.lines[0]))));
+                frames.push((item.drawn_at(x, line.baseline_y).expect("a drawing").0, link_of(&tb.lines, &line_text(&tb.lines[0]))));
             }
             x += item.width;
         }
@@ -15848,7 +15848,8 @@ fn picture_drawing(anchored: bool, ln: &str) -> String {
     }
 }
 
-/// A document of `body` that carries the picture part `rId40`.
+/// A document of `body` that carries the picture part `rId40`. It names no
+/// compatibility mode.
 fn picture_docx(body: &str) -> Vec<u8> {
     let docx = unzip_replace(numbering_docx("", "", body), "word/_rels/document.xml.rels", "</Relationships>",
         r#"<Relationship Id="rId40" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#);
@@ -16107,7 +16108,7 @@ fn with_blip_effects(body: String, effects: &str) -> String {
 
 /// Everything page 0 of `body` records.
 fn page_cmds(body: &str) -> Vec<crate::engine::displaylist::DrawCmd> {
-    let v = layout(picture_docx(body));
+    let v = layout_today(body);
     let rec = crate::engine::displaylist::RecordingPainter::new();
     v.paint_wml_page(0, &rec, None).expect("paint page 0");
     rec.take()
@@ -16297,10 +16298,16 @@ fn in_one_cell(paragraph: &str) -> String {
     format!(r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>{paragraph}</w:tc></w:tr></w:tbl><w:p/>"#)
 }
 
+/// The layout of [`picture_docx`] in compatibility mode 15, in which a turned
+/// drawing takes the box its turned frame covers.
+fn layout_today(body: &str) -> Viewer {
+    layout(in_compat_mode(Some(15), picture_docx(body)))
+}
+
 /// The line and row geometry of `body`'s pages, without the floating
 /// pictures' frames.
 fn text_geometry(body: &str) -> String {
-    geometry_dump(&layout(picture_docx(body))).lines().filter(|l| !l.starts_with("A ")).collect::<Vec<_>>().join("\n")
+    geometry_dump(&layout_today(body)).lines().filter(|l| !l.starts_with("A ")).collect::<Vec<_>>().join("\n")
 }
 
 /// A turned picture keeps text out of the upright box its turned frame
@@ -16326,7 +16333,7 @@ fn a_turned_picture_wraps_text_around_the_box_it_covers() {
         }
     }
     // The inline picture's line is as tall as the turned picture.
-    let lines = body_lines(&layout(picture_docx(&sized_picture_body(false, (200, 50), (0, 0), QUARTER_TURN))));
+    let lines = body_lines(&layout_today(&sized_picture_body(false, (200, 50), (0, 0), QUARTER_TURN)));
     assert!(lines[0].line_height >= 200.0, "the picture's line is {} tall", lines[0].line_height);
 }
 
@@ -16342,7 +16349,7 @@ fn a_turned_picture_is_hit_only_where_it_draws() {
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         // Half the side of the square a 100×50 frame turned 45° stands in.
         let half = (w + h) / 2f64.sqrt() / 2.0;
-        let v = layout(picture_docx(&body));
+        let v = layout_today(&body);
         let pages = v.pages.borrow();
         let hit = |px: f64, py: f64| hit_test_object_impl(&pages[0], px, py, &|r: &str| r == "rId40", &|_: &str| false);
         let got = hit(cx, cy).unwrap_or_else(|| panic!("{what}: the centre hits"));
@@ -16395,7 +16402,7 @@ fn a_window_over_a_turned_picture_draws_it() {
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     let body = with_xfrm(&picture_body(true, ""), QUARTER_TURN);
     let (x, y, w, h) = picture_rects(&body)[0].0;
-    let v = layout(picture_docx(&body));
+    let v = layout_today(&body);
     let window = crate::cull::Rect { x0: x + w / 2.0 - 5.0, y0: y + h + 5.0, x1: x + w / 2.0 + 5.0, y1: y + h + 15.0 };
     let rec = RecordingPainter::new();
     v.paint_wml_page(0, &rec, Some(&window)).expect("paint the window");
@@ -16438,7 +16445,7 @@ fn a_turned_picture_deferred_to_the_next_page_lands_by_its_box() {
     let standing = format!("{filler}{}", sized_picture_body(true, (50, 200), (75, -75), ""));
     assert_eq!(text_geometry(&turned), text_geometry(&standing));
     let frame_on = |body: &str| {
-        let v = layout(picture_docx(body));
+        let v = layout_today(body);
         let pages = v.pages.borrow();
         let (page, ai) = pages
             .iter()
@@ -16589,12 +16596,12 @@ fn a_flipped_or_upright_text_box_keeps_its_text_unmirrored() {
     }
 }
 
-/// The body text geometry of `body`'s pages, without floating pictures' and
-/// text boxes' own frames and lines.
+/// The body text geometry of `body`'s pages, without the frames of floating
+/// pictures and text boxes and what is in those.
 fn body_text_geometry(body: &str) -> String {
-    geometry_dump(&layout(picture_docx(body)))
+    geometry_dump(&layout_today(body))
         .lines()
-        .filter(|l| !(l.starts_with("A ") || l.starts_with("B ") || l.starts_with("  BL")))
+        .filter(|l| !(l.starts_with("A ") || l.starts_with("B ") || l.starts_with("  B")))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -16613,7 +16620,7 @@ fn a_turned_text_box_wraps_text_around_the_box_it_covers() {
     assert_eq!(body_text_geometry(&turned), body_text_geometry(&standing), "floating");
     assert_eq!(body_text_geometry(&in_one_cell(&turned)), body_text_geometry(&in_one_cell(&standing)), "in a cell");
     // The inline box's line is as tall as the turned box.
-    let lines = body_lines(&layout(picture_docx(&text_box_body(false, (200, 50), (0, 0), QUARTER_TURN, ""))));
+    let lines = body_lines(&layout_today(&text_box_body(false, (200, 50), (0, 0), QUARTER_TURN, "")));
     assert!(lines[0].line_height >= 200.0, "the box's line is {} tall", lines[0].line_height);
 }
 
@@ -16632,6 +16639,249 @@ fn an_upright_text_box_records_what_it_did_before() {
             let same = text_box_body(anchored, (200, 50), (0, 0), xfrm, body);
             assert_eq!(page_cmds(&same), cmds, "anchored {anchored}, xfrm {xfrm:?}, bodyPr {body:?}");
             assert_eq!(geometry_dump(&layout(picture_docx(&same))), geometry_dump(&layout(picture_docx(&plain))), "anchored {anchored}, {xfrm:?}");
+        }
+    }
+}
+
+// ── The room a drawing takes (`wp:effectExtent`, §20.4.2.6) ─────────────────
+
+const DRAWING_KINDS: [&str; 3] = ["picture", "shape", "group"];
+
+/// The run of a `kind` of drawing `size` px big, filled red (a picture: the
+/// part `rId40`), which turns by `turn` degrees and asks for `effect` px of
+/// room at its left, top, right and bottom. Placed as [`bare_shape`] is.
+fn room_drawing(kind: &str, wrap: Option<&str>, size: (i64, i64), turn: i64, effect: [i64; 4]) -> String {
+    let rot = format!(r#"rot="{}""#, turn * 60_000);
+    let whole = (0, 0, size.0, size.1);
+    let drawing = match kind {
+        "picture" => group_drawing(wrap, size, "", "").replace("<wpg:wgp></wpg:wgp>", &member_pic(&rot, whole)),
+        "shape" => bare_shape(wrap, size, &rot, &filled_rect("C00000"), ""),
+        _ => group_drawing(wrap, size, &grp_sp_pr(&rot, whole, whole, ""), &member_rect("", whole, "C00000")),
+    };
+    let none = r#"<wp:effectExtent l="0" t="0" r="0" b="0"/>"#;
+    assert_eq!(drawing.matches(none).count(), 1, "one effectExtent of the drawing's own");
+    let [l, t, r, b] = effect.map(|px| px * 9525);
+    drawing.replacen(none, &format!(r#"<wp:effectExtent l="{l}" t="{t}" r="{r}" b="{b}"/>"#), 1)
+}
+
+/// An anchored `drawing` ([`room_drawing`]) moved to `(x, y)` px from its
+/// column and, per `v_base`, from its paragraph or the page.
+fn drawing_at(drawing: &str, (x, y): (i64, i64), v_base: &str) -> String {
+    let (h, v) = (r#"<wp:posOffset>0</wp:posOffset></wp:positionH>"#, r#"<wp:positionV relativeFrom="paragraph"><wp:posOffset>0<"#);
+    assert!(drawing.contains(h) && drawing.contains(v), "an anchored drawing");
+    drawing
+        .replace(h, &format!("<wp:posOffset>{}</wp:posOffset></wp:positionH>", x * 9525))
+        .replace(v, &format!(r#"<wp:positionV relativeFrom="{v_base}"><wp:posOffset>{}<"#, y * 9525))
+}
+
+/// Each case is a document measured in Word: a drawing `size` pt big, turned
+/// by `turn` degrees, that asks for `effect` pt more at its left, top, right
+/// and bottom, in a document that names compatibilityMode `mode`. Inline, 40
+/// paragraphs hold one each, between two words; anchored 288 pt down the page,
+/// `n` one-letter paragraphs wrap around it. How many pages and lines that
+/// takes says how much room the drawing does.
+#[test]
+fn a_drawing_takes_the_room_it_takes_in_word() {
+    const SQUARE: Option<&str> = Some(r#"<wp:wrapSquare wrapText="bothSides"/>"#);
+    const ABOVE_BELOW: Option<&str> = Some("<wp:wrapTopAndBottom/>");
+    const WRAP_EFFECT: Option<&str> = Some(r#"<wp:wrapTopAndBottom><wp:effectExtent l="0" t="0" r="0" b="2743200"/></wp:wrapTopAndBottom>"#);
+    const LONG: (i64, i64) = (288, 72);
+    const NONE: [i64; 4] = [0; 4];
+    const GROWN: [i64; 4] = [0, 108, 0, 108];
+    // 288 x 72 pt turned by 30 degrees stands 206.4 pt tall, 67.2 pt more.
+    const GROWN_30: [i64; 4] = [0, 67, 0, 67];
+    type Case = (&'static str, Option<&'static str>, Option<u32>, (i64, i64), i64, [i64; 4], usize, (usize, usize));
+    let cases: &[Case] = &[
+        ("group", None, Some(15), (72, 72), 0, NONE, 40, (5, 40)),
+        ("shape", None, Some(15), (432, 36), 0, [0, 0, 36, 0], 40, (4, 120)),
+        ("group", None, Some(15), LONG, 90, NONE, 40, (20, 40)),
+        ("shape", None, Some(15), LONG, 90, NONE, 40, (20, 40)),
+        ("shape", None, Some(14), LONG, 90, NONE, 40, (20, 40)),
+        ("shape", None, Some(12), LONG, 90, NONE, 40, (5, 40)),
+        ("shape", None, None, LONG, 90, NONE, 40, (5, 40)),
+        ("shape", None, Some(15), LONG, 90, GROWN, 40, (40, 40)),
+        ("shape", None, Some(14), LONG, 90, GROWN, 40, (40, 40)),
+        ("shape", None, Some(12), LONG, 90, GROWN, 40, (20, 40)),
+        ("shape", None, Some(15), LONG, 30, NONE, 40, (5, 40)),
+        ("shape", None, Some(14), LONG, 30, NONE, 40, (5, 40)),
+        ("group", None, Some(15), LONG, 30, NONE, 40, (5, 40)),
+        ("picture", None, Some(15), LONG, 30, NONE, 40, (5, 40)),
+        ("shape", None, Some(15), LONG, 45, NONE, 40, (20, 40)),
+        ("shape", None, Some(15), LONG, 135, NONE, 40, (5, 40)),
+        ("shape", None, Some(15), (288, 200), 60, NONE, 40, (20, 40)),
+        ("shape", None, Some(12), (288, 200), 60, NONE, 40, (14, 40)),
+        ("shape", None, Some(15), LONG, 30, GROWN_30, 40, (14, 40)),
+        ("shape", None, Some(14), LONG, 30, GROWN_30, 40, (14, 40)),
+        ("picture", None, Some(14), LONG, 30, GROWN_30, 40, (14, 40)),
+        ("picture", None, Some(15), LONG, 90, NONE, 40, (20, 40)),
+        ("picture", None, Some(14), LONG, 90, NONE, 40, (20, 40)),
+        ("picture", None, Some(14), LONG, 90, GROWN, 40, (40, 40)),
+        ("shape", None, Some(15), (72, 144), 0, [0, 0, 0, -72], 40, (5, 40)),
+        ("group", ABOVE_BELOW, Some(15), LONG, 0, NONE, 34, (1, 34)),
+        ("group", ABOVE_BELOW, Some(15), (288, 288), 0, NONE, 34, (2, 34)),
+        ("group", ABOVE_BELOW, Some(15), LONG, 90, NONE, 34, (2, 34)),
+        ("shape", ABOVE_BELOW, Some(15), LONG, 90, NONE, 34, (2, 34)),
+        ("shape", ABOVE_BELOW, Some(14), LONG, 90, NONE, 34, (2, 34)),
+        ("shape", ABOVE_BELOW, Some(12), LONG, 90, NONE, 34, (1, 34)),
+        ("shape", ABOVE_BELOW, Some(15), LONG, 0, [0, 0, 0, 216], 34, (2, 34)),
+        ("shape", ABOVE_BELOW, Some(12), LONG, 0, [0, 0, 0, 216], 34, (2, 34)),
+        ("shape", WRAP_EFFECT, Some(15), LONG, 0, NONE, 34, (1, 34)),
+        ("shape", ABOVE_BELOW, Some(15), LONG, 90, GROWN, 20, (2, 20)),
+        ("shape", ABOVE_BELOW, Some(12), LONG, 90, GROWN, 20, (1, 20)),
+        ("shape", ABOVE_BELOW, Some(15), LONG, 30, NONE, 38, (1, 38)),
+        ("shape", ABOVE_BELOW, Some(15), LONG, 30, GROWN_30, 27, (1, 27)),
+        ("shape", SQUARE, Some(15), (360, 288), 0, NONE, 34, (1, 34)),
+        ("shape", SQUARE, Some(15), (360, 288), 0, [0, 0, 108, 0], 34, (2, 34)),
+    ];
+    let px = |pt: i64| pt * 4 / 3;
+    let wrong: Vec<String> = cases.iter().filter_map(|&(kind, wrap, mode, size, turn, effect, n, want)| {
+        let drawing = room_drawing(kind, wrap, (px(size.0), px(size.1)), turn, effect.map(px));
+        let body = match wrap {
+            None => p("", &format!("{}{drawing}{}", r("", "Lorem "), r("", " ipsum"))).repeat(n),
+            Some(_) => p("", &format!("{}{}", drawing_at(&drawing, (0, px(288)), "page"), r("", "F"))) + &p("", &r("", "F")).repeat(n - 1),
+        };
+        let v = layout(in_compat_mode(mode, picture_docx(&body)));
+        let got = (v.pages.borrow().len(), body_lines(&v).len());
+        (got != want).then(|| format!("{kind} {wrap:?}, mode {mode:?}, {size:?} pt turned {turn}, effect {effect:?}: {got:?} pages and lines, {want:?} in Word"))
+    }).collect();
+    assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+}
+
+/// The upright box page 0 of `v` draws its one [`room_drawing`] in.
+fn drawn_room_drawing(v: &Viewer) -> (f64, f64, f64, f64) {
+    use crate::engine::displaylist::DrawCmd;
+    let cmds = page_ops(v, 0, None);
+    let pictures = rects_where(&cmds, |c| matches!(c, DrawCmd::DrawImage { key, .. } if key == "rId40"));
+    match pictures[..] {
+        [(_, corners)] => bounds_of(&corners),
+        _ => bounds_of(&the_mark(v, false, "#c00000").points),
+    }
+}
+
+/// An inline drawing stands in the room it asks for (§20.4.2.6): right of its
+/// left effect and above its bottom one, the text after it right of both its
+/// side effects, and its line as tall as it and the effects above and below
+/// it. A picture, a shape and a group, upright and turned, stand alike.
+#[test]
+fn an_inline_drawing_stands_inside_its_room() {
+    for kind in DRAWING_KINDS {
+        for (turn, (w, h)) in [(0, (100.0, 50.0)), (90, (50.0, 100.0))] {
+            let what = format!("{kind} turned {turn}");
+            let drawing = room_drawing(kind, None, (100, 50), turn, [10, 20, 30, 40]);
+            let body = p("", &format!("{}{drawing}{}", r("", "Lorem"), r("", "ipsum")));
+            let v = layout_today(&body);
+            let line = only_line(&v);
+            let (x, y, dw, dh) = drawn_room_drawing(&v);
+            assert_px(dw, w, &format!("{what}: drawn width"));
+            assert_px(dh, h, &format!("{what}: drawn height"));
+            assert_px(x, word_span(&line, "Lorem").1 + 10.0, &format!("{what}: right of the left effect"));
+            assert_px(y + dh, line.baseline_y - 40.0, &format!("{what}: above the bottom effect"));
+            assert_px(word_span(&line, "ipsum").0, x + w + 30.0, &format!("{what}: the text after the right effect"));
+            assert_px(line.line_height, 20.0 + h + 40.0, &format!("{what}: the line's height"));
+        }
+    }
+}
+
+/// A click on an inline drawing, a selection that holds it and a link round
+/// it are on the drawing, not on the room its effects ask for, and a copy of
+/// a picture is the picture's size.
+#[test]
+fn what_marks_a_drawing_leaves_out_its_room() {
+    use crate::wml::select::{extract_range_impl, hit_test_object_impl, selection_rects_impl, TextPos};
+    let effect = [10, 20, 30, 40];
+    for kind in DRAWING_KINDS {
+        let linked = format!(r#"<w:hyperlink w:anchor="there">{}</w:hyperlink>"#, room_drawing(kind, None, (100, 50), 0, effect));
+        let v = layout(picture_docx(&p("", &format!("{}{linked}{}", r("", "Lorem "), r("", " ipsum")))));
+        let frame = drawn_room_drawing(&v);
+        let pages = v.pages.borrow();
+        let links = pages[0].link_rects();
+        assert_eq!(links.len(), 1, "{kind}: {links:?}");
+        for (got, want) in [(links[0].x, frame.0), (links[0].y, frame.1), (links[0].w, frame.2), (links[0].h, frame.3)] {
+            assert_px(got, want, &format!("{kind}: its link {links:?} is on {frame:?}"));
+        }
+        if kind != "picture" {
+            continue;
+        }
+        let (x, y, w, h) = frame;
+        let hit = |px: f64, py: f64| hit_test_object_impl(&pages[0], px, py, &|r: &str| r == "rId40", &|_: &str| false);
+        let on = hit(x + 1.0, y + 1.0).expect("a click on the picture");
+        assert_eq!((on.rect.x, on.rect.y, on.rect.w, on.rect.h), frame);
+        assert!(hit(x + w - 1.0, y + h - 1.0).is_some(), "its other corner");
+        for (px, py) in [(x - 5.0, y + 5.0), (x + 5.0, y - 10.0), (x + w + 15.0, y + 5.0), (x + 5.0, y + h + 20.0)] {
+            assert!(hit(px, py).is_none(), "({px}, {py}) is beside the picture at {frame:?}");
+        }
+        let (start, end) = (TextPos::new(0, 0), TextPos::new(0, 12));
+        let rects = selection_rects_impl(&pages[0], start, end);
+        assert!(rects.iter().any(|r| (r.x, r.y, r.w, r.h) == frame), "the selection marks {frame:?}: {rects:?}");
+        let copied = extract_range_impl(&v.para_meta.borrow(), &v.table_meta.borrow(), start, end);
+        let sizes: Vec<(f64, f64)> = copied.blocks.iter().filter_map(|b| match b {
+            crate::engine::fragment::Block::Para(p) => Some(p),
+            _ => None,
+        }).flat_map(|p| p.runs.iter().filter_map(|r| r.image.as_ref())).map(|i| (i.w_px, i.h_px)).collect();
+        assert_eq!(sizes, [(100.0, 50.0)], "copied at its own size");
+    }
+}
+
+/// A floating drawing keeps text out of its room exactly as one as big as
+/// that room, with no effects, standing where the room does: with square
+/// wrapping and wrapped above and below, in the body and in a table cell.
+/// Tight and through wrapping keep text out of their polygon, which
+/// `effectExtent` does not move (§20.4.2.6).
+#[test]
+fn a_floating_drawing_keeps_text_out_of_its_room() {
+    let ring = r#"<wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon>"#;
+    let (square, above_below) = (r#"<wp:wrapSquare wrapText="bothSides"/>"#.to_owned(), "<wp:wrapTopAndBottom/>".to_owned());
+    let polygons = ["wrapTight", "wrapThrough"].map(|w| format!(r#"<wp:{w} wrapText="bothSides">{ring}</wp:{w}>"#));
+    let text = "Text beside the drawing ".repeat(60);
+    let paragraph = |drawing: String| p("", &format!("{drawing}{}", r("", text.trim_end())));
+    for kind in DRAWING_KINDS {
+        let floating = |wrap: &str, at, size, effect| paragraph(drawing_at(&room_drawing(kind, Some(wrap), size, 0, effect), at, "paragraph"));
+        for wrap in [&square, &above_below] {
+            let with_effects = floating(wrap, (60, 70), (100, 50), [10, 20, 30, 40]);
+            let as_big = floating(wrap, (50, 50), (140, 110), [0; 4]);
+            let bare = floating(wrap, (60, 70), (100, 50), [0; 4]);
+            assert_ne!(body_text_geometry(&with_effects), body_text_geometry(&bare), "{kind}, {wrap}: the effects matter");
+            assert_eq!(body_text_geometry(&with_effects), body_text_geometry(&as_big), "{kind}, {wrap}");
+            assert_eq!(body_text_geometry(&in_one_cell(&with_effects)), body_text_geometry(&in_one_cell(&as_big)), "{kind}, {wrap}, in a cell");
+        }
+        for wrap in &polygons {
+            let bare = floating(wrap, (60, 70), (100, 50), [0; 4]);
+            assert_eq!(body_text_geometry(&floating(wrap, (60, 70), (100, 50), [10, 20, 30, 40])), body_text_geometry(&bare), "{kind}, {wrap}");
+        }
+    }
+}
+
+/// A floating picture whose room runs off the page bottom moves to the next
+/// page as a whole: the effect above it starts at the top of the page.
+#[test]
+fn a_picture_deferred_to_the_next_page_keeps_the_effect_above_it() {
+    let filler = p("", &r("", "Filler line")).repeat(44);
+    let picture = room_drawing("picture", Some(r#"<wp:wrapSquare wrapText="bothSides"/>"#), (50, 150), 0, [0, 30, 0, 20]);
+    let text = "Text beside the picture ".repeat(60);
+    let v = layout(picture_docx(&format!("{filler}{}", p("", &format!("{picture}{}", r("", text.trim_end()))))));
+    let pages = v.pages.borrow();
+    assert!(pages[0].anchored_images.is_empty(), "no room on the first page");
+    assert_px(pages[1].anchored_images[0].y, v.page_size.margin_top_px + 30.0, "below its top effect");
+}
+
+/// Below compatibilityMode 14 a turned drawing with no `effectExtent` takes
+/// the room of its upright frame, so it draws over the lines round it; a
+/// window over the part outside its own line draws it all the same.
+#[test]
+fn a_window_over_a_turned_drawing_outside_its_line_draws_it() {
+    for kind in DRAWING_KINDS {
+        let line = p("", &format!("{}{}", r("", "Lorem "), room_drawing(kind, None, (200, 50), 90, [0; 4])));
+        let body = p("", &r("", "Above")).repeat(10) + &line;
+        for body in [body.clone(), in_one_cell(&body)] {
+            let v = layout(in_compat_mode(Some(12), picture_docx(&body)));
+            let (x, y, w, h) = drawn_room_drawing(&v);
+            assert_eq!((w.round(), h.round()), (50.0, 200.0), "{kind}: it stands on end");
+            let drawn = |y0: f64, y1: f64| {
+                let window = crate::cull::Rect { x0: x, y0, x1: x + w, y1 };
+                page_ops(&v, 0, Some(&window)).iter().filter(|c| matches!(c, crate::engine::displaylist::DrawCmd::Rotate { .. })).count()
+            };
+            assert!(drawn(y + 1.0, y + 10.0) > 0, "{kind}: the part above its line");
+            assert!(drawn(y + h + 200.0, y + h + 210.0) == 0, "{kind}: nothing below it");
         }
     }
 }
@@ -18051,7 +18301,7 @@ fn a_float_in_a_cell_inside_a_text_box_is_drawn() {
                 let x = line.segments[0].x_start + items[..at].iter().map(|i| i.width).sum::<f64>();
                 let tb = items[at].text_box.as_ref().expect("the box");
                 let ai = tb.floats.images.first().unwrap_or_else(|| panic!("{what}: the cell's picture is placed in the box"));
-                (tb.painted_frame(x, line.baseline_y - line.line_height), (ai.x, ai.y))
+                (items[at].drawn_at(x, line.baseline_y).expect("a drawing").0, (ai.x, ai.y))
             }
         };
         near(local.0, 10.0, &format!("{what}: box-local x"));
@@ -20427,7 +20677,7 @@ fn an_inline_group_takes_its_extent() {
     let plain = only_line(&layout(shape_docx(&body(""))));
     let room = |attrs: &str, own: (i64, i64)| {
         let props = grp_sp_pr(attrs, (0, 0, own.0, own.1), (0, 0, 72, 144), "");
-        let v = layout(shape_docx(&body(&group_drawing(None, (72, 144), &props, &member_rect("", (0, 0, 72, 144), "C00000")))));
+        let v = layout(in_compat_mode(Some(15), shape_docx(&body(&group_drawing(None, (72, 144), &props, &member_rect("", (0, 0, 72, 144), "C00000"))))));
         let line = only_line(&v);
         (word_span(&line, "ipsum").0 - word_span(&plain, "ipsum").0, line.line_height, bounds_of(&the_mark(&v, false, "#c00000").points), word_span(&line, "Lorem").1)
     };
@@ -20456,7 +20706,7 @@ fn a_wrapping_group_keeps_text_out_by_its_frame() {
     let beside = |attrs: &str, own: (i64, i64)| {
         let props = grp_sp_pr(attrs, (0, 0, own.0, own.1), (0, 0, 100, 300), "");
         let group = group_drawing(Some(r#"<wp:wrapSquare wrapText="bothSides"/>"#), (100, 300), &props, &member_rect("", (0, 0, 100, 300), "C00000"));
-        let v = layout(shape_docx(&p("", &format!("{group}{}", r("", text.trim_end())))));
+        let v = layout(in_compat_mode(Some(15), shape_docx(&p("", &format!("{group}{}", r("", text.trim_end()))))));
         let lines: Vec<(f64, f64)> = body_lines(&v).iter().map(|l| (l.segments[0].x_start - COLUMN_X, l.baseline_y - COLUMN_Y)).collect();
         let moved: Vec<&(f64, f64)> = lines.iter().filter(|(x, _)| *x > 0.5).collect();
         (moved.first().expect("a line beside it").0, moved.last().expect("a line beside it").1, lines.len() > moved.len())

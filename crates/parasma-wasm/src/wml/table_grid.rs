@@ -192,7 +192,6 @@ impl TableFit {
     /// names none, are taken to be mode 14, and margins other than the
     /// default count as they are; neither is measured.
     pub(crate) fn new(host: TableHost, fixed: bool, side_margins: f64, indent: f64) -> Self {
-        let legacy = crate::LEGACY_LAYOUT.with(|c| c.get());
         Self {
             layout: match host {
                 TableHost::Cell { fixed: true } => TableLayout::Fixed,
@@ -200,7 +199,7 @@ impl TableFit {
                 _ if crate::GROW_AUTOFIT.with(|c| c.get()) => TableLayout::GrowingAutofit,
                 _ => TableLayout::Autofit,
             },
-            beyond_text: if legacy && matches!(host, TableHost::Story) { side_margins } else { 0.0 },
+            beyond_text: if crate::legacy_layout() && matches!(host, TableHost::Story) { side_margins } else { 0.0 },
             indent,
         }
     }

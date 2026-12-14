@@ -1543,7 +1543,6 @@ fn build_cell_float_layout(
                 tb.width_px, tb.height_px, wraps, &fctx,
             );
             if wraps {
-                // A turned box wraps the upright box it covers.
                 let (bx, by, bw, bh) = tb.wrap_box(tx, ty);
                 if let Some(af) = build_active_float(&tb.wrap, bx, by, bw, bh, dom_left, dom_right) {
                     floats.push(af);

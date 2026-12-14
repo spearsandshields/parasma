@@ -541,10 +541,7 @@ fn image_line(rel: &str) -> crate::wml::page::PagedLine {
             rel_id: rel.to_string(),
             width_px: 100.0,
             height_px: 50.0,
-            dist_l_px: 0.0,
-            dist_t_px: 0.0,
-            dist_r_px: 0.0,
-            dist_b_px: 0.0,
+            room: Default::default(),
             style: None,
         }),
         ..Item::default()

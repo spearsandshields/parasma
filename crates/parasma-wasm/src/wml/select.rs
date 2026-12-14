@@ -285,13 +285,9 @@ pub(crate) fn build_para_runs(items: &[Item]) -> Vec<RunMeta> {
                 link: it.link.clone(),
                 image: Some(ImageRef {
                     rel_id: img.rel_id.clone(),
-                    // A copy carries no turn, so a turned picture travels at
-                    // its frame's width, not the box it takes in its line.
-                    w_px: if Transform::of_style(img.style.as_deref()).rotates() {
-                        img.width_px + img.dist_l_px + img.dist_r_px
-                    } else {
-                        it.width
-                    },
+                    // A copy carries neither turn nor room, so a picture
+                    // travels at its frame's size, not its item's.
+                    w_px: img.width_px,
                     h_px: img.height_px,
                 }),
                 footnote_mark: None,
@@ -854,13 +850,13 @@ fn anchored_box(ai: &AnchoredImageLayout) -> Placed {
     Placed { frame: ai.frame(), turn: ai.transform() }
 }
 
-/// Painted bitmap box for one inline-image `Item`, via the shared
-/// `ImageItem::painted_box` (the SAME arithmetic the renderer draws with),
-/// turned with the picture. `x_cursor` is the item's left edge.
+/// Painted bitmap box for one inline-image `Item`, where the renderer draws
+/// it (`Item::drawn_at`), turned with the picture. `x_cursor` is the item's
+/// left edge.
 fn inline_image_box(line: &PagedLine, x_cursor: f64, it: &Item) -> Option<Placed> {
-    let img = it.image.as_ref()?;
-    let frame = img.painted_box(x_cursor, it.width, line.baseline_y);
-    Some(Placed { frame, turn: Transform::of_style(img.style.as_deref()) })
+    it.image.as_ref()?;
+    let (frame, turn) = it.drawn_at(x_cursor, line.baseline_y)?;
+    Some(Placed { frame, turn })
 }
 
 /// Object-first z-order: the topmost PAINTED image wins. Paint
@@ -2349,8 +2345,8 @@ mod tests {
     // ── Object hit-test + outline pass ───────────────────────────────────────
     use crate::wml::linebreak::ImageItem;
 
-    /// A body-line item carrying an inline image. `width` is the box width
-    /// (incl. distL/distR); `height_px` is the intrinsic bitmap height. No
+    /// A body-line item carrying an inline image as wide as the item and
+    /// `height_px` tall, which takes no room beyond that. No
     /// shaped run (an image item is unshaped) and a NON-sentinel char_start so it
     /// is a normal flow item.
     fn mk_image_item(rel_id: &str, width: f64, height_px: f64) -> Item {
@@ -2360,10 +2356,7 @@ mod tests {
             rel_id: rel_id.to_string(),
             width_px: width,
             height_px,
-            dist_l_px: 0.0,
-            dist_t_px: 0.0,
-            dist_r_px: 0.0,
-            dist_b_px: 0.0,
+            room: Default::default(),
             style: None,
         });
         it
@@ -2598,7 +2591,7 @@ mod tests {
             behind_text: false,
             wrap: WrapInfo {
                 mode: WrapMode::Square,
-                wrap_text: WrapTextSide::BothSides,
+                wrap_text: WrapTextSide::BothSides, room: Default::default(),
                 dist_t: 0.0,
                 dist_b: 0.0,
                 dist_l: 0.0,

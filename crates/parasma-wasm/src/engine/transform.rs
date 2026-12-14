@@ -219,6 +219,14 @@ impl Transform {
         (self.rot.to_degrees() * 60_000.0).round() as i64
     }
 
+    /// Whether the frame's nearest quarter turn stands it on end, its width
+    /// and height swapped, which is the box Office gives a turned drawing:
+    /// from 45° up to 135° (both ends measured in Word), and half a turn on,
+    /// from 225° up to 315° (declared, not measured).
+    pub(crate) fn on_end(&self) -> bool {
+        (2_700_000..8_100_000).contains(&(self.angle() % 10_800_000))
+    }
+
     /// Whether it rotates the frame: a flip alone leaves the frame where it is.
     pub(crate) fn rotates(&self) -> bool {
         self.rot != 0.0
@@ -296,16 +304,6 @@ impl Transform {
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
         }
         (x0, y0, x1 - x0, y1 - y0)
-    }
-
-    /// The frame of size `(w, h)` whose turned box is `held`: centred in it,
-    /// as a frame turns about its centre. An unrotated frame is `held` itself.
-    pub(crate) fn frame_within(&self, held: Xywh, (w, h): (f64, f64)) -> Xywh {
-        if !self.rotates() {
-            return held;
-        }
-        let (cx, cy) = (held.0 + held.2 / 2.0, held.1 + held.3 / 2.0);
-        (cx - w / 2.0, cy - h / 2.0, w, h)
     }
 
     /// Whether `frame`, once it turns, covers `(x, y)`: the point turned back
