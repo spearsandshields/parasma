@@ -159,7 +159,7 @@ pub(crate) use wml::paragraph::{
 };
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{PageGeometry, SectionBreakType};
-use wml::table::{flatten_cell_lines, layout_table, CellLineProto, CellVAlign};
+use wml::table::{flatten_cell_lines, layout_table, CellVAlign, CutCell};
 use wml::watermark::{find_watermark_in_blocks, Watermark};
 use engine::paint::{GlyphFeatures, Kerning, RunStyle, Underline, VertAlign};
 
@@ -1525,7 +1525,7 @@ pub(crate) enum ParaItemsSrc { FloatAware, UnequalCols }
 /// ── ResumeCursor ── where the most recently started
 /// column/page's content resumes, reified out of macro-locals so the
 /// PageCheckpoint owns it. Cursors/counts into the immutable
-/// block_caches only — never item data (RowSplit's per-cell Vec is O(#cells));
+/// block_caches only — never item data;
 /// the ParaItems live remainder rides `CheckpointResume::para_remainder`.
 /// Every `overflow_col!` call site must state its continuation as the macro's
 /// second argument (a missed site is a compile error, not a silent gap); the
@@ -1579,17 +1579,17 @@ enum ResumeAt {
     ParaItems { block: usize, items_remaining: usize, is_first_batch: bool, src: ParaItemsSrc },
     // Whole-row table path: resume at table.rows[next_row].
     RowWhole { block: usize, next_row: usize },
-    // place_split_row! mid-row break: per-cell cursors into the
-    // row's flattened cell_protos plus the emitted row-content
-    // height; the fragment flags (is_first_fragment, borders,
-    // margin insets) derive from `consumed`. cell_protos/cell_xs
-    // are recomputable from the immutable TableCache PLUS
+    // place_split_row! mid-row break: the emitted row-content
+    // height, from which the lines left and the fragment flags
+    // (is_first_fragment, borders, margin insets) derive.
+    // cut_cells/cell_xs are recomputable from the immutable
+    // TableCache PLUS
     // `entry_col`: the macro computes cell x geometry once at entry
     // and continuation fragments reuse it verbatim across column
     // and page advances (today's quirk — a split row continues at
     // the entry column's x), so the entry column, not the
     // checkpoint's col_idx, reproduces it.
-    RowSplit { block: usize, row: usize, entry_col: usize, cursors: Vec<usize>, consumed: f64 },
+    RowSplit { block: usize, row: usize, entry_col: usize, consumed: f64 },
 }
 
 impl ResumeAt {
@@ -1614,8 +1614,7 @@ impl ResumeAt {
     fn keeps_stale_content_height(&self) -> bool {
         !matches!(self, ResumeAt::BlockBoundary { .. })
     }
-    /// Census label (rollback instrument): the variant name alone — no fields
-    /// (RowSplit's `cursors` Vec is unbounded, Debug would spam the log).
+    /// Census label (rollback instrument): the variant name alone, no fields.
     /// Native-only: read by the PARASMA_STATS_CENSUS rollback log.
     #[cfg(not(target_arch = "wasm32"))]
     fn census_label(&self) -> &'static str {
@@ -4191,19 +4190,19 @@ impl Viewer {
             // across a page boundary — Word tops them too). vMerge-away cells emit
             // as empty same-height border/fill cells per fragment so the column
             // rules continue. Page advance reuses `overflow_col!` (whence the
-            // `.await`-bearing macro form). The row is exhausted when every cell
-            // cursor reaches the end.
+            // `.await`-bearing macro form). The row is exhausted when no cell has
+            // a line below the last fragment.
             macro_rules! place_split_row {
                 ($relay:lifetime, $table:ident, $row:ident, $row_idx:expr, $block_idx:expr) => {
                     place_split_row!($relay, $table, $row, $row_idx, $block_idx,
-                        col_idx, vec![0usize; $row.cells.len()], 0.0)
+                        col_idx, 0.0)
                 };
-                // Checkpoint re-entry form: `$entry_col`/`$cursors`/`$consumed`
+                // Checkpoint re-entry form: `$entry_col`/`$consumed`
                 // come from a RowSplit checkpoint; the pristine forward above
                 // passes today's entry values. is_first_fragment (borders/
                 // margin insets) re-derives from `consumed` inside the loop.
                 ($relay:lifetime, $table:ident, $row:ident, $row_idx:expr, $block_idx:expr,
-                 $entry_col:expr, $cursors:expr, $consumed:expr) => {{
+                 $entry_col:expr, $consumed:expr) => {{
                     let table = $table;
                     let row = $row;
                     // Cell x geometry is computed once from the ENTRY column and
@@ -4217,26 +4216,22 @@ impl Viewer {
                     let col_cw = col.width_px;
                     let cell_x_start = col_ml + table.row_offset(row, col_cw);
 
-                    // Flatten every cell once (content-relative line protos +
-                    // structural metadata). `cell_protos[i]` is the flat line list
-                    // for `row.cells[i]`; vMerge-away cells have an empty list.
-                    let mut cell_protos: Vec<Vec<CellLineProto>> = Vec::with_capacity(row.cells.len());
+                    // Flatten every cell once. `cut_cells[i]` holds the lines of
+                    // `row.cells[i]`; a vMerge-away cell has none.
+                    let mut cut_cells: Vec<CutCell> = Vec::with_capacity(row.cells.len());
                     let mut cell_xs: Vec<f64> = Vec::with_capacity(row.cells.len());
                     for cell in &row.cells {
                         let cell_x = cell_x_start + cell.x_px;
                         cell_xs.push(cell_x);
-                        cell_protos.push(flatten_cell_lines(cell, cell_x));
+                        cut_cells.push(CutCell::new(flatten_cell_lines(cell, cell_x)));
                     }
 
                     // Total row content extent (max cell content bottom) and how
                     // much we have emitted so far (in row-content coordinates).
-                    let row_content_bottom: f64 = cell_protos.iter()
-                        .flat_map(|ps| ps.last())
-                        .map(|p| p.rel_top + p.height)
+                    let row_content_bottom: f64 = cut_cells.iter()
+                        .filter_map(CutCell::bottom)
                         .fold(0.0_f64, f64::max);
                     let mut consumed: f64 = $consumed;
-                    // Per-cell cursor into its proto list.
-                    let mut cursors: Vec<usize> = $cursors;
 
                     while consumed + 0.01 < row_content_bottom {
                         // Past its first fragment the row continues on a new
@@ -4259,29 +4254,16 @@ impl Viewer {
                         let window_bottom = consumed + (avail - mar_top_inset).max(0.0);
 
                         // Largest line-bottom that still fits this fragment.
-                        let mut frag_bottom = consumed;
-                        for (ci, ps) in cell_protos.iter().enumerate() {
-                            let mut k = cursors[ci];
-                            while k < ps.len() {
-                                let p = &ps[k];
-                                let lb = p.rel_top + p.height;
-                                if lb <= window_bottom + 0.01 { frag_bottom = frag_bottom.max(lb); k += 1; }
-                                else { break; }
-                            }
-                        }
+                        let mut frag_bottom = cut_cells.iter()
+                            .filter_map(|c| c.lowest_by(window_bottom))
+                            .fold(consumed, f64::max);
                         // Progress guarantee: if no line fit (e.g. a single huge
                         // line that exceeds even a fresh page), force the next
                         // unplaced line in onto this fragment so the loop advances.
                         if frag_bottom <= consumed + 0.01 {
-                            for (ci, ps) in cell_protos.iter().enumerate() {
-                                if let Some(p) = ps.get(cursors[ci]) {
-                                    frag_bottom = frag_bottom.max(p.rel_top + p.height);
-                                }
-                            }
-                            if frag_bottom <= consumed + 0.01 {
-                                // Nothing left anywhere — done.
-                                break;
-                            }
+                            frag_bottom = cut_cells.iter()
+                                .filter_map(|c| c.next_below(consumed))
+                                .fold(frag_bottom, f64::max);
                         }
 
                         // Does the FINAL fragment land here (no more lines beyond
@@ -4299,21 +4281,14 @@ impl Viewer {
 
                         let mut paged_cells = Vec::with_capacity(row.cells.len());
                         for (ci, cell) in row.cells.iter().enumerate() {
-                            let mut cell_lines = Vec::new();
-                            let ps = &cell_protos[ci];
-                            let mut k = cursors[ci];
-                            while k < ps.len() {
-                                let p = &ps[k];
-                                if p.rel_top + p.height <= frag_bottom + 0.01 {
-                                    let mut pl = p.line.clone();
-                                    // Re-anchor: relative baseline → page space,
-                                    // shifting by the slice's consumed origin.
-                                    pl.baseline_y = content_top_page + (p.line.baseline_y - consumed);
-                                    cell_lines.push(pl);
-                                    k += 1;
-                                } else { break; }
-                            }
-                            cursors[ci] = k;
+                            let placed = if is_first_fragment { f64::NEG_INFINITY } else { consumed };
+                            let cell_lines = cut_cells[ci].between(placed, frag_bottom).map(|p| {
+                                let mut pl = p.line.clone();
+                                // Re-anchor: relative baseline → page space,
+                                // shifting by the slice's consumed origin.
+                                pl.baseline_y = content_top_page + (p.line.baseline_y - consumed);
+                                pl
+                            }).collect();
                             // A float this cell hosts belongs to the fragment
                             // whose line window holds its top, placed from that
                             // fragment's content top so it travels with the text
@@ -4366,7 +4341,6 @@ impl Viewer {
                                 block: $block_idx,
                                 row: $row_idx,
                                 entry_col,
-                                cursors: cursors.clone(),
                                 consumed,
                             });
                         }
@@ -5321,13 +5295,13 @@ impl Viewer {
                         // Re-entry state: the resumed row's already-made
                         // decisions (want_split / whole-row overflow) must not
                         // re-run; a RowSplit resume re-enters the fragment loop
-                        // with the checkpoint cursors. Each matches at most one
+                        // where the checkpoint left it. Each matches at most one
                         // row_idx, so both are one-shot by construction.
-                        let mut split_resume: Option<(usize, usize, Vec<usize>, f64)> = None;
+                        let mut split_resume: Option<(usize, usize, f64)> = None;
                         let mut whole_resume: Option<usize> = None;
                         match &entry_now {
-                            Some(EntryPlan { resume: ResumeAt::RowSplit { row, entry_col, cursors, consumed, .. }, .. }) => {
-                                split_resume = Some((*row, *entry_col, cursors.clone(), *consumed));
+                            Some(EntryPlan { resume: ResumeAt::RowSplit { row, entry_col, consumed, .. }, .. }) => {
+                                split_resume = Some((*row, *entry_col, *consumed));
                             }
                             Some(EntryPlan { resume: ResumeAt::RowWhole { next_row, .. }, .. }) => {
                                 whole_resume = Some(*next_row);
@@ -5354,13 +5328,13 @@ impl Viewer {
                             prev_space_after_px = 0.0;
                         }
                         'row_loop: for (row_idx, row) in table.rows.iter().enumerate().skip(start_row) {
-                            // RowSplit re-entry: resume the fragment loop with
-                            // the checkpoint cursors; cell x geometry comes from
+                            // RowSplit re-entry: resume the fragment loop where
+                            // the checkpoint left it; cell x geometry comes from
                             // the ENTRY column (the split-row quirk contract).
                             if split_resume.as_ref().is_some_and(|(r, ..)| *r == row_idx) {
-                                let (_, entry_col, cursors, consumed) = split_resume.take().unwrap();
+                                let (_, entry_col, consumed) = split_resume.take().unwrap();
                                 place_split_row!('relay, table, row, row_idx, block_idx,
-                                    entry_col, cursors, consumed);
+                                    entry_col, consumed);
                                 continue 'row_loop;
                             }
                             // RowWhole re-entry: want_split and the whole-row

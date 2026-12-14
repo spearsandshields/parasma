@@ -365,6 +365,55 @@ pub(crate) struct CellLineProto {
     pub(crate) line: PagedLine,
 }
 
+/// How far below (or above) a cut a line's bottom may lie and still count as
+/// on it, px.
+const CUT_EPS: f64 = 0.01;
+
+/// A cell's lines, to be cut across pages (§17.4.6): a fragment of the row
+/// takes those whose bottoms lie between two heights. The lines are kept in
+/// the document's order, which is not that of their bottoms where the cells of
+/// a nested row stand side by side.
+pub(crate) struct CutCell {
+    lines: Vec<CellLineProto>,
+    /// Each line's bottom and its place in `lines`, from the highest down.
+    by_bottom: Vec<(f64, usize)>,
+}
+
+impl CutCell {
+    pub(crate) fn new(lines: Vec<CellLineProto>) -> Self {
+        let mut by_bottom: Vec<(f64, usize)> = lines.iter().enumerate().map(|(i, p)| (p.rel_top + p.height, i)).collect();
+        by_bottom.sort_by(|a, b| a.0.total_cmp(&b.0));
+        CutCell { lines, by_bottom }
+    }
+
+    /// How many lines end at `y` or above it.
+    fn ending_by(&self, y: f64) -> usize {
+        self.by_bottom.partition_point(|(bottom, _)| *bottom <= y + CUT_EPS)
+    }
+
+    /// The bottom of the cell's lowest line.
+    pub(crate) fn bottom(&self) -> Option<f64> {
+        self.by_bottom.last().map(|(bottom, _)| *bottom)
+    }
+
+    /// The bottom of the lowest line that ends by `y`.
+    pub(crate) fn lowest_by(&self, y: f64) -> Option<f64> {
+        self.ending_by(y).checked_sub(1).map(|i| self.by_bottom[i].0)
+    }
+
+    /// The bottom of the first line that ends below `y`.
+    pub(crate) fn next_below(&self, y: f64) -> Option<f64> {
+        self.by_bottom.get(self.ending_by(y)).map(|(bottom, _)| *bottom)
+    }
+
+    /// The lines that end below `from` and by `to`, in the document's order.
+    pub(crate) fn between(&self, from: f64, to: f64) -> impl Iterator<Item = &CellLineProto> {
+        let mut picked: Vec<usize> = self.by_bottom[self.ending_by(from)..self.ending_by(to)].iter().map(|(_, i)| *i).collect();
+        picked.sort_unstable();
+        picked.into_iter().map(|i| &self.lines[i])
+    }
+}
+
 /// Flatten a table cell's blocks into content-relative line protos (paragraphs
 /// with before/after gaps + nested tables), recording each line's offset from
 /// the cell content top instead of an absolute baseline. `cell_x` is the cell's

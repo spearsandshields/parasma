@@ -4183,7 +4183,7 @@ fn restart_explicit_page_break() {
 
 #[test]
 fn restart_split_table_row() {
-    // RowSplit: mid-row page seams (cursors/consumed/entry_col replay).
+    // RowSplit: mid-row page seams (consumed/entry_col replay).
     let (log, skipped) = assert_restartable("restart_split_table_row", row_split_docx());
     assert_eq!(skipped, 0);
     assert!(
@@ -9478,7 +9478,7 @@ fn rollback_census_covers_every_resume_variant() {
         },
         ResumeAt::RowWhole { block: 0, next_row: 0 },
         ResumeAt::RowSplit {
-            block: 0, row: 0, entry_col: 0, cursors: Vec::new(), consumed: 0.0,
+            block: 0, row: 0, entry_col: 0, consumed: 0.0,
         },
     ];
 
@@ -18759,3 +18759,68 @@ fn a_simple_field_reads_its_quoted_argument() {
     assert_eq!(link_of(&body_lines(&v), "Quoted").as_deref(), Some("url:https://quoted.example/"));
 }
 
+
+// ── Tables nested in a cell (§17.4.65 tc, §17.4.37 tbl) ─────────────────────
+
+/// A one-cell table over the text width, its cell holding `inner`, and a
+/// paragraph after it.
+fn in_a_cell(inner: &str) -> String {
+    format!(r#"<w:tbl><w:tblPr>{FULL}</w:tblPr><w:tblGrid><w:gridCol w:w="9360"/></w:tblGrid><w:tr><w:tc><w:tcPr/>{inner}<w:p/></w:tc></w:tr></w:tbl><w:p/>"#)
+}
+
+/// `count` one-line paragraphs: `name`0, `name`1 and on.
+fn numbered(name: &str, count: usize) -> String {
+    (0..count).map(|k| p("", &r("", &format!("{name}{k}")))).collect()
+}
+
+/// A nested row of two columns, 60 and 70 lines tall, in a cell that starts
+/// on page 1.
+fn nested_columns_docx() -> Vec<u8> {
+    let nested = format!(
+        r#"<w:tbl><w:tblPr>{FULL}</w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"#,
+        grid_of(2, 4600), tc(&numbered("a", 60)), tc(&numbered("b", 70)),
+    );
+    numbering_docx("", "", &in_a_cell(&nested))
+}
+
+/// The table rows on each page.
+fn rows_by_page(v: &Viewer) -> Vec<Vec<PagedTableRow>> {
+    v.pages.borrow().iter().map(|page| page.elements.iter().filter_map(|e| match e {
+        PageElement::TableRow(row) => Some(row.clone()),
+        _ => None,
+    }).collect()).collect()
+}
+
+/// A page break through a nested row cuts all its columns: each line is drawn
+/// once, inside the part of the outer row its page shows, and both columns
+/// break after the same line.
+#[test]
+fn a_page_break_cuts_every_column_of_a_nested_row() {
+    let pages = rows_by_page(&layout(nested_columns_docx()));
+    assert_eq!(pages.len(), 2, "70 lines take two pages");
+    let mut drawn: Vec<Vec<String>> = Vec::new();
+    for rows in &pages {
+        let [row] = &rows[..] else { panic!("one part of the row a page: {}", rows.len()) };
+        for l in &row.cells[0].lines {
+            let top = l.baseline_y - l.line_height;
+            assert!(
+                top > row.y_top - l.line_height * 0.5 && l.baseline_y < row.y_top + row.height_px,
+                "{:?} at {} is outside its row, {} + {}", line_text(l), l.baseline_y, row.y_top, row.height_px
+            );
+        }
+        drawn.push(row.cells[0].lines.iter().map(line_text).filter(|t| !t.is_empty()).collect());
+    }
+    let of = |page: usize, name: char| drawn[page].iter().filter(|t| t.starts_with(name)).cloned().collect::<Vec<_>>();
+    let names = |name: char, range: std::ops::Range<usize>| range.map(|k| format!("{name}{k}")).collect::<Vec<_>>();
+    let first = of(0, 'a').len();
+    assert!((40..60).contains(&first), "page 1 holds {first} lines");
+    assert_eq!((of(0, 'a'), of(1, 'a')), (names('a', 0..first), names('a', first..60)));
+    assert_eq!((of(0, 'b'), of(1, 'b')), (names('b', 0..first), names('b', first..70)));
+}
+
+#[test]
+fn restart_nested_table_split_row() {
+    let (log, skipped) = assert_restartable("restart_nested_table_split_row", nested_columns_docx());
+    assert_eq!(skipped, 0);
+    assert!(log_has(&log, |r| matches!(r, super::ResumeAt::RowSplit { .. })));
+}
