@@ -114,6 +114,13 @@ are held stable regardless.
 - Documents: balanced columns share their lines out evenly when the lines do
   not divide by the number of columns. The last column took all that was over,
   so an index of seven entries in four columns was four lines tall, not two.
+- Documents: columns that are balanced, because the next section starts below
+  them on the same page, keep everything the page holds. The rest of a
+  paragraph or a table that ran over from the page before was missing, and so
+  was a paragraph that starts its page. Pictures and text boxes set over or
+  behind the text were missing too, and the page's footnotes and endnotes,
+  those of the text above the columns included. The space above the columns'
+  first paragraph is kept as well.
 - Documents: the text after a section in columns starts below the tallest
   column. It started below the last one, and was drawn over the others when a
   column break left that one short. Under a title on the same page, the text

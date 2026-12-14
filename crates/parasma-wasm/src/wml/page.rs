@@ -11,7 +11,7 @@
 use crate::engine::transform::{Transform, Xywh};
 use crate::wml::border::BorderEdge;
 use crate::wml::linebreak::{Item, LineSegment};
-use crate::wml::paragraph::{gap_beyond_after, ParagraphCache, ParagraphLayout};
+use crate::wml::paragraph::{ParagraphCache, ParagraphLayout};
 use crate::wml::table::{CellBorderEdge, TableCache};
 
 // Table layout caches (§17.4) relocated to wml::table (TableCache /
@@ -34,86 +34,6 @@ pub(crate) enum CellBlock {
 pub(crate) enum BlockCache {
     Paragraph(ParagraphCache),
     Table(TableCache),
-}
-
-/// The height at which a line or row of `blocks` moves on to the next of
-/// `cols` balanced columns (§17.6.3). The last column takes all that is left.
-///
-/// That is the columns' mean height, unless it leaves the last column taller
-/// than the text needs: a line does not divide, so the other columns can end
-/// well short of the mean. Then it is the smallest height that holds all the
-/// text. Where both are as short, how Word shares the lines out is not
-/// measured, and the mean stands.
-///
-/// The steps of the cursor are those of the balancing pass in
-/// `run_layout_impl`, so a height that fits here fits there to the last bit.
-pub(crate) fn balanced_column_height(blocks: &[BlockCache], cols: usize) -> f64 {
-    /// A line or a row, and the space its block sets around it. `closing` is
-    /// what a row needs under it where its column ends there.
-    #[derive(Default)]
-    struct Unit { before: f64, border_top: f64, height: f64, closing: f64, after: f64 }
-    let mut units: Vec<Unit> = Vec::new();
-    let mut prev: Option<&ParagraphLayout> = None;
-    for block in blocks {
-        match block {
-            BlockCache::Paragraph(c) => {
-                let first = units.len();
-                units.extend((0..c.lines.len()).map(|l| Unit {
-                    height: c.height(l..l + 1).advance,
-                    ..Default::default()
-                }));
-                if let Some(u) = units.get_mut(first) {
-                    u.before = gap_beyond_after(prev, &c.layout);
-                    u.border_top = c.layout.border_reserve_top();
-                }
-                if let Some(u) = units[first..].last_mut() {
-                    u.after = c.layout.border_reserve_bottom() + c.layout.space_after.px();
-                }
-                prev = Some(&c.layout);
-            }
-            BlockCache::Table(t) => {
-                units.extend(t.rows.iter().enumerate().map(|(r, row)| Unit {
-                    height: row.height_px,
-                    closing: t.border_below(r),
-                    ..Default::default()
-                }));
-                if let Some(u) = units.last_mut().filter(|_| !t.rows.is_empty()) {
-                    u.after = t.closing_border();
-                }
-                prev = None;
-            }
-        }
-    }
-    // The tallest column when each but the last ends at `target`, and the
-    // least height that keeps one more line or row in its column.
-    let fill = |target: f64| {
-        let (mut col, mut y) = (1, 0.0);
-        let (mut tallest, mut next) = (0.0_f64, f64::INFINITY);
-        for u in &units {
-            if y > 0.0 { y += u.before; }
-            y += u.border_top;
-            if y + u.height + u.closing > target {
-                next = next.min(y + u.height + u.closing);
-                if col < cols {
-                    col += 1;
-                    y = 0.0;
-                }
-            }
-            y += u.height;
-            tallest = tallest.max(y + u.closing);
-            y += u.after;
-        }
-        (tallest, next)
-    };
-    let mean = units.iter().map(|u| u.before + u.border_top + u.height + u.after).sum::<f64>() / cols as f64;
-    let mut least = units.iter().map(|u| u.height).sum::<f64>() / cols as f64;
-    loop {
-        let (tallest, next) = fill(least);
-        if tallest <= least || !next.is_finite() { break; }
-        least = next;
-    }
-    // Two columns as tall can differ by the rounding of their sums.
-    if fill(mean).0 <= least + 0.01 { mean } else { least }
 }
 
 // ─── Per-page layout (the streaming output) ──────────────────────────────────
@@ -167,6 +87,14 @@ pub(crate) struct PageLayout {
     /// its own dimensions. Defaults to 0 (the single-section / first-section
     /// case) — every single-section page stamps 0, preserving byte-identity.
     pub(crate) section_idx: usize,
+}
+
+/// See [`PageLayout::mark`]. The default is an empty page's.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PageMark {
+    elements: usize,
+    images: usize,
+    text_boxes: usize,
 }
 
 /// The floating pictures and text boxes a story places (§20.4.2.3): a
@@ -328,6 +256,23 @@ impl PageLayout {
     }
     pub(crate) fn push(&mut self, elem: PageElement) {
         self.elements.push(elem);
+    }
+
+    /// How much is on the page now. What is put on it later comes after that.
+    pub(crate) fn mark(&self) -> PageMark {
+        PageMark {
+            elements: self.elements.len(),
+            images: self.anchored_images.len(),
+            text_boxes: self.positioned_text_boxes.len(),
+        }
+    }
+
+    /// Take off the page the text and the floats put on it since `mark`. It
+    /// keeps its notes.
+    pub(crate) fn rewind(&mut self, mark: PageMark) {
+        self.elements.truncate(mark.elements);
+        self.anchored_images.truncate(mark.images);
+        self.positioned_text_boxes.truncate(mark.text_boxes);
     }
 
     /// The page's header (`header`) or footer as placed: its lines, its

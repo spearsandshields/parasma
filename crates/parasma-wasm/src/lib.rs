@@ -117,6 +117,7 @@ use engine::fonts::{
 };
 use engine::images::ImageBytes;
 use engine::units::{pt_to_px, twips_to_px};
+use wml::balance::{self, PageTop};
 use wml::border::BorderEdge;
 use wml::drawing::{WrapInfo, WrapMode};
 use wml::float::{
@@ -146,7 +147,7 @@ use wml::numbering::{resolve_numbering_marker, NumberingLevelDef};
 pub(crate) use wml::page::{CellBlock, PagedLine, PARA_SENTINEL};
 use wml::page::{
     AnchoredImageLayout, BlockCache, PageElement, PageLayout, PagedTableCell, PagedTableRow,
-    PlacedDrawing, PositionedTextBox, StoryFloats,
+    PageMark, PlacedDrawing, PositionedTextBox, StoryFloats,
 };
 // Re-export paragraph-cluster symbols at the crate root so the unedited
 // `crate::X` imports in sibling modules keep resolving (canaries):
@@ -154,11 +155,11 @@ use wml::page::{
 // `collect_paragraph_style_rprs`/`ResolvedTabStops`/`TabAlignment`/`TabLeader`.
 // lib.rs's own page-assembly/render code also uses several of these.
 pub(crate) use wml::paragraph::{
-    collect_paragraph_style_rprs, gap_beyond_after, layout_paragraph, paragraph_gap, paragraph_gap_parts, PageStart,
-    LineHeight, ParaPlace, ParagraphCache, ParagraphLayout, ResolvedTabStops, TabAlignment, TabLeader,
+    collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts, PageStart,
+    LineHeight, ParaPlace, ParagraphCache, ResolvedTabStops, TabAlignment, TabLeader,
 };
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
-use wml::section::{PageGeometry, SectionBreakType};
+use wml::section::{ColumnDef, PageGeometry, SectionBreakType};
 use wml::table::{layout_table, CellAt, CellMerge, CellVAlign, CutCell, MergedBox, OpenMerges, RowCut};
 use wml::watermark::{find_watermark_in_blocks, Watermark};
 use engine::paint::{GlyphFeatures, Kerning, RunStyle, Underline, VertAlign};
@@ -930,6 +931,8 @@ struct FloatScope {
     column_ids: Vec<FloatId>,
     page_ids: Vec<FloatId>,
     block_tops: Vec<(usize, f64)>,
+    // Whether a column already left on this page had a float of its own.
+    left_floats: bool,
 }
 impl FloatScope {
     // Column advance: clear ONLY the column tier. page_floats AND
@@ -941,10 +944,11 @@ impl FloatScope {
     // doc_has_page_margin_wrap_float).
     fn clear_column(&mut self) {
         debug_assert_eq!(self.column_floats.len(), self.column_ids.len());
+        self.left_floats |= !self.column_floats.is_empty();
         self.column_floats.clear();
         self.column_ids.clear();
     }
-    // Genuine page/section start (and balancing full-page rebuild): clear
+    // Genuine page/section start: clear
     // BOTH id-carrying float tiers AND the now-PAGE-scoped block_tops, and
     // set the page's `band` (`band_exclusions`). The only way a page
     // starts, so no page-start site can forget the band.
@@ -954,7 +958,13 @@ impl FloatScope {
         self.page_ids.clear();
         self.clear_column();
         self.block_tops.clear();
+        self.left_floats = false;
         self.band_floats = band;
+    }
+    // Whether a float of the body keeps text out on this page, in whichever
+    // column.
+    fn wraps_body(&self) -> bool {
+        self.left_floats || !self.is_empty()
     }
     // Empty of id-carrying floats. The band tier is not counted: it is
     // rebuilt from the page by every page start, so no checkpoint needs it.
@@ -1616,6 +1626,16 @@ impl ResumeAt {
             | ResumeAt::RowSplit { block, .. } => *block,
         }
     }
+    /// What starts the page that opens here, for a paragraph that stands at
+    /// its top with nothing above it. That is the page's first block, or the one
+    /// after it where a break character ended that one.
+    fn page_start(&self) -> PageStart {
+        match self {
+            ResumeAt::BlockBoundary { .. } => PageStart::Section,
+            ResumeAt::PageBreakBeforeTop { .. } => PageStart::BreakBefore,
+            _ => PageStart::BreakCharacter,
+        }
+    }
     /// Every mid-block variant replays the checkpoint's STALE block-entry
     /// content_height (the original run's hoist was computed on an earlier
     /// page and never refreshed — byte contract). Only a BlockBoundary entry
@@ -1718,9 +1738,6 @@ struct PageCheckpoint {
     y_in_page: f64,
     /// Verbatim (0 at page starts today) — never assumed.
     col_idx: usize,
-    /// "First block that BEGINS on this page" — NOT the resume pointer
-    /// (mid-block continuations point one past the true first block).
-    last_page_start_block: usize,
     /// Whole-struct clone; empty except carry-seeded site (c).
     current: PageLayout,
     prev_para_style: Option<(String, bool)>,
@@ -1728,13 +1745,7 @@ struct PageCheckpoint {
     /// Pre-drain clone (capture precedes apply_pending_floats); un-drained
     /// by design at a page_break_before start (variant contract).
     pending_floats: Vec<DeferredFloat>,
-    /// Some only under the balancing-consumption predicate (mirrors the sole
-    /// consumption guard in the balancing pass: lpsb == 0 &&
-    /// section_page_idx == carried_in_spi; both are monotone within a
-    /// section, so a mid-section None is provably restore-safe and keeps
-    /// capture O(1)). Cross-ref comment at the balancing consumption site.
-    carried_in: Option<(Vec<PageElement>, f64)>,
-    carried_in_spi: usize,
+    carried_in: Option<CarriedBand>,
     /// The section's `LaidOutHdrFtr::page_base`: derived from the pages
     /// earlier sections pushed, which a resumed run does not have.
     page_base: i64,
@@ -1756,6 +1767,18 @@ struct PageCheckpoint {
     resume: Option<CheckpointResume>,
 }
 
+/// What a preceding continuous section left on the page this one starts on
+/// (§17.6.22), above this one's columns.
+#[derive(Clone, Copy)]
+struct CarriedBand {
+    /// What of the page is the sections' before.
+    mark: PageMark,
+    /// Its height, where the columns start on that page.
+    height: f64,
+    /// The page, by `section_page_idx`.
+    page: usize,
+}
+
 /// The enclosing-layout state `build_checkpoint` reads, named rather than
 /// positional. It exists so the list is spelled ONCE — in
 /// `capture_checkpoint!`, which stays a forwarding shim precisely so its three
@@ -1764,8 +1787,8 @@ struct PageCheckpoint {
 /// All borrows are SHARED and live only for the call expression, so a capture
 /// never conflicts with the `&mut` uses that surround its call sites (notably
 /// the `apply_pending_floats` drain on the very next statement of site (a)).
-/// Nothing here is cloned by construction: of 17 fields, **11 are `Copy`** and
-/// **6 are shared borrows** — counted, not estimated; re-count when adding a
+/// Nothing here is cloned by construction: of 15 fields, **10 are `Copy`** and
+/// **5 are shared borrows** — counted, not estimated; re-count when adding a
 /// field. The borrowed ones are
 /// cloned inside the body under the caller's gate exactly as
 /// they were when this was an inline macro body.
@@ -1781,15 +1804,13 @@ struct CheckpointInputs<'a> {
     current: &'a PageLayout,
     prev_para_style: &'a Option<(String, bool)>,
     pending_floats: &'a Vec<DeferredFloat>,
-    carried_in: &'a Option<(Vec<PageElement>, f64)>,
+    carried_in: Option<CarriedBand>,
     sec_idx: usize,
     global_page_idx: usize,
     section_page_idx: usize,
     y_in_page: f64,
     col_idx: usize,
-    last_page_start_block: usize,
     prev_space_after_px: f64,
-    carried_in_spi: usize,
     page_base: i64,
     block_entry_content_height: f64,
     heads_seen: Option<u32>,
@@ -1833,8 +1854,7 @@ impl Viewer {
         let CheckpointInputs {
             scope, resume_at, current, prev_para_style, pending_floats, carried_in,
             sec_idx, global_page_idx, section_page_idx, y_in_page, col_idx,
-            last_page_start_block, prev_space_after_px, carried_in_spi,
-            page_base, block_entry_content_height, heads_seen,
+            prev_space_after_px, page_base, block_entry_content_height, heads_seen,
         } = i;
         // FloatScope is empty at every page start by construction (post
         // start_page, pre drain) — the checkpoint deliberately does not carry it.
@@ -1875,21 +1895,11 @@ impl Viewer {
             section_page_idx,
             y_in_page,
             col_idx,
-            last_page_start_block,
             current: current.clone(),
             prev_para_style: prev_para_style.clone(),
             prev_space_after_px,
             pending_floats: pending_floats.clone(),
-            // Mirror of the balancing consumption guard — carried_in is
-            // only ever read while the carried band is still on the section's
-            // first page; both predicate inputs are monotone within a section,
-            // so a mid-section None restores safely.
-            carried_in: if last_page_start_block == 0 && section_page_idx == carried_in_spi {
-                carried_in.clone()
-            } else {
-                None
-            },
-            carried_in_spi,
+            carried_in,
             page_base,
             block_entry_content_height,
             open_comment_ids: OPEN_COMMENT_IDS.with(|c| c.borrow().clone()),
@@ -3372,26 +3382,14 @@ impl Viewer {
                     (false, _) => first,
                 };
             }
-            // Snapshot of the band carried in from a preceding continuous
-            // section (the title/intro that lives in `current.elements`, NOT in
-            // this section's `block_caches`). Last-page column balancing rebuilds
-            // the page from `block_caches` alone; without this snapshot it would
-            // discard the carried-in band and float the balanced columns to the
-            // page top (dropped-leading-section bug). `carried_in` is consumed
-            // only while the carried band is still on the section's first page
-            // (`last_page_start_block == 0` and `section_page_idx` unchanged).
-            // On re-entry the fresh-empty `current` above would derive None —
-            // wrong for a carry-shared page; the checkpoint's conditional
-            // snapshot is the ground truth.
-            let (carried_in, carried_in_spi): (Option<(Vec<PageElement>, f64)>, usize) =
-                if resuming_here {
-                    let ck = resume_from.as_ref().unwrap();
-                    (ck.carried_in.clone(), ck.carried_in_spi)
-                } else if !current.elements.is_empty() {
-                    (Some((current.elements.clone(), y_in_page)), section_page_idx)
-                } else {
-                    (None, section_page_idx)
-                };
+            // What the section before left on the page the two share: this
+            // section's columns start below it, and balancing them lays out
+            // again only what comes after it.
+            let carried_in = if resuming_here {
+                resume_from.as_ref().unwrap().carried_in
+            } else {
+                (!current.is_empty()).then(|| CarriedBand { mark: current.mark(), height: y_in_page, page: section_page_idx })
+            };
             // Per-page/column float state — the tiered `FloatScope` and the
             // `seal_page` verdict that reads it are module-scope (hoisted out of
             // this loop so a module-scope cursor type can name
@@ -3400,19 +3398,15 @@ impl Viewer {
             let mut scope = FloatScope {
                 column_floats: Vec::new(), page_floats: Vec::new(),
                 band_floats: band_exclusions(&laid_out_hf, geo, section_page_idx),
-                column_ids: Vec::new(), page_ids: Vec::new(), block_tops: Vec::new(),
+                column_ids: Vec::new(), page_ids: Vec::new(), block_tops: Vec::new(), left_floats: false,
             };
 
             let page_color = w.page_color.as_deref();
             // Where this section's columns begin on a page: below the band a
             // preceding continuous section left on the page the two share
-            // (§17.6.22), else at the top. Balancing reads the same band.
-            let column_top = |section_page_idx: usize| -> f64 {
-                match &carried_in {
-                    Some((_, carried_y)) if section_page_idx == carried_in_spi => *carried_y,
-                    _ => 0.0,
-                }
-            };
+            // (§17.6.22), else at the top.
+            let band_on = |section_page_idx: usize| carried_in.filter(|b| b.page == section_page_idx);
+            let column_top = |section_page_idx: usize| band_on(section_page_idx).map_or(0.0, |b| b.height);
             let finish_page = |current: &mut PageLayout, section_page_idx: &mut usize,
                                global_page_idx: &mut usize, y_in_page: &mut f64,
                                laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry|
@@ -3483,8 +3477,9 @@ impl Viewer {
             // continuous section starts below the tallest (§17.6.22). Zero at
             // every page start, so no checkpoint carries it.
             let mut columns_end: f64 = 0.0;
-            // First block index of the current page (used for last-page balancing).
-            let mut last_page_start_block: usize = 0;
+            // Where the current page opens: `resume_at` as the page was started,
+            // which a later column or block does not move.
+            let mut page_opens_at = ResumeAt::BlockBoundary { next_block: 0 };
 
             // Fast-path gate for floats above their anchor: does ANY paragraph anchor a WRAPPING float
             // whose V base is a margin of the page (cursor-independent Y)? Only then can
@@ -3681,12 +3676,10 @@ impl Viewer {
                 // move its body band. The page is then laid out again with
                 // them, as Word gives each page's body the room its own head
                 // takes (measured). Declared: a page two sections share
-                // (`carried_in`) keeps its stored heights, because the earlier
+                // (`band_on`) keeps its stored heights, because the earlier
                 // section's text on it would not move with its band.
                 let resized: Option<[f64; 2]> = match running_heads.as_ref() {
-                    Some(heads) if section_running_heads
-                        && !(carried_in.is_some() && section_page_idx == carried_in_spi) =>
-                    {
+                    Some(heads) if section_running_heads && band_on(section_page_idx).is_none() => {
                         w.running_head_heights(&self.font_cache, sec_idx, &laid_out_hf, section_page_idx,
                             &heads.page(&current.elements, heads_seen))?
                     }
@@ -3818,13 +3811,12 @@ impl Viewer {
 
             // ── capture_checkpoint! — a FORWARDING SHIM. The
             //    body lives in `Viewer::build_checkpoint`; what stays here is
-            //    the capture GATE and the 15-field input list, spelled ONCE
+            //    the capture GATE and the input list, spelled ONCE
             //    rather than at each of the three call sites.
             //    (restartable page-start capture) ──
             // One canonical capture for the three page-start shapes:
-            //   (a) overflow_col!'s page arm — AFTER the resets +
-            //       last_page_start_block, BEFORE apply_pending_floats (the
-            //       drain must replay on re-entry);
+            //   (a) overflow_col!'s page arm — AFTER the resets, BEFORE
+            //       apply_pending_floats (the drain must replay on re-entry);
             //   (b) the page_break_before inline advance (no drain — variant
             //       contract);
             //   (c) section entry before the block loop (carry-seeded page
@@ -3851,10 +3843,9 @@ impl Viewer {
                         page_ckpt = Some(self.build_checkpoint(CheckpointInputs {
                             scope: &scope, resume_at: &resume_at, current: &current,
                             prev_para_style: &prev_para_style,
-                            pending_floats: &pending_floats, carried_in: &carried_in,
+                            pending_floats: &pending_floats, carried_in,
                             sec_idx, global_page_idx, section_page_idx, y_in_page,
-                            col_idx, last_page_start_block, prev_space_after_px,
-                            carried_in_spi, page_base: laid_out_hf.page_base,
+                            col_idx, prev_space_after_px, page_base: laid_out_hf.page_base,
                             block_entry_content_height, heads_seen,
                         }, $rem));
                     }
@@ -3916,10 +3907,10 @@ impl Viewer {
                         col_idx = 0;
                         columns_end = 0.0;
                         scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
-                        last_page_start_block = $block_idx + 1;
+                        page_opens_at = resume_at.clone();
                         // Site (a): capture the new page's checkpoint AFTER the
-                        // resets + last_page_start_block, BEFORE the drain
-                        // below (the drain must replay on re-entry).
+                        // resets, BEFORE the drain below (the drain must replay
+                        // on re-entry).
                         capture_checkpoint!($(remainder = $rem)?);
                         // A float deferred to this page must be registered now,
                         // before the current paragraph places its continuation.
@@ -4167,22 +4158,18 @@ impl Viewer {
             // §17.4.49 tblHeader: draw a table's header rows again where it
             // continues on a new page or column, above body row `$row_idx`.
             // Nothing is drawn while the header rows themselves are being
-            // placed. Declared: the header is not repeated where it would take
-            // more than half of the space left, so a table with an oversized
-            // header still makes progress; nor in the column-balancing pass.
+            // placed.
             macro_rules! repeat_header_rows {
                 ($table:expr, $row_idx:expr, $band_x:expr, $avail:expr) => {{
                     let table = $table;
-                    if table.header_rows > 0 && $row_idx >= table.header_rows {
+                    let room = effective_content_height(&laid_out_hf, geo, section_page_idx) - y_in_page;
+                    if table.repeats_header($row_idx, room) {
                         let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                        let avail = effective_content_height(&laid_out_hf, geo, section_page_idx) - y_in_page;
-                        if table.header_height() <= avail / 2.0 {
-                            for (header, row) in table.repeated_header_rows($band_x, $avail, margin_top + y_in_page).into_iter().zip(&table.rows) {
-                                y_in_page += row.height_px;
-                                current.push(PageElement::TableRow(header));
-                            }
-                            y_in_page += table.header_gap($row_idx);
+                        for (header, row) in table.repeated_header_rows($band_x, $avail, margin_top + y_in_page).into_iter().zip(&table.rows) {
+                            y_in_page += row.height_px;
+                            current.push(PageElement::TableRow(header));
                         }
+                        y_in_page += table.header_gap($row_idx);
                     }
                 }};
             }
@@ -4372,7 +4359,6 @@ impl Viewer {
                     section_page_idx = ck.section_page_idx;
                     global_page_idx = ck.global_page_idx;
                     col_idx = ck.col_idx;
-                    last_page_start_block = ck.last_page_start_block;
                     prev_para_style = ck.prev_para_style.clone();
                     prev_space_after_px = ck.prev_space_after_px;
                     pending_floats = ck.pending_floats.clone();
@@ -4386,6 +4372,7 @@ impl Viewer {
                     OPEN_COMMENT_IDS.with(|c| *c.borrow_mut() = ck.open_comment_ids.clone());
                     let resume = ck.resume.as_ref()
                         .expect("resume directive must be a VALID checkpoint");
+                    page_opens_at = resume.at.clone();
                     block_idx = resume.at.entry_block();
                     entry = match &resume.at {
                         ResumeAt::BlockBoundary { .. } => None,
@@ -4413,8 +4400,7 @@ impl Viewer {
                 // page 1, has no page-advance site of its own — captured here,
                 // after every loop-carried declaration. Precedes the loop-top
                 // apply_pending_floats so the drain replays deterministically.
-                // (`resume_at` is still BlockBoundary{0}; the carried_in
-                // predicate is true here and only here within the section.)
+                // (`resume_at` is still BlockBoundary{0}.)
                 // A replay-target section must NOT self-capture at its entry —
                 // capture during the rest of the replay stays live.
                 capture_checkpoint!();
@@ -4526,10 +4512,8 @@ impl Viewer {
                             !resumed_page_break || current.elements.is_empty(),
                             "PageBreakBeforeTop resumes on a page with no emitted content"
                         );
-                        let mut broke_before = resumed_page_break;
                         if !skip_spacing_and_break && !resumed_page_break
                             && cache.layout.page_break_before && !current.is_empty() {
-                            broke_before = true;
                             // page_break_before always forces a new page, not just next column.
                             // The break-bearing paragraph itself opens the new page and runs
                             // its full block preamble there (unlike need_break's ParaTop) —
@@ -4559,7 +4543,7 @@ impl Viewer {
                             col_idx = 0;
                             columns_end = 0.0;
                             scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
-                            last_page_start_block = block_idx + 1;
+                            page_opens_at = resume_at.clone();
                             prev_space_after_px = 0.0;
                             // Site (b): this page start is pending_floats-un-
                             // drained by design (variant contract), and
@@ -4567,13 +4551,6 @@ impl Viewer {
                             capture_checkpoint!();
                         }
                         let at_page_top = current.elements.is_empty() && y_in_page == 0.0;
-                        // §17.3.1.9: this paragraph's before-spacing is dropped
-                        // after a paragraph of its own style when it has
-                        // contextual spacing (the previous one's after-spacing
-                        // by that one's flag, in `paragraph_gap`).
-                        let suppress_before = cache.layout.contextual_spacing
-                            && prev_para_style.as_ref().is_some_and(|(id, _)|
-                                cache.layout.style_id.as_deref() == Some(id.as_str()));
                         // The paragraph's own top edge, which its `paragraph`-based
                         // floats measure from: below the previous paragraph's
                         // space-after, above this one's space-before and top border
@@ -4583,15 +4560,9 @@ impl Viewer {
                             if at_page_top {
                                 // The after-spacing of the paragraph on the page
                                 // before counts for nothing here.
-                                let start = if broke_before {
-                                    PageStart::BreakBefore
-                                } else if last_page_start_block == 0 {
-                                    PageStart::Section
-                                } else {
-                                    PageStart::BreakCharacter
-                                };
-                                if !w.suppress_top_spacing && !suppress_before {
-                                    y_in_page += cache.layout.space_before.at_page_top(start);
+                                if !w.suppress_top_spacing {
+                                    let prev_style = prev_para_style.as_ref().map(|(id, _)| id.as_str());
+                                    y_in_page += cache.layout.space_at_page_top(prev_style, page_opens_at.page_start());
                                 }
                             } else {
                                 let prev = prev_para_style.as_ref()
@@ -5455,162 +5426,76 @@ impl Viewer {
                 block_idx += 1;
             }
 
-            // Last-page column balancing (§17.6.3).
             // Word balances a section's columns only where the next section
             // starts on the same page (a continuous break, §17.6.22); before a
             // page break or at the end of the document the columns fill one
             // after another. Never under the `noColumnBalance` compatibility
-            // setting (§17.15.3.x). If the final page has unused columns,
-            // reflow its blocks with a reduced column height so all columns
-            // have approximately equal content.
+            // setting (§17.15.3.x). If the final page has unused columns, what
+            // it holds of this section is laid out again in shorter ones
+            // (`wml::balance`).
+            //
+            // Declared, not measured: that text wraps around no float, so a
+            // page where it did, or one whose picture went on to the next page,
+            // keeps its columns as they filled; and the floats of the page's
+            // header and footer keep nothing out of balanced columns.
             let num_cols = geo.columns.len();
             let balance = w.sections.get(sec_idx + 1)
                 .is_some_and(|n| matches!(n.break_type, SectionBreakType::Continuous))
                 && !w.no_column_balance;
             if balance && num_cols > 1 && col_idx < num_cols - 1
-                && last_page_start_block < block_caches.len()
+                && !scope.wraps_body() && pending_floats.is_empty()
             {
-                let content_height_now = effective_content_height(&laid_out_hf, geo, section_page_idx);
-                let target_col_h = crate::wml::page::balanced_column_height(
-                    &block_caches[last_page_start_block..], num_cols);
-
-                if target_col_h < content_height_now {
-                    // Discard the in-progress last page and re-place from last_page_start_block
-                    // with target_col_h as the column height cap.
-                    current = PageLayout::new();
-                    y_in_page = 0.0;
-                    col_idx = 0;
-                    columns_end = 0.0;
-                    // Nothing below reads the floats. Declared: the balanced
-                    // columns wrap around no float, the page's header and
-                    // footer floats included.
-                    scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
-                    // If this final page is still the section's first page and the
-                    // section was seeded from a preceding continuous section, the
-                    // carried-in band (e.g. a full-width title) lives in the old
-                    // `current.elements` — NOT in `block_caches[last_page_start_block..]`.
-                    // Restore it on top of the rebuilt page and push BOTH balanced
-                    // columns below it by `balance_band_offset` (the carried band
-                    // height), so the title stays full-width on top and the 2
-                    // columns balance under it — matching Word (dropped-leading-
-                    // section fix). `y_in_page` stays the per-column cursor (0 at the
-                    // band top); the offset is added only when computing baselines.
-                    // Only when the carried content is still on this page (no
-                    // intra-section page advance: last_page_start_block == 0 and
-                    // section_page_idx unchanged from seed time).
-                    // This guard is the SOLE carried_in read;
-                    // capture_checkpoint! byte-mirrors it to decide whether a
-                    // checkpoint snapshots carried_in (both inputs are monotone
-                    // within a section, so a mid-section None restores safely).
-                    // Changing this predicate requires changing the capture.
-                    let mut balance_band_offset = 0.0_f64;
-                    if last_page_start_block == 0 && section_page_idx == carried_in_spi {
-                        if let Some((ref elems, carried_y)) = carried_in {
-                            for el in elems {
-                                current.push(el.clone());
-                            }
-                            balance_band_offset = carried_y;
+                let band = band_on(section_page_idx);
+                let (mark, band_height) = band.map_or_else(Default::default, |b| (b.mark, b.height));
+                let top = PageTop {
+                    below_band: band.is_some(),
+                    room: effective_content_height(&laid_out_hf, geo, section_page_idx) - band_height,
+                    suppress_spacing: w.suppress_top_spacing,
+                };
+                let balanced = balance::held(&block_caches, &page_opens_at, &top, content_width, &self.font_cache)
+                    .and_then(|held| Some((balance::column_height(&held, num_cols, top.room)?, held)));
+                if let Some((target, held)) = balanced {
+                    let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                    let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                    let page_frame = PageFrame::of(geo, laid_out_hf.page_number(section_page_idx), margin_top, content_height);
+                    // Declared: a comment range that starts or ends in a text
+                    // box here is taken as the page leaves it, as the boxes
+                    // are laid out a second time.
+                    let place_floats = |cache: &ParagraphCache, column: &ColumnDef, edge: f64, first_line: f64, page: &mut PageLayout| {
+                        let fctx = FrameCtx {
+                            page: Some(page_frame),
+                            col_x_offset: column.x_offset_px,
+                            col_width: column.width_px,
+                            story_top: margin_top,
+                            para_top: band_height + edge,
+                            first_line_top: band_height + first_line,
+                            content_height,
+                        };
+                        for ai in &cache.anchored_images {
+                            let (x, y) = resolve_anchor_position(
+                                &ai.pos_h, &ai.pos_v, ai.h_relative_from, ai.v_relative_from,
+                                ai.width_px, ai.height_px, false, &fctx,
+                            );
+                            page.anchored_images.push(ai.placed(x, y, cache.para_id));
                         }
-                    }
-
-                    let mut prev: Option<&ParagraphLayout> = None;
-                    // Absolute block index into `block_caches`; range-loop kept
-                    // (the body indexes and reasons about the absolute position).
-                    #[allow(clippy::needless_range_loop)]
-                    for b_idx in last_page_start_block..block_caches.len() {
-                        let block = &block_caches[b_idx];
-                        match block {
-                            BlockCache::Paragraph(cache) => {
-                                if y_in_page > 0.0 {
-                                    y_in_page += gap_beyond_after(prev, &cache.layout);
-                                }
-                                y_in_page += cache.layout.border_reserve_top();
-                                for (line_idx, line) in cache.lines.iter().enumerate() {
-                                    let line_height = cache.height(line_idx..line_idx + 1).advance;
-                                    if y_in_page + line_height > target_col_h && !current.is_empty()
-                                        && col_idx + 1 < num_cols {
-                                            col_idx += 1;
-                                            columns_end = columns_end.max(y_in_page);
-                                            y_in_page = 0.0;
-                                            scope.clear_column();
-                                        }
-                                    let col = &geo.columns[col_idx];
-                                    let col_ml = col.x_offset_px;
-                                    let col_mr = page_w - col.x_offset_px - col.width_px;
-                                    let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                                    let line_indent_extra = if line_idx == 0 { cache.layout.indent_first_line_px } else { 0.0 };
-                                    let is_last_line = line_idx == cache.lines.len() - 1;
-                                    let mut items = line.items.clone();
-                                    let avail = cache.layout.available_width(page_w, col_ml, col_mr, line_indent_extra);
-                                    if cache.layout.alignment == STJc::Both && !is_last_line {
-                                        justify_line(&mut items, avail);
-                                    }
-                                    let x_start = cache.layout.x_start(page_w, col_ml, col_mr, line.width(), line_indent_extra);
-                                    let baseline_y = margin_top + balance_band_offset + y_in_page + line.max_ascent;
-                                    current.push(PageElement::Line(PagedLine {
-                                        segments: PagedLine::single(items, x_start),
-                                        para: cache.para_id.unwrap_or(PARA_SENTINEL),
-                                        baseline_y,
-                                        ascent: line.max_ascent,
-                                        para_shading: cache.layout.shading_color.clone(),
-                                        line_height,
-                                        content_left: col_ml + cache.layout.indent_left_px,
-                                        content_right: page_w - col_mr - cache.layout.indent_right_px,
-                                        border_top: cache.layout.border_top.clone(),
-                                        border_bottom: cache.layout.border_bottom.clone(),
-                                        border_left: cache.layout.border_left.clone(),
-                                        border_right: cache.layout.border_right.clone(),
-                                        bar_tabs: cache.tab_stops.bar_xs(
-                                            col_ml + cache.layout.indent_left_px,
-                                            page_w - col_mr - cache.layout.indent_right_px,
-                                            cache.layout.base_rtl),
-                                        is_first_line: line_idx == 0,
-                                        is_last_line,
-                                    }));
-                                    y_in_page += line_height;
-                                }
-                                y_in_page += cache.layout.border_reserve_bottom() + cache.layout.space_after.px();
-                                prev = Some(&cache.layout);
-                            }
-                            BlockCache::Table(table) => {
-                                let (mut merges, mut placed) = (OpenMerges::default(), Vec::new());
-                                for (row_idx, row) in table.rows.iter().enumerate() {
-                                    let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                                    let mut row_y_top = margin_top + balance_band_offset + y_in_page;
-                                    if y_in_page + merges.height(table, row_idx, row_y_top) + table.border_below(row_idx) > target_col_h
-                                        && !(current.is_empty() && placed.is_empty())
-                                        && col_idx + 1 < num_cols {
-                                            // The row above ends the column.
-                                            if let Some(above) = row_idx.checked_sub(1) {
-                                                for merged in merges.break_at(table, above, row_y_top) {
-                                                    merged.put_in(&mut placed, None);
-                                                }
-                                                y_in_page += table.border_below(above);
-                                            }
-                                            col_idx += 1;
-                                            columns_end = columns_end.max(y_in_page);
-                                            y_in_page = 0.0;
-                                            row_y_top = margin_top + balance_band_offset;
-                                            scope.clear_column();
-                                        }
-                                    let col = &geo.columns[col_idx];
-                                    let cell_x_start = col.x_offset_px + table.row_offset(row, col.width_px);
-                                    // Declared: the balanced page is laid again from
-                                    // its blocks' lines and rows alone, so the floats
-                                    // its paragraphs and cells anchor are not placed
-                                    // again and do not draw.
-                                    y_in_page += merges.height(table, row_idx, row_y_top);
-                                    table.place_row(row_idx, cell_x_start, row_y_top, &mut merges, &mut placed, None);
-                                }
-                                y_in_page += table.closing_border();
-                                prev = None;
-                                placed.into_iter().for_each(|row| current.push(PageElement::TableRow(row)));
-                            }
+                        for tb in &cache.anchored_text_boxes {
+                            let (x, y) = resolve_anchor_position(
+                                &tb.pos_h, &tb.pos_v, tb.h_relative_from, tb.v_relative_from,
+                                tb.width_px, tb.height_px, false, &fctx,
+                            );
+                            let content = layout_text_box(
+                                tb.raw.as_ref(), tb.width_px, tb.height_px, &tb.frame,
+                                &self.font_cache, &w.style_ctx, w.default_ppr.as_ref(),
+                                w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels,
+                            )?;
+                            page.positioned_text_boxes.push(tb.placed(content, x, y));
                         }
-                    }
-                    // From the columns' own cursor back to the page's.
-                    y_in_page += balance_band_offset;
-                    columns_end += balance_band_offset;
+                        Ok(())
+                    };
+                    current.rewind(mark);
+                    let end = balance::place(held, &geo.columns, target, page_w, margin_top + band_height, &mut current, place_floats)?;
+                    y_in_page = band_height + end;
+                    columns_end = y_in_page;
                 }
             }
 

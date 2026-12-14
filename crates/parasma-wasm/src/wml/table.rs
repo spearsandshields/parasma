@@ -310,6 +310,15 @@ impl TableCache {
         if row_idx + 1 == self.rows.len() { bottom + self.closing_border() } else { bottom }
     }
 
+    /// Whether the header rows are drawn again (§17.4.49) above row `row_idx`
+    /// where the table continues with `room` px left to the page's end.
+    ///
+    /// Declared: not where they would take more than half of that, so a table
+    /// with an oversized header still makes progress.
+    pub(crate) fn repeats_header(&self, row_idx: usize, room: f64) -> bool {
+        self.header_rows > 0 && row_idx >= self.header_rows && self.header_height() <= room / 2.0
+    }
+
     /// The header rows as they are drawn again where the table continues,
     /// starting at `y_top` in a band `avail` wide whose left edge is
     /// `band_x`. A repeat is display only: its lines belong to no

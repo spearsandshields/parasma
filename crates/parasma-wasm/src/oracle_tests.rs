@@ -1448,7 +1448,11 @@ fn oracle_objects_layout_snapshot() {
     // that starts below page 1's single-column band put its second column at
     // the page top, over that band; it now starts at the band's foot (y 635),
     // as does the column rule. Later pages reflow; page count held at 5.
-    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0x11a33772578a9711);
+    // Re-baselined for §17.6.4: the two-column section's last page opens in the
+    // middle of a paragraph, and balancing the columns had dropped the rest of
+    // it, seven lines. The section now has all 1,640 of its words and marks (44
+    // were missing); the text below it starts lower; page count held at 5.
+    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0xe6ae39c6c59a353b);
 }
 
 // ─── oracle document: "hdr-ftr-inherit" ─────────────────────────────────────
@@ -4428,6 +4432,27 @@ fn restart_continuous_carry() {
         log.iter().any(|(_, ck)| !ck.current.elements.is_empty()),
         "fixture must capture a carry-seeded (non-empty current) checkpoint"
     );
+}
+
+#[test]
+fn restart_balanced_columns() {
+    // Balancing lays the last page out again from where the page opens, so a
+    // re-entered page has to know that too.
+    use super::ResumeAt;
+    const UNEQUAL: &str = r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#;
+    let broken = (0..120).map(|i| r("", &format!("l{i}"))).collect::<Vec<_>>().join("<w:r><w:br/></w:r>");
+    let shapes: [(String, &str, fn(&ResumeAt) -> bool); 4] = [
+        (exact_lines(3) + &p("<w:pageBreakBefore/>", &r("", "top")), TWO_COLUMNS, |r| matches!(r, ResumeAt::PageBreakBeforeTop { .. })),
+        (exact_lines(1).replace(&r("", "x"), &broken), TWO_COLUMNS, |r| matches!(r, ResumeAt::ParaLines { .. })),
+        (exact_lines(1).replace(&r("", "x"), &r("", &"word ".repeat(900))), UNEQUAL, |r| matches!(r, ResumeAt::ParaItems { .. })),
+        (merged_over("", &exact_lines(120), 120, &exact_lines(1)), TWO_COLUMNS, |r| matches!(r, ResumeAt::RowWhole { .. })),
+    ];
+    for (i, (blocks, cols, opens)) in shapes.into_iter().enumerate() {
+        let body = [ends_section(&exact_lines(1), ""), blocks, exact_lines(6), ends_section(&exact_lines(1), cols), exact_lines(1)].concat();
+        let (log, skipped) = assert_restartable("restart_balanced_columns", last_section_continuous(numbering_docx("", "", &body)));
+        assert_eq!(skipped, 0, "shape {i}");
+        assert!(log_has(&log, opens), "shape {i} opens its last page as it should");
+    }
 }
 
 #[test]
@@ -9709,13 +9734,6 @@ fn memory_census() {
                 t += page_bytes(&ck.current).total;
                 t += ck.pending_floats.len() * std::mem::size_of::<crate::DeferredFloat>();
                 t += ck.open_comment_ids.len() * 8;
-                if let Some((els, _)) = &ck.carried_in {
-                    for el in els {
-                        if let PageElement::Line(l) = el {
-                            t += line_bytes(l).total;
-                        }
-                    }
-                }
                 if let Some(res) = &ck.resume {
                     if let Some(rem) = &res.para_remainder {
                         for it in rem {
@@ -13400,6 +13418,16 @@ fn balanced_columns_share_the_lines_out() {
         }
         assert_eq!(held.into_values().collect::<Vec<_>>(), want, "{lines} lines in {cols} columns");
     }
+    // A row or a line taller than the columns' mean height starts the first
+    // all the same.
+    let first = exact_lines(1).replace(">x<", ">first<");
+    let row = bare_rows(0, &[("<w:cantSplit/>", &(first.clone() + &exact_lines(9)))]).replace("8000", "2000");
+    for tall in [row, first.replace(r#"w:line="240""#, r#"w:line="2400""#)] {
+        let three = r#"<w:cols w:num="3" w:space="720"/>"#;
+        let body = [ends_section(&exact_lines(1), ""), tall, ends_section(&exact_lines(1), three), exact_lines(1)].concat();
+        let (_, x, _) = drawn_at(&layout(last_section_continuous(numbering_docx("", "", &body))), "first");
+        assert!(x < 120.0, "it is at {x}, not in column 1");
+    }
 }
 
 /// A continuous section starts below all the text above it on the page
@@ -13433,6 +13461,240 @@ fn a_continuous_section_starts_below_the_tallest_column() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// The properties of a section that starts on the page the one before it ends
+/// on (§17.6.22), in the columns `cols`.
+fn continuous_section(cols: &str) -> String {
+    format!(r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>{cols}</w:sectPr>"#)
+}
+
+const TWO_COLUMNS: &str = r#"<w:cols w:num="2" w:space="720"/>"#;
+
+/// `para`, a paragraph with properties, as the last of a section that
+/// [`continuous_section`] describes.
+fn ends_section(para: &str, cols: &str) -> String {
+    para.replacen("</w:pPr>", &format!("{}</w:pPr>", continuous_section(cols)), 1)
+}
+
+/// `docx`, its last section starting on the page the one before it ends on.
+fn last_section_continuous(docx: Vec<u8>) -> Vec<u8> {
+    unzip_replace(docx, "word/document.xml", "<w:sectPr>\n  <w:pgSz", r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz"#)
+}
+
+/// The page `text` is drawn on, and where: its x and its line's baseline.
+fn drawn_at(v: &Viewer, text: &str) -> (u32, f64, f64) {
+    (0..v.page_count()).find_map(|page| page_ops(v, page, None).iter().find_map(|c| match c {
+        crate::engine::displaylist::DrawCmd::FillText { text: t, x, y, .. } if t.replace('\u{200c}', "") == text => Some((page, *x, *y)),
+        _ => None,
+    })).unwrap_or_else(|| panic!("{text} is not drawn"))
+}
+
+/// What runs on from the page before is shared out over the columns with what
+/// follows it, and starts them where it stands on a page whose columns fill one
+/// after another, as `w:noColumnBalance` leaves them. So does a paragraph that
+/// starts the page, with the space above it, and a row under its header rows.
+#[test]
+fn balanced_columns_start_as_filled_ones_do() {
+    let line = |ppr: &str, text: &str| exact_lines(1).replace("<w:pPr>", &format!("<w:pPr>{ppr}")).replace(">x<", &format!(">{text}<"));
+    let spaced = |before: &str, ppr: &str| line_between(before, "0").replace("<w:pPr>", &format!("<w:pPr>{ppr}")).replace(">x<", ">first<");
+    let broken = (0..120).map(|i| r("", if i == 108 { "first" } else { "x" })).collect::<Vec<_>>().join("<w:r><w:br/></w:r>");
+    let rows: Vec<(&str, String)> = (0..120).map(|i| (if i == 0 { "<w:tblHeader/>" } else { "" }, line("", if i == 107 { "first" } else { "x" }))).collect();
+    let rows = bare_rows(0, &rows.iter().map(|(pr, c)| (*pr, c.as_str())).collect::<Vec<_>>());
+    let alike = r#"<w:pStyle w:val="A"/><w:contextualSpacing/>"#;
+    let page_break = exact_lines(1).replace("<w:t", r#"<w:br w:type="page"/><w:t"#).replace(">x<", "><");
+    let title = ends_section(&exact_lines(1), "");
+    let (old, new) = (compat_mode(12), compat_mode(15));
+    for (what, compat, body, top) in [
+        ("a section at the start", &new, spaced("30", ""), 40.0),
+        ("automatic space", &new, spaced("auto", ""), 0.0),
+        ("a section below a title", &new, title.clone() + &spaced("30", ""), 16.0 + 40.0),
+        ("automatic space below a title", &new, title.clone() + &spaced("auto", ""), 16.0 + 14.0 * 4.0 / 3.0),
+        ("pageBreakBefore in mode 12", &old, line("", "x") + &spaced("30", "<w:pageBreakBefore/>"), 40.0),
+        ("pageBreakBefore in mode 15", &new, line("", "x") + &spaced("30", "<w:pageBreakBefore/>"), 0.0),
+        ("pageBreakBefore after its own style", &old, line(alike, "x") + &spaced("30", &format!("{alike}<w:pageBreakBefore/>")), 0.0),
+        ("suppressTopSpacing", &format!("{old}<w:suppressTopSpacing/>"), spaced("30", ""), 0.0),
+        ("a page break", &new, page_break + &spaced("30", ""), 0.0),
+        ("a paragraph that runs over", &new, line("", "x").replacen(&r("", "x"), &broken, 1), 0.0),
+        ("rows under their header row", &new, rows, 16.0),
+    ] {
+        let docx = |compat: &str| {
+            let body = [&body, &exact_lines(6), &ends_section(&line("", "last"), TWO_COLUMNS), &exact_lines(1)].map(String::as_str).concat();
+            layout(in_compat(compat, last_section_continuous(numbering_docx("", "", &body))))
+        };
+        let (balanced, filled) = (docx(compat), docx(&format!("{compat}<w:noColumnBalance/>")));
+        let (first, last) = (drawn_at(&balanced, "first"), drawn_at(&balanced, "last"));
+        let (as_filled, at_end) = (drawn_at(&filled, "first"), drawn_at(&filled, "last"));
+        assert_eq!((first.0, first.1), (as_filled.0, as_filled.1), "{what}");
+        assert_px(first.2, as_filled.2, &format!("{what}: the first line"));
+        assert!(last.0 == first.0 && last.1 > 400.0 && at_end.1 < 400.0, "{what}: the last line is at {last:?}, filled at {at_end:?}");
+        let page = &balanced.pages.borrow()[first.0 as usize];
+        let baseline = page.elements.iter().find_map(|e| match e { PageElement::Line(l) => Some(l.baseline_y - l.top()), _ => None }).unwrap();
+        assert_px(first.2 - baseline, 96.0 + top, &format!("{what}: its top"));
+    }
+}
+
+/// A page whose text balancing cannot lay out again, or only past the page's
+/// foot, keeps its columns as they filled. Declared, not measured.
+#[test]
+fn columns_that_cannot_be_balanced_stay_as_they_filled() {
+    const THREE: &str = r#"<w:cols w:num="3" w:space="720"/>"#;
+    let around = |h: f64| sized_pic("column", 0.0, "paragraph", 0.0, 60.0, h, r#"<wp:wrapSquare wrapText="bothSides"/>"#);
+    let held = |runs: &str| exact_lines(1).replace(&r("", "x"), runs);
+    let row = |n: usize| bare_rows(0, &[("", &exact_lines(n))]).replace("8000", "2000");
+    let title = exact_lines(39) + &ends_section(&exact_lines(1), "");
+    for (what, blocks) in [
+        ("text around a picture in a column already left", held(&around(60.0)) + &exact_lines(60)),
+        ("a picture that went on to the next page", exact_lines(52) + &held(&around(90.0))),
+        ("a page that opens inside a row", exact_lines(160) + &row(6)),
+        ("a row taller than the columns below a title", title + &row(20)),
+    ] {
+        let body = [blocks, ends_section(&exact_lines(1), THREE), exact_lines(1)].concat();
+        let docx = last_section_continuous(drawing_body_docx(&body));
+        let [as_is, filled] = ["", "<w:noColumnBalance/>"].map(|compat| geometry_dump(&layout(in_compat(compat, docx.clone()))));
+        assert_eq!(as_is, filled, "{what}");
+    }
+}
+
+/// A float that no text wraps around goes with its paragraph, or its cell, to
+/// the column the balanced text puts that in. One placed from the page keeps its
+/// height there.
+#[test]
+fn floats_go_with_their_paragraphs_to_a_balanced_column() {
+    let line = |runs: &str| exact_lines(1).replace(&r("", "x"), runs);
+    let picture = |v_rel: &str| sized_pic("column", 10.0, v_rel, 20.0, 60.0, 60.0, "<wp:wrapNone/>");
+    let boxed = floating_text_box_run("b", "<wp:wrapNone/>", 20 * 9525);
+    let paragraph = line(&[r("", "a"), picture("paragraph"), picture("page"), boxed].concat());
+    let cell = bare_rows(0, &[("", &line(&(r("", "a") + &picture("paragraph"))))]).replace("8000", "2000");
+    for (what, held, floats) in [("a paragraph", &paragraph, 3), ("a cell", &cell, 1)] {
+        // Eight lines: the fifth starts the second column.
+        for (above, left, top) in [(0, 96.0, 96.0), (4, 432.0, 96.0), (5, 432.0, 112.0)] {
+            let body = [&exact_lines(above), held, &exact_lines(6 - above), &ends_section(&exact_lines(1), TWO_COLUMNS), &exact_lines(1)].map(String::as_str).concat();
+            let docx = last_section_continuous(drawing_body_docx(&body));
+            let placed = |docx| {
+                let v = layout(docx);
+                let (_, x, y) = drawn_at(&v, "a");
+                let page = &v.pages.borrow()[0];
+                let images = page.anchored_images.iter().map(|i| (i.x - x, i.y - if i.y == 20.0 { 0.0 } else { y }));
+                let floats: Vec<(f64, f64)> = images.chain(page.positioned_text_boxes.iter().map(|b| (b.x - x, b.y - y))).collect();
+                ((x, y), floats)
+            };
+            let (at, balanced) = placed(docx.clone());
+            let (first, filled) = placed(in_compat("<w:noColumnBalance/>", docx));
+            let what = format!("{what} under {above} lines");
+            assert!(at.0 >= left && at.0 < left + 30.0, "{what}: its text is at {at:?}");
+            assert_px(at.1 - first.1, top - 96.0 - 16.0 * above as f64, &what);
+            assert_eq!(balanced.len(), floats, "{what}");
+            for (got, want) in balanced.iter().zip(&filled) {
+                assert_px(got.0, want.0, &format!("{what}: a float's x from its text"));
+                assert_px(got.1, want.1, &format!("{what}: a float's y from its text"));
+            }
+        }
+    }
+}
+
+/// Whatever the last page of a section in columns holds when the next one
+/// starts below it, balancing the columns (§17.6.4, §17.18.77) keeps: each word
+/// of the document, and each picture, is drawn once. A header row alone is
+/// drawn again on the page it runs on to.
+///
+/// Where the columns cannot be laid again with all of it, they stay as they
+/// filled, one after another. Which those are is declared, not measured.
+#[test]
+fn balanced_columns_lose_and_repeat_nothing() {
+    use crate::engine::displaylist::DrawCmd;
+    const EXACT: &str = r#"<w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="exact"/>"#;
+    let line = |props: &str, runs: &str| p(&format!("{props}{EXACT}"), runs);
+    let lines = |tag: &str, n: usize| (0..n).map(|i| line("", &r("", &format!("{tag}{i}")))).collect::<String>();
+    let broken = |tag: &str, n: usize| (0..n).map(|i| r("", &format!("{tag}{i}"))).collect::<Vec<_>>().join("<w:r><w:br/></w:r>");
+    let words = |tag: &str, n: usize| (0..n).map(|i| r("", &format!("{tag}{i} "))).collect::<String>();
+    let page_break = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let picture = |wrap: &str, h: f64| sized_pic("column", 0.0, "paragraph", 0.0, 60.0, h, wrap);
+    let (over, around) = ("<wp:wrapNone/>", r#"<wp:wrapSquare wrapText="bothSides"/>"#);
+    let boxed = |tag: &str, wrap: &str| floating_text_box_run(tag, wrap, 0);
+    let rows = |tr_pr: &str, tag: &str, n: usize| (0..n).map(|i| (tr_pr.to_owned(), lines(&format!("{tag}{i}r"), 1))).collect::<Vec<_>>();
+    let table = |rows: &[(String, String)]| bare_rows(0, &rows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>()).replace("8000", "2600");
+    let merged = |n: usize| {
+        let content = line("", &broken("m", n));
+        let beside: Vec<String> = (0..n).map(|i| lines(&format!("b{i}r"), 1)).collect();
+        let rows: Vec<[(char, &str); 2]> = beside.iter().enumerate().map(|(i, b)| [if i == 0 { ('v', content.as_str()) } else { ('^', "") }, ('-', b.as_str())]).collect();
+        merging("", &rows.iter().map(|c| &c[..]).collect::<Vec<_>>()).replace("3120", "1200")
+    };
+    let rtl = |runs: String| line("<w:bidi/>", &runs.replace("<w:r>", "<w:r><w:rPr><w:rtl/></w:rPr>"));
+    let notes = format!(
+        r#"<w:footnotes {W_NS}>{}</w:footnotes>"#,
+        (1..=4).map(|i| format!(r#"<w:footnote w:id="{i}">{}</w:footnote>"#, p("", &r("", &format!("note{i}"))))).collect::<String>(),
+    );
+    let note = |id: i64| note_ref("footnote", id, false);
+    let drawn_once = |xml: &str| xml.split("<w:t").skip(1).filter(|t| t.starts_with([' ', '>'])).flat_map(|t| {
+        let text = &t[t.find('>').unwrap() + 1..t.find("</w:t>").unwrap()];
+        text.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
+    }).chain(std::iter::repeat_n("[picture]".to_owned(), xml.matches("r:embed").count())).collect::<Vec<_>>();
+
+    const THREE: &str = r#"<w:cols w:num="3" w:space="720"/>"#;
+    const UNEQUAL: &str = r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#;
+    let title = ends_section(&line("", &[r("", "title"), picture(over, 60.0), boxed("titlebox", over), note(1)].concat()), "");
+    let mut wrong = Vec::new();
+    for (columns, cols, n, wide) in [("two columns", TWO_COLUMNS, 2, 900), ("three columns", THREE, 3, 900), ("unequal columns", UNEQUAL, 2, 900)] {
+        for (above, before, room) in [("", "", 54 * n), (" below a title", title.as_str(), 53 * n)] {
+            for (what, balanced, blocks) in [
+                ("nothing", true, String::new()),
+                ("a paragraph that starts a page", true, lines("a", 3) + &line("<w:pageBreakBefore/>", &r("", "b"))),
+                ("a page break", true, lines("a", 3) + &line("", page_break)),
+                ("text after a page break", true, line("", &[&r("", "a"), page_break, &r("", "b")].concat())),
+                ("a paragraph that runs over", true, line("", &broken("a", room + 9))),
+                ("wrapped text that runs over", true, line("", &words("a", wide))),
+                ("right-to-left text that runs over", true, rtl(words("a", wide))),
+                ("paragraphs that fill the page", true, lines("a", room + 2)),
+                ("a paragraph kept with the next", true, lines("a", room - 1) + &line("<w:keepNext/>", &r("", "b"))),
+                ("lines kept together", true, lines("a", room - 2) + &line("<w:keepLines/>", &broken("b", 4))),
+                ("rows that run over", true, table(&rows("", "a", room + 3))),
+                ("rows that run over under a header row", true, table(&[rows("<w:tblHeader/>", "head", 1), rows("", "a", room + 3)].concat())),
+                ("merged cells that run over", true, merged(room + 3)),
+                ("a row the page cuts", false, lines("a", room - 3) + &table(&[(String::new(), line("", &broken("b", 8)))])),
+                ("a picture over the text", true, line("", &(r("", "a") + &picture(over, 60.0)))),
+                ("a text box over the text", true, line("", &(r("", "a") + &boxed("b", over)))),
+                ("a picture over text that runs over", true, line("", &(picture(over, 60.0) + &broken("a", room + 9)))),
+                ("a picture over the first line of the next page", true, lines("a", room) + &line("", &(r("", "b") + &picture(over, 60.0)))),
+                ("a picture in a cell", true, table(&[(String::new(), line("", &(r("", "a") + &picture(over, 60.0))))])),
+                ("a picture with text around it", false, line("", &(r("", "a") + &picture(around, 60.0)))),
+                ("a text box with text around it", false, line("", &(r("", "a") + &boxed("b", around)))),
+                ("a picture the page before had no room for", false, lines("a", room - 2) + &line("", &(r("", "b") + &picture(around, 90.0)))),
+                ("a note", true, line("", &(r("", "a") + &note(2)))),
+                ("a note in text that runs over", true, line("", &(broken("a", room + 9) + &note(2)))),
+            ] {
+                let body = [before, &blocks, &lines("tail", 5), &ends_section(&line("", &r("", "last")), cols), &lines("after", 1)].concat();
+                let docx = unzip_replace(drawing_body_docx(&body), "word/_rels/document.xml.rels", "</Relationships>",
+                    r#"<Relationship Id="rId40" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/><Relationship Id="rId41" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>"#);
+                let docx = unzip_replace(docx, "[Content_Types].xml", "</Types>",
+                    r#"<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>"#);
+                let docx = unzip_add(unzip_add(docx, "word/media/pic.png", "P"), "word/footnotes.xml", &notes);
+                let v = layout(last_section_continuous(docx));
+                let what = format!("{what}, in {columns}{above}");
+                let mut shown: Vec<String> = (0..v.page_count()).flat_map(|i| page_ops(&v, i, None)).flat_map(|c| match c {
+                    DrawCmd::FillText { text, .. } => text.replace(|c: char| matches!(c, '\u{200c}' | '\u{2066}'..='\u{2069}'), "").split_whitespace().map(str::to_owned).collect(),
+                    DrawCmd::DrawImage { .. } => vec!["[picture]".to_owned()],
+                    _ => Vec::new(),
+                }).filter(|t| t.parse::<u32>().is_err()).collect();
+                shown.sort_unstable();
+                let mut held = drawn_once(&body);
+                held.extend((1..=4).filter(|i| body.contains(&note(*i))).map(|i| format!("note{i}")));
+                let times = |all: &[String], t: &String| all.iter().filter(|s| *s == t).count();
+                let lost: Vec<&String> = held.iter().filter(|t| times(&shown, t) < times(&held, t)).collect();
+                let again: Vec<&String> = shown.iter().filter(|t| !t.starts_with("head") && times(&shown, t) > times(&held, t)).collect();
+                if !lost.is_empty() || !again.is_empty() {
+                    wrong.push(format!("{what}: lost {} {:?}, again {} {:?}", lost.len(), &lost[..lost.len().min(4)], again.len(), &again[..again.len().min(4)]));
+                }
+                // As they filled, all the text is in the first column.
+                let pages = v.pages.borrow();
+                let page = pages.iter().map(page_lines).find(|p| p.iter().any(|l| line_text(l) == "last")).unwrap();
+                if page.iter().any(|l| l.content_left > 300.0) != balanced {
+                    wrong.push(format!("{what}: {}balanced", if balanced { "not " } else { "" }));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // ── Spaces that fall at a wrap, when the lines are broken again ─────────────

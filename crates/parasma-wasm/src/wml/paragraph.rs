@@ -217,7 +217,7 @@ pub(crate) struct ParagraphCache {
 /// counts a last line whole, as `advance`: a table row (measured) and, declared
 /// and not measured, the part of a row that a page cuts off, a text box, a
 /// header, a footer and the height that balanced columns even out to
-/// (`balanced_column_height`). Not measured either is where the shading and the
+/// (`balance::column_height`). Not measured either is where the shading and the
 /// borders of a line that hangs over end: they are drawn as around any line, so
 /// over the margin.
 #[derive(Clone, Copy)]
@@ -921,6 +921,17 @@ impl ParagraphLayout {
         pack_lines(items, self.text_width(content_width), self.indent_first_line_px, font_cache, tab_stops, self.base_rtl)
     }
 
+    /// The space above the paragraph, px, where it is the first on a page that
+    /// starts with `start` ([`Space::at_page_top`]). There is none where the
+    /// one before it has its style, `prev_style`, and it has contextual spacing
+    /// (§17.3.1.9).
+    pub(crate) fn space_at_page_top(&self, prev_style: Option<&str>, start: PageStart) -> f64 {
+        if self.contextual_spacing && prev_style.is_some() && prev_style == self.style_id.as_deref() {
+            return 0.0;
+        }
+        self.space_before.at_page_top(start)
+    }
+
     /// The height a top border takes above the paragraph's first line: its
     /// distance from the text and its width (§17.3.1.42).
     pub(crate) fn border_reserve_top(&self) -> f64 {
@@ -1022,13 +1033,6 @@ pub(crate) fn paragraph_gap_parts(prev: Option<(Option<&str>, bool, f64)>, cur: 
 /// [`ParagraphGap::total`], for the walks that only advance past the gap.
 pub(crate) fn paragraph_gap(prev: Option<(Option<&str>, bool, f64)>, cur: &ParagraphLayout) -> f64 {
     paragraph_gap_parts(prev, cur).total
-}
-
-/// What [`paragraph_gap`] adds to the space after `prev`, for a walk that is
-/// already past that when it comes to `cur`.
-pub(crate) fn gap_beyond_after(prev: Option<&ParagraphLayout>, cur: &ParagraphLayout) -> f64 {
-    let after = prev.map_or(0.0, |p| p.space_after.px());
-    paragraph_gap(Some(gap_prev(prev, after)), cur) - after
 }
 
 /// The `prev` of [`paragraph_gap`] for a walk that tracks the previous

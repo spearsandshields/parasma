@@ -16,6 +16,7 @@
 //! Purity is enforced by the oracle snapshot tests — their geometry hashes
 //! must not drift on a pure move.
 
+pub(crate) mod balance;
 pub(crate) mod bidi;
 pub(crate) mod border;
 pub(crate) mod content_walk;
