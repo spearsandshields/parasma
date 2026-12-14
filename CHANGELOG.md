@@ -94,6 +94,9 @@ are held stable regardless.
   shape draws its elbow or curve, where it drew a straight line or, for some,
   a rectangle. An arrowhead on a curved connector points along the curve
   where it ends.
+- Documents: a page or column break after a line that its text fills to the
+  end starts a new page or column. The break was lost, and the text after it
+  ran on.
 
 ## [0.1.3] — 2026-12-07
 

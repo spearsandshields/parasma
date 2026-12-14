@@ -1552,9 +1552,13 @@ pub(crate) fn trailing_blank_reserve() -> f64 {
 /// Word-side evidence of a diverging line.
 ///
 /// [`FIT_SLACK`] absorbs rounding in the summed advances and nothing more.
+///
+/// A break with no text before it in its item (§17.3.3.1) always fits: it
+/// takes no room, and ends the line it follows however full that line is.
 #[inline]
 pub(crate) fn item_fits(used: f64, item: &Item, avail: f64, trail_reserve: f64) -> bool {
     line_end(used, item, trail_reserve) <= avail + FIT_SLACK
+        || (item.break_after != BreakAfter::Allowed && item.is_only_whitespace())
 }
 
 /// Where a line that has consumed `used` px ends with `item` last on it: past

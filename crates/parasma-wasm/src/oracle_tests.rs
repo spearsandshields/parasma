@@ -13236,6 +13236,32 @@ fn a_page_break_inside_a_run_splits_it_where_it_stands() {
     assert_eq!(page_texts(&v).len(), 3, "two breaks, three pages: {:?}", page_texts(&v));
 }
 
+/// A break in a run of its own, as Word writes it, breaks wherever the text
+/// before it ends (§17.3.3.1). The words grow by one letter at a time, so that
+/// one of them fills its line and only the space after it runs past the end.
+#[test]
+fn a_break_after_a_full_line_still_breaks() {
+    let broken = |br: &str| -> Vec<usize> {
+        (150..230).filter(|&n| {
+            let word = "i".repeat(n);
+            let v = layout(breaks_docx(&format!(r#"{}<w:r><w:br w:type="{br}"/></w:r>{}"#, r("", &format!("{word} ")), r("", "after")), 1));
+            page_texts(&v).len() != 2
+        }).collect()
+    };
+    assert_eq!(broken("page"), [0_usize; 0], "word lengths whose page break is lost");
+    assert_eq!(broken("column"), [0_usize; 0], "word lengths whose column break is lost");
+}
+
+/// The same beside a floating object, whose lines another packer breaks.
+#[test]
+fn a_break_after_a_full_line_beside_a_float_still_breaks() {
+    let pages = |n: usize, tail: &str| layout(floated_para_docx("", &format!("{} ", "i".repeat(n)), tail)).pages.borrow().len();
+    let lost: Vec<usize> = (60..230)
+        .filter(|&n| pages(n, r#"<w:r><w:br w:type="page"/></w:r><w:r><w:t>after</w:t></w:r>"#) != pages(n, "") + 1)
+        .collect();
+    assert_eq!(lost, [0_usize; 0], "word lengths whose page break is lost");
+}
+
 /// §17.18.4: a column break moves to the next column; in a single-column
 /// section it starts a new page. A page break in a multi-column section
 /// starts a new page, not the next column.
