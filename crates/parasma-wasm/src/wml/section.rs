@@ -286,9 +286,6 @@ impl PageGeometry {
     pub(crate) fn content_width_px(&self) -> f64 {
         self.width_px - self.margin_left_px - self.margin_right_px
     }
-    pub(crate) fn content_height_px(&self) -> f64 {
-        self.height_px - self.margin_top_px - self.margin_bottom_px
-    }
 }
 
 /// Geometry of an equal-width column set (§17.6.4): `(column count, column

@@ -7,7 +7,8 @@
 //! `wml::float` (the wrap data types). The exclusion geometry + line packer
 //! that *consume* `WrapInfo` live in `wml::float`; the anchor-position model
 //! types (`AnchorPos`/`AnchorAlign`/`AnchorHRelFrom`/`AnchorVRelFrom`) also
-//! live in `wml::float` and are imported here via `crate::`.
+//! live in `wml::float`, and what they add up to ([`Anchor`]) in
+//! `wml::float_resolve`.
 //!
 //! Purity is enforced by the oracle snapshot tests — their geometry hashes
 //! must not drift on a pure move.
@@ -20,6 +21,7 @@ use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::units::{css_length_to_px, emu_to_px};
 use crate::engine::vml::{vml_attr, vml_find_descendant, xml_local_name};
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
+use crate::wml::float_resolve::Anchor;
 use crate::wml::page::AnchoredImageLayout;
 use ooxml_dml::types::{CTShapeProperties, STSchemeColorVal, ShapeStyle};
 use ooxml_wml::ext::DrawingExt;
@@ -157,15 +159,18 @@ pub(crate) fn is_layout_control(c: char) -> bool {
 /// Declared, not measured in Word: its position (`wp:positionH` and
 /// `wp:positionV`, an offset or a `wp:align`, §20.4.2.10, §20.4.2.11) places
 /// its frame, not its room.
-pub(crate) fn parse_anchor_position(drawing: &ooxml_wml::types::CTDrawing, size: (f64, f64), turn: Transform)
-    -> (AnchorPos, AnchorPos, AnchorHRelFrom, AnchorVRelFrom, bool, WrapInfo)
-{
-    let mut h_pos = AnchorPos::Offset(0.0);
-    let mut v_pos = AnchorPos::Offset(0.0);
-    let mut h_rel = AnchorHRelFrom::Column;
-    let mut v_rel = AnchorVRelFrom::Paragraph;
-    let mut behind = false;
-    let mut wrap = WrapInfo::none();
+pub(crate) fn parse_anchor(drawing: &ooxml_wml::types::CTDrawing, size: (f64, f64), turn: Transform) -> Anchor {
+    let mut anchor = Anchor {
+        width_px: size.0,
+        height_px: size.1,
+        pos_h: AnchorPos::Offset(0.0),
+        pos_v: AnchorPos::Offset(0.0),
+        h_relative_from: AnchorHRelFrom::Column,
+        v_relative_from: AnchorVRelFrom::Paragraph,
+        behind_text: false,
+        wrap: WrapInfo::none(),
+        text_after: 0,
+    };
 
     for child in &drawing.extra_children {
         let ooxml_xml::RawXmlNode::Element(ref elem) = child.node else { continue };
@@ -173,7 +178,7 @@ pub(crate) fn parse_anchor_position(drawing: &ooxml_wml::types::CTDrawing, size:
 
         for (a, v) in &elem.attributes {
             if xml_local_name(a) == "behindDoc" && (v == "1" || v == "true") {
-                behind = true;
+                anchor.behind_text = true;
             }
         }
         // §20.4.2.3: the anchor's own distances, which apply to every side
@@ -190,7 +195,7 @@ pub(crate) fn parse_anchor_position(drawing: &ooxml_wml::types::CTDrawing, size:
                         if xml_local_name(a) == "relativeFrom" {
                             // §20.4.3.4 ST_RelFromH, every value. An
                             // unrecognised one reads as `column`.
-                            h_rel = match v.as_str() {
+                            anchor.h_relative_from = match v.as_str() {
                                 "page" => AnchorHRelFrom::Page,
                                 "margin" => AnchorHRelFrom::Margin,
                                 "leftMargin" => AnchorHRelFrom::LeftMargin,
@@ -202,14 +207,14 @@ pub(crate) fn parse_anchor_position(drawing: &ooxml_wml::types::CTDrawing, size:
                             };
                         }
                     }
-                    h_pos = parse_pos_child(ie);
+                    anchor.pos_h = parse_pos_child(ie);
                 }
                 "positionV" => {
                     for (a, v) in &ie.attributes {
                         if xml_local_name(a) == "relativeFrom" {
                             // §20.4.3.5 ST_RelFromV, every value. An
                             // unrecognised one reads as `paragraph`.
-                            v_rel = match v.as_str() {
+                            anchor.v_relative_from = match v.as_str() {
                                 "page" => AnchorVRelFrom::Page,
                                 "margin" => AnchorVRelFrom::Margin,
                                 "topMargin" => AnchorVRelFrom::TopMargin,
@@ -221,20 +226,20 @@ pub(crate) fn parse_anchor_position(drawing: &ooxml_wml::types::CTDrawing, size:
                             };
                         }
                     }
-                    v_pos = parse_pos_child(ie);
+                    anchor.pos_v = parse_pos_child(ie);
                 }
                 "wrapNone" => {
-                    wrap = WrapInfo { mode: WrapMode::None, ..WrapInfo::none() };
+                    anchor.wrap = WrapInfo { mode: WrapMode::None, ..WrapInfo::none() };
                 }
                 "wrapSquare" | "wrapTight" | "wrapThrough" | "wrapTopAndBottom" => {
-                    wrap = parse_wrap_child(ie, size, turn, Room::of(drawing, size, turn), anchor_dists);
+                    anchor.wrap = parse_wrap_child(ie, size, turn, Room::of(drawing, size, turn), anchor_dists);
                 }
                 _ => {}
             }
         }
         break;
     }
-    (h_pos, v_pos, h_rel, v_rel, behind, wrap)
+    anchor
 }
 
 /// The image key a SmartArt diagram is laid out under until diagrams are
@@ -1144,7 +1149,7 @@ mod dist_tests {
             children: Vec::new(),
             self_closing: true,
         }));
-        let (_, _, _, _, _, wrap) = parse_anchor_position(&d, (100.0, 100.0), Transform::default());
+        let wrap = parse_anchor(&d, (100.0, 100.0), Transform::default()).wrap;
         assert_eq!((wrap.dist_l, wrap.dist_r), (12.0, 24.0), "left from the anchor, right from the wrap element");
     }
 

@@ -168,8 +168,8 @@ pub(crate) fn anchored_image_refs(
         .filter(|a| !a.rel_id.starts_with("chart::"))
         .map(|a| ImageRef {
             rel_id: a.rel_id.clone(),
-            w_px: a.width_px,
-            h_px: a.height_px,
+            w_px: a.anchor.width_px,
+            h_px: a.anchor.height_px,
         })
         .collect()
 }
@@ -2577,25 +2577,29 @@ mod tests {
     // ── Anchored (floating) images ride along on text copy ──────────────────
     use crate::wml::drawing::{WrapInfo, WrapMode, WrapTextSide};
     use crate::wml::float::{AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
+    use crate::wml::float_resolve::Anchor;
     use crate::wml::linebreak::AnchoredImageInfo;
 
     fn anchored_info(rel: &str, w: f64, h: f64) -> AnchoredImageInfo {
         AnchoredImageInfo {
             rel_id: rel.to_string(),
-            width_px: w,
-            height_px: h,
-            pos_h: AnchorPos::Offset(0.0),
-            pos_v: AnchorPos::Offset(0.0),
-            h_relative_from: AnchorHRelFrom::Column,
-            v_relative_from: AnchorVRelFrom::Paragraph,
-            behind_text: false,
-            wrap: WrapInfo {
-                mode: WrapMode::Square,
-                wrap_text: WrapTextSide::BothSides, room: Default::default(),
-                dist_t: 0.0,
-                dist_b: 0.0,
-                dist_l: 0.0,
-                dist_r: 0.0,
+            anchor: Anchor {
+                width_px: w,
+                height_px: h,
+                pos_h: AnchorPos::Offset(0.0),
+                pos_v: AnchorPos::Offset(0.0),
+                h_relative_from: AnchorHRelFrom::Column,
+                v_relative_from: AnchorVRelFrom::Paragraph,
+                behind_text: false,
+                text_after: 0,
+                wrap: WrapInfo {
+                    mode: WrapMode::Square,
+                    wrap_text: WrapTextSide::BothSides, room: Default::default(),
+                    dist_t: 0.0,
+                    dist_b: 0.0,
+                    dist_l: 0.0,
+                    dist_r: 0.0,
+                },
             },
             style: None,
         }

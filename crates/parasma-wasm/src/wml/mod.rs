@@ -23,6 +23,7 @@ pub(crate) mod content_walk;
 pub(crate) mod content_width;
 pub(crate) mod drawing;
 pub(crate) mod float;
+pub(crate) mod float_break;
 pub(crate) mod float_resolve;
 pub(crate) mod hdr_ftr;
 pub(crate) mod linebreak;

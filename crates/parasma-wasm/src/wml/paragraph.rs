@@ -38,6 +38,7 @@ use crate::engine::units::{pt_to_px, twips_to_px};
 use crate::wml::bidi::rtl_swap_jc;
 use crate::wml::loader::DEFAULT_PARAGRAPH_STYLE_KEY;
 use crate::wml::border::{resolve_border_edge, BorderEdge};
+use crate::wml::float_resolve::Anchor;
 use crate::wml::linebreak::{
     apply_east_asian_refinements, collect_items, pack_lines, AnchoredImageInfo,
     AnchoredTextBoxInfo, BreakAfter, EaToggles, LayoutLine,
@@ -263,6 +264,37 @@ impl ParagraphCache {
         lines.map(line).reduce(|above, below| above.then(0.0, below)).unwrap_or(LineHeight::whole(0.0))
     }
 
+    /// Whether line `line`, with `y` as its top, starts the next page or column
+    /// rather than this one, which ends at `room`: it has no room here; or,
+    /// under widow control (§17.3.1.44), a line of the paragraph would be alone
+    /// on a page, its first (an orphan) or its last (a widow).
+    pub(crate) fn breaks_before(&self, line: usize, y: f64, room: f64) -> bool {
+        let n = self.lines.len();
+        let overflows = |last: usize| last < n && self.height(line..last + 1).overflows(y, room);
+        overflows(line) || self.layout.widow_control && if line == 0 {
+            // Only the first line would fit here; or, in a three-line
+            // paragraph, moving the last line would strand the first: the whole
+            // paragraph starts the next page.
+            overflows(1) || (n == 3 && overflows(2))
+        } else {
+            n > 2 && n - line == 2 && overflows(line + 1)
+        }
+    }
+
+    /// Which of the paragraph's items, in logical order, its `anchor` stands
+    /// before: the line of that item is the object's. The last one, if it
+    /// stands at the end of the text.
+    pub(crate) fn item_after(&self, anchor: &Anchor) -> usize {
+        let text: usize = self.logical().map(Item::span).sum();
+        let mut before = text.saturating_sub(anchor.text_after);
+        let items = self.logical().take_while(|item| {
+            let passed = before > 0;
+            before = before.saturating_sub(item.span());
+            passed
+        }).count();
+        items.min(self.logical().count().saturating_sub(1))
+    }
+
     /// The paragraph's items in logical order, as they were before any line
     /// was broken: the spaces dropped at the wraps are back in their places.
     /// Every re-pack of the whole paragraph starts from these.
@@ -278,10 +310,16 @@ impl ParagraphCache {
         kept.chain(lines.iter().flat_map(LayoutLine::unbroken))
     }
 
+    /// What places each of the paragraph's floating objects: its pictures, then
+    /// its text boxes, shapes, groups and canvases.
+    pub(crate) fn anchors(&self) -> impl Iterator<Item = &Anchor> {
+        self.anchored_images.iter().map(|ai| &ai.anchor).chain(self.anchored_text_boxes.iter().map(|tb| &tb.anchor))
+    }
+
     /// Whether the paragraph has nothing but its mark: no text, and no object
     /// in its line or floating.
     pub(crate) fn is_empty(&self) -> bool {
-        self.lines.iter().all(|l| l.items.is_empty()) && self.anchored_images.is_empty() && self.anchored_text_boxes.is_empty()
+        self.lines.iter().all(|l| l.items.is_empty()) && self.anchors().next().is_none()
     }
 
     /// Break the paragraph's lines again for a content box `content_width`

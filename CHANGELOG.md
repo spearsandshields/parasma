@@ -109,7 +109,7 @@ are held stable regardless.
   at another width, in columns of unequal width or around a picture. A space
   that had fallen at the end of a line was lost, and the two words joined.
 - Documents: Hebrew and Arabic text in columns of unequal width, or beside a
-  picture that moved to the next page, goes on in the next column or page with
+  picture on the next page, goes on in the next column or page with
   the words that follow. Words came out of order there.
 - Documents: balanced columns share their lines out evenly when the lines do
   not divide by the number of columns. The last column took all that was over,
@@ -245,13 +245,20 @@ are held stable regardless.
 - Documents: a text box that floats in a table cell of another text box
   shows its page's number, search finds its text, and its links can be
   clicked. The number was the one saved with the document.
-- Documents: a floating picture with no room left on its page, which moves to
-  the next page, is drawn there when no text follows it. At the end of a
-  document or of a section it was left out, unless the text after it ran on to
-  that page; now it gets a page of its own.
-- Documents: a paragraph set to start a new page wraps beside a floating
-  picture that moved to that page from the one before. It ran underneath the
-  picture.
+- Documents: a floating picture, shape or group that text wraps around, and
+  that has no room left above the bottom margin, goes to the next column or
+  page with the line it belongs to and the rest of that paragraph, and takes
+  along a heading kept with the paragraph, as in Word. A picture moved without
+  its text, and was left out where no text followed it on the next page; a
+  shape or group ran off the page. In a document in one of Word's older
+  compatibility modes it moves up to the edge of the paper instead, and the
+  text beside and above it wraps around it, as it does there.
+- Documents: a floating picture that text does not wrap around stays on the
+  page of its paragraph, as in Word. One that lies below the edge of the paper
+  was drawn on a later page, and blank pages were added to reach it.
+- Documents: text after a continuous section break wraps around a floating
+  picture, shape or group that reaches down from the section before. It ran
+  underneath.
 - A document or presentation that holds a workbook or another Office file,
   such as the numbers behind a chart, opens as what it is. Where the file
   inside was saved uncompressed, the whole was taken for a spreadsheet or a

@@ -15,7 +15,7 @@ use crate::wml::drawing::{WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::linebreak::{
     accumulate_item_metrics, fit_drawings, item_fits, resolve_tab, tab_lookaheads, trailing_blank_reserve, BreakAfter,
 };
-use crate::wml::paragraph::ResolvedTabStops;
+use crate::wml::paragraph::{LineHeight, ParagraphLayout, ResolvedTabStops};
 use crate::{justify_line, Item, LineSegment};
 use ooxml_wml::types::STJc;
 
@@ -405,6 +405,17 @@ pub(crate) fn clear_below_floats(
     }
 }
 
+/// The room a line of `items` needs beside a float: its first word's width.
+///
+/// A wordless line (whitespace-only run) still needs REAL room
+/// beside a float: default to a tiny positive so the clear-below
+/// loop drops it past a full-width float (zero free interval)
+/// instead of stranding it in the float band. Partial
+/// floats (widest > WRAP_EPS) still break out and wrap beside.
+pub(crate) fn first_word_room<'a>(items: impl IntoIterator<Item = &'a Item>) -> f64 {
+    items.into_iter().find(|it| !it.is_only_whitespace()).map_or(WRAP_EPS * 2.0, |it| it.content_width)
+}
+
 /// Pack already-measured items into multi-segment lines that flow around
 /// floats. `line_height` is the paragraph's nominal line height (used to form
 /// each line's vertical band — see the accepted simplification: bands use the
@@ -445,6 +456,16 @@ pub(crate) struct WrappedLine {
     /// the N lines it replaces (N·pitch == h) because an empty line draws nothing.
     /// `None` ⇒ ordinary line, caller derives the height from the metrics as before.
     pub(crate) walk_height: Option<f64>,
+}
+
+impl WrappedLine {
+    /// The line's height in a paragraph laid out as `layout`. A band-walk line
+    /// states its own ([`walk_height`](Self::walk_height)).
+    pub(crate) fn height(&self, layout: &ParagraphLayout) -> LineHeight {
+        self.walk_height.map_or_else(
+            || layout.line_height(self.max_font_pt, self.max_ascent + self.max_descent, self.drawing_extra),
+            LineHeight::whole)
+    }
 }
 
 /// Compute the free intervals for line `idx` of a paragraph, applying the

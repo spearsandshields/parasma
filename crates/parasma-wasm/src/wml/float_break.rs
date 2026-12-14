@@ -1,0 +1,308 @@
+//! Where a paragraph breaks off for its floating objects.
+//!
+//! An object that text wraps around and that is placed from its paragraph stands
+//! in the column of the line that anchors it. [`Arrival::part`] says what of a
+//! paragraph stands in the column it has reached. It is the one place that
+//! decides it, for a picture and any other object alike: `run_layout` asks it
+//! before it places a line or an object of the paragraph there, and for every
+//! paragraph that a heading is kept with (§17.3.1.15).
+//!
+//! MEASURED IN WORD, in compatibility modes 12 and 15: a line whose object has
+//! no room starts the next column, or the next page after the last one, and
+//! takes the object and the rest of the paragraph along. The lines above it stay.
+//! At the top of a page there is nowhere to go, and it stays too. What "no room"
+//! is depends on the mode: the object's own, from mode 15 on ([`Anchor::depth`]);
+//! before that, its line's, next to the object where [`Anchor::resolve_held`] has
+//! it.
+//!
+//! Declared, not measured:
+//! - widow control (§17.3.1.44) and keepLines (§17.3.1.14) count for this break
+//!   as for any other and can take more lines along (the measured paragraphs had
+//!   neither), but not from the top of a page;
+//! - what goes on measures from the top of its new column, as if the paragraph
+//!   started there;
+//! - the other objects, placed from the page or with no text wrapped around them,
+//!   stay where the paragraph starts, whatever line anchors them;
+//! - an object stays with one that an earlier line anchors and that leaves the
+//!   text no room on a page of its own.
+//!
+//! DEVIATION, declared: where none of a paragraph's lines has room, and no object
+//! that goes along with one, the text starts the next page by itself. The other
+//! objects stay on the page before, where its text ends. Word places a paragraph's
+//! objects from the next page's body top then (measured with ones that text wraps
+//! around).
+
+use crate::engine::fonts::FontCache;
+use crate::wml::float::{build_active_float, clear_below_floats, first_word_room, pack_lines_around_floats, ActiveFloat, WRAP_EPS};
+use crate::wml::float_resolve::{Anchor, FrameCtx};
+use crate::wml::linebreak::{BreakAfter, Item};
+use crate::wml::paragraph::ParagraphCache;
+use crate::{AnchorKind, FloatId};
+
+/// One of a paragraph's floating objects, as it stands while the paragraph does.
+pub(crate) struct Standing<'a> {
+    pub(crate) id: FloatId,
+    pub(crate) anchor: &'a Anchor,
+    /// Its frame's top-left on the page.
+    pub(crate) at: (f64, f64),
+    /// What it keeps text out of, if text wraps around it and it is not on the
+    /// page already.
+    pub(crate) exclusion: Option<ActiveFloat>,
+    /// Whether it was lifted to the edge of the paper (`Anchor::resolve_held`).
+    lifted: bool,
+    /// Whether it was lifted over text above its paragraph. That text wraps
+    /// around it too (measured in Word), so the page has to be laid out again
+    /// with the object on it from the start.
+    pub(crate) over_text: bool,
+}
+
+impl Standing<'_> {
+    /// Whether text wraps around it in one place on the page, wherever its
+    /// paragraph stands there: it is placed from the page, or lifted to the
+    /// edge of the paper. Text above its paragraph then wraps around it too.
+    pub(crate) fn page_fixed(&self) -> bool {
+        self.anchor.page_fixed() || self.lifted
+    }
+}
+
+/// What of a paragraph stands in the column it has reached.
+pub(crate) struct Part<'a> {
+    /// Its floating objects. None where nothing of the paragraph is here.
+    pub(crate) objects: Vec<Standing<'a>>,
+    /// Where the paragraph breaks off, if an object does not stand here.
+    /// Without one it runs on by itself, over as many pages as it needs.
+    pub(crate) cut: Option<Cut>,
+}
+
+/// The break before a line whose object stands in a later column.
+pub(crate) struct Cut {
+    /// How many lines stand above it. None: nothing of the paragraph is here.
+    pub(crate) lines: usize,
+    /// Whether those are packed anew, and not the paragraph's own.
+    pub(crate) packed: bool,
+    /// The objects that go on.
+    pub(crate) going: Vec<FloatId>,
+}
+
+/// What is left of a paragraph that broke off for an object.
+#[derive(Clone, Copy)]
+pub(crate) struct Rest {
+    /// The first of its items that is not in an earlier column.
+    pub(crate) from: usize,
+    /// How many of the objects that stand where their line does are still to be
+    /// placed: the last ones in the text.
+    pub(crate) objects: usize,
+}
+
+/// A paragraph, or what is left of one, at a place in a column.
+pub(crate) struct Arrival<'a, 'p> {
+    pub(crate) cache: &'a ParagraphCache,
+    pub(crate) section_idx: usize,
+    pub(crate) block_idx: usize,
+    /// Not all of it: what earlier columns left.
+    pub(crate) rest: Option<Rest>,
+    /// Where the text above it ends. Zero at the top of a page.
+    pub(crate) above: f64,
+    pub(crate) frame: FrameCtx,
+    /// Where its text starts. That is the frame's first line, unless empty
+    /// paragraphs above it went below an object and it goes on under them.
+    pub(crate) text_top: f64,
+    pub(crate) page_w: f64,
+    /// The height of the page's body now, which lines packed around floats
+    /// have for their room; the paragraph's own lines have `frame`'s.
+    pub(crate) room: f64,
+    pub(crate) floats: &'p [ActiveFloat],
+    /// The objects that are on the page from its start.
+    pub(crate) drawn: &'p [FloatId],
+    /// Whether columns of unequal width have every paragraph packed anew.
+    pub(crate) repack: bool,
+    pub(crate) fonts: &'p FontCache,
+}
+
+/// The lines that have room in a column.
+struct Lines {
+    /// The item that starts each of them, and then the one that starts the next.
+    starts: Vec<usize>,
+    /// How many lines the text has, here and after.
+    of: usize,
+    /// What ends the last one here.
+    ends_with: BreakAfter,
+    packed: bool,
+}
+
+impl Lines {
+    /// How many there are.
+    fn here(&self) -> usize {
+        self.starts.len() - 1
+    }
+
+    /// The line that holds `item`, if it is here. The last line of the text holds
+    /// what stands at the end of it.
+    fn holding(&self, item: usize) -> Option<usize> {
+        (0..self.here()).find(|&line| item < self.starts[line + 1] || line + 1 == self.of)
+    }
+
+    /// Whether a break character ends the column after the last line so far.
+    fn end_column(&self) -> bool {
+        matches!(self.ends_with, BreakAfter::PageBreak | BreakAfter::ColumnBreak)
+    }
+}
+
+impl<'a> Arrival<'a, '_> {
+    /// The left and right edge of the paragraph's text.
+    pub(crate) fn edges(&self) -> (f64, f64) {
+        let right_of_column = self.page_w - self.frame.col_x_offset - self.frame.col_width;
+        (self.frame.col_x_offset + self.cache.layout.indent_left_px,
+            self.page_w - right_of_column - self.cache.layout.indent_right_px)
+    }
+
+    /// What of the paragraph stands here. `in_vain` says of an object lifted
+    /// over text above that laying the page out again does not help.
+    pub(crate) fn part(&self, in_vain: impl Fn(&Standing) -> bool) -> Part<'a> {
+        let mut objects = self.objects();
+        // Those that stand where their line does, in the order of the text.
+        let mut order: Vec<(usize, usize)> = objects.iter().enumerate()
+            .filter(|(_, o)| o.anchor.follows_line())
+            .map(|(i, o)| (self.cache.item_after(o.anchor), i))
+            .collect();
+        order.sort_by_key(|&(item, _)| item);
+        if let Some(rest) = self.rest {
+            order.drain(..order.len() - rest.objects);
+        }
+        let cut = self.cut(&objects, &order, in_vain);
+        let nothing_here = cut.as_ref().is_some_and(|c| c.lines == 0);
+        objects.retain(|o| if o.anchor.follows_line() {
+            order.iter().any(|&(_, i)| self.id(i) == o.id) && cut.as_ref().is_none_or(|c| !c.going.contains(&o.id))
+        } else {
+            self.rest.is_none() && !nothing_here
+        });
+        Part { objects, cut }
+    }
+
+    /// Where the paragraph breaks off, if one of the `objects` does not stand
+    /// here. `order` has the item that each one that could go on stands before,
+    /// and its index.
+    fn cut(&self, objects: &[Standing], order: &[(usize, usize)], in_vain: impl Fn(&Standing) -> bool) -> Option<Cut> {
+        // The lines with the first `n` of them here.
+        let lines = |n: usize| {
+            let placed = (0..objects.len()).filter(|&i| self.rest.is_none() && !objects[i].anchor.follows_line())
+                .chain(order[..n].iter().map(|&(_, i)| i));
+            let floats: Vec<ActiveFloat> = self.floats.iter().cloned()
+                .chain(placed.filter_map(|i| objects[i].exclusion.clone())).collect();
+            self.lines(&floats)
+        };
+        let no_room = |o: &Standing| o.over_text && in_vain(o)
+            || o.anchor.depth().is_some_and(|depth| self.frame.para_top + depth > self.room);
+        // How many of them stay whatever room there is: those of a line that has
+        // nowhere to go.
+        let mut held = 0;
+        loop {
+            let stand = |n: usize| {
+                let here = lines(n);
+                order[held.min(n)..n].iter().all(|&(item, i)| !no_room(&objects[i]) && here.holding(item).is_some())
+            };
+            let standing = (held..order.len()).take_while(|&n| stand(n + 1)).count() + held;
+            if standing == order.len() { return None; }
+            let mut n = standing;
+            let cut = loop {
+                let here = lines(n);
+                let line = self.break_line(&here, order[n].0);
+                // One that stands by itself goes where its line does.
+                if n > 0 && order[n - 1].0 >= here.starts[line] { n -= 1; continue; }
+                break Cut {
+                    lines: if here.starts[line] == here.starts[0] { 0 } else { line },
+                    packed: here.packed,
+                    going: order[n..].iter().map(|&(_, i)| objects[i].id).collect(),
+                };
+            };
+            if cut.lines > 0 || self.above > 0.0 { return Some(cut); }
+            held = standing + 1;
+        }
+    }
+
+    /// The first line that goes on when the object before `item` does: the one
+    /// that holds it, or an earlier one that the paragraph's own rules take along.
+    fn break_line(&self, lines: &Lines, item: usize) -> usize {
+        let layout = &self.cache.layout;
+        let own = lines.holding(item).unwrap_or(lines.here());
+        let after_break = own == lines.here() && lines.end_column();
+        let along = if layout.keep_lines {
+            0
+        } else if layout.widow_control && !after_break {
+            let widow = own > 0 && own + 1 == lines.of;
+            let line = if widow { own - 1 } else { own };
+            if line == 1 && self.rest.is_none() { 0 } else { line }
+        } else {
+            own
+        };
+        if along > 0 || self.above > 0.0 { along } else { own }
+    }
+
+    fn id(&self, i: usize) -> FloatId {
+        let pictures = self.cache.anchored_images.len();
+        let (kind, within_idx) = if i < pictures { (AnchorKind::Image, i) } else { (AnchorKind::TextBox, i - pictures) };
+        FloatId { section_idx: self.section_idx, block_idx: self.block_idx, kind, within_idx }
+    }
+
+    /// The paragraph's floating objects with the paragraph where it is. A
+    /// `TopAndBottom` one blocks the text from edge to edge of the paragraph.
+    fn objects(&self) -> Vec<Standing<'a>> {
+        let (left, right) = self.edges();
+        let paper = self.frame.page.map_or(f64::INFINITY, |p| p.height);
+        self.cache.anchors().enumerate().map(|(i, anchor)| {
+            let id = self.id(i);
+            let at = anchor.resolve_held(&self.frame);
+            let (x, y, w, h) = anchor.wrap_box(at.0, at.1);
+            let exclusion = build_active_float(&anchor.wrap, x, y, w, h, left, right).filter(|_| !self.drawn.contains(&id));
+            let lifted = anchor.follows_line() && y + h > paper - WRAP_EPS;
+            let over_text = lifted && self.above > 0.0
+                && exclusion.as_ref().is_some_and(|af| af.top() < self.frame.story_top + self.above);
+            Standing { id, anchor, at, exclusion, lifted, over_text }
+        }).collect()
+    }
+
+    /// The lines of the paragraph's text that have room here around `floats`,
+    /// broken and measured as `run_layout` places them: the paragraph's own
+    /// where no float is beside them, else packed anew.
+    fn lines(&self, floats: &[ActiveFloat]) -> Lines {
+        let Self { cache, fonts, .. } = self;
+        let layout = &cache.layout;
+        let top = self.frame.story_top;
+        let from = self.rest.map_or(0, |r| r.from);
+        let mut y = self.text_top;
+        let height = cache.height(0..cache.lines.len()).advance + layout.border_reserve_bottom();
+        let packed = self.rest.is_some() || self.repack || floats.iter().any(|f| f.overlaps_band(top + y, top + y + height));
+        let mut lines = Lines { starts: vec![from], of: cache.lines.len(), ends_with: BreakAfter::Allowed, packed };
+        if !packed {
+            for (i, line) in cache.lines.iter().enumerate() {
+                if cache.breaks_before(i, y, self.frame.content_height) { break; }
+                y += cache.height(i..i + 1).advance;
+                lines.starts.push(lines.starts[i] + line.unbroken().count());
+                lines.ends_with = line.ends_with;
+                if lines.end_column() { break; }
+            }
+            return lines;
+        }
+        let items: Vec<Item> = cache.logical().skip(from).cloned().collect();
+        let first = cache.height(0..1);
+        let (left, right) = self.edges();
+        clear_below_floats(floats, &mut y, top, first.advance, left, right, first_word_room(&items), self.room, true);
+        if items.is_empty() {
+            if !first.overflows(y, self.room) { lines.starts.push(from); }
+            return lines;
+        }
+        let indent = if from == 0 { layout.indent_first_line_px } else { 0.0 };
+        let wrapped = pack_lines_around_floats(
+            items, floats, left, right, indent, first.advance, top + y, layout.alignment, fonts, &cache.tab_stops);
+        lines.of = wrapped.len();
+        for (i, line) in wrapped.iter().enumerate() {
+            let height = line.height(layout);
+            if layout.over_border(height, i + 1 == wrapped.len()).overflows(y, self.room) { break; }
+            y += height.advance;
+            lines.starts.push(from + line.items_end);
+            lines.ends_with = line.ends_with;
+            if lines.end_column() { break; }
+        }
+        lines
+    }
+}

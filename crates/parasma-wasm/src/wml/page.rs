@@ -106,7 +106,7 @@ pub(crate) struct PageLayout {
     /// Which of its section's headers and footers the page uses (§17.10.1),
     /// stamped with its bands; it also picks the page's watermark. `None` on
     /// a page that has no header or footer band: the blank page before an
-    /// odd- or even-page section, or one added for a relocated float.
+    /// odd- or even-page section.
     pub(crate) hdr_ftr_slot: Option<crate::wml::hdr_ftr::HdrFtrSlot>,
     /// Vertical column separator lines: (x, y_start, y_end) in absolute page px.
     pub(crate) col_separator_lines: Vec<(f64, f64, f64)>,
@@ -286,6 +286,13 @@ impl PageLayout {
     }
     pub(crate) fn push(&mut self, elem: PageElement) {
         self.elements.push(elem);
+    }
+    /// Draw a floating object where it has been placed.
+    pub(crate) fn place(&mut self, drawing: PlacedDrawing) {
+        match drawing {
+            PlacedDrawing::Image(picture) => self.anchored_images.push(picture),
+            PlacedDrawing::TextBox(text_box) => self.positioned_text_boxes.push(text_box),
+        }
     }
 
     /// How much is on the page now. What is put on it later comes after that.
@@ -870,54 +877,5 @@ impl PagedTableRow {
             diagonals: c.diagonals.clone(),
         }).collect();
         PagedTableRow { cells, y_top: dy + self.y_top, height_px: self.height_px }
-    }
-}
-
-/// How many whole content heights an anchored object at `y` must move down for
-/// its top to land inside a page's content area, capped at `max_steps`.
-///
-/// Computed in closed form, never by walking: `y` derives from a
-/// document-supplied 64-bit EMU offset, so a walk is as long as the author
-/// wants it to be. A non-finite `y` or a degenerate content height moves
-/// nothing.
-pub(crate) fn relocation_steps(y: f64, content_bottom: f64, content_h: f64, max_steps: usize) -> usize {
-    if !(y.is_finite() && content_h > 1.0) || y < content_bottom {
-        return 0;
-    }
-    // `as usize` saturates, so an astronomically large quotient is still capped.
-    let needed = ((y - content_bottom) / content_h).floor() as usize;
-    needed.saturating_add(1).min(max_steps)
-}
-
-#[cfg(test)]
-mod relocation_tests {
-    use super::relocation_steps;
-
-    #[test]
-    fn an_object_inside_the_content_area_does_not_move() {
-        assert_eq!(relocation_steps(500.0, 1000.0, 900.0, 10), 0);
-    }
-
-    #[test]
-    fn an_object_below_the_content_area_moves_to_the_page_it_lands_on() {
-        // Exactly at the bottom edge belongs to the next page.
-        assert_eq!(relocation_steps(1000.0, 1000.0, 900.0, 10), 1);
-        assert_eq!(relocation_steps(1899.0, 1000.0, 900.0, 10), 1);
-        assert_eq!(relocation_steps(1900.0, 1000.0, 900.0, 10), 2);
-    }
-
-    #[test]
-    fn the_move_is_capped_and_never_walks() {
-        // The posOffset that used to add 1,093,614 blank pages, and the larger
-        // one that never returned: both are answered immediately.
-        assert_eq!(relocation_steps(1.0e9, 1000.0, 900.0, 3), 3);
-        assert_eq!(relocation_steps(f64::MAX, 1000.0, 900.0, 3), 3);
-    }
-
-    #[test]
-    fn degenerate_inputs_move_nothing() {
-        assert_eq!(relocation_steps(f64::NAN, 1000.0, 900.0, 3), 0);
-        assert_eq!(relocation_steps(f64::INFINITY, 1000.0, 900.0, 3), 0);
-        assert_eq!(relocation_steps(5000.0, 1000.0, 0.5, 3), 0);
     }
 }

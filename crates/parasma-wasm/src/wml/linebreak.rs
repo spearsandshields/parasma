@@ -32,10 +32,9 @@ use crate::engine::units::{emu_to_px, pt_to_px};
 use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{
     extract_drawing_shape, extract_pict_text_box, BoxContent, ExtractedTextBox, Room,
-    drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor_position, pict_is_hidden, picture_style, TextBoxFrame,
-    WrapInfo,
+    drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor, pict_is_hidden, picture_style, TextBoxFrame,
 };
-use crate::wml::float::{AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
+use crate::wml::float_resolve::Anchor;
 use crate::wml::content_walk::{self, Revision, Visit};
 use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
 use crate::wml::paragraph::AbsoluteTab;
@@ -62,24 +61,11 @@ pub(crate) struct TabInfo {
 pub(crate) struct AnchoredTextBoxInfo {
     /// What it holds, `None` for a shape with no text of its own.
     pub(crate) raw: Option<BoxContent>,
-    pub(crate) width_px: f64,
-    pub(crate) height_px: f64,
-    pub(crate) pos_h: AnchorPos,
-    pub(crate) pos_v: AnchorPos,
-    pub(crate) h_relative_from: AnchorHRelFrom,
-    pub(crate) v_relative_from: AnchorVRelFrom,
-    pub(crate) behind_text: bool,
+    pub(crate) anchor: Anchor,
     pub(crate) frame: TextBoxFrame,
-    pub(crate) wrap: WrapInfo,
 }
 
 impl AnchoredTextBoxInfo {
-    /// The box this text box keeps text out of with its frame's top-left at
-    /// `(x, y)`, before its wrap distances: its room's.
-    pub(crate) fn wrap_box(&self, x: f64, y: f64) -> Xywh {
-        self.wrap.room.around((x, y, self.width_px, self.height_px))
-    }
-
     /// This box drawn with its frame's top-left at `(x, y)`, holding its
     /// content as laid out box-local (`wml::render::layout_text_box`).
     pub(crate) fn placed(&self, content: PlacedStory, x: f64, y: f64) -> PositionedTextBox {
@@ -89,9 +75,9 @@ impl AnchoredTextBoxInfo {
             floats: content.floats,
             x,
             y,
-            width_px: self.width_px,
-            height_px: self.height_px,
-            behind_text: self.behind_text,
+            width_px: self.anchor.width_px,
+            height_px: self.anchor.height_px,
+            behind_text: self.anchor.behind_text,
             frame: self.frame.clone(),
         }
     }
@@ -99,24 +85,11 @@ impl AnchoredTextBoxInfo {
 
 pub(crate) struct AnchoredImageInfo {
     pub(crate) rel_id: String,
-    pub(crate) width_px: f64,
-    pub(crate) height_px: f64,
-    pub(crate) pos_h: AnchorPos,
-    pub(crate) pos_v: AnchorPos,
-    pub(crate) h_relative_from: AnchorHRelFrom,
-    pub(crate) v_relative_from: AnchorVRelFrom,
-    pub(crate) behind_text: bool,
-    pub(crate) wrap: WrapInfo,
+    pub(crate) anchor: Anchor,
     pub(crate) style: Option<Box<PictureStyle>>,
 }
 
 impl AnchoredImageInfo {
-    /// The box this picture keeps text out of with its frame's top-left at
-    /// `(x, y)`, before its wrap distances: its room's.
-    pub(crate) fn wrap_box(&self, x: f64, y: f64) -> Xywh {
-        self.wrap.room.around((x, y, self.width_px, self.height_px))
-    }
-
     /// This picture drawn with its frame's top-left at `(x, y)`, anchored in
     /// the body paragraph `anchor_para` (`None` outside the body).
     pub(crate) fn placed(&self, x: f64, y: f64, anchor_para: Option<u32>) -> AnchoredImageLayout {
@@ -124,9 +97,9 @@ impl AnchoredImageInfo {
             rel_id: self.rel_id.clone(),
             x,
             y,
-            width_px: self.width_px,
-            height_px: self.height_px,
-            behind_text: self.behind_text,
+            width_px: self.anchor.width_px,
+            height_px: self.anchor.height_px,
+            behind_text: self.anchor.behind_text,
             anchor_para,
             style: self.style.clone(),
         }
@@ -762,6 +735,13 @@ pub(crate) fn collect_items(
             }
         }
 
+        // Declared: of a run that mixes the two, the drawings come after the
+        // text, unless it begins with one.
+        let before = match run.run_content.first() {
+            Some(ooxml_wml::types::RunContent::Drawing(_)) => link_start,
+            _ => items.len(),
+        };
+        let text_before = items[..before].iter().map(Item::span).sum();
         for drawing in drawings.iter().filter(|d| !drawing_is_hidden(d)) {
             let anchored = crate::wml::drawing::is_anchored(drawing);
             let extent = |missing| drawing.extent_emu().map_or(missing, |(cx, cy)| (emu_to_px(cx), emu_to_px(cy)));
@@ -782,12 +762,8 @@ pub(crate) fn collect_items(
             for (rel_id, (width_px, height_px), picture) in pictures {
                 let turn = Transform::of_style(picture.as_deref());
                 if anchored {
-                    let (pos_h, pos_v, h_relative_from, v_relative_from, behind_text, wrap) =
-                        parse_anchor_position(drawing, (width_px, height_px), turn);
-                    anchored_images.push(AnchoredImageInfo {
-                        rel_id, width_px, height_px, pos_h, pos_v, h_relative_from, v_relative_from, behind_text, wrap,
-                        style: picture,
-                    });
+                    let anchor = Anchor { text_after: text_before, ..parse_anchor(drawing, (width_px, height_px), turn) };
+                    anchored_images.push(AnchoredImageInfo { rel_id, anchor, style: picture });
                 } else {
                     let room = Room::of(drawing, (width_px, height_px), turn);
                     items.push(Item {
@@ -801,21 +777,9 @@ pub(crate) fn collect_items(
             // wrapped and set in the line as a text box whose content may be
             // absent.
             if let Some(etb) = extract_drawing_shape(drawing, theme_fonts) {
-                let (tw, th) = etb.size;
                 if etb.is_anchored {
-                    let (h_pos, v_pos, h_rel, v_rel, behind, wrap) = parse_anchor_position(drawing, etb.size, etb.frame.transform);
-                    anchored_text_boxes.push(AnchoredTextBoxInfo {
-                        raw: etb.content,
-                        width_px: tw,
-                        height_px: th,
-                        pos_h: h_pos,
-                        pos_v: v_pos,
-                        h_relative_from: h_rel,
-                        v_relative_from: v_rel,
-                        behind_text: behind,
-                        frame: etb.frame,
-                        wrap,
-                    });
+                    let anchor = Anchor { text_after: text_before, ..parse_anchor(drawing, etb.size, etb.frame.transform) };
+                    anchored_text_boxes.push(AnchoredTextBoxInfo { raw: etb.content, anchor, frame: etb.frame });
                 } else {
                     let room = Room::of(drawing, etb.size, etb.frame.transform);
                     items.push(Item::text_box(&style, etb, room));
@@ -892,6 +856,12 @@ pub(crate) fn collect_items(
                 it.comment_ids = run_comment_ids.clone();
             }
         }
+    }
+
+    // What came before each floating object is known; what comes after it is now.
+    let text: usize = items.iter().map(Item::span).sum();
+    for anchor in anchored_images.iter_mut().map(|i| &mut i.anchor).chain(anchored_text_boxes.iter_mut().map(|t| &mut t.anchor)) {
+        anchor.text_after = text - anchor.text_after;
     }
 
     // Anchor the paragraph's bookmark(s) to its first line. The first item
@@ -2543,6 +2513,13 @@ pub(crate) struct ImageItem {
 }
 
 impl Item {
+    /// What it counts for in its paragraph's text: its bytes, or one where it
+    /// has none. The pieces an item is split into count for as much together
+    /// (`apply_east_asian_refinements`).
+    pub(crate) fn span(&self) -> usize {
+        self.text.len().max(1)
+    }
+
     /// The item of a drawing set in a line, in a run styled `style`: as wide
     /// as a frame `size` px big and its `room`. The caller adds the picture or
     /// the text box it holds. It is no paragraph text, so its `char_start` is

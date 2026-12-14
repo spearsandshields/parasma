@@ -26,11 +26,10 @@ use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLev
 use crate::{
     layout_paragraph, CellBlock, Item, DEFAULT_CELL_MARGIN_H_TWIPS, DEFAULT_CELL_MARGIN_V_TWIPS,
 };
-use crate::wml::drawing::WrapMode;
 use crate::wml::float::{
     build_active_float, clear_below_floats, pack_lines_around_floats, ActiveFloat, WRAP_EPS,
 };
-use crate::wml::float_resolve::{resolve_anchor_position, FrameCtx};
+use crate::wml::float_resolve::{Anchor, FrameCtx};
 use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{paragraph_gap, paragraph_gap_parts, space_below, style_chain, ParaPlace, ParagraphLayout};
@@ -1395,7 +1394,7 @@ fn floating_box_stories(
     });
     paragraphs.flat_map(|pc| &pc.anchored_text_boxes)
         .map(|tb| layout_text_box(
-            tb.raw.as_ref(), tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
+            tb.raw.as_ref(), tb.anchor.width_px, tb.anchor.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
             default_tab_stop_px, theme_fonts, numbering_levels,
         ))
         .collect()
@@ -1412,7 +1411,7 @@ fn floating_box_stories(
 /// not grow the cell, as Word lays it over the content — measured 2026-11-27: a
 /// 400 pt `wrapNone` shape in a cell of one short line left the row one line
 /// tall, where the same shape wrapping grew the row to contain
-/// it. Mirrors the body float seam — resolve_anchor_position →
+/// it. Mirrors the body float seam — Anchor::resolve_held →
 /// build_active_float → clear_below_floats → pack_lines_around_floats — walked
 /// in document order, which resolves the cell-internal anchor/text circularity
 /// the same single-pass way the body does.
@@ -1446,9 +1445,7 @@ fn build_cell_float_layout(
     // GATE: need ≥1 anchored object. An empty-Vec scan — zero cost for the
     // overwhelmingly common float-free cell.
     let has_anchor = blocks.iter().any(|block| match block {
-        CellBlock::Paragraph(pc) => {
-            !pc.anchored_images.is_empty() || !pc.anchored_text_boxes.is_empty()
-        }
+        CellBlock::Paragraph(pc) => pc.anchors().next().is_some(),
         CellBlock::Table(_) => false,
     });
     if !has_anchor {
@@ -1458,10 +1455,7 @@ fn build_cell_float_layout(
     // cell whose anchors all sit over the content skips the re-pack entirely
     // and keeps the float-blind lines — see `CellFloatLayout::wrapped`.
     let any_wrap = blocks.iter().any(|block| match block {
-        CellBlock::Paragraph(pc) => {
-            pc.anchored_images.iter().any(|ai| !matches!(ai.wrap.mode, WrapMode::None))
-                || pc.anchored_text_boxes.iter().any(|tb| !matches!(tb.wrap.mode, WrapMode::None))
-        }
+        CellBlock::Paragraph(pc) => pc.anchors().any(Anchor::wraps),
         CellBlock::Table(_) => false,
     });
 
@@ -1523,14 +1517,10 @@ fn build_cell_float_layout(
         //     each one's draw (cell-local), and the exclusion and cell growth
         //     of each that wraps text.
         for ai in &pc.anchored_images {
-            let wraps = !matches!(ai.wrap.mode, WrapMode::None);
-            let (fx, fy) = resolve_anchor_position(
-                &ai.pos_h, &ai.pos_v, ai.h_relative_from, ai.v_relative_from,
-                ai.width_px, ai.height_px, wraps, &fctx,
-            );
-            if wraps {
-                let (bx, by, bw, bh) = ai.wrap_box(fx, fy);
-                if let Some(af) = build_active_float(&ai.wrap, bx, by, bw, bh, dom_left, dom_right) {
+            let (fx, fy) = ai.anchor.resolve_held(&fctx);
+            if ai.anchor.wraps() {
+                let (bx, by, bw, bh) = ai.anchor.wrap_box(fx, fy);
+                if let Some(af) = build_active_float(&ai.anchor.wrap, bx, by, bw, bh, dom_left, dom_right) {
                     floats.push(af);
                 }
                 float_bottom = float_bottom.max(by + bh);
@@ -1538,14 +1528,10 @@ fn build_cell_float_layout(
             draws.push(PlacedDrawing::Image(ai.placed(fx, fy, pc.para_id)));
         }
         for (tb, story) in pc.anchored_text_boxes.iter().zip(box_stories.by_ref()) {
-            let wraps = !matches!(tb.wrap.mode, WrapMode::None);
-            let (tx, ty) = resolve_anchor_position(
-                &tb.pos_h, &tb.pos_v, tb.h_relative_from, tb.v_relative_from,
-                tb.width_px, tb.height_px, wraps, &fctx,
-            );
-            if wraps {
-                let (bx, by, bw, bh) = tb.wrap_box(tx, ty);
-                if let Some(af) = build_active_float(&tb.wrap, bx, by, bw, bh, dom_left, dom_right) {
+            let (tx, ty) = tb.anchor.resolve_held(&fctx);
+            if tb.anchor.wraps() {
+                let (bx, by, bw, bh) = tb.anchor.wrap_box(tx, ty);
+                if let Some(af) = build_active_float(&tb.anchor.wrap, bx, by, bw, bh, dom_left, dom_right) {
                     floats.push(af);
                 }
                 float_bottom = float_bottom.max(by + bh);

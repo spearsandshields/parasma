@@ -32,10 +32,8 @@ use ooxml_wml::ext::StyleContext;
 use ooxml_wml::types::{BlockContent, STHdrFtr};
 
 use crate::engine::fonts::{FontCache, ThemeFonts};
-use crate::engine::transform::Xywh;
-use crate::wml::drawing::{WrapInfo, WrapMode};
 use crate::wml::float::{build_active_float, ActiveFloat};
-use crate::wml::float_resolve::{resolve_anchor_position, FrameCtx, PageFrame};
+use crate::wml::float_resolve::{Anchor, FrameCtx, PageFrame};
 use crate::wml::linebreak::{with_page_fields, PageFields};
 use crate::wml::loader::SectionHdrFtr;
 use crate::wml::numbering::NumberingLevelDef;
@@ -319,12 +317,10 @@ impl Band {
         let mut wraps = false;
         for block in &story.blocks {
             let crate::wml::page::BlockCache::Paragraph(pc) = block else { continue };
-            let mut wrap_modes = pc.anchored_images.iter().map(|ai| &ai.wrap.mode)
-                .chain(pc.anchored_text_boxes.iter().map(|tb| &tb.wrap.mode));
-            wraps |= wrap_modes.any(|mode| !matches!(mode, WrapMode::None));
+            wraps |= pc.anchors().any(Anchor::wraps);
             for tb in &pc.anchored_text_boxes {
                 boxes.push(layout_text_box(
-                    tb.raw.as_ref(), tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
+                    tb.raw.as_ref(), tb.anchor.width_px, tb.anchor.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
                     default_tab_stop_px, theme_fonts, numbering,
                 )?);
             }
@@ -340,7 +336,7 @@ impl Band {
     /// its top edge and first line in the band, by the body's rule; the page
     /// bases are the page's, `margin` its body band.
     ///
-    /// MEASURED IN WORD, unlike the body (`resolve_anchor_position`): a
+    /// MEASURED IN WORD, unlike the body (`Anchor::resolve_held`): a
     /// wrapping float on `paragraph` or `line` is not held at the band's top.
     /// It sits where its offset puts it, above the page top included.
     /// Measured in a header; a footer's is inferred.
@@ -394,20 +390,16 @@ impl Band {
                 content_height: page.body_height,
             };
             for ai in &pc.anchored_images {
-                let (x, y) = resolve_anchor_position(
-                    &ai.pos_h, &ai.pos_v, ai.h_relative_from, ai.v_relative_from, ai.width_px, ai.height_px, false, &ctx,
-                );
+                let (x, y) = ai.anchor.resolve(&ctx);
                 if let Some(out) = exclusions.as_deref_mut() {
-                    out.extend(body_exclusion(&ai.wrap, ai.wrap_box(x, y), geo, &page));
+                    out.extend(body_exclusion(&ai.anchor, (x, y), geo, &page));
                 }
                 floats.images.push(ai.placed(x, y, None));
             }
             for tb in &pc.anchored_text_boxes {
-                let (x, y) = resolve_anchor_position(
-                    &tb.pos_h, &tb.pos_v, tb.h_relative_from, tb.v_relative_from, tb.width_px, tb.height_px, false, &ctx,
-                );
+                let (x, y) = tb.anchor.resolve(&ctx);
                 if let Some(out) = exclusions.as_deref_mut() {
-                    out.extend(body_exclusion(&tb.wrap, tb.wrap_box(x, y), geo, &page));
+                    out.extend(body_exclusion(&tb.anchor, (x, y), geo, &page));
                 }
                 let content = boxes.next().cloned().unwrap_or_default();
                 floats.text_boxes.push(tb.placed(content, x, y));
@@ -417,9 +409,9 @@ impl Band {
     }
 }
 
-/// What a band float wrapping as `wrap`, whose box on the page is `wrap_box`
-/// (before its wrap distances), keeps out of the body of the page whose frame
-/// is `page`: the exclusion a body float of that geometry makes
+/// What a band float placed by `anchor`, its frame's top-left at `at`, keeps
+/// out of the body of the page whose frame is `page`: the exclusion a body
+/// float of that geometry makes
 /// (`build_active_float`), when it reaches into the body band and into one of
 /// the body's columns.
 ///
@@ -429,8 +421,8 @@ impl Band {
 /// box overlaps, not of every column (inferred: Word was measured with that
 /// wrap in one column only). A float beside every column keeps nothing out,
 /// whichever side it lets the text take (not measured).
-fn body_exclusion(wrap: &WrapInfo, wrap_box: Xywh, geo: &PageGeometry, page: &PageFrame) -> Option<ActiveFloat> {
-    let (x, y, w, h) = wrap_box;
+fn body_exclusion(anchor: &Anchor, at: (f64, f64), geo: &PageGeometry, page: &PageFrame) -> Option<ActiveFloat> {
+    let (wrap, (x, y, w, h)) = (&anchor.wrap, anchor.wrap_box(at.0, at.1));
     let (left, right) = (x - wrap.dist_l, x + w + wrap.dist_r);
     let (dom_left, dom_right) = geo.columns.iter()
         .filter(|c| right > c.x_offset_px && left < c.x_offset_px + c.width_px)

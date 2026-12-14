@@ -119,12 +119,9 @@ use engine::images::ImageBytes;
 use engine::units::{pt_to_px, twips_to_px};
 use wml::balance::{self, PageTop};
 use wml::border::BorderEdge;
-use wml::drawing::{WrapInfo, WrapMode};
-use wml::float::{
-    build_active_float, clear_below_floats, min_float_top, pack_lines_around_floats,
-    ActiveFloat, AnchorVRelFrom, WRAP_EPS,
-};
-use wml::float_resolve::{resolve_anchor_position, FrameCtx, PageFrame};
+use wml::float::{clear_below_floats, first_word_room, min_float_top, pack_lines_around_floats, ActiveFloat, WRAP_EPS};
+use wml::float_break::{Arrival, Part, Rest, Standing};
+use wml::float_resolve::{Anchor, FrameCtx, PageFrame};
 use wml::content_walk::{all_paragraphs, flatten_blocks, FlatBlock};
 use wml::hdr_ftr::{layout_section_hdr_ftr, HdrFtrSlot, LaidOutHdrFtr};
 use wml::story::position_story;
@@ -848,17 +845,17 @@ pub(crate) struct WmlRenderer {
 }
 
 /// Per-layout fixpoint counters. `checkpoints_captured` counts
-/// PageCheckpoint captures (gated — 0 for sections with no cursor-independent
-/// float and no running head), `pages_relaid` counts fixpoint rollback+re-lays
+/// PageCheckpoint captures (gated — 0 for sections with no float that may be
+/// page-fixed (`page_fixed_floats`) and no running head), `pages_relaid` counts
+/// fixpoint rollback+re-lays
 /// (a float's or a running head's), `floats_demoted`
 /// counts ledger demotions, `violations_detected` counts sealed pages with ≥1
-/// cursor-independent-float violation (PER-PAGE; the dark shadow of
+/// page-fixed-float violation (PER-PAGE; the dark shadow of
 /// `pages_relaid` — the fixpoint re-lays each violating page once for the batched
-/// union). The perf contract asserts on these: `checkpoints_captured`/
-/// `pages_relaid`/`floats_demoted` must be 0 for float-free AND
-/// paragraph-relative-float docs (and `violations_detected` too — those docs
-/// carry no cursor-independent float), and `pages_relaid <= 3*pages + floats`
-/// on page/margin-float docs.
+/// union). The perf contract asserts on these: all four must be 0 for
+/// float-free docs and, from compatibility mode 15 on, for
+/// paragraph-relative-float docs, which carry no page-fixed float; and
+/// `pages_relaid <= 3*pages + floats` on page/margin-float docs.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct LayoutStats {
     pub(crate) checkpoints_captured: u32,
@@ -868,17 +865,6 @@ pub(crate) struct LayoutStats {
 }
 
 // ─── PageCheckpoint (capture + restartability) ───────────────────────────────
-
-/// Anchored images whose wrap band overflows the page they're anchored to are
-/// deferred and re-emitted at the top of the *next* page (§20.4.2.17
-/// wrapSquare: text must wrap around — not under — the object; `locked="0"`
-/// permits moving it "from one page to another as needed"). Without this an
-/// over-tall anchored image is clipped at the page bottom and lost.
-/// Module-scoped (hoisted from `run_layout_impl`) so `PageCheckpoint` can own
-/// a clone of the pending queue; `Clone` exists solely for that capture.
-/// `draw` is the picture placed at its resolved x; its y is set when drained.
-#[derive(Clone)]
-struct DeferredFloat { draw: AnchoredImageLayout, wrap: WrapInfo, target: usize, id: FloatId }
 
 /// Which per-paragraph anchored-float Vec an id addresses.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -890,13 +876,13 @@ enum AnchorKind { Image, TextBox }
 /// `within_idx` is the enumerate index inside the paragraph's per-kind Vec
 /// (`anchored_images` / `anchored_text_boxes`), so a `rel_id` reused across
 /// anchors (non-unique; textboxes have none) still yields distinct ids.
-/// Stamped at registration/deferral and read by the LIVE demotion ledger
-/// (per-page fixpoint) to decide whether an over-tall float
-/// demotes once per page.
+/// Stamped where the paragraph's objects are placed (`wml::float_break`) and
+/// read by the LIVE demotion ledger (per-page fixpoint) to decide whether an
+/// over-tall float demotes once per page.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 struct FloatId { section_idx: usize, block_idx: usize, kind: AnchorKind, within_idx: usize }
 
-/// One frozen cursor-independent float: its identity, exclusion band, and
+/// One frozen page-fixed float: its identity, exclusion band, and
 /// draw, kept from its first resolution and re-emitted verbatim on every
 /// re-lay of the page (the frozen-rect rule).
 /// Carried in `page_preset` (pre-registered floats for the page under fixpoint)
@@ -904,52 +890,48 @@ struct FloatId { section_idx: usize, block_idx: usize, kind: AnchorKind, within_
 #[derive(Clone)]
 struct FrozenFloat { id: FloatId, af: ActiveFloat, draw: PlacedDrawing }
 
-/// Fixpoint seal verdict: the batched set of cursor-independent floats
+/// Fixpoint seal verdict: the batched set of page-fixed floats
 /// to PRE-REGISTER on a page re-lay (their band overlaps content emitted above
 /// their anchor) and the set to DEMOTE (a pre-registered float pushed its own
 /// anchor off the page — follow the anchor to the page it lands on).
 struct SealVerdict { pre_register: Vec<FloatId>, demote: Vec<FloatId> }
 
 // Per-page/column float state, in three tiers.
-// `column_floats` = today's `active`: wrapping-float exclusions
+// `column_floats`: wrapping-float exclusions
 // (absolute page px) cleared on EVERY column AND page advance.
 // `page_floats` = a tier that PERSISTS across column advances
-// within a page (page/margin-V floats cross all columns — Word wraps
-// them in every column). Under the per-page fixpoint:
-// page/margin floats route into it (see floats()/clear_column), and
+// within a page: the floats whose place is the page's
+// (`Standing::page_fixed`), which cross all columns — Word wraps
+// them in every column. Under the per-page fixpoint
 // every reader sees column_floats ∪ page_floats. `block_tops` = (block_idx,
 // y_in_page-at-top) of emitted blocks, seal_page's overlap targets;
 // it is PAGE-scoped — cleared only on page/section
 // advance, NOT on column advance, so a page float in column 1 sees
 // column-0 tops (byte-identical on single-column docs and float-free
 // docs, where block_tops is empty or never advances a column mid-
-// page). `pending_floats` (cross-page
-// deferral) stays separate below — it has a different lifecycle
-// (drained, never per-page cleared). `band_floats` = the third tier:
-// what the floats of the header and footer the page uses keep out
-// (`band_exclusions`), known when the page starts and set by
+// page). `band_floats` = the third tier:
+// what was on the page before the section's text: the floats of the
+// header and footer the page uses, and those of a section that ended
+// on it (`page_exclusions`), known when the page starts and set by
 // `start_page` alone.
 struct FloatScope {
     column_floats: Vec<ActiveFloat>,
-    // Under the per-page fixpoint: page/margin floats land
-    // here and survive a column advance.
     page_floats: Vec<ActiveFloat>,
-    // The page's header and footer floats. Derived from the page alone,
+    // The floats the page starts with. Derived from the page alone,
     // so carried by no id and no checkpoint: every page start rebuilds it,
     // a re-entered one included, and `seal_page` never sees it. Persists
     // across column advances, as Word wraps it in whichever column it
     // overlaps.
     band_floats: Vec<ActiveFloat>,
-    // Parallel to *_floats (LOCKSTEP push/clear): maps a scope
-    // position → its FloatId. LIVE — `seal_page` zips both pairs to
+    // Parallel to page_floats (LOCKSTEP push/clear): maps a scope
+    // position → its FloatId. LIVE — `seal_page` zips the pair to
     // recover each float's anchor block, and the demotion ledger is
     // keyed on the ids it yields. The kernel still receives only the
     // `ActiveFloat`s (via `floats()`), never the ids.
-    column_ids: Vec<FloatId>,
     page_ids: Vec<FloatId>,
     block_tops: Vec<(usize, f64)>,
-    // Whether a column already left on this page had a float of its own.
-    left_floats: bool,
+    // The floats of the columns already left on this page.
+    left_floats: Vec<ActiveFloat>,
 }
 impl FloatScope {
     // Column advance: clear ONLY the column tier. page_floats AND
@@ -958,16 +940,13 @@ impl FloatScope {
     // laying col 1 (the cross-column fixpoint win). Byte-identical on
     // single-column docs (clear_column is never called mid-page) and
     // on float-free docs (block_tops empty — gated on
-    // doc_has_page_margin_wrap_float).
+    // page_fixed_floats).
     fn clear_column(&mut self) {
-        debug_assert_eq!(self.column_floats.len(), self.column_ids.len());
-        self.left_floats |= !self.column_floats.is_empty();
-        self.column_floats.clear();
-        self.column_ids.clear();
+        self.left_floats.append(&mut self.column_floats);
     }
-    // Genuine page/section start: clear
-    // BOTH id-carrying float tiers AND the now-PAGE-scoped block_tops, and
-    // set the page's `band` (`band_exclusions`). The only way a page
+    // Genuine page/section start: clear the
+    // section's own float tiers AND the now-PAGE-scoped block_tops, and
+    // set the page's `band` (`page_exclusions`). The only way a page
     // starts, so no page-start site can forget the band.
     fn start_page(&mut self, band: Vec<ActiveFloat>) {
         debug_assert_eq!(self.page_floats.len(), self.page_ids.len());
@@ -975,21 +954,18 @@ impl FloatScope {
         self.page_ids.clear();
         self.clear_column();
         self.block_tops.clear();
-        self.left_floats = false;
+        self.left_floats.clear();
         self.band_floats = band;
     }
     // Whether a float of the body keeps text out on this page, in whichever
     // column.
     fn wraps_body(&self) -> bool {
-        self.left_floats || !self.is_empty()
+        !self.left_floats.is_empty() || !self.is_empty()
     }
-    // Empty of id-carrying floats. The band tier is not counted: it is
+    // Empty of the section's floats. The band tier is not counted: it is
     // rebuilt from the page by every page start, so no checkpoint needs it.
     fn is_empty(&self) -> bool {
         self.column_floats.is_empty() && self.page_floats.is_empty()
-            // Lockstep implies these, asserted for
-            // the byte-identity capture invariant.
-            && self.column_ids.is_empty() && self.page_ids.is_empty()
     }
     // The unified exclusion set every kernel reader (clear_below_floats,
     // pack_lines_around_floats, overlap scans) must use.
@@ -1037,12 +1013,12 @@ impl FloatScope {
 // and re-lay). `seal_or_rollback!` calls this and must be the FIRST
 // statement of every page-emission sequence — strictly before
 // `finish_page`/`push_page`, so a page is never externally visible
-// until sealed. Parity and relocation blank pages bypass
+// until sealed. Parity blank pages bypass
 // `finish_page` and are exempt by construction.
-// Cursor-independent-float violation detector. Under the per-page
+// Page-fixed-float violation detector. Under the per-page
 // fixpoint, the verdict it returns drives the re-lay. It
-// fires on the STRUCTURAL condition — a cursor-independent
-// (positionV Page|Margin) WRAPPING float
+// fires on the STRUCTURAL condition — a page-fixed float
+// (`Standing::page_fixed`, the page tier)
 // whose FROZEN exclusion band overlaps content emitted ABOVE its
 // anchor on this page. Reads ONLY from (a) the frozen `ActiveFloat`
 // geometry (via `overlaps_band`), (b) the anchor block index carried
@@ -1057,55 +1033,17 @@ impl FloatScope {
 // Paragraph block's top (in `run_layout_impl`), touched nowhere else.
 // Known limitation (out of scope): block_tops records only Paragraph
 // blocks, so table content above an anchor is invisible.
-// block_tops is PAGE-scoped and the scan covers BOTH id-carrying
-// float tiers, so a col-1 page float above col-0 text IS seen.
-//
-// DEFERRED (over-tall) FLOATS ARE CORRECTLY SILENT HERE — and that
-// is load-bearing, because it is what lets `apply_pending_floats`'s
-// drain register a FloatId that has NO `resolved_this_page` entry
-// (see the tripwire at the `newly` loop in `seal_or_rollback!`).
-// Three independent legs, all of which hold today:
-//   (1) a deferred float's anchor was emitted on a PRIOR page
-//       (`target = section_page_idx + 1` at deferral), so on the
-//       drain page it is absent from block_tops → the `None` arm,
-//       which only demotes floats already in `page_preset`;
-//   (2) even if the anchor paragraph CONTINUES onto the drain page,
-//       the block_tops push sits inside `if !skip_reg_and_reflow`,
-//       which a ParaLines/ParaItems continuation skips wholesale —
-//       so the anchor is still absent;
-//   (3) a continuation is that page's FIRST block, and blocks are
-//       emitted in increasing index order, so the `bi < id.block_idx`
-//       scan below would find nothing even if (1) and (2) failed.
-// Nothing enforces any leg. The tripwire is what notices if a future
-// change breaks all three at once. They reason within one section: a float
-// that a continuous section drained for the section before it is anchored in
-// THAT section's blocks, so `sec_idx` drops it before its block index is read
-// against this section's.
+// block_tops is PAGE-scoped, and so is the tier scanned here,
+// so a col-1 page float above col-0 text IS seen. The other two tiers hold
+// nothing to seal: a column float goes where its paragraph goes, and the
+// band tier has no anchor in this section.
 #[inline(always)]
-fn seal_page(scope: &FloatScope, sec_idx: usize,
-             block_caches: &[BlockCache], margin_top: f64,
+fn seal_page(scope: &FloatScope, margin_top: f64,
              ledger: &HashSet<FloatId>, page_preset: &[FrozenFloat]) -> SealVerdict {
     let mut pre_register = Vec::new();
     let mut demote = Vec::new();
-    // Scan BOTH id-carrying tiers. page_floats persists across
-    // column advances (a page float in col 1 above col-0 text is only
-    // visible via this tier); column_floats is today's per-column set.
-    // The band tier has no anchor on the page, so nothing to seal.
-    for (af, id) in scope.column_floats.iter().zip(scope.column_ids.iter())
-        .chain(scope.page_floats.iter().zip(scope.page_ids.iter()))
-        .filter(|(_, id)| id.section_idx == sec_idx)
-    {
-        // (1) cursor-independent? recover v_rel via the anchor block cache.
-        let independent = match block_caches.get(id.block_idx) {
-            Some(BlockCache::Paragraph(c)) => match id.kind {
-                AnchorKind::Image => c.anchored_images.get(id.within_idx).map(|a| a.v_relative_from),
-                AnchorKind::TextBox => c.anchored_text_boxes.get(id.within_idx).map(|t| t.v_relative_from),
-            },
-            _ => None,
-        }
-        .is_some_and(AnchorVRelFrom::is_page_fixed);
-        if !independent { continue; }
-        // (2) anchor block present on this page?
+    for (af, id) in scope.page_floats.iter().zip(scope.page_ids.iter()) {
+        // (1) anchor block present on this page?
         match scope.block_tops.iter().rev()
             .find(|&&(bi, _)| bi == id.block_idx).map(|&(_, y)| y)
         {
@@ -1121,11 +1059,11 @@ fn seal_page(scope: &FloatScope, sec_idx: usize,
                 }
             }
             Some(anchor_top_y) => {
-                // (3) content emitted ABOVE the anchor on this page.
+                // (2) content emitted ABOVE the anchor on this page.
                 if let Some(earlier_top_y) = scope.block_tops.iter()
                     .filter(|&&(bi, _)| bi < id.block_idx).map(|&(_, y)| y).reduce(f64::min)
                 {
-                    // (4) frozen band overlaps [topmost earlier .. anchor top]?
+                    // (3) frozen band overlaps [topmost earlier .. anchor top]?
                     if af.overlaps_band(margin_top + earlier_top_y, margin_top + anchor_top_y) {
                         pre_register.push(*id);
                     }
@@ -1182,7 +1120,7 @@ fn band_margin(geo: &PageGeometry, header: bool, height: Option<f64>) -> f64 {
 /// The frame a page's header and footer and their floats are placed
 /// against: the page's, with its body band. PURE in the same inputs as
 /// `effective_margin_top`, so the floats a page starts with
-/// (`band_exclusions`) are where `finish_page` draws them.
+/// (`page_exclusions`) are where `finish_page` draws them.
 fn band_frame(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, section_page_idx: usize) -> PageFrame {
     PageFrame::of(
         geo,
@@ -1192,11 +1130,13 @@ fn band_frame(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, section_page_idx:
     )
 }
 
-/// What the floats of the header and footer a page uses keep out of its body
-/// (`Band::body_exclusions`), for `FloatScope::start_page`. Empty, and
-/// allocation-free, unless one of the two bands holds a float that wraps.
-fn band_exclusions(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, section_page_idx: usize) -> Vec<ActiveFloat> {
-    let mut out = Vec::new();
+/// What keeps the body's text out of a page before a section sets any on it,
+/// for `FloatScope::start_page`: the floats of the header and footer the page
+/// uses (`Band::body_exclusions`), and those of the sections that ended on it.
+/// Empty, and allocation-free, unless there is one that wraps.
+fn page_exclusions(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, section_page_idx: usize,
+                   carried_in: &Option<CarriedBand>) -> Vec<ActiveFloat> {
+    let mut out = carried_in.as_ref().filter(|b| b.page == section_page_idx).map_or_else(Vec::new, |b| b.floats.clone());
     let header = laid_out_hf.header_for_page(section_page_idx);
     let footer = laid_out_hf.footer_for_page(section_page_idx);
     if header.is_some() || footer.is_some() {
@@ -1401,31 +1341,55 @@ fn shift_page_body(page: &mut PageLayout, dy: f64) {
 /// paragraph that starts on a new page (pageBreakBefore) ends the chain
 /// without joining it: Word cannot keep with it, and does not try.
 ///
+/// With it, where the chain's other paragraphs that have floating objects stand
+/// below `first`'s first line: they must not break off for an object either.
+///
 /// DEVIATION, accepted: a splittable multi-line first table row is reserved
 /// whole, not its first line, which errs toward keeping a heading with its
 /// table; a table's own keepNext rows are not read.
-fn keep_next_chain_height(first: &ParagraphCache, after: &[BlockCache]) -> LineHeight {
+fn keep_next_chain<'a>(first: &'a ParagraphCache, after: &'a [BlockCache]) -> (LineHeight, Vec<ChainLink<'a>>) {
     let mut prev = first;
     let mut chain = first.height(0..first.lines.len());
-    for next in after {
-        let gap = prev.layout.border_reserve_bottom() + next.gap_above(Some(&prev.layout)).total;
+    let mut links = Vec::new();
+    for (i, next) in after.iter().enumerate() {
+        let above = chain.advance + prev.layout.border_reserve_bottom();
+        let space = next.gap_above(Some(&prev.layout));
+        let gap = prev.layout.border_reserve_bottom() + space.total;
         match next {
             BlockCache::Paragraph(nc) if nc.layout.page_break_before => break,
             BlockCache::Paragraph(nc) => {
                 let gap = gap + nc.layout.border_reserve_top();
+                if nc.anchors().any(Anchor::follows_line) {
+                    links.push(ChainLink {
+                        cache: nc, after: i, above,
+                        para_top: above + space.above_edge, first_line_top: chain.advance + gap,
+                    });
+                }
                 if !nc.layout.keep_next {
-                    return chain.then(gap, nc.height(0..1));
+                    return (chain.then(gap, nc.height(0..1)), links);
                 }
                 chain = chain.then(gap, nc.height(0..nc.lines.len()));
                 prev = nc;
             }
             BlockCache::Table(tc) => {
                 let row = tc.rows.first().map_or(0.0, |r| r.height_px + tc.border_below(0));
-                return chain.then(gap, LineHeight::whole(row));
+                return (chain.then(gap, LineHeight::whole(row)), links);
             }
         }
     }
-    chain
+    (chain, links)
+}
+
+/// A paragraph with floating objects that a keepNext chain runs on to
+/// ([`keep_next_chain`]), all measured from the first line of the chain.
+struct ChainLink<'a> {
+    cache: &'a ParagraphCache,
+    /// Which of the blocks after the chain's first one it is.
+    after: usize,
+    /// As in [`Arrival`] and [`FrameCtx`].
+    above: f64,
+    para_top: f64,
+    first_line_top: f64,
 }
 
 /// The height of a page's body band — `effective_margin_top`'s rule applied at
@@ -1455,96 +1419,17 @@ fn page_room(hoisted: f64, laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
     }
 }
 
-/// Emit any image deferred from an earlier page at the top of the *current*
-/// page and register its wrap band, so this page's text flows below it.
-///
-/// Called at each block's loop-top, below the block loop, AND on every page
-/// advance — the last is essential: a paragraph that breaks mid-iteration onto
-/// the float's target page, or that starts it, must see the float in
-/// `scope.column_floats` *before* it places its lines there, or they overlap
-/// the image (§20.4.2.17 — text wraps around, never under, the object).
-///
-/// A free function and not a macro — the first of the `run_layout_impl`
-/// macros to become a function (the other free fns nearby only prepared the
-/// ground). This one is separable because it neither escapes its
-/// caller (no `continue`/`break`/`return`/`.await`) nor expands another macro,
-/// so the caller's locals can simply be threaded in. `pending`, `scope` and
-/// `current` are three distinct locals of `run_layout_impl`, so the three `&mut`
-/// stay disjoint at every call site. Seven arguments is exactly clippy's default
-/// ceiling; an eighth would need a grouping type, not an `#[allow]`.
-fn apply_pending_floats(pending: &mut Vec<DeferredFloat>, scope: &mut FloatScope,
-                        current: &mut PageLayout, laid_out_hf: &LaidOutHdrFtr,
-                        geo: &PageGeometry, section_page_idx: usize, col_idx: usize) {
-    if pending.is_empty() { return; }
-    let ct = effective_margin_top(laid_out_hf, geo, section_page_idx);
-    let cur_col = &geo.columns[col_idx];
-    let col_ml = cur_col.x_offset_px;
-    let col_mr = geo.width_px - col_ml - cur_col.width_px;
-    let mut keep = Vec::new();
-    for df in std::mem::take(pending) {
-        if df.target <= section_page_idx {
-            // The picture's room starts at the top.
-            let draw = AnchoredImageLayout { y: ct + df.wrap.room.top, ..df.draw };
-            let (bx, by, bw, bh) = df.wrap.room.around(draw.frame());
-            if let Some(af) = build_active_float(&df.wrap, bx, by, bw, bh, col_ml, geo.width_px - col_mr) {
-                scope.column_floats.push(af);
-                // Carry the deferral-time id (Copy),
-                // NOT recomputed: the demoted-page and anchor-
-                // page registrations must share ONE id.
-                //
-                // WHY THE PRE-REGISTRATION LOOKUP IS SAFE. Corrected twice;
-                // both earlier versions of this argument were wrong, so the
-                // reasoning matters more than the tally. Of the eight pushes
-                // into `column_ids`/`page_ids`, FOUR carry no
-                // `resolved_this_page` entry (re-derive with
-                // `grep -n 'column_ids\.push\|page_ids\.push'` — line numbers
-                // rot on every edit):
-                //   - the two COLUMN-tier pushes, which sit in the `else` of
-                //     `if independent`. The `.entry().or_insert_with` lives in
-                //     the `if`, so only the PAGE tier is populated.
-                //   - the page-start preset injection.
-                //   - this drain.
-                //
-                // The lookup is nonetheless total WHERE IT IS REACHED, and the
-                // column-tier case is the load-bearing part: `seal_page`
-                // iterates both tiers (`column_ids.chain(page_ids)`) but
-                // immediately does `if !independent { continue }` — the SAME
-                // predicate that routed the float to the page tier in the first
-                // place. A column-tier id is by construction not
-                // page/margin-relative, so it can never reach `pre_register`,
-                // so its missing entry is never consulted. The preset injection
-                // is excluded a different way: its ids are in `page_preset` by
-                // construction and are filtered out of `newly` before the
-                // lookup.
-                //
-                // That leaves this drain as the only reachable gap. It is so
-                // deliberately: the
-                // frozen draw payload for a deferred float was
-                // emitted on its anchor page, not here. It is safe
-                // only because `seal_page` can never nominate a
-                // drained float — see the three-leg argument in its
-                // docblock — and the tripwire in that lookup is
-                // what fires if that ever stops being true.
-                scope.column_ids.push(df.id);
-            }
-            current.anchored_images.push(draw);
-        } else { keep.push(df); }
-    }
-    *pending = keep;
-}
-
 /// Discriminates the three `ParaLines` writers — their resume landing pads are
 /// observably different, and the routing inputs (`para_floated`, computed
 /// against the block-entry page's floats) no longer exist at resume time.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ParaLineSrc {
     /// Fast-path should_break/widow overflow (resumes MID-iteration: the
-    /// deferred-float handoff check only, then place next_line
+    /// float handoff check only, then place next_line
     /// unconditionally at the current y).
     OverflowBreak,
     /// ends_with_page_break overflow (resumes at the NEXT iteration TOP:
-    /// should_break AND the widow branch — which lacks a !current.is_empty()
-    /// guard and can fire on an empty page — are re-evaluated).
+    /// should_break is re-evaluated).
     ExplicitBreak,
     /// place_empty_para_around_floats! overflow (resumes mid-iteration: skip
     /// clear_below_floats AND the fit check for line next_line; remaining
@@ -1553,11 +1438,18 @@ pub(crate) enum ParaLineSrc {
     EmptyPara { macro_content_height: f64 },
 }
 
-/// Discriminates the two `ParaItems` writers: an unequal-cols section with a
+/// Discriminates the `ParaItems` writers: an unequal-cols section with a
 /// floated paragraph takes `place_float_aware!`, so `cols_unequal` alone
 /// cannot pick the landing pad.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ParaItemsSrc { FloatAware, UnequalCols }
+pub(crate) enum ParaItemsSrc {
+    FloatAware,
+    UnequalCols,
+    /// The paragraph was broken off before a line whose floating object has no
+    /// room (`wml::float_break`). Unlike after the other two, objects are still
+    /// to be placed, `objects` of them (`Rest::objects`).
+    BrokenOff { objects: usize },
+}
 
 /// ── ResumeCursor ── where the most recently started
 /// column/page's content resumes, reified out of macro-locals so the
@@ -1585,9 +1477,10 @@ enum ResumeAt {
     BlockBoundary { next_block: usize },
     // page_break_before inline advance: `block` runs its full
     // preamble on the new page, and must not break again: the floats
-    // placed at the page's start leave it non-empty.
+    // a re-lay places at the page's start leave it non-empty.
     PageBreakBeforeTop { block: usize },
-    // keepLines/keepNext push (need_break): `block` starts the new
+    // keepLines/keepNext push (need_break), or one for the paragraph's
+    // floating objects: `block` starts the new
     // page at its first line, but its inter-block spacing was
     // already consumed — and discarded by the y reset — on the
     // PREVIOUS page, and float registration has not yet run.
@@ -1700,7 +1593,7 @@ enum ParaRoute {
     /// (`ParagraphCache::logical`) or what the checkpoint says is left of it.
     UnequalCols { items: Vec<Item>, first_batch: bool },
     /// Fast-path line loop from `start`. `resume_after_break`: land
-    /// MID-iteration (OverflowBreak) — replay only the deferred-float handoff,
+    /// MID-iteration (OverflowBreak) — replay only the float handoff,
     /// then place `start` unconditionally.
     FastPath { start: usize, resume_after_break: bool },
     /// Empty/whitespace-only paragraph mark lines from `start`;
@@ -1731,14 +1624,14 @@ struct CheckpointResume {
 }
 
 /// Everything a page-start re-entry needs. Captured at the three page-start
-/// shapes: (a) overflow_col!'s page arm after the resets, before the
-/// pending-float drain; (b) the page_break_before inline advance; (c) section
+/// shapes: (a) overflow_col!'s page arm after the resets; (b) the
+/// page_break_before inline advance; (c) section
 /// entry before the block loop (the carry-seeded first page of every section,
 /// including document page 1). Owned data only — no borrows into block_caches,
 /// no RefCell borrows (rollback-safe across awaits by construction).
 ///
-/// Deliberately ABSENT: `scope` (FloatScope) — empty of id-carrying floats at
-/// every capture site by construction (post start_page, pre drain;
+/// Deliberately ABSENT: `scope` (FloatScope) — empty of the section's floats at
+/// every capture site by construction (post start_page;
 /// debug_asserted at capture), its band tier rebuilt from the page by the
 /// restore's own start_page — and `list_counters`, which are
 /// cache-build-scoped: re-entry re-runs every section prologue in document
@@ -1756,8 +1649,6 @@ struct PageCheckpoint {
     col_idx: usize,
     /// Whole-struct clone; empty except carry-seeded site (c).
     current: PageLayout,
-    /// Pre-drain clone (capture precedes apply_pending_floats).
-    pending_floats: Vec<DeferredFloat>,
     carried_in: Option<CarriedBand>,
     /// The section's `LaidOutHdrFtr::page_base`: derived from the pages
     /// earlier sections pushed, which a resumed run does not have.
@@ -1797,6 +1688,9 @@ struct Handover {
     columns_end: f64,
     /// The section's last paragraph.
     last: Option<ParagraphLayout>,
+    /// What the floating objects of the sections on it keep text out of. The
+    /// text of the next one wraps around them as well: declared, not measured.
+    floats: Vec<ActiveFloat>,
 }
 
 impl Handover {
@@ -1824,7 +1718,7 @@ impl Handover {
 
 /// What a preceding continuous section left on the page this one starts on
 /// (§17.6.22), above this one's columns.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct CarriedBand {
     /// What of the page is the sections' before.
     mark: PageMark,
@@ -1835,6 +1729,8 @@ struct CarriedBand {
     space: f64,
     /// The page, by `section_page_idx`.
     page: usize,
+    /// [`Handover::floats`].
+    floats: Vec<ActiveFloat>,
 }
 
 /// The enclosing-layout state `build_checkpoint` reads, named rather than
@@ -1843,15 +1739,14 @@ struct CarriedBand {
 /// call sites do not each repeat its field inits.
 ///
 /// All borrows are SHARED and live only for the call expression, so a capture
-/// never conflicts with the `&mut` uses that surround its call sites (notably
-/// the `apply_pending_floats` drain on the very next statement of site (a)).
-/// Nothing here is cloned by construction: of 13 fields, **9 are `Copy`** and
+/// never conflicts with the `&mut` uses that surround its call sites.
+/// Nothing here is cloned by construction: of 12 fields, **8 are `Copy`** and
 /// **4 are shared borrows** — counted, not estimated; re-count when adding a
 /// field. The borrowed ones are
 /// cloned inside the body under the caller's gate exactly as
 /// they were when this was an inline macro body.
 ///
-/// `doc_has_page_margin_wrap_float` is deliberately NOT a field: the capture
+/// `page_fixed_floats` is deliberately NOT a field: the capture
 /// gate stays in the shim. Were the gate to move in here, the function would
 /// have to return `Option<PageCheckpoint>`, and assigning that would overwrite
 /// `page_ckpt` on a gated-OFF capture — where today it is left untouched, which
@@ -1860,8 +1755,7 @@ struct CheckpointInputs<'a> {
     scope: &'a FloatScope,
     resume_at: &'a ResumeAt,
     current: &'a PageLayout,
-    pending_floats: &'a Vec<DeferredFloat>,
-    carried_in: Option<CarriedBand>,
+    carried_in: &'a Option<CarriedBand>,
     sec_idx: usize,
     global_page_idx: usize,
     section_page_idx: usize,
@@ -1873,7 +1767,7 @@ struct CheckpointInputs<'a> {
 }
 
 /// Per-push snapshot for the restartability self-test: the page as pushed
-/// (BEFORE the on_page sink and the two post-loop passes mutate it) plus the
+/// (BEFORE the on_page sink and the post-loop field pass mutate it) plus the
 /// OPEN_COMMENT_IDS state at push time. The comparator reads these, never
 /// final `self.pages`.
 #[cfg(test)]
@@ -1883,7 +1777,7 @@ struct PushRecord { page: PageLayout, open_comment_ids: Vec<i64>, section_page_i
 /// the `#[wasm_bindgen]` blocks so the cfg-paired pair can't perturb codegen.
 impl Viewer {
     /// Test-only capture forcing. Production is `false` by construction
-    /// — capture stays gated on `doc_has_page_margin_wrap_float` or a running
+    /// — capture stays gated on `page_fixed_floats` or a running
     /// head in the section's bands alone, which the unforced zero-asserts pin.
     #[cfg(test)]
     fn capture_forced(&self) -> bool {
@@ -1908,12 +1802,12 @@ impl Viewer {
     /// happens on a column advance or in an ungated document.
     fn build_checkpoint(&self, i: CheckpointInputs<'_>, rem: Option<&Vec<Item>>) -> PageCheckpoint {
         let CheckpointInputs {
-            scope, resume_at, current, pending_floats, carried_in,
+            scope, resume_at, current, carried_in,
             sec_idx, global_page_idx, section_page_idx, y_in_page, col_idx,
             page_base, block_entry_content_height, heads_seen,
         } = i;
         // FloatScope is empty at every page start by construction (post
-        // start_page, pre drain) — the checkpoint deliberately does not carry it.
+        // start_page) — the checkpoint deliberately does not carry it.
         // Its band tier is derived from the page, and the restore rebuilds it.
         debug_assert!(
             scope.is_empty() && scope.block_tops.is_empty(),
@@ -1952,8 +1846,7 @@ impl Viewer {
             y_in_page,
             col_idx,
             current: current.clone(),
-            pending_floats: pending_floats.clone(),
-            carried_in,
+            carried_in: carried_in.clone(),
             page_base,
             block_entry_content_height,
             open_comment_ids: OPEN_COMMENT_IDS.with(|c| c.borrow().clone()),
@@ -2071,7 +1964,7 @@ pub struct Viewer {
 
     /// Restartability self-test hooks (native tests only; the wasm build
     /// carries none of this). `force_capture` bypasses the capture gate
-    /// (`doc_has_page_margin_wrap_float`, `section_running_heads`) so EVERY
+    /// (`page_fixed_floats`, `section_running_heads`) so EVERY
     /// fixture exercises capture (production gating stays honest via the
     /// unforced zero-asserts).
     #[cfg(test)]
@@ -2083,7 +1976,7 @@ pub struct Viewer {
     #[cfg(test)]
     checkpoint_log: RefCell<Vec<(usize, PageCheckpoint)>>,
     /// Per-sealed-page violation verdicts (global_page_idx,
-    /// violating cursor-independent FloatIds), in seal order; only pages with
+    /// violating page-fixed FloatIds), in seal order; only pages with
     /// ≥1 violation are pushed (an empty log == a SILENT doc). Native tests
     /// only — the wasm build carries none of this.
     #[cfg(test)]
@@ -2104,7 +1997,7 @@ pub struct Viewer {
     #[cfg(test)]
     resume_directive: RefCell<Option<PageCheckpoint>>,
     /// Per-push snapshots taken INSIDE push_page BEFORE the on_page sink and
-    /// the two post-loop passes — the comparator reads these, never
+    /// the post-loop field pass — the comparator reads these, never
     /// `self.pages`.
     #[cfg(test)]
     push_records: RefCell<Vec<PushRecord>>,
@@ -3085,8 +2978,7 @@ impl Viewer {
     /// resolves the geometry for the section a page was stamped with
     /// (`PageLayout::section_idx`). Falls back to the doc-level `self.page_size`
     /// (= body/last sectPr, or the SML/PML sheet/slide size) when there are no
-    /// WML sections or the index is out of range (e.g. a trailing relocation
-    /// blank). For a single-section doc `sections[0].geometry` is field-for-field
+    /// WML sections or the index is out of range. For a single-section doc `sections[0].geometry` is field-for-field
     /// equal to `self.page_size`, so paint stays byte-identical.
     fn page_geometry(&self, section_idx: usize) -> &PageGeometry {
         self.wml()
@@ -3196,10 +3088,8 @@ impl Viewer {
             // single-section page stamps 0 → byte-identity preserved.
             finished.section_idx = sec_idx;
             // Restartability self-test ground truth: snapshot the page AS PUSHED,
-            // before the on_page sink and before the two post-loop passes
-            // (relocation, PAGE/NUMPAGES) mutate it. Relocation-appended blank
-            // pages bypass push_page symmetrically and must never be routed
-            // through it. OPEN_COMMENT_IDS rides along per page — the
+            // before the on_page sink and before the post-loop field pass
+            // (PAGE/NUMPAGES) mutates it. OPEN_COMMENT_IDS rides along per page — the
             // geometry-invisible drift channel the dump cannot see.
             // The last-resort allocation failure is a Result, not an
             // abort. Checked BEFORE the cfg(test) PushRecord so a dropped page
@@ -3255,12 +3145,6 @@ impl Viewer {
         // page and where its text ends, so the next section continues on the
         // same page. `None` means the next section starts fresh (NextPage).
         let mut carry: Option<Handover> = None;
-        // Cross-page deferral queue (see the module-scope `DeferredFloat` doc).
-        // Kept across sections: after a continuous break the next section goes
-        // on below, and its text may be what reaches the page a picture waits
-        // for. Before any other break the section's end gives it that page.
-        let mut pending_floats: Vec<DeferredFloat> = Vec::new();
-
         // Demotion ledger. Doc-scoped HashSet keyed by
         // the doc-unique FloatId; a float may demote at most once EVER (the
         // lifetime cap — an over-tall page-relative float re-materializes at the
@@ -3366,12 +3250,12 @@ impl Viewer {
 
             // Seed from a carried continuous break, or start fresh.
             let carried = carry.is_some();
-            let (mut current, mut y_in_page, mut section_page_idx, first_space) = match carry.take() {
+            let (mut current, mut y_in_page, mut section_page_idx, first_space, floats) = match carry.take() {
                 Some(from) => {
                     let (top, space) = from.below(block_caches.first());
-                    (from.page, top, from.page_idx, space)
+                    (from.page, top, from.page_idx, space, from.floats)
                 }
-                None => (PageLayout::new(), 0.0_f64, 0usize, 0.0),
+                None => (PageLayout::new(), 0.0_f64, 0usize, 0.0, Vec::new()),
             };
 
             // §17.6.12 page numbering: the section's first page shows its
@@ -3419,9 +3303,11 @@ impl Viewer {
             // section's columns start below it, and balancing them lays out
             // again only what comes after it.
             let carried_in = if resuming_here {
-                resume_from.as_ref().unwrap().carried_in
+                resume_from.as_ref().unwrap().carried_in.clone()
             } else {
-                (!current.is_empty()).then(|| CarriedBand { mark: current.mark(), height: y_in_page, space: first_space, page: section_page_idx })
+                (!current.is_empty()).then(|| CarriedBand {
+                    mark: current.mark(), height: y_in_page, space: first_space, page: section_page_idx, floats,
+                })
             };
             // Per-page/column float state — the tiered `FloatScope` and the
             // `seal_page` verdict that reads it are module-scope (hoisted out of
@@ -3430,15 +3316,15 @@ impl Viewer {
             // first page starts here, carried in or fresh.
             let mut scope = FloatScope {
                 column_floats: Vec::new(), page_floats: Vec::new(),
-                band_floats: band_exclusions(&laid_out_hf, geo, section_page_idx),
-                column_ids: Vec::new(), page_ids: Vec::new(), block_tops: Vec::new(), left_floats: false,
+                band_floats: page_exclusions(&laid_out_hf, geo, section_page_idx, &carried_in),
+                page_ids: Vec::new(), block_tops: Vec::new(), left_floats: Vec::new(),
             };
 
             let page_color = w.page_color.as_deref();
             // Where this section's columns begin on a page: below the band a
             // preceding continuous section left on the page the two share
             // (§17.6.22), else at the top.
-            let band_on = |section_page_idx: usize| carried_in.filter(|b| b.page == section_page_idx);
+            let band_on = |section_page_idx: usize| carried_in.as_ref().filter(|b| b.page == section_page_idx);
             let column_top = |section_page_idx: usize| band_on(section_page_idx).map_or(0.0, |b| b.height);
             let finish_page = |current: &mut PageLayout, section_page_idx: &mut usize,
                                global_page_idx: &mut usize, y_in_page: &mut f64,
@@ -3510,32 +3396,28 @@ impl Viewer {
             // which a later column or block does not move.
             let mut page_opens_at = ResumeAt::BlockBoundary { next_block: 0 };
 
-            // Fast-path gate for floats above their anchor: does ANY paragraph anchor a WRAPPING float
-            // whose V base is a margin of the page (cursor-independent Y)? Only then can
-            // a float's top sit above text already laid earlier on its page. When
-            // false (float-free docs AND the common paragraph/line-relative case),
-            // none of the bounded inset-reflow bookkeeping below runs — the block
+            // How many of the section's floats may stand on their page whatever
+            // their paragraph does there (`Standing::page_fixed`): the wrapping
+            // ones placed from a margin of the page, and, in a compatibility mode
+            // before 15, every other wrapping one, which the paper's edge may
+            // lift (`Anchor::resolve_held`). Only these can keep text out that is
+            // above their paragraph.
+            //
+            // None is the fast path (float-free docs AND, from mode 15 on, the
+            // common paragraph/line-relative case): no page start is captured and
+            // no block top recorded, and the block
             // loop stays byte-identical. Computed once, O(n).
-            let doc_has_page_margin_wrap_float = block_caches.iter().any(|b| {
-                if let BlockCache::Paragraph(c) = b {
-                    c.anchored_images.iter().any(|a| !matches!(a.wrap.mode, WrapMode::None) && a.v_relative_from.is_page_fixed())
-                        || c.anchored_text_boxes.iter().any(|t| !matches!(t.wrap.mode, WrapMode::None) && t.v_relative_from.is_page_fixed())
-                } else { false }
-            });
-
-            // Belt-and-braces per-page iteration cap
-            // (2·f_P + 1, and the running heads' share below). f_P is
-            // over-approximated per SECTION here — cheap and
+            //
+            // It is f_P of the belt-and-braces per-page iteration cap too
+            // (2·f_P + 1, and the running heads' share below),
+            // over-approximated per SECTION — cheap and
             // sound (the monotone lattice is the real termination proof; the hard
             // cap only guards against a design bug, aborting to the inert
-            // single-pass result). Counts cursor-independent (page-fixed V
-            // base, non-wrapNone) anchors — the exact fixpoint trigger class.
-            let sec_cursor_indep_float_count = block_caches.iter().map(|b| {
-                if let BlockCache::Paragraph(c) = b {
-                    c.anchored_images.iter().filter(|a| !matches!(a.wrap.mode, WrapMode::None) && a.v_relative_from.is_page_fixed()).count()
-                        + c.anchored_text_boxes.iter().filter(|t| !matches!(t.wrap.mode, WrapMode::None) && t.v_relative_from.is_page_fixed()).count()
-                } else { 0 }
-            }).sum::<usize>();
+            // single-pass result).
+            let page_fixed_floats = block_caches.iter().filter_map(|b| match b {
+                BlockCache::Paragraph(c) => Some(c),
+                BlockCache::Table(_) => None,
+            }).flat_map(ParagraphCache::anchors).filter(|a| a.page_fixed() || a.wraps() && legacy_layout()).count();
             // Running heads (STYLEREF, §17.16.5.59) lay a page out again when
             // the heights its header and footer take with the page's own heads
             // move its body band. After the first, every such re-lay raises a
@@ -3550,7 +3432,7 @@ impl Viewer {
             } else {
                 0
             };
-            let hard_cap: u32 = (2 * sec_cursor_indep_float_count + 1 + running_head_relays) as u32;
+            let hard_cap: u32 = (2 * page_fixed_floats + 1 + running_head_relays) as u32;
 
             // ResumeCursor state (see the module-scope `ResumeAt` doc — the
             // variant contracts and replay recipes live there and are binding).
@@ -3588,6 +3470,97 @@ impl Viewer {
             let mut relay_iters: u32 = 0;
             let mut preset_injected: bool = false;
 
+            // Whether the page can be laid out again from its start. A checkpoint
+            // is rollback-eligible only when it is USABLE, i.e.
+            // it carries a resume directive (see the ACCEPT branch of
+            // `seal_or_rollback!`).
+            macro_rules! can_relay { () => {
+                relay_iters < hard_cap && page_ckpt.as_ref().is_some_and(|c| c.resume.is_some())
+            };}
+            // Lay the page out again from its checkpoint, with what `page_preset`,
+            // `demoted_floats` and the heights of its header and footer have
+            // become. Only where `can_relay!` says so.
+            macro_rules! roll_back { ($relay:lifetime) => {{
+                relay_iters += 1;
+                let mut st = self.layout_stats.get();
+                st.pages_relaid += 1;
+                self.layout_stats.set(st);
+                // Rollback instrument (native-only, env-gated): which resume
+                // shape each rollback actually re-enters through. The
+                // refactor's riskiest call sites are the mid-block variants
+                // (ParaItems/RowSplit) — this log is how coverage of them
+                // is PROVEN rather than assumed.
+                #[cfg(not(target_arch = "wasm32"))]
+                if std::env::var_os("PARASMA_STATS_CENSUS").is_some() {
+                    eprintln!("STATSROLLBACK test={} resume={}",
+                        std::thread::current().name().unwrap_or("?"),
+                        page_ckpt.as_ref().unwrap().resume.as_ref().unwrap().at.census_label());
+                }
+                #[cfg(test)]
+                self.rollback_log.borrow_mut().push(
+                    page_ckpt.as_ref().unwrap().resume.as_ref().unwrap().at.census_label());
+                restore_checkpoint!(page_ckpt.as_ref().unwrap());
+                preset_injected = false;
+                continue $relay;
+            }};}
+
+            // What of the paragraph `$cache`, block `$block_idx`, or of its
+            // `$rest`, stands in the current column (`wml::float_break`), with the
+            // text above it ending at `$above`, its top edge at `$para_top`, its
+            // first line at `$line_top` and its text starting at `$text_top`; or,
+            // `on_fresh`, at the top of a page with nothing on it, where this
+            // page's body band and column stand in for its own.
+            macro_rules! part_of {
+                (on_fresh, $cache:expr, $block_idx:expr, $above:expr, $para_top:expr, $line_top:expr) => {
+                    part_of!(@on &[], &[], |o: &Standing| demotion_ledger.contains(&o.id),
+                        $cache, $block_idx, None, $above, $para_top, $line_top, $line_top)
+                };
+                ($cache:expr, $block_idx:expr, $rest:expr, $above:expr, $para_top:expr, $line_top:expr, $text_top:expr) => {
+                    // An object lifted over the text above its paragraph cannot
+                    // stay where that text then pushed the paragraph off the page,
+                    // as the ledger has it; over the text of a section before; or
+                    // without a usable checkpoint. Declared, not measured: it goes on
+                    // with its line then, as in mode 15.
+                    part_of!(@on scope.floats().as_ref(), &scope.page_ids, |o: &Standing| !can_relay!()
+                        || demotion_ledger.contains(&o.id)
+                        || band_on(section_page_idx).zip(o.exclusion.as_ref()).is_some_and(|(b, af)|
+                            af.top() < effective_margin_top(&laid_out_hf, geo, section_page_idx) + b.height),
+                        $cache, $block_idx, $rest, $above, $para_top, $line_top, $text_top)
+                };
+                (@on $floats:expr, $drawn:expr, $in_vain:expr, $cache:expr, $block_idx:expr, $rest:expr,
+                 $above:expr, $para_top:expr, $line_top:expr, $text_top:expr) => {{
+                    let body_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                    // The height of the body band is the block-entry one, stale on
+                    // a mid-block re-entry and kept so for byte-identity
+                    // (`page_room` has the one exception); `finish_page` gives the
+                    // band's floats the page's own.
+                    let content_height = page_room(block_entry_content_height, &laid_out_hf, geo, section_page_idx);
+                    Arrival {
+                        cache: $cache,
+                        section_idx: sec_idx,
+                        block_idx: $block_idx,
+                        rest: $rest,
+                        above: $above,
+                        frame: FrameCtx {
+                            page: Some(PageFrame::of(geo, laid_out_hf.page_number(section_page_idx), body_top, content_height)),
+                            col_x_offset: geo.columns[col_idx].x_offset_px,
+                            col_width: geo.columns[col_idx].width_px,
+                            story_top: body_top,
+                            para_top: $para_top,
+                            first_line_top: $line_top,
+                            content_height,
+                        },
+                        text_top: $text_top,
+                        page_w,
+                        room: effective_content_height(&laid_out_hf, geo, section_page_idx),
+                        floats: $floats,
+                        drawn: $drawn,
+                        repack: cols_unequal,
+                        fonts: &self.font_cache,
+                    }.part($in_vain)
+                }};
+            }
+
             // The per-page fixpoint verdict at each of
             // the three page-emission sites. seal_page is a module-scope fn (so
             // it captures nothing), so the site-locals are threaded in at
@@ -3599,8 +3572,7 @@ impl Viewer {
             // suspend; the sole layout await (yield_to_browser) stays on the
             // ACCEPT path with its layout_gen gen-check intact.
             macro_rules! seal_or_rollback { ($relay:lifetime) => {{
-                let verdict = seal_page(&scope, sec_idx, &block_caches,
-                    effective_margin_top(&laid_out_hf, geo, section_page_idx), &demotion_ledger, &page_preset);
+                let verdict = seal_page(&scope, effective_margin_top(&laid_out_hf, geo, section_page_idx), &demotion_ledger, &page_preset);
                 // violations_detected / violation_log are PER-PAGE observability:
                 // count only the FIRST seal of a page (relay_iters == 0). A page's
                 // re-lays keep structurally detecting the same float (the band
@@ -3661,11 +3633,10 @@ impl Viewer {
                 // to miss turns 81 rollbacks into 3-per-page spins and fails 12 of
                 // the 13 kill-switch tests, but only because those pin geometry.
                 //
-                // It is UNREACHABLE today. Every `column_ids`/`page_ids` push is
-                // paired with a `resolved_this_page` insert except the
-                // `apply_pending_floats` drain, and `seal_page` provably cannot
-                // nominate a drained float (its docblock's three legs). Measured:
-                // 0 trips across the 768-test suite and the 1,122-document corpus.
+                // It is UNREACHABLE today. Every `page_ids` push is
+                // paired with a `resolved_this_page` insert, but for the page-start
+                // preset injection, whose ids are in `page_preset` by construction
+                // and so filtered out of `newly` above.
                 //
                 // NOT AN `assert_eq!(misses, 0)` TEST, deliberately: in debug the
                 // assert below fires first, so such a test would be unreachable —
@@ -3688,8 +3659,7 @@ impl Viewer {
                     debug_assert!(resolved.is_some(),
                         "fixpoint: seal_page nominated {id:?} for pre-registration but it has no \
                          resolved_this_page entry — the page will now spin to hard_cap and accept \
-                         unchanged. Either a new float registration path skipped the resolution \
-                         map, or seal_page can now reach a deferred (drained) float.");
+                         unchanged. A new float registration path skipped the resolution map.");
                     if let Some((af, draw)) = resolved {
                         page_preset.push(FrozenFloat { id: *id, af: af.clone(), draw: draw.clone() });
                     }
@@ -3708,8 +3678,8 @@ impl Viewer {
                     }
                     _ => None,
                 };
-                // A checkpoint is rollback-eligible only when it is USABLE, i.e.
-                // it carries a resume directive. The capture path still
+                // An INVALID checkpoint cannot be rolled back to (`can_relay!`).
+                // The capture path still
                 // assigns `page_ckpt = Some(..)` for an INVALID capture — the
                 // size decision lives in `Viewer::build_checkpoint`, which
                 // `capture_checkpoint!` now only forwards to (there,
@@ -3778,14 +3748,13 @@ impl Viewer {
                 // this list: a step that SHRINKS it removed guard, not macro.
                 // Do not trust the count without re-running it — it has been
                 // wrong twice.
-                let can_rollback = page_ckpt.as_ref().is_some_and(|c| c.resume.is_some());
                 // The relay_iters/preset_injected resets below are read by the NEXT
                 // page's seal/injection, but are dead on the section's FINAL
                 // accepted page (section ends, locals re-declared) — allow it, like
                 // the resume_at invariant stores.
                 #[allow(unused_assignments)]
                 if (newly.is_empty() && verdict.demote.is_empty() && resized.is_none())
-                    || !can_rollback || relay_iters >= hard_cap
+                    || !can_relay!()
                 {
                     // ACCEPT: this page's fixpoint is stable (or ineligible/abort-
                     // to-inert). Reset the per-page state before the finish_page →
@@ -3808,27 +3777,7 @@ impl Viewer {
                     if let Some(heights) = resized {
                         laid_out_hf.set_heights(section_page_idx, heights);
                     }
-                    relay_iters += 1;
-                    let mut st = self.layout_stats.get();
-                    st.pages_relaid += 1;
-                    self.layout_stats.set(st);
-                    // Rollback instrument (native-only, env-gated): which resume
-                    // shape each rollback actually re-enters through. The
-                    // refactor's riskiest call sites are the mid-block variants
-                    // (ParaItems/RowSplit) — this log is how coverage of them
-                    // is PROVEN rather than assumed.
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if std::env::var_os("PARASMA_STATS_CENSUS").is_some() {
-                        eprintln!("STATSROLLBACK test={} resume={}",
-                            std::thread::current().name().unwrap_or("?"),
-                            page_ckpt.as_ref().unwrap().resume.as_ref().unwrap().at.census_label());
-                    }
-                    #[cfg(test)]
-                    self.rollback_log.borrow_mut().push(
-                        page_ckpt.as_ref().unwrap().resume.as_ref().unwrap().at.census_label());
-                    restore_checkpoint!(page_ckpt.as_ref().unwrap());
-                    preset_injected = false;
-                    continue $relay;
+                    roll_back!($relay);
                 }
             }};}
 
@@ -3838,13 +3787,12 @@ impl Viewer {
             //    rather than at each of the three call sites.
             //    (restartable page-start capture) ──
             // One canonical capture for the three page-start shapes:
-            //   (a) overflow_col!'s page arm — AFTER the resets, BEFORE
-            //       apply_pending_floats (the drain must replay on re-entry);
-            //   (b) the page_break_before inline advance, BEFORE its drain too;
+            //   (a) overflow_col!'s page arm — AFTER the resets;
+            //   (b) the page_break_before inline advance;
             //   (c) section entry before the block loop (carry-seeded page
             //       starts, including document page 1).
             // NON-sites, by design: the section flush pushes a page but starts
-            // none; parity/relocation blank pages bypass finish_page; the
+            // none; parity blank pages bypass finish_page; the
             // balancing pass re-lays an un-pushed page; column advances are
             // sub-page. Capture sits after the gen-check inside overflow_col!,
             // so an aborted layout never captures. No awaits, all borrows
@@ -3861,11 +3809,10 @@ impl Viewer {
                 () => { capture_checkpoint!(@impl None) };
                 (remainder = $rem:ident) => { capture_checkpoint!(@impl Some(&$rem)) };
                 (@impl $rem:expr) => {{
-                    if doc_has_page_margin_wrap_float || section_running_heads || self.capture_forced() {
+                    if page_fixed_floats > 0 || section_running_heads || self.capture_forced() {
                         page_ckpt = Some(self.build_checkpoint(CheckpointInputs {
                             scope: &scope, resume_at: &resume_at, current: &current,
-                            pending_floats: &pending_floats, carried_in,
-                            sec_idx, global_page_idx, section_page_idx, y_in_page,
+                            carried_in: &carried_in, sec_idx, global_page_idx, section_page_idx, y_in_page,
                             col_idx, page_base: laid_out_hf.page_base,
                             block_entry_content_height, heads_seen,
                         }, $rem));
@@ -3895,8 +3842,9 @@ impl Viewer {
                     // room for this one's first line or row, no other column has
                     // more. Declared: nor is another column tried where it is the
                     // first paragraph's own space that takes the room; and a first
-                    // paragraph with a float still gets its line in the last
-                    // column, over the margin, unless the band itself hangs over.
+                    // paragraph whose float is placed from the page still gets its
+                    // line in the last column, over the margin, unless the band
+                    // itself hangs over.
                     let room_below = band_on(section_page_idx).is_none_or(|band| {
                         current.mark() != band.mark && band.height < effective_content_height(&laid_out_hf, geo, section_page_idx)
                     });
@@ -3917,8 +3865,8 @@ impl Viewer {
                         if self.layout_gen.get() != my_gen { return Ok(self.pages.borrow().len() as u32); }
                         // Stop BEFORE the memory wall, at the same page
                         // boundary the doc-switch abort uses. Pages so far stay
-                        // valid and visible; the post-loop passes (relocation,
-                        // PAGE/NUMPAGES) are skipped exactly as on abort, so a
+                        // valid and visible; the post-loop field pass
+                        // (PAGE/NUMPAGES) is skipped exactly as on abort, so a
                         // NUMPAGES field in a truncated view shows its cached
                         // value — declared, not silent.
                         if self.should_truncate_layout() {
@@ -3931,16 +3879,11 @@ impl Viewer {
                         y_in_page = 0.0;
                         col_idx = 0;
                         columns_end = 0.0;
-                        scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
+                        scope.start_page(page_exclusions(&laid_out_hf, geo, section_page_idx, &carried_in));
                         page_opens_at = resume_at.clone();
                         // Site (a): capture the new page's checkpoint AFTER the
-                        // resets, BEFORE the drain below (the drain must replay
-                        // on re-entry).
+                        // resets.
                         capture_checkpoint!($(remainder = $rem)?);
-                        // A float deferred to this page must be registered now,
-                        // before the current paragraph places its continuation.
-                        apply_pending_floats(&mut pending_floats, &mut scope, &mut current,
-                                             &laid_out_hf, geo, section_page_idx, col_idx);
                     }
                 }};
             }
@@ -3949,15 +3892,18 @@ impl Viewer {
             // items against the CURRENT page's floats, place lines until the page
             // fills, then re-pack the REMAINDER against the next page's floats.
             // This is what makes wrapSquare correct across a page break — a
-            // paragraph that crosses onto a page carrying a float (e.g. a deferred
-            // full-width image) re-flows below/around it instead of overlapping
+            // paragraph that crosses onto a page carrying a float (e.g. one of the
+            // page's header) re-flows below/around it instead of overlapping
             // (§20.4.2.17). Used for paragraphs floated from the start AND for the
             // remainder of a paragraph that breaks into a float (see normal path).
             // `cache` (the current Paragraph block) is resolved at each call site.
+            // With `$cut`, it stops above that line of the first batch, and gives
+            // how many of the items are left then.
             macro_rules! place_float_aware {
                 // `$items` arrive in LOGICAL order, as `ParagraphCache::logical`
                 // gives them: the whole paragraph, or what is left of it.
-                ($relay:lifetime, $cache:ident, $block_idx:expr, $items:expr, $first_batch:expr) => {{
+                ($relay:lifetime, $cache:ident, $block_idx:expr, $items:expr, $first_batch:expr, $cut:expr) => {{
+                    let cut: Option<usize> = $cut;
                     let mut remaining: Vec<Item> = $items;
                     let mut is_first_batch: bool = $first_batch;
                     while !remaining.is_empty() {
@@ -3982,18 +3928,9 @@ impl Viewer {
                         // the image (the §20.4.2.17 violation seen with an offset
                         // image on calibration doc C5). Partial floats that leave room for a word are
                         // left to the packer to wrap around.
-                        // A wordless line (whitespace-only run) still needs REAL room
-                        // beside a float: default to a tiny positive so the clear-below
-                        // loop drops it past a full-width float (zero free interval)
-                        // instead of stranding it in the float band. Partial
-                        // floats (widest > WRAP_EPS) still break out and wrap beside.
-                        let first_word_w = remaining.iter()
-                            .find(|it| !it.is_only_whitespace())
-                            .map(|it| it.content_width)
-                            .unwrap_or(WRAP_EPS * 2.0);
                         scope.clear_below(
                             &mut y_in_page, margin_top, nominal,
-                            dleft, dright, first_word_w, content_height, !current.is_empty());
+                            dleft, dright, first_word_room(&remaining), content_height, !current.is_empty());
                         let y_first_top = margin_top + y_in_page;
                         let wrapped = pack_lines_around_floats(
                             remaining.clone(), scope.floats().as_ref(), dleft, dright,
@@ -4008,13 +3945,7 @@ impl Viewer {
                         // new page even with columns left.
                         let mut to_page = false;
                         for (i, wl) in wrapped.into_iter().enumerate() {
-                            // A band-walk line states its own advance: it stands for a
-                            // RUN of fully-blocked bands collapsed into one line, so its
-                            // height is that run's total. Geometry is unchanged versus
-                            // the N empty lines it replaces (N·pitch == walk_height, and
-                            // an empty line draws nothing) — see WrappedLine::walk_height.
-                            let height = wl.walk_height.map_or_else(|| $cache.layout.line_height(
-                                wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.drawing_extra), LineHeight::whole);
+                            let height = wl.height(&$cache.layout);
                             if $cache.layout.over_border(height, i + 1 == n).overflows(y_in_page, content_height) && !current.is_empty() {
                                 break;
                             }
@@ -4060,10 +3991,15 @@ impl Viewer {
                                 trailing_pb = i + 1 == n;
                                 break;
                             }
+                            if cut == Some(i + 1) { break; }
                         }
                         // What is left is packed again, from the paragraph's own
                         // items, against the next page's floats.
                         remaining.drain(..placed);
+                        if cut.is_some() {
+                            if to_page { col_idx = geo.columns.len() - 1; }
+                            break;
+                        }
                         if remaining.is_empty() {
                             // Trailing page break on the block's last line: content
                             // is fully placed, but the arm's epilogue (spacing/style
@@ -4094,6 +4030,7 @@ impl Viewer {
                             is_first_batch = false;
                         }
                     }
+                    remaining.len()
                 }};
             }
 
@@ -4354,19 +4291,17 @@ impl Viewer {
             // Clones from &PageCheckpoint (a future fixpoint rolls back
             // repeatedly from one checkpoint). scope is started afresh, never
             // restored (empty at capture by construction, and its band tier
-            // derived from the restored page); pending_floats is
-            // the pre-drain snapshot, so the loop-top drain below replays the
-            // original page-arm drain.
+            // derived from the restored page).
             // ⚠️ THIS ONE STAYS A MACRO, DELIBERATELY. Recorded here so
             // the next reader does not re-litigate it — the reason is not
             // visible from the code, and without this note it has to be
             // re-derived from scratch.
             //
             // It is escape-free, so `ControlFlow` is not the obstacle. The
-            // obstacle is that it WRITES TWELVE enclosing locals, two of which
+            // obstacle is that it WRITES ELEVEN enclosing locals, two of which
             // are `block_idx` and `entry` — the block loop's own induction
             // variable and its entry plan. A function cannot assign a caller's
-            // locals, so the function form must return all twelve and every
+            // locals, so the function form must return all eleven and every
             // call site must destructure them. That call site reads worse than
             // the macro, and worse in the specific way that matters here: a
             // returned tuple that is bound and silently dropped would mean the
@@ -4374,8 +4309,8 @@ impl Viewer {
             // The macro's implicit assignment is the safer spelling.
             //
             // Revisit only as part of the `PageCursor` migration, where those
-            // twelve become fields of one owned struct and the assignment
-            // becomes `*cursor = restored` — one value, not twelve.
+            // eleven become fields of one owned struct and the assignment
+            // becomes `*cursor = restored` — one value, not eleven.
             macro_rules! restore_checkpoint {
                 ($ck:expr) => {{
                     let ck: &PageCheckpoint = $ck;
@@ -4384,9 +4319,8 @@ impl Viewer {
                     section_page_idx = ck.section_page_idx;
                     global_page_idx = ck.global_page_idx;
                     col_idx = ck.col_idx;
-                    pending_floats = ck.pending_floats.clone();
                     heads_seen = ck.heads_seen;
-                    scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
+                    scope.start_page(page_exclusions(&laid_out_hf, geo, section_page_idx, &carried_in));
                     // Loop-phase carrier seed: the prologues re-ran from empty
                     // and reproduced the build-phase evolution; the snapshot
                     // now overwrites with the PAGE-START state (build state +
@@ -4421,9 +4355,7 @@ impl Viewer {
                 // Canonical section-entry capture (site c). The
                 // carry-seeded first page of every section, including document
                 // page 1, has no page-advance site of its own — captured here,
-                // after every loop-carried declaration. Precedes the loop-top
-                // apply_pending_floats so the drain replays deterministically.
-                // (`resume_at` is still BlockBoundary{0}.)
+                // after every loop-carried declaration. (`resume_at` is still BlockBoundary{0}.)
                 // A replay-target section must NOT self-capture at its entry —
                 // capture during the rest of the replay stays live.
                 capture_checkpoint!();
@@ -4464,15 +4396,7 @@ impl Viewer {
                 };
                 let content_height = block_entry_content_height;
 
-                // Emit any image deferred from an earlier page at the top of this
-                // page and register its wrap band, so this page's text flows below it.
-                // A re-entered page replays here the drain its page start performed
-                // right after capture — equivalent: nothing touches layout state
-                // between the two points on either path.
-                apply_pending_floats(&mut pending_floats, &mut scope, &mut current,
-                                     &laid_out_hf, geo, section_page_idx, col_idx);
-                // Fixpoint pre-set injection. AFTER the pending
-                // drain (required ordering), once per page (`preset_injected`
+                // Fixpoint pre-set injection, once per page (`preset_injected`
                 // guards; reset on every page advance + in the rollback path). On
                 // a re-lay the page float is now in scope from the page's first
                 // block, so pre-anchor paragraphs take the ordinary
@@ -4482,10 +4406,7 @@ impl Viewer {
                     for fr in &page_preset {
                         scope.page_floats.push(fr.af.clone());
                         scope.page_ids.push(fr.id);
-                        match &fr.draw {
-                            PlacedDrawing::Image(im) => current.anchored_images.push(im.clone()),
-                            PlacedDrawing::TextBox(tb) => current.positioned_text_boxes.push(tb.clone()),
-                        }
+                        current.place(fr.draw.clone());
                     }
                 }
                 // Set even when page_preset is empty: a page with no preset has
@@ -4504,14 +4425,22 @@ impl Viewer {
                         // entry on an EARLIER page. ParaTop skips the spacing steps
                         // (spacing was consumed and discarded by the y reset —
                         // re-adding is the classic replay drift) but re-runs
-                        // registration; ParaLines/ParaItems also skip registration
-                        // (float registration must NEVER re-run: double draw + band).
+                        // registration.
                         let skip_spacing_and_break = matches!(&entry_now,
                             Some(e) if matches!(e.resume,
                                 ResumeAt::ParaTop { .. }
                                 | ResumeAt::ParaLines { .. }
                                 | ResumeAt::ParaItems { .. }));
-                        let skip_reg_and_reflow = matches!(&entry_now,
+                        // What is left of a paragraph that broke off for a floating
+                        // object. Any other ParaLines/ParaItems entry has all its
+                        // objects on earlier pages, and registration must NEVER
+                        // re-run (double draw + band).
+                        let rest = match &entry_now {
+                            Some(EntryPlan { resume: ResumeAt::ParaItems { items_remaining, src: ParaItemsSrc::BrokenOff { objects }, .. }, .. }) =>
+                                Some(Rest { from: cache.logical().count() - items_remaining, objects: *objects }),
+                            _ => None,
+                        };
+                        let skip_reg_and_reflow = rest.is_none() && matches!(&entry_now,
                             Some(e) if matches!(e.resume,
                                 ResumeAt::ParaLines { .. } | ResumeAt::ParaItems { .. }));
                         // A PageBreakBeforeTop entry has ALREADY performed this
@@ -4552,8 +4481,8 @@ impl Viewer {
                             if self.layout_gen.get() != my_gen { return Ok(self.pages.borrow().len() as u32); }
                         // Stop BEFORE the memory wall, at the same page
                         // boundary the doc-switch abort uses. Pages so far stay
-                        // valid and visible; the post-loop passes (relocation,
-                        // PAGE/NUMPAGES) are skipped exactly as on abort, so a
+                        // valid and visible; the post-loop field pass
+                        // (PAGE/NUMPAGES) is skipped exactly as on abort, so a
                         // NUMPAGES field in a truncated view shows its cached
                         // value — declared, not silent.
                         if self.should_truncate_layout() {
@@ -4566,14 +4495,10 @@ impl Viewer {
                             y_in_page = 0.0;
                             col_idx = 0;
                             columns_end = 0.0;
-                            scope.start_page(band_exclusions(&laid_out_hf, geo, section_page_idx));
+                            scope.start_page(page_exclusions(&laid_out_hf, geo, section_page_idx, &carried_in));
                             page_opens_at = resume_at.clone();
-                            // Site (b): as at site (a), captured before the drain.
+                            // Site (b).
                             capture_checkpoint!();
-                            // A float deferred to this page must be registered now,
-                            // before the paragraph places its first line.
-                            apply_pending_floats(&mut pending_floats, &mut scope, &mut current,
-                                                 &laid_out_hf, geo, section_page_idx, col_idx);
                         }
                         let at_page_top = current.elements.is_empty() && y_in_page == 0.0;
                         // The paragraph's own top edge, which its `paragraph`-based
@@ -4581,6 +4506,9 @@ impl Viewer {
                         // space-after, above this one's space-before and top border
                         // (`FrameCtx::para_top`). At a page top nothing is above it.
                         let mut para_top = y_in_page;
+                        // Where the column's text ends above the paragraph. Zero at
+                        // the top of a page.
+                        let mut above = y_in_page;
                         if !skip_spacing_and_break {
                             if at_page_top {
                                 // The after-spacing of the paragraph on the page
@@ -4605,9 +4533,20 @@ impl Viewer {
                             } else if cache.layout.keep_next {
                                 // The paragraph and the rest of its chain must
                                 // share this page. A chain taller than a page
-                                // cannot, and Word lets it break.
-                                let together = keep_next_chain_height(cache, &block_caches[block_idx + 1..]);
-                                together.overflows(y_in_page, room) && !together.overflows(0.0, room)
+                                // cannot, and Word lets it break. A paragraph of
+                                // it that goes on for its floating object takes the
+                                // chain along (measured in Word in compatibility
+                                // mode 15, with one heading above it).
+                                let (together, links) = keep_next_chain(cache, &block_caches[block_idx + 1..]);
+                                let parted = |link: &ChainLink, part: Part|
+                                    part.cut.is_some_and(|cut| cut.lines == 0 || link.cache.layout.keep_next);
+                                let y = y_in_page;
+                                (together.overflows(y, room) || links.iter().any(|l| parted(l, part_of!(
+                                    l.cache, block_idx + 1 + l.after, None,
+                                    y + l.above, y + l.para_top, y + l.first_line_top, y + l.first_line_top))))
+                                    && !together.overflows(0.0, room)
+                                    && !links.iter().any(|l| parted(l, part_of!(on_fresh,
+                                        l.cache, block_idx + 1 + l.after, l.above, l.para_top, l.first_line_top)))
                             } else {
                                 false
                             };
@@ -4617,6 +4556,7 @@ impl Viewer {
                                 // added to y_in_page above and is discarded by the reset —
                                 // the block resumes at its first line, spacing-consumed.
                                 overflow_col!('relay, block_idx, ResumeAt::ParaTop { block: block_idx });
+                                (para_top, above) = (y_in_page, y_in_page);
                             }
                         }
 
@@ -4635,207 +4575,102 @@ impl Viewer {
                         #[allow(unused_assignments)]
                         let mut text_top_page = f64::NAN;
                         let mut para_floated = false;
+                        let mut cut = None;
                         if !skip_reg_and_reflow {
+                        // The paragraph's floating objects that stand in this
+                        // column, each resolved to page coords against the
+                        // paragraph's top edge and first line (the wrap mode decides
+                        // whether a float keeps text out, not what it measures from,
+                        // §20.4.2.11), and the line it breaks off above for one that
+                        // does not (`wml::float_break`).
+                        let line_top = y_in_page;
+                        let part = part_of!(cache, block_idx, rest, above, para_top, line_top, line_top);
+                        let standing = part.objects.len();
+                        cut = part.cut;
+                        // An object that this page was laid out again for, and whose
+                        // line has no room on it now, goes on with its line after
+                        // all: the page is laid out a last time without it.
+                        let mut laid_out_for = cut.iter().flat_map(|c| &c.going)
+                            .filter(|id| page_preset.iter().any(|fr| fr.id == **id)).copied().peekable();
+                        if laid_out_for.peek().is_some() {
+                            demotion_ledger.extend(laid_out_for);
+                            page_preset.retain(|fr| !demotion_ledger.contains(&fr.id));
+                            roll_back!('relay);
+                        }
+                        let eff_margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                        let dom_left = geo.columns[col_idx].x_offset_px + cache.layout.indent_left_px;
+                        let dom_right = geo.columns[col_idx].x_offset_px + geo.columns[col_idx].width_px - cache.layout.indent_right_px;
+
                         // Record this block's top on the current page (post any
                         // break above) as a rewind target for the inset reflow.
-                        if doc_has_page_margin_wrap_float {
+                        if page_fixed_floats > 0 && cut.as_ref().is_none_or(|c| c.lines > 0) {
                             scope.block_tops.push((block_idx, y_in_page));
                         }
-
-                        // Resolve this paragraph's floats to page coords, draw
-                        // them now, and register the ones that WRAP as active
-                        // exclusions. Every body float resolves here, against
-                        // this paragraph's top edge and first line: the wrap mode
-                        // decides whether a float keeps text out, not what it
-                        // measures from (§20.4.2.11). A wrapNone float needs no
-                        // tier, no freeze and no deferral, because it moves no
-                        // text, and `build_active_float` returns None for it,
-                        // so the registration below is already inert.
-                        //
-                        // DEVIATION, declared: a paragraph whose first line does
-                        // not fit on this page still resolves its floats here,
-                        // against this page's bottom, and its text then starts on
-                        // the next page. Word measured them from that next page's
-                        // body top (Word 16.109, 2026-11-28, by the slab ruler of
-                        // `FrameCtx::v_span`). A wrapping picture is deferred below
-                        // to that page's top, which is Word's base there, less its
-                        // offset; a text box or a wrapNone picture stays on this
-                        // page, under its body.
-                        text_top_page = effective_margin_top(&laid_out_hf, geo, section_page_idx) + y_in_page;
-                        let cur_col = &geo.columns[col_idx];
-                        let col_ml = cur_col.x_offset_px;
-                        let col_mr = page_w - cur_col.x_offset_px - cur_col.width_px;
-                        let dom_left = col_ml + cache.layout.indent_left_px;
-                        let dom_right = page_w - col_mr - cache.layout.indent_right_px;
+                        text_top_page = eff_margin_top + y_in_page;
                         let floats_before = scope.column_floats.len();
-                        {
-                            let eff_margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                            // The body band's height is the block-entry one,
-                            // stale on a mid-block re-entry and kept so for
-                            // byte-identity (`page_room` has the one
-                            // exception); `finish_page` gives the band's
-                            // floats the page's own.
-                            let content_height = page_room(content_height, &laid_out_hf, geo, section_page_idx);
-                            let page_frame = Some(PageFrame::of(
-                                geo, laid_out_hf.page_number(section_page_idx), eff_margin_top, content_height,
-                            ));
-                            for (img_idx, ai) in cache.anchored_images.iter().enumerate() {
-                                let wraps = !matches!(ai.wrap.mode, WrapMode::None);
-                                let id = FloatId { section_idx: sec_idx, block_idx, kind: AnchorKind::Image, within_idx: img_idx };
-                                // Cursor-independent floats — those whose V base is a
-                                // margin of the page — are the fixpoint class: they
-                                // route to the PAGE tier and are frozen. Everything
-                                // else keeps the column tier. A wrapNone float has no
-                                // band to freeze or pre-inject, so it is never in the
-                                // class, whatever its base.
-                                let independent = wraps && ai.v_relative_from.is_page_fixed();
-                                if independent {
-                                    // Demoted carrier — this float was demoted on
-                                    // an earlier page; force-register the FROZEN rect
-                                    // + draw on the anchor's page, bypassing defer/
-                                    // re-resolve (final float page == final anchor page).
-                                    if let Some(fr) = demoted_floats.get(&id) {
-                                        scope.page_floats.push(fr.af.clone());
-                                        scope.page_ids.push(id);
-                                        if let PlacedDrawing::Image(im) = &fr.draw {
-                                            current.anchored_images.push(im.clone());
-                                        }
-                                        resolved_this_page.insert(id, (fr.af.clone(), fr.draw.clone()));
-                                        continue;
-                                    }
-                                    // Already pre-injected at page start (this
-                                    // float is in page_preset) — skip register AND draw.
-                                    if scope.page_ids.contains(&id) { continue; }
-                                }
-                                let fctx = FrameCtx {
-                                    page: page_frame,
-                                    col_x_offset: col_ml,
-                                    col_width: cur_col.width_px,
-                                    story_top: eff_margin_top,
-                                    para_top,
-                                    first_line_top: y_in_page,
-                                    content_height,
-                                };
-                                let (fx, fy) = resolve_anchor_position(
-                                    &ai.pos_h, &ai.pos_v,
-                                    ai.h_relative_from, ai.v_relative_from,
-                                    ai.width_px, ai.height_px, wraps, &fctx,
-                                );
-                                // If the wrap band overflows this page but the image
-                                // would fit on a fresh one, defer it to the next page
-                                // (clipping it here loses most of the image). Deferred
-                                // floats keep routing to the column tier on drain
-                                // (the over-tall single-page deferral is
-                                // orthogonal to the cross-column fixpoint).
-                                // A wrapNone image is never deferred: it has no band
-                                // to keep whole, and Word leaves it where its anchor
-                                // puts it, off the page bottom included.
-                                let page_bottom = eff_margin_top + content_height;
-                                let (bx, by, bw, bh) = ai.wrap_box(fx, fy);
-                                if wraps
-                                    && by + bh > page_bottom
-                                    && bh <= content_height
-                                    && by > eff_margin_top + 1.0
-                                {
-                                    pending_floats.push(DeferredFloat {
-                                        draw: ai.placed(fx, 0.0, cache.para_id),
-                                        wrap: ai.wrap.clone(),
-                                        target: section_page_idx + 1,
-                                        id,
-                                    });
-                                } else {
-                                    // First discovery — resolve, tier-select, and
-                                    // (for the page tier) FREEZE the band + draw so
-                                    // every re-lay reuses this exact resolution.
-                                    let layout = ai.placed(fx, fy, cache.para_id);
-                                    if let Some(af) = build_active_float(
-                                        &ai.wrap, bx, by, bw, bh, dom_left, dom_right,
-                                    ) {
-                                        if independent {
-                                            // STRICT FREEZE: first resolution wins.
-                                            // .entry().or_insert_with keeps a prior
-                                            // re-discovery's frozen band/draw immutable
-                                            // (a positionH=column/positionV=page float's
-                                            // fx could otherwise shift on re-lay).
-                                            resolved_this_page.entry(id)
-                                                .or_insert_with(|| (af.clone(), PlacedDrawing::Image(layout.clone())));
-                                            scope.page_floats.push(af);
-                                            scope.page_ids.push(id);
-                                        } else {
-                                            scope.column_floats.push(af);
-                                            scope.column_ids.push(id);
-                                        }
-                                    }
-                                    current.anchored_images.push(layout);
-                                }
+                        let mut over_text = false;
+                        // Draw the objects now, and register the ones that WRAP as
+                        // active exclusions, so body text flows around — never under —
+                        // them (§20.4.2.17). A wrapNone one is drawn over or under
+                        // the text, moves none of it, and needs no tier and no freeze.
+                        for object in part.objects {
+                            let page_fixed = object.page_fixed();
+                            let Standing { id, anchor, at: (x, y), exclusion, over_text: lifted_over_text, .. } = object;
+                            // Demoted carrier — this float was demoted on
+                            // an earlier page; force-register the FROZEN rect
+                            // + draw on the anchor's page, bypassing
+                            // re-resolve (final float page == final anchor page).
+                            // One the paper's edge lifted is placed afresh: where
+                            // its paragraph lands it may stand clear of the edge.
+                            if let Some(fr) = demoted_floats.get(&id).filter(|_| anchor.page_fixed()) {
+                                scope.page_floats.push(fr.af.clone());
+                                scope.page_ids.push(id);
+                                current.place(fr.draw.clone());
+                                resolved_this_page.insert(id, (fr.af.clone(), fr.draw.clone()));
+                                continue;
                             }
-                            // Anchored text boxes resolve here (pre-text) exactly
-                            // like images, and the ones that wrap register an
-                            // exclusion, so body text flows around — never under —
-                            // them (§20.4.2.17). A wrapNone box is drawn over or
-                            // under the text and excludes nothing.
-                            // Oversized-textbox cross-page deferral is not handled
-                            // (rare; a known limitation): it registers + draws
-                            // on its anchor page.
-                            for (tb_idx, tb) in cache.anchored_text_boxes.iter().enumerate() {
-                                let id = FloatId { section_idx: sec_idx, block_idx, kind: AnchorKind::TextBox, within_idx: tb_idx };
-                                let wraps = !matches!(tb.wrap.mode, WrapMode::None);
-                                let independent = wraps && tb.v_relative_from.is_page_fixed();
-                                if independent {
-                                    // Demoted carrier (see the image loop).
-                                    if let Some(fr) = demoted_floats.get(&id) {
-                                        scope.page_floats.push(fr.af.clone());
-                                        scope.page_ids.push(id);
-                                        if let PlacedDrawing::TextBox(tbx) = &fr.draw {
-                                            current.positioned_text_boxes.push(tbx.clone());
-                                        }
-                                        resolved_this_page.insert(id, (fr.af.clone(), fr.draw.clone()));
-                                        continue;
-                                    }
-                                    // Already pre-injected at page start.
-                                    if scope.page_ids.contains(&id) { continue; }
+                            // Already pre-injected at page start (this
+                            // float is in page_preset) — skip register AND draw.
+                            if scope.page_ids.contains(&id) { continue; }
+                            let draw = match id.kind {
+                                AnchorKind::Image => PlacedDrawing::Image(cache.anchored_images[id.within_idx].placed(x, y, cache.para_id)),
+                                AnchorKind::TextBox => {
+                                    let tb = &cache.anchored_text_boxes[id.within_idx];
+                                    let content = layout_text_box(
+                                        tb.raw.as_ref(), anchor.width_px, anchor.height_px, &tb.frame,
+                                        &self.font_cache, &w.style_ctx,
+                                        w.default_ppr.as_ref(),
+                                        w.default_tab_stop_px, &w.theme_fonts,
+                                        &w.numbering_levels,
+                                    )?;
+                                    PlacedDrawing::TextBox(tb.placed(content, x, y))
                                 }
-                                let fctx = FrameCtx {
-                                    page: page_frame,
-                                    col_x_offset: col_ml,
-                                    col_width: cur_col.width_px,
-                                    story_top: eff_margin_top,
-                                    para_top,
-                                    first_line_top: y_in_page,
-                                    content_height,
-                                };
-                                let (tx, ty) = resolve_anchor_position(
-                                    &tb.pos_h, &tb.pos_v,
-                                    tb.h_relative_from, tb.v_relative_from,
-                                    tb.width_px, tb.height_px, wraps, &fctx,
-                                );
-                                let content = layout_text_box(
-                                    tb.raw.as_ref(), tb.width_px, tb.height_px, &tb.frame,
-                                    &self.font_cache, &w.style_ctx,
-                                    w.default_ppr.as_ref(),
-                                    w.default_tab_stop_px, &w.theme_fonts,
-                                    &w.numbering_levels,
-                                )?;
-                                let ptb = tb.placed(content, tx, ty);
-                                // First discovery — tier-select + FREEZE.
-                                let (bx, by, bw, bh) = tb.wrap_box(tx, ty);
-                                if let Some(af) = build_active_float(
-                                    &tb.wrap, bx, by, bw, bh, dom_left, dom_right,
-                                ) {
-                                    if independent {
-                                        // STRICT FREEZE: first resolution wins (see the
-                                        // image first-discovery site) — frozen-rect is immutable.
-                                        resolved_this_page.entry(id)
-                                            .or_insert_with(|| (af.clone(), PlacedDrawing::TextBox(ptb.clone())));
-                                        scope.page_floats.push(af);
-                                        scope.page_ids.push(id);
-                                    } else {
-                                        scope.column_floats.push(af);
-                                        scope.column_ids.push(id);
+                            };
+                            // First discovery — tier-select, and
+                            // (for the page tier) FREEZE the band + draw so
+                            // every re-lay reuses this exact resolution.
+                            match exclusion {
+                                Some(af) if page_fixed => {
+                                    // STRICT FREEZE: first resolution wins.
+                                    // .entry().or_insert_with keeps a prior
+                                    // re-discovery's frozen band/draw immutable
+                                    // (a positionH=column/positionV=page float's
+                                    // fx could otherwise shift on re-lay).
+                                    resolved_this_page.entry(id).or_insert_with(|| (af.clone(), draw.clone()));
+                                    if lifted_over_text {
+                                        page_preset.push(FrozenFloat { id, af: af.clone(), draw: draw.clone() });
+                                        over_text = true;
                                     }
+                                    scope.page_floats.push(af);
+                                    scope.page_ids.push(id);
                                 }
-                                current.positioned_text_boxes.push(ptb);
+                                Some(af) => scope.column_floats.push(af),
+                                None => {}
                             }
+                            current.place(draw);
+                        }
+                        if over_text {
+                            roll_back!('relay);
                         }
 
                         // ── RETROACTIVE REFLOW (empty-para full-width) ──
@@ -4855,9 +4690,9 @@ impl Viewer {
                         // an empty paragraph that PRECEDED it was already emitted ABOVE
                         // the float. Word pushes such empties BELOW it. Inert unless:
                         // (1) a NEW full-width float was added; (2) only whitespace-only
-                        // lines are popped; (3) only lines above the float top; (4)
-                        // cross-page floats go to pending_floats, never scope.column_floats.
-                        if scope.column_floats.len() > floats_before {
+                        // lines are popped; (3) only lines above the float top, and
+                        // none that a column before ends with.
+                        if scope.column_floats.len() > floats_before && above > column_top(section_page_idx) {
                             let reflow_top = min_float_top(
                                 &scope.column_floats[floats_before..],
                                 |f| f.spans_full_width(dom_left, dom_right));
@@ -4919,22 +4754,34 @@ impl Viewer {
                                 // one, and at last the float-bearing one, whose own gap the
                                 // clear discarded (matching Word's stacked below-float
                                 // empties).
-                                for (mut pl, ascent, gap) in popped.into_iter().rev() {
+                                let mut baselines = Vec::with_capacity(popped.len());
+                                for (pl, ascent, gap) in popped.iter().rev() {
                                     let lh = pl.line_height;
                                     // Start at/below the new float top so the clear loop's
                                     // overlap test fires (the popped line's old position was
                                     // ABOVE the float, where there is free width). This seed
                                     // MUST stay before each call.
                                     y_in_page = y_in_page.max(reflow_top - margin_top);
-                                    // page_has_content is re-evaluated each iteration: the
-                                    // `current.push` below mutates it between popped lines.
                                     scope.clear_below(
                                         &mut y_in_page, margin_top, LineHeight::whole(lh),
                                         dom_left, dom_right, 2.0 * WRAP_EPS, content_height,
                                         !current.is_empty());
-                                    pl.baseline_y = margin_top + y_in_page + ascent;
-                                    current.push(PageElement::Line(pl));
+                                    baselines.push(margin_top + y_in_page + ascent);
                                     y_in_page += lh + gap;
+                                }
+                                // Declared, not measured: they stay above where an
+                                // object's line would have no room under them.
+                                if !popped.is_empty() {
+                                    let under = part_of!(cache, block_idx, rest, above, para_top, line_top, y_in_page);
+                                    if under.objects.len() == standing {
+                                        cut = under.cut;
+                                    } else {
+                                        y_in_page = line_top;
+                                        baselines = popped.iter().rev().map(|(pl, ..)| pl.baseline_y).collect();
+                                    }
+                                }
+                                for ((pl, ..), baseline_y) in popped.into_iter().rev().zip(baselines) {
+                                    current.push(PageElement::Line(PagedLine { baseline_y, ..pl }));
                                 }
                             }
                         }
@@ -4952,7 +4799,15 @@ impl Viewer {
                             .any(|f| f.overlaps_band(text_top_page, text_top_page + para_height));
                         }
 
+                        // Where the rest of the paragraph starts, if it breaks off
+                        // here for a floating object: an item of it.
+                        let mut broken_off = None;
+                        let cut_line = cut.as_ref().map(|c| c.lines);
                         let route = match &entry_now {
+                            _ if cut_line == Some(0) => {
+                                broken_off = Some(rest.map_or(0, |r| r.from));
+                                ParaRoute::FastPath { start: cache.lines.len(), resume_after_break: false }
+                            }
                             Some(EntryPlan { resume: ResumeAt::ParaLines { next_line, src, .. }, .. }) => match src {
                                 ParaLineSrc::OverflowBreak =>
                                     ParaRoute::FastPath { start: *next_line, resume_after_break: true },
@@ -4965,7 +4820,7 @@ impl Viewer {
                                 let items = para_remainder.clone()
                                     .expect("ParaItems checkpoint owns its remainder");
                                 match src {
-                                    ParaItemsSrc::FloatAware =>
+                                    ParaItemsSrc::FloatAware | ParaItemsSrc::BrokenOff { .. } =>
                                         ParaRoute::FloatAware { items, first_batch: *is_first_batch },
                                     ParaItemsSrc::UnequalCols =>
                                         ParaRoute::UnequalCols { items, first_batch: *is_first_batch },
@@ -4974,7 +4829,8 @@ impl Viewer {
                             // BlockBoundary / PageBreakBeforeTop / ParaTop ran the
                             // full preamble above — pristine routing.
                             _ => {
-                                let items: Vec<Item> = if para_floated || cols_unequal {
+                                let floated = cut.as_ref().map_or(para_floated, |c| c.packed);
+                                let items: Vec<Item> = if floated || cols_unequal {
                                     cache.logical().cloned().collect()
                                 } else {
                                     Vec::new()
@@ -4982,7 +4838,7 @@ impl Viewer {
                                 // An empty paragraph has no items to pack. Its mark
                                 // line is the same at any width, so with no float
                                 // beside it the fast path places it in any column.
-                                match (para_floated, items.is_empty()) {
+                                match (floated, items.is_empty()) {
                                     (false, true) => ParaRoute::FastPath { start: 0, resume_after_break: false },
                                     (false, false) => ParaRoute::UnequalCols { items, first_batch: true },
                                     (true, true) => ParaRoute::EmptyPara { start: 0, resume_ch: None },
@@ -5080,35 +4936,22 @@ impl Viewer {
                         // OverflowBreak re-entry, which lands MID-iteration —
                         // the original advance already happened, so
                         // should_break AND widow are skipped and ONLY the
-                        // deferred-float handoff replays before the line is
+                        // float handoff replays before the line is
                         // placed unconditionally at the current y.
                         let mut resume_after_break = resume_after_break;
+                        let placed_items = |lines: usize| cache.lines[..lines].iter().map(|l| l.unbroken().count()).sum::<usize>();
                         for (line_idx, line) in cache.lines.iter().enumerate().skip(start) {
                             let line_height = cache.height(line_idx..line_idx + 1).advance;
                             let run_handoff = if std::mem::replace(&mut resume_after_break, false) {
                                 true
                             } else {
                             let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
-                            let overflows = |last: usize| cache.height(line_idx..last + 1).overflows(y_in_page, room);
-                            let mut should_break = overflows(line_idx) && !current.is_empty();
+                            let should_break = cache.breaks_before(line_idx, y_in_page, room) && !current.is_empty();
 
-                            // §17.3.1.44 widowControl: no line of the paragraph
-                            // alone on a page, first (an orphan) or last (a widow).
-                            if !should_break && cache.layout.widow_control {
-                                let n = cache.lines.len();
-                                if line_idx == 0 && n >= 2 && !current.is_empty() {
-                                    // Only the first line would fit here; or, in a
-                                    // three-line paragraph, moving the last line
-                                    // would strand the first: the whole paragraph
-                                    // starts the next page.
-                                    if overflows(1) || (n == 3 && overflows(2)) {
-                                        should_break = true;
-                                    }
-                                } else if n > 2 && n - line_idx == 2 && overflows(line_idx + 1) {
-                                    should_break = true;
-                                }
+                            if should_break && cut_line.is_some() {
+                                broken_off = Some(placed_items(line_idx));
+                                break;
                             }
-
                             if should_break {
                                 // Line `line_idx` opens the new page — whether via this
                                 // loop or the float-aware handoff below, which consumes
@@ -5120,13 +4963,13 @@ impl Viewer {
                             should_break
                             };
                             if run_handoff {
-                                // The page advance may have brought a deferred float
-                                // onto this page (apply_pending_floats runs inside
-                                // overflow_col!, and a re-entry's loop-top drain
-                                // replays it). If it overlaps the band where the
+                                // The page that starts here may have a float on it
+                                // already: its header's or footer's, or one a
+                                // re-lay put there at the loop top. If it overlaps
+                                // the band where the
                                 // rest of this paragraph would flow, hand the
                                 // remainder to the float-aware re-pack path so it
-                                // wraps around the image instead of overlapping it
+                                // wraps around the float instead of overlapping it
                                 // (§20.4.2.17). The no-float fast path (this loop —
                                 // widow-control + custom tabs) is untouched whenever
                                 // the exclusion set (scope.floats()) is empty, i.e. for all non-float docs.
@@ -5135,9 +4978,8 @@ impl Viewer {
                                     let band_top = mtop + y_in_page;
                                     let rem_h = cache.height(line_idx..cache.lines.len()).advance;
                                     if scope.floats().iter().any(|f| f.overlaps_band(band_top, band_top + rem_h)) {
-                                        let placed = cache.lines[..line_idx].iter().map(|l| l.unbroken().count()).sum();
-                                        let remaining: Vec<Item> = cache.logical().skip(placed).cloned().collect();
-                                        place_float_aware!('relay, cache, block_idx, remaining, line_idx == 0);
+                                        let remaining: Vec<Item> = cache.logical().skip(placed_items(line_idx)).cloned().collect();
+                                        place_float_aware!('relay, cache, block_idx, remaining, line_idx == 0, None);
                                         break;
                                     }
                                 }
@@ -5197,9 +5039,15 @@ impl Viewer {
                                 if line.ends_with == BreakAfter::PageBreak {
                                     col_idx = geo.columns.len() - 1;
                                 }
-                                overflow_col!('relay, block_idx,
-                                    ResumeAt::ParaLines { block: block_idx, next_line: line_idx + 1,
-                                        src: ParaLineSrc::ExplicitBreak });
+                                if cut_line != Some(line_idx + 1) {
+                                    overflow_col!('relay, block_idx,
+                                        ResumeAt::ParaLines { block: block_idx, next_line: line_idx + 1,
+                                            src: ParaLineSrc::ExplicitBreak });
+                                }
+                            }
+                            if cut_line == Some(line_idx + 1) {
+                                broken_off = Some(placed_items(line_idx + 1));
+                                break;
                             }
                         }
                             }
@@ -5225,8 +5073,31 @@ impl Viewer {
                                 // ParaItems re-entry passes the checkpoint-owned
                                 // remainder with first_batch = false (an EMPTY remainder
                                 // re-enters just so the arm epilogue replays).
-                                place_float_aware!('relay, cache, block_idx, items, first_batch);
+                                let left = place_float_aware!('relay, cache, block_idx, items, first_batch, cut_line);
+                                broken_off = cut_line.map(|_| cache.logical().count() - left);
                             }
+                        }
+                        // The rest starts the next column as the entry of a page
+                        // that starts with it does, its objects to be placed there.
+                        if let Some(item) = broken_off {
+                            let all_goes = rest.is_none() && cut_line == Some(0);
+                            let items: Vec<Item> = cache.logical().skip(item).cloned().collect();
+                            if all_goes {
+                                overflow_col!('relay, block_idx, ResumeAt::ParaTop { block: block_idx });
+                            } else {
+                                overflow_col!('relay, block_idx, ResumeAt::ParaItems {
+                                    block: block_idx,
+                                    items_remaining: items.len(),
+                                    is_first_batch: item == 0,
+                                    src: ParaItemsSrc::BrokenOff { objects: cut.map_or(0, |c| c.going.len()) },
+                                }, remainder = items);
+                            }
+                            entry = Some(EntryPlan {
+                                resume: resume_at.clone(),
+                                para_remainder: Some(items),
+                                stale_content_height: content_height,
+                            });
+                            continue 'relay;
                         }
                         // A bottom border's space and width sit below the text.
                         y_in_page += cache.layout.border_reserve_bottom();
@@ -5446,7 +5317,7 @@ impl Viewer {
             // (`wml::balance`).
             //
             // Declared, not measured: that text wraps around no float, so a
-            // page where it did, or one whose picture went on to the next page,
+            // page where it did, or where a section before left one,
             // keeps its columns as they filled; and the floats of the page's
             // header and footer keep nothing out of balanced columns.
             let num_cols = geo.columns.len();
@@ -5454,7 +5325,7 @@ impl Viewer {
                 .is_some_and(|n| matches!(n.break_type, SectionBreakType::Continuous))
                 && !w.no_column_balance;
             if balance && num_cols > 1 && col_idx < num_cols - 1
-                && !scope.wraps_body() && pending_floats.is_empty()
+                && !scope.wraps_body() && band_on(section_page_idx).is_none_or(|b| b.floats.is_empty())
             {
                 let band = band_on(section_page_idx);
                 let (mark, band_height) = band.map_or_else(Default::default, |b| (b.mark, b.height));
@@ -5483,19 +5354,13 @@ impl Viewer {
                             content_height,
                         };
                         for ai in &cache.anchored_images {
-                            let (x, y) = resolve_anchor_position(
-                                &ai.pos_h, &ai.pos_v, ai.h_relative_from, ai.v_relative_from,
-                                ai.width_px, ai.height_px, false, &fctx,
-                            );
+                            let (x, y) = ai.anchor.resolve(&fctx);
                             page.anchored_images.push(ai.placed(x, y, cache.para_id));
                         }
                         for tb in &cache.anchored_text_boxes {
-                            let (x, y) = resolve_anchor_position(
-                                &tb.pos_h, &tb.pos_v, tb.h_relative_from, tb.v_relative_from,
-                                tb.width_px, tb.height_px, false, &fctx,
-                            );
+                            let (x, y) = tb.anchor.resolve(&fctx);
                             let content = layout_text_box(
-                                tb.raw.as_ref(), tb.width_px, tb.height_px, &tb.frame,
+                                tb.raw.as_ref(), tb.anchor.width_px, tb.anchor.height_px, &tb.frame,
                                 &self.font_cache, &w.style_ctx, w.default_ppr.as_ref(),
                                 w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels,
                             )?;
@@ -5526,6 +5391,10 @@ impl Viewer {
                 // Carry the in-progress page into the next section; do NOT
                 // flush. The next section's content (often a different column
                 // layout) continues below on the same page.
+                let mut floats = band_on(section_page_idx).map_or_else(Vec::new, |b| b.floats.clone());
+                floats.append(&mut scope.left_floats);
+                floats.append(&mut scope.column_floats);
+                floats.append(&mut scope.page_floats);
                 carry = Some(Handover {
                     page: std::mem::replace(&mut current, PageLayout::new()),
                     page_idx: section_page_idx,
@@ -5535,28 +5404,12 @@ impl Viewer {
                         Some(BlockCache::Paragraph(cache)) => Some(cache.layout),
                         _ => None,
                     },
+                    floats,
                 });
                 // Exits BOTH 'relay and continues the section loop (continuous-
                 // carry pages are v1-excluded from the fixpoint — they never seal
                 // here). Bare `continue` would target 'relay and hang.
                 continue 'sec;
-            }
-
-            // A picture that moved off the section's last page still needs the
-            // page it moved to, and no block is left to start it. Placed here
-            // first where that page is already started: a rollback re-enters it
-            // below the block loop, which places it on every other page.
-            apply_pending_floats(&mut pending_floats, &mut scope, &mut current,
-                                 &laid_out_hf, geo, section_page_idx, col_idx);
-            if !pending_floats.is_empty() {
-                // It moved to a page, so no column that is left will do, and
-                // the macro's column arm, whose stores the allow is for, never
-                // runs.
-                col_idx = geo.columns.len() - 1;
-                #[allow(unused_assignments)]
-                {
-                    overflow_col!('relay, block_idx, ResumeAt::BlockBoundary { next_block: block_idx });
-                }
             }
 
             // End of section — flush current page. MIN-ONE-PAGE: an EMPTY body
@@ -5584,8 +5437,8 @@ impl Viewer {
                 if self.layout_gen.get() != my_gen { return Ok(self.pages.borrow().len() as u32); }
                         // Stop BEFORE the memory wall, at the same page
                         // boundary the doc-switch abort uses. Pages so far stay
-                        // valid and visible; the post-loop passes (relocation,
-                        // PAGE/NUMPAGES) are skipped exactly as on abort, so a
+                        // valid and visible; the post-loop field pass
+                        // (PAGE/NUMPAGES) is skipped exactly as on abort, so a
                         // NUMPAGES field in a truncated view shows its cached
                         // value — declared, not silent.
                         if self.should_truncate_layout() {
@@ -5609,59 +5462,6 @@ impl Viewer {
         *self.para_meta.borrow_mut() = para_sink;
         // Publish the table structure side table.
         *self.table_meta.borrow_mut() = table_sink;
-
-        // Place anchored objects on the page their resolved vertical position
-        // actually lands on. During assembly an anchored image is pinned to its
-        // anchor paragraph's page at `paragraph_top + positionV offset`; a
-        // `relativeFrom="paragraph"` object with a large posOffset (or anchored
-        // near a page bottom) resolves to a `y` past the page's content area, so
-        // it would be drawn off the page and vanish. Word flows such an object
-        // onto the page its position falls on, so we move it down by whole
-        // content heights until its top sits within a content area. (The wrap
-        // exclusion is not reflowed across the break — a known
-        // limitation; in the off-page case the exclusion was already beyond the content
-        // and inert.)
-        //
-        // DEVIATION (bounded relocation): an object moves at most as many pages
-        // as the document had before this pass, so the pass can at most double
-        // the page count. `posOffset` (§20.4.3.3) is document-supplied and parsed
-        // as i64; unbounded, a 1 KB file placed one object 10^6 pages down, and a
-        // larger value never terminated. An object pushed past the bound keeps
-        // the residual `y` and is drawn off its page, as it was before this pass
-        // existed. A page this pass appends gets no header or footer band, and
-        // so no header slot and no watermark (not measured in Word).
-        {
-            let content_top = self.page_size.margin_top_px;
-            let content_h = self.page_size.content_height_px();
-            let content_bottom = content_top + content_h;
-            let mut pages = self.pages.borrow_mut();
-            let mut relocations: Vec<(usize, AnchoredImageLayout)> = Vec::new();
-            let max_steps = pages.len();
-            for p in 0..pages.len() {
-                let imgs = std::mem::take(&mut pages[p].anchored_images);
-                let mut keep = Vec::with_capacity(imgs.len());
-                for mut img in imgs {
-                    let steps = wml::page::relocation_steps(img.y, content_bottom, content_h, max_steps);
-                    img.y -= steps as f64 * content_h;
-                    let target = p + steps;
-                    if target == p { keep.push(img); } else { relocations.push((target, img)); }
-                }
-                pages[p].anchored_images = keep;
-            }
-            for (target, img) in relocations {
-                while target >= pages.len() {
-                    let mut blank = PageLayout::new();
-                    blank.page_number = pages.len() + 1;
-                    if let Some(last) = pages.last() {
-                        blank.number = last.number + 1;
-                        blank.number_style = last.number_style;
-                        blank.section_idx = last.section_idx;
-                    }
-                    pages.push(blank);
-                }
-                pages[target].anchored_images.push(img);
-            }
-        }
 
         // Page-dependent fields (PAGE, NUMPAGES, SECTION, SECTIONPAGES) and
         // running heads (STYLEREF) now that the pages are known. A header or

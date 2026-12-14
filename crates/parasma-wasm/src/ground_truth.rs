@@ -319,13 +319,18 @@ const MANIFEST: &[Entry] = &[
         }),
         pages_deviation: None,
         breaks_deviation: Some(Deviation {
-            parasma: 0,
+            parasma: 1,
             class: DeviationClass::FontCeiling,
-            why: "ZERO of Word's 3 breaks are reproduced, at a page count that matches Word \
-                  exactly (5 = 5). All three windows are located unambiguously and none has a \
-                  Parasma boundary in it: the nearest are +426, +568 and −998 characters away. \
-                  This is the harness's sharpest result — the page count that every regression \
+            why: "1 of Word's 3 breaks is reproduced, at a page count that matches Word \
+                  exactly (5 = 5). All three windows are located unambiguously; the other two \
+                  have their nearest Parasma boundary +104 and −26 bytes away. Until \
+                  2026-07-27 it was NONE of the three, at the same page count — the \
+                  harness's sharpest result: the page count that every regression \
                   list in this project quotes says nothing at all about where the pages break. \
+                  2026-12-14: the 3rd break became exact when a floating picture with no room \
+                  left on its page took along the line that anchors it, as in Word. It is as \
+                  wide as the text, the last line of its paragraph anchors it, and it heads \
+                  the page that the 2nd break starts. \
                   2026-07-27: the prescribed experiment ran — real DejaVu Sans + Open \
                   Sans now load (load_substitute_fonts) and the windows moved to 1 near + 2 \
                   missed: closer, not closed. Class FontCeiling: per the 2026-06-26 font list of \

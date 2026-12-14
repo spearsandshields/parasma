@@ -3146,7 +3146,7 @@ fn page_float_below_anchor_docx() -> Vec<u8> {
 }
 
 // A page-relative box with <wp:wrapNone/> (a watermark-class float): excluded
-// by doc_has_page_margin_wrap_float (the WrapMode::None filter) AND never
+// by `Anchor::page_fixed` (it wraps no text) AND never
 // registered into scope.column_floats ⇒ gate-false ⇒ SILENT.
 fn wrapnone_page_float_docx() -> Vec<u8> {
     const BOX_EMU: i64 = 1_828_800;
@@ -4155,204 +4155,7 @@ fn restart_header_table() {
     assert_eq!(skipped, 0);
 }
 
-// ── floats — deferral, gate-TRUE capture, reflow-block determinism ──
-
-/// An anchored wrapSquare IMAGE whose anchor lands near the page bottom: the
-/// wrap band overflows the anchor page while the image fits a fresh one, so
-/// it takes the DeferredFloat path (pending_floats → apply_pending_floats on
-/// the next page). Text after the anchor wraps around the re-emitted image.
-fn deferred_image_docx() -> Vec<u8> {
-    let lines = |range: std::ops::Range<usize>| range.map(|i| p("", &r("", &filler(i, 5)))).collect::<String>();
-    moved_picture_docx(&lines(0..6), "", &filler(6, 6), &format!("{}{SECT_1COL}", lines(7..10)))
-}
-
-/// A floating picture 2in square that wraps text on its right, at the left of
-/// its column and `y` EMU below the `v_from` box's top.
-fn right_wrapping_picture(v_from: &str, y: i64) -> String {
-    const IMG_EMU: i64 = 1_828_800; // 2in
-    format!(
-        r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251658240" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="0">
-  <wp:simplePos x="0" y="0"/>
-  <wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>
-  <wp:positionV relativeFrom="{v_from}"><wp:posOffset>{y}</wp:posOffset></wp:positionV>
-  <wp:extent cx="{IMG_EMU}" cy="{IMG_EMU}"/>
-  <wp:effectExtent l="0" t="0" r="0" b="0"/>
-  <wp:wrapSquare wrapText="right"/>
-  <wp:docPr id="1" name="DeferImg"/>
-  <wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>
-  <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
-    <pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="DeferImg"/><pic:cNvPicPr/></pic:nvPicPr>
-    <pic:blipFill><a:blip r:embed="rId10"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
-    <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{IMG_EMU}" cy="{IMG_EMU}"/></a:xfrm>
-    <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>
-  </a:graphicData></a:graphic>
-</wp:anchor></w:drawing></w:r>"#
-    )
-}
-
-/// `before`, then a paragraph with the properties `ppr`, the text `text` and a
-/// [`right_wrapping_picture`] at its own top, then `after`, the last section's
-/// properties included.
-fn moved_picture_docx(before: &str, ppr: &str, text: &str, after: &str) -> Vec<u8> {
-    let styles = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr>
-  <w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:cs="Arimo"/><w:sz w:val="22"/><w:szCs w:val="22"/>
-</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120"/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>"#
-    );
-    let body = format!("{before}{}{after}", p(ppr, &format!("{}{}", right_wrapping_picture("paragraph", 0), r("", text))));
-    let document = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document {W_NS} {R_NS}
-  xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
-  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
-  xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>{body}</w:body></w:document>"#
-    );
-    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Default Extension="png" ContentType="image/png"/>
-  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
-</Types>"#;
-    let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>"#;
-    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-  <Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/defer.png"/>
-</Relationships>"#;
-    build_docx(&[
-        ("[Content_Types].xml", content_types.as_bytes().to_vec()),
-        ("_rels/.rels", root_rels.as_bytes().to_vec()),
-        ("word/document.xml", document.into_bytes()),
-        ("word/_rels/document.xml.rels", doc_rels.as_bytes().to_vec()),
-        ("word/styles.xml", styles.into_bytes()),
-        ("word/media/defer.png", make_png(64, 64)),
-    ])
-}
-
-#[test]
-fn restart_deferred_pending_float() {
-    // pending_floats capture (pre-drain clone) + drain replay at re-entry.
-    let (log, skipped) =
-        assert_restartable("restart_deferred_pending_float", deferred_image_docx());
-    assert_eq!(skipped, 0);
-    assert!(
-        log.iter().any(|(_, ck)| !ck.pending_floats.is_empty()),
-        "fixture must capture a checkpoint with a live deferred float"
-    );
-}
-
-/// The paragraphs of a first page that has no room left for the picture of
-/// [`moved_picture_docx`].
-const BEFORE_MOVED: usize = 30;
-
-/// Where the pictures of page `idx` are painted.
-fn pictures_at(v: &Viewer, idx: u32) -> Vec<(f64, f64)> {
-    page_ops(v, idx, None).into_iter().filter_map(|c| match c {
-        crate::engine::displaylist::DrawCmd::DrawImage { dx, dy, .. } => Some((dx, dy)),
-        _ => None,
-    }).collect()
-}
-
-/// A picture with no room on its page moves to the next one (§20.4.2.17), at
-/// the end of the document too: the page is there for the picture alone, with
-/// the header of its section, and the picture stands where it does when text
-/// follows it.
-#[test]
-fn a_picture_moved_past_the_end_of_the_document_is_drawn() {
-    let with_after = |after: &str| layout(moved_picture_docx(&fillers(BEFORE_MOVED), "", "Anchor", &format!("{after}{SECT_1COL}")));
-    let control = with_after(&fillers(8));
-    assert_eq!(control.page_count(), 2, "control: text after it");
-    assert_eq!((pictures_at(&control, 0), pictures_at(&control, 1)), (vec![], vec![(96.0, 96.0)]));
-    let v = with_after("");
-    assert_eq!(v.page_count(), 2, "the picture's page");
-    assert_eq!((pictures_at(&v, 0), pictures_at(&v, 1)), (vec![], vec![(96.0, 96.0)]));
-    assert_eq!(w62_page_text(&v.pages.borrow()[1]), "", "the picture alone");
-    assert!(w62_page_text(&v.pages.borrow()[0]).ends_with("Anchor"), "its paragraph stays");
-}
-
-/// The same at the end of a section. One that starts a page leaves the
-/// picture a page of its own before it. One that goes on below (a continuous
-/// break, §17.6.22) runs on to the picture's page and wraps beside it there,
-/// or, where it ends first, leaves the picture to a page after it.
-#[test]
-fn a_picture_moved_past_the_end_of_its_section_is_drawn() {
-    let two_sections = |start: &str, cols: u8, second: &str| {
-        let sect = |cols: u8, start: &str| SECT_1COL
-            .replace("<w:sectPr>", &format!(r#"<w:sectPr><w:type w:val="{start}"/>"#))
-            .replace(r#"w:num="1""#, &format!(r#"w:num="{cols}""#));
-        let v = layout(moved_picture_docx(
-            &fillers(BEFORE_MOVED), &sect(cols, "nextPage"), "Anchor", &format!("{second}{}", sect(1, start)),
-        ));
-        let at: Vec<_> = (0..v.page_count()).map(|i| pictures_at(&v, i)).collect();
-        let text: Vec<String> = v.pages.borrow().iter().map(w62_page_text).collect();
-        (at, text)
-    };
-    let moved = vec![(96.0, 96.0)];
-
-    for cols in [1, 2] {
-        let (at, text) = two_sections("nextPage", cols, &p("", &r("", "Second")));
-        assert_eq!(at, [vec![], moved.clone(), vec![]], "{cols} columns");
-        assert!(text[0].ends_with("Anchor"), "{cols} columns: {text:?}");
-        assert_eq!(text[1..], ["", "Second"], "{cols} columns: the next section starts after the picture's page");
-    }
-
-    let (at, text) = two_sections("continuous", 1, &fillers(8));
-    assert_eq!(at, [vec![], moved.clone()], "the next section's second page is the picture's");
-    assert!(text[0].contains("Anchorf0") && text[1].ends_with("f7"), "{text:?}");
-
-    let (at, text) = two_sections("continuous", 1, &p("", &r("", "Second")));
-    assert_eq!(at, [vec![], moved.clone()]);
-    assert!(text[0].ends_with("AnchorSecond") && text[1].is_empty(), "{text:?}");
-}
-
-/// A picture that moved into the next section's page is anchored in none of
-/// that section's paragraphs, the one with the same number and a picture of
-/// its own, fixed to the page, included.
-#[test]
-fn a_picture_moved_into_the_next_section_is_not_taken_for_one_of_its_own() {
-    let section = SECT_1COL.replace("<w:sectPr>", r#"<w:sectPr><w:type w:val="continuous"/>"#);
-    let own = p("", &format!("{}{}", right_wrapping_picture("margin", 4 * 914_400), r("", "Own")));
-    let v = layout(moved_picture_docx(
-        &fillers(BEFORE_MOVED), SECT_1COL, "Anchor", &format!("{}{own}{section}", fillers(BEFORE_MOVED)),
-    ));
-    assert_eq!(v.page_count(), 2);
-    assert_eq!(pictures_at(&v, 0), []);
-    assert_eq!(pictures_at(&v, 1), [(96.0, 96.0), (96.0, 480.0)], "each once, where it belongs");
-}
-
-/// A paragraph that starts a page by itself (pageBreakBefore, §17.3.1.23)
-/// wraps beside a picture moved to that page, and the last one of the document
-/// as any other.
-#[test]
-fn a_paragraph_that_breaks_the_page_wraps_beside_a_picture_moved_there() {
-    let starts = p("<w:pageBreakBefore/>", &r("", "Starts"));
-    for after in [starts.clone(), format!("{starts}{}", fillers(2))] {
-        let v = layout(moved_picture_docx(&fillers(BEFORE_MOVED), "", "Anchor", &format!("{after}{SECT_1COL}")));
-        assert_eq!(v.page_count(), 2);
-        assert_eq!((pictures_at(&v, 0), pictures_at(&v, 1)), (vec![], vec![(96.0, 96.0)]));
-        let PageElement::Line(first) = &v.pages.borrow()[1].elements[0] else { panic!("a line") };
-        assert_px(first.segments[0].x_start, 96.0 + 192.0, "beside the picture");
-    }
-}
-
-/// A page a picture moved to is laid again the same from its start: one for
-/// the picture alone, and one that a paragraph breaks to.
-#[test]
-fn restart_moved_picture_page() {
-    let second = p("", &r("", "Second"));
-    let starts = p("<w:pageBreakBefore/>", &r("", "Starts"));
-    for (section, after) in [("", ""), (SECT_1COL, second.as_str()), ("", starts.as_str())] {
-        let after = format!("{after}{SECT_1COL}");
-        let doc = moved_picture_docx(&fillers(BEFORE_MOVED), section, "Anchor", &after);
-        assert_eq!(assert_restartable("restart_moved_picture_page", doc).1, 0);
-    }
-}
+// ── floats — gate-TRUE capture, reflow-block determinism ──
 
 #[test]
 fn restart_page_margin_float_heavy() {
@@ -4978,13 +4781,13 @@ fn perf_float_heavy_scaling() {
 // float docs never capture a checkpoint, never re-lay, never demote — the
 // "float-free docs pay ~zero" contract. The scaling gate exercises the
 // cursor-independent class the existing heavy gate never enters (its floats
-// are paragraph-relative, so `doc_has_page_margin_wrap_float` stays false).
+// are paragraph-relative, so `page_fixed_floats` stays 0 from mode 15 on).
 
 fn perf_page_margin_float_body(n: usize) -> String {
     // Every 8th paragraph anchors an INSET wrapSquare text box pinned to the
     // PAGE (cursor-independent V — the fixpoint trigger class),
     // mid-page so its band overlaps ordinarily-laid text. This arms
-    // doc_has_page_margin_wrap_float and, later, checkpoint capture + the
+    // page_fixed_floats and, later, checkpoint capture + the
     // fixpoint; float count scales with N so linear float work keeps a ~2.0
     // ratio and `pages_relaid` must stay within the per-float lifetime bound.
     const BOX_EMU: i64 = 1_828_800;
@@ -5011,8 +4814,10 @@ fn layout_stats_zero_for_float_free_doc() {
 #[test]
 fn layout_stats_zero_for_paragraph_float_doc() {
     // Paragraph-relative floats are cursor-DEPENDENT: outside the fixpoint's
-    // trigger class by construction. The hot path must stay stats-silent.
-    let viewer = layout(perf_docx(&perf_float_heavy_body(40)));
+    // trigger class by construction from compatibility mode 15 on (before that
+    // they can be lifted over the text above them). The hot path must stay
+    // stats-silent.
+    let viewer = layout(in_compat_mode(Some(15), perf_docx(&perf_float_heavy_body(40))));
     assert_eq!(
         viewer.layout_stats(), LayoutStats::default(),
         "paragraph-relative floats must never enter the fixpoint machinery"
@@ -5023,7 +4828,7 @@ fn layout_stats_zero_for_paragraph_float_doc() {
 
 #[test]
 fn checkpoint_capture_fires_when_gated() {
-    // UNFORCED: a page/margin-float doc arms doc_has_page_margin_wrap_float,
+    // UNFORCED: a page/margin-float doc arms page_fixed_floats,
     // so production capture fires on its own — every page start captures,
     // and every checkpoint of this plain doc is VALID (resume present).
     let viewer = layout(perf_docx(&perf_page_margin_float_body(24)));
@@ -8499,7 +8304,7 @@ fn blocked_band_midparagraph_docx() -> Vec<u8> {
 fn blocked_band_midparagraph_is_jumped_by_the_packer() {
     let viewer = layout(blocked_band_midparagraph_docx());
     let stats = viewer.layout_stats();
-    assert_eq!(stats, LayoutStats::default(),
+    assert_eq!((stats.pages_relaid, stats.floats_demoted), (0, 0),
         "paragraph-relative float ⇒ cursor-dependent ⇒ the fixpoint must stay inert, got {stats:?}");
     let pages = viewer.pages.borrow();
     assert_eq!(pages.len(), 1, "the fixture must fit one page");
@@ -9557,7 +9362,7 @@ fn layout_truncates_at_memory_budget() {
 fn truncated_layout_is_a_byte_identical_prefix() {
     // Truncation must be a STOP, not a different layout: the pages that were
     // emitted are exactly the full run's first pages. (Fixture has no
-    // PAGE/NUMPAGES fields and no relocation, so the skipped post-loop passes
+    // PAGE/NUMPAGES fields, so the skipped post-loop pass
     // cannot differ — that skip is declared at the yield-site comment.)
     let viewer = layout(perf_docx(&perf_float_free_body(48)));
     let full_dump = geometry_dump(&viewer);
@@ -9843,7 +9648,6 @@ fn memory_census() {
             .map(|(_, ck)| {
                 let mut t = std::mem::size_of_val(ck);
                 t += page_bytes(&ck.current).total;
-                t += ck.pending_floats.len() * std::mem::size_of::<crate::DeferredFloat>();
                 t += ck.open_comment_ids.len() * 8;
                 if let Some(res) = &ck.resume {
                     if let Some(rem) = &res.para_remainder {
@@ -13948,7 +13752,9 @@ fn floats_go_with_their_paragraphs_to_a_balanced_column() {
 /// drawn again on the page it runs on to.
 ///
 /// Where the columns cannot be laid again with all of it, they stay as they
-/// filled, one after another. Which those are is declared, not measured.
+/// filled, one after another. Which those are is declared, not measured. A
+/// picture without room goes to the next page in compatibility mode 15 only; in
+/// mode 12 the page before keeps it.
 #[test]
 fn balanced_columns_lose_and_repeat_nothing() {
     use crate::engine::displaylist::DrawCmd;
@@ -13984,7 +13790,9 @@ fn balanced_columns_lose_and_repeat_nothing() {
     const UNEQUAL: &str = r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#;
     let title = ends_section(&line("", &[r("", "title"), picture(over, 60.0), boxed("titlebox", over), note(1)].concat()), "");
     let mut wrong = Vec::new();
-    for (columns, cols, n, wide) in [("two columns", TWO_COLUMNS, 2, 900), ("three columns", THREE, 3, 900), ("unequal columns", UNEQUAL, 2, 900)] {
+    for (mode, columns, cols, n, wide) in [12, 15].iter().flat_map(|&mode| [
+        (mode, "two columns", TWO_COLUMNS, 2, 900), (mode, "three columns", THREE, 3, 900), (mode, "unequal columns", UNEQUAL, 2, 900),
+    ]) {
         for (above, before, room) in [("", "", 54 * n), (" below a title", title.as_str(), 53 * n)] {
             for (what, balanced, blocks) in [
                 ("nothing", true, String::new()),
@@ -14008,7 +13816,7 @@ fn balanced_columns_lose_and_repeat_nothing() {
                 ("a picture in a cell", true, table(&[(String::new(), line("", &(r("", "a") + &picture(over, 60.0))))])),
                 ("a picture with text around it", false, line("", &(r("", "a") + &picture(around, 60.0)))),
                 ("a text box with text around it", false, line("", &(r("", "a") + &boxed("b", around)))),
-                ("a picture the page before had no room for", false, lines("a", room - 2) + &line("", &(r("", "b") + &picture(around, 90.0)))),
+                ("a picture the page before had no room for", mode < 15, lines("a", room - 2) + &line("", &(r("", "b") + &picture(around, 90.0)))),
                 ("a note", true, line("", &(r("", "a") + &note(2)))),
                 ("a note in text that runs over", true, line("", &(broken("a", room + 9) + &note(2)))),
             ] {
@@ -14018,8 +13826,8 @@ fn balanced_columns_lose_and_repeat_nothing() {
                 let docx = unzip_replace(docx, "[Content_Types].xml", "</Types>",
                     r#"<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>"#);
                 let docx = unzip_add(unzip_add(docx, "word/media/pic.png", "P"), "word/footnotes.xml", &notes);
-                let v = layout(last_section_continuous(docx));
-                let what = format!("{what}, in {columns}{above}");
+                let v = layout(in_compat_mode(Some(mode), last_section_continuous(docx)));
+                let what = format!("{what}, in {columns}{above}, mode {mode}");
                 let mut shown: Vec<String> = (0..v.page_count()).flat_map(|i| page_ops(&v, i, None)).flat_map(|c| match c {
                     DrawCmd::FillText { text, .. } => text.replace(|c: char| matches!(c, '\u{200c}' | '\u{2066}'..='\u{2069}'), "").split_whitespace().map(str::to_owned).collect(),
                     DrawCmd::DrawImage { .. } => vec!["[picture]".to_owned()],
@@ -14123,9 +13931,10 @@ fn right_to_left_text_broken_again_goes_on_where_it_stopped() {
         r#"<w:pgSz w:w="12240" w:h="15840"/><w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#,
     );
     let float = floated_para_docx("<w:bidi/>", "", &hebrew(400));
-    // The picture does not fit under its anchor, so it waits for the page the
-    // paragraph runs on to, and the lines there are broken again around it.
-    let late_float = unzip_replace(deferred_image_docx(), "word/document.xml", &r("", &filler(6, 6)), &hebrew(80));
+    // The picture has no room where its line stands, so the line goes on to the
+    // next page with it, and the lines there are broken again around it.
+    let late_float = in_compat_mode(Some(15), picture_docx(
+        &(short_lines("f", 45) + &p("<w:bidi/>", &[hebrew(40), wrapped_drawing("picture", (200, 240)), hebrew(80)].concat()))));
 
     for (route, docx) in [("columns", columns), ("float", float), ("late float", late_float)] {
         let v = layout(docx);
@@ -17117,15 +16926,15 @@ fn a_copied_turned_picture_keeps_its_frame_size() {
     }
 }
 
-/// A turned floating picture whose box runs off the page bottom moves to the
-/// top of the next page as the box it covers: a 200×50 px picture turned a
-/// quarter lands and wraps exactly as an upright 50×200 px one standing where
-/// it lands, its box's top at the top of the page.
+/// A turned floating picture goes to the next page when the box it covers has
+/// no room, though its frame would have: a 200×50 px picture turned a quarter,
+/// 100 px below its paragraph, goes, lands and wraps exactly as an upright
+/// 50×200 px one standing in the box it covers.
 #[test]
-fn a_turned_picture_deferred_to_the_next_page_lands_by_its_box() {
-    let filler = "<w:p><w:r><w:t>Filler line</w:t></w:r></w:p>".repeat(44);
-    let turned = format!("{filler}{}", sized_picture_body(true, (200, 50), (0, 0), QUARTER_TURN));
-    let standing = format!("{filler}{}", sized_picture_body(true, (50, 200), (75, -75), ""));
+fn a_turned_picture_goes_to_the_next_page_by_the_box_it_covers() {
+    let filler = "<w:p><w:r><w:t>Filler line</w:t></w:r></w:p>".repeat(38);
+    let turned = format!("{filler}{}", sized_picture_body(true, (200, 50), (0, 100), QUARTER_TURN));
+    let standing = format!("{filler}{}", sized_picture_body(true, (50, 200), (75, 25), ""));
     assert_eq!(text_geometry(&turned), text_geometry(&standing));
     let frame_on = |body: &str| {
         let v = layout_today(body);
@@ -17138,8 +16947,8 @@ fn a_turned_picture_deferred_to_the_next_page_lands_by_its_box() {
         (page, ai, v.page_size.margin_top_px)
     };
     let ((page, (x, y, w, h), top), (standing_page, standing_box, _)) = (frame_on(&turned), frame_on(&standing));
-    assert_eq!((page, standing_page), (1, 1), "deferred to the second page");
-    for (got, want) in [(x, standing_box.0), (y, standing_box.1), (w, 50.0), (h, 200.0), (y, top)] {
+    assert_eq!((page, standing_page), (1, 1), "on the second page");
+    for (got, want) in [(x, standing_box.0), (y, standing_box.1), (w, 50.0), (h, 200.0), (y, top + 25.0)] {
         assert_px(got, want, "the box the turned picture covers");
     }
 }
@@ -17769,17 +17578,342 @@ fn a_floating_drawing_keeps_text_out_of_its_room() {
     }
 }
 
-/// A floating picture whose room runs off the page bottom moves to the next
-/// page as a whole: the effect above it starts at the top of the page.
+/// The room a floating picture asks for below it (`wp:effectExtent`) has to
+/// fit above the bottom margin too, or the picture goes to the next page.
 #[test]
-fn a_picture_deferred_to_the_next_page_keeps_the_effect_above_it() {
-    let filler = p("", &r("", "Filler line")).repeat(44);
-    let picture = room_drawing("picture", Some(r#"<wp:wrapSquare wrapText="bothSides"/>"#), (50, 150), 0, [0, 30, 0, 20]);
-    let text = "Text beside the picture ".repeat(60);
-    let v = layout(picture_docx(&format!("{filler}{}", p("", &format!("{picture}{}", r("", text.trim_end()))))));
-    let pages = v.pages.borrow();
-    assert!(pages[0].anchored_images.is_empty(), "no room on the first page");
-    assert_px(pages[1].anchored_images[0].y, v.page_size.margin_top_px + 30.0, "below its top effect");
+fn a_floating_picture_needs_room_for_the_effect_below_it() {
+    let filler = p("", &r("", "Filler line")).repeat(40);
+    for (effect, page) in [(0, 0), (20, 1)] {
+        let picture = room_drawing("picture", Some(r#"<wp:wrapSquare wrapText="bothSides"/>"#), (50, 150), 0, [0, 30, 0, effect]);
+        let v = layout_today(&format!("{filler}{}", p("", &format!("{picture}{}", r("", "Text")))));
+        assert_eq!(objects_at(&v)[0].0, page, "{effect} px below it");
+    }
+}
+
+// ── Objects with no room on their page ──────────────────────────────────────
+//
+// On the pages of `picture_docx` 54 lines of 16 px stand between y 96 and the
+// bottom margin at y 960; the paper ends at y 1056.
+
+/// A `kind` of drawing of `size` px that text wraps around, at the top left of
+/// the paragraph that anchors it.
+fn wrapped_drawing(kind: &str, size: (i64, i64)) -> String {
+    room_drawing(kind, Some(r#"<wp:wrapSquare wrapText="bothSides"/>"#), size, 0, [0; 4])
+}
+
+/// `n` paragraphs of one 16 px line each, `{tag}0` and on.
+fn short_lines(tag: &str, n: usize) -> String {
+    (0..n).map(|i| exact_p(&r("", &format!("{tag}{i}")))).collect()
+}
+
+/// A paragraph of the 16 px lines `L0` to `L2`, without widow control, whose line
+/// `line` starts with `object`.
+fn anchoring(ppr: &str, object: &str, line: usize) -> String {
+    let runs: String = (0..3).map(|i| [
+        if i > 0 { "<w:r><w:br/></w:r>" } else { "" },
+        if i == line { object } else { "" },
+        &r("", &format!("L{i}")),
+    ].concat()).collect();
+    p(&format!(r#"{ppr}<w:widowControl w:val="0"/>{EXACT_16}"#), &runs)
+}
+
+/// The body's floating objects: the page of each, and its top left there.
+fn objects_at(v: &Viewer) -> Vec<(usize, f64, f64)> {
+    v.pages.borrow().iter().enumerate().flat_map(|(i, page)| {
+        let pictures = page.anchored_images.iter().map(|a| (i, a.x, a.y));
+        pictures.chain(page.positioned_text_boxes.iter().map(|t| (i, t.x, t.y))).collect::<Vec<_>>()
+    }).collect()
+}
+
+/// The body's lines that hold text, by page, and of those the ones that reach
+/// under an object.
+fn lines_and_covered(v: &Viewer) -> (Vec<Vec<String>>, Vec<String>) {
+    let mut covered = Vec::new();
+    let pages = v.pages.borrow().iter().map(|page| {
+        let pictures = page.anchored_images.iter().map(|a| (a.x, a.y, a.width_px, a.height_px));
+        let boxes: Vec<_> = pictures.chain(page.positioned_text_boxes.iter().map(|t| (t.x, t.y, t.width_px, t.height_px))).collect();
+        let text = |l: &PagedLine| line_text(l).trim_end().to_owned();
+        page_lines(page).iter().filter(|l| !text(l).is_empty()).map(|l| {
+            let (top, bottom) = (l.baseline_y - l.ascent, l.baseline_y);
+            let under = l.segments.iter().any(|s| {
+                let right = s.x_start + s.items.iter().map(|i| i.width).sum::<f64>();
+                boxes.iter().any(|&(x, y, w, h)| s.x_start < x + w - 0.5 && right > x + 0.5 && top < y + h - 4.0 && bottom > y + 4.0)
+            });
+            if under { covered.push(text(l)); }
+            text(l)
+        }).collect()
+    }).collect();
+    (pages, covered)
+}
+
+/// `pages` of lines, each a list of `(tag, n)` for `{tag}0` and on, or of
+/// `(line, 0)` for one line.
+fn lines_of(pages: &[&[(&str, std::ops::Range<usize>)]]) -> Vec<Vec<String>> {
+    pages.iter().map(|page| page.iter().flat_map(|(tag, of)| of.clone().map(move |i| format!("{tag}{i}"))).collect()).collect()
+}
+
+/// An object that text wraps around and that has no room left on its page goes
+/// to the next one with the line that anchors it and what follows that line;
+/// the lines above it stay (measured in Word). In compatibility mode 15 it has
+/// no room where it reaches over the bottom margin. In modes 12 and 14, and
+/// where the document names none, it is lifted to the edge of the paper first,
+/// and goes only when its own line finds no room next to it there.
+#[test]
+fn an_object_with_no_room_goes_on_with_the_line_that_anchors_it() {
+    for kind in DRAWING_KINDS {
+        for mode in [Some(15), Some(14), Some(12), None] {
+            for (line, width) in [(0, 100), (2, 100), (0, 624), (2, 624)] {
+                let body = short_lines("f", 45) + &anchoring("", &wrapped_drawing(kind, (width, 240)), line);
+                let v = layout(in_compat_mode(mode, picture_docx(&body)));
+                let what = format!("a {kind} {width} px wide in line {line}, mode {mode:?}");
+                let (at, here) = if mode != Some(15) && width == 100 { ((0, 96.0, 816.0), 3) } else { ((1, 96.0, 96.0), line) };
+                assert_eq!(objects_at(&v), [at], "{what}");
+                let mut want = lines_of(&[&[("f", 0..45), ("L", 0..here)], &[("L", here..3)]]);
+                want.retain(|page| !page.is_empty());
+                assert_eq!(lines_and_covered(&v), (want, vec![]), "{what}");
+            }
+        }
+    }
+}
+
+/// Of several objects in a paragraph each is drawn once. One that has room
+/// stays with its line above the break. Declared, not measured in Word: those
+/// that no text wraps around, or that are placed from the page, stay where the
+/// paragraph starts, and go with it when all of it goes.
+#[test]
+fn each_object_of_a_paragraph_that_breaks_off_is_drawn_once() {
+    let at = |drawing: String, x: i64| drawing_at(&drawing, (x, 0), "paragraph");
+    let tall = |x: i64| at(wrapped_drawing("picture", (100, 240)), x);
+    let small = at(wrapped_drawing("shape", (40, 40)), 200);
+    let over = at(room_drawing("picture", NO_WRAP, (40, 40), 0, [0; 4]), 500);
+    let fixed = drawing_at(&wrapped_drawing("shape", (40, 40)), (300, 400), "margin");
+    let para = |objects: [&str; 3]| {
+        let runs: String = objects.iter().enumerate().map(|(i, object)| [
+            if i > 0 { "<w:r><w:br/></w:r>" } else { "" }, object, &r("", &format!("L{i}")),
+        ].concat()).collect();
+        p(&format!(r#"<w:widowControl w:val="0"/>{EXACT_16}"#), &runs)
+    };
+    for (what, objects, above, want) in [
+        ("with the first line", [[tall(0), over.clone(), fixed.clone()].concat(), String::new(), String::new()], 0,
+            vec![(1, 96.0, 96.0), (1, 396.0, 496.0), (1, 596.0, 96.0)]),
+        ("with the last line", [[over, fixed].concat(), String::new(), tall(0)], 2,
+            vec![(0, 396.0, 496.0), (0, 596.0, 816.0), (1, 96.0, 96.0)]),
+        ("one with room above", [small.clone(), String::new(), tall(0)], 2, vec![(0, 296.0, 816.0), (1, 96.0, 96.0)]),
+        ("one with room below", [String::new(), tall(0), small], 1, vec![(1, 96.0, 96.0), (1, 296.0, 96.0)]),
+        ("two with none", [String::new(), tall(0), tall(200)], 1, vec![(1, 96.0, 96.0), (1, 296.0, 96.0)]),
+    ] {
+        let v = layout_today(&(short_lines("f", 45) + &para([&objects[0], &objects[1], &objects[2]])));
+        let mut at = objects_at(&v);
+        at.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(at, want, "{what}");
+        let lines = lines_of(&[&[("f", 0..45), ("L", 0..above)], &[("L", above..3)]]);
+        assert_eq!(lines_and_covered(&v).0, lines, "{what}");
+    }
+}
+
+/// The room an object needs in compatibility mode 15 is the one from its
+/// paragraph's top edge down to the bottom margin, however text wraps around it
+/// (measured in Word). An object that no text wraps around, or that is placed
+/// from the page or its margins, stays where it is put, and adds no page even
+/// where that is below the paper.
+#[test]
+fn an_object_needs_room_down_to_the_bottom_margin() {
+    let square = r#"<wp:wrapSquare wrapText="bothSides"/>"#;
+    for kind in DRAWING_KINDS {
+        for (wrap, base, y, height, goes) in [
+            (square, "paragraph", 0, 144, false),
+            (square, "paragraph", 0, 146, true),
+            (square, "paragraph", 60, 84, false),
+            (square, "paragraph", 60, 86, true),
+            ("<wp:wrapTopAndBottom/>", "paragraph", 0, 120, false),
+            ("<wp:wrapTopAndBottom/>", "paragraph", 0, 146, true),
+            ("<wp:wrapNone/>", "paragraph", 0, 200, false),
+            ("<wp:wrapNone/>", "paragraph", 900, 200, false),
+            (square, "margin", 720, 200, false),
+            (square, "page", 816, 200, false),
+        ] {
+            let object = drawing_at(&room_drawing(kind, Some(wrap), (100, height), 0, [0; 4]), (0, y), base);
+            let v = layout_today(&(short_lines("f", 45) + &anchoring("", &object, 0)));
+            let at = if goes { (1, 96.0, 96.0 + y as f64) } else { (0, 96.0, if base == "paragraph" { 816.0 + y as f64 } else { 816.0 }) };
+            assert_eq!(objects_at(&v), [at], "{kind}: {wrap} {y} px below the {base}, {height} px tall");
+            assert_eq!(page_of(&v, "L0"), at.0, "{kind}: its line is on its page");
+            assert!(!wrap.contains("None") || v.page_count() == 1, "{kind}: no page for it alone");
+        }
+    }
+}
+
+/// The next column comes before the next page (measured in Word), be the
+/// columns equal or not; after the last one it is the next page's first.
+#[test]
+fn an_object_with_no_room_goes_to_the_next_column() {
+    const UNEQUAL: &str = r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2880" w:space="720"/><w:col w:w="5760"/></w:cols>"#;
+    for (cols, second) in [(TWO_COLUMNS, 432.0), (UNEQUAL, 336.0)] {
+        for line in [0, 2] {
+            for (above, at) in [(45, (0, second, 96.0)), (54 + 45, (1, 96.0, 96.0))] {
+                let body = short_lines("f", above) + &anchoring("", &wrapped_drawing("picture", (80, 240)), line);
+                let size = r#"<w:pgSz w:w="12240" w:h="15840"/>"#;
+                let docx = unzip_replace(picture_docx(&body), "word/document.xml", size, &format!("{size}{cols}"));
+                let v = layout(in_compat_mode(Some(15), docx));
+                assert_eq!(objects_at(&v), [at], "{above} lines above it, line {line}, {cols}");
+                let pages = v.pages.borrow();
+                let x_of = |text: &str| pages.iter().enumerate().find_map(|(i, page)| page_lines(page).iter()
+                    .find(|l| line_text(l).trim_end() == text).map(|l| (i, l.segments[0].x_start))).expect("the line is drawn");
+                for i in 0..3 {
+                    let before = if above == 45 { (0, 96.0) } else { (0, second) };
+                    assert_eq!(x_of(&format!("L{i}")), if i < line { before } else { (at.0, at.1 + 80.0) }, "L{i}, anchor in line {line}, {cols}");
+                }
+            }
+        }
+    }
+}
+
+/// One taller than the page has no room anywhere. It goes to the top of a page
+/// (measured in Word), where there is nowhere else to go, and its line to the
+/// page after it.
+#[test]
+fn an_object_taller_than_the_page_stands_at_the_top_of_one() {
+    for mode in [15, 12] {
+        for above in [0, 10] {
+            let body = short_lines("f", above) + &anchoring("", &wrapped_drawing("shape", (624, 900)), 0);
+            let v = layout(in_compat_mode(Some(mode), picture_docx(&body)));
+            let page = usize::from(above > 0);
+            assert_eq!(objects_at(&v), [(page, 96.0, 96.0)], "mode {mode}, {above} lines above it");
+            let want = lines_of(&[&[("f", 0..above)], &[], &[("L", 0..3)]]);
+            assert_eq!(lines_and_covered(&v), (want[1 - page..].to_vec(), vec![]), "mode {mode}, {above} lines above it");
+        }
+    }
+}
+
+/// At the end of a section as at the end of the document, the object and its
+/// text go on to a page of that section, and nothing is lost. A section that
+/// starts a page follows on the page after it. One that goes on below (a
+/// continuous break, §17.6.22) shares the object's page: its text wraps around
+/// it, and an object of its own is not taken for this one.
+#[test]
+fn an_object_that_goes_on_at_the_end_of_a_section_is_drawn_once_and_wrapped() {
+    let object = wrapped_drawing("picture", (100, 240));
+    for (cols, above) in [("", 45), (TWO_COLUMNS, 54 + 45)] {
+        for line in [0, 2] {
+            let first = short_lines("f", above) + &ends_section(&anchoring("", &object, line), cols);
+            let what = format!("line {line}, columns {cols:?}");
+            let v = layout_today(&(first.clone() + &short_lines("s", 1)));
+            assert_eq!(objects_at(&v), [(1, 96.0, 96.0)], "{what}");
+            let want = lines_of(&[&[("f", 0..above), ("L", 0..line)], &[("L", line..3)], &[("s", 0..1)]]);
+            assert_eq!(lines_and_covered(&v), (want, vec![]), "{what}: the next section starts a page");
+
+            let own = exact_p(&(drawing_at(&object, (300, 384), "margin") + &r("", "Own")));
+            let goes_on = first + &short_lines("s", above) + &own;
+            let v = layout(in_compat_mode(Some(15), last_section_continuous(picture_docx(&goes_on))));
+            let at = objects_at(&v);
+            assert_eq!((at.len(), at.contains(&(1, 96.0, 96.0))), (2, true), "{what}: each once, {at:?}");
+            let (pages, covered) = lines_and_covered(&v);
+            assert_eq!(covered, Vec::<String>::new(), "{what}: the next section wraps around it");
+            let want: Vec<String> = lines_of(&[&[("f", 0..above), ("L", 0..3), ("s", 0..above)]]).concat();
+            assert_eq!(pages.concat()[..want.len()], want, "{what}: all the text, once");
+        }
+    }
+}
+
+/// The text after a continuous section break wraps around an object that reaches
+/// down beside it from the section before.
+#[test]
+fn text_after_a_continuous_break_wraps_around_an_object_from_above() {
+    for kind in ["picture", "shape", "group"] {
+        let first = short_lines("f", 3) + &ends_section(&anchoring("", &wrapped_drawing(kind, (100, 240)), 0), "");
+        let v = layout(last_section_continuous(picture_docx(&(first + &short_lines("s", 20)))));
+        assert_eq!(objects_at(&v), [(0, 96.0, 144.0)], "{kind}");
+        let want = lines_of(&[&[("f", 0..3), ("L", 0..3), ("s", 0..20)]]);
+        assert_eq!(lines_and_covered(&v), (want, vec![]), "{kind}");
+    }
+}
+
+/// A heading that is kept with the next paragraph (§17.3.1.15) goes along with
+/// one that starts the next page for its object (measured in Word, mode 15),
+/// any more headings above it too. It stays where only a later line of the
+/// paragraph goes on, and where no page has room for them together.
+#[test]
+fn a_heading_goes_along_with_a_paragraph_that_goes_on_for_its_object() {
+    let keep = "<w:keepNext/>";
+    let heading = |keep: &str, i: usize| p(&format!("{keep}{EXACT_16}"), &r("", &format!("h{i}")));
+    let tall = wrapped_drawing("shape", (624, 240));
+    let case = |mode: u32, headings: &str, para: &str| {
+        let v = layout(in_compat_mode(Some(mode), picture_docx(&(short_lines("f", 45) + headings + para))));
+        let (pages, covered) = lines_and_covered(&v);
+        assert_eq!(covered, Vec::<String>::new());
+        (objects_at(&v), pages)
+    };
+    for mode in [15, 12] {
+        let goes = |headings: usize| (vec![(1, 96.0, 96.0 + 16.0 * headings as f64)], lines_of(&[&[("f", 0..45)], &[("h", 0..headings), ("L", 0..3)]]));
+        assert_eq!(case(mode, &heading(keep, 0), &anchoring("", &tall, 0)), goes(1), "mode {mode}");
+        assert_eq!(case(mode, &[heading(keep, 0), heading(keep, 1)].concat(), &anchoring("", &tall, 0)), goes(2), "mode {mode}: two");
+        let stays = |lines: usize| (vec![(1, 96.0, 96.0)], lines_of(&[&[("f", 0..45), ("h", 0..1), ("L", 0..lines)], &[("L", lines..3)]]));
+        assert_eq!(case(mode, &heading("", 0), &anchoring("", &tall, 0)), stays(0), "mode {mode}: control, not kept");
+        assert_eq!(case(mode, &heading(keep, 0), &anchoring("", &tall, 2)), stays(2), "mode {mode}: a later line");
+        // Kept with the next itself, the paragraph shares its page whole.
+        let (at, pages) = case(mode, &heading(keep, 0), &(anchoring(keep, &tall, 2) + &short_lines("s", 1)));
+        assert_eq!((at, pages[0].len()), (vec![(1, 96.0, 112.0)], 45), "mode {mode}: a paragraph kept with the next");
+    }
+    let (at, pages) = case(15, &heading(keep, 0), &anchoring("", &wrapped_drawing("shape", (624, 900)), 0));
+    assert_eq!((at, pages[0].len()), (vec![(1, 96.0, 96.0)], 46), "no page has room for both");
+}
+
+/// An object that is lifted to the edge of the paper over text above its
+/// paragraph is wrapped by that text too (measured in Word, mode 12). Where that
+/// leaves its own line no room on the page after all, it goes on with it, and the
+/// text above stands as it would without it. Nor is it laid over the text of a
+/// section before, which is not laid out again.
+#[test]
+fn text_above_an_object_that_is_lifted_wraps_around_it() {
+    let layout_old = |docx: Vec<u8>| layout(in_compat_mode(Some(12), docx));
+    let object = |width: i64| anchoring("", &wrapped_drawing("picture", (width, 240)), 0);
+    let v = layout_old(picture_docx(&(short_lines("f", 50) + &object(100))));
+    assert_eq!(objects_at(&v), [(0, 96.0, 816.0)]);
+    assert_eq!(lines_and_covered(&v), (lines_of(&[&[("f", 0..50), ("L", 0..3)]]), vec![]));
+    let beside: Vec<f64> = page_lines(&v.pages.borrow()[0]).iter().map(|l| l.segments[0].x_start).collect();
+    assert_eq!(beside, [vec![96.0; 45], vec![196.0; 8]].concat(), "from the 46th line on beside it");
+
+    let went = (lines_of(&[&[("f", 0..50)], &[("L", 0..3)]]), vec![]);
+    let v = layout_old(picture_docx(&(short_lines("f", 50) + &object(624))));
+    assert_eq!((objects_at(&v), lines_and_covered(&v)), (vec![(1, 96.0, 96.0)], went.clone()), "its line has no room");
+    let two = short_lines("f", 49) + &ends_section(&p(EXACT_16, &r("", "f49")), "") + &object(100);
+    let v = layout_old(last_section_continuous(picture_docx(&two)));
+    assert_eq!((objects_at(&v), lines_and_covered(&v)), (vec![(1, 96.0, 96.0)], went), "over a section before");
+}
+
+/// Widow control (§17.3.1.44) holds for the break above an object's line too, as
+/// declared in `wml::float_break`: it takes the line above along where one line
+/// would be left alone on either page.
+#[test]
+fn widow_control_holds_where_a_paragraph_breaks_for_an_object() {
+    let object = wrapped_drawing("picture", (100, 240));
+    for (line, above) in [(0, 0), (1, 0), (2, 0)] {
+        let para = anchoring("", &object, line).replace(r#"<w:widowControl w:val="0"/>"#, "<w:widowControl/>");
+        let v = layout_today(&(short_lines("f", 45) + &para));
+        assert_eq!(lines_and_covered(&v).0, lines_of(&[&[("f", 0..45), ("L", 0..above)], &[("L", above..3)]]), "line {line}");
+        assert_eq!(objects_at(&v), [(1, 96.0, 96.0)], "line {line}");
+    }
+}
+
+/// A page that starts with what is left of a paragraph broken off for its
+/// object is laid out again the same from its start, and so is one that was
+/// laid out again for an object lifted over its text.
+#[test]
+fn restart_page_after_an_object_went_on() {
+    use super::{ParaItemsSrc, ResumeAt};
+    let object = |line: usize, width: i64| anchoring("", &wrapped_drawing("picture", (width, 240)), line);
+    let run = |mode: u32, body: String| {
+        let (log, skipped) = assert_restartable("restart_page_after_an_object_went_on", in_compat_mode(Some(mode), picture_docx(&body)));
+        assert_eq!(skipped, 0);
+        log
+    };
+    for mode in [15, 12] {
+        let log = run(mode, short_lines("f", 45) + &object(0, 624) + &short_lines("s", 2));
+        assert!(log_has(&log, |r| matches!(r, ResumeAt::ParaTop { .. })), "mode {mode}: the whole paragraph");
+        let log = run(mode, short_lines("f", 45) + &object(2, 624) + &short_lines("s", 2));
+        assert!(log_has(&log, |r| matches!(r, ResumeAt::ParaItems { src: ParaItemsSrc::BrokenOff { objects: 1 }, .. })), "mode {mode}: its last line");
+    }
+    run(12, short_lines("f", 50) + &object(0, 100) + &short_lines("s", 60));
+    run(12, short_lines("f", 50) + &object(0, 624));
 }
 
 /// Below compatibilityMode 14 a turned drawing with no `effectExtent` takes
@@ -19860,21 +19994,21 @@ fn a_taller_running_head_moves_the_body_down_on_its_page() {
     near(first(&pages[2]), first(&pages[0]), "page 3's text stays");
 }
 
-/// A page that holds nothing but a picture moved there has a running head too,
-/// and the picture stands below it when it is laid out again for a taller one.
+/// An object that has no room on its page stands below the running head of the
+/// next one, also when that page is laid out again for a taller one.
 #[test]
-fn a_taller_running_head_moves_a_picture_alone_on_its_page() {
+fn a_taller_running_head_moves_an_object_that_went_to_its_page() {
     let header = narrow(&styleref(r#""heading 1""#, "Short"));
     let lines: String = (0..40).map(|_| plain("Body", false)).collect();
-    let anchor = p("", &format!("{}{}", right_wrapping_picture("paragraph", 0), r("", "Anchor")));
+    let anchor = p("", &format!("{}{}", wrapped_drawing("shape", (192, 192)), r("", "Anchor")));
     let body = [heading("Short", false), heading(TALL_HEAD, false), lines, anchor].concat();
-    let v = layout(hf_docx(&rh_styles(), &header, "<w:p/>", &body));
-    let pages = v.pages.borrow();
-    assert_eq!(pages.iter().map(|p| p.anchored_images.len()).collect::<Vec<_>>(), [0, 1]);
-    assert!(pages[1].elements.is_empty(), "the picture alone");
-    let tall = band_height(&pages[1], true);
+    let v = layout(in_compat_mode(Some(15), hf_docx(&rh_styles(), &header, "<w:p/>", &body)));
+    let tall = band_height(&v.pages.borrow()[1], true);
     assert!(tall > 48.0 + 10.0, "the band outgrows the gap: {tall:.2}");
-    near(pages[1].anchored_images[0].y, 48.0 + tall, "the picture starts below it");
+    let at = objects_at(&v);
+    assert_eq!((at.len(), at[0].0), (1, 1), "{at:?}");
+    near(at[0].2, 48.0 + tall, "the object starts below it");
+    assert_eq!(lines_and_covered(&v).0[1], ["Anchor"], "with its line");
 }
 
 /// Page 1 shows its first heading, "Short", over a tall heading and a long

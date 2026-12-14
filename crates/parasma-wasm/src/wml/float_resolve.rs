@@ -11,6 +11,8 @@
 //! pageless table-cell arms above them deliberately collapse the page bases
 //! onto the cell's content box.
 
+use crate::engine::transform::Xywh;
+use crate::wml::drawing::{WrapInfo, WrapMode};
 use crate::wml::float::{
     resolve_anchor_xy, AnchorHRelFrom, AnchorPos, AnchorSpan, AnchorVRelFrom,
 };
@@ -108,7 +110,7 @@ pub(crate) struct FrameCtx {
     /// a table cell, 0, the content top. The `paragraph` and `line` bases
     /// measure from it, as does every vertical base in a cell; a wrapping
     /// float on `paragraph` or `line` in the body or a cell is held at it
-    /// (`resolve_anchor_position`).
+    /// (`Anchor::resolve_held`).
     pub story_top: f64,
     /// The anchor paragraph's own top edge, as a depth below `story_top`:
     /// below the previous paragraph's space-after, above this one's
@@ -250,59 +252,139 @@ impl FrameCtx {
             // either. At the top of the document the space-before is kept and
             // the base is the body top above it; a paragraph that opens a later
             // page by natural flow loses its space-before and measures from that
-            // page's body top too (the body float site declares where the engine
+            // page's body top too (`wml::float_break` declares where the engine
             // still differs). A paragraph that breaks across pages measures from
             // its top on the page where it STARTS. The extent is the page's body
             // height, which bounds an aligned object rather than the paragraph's
             // own height. A float that wraps is held at the top of the body or
             // of its cell, not of a header or footer (`story_top`,
-            // `resolve_anchor_position`).
+            // `Anchor::resolve_held`).
             AnchorVRelFrom::Paragraph => paragraph,
             // DEVIATION, declared: `line` measures from the paragraph's FIRST
-            // line, below its space-before and top border. The line holding the
-            // anchor character is not known to this layer, so an anchor on a
-            // later line measures from the first one's top instead of its own.
+            // line, below its space-before and top border, and not from the one
+            // that holds the anchor: which line that is depends on what the
+            // object keeps out (`wml::float_break`).
             AnchorVRelFrom::Line => line,
         }
     }
 }
 
-/// Resolve an anchored object's top-left to absolute page px from its H/V
-/// relative-from + position children and the surrounding frame.
-///
-/// `hold` is whether a float that measures from its paragraph or its line is
-/// held at `story_top`, so that no offset lifts it above the top of its
-/// story. §20.4.2.11 sets no bound. Word holds a float that keeps text out,
-/// as every wrap mode but `wrapNone` (§20.4.2.15) does, in the body and in a
-/// table cell, so those callers pass whether it wraps; it holds none in a
-/// header or footer (`Band::place`), which passes `false`.
-/// MEASURED IN WORD 16.109, 2026-11-28: every wrapping kind at -50 pt from a
-/// page's first paragraph, or -190 pt from one 140 pt down, sat on the body's
-/// top line, which under a 150 pt header was the pushed body top, not
-/// `w:pgMar`. Every `wrapNone` float, and by page counts a wrapping `margin`
-/// one, sat where its offset put it. In a cell, by the same page counts, slabs
-/// at -30 and -80 pt from its first paragraph narrowed its text as one at 0
-/// did, and one at -80 pt from a paragraph 60 pt down missed that paragraph.
-///
-/// DEVIATION, declared: the frame's top is what is held, so a turned float's
-/// covered box or its `distT` can still reach above the line (not measured).
-/// Text laid out above the anchor before its floats resolve does not wrap
-/// around a held float; in Word it does.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_anchor_position(
-    pos_h: &AnchorPos,
-    pos_v: &AnchorPos,
-    h_rel: AnchorHRelFrom,
-    v_rel: AnchorVRelFrom,
-    w: f64,
-    h: f64,
-    hold: bool,
-    ctx: &FrameCtx,
-) -> (f64, f64) {
-    // A cell float has no page, so no parity either: `inside`/`outside` read
-    // there as they do on an odd page.
-    let odd_page = ctx.page.as_ref().is_none_or(|p| p.odd_page);
-    let (x, y) = resolve_anchor_xy(pos_h, pos_v, w, h, ctx.h_span(h_rel), ctx.v_span(v_rel), odd_page);
-    let held = hold && matches!(v_rel, AnchorVRelFrom::Paragraph | AnchorVRelFrom::Line);
-    (x, if held { y.max(ctx.story_top) } else { y })
+/// What places a floating object, and what it keeps text out of: one and the
+/// same for a picture, a chart, a text box, a shape, a group and a canvas.
+#[derive(Clone)]
+pub(crate) struct Anchor {
+    pub width_px: f64,
+    pub height_px: f64,
+    pub pos_h: AnchorPos,
+    pub pos_v: AnchorPos,
+    pub h_relative_from: AnchorHRelFrom,
+    pub v_relative_from: AnchorVRelFrom,
+    pub behind_text: bool,
+    pub wrap: WrapInfo,
+    /// How much of its paragraph's text comes after it (`Item::span`). Counted
+    /// from the end, because the numbering goes in front of the text later.
+    pub text_after: usize,
+}
+
+impl Anchor {
+    /// Whether text wraps around the object, as every wrap mode but `wrapNone`
+    /// (§20.4.2.15) has it.
+    pub(crate) fn wraps(&self) -> bool {
+        !matches!(self.wrap.mode, WrapMode::None)
+    }
+
+    /// Whether text wraps around the object in a place that the page gives it,
+    /// wherever its paragraph is.
+    pub(crate) fn page_fixed(&self) -> bool {
+        self.wraps() && self.v_relative_from.is_page_fixed()
+    }
+
+    /// Whether text wraps around the object where its paragraph puts it. It then
+    /// stands on the page, and in the column, of the line that anchors it
+    /// (`wml::float_break`).
+    pub(crate) fn follows_line(&self) -> bool {
+        self.wraps() && !self.v_relative_from.is_page_fixed()
+    }
+
+    /// The box the object keeps text out of with its frame's top-left at
+    /// `(x, y)`, before its wrap distances: its room's.
+    pub(crate) fn wrap_box(&self, x: f64, y: f64) -> Xywh {
+        self.wrap.room.around((x, y, self.width_px, self.height_px))
+    }
+
+    /// The object's top-left in absolute page px, from its relative-from and
+    /// position children and the surrounding frame.
+    pub(crate) fn resolve(&self, ctx: &FrameCtx) -> (f64, f64) {
+        // A cell float has no page, so no parity either: `inside`/`outside` read
+        // there as they do on an odd page.
+        let odd_page = ctx.page.as_ref().is_none_or(|p| p.odd_page);
+        resolve_anchor_xy(
+            &self.pos_h, &self.pos_v, self.width_px, self.height_px,
+            ctx.h_span(self.h_relative_from), ctx.v_span(self.v_relative_from), odd_page,
+        )
+    }
+
+    /// [`resolve`](Self::resolve) in the body or in a table cell, where a float
+    /// that text wraps around and that measures from its paragraph or its line
+    /// is held on its page: no offset lifts it above the top of its story
+    /// (`story_top`), and at the lowest it ends at the edge of the paper.
+    /// §20.4.2.11 sets no bound. Nothing is held in a header or footer
+    /// (`Band::place`).
+    ///
+    /// MEASURED IN WORD 16.109, 2026-11-28, the top: every wrapping kind at -50 pt from a
+    /// page's first paragraph, or -190 pt from one 140 pt down, sat on the body's
+    /// top line, which under a 150 pt header was the pushed body top, not
+    /// `w:pgMar`. Every `wrapNone` float, and by page counts a wrapping `margin`
+    /// one, sat where its offset put it. In a cell, by the same page counts, slabs
+    /// at -30 and -80 pt from its first paragraph narrowed its text as one at 0
+    /// did, and one at -80 pt from a paragraph 60 pt down missed that paragraph.
+    ///
+    /// MEASURED IN WORD, the bottom, in compatibility modes 12 and 14 and
+    /// wrapped square: an object that hangs over the paper from a page's last
+    /// lines is lifted to the paper's edge, not to the margin, and the lines
+    /// there are as many as wrap around it. Declared, not measured: one with any
+    /// other wrapping does the same; and so does, from mode 15 on, the one that
+    /// has nowhere to go ([`depth`](Self::depth)). An object in front of the
+    /// text or behind it stays on its page (measured), where its offset puts it,
+    /// off the paper too (not measured).
+    ///
+    /// DEVIATION, declared: the frame's top is what is held, so a turned float's
+    /// covered box or its `distT` can still reach above the line (not measured).
+    /// Text laid out above the anchor before its floats resolve does not wrap
+    /// around a float held at the top; in Word it does.
+    pub(crate) fn resolve_held(&self, ctx: &FrameCtx) -> (f64, f64) {
+        let (x, y) = self.resolve(ctx);
+        if !self.follows_line() {
+            return (x, y);
+        }
+        let lowest = ctx.page.map_or(f64::INFINITY, |p| p.height - self.height_px - self.wrap.room.bottom);
+        (x, y.min(lowest).max(ctx.story_top))
+    }
+
+    /// How far below its paragraph's top edge the object ends, if it has to end
+    /// above the bottom margin: when it does not, the line that anchors it starts
+    /// the next page or column and the object goes with it (`wml::float_break`).
+    ///
+    /// MEASURED IN WORD, for a picture, a shape and a group alike, square and
+    /// top and bottom: with 57 pt left over the margin an object 50 pt tall
+    /// stays and one of 60 pt goes, to the next column if there is one, one
+    /// taller than a page too. That is from compatibility mode 15 on. In modes
+    /// 12 and 14, and in a document that names no mode, an object is lifted
+    /// instead ([`resolve_held`](Self::resolve_held)), and goes only with a line
+    /// that has no room itself; and in mode 15 one placed from the page or its
+    /// margins, or one that no text wraps around, stays.
+    ///
+    /// Declared, not measured: its wrap distances need no room; `line` counts
+    /// as the paragraph's top; and an object aligned in a box as tall as the page
+    /// (`FrameCtx::v_span`) counts as standing at its paragraph's top.
+    pub(crate) fn depth(&self) -> Option<f64> {
+        if crate::legacy_layout() || !self.follows_line() {
+            return None;
+        }
+        let offset = match self.pos_v {
+            AnchorPos::Offset(offset) => offset,
+            AnchorPos::Align(_) => 0.0,
+        };
+        Some(offset + self.height_px + self.wrap.room.bottom)
+    }
 }
