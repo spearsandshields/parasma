@@ -75,7 +75,7 @@ pub(crate) struct LaidOutHdrFtr {
     pub(crate) page_base: i64,
     /// The heights of a page's header and footer, by the page's index in the
     /// section, once its running heads have set them ([`Self::band_height`]).
-    page_heights: Vec<Option<[f64; 2]>>,
+    page_heights: Vec<Option<[Option<f64>; 2]>>,
 }
 
 /// Which of a section's headers and footers a page uses (§17.10.1).
@@ -151,8 +151,9 @@ impl LaidOutHdrFtr {
     }
     /// The height a page's header (`header`) or footer takes: the one its
     /// running heads set ([`Self::set_heights`]), else its band's, laid out
-    /// with the stored field results.
-    pub(crate) fn band_height(&self, header: bool, section_page_idx: usize) -> f64 {
+    /// with the stored field results. None where the page has no such band,
+    /// which is not one 0 high (`band_margin`).
+    pub(crate) fn band_height(&self, header: bool, section_page_idx: usize) -> Option<f64> {
         match self.page_heights.get(section_page_idx).copied().flatten() {
             Some(heights) => heights[usize::from(!header)],
             None => {
@@ -161,7 +162,7 @@ impl LaidOutHdrFtr {
                 } else {
                     self.footer_for_page(section_page_idx)
                 };
-                band.map_or(0.0, |b| b.story.total_height)
+                band.map(|b| b.story.total_height)
             }
         }
     }
@@ -174,17 +175,16 @@ impl LaidOutHdrFtr {
     /// stands, above or below the stored result's height; later ones only
     /// raise it, so a page keeps the room it gave a head, as Word does
     /// (measured), and the page's heights settle.
-    pub(crate) fn next_heights(&self, section_page_idx: usize, live: [Option<f64>; 2]) -> [f64; 2] {
+    pub(crate) fn next_heights(&self, section_page_idx: usize, live: [Option<f64>; 2]) -> [Option<f64>; 2] {
         let first = !self.resized(section_page_idx);
         let now = [true, false].map(|header| self.band_height(header, section_page_idx));
         [0, 1].map(|i| match live[i] {
-            Some(h) if first => h,
-            Some(h) => now[i].max(h),
+            Some(h) => Some(now[i].filter(|_| !first).map_or(h, |was| was.max(h))),
             None => now[i],
         })
     }
     /// Give a page's header and footer the heights `heights`.
-    pub(crate) fn set_heights(&mut self, section_page_idx: usize, heights: [f64; 2]) {
+    pub(crate) fn set_heights(&mut self, section_page_idx: usize, heights: [Option<f64>; 2]) {
         if self.page_heights.len() <= section_page_idx {
             self.page_heights.resize(section_page_idx + 1, None);
         }
@@ -237,10 +237,10 @@ pub(crate) fn layout_section_hdr_ftr(
 ) -> Result<LaidOutHdrFtr, JsValue> {
     let lay = |blocks: &Option<Vec<BlockContent>>| -> Result<Option<Band>, JsValue> {
         match blocks {
-            Some(b) if !b.is_empty() => Ok(Some(Band::lay_out(
+            Some(b) => Ok(Some(Band::lay_out(
                 b, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering,
             )?)),
-            _ => Ok(None),
+            None => Ok(None),
         }
     };
     Ok(LaidOutHdrFtr {

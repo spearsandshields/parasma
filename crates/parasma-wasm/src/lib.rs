@@ -1158,10 +1158,13 @@ fn effective_margin_bottom(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
 /// The page margin a header (`header`) or footer `height` tall leaves the
 /// body: `w:pgMar/@top` or `@bottom` (§17.6.11), pushed to the band's far
 /// edge when the band is taller than its gap to `@header` or `@footer`
-/// (§17.6.10 — Word grows the body rather than letting the band overlap it).
+/// (Word moves the body rather than let the band overlap it). Where the page
+/// has none, the margin stands, also one smaller than that distance (measured
+/// in Word with no header or footer part in the document; a section that has
+/// one, on a page whose own slot is empty, is not measured and does the same).
 /// A negative margin is measured from the page edge whatever the band holds
 /// (§17.6.11), so the text may run under it.
-fn band_margin(geo: &PageGeometry, header: bool, height: f64) -> f64 {
+fn band_margin(geo: &PageGeometry, header: bool, height: Option<f64>) -> f64 {
     let (margin, band) = if header {
         (geo.margin_top_px, geo.header_margin_px)
     } else {
@@ -1170,10 +1173,9 @@ fn band_margin(geo: &PageGeometry, header: bool, height: f64) -> f64 {
     if margin < 0.0 {
         return -margin;
     }
-    if height > margin - band {
-        band + height
-    } else {
-        margin
+    match height {
+        Some(height) if height > margin - band => band + height,
+        _ => margin,
     }
 }
 
@@ -1237,7 +1239,7 @@ impl WmlRenderer {
     /// are all that is known yet.
     fn running_head_heights(&self, font_cache: &FontCache, sec_idx: usize, laid_out_hf: &LaidOutHdrFtr,
                             section_page_idx: usize, heads: &wml::running_head::PageHeads)
-                            -> Result<Option<[f64; 2]>, JsValue> {
+                            -> Result<Option<[Option<f64>; 2]>, JsValue> {
         let section = &self.sections[sec_idx];
         let slot = laid_out_hf.slot_for_page(section_page_idx);
         let fields = wml::linebreak::PageFields {
@@ -1259,7 +1261,7 @@ impl WmlRenderer {
         }
         OPEN_COMMENT_IDS.with(|c| *c.borrow_mut() = open);
         let next = laid_out_hf.next_heights(section_page_idx, heights);
-        let moves = |header: bool, height: f64| band_margin(&section.geometry, header, height)
+        let moves = |header: bool, height: Option<f64>| band_margin(&section.geometry, header, height)
             != band_margin(&section.geometry, header, laid_out_hf.band_height(header, section_page_idx));
         Ok((moves(true, next[0]) || moves(false, next[1])).then_some(next))
     }
@@ -3693,7 +3695,7 @@ impl Viewer {
                 // takes (measured). Declared: a page two sections share
                 // (`band_on`) keeps its stored heights, because the earlier
                 // section's text on it would not move with its band.
-                let resized: Option<[f64; 2]> = match running_heads.as_ref() {
+                let resized: Option<[Option<f64>; 2]> = match running_heads.as_ref() {
                     Some(heads) if section_running_heads && band_on(section_page_idx).is_none() => {
                         w.running_head_heights(&self.font_cache, sec_idx, &laid_out_hf, section_page_idx,
                             &heads.page(&current.elements, heads_seen))?

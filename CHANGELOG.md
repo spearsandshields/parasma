@@ -224,6 +224,10 @@ are held stable regardless.
   border under it; the space that the line spacing adds below it may run into
   the bottom margin. That space had to fit too, so a page could end a line
   early, and the text after it moved on.
+- Documents: on a page with no header, or no footer, the text starts and ends
+  at the page's margins, also where a margin is smaller than the distance set
+  for the header or footer. The text was pushed in to that distance, and a
+  full page ran on to the next.
 - Documents: a line with a picture, shape or chart is taller by the line
   spacing of one line of text, and by what hangs below the words beside it, as
   in Word. A line whose picture is lower than its text was too low for the

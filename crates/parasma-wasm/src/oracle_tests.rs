@@ -19942,6 +19942,37 @@ fn a_running_head_shorter_than_its_stored_result_leaves_the_body_at_the_margin()
     assert_text_ends_in_its_band(&pages);
 }
 
+/// The header and footer distances (§17.6.11) push the body only on a page
+/// that has a header or a footer: with no part for either, 61 lines of 12 pt
+/// stand on a page whose margins are 22.5 pt, in from distances of 36 pt
+/// (measured in Word). A part with nothing in it still pushes the body to the
+/// distance, as one with an empty line pushes it below that line.
+#[test]
+fn a_header_distance_pushes_the_body_only_where_there_is_a_header() {
+    let body = |header: &str, footer: &str, refs: bool| {
+        let docx = hf_docx(&rh_styles(), header, footer, &plain("Body", false));
+        let docx = unzip_replace(docx, "word/document.xml", r#"w:top="1440" w:right="1440" w:bottom="1440""#,
+            r#"w:top="450" w:right="1440" w:bottom="450""#);
+        let docx = if refs { docx } else {
+            let docx = unzip_replace(docx, "word/document.xml", r#"<w:headerReference w:type="default" r:id="rId2"/>"#, "");
+            unzip_replace(docx, "word/document.xml", r#"<w:footerReference w:type="default" r:id="rId3"/>"#, "")
+        };
+        let v = layout(docx);
+        let pages = v.pages.borrow();
+        (body_band(&pages[0]), band_height(&pages[0], true))
+    };
+    let ((top, height), _) = body("<w:p/>", "<w:p/>", false);
+    near(top, 30.0, "no header: the body starts at the margin");
+    near(top + height, 1056.0 - 30.0, "no footer: it ends at the margin");
+    let ((top, height), _) = body("", "", true);
+    near(top, 48.0, "a header with nothing in it: the body starts at its distance");
+    near(top + height, 1056.0 - 48.0, "a footer with nothing in it: it ends at its distance");
+    let ((top, height), line) = body("<w:p/>", "<w:p/>", true);
+    assert!(line > 10.0, "the header has an empty line: {line:.2}");
+    near(top, 48.0 + line, "a header with an empty line: the body starts below it");
+    near(top + height, 1056.0 - 48.0 - line, "a footer with an empty line: it ends above it");
+}
+
 /// Declared: a band whose height changes only by a page field keeps the
 /// height its stored result reserved. Here a page number in words takes
 /// three lines of an 80 px footer where its stored "one" took one, and the
