@@ -24,7 +24,9 @@ use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 use crate::wml::linebreak::{Item, LineSegment, CHAR_START_SENTINEL};
 use crate::wml::numbering::NumberingMarker;
-use crate::wml::page::{AnchoredImageLayout, PageElement, PageLayout, PagedLine, PARA_SENTINEL};
+use crate::wml::page::{
+    AnchoredImageLayout, PageElement, PageLayout, PagedLine, PagedTableCell, PagedTableRow, PARA_SENTINEL,
+};
 
 /// The shared position currency. Logical, layout-independent,
 /// stable across zoom AND re-layout. `para` = the document-order paragraph id
@@ -531,25 +533,82 @@ fn resolve_x_on_line(line: &PagedLine, x: f64) -> TextPos {
     }
 }
 
-/// The `hitTest` char-granularity core. Finds the line whose band contains
-/// `y` (else the vertically-nearest line), then resolves the byte within
-/// it. Returns `None` only when the page has no selectable line. Word/paragraph
-/// expansion is applied by the caller against `ParaMeta.logical_text`.
-pub(crate) fn hit_test_impl(page: &PageLayout, x: f64, y: f64) -> Option<TextPos> {
-    let mut in_band: Option<&PagedLine> = None;
-    let mut nearest: Option<(f64, &PagedLine)> = None;
-    for_each_body_line(page, |line| {
-        let top = line_band_top(line);
-        let bottom = top + line.line_height;
-        if y >= top && y < bottom && in_band.is_none() {
-            in_band = Some(line);
-        }
-        let dist = if y < top { top - y } else if y >= bottom { y - bottom } else { 0.0 };
-        if nearest.is_none_or(|(d, _)| dist < d) {
-            nearest = Some((dist, line));
-        }
+/// Whether a click can read `line`: not one that repeats text shown elsewhere,
+/// such as a header row's on the table's later pages.
+fn is_selectable(line: &PagedLine) -> bool {
+    line.para != PARA_SENTINEL
+}
+
+/// The area `(x, y)` is in, or else the nearest: least far up or down, then
+/// least far to the side, then first. Below the end of a short column, that is
+/// text level with the point in another column, so the text straight above the
+/// point is nearer, unless the two overlap across the page: then they are in
+/// one column, and the point is beside an indented paragraph or a narrow table.
+fn nearest_area<T: Copy>(areas: &[(Xywh, T)], x: f64, y: f64) -> Option<T> {
+    let gap = |start: f64, size: f64, at: f64| (start - at).max(at - start - size).max(0.0);
+    let across = |(left, _, w, _): Xywh| gap(left, w, x);
+    let down = |(_, top, _, h): Xywh| gap(top, h, y);
+    let &(best, found) = areas.iter().min_by(|(a, _), (b, _)| {
+        down(*a).total_cmp(&down(*b)).then(across(*a).total_cmp(&across(*b)))
+    })?;
+    let above = areas
+        .iter()
+        .filter(|(area, _)| across(*area) == 0.0 && area.1 + area.3 <= y)
+        .min_by(|(a, _), (b, _)| down(*a).total_cmp(&down(*b)));
+    match above {
+        Some(&(area, text)) if across(best) > 0.0 && (area.0 >= best.0 + best.2 || best.0 >= area.0 + area.2) => Some(text),
+        _ => Some(found),
+    }
+}
+
+/// The box a line takes up: its band, as wide as its paragraph.
+fn line_area(line: &PagedLine) -> Xywh {
+    (line.content_left, line_band_top(line), line.content_right - line.content_left, line.line_height)
+}
+
+/// The line a click at `(x, y)` reads in the last table row of `elements`, the
+/// page's elements up to that row: one of the cell the point is in. A cell
+/// merged into the one above it (§17.4.84) shows that cell's text.
+fn nearest_line_in_row(elements: &[PageElement], x: f64, y: f64) -> Option<&PagedLine> {
+    let mut rows = elements.iter().rev().map_while(|el| match el {
+        PageElement::TableRow(row) => Some(row),
+        PageElement::Line(_) => None,
     });
-    let line = in_band.or(nearest.map(|(_, l)| l))?;
+    let row = rows.next()?;
+    let above: Vec<&PagedTableRow> = rows.collect();
+    let cells: Vec<(Xywh, &PagedTableCell)> = row.cells.iter().filter_map(|cell| {
+        let text = if cell.v_merged_away {
+            above.iter().flat_map(|row| &row.cells).find(|c| !c.v_merged_away && (c.x - cell.x).abs() < 0.5)?
+        } else {
+            cell
+        };
+        text.lines.iter().any(is_selectable).then_some(((cell.x, row.y_top, cell.width_px, row.height_px), text))
+    }).collect();
+    let cell = nearest_area(&cells, x, y)?;
+    let lines: Vec<(Xywh, &PagedLine)> = cell.lines.iter().filter(|l| is_selectable(l)).map(|l| (line_area(l), l)).collect();
+    nearest_area(&lines, x, y)
+}
+
+/// The `hitTest` char-granularity core. Finds the line the point is on, or the
+/// nearest one in the table cell or the column the point is in, then resolves
+/// the byte within it. Returns `None` only when the page has no selectable
+/// line. Word/paragraph expansion is applied by the caller against
+/// `ParaMeta.logical_text`.
+pub(crate) fn hit_test_impl(page: &PageLayout, x: f64, y: f64) -> Option<TextPos> {
+    let areas: Vec<(Xywh, usize)> = page.elements.iter().enumerate().filter_map(|(i, el)| match el {
+        PageElement::Line(line) => is_selectable(line).then(|| (line_area(line), i)),
+        PageElement::TableRow(row) => {
+            let left = row.cells.iter().map(|c| c.x).fold(f64::INFINITY, f64::min);
+            let right = row.cells.iter().map(|c| c.x + c.width_px).fold(left, f64::max);
+            let area = (left, row.y_top, right - left, row.height_px);
+            row.cells.iter().flat_map(|c| &c.lines).any(is_selectable).then_some((area, i))
+        }
+    }).collect();
+    let i = nearest_area(&areas, x, y)?;
+    let line = match &page.elements[i] {
+        PageElement::Line(line) => line,
+        PageElement::TableRow(_) => nearest_line_in_row(&page.elements[..=i], x, y)?,
+    };
     Some(resolve_x_on_line(line, x))
 }
 

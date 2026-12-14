@@ -19209,3 +19209,118 @@ fn a_cut_row_starts_where_its_first_line_fits() {
     }
     assert!(wrong.is_empty(), "below the text area:\n{}", wrong.join("\n"));
 }
+
+// ── The text under a click ──────────────────────────────────────────────────
+
+/// Every word on `v`'s pages that a click in its middle does not find, as
+/// `(page, word, what the click reads)`, and how many words there are.
+fn words_a_click_misses(v: &Viewer) -> (Vec<(usize, String, String)>, usize) {
+    use crate::wml::{linebreak::CHAR_START_SENTINEL, page::PARA_SENTINEL, select::hit_test_impl};
+    let meta = v.para_meta.borrow();
+    let (mut missed, mut words) = (Vec::new(), 0);
+    for (n, page) in v.pages.borrow().iter().enumerate() {
+        let lines = page.elements.iter().flat_map(|e| match e {
+            PageElement::Line(l) => vec![l],
+            PageElement::TableRow(r) => r.cells.iter().flat_map(|c| &c.lines).collect(),
+        });
+        for line in lines.filter(|l| l.para != PARA_SENTINEL) {
+            for seg in &line.segments {
+                let mut x = seg.x_start;
+                for it in &seg.items {
+                    let middle = x + it.content_width / 2.0;
+                    x += it.width;
+                    if it.char_start == CHAR_START_SENTINEL || it.is_only_whitespace() || it.content_width < 1.0 { continue; }
+                    words += 1;
+                    let hit = hit_test_impl(page, middle, line.baseline_y - 1.0).expect("a page with text");
+                    if hit.para != line.para || !(it.char_start..=it.char_start + it.char_len).contains(&hit.byte) {
+                        let read = meta.get(hit.para as usize).map_or("", |m| m.logical_text.as_str());
+                        missed.push((n, it.text.clone(), read.chars().take(20).collect()));
+                    }
+                }
+            }
+        }
+    }
+    (missed, words)
+}
+
+/// A table row: one cell per entry, a paragraph per line of it.
+fn text_row(cells: &[&str]) -> String {
+    let cells: String = cells.iter().map(|c| {
+        let paragraphs: String = c.split('\n').map(|t| p("", &r("", t))).collect();
+        format!(r#"<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>{paragraphs}</w:tc>"#)
+    }).collect();
+    format!("<w:tr>{cells}</w:tr>")
+}
+
+fn fixed_tbl(cols: usize, rows: &str) -> String {
+    format!(r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{}</w:tblGrid>{rows}</w:tbl>"#, r#"<w:gridCol w:w="2400"/>"#.repeat(cols))
+}
+
+#[test]
+fn a_click_finds_the_word_under_it() {
+    let table = fixed_tbl(3, &[text_row(&["one", "two\ntwo more", "three"]), text_row(&["four\nfour more\nfour last", "five", "six"])].concat());
+    let nested = fixed_tbl(3, &format!(r#"<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>{}<w:p/></w:tc><w:tc>{}</w:tc></w:tr>"#,
+        fixed_tbl(2, &text_row(&["inner one\ninner two", "inner three"])), p("", &r("", "outer"))));
+    let before = p(r#"<w:ind w:left="4800"/>"#, &r("", "before"));
+    let words = r("", &filler(3, 12));
+    let columns = breaks_docx(&[&words, r#"<w:r><w:br w:type="column"/></w:r>"#, &words].concat(), 2);
+    for (what, docx) in [
+        ("a table", numbering_docx("", "", &[&before, &table, "<w:p/>"].concat())),
+        ("a right-to-left table", numbering_docx("", "", &[&before, &table.replace("<w:tblPr>", "<w:tblPr><w:bidiVisual/>"), "<w:p/>"].concat())),
+        ("a nested table", numbering_docx("", "", &[&nested, "<w:p/>"].concat())),
+        ("two columns", columns.clone()),
+        ("columns of unequal width", unequal(columns)),
+    ] {
+        let (missed, words) = words_a_click_misses(&layout(docx));
+        assert!(words > 3, "{what}: {words} words");
+        assert_eq!(missed, [], "{what}");
+    }
+}
+
+/// A click beside or below text reads the nearest text of the cell or column
+/// it is in, not the text level with it in another one.
+#[test]
+fn a_click_on_blank_space_stays_in_its_cell_or_column() {
+    use crate::wml::select::hit_test_impl;
+    let reads = |v: &Viewer, x: f64, y: f64| -> String {
+        let pos = hit_test_impl(&v.pages.borrow()[0], x, y).expect("text on the page");
+        v.para_meta.borrow()[pos.para as usize].logical_text.clone()
+    };
+    let place = |v: &Viewer, text: &str| -> (f64, f64) {
+        let pages = v.pages.borrow();
+        let found = v.collect_search_rects(0, &pages[0], text, crate::SearchOpts::default());
+        let at = &found[0].rects[0];
+        (at.x, at.y + at.h / 2.0)
+    };
+
+    let rows = [text_row(&["tall\nalpha\nbeta\ngamma", "short"]), text_row(&["under", "next"])].concat();
+    let indented = p(r#"<w:ind w:left="2880"/>"#, &r("", "indented"));
+    let v = layout(numbering_docx("", "", &[&p("", &r("", "before")), &indented, &p("", &r("", "between")), &fixed_tbl(2, &rows), "<w:p/>"].concat()));
+    let (x, _) = place(&v, "short");
+    assert_eq!(reads(&v, x + 100.0, place(&v, "gamma").1), "short", "below the text of a short cell");
+    assert_eq!(reads(&v, 100.0, place(&v, "indented").1), "indented", "left of an indented paragraph");
+    assert_eq!(reads(&v, x + 250.0, place(&v, "next").1), "next", "right of a narrow table");
+
+    let low = text_row(&["tall\nalpha\nbeta\ngamma", "low"]).replace("</w:tcPr>", r#"<w:vAlign w:val="bottom"/></w:tcPr>"#);
+    let v = layout(numbering_docx("", "", &[&fixed_tbl(2, &[text_row(&["one", "two"]), low].concat()), "<w:p/>"].concat()));
+    assert_eq!(reads(&v, x, place(&v, "tall").1), "low", "above text at the bottom of its cell");
+
+    let v = layout(breaks_docx(&[&r("", &filler(3, 12)), r#"<w:r><w:br w:type="column"/></w:r></w:p><w:p>"#, &r("", "right"), "</w:p><w:p>", &r("", "last")].concat(), 2));
+    let (x, y) = place(&v, "last");
+    assert_eq!(reads(&v, x + 30.0, y + 60.0), "last", "below the text of a short column");
+}
+
+/// A cell merged into the one above it (§17.4.84) has no text of its own.
+#[test]
+fn a_click_in_a_merged_cell_reads_the_cell_it_belongs_to() {
+    use crate::wml::select::hit_test_impl;
+    let row = |merge: &str, a: &str, b: &str| format!(
+        r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/>{merge}</w:tcPr>{}</w:tc><w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr>"#,
+        p("", &r("", a)), p("", &r("", b)));
+    let table = fixed_tbl(2, &[row(r#"<w:vMerge w:val="restart"/>"#, "merged", "b1"), row("<w:vMerge/>", "", "b2"), row("<w:vMerge/>", "", "b3")].concat());
+    let v = layout(numbering_docx("", "", &[&table, "<w:p/>"].concat()));
+    let pages = v.pages.borrow();
+    let PageElement::TableRow(last) = &pages[0].elements[2] else { panic!("a table row") };
+    let pos = hit_test_impl(&pages[0], last.cells[0].x + 20.0, last.y_top + last.height_px / 2.0).expect("text");
+    assert_eq!(v.para_meta.borrow()[pos.para as usize].logical_text, "merged");
+}
