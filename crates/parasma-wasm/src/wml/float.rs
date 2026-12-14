@@ -13,7 +13,7 @@ use crate::engine::fonts::{FontCache, DEFAULT_FONT_PT};
 use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::linebreak::{
-    accumulate_item_metrics, item_fits, resolve_tab, tab_lookaheads, trailing_blank_reserve, BreakAfter,
+    accumulate_item_metrics, fit_drawings, item_fits, resolve_tab, tab_lookaheads, trailing_blank_reserve, BreakAfter,
 };
 use crate::wml::paragraph::ResolvedTabStops;
 use crate::{justify_line, Item, LineSegment};
@@ -425,7 +425,8 @@ pub(crate) struct WrappedLine {
     pub(crate) max_ascent: f64,
     pub(crate) max_descent: f64,
     pub(crate) max_font_pt: f64,
-    pub(crate) max_image_height: f64,
+    /// See `LayoutLine::drawing_extra`.
+    pub(crate) drawing_extra: f64,
     /// The break that ends the line (see `LayoutLine::ends_with`).
     pub(crate) ends_with: BreakAfter,
     /// Explicit vertical advance for a BAND-WALK line, overriding the height the
@@ -576,7 +577,7 @@ pub(crate) fn pack_lines_around_floats(
     let mut seg_w = 0.0_f64;
     let mut seg_items: Vec<Item> = Vec::new();
     let mut line_segs: Vec<LineSegment> = Vec::new();
-    let mut asc = 0.0; let mut desc = 0.0; let mut fpt = DEFAULT_FONT_PT; let mut imgh = 0.0;
+    let mut asc = 0.0; let mut desc = 0.0; let mut fpt = DEFAULT_FONT_PT;
 
     macro_rules! flush_segment { () => {{
         if !seg_items.is_empty() {
@@ -587,15 +588,16 @@ pub(crate) fn pack_lines_around_floats(
 
     macro_rules! finish_line { ($ends_with:expr, $items_end:expr) => {{
         flush_segment!();
+        let drawing_extra = fit_drawings(line_segs.iter().flat_map(|s| &s.items), &mut asc, &mut desc, font_cache);
         out.push(WrappedLine {
             segments: std::mem::take(&mut line_segs),
             items_end: $items_end,
-            max_ascent: asc, max_descent: desc, max_font_pt: fpt, max_image_height: imgh,
+            max_ascent: asc, max_descent: desc, max_font_pt: fpt, drawing_extra,
             ends_with: $ends_with,
             walk_height: pending_walk.take(),
         });
         line_idx += 1;
-        asc = 0.0; desc = 0.0; fpt = DEFAULT_FONT_PT; imgh = 0.0;
+        asc = 0.0; desc = 0.0; fpt = DEFAULT_FONT_PT;
         intervals = line_free_intervals(
             floats, line_idx, y_first_top, band_pitch, dom_left, dom_right, first_line_indent);
         seg_idx = 0;
@@ -658,12 +660,12 @@ pub(crate) fn pack_lines_around_floats(
                     if seg_items.is_empty() {
                         // First item in a segment always placed (guarantees progress).
                         seg_x = s.max(seg_x);
-                        accumulate_item_metrics(&item, &mut asc, &mut desc, &mut fpt, &mut imgh, font_cache);
+                        accumulate_item_metrics(&item, &mut asc, &mut desc, &mut fpt, font_cache);
                         seg_w += item.width;
                         seg_items.push(item);
                         break;
                     } else if item_fits(seg_w, &item, avail, trail_reserve) {
-                        accumulate_item_metrics(&item, &mut asc, &mut desc, &mut fpt, &mut imgh, font_cache);
+                        accumulate_item_metrics(&item, &mut asc, &mut desc, &mut fpt, font_cache);
                         seg_w += item.width;
                         seg_items.push(item);
                         break;
@@ -693,10 +695,11 @@ pub(crate) fn pack_lines_around_floats(
     }
     if !seg_items.is_empty() || !line_segs.is_empty() {
         flush_segment!();
+        let drawing_extra = fit_drawings(line_segs.iter().flat_map(|s| &s.items), &mut asc, &mut desc, font_cache);
         out.push(WrappedLine {
             segments: std::mem::take(&mut line_segs),
             items_end: n_in,
-            max_ascent: asc, max_descent: desc, max_font_pt: fpt, max_image_height: imgh,
+            max_ascent: asc, max_descent: desc, max_font_pt: fpt, drawing_extra,
             ends_with: BreakAfter::Allowed,
             // The trailing flush closes a line that HELD items, so it is never a
             // band-walk line; any pending walk was consumed by finish_line! above.

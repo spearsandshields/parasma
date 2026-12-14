@@ -505,7 +505,7 @@ impl TableCellCache {
                 CellBlock::Paragraph(pc) => {
                     total += paragraph_gap(Some(gap_prev(prev_para, prev_after)), &pc.layout);
                     total += pc.layout.border_reserve_top() + pc.layout.border_reserve_bottom();
-                    total += pc.lines.iter().map(|l| pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height)).sum::<f64>();
+                    total += pc.lines.iter().map(|l| pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra)).sum::<f64>();
                     prev_after = pc.layout.space_after.px();
                     prev_para = Some(&pc.layout);
                 }
@@ -1160,7 +1160,7 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                 let n = pc.lines.len();
                 let (box_left, box_right) = (cell_x + cell.mar_left, cell_x + cell.width_px - cell.mar_right);
                 for (li, line) in pc.lines.iter().enumerate() {
-                    let lh = pc.layout.line_height(line.max_font_pt, line.max_ascent + line.max_descent, line.max_image_height);
+                    let lh = pc.layout.line_height(line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
                     let indent_extra = if li == 0 { pc.layout.indent_first_line_px } else { 0.0 };
                     let x_start = pc.layout.x_start(
                         cell_x + cell.width_px,
@@ -1560,7 +1560,7 @@ fn build_cell_float_layout(
         if !any_wrap {
             cursor += pc.layout.border_reserve_top()
                 + pc.lines.iter()
-                    .map(|l| pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height))
+                    .map(|l| pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra))
                     .sum::<f64>()
                 + pc.layout.border_reserve_bottom();
             prev_after = pc.layout.space_after.px();
@@ -1575,7 +1575,7 @@ fn build_cell_float_layout(
         let text_right = (dom_right - pc.layout.indent_right_px).max(text_left);
         let items: Vec<Item> = pc.logical().cloned().collect();
         let nominal_lh = pc.lines.first()
-            .map(|l| pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height))
+            .map(|l| pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra))
             .unwrap_or_else(|| pc.layout.line_height(DEFAULT_FONT_PT, 0.0, 0.0));
         // Drop the paragraph below a FULL-WIDTH cell float (no page-fill
         // semantics inside a cell → page_has_content=false so the off-page guard
@@ -1602,7 +1602,7 @@ fn build_cell_float_layout(
                     crate::wml::bidi::bidi_reorder_line(&mut seg.items, pc.layout.base_rtl);
                 }
             }
-            let lh = pc.layout.line_height(wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.max_image_height);
+            let lh = pc.layout.line_height(wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.drawing_extra);
             lines.push(PagedLine {
                 segments: wl.segments,
                 para: pc.para_id.unwrap_or(PARA_SENTINEL),

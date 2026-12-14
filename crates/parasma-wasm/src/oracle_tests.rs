@@ -6467,15 +6467,13 @@ fn cell_nil_borders_suppress_style_grid() {
 }
 
 
-// ─── image-line pagination integration red-green ─────────────────────────────
+// ─── a figure's line and its page ────────────────────────────────────────────
 // A landscape section whose content band is 624px tall. A keepNext Heading1
 // ("Appendix E") is immediately followed by a paragraph carrying a wp:inline
-// drawing (the figure) plus a 72pt text run — so the image line's
-// content_height folds the image ascent AND a fat (~17px) font descent. With
-// the pre-fix line_height, that folded descent inflates the image line by
-// ~20px, tipping heading+figure onto two pages; the fix measures the drawing
-// extent and keeps them together on ONE page. The 72pt descent gives a wide
-// straddle window so the test does not hinge on a knife-edge metric.
+// drawing (the figure) and a 72pt blank. The blank's descent (~20px) would tip
+// heading+figure onto two pages if it hung below the figure, as a word's does.
+// At 72pt the window is wide, so the test does not hinge on a knife-edge
+// metric.
 fn cmp_landscape_figure_docx(cy_emu: i64) -> Vec<u8> {
     const CX_EMU: i64 = 4_572_000; // 5in wide figure
 
@@ -6498,7 +6496,7 @@ fn cmp_landscape_figure_docx(cy_emu: i64) -> Vec<u8> {
     );
 
     // Inline figure: wp:inline (in-flow), extent CX×CY, wired to rId10; followed
-    // by a 72pt run so the line's descent below the image baseline is large.
+    // by a 72pt blank, whose descent is large.
     let figure = format!(
         r#"<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">
   <wp:extent cx="{CX_EMU}" cy="{cy_emu}"/>
@@ -6511,7 +6509,7 @@ fn cmp_landscape_figure_docx(cy_emu: i64) -> Vec<u8> {
     <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{CX_EMU}" cy="{cy_emu}"/></a:xfrm>
     <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>
   </a:graphicData></a:graphic>
-</wp:inline></w:drawing></w:r><w:r><w:rPr><w:sz w:val="144"/></w:rPr><w:t xml:space="preserve">.</w:t></w:r>"#
+</wp:inline></w:drawing></w:r><w:r><w:rPr><w:sz w:val="144"/></w:rPr><w:t xml:space="preserve"> </w:t></w:r>"#
     );
 
     let mut body = String::new();
@@ -6566,18 +6564,16 @@ fn cmp_landscape_figure_docx(cy_emu: i64) -> Vec<u8> {
     ])
 }
 
-/// Integration red-green for image-line auto-multiplier inflation.
+/// A blank beside a drawing hangs nothing below it (`wml::linebreak::fit_drawings`),
+/// end to end.
 /// This mirrors calibration doc C4's Appendix-E boundary with SYNTHESIZED bytes: a
-/// keepNext heading immediately followed by a near-full-band inline figure whose
-/// 72pt companion run folds a ~20px descent into the line's content_height. The
-/// figure (CY 5_380_000 EMU ≈ 564.8px) sits ~9.6px clear of the 624px landscape
-/// band once the descent is NOT added; with the pre-fix `+ descent` inflation
-/// (~20px) it overflows and the figure divorces its heading onto page 2. Because
-/// the descent window is ~20px wide (72pt run), the pass/fail margin is ~10px on
-/// each side — robust to small Arimo metric drift, unlike C4's 4px knife-edge.
-/// The deterministic red-green lives in `paragraph.rs::line_height_tests`; this
-/// proves the two decision sites (keepNext reservation + fastpath overflow) read
-/// the corrected height end-to-end.
+/// keepNext heading immediately followed by a near-full-band inline figure with a
+/// 72pt blank beside it. The figure (CY 5_380_000 EMU ≈ 564.8px) sits ~9.6px clear
+/// of the 624px landscape band; with the blank's descent (~20px) below it, it
+/// overflows and divorces its heading onto page 2. So the pass/fail margin is
+/// ~10px on each side — robust to small Arimo metric drift, unlike C4's own.
+/// It proves the two decision sites (keepNext reservation + fastpath overflow)
+/// read the line's height alike.
 #[test]
 fn cmp_landscape_figure_shares_one_page() {
     let v = layout(cmp_landscape_figure_docx(5_380_000));
@@ -14957,7 +14953,7 @@ fn lines_dump(pc: &super::ParagraphCache) -> String {
     for line in &pc.lines {
         glyphs.begin_line("", "L");
         let _ = writeln!(out, "L w{:?} a{:?} d{:?} f{:?} i{:?} end{}", line.width(), line.max_ascent,
-            line.max_descent, line.max_font_pt, line.max_image_height, line.ends_with as u8);
+            line.max_descent, line.max_font_pt, line.drawing_extra, line.ends_with as u8);
         for item in &line.items {
             let _ = write!(out, "  w{:?} cw{:?} ", item.width, item.content_width);
             item.dump_into(&mut out, &mut styles, &mut glyphs);
@@ -16693,6 +16689,11 @@ fn a_drawing_takes_the_room_it_takes_in_word() {
     type Case = (&'static str, Option<&'static str>, Option<u32>, (i64, i64), i64, [i64; 4], usize, (usize, usize));
     let cases: &[Case] = &[
         ("group", None, Some(15), (72, 72), 0, NONE, 40, (5, 40)),
+        ("group", None, Some(15), (72, 72), 0, [0, 0, 0, 36], 40, (8, 40)),
+        ("shape", None, Some(15), (72, 72), 0, [0, 0, 0, 36], 40, (8, 40)),
+        ("picture", None, Some(15), (72, 72), 0, [0, 0, 0, 36], 40, (8, 40)),
+        ("shape", None, Some(12), (72, 72), 0, [0, 0, 0, 36], 40, (8, 40)),
+        ("shape", None, Some(15), (72, 72), 0, [0, 36, 0, 0], 40, (8, 40)),
         ("shape", None, Some(15), (432, 36), 0, [0, 0, 36, 0], 40, (4, 120)),
         ("group", None, Some(15), LONG, 90, NONE, 40, (20, 40)),
         ("shape", None, Some(15), LONG, 90, NONE, 40, (20, 40)),
@@ -16747,6 +16748,68 @@ fn a_drawing_takes_the_room_it_takes_in_word() {
     assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
 }
 
+/// Paragraph properties: lines `line` 240ths of a line apart, no space round
+/// the paragraph.
+fn auto_spaced(line: u32) -> String {
+    format!(r#"<w:spacing w:before="0" w:after="0" w:line="{line}" w:lineRule="auto"/>"#)
+}
+
+/// Each case is a document measured in Word: 40 single-spaced paragraphs, each
+/// a drawing 108 pt tall between `before` and `after`. Six such rooms fill a
+/// page to the last point, so the pages say whether the line is taller than its
+/// drawing: by the descent of a word beside it, and not where there is none.
+#[test]
+fn a_line_with_a_drawing_is_as_tall_as_in_word() {
+    let cases = [
+        ("shape", "Lorem ", " ipsum", 8),
+        ("shape", "", "", 7),
+        ("picture", "", "", 7),
+        ("picture", "", " ", 7),
+        ("picture", " ", "", 7),
+    ];
+    let run = |text: &str| if text.is_empty() { String::new() } else { r("", text) };
+    let wrong: Vec<String> = cases.iter().filter_map(|&(kind, before, after, want)| {
+        let drawing = room_drawing(kind, None, (96, 144), 0, [0; 4]);
+        let body = p(&auto_spaced(240), &format!("{}{drawing}{}", run(before), run(after))).repeat(40);
+        let got = layout_today(&body).pages.borrow().len();
+        (got != want).then(|| format!("{kind} between {before:?} and {after:?}: {got} pages, {want} in Word"))
+    }).collect();
+    assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+}
+
+/// A drawing lower than the words beside it leaves their line as it is, at
+/// any line spacing. Alone, it makes a line as low as itself.
+#[test]
+fn a_drawing_lower_than_its_text_leaves_the_line_alone() {
+    let height = |line: u32, runs: &str| only_line(&layout_today(&p(&auto_spaced(line), runs))).line_height;
+    let words = |drawing: &str| format!("{}{drawing}{}", r("", "Lorem"), r("", "ipsum"));
+    for kind in DRAWING_KINDS {
+        let low = room_drawing(kind, None, (8, 8), 0, [0; 4]);
+        for line in [200, 240, 276, 480] {
+            assert_px(height(line, &words(&low)), height(line, &words("")), &format!("{kind}, {line}/240"));
+        }
+        assert_px(height(240, &low), 8.0, &format!("{kind} alone"));
+    }
+}
+
+/// A line that wraps round a floating drawing is as tall, for the drawing set
+/// in it, as the same line with nothing to wrap round.
+#[test]
+fn a_line_with_a_drawing_is_as_tall_beside_a_float() {
+    let set = room_drawing("picture", None, (50, 60), 0, [0, 5, 0, 5]);
+    let floating = room_drawing("shape", Some(r#"<wp:wrapSquare wrapText="bothSides"/>"#), (100, 100), 0, [0; 4]);
+    for (before, after) in [("Lorem", "ipsum"), ("", "")] {
+        let line = |float: &str| {
+            let runs = [before, after].map(|text| if text.is_empty() { String::new() } else { r("", text) });
+            body_lines(&layout_today(&p(&auto_spaced(276), &format!("{float}{}{set}{}", runs[0], runs[1])))).remove(0)
+        };
+        let (beside, plain) = (line(&floating), line(""));
+        assert_px(beside.segments[0].x_start - plain.segments[0].x_start, 100.0, "it wraps");
+        assert_px(beside.line_height, plain.line_height, &format!("between {before:?} and {after:?}"));
+        assert_px(beside.ascent, 70.0, "the room stands on the baseline");
+    }
+}
+
 /// The upright box page 0 of `v` draws its one [`room_drawing`] in.
 fn drawn_room_drawing(v: &Viewer) -> (f64, f64, f64, f64) {
     use crate::engine::displaylist::DrawCmd;
@@ -16760,8 +16823,8 @@ fn drawn_room_drawing(v: &Viewer) -> (f64, f64, f64, f64) {
 
 /// An inline drawing stands in the room it asks for (§20.4.2.6): right of its
 /// left effect and above its bottom one, the text after it right of both its
-/// side effects, and its line as tall as it and the effects above and below
-/// it. A picture, a shape and a group, upright and turned, stand alike.
+/// side effects, and its line as far above the baseline as it and the effects
+/// above and below it are tall. A picture, a shape and a group, upright and turned, stand alike.
 #[test]
 fn an_inline_drawing_stands_inside_its_room() {
     for kind in DRAWING_KINDS {
@@ -16777,7 +16840,7 @@ fn an_inline_drawing_stands_inside_its_room() {
             assert_px(x, word_span(&line, "Lorem").1 + 10.0, &format!("{what}: right of the left effect"));
             assert_px(y + dh, line.baseline_y - 40.0, &format!("{what}: above the bottom effect"));
             assert_px(word_span(&line, "ipsum").0, x + w + 30.0, &format!("{what}: the text after the right effect"));
-            assert_px(line.line_height, 20.0 + h + 40.0, &format!("{what}: the line's height"));
+            assert_px(line.ascent, 20.0 + h + 40.0, &format!("{what}: its room stands on the baseline"));
         }
     }
 }

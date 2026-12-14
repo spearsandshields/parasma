@@ -1379,7 +1379,7 @@ fn shift_page_body(page: &mut PageLayout, dy: f64) {
 /// table; a table's own keepNext rows are not read.
 fn keep_next_chain_height(caches: &[BlockCache], from: usize) -> f64 {
     let line_h = |pc: &ParagraphCache, l: &crate::wml::linebreak::LayoutLine| {
-        pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height)
+        pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra)
     };
     let Some(BlockCache::Paragraph(first)) = caches.get(from) else { return 0.0 };
     let mut prev: &ParagraphCache = first;
@@ -3953,7 +3953,7 @@ impl Viewer {
                         // nominal_lh drives only the float-band geometry; each placed
                         // line uses its own height (step 1).
                         let nominal_lh = $cache.lines.first()
-                            .map(|l| $cache.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height))
+                            .map(|l| $cache.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra))
                             .unwrap_or_else(|| $cache.layout.line_height(DEFAULT_FONT_PT, 0.0, 0.0));
                         // Clear past any float that leaves no usable room on this
                         // column line (e.g. a full-width image — whether it fills the
@@ -3997,7 +3997,7 @@ impl Viewer {
                             // the N empty lines it replaces (N·pitch == walk_height, and
                             // an empty line draws nothing) — see WrappedLine::walk_height.
                             let lh = wl.walk_height.unwrap_or_else(|| $cache.layout.line_height(
-                                wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.max_image_height));
+                                wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.drawing_extra));
                             if y_in_page + lh > content_height && !current.is_empty() {
                                 break;
                             }
@@ -4104,7 +4104,7 @@ impl Viewer {
                     let n = $cache.lines.len();
                     for (i, line) in $cache.lines.iter().enumerate().skip($start) {
                         let lh = $cache.layout.line_height(
-                            line.max_font_pt, line.max_ascent + line.max_descent, line.max_image_height);
+                            line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
                         if !std::mem::replace(&mut skip_check, false) {
                         {
                             // margin_top / dleft / dright are loop-invariant within a
@@ -4603,7 +4603,7 @@ impl Viewer {
                         }
 
                         let para_height: f64 = cache.lines.iter()
-                            .map(|l| cache.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height))
+                            .map(|l| cache.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra))
                             .sum::<f64>()
                             + cache.layout.border_reserve_bottom();
 
@@ -5027,7 +5027,7 @@ impl Viewer {
                                 let mut hard = None;
                                 for (pidx, line) in packed.iter().enumerate() {
                                     let lh = cache.layout.line_height(
-                                        line.max_font_pt, line.max_ascent + line.max_descent, line.max_image_height);
+                                        line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
                                     if y_in_page + lh > page_room(content_height, &laid_out_hf, geo, section_page_idx)
                                         && !current.is_empty()
                                     {
@@ -5095,7 +5095,7 @@ impl Viewer {
                         // placed unconditionally at the current y.
                         let mut resume_after_break = resume_after_break;
                         for (line_idx, line) in cache.lines.iter().enumerate().skip(start) {
-                            let line_height = cache.layout.line_height(line.max_font_pt, line.max_ascent + line.max_descent, line.max_image_height);
+                            let line_height = cache.layout.line_height(line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
                             let run_handoff = if std::mem::replace(&mut resume_after_break, false) {
                                 true
                             } else {
@@ -5108,7 +5108,7 @@ impl Viewer {
                                 let n = cache.lines.len();
                                 let lh = |i: usize| {
                                     let l = &cache.lines[i];
-                                    cache.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height)
+                                    cache.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra)
                                 };
                                 let fit_through = |last: usize| y_in_page + (line_idx..=last).map(lh).sum::<f64>() <= room;
                                 if line_idx == 0 && n >= 2 && !current.is_empty() {
@@ -5150,7 +5150,7 @@ impl Viewer {
                                     let band_top = mtop + y_in_page;
                                     let rem_h: f64 = cache.lines[line_idx..].iter()
                                         .map(|l| cache.layout.line_height(
-                                            l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height))
+                                            l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra))
                                         .sum();
                                     if scope.floats().iter().any(|f| f.overlaps_band(band_top, band_top + rem_h)) {
                                         let placed = cache.lines[..line_idx].iter().map(|l| l.unbroken().count()).sum();
@@ -5532,7 +5532,7 @@ impl Viewer {
                                 y_in_page += cache.layout.border_reserve_top();
                                 for (line_idx, line) in cache.lines.iter().enumerate() {
                                     let line_height = cache.layout.line_height(
-                                        line.max_font_pt, line.max_ascent + line.max_descent, line.max_image_height);
+                                        line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
                                     if y_in_page + line_height > target_col_h && !current.is_empty()
                                         && col_idx + 1 < num_cols {
                                             col_idx += 1;

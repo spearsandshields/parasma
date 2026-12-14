@@ -1279,7 +1279,10 @@ impl ParagraphLayout {
         right_edge - left_edge
     }
 
-    pub(crate) fn line_height(&self, max_font_pt: f64, content_height: f64, image_height: f64) -> f64 {
+    /// The height of a line whose largest font is `max_font_pt` and whose
+    /// content is `content_height` tall, `drawing_extra` of that more than a
+    /// line of its text (`LayoutLine::drawing_extra`; 0 without a drawing).
+    pub(crate) fn line_height(&self, max_font_pt: f64, content_height: f64, drawing_extra: f64) -> f64 {
         let font_px = pt_to_px(max_font_pt);
         // Document line grid (§17.6.5): when this paragraph snaps to a line grid,
         // each line occupies at least the grid pitch, so a fixed number of
@@ -1296,13 +1299,8 @@ impl ParagraphLayout {
             _ => lh,
         };
         let Some(spacing_twips) = self.line_spacing_twips else {
-            // No explicit line rule → single spacing. An image line's
-            // content_height folds the image ascent AND the run's font descent;
-            // measure the drawing extent as a FLOOR, do not inflate by the
-            // descent. Text-only (image_height == 0): text_ch == content_height,
-            // so this is byte-identical to (font_px * 1.2).max(content_height).
-            let text_ch = (content_height - image_height).max(0.0);
-            return snap((font_px * 1.2).max(text_ch).max(image_height));
+            // No explicit line rule → single spacing.
+            return snap((font_px * 1.2).max(content_height));
         };
         match self.line_spacing_rule {
             STLineSpacingRule::Exact => twips_to_px(spacing_twips),
@@ -1317,19 +1315,24 @@ impl ParagraphLayout {
                 // Previously we multiplied the em, making every auto-spaced line
                 // ~13% short and accumulating a large vertical shortfall per page.
                 let single = if content_height > 0.0 { content_height } else { font_px };
-                // Auto spacing scales the *text* only. An inline image keeps its
-                // natural height — Word never stretches an image to e.g. 1.15×
-                // via auto line spacing. `content_height` folds the image into
-                // the line ascent (for baseline placement), so strip it back out
-                // before multiplying and re-add it un-scaled. For text-only lines
-                // (image_height == 0) this is identical to `single * multiplier`.
-                let text_single = (single - image_height).max(0.0);
-                // The drawing extent is a FLOOR the scaled text competes with,
-                // NOT an additive base. Word measures an image line at the
-                // drawing extent (§17.3.1.33); it never re-adds the auto-scaled
-                // residual descent on top of the full image. For text-only lines
-                // (image_height == 0) this is byte-identical to `single * multiplier`.
-                snap((text_single * multiplier).max(image_height))
+                // The spacing scales the line's TEXT, not a drawing: what a
+                // drawing needs is a floor under that, and all there is where
+                // it stands alone and lower than text.
+                //
+                // Deviation, declared: in Word the spacing adds its part of one
+                // text line below a drawing as well (0.15 of it at 1.15 lines),
+                // and a page's last line may hang that part over the bottom
+                // margin. Both are measured there at 1.15, 1.5 and 2 lines, and
+                // neither is done here: the first without the second would move
+                // a figure that fills its page to the next one.
+                let text = (single - drawing_extra) * multiplier;
+                snap(if drawing_extra > 0.0 {
+                    text.max(single)
+                } else if drawing_extra < 0.0 {
+                    single
+                } else {
+                    text
+                })
             }
         }
     }
@@ -1442,61 +1445,40 @@ mod line_height_tests {
         }
     }
 
+    /// 1.15 spacing (line=276) scales the text of a line, never its drawing: a
+    /// line 618.8 px tall for its drawing, with text 18 px tall, stays so (and
+    /// not 711.7, a Word-calibrated over-count), and text 600 px tall beside it
+    /// is scaled. Nor is a drawing scaled that is alone and lower than text.
     #[test]
-    fn auto_spacing_does_not_scale_inline_image() {
-        // 1.15× auto spacing (line=276) on a line whose height is an inline image.
-        // The image (618.8px) folds into content_height via the ascent; it must
-        // NOT be stretched to 618.8 × 1.15 = 711.7 (the C2 Figure-1 over-count).
+    fn auto_spacing_scales_the_text_beside_a_drawing() {
         let p = para(Some(276), STLineSpacingRule::Auto);
-        let img = 618.8;
-        let lh = p.line_height(18.0, img, img); // content_height == image_height for a pure image line
-        assert!((lh - img).abs() < 0.5, "image line should stay at natural height, got {lh}");
+        for (line, text, want) in [(618.8, 18.0, 618.8), (618.8, 600.0, 690.0), (8.0, 18.0, 8.0)] {
+            let lh = p.line_height(11.0, line, line - text);
+            assert!((lh - want).abs() < 1e-6, "{line} tall, text {text}: got {lh}, want {want}");
+        }
     }
 
     #[test]
-    fn auto_spacing_still_scales_text_only_lines() {
-        // Regression guard: with no image, behaviour is unchanged (single × multiplier).
-        let p = para(Some(276), STLineSpacingRule::Auto);
-        let content = 20.0;
-        let lh = p.line_height(12.0, content, 0.0);
-        assert!((lh - content * 276.0 / 240.0).abs() < 1e-6, "text line height changed: {lh}");
+    fn auto_spacing_scales_text_only_lines() {
+        // Wider and narrower than one line (1.15 and 0.8).
+        for line in [276, 192] {
+            let p = para(Some(line), STLineSpacingRule::Auto);
+            let lh = p.line_height(12.0, 20.0, 0.0);
+            assert!((lh - 20.0 * line as f64 / 240.0).abs() < 1e-6, "{line}/240: {lh}");
+        }
     }
 
+    /// With no line rule, a line is as tall as what it holds, a drawing or not.
     #[test]
-    fn auto_spacing_image_line_does_not_add_text_descent() {
-        // Figure-line shape: an inline image line carries a real text run,
-        // so content_height folds the image ascent AND the run's font descent.
-        // Word measures the DRAWING EXTENT (563.45); Parasma must not add the
-        // auto-multiplied descent (→568.66) which tips a full page.
-        // Unlike `auto_spacing_does_not_scale_inline_image` above (which passes
-        // content_height == image_height, masking the `+ image_height` term with
-        // a zero text residual), this drives the REAL C4 condition where the
-        // text descent below the image baseline is non-zero.
-        let p = para(Some(276), STLineSpacingRule::Auto); // 1.15x
-        let img = 563.45;
-        let descent = 4.53; // text descent below the image baseline
-        let lh = p.line_height(11.0, img + descent, img);
-        assert!((lh - img).abs() < 0.5, "image line inflated to {lh}, want {img}");
-        // pre-fix: (4.53*1.15 + 563.45)=568.66 → |568.66-563.45|=5.21 > 0.5 → FAILS
-        // post-fix: (4.53*1.15).max(563.45)=563.45 → PASSES
-    }
-
-    #[test]
-    fn no_explicit_spacing_image_line_measures_extent() {
-        // None-arm sibling (docDefault w/ no w:spacing line rule): content_height
-        // folds the image ascent AND the run's font descent; the line must
-        // measure the drawing extent, not inflate by the folded descent.
-        let p = para(None, STLineSpacingRule::Auto); // twips None → None arm
-        let img = 563.45;
-        let lh = p.line_height(11.0, img + 4.53, img);
-        assert!((lh - img).abs() < 0.5, "None-arm image line inflated to {lh}");
-        // pre-fix: (font*1.2).max(567.98)=567.98 → FAILS; post-fix: max(…,563.45)=563.45 → PASSES
+    fn no_explicit_spacing_takes_the_content_as_it_is() {
+        let p = para(None, STLineSpacingRule::Auto);
+        let lh = p.line_height(11.0, 568.0, 550.0);
+        assert!((lh - 568.0).abs() < 1e-6, "got {lh}");
     }
 
     #[test]
     fn no_explicit_spacing_text_only_unchanged() {
-        // None-arm byte-identity guard: image_height==0 must remain
-        // (font_px*1.2).max(content_height), unchanged pre AND post fix.
+        // Text alone: never less than 1.2 times its font.
         let p = para(None, STLineSpacingRule::Auto);
         let lh = p.line_height(12.0, 20.0, 0.0);
         let expected = (pt_to_px(12.0) * 1.2).max(20.0);

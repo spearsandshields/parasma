@@ -1526,14 +1526,17 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
         lines.push(current);
     }
     // UAX#9 L2: reorder each finalized line's items into visual order (after
-    // line-breaking, per the algorithm). No-op for non-RTL lines.
+    // line-breaking, per the algorithm). No-op for non-RTL lines. And its
+    // drawings find their room in it.
     for line in &mut lines {
         bidi_reorder_line(&mut line.items, base_rtl);
+        line.drawing_extra = fit_drawings(line.items.iter(), &mut line.max_ascent, &mut line.max_descent, font_cache);
     }
     lines
 }
 
-/// Fold one item's vertical extent into a line box's running metrics.
+/// Fold one item's vertical extent into a line box's running metrics. An
+/// inline drawing has none: the finished line takes it in ([`fit_drawings`]).
 ///
 /// THE single spelling of the chain, for both WML packers: `LayoutLine::push`
 /// (float-free) and `pack_lines_around_floats` (float-aware). It was written
@@ -1546,36 +1549,69 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
 /// the compiler keeps the two readers in step.
 ///
 /// Arm order is significant: a math atom and an inline drawing carry empty
-/// `text`, so each must be tested before the font fallback.
+/// `text`, so each must be tested before the font.
 pub(crate) fn accumulate_item_metrics(
     item: &Item,
-    asc: &mut f64, desc: &mut f64, fpt: &mut f64, imgh: &mut f64,
+    asc: &mut f64, desc: &mut f64, fpt: &mut f64,
     font_cache: &FontCache,
 ) {
     *fpt = fpt.max(item.style.font_pt);
-    if let Some(m) = &item.math {
-        // A math atom reserves its OWN stacked height so a fraction/script
-        // grows the line box (ascent above + descent below the text baseline).
-        *asc = asc.max(m.ascent);
-        *desc = desc.max(m.descent);
-    } else if let Some((size, room, _)) = item.inline_drawing() {
-        // Its room, all of it above the baseline (`Item::drawn_at`).
-        let height = room.around((0.0, 0.0, size.0, size.1)).3;
-        *asc = asc.max(height);
-        *imgh = imgh.max(height);
-    } else if let Some(font) = font_cache.resolve(
-        item.style.line_metrics_family.as_deref().unwrap_or(&item.style.family),
-        if item.style.bold { 700 } else { 400 },
-        item.style.italic,
-    ) {
-        let m = font_metrics(font, item.style.font_pt);
-        *asc = asc.max(m.ascent);
-        *desc = desc.max(m.descent + crate::effective_line_gap(&m));
-    } else {
-        let approx = pt_to_px(item.style.font_pt);
-        *asc = asc.max(approx * 0.8);
-        *desc = desc.max(approx * 0.2);
+    if item.inline_drawing().is_some() {
+        return;
     }
+    // A math atom reserves its OWN stacked height so a fraction/script
+    // grows the line box (ascent above + descent below the text baseline).
+    let (a, d) = item.math.as_ref().map_or_else(|| text_line(&item.style, font_cache), |m| (m.ascent, m.descent));
+    *asc = asc.max(a);
+    *desc = desc.max(d);
+}
+
+/// The ascent and the descent of a line of text in `style`.
+fn text_line(style: &RunStyle, font_cache: &FontCache) -> (f64, f64) {
+    let family = style.line_metrics_family.as_deref().unwrap_or(&style.family);
+    let Some(font) = font_cache.resolve(family, if style.bold { 700 } else { 400 }, style.italic) else {
+        let approx = pt_to_px(style.font_pt);
+        return (approx * 0.8, approx * 0.2);
+    };
+    let m = font_metrics(font, style.font_pt);
+    (m.ascent, m.descent + crate::effective_line_gap(&m))
+}
+
+/// Make the line of `items` as tall as the drawings set in it need, from the
+/// `ascent` and `descent` of its text, and return its `drawing_extra`: how
+/// much taller than its text that makes it.
+///
+/// MEASURED IN WORD: the tallest drawing's room stands on the baseline, and
+/// the descent of the words beside it hangs below. Blanks hang nothing there,
+/// so a drawing with no word beside it makes the line as tall as its room.
+/// The extra is the part `ParagraphLayout::line_height` does not scale.
+///
+/// Declared, not measured:
+/// - In a line with no text at all, the text it is compared with is that of
+///   the drawing's own run. Word's is the paragraph mark's.
+/// - A drawing with no word beside it makes the line as low as its room, too,
+///   where that is lower than a line of text. One with no height makes none.
+pub(crate) fn fit_drawings<'a>(
+    items: impl Iterator<Item = &'a Item> + Clone, ascent: &mut f64, descent: &mut f64, font_cache: &FontCache,
+) -> f64 {
+    let room = |i: &Item| i.inline_drawing().map(|((w, h), room, _)| room.around((0.0, 0.0, w, h)).3);
+    let Some((drawing, room)) = items.clone().filter_map(|i| room(i).map(|h| (i, h))).max_by(|a, b| a.1.total_cmp(&b.1)).filter(|(_, h)| *h > 0.0) else {
+        return 0.0;
+    };
+    if *ascent + *descent == 0.0 {
+        (*ascent, *descent) = text_line(&drawing.style, font_cache);
+    }
+    let text = *ascent + *descent;
+    let mut words = items.filter(|i| i.inline_drawing().is_none() && !i.is_only_whitespace()).peekable();
+    if words.peek().is_none() {
+        (*ascent, *descent) = (room, 0.0);
+    } else if room > *ascent {
+        let mut hanging = 0.0;
+        words.for_each(|i| accumulate_item_metrics(i, &mut 0.0, &mut hanging, &mut 0.0, font_cache));
+        *descent = text.max(room + hanging) - room;
+        *ascent = room;
+    }
+    *ascent + *descent - text
 }
 
 /// One horizontal run of items within a line, starting at `x_start`. A line
@@ -2578,10 +2614,9 @@ pub(crate) struct LayoutLine {
     pub(crate) max_ascent: f64,
     pub(crate) max_descent: f64,
     pub(crate) max_font_pt: f64,
-    /// Height of the tallest inline image on this line (0 if text-only).
-    /// Kept separate from text metrics so Auto line spacing can scale text
-    /// without shrinking images.
-    pub(crate) max_image_height: f64,
+    /// How much taller than its text the drawings set in it make the line
+    /// ([`fit_drawings`]): the part that Auto line spacing does not scale.
+    pub(crate) drawing_extra: f64,
     /// The break that ends the line: `PageBreak` closes the page after it,
     /// `ColumnBreak` the column; `Allowed` when the line simply filled.
     pub(crate) ends_with: BreakAfter,
@@ -2599,7 +2634,7 @@ impl LayoutLine {
             max_ascent: 0.0,
             max_descent: 0.0,
             max_font_pt: DEFAULT_FONT_PT,
-            max_image_height: 0.0,
+            drawing_extra: 0.0,
             ends_with: BreakAfter::Allowed,
             dropped_space: None,
         }
@@ -2615,10 +2650,7 @@ impl LayoutLine {
     }
     fn push(&mut self, item: Item, font_cache: &FontCache) {
         self.width += item.width;
-        accumulate_item_metrics(
-            &item, &mut self.max_ascent, &mut self.max_descent,
-            &mut self.max_font_pt, &mut self.max_image_height, font_cache,
-        );
+        accumulate_item_metrics(&item, &mut self.max_ascent, &mut self.max_descent, &mut self.max_font_pt, font_cache);
         self.items.push(item);
     }
     pub(crate) fn width(&self) -> f64 {

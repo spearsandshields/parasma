@@ -141,7 +141,7 @@ pub(crate) fn layout_story(
                     total_height += cache.layout.line_height(
                         line.max_font_pt,
                         line.max_ascent + line.max_descent,
-                        line.max_image_height,
+                        line.drawing_extra,
                     );
                 }
                 // Paragraph borders (e.g. the footer's top rule) reserve their
@@ -247,7 +247,7 @@ pub(crate) fn position_story(
                     let lh = pc.layout.line_height(
                         line.max_font_pt,
                         line.max_ascent + line.max_descent,
-                        line.max_image_height,
+                        line.drawing_extra,
                     );
                     lines.push(
                         PagedLine {

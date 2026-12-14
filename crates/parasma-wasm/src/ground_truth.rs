@@ -236,7 +236,7 @@ const MANIFEST: &[Entry] = &[
         notes: &[
             "2026-06-01: the Figure-1 inline image is declared 618.8px and must NOT be scaled to \
              711.7px by 1.15x auto line spacing — those 93px are what made this render 12pp \
-             against Word's 11. Pinned by auto_spacing_does_not_scale_inline_image.",
+             against Word's 11. Pinned by auto_spacing_scales_the_text_beside_a_drawing.",
             "2026-06-01: the document sets useFELayout, so Word does not apply its linePitch=360 \
              docGrid to Latin text.",
             "10 markers for an 11-page document is consistent with a COMPLETE Word break map, \
@@ -298,11 +298,10 @@ const MANIFEST: &[Entry] = &[
             "2026-07-15: the Appendix-D Heading1+keepNext heading rides with its table at the top \
              of Word's page 22. With Arimo Parasma now puts it on p22 y=132; with the Carlito \
              substitute it stays on p21 y=929 — the documented ~6.9% width drift.",
-            "2026-07-15: the Appendix-E landscape figure has drawing extent 563.45px and text \
-             descent 4.53px. Word measures that line at the extent, not extent+descent \
-             (568.66) — the 5.21px tipped a page. Pinned by \
-             auto_spacing_image_line_does_not_add_text_descent. (The \"Word measures the \
-             extent\" reading is INFERRED from the page-count outcome, not observed directly.)",
+            "2026-07-15: the Appendix-E landscape figure is 563.45px tall with one blank beside it. \
+             The blank's descent (4.53px) tipped a page when it counted. Measured in Word on \
+             2026-12-14: a word's descent hangs below a drawing, a blank's does not. Pinned by \
+             cmp_landscape_figure_shares_one_page.",
             "2026-07-14, against Word's PDF, qualitative: borderless tables must not draw grid \
              lines; indented right-tab stops must not drop TOC leaders/page numbers; late \
              sections must inherit hdr/ftr bands.",
