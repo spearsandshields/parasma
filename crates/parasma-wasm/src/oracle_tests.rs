@@ -18824,3 +18824,112 @@ fn restart_nested_table_split_row() {
     assert_eq!(skipped, 0);
     assert!(log_has(&log, |r| matches!(r, super::ResumeAt::RowSplit { .. })));
 }
+
+/// `inner` in a one-cell table at the left margin, its cell without margins
+/// and as wide as the text: a table in it has the room it has in the body.
+fn in_a_bare_cell(inner: &str) -> String {
+    format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr><w:tc><w:tcPr/>{inner}<w:p/></w:tc></w:tr></w:tbl><w:p/>"#,
+        grid_of(1, 9360),
+    )
+}
+
+/// Every line with text in page 1's table rows: its text, where it starts and
+/// its baseline.
+fn cell_text_places(v: &Viewer) -> Vec<(String, f64, f64)> {
+    table_rows_of(v).iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines)
+        .map(|l| (line_text(l), l.segments[0].x_start, l.baseline_y))
+        .filter(|(t, ..)| !t.is_empty())
+        .collect()
+}
+
+/// A fixed table of two rows and three columns, `tbl_pr` in its tblPr, with
+/// `rows` as its rows' cells.
+fn three_by_two(tbl_pr: &str, rows: [[(&str, &str); 3]; 2]) -> String {
+    let rows: String = rows.iter().map(|cells| {
+        let cells: String = cells.iter().map(|(tc_pr, inner)| format!("<w:tc><w:tcPr>{tc_pr}</w:tcPr>{inner}</w:tc>")).collect();
+        format!(r#"<w:tr><w:trPr><w:trHeight w:val="900"/></w:trPr>{cells}</w:tr>"#)
+    }).collect();
+    format!(
+        r#"<w:tbl><w:tblPr>{tbl_pr}<w:tblW w:w="6000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{}</w:tblGrid>{rows}</w:tbl>"#,
+        grid_of(3, 2000),
+    )
+}
+
+/// The tables the nested-table tests stand in the body and in a cell, each
+/// with what it has that a bare grid of one-line cells does not.
+fn placement_tables() -> Vec<(&'static str, String)> {
+    let one = |t: &str| p("", &r("", t));
+    let (a, b, c, d, e, f) = (one("a"), one("b"), one("c"), one("d"), one("e"), one("f"));
+    let plain = |tbl_pr: &str| three_by_two(tbl_pr, [[("", &a), ("", &b), ("", &c)], [("", &d), ("", &e), ("", &f)]]);
+    let spaced = [
+        p(r#"<w:spacing w:before="200" w:after="120"/>"#, &r("", "one")),
+        p(r#"<w:spacing w:before="300"/>"#, &r("", "two")),
+        p("", &r("", "three")),
+    ].concat();
+    let aligned = |v: &str| format!(r#"<w:vAlign w:val="{v}"/>"#);
+    vec![
+        ("one-line cells", plain("")),
+        ("paragraph spacing", three_by_two("", [[("", &spaced), ("", &b), ("", &c)], [("", &d), ("", &spaced), ("", &f)]])),
+        ("vAlign", three_by_two("", [[(&aligned("center"), &a), (&aligned("bottom"), &b), ("", &c)], [(&aligned("bottom"), &d), ("", &spaced), (&aligned("center"), &f)]])),
+        ("cell margins", three_by_two("", [[(r#"<w:tcMar><w:top w:w="300" w:type="dxa"/><w:left w:w="400" w:type="dxa"/></w:tcMar>"#, &a), ("", &b), ("", &c)], [("", &d), ("", &e), ("", &f)]])),
+        ("jc center", plain(r#"<w:jc w:val="center"/>"#)),
+        ("jc right", plain(r#"<w:jc w:val="right"/>"#)),
+        ("tblInd", plain(r#"<w:tblInd w:w="700" w:type="dxa"/>"#)),
+        ("bidiVisual", plain("<w:bidiVisual/>")),
+    ]
+}
+
+/// A table in a cell places its text as the same table in the body does, at
+/// any depth: by its paragraphs' spacing, its cells' vertical alignment and
+/// margins, and its own alignment, indent and direction.
+#[test]
+fn a_nested_table_places_its_text_as_in_the_body() {
+    let mut wrong = Vec::new();
+    for (what, table) in placement_tables() {
+        let body = cell_text_places(&layout(numbering_docx("", "", &(table.clone() + "<w:p/>"))));
+        assert!(body.len() >= 6, "{what}: {body:?}");
+        let once = in_a_bare_cell(&table);
+        for (depth, nested) in [(1, once.clone()), (2, in_a_bare_cell(&once)), (3, in_a_bare_cell(&in_a_bare_cell(&once)))] {
+            let got = cell_text_places(&layout(numbering_docx("", "", &nested)));
+            let same = got.len() == body.len() && got.iter().zip(&body).all(|(g, w)| g.0 == w.0 && (g.1 - w.1).abs() < 0.01 && (g.2 - w.2).abs() < 0.01);
+            if !same {
+                wrong.push(format!("{what}, {depth} deep: {got:?}, in the body {body:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Text in a table nested two deep is read like any other on its page: search, links,
+/// clicks and selection find it where it stands, its page number is the
+/// page's, and a running head takes a heading there.
+#[test]
+fn text_nested_two_deep_is_read_like_any_other() {
+    use crate::wml::select::{hit_test_impl, selection_rects_impl, TextPos};
+    let field = |code: &str, stored: &str| format!(r#"<w:fldSimple w:instr=" {code} ">{}</w:fldSimple>"#, r("", stored));
+    let inner = [
+        heading("Deephead", false),
+        p("", &r("", "Needle")),
+        p("", &field("HYPERLINK &quot;https://nested.example/&quot;", "Nestlink")),
+        p("", &field("PAGE", "9")),
+    ].concat();
+    let header = p("", &styleref(r#""heading 1""#, "Cached"));
+    let docx = hf_docx(&rh_styles(), &header, "<w:p/>", &in_a_cell(&in_a_cell(&in_a_cell(&inner))));
+    let v = layout(unzip_replace(docx, "word/document.xml", "</w:sectPr>", r#"<w:pgNumType w:start="5"/></w:sectPr>"#));
+    let texts: Vec<String> = cell_text_places(&v).into_iter().map(|(t, ..)| t.trim_end().to_owned()).collect();
+    assert_eq!(texts, ["Deephead", "Needle", "Nestlink", "5"]);
+    assert_eq!(band_texts(&v, true)[0], ["Deephead"]);
+
+    let pages = v.pages.borrow();
+    let found = v.collect_search_rects(0, &pages[0], "needle", crate::SearchOpts::default());
+    assert_eq!(found.len(), 1);
+    let at = &found[0].rects[0];
+    let pos = hit_test_impl(&pages[0], at.x + 1.0, at.y + at.h / 2.0).expect("text under the match");
+    assert_eq!(v.para_meta.borrow()[pos.para as usize].logical_text, "Needle");
+    let selected = selection_rects_impl(&pages[0], TextPos::new(pos.para, 0), TextPos::new(pos.para, 6));
+    assert_eq!(selected.len(), 1);
+    assert!((selected[0].x - at.x).abs() < 0.01 && (selected[0].w - at.w).abs() < 0.01, "{:?}", (selected[0].x, selected[0].w, at.x, at.w));
+    let links = pages[0].link_rects();
+    assert_eq!(links.iter().map(|l| l.target.as_str()).collect::<Vec<_>>(), ["url:https://nested.example/"]);
+}

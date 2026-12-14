@@ -217,13 +217,7 @@ impl TableCache {
     ) -> PagedTableRow {
         let cells = row.cells.iter().map(|cell| {
             let cell_x = table_x + cell.x_px;
-            let spare = || (row.height_px - cell.mar_top - cell.mar_bottom - cell.content_height(0.0)).max(0.0);
-            let v_offset = match cell.v_align {
-                CellVAlign::Center => spare() / 2.0,
-                CellVAlign::Bottom => spare(),
-                CellVAlign::Top => 0.0,
-            };
-            let content_top = row_y_top + cell.mar_top + v_offset;
+            let content_top = row_y_top + cell.mar_top + cell.v_offset(row.height_px);
             let float_layout = cell.float_layout.as_ref();
             if let (Some(sink), Some(fl)) = (floats.as_deref_mut(), float_layout) {
                 for d in &fl.draws {
@@ -311,6 +305,17 @@ impl TableCellCache {
             border_left: self.border_left.clone(),
             border_right: self.border_right.clone(),
             diagonals: self.diagonals.clone(),
+        }
+    }
+
+    /// How far down its vertical alignment (§17.4.83) moves the cell's
+    /// content in a row `row_height` tall.
+    fn v_offset(&self, row_height: f64) -> f64 {
+        let spare = || (row_height - self.mar_top - self.mar_bottom - self.content_height(0.0)).max(0.0);
+        match self.v_align {
+            CellVAlign::Center => spare() / 2.0,
+            CellVAlign::Bottom => spare(),
+            CellVAlign::Top => 0.0,
         }
     }
 
@@ -423,7 +428,14 @@ impl CutCell {
 /// cell whose float WRAPS leaves this walk, for the pack that float needs.
 pub(crate) fn flatten_cell_lines(cell: &TableCellCache, cell_x: f64) -> Vec<CellLineProto> {
     let mut protos = Vec::new();
-    let mut cur: f64 = 0.0; // running offset from cell content top
+    push_cell_lines(cell, cell_x, 0.0, &mut protos);
+    protos
+}
+
+/// [`flatten_cell_lines`] for a cell whose content starts at `top`: the cell
+/// itself at 0, or a cell nested in it at its place there.
+fn push_cell_lines(cell: &TableCellCache, cell_x: f64, top: f64, protos: &mut Vec<CellLineProto>) {
+    let mut cur = top;
     let mut prev_after: f64 = 0.0;
     let mut prev_para: Option<&ParagraphLayout> = None;
     for block in &cell.blocks {
@@ -472,81 +484,42 @@ pub(crate) fn flatten_cell_lines(cell: &TableCellCache, cell_x: f64) -> Vec<Cell
             CellBlock::Table(nested) => {
                 cur += prev_after;
                 prev_para = None;
-                cur = push_nested_table_lines(nested, cell_x + cell.mar_left, cur, &mut protos);
+                let room = cell_text_width(cell.width_px, cell.mar_left, cell.mar_right);
+                cur = push_nested_table_lines(nested, cell_x + cell.mar_left, room, cur, protos);
                 prev_after = 0.0;
             }
         }
     }
-    protos
 }
 
-/// Place a nested table's lines with its left edge at `nested_x` and its top at
-/// `top`, both in the hosting cell's coordinate space, and return the cursor
-/// just below it.
+/// Place the lines of a table nested in a cell, whose text starts at `left`,
+/// is `room` wide and has reached `top`, and return the cursor just below it.
 ///
 /// The one place that knows where a nested table's content sits inside a cell:
 /// the float-blind cell walk ([`flatten_cell_lines`]) and the in-cell float
 /// wrap ([`build_cell_float_layout`]) both come here, so a cell keeps the same
-/// nested table whether or not it also hosts a float.
+/// nested table whether or not it also hosts a float. Its rows and cells stand
+/// as [`TableCache::whole_row`] stands those of a band's table, so a table
+/// reads the same in a cell, at any depth, as outside one.
 ///
 /// Declared: only the nested table's TEXT is placed. Its own borders and
 /// shading are not drawn, and a float anchored one level deeper — in a cell of
 /// the nested table — is neither drawn nor wrapped (its height is already in
-/// `nrow.height_px`, so the row is the right size but the float is missing).
+/// the row's, so the row is the right size but the float is missing).
 fn push_nested_table_lines(
     nested: &TableCache,
-    nested_x: f64,
+    left: f64,
+    room: f64,
     top: f64,
     protos: &mut Vec<CellLineProto>,
 ) -> f64 {
     let mut cur = top;
-    for nrow in &nested.rows {
-        let nrow_top = cur;
-        for ncell in &nrow.cells {
-            if ncell.v_merged_away { continue; }
-            let ncell_x = nested_x + ncell.x_px;
-            let mut ny = nrow_top + ncell.mar_top;
-            for nb in &ncell.blocks {
-                if let CellBlock::Paragraph(npc) = nb {
-                    ny += npc.layout.border_reserve_top();
-                    let nn = npc.lines.len();
-                    let (nleft, nright) = (ncell_x + ncell.mar_left, ncell_x + ncell.width_px - ncell.mar_right);
-                    for (nli, nline) in npc.lines.iter().enumerate() {
-                        let nlh = npc.layout.line_height(nline.max_font_pt, nline.max_ascent + nline.max_descent, nline.max_image_height);
-                        let nindent = if nli == 0 { npc.layout.indent_first_line_px } else { 0.0 };
-                        let nx = npc.layout.x_start(
-                            ncell_x + ncell.width_px,
-                            ncell_x + ncell.mar_left,
-                            ncell.mar_left,
-                            nline.width(), nindent,
-                        );
-                        protos.push(CellLineProto {
-                            rel_top: ny,
-                            height: nlh,
-                            line: PagedLine {
-                                segments: PagedLine::single(nline.items.clone(), nx),
-                                para: npc.para_id.unwrap_or(PARA_SENTINEL),
-                                baseline_y: ny + nline.max_ascent,
-                                para_shading: None,
-                                line_height: nlh,
-                                content_left: ncell_x + ncell.mar_left,
-                                content_right: ncell_x + ncell.width_px - ncell.mar_right,
-                                border_top: None, border_bottom: None,
-                                border_left: None, border_right: None,
-                                bar_tabs: npc.tab_stops.bar_xs(
-                                    ncell_x + ncell.mar_left + npc.layout.indent_left_px,
-                                    ncell_x + ncell.width_px - ncell.mar_right - npc.layout.indent_right_px,
-                                    npc.layout.base_rtl),
-                                is_first_line: false, is_last_line: false,
-                            }.decorated(&npc.layout, nli, nn, nleft, nright),
-                        });
-                        ny += nlh;
-                    }
-                    ny += npc.layout.border_reserve_bottom();
-                }
-            }
+    for row in &nested.rows {
+        let row_x = left + nested.row_offset(row, room);
+        for cell in &row.cells {
+            push_cell_lines(cell, row_x + cell.x_px, cur + cell.mar_top + cell.v_offset(row.height_px), protos);
         }
-        cur += nrow.height_px;
+        cur += row.height_px;
     }
     cur
 }
@@ -755,7 +728,7 @@ fn build_cell_float_layout(
                 prev_after = 0.0;
                 prev_para = None;
                 let mut protos = Vec::new();
-                cursor = push_nested_table_lines(nested, dom_left, cursor, &mut protos);
+                cursor = push_nested_table_lines(nested, dom_left, dom_right - dom_left, cursor, &mut protos);
                 lines.extend(protos.into_iter().map(|p| p.line));
                 continue;
             }

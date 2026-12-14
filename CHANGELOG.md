@@ -115,6 +115,12 @@ are held stable regardless.
 - Documents: where a page break cuts a row of a table inside another table's
   cell, the text before the break is drawn in all its columns. Only the first
   column's was; the others lost theirs.
+- Documents: a table inside another table's cell places its text as any other
+  table does: centred, right-aligned or indented as the table is, and at the
+  height its cells' vertical alignment and the space around its paragraphs
+  give it. The text sat at the left and at the top of its cell, with no space
+  between paragraphs. A table nested deeper than that shows its text, which
+  was left out.
 
 ## [0.1.3] — 2026-12-07
 
