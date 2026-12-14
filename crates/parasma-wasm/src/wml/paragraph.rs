@@ -520,10 +520,9 @@ pub(crate) fn layout_paragraph(
                 style.line_metrics_family = Some(std::mem::replace(&mut style.family, family.to_owned()));
             }
         } else if let Some(fam) = ov.family.as_deref() {
-            // Resolve through the substitution chain; on total miss (OpenSymbol
-            // and other fonts never shipped — markers never enter
-            // fontCodepointsUsed, so marker-only faces are never fetched), KEEP
-            // the run-derived family and its advance. (No hardcoded font-name
+            // Resolve through the substitution chain; on total miss (a font
+            // with no substitute to fetch, such as OpenSymbol) KEEP the
+            // run-derived family and its advance. (No hardcoded font-name
             // set: keep-base-on-miss subsumes it.)
             if let Some(resolved) = try_resolve_font(fam, font_cache) {
                 style.family = resolved;

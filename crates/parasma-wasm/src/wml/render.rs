@@ -250,7 +250,7 @@ pub(crate) fn paint_picture(
 /// VML), so the spec gives nested boxes no meaning at all. One level is
 /// tolerated and drawn; a box nested deeper draws its frame but not its
 /// content. Word has not been measured on nested boxes.
-const TEXT_BOX_DEPTH_LIMIT: usize = 2;
+pub(crate) const TEXT_BOX_DEPTH_LIMIT: usize = 2;
 
 thread_local! {
     /// How many text boxes the layout is inside of right now

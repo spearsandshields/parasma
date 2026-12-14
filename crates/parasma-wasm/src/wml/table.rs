@@ -2169,6 +2169,18 @@ impl<'a> TableStyle<'a> {
     }
 }
 
+/// Every run formatting the style of `table` can give its cells (§17.7.6):
+/// that of the style, of the styles it is based on and of each of their
+/// regions. For the font plan, which asks before the cells' regions are known.
+pub(crate) fn table_style_rprs<'a>(
+    table: &ooxml_wml::types::Table,
+    ctx: &'a StyleContext,
+) -> impl Iterator<Item = &'a ooxml_wml::types::RunProperties> {
+    TableStyle::of(table.properties(), ctx).chain.into_iter().flat_map(|style| {
+        style.r_pr.as_deref().into_iter().chain(style.tbl_style_pr.iter().filter_map(|region| region.r_pr.as_deref()))
+    })
+}
+
 /// §17.4.55 tblLook: which of its style's conditional regions a table uses.
 #[derive(Clone, Copy)]
 struct TableLook {

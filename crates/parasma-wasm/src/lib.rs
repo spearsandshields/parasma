@@ -2819,23 +2819,27 @@ impl Viewer {
             return Vec::new();
         };
 
-        let fc = &self.font_cache;
-        let collect_from_blocks = |blocks: &[BlockContent], families: &mut HashSet<String>, w: &WmlRenderer| {
-            for para in all_paragraphs(blocks) {
-                w.collect_para_fonts(para, families, fc);
+        // Every font the document's text draws in. Declared: not the font of
+        // an empty paragraph's mark, which only sets that line's height
+        // (§17.3.1.29), nor the East Asian and complex-script fonts only a
+        // table style names.
+        let mut has_math = false;
+        w.walk_drawn(&mut |block| match block {
+            FlatBlock::Para(para) => {
+                w.collect_para_fonts(para, &mut families, &self.font_cache);
+                if let Some(family) = wml::numbering::marker_family(para, &w.numbering_levels, &w.style_ctx) {
+                    add_families(&mut families, family);
+                }
+                has_math = has_math || wml::math::paragraph_has_math(para);
             }
-        };
-
-        for section in &w.sections {
-            collect_from_blocks(&section.blocks, &mut families, w);
-            for blocks in [
-                &section.hdr_ftr.default_header, &section.hdr_ftr.first_header,
-                &section.hdr_ftr.even_header, &section.hdr_ftr.default_footer,
-                &section.hdr_ftr.first_footer, &section.hdr_ftr.even_footer,
-            ].into_iter().flatten() {
-                collect_from_blocks(blocks, &mut families, w);
+            FlatBlock::Table(table) => {
+                for rpr in wml::table::table_style_rprs(table, &w.style_ctx) {
+                    if let Some(family) = ascii_family(rpr, &w.theme_fonts) {
+                        add_families(&mut families, &family);
+                    }
+                }
             }
-        }
+        });
 
         // Always include the fonts the layout falls back to when a run declares
         // no explicit font (collect_para_fonts only emits *explicit* families).
@@ -2858,35 +2862,11 @@ impl Viewer {
         // Math (with its real MATH table) and registers a FontFace before layout
         // — but ONLY when the document actually contains an oMath/oMathPara, so a
         // math-free doc never pays the ~548 KB fetch.
-        if self.wml_has_math() {
+        if has_math {
             families.insert(crate::engine::fonts::MATH_FAMILY.to_string());
         }
-        // List markers set in a symbol font draw in a substitute face.
-        families.extend(crate::wml::numbering::marker_face_families(&w.numbering_levels).map(str::to_owned));
 
         families.into_iter().collect()
-    }
-
-    /// True when the loaded WML document contains any OMML zone — the gate for
-    /// seeding [`crate::engine::fonts::MATH_FAMILY`] into the font plan.
-    fn wml_has_math(&self) -> bool {
-        let Some(w) = self.wml() else {
-            return false;
-        };
-        let block_has_math = |blocks: &[BlockContent]| -> bool {
-            all_paragraphs(blocks).into_iter().any(crate::wml::math::paragraph_has_math)
-        };
-        w.sections.iter().any(|section| {
-            block_has_math(&section.blocks)
-                || [
-                    &section.hdr_ftr.default_header, &section.hdr_ftr.first_header,
-                    &section.hdr_ftr.even_header, &section.hdr_ftr.default_footer,
-                    &section.hdr_ftr.first_footer, &section.hdr_ftr.even_footer,
-                ]
-                .into_iter()
-                .flatten()
-                .any(|blocks| block_has_math(blocks))
-        })
     }
 
     /// Scan the loaded document and return codepoints used per font family.
@@ -2898,24 +2878,9 @@ impl Viewer {
             return JsValue::from(js_sys::Object::new());
         };
 
-        let collect_from_blocks = |blocks: &[BlockContent],
-                                    fcp: &mut HashMap<String, HashSet<u32>>,
-                                    w: &WmlRenderer| {
-            for para in all_paragraphs(blocks) {
-                w.collect_para_codepoints(para, fcp);
-            }
-        };
-
-        for section in &w.sections {
-            collect_from_blocks(&section.blocks, &mut family_codepoints, w);
-            for blocks in [
-                &section.hdr_ftr.default_header, &section.hdr_ftr.first_header,
-                &section.hdr_ftr.even_header, &section.hdr_ftr.default_footer,
-                &section.hdr_ftr.first_footer, &section.hdr_ftr.even_footer,
-            ].into_iter().flatten() {
-                collect_from_blocks(blocks, &mut family_codepoints, w);
-            }
-        }
+        w.walk_drawn(&mut |block| if let FlatBlock::Para(para) = block {
+            w.collect_para_codepoints(para, &mut family_codepoints);
+        });
 
         let obj = js_sys::Object::new();
         for (family, cps) in &family_codepoints {
@@ -8440,6 +8405,25 @@ fn dbg_row_detail(r: &PagedTableRow, id: usize) -> JsValue {
 }
 
 impl WmlRenderer {
+    /// Report every paragraph and table of the document that can be drawn:
+    /// the body, each section's headers and footers, the notes, and the text
+    /// boxes, shapes and groups in any of them. What a comment holds is not
+    /// among them: the page draws no comment, and its card is plain text.
+    fn walk_drawn(&self, visit: &mut dyn FnMut(&FlatBlock)) {
+        let mut walk = |blocks: &[BlockContent]| wml::content_walk::walk_drawn(blocks, &self.theme_fonts, visit);
+        for section in &self.sections {
+            walk(&section.blocks);
+            for header in [true, false] {
+                for blocks in HdrFtrSlot::ALL.into_iter().filter_map(|slot| section.hdr_ftr.slot_blocks(header, slot)) {
+                    walk(blocks);
+                }
+            }
+        }
+        for note in self.footnotes.values().chain(self.endnotes.values()) {
+            walk(&note.block_content);
+        }
+    }
+
     fn collect_para_codepoints(
         &self,
         paragraph: &ooxml_wml::types::Paragraph,
@@ -8529,12 +8513,7 @@ impl WmlRenderer {
             let symbol_font = family.as_deref().and_then(crate::wml::symbol_font::SymbolFont::from_family);
             families.extend(crate::wml::linebreak::symbol_face_families(run, symbol_font, font_cache));
             if let Some(f) = family {
-                for part in f.split(';') {
-                    let trimmed = part.trim();
-                    if !trimmed.is_empty() {
-                        families.insert(trimmed.to_string());
-                    }
-                }
+                add_families(families, &f);
             }
             // Script-aware (§17.3.2.26): report the East Asian / Complex Script
             // slot family only when this run actually contains those scripts, so
@@ -8554,13 +8533,13 @@ impl WmlRenderer {
                     let ea = slot_family(&|f| f.east_asia.clone().or_else(||
                         f.east_asia_theme.as_ref().and_then(|t| theme.resolve(t)).map(str::to_owned)),
                         DEFAULT_EAST_ASIA_FAMILY);
-                    for part in ea.split(';') { let t = part.trim(); if !t.is_empty() { families.insert(t.to_string()); } }
+                    add_families(families, &ea);
                 }
                 if text_has_complex(&text) {
                     let cs = slot_family(&|f| f.cs.clone().or_else(||
                         f.cstheme.as_ref().and_then(|t| theme.resolve(t)).map(str::to_owned)),
                         DEFAULT_COMPLEX_FAMILY);
-                    for part in cs.split(';') { let t = part.trim(); if !t.is_empty() { families.insert(t.to_string()); } }
+                    add_families(families, &cs);
                 }
             }
         }
@@ -8718,14 +8697,23 @@ pub(crate) fn declared_ascii_family(
 ) -> Option<String> {
     resolve_run_option(
         &run.r_pr, char_style_rprs, para_style_rprs, table_style_rprs, ctx,
-        |rpr| rpr.fonts.as_ref().and_then(|f|
-            f.ascii.clone().or_else(||
-                f.ascii_theme.as_ref()
-                    .and_then(|t| theme_fonts.resolve(t))
-                    .map(str::to_owned)
-            )
-        ),
+        |rpr| ascii_family(rpr, theme_fonts),
     )
+}
+
+/// Add each name of a declared family, which can be a list separated by
+/// semicolons (`engine::fonts::resolve_font_with_fallbacks`), to `families`.
+fn add_families(families: &mut HashSet<String>, declared: &str) {
+    families.extend(declared.split(';').map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned));
+}
+
+/// The `ascii`-slot family run properties name themselves (§17.3.2.26),
+/// directly or through the theme.
+fn ascii_family(rpr: &ooxml_wml::types::RunProperties, theme_fonts: &ThemeFonts) -> Option<String> {
+    let fonts = rpr.fonts.as_ref()?;
+    fonts.ascii.clone().or_else(|| {
+        fonts.ascii_theme.as_ref().and_then(|t| theme_fonts.resolve(t)).map(str::to_owned)
+    })
 }
 
 impl RunStyle {

@@ -12233,6 +12233,92 @@ fn a_font_inside_a_block_content_control_reaches_the_font_plan() {
     assert!(v.families_used_native().iter().any(|f| f == "Tinos"));
 }
 
+/// A paragraph of one word set in `font`.
+fn p_in_font(font: &str) -> String {
+    p("", &r(&format!(r#"<w:rFonts w:ascii="{font}" w:hAnsi="{font}"/>"#), "Word"))
+}
+
+/// The fonts of `wanted` the font plan of `docx` leaves out.
+fn fonts_not_planned<'a>(docx: Vec<u8>, wanted: &[&'a str]) -> Vec<&'a str> {
+    let plan = layout(docx).families_used_native();
+    wanted.iter().copied().filter(|w| !plan.iter().any(|f| f == w)).collect()
+}
+
+/// §17.2: a text box, a header and a note are stories of their own, and each
+/// draws in the fonts its runs name. Every font here is named in one place.
+#[test]
+fn a_font_used_only_in_one_story_reaches_the_font_plan() {
+    let boxed = |story: &str| story_box_drawing(true, NO_INSETS, story);
+    let at = |x| (x, 0, 100, 50);
+    let group = plain_group(NO_WRAP, (300, 100), &format!("{}{}",
+        member_text("", at(0), &p_in_font("In A Group")),
+        nested_group(&grp_sp_pr("", at(150), at(0), ""), &member_text("", at(0), &p_in_font("In A Nested Group")))));
+    let body = [
+        p("", &boxed(&p_in_font("In A Box"))),
+        p("", &story_box_drawing(false, NO_INSETS, &p_in_font("In An Inline Box"))),
+        p("", &inline_vml_box(&p_in_font("In A Legacy Box"))),
+        p("", &group),
+        p("", &boxed(&tbl(&format!("<w:tr><w:tc>{}</w:tc></w:tr>", p_in_font("In A Table In A Box"))))),
+        p("", &boxed(&p("", &story_box_drawing(false, NO_INSETS, &p_in_font("In A Box In A Box"))))),
+        tbl(&format!("<w:tr><w:tc>{}</w:tc></w:tr>", p("", &boxed(&p_in_font("In A Box In A Table"))))),
+        p("", &format!("{}{}", note_ref("footnote", 1, false), note_ref("endnote", 1, false))),
+    ].concat();
+    let docx = story_lists_docx(
+        &p("", &boxed(&p_in_font("In A Box In A Header"))),
+        &p("", &group.replace("In A", "In A Footer, In A")),
+        &format!(r#"<w:footnote w:id="1">{}</w:footnote>"#, p_in_font("In A Footnote")),
+        &format!(r#"<w:endnote w:id="1">{}</w:endnote>"#, p_in_font("In An Endnote")),
+        &body,
+    );
+    assert_eq!(fonts_not_planned(docx, &[
+        "In A Box", "In An Inline Box", "In A Legacy Box", "In A Group", "In A Nested Group", "In A Table In A Box",
+        "In A Box In A Box", "In A Box In A Table", "In A Box In A Header", "In A Footer, In A Group",
+        "In A Footer, In A Nested Group", "In A Footnote", "In An Endnote",
+    ]), [""; 0]);
+}
+
+/// An equation in a text box or a note draws in the math font, as one in the
+/// body does.
+#[test]
+fn an_equation_outside_the_body_fetches_the_math_font() {
+    let equation = r#"<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"#;
+    let math = crate::engine::fonts::MATH_FAMILY;
+    let docx = |footnote: &str, body: &str| story_lists_docx("", "", &format!(r#"<w:footnote w:id="1">{footnote}</w:footnote>"#), "", body);
+    let reference = p("", &note_ref("footnote", 1, false));
+    let plain = docx(&p("", &r("", "Note")), &reference);
+    assert_eq!(fonts_not_planned(plain, &[math]), [math], "no equation, no math font");
+    assert_eq!(fonts_not_planned(docx(equation, &reference), &[math]), [""; 0], "in a footnote");
+    let boxed = p("", &story_box_drawing(true, NO_INSETS, equation));
+    assert_eq!(fonts_not_planned(docx("", &boxed), &[math]), [""; 0], "in a text box");
+}
+
+/// §17.9.24: a list level's own font draws its numbers. The plan asks for the
+/// fonts of the levels the document's paragraphs are on, and of no others: a
+/// list defines nine levels, used or not.
+#[test]
+fn a_list_numbers_own_font_reaches_the_font_plan() {
+    let level = |ilvl, text: &str, font: &str| lvl(ilvl, "bullet", text, 720, 360, "")
+        .replace("</w:lvl>", &format!(r#"<w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/></w:rPr></w:lvl>"#));
+    let levels = [level(0, "1", "Level One"), level(1, "2", "Level Two"), level(2, "3", "Level Three"), level(3, "&#xF0FC;", "Wingdings")].concat();
+    let body = list_p(0, "", "Item") + &p("", &story_box_drawing(true, NO_INSETS, &list_p(1, "", "Item in a box")));
+    let wanted = ["Level One", "Level Two", "Level Three", crate::wml::symbol_font::SYMBOLS_FAMILY];
+    assert_eq!(fonts_not_planned(list_docx(&levels, "", &body), &wanted), wanted[2..], "the two levels in use");
+}
+
+/// §17.7.6: a table style formats the text of its cells, so a font only the
+/// style names, for the table or for one region of it, draws there.
+#[test]
+fn a_table_styles_font_reaches_the_font_plan() {
+    let fonts = |font: &str| format!(r#"<w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/></w:rPr>"#);
+    let styles = format!(
+        r#"<w:style w:type="table" w:styleId="Base"><w:name w:val="Base"/>{}</w:style><w:style w:type="table" w:styleId="Derived"><w:name w:val="Derived"/><w:basedOn w:val="Base"/><w:tblStylePr w:type="firstRow">{}</w:tblStylePr></w:style><w:style w:type="table" w:styleId="Unused"><w:name w:val="Unused"/>{}</w:style>"#,
+        fonts("Table Font"), fonts("Header Row Font"), fonts("Unused Font"));
+    let table = tbl(&format!("<w:tr><w:tc>{}</w:tc></w:tr>", p("", &r("", "Cell"))))
+        .replacen("<w:tblPr>", r#"<w:tblPr><w:tblStyle w:val="Derived"/>"#, 1);
+    let wanted = ["Table Font", "Header Row Font", "Unused Font"];
+    assert_eq!(fonts_not_planned(numbering_docx(&styles, "", &table), &wanted), wanted[2..], "the style in use and its base");
+}
+
 #[test]
 fn a_watermark_inside_a_content_control_is_found() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/watermark/watermark-text.docx");

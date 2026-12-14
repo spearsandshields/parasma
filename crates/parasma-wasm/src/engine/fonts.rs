@@ -1122,9 +1122,8 @@ pub(crate) fn resolve_font_slot(class: FontSlot, run_is_complex: bool) -> FontSl
 /// caller): try each ';'-separated name through the substitution chain and the
 /// cache; `None` when NO candidate is loaded. Used directly by the §17.9.24
 /// numbering-marker rPr overlay, which on a total miss KEEPS the run-derived
-/// family instead of falling to the document default (Symbol/Wingdings et al.
-/// are never shipped and marker-only faces are never fetched, so the remapped
-/// • must keep today's face and advance).
+/// family instead of falling to the document default: a font with no
+/// substitute, such as OpenSymbol, has no face to load.
 pub(crate) fn try_resolve_font(doc_family: &str, font_cache: &FontCache) -> Option<String> {
     let parts: Vec<&str> = doc_family.split(';').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
     for part in &parts {

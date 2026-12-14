@@ -9,11 +9,18 @@
 //! smart tags at all. Layout and the load-time collectors (fonts, code points,
 //! images, watermarks) now all walk the content through this one function, so
 //! they agree on which runs a paragraph has. [`flatten_blocks`] does the same
-//! for the blocks of a body, cell, header or text box.
+//! for the blocks of a body, cell, header or text box, and [`walk_drawn`]
+//! for what is drawn from them, text boxes too.
 
+use ooxml_wml::ext::RunExt;
 use ooxml_wml::types::{
-    Bookmark, CTRunTrackChange, CTSimpleField, Hyperlink, Paragraph, ParagraphContent, Run,
+    Bookmark, CTRunTrackChange, CTSimpleField, CTTxbxContent, Hyperlink, Paragraph, ParagraphContent, Run,
     RunContentChoice,
+};
+
+use crate::engine::fonts::ThemeFonts;
+use crate::wml::drawing::{
+    drawing_is_hidden, extract_drawing_shape, extract_pict_text_box, pict_is_hidden, BoxContent, GroupMember,
 };
 
 /// What a tracked change does to the runs inside it (§17.13.5).
@@ -167,9 +174,10 @@ fn flatten_block_choices<'a>(
 }
 
 /// Every paragraph in `blocks`, in document order: through block wrappers and
-/// into every table cell, nested tables included. The load-time collectors
-/// (images, charts, fonts, code points, math) read the document through it,
-/// so content inside a cover page's content control is not missed.
+/// into every table cell, nested tables included. The load-time collectors of
+/// pictures and charts read the document through it, so content inside a cover
+/// page's content control is not missed; what a text box holds is not in it
+/// ([`walk_drawn`]).
 pub(crate) fn all_paragraphs(blocks: &[ooxml_wml::types::BlockContent]) -> Vec<&Paragraph> {
     fn walk_blocks<'a>(blocks: &'a [ooxml_wml::types::BlockContent], out: &mut Vec<&'a Paragraph>) {
         let mut flat = Vec::new();
@@ -190,6 +198,73 @@ pub(crate) fn all_paragraphs(blocks: &[ooxml_wml::types::BlockContent]) -> Vec<&
     let mut out = Vec::new();
     walk_blocks(blocks, &mut out);
     out
+}
+
+/// Report every paragraph and table drawn for `blocks`: those of
+/// [`all_paragraphs`], the tables they sit in, and the stories of the text
+/// boxes, shapes and groups in their runs (§20.4.2.38), as deep as boxes
+/// inside boxes are drawn. A box's story is read from its drawing, so it is
+/// in no other walk of the document. `theme` is what reading a drawing needs.
+pub(crate) fn walk_drawn(
+    blocks: &[ooxml_wml::types::BlockContent],
+    theme: &ThemeFonts,
+    visit: &mut dyn FnMut(&FlatBlock),
+) {
+    fn at_depth(
+        blocks: &[ooxml_wml::types::BlockContent],
+        theme: &ThemeFonts,
+        depth: usize,
+        visit: &mut dyn FnMut(&FlatBlock),
+    ) {
+        let mut flat = Vec::new();
+        flatten_blocks(blocks, &mut flat);
+        for block in &flat {
+            visit(block);
+            match block {
+                FlatBlock::Para(p) if depth < crate::wml::render::TEXT_BOX_DEPTH_LIMIT => {
+                    for story in paragraph_runs(p).into_iter().flat_map(|run| box_stories(run, theme)) {
+                        at_depth(&story.block_content, theme, depth + 1, visit);
+                    }
+                }
+                FlatBlock::Para(_) => {}
+                FlatBlock::Table(t) => {
+                    for row in crate::wml::table::table_rows(t) {
+                        for cell in crate::wml::table::collect_row_cells(row) {
+                            at_depth(&cell.block_content, theme, depth, visit);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    at_depth(blocks, theme, 0, visit);
+}
+
+/// The stories of the text boxes `run` draws, hidden ones left out, and those
+/// of the shapes of its groups.
+fn box_stories(run: &Run, theme: &ThemeFonts) -> Vec<CTTxbxContent> {
+    fn collect(content: BoxContent, out: &mut Vec<CTTxbxContent>) {
+        match content {
+            BoxContent::Story(story) => out.push(story),
+            BoxContent::Group(members) => {
+                for member in members {
+                    if let GroupMember::Shape { content: Some(content), .. } = member {
+                        collect(content, out);
+                    }
+                }
+            }
+        }
+    }
+    let drawn = run.drawings().into_iter().filter(|d| !drawing_is_hidden(d)).filter_map(|d| extract_drawing_shape(d, theme));
+    let legacy = run.run_content.iter().filter_map(|rc| match rc {
+        ooxml_wml::types::RunContent::Pict(pict) if !pict_is_hidden(pict) => extract_pict_text_box(pict),
+        _ => None,
+    });
+    let mut stories = Vec::new();
+    for content in drawn.chain(legacy).filter_map(|text_box| text_box.content) {
+        collect(content, &mut stories);
+    }
+    stories
 }
 
 /// Every run of `paragraph`, at any depth, in document order.

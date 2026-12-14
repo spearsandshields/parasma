@@ -243,6 +243,12 @@ are held stable regardless.
   such as the numbers behind a chart, opens as what it is. Where the file
   inside was saved uncompressed, the whole was taken for a spreadsheet or a
   presentation, and did not open. `sniffKind` had the same fault.
+- Documents: a font used only in a text box, a shape or a group, in a
+  footnote or endnote, for the numbers of a list or by a table style is
+  loaded, and so is the math font for an equation in a text box or a note.
+  Their text was drawn in a fallback font, unless the body used the same one.
+  The font for the bullets of symbol fonts is loaded only where a list level
+  in use needs it.
 
 ## [0.1.3] — 2026-12-07
 

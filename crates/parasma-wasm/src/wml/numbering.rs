@@ -428,16 +428,21 @@ pub(crate) fn resolve_marker_for(
     }
 }
 
-/// The substitute faces the levels' markers draw in — for the font plan, which
-/// fetches them before layout. Every defined level counts, drawn or not: the
-/// plan is built before the counters that decide which levels are drawn.
-pub(crate) fn marker_face_families(
-    levels: &HashMap<(i64, i64), NumberingLevelDef>,
-) -> impl Iterator<Item = &'static str> + '_ {
-    levels.values().filter_map(|level| {
-        let font = level.rpr.family.as_deref().and_then(SymbolFont::from_family)?;
-        font.reencode(&decode_lvl_text_entities(&level.lvl_text)).1.family()
-    })
+/// The font the font plan fetches for `paragraph`'s number: its level's own
+/// (§17.9.24), or the substitute face its text needs when that is a symbol
+/// font. `None` when the number draws in the paragraph's font.
+pub(crate) fn marker_family<'a>(
+    paragraph: &ooxml_wml::types::Paragraph,
+    levels: &'a HashMap<(i64, i64), NumberingLevelDef>,
+    style_ctx: &StyleContext,
+) -> Option<&'a str> {
+    let (num_id, ilvl, _) = resolve_num_pr(paragraph, levels, style_ctx)?;
+    let level = levels.get(&(num_id, ilvl))?;
+    let family = level.rpr.family.as_deref()?;
+    match SymbolFont::from_family(family) {
+        Some(font) => font.reencode(&decode_lvl_text_entities(&level.lvl_text)).1.family(),
+        None => Some(family),
+    }
 }
 
 /// Decode the XML char references the parser leaves verbatim in a `lvlText`
