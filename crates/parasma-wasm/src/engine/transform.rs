@@ -3,12 +3,13 @@
 //! connectors, graphic frames and Word text boxes. Where a turned frame
 //! lands, where a point on the page lies in it, and the paint that turns
 //! what it draws. [`Mat`] is the same placement as one affine map, for a
-//! drawing whose turn composes with the turns of the groups that hold it, and
-//! for the EMF renderer's coordinate pipeline.
+//! drawing whose turn composes with the turns of the groups that hold it
+//! ([`GroupTransform`]), and for the EMF renderer's coordinate pipeline.
 
 use wasm_bindgen::JsValue;
 
 use crate::engine::paint::Painter;
+use crate::engine::units::emu_to_px;
 
 /// A rectangle as `(x, y, width, height)`.
 pub(crate) type Xywh = (f64, f64, f64, f64);
@@ -341,6 +342,137 @@ impl Transform {
             .and_then(|()| draw());
         p.restore();
         drawn
+    }
+}
+
+/// The box of a drawing's `a:xfrm` (§20.1.7.6: `a:off`, `a:ext`), EMU, before
+/// it turns.
+#[cfg_attr(not(feature = "pml"), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EmuBox {
+    pub off_x: i64,
+    pub off_y: i64,
+    pub ext_cx: i64,
+    pub ext_cy: i64,
+}
+
+/// Where the groups holding a drawing put it (`p:grpSp`, §19.3.1.22; its
+/// `a:xfrm`, §20.1.7.5). A group lays its child coordinate space (`chOff`,
+/// `chExt`) onto its own box (`off`, `ext`), then turns that box as any
+/// drawing turns (`rot`, `flipH`, `flipV`, §20.1.7.6), about its centre.
+///
+/// The first part alone maps a child's box to the frame it is drawn in,
+/// upright: per axis `parent = off + (child − chOff)·ext/chExt`, nested groups
+/// composed, collapsed here to `parent = s·child + t`. [`turn`](Self::turn)
+/// then takes that frame to where the groups' turns put it.
+/// [`GroupTransform::IDENTITY`] places a drawing outside any group.
+///
+/// Deviation, declared: a turn inside a group whose child space scales
+/// unequally (`ext/chExt` differs between the axes) applies after the scale,
+/// so a turned child keeps its right angles: its box is scaled along the
+/// group's axes and then turned, where composing the two exactly would shear
+/// it. Not measured against PowerPoint.
+#[cfg_attr(not(feature = "pml"), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GroupTransform {
+    /// X scale, `ext.cx / chExt.cx` multiplied down the groups.
+    pub sx: f64,
+    /// Y scale, `ext.cy / chExt.cy` multiplied down the groups.
+    pub sy: f64,
+    /// X translate (EMU): the constant term so `parent_x = sx*child_x + tx`.
+    pub tx: f64,
+    /// Y translate (EMU): the constant term so `parent_y = sy*child_y + ty`.
+    pub ty: f64,
+    /// How the groups turn and mirror the frames they hold, on the slide in
+    /// px: each group's turn about its box as the groups around it lay that
+    /// box out upright, the outermost applied last. The identity when no
+    /// group turns.
+    pub turn: Mat,
+}
+
+#[cfg_attr(not(feature = "pml"), allow(dead_code))]
+impl GroupTransform {
+    /// The no-op transform threaded for top-level (un-grouped) shapes.
+    pub(crate) const IDENTITY: GroupTransform = GroupTransform {
+        sx: 1.0,
+        sy: 1.0,
+        tx: 0.0,
+        ty: 0.0,
+        turn: Mat::IDENTITY,
+    };
+
+    /// The mapping that lays the child space at `ch_off` of size `ch_ext`
+    /// onto the box at `off` of size `ext` (EMU, §20.1.7.5), turning nothing.
+    /// `None` when the child space is empty on an axis, so no scale resolves.
+    pub(crate) fn onto(ch_off: (i64, i64), ch_ext: (i64, i64), off: (i64, i64), ext: (i64, i64)) -> Option<GroupTransform> {
+        if ch_ext.0 <= 0 || ch_ext.1 <= 0 {
+            return None;
+        }
+        let sx = ext.0 as f64 / ch_ext.0 as f64;
+        let sy = ext.1 as f64 / ch_ext.1 as f64;
+        // parent = off + (child - chOff) * scale  ⇒  parent = scale*child + (off - chOff*scale)
+        Some(GroupTransform {
+            sx,
+            sy,
+            tx: off.0 as f64 - ch_off.0 as f64 * sx,
+            ty: off.1 as f64 - ch_off.1 as f64 * sy,
+            turn: Mat::IDENTITY,
+        })
+    }
+
+    /// Map a child-space EMU box (off/ext) to the frame it is drawn in on the
+    /// slide, before any group turns it.
+    pub(crate) fn apply_box(&self, off_x: i64, off_y: i64, ext_cx: i64, ext_cy: i64) -> EmuBox {
+        let (ox, oy) = (off_x as f64, off_y as f64);
+        let (cx, cy) = (ext_cx as f64, ext_cy as f64);
+        let x0 = self.sx * ox + self.tx;
+        let y0 = self.sy * oy + self.ty;
+        let x1 = self.sx * (ox + cx) + self.tx;
+        let y1 = self.sy * (oy + cy) + self.ty;
+        // Normalised, so a negative scale (a diagram frame with a negative
+        // extent) still yields a box of positive size.
+        EmuBox {
+            off_x: x0.min(x1).round() as i64,
+            off_y: y0.min(y1).round() as i64,
+            ext_cx: (x1 - x0).abs().round() as i64,
+            ext_cy: (y1 - y0).abs().round() as i64,
+        }
+    }
+
+    /// Where a group whose transform (`a:xfrm`, §20.1.7.5) is `xfrm`, itself
+    /// put where `self` puts things, puts what it holds: its child space laid
+    /// onto its box, composed with `self`'s mapping, and its box's turn, about
+    /// the box as `self` lays it out, then `self`'s turns. A group whose
+    /// `a:xfrm` is absent or lacks a box or a child space, or whose child
+    /// space is empty, holds its children as `self` would: unscaled, unmoved
+    /// and unturned by it.
+    pub(crate) fn within(&self, xfrm: Option<&ooxml_dml::types::CTGroupTransform2D>) -> GroupTransform {
+        let Some(xfrm) = xfrm else {
+            return *self;
+        };
+        let (Some(off), Some(ext), Some(ch_off), Some(ch_ext)) = (
+            xfrm.offset.as_deref(),
+            xfrm.extents.as_deref(),
+            xfrm.child_offset.as_deref(),
+            xfrm.child_extents.as_deref(),
+        ) else {
+            return *self;
+        };
+        let emu = |v: &str| v.trim().parse::<i64>().unwrap_or(0);
+        let (off, ext) = ((emu(&off.x), emu(&off.y)), (ext.cx, ext.cy));
+        let Some(own) = Self::onto((emu(&ch_off.x), emu(&ch_off.y)), (ch_ext.cx, ch_ext.cy), off, ext) else {
+            return *self;
+        };
+        let b = self.apply_box(off.0, off.1, ext.0, ext.1);
+        let frame = (emu_to_px(b.off_x), emu_to_px(b.off_y), emu_to_px(b.ext_cx), emu_to_px(b.ext_cy));
+        let turn = Transform::of(xfrm.rot.map(i64::from), xfrm.flip_h.unwrap_or(false), xfrm.flip_v.unwrap_or(false));
+        GroupTransform {
+            sx: self.sx * own.sx,
+            sy: self.sy * own.sy,
+            tx: self.sx * own.tx + self.tx,
+            ty: self.sy * own.ty + self.ty,
+            turn: self.turn.compose(&turn.matrix(frame)),
+        }
     }
 }
 

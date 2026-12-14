@@ -29,8 +29,8 @@
 //! grouped shapes use — no diagram-specific painter.
 
 use crate::engine::opc;
+use crate::engine::transform::GroupTransform;
 
-use super::shape::GroupTransform;
 use ooxml_pml::types::Shape;
 
 /// The graphicData `uri` that marks a `<p:graphicFrame>` as a SmartArt diagram

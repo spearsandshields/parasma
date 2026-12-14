@@ -25,7 +25,7 @@ use crate::engine::shape::{
     blip_alpha_mod_fix, blip_fill_crop, outer_shadow, shape_line, LineEnds, ShapeFill,
     ShapeOutline, ShapePaint,
 };
-use crate::engine::transform::{Mat, Transform, Xywh};
+use crate::engine::transform::{EmuBox, GroupTransform, Mat, Transform, Xywh};
 use crate::engine::units::{emu_to_px, pt_to_px};
 
 use ooxml_dml::ext::{TextParagraphExt, TextRunExt};
@@ -430,123 +430,6 @@ pub(crate) struct SlideRun {
     pub color: String,
 }
 
-/// Where the groups holding a drawing put it (`p:grpSp`, §19.3.1.22; its
-/// `a:xfrm`, §20.1.7.5). A group lays its child coordinate space (`chOff`,
-/// `chExt`) onto its own box (`off`, `ext`), then turns that box as any
-/// drawing turns (`rot`, `flipH`, `flipV`, §20.1.7.6), about its centre.
-///
-/// The first part alone maps a child's box to the frame it is drawn in,
-/// upright: per axis `parent = off + (child − chOff)·ext/chExt`, nested groups
-/// composed, collapsed here to `parent = s·child + t`. [`turn`](Self::turn)
-/// then takes that frame to where the groups' turns put it.
-/// [`GroupTransform::IDENTITY`] places a drawing outside any group.
-///
-/// Deviation, declared: a turn inside a group whose child space scales
-/// unequally (`ext/chExt` differs between the axes) applies after the scale,
-/// so a turned child keeps its right angles: its box is scaled along the
-/// group's axes and then turned, where composing the two exactly would shear
-/// it. Not measured against PowerPoint.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct GroupTransform {
-    /// X scale, `ext.cx / chExt.cx` multiplied down the groups.
-    pub sx: f64,
-    /// Y scale, `ext.cy / chExt.cy` multiplied down the groups.
-    pub sy: f64,
-    /// X translate (EMU): the constant term so `parent_x = sx*child_x + tx`.
-    pub tx: f64,
-    /// Y translate (EMU): the constant term so `parent_y = sy*child_y + ty`.
-    pub ty: f64,
-    /// How the groups turn and mirror the frames they hold, on the slide in
-    /// px: each group's turn about its box as the groups around it lay that
-    /// box out upright, the outermost applied last. The identity when no
-    /// group turns.
-    pub turn: Mat,
-}
-
-impl GroupTransform {
-    /// The no-op transform threaded for top-level (un-grouped) shapes.
-    pub(crate) const IDENTITY: GroupTransform = GroupTransform {
-        sx: 1.0,
-        sy: 1.0,
-        tx: 0.0,
-        ty: 0.0,
-        turn: Mat::IDENTITY,
-    };
-
-    /// The mapping that lays the child space at `ch_off` of size `ch_ext`
-    /// onto the box at `off` of size `ext` (EMU, §20.1.7.5), turning nothing.
-    /// `None` when the child space is empty on an axis, so no scale resolves.
-    pub(crate) fn onto(ch_off: (i64, i64), ch_ext: (i64, i64), off: (i64, i64), ext: (i64, i64)) -> Option<GroupTransform> {
-        if ch_ext.0 <= 0 || ch_ext.1 <= 0 {
-            return None;
-        }
-        let sx = ext.0 as f64 / ch_ext.0 as f64;
-        let sy = ext.1 as f64 / ch_ext.1 as f64;
-        // parent = off + (child - chOff) * scale  ⇒  parent = scale*child + (off - chOff*scale)
-        Some(GroupTransform {
-            sx,
-            sy,
-            tx: off.0 as f64 - ch_off.0 as f64 * sx,
-            ty: off.1 as f64 - ch_off.1 as f64 * sy,
-            turn: Mat::IDENTITY,
-        })
-    }
-
-    /// Map a child-space EMU box (off/ext) to the frame it is drawn in on the
-    /// slide, before any group turns it.
-    pub(crate) fn apply_box(&self, off_x: i64, off_y: i64, ext_cx: i64, ext_cy: i64) -> PhBox {
-        let (ox, oy) = (off_x as f64, off_y as f64);
-        let (cx, cy) = (ext_cx as f64, ext_cy as f64);
-        let x0 = self.sx * ox + self.tx;
-        let y0 = self.sy * oy + self.ty;
-        let x1 = self.sx * (ox + cx) + self.tx;
-        let y1 = self.sy * (oy + cy) + self.ty;
-        // Normalised, so a negative scale (a diagram frame with a negative
-        // extent) still yields a box of positive size.
-        PhBox {
-            off_x: x0.min(x1).round() as i64,
-            off_y: y0.min(y1).round() as i64,
-            ext_cx: (x1 - x0).abs().round() as i64,
-            ext_cy: (y1 - y0).abs().round() as i64,
-        }
-    }
-
-    /// Where `group`, itself put where `self` puts things, puts what it
-    /// holds: its child space laid onto its box, composed with `self`'s
-    /// mapping, and its box's turn, about the box as `self` lays it out, then
-    /// `self`'s turns. A group whose `a:xfrm` lacks a box or a child space,
-    /// or whose child space is empty, holds its children as `self` would:
-    /// unscaled, unmoved and unturned by it.
-    pub(crate) fn within(&self, group: &ooxml_pml::types::GroupShape) -> GroupTransform {
-        let Some(xfrm) = group.grp_sp_pr.transform.as_deref() else {
-            return *self;
-        };
-        let (Some(off), Some(ext), Some(ch_off), Some(ch_ext)) = (
-            xfrm.offset.as_deref(),
-            xfrm.extents.as_deref(),
-            xfrm.child_offset.as_deref(),
-            xfrm.child_extents.as_deref(),
-        ) else {
-            return *self;
-        };
-        let emu = |v: &str| v.trim().parse::<i64>().unwrap_or(0);
-        let (off, ext) = ((emu(&off.x), emu(&off.y)), (ext.cx, ext.cy));
-        let Some(own) = Self::onto((emu(&ch_off.x), emu(&ch_off.y)), (ch_ext.cx, ch_ext.cy), off, ext) else {
-            return *self;
-        };
-        let b = self.apply_box(off.0, off.1, ext.0, ext.1);
-        let frame = (emu_to_px(b.off_x), emu_to_px(b.off_y), emu_to_px(b.ext_cx), emu_to_px(b.ext_cy));
-        let turn = Transform::of(xfrm.rot.map(i64::from), xfrm.flip_h.unwrap_or(false), xfrm.flip_v.unwrap_or(false));
-        GroupTransform {
-            sx: self.sx * own.sx,
-            sy: self.sy * own.sy,
-            tx: self.sx * own.tx + self.tx,
-            ty: self.sy * own.ty + self.ty,
-            turn: self.turn.compose(&turn.matrix(frame)),
-        }
-    }
-}
-
 /// Flatten a `p:grpSp` group tree into a document-order list of `(Shape,
 /// GroupTransform)` pairs. Each descendant `p:sp` is paired with where its
 /// groups put it ([`GroupTransform::within`], from the slide root down). The
@@ -562,23 +445,13 @@ pub(crate) fn flatten_group_shapes<'a>(
     outer: GroupTransform,
     out: &mut Vec<(&'a Shape, GroupTransform)>,
 ) {
-    let xform = outer.within(group);
+    let xform = outer.within(group.grp_sp_pr.transform.as_deref());
     for sp in &group.shape {
         out.push((sp, xform));
     }
     for nested in &group.group_shape {
         flatten_group_shapes(nested, xform, out);
     }
-}
-
-/// A resolved placeholder geometry box from a slide layout, in EMU. Built by
-/// [`layout_placeholder_geom`] from a parsed `SlideLayout` spTree.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PhBox {
-    pub off_x: i64,
-    pub off_y: i64,
-    pub ext_cx: i64,
-    pub ext_cy: i64,
 }
 
 /// The placeholder geometry of one slide layout (or slide master — the
@@ -593,9 +466,9 @@ pub(crate) struct PhBox {
 /// self-parse, both facets.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LayoutGeom {
-    by_type_idx: HashMap<String, PhBox>,
-    by_type: HashMap<String, PhBox>,
-    by_idx: HashMap<u32, PhBox>,
+    by_type_idx: HashMap<String, EmuBox>,
+    by_type: HashMap<String, EmuBox>,
+    by_idx: HashMap<u32, EmuBox>,
     lst_by_type_idx: HashMap<String, ListStyle>,
     lst_by_type: HashMap<String, ListStyle>,
     lst_by_idx: HashMap<u32, ListStyle>,
@@ -606,7 +479,7 @@ impl LayoutGeom {
     /// (type, idx). Match precedence (§19.7.10 ph matching): exact (type,idx) →
     /// type-only → idx-only. Returns `None` when nothing matches (caller falls
     /// back to a `sldSz`-derived default box so the shape never lands at 0,0).
-    pub(crate) fn resolve(&self, ph_type: Option<&str>, ph_idx: Option<u32>) -> Option<PhBox> {
+    pub(crate) fn resolve(&self, ph_type: Option<&str>, ph_idx: Option<u32>) -> Option<EmuBox> {
         if let (Some(t), Some(i)) = (ph_type, ph_idx) {
             if let Some(b) = self.by_type_idx.get(&format!("{t}|{i}")) {
                 return Some(*b);
@@ -675,7 +548,7 @@ pub(crate) fn layout_placeholder_geom(layout_shapes: &[Shape]) -> LayoutGeom {
         let ph_type = sp.placeholder_type().map(|t| t.to_string());
         let ph_idx = sp.placeholder_index();
         if let (Some((ox, oy)), Some((cx, cy))) = (sp.offset_emu(), sp.extent_emu()) {
-            let b = PhBox {
+            let b = EmuBox {
                 off_x: ox,
                 off_y: oy,
                 ext_cx: cx,
@@ -940,7 +813,7 @@ pub(crate) fn resolve_master_ph(
     master: &LayoutGeom,
     ph_type: Option<&str>,
     ph_idx: Option<u32>,
-) -> Option<PhBox> {
+) -> Option<EmuBox> {
     if let Some(b) = master.resolve(ph_type, ph_idx) {
         return Some(b);
     }
@@ -1012,18 +885,18 @@ fn is_title_ph(ph_type: Option<&str>) -> bool {
 /// geometry — so nothing collapses to (0,0). Titles get a band near the top;
 /// everything else a body band below it. Insets ~7% horizontally (a common
 /// PowerPoint content margin). EMU in, EMU out.
-fn default_ph_box(ph_type: Option<&str>, sld_cx: i64, sld_cy: i64) -> PhBox {
+fn default_ph_box(ph_type: Option<&str>, sld_cx: i64, sld_cy: i64) -> EmuBox {
     let inset_x = sld_cx / 14; // ~7%
     let ext_cx = sld_cx - 2 * inset_x;
     if is_title_ph(ph_type) {
-        PhBox {
+        EmuBox {
             off_x: inset_x,
             off_y: sld_cy / 15,
             ext_cx,
             ext_cy: sld_cy / 6,
         }
     } else {
-        PhBox {
+        EmuBox {
             off_x: inset_x,
             off_y: sld_cy / 4,
             ext_cx,
@@ -1904,8 +1777,8 @@ mod geom_tests {
     #[test]
     fn resolve_prefers_exact_type_idx() {
         let mut g = LayoutGeom::default();
-        let exact = PhBox { off_x: 1, off_y: 2, ext_cx: 3, ext_cy: 4 };
-        let type_only = PhBox { off_x: 9, off_y: 9, ext_cx: 9, ext_cy: 9 };
+        let exact = EmuBox { off_x: 1, off_y: 2, ext_cx: 3, ext_cy: 4 };
+        let type_only = EmuBox { off_x: 9, off_y: 9, ext_cx: 9, ext_cy: 9 };
         g.by_type_idx.insert("body|1".into(), exact);
         g.by_type.insert("body".into(), type_only);
         let got = g.resolve(Some("body"), Some(1)).unwrap();
@@ -1915,8 +1788,8 @@ mod geom_tests {
     #[test]
     fn resolve_falls_back_to_type_then_idx() {
         let mut g = LayoutGeom::default();
-        let t = PhBox { off_x: 5, off_y: 6, ext_cx: 7, ext_cy: 8 };
-        let i = PhBox { off_x: 50, off_y: 60, ext_cx: 70, ext_cy: 80 };
+        let t = EmuBox { off_x: 5, off_y: 6, ext_cx: 7, ext_cy: 8 };
+        let i = EmuBox { off_x: 50, off_y: 60, ext_cx: 70, ext_cy: 80 };
         g.by_type.insert("title".into(), t);
         g.by_idx.insert(2, i);
         // type matches even when idx differs
@@ -1977,8 +1850,8 @@ mod geom_tests {
         // §19.7.10: the master carries only the BASE placeholder types, so a
         // slide ctrTitle/subTitle hops onto the master title/body entry.
         let mut m = LayoutGeom::default();
-        let t = PhBox { off_x: 1, off_y: 2, ext_cx: 3, ext_cy: 4 };
-        let b = PhBox { off_x: 5, off_y: 6, ext_cx: 7, ext_cy: 8 };
+        let t = EmuBox { off_x: 1, off_y: 2, ext_cx: 3, ext_cy: 4 };
+        let b = EmuBox { off_x: 5, off_y: 6, ext_cx: 7, ext_cy: 8 };
         m.by_type.insert("title".into(), t);
         m.by_type.insert("body".into(), b);
         assert_eq!(resolve_master_ph(&m, Some("ctrTitle"), None).unwrap().off_x, 1);

@@ -57,6 +57,7 @@ use crate::engine::geom::trace_path;
 use crate::engine::opc;
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 use crate::engine::shape::{set_linear_gradient_fill_style, stroke_dashed, AT_SHAPE};
+use crate::engine::transform::GroupTransform;
 use crate::engine::units::emu_to_px;
 
 use ooxml_dml::ext::TextParagraphExt;
@@ -112,11 +113,11 @@ const REL_TABLE_STYLES: &str =
 struct SlideData {
     shapes: Vec<ooxml_pml::types::Shape>,
     /// Per-shape group transform (`p:grpSp`, §19.3.1.22), index-aligned with
-    /// `shapes`. [`shape::GroupTransform::IDENTITY`] for a top-level (un-grouped)
+    /// `shapes`. [`GroupTransform::IDENTITY`] for a top-level (un-grouped)
     /// shape; a `<p:grpSp>`-descendant carries where its groups, nested ones
     /// composed, put it: the mapping of its CHILD-space `a:xfrm` box to the
     /// frame it is drawn in, and the groups' turns of that frame.
-    shape_transforms: Vec<shape::GroupTransform>,
+    shape_transforms: Vec<GroupTransform>,
     /// Connection shapes (§19.3.1.19 `p:cxnSp`): the slide's connector
     /// lines (with dash + arrowheads), captured from `spTree.connectors()` at
     /// load. Empty for slides with no `cxnSp`.
@@ -1368,7 +1369,7 @@ fn paint_cell_edges(p: &dyn Painter, cell: &table::TableCell) {
 /// Collect a slide's draw shapes + their group transforms (§19.3.1.6). The
 /// result is the top-level `p:sp` (each with `GroupTransform::IDENTITY`) followed
 /// by every `p:grpSp`-descendant `p:sp` paired with where its groups put it,
-/// from the slide root down ([`shape::GroupTransform::within`]).
+/// from the slide root down ([`GroupTransform::within`]).
 /// `Slide::shapes()` returns ONLY the top-level `sp`, so the group descendants
 /// (which `build_slide_page` previously dropped → blank group slides) are walked
 /// off the spTree's `group_shape` list here. The two returned vecs are index-
@@ -1376,19 +1377,19 @@ fn paint_cell_edges(p: &dyn Painter, cell: &table::TableCell) {
 /// `s.shapes().to_vec()`).
 fn collect_slide_shapes(
     slide: &ooxml_pml::Slide,
-) -> (Vec<ooxml_pml::types::Shape>, Vec<shape::GroupTransform>) {
+) -> (Vec<ooxml_pml::types::Shape>, Vec<GroupTransform>) {
     let mut shapes = Vec::new();
     let mut transforms = Vec::new();
     // Top-level shapes: identity transform (un-grouped).
     for sp in slide.shapes() {
         shapes.push(sp.clone());
-        transforms.push(shape::GroupTransform::IDENTITY);
+        transforms.push(GroupTransform::IDENTITY);
     }
     // Group descendants: flatten each top-level `p:grpSp`, threading the
     // root→group cumulative transform onto each descendant `p:sp`.
-    let mut grouped: Vec<(&ooxml_pml::types::Shape, shape::GroupTransform)> = Vec::new();
+    let mut grouped: Vec<(&ooxml_pml::types::Shape, GroupTransform)> = Vec::new();
     for g in &slide.inner().common_slide_data.shape_tree.group_shape {
-        shape::flatten_group_shapes(g, shape::GroupTransform::IDENTITY, &mut grouped);
+        shape::flatten_group_shapes(g, GroupTransform::IDENTITY, &mut grouped);
     }
     for (sp, xform) in grouped {
         shapes.push(sp.clone());
@@ -1460,18 +1461,18 @@ fn slide_chart_items(slide: &ooxml_pml::Slide, slide_idx: usize) -> Vec<shape::C
     // where their groups put them.
     fn frames<'a>(
         group: &'a ooxml_pml::types::GroupShape,
-        xf: shape::GroupTransform,
-        out: &mut Vec<(&'a ooxml_pml::types::GraphicalObjectFrame, shape::GroupTransform)>,
+        xf: GroupTransform,
+        out: &mut Vec<(&'a ooxml_pml::types::GraphicalObjectFrame, GroupTransform)>,
     ) {
         for f in &group.graphic_frame {
             out.push((f, xf));
         }
         for g in &group.group_shape {
-            frames(g, xf.within(g), out);
+            frames(g, xf.within(g.grp_sp_pr.transform.as_deref()), out);
         }
     }
     let mut all = Vec::new();
-    frames(&slide.inner().common_slide_data.shape_tree, shape::GroupTransform::IDENTITY, &mut all);
+    frames(&slide.inner().common_slide_data.shape_tree, GroupTransform::IDENTITY, &mut all);
     let mut out = Vec::new();
     for (frame, xf) in all {
         let mut rel_ids = Vec::new();
