@@ -2100,6 +2100,11 @@ impl TextBoxContent {
     /// The `(width, height)` an inline text box takes in its line: its frame,
     /// or the upright box its frame covers once it turns, as for a picture
     /// ([`ImageItem::extent`]).
+    ///
+    /// Deviation, declared: the distances its `wp:inline` keeps from the text
+    /// (`distL`, `distT`, `distR`, `distB`, §20.4.2.8), which a picture's
+    /// item adds round its extent, are not read. Every inline shape and text
+    /// box in the test corpus sets them to 0.
     pub(crate) fn extent(&self) -> (f64, f64) {
         let (_, _, w, h) = self.frame.transform.bounds((0.0, 0.0, self.width_px, self.height_px));
         (w, h)

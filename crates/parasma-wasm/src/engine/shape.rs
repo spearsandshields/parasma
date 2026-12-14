@@ -75,8 +75,10 @@ pub(crate) enum ShapeFill {
 
 /// A picture a shape is filled with (`a:blipFill`, §20.1.8.14).
 ///
-/// Deviation, declared: a tiled fill (`a:tile`, §20.1.8.58) is drawn
-/// stretched over the shape's box, as a tiled picture is.
+/// Deviations, declared: a tiled fill (`a:tile`, §20.1.8.58) is drawn
+/// stretched over the shape's box, as a tiled picture is. A metafile picture
+/// (EMF, WMF) draws the missing-picture placeholder: this paint draws the
+/// key's bitmap and does not reach a host's metafile rasterizer.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PictureFill {
     /// The relationship id of its picture (`a:blip@r:embed`, §20.1.8.13),
