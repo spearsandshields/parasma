@@ -181,8 +181,8 @@ impl Transform {
     /// The transform of an `a:xfrm` whose attributes `attr` reads: [`of`](Self::of)
     /// its `rot`, read as an integer, and its `flipH` and `flipV`, each on
     /// when `1` or `true` (`xsd:boolean`). An absent or unreadable one is 0
-    /// or off. For a spreadsheet drawing, which is read from raw XML.
-    #[cfg(feature = "sml")]
+    /// or off. For a spreadsheet drawing and the members of a Word group,
+    /// which are read from raw XML.
     pub(crate) fn from_attrs<'a>(attr: impl Fn(&str) -> Option<&'a str>) -> Self {
         let flip = |name| attr(name).is_some_and(|v| matches!(v.trim(), "1" | "true"));
         Self::of(attr("rot").and_then(|v| v.trim().parse().ok()), flip("flipH"), flip("flipV"))
@@ -251,7 +251,6 @@ impl Transform {
     /// [`paint`](Self::paint) applies, a move of the frame's centre to the
     /// origin, the rotation, the flips and the move back, composed. A turn
     /// of nothing is the identity, exactly.
-    #[cfg_attr(not(feature = "pml"), allow(dead_code))]
     pub(crate) fn matrix(&self, frame: Xywh) -> Mat {
         if *self == Self::default() {
             return Mat::IDENTITY;
@@ -347,7 +346,6 @@ impl Transform {
 
 /// The box of a drawing's `a:xfrm` (§20.1.7.6: `a:off`, `a:ext`), EMU, before
 /// it turns.
-#[cfg_attr(not(feature = "pml"), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EmuBox {
     pub off_x: i64,
@@ -356,10 +354,11 @@ pub(crate) struct EmuBox {
     pub ext_cy: i64,
 }
 
-/// Where the groups holding a drawing put it (`p:grpSp`, §19.3.1.22; its
-/// `a:xfrm`, §20.1.7.5). A group lays its child coordinate space (`chOff`,
-/// `chExt`) onto its own box (`off`, `ext`), then turns that box as any
-/// drawing turns (`rot`, `flipH`, `flipV`, §20.1.7.6), about its centre.
+/// Where the groups holding a drawing put it (a slide's `p:grpSp`,
+/// §19.3.1.22; Word's `wpg:wgp`, §20.4.2.39; their `a:xfrm`, §20.1.7.5). A
+/// group lays its child coordinate space (`chOff`, `chExt`) onto its own box
+/// (`off`, `ext`), then turns that box as any drawing turns (`rot`, `flipH`,
+/// `flipV`, §20.1.7.6), about its centre.
 ///
 /// The first part alone maps a child's box to the frame it is drawn in,
 /// upright: per axis `parent = off + (child − chOff)·ext/chExt`, nested groups
@@ -371,8 +370,7 @@ pub(crate) struct EmuBox {
 /// unequally (`ext/chExt` differs between the axes) applies after the scale,
 /// so a turned child keeps its right angles: its box is scaled along the
 /// group's axes and then turned, where composing the two exactly would shear
-/// it. Not measured against PowerPoint.
-#[cfg_attr(not(feature = "pml"), allow(dead_code))]
+/// it. Not measured against PowerPoint or Word.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GroupTransform {
     /// X scale, `ext.cx / chExt.cx` multiplied down the groups.
@@ -383,16 +381,15 @@ pub(crate) struct GroupTransform {
     pub tx: f64,
     /// Y translate (EMU): the constant term so `parent_y = sy*child_y + ty`.
     pub ty: f64,
-    /// How the groups turn and mirror the frames they hold, on the slide in
-    /// px: each group's turn about its box as the groups around it lay that
-    /// box out upright, the outermost applied last. The identity when no
-    /// group turns.
+    /// How the groups turn and mirror the frames they hold, in px on the
+    /// slide, or from the corner of a Word group's box: each group's turn
+    /// about its box as the groups around it lay that box out upright, the
+    /// outermost applied last. The identity when no group turns.
     pub turn: Mat,
 }
 
-#[cfg_attr(not(feature = "pml"), allow(dead_code))]
 impl GroupTransform {
-    /// The no-op transform threaded for top-level (un-grouped) shapes.
+    /// The transform of a drawing in no group: nothing moves.
     pub(crate) const IDENTITY: GroupTransform = GroupTransform {
         sx: 1.0,
         sy: 1.0,
@@ -420,8 +417,8 @@ impl GroupTransform {
         })
     }
 
-    /// Map a child-space EMU box (off/ext) to the frame it is drawn in on the
-    /// slide, before any group turns it.
+    /// Map a child-space EMU box (off/ext) to the frame it is drawn in,
+    /// before any group turns it.
     pub(crate) fn apply_box(&self, off_x: i64, off_y: i64, ext_cx: i64, ext_cy: i64) -> EmuBox {
         let (ox, oy) = (off_x as f64, off_y as f64);
         let (cx, cy) = (ext_cx as f64, ext_cy as f64);
@@ -439,13 +436,11 @@ impl GroupTransform {
         }
     }
 
-    /// Where a group whose transform (`a:xfrm`, §20.1.7.5) is `xfrm`, itself
-    /// put where `self` puts things, puts what it holds: its child space laid
-    /// onto its box, composed with `self`'s mapping, and its box's turn, about
-    /// the box as `self` lays it out, then `self`'s turns. A group whose
-    /// `a:xfrm` is absent or lacks a box or a child space, or whose child
-    /// space is empty, holds its children as `self` would: unscaled, unmoved
-    /// and unturned by it.
+    /// [`inside`](Self::inside) the group whose `a:xfrm` (§20.1.7.5) is
+    /// `xfrm`. One whose `a:xfrm` is absent or lacks a box or a child space,
+    /// or whose child space is empty, holds its children as `self` would:
+    /// unscaled, unmoved and unturned by it.
+    #[cfg(feature = "pml")]
     pub(crate) fn within(&self, xfrm: Option<&ooxml_dml::types::CTGroupTransform2D>) -> GroupTransform {
         let Some(xfrm) = xfrm else {
             return *self;
@@ -459,20 +454,55 @@ impl GroupTransform {
             return *self;
         };
         let emu = |v: &str| v.trim().parse::<i64>().unwrap_or(0);
-        let (off, ext) = ((emu(&off.x), emu(&off.y)), (ext.cx, ext.cy));
-        let Some(own) = Self::onto((emu(&ch_off.x), emu(&ch_off.y)), (ch_ext.cx, ch_ext.cy), off, ext) else {
-            return *self;
-        };
-        let b = self.apply_box(off.0, off.1, ext.0, ext.1);
-        let frame = (emu_to_px(b.off_x), emu_to_px(b.off_y), emu_to_px(b.ext_cx), emu_to_px(b.ext_cy));
+        let frame = EmuBox { off_x: emu(&off.x), off_y: emu(&off.y), ext_cx: ext.cx, ext_cy: ext.cy };
+        let child = EmuBox { off_x: emu(&ch_off.x), off_y: emu(&ch_off.y), ext_cx: ch_ext.cx, ext_cy: ch_ext.cy };
         let turn = Transform::of(xfrm.rot.map(i64::from), xfrm.flip_h.unwrap_or(false), xfrm.flip_v.unwrap_or(false));
-        GroupTransform {
+        self.inside(frame, child, turn).unwrap_or(*self)
+    }
+
+    /// Where a group with the box `frame`, itself put where `self` puts
+    /// things, puts what it holds: its child space `child` laid onto its box
+    /// (§20.1.7.5), composed with `self`'s mapping, and its box's `turn`,
+    /// about the box as `self` lays it out, then `self`'s turns. `None` when
+    /// the child space is empty on an axis.
+    pub(crate) fn inside(&self, frame: EmuBox, child: EmuBox, turn: Transform) -> Option<GroupTransform> {
+        let own = Self::onto(
+            (child.off_x, child.off_y),
+            (child.ext_cx, child.ext_cy),
+            (frame.off_x, frame.off_y),
+            (frame.ext_cx, frame.ext_cy),
+        )?;
+        Some(GroupTransform {
             sx: self.sx * own.sx,
             sy: self.sy * own.sy,
             tx: self.sx * own.tx + self.tx,
             ty: self.sy * own.ty + self.ty,
-            turn: self.turn.compose(&turn.matrix(frame)),
+            turn: self.turn.compose(&turn.matrix(self.frame(frame))),
+        })
+    }
+
+    /// The frame, px, a drawing whose `a:xfrm` box is `b` is drawn in before
+    /// any group turns it.
+    fn frame(&self, b: EmuBox) -> Xywh {
+        let b = self.apply_box(b.off_x, b.off_y, b.ext_cx, b.ext_cy);
+        (emu_to_px(b.off_x), emu_to_px(b.off_y), emu_to_px(b.ext_cx), emu_to_px(b.ext_cy))
+    }
+
+    /// Where a drawing with the box `b` that turns by `own` goes, as one
+    /// turn about its own centre: the upright frame it is drawn in, px, its
+    /// centre where the groups' turns take it, and how it turns there. The
+    /// same place as [`turn`](Self::turn) after its own turn in the frame
+    /// before: turning and mirroring keep a frame's size, so a centre and an
+    /// orientation say all they do.
+    pub(crate) fn place(&self, b: EmuBox, own: Transform) -> (Xywh, Transform) {
+        let frame = self.frame(b);
+        if self.turn == Mat::IDENTITY {
+            return (frame, own);
         }
+        let (x, y, w, h) = frame;
+        let m = self.turn.compose(&own.matrix(frame));
+        let (cx, cy) = m.apply(x + w / 2.0, y + h / 2.0);
+        ((cx - w / 2.0, cy - h / 2.0, w, h), m.orientation())
     }
 }
 

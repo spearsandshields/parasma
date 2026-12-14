@@ -1016,23 +1016,24 @@ pub(crate) fn stroke_dashed<T>(
 
 /// The style of a picture (`pic:pic`, §20.2.2.5; a slide's `p:pic`,
 /// §19.3.1.37) from the crop and opacity of its fill, which the host reads
-/// from its `blipFill`, and its shape properties (`spPr`, §20.2.2.6): its
-/// outline (`a:ln`, coloured by [`line_fill_css`]), its turn (`a:xfrm`), the
-/// preset it is cropped to (`a:prstGeom`) and the shadow it casts, read by
-/// [`PictureStyle::of`]. `sp_pr` is `None` for properties the host could not
-/// read, which give it none of these.
+/// from its `blipFill`, its shape properties (`spPr`, §20.2.2.6): its
+/// outline (`a:ln`, coloured by [`line_fill_css`]), the preset it is cropped
+/// to (`a:prstGeom`) and the shadow it casts, read by [`PictureStyle::of`],
+/// and how it turns, `transform`: by its own `a:xfrm`, and by the groups
+/// that hold it where the host places it so. `sp_pr` is `None` for
+/// properties the host could not read, which give it none of these.
 ///
 /// Deviation, declared: a picture's `a:custGeom` is not read, so a
 /// hand-drawn silhouette draws as the whole rectangle.
 pub(crate) fn picture_style<'a>(
     sp_pr: Option<&CTShapeProperties>,
+    transform: Transform,
     crop: ImageCrop,
     alpha_mod_fix: impl IntoIterator<Item = Option<&'a str>>,
     scheme: SchemeColor,
 ) -> Option<Box<PictureStyle>> {
     use ooxml_dml::types::EGGeometry;
     let ln = sp_pr.and_then(|sp| sp.line.as_deref());
-    let transform = Transform::of_xfrm(sp_pr.and_then(|sp| sp.transform.as_deref()));
     let prst = match sp_pr.and_then(|sp| sp.geometry.as_deref()) {
         Some(EGGeometry::PrstGeom(pg)) => Some(pg),
         _ => None,

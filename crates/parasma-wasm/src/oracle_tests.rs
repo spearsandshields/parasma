@@ -632,14 +632,29 @@ fn geometry_dump(viewer: &Viewer) -> String {
             box_floats(out, &format!("  {tag}B"), &tb.floats);
         }
     }
-    // The floats a text box's table cells hold, box-local, `tag` naming the
-    // box: each one's box, only when there are some.
+    // The floats a text box's table cells hold, or a group's members,
+    // box-local, `tag` naming the box: each one's box and a member's lines,
+    // only when there are some.
     fn box_floats(out: &mut String, tag: &str, floats: &crate::wml::page::StoryFloats) {
         for ai in &floats.images {
             out.push_str(&format!("{tag}A x{:.2} y{:.2} w{:.2} h{:.2}\n", ai.x, ai.y, ai.width_px, ai.height_px));
         }
         for tb in &floats.text_boxes {
             out.push_str(&format!("{tag}B x{:.2} y{:.2} w{:.2} h{:.2}\n", tb.x, tb.y, tb.width_px, tb.height_px));
+        }
+        for member in &floats.members {
+            match member {
+                crate::wml::page::PlacedDrawing::Image(ai) => {
+                    out.push_str(&format!("{tag}GA x{:.2} y{:.2} w{:.2} h{:.2}\n", ai.x, ai.y, ai.width_px, ai.height_px));
+                }
+                crate::wml::page::PlacedDrawing::TextBox(tb) => {
+                    out.push_str(&format!("{tag}GB x{:.2} y{:.2} w{:.2} h{:.2}\n", tb.x, tb.y, tb.width_px, tb.height_px));
+                    let cells = tb.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
+                    for l in tb.lines.iter().chain(cells) {
+                        line(out, &format!("  {tag}GBL"), l);
+                    }
+                }
+            }
         }
     }
     let pages = viewer.pages.borrow();
@@ -894,6 +909,7 @@ fn content_dumps(viewer: &Viewer) -> (String, String) {
                     }
                 }
             }
+            tb.floats.dump_members_into(out, "  ", styles, glyphs);
         }
     }
     let pages = viewer.pages.borrow();
@@ -976,6 +992,7 @@ fn content_dumps(viewer: &Viewer) -> (String, String) {
                     }
                 }
             }
+            tb.floats.dump_members_into(&mut out, "  ", &mut styles, &mut glyphs);
         }
     }
     // The style table goes at the HEAD so a reader meets the vocabulary before
@@ -10504,7 +10521,7 @@ fn wrapped_text_box_docx(requires: &str, choice_text: &str, fallback_text: &str)
         txbx(choice_text),
         txbx(fallback_text),
     );
-    let ns = r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:v="urn:schemas-microsoft-com:vml" mc:Ignorable="wps wpg""#;
+    let ns = r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas" xmlns:v="urn:schemas-microsoft-com:vml" mc:Ignorable="wps wpc""#;
     let document = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document {W_NS} {ns}><w:body><w:p><w:r><w:t xml:space="preserve">Before </w:t></w:r>{run}<w:r><w:t xml:space="preserve"> after</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#
@@ -10621,7 +10638,7 @@ fn a_text_box_places_its_text_by_its_margins_and_anchor() {
 
 #[test]
 fn a_choice_the_engine_cannot_draw_falls_back() {
-    let v = layout(wrapped_text_box_docx("wpg", "Chosenbranch", "Fallbackbranch"));
+    let v = layout(wrapped_text_box_docx("wpc", "Chosenbranch", "Fallbackbranch"));
     assert_eq!(occurrences(&v, "Chosenbranch"), 0);
     assert_eq!(occurrences(&v, "Fallbackbranch"), 1, "the VML Fallback is laid out instead");
 }
@@ -19874,4 +19891,499 @@ fn a_click_in_a_merged_cell_reads_the_cell_it_belongs_to() {
     let PageElement::TableRow(last) = &pages[0].elements[2] else { panic!("a table row") };
     let pos = hit_test_impl(&pages[0], last.cells[0].x + 20.0, last.y_top + last.height_px / 2.0).expect("text");
     assert_eq!(v.para_meta.borrow()[pos.para as usize].logical_text, "merged");
+}
+
+// ── Drawing groups (`wpg:wgp`, §20.4.2.39) ──────────────────────────────────
+//
+// A group lays its child space (`a:chOff`, `a:chExt`) onto its box and turns
+// that box as one (§20.1.7.5). Every box in these helpers is in px, one px
+// being 9,525 EMU.
+
+/// An `a:xfrm` with the attributes `attrs` and the box `(x, y, w, h)`, or the
+/// same named `tag`.
+fn box_xfrm(tag: &str, attrs: &str, (x, y, w, h): (i64, i64, i64, i64), child_space: &str) -> String {
+    let [x, y, w, h] = [x, y, w, h].map(|v| v * 9525);
+    format!(r#"<{tag} {attrs}><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/>{child_space}</{tag}>"#)
+}
+
+/// A group's `wpg:grpSpPr`: its box, the child space `child` it lays onto
+/// it, and `fill`.
+fn grp_sp_pr(attrs: &str, frame: (i64, i64, i64, i64), child: (i64, i64, i64, i64), fill: &str) -> String {
+    let [x, y, w, h] = [child.0, child.1, child.2, child.3].map(|v| v * 9525);
+    let space = format!(r#"<a:chOff x="{x}" y="{y}"/><a:chExt cx="{w}" cy="{h}"/>"#);
+    format!("<wpg:cNvGrpSpPr/><wpg:grpSpPr>{}{fill}</wpg:grpSpPr>", box_xfrm("a:xfrm", attrs, frame, &space))
+}
+
+/// A group nested in another: `props` its [`grp_sp_pr`].
+fn nested_group(props: &str, members: &str) -> String {
+    format!(r#"<wpg:grpSp><wpg:cNvPr id="30" name="Group"/>{props}{members}</wpg:grpSp>"#)
+}
+
+/// A rectangle of a group, filled in `hex` with no line.
+fn member_rect(attrs: &str, at: (i64, i64, i64, i64), hex: &str) -> String {
+    format!(r#"<wps:wsp><wps:cNvPr id="31" name="Shape"/><wps:cNvSpPr/><wps:spPr>{}{}</wps:spPr><wps:bodyPr/></wps:wsp>"#,
+        box_xfrm("a:xfrm", attrs, at, ""), filled_rect(hex))
+}
+
+/// A text box of a group holding `story`, with no margins, fill or line.
+fn member_text(attrs: &str, at: (i64, i64, i64, i64), story: &str) -> String {
+    format!(r#"<wps:wsp><wps:cNvPr id="32" name="Text Box"/><wps:cNvSpPr txBox="1"/><wps:spPr>{}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>{story}</w:txbxContent></wps:txbx><wps:bodyPr {NO_INSETS}/></wps:wsp>"#,
+        box_xfrm("a:xfrm", attrs, at, ""))
+}
+
+/// The picture `rId40` in a group, with a red 1 px line round it.
+fn member_pic(attrs: &str, at: (i64, i64, i64, i64)) -> String {
+    format!(r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="33" name="Picture"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId40"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr>{}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></pic:spPr></pic:pic>"#,
+        box_xfrm("a:xfrm", attrs, at, ""))
+}
+
+/// The chart `rId30` in a group.
+fn member_chart(attrs: &str, at: (i64, i64, i64, i64)) -> String {
+    format!(r#"<wpg:graphicFrame><wpg:cNvPr id="34" name="Chart"/><wpg:cNvFrPr/>{}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId30"/></a:graphicData></a:graphic></wpg:graphicFrame>"#,
+        box_xfrm("wpg:xfrm", attrs, at, ""))
+}
+
+/// The run of a drawing `(w, h)` px big whose graphic is a group with `props`
+/// ([`grp_sp_pr`]) holding `members`. Inline when `wrap` is `None`; else
+/// anchored at the column's left edge and its paragraph's top.
+fn group_drawing(wrap: Option<&str>, (w, h): (i64, i64), props: &str, members: &str) -> String {
+    bare_shape(wrap, (w, h), "", "", "")
+        .replace("<w:r>", &format!(r#"<w:r {R_NS} xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">"#))
+        .split_once("<wps:wsp>")
+        .map(|(before, shape)| {
+            let (_, after) = shape.split_once("</wps:wsp>").expect("a shape");
+            format!("{before}<wpg:wgp>{props}{members}</wpg:wgp>{after}")
+        })
+        .expect("a shape")
+}
+
+/// A group whose child space is its own box, unturned: members at their
+/// places in px.
+fn plain_group(wrap: Option<&str>, (w, h): (i64, i64), members: &str) -> String {
+    group_drawing(wrap, (w, h), &grp_sp_pr("", (0, 0, w, h), (0, 0, w, h), ""), members)
+}
+
+const NO_WRAP: Option<&str> = Some("<wp:wrapNone/>");
+
+/// Where the column starts on the pages of [`numbering_docx`].
+const COLUMN_X: f64 = 96.0;
+const COLUMN_Y: f64 = 96.0;
+
+/// Where the one rectangle page 0 fills in `hex` (lower case, with `#`)
+/// lands, as corners in the order they were drawn from its own top left,
+/// from the column's top left.
+fn rect_in_column(v: &Viewer, hex: &str) -> Vec<(f64, f64)> {
+    the_mark(v, false, hex).points.iter().map(|(x, y)| (x - COLUMN_X, y - COLUMN_Y)).collect()
+}
+
+/// A text a page draws: the text, where it lands from the column's top left,
+/// and the canvas transform it is drawn under.
+type DrawnText = (String, (f64, f64), crate::engine::displaylist::Matrix);
+
+/// Each text page 0 of `v` draws.
+fn texts_in_column(v: &Viewer) -> Vec<DrawnText> {
+    use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd};
+    transform_at_each_cmd(&page_ops(v, 0, None)).into_iter().filter_map(|(c, m)| match c {
+        DrawCmd::FillText { text, x, y } => {
+            let (x, y) = landed(&m, (*x, *y));
+            Some((text.replace('\u{200c}', ""), (x - COLUMN_X, y - COLUMN_Y), m))
+        }
+        _ => None,
+    }).collect()
+}
+
+/// `texts` drawn `dx` further right and `dy` further down.
+fn shifted_texts(texts: &[DrawnText], dx: f64, dy: f64) -> Vec<DrawnText> {
+    texts.iter().map(|(t, (x, y), m)| (t.clone(), (x + dx, y + dy), *m)).collect()
+}
+
+/// Whether two lists of drawn texts agree, to within 1e-6 px.
+fn same_texts(got: &[DrawnText], want: &[DrawnText]) -> bool {
+    got.len() == want.len() && got.iter().zip(want).all(|(g, w)| g.0 == w.0 && same_points(&[g.1], &[w.1]) && g.2 == w.2)
+}
+
+fn corners_of((x, y, w, h): (f64, f64, f64, f64)) -> Vec<(f64, f64)> {
+    vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+}
+
+/// A group lays its child space onto its box, its own scale on each axis
+/// (§20.1.7.5): a 400 by 400 space starting at (1000, 500), on a box 200 by
+/// 100, halves what it holds across and quarters it down.
+#[test]
+fn a_group_places_its_children_in_its_child_space() {
+    let props = grp_sp_pr("", (0, 0, 200, 100), (1000, 500, 400, 400), "");
+    let members = format!("{}{}", member_rect("", (1000, 500, 400, 400), "C00000"), member_rect("", (1100, 600, 200, 200), "00B050"));
+    let v = layout(shape_docx(&p("", &group_drawing(NO_WRAP, (200, 100), &props, &members))));
+    assert!(same_points(&rect_in_column(&v, "#c00000"), &corners_of((0.0, 0.0, 200.0, 100.0))), "the whole child space fills the box");
+    let inner = rect_in_column(&v, "#00b050");
+    assert!(same_points(&inner, &corners_of((50.0, 25.0, 100.0, 50.0))), "half as far in and half as wide, a quarter down: {inner:?}");
+    let marks = landed_marks(&page_ops(&v, 0, None));
+    let paints: Vec<&str> = marks.iter().map(|m| m.paint.as_str()).filter(|c| ["#c00000", "#00b050"].contains(c)).collect();
+    assert_eq!(paints, ["#c00000", "#00b050"], "drawn in document order");
+}
+
+/// A grouped text box lays its story out at the width its frame has on the
+/// page, with its text at its own size: a box 400 wide in a child space twice
+/// the group's size breaks its lines as a text box 200 wide does, and draws
+/// them as that one does, at its place in the group.
+#[test]
+fn a_grouped_text_box_lays_out_its_story_at_its_mapped_width() {
+    let story = p("", &r("", &"Grouped text wraps at the width it has. ".repeat(6)));
+    let alone = layout(shape_docx(&p("", &story_box_drawing(true, NO_INSETS, &story))));
+    let props = grp_sp_pr("", (0, 0, 300, 200), (0, 0, 600, 400), "");
+    let grouped = layout(shape_docx(&p("", &group_drawing(NO_WRAP, (300, 200), &props, &member_text("", (100, 60, 400, 300), &story)))));
+    let want = texts_in_column(&alone);
+    assert!(want.len() > 12, "control: the story wraps over several lines: {}", want.len());
+    assert!(same_texts(&texts_in_column(&grouped), &shifted_texts(&want, 50.0, 30.0)), "{:?}", texts_in_column(&grouped));
+}
+
+/// A flipped group mirrors where its members stand and which way they face,
+/// and never their text (§20.1.7.5; `Transform::text`): flipped left to
+/// right, a text box at the group's left stands at its right and reads as
+/// before; flipped top to bottom, its text turns half round.
+#[test]
+fn a_flipped_group_mirrors_its_children_but_not_their_text() {
+    let members = format!("{}{}", member_rect("", (0, 0, 50, 20), "C00000"), member_text("", (0, 0, 50, 20), &p("", &r("", "Ab"))));
+    let group = |attrs: &str| {
+        let props = grp_sp_pr(attrs, (0, 0, 200, 100), (0, 0, 200, 100), "");
+        layout(shape_docx(&p("", &group_drawing(NO_WRAP, (200, 100), &props, &members))))
+    };
+    let plain = group("");
+    let (text, (x, y), _) = texts_in_column(&plain).remove(0);
+    assert_eq!(text, "Ab");
+
+    let across = group(r#"flipH="1""#);
+    let rect = rect_in_column(&across, "#c00000");
+    assert!(same_points(&rect, &[(200.0, 0.0), (150.0, 0.0), (150.0, 20.0), (200.0, 20.0)]), "mirrored about the group's middle: {rect:?}");
+    let (_, at, m) = texts_in_column(&across).remove(0);
+    assert_px(at.0, 150.0 + x, "the text starts at its box's left, where the box now stands");
+    assert_px(at.1, y, "on the same baseline");
+    assert_eq!([m[0], m[1], m[2], m[3]], [1.0, 0.0, 0.0, 1.0], "upright and unmirrored");
+
+    let down = group(r#"flipV="1""#);
+    let rect = rect_in_column(&down, "#c00000");
+    assert!(same_points(&rect, &[(0.0, 100.0), (50.0, 100.0), (50.0, 80.0), (0.0, 80.0)]), "mirrored top to bottom: {rect:?}");
+    let (_, at, m) = texts_in_column(&down).remove(0);
+    assert_px(at.0, 50.0 - x, "half round in its box: from the right");
+    assert_px(at.1, 100.0 - y, "and from the bottom");
+    assert!((m[0] + 1.0).abs() < 1e-9 && (m[3] + 1.0).abs() < 1e-9, "turned, not mirrored: {m:?}");
+}
+
+/// Groups in groups compose: each lays its child space onto its box where
+/// the group around it put that box, and its turn comes before theirs
+/// (§20.1.7.5). The inner group's 100 by 100 space lies on its 50 by 50 box
+/// at (100, 0), turned a quarter; the outer one doubles it.
+#[test]
+fn a_nested_group_composes_its_mapping_and_turns() {
+    let inner = |attrs: &str| nested_group(&grp_sp_pr(attrs, (50, 0, 50, 50), (0, 0, 100, 100), ""), &member_rect("", (0, 0, 100, 20), "C00000"));
+    let outer = |attrs: &str, members: &str| {
+        let props = grp_sp_pr(attrs, (0, 0, 200, 100), (0, 0, 100, 50), "");
+        layout(shape_docx(&p("", &group_drawing(NO_WRAP, (200, 100), &props, members))))
+    };
+    let rect = rect_in_column(&outer("", &inner("")), "#c00000");
+    assert!(same_points(&rect, &corners_of((100.0, 0.0, 100.0, 20.0))), "both mappings: {rect:?}");
+    // The inner group's box is (100, 0, 100, 100) on the page. A quarter turn
+    // takes its top edge to its right one.
+    let quarter = [(200.0, 0.0), (200.0, 100.0), (180.0, 100.0), (180.0, 0.0)];
+    let rect = rect_in_column(&outer("", &inner(QUARTER_TURN)), "#c00000");
+    assert!(same_points(&rect, &quarter), "the inner turn: {rect:?}");
+    // Then the outer one takes (x, y) to (200 - x, y).
+    let mirrored = quarter.map(|(x, y)| (200.0 - x, y));
+    let rect = rect_in_column(&outer(r#"flipH="1""#, &inner(QUARTER_TURN)), "#c00000");
+    assert!(same_points(&rect, &mirrored), "the outer mirror after the inner turn: {rect:?}");
+}
+
+/// A picture in a group draws once, at its own frame in the group (its line
+/// round it), and turns and mirrors with the group as it does by itself.
+#[test]
+fn a_grouped_picture_draws_at_its_own_frame_once() {
+    use crate::engine::displaylist::{corners_of_each_rect, DrawCmd};
+    let drawn = |attrs: &str, pic_attrs: &str| {
+        let props = grp_sp_pr(attrs, (0, 0, 200, 100), (0, 0, 400, 200), "");
+        let v = layout(picture_docx(&p("", &group_drawing(NO_WRAP, (200, 100), &props, &member_pic(pic_attrs, (40, 20, 80, 40))))));
+        let cmds = page_ops(&v, 0, None);
+        let rects = corners_of_each_rect(&cmds);
+        let of = |want: &dyn Fn(&DrawCmd) -> bool| -> Vec<Vec<(f64, f64)>> {
+            rects.iter().filter(|(c, _)| want(c)).map(|(_, at)| at.iter().map(|(x, y)| (x - COLUMN_X, y - COLUMN_Y)).collect()).collect()
+        };
+        let images = of(&|c| matches!(c, DrawCmd::DrawImage { key, .. } if key == "rId40"));
+        assert_eq!(images.len(), 1, "drawn once: {images:?}");
+        let lines = of(&|c| matches!(c, DrawCmd::StrokeRect { .. }));
+        assert_eq!(lines, images, "its line on its frame");
+        images.into_iter().next().expect("one")
+    };
+    let at = drawn("", "");
+    assert!(same_points(&at, &corners_of((20.0, 10.0, 40.0, 20.0))), "half size, at its place: {at:?}");
+    let at = drawn(r#"flipH="1""#, "");
+    assert!(same_points(&at, &[(180.0, 10.0), (140.0, 10.0), (140.0, 30.0), (180.0, 30.0)]), "mirrored with the group: {at:?}");
+    let at = drawn("", r#"flipV="1""#);
+    assert!(same_points(&at, &[(20.0, 30.0), (60.0, 30.0), (60.0, 10.0), (20.0, 10.0)]), "its own flip: {at:?}");
+}
+
+/// A chart in a group draws once, at its own frame in the group, as it draws
+/// alone in a frame that size; a flipped group moves it and leaves its text
+/// readable.
+#[test]
+fn a_chart_in_a_group_draws_at_its_frame() {
+    let alone = layout(chart_docx(&p("", &chart_drawing(true, "rId30"))));
+    let want = texts_in_column(&alone);
+    assert!(!want.is_empty(), "control: the chart draws its labels");
+    let group = |attrs: &str| {
+        let props = grp_sp_pr(attrs, (0, 0, 400, 300), (0, 0, 800, 600), "");
+        layout(chart_docx(&p("", &group_drawing(NO_WRAP, (400, 300), &props, &member_chart("", (20, 40, 576, 384))))))
+    };
+    let got = texts_in_column(&group(""));
+    assert!(same_texts(&got, &shifted_texts(&want, 10.0, 20.0)), "at (10, 20), 288 by 192: {got:?}");
+    // Its frame's left edge goes from 10 to 400 - 10 - 288.
+    let got = texts_in_column(&group(r#"flipH="1""#));
+    assert!(same_texts(&got, &shifted_texts(&want, 102.0, 20.0)), "moved with the group and not mirrored: {got:?}");
+}
+
+/// An inline group takes the room its `wp:extent` (§20.4.2.7) says, whatever
+/// the `a:ext` of its own `a:xfrm` says, and a turned one the upright box its
+/// turned box covers. Both measured in Word.
+#[test]
+fn an_inline_group_takes_its_extent() {
+    let body = |drawing: &str| p("", &format!("{}{drawing}{}", r("", "Lorem "), r("", " ipsum")));
+    let plain = only_line(&layout(shape_docx(&body(""))));
+    let room = |attrs: &str, own: (i64, i64)| {
+        let props = grp_sp_pr(attrs, (0, 0, own.0, own.1), (0, 0, 72, 144), "");
+        let v = layout(shape_docx(&body(&group_drawing(None, (72, 144), &props, &member_rect("", (0, 0, 72, 144), "C00000")))));
+        let line = only_line(&v);
+        (word_span(&line, "ipsum").0 - word_span(&plain, "ipsum").0, line.line_height, bounds_of(&the_mark(&v, false, "#c00000").points), word_span(&line, "Lorem").1)
+    };
+    for own in [(72, 144), (144, 288)] {
+        let (width, height, (x, _, w, h), after) = room("", own);
+        assert_px(width, 72.0, &format!("own ext {own:?}: its width in the line"));
+        assert!((144.0..170.0).contains(&height), "own ext {own:?}: as tall as the extent: {height}");
+        assert_px(x, after, "drawn where it stands, after Lorem");
+        assert_px(w, 72.0, &format!("own ext {own:?}: drawn as wide as the extent"));
+        assert_px(h, 144.0, &format!("own ext {own:?}: drawn as tall as the extent"));
+    }
+    let (width, height, (x, _, w, h), after) = room(QUARTER_TURN, (72, 144));
+    assert_px(width, 144.0, "a quarter turned: as wide as it is tall");
+    assert!((72.0..100.0).contains(&height), "and as tall as it is wide: {height}");
+    assert_px(x, after, "its turned box stands after Lorem");
+    assert_px(w, 144.0, "drawn turned");
+    assert_px(h, 72.0, "drawn turned");
+}
+
+/// A wrapping group keeps text out of its box (§20.4.2.17), its `wp:extent`
+/// and not its own `a:ext`, or out of the upright box its turned box covers.
+/// Both measured in Word.
+#[test]
+fn a_wrapping_group_keeps_text_out_by_its_frame() {
+    let text = "Text beside the group ".repeat(120);
+    let beside = |attrs: &str, own: (i64, i64)| {
+        let props = grp_sp_pr(attrs, (0, 0, own.0, own.1), (0, 0, 100, 300), "");
+        let group = group_drawing(Some(r#"<wp:wrapSquare wrapText="bothSides"/>"#), (100, 300), &props, &member_rect("", (0, 0, 100, 300), "C00000"));
+        let v = layout(shape_docx(&p("", &format!("{group}{}", r("", text.trim_end())))));
+        let lines: Vec<(f64, f64)> = body_lines(&v).iter().map(|l| (l.segments[0].x_start - COLUMN_X, l.baseline_y - COLUMN_Y)).collect();
+        let moved: Vec<&(f64, f64)> = lines.iter().filter(|(x, _)| *x > 0.5).collect();
+        (moved.first().expect("a line beside it").0, moved.last().expect("a line beside it").1, lines.len() > moved.len())
+    };
+    for own in [(100, 300), (200, 600)] {
+        let (x, last, below) = beside("", own);
+        assert_px(x, 100.0, &format!("own ext {own:?}: text starts at its right edge"));
+        assert!(below && (270.0..325.0).contains(&last), "own ext {own:?}: to its bottom, 300 px down: {last}");
+    }
+    // Turned a quarter about (50, 150), it covers (-100, 100, 300, 100).
+    let (x, last, below) = beside(QUARTER_TURN, (100, 300));
+    assert_px(x, 200.0, "text starts where the turned box ends");
+    assert!(below && (170.0..225.0).contains(&last), "to the turned box's bottom, 200 px down: {last}");
+}
+
+/// Search finds text in a grouped text box where the box draws it, and a
+/// link in one can be clicked there, whether the group floats or is set in a
+/// line.
+#[test]
+fn text_in_a_grouped_box_is_found_by_search_and_its_links_are_clickable() {
+    let members = member_text("", (300, 100, 80, 40), &p("", &link_run("rId8", "Grouplink")));
+    let props = grp_sp_pr("", (0, 0, 200, 100), (0, 0, 400, 200), "");
+    for wrap in [NO_WRAP, None] {
+        let v = layout(part_links_docx("<w:p/>", "<w:p/>", &p("", &group_drawing(wrap, (200, 100), &props, &members))));
+        let page = v.pages.borrow()[0].clone();
+        let (gx, gy) = match page.elements.first() {
+            Some(PageElement::Line(l)) if wrap.is_none() => (l.segments[0].x_start, l.baseline_y - l.line_height),
+            _ => { let tb = &page.positioned_text_boxes[0]; (tb.x, tb.y) }
+        };
+        let hits = v.collect_search_rects(0, &page, "Grouplink", crate::SearchOpts::default());
+        assert_eq!(hits.len(), 1, "found once, wrap {wrap:?}");
+        let r = hits[0].rects[0];
+        assert_px(r.x, gx + 150.0, "the match starts at its box's left");
+        assert!(r.y >= gy + 50.0 - 0.5 && r.y + r.h <= gy + 70.5, "in its box: {} + {} from {gy}", r.y, r.h);
+        let links = page.link_rects();
+        assert_eq!(links.len(), 1, "one link, wrap {wrap:?}: {links:?}");
+        assert_eq!(links[0].target, "url:https://body-eight.example/");
+        assert_px(links[0].x, gx + 150.0, "the link starts at its box's left");
+    }
+}
+
+/// A group in a header draws on every page, its picture out of the header's
+/// own part, and a page field in one of its text boxes shows each page's
+/// number (§17.16.5); so does one in a group in the body.
+#[test]
+fn a_group_in_a_header_draws_on_every_page() {
+    let page_field = concat!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+    );
+    let members = |hex: &str| format!("{}{}{}", member_rect("", (0, 0, 60, 40), hex), member_pic("", (60, 0, 40, 40)), member_text("", (0, 0, 60, 40), &p("", page_field)));
+    let header = p("", &plain_group(NO_WRAP, (100, 40), &members("C00000")));
+    let body: String = (0..3).map(|i| p(if i == 0 { "" } else { "<w:pageBreakBefore/>" }, &plain_group(NO_WRAP, (100, 40), &members("00B050")))).collect();
+    let v = layout(band_docx(&header, "<w:p/>", &body, ""));
+    for page in 0..3 {
+        use crate::engine::displaylist::DrawCmd;
+        let cmds = page_ops(&v, page, None);
+        let marks = landed_marks(&cmds);
+        for hex in ["#c00000", "#00b050"] {
+            assert_eq!(marks.iter().filter(|m| m.paint == hex).count(), 1, "page {page}: {hex} once");
+        }
+        assert_eq!(picture_draws(&cmds, HEADER_PIC).len(), 1, "page {page}: the header's picture");
+        let numbers: Vec<&str> = cmds.iter().filter_map(|c| match c {
+            DrawCmd::FillText { text, .. } => Some(text.as_str()),
+            _ => None,
+        }).collect();
+        let n = (page + 1).to_string();
+        assert_eq!(numbers, [n.as_str(), n.as_str()], "the header's and the body's number on page {page}");
+    }
+}
+
+/// A member with `a:grpFill` (§20.1.8.35) takes its group's fill, through a
+/// nested group that itself takes its parent's. One whose group has none has
+/// none.
+#[test]
+fn a_group_fills_the_members_that_take_its_fill() {
+    let inherits = |at| member_rect("", at, "000000").replace(r#"<a:solidFill><a:srgbClr val="000000"/></a:solidFill>"#, "<a:grpFill/>");
+    let filled = |fill: &str| {
+        let nested = nested_group(&grp_sp_pr("", (100, 0, 100, 100), (0, 0, 100, 100), "<a:grpFill/>"), &inherits((0, 0, 100, 100)));
+        let props = grp_sp_pr("", (0, 0, 200, 100), (0, 0, 200, 100), fill);
+        let v = layout(shape_docx(&p("", &group_drawing(NO_WRAP, (200, 100), &props, &format!("{}{nested}", inherits((0, 0, 50, 100)))))));
+        let marks = landed_marks(&page_ops(&v, 0, None));
+        marks.iter().filter(|m| m.paint == "#ffc000").map(|m| bounds_of(&m.points)).collect::<Vec<_>>()
+    };
+    let at = filled(r#"<a:solidFill><a:srgbClr val="FFC000"/></a:solidFill>"#);
+    assert_eq!(at, [(COLUMN_X, COLUMN_Y, 50.0, 100.0), (COLUMN_X + 100.0, COLUMN_Y, 100.0, 100.0)]);
+    assert_eq!(filled(""), []);
+}
+
+/// A hidden member (`cNvPr@hidden`, §20.1.2.2.8) is not drawn, nor is
+/// anything in a hidden group.
+#[test]
+fn a_hidden_member_of_a_group_is_not_drawn() {
+    let hide = |member: String| member.replacen(r#"name="#, r#"hidden="1" name="#, 1);
+    let props = grp_sp_pr("", (0, 0, 100, 100), (0, 0, 100, 100), "");
+    let members = format!("{}{}{}{}",
+        member_rect("", (0, 0, 50, 50), "C00000"),
+        hide(member_rect("", (50, 0, 50, 50), "00B050")),
+        hide(nested_group(&props, &member_rect("", (0, 50, 50, 50), "0070C0"))),
+        hide(member_pic("", (50, 50, 50, 50))),
+    );
+    let v = layout(picture_docx(&p("", &plain_group(NO_WRAP, (100, 100), &members))));
+    let cmds = page_ops(&v, 0, None);
+    let marks = landed_marks(&cmds);
+    let count = |hex: &str| marks.iter().filter(|m| m.paint == hex).count();
+    assert_eq!((count("#c00000"), count("#00b050"), count("#0070c0")), (1, 0, 0));
+    assert!(!cmds.iter().any(|c| matches!(c, crate::engine::displaylist::DrawCmd::DrawImage { .. })), "nor its picture");
+}
+
+/// A group that writes no child space (`a:chOff` and `a:chExt` are optional,
+/// §A.4.1) has the one of its own size, starting at 0; and one whose child
+/// space is empty on an axis, as that of a group of level lines is, keeps the
+/// scale 1 there.
+#[test]
+fn a_group_without_a_child_space_holds_its_members_from_its_corner() {
+    let bare = format!("<wpg:grpSpPr>{}</wpg:grpSpPr>", box_xfrm("a:xfrm", "", (100, 20, 80, 40), ""));
+    let v = layout(shape_docx(&p("", &plain_group(NO_WRAP, (200, 100), &nested_group(&bare, &member_rect("", (10, 5, 20, 10), "C00000"))))));
+    let rect = rect_in_column(&v, "#c00000");
+    assert!(same_points(&rect, &corners_of((110.0, 25.0, 20.0, 10.0))), "{rect:?}");
+
+    let level = member_rect("", (700, 900, 50, 0), "C00000").replace(
+        "<a:ln><a:noFill/></a:ln>", r#"<a:ln w="9525"><a:solidFill><a:srgbClr val="0070C0"/></a:solidFill></a:ln>"#)
+        .replace(r#"prst="rect""#, r#"prst="line""#);
+    let props = grp_sp_pr("", (0, 0, 200, 0), (600, 900, 400, 0), "");
+    let v = layout(shape_docx(&p("", &group_drawing(NO_WRAP, (200, 0), &props, &level))));
+    let (x, y, w, h) = bounds_of(&the_mark(&v, true, "#0070c0").points);
+    assert_eq!((x - COLUMN_X, y - COLUMN_Y, w, h), (50.0, 0.0, 25.0, 0.0));
+}
+
+/// A group that Word writes with a fallback in older markup is drawn from
+/// its own markup, and the fallback is not.
+#[test]
+fn a_group_is_drawn_from_its_own_markup_and_not_its_fallback() {
+    let group = plain_group(None, (200, 100), &member_text("", (0, 0, 200, 100), &p("", &r("", "Chosenbranch"))));
+    let (open, rest) = group.split_at(group.find("<w:drawing>").expect("a drawing"));
+    let (drawing, close) = rest.split_at(rest.find("</w:r></w:p>").map_or(rest.len() - "</w:r>".len(), |_| rest.rfind("</w:r>").expect("a run")));
+    let body = p("", &format!(
+        r#"{open}<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wpg">{drawing}</mc:Choice><mc:Fallback><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:144pt;height:36pt"><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent>{close}"#,
+        p("", &r("", "Fallbackbranch"))));
+    let texts: Vec<String> = texts_in_column(&layout(shape_docx(&body))).into_iter().map(|(t, ..)| t).collect();
+    assert_eq!(texts, ["Chosenbranch"]);
+}
+
+/// Automatic text in a grouped box is read against the box's own fill, and
+/// against what is behind the group when it has none (§17.3.2.6).
+#[test]
+fn automatic_text_in_a_grouped_box_turns_white_over_its_dark_fill() {
+    use crate::engine::displaylist::DrawCmd;
+    let boxed = |x: i64| member_text("", (x, 0, 100, 50), &p("", &r("", "Label")));
+    let dark = boxed(0).replace("</a:prstGeom></wps:spPr>", r#"</a:prstGeom><a:solidFill><a:srgbClr val="1F3864"/></a:solidFill></wps:spPr>"#);
+    let v = layout(shape_docx(&p("", &plain_group(NO_WRAP, (200, 50), &format!("{dark}{}", boxed(100))))));
+    let (mut fill, mut colours) = (String::new(), Vec::new());
+    for c in page_ops(&v, 0, None) {
+        match c {
+            DrawCmd::SetFillStyle(s) => fill = s.to_ascii_lowercase(),
+            DrawCmd::FillText { .. } => colours.push(fill.clone()),
+            _ => {}
+        }
+    }
+    assert_eq!(colours, ["#ffffff", "#000000"], "over its own dark fill, then over the page");
+}
+
+/// A group member that reaches out of its group's box is drawn whole, and a
+/// windowed paint that sees only the member still draws it.
+#[test]
+fn a_group_member_outside_its_groups_box_draws_in_a_window_over_it() {
+    let member = member_rect("", (0, 400, 50, 50), "C00000");
+    let v = layout(shape_docx(&p("", &plain_group(NO_WRAP, (100, 50), &member))));
+    let window = |y0: f64, y1: f64| crate::cull::Rect { x0: 0.0, y0, x1: 816.0, y1 };
+    let drawn = |clip: &crate::cull::Rect| landed_marks(&page_ops(&v, 0, Some(clip))).iter().filter(|m| m.paint == "#c00000").count();
+    assert_eq!(drawn(&window(COLUMN_Y + 390.0, COLUMN_Y + 460.0)), 1, "over the member");
+    assert_eq!(drawn(&window(COLUMN_Y + 600.0, COLUMN_Y + 700.0)), 0, "below it");
+}
+
+/// A text box floating in a table cell of another text box is read as any
+/// other: search finds its text where it is drawn, its links can be clicked
+/// there, and in a header its page field shows each page's number.
+#[test]
+fn a_text_box_floating_in_a_text_boxes_table_cell_is_searched_linked_and_numbered() {
+    use crate::engine::displaylist::DrawCmd;
+    let page_field = concat!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+    );
+    let nested = |story: &str| {
+        let cell = p("", &story_box_drawing(true, NO_INSETS, story));
+        let table = format!(r#"<w:tbl><w:tblPr><w:tblW w:w="2400" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>{cell}</w:tc></w:tr></w:tbl><w:p/>"#);
+        p("", &story_box_drawing(true, NO_INSETS, &table))
+    };
+    let v = layout(part_links_docx("<w:p/>", "<w:p/>", &nested(&p("", &link_run("rId8", "Deeplink")))));
+    let page = v.pages.borrow()[0].clone();
+    let drawn = texts_in_column(&v);
+    let (_, (x, _), _) = drawn.iter().find(|(t, ..)| t == "Deeplink").unwrap_or_else(|| panic!("control: it is drawn: {drawn:?}"));
+    let hits = v.collect_search_rects(0, &page, "Deeplink", crate::SearchOpts::default());
+    assert_eq!(hits.len(), 1, "found once");
+    assert_px(hits[0].rects[0].x, x + COLUMN_X, "where it is drawn");
+    let links = page.link_rects();
+    assert_eq!(links.iter().map(|l| l.target.as_str()).collect::<Vec<_>>(), ["url:https://body-eight.example/"]);
+    assert_px(links[0].x, x + COLUMN_X, "its link where it is drawn");
+
+    let v = layout(band_docx(&nested(&p("", page_field)), "<w:p/>", "<w:p/><w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>", ""));
+    for page in 0..2 {
+        let numbers: Vec<String> = page_ops(&v, page, None).into_iter().filter_map(|c| match c {
+            DrawCmd::FillText { text, .. } => Some(text),
+            _ => None,
+        }).collect();
+        assert_eq!(numbers, [(page + 1).to_string()], "page {page}");
+    }
 }

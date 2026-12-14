@@ -1262,8 +1262,10 @@ fn resolve_auto_text_colour(line: &mut PagedLine, backdrop: Option<&str>) {
 
 /// [`resolve_auto_text_colour`] for a text box's content: over the box's
 /// `fill`, or over `behind` (what is under the box) when it has none. A text
-/// box floating in one of its cells resolves its own content over its fill,
-/// or else over the box's backdrop.
+/// box it holds, floating in one of its cells or a group's member, resolves
+/// its own content over its fill, or else over the box's backdrop.
+/// Declared: the members of a group that lie under one another are not read,
+/// as text boxes over one another on the page are not.
 fn resolve_text_box_auto_colours(
     lines: &mut [PagedLine],
     rows: &mut [PagedTableRow],
@@ -1278,7 +1280,7 @@ fn resolve_text_box_auto_colours(
     for r in rows {
         resolve_row_auto_colours(r, backdrop);
     }
-    for tb in &mut floats.text_boxes {
+    for tb in floats.boxes_mut() {
         resolve_text_box_auto_colours(&mut tb.lines, &mut tb.rows, &mut tb.floats, tb.frame.backdrop(), backdrop);
     }
 }
@@ -5772,7 +5774,7 @@ impl Viewer {
                 let geo = &section.geometry;
                 for header in [true, false] {
                     let (lines, rows, floats) = page.band(header);
-                    let depends = wml::hdr_ftr::band_depends_on_page(lines, rows, &floats.text_boxes);
+                    let depends = wml::hdr_ftr::band_depends_on_page(lines, rows, floats);
                     let slot = page.hdr_ftr_slot.filter(|&slot| depends || section.hdr_ftr.holds_running_head(header, slot));
                     let (Some(slot), Some(frame)) = (slot, page.band_frame) else {
                         continue;
@@ -5787,13 +5789,16 @@ impl Viewer {
                 let mut sub = |line: &mut wml::page::PagedLine| {
                     substitute_page_text(line, &fields, &foot_ids, &end_ids, &self.font_cache)
                 };
+                let mut none = StoryFloats::default();
                 for el in &mut page.elements {
                     match el {
-                        PageElement::Line(line) => for_each_story_line(std::slice::from_mut(line), &mut [], &mut [], &mut sub),
-                        PageElement::TableRow(row) => for_each_story_line(&mut [], std::slice::from_mut(row), &mut [], &mut sub),
+                        PageElement::Line(line) => for_each_story_line(std::slice::from_mut(line), &mut [], &mut none, &mut sub),
+                        PageElement::TableRow(row) => for_each_story_line(&mut [], std::slice::from_mut(row), &mut none, &mut sub),
                     }
                 }
-                for_each_story_line(&mut [], &mut [], &mut page.positioned_text_boxes, &mut sub);
+                for tb in &mut page.positioned_text_boxes {
+                    for_each_story_line(&mut tb.lines, &mut tb.rows, &mut tb.floats, &mut sub);
+                }
             }
         }
 
@@ -6883,13 +6888,22 @@ impl Viewer {
             let (x, y, w, h) = ai.transform().bounds(ai.frame());
             cull::keep(clip, x, y, x + w, y + h)
         };
-        let keep_tb = |tb: &PositionedTextBox| {
+        // A box at `(x, y)`: its frame, or any member of a group, which may
+        // reach out of the group's box.
+        fn keep_box(clip: Option<&cull::Rect>, tb: &PositionedTextBox, x: f64, y: f64) -> bool {
             let ink = tb.frame.paint.ink_margin((tb.width_px, tb.height_px));
             [tb.frame.transform, tb.frame.text_transform].iter().any(|turn| {
-                let (x, y, w, h) = turn.bounds((tb.x, tb.y, tb.width_px, tb.height_px));
+                let (x, y, w, h) = turn.bounds((x, y, tb.width_px, tb.height_px));
                 cull::keep(clip, x - ink, y - ink, x + w + ink, y + h + ink)
+            }) || tb.floats.members.iter().any(|m| match m {
+                PlacedDrawing::Image(ai) => {
+                    let (dx, dy, w, h) = ai.transform().bounds(ai.frame());
+                    cull::keep(clip, x + dx, y + dy, x + dx + w, y + dy + h)
+                }
+                PlacedDrawing::TextBox(inner) => keep_box(clip, inner, x + inner.x, y + inner.y),
             })
-        };
+        }
+        let keep_tb = |tb: &PositionedTextBox| keep_box(clip, tb, tb.x, tb.y);
 
         // The page's floating pictures and text boxes that sit `behind` the
         // text, or those in front of it (§20.4.2.3 `behindDoc`): the
@@ -7706,10 +7720,7 @@ impl Viewer {
                     for item in &seg.items {
                         if let Some(tb) = &item.text_box {
                             let before = out.len();
-                            search_lines_in(v, &tb.lines.iter().collect::<Vec<_>>(), needle, opts, out);
-                            for cell in tb.rows.iter().flat_map(|r| &r.cells) {
-                                search_lines_in(v, &cell.lines.iter().collect::<Vec<_>>(), needle, opts, out);
-                            }
+                            search_box_in(v, &tb.lines, &tb.rows, &tb.floats, needle, opts, out);
                             for m in out[before..].iter_mut() {
                                 place_in_box(m, tb.painted_frame(x, top), tb.frame.text_transform);
                             }
@@ -7719,11 +7730,30 @@ impl Viewer {
                 }
             }
         }
+        // What a text box holds, in the box's coordinates: its lines, its table
+        // rows, and the boxes among its floats, a group's members with them.
+        fn search_box_in(v: &Viewer, lines: &[PagedLine], rows: &[PagedTableRow], floats: &StoryFloats, needle: &str, opts: SearchOpts, out: &mut Vec<SearchMatch>) {
+            search_lines_in(v, &lines.iter().collect::<Vec<_>>(), needle, opts, out);
+            for cell in rows.iter().flat_map(|r| &r.cells) {
+                search_lines_in(v, &cell.lines.iter().collect::<Vec<_>>(), needle, opts, out);
+            }
+            for tb in floats.boxes() {
+                search_placed_box(v, tb, needle, opts, out);
+            }
+        }
+        // A text box placed at its frame: what it holds, put where it is drawn.
+        fn search_placed_box(v: &Viewer, tb: &PositionedTextBox, needle: &str, opts: SearchOpts, out: &mut Vec<SearchMatch>) {
+            let before = out.len();
+            search_box_in(v, &tb.lines, &tb.rows, &tb.floats, needle, opts, out);
+            for m in out[before..].iter_mut() {
+                place_in_box(m, (tb.x, tb.y, tb.width_px, tb.height_px), tb.frame.text_transform);
+            }
+        }
         let search_lines = |lines: &[&PagedLine], out: &mut Vec<SearchMatch>| {
             search_lines_in(self, lines, needle, opts, out);
         };
-        // Header, footer (§17.10) and floating text box table rows — their
-        // cells' lines, searched the same way as body table cells.
+        // Header and footer (§17.10) table rows — their cells' lines, searched
+        // the same way as body table cells.
         let search_rows = |rows: &[PagedTableRow], out: &mut Vec<SearchMatch>| {
             for row in rows {
                 for cell in &row.cells {
@@ -7739,13 +7769,7 @@ impl Viewer {
         // visible but unfindable.
         let search_boxes = |boxes: &[PositionedTextBox], out: &mut Vec<SearchMatch>| {
             for tb in boxes {
-                let tb_lines: Vec<&PagedLine> = tb.lines.iter().collect();
-                let before = out.len();
-                search_lines(&tb_lines, out);
-                search_rows(&tb.rows, out);
-                for m in out[before..].iter_mut() {
-                    place_in_box(m, (tb.x, tb.y, tb.width_px, tb.height_px), tb.frame.text_transform);
-                }
+                search_placed_box(self, tb, needle, opts, out);
             }
         };
         // HEADER first (it sits at the top of the page) so matches come back in

@@ -160,10 +160,35 @@ pub(crate) struct PageLayout {
 
 /// The floating pictures and text boxes a story places (§20.4.2.3): a
 /// header's or footer's on the page, or those of a text box's table cells.
+/// Or what a drawing group holds in place of a story.
 #[derive(Clone, Default)]
 pub(crate) struct StoryFloats {
     pub(crate) images: Vec<AnchoredImageLayout>,
     pub(crate) text_boxes: Vec<PositionedTextBox>,
+    /// The members of a drawing group (§20.4.2.39), in the order they paint,
+    /// pictures and shapes among each other. Only a group's box has any, and
+    /// it has nothing else.
+    pub(crate) members: Vec<PlacedDrawing>,
+}
+
+impl StoryFloats {
+    /// Every text box here, floating or a group's, in document order.
+    pub(crate) fn boxes(&self) -> impl DoubleEndedIterator<Item = &PositionedTextBox> {
+        let members = self.members.iter().filter_map(|m| match m {
+            PlacedDrawing::TextBox(tb) => Some(tb),
+            PlacedDrawing::Image(_) => None,
+        });
+        self.text_boxes.iter().chain(members)
+    }
+
+    /// [`boxes`](Self::boxes), to change.
+    pub(crate) fn boxes_mut(&mut self) -> impl Iterator<Item = &mut PositionedTextBox> {
+        let members = self.members.iter_mut().filter_map(|m| match m {
+            PlacedDrawing::TextBox(tb) => Some(tb),
+            PlacedDrawing::Image(_) => None,
+        });
+        self.text_boxes.iter_mut().chain(members)
+    }
 }
 
 /// A story placed in its host (`wml::story::position_story`): its lines,
@@ -175,9 +200,10 @@ pub(crate) struct PlacedStory {
     pub(crate) floats: StoryFloats,
 }
 
-/// A floating text box placed on a page: its frame at `(x, y)`, and its
-/// story's lines, table rows and the floats its table cells hold, in
-/// box-local coordinates.
+/// A floating text box placed on a page, or a Word shape or drawing group
+/// placed as one: its frame at `(x, y)`, and its story's lines, table rows
+/// and the floats its table cells hold, or a group's members, in box-local
+/// coordinates.
 #[derive(Clone)]
 pub(crate) struct PositionedTextBox {
     pub(crate) lines: Vec<PagedLine>,
@@ -210,7 +236,8 @@ pub(crate) struct AnchoredImageLayout {
 }
 
 /// A picture or a text box placed in its host, in the host's space: a float
-/// of a table cell, or one a page keeps while it is laid out again.
+/// of a table cell, one a page keeps while it is laid out again, or a member
+/// of a drawing group.
 // One per drawing, so the text box's size is moot; boxing it grew the
 // shipped wasm by about 600 gzip bytes (measured).
 #[allow(clippy::large_enum_variant)]
@@ -354,15 +381,8 @@ impl PageLayout {
         let floating = |behind: bool, out: &mut Vec<LinkRect>| {
             let boxes = self.float_layers().into_iter().rev().flat_map(|(_, boxes)| boxes);
             for tb in boxes.filter(|tb| tb.behind_text == behind) {
-                let before = out.len();
-                link_rects_in(&tb.lines, &tb.rows, out);
-                for r in &mut out[before..] {
-                    (r.x, r.y, r.w, r.h) = rect_in_box(
-                        (tb.x, tb.y, tb.width_px, tb.height_px),
-                        tb.frame.text_transform,
-                        (r.x, r.y, r.w, r.h),
-                    );
-                }
+                let frame = (tb.x, tb.y, tb.width_px, tb.height_px);
+                link_rects_in_box(&tb.lines, &tb.rows, &tb.floats, frame, tb.frame.text_transform, out);
             }
         };
         floating(false, &mut out);
@@ -392,6 +412,24 @@ pub(crate) fn rect_in_box(frame: Xywh, turn: Transform, rect: Xywh) -> Xywh {
     turn.bounds_in(frame, (x + frame.0, y + frame.1, w, h))
 }
 
+/// The link rectangles of a text box drawn in `frame`, its text turned by
+/// `turn`: those of the boxes it holds, the last drawn first, then those of
+/// its own lines and rows.
+///
+/// Declared: a box floating behind the text of a box's table cell comes
+/// before that text's links too, though it is drawn under them.
+fn link_rects_in_box(lines: &[PagedLine], rows: &[PagedTableRow], floats: &StoryFloats, frame: Xywh, turn: Transform, out: &mut Vec<LinkRect>) {
+    let before = out.len();
+    for tb in floats.boxes().rev() {
+        let frame = (tb.x, tb.y, tb.width_px, tb.height_px);
+        link_rects_in_box(&tb.lines, &tb.rows, &tb.floats, frame, tb.frame.text_transform, out);
+    }
+    link_rects_in(lines, rows, out);
+    for r in &mut out[before..] {
+        (r.x, r.y, r.w, r.h) = rect_in_box(frame, turn, (r.x, r.y, r.w, r.h));
+    }
+}
+
 /// The link rectangles of `lines` and of the lines of `rows`' cells, each
 /// run of neighbouring items with one target merged into one rectangle a
 /// line tall, and those of the text boxes set in the lines, where the box
@@ -418,13 +456,8 @@ fn link_rects_in(lines: &[PagedLine], rows: &[PagedTableRow], out: &mut Vec<Link
                     }
                 }
                 if let Some(tb) = &item.text_box {
-                    let before = out.len();
-                    link_rects_in(&tb.lines, &tb.rows, out);
                     let frame = tb.painted_frame(x, line.baseline_y - line.line_height);
-                    for r in &mut out[before..] {
-                        (r.x, r.y, r.w, r.h) =
-                            rect_in_box(frame, tb.frame.text_transform, (r.x, r.y, r.w, r.h));
-                    }
+                    link_rects_in_box(&tb.lines, &tb.rows, &tb.floats, frame, tb.frame.text_transform, out);
                 }
                 x += item.width;
             }
@@ -543,6 +576,33 @@ impl PagedLine {
 }
 
 #[cfg(test)]
+impl StoryFloats {
+    /// Serialize a drawing group's members into the oracle ITEM stream, one
+    /// line each (a shape's frame, a picture's key), `indent` before them,
+    /// and the lines of their stories after them: nothing for what is no
+    /// group. Where each stands is the LINE stream's.
+    pub(crate) fn dump_members_into(&self, out: &mut String, indent: &str, styles: &mut Vec<String>, glyphs: &mut GlyphStream) {
+        use std::fmt::Write;
+        for (i, member) in self.members.iter().enumerate() {
+            match member {
+                PlacedDrawing::Image(ai) => {
+                    let _ = writeln!(out, "{indent}G{i} rel{:?} turn{:?}", ai.rel_id, ai.transform());
+                }
+                PlacedDrawing::TextBox(tb) => {
+                    let _ = write!(out, "{indent}G{i} {:.2}x{:.2} ", tb.width_px, tb.height_px);
+                    tb.frame.dump_into(out);
+                    out.push('\n');
+                    let cells = tb.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
+                    for (li, l) in tb.lines.iter().chain(cells).enumerate() {
+                        l.dump_into(out, &format!("GL{li}"), &format!("{indent}  "), styles, glyphs);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 impl PagedLine {
     /// Serialize this line and every item on it into the oracle ITEM stream
     /// `tag` names the stream (body / header / cell / textbox …);
@@ -612,6 +672,7 @@ impl PagedLine {
                             }
                         }
                     }
+                    tb.floats.dump_members_into(out, &format!("{indent}      "), styles, glyphs);
                 }
             }
         }

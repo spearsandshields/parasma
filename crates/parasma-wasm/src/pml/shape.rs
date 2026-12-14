@@ -948,7 +948,8 @@ pub(crate) fn slide_picture_items(
 /// (`a:tile`) is drawn stretched.
 fn picture_style(pic: &ooxml_pml::types::Picture, theme: &SlideTheme) -> Option<Box<PictureStyle>> {
     let fill = &pic.blip_fill;
-    crate::engine::shape::picture_style(Some(&pic.shape_properties), blip_fill_crop(fill), blip_alpha_mod_fix(fill), &|v| resolve_scheme_color(v, theme))
+    let turn = Transform::of_xfrm(pic.shape_properties.transform.as_deref());
+    crate::engine::shape::picture_style(Some(&pic.shape_properties), turn, blip_fill_crop(fill), blip_alpha_mod_fix(fill), &|v| resolve_scheme_color(v, theme))
 }
 
 /// Where a slide shape (`p:sp`, §19.3.1.43) drawn upright in `frame` lands,

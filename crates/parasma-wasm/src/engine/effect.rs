@@ -56,9 +56,10 @@ impl OuterShadow {
     /// Deviations, declared: the scales (`@sx`, `@sy`), the skews (`@kx`,
     /// `@ky`) and the alignment (`@algn`) are not read, so a shadow is always
     /// the object's own size and shape, never stretched, leaned or re-anchored.
-    /// A flipped object's shadow is not flipped with it. A group's turn does
-    /// not turn the shadow of a shape inside it; only the shape's own `a:xfrm`
-    /// does.
+    /// A flipped object's shadow is not flipped with it. On a slide a group's
+    /// turn does not turn the shadow of a shape inside it, only the shape's
+    /// own `a:xfrm` does; a Word group's turn does, and its vertical flip
+    /// counts as a half turn there ([`Mat::orientation`](crate::engine::transform::Mat::orientation)).
     pub(crate) fn of(
         color: Option<String>,
         blur_rad_emu: Option<i64>,

@@ -20,19 +20,21 @@ use wasm_bindgen::JsValue;
 use web_sys::ImageBitmap;
 
 use ooxml_wml::ext::StyleContext;
-use ooxml_wml::types::CTTxbxContent;
 
 use crate::chart;
 use crate::engine::border::{stroke_styled, EdgeSide};
 use crate::engine::fonts::{FaceCache, FontCache, ShapedRun, ThemeFonts};
 use crate::engine::images::{draw_picture, PictureStyle};
-use crate::engine::transform::Xywh;
+use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 use crate::engine::units::pt_to_px;
-use crate::wml::drawing::{is_layout_control, TextBoxAnchor, TextBoxFrame};
+use crate::wml::drawing::{is_layout_control, BoxContent, GroupMember, TextBoxAnchor, TextBoxFrame};
 use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL};
 use crate::wml::numbering::NumberingLevelDef;
-use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedStory, PositionedTextBox};
+use crate::wml::page::{
+    AnchoredImageLayout, PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory, PositionedTextBox,
+    StoryFloats,
+};
 use crate::wml::paragraph::{ParagraphCache, TabLeader};
 use crate::wml::story::{layout_story, position_story};
 use crate::DEFAULT_TEXT_COLOR;
@@ -127,24 +129,24 @@ pub(crate) fn substitute_page_text(
 }
 
 /// Apply `f` to every line of a story: its lines, its table cells' lines, and
-/// those of every text box set in one of them or floating in it, at any
+/// those of every text box set in one of them or among its `floats`, at any
 /// depth. The body's page pass uses it so a field in a text box takes the
 /// page's value as one in the text does.
 pub(crate) fn for_each_story_line(
     lines: &mut [PagedLine],
     rows: &mut [PagedTableRow],
-    boxes: &mut [PositionedTextBox],
+    floats: &mut StoryFloats,
     f: &mut dyn FnMut(&mut PagedLine),
 ) {
     let cell_lines = rows.iter_mut().flat_map(|r| &mut r.cells).flat_map(|c| &mut c.lines);
     for line in lines.iter_mut().chain(cell_lines) {
         f(line);
         for tb in line.segments.iter_mut().flat_map(|s| &mut s.items).filter_map(|i| i.text_box.as_mut()) {
-            for_each_story_line(&mut tb.lines, &mut tb.rows, &mut tb.floats.text_boxes, f);
+            for_each_story_line(&mut tb.lines, &mut tb.rows, &mut tb.floats, f);
         }
     }
-    for tb in boxes {
-        for_each_story_line(&mut tb.lines, &mut tb.rows, &mut tb.floats.text_boxes, f);
+    for tb in floats.boxes_mut() {
+        for_each_story_line(&mut tb.lines, &mut tb.rows, &mut tb.floats, f);
     }
 }
 
@@ -225,10 +227,14 @@ pub(crate) fn paint_picture(
         }
         return draw_picture(p, &crate::emf::pic_key(key), frame, style);
     }
-    // A chart is not a `pic:pic`, so it carries no picture style: it draws
-    // itself.
+    // A chart is not a `pic:pic`: it draws itself, and its style holds only
+    // how the groups that hold it turn it.
     let (x, y, w, h) = frame;
-    if charts.get(key).is_some_and(|xml| chart::render_chart(xml, p, x, y, w, h)) {
+    let drawn = match charts.get(key) {
+        Some(xml) => Transform::of_style(style).paint(p, frame, || Ok(chart::render_chart(xml, p, x, y, w, h)))?,
+        None => false,
+    };
+    if drawn {
         return Ok(());
     }
     draw_picture(p, key, frame, style)
@@ -252,12 +258,12 @@ thread_local! {
     static TEXT_BOX_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Lay out the content of each text box set in a paragraph (§20.4.2.38), in
-/// its frame. Every host of a paragraph's layout calls it on the cache it
-/// gets back (the body, a story, a table cell), so a box draws its text
-/// wherever its line is: in a header, a footer, a note, a cell or another
-/// box. A box's frame size is fixed when its item is made, so filling it
-/// moves nothing around it.
+/// Lay out the content of each text box, shape or group set in a paragraph
+/// (§20.4.2.38, §20.4.2.39), in its frame. Every host of a paragraph's layout
+/// calls it on the cache it gets back (the body, a story, a table cell), so a
+/// box draws its text wherever its line is: in a header, a footer, a note, a
+/// cell or another box. A box's frame size is fixed when its item is made, so
+/// filling it moves nothing around it.
 ///
 /// The boxes of both copies of the paragraph are filled: its laid `lines`,
 /// and the logical-order `logical_items` that a paragraph bidi reordering can
@@ -289,14 +295,15 @@ pub(crate) fn layout_inline_text_boxes(
 
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 #[allow(clippy::too_many_arguments)]
-/// Lay out a text box's story (§20.4.2.38) inside its frame, as a header lays
-/// out its band (`wml::story`): between the left and right margins, starting
-/// below the top margin, and moved down within the space the margins leave
-/// when the frame anchors it to the centre or bottom (§20.4.2.22). Content
-/// taller than that space starts at the top margin when top-anchored and
-/// overflows evenly or upward otherwise, as anchoring specifies; the paint
-/// clips it to the box. A shape with no story (`raw` `None`) lays out
-/// nothing.
+/// Lay out what a text box holds. A story (§20.4.2.38) goes inside its frame
+/// as a header lays out its band (`wml::story`): between the left and right
+/// margins, starting below the top margin, and moved down within the space
+/// the margins leave when the frame anchors it to the centre or bottom
+/// (§20.4.2.22). Content taller than that space starts at the top margin when
+/// top-anchored and overflows evenly or upward otherwise, as anchoring
+/// specifies; the paint clips it to the box. A group's members
+/// ([`GroupMember`]) stand where they are, each laid out in its own frame. A
+/// shape that holds nothing (`raw` `None`) lays out nothing.
 ///
 /// Declared:
 /// - Its lists are counted afresh in each box (`wml::story::layout_story`).
@@ -306,12 +313,12 @@ pub(crate) fn layout_inline_text_boxes(
 /// - Vertical text (`bodyPr vert`, VML `layout-flow`) is laid out across.
 /// - A picture or text box anchored in the box's own paragraphs is not
 ///   drawn. One floating in a table cell of the box is drawn, at the cell
-///   (`TableCache::place_row`), but search, links and page fields do not
-///   reach a text box floating there.
+///   (`TableCache::place_row`).
 /// - Nested boxes, which the spec makes non-conformant, are drawn one level
-///   deep; a box past [`TEXT_BOX_DEPTH_LIMIT`] is left empty.
+///   deep; a box past [`TEXT_BOX_DEPTH_LIMIT`] is left empty. A group is no
+///   level of its own: its boxes count as boxes outside a group do.
 pub(crate) fn layout_text_box(
-    raw: Option<&CTTxbxContent>,
+    raw: Option<&BoxContent>,
     width_px: f64,
     height_px: f64,
     frame: &TextBoxFrame,
@@ -323,8 +330,26 @@ pub(crate) fn layout_text_box(
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<PlacedStory, JsValue> {
     let depth = TEXT_BOX_DEPTH.with(|d| d.get());
-    let Some(raw) = raw.filter(|_| depth < TEXT_BOX_DEPTH_LIMIT) else {
-        return Ok(PlacedStory::default());
+    let raw = match raw {
+        Some(BoxContent::Story(raw)) if depth < TEXT_BOX_DEPTH_LIMIT => raw,
+        Some(BoxContent::Group(members)) => {
+            let place = |m: &GroupMember| match m {
+                GroupMember::Picture(ai) => Ok(PlacedDrawing::Image(ai.clone())),
+                GroupMember::Shape { at: (x, y, width_px, height_px), frame, content } => {
+                    let PlacedStory { lines, rows, floats } = layout_text_box(
+                        content.as_ref(), *width_px, *height_px, frame, font_cache, style_ctx, default_ppr,
+                        default_tab_stop_px, theme_fonts, numbering_levels,
+                    )?;
+                    Ok(PlacedDrawing::TextBox(PositionedTextBox {
+                        lines, rows, floats, x: *x, y: *y, width_px: *width_px, height_px: *height_px,
+                        behind_text: false, frame: (**frame).clone(),
+                    }))
+                }
+            };
+            let members = members.iter().map(place).collect::<Result<_, JsValue>>()?;
+            return Ok(PlacedStory { floats: StoryFloats { members, ..StoryFloats::default() }, ..PlacedStory::default() });
+        }
+        _ => return Ok(PlacedStory::default()),
     };
     let ins = frame.insets;
     let inner_width = (width_px - ins.left - ins.right).max(10.0);
@@ -368,16 +393,18 @@ pub(crate) fn layout_text_box(
     Ok(PlacedStory { lines, rows, floats })
 }
 
-/// Paint a text box, or a Word shape drawn as one: its fill, its content
-/// clipped to the box, then its outline and line ends, the fill and outline
-/// on the box's silhouette by the shared shape paint
+/// Paint a text box, or a Word shape or group drawn as one: its fill, its
+/// content clipped to the box, then its outline and line ends, the fill and
+/// outline on the box's silhouette by the shared shape paint
 /// ([`ShapePaint`](crate::engine::shape::ShapePaint), which casts the box's
 /// shadow once). The content is its lines and table rows, with the floats
 /// its cells hold behind or in front of them by `behindDoc` (§20.4.2.3); a
 /// shape with no story has none, and nothing is clipped. The fill and
 /// outline turn with the box, the clipped content with its text
 /// ([`TextBoxFrame::text_transform`](crate::wml::drawing::TextBoxFrame)),
-/// each about the frame's centre.
+/// each about the frame's centre. A group has no fill or outline of its own:
+/// its members paint in order, each turned where it stands, and the group's
+/// box clips none of them.
 ///
 /// Deviation, declared: the outline is drawn over the text, where DrawingML
 /// draws a shape's text over the shape. It keeps the edge crisp over text
@@ -418,6 +445,13 @@ pub(crate) fn render_text_box(
         })?;
     }
 
+    for member in &tb.floats.members {
+        match member {
+            PlacedDrawing::Image(ai) => paint_held_picture(p, tb, ai, charts)?,
+            PlacedDrawing::TextBox(inner) => paint_held_box(p, tb, inner, bitmaps, charts, ul_trail_space)?,
+        }
+    }
+
     // The outline, outside the clip so it's crisp on the edge.
     tb.frame.transform.paint(p, frame, || {
         tb.frame.paint.paint_outline(p, frame, filled);
@@ -439,14 +473,31 @@ fn paint_box_floats(
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     for ai in tb.floats.images.iter().filter(|ai| ai.behind_text == behind) {
-        let (x, y, w, h) = ai.frame();
-        paint_picture(p, &ai.rel_id, (tb.x + x, tb.y + y, w, h), ai.style.as_deref(), charts)?;
+        paint_held_picture(p, tb, ai, charts)?;
     }
     for inner in tb.floats.text_boxes.iter().filter(|inner| inner.behind_text == behind) {
-        let moved = PositionedTextBox { x: tb.x + inner.x, y: tb.y + inner.y, ..inner.clone() };
-        render_text_box(p, &moved, bitmaps, charts, ul_trail_space)?;
+        paint_held_box(p, tb, inner, bitmaps, charts, ul_trail_space)?;
     }
     Ok(())
+}
+
+/// Paint a picture `tb` holds, box-local, moved onto the page with the box.
+fn paint_held_picture(p: &dyn Painter, tb: &PositionedTextBox, ai: &AnchoredImageLayout, charts: &HashMap<String, Vec<u8>>) -> Result<(), JsValue> {
+    let (x, y, w, h) = ai.frame();
+    paint_picture(p, &ai.rel_id, (tb.x + x, tb.y + y, w, h), ai.style.as_deref(), charts)
+}
+
+/// Paint a text box `tb` holds, box-local, moved onto the page with the box.
+fn paint_held_box(
+    p: &dyn Painter,
+    tb: &PositionedTextBox,
+    inner: &PositionedTextBox,
+    bitmaps: &HashMap<String, ImageBitmap>,
+    charts: &HashMap<String, Vec<u8>>,
+    ul_trail_space: bool,
+) -> Result<(), JsValue> {
+    let moved = PositionedTextBox { x: tb.x + inner.x, y: tb.y + inner.y, ..inner.clone() };
+    render_text_box(p, &moved, bitmaps, charts, ul_trail_space)
 }
 
 /// Fill the cells of a positioned table row (§17.4.32 shd).

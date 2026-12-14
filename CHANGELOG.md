@@ -166,6 +166,16 @@ are held stable regardless.
   text below a tall picture selects that text. The mark was too low by up to
   a seventh of the line's height, and the click selected the picture's
   paragraph.
+- Documents: grouped shapes are drawn. Every shape, text box, picture, chart
+  and group inside a group stands at its place in it, at the group's scale,
+  and turns and flips with it, its text never mirrored. Search finds text in
+  a grouped text box, and its links can be clicked. Most groups showed
+  nothing, or a simplified older copy the document carries; in the others one
+  text box or picture was stretched over the whole group. A group takes the
+  room of its box, turned if it is turned, as in Word.
+- Documents: a text box that floats in a table cell of another text box
+  shows its page's number, search finds its text, and its links can be
+  clicked. The number was the one saved with the document.
 
 ## [0.1.3] — 2026-12-07
 

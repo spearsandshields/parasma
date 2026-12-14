@@ -16,10 +16,11 @@ use crate::engine::color::vml_color_to_css;
 use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::shape::{color_css, ShapeFill, ShapeOutline, ShapePaint};
-use crate::engine::transform::Transform;
+use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::units::{css_length_to_px, emu_to_px};
 use crate::engine::vml::{vml_attr, vml_find_descendant, xml_local_name};
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
+use crate::wml::page::AnchoredImageLayout;
 use ooxml_dml::types::{CTShapeProperties, STSchemeColorVal, ShapeStyle};
 use ooxml_wml::ext::DrawingExt;
 use ooxml_wml::types::CTTxbxContent;
@@ -163,12 +164,14 @@ pub(crate) const UNDRAWN_DIAGRAM_KEY: &str = "\u{0}diagram";
 /// shape (`wps:wsp`, §20.4.2.42) is not looked into: a picture there is the
 /// shape's fill, which the shape's own paint draws inside its silhouette, and
 /// a picture, chart or diagram in its text box's content (`w:txbxContent`,
-/// §20.4.2.38) is the box's story's, which draws it in its paragraphs. Taken
-/// here as well, each was drawn a second time, stretched over the whole shape.
+/// §20.4.2.38) is the box's story's, which draws it in its paragraphs. Nor is
+/// a group (`wpg:wgp`, §20.4.2.39), which draws what it holds at its place in
+/// the group ([`group_members`]). Taken here as well, each was drawn a second
+/// time, stretched over the whole drawing.
 fn own_elements<'a>(drawing: &'a ooxml_wml::types::CTDrawing, anchored: bool, name: &str) -> Vec<&'a ooxml_xml::RawXmlElement> {
     fn collect<'a>(e: &'a ooxml_xml::RawXmlElement, name: &str, out: &mut Vec<&'a ooxml_xml::RawXmlElement>) {
         let local = xml_local_name(&e.name);
-        if local == "wsp" {
+        if matches!(local, "wsp" | "wgp") {
             return;
         }
         if local == name {
@@ -191,12 +194,15 @@ fn own_elements<'a>(drawing: &'a ooxml_wml::types::CTDrawing, anchored: bool, na
     out
 }
 
-/// Whether a drawing is a SmartArt diagram: its `a:graphicData` has the
-/// diagram URI (§21.4).
+/// Whether a drawing is a SmartArt diagram.
 pub(crate) fn is_diagram(drawing: &ooxml_wml::types::CTDrawing) -> bool {
-    own_elements(drawing, is_anchored(drawing), "graphicData")
-        .iter()
-        .any(|e| vml_attr(e, "uri").is_some_and(|u| u.ends_with("/drawingml/2006/diagram")))
+    own_elements(drawing, is_anchored(drawing), "graphicData").into_iter().any(holds_diagram)
+}
+
+/// Whether an `a:graphicData` holds a SmartArt diagram: it has the diagram
+/// URI (§21.4).
+fn holds_diagram(graphic_data: &ooxml_xml::RawXmlElement) -> bool {
+    vml_attr(graphic_data, "uri").is_some_and(|u| u.ends_with("/drawingml/2006/diagram"))
 }
 
 /// The pictures a drawing draws as itself ([`own_elements`]): the `r:embed`
@@ -405,13 +411,36 @@ fn parse_pos_child(parent: &ooxml_xml::RawXmlElement) -> AnchorPos {
     AnchorPos::Offset(0.0)
 }
 
-/// A Word shape or a legacy text box as read from its drawing: a text box
-/// whose story may be absent, for a shape that holds no text.
+/// What a text box holds, or a Word shape or group drawn as one.
+#[derive(Clone)]
+pub(crate) enum BoxContent {
+    /// Its story (`w:txbxContent`, §20.4.2.38).
+    Story(CTTxbxContent),
+    /// What a drawing group holds (`wpg:wgp`, §20.4.2.39), in document order,
+    /// which is the order it paints in.
+    Group(Vec<GroupMember>),
+}
+
+/// One drawing of a group, or of a group nested in it, where it is drawn:
+/// its frame in px from the corner of the outermost group's box, before it
+/// turns, and how it turns there, by itself and by every group around it
+/// ([`GroupTransform::place`]).
+#[derive(Clone)]
+pub(crate) enum GroupMember {
+    /// A shape, with the story of its text box when it has one.
+    Shape { at: Xywh, frame: Box<TextBoxFrame>, content: Option<BoxContent> },
+    /// A picture, or a chart under its `chart::` key.
+    Picture(AnchoredImageLayout),
+}
+
+/// A Word shape, a drawing group or a legacy text box as read from its
+/// drawing: a text box whose content may be absent, for a shape that holds no
+/// text.
 pub(crate) struct ExtractedTextBox {
-    /// The box's story (`w:txbxContent`, §20.4.2.38); `None` for a shape
-    /// with no text box, or one that continues a linked story
-    /// (`wps:linkedTxbx`, §20.4.2.34), which lays out none of its own.
-    pub(crate) content: Option<CTTxbxContent>,
+    /// What the box holds; `None` for a shape with no text box, or one that
+    /// continues a linked story (`wps:linkedTxbx`, §20.4.2.34), which lays
+    /// out none of its own.
+    pub(crate) content: Option<BoxContent>,
     pub(crate) is_anchored: bool,
     /// The box's width and height, px: its drawing's `wp:extent`
     /// (§20.4.2.7), or 200 by 100 px when it has none.
@@ -550,50 +579,202 @@ impl TextBoxFrame {
     }
 }
 
-/// The Word shape a drawing holds (`wp:inline` or `wp:anchor` →
-/// `a:graphic` → `a:graphicData` → `wps:wsp`, §20.4.2.42), with or without
-/// a text box: drawn as a text box whose story may be absent, so it is
-/// placed, wraps text, takes its space in a line and paints as one.
+/// The Word shape or group a drawing holds (`wp:inline` or `wp:anchor` →
+/// `a:graphic` → `a:graphicData` → `wps:wsp`, §20.4.2.42, or `wpg:wgp`,
+/// §20.4.2.39), a shape with or without a text box: drawn as a text box whose
+/// content may be absent, so it is placed, wraps text, takes its space in a
+/// line and paints as one.
 ///
-/// Deviation, declared: a group or a canvas written without a markup
-/// compatibility fallback (`wpg:wgp`, `wpc:wpc`) is not drawn. When its
-/// first shape holds text, that shape alone is read, and drawn over the
-/// group's whole extent, unturned; otherwise nothing of it is.
+/// Deviation, declared: a canvas written without a markup compatibility
+/// fallback (`wpc:wpc`, §20.4.2.41) is not drawn. When its first shape holds
+/// text, that shape alone is read, and drawn over the canvas's whole extent;
+/// otherwise nothing of it is.
 pub(crate) fn extract_drawing_shape(
     drawing: &ooxml_wml::types::CTDrawing,
     theme: &ThemeFonts,
 ) -> Option<ExtractedTextBox> {
-    let size = drawing.extent_emu().map_or((200.0, 100.0), |(cx, cy)| (emu_to_px(cx), emu_to_px(cy)));
+    let (cx, cy) = drawing.extent_emu().unwrap_or((200 * 9525, 100 * 9525));
+    let size = (emu_to_px(cx), emu_to_px(cy));
     for node in &drawing.extra_children {
         let ooxml_xml::RawXmlNode::Element(ref elem) = node.node else { continue };
         let ln = xml_local_name(&elem.name);
         let is_anchored = ln == "anchor";
         if ln != "anchor" && ln != "inline" { continue; }
 
-        if let Some(wsp) = ["graphic", "graphicData", "wsp"].iter().try_fold(elem, |e, name| child(e, name)) {
-            let content = find_txbx_content_in(wsp);
-            return Some(ExtractedTextBox { content, is_anchored, size, frame: wsp_frame(wsp, theme, false, size) });
+        let data = ["graphic", "graphicData"].iter().try_fold(elem, |e, name| child(e, name));
+        if let Some(wsp) = data.and_then(|d| child(d, "wsp")) {
+            let content = find_txbx_content_in(wsp).map(BoxContent::Story);
+            return Some(ExtractedTextBox { content, is_anchored, size, frame: wsp_frame(wsp, theme, None, None, size) });
         }
-        // A shape in a group lies in the group's space: it turns with its
-        // group, which is not drawn turned yet.
+        if let Some(wgp) = data.and_then(|d| child(d, "wgp")) {
+            let (members, transform) = group_members(wgp, theme, (cx, cy));
+            // The members stand where the group's turn puts them already, so
+            // the turn here only gives the box the group takes.
+            let frame = TextBoxFrame { transform, ..TextBoxFrame::default() };
+            return Some(ExtractedTextBox { content: Some(BoxContent::Group(members)), is_anchored, size, frame });
+        }
+        // A shape in a canvas lies in the canvas's space, where it is not
+        // placed yet, nor turned.
         if let Some(wsp) = vml_find_descendant(elem, "wsp") {
-            let content = Some(find_txbx_content_in(wsp)?);
-            return Some(ExtractedTextBox { content, is_anchored, size, frame: wsp_frame(wsp, theme, true, size) });
+            let content = Some(BoxContent::Story(find_txbx_content_in(wsp)?));
+            let frame = wsp_frame(wsp, theme, Some(Transform::default()), None, size);
+            return Some(ExtractedTextBox { content, is_anchored, size, frame });
         }
     }
     None
+}
+
+/// What a drawing group (`wpg:wgp`, §20.4.2.39) with the `wp:extent` `extent`
+/// (EMU) holds, the members of the groups nested in it among them, each where
+/// the groups put it; and how the group's own box turns.
+///
+/// A group's size is its drawing's `wp:extent` (§20.4.2.7), and its place the
+/// drawing's: its child space is laid onto that, not onto the box of its own
+/// `a:xfrm` (`a:off`, `a:ext`), and the room it takes is that of the extent as
+/// the `a:xfrm` turns it. MEASURED IN WORD for the room, in a line and for
+/// wrapping; that a group draws at the size it takes follows from it.
+///
+/// Deviations, declared, none measured in Word:
+/// - A group's scale applies to the frames it holds only. Line widths, text
+///   and text margins keep their own size.
+/// - A member whose transform gives no box is not drawn.
+/// - A group's effects (`a:effectLst` in its `wpg:grpSpPr`) are not drawn.
+/// - Ink (`wpg:contentPart`) is not drawn, and a SmartArt diagram is its
+///   placeholder, as outside a group.
+fn group_members(wgp: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, extent: (i64, i64)) -> (Vec<GroupMember>, Transform) {
+    let props = child(wgp, "grpSpPr");
+    let (own, turn) = props.and_then(xfrm_of).unzip();
+    let frame = EmuBox { off_x: 0, off_y: 0, ext_cx: extent.0, ext_cy: extent.1 };
+    let turn = turn.unwrap_or_default();
+    let mut members = Vec::new();
+    let place = GroupTransform::IDENTITY.inside(frame, child_space(props, own.unwrap_or(frame)), turn);
+    if let Some(place) = place {
+        collect_members(wgp, place, props.and_then(fill_of), theme, &mut members);
+    }
+    (members, turn)
+}
+
+/// Add to `out` what `group` holds, in document order, put where `place` puts
+/// its child space. `fill` is the fill its members take for `a:grpFill`
+/// (§20.1.8.35).
+///
+/// Deviation, declared: a group's gradient or picture fill spans each member
+/// that takes it, not the group.
+fn collect_members<'a>(
+    group: &'a ooxml_xml::RawXmlElement,
+    place: GroupTransform,
+    fill: Option<&'a ooxml_xml::RawXmlElement>,
+    theme: &ThemeFonts,
+    out: &mut Vec<GroupMember>,
+) {
+    let elements = group.children.iter().filter_map(|c| match c {
+        ooxml_xml::RawXmlNode::Element(e) => Some(e),
+        _ => None,
+    });
+    let picture = |(x, y, width_px, height_px): Xywh, rel_id: String, style| {
+        GroupMember::Picture(AnchoredImageLayout { rel_id, x, y, width_px, height_px, behind_text: false, anchor_para: None, style })
+    };
+    for e in elements.filter(|e| !member_is_hidden(e)) {
+        match xml_local_name(&e.name) {
+            "grpSp" => {
+                let props = child(e, "grpSpPr");
+                let Some((frame, turn)) = props.and_then(xfrm_of) else { continue };
+                let Some(place) = place.inside(frame, child_space(props, frame), turn) else { continue };
+                let fill = match props.and_then(fill_of) {
+                    Some(own) if xml_local_name(&own.name) == "grpFill" => fill,
+                    own => own,
+                };
+                collect_members(e, place, fill, theme, out);
+            }
+            "wsp" => {
+                let Some((b, own)) = child(e, "spPr").and_then(xfrm_of) else { continue };
+                let (at, turn) = place.place(b, own);
+                let frame = Box::new(wsp_frame(e, theme, Some(turn), fill, (at.2, at.3)));
+                out.push(GroupMember::Shape { at, frame, content: find_txbx_content_in(e).map(BoxContent::Story) });
+            }
+            "pic" => {
+                let Some((b, own)) = child(e, "spPr").and_then(xfrm_of) else { continue };
+                let blip = child(e, "blipFill").and_then(|f| child(f, "blip"));
+                let Some(key) = blip.and_then(|b| vml_attr(b, "embed")) else { continue };
+                let (at, turn) = place.place(b, own);
+                out.push(picture(at, key.to_string(), pic_style(e, Some(turn), theme)));
+            }
+            "graphicFrame" => {
+                let data = ["graphic", "graphicData"].iter().try_fold(e, |e, name| child(e, name));
+                let (Some((b, own)), Some(data)) = (xfrm_of(e), data) else { continue };
+                let key = match child(data, "chart").and_then(|c| vml_attr(c, "id")) {
+                    Some(id) => format!("chart::{id}"),
+                    None if holds_diagram(data) => UNDRAWN_DIAGRAM_KEY.to_owned(),
+                    None => continue,
+                };
+                // Deviation, declared: a chart never mirrors. A flip moves it
+                // with the group, and turns it half round when it is vertical,
+                // as it does text, and as on a slide.
+                let (at, turn) = place.place(b, own);
+                let turn = turn.text(None, false);
+                out.push(picture(at, key, PictureStyle::of(ImageCrop::default(), None, None, None, turn, None, None)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether a group's member is hidden: its own non-visual properties say so
+/// (`cNvPr@hidden`, §20.1.2.2.8; a picture's are in its `pic:nvPicPr`).
+/// Declared: as for a whole drawing (`wp:docPr@hidden`), and not measured.
+fn member_is_hidden(member: &ooxml_xml::RawXmlElement) -> bool {
+    let holder = child(member, "nvPicPr").unwrap_or(member);
+    child(holder, "cNvPr").and_then(|p| vml_attr(p, "hidden")).is_some_and(crate::on_off)
+}
+
+/// The box and the turn of the `xfrm` in `props`: the `a:xfrm` of shape or
+/// group properties (§20.1.7.6, §20.1.7.5), or the `wpg:xfrm` of a graphic
+/// frame. `None` without an `a:off` and an `a:ext`.
+fn xfrm_of(props: &ooxml_xml::RawXmlElement) -> Option<(EmuBox, Transform)> {
+    let xfrm = child(props, "xfrm")?;
+    let ((off_x, off_y), (ext_cx, ext_cy)) = (emu_pair(child(xfrm, "off")?, "x", "y"), emu_pair(child(xfrm, "ext")?, "cx", "cy"));
+    Some((EmuBox { off_x, off_y, ext_cx, ext_cy }, Transform::from_attrs(|name| vml_attr(xfrm, name))))
+}
+
+/// Two EMU attributes of `e`, an absent or unreadable one 0.
+fn emu_pair(e: &ooxml_xml::RawXmlElement, a: &str, b: &str) -> (i64, i64) {
+    let emu = |name| vml_attr(e, name).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    (emu(a), emu(b))
+}
+
+/// The child space of a group with the properties `props` and the box
+/// `frame` (`a:chOff`, `a:chExt`, §20.1.7.5).
+///
+/// Deviation, declared: the schema makes both optional and the specification
+/// says nothing of a group without them, nor of a child space empty on an
+/// axis, as that of a group of level lines is. The first has a child space
+/// the size of its box that starts at 0, which is how the one producer seen
+/// to leave them out places its members; the second keeps the box's size on
+/// that axis, so nothing scales there. Not measured in Word.
+fn child_space(props: Option<&ooxml_xml::RawXmlElement>, frame: EmuBox) -> EmuBox {
+    let xfrm = props.and_then(|p| child(p, "xfrm"));
+    let pair = |name, a, b| xfrm.and_then(|x| child(x, name)).map_or((0, 0), |e| emu_pair(e, a, b));
+    let ((off_x, off_y), (cx, cy)) = (pair("chOff", "x", "y"), pair("chExt", "cx", "cy"));
+    let size = |child: i64, own: i64| if child > 0 { child } else { own.max(1) };
+    EmuBox { off_x, off_y, ext_cx: size(cx, frame.ext_cx), ext_cy: size(cy, frame.ext_cy) }
+}
+
+/// The fill element of a group's properties (§20.1.8), if it has one.
+fn fill_of(props: &ooxml_xml::RawXmlElement) -> Option<&ooxml_xml::RawXmlElement> {
+    ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"].iter().find_map(|name| child(props, name))
 }
 
 /// The frame of a Word 2010 shape (`wps:wsp`) `size` px big: its silhouette,
 /// fill, outline and shadow from its shape properties (`wps:spPr`), and what
 /// they leave out from the theme's styles its own style (`wps:style`) names,
 /// read by the shared [`ShapePaint::of`]; the colour of its text from the
-/// style's font reference (§20.1.4.1.17); its margins and vertical position
-/// from its `bodyPr`; and, unless it is `grouped`, how it turns: by the
-/// `spPr` transform (`a:xfrm`, §20.1.7.6), its text further by
-/// the `bodyPr` (`rot` and `upright`, §21.1.2.1.1), as [`Transform::text`]
-/// reads them. Shape properties that do not parse give it no silhouette,
-/// fill, outline, shadow or turn; absent ones leave it what its style gives.
+/// style's font reference (§20.1.4.1.17); and its margins and vertical
+/// position from its `bodyPr`. It turns by `turn`, or by its own `spPr`
+/// transform (`a:xfrm`, §20.1.7.6) alone when `None`, its text further by the
+/// `bodyPr` (`rot` and `upright`, §21.1.2.1.1), as [`Transform::text`] reads
+/// them. `group_fill` is the fill of the group it is in, for an `a:grpFill`.
+/// Shape properties that do not parse give it no silhouette, fill, outline,
+/// shadow or turn of its own; absent ones leave it what its style gives.
 ///
 /// Deviations, declared:
 /// - What the theme's styles give a shape (its line, gradient and shadow)
@@ -606,28 +787,31 @@ pub(crate) fn extract_drawing_shape(
 ///   its margins, not in the preset's text rectangle (§20.1.9.22).
 /// - `bodyPr` autofit is not applied: Word stores the grown size in the
 ///   extent when it saves.
-fn wsp_frame(wsp: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, grouped: bool, size: (f64, f64)) -> TextBoxFrame {
-    let mut frame = TextBoxFrame::default();
+fn wsp_frame(
+    wsp: &ooxml_xml::RawXmlElement,
+    theme: &ThemeFonts,
+    turn: Option<Transform>,
+    group_fill: Option<&ooxml_xml::RawXmlElement>,
+    size: (f64, f64),
+) -> TextBoxFrame {
     let (sp_pr, custgeom) = match child(wsp, "spPr") {
-        Some(sp_pr) => typed_sp_pr(sp_pr),
+        Some(sp_pr) => typed_sp_pr(sp_pr, group_fill),
         None => (Some(CTShapeProperties::default()), None),
     };
+    let transform = turn.unwrap_or_else(|| Transform::of_xfrm(sp_pr.as_ref().and_then(|sp| sp.transform.as_deref())));
+    let body = child(wsp, "bodyPr");
+    let body_rot = body.and_then(|b| vml_attr(b, "rot")).and_then(|v| v.trim().parse().ok());
+    let upright = body.and_then(|b| vml_attr(b, "upright")).is_some_and(|v| matches!(v.trim(), "1" | "true"));
+    let mut frame = TextBoxFrame { transform, text_transform: transform.text(body_rot, upright), ..TextBoxFrame::default() };
     let style = child(wsp, "style").and_then(|st| st.parse_as::<ShapeStyle>().ok());
     let scheme = |v: &STSchemeColorVal| scheme_hex(theme, v);
-    if !grouped {
-        frame.transform = Transform::of_xfrm(sp_pr.as_ref().and_then(|sp| sp.transform.as_deref()));
-        let body = child(wsp, "bodyPr");
-        let body_rot = body.and_then(|b| vml_attr(b, "rot")).and_then(|v| v.trim().parse().ok());
-        let upright = body.and_then(|b| vml_attr(b, "upright")).is_some_and(|v| matches!(v.trim(), "1" | "true"));
-        frame.text_transform = frame.transform.text(body_rot, upright);
-    }
     if let Some(sp_pr) = &sp_pr {
-        frame.paint = ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), size, custgeom.as_deref(), frame.transform, &scheme);
+        frame.paint = ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), size, custgeom.as_deref(), transform, &scheme);
     }
     // Text colour from the style's font reference, whatever the geometry.
     frame.text_color = style.as_ref().and_then(|st| color_css(st.font_ref.color_choice.as_deref(), &scheme));
 
-    if let Some(body) = child(wsp, "bodyPr") {
+    if let Some(body) = body {
         let emu = |name: &str, default: f64| {
             vml_attr(body, name).and_then(|v| v.parse::<i64>().ok()).map_or(default, emu_to_px)
         };
@@ -653,10 +837,20 @@ fn wsp_frame(wsp: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, grouped: bool, 
 /// shape model reads, and its `a:custGeom` (§20.1.9.8) as markup. The typed
 /// parser rejects a `custGeom`'s path points, so the `custGeom` comes out
 /// before the parse and its path is read from the markup instead, as a slide
-/// shape's is. The properties are `None` when the rest does not parse.
-fn typed_sp_pr(sp_pr: &ooxml_xml::RawXmlElement) -> (Option<CTShapeProperties>, Option<String>) {
+/// shape's is. A `group_fill` takes the place of an `a:grpFill` (§20.1.8.35).
+/// The properties are `None` when the rest does not parse.
+fn typed_sp_pr(
+    sp_pr: &ooxml_xml::RawXmlElement,
+    group_fill: Option<&ooxml_xml::RawXmlElement>,
+) -> (Option<CTShapeProperties>, Option<String>) {
     let mut rest = sp_pr.clone();
     let mut custgeom = None;
+    for c in &mut rest.children {
+        match (c, group_fill) {
+            (ooxml_xml::RawXmlNode::Element(e), Some(fill)) if xml_local_name(&e.name) == "grpFill" => *e = fill.clone(),
+            _ => {}
+        }
+    }
     rest.children.retain(|c| match c {
         ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "custGeom" => {
             let mut writer = quick_xml::Writer::new(Vec::new());
@@ -684,31 +878,40 @@ fn child<'a>(parent: &'a ooxml_xml::RawXmlElement, name: &str) -> Option<&'a oox
     })
 }
 
-/// The style of the picture a drawing holds (`wp:inline` or `wp:anchor` →
-/// `a:graphic` → `a:graphicData` → `pic:pic`, §20.4.2.8, §20.4.2.3,
-/// §20.2.2.5): the crop and opacity of its fill (`pic:blipFill`, §20.2.2.1:
-/// the `a:alphaModFix` effects of its `a:blip`) and what its shape
-/// properties (`pic:spPr`, §20.2.2.6) give it, read by the shared
-/// [`crate::engine::shape::picture_style`]. `None` when it sets nothing
-/// drawn here.
+/// The style ([`pic_style`]) of the picture a drawing holds (`wp:inline` or
+/// `wp:anchor` → `a:graphic` → `a:graphicData` → `pic:pic`, §20.4.2.8,
+/// §20.4.2.3), turned by its own `a:xfrm`.
 ///
-/// Deviations, declared: a picture's style reference (`pic:style`) is not
-/// read, so a theme line alone draws no outline. A tiled fill (`a:tile`) is
-/// drawn stretched. Pictures inside a group or a shape take no style.
+/// Deviation, declared: pictures in a canvas take no style.
 pub(crate) fn picture_style(drawing: &ooxml_wml::types::CTDrawing, theme: &ThemeFonts) -> Option<Box<PictureStyle>> {
     let frame = drawing.extra_children.iter().find_map(|c| match &c.node {
         ooxml_xml::RawXmlNode::Element(e) if matches!(xml_local_name(&e.name), "inline" | "anchor") => Some(e),
         _ => None,
     })?;
     let pic = ["graphic", "graphicData", "pic"].iter().try_fold(frame, |e, name| child(e, name))?;
-    let sp_pr = child(pic, "spPr").and_then(|sp_pr| typed_sp_pr(sp_pr).0);
+    pic_style(pic, None, theme)
+}
+
+/// The style of a picture (`pic:pic`, §20.2.2.5) that turns by `turn`, or by
+/// its own `a:xfrm` alone when `None`: the crop and opacity of its fill
+/// (`pic:blipFill`, §20.2.2.1: the `a:alphaModFix` effects of its `a:blip`)
+/// and what its shape properties (`pic:spPr`, §20.2.2.6) give it, read by the
+/// shared [`crate::engine::shape::picture_style`]. `None` when it sets
+/// nothing drawn here.
+///
+/// Deviations, declared: a picture's style reference (`pic:style`) is not
+/// read, so a theme line alone draws no outline. A tiled fill (`a:tile`) is
+/// drawn stretched.
+fn pic_style(pic: &ooxml_xml::RawXmlElement, turn: Option<Transform>, theme: &ThemeFonts) -> Option<Box<PictureStyle>> {
+    let sp_pr = child(pic, "spPr").and_then(|sp_pr| typed_sp_pr(sp_pr, None).0);
+    let turn = turn.unwrap_or_else(|| Transform::of_xfrm(sp_pr.as_ref().and_then(|sp| sp.transform.as_deref())));
     let blip_fill = child(pic, "blipFill");
     let crop = blip_fill.map_or_else(ImageCrop::default, blip_crop);
     let alpha_mod_fix = blip_fill.and_then(|f| child(f, "blip")).into_iter().flat_map(|blip| &blip.children).filter_map(|c| match c {
         ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "alphaModFix" => Some(vml_attr(e, "amt")),
         _ => None,
     });
-    crate::engine::shape::picture_style(sp_pr.as_ref(), crop, alpha_mod_fix, &|v| scheme_hex(theme, v))
+    crate::engine::shape::picture_style(sp_pr.as_ref(), turn, crop, alpha_mod_fix, &|v| scheme_hex(theme, v))
 }
 
 /// The crop of a picture's fill (`pic:blipFill`, §20.2.2.1): its `a:srcRect`
@@ -746,7 +949,7 @@ pub(crate) fn extract_pict_text_box(pict: &ooxml_wml::types::CTPicture) -> Optio
             let stroke = vml_attr(elem, "strokecolor").map_or_else(|| "#000000".to_string(), vml_color_to_css);
             let textbox = vml_find_descendant(elem, "textbox");
             return Some(ExtractedTextBox {
-                content: Some(content),
+                content: Some(BoxContent::Story(content)),
                 is_anchored: false,
                 size: extract_vml_dimensions(pict).unwrap_or((200.0, 100.0)),
                 frame: TextBoxFrame {
@@ -929,7 +1132,7 @@ mod text_box_frame_tests {
 
     /// The frame of a 100 by 50 px shape holding `inner`.
     fn wsp(inner: &str) -> TextBoxFrame {
-        wsp_frame(&raw(&format!("<wps:wsp>{inner}</wps:wsp>")), &theme(), false, (100.0, 50.0))
+        wsp_frame(&raw(&format!("<wps:wsp>{inner}</wps:wsp>")), &theme(), None, None, (100.0, 50.0))
     }
 
     fn fill(f: &TextBoxFrame) -> Option<&str> {

@@ -20,7 +20,6 @@ use smallvec::SmallVec;
 use wasm_bindgen::JsValue;
 
 use ooxml_wml::ext::{DrawingExt, RunExt, StyleContext};
-use ooxml_wml::types::CTTxbxContent;
 
 use crate::engine::fonts::{
     font_metrics, font_slot_class, resolve_font_slot, FaceCache, FontCache, FontSlot, ShapedRun,
@@ -32,7 +31,7 @@ use crate::engine::paint::{RunStyle, Underline, VertAlign};
 use crate::engine::units::{emu_to_px, pt_to_px};
 use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{
-    extract_drawing_shape, extract_pict_text_box, inline_dist_px,
+    extract_drawing_shape, extract_pict_text_box, inline_dist_px, BoxContent,
     drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor_position, pict_is_hidden, picture_style, TextBoxFrame,
     WrapInfo, WrapMode,
 };
@@ -58,11 +57,11 @@ pub(crate) struct TabInfo {
     pub(crate) absolute: Option<AbsoluteTab>,
 }
 
-/// A floating text box, or a Word shape drawn as one, as its paragraph
-/// collects it, before it is placed.
+/// A floating text box, or a Word shape or group drawn as one, as its
+/// paragraph collects it, before it is placed.
 pub(crate) struct AnchoredTextBoxInfo {
-    /// Its story, `None` for a shape with no text of its own.
-    pub(crate) raw: Option<CTTxbxContent>,
+    /// What it holds, `None` for a shape with no text of its own.
+    pub(crate) raw: Option<BoxContent>,
     pub(crate) width_px: f64,
     pub(crate) height_px: f64,
     pub(crate) pos_h: AnchorPos,
@@ -930,8 +929,8 @@ pub(crate) fn collect_items(
                 }
             }
 
-            // Word shapes, a text box or not: placed, wrapped and set in the
-            // line as a text box whose story may be absent.
+            // Word shapes, a text box or not, and groups: placed, wrapped and
+            // set in the line as a text box whose content may be absent.
             if let Some(etb) = extract_drawing_shape(drawing, theme_fonts) {
                 let (tw, th) = etb.size;
                 if etb.is_anchored {
@@ -2128,14 +2127,14 @@ pub(crate) type CommentIds = SmallVec<[i64; 1]>;
 /// page breaks, bookmarks). Hit-test snaps a sentinel to paragraph-start.
 pub(crate) const CHAR_START_SENTINEL: u32 = u32::MAX;
 
-/// A text box set in a line, or a Word shape set as one: its story's markup
-/// until the line's host lays it out (`wml::render::layout_inline_text_boxes`),
-/// then the story's lines, table rows and the floats its table cells hold,
-/// box-local. A shape with no text of its own has no story, and draws only
-/// its frame.
+/// A text box set in a line, or a Word shape or group set as one: its
+/// content's markup until the line's host lays it out
+/// (`wml::render::layout_inline_text_boxes`), then its story's lines, table
+/// rows and the floats its table cells hold, or a group's members, box-local.
+/// A shape with no text of its own has no content, and draws only its frame.
 #[derive(Clone)]
 pub(crate) struct TextBoxContent {
-    pub(crate) raw: Option<CTTxbxContent>,
+    pub(crate) raw: Option<BoxContent>,
     pub(crate) lines: Vec<PagedLine>,
     pub(crate) rows: Vec<PagedTableRow>,
     pub(crate) floats: StoryFloats,

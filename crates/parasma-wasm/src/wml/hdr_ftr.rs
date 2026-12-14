@@ -39,7 +39,7 @@ use crate::wml::float_resolve::{resolve_anchor_position, FrameCtx, PageFrame};
 use crate::wml::linebreak::{with_page_fields, PageFields};
 use crate::wml::loader::SectionHdrFtr;
 use crate::wml::numbering::NumberingLevelDef;
-use crate::wml::page::{PagedLine, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
+use crate::wml::page::{PagedLine, PagedTableRow, PlacedStory, StoryFloats};
 use crate::wml::render::layout_text_box;
 use crate::wml::section::PageGeometry;
 use crate::wml::story::{layout_story, position_story, StoryCache};
@@ -260,19 +260,17 @@ pub(crate) fn layout_section_hdr_ftr(
 /// Whether a band laid out for a page shows something that depends on the
 /// page: a page-dependent field (PAGE, NUMPAGES, SECTION, SECTIONPAGES,
 /// §17.16.5) in its lines or its table cells, or in a text box set in them
-/// or floating in the band (`text_boxes`), and so on through the boxes set
-/// in those boxes' lines and cells. A box floating in a text box's table
-/// cell is not looked into: page fields do not reach it (declared at
-/// [`crate::wml::render::layout_text_box`]). The field pass lays such a band
-/// out again for each page ([`layout_page_hdr_ftr`]), as it does a band whose
-/// slot holds a running head ([`SectionHdrFtr::holds_running_head`]): its
-/// stored result is plain text in the laid lines, with nothing to find here.
-pub(crate) fn band_depends_on_page(lines: &[PagedLine], rows: &[PagedTableRow], text_boxes: &[PositionedTextBox]) -> bool {
+/// or among its `floats`, and so on through the boxes those hold. The field
+/// pass lays such a band out again for each page ([`layout_page_hdr_ftr`]),
+/// as it does a band whose slot holds a running head
+/// ([`SectionHdrFtr::holds_running_head`]): its stored result is plain text in
+/// the laid lines, with nothing to find here.
+pub(crate) fn band_depends_on_page(lines: &[PagedLine], rows: &[PagedTableRow], floats: &StoryFloats) -> bool {
     let cell_lines = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
     let in_lines = lines.iter().chain(cell_lines).flat_map(|l| &l.segments).flat_map(|s| &s.items).any(|i| {
-        i.field.is_some() || i.text_box.as_ref().is_some_and(|tb| band_depends_on_page(&tb.lines, &tb.rows, &[]))
+        i.field.is_some() || i.text_box.as_ref().is_some_and(|tb| band_depends_on_page(&tb.lines, &tb.rows, &tb.floats))
     });
-    in_lines || text_boxes.iter().any(|tb| band_depends_on_page(&tb.lines, &tb.rows, &[]))
+    in_lines || floats.boxes().any(|tb| band_depends_on_page(&tb.lines, &tb.rows, &tb.floats))
 }
 
 /// One header or footer laid out for a page, its page-dependent fields
