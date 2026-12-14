@@ -118,7 +118,7 @@ pub(crate) fn grid_span_columns(val: Option<i64>, remaining_grid_columns: usize)
 }
 
 /// Where a cell sits on the grid: its first column and how many it spans.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CellSlot {
     pub(crate) col: usize,
     pub(crate) span: usize,

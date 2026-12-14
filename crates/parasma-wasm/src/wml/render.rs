@@ -306,7 +306,7 @@ pub(crate) fn layout_inline_text_boxes(
 /// - Vertical text (`bodyPr vert`, VML `layout-flow`) is laid out across.
 /// - A picture or text box anchored in the box's own paragraphs is not
 ///   drawn. One floating in a table cell of the box is drawn, at the cell
-///   (`TableCache::whole_row`), but search, links and page fields do not
+///   (`TableCache::place_row`), but search, links and page fields do not
 ///   reach a text box floating there.
 /// - Nested boxes, which the spec makes non-conformant, are drawn one level
 ///   deep; a box past [`TEXT_BOX_DEPTH_LIMIT`] is left empty.
@@ -455,15 +455,15 @@ fn fill_cells(p: &dyn Painter, row: &PagedTableRow) {
         if cell.v_merged_away { continue; }
         if let Some(fill) = &cell.fill_color {
             p.set_fill_style_str(fill);
-            p.fill_rect(cell.x, row.y_top, cell.width_px, row.height_px);
+            p.fill_rect(cell.x, row.y_top, cell.width_px, cell.height_px);
         }
     }
 }
 
-/// Stroke the borders and diagonals of a positioned table row's cells.
+/// Stroke the borders and diagonals of a positioned table row's cells. A
+/// merged cell's borders are stroked row by row, its diagonals across its box.
 fn stroke_cells(p: &dyn Painter, row: &PagedTableRow) {
     for cell in &row.cells {
-        if cell.v_merged_away { continue; }
         // Cell borders stroke corner-to-corner (no device-pixel snap), in the
         // order top, bottom, left, right, each in its line style.
         let (x0, y0) = (cell.x, row.y_top);
@@ -479,7 +479,8 @@ fn stroke_cells(p: &dyn Painter, row: &PagedTableRow) {
             }
         }
         // Diagonals run corner to corner.
-        if let Some(d) = &cell.diagonals {
+        if let Some(d) = cell.diagonals.as_ref().filter(|_| !cell.v_merged_away) {
+            let y1 = row.y_top + cell.height_px;
             if let Some(e) = &d.down {
                 stroke_styled(p, e, EdgeSide::Top, (x0, y0), (x1, y1));
             }
@@ -495,7 +496,7 @@ fn stroke_cells(p: &dyn Painter, row: &PagedTableRow) {
 fn in_cell<T>(p: &dyn Painter, row: &PagedTableRow, cell: &PagedTableCell, room: f64, paint: impl FnOnce() -> T) -> T {
     p.save();
     p.begin_path();
-    p.rect(cell.x - room, row.y_top - room, cell.width_px + 2.0 * room, row.height_px + 2.0 * room);
+    p.rect(cell.x - room, row.y_top - room, cell.width_px + 2.0 * room, cell.height_px + 2.0 * room);
     p.clip();
     let out = paint();
     p.restore();

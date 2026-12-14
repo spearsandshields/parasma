@@ -26,7 +26,7 @@ use crate::wml::paragraph::{
     ParaPlace, ParagraphLayout,
 };
 use crate::wml::render::layout_inline_text_boxes;
-use crate::wml::table::layout_table;
+use crate::wml::table::{layout_table, OpenMerges};
 
 /// A story laid out at its band's width: its blocks in document order, and
 /// the height of the stack they make.
@@ -289,15 +289,12 @@ pub(crate) fn position_story(
                 y += prev_after;
                 prev_after = 0.0;
                 prev = None;
-                for row in &table.rows {
-                    rows.push(table.whole_row(
-                        row,
-                        inset_left + table.row_offset(row, band_width),
-                        y,
-                        Some(&mut floats),
-                    ));
-                    y += row.height_px;
+                let (mut merges, mut placed) = (OpenMerges::default(), Vec::with_capacity(table.rows.len()));
+                for (row_idx, row) in table.rows.iter().enumerate() {
+                    let x = inset_left + table.row_offset(row, band_width);
+                    y = table.place_row(row_idx, x, y, &mut merges, &mut placed, Some(&mut floats));
                 }
+                rows.append(&mut placed);
             }
         }
     }

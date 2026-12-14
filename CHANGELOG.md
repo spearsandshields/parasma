@@ -140,6 +140,15 @@ are held stable regardless.
   after it does not fit. Each cell is cut where its own lines end, and goes
   on at the top of the next page. Rows of a table inside a cell follow the
   same rules, and one that may not break moves to the next page whole.
+- Documents: a cell merged over several rows is one cell. Its text stood in
+  the first row and made that row as tall as all of it, its shading stopped
+  there, and the table's frame had a gap beside the rows below. The text now
+  runs down beside those rows, centred or at the bottom of all of them where
+  the cell says so, and only the last row grows, by what the text still
+  lacks. Where a page ends between the rows or in the last one, the text goes
+  on with them on the next page. A cell marked to continue a merge shows its
+  text where there is none above it to continue; it was left empty. Row
+  heights and page breaks around merged cells follow Word's.
 - Documents: a page or column break inside a table cell does nothing, as in
   Word. The text after it started a new line.
 - Documents: a cell that ends with a table is as tall as that table, as in

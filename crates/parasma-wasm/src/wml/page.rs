@@ -694,6 +694,8 @@ impl GlyphStream {
     }
 }
 
+/// A table row, or the part of it on one page. Its cells stand side by side
+/// from `y_top`, each in its own box.
 #[derive(Clone)]
 pub(crate) struct PagedTableRow {
     pub(crate) cells: Vec<PagedTableCell>,
@@ -713,7 +715,12 @@ pub(crate) struct PagedTableCell {
     pub(crate) nested: Vec<PagedTableRow>,
     pub(crate) x: f64,
     pub(crate) width_px: f64,
+    /// How tall its box is: as its row, or where it is merged over more of
+    /// them (§17.4.84), as those on the page. Its side borders are its row's
+    /// part of them all the same.
+    pub(crate) height_px: f64,
     pub(crate) fill_color: Option<String>,
+    /// Its box is that of a cell above it on the page; it has only borders.
     pub(crate) v_merged_away: bool,
     pub(crate) border_top: Option<CellBorderEdge>,
     pub(crate) border_bottom: Option<CellBorderEdge>,
@@ -723,6 +730,17 @@ pub(crate) struct PagedTableCell {
 }
 
 impl PagedTableRow {
+    /// A row of `cells`, each as tall as the row.
+    pub(crate) fn new(mut cells: Vec<PagedTableCell>, y_top: f64, height_px: f64) -> Self {
+        cells.iter_mut().for_each(|c| c.height_px = height_px);
+        PagedTableRow { cells, y_top, height_px }
+    }
+
+    /// Where what the row draws ends: a merged cell's box reaches below it.
+    pub(crate) fn drawn_bottom(&self) -> f64 {
+        self.y_top + self.cells.iter().filter(|c| !c.v_merged_away).map(|c| c.height_px).fold(self.height_px, f64::max)
+    }
+
     /// Move the row, and what its cells hold, down by `dy`.
     pub(crate) fn shift_down(&mut self, dy: f64) {
         self.y_top += dy;
@@ -740,6 +758,7 @@ impl PagedTableRow {
             nested: c.nested.iter().map(|r| r.offset(dx, dy)).collect(),
             x: dx + c.x,
             width_px: c.width_px,
+            height_px: c.height_px,
             fill_color: c.fill_color.clone(),
             v_merged_away: c.v_merged_away,
             border_top: c.border_top.clone(),

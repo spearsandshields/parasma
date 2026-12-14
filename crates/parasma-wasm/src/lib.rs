@@ -159,7 +159,7 @@ pub(crate) use wml::paragraph::{
 };
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{PageGeometry, SectionBreakType};
-use wml::table::{flatten_cell, layout_table, CellAt, CellVAlign, CutCell, RowCut};
+use wml::table::{layout_table, CellAt, CellMerge, CellVAlign, CutCell, MergedBox, OpenMerges, RowCut};
 use wml::watermark::{find_watermark_in_blocks, Watermark};
 use engine::paint::{GlyphFeatures, Kerning, RunStyle, Underline, VertAlign};
 
@@ -1298,16 +1298,26 @@ fn resolve_text_box_auto_colours(
 fn resolve_row_auto_colours(row: &mut PagedTableRow, backdrop: Option<&str>) {
     for cell in &mut row.cells {
         let backdrop = cell.fill_color.as_deref().or(backdrop);
-        let filled: Vec<(&PagedTableRow, &PagedTableCell)> = cell.nested.iter()
-            .flat_map(|r| r.cells.iter().filter(|c| c.fill_color.is_some() && !c.v_merged_away).map(move |c| (r, c)))
+        let filled: Vec<(f64, &PagedTableCell)> = cell.nested.iter()
+            .flat_map(|r| r.cells.iter().filter(|c| c.fill_color.is_some() && !c.v_merged_away).map(move |c| (r.y_top, c)))
             .collect();
         for line in &mut cell.lines {
             let (x, y) = (line.segments.first().map_or(line.content_left, |s| s.x_start), line.baseline_y);
             // An outer row comes before those in its cells.
-            let under = filled.iter().rev().find(|(r, c)| {
-                (r.y_top..r.y_top + r.height_px).contains(&y) && (c.x..c.x + c.width_px).contains(&x)
+            let under = filled.iter().rev().find(|(top, c)| {
+                (*top..top + c.height_px).contains(&y) && (c.x..c.x + c.width_px).contains(&x)
             });
             resolve_auto_text_colour(line, under.and_then(|(_, c)| c.fill_color.as_deref()).or(backdrop));
+        }
+    }
+}
+
+/// Give the rows `page` holds what the merged cells among them draw there.
+fn put_merged_boxes(page: &mut PageLayout, boxes: Vec<MergedBox>) {
+    for merged in boxes {
+        let (row, cell) = merged.at;
+        if let Some(PageElement::TableRow(row)) = page.elements.get_mut(row) {
+            merged.put(&mut row.cells[cell], &mut page.anchored_images, &mut page.positioned_text_boxes);
         }
     }
 }
@@ -1586,11 +1596,13 @@ enum ResumeAt {
     // page start; oversized remainders make the checkpoint INVALID per
     // MAX_CHECKPOINT_REMAINDER_ITEMS).
     ParaItems { block: usize, items_remaining: usize, is_first_batch: bool, src: ParaItemsSrc },
-    // Whole-row table path: resume at table.rows[next_row].
-    RowWhole { block: usize, next_row: usize },
+    // Whole-row table path: resume at table.rows[next_row], in the merged
+    // cells the rows before it run on in.
+    RowWhole { block: usize, next_row: usize, merges: OpenMerges },
     // place_split_row! mid-row break: how far each cell is drawn,
     // from which the content left and the next fragment
-    // (`RowCut`: its borders, margin insets) derive.
+    // (`RowCut`: its borders, margin insets) derive, and the merged cells
+    // that run on below the row.
     // cut_cells/cell_xs are recomputable from the immutable
     // TableCache PLUS
     // `entry_col`: the macro computes cell x geometry once at entry
@@ -1598,7 +1610,7 @@ enum ResumeAt {
     // and page advances (today's quirk — a split row continues at
     // the entry column's x), so the entry column, not the
     // checkpoint's col_idx, reproduces it.
-    RowSplit { block: usize, row: usize, entry_col: usize, cells: Vec<CellAt> },
+    RowSplit { block: usize, row: usize, entry_col: usize, cells: Vec<CellAt>, merges: OpenMerges },
 }
 
 impl ResumeAt {
@@ -4198,14 +4210,14 @@ impl Viewer {
             // the final fragment, and the cell fill repeats so the column rules and
             // shading stay continuous through the break. Split cells are treated
             // top-aligned (a vertically-centred cell cannot be meaningfully centred
-            // across a page boundary — Word tops them too). vMerge-away cells emit
-            // as empty same-height border/fill cells per fragment so the column
-            // rules continue. Page advance reuses `overflow_col!` (whence the
-            // `.await`-bearing macro form). The row is exhausted when no cell has
-            // a line below the last fragment.
+            // across a page boundary — Word tops them too). A merged cell that ends
+            // in the row (§17.4.84) is cut with it; one that runs on below takes in
+            // each fragment the lines that fit beside it. Page advance reuses
+            // `overflow_col!` (whence the `.await`-bearing macro form). The row is
+            // exhausted when no cell has a line below the last fragment.
             macro_rules! place_split_row {
-                ($relay:lifetime, $table:ident, $row:ident, $row_idx:expr, $block_idx:expr) => {
-                    place_split_row!($relay, $table, $row, $row_idx, $block_idx,
+                ($relay:lifetime, $table:ident, $row:ident, $row_idx:expr, $block_idx:expr, $merges:ident) => {
+                    place_split_row!($relay, $table, $row, $row_idx, $block_idx, $merges,
                         col_idx, Vec::<CellAt>::new())
                 };
                 // Checkpoint re-entry form: `$entry_col`/`$drawn`
@@ -4213,7 +4225,7 @@ impl Viewer {
                 // passes today's entry values, no cell drawn. Each fragment
                 // (`RowCut`: its borders, margin insets) re-derives from how far
                 // the cells are drawn inside the loop.
-                ($relay:lifetime, $table:ident, $row:ident, $row_idx:expr, $block_idx:expr,
+                ($relay:lifetime, $table:ident, $row:ident, $row_idx:expr, $block_idx:expr, $merges:ident,
                  $entry_col:expr, $drawn:expr) => {{
                     let table = $table;
                     let row = $row;
@@ -4228,21 +4240,22 @@ impl Viewer {
                     let col_cw = col.width_px;
                     let cell_x_start = col_ml + table.row_offset(row, col_cw);
 
-                    // Flatten every cell once. `cut_cells[i]` holds the content of
-                    // `row.cells[i]`; a vMerge-away cell has none.
+                    // Flatten every cell once. `cut_cells[i]` holds the text that
+                    // ends in `row.cells[i]`; a cell whose merge runs on has none.
                     let mut cut_cells: Vec<CutCell> = Vec::with_capacity(row.cells.len());
                     let mut cell_xs: Vec<f64> = Vec::with_capacity(row.cells.len());
                     let drawn: Vec<CellAt> = $drawn;
                     for (ci, cell) in row.cells.iter().enumerate() {
                         let cell_x = cell_x_start + cell.x_px;
                         cell_xs.push(cell_x);
-                        cut_cells.push(CutCell::new(flatten_cell(cell, cell_x), drawn.get(ci).copied().unwrap_or_default()));
+                        cut_cells.push($merges.cut_cell(table, ($row_idx, ci), cell_x, drawn.get(ci).copied()));
                     }
 
+                    // No cell is drawn yet where the row starts.
+                    let mut is_first = drawn.is_empty();
                     while !cut_cells.iter().all(CutCell::is_done) {
                         // Past its first fragment the row continues on a new
                         // page or column, which opens with the header rows.
-                        let is_first = !cut_cells.iter().any(CutCell::is_started);
                         if !is_first {
                             repeat_header_rows!(table, $row_idx, col_ml, col_cw);
                         }
@@ -4254,43 +4267,58 @@ impl Viewer {
                         // window is `avail - mar_top`. Use the max cell mar_top as a
                         // conservative shared top inset on the first fragment only.
                         let mar_top_inset = if is_first {
-                            row.cells.iter().filter(|c| !c.v_merged_away)
+                            row.cells.iter().filter(|c| c.merge == CellMerge::None)
                                 .map(|c| c.mar_top).fold(0.0_f64, f64::max)
                         } else { 0.0 };
-                        let cut = RowCut::new(&cut_cells, (avail - mar_top_inset).max(0.0));
                         let frag_top_page = margin_top + y_in_page;
                         // Fragment content top in page space (after top margin on
                         // the first fragment).
                         let content_top_page = frag_top_page + mar_top_inset;
+                        let cut = RowCut::new(&cut_cells, is_first, content_top_page, (avail - mar_top_inset).max(0.0));
+                        is_first = false;
                         let frag_height = (mar_top_inset + cut.height).max(row.min_height_px.min(avail));
 
                         let mut paged_cells = Vec::with_capacity(row.cells.len());
+                        let frag_bottom_page = frag_top_page + frag_height;
                         for (ci, cell) in row.cells.iter().enumerate() {
+                            let mut paged = cut.cell(&cut_cells, ci, cell, cell_xs[ci]);
+                            let Some(text) = table.text_ending_in($row_idx, cell) else {
+                                $merges.place(table, ($row_idx, ci), current.elements.len(), frag_top_page, &mut paged);
+                                paged_cells.push(paged);
+                                continue;
+                            };
                             // A float this cell hosts belongs to the fragment
                             // whose line window holds its top, placed from that
                             // fragment's content top so it travels with the text
                             // it sits over. Only non-wrapping floats reach here
-                            // (`splittable` keeps a wrapping one off this path),
-                            // so the cell's lines are the float-blind ones and the
-                            // float's cell-local y shares their origin.
-                            if let Some(fl) = &cell.float_layout {
+                            // (`OpenMerges::can_cut` keeps a wrapping one off this
+                            // path), so the cell's lines are the float-blind ones
+                            // and the float's cell-local y shares their origin.
+                            if let Some(fl) = &text.float_layout {
                                 for d in &fl.draws {
                                     let (dx, dy) = d.origin();
                                     if cut.holds(&cut_cells, ci, dy) {
-                                        d.emit_at(cell_xs[ci] + dx, cut.origin(&cut_cells, ci, content_top_page) + dy,
+                                        d.emit_at(cell_xs[ci] + dx, cut.origin(&cut_cells, ci) + dy,
                                             &mut current.anchored_images,
                                             &mut current.positioned_text_boxes);
                                     }
                                 }
                             }
-                            paged_cells.push(cut.cell(&cut_cells, ci, cell, cell_xs[ci], content_top_page));
+                            // A merged cell draws its part of the cut in the box
+                            // it has beside the rows above.
+                            if let Some(over) = cut_cells[ci].over() {
+                                put_merged_boxes(&mut current, vec![MergedBox {
+                                    at: over.at,
+                                    lines: std::mem::take(&mut paged.lines),
+                                    nested: std::mem::take(&mut paged.nested),
+                                    height_px: frag_bottom_page - over.top,
+                                    floats: Vec::new(),
+                                }]);
+                            }
+                            paged_cells.push(paged);
                         }
 
-                        current.push(PageElement::TableRow(PagedTableRow {
-                            cells: paged_cells,
-                            y_top: frag_top_page,
-                            height_px: frag_height,
-                        }));
+                        current.push(PageElement::TableRow(PagedTableRow::new(paged_cells, frag_top_page, frag_height)));
 
                         let is_last = cut.last;
                         cut.advance(&mut cut_cells);
@@ -4298,12 +4326,14 @@ impl Viewer {
                             y_in_page += frag_height;
                         } else {
                             // The fragment consumed the rest of the page; advance.
+                            put_merged_boxes(&mut current, $merges.break_at(table, frag_bottom_page));
                             y_in_page = content_height_now;
                             overflow_col!($relay, $block_idx, ResumeAt::RowSplit {
                                 block: $block_idx,
                                 row: $row_idx,
                                 entry_col,
                                 cells: cut_cells.iter().map(CutCell::at).collect(),
+                                merges: $merges.clone(),
                             });
                         }
                     }
@@ -5263,12 +5293,16 @@ impl Viewer {
                         // row_idx, so both are one-shot by construction.
                         let mut split_resume: Option<(usize, usize, Vec<CellAt>)> = None;
                         let mut whole_resume: Option<usize> = None;
+                        // The merged cells the rows placed so far run on in.
+                        let mut merges = OpenMerges::default();
                         match &entry_now {
-                            Some(EntryPlan { resume: ResumeAt::RowSplit { row, entry_col, cells, .. }, .. }) => {
+                            Some(EntryPlan { resume: ResumeAt::RowSplit { row, entry_col, cells, merges: open, .. }, .. }) => {
                                 split_resume = Some((*row, *entry_col, cells.clone()));
+                                merges = open.clone();
                             }
-                            Some(EntryPlan { resume: ResumeAt::RowWhole { next_row, .. }, .. }) => {
+                            Some(EntryPlan { resume: ResumeAt::RowWhole { next_row, merges: open, .. }, .. }) => {
                                 whole_resume = Some(*next_row);
+                                merges = open.clone();
                             }
                             _ => {}
                         }
@@ -5297,7 +5331,7 @@ impl Viewer {
                             // the ENTRY column (the split-row quirk contract).
                             if split_resume.as_ref().is_some_and(|(r, ..)| *r == row_idx) {
                                 let (_, entry_col, drawn) = split_resume.take().unwrap();
-                                place_split_row!('relay, table, row, row_idx, block_idx,
+                                place_split_row!('relay, table, row, row_idx, block_idx, merges,
                                     entry_col, drawn);
                                 continue 'row_loop;
                             }
@@ -5308,21 +5342,13 @@ impl Viewer {
                             // Whether this row opens a page or column the
                             // table continues onto.
                             let mut continues = resume_whole;
-                            // What the split path can carry: a row needs two
-                            // lines to leave a remainder (a single-line row
-                            // whole-pushes), and a cell whose float WRAPS has
-                            // re-packed lines the split path cannot partition
-                            // (that much is still a known limitation). A float
-                            // that only sits over the cell's content leaves the
-                            // lines alone, so such a row splits as it always did
-                            // and the split path places the float itself.
-                            let splittable = row.cells.iter()
-                                .filter(|c| !c.v_merged_away)
-                                .map(|c| flatten_cell(c, 0.0).lines.len())
-                                .sum::<usize>() >= 2
-                                && !row.cells.iter().any(|c| {
-                                    c.float_layout.as_ref().is_some_and(|fl| fl.wrapped.is_some())
-                                });
+                            let splittable = merges.can_cut(table, row_idx);
+                            // How tall the row is here: one that ends a merged
+                            // cell depends on what of that is drawn above it.
+                            let page_y = |section_page_idx: usize, y_in_page: f64| {
+                                effective_margin_top(&laid_out_hf, geo, section_page_idx) + y_in_page
+                            };
+                            let mut height_px = merges.height(table, row_idx, page_y(section_page_idx, y_in_page));
                             if !resume_whole {
                             // ── Row-split trigger (§17.4.6, line granularity).
                             // The default whole-row path is taken UNLESS all
@@ -5333,21 +5359,23 @@ impl Viewer {
                             // (a row that opens its page is judged below).
                             let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
                             let remaining = room - y_in_page;
-                            let want_split = row.height_px > remaining
+                            let want_split = height_px > remaining
                                 && splittable
                                 && row.starts_in(remaining)
                                 && !current.is_empty();
 
                             if want_split {
-                                place_split_row!('relay, table, row, row_idx, block_idx);
+                                place_split_row!('relay, table, row, row_idx, block_idx, merges);
                                 continue 'row_loop;
                             }
 
-                            if y_in_page + row.height_px > room && !current.is_empty() {
+                            if y_in_page + height_px > room && !current.is_empty() {
                                 // Whole-row push: row `row_idx` opens the new page.
+                                put_merged_boxes(&mut current, merges.break_at(table, page_y(section_page_idx, y_in_page)));
                                 overflow_col!('relay, block_idx,
-                                    ResumeAt::RowWhole { block: block_idx, next_row: row_idx });
+                                    ResumeAt::RowWhole { block: block_idx, next_row: row_idx, merges: merges.clone() });
                                 continues = true;
+                                height_px = merges.height(table, row_idx, page_y(section_page_idx, y_in_page));
                             }
                             }
                             if continues {
@@ -5362,9 +5390,9 @@ impl Viewer {
                             // setting can do for it. Judged from the row and the
                             // page alone, so a RowWhole re-entry decides the same.
                             if splittable
-                                && row.height_px > effective_content_height(&laid_out_hf, geo, section_page_idx) - y_in_page
+                                && height_px > effective_content_height(&laid_out_hf, geo, section_page_idx) - y_in_page
                             {
-                                place_split_row!('relay, table, row, row_idx, block_idx);
+                                place_split_row!('relay, table, row, row_idx, block_idx, merges);
                                 continue 'row_loop;
                             }
 
@@ -5376,7 +5404,7 @@ impl Viewer {
                             let mut paged_cells = Vec::new();
                             let cell_x_start = col_ml + table.row_offset(row, col_cw);
 
-                            // The rule `TableCache::whole_row` follows, spelled
+                            // The rule `TableCache::place_row` follows, spelled
                             // again rather than called: its vertical offset is
                             // `h - top - bottom - content`, this one's
                             // `(h - (top + bottom)) - content`, and f64
@@ -5384,17 +5412,23 @@ impl Viewer {
                             // in both places would move every centred or
                             // bottom-aligned cell of the body or of the bands
                             // by an ulp.
-                            for cell in &row.cells {
+                            for (ci, cell) in row.cells.iter().enumerate() {
                                 let cell_x = cell_x_start + cell.x_px;
+                                if cell.merge != CellMerge::None {
+                                    let mut paged = cell.paged(cell_x, Vec::new(), Vec::new());
+                                    merges.place(table, (row_idx, ci), current.elements.len(), row_y_top, &mut paged);
+                                    paged_cells.push(paged);
+                                    continue;
+                                }
                                 let cell_vmar = cell.mar_top + cell.mar_bottom;
                                 let v_offset = match cell.v_align {
                                     CellVAlign::Center => {
                                         let ch = cell.content_height(0.0);
-                                        ((row.height_px - cell_vmar) - ch).max(0.0) / 2.0
+                                        ((height_px - cell_vmar) - ch).max(0.0) / 2.0
                                     }
                                     CellVAlign::Bottom => {
                                         let ch = cell.content_height(0.0);
-                                        ((row.height_px - cell_vmar) - ch).max(0.0)
+                                        ((height_px - cell_vmar) - ch).max(0.0)
                                     }
                                     CellVAlign::Top => 0.0,
                                 };
@@ -5413,12 +5447,9 @@ impl Viewer {
                                 paged_cells.push(cell.placed(cell_x, cell_y_origin));
                             }
 
-                            current.push(PageElement::TableRow(PagedTableRow {
-                                cells: paged_cells,
-                                y_top: row_y_top,
-                                height_px: row.height_px,
-                            }));
-                            y_in_page += row.height_px;
+                            current.push(PageElement::TableRow(PagedTableRow::new(paged_cells, row_y_top, height_px)));
+                            put_merged_boxes(&mut current, merges.end(table, row_idx, row_y_top + height_px));
+                            y_in_page += height_px;
                         }
                         prev_para_style = None;
                         prev_space_after_px = 0.0;
@@ -5554,27 +5585,32 @@ impl Viewer {
                                 y_in_page += cache.layout.border_reserve_bottom() + cache.layout.space_after_px;
                             }
                             BlockCache::Table(table) => {
-                                for row in &table.rows {
-                                    if y_in_page + row.height_px > target_col_h && !current.is_empty()
+                                let (mut merges, mut placed) = (OpenMerges::default(), Vec::new());
+                                for (row_idx, row) in table.rows.iter().enumerate() {
+                                    let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                                    let mut row_y_top = margin_top + balance_band_offset + y_in_page;
+                                    if y_in_page + merges.height(table, row_idx, row_y_top) > target_col_h
+                                        && !(current.is_empty() && placed.is_empty())
                                         && col_idx + 1 < num_cols {
+                                            for merged in merges.break_at(table, row_y_top) {
+                                                merged.put_in(&mut placed, None);
+                                            }
                                             col_idx += 1;
                                             columns_end = columns_end.max(y_in_page);
                                             y_in_page = 0.0;
+                                            row_y_top = margin_top + balance_band_offset;
                                             scope.clear_column();
                                         }
                                     let col = &geo.columns[col_idx];
-                                    let col_ml = col.x_offset_px;
-                                    let col_cw = col.width_px;
-                                    let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                                    let row_y_top = margin_top + balance_band_offset + y_in_page;
-                                    let cell_x_start = col_ml + table.row_offset(row, col_cw);
+                                    let cell_x_start = col.x_offset_px + table.row_offset(row, col.width_px);
                                     // Declared: the balanced page is laid again from
                                     // its blocks' lines and rows alone, so the floats
                                     // its paragraphs and cells anchor are not placed
                                     // again and do not draw.
-                                    current.push(PageElement::TableRow(table.whole_row(row, cell_x_start, row_y_top, None)));
-                                    y_in_page += row.height_px;
+                                    table.place_row(row_idx, cell_x_start, row_y_top, &mut merges, &mut placed, None);
+                                    y_in_page += placed.last().map_or(0.0, |r| r.height_px);
                                 }
+                                placed.into_iter().for_each(|row| current.push(PageElement::TableRow(row)));
                             }
                         }
                     }
@@ -6856,7 +6892,7 @@ impl Viewer {
                 x0 = x0.min(c.x);
                 x1 = x1.max(c.x + c.width_px);
             }
-            cull::keep(clip, x0, row.y_top, x1, row.y_top + row.height_px)
+            cull::keep(clip, x0, row.y_top, x1, row.drawn_bottom())
         };
         let keep_ai = |ai: &AnchoredImageLayout| {
             let (x, y, w, h) = ai.transform().bounds(ai.frame());

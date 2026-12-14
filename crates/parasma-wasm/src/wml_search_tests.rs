@@ -135,6 +135,7 @@ fn table_cell_text_participates() {
         x: 10.0,
         width_px: 100.0,
         fill_color: None,
+        height_px: 0.0,
         v_merged_away: false,
         border_top: None,
         border_bottom: None,

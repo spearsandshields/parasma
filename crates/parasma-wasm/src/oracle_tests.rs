@@ -772,7 +772,7 @@ fn geometry_dump(viewer: &Viewer) -> String {
                     // REST-DOTS, installed at THIS walk (the canonical body
                     // one; the header/footer walks carry the same shapes and
                     // inherit the guarantee). Decisions for the `_` fields:
-                    //  - cell `fill_color`/`v_merged_away`/`border_*`/`diagonals`:
+                    //  - cell `height_px`/`fill_color`/`v_merged_away`/`border_*`/`diagonals`:
                     //    pinned by targeted table tests (row-split border
                     //    repetition, shading fixtures, the table-border tests),
                     //    not by a stream — a NEW field still lands here for a
@@ -792,6 +792,7 @@ fn geometry_dump(viewer: &Viewer) -> String {
                             x,
                             width_px,
                             fill_color: _,
+                            height_px: _,
                             v_merged_away: _,
                             border_top: _,
                             border_bottom: _,
@@ -9487,9 +9488,9 @@ fn rollback_census_covers_every_resume_variant() {
         ResumeAt::ParaItems {
             block: 0, items_remaining: 0, is_first_batch: false, src: ParaItemsSrc::FloatAware,
         },
-        ResumeAt::RowWhole { block: 0, next_row: 0 },
+        ResumeAt::RowWhole { block: 0, next_row: 0, merges: super::OpenMerges::default() },
         ResumeAt::RowSplit {
-            block: 0, row: 0, entry_col: 0, cells: Vec::new(),
+            block: 0, row: 0, entry_col: 0, cells: Vec::new(), merges: super::OpenMerges::default(),
         },
     ];
 
@@ -19513,6 +19514,205 @@ fn a_page_or_column_break_inside_a_cell_starts_no_line() {
         assert_eq!(pages.len(), 1, "{kind}");
         assert_eq!(pages[0][0].cells[0].lines.iter().map(|l| line_text(l).trim_end().to_string()).collect::<Vec<_>>(), lines, "{kind}");
     }
+}
+
+// ── Vertically merged cells (§17.4.84) ──────────────────────────────────────
+
+/// A fixed table of 156 pt columns whose cells have no margin above or below.
+/// Each cell is how it merges and what it holds: `v` starts a merge, `^` is
+/// merged into the cell above, `-` is neither. `tr_pr` goes into every row.
+fn merging(tr_pr: &str, rows: &[&[(char, &str)]]) -> String {
+    let rows: String = rows.iter().map(|cells| {
+        let cells: String = cells.iter().map(|(merge, content)| {
+            let merge = match merge { 'v' => r#"<w:vMerge w:val="restart"/>"#, '^' => "<w:vMerge/>", _ => "" };
+            format!("<w:tc><w:tcPr>{merge}</w:tcPr>{}</w:tc>", if content.is_empty() { "<w:p/>" } else { content })
+        }).collect();
+        format!("<w:tr><w:trPr>{tr_pr}</w:trPr>{cells}</w:tr>")
+    }).collect();
+    format!(
+        r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>{}</w:tblGrid>{rows}</w:tbl>"#,
+        grid_of(3, 3120),
+    )
+}
+
+/// `content` merged over `rows` rows, in each of which `beside` stands by it.
+fn merged_over(tr_pr: &str, content: &str, rows: usize, beside: &str) -> String {
+    let cells: Vec<[(char, &str); 2]> = (0..rows).map(|r| [if r == 0 { ('v', content) } else { ('^', "") }, ('-', beside)]).collect();
+    merging(tr_pr, &cells.iter().map(|c| &c[..]).collect::<Vec<_>>())
+}
+
+/// Merged cells take the height, and break over pages, as in Word. Each
+/// document is one measured there: exact 12 pt lines, `above` pt of them over
+/// the table and `below` lines under it, so the page count says how tall the
+/// rows are and how much of them went on to page 2.
+#[test]
+fn merged_cells_are_as_tall_and_break_as_in_word() {
+    let (cant, exact) = ("<w:cantSplit/>", r#"<w:trHeight w:val="240" w:hRule="exact"/>"#);
+    let (one, five, six, twelve) = (exact_lines(1), exact_lines(5), exact_lines(6), exact_lines(12));
+    let of = |pt: usize, n: usize| exact_lines(n).replace(r#"w:line="240""#, &format!(r#"w:line="{}""#, pt * 20));
+    let overlapping = merging("", &[&[('v', &six), ('-', ""), ('-', &one)], &[('^', ""), ('v', &six), ('-', &one)], &[('-', &one), ('^', ""), ('-', &one)]])
+        .replace("<w:tc><w:tcPr></w:tcPr><w:p/></w:tc>", &format!("<w:tc><w:tcPr></w:tcPr>{one}</w:tc>"));
+    let twenty = exact_lines(20);
+    let passing = merging("", &[&[('v', &twenty), ('-', &one)], &[('^', ""), ('-', &of(30, 4))], &[('^', ""), ('-', &one)]]);
+    let late = merging("", &[&[('v', &twenty), ('-', &of(72, 1))], &[('^', ""), ('-', &of(30, 1))]]);
+    // The first cell of row `row` over two columns.
+    let spanning = |table: String, row: usize| {
+        let at = table.match_indices("<w:tcPr>").nth(if row == 0 { 0 } else { 3 }).expect("the cell").0 + "<w:tcPr>".len();
+        format!(r#"{}<w:gridSpan w:val="2"/>{}"#, &table[..at], &table[at..])
+    };
+    let mut wrong = Vec::new();
+    for (what, above, table, below, pages) in [
+        ("the rows are as tall as the merged text", 0, merged_over("", &twelve, 3, &one), 42, 1),
+        ("rows that hold the merged text do not grow", 0, merged_over("", &twelve, 3, &five), 39, 1),
+        ("rows of exact height do not grow", 0, merged_over(exact, &twelve, 3, &one), 51, 1),
+        ("merges that overlap share the growth", 0, overlapping, 47, 1),
+        ("the last row grows, so those above it fit", 588, merged_over(cant, &twelve, 3, &one), 43, 2),
+        ("the last row alone grows", 588, merged_over(cant, &twelve, 3, &one), 45, 3),
+        ("the last row is cut, and the text goes on", 588, merged_over("", &twelve, 3, &one), 47, 2),
+        ("a merged line that crosses the page end moves whole", 548, merged_over(cant, &of(20, 15), 10, &of(30, 1)), 35, 2),
+        ("and the last row grows for it", 548, merged_over(cant, &of(20, 15), 10, &of(30, 1)), 36, 3),
+        ("with nothing above to continue, a cell shows its text", 0, merging("", &[&[('^', &five), ('-', &one)]]), 50, 2),
+        ("text in a cell merged away takes no room", 0, merging("", &[&[('v', &one), ('-', &one)], &[('^', &five), ('-', &one)]]), 50, 1),
+        ("and starts a merge with those below it", 0, merging("", &[&[('^', &five), ('-', &one)], &[('^', &five), ('-', &one)]]), 49, 1),
+        ("a narrower cell does not continue one", 0, spanning(merging("", &[&[('v', &five), ('-', &one)], &[('^', &five), ('-', &one), ('-', &one)]]), 0), 48, 2),
+        ("nor does a wider one", 0, spanning(merging("", &[&[('v', &five), ('-', &one), ('-', &one)], &[('^', &five), ('-', &one)]]), 1), 48, 2),
+        ("a row it runs on past is cut: the text ends with the row's", 552, passing.clone(), 42, 3),
+        ("a row it runs on past is cut, two lines fewer", 552, passing, 40, 2),
+        ("the last row starts for its own cells, not for the merged text", 552, late.clone(), 42, 3),
+        ("the last row starts for its own cells, two lines fewer", 552, late, 40, 2),
+        ("the first row starts where the merged line does not fit", 624, merged_over("", &of(40, 1), 20, &one), 36, 2),
+    ] {
+        let rest = p(&format!(r#"<w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="{}" w:lineRule="exact"/>"#, above % 12 * 20), "");
+        let top = exact_lines(above / 12) + if above % 12 > 0 { &rest } else { "" };
+        let got = layout(numbering_docx("", "", &(top + &table + &exact_lines(below)))).pages.borrow().len();
+        if got != pages { wrong.push(format!("{what} ({below} lines below): {got} pages, {pages} in Word")); }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The green fills and red rules [`drawn`] puts in a table, on page `page`:
+/// the fills, and the level and the upright rules.
+fn boxes_and_rules(v: &Viewer, page: u32) -> [Vec<(f64, f64, f64, f64)>; 3] {
+    let (mut fills, mut level, mut upright) = (Vec::new(), Vec::new(), Vec::new());
+    for m in landed_marks(&page_ops(v, page, None)) {
+        let at = bounds_of(&m.points);
+        match (m.stroke, at) {
+            (false, _) if m.paint == "#00c000" => fills.push(at),
+            (true, (_, _, w, h)) if m.paint == "#c00000" && h < 0.01 && w > 1.0 => level.push(at),
+            (true, (_, _, w, h)) if m.paint == "#c00000" && w < 0.01 && h > 1.0 => upright.push(at),
+            _ => {}
+        }
+    }
+    [fills, level, upright]
+}
+
+/// A merged cell is one box wherever its table stands: its fill covers all of
+/// its rows and is drawn under their rules, none of which crosses it, and the
+/// table's frame runs on beside it.
+#[test]
+fn a_merged_cell_is_one_box_over_its_rows() {
+    let line = |t: &str| p("", &r("", t));
+    let table = drawn(&merging("", &[&[('v', &line("merged")), ('-', &line("b1"))], &[('^', ""), ('-', &line("b2"))], &[('^', ""), ('-', &line("b3"))], &[('-', &line("a4")), ('-', &line("b4"))]]));
+    let body = |t: &str| t.to_string() + "<w:p/>";
+    let styles = HF_STYLES_NO_HEADER;
+    let repeated = table.replace("<w:trPr></w:trPr>", "<w:trPr><w:tblHeader/></w:trPr>").replace("</w:tbl>", &(format!("<w:tr>{}</w:tr>", tc(&line("row"))).repeat(60) + "</w:tbl>"));
+    for (place, v, page) in [
+        ("the body", layout(hf_docx(styles, "<w:p/>", "<w:p/>", &body(&table))), 0),
+        ("a cell", layout(hf_docx(styles, "<w:p/>", "<w:p/>", &in_a_bare_cell(&table))), 0),
+        ("two deep", layout(hf_docx(styles, "<w:p/>", "<w:p/>", &in_a_bare_cell(&in_a_bare_cell(&table)))), 0),
+        ("the header", layout(hf_docx(styles, &body(&table), "<w:p/>", "<w:p/>")), 0),
+        ("a text box", layout(story_box_docx("", "", NO_INSETS, &body(&table))), 0),
+        ("repeated header rows", layout(hf_docx(styles, "<w:p/>", "<w:p/>", &body(&repeated))), 1),
+    ] {
+        let [fills, level, upright] = boxes_and_rules(&v, page);
+        let (x, y, w, h) = fills[0];
+        let row = h / 3.0;
+        let beside: Vec<_> = fills.iter().filter(|f| (f.0 - x - w).abs() < 0.01).collect();
+        assert_eq!((fills.iter().filter(|f| (f.0 - x).abs() < 0.01).take(2).count(), beside.len() >= 4), (2, true), "{place}: {fills:?}");
+        assert!((beside[2].1 + beside[2].3 - y - h).abs() < 0.01 && (beside[0].3 - row).abs() < 0.01, "{place}: it fills three rows, {fills:?}");
+        for edge in [y + row, y + 2.0 * row] {
+            let rules: Vec<_> = level.iter().filter(|l| (l.1 - edge).abs() < 0.01).collect();
+            assert!(!rules.is_empty() && rules.iter().all(|l| l.0 > x + w - 0.01), "{place}: rules at {edge} stop at the merged cell, {rules:?}");
+        }
+        for edge in [y, y + h] {
+            assert!(level.iter().any(|l| (l.1 - edge).abs() < 0.01 && (l.0 - x).abs() < 0.01), "{place}: a rule at {edge} bounds it");
+        }
+        let frame: f64 = upright.iter().filter(|u| (u.0 - x).abs() < 0.01 && u.1 < y + h - 0.01).map(|u| u.3).sum();
+        assert!((frame - h).abs() < 0.01, "{place}: the frame beside it is {frame} tall, its box {h}");
+    }
+}
+
+/// The vertical alignment of a merged cell (§17.4.83) places its text in all
+/// of its rows.
+#[test]
+fn a_merged_cells_text_is_aligned_over_its_rows() {
+    let line = |t: &str| p("", &r("", t));
+    let (tall, text) = (exact_lines(4), line("merged"));
+    for (align, share) in [("top", 0.0), ("center", 0.5), ("bottom", 1.0)] {
+        let table = merged_over("", &text, 3, &tall).replacen(r#"<w:vMerge w:val="restart"/>"#, &format!(r#"<w:vMerge w:val="restart"/><w:vAlign w:val="{align}"/>"#), 1);
+        let pages = rows_by_page(&layout(numbering_docx("", "", &(table + "<w:p/>"))));
+        let rows = &pages[0];
+        let at = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines).find(|l| line_text(l) == "merged").expect("its text");
+        let spare = rows.iter().map(|r| r.height_px).sum::<f64>() - at.line_height;
+        near(at.top() - rows[0].y_top, share * spare, align);
+    }
+}
+
+/// `name`0 to `name`(`n` - 1), a paragraph each, merged over `rows` rows of
+/// one line, `tr_pr` in each row.
+fn long_merge(tr_pr: &str, n: usize, rows: usize) -> String {
+    merged_over(tr_pr, &numbered("m", n), rows, &p("", &r("", "beside")))
+}
+
+/// A merged cell that goes on over a page, or over a column, is one box in
+/// each, and draws each line once and in order, inside its box there.
+#[test]
+fn a_merged_cell_goes_on_where_its_rows_do() {
+    let two_columns = |docx: Vec<u8>| unzip_replace(docx, "word/document.xml", "</w:sectPr>", r#"<w:cols w:num="2" w:space="720"/></w:sectPr>"#);
+    let narrow = |t: String| t.replace(r#"w:w="3120""#, r#"w:w="2000""#);
+    let doc = |body: String| hf_docx(HF_STYLES_NO_HEADER, "<w:p/>", "<w:p/>", &body);
+    let cant = "<w:cantSplit/>";
+    for (what, docx, count) in [
+        ("cut in its last row", doc(numbered("above", 30) + &long_merge("", 70, 3) + "<w:p/>"), 70),
+        ("cut between its rows", doc(numbered("above", 30) + &long_merge(cant, 70, 60) + "<w:p/>"), 70),
+        ("over three pages", doc(numbered("above", 30) + &long_merge("", 130, 3) + "<w:p/>"), 130),
+        ("over columns", two_columns(doc(numbered("above", 30) + &narrow(long_merge("", 70, 60)) + "<w:p/>")), 70),
+        ("in a cell", doc(numbered("above", 30) + &in_a_bare_cell(&long_merge("", 70, 60))), 70),
+    ] {
+        let merge = r#"<w:vMerge w:val="restart"/>"#;
+        let v = layout(unzip_replace(docx, "word/document.xml", merge, &format!(r#"{merge}<w:shd w:val="clear" w:color="auto" w:fill="00C000"/>"#)));
+        let (mut read, mut broken) = (Vec::new(), 0);
+        for (page, rows) in rows_by_page(&v).iter().enumerate() {
+            let lines: Vec<&PagedLine> = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines).filter(|l| line_text(l).starts_with('m')).collect();
+            let [fills, ..] = boxes_and_rules(&v, page as u32);
+            let inside = |l: &PagedLine, f: &(f64, f64, f64, f64)| {
+                let x = l.segments[0].x_start;
+                x > f.0 && x < f.0 + f.2 && l.top() > f.1 - 0.05 && l.top() + l.line_height < f.1 + f.3 + 0.05
+            };
+            for l in &lines {
+                assert!(fills.iter().any(|f| inside(l, f)), "{what}, page {page}: {:?} at {} is in no box, {fills:?}", line_text(l), l.top());
+            }
+            // Each page or column with rows of the table has one box.
+            let mut columns: Vec<f64> = rows.iter().map(|r| r.cells[0].x).collect();
+            columns.dedup();
+            assert_eq!(fills.len(), columns.len(), "{what}, page {page}: {fills:?}");
+            broken += columns.len();
+            read.extend(lines.iter().map(|l| line_text(l)));
+        }
+        assert_eq!(read, (0..count).map(|k| format!("m{k}")).collect::<Vec<_>>(), "{what}");
+        assert!(broken >= 2, "{what}: the merge breaks");
+    }
+}
+
+#[test]
+fn restart_merged_cell() {
+    let doc = |table: String| numbering_docx("", "", &(numbered("above", 30) + &table + &numbered("below", 5)));
+    let (log, skipped) = assert_restartable("restart_merged_cell: between rows", doc(long_merge("<w:cantSplit/>", 130, 90)));
+    assert_eq!(skipped, 0);
+    assert!(log_has(&log, |r| matches!(r, super::ResumeAt::RowWhole { .. })));
+    let (log, skipped) = assert_restartable("restart_merged_cell: in its last row", doc(long_merge("", 130, 3)));
+    assert_eq!(skipped, 0);
+    assert!(log_has(&log, |r| matches!(r, super::ResumeAt::RowSplit { .. })));
 }
 
 // ── The text under a click ──────────────────────────────────────────────────
