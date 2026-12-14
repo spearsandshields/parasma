@@ -282,8 +282,8 @@ fn marker_slot_width(
 pub(crate) enum ParaPlace {
     /// In the body, a header or footer, a note or a text box.
     Flow,
-    /// In a table cell, its row perhaps of exact height (§17.4.80).
-    Cell { exact_row: bool },
+    /// In a table cell.
+    Cell,
 }
 
 /// Lay out ONE paragraph into a [`ParagraphCache`]: the shaped, wrapped lines
@@ -318,13 +318,13 @@ pub(crate) fn layout_paragraph(
     // its own (its run walk is the bulk of the shaping).
     let faces = FaceCache::new();
     let list = marker.and_then(|m| m.p_pr.as_deref().map(|ppr| ListPpr { ppr, direct: m.direct }));
-    let mut layout = ParagraphLayout::from_resolved(paragraph, style_ctx, default_ppr, list, table_style_pprs, grid_pitch_px, place == ParaPlace::Cell { exact_row: true }, theme_fonts);
+    let mut layout = ParagraphLayout::from_resolved(paragraph, style_ctx, default_ppr, list, table_style_pprs, grid_pitch_px, theme_fonts);
 
     let (mut items, anchored_images, anchored_text_boxes, footnote_ids, endnote_ids) = collect_items(font_cache, paragraph, style_ctx, theme_fonts, table_style_rprs)?;
 
     // A page or column break (§17.3.3.1) inside a cell does nothing in Word
     // (measured). Declared, not measured: a line may wrap at it.
-    if matches!(place, ParaPlace::Cell { .. }) {
+    if place == ParaPlace::Cell {
         for item in &mut items {
             if matches!(item.break_after, BreakAfter::PageBreak | BreakAfter::ColumnBreak) {
                 item.break_after = BreakAfter::Allowed;
@@ -555,34 +555,14 @@ pub(crate) fn layout_paragraph(
         .then(|| items.clone());
     let mut lines = layout.pack(items, content_width, &tab_stops, font_cache);
     if lines.is_empty() {
-        // Empty paragraph: its height is the paragraph mark's natural line
-        // height (§17.3.1.29 — the mark is a formattable character), not the em
-        // fallback that a zero-metric blank line falls back to. For a FREE-BODY
-        // paragraph, resolve the mark's size + family from the mark's OWN
-        // `<w:pPr><w:rPr>` FIRST, then the paragraph style chain (style →
-        // docDefaults) — the same order `autospace_pt` uses below. Earlier this
-        // consulted the style chain ONLY, which mis-sized blank lines whose mark
-        // rPr sets an explicit size/font: file-sample_500kB's DejaVu Sans 10.5pt
-        // empties rendered as 12pt Liberation Serif (style default), ~8.7% too tall.
-        //
-        // EXCEPTION — modern docs (compatibilityMode ≥ 15): Word sizes a blank
-        // line from the paragraph STYLE/docDefault, NOT the mark rPr. Honoring the
-        // mark in a modern doc regresses real Word output (calibration doc C1,
-        // compatMode=15: its Arial 9/10pt empty marks drop it 21→20pp vs Word's
-        // 11pt default). Only LEGACY docs (compatMode < 15 or absent — the same
-        // classification that gates the trailing-space reserve) size empties from
-        // the mark; file-sample_500kB (written with no compatMode) is legacy, so
-        // its DejaVu Sans 10.5pt marks correctly drive the blank-line height.
-        // (Heuristic: verified against both docs; the legacy/modern axis is the
-        // cleanest non-overfit separator found — see also the trailing reserve.)
+        // An empty paragraph is as tall as a line of its mark, which is a
+        // character with formatting of its own (§17.3.1.29): the size and the
+        // font its `<w:pPr><w:rPr>` gives, else those of the paragraph's style
+        // chain and the document's defaults.
         let mut line = LayoutLine::new();
         let no_rpr: Option<Box<ooxml_wml::types::RunProperties>> = None;
         let pm_rprs = collect_paragraph_style_rprs(paragraph, style_ctx);
-        // §17.3.1.29: the paragraph-mark glyph is formatted by the mark's own rPr
-        // (pPr/rPr), honored unconditionally (version-independent per spec). This
-        // drives the empty-paragraph line height.
         let mark_rpr = paragraph.p_pr.as_ref().and_then(|p| p.r_pr.as_ref());
-        // §17.3.1.29 mark SIZE — shared with the autospace 1em margin below.
         let font_pt = resolve_mark_size_pt(paragraph, style_ctx);
         let doc_family = mark_rpr
             .and_then(|rpr| rpr.fonts.as_ref())
@@ -609,8 +589,7 @@ pub(crate) fn layout_paragraph(
 /// §17.3.1.29 — the paragraph mark's resolved point size: the mark's direct
 /// `pPr/rPr` size wins, then the paragraph's run-property style chain (first with
 /// a size), then `ctx.default_run_properties`, then `DEFAULT_FONT_PT`. Half-points
-/// → points. Shared by the empty-paragraph mark-line height and the 1em auto-space
-/// margin (§17.3.1.32-.33), which format the same pilcrow glyph.
+/// → points. An empty paragraph's line is as tall as this makes its mark.
 fn resolve_mark_size_pt(
     paragraph: &ooxml_wml::types::Paragraph,
     style_ctx: &StyleContext,
@@ -718,17 +697,87 @@ fn resolve_paragraph_tab_stops(
 
 // ─── Paragraph-level properties ──────────────────────────────────────────────
 
+/// The space above or below a paragraph (§17.3.1.33), resolved once from its
+/// `w:spacing`. How it meets the space of the paragraph next to it is
+/// [`paragraph_gap_parts`]'s to say, what is left of it at the edge of a table
+/// cell [`Space::at_cell_edge`]'s, and at the top of a page
+/// [`Space::at_page_top`]'s.
+///
+/// Declared, not measured: next to a table, and at the top and the bottom of a
+/// text box, a header, a footer or a note, either kind is as tall as between
+/// two paragraphs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Space {
+    /// A number, px: the one `w:before` or `w:after` gives. Automatic spacing
+    /// is one too in a document that sets `doNotUseHTMLParagraphAutoSpacing`.
+    Fixed(f64),
+    /// Automatic spacing (`w:beforeAutospacing`, `w:afterAutospacing`).
+    Auto,
+}
+
+impl Space {
+    /// The space between two paragraphs, px. Automatic, it is 14 pt, whatever
+    /// the size of their text and the document's compatibility mode (measured
+    /// in Word).
+    pub(crate) fn px(self) -> f64 {
+        match self {
+            Space::Fixed(px) => px,
+            Space::Auto => pt_to_px(14.0),
+        }
+    }
+
+    /// The space above a cell's first paragraph or below its last one: a
+    /// number stays and automatic spacing goes, in a nested table's cells too
+    /// (measured in Word, in compatibility modes 12 and 15).
+    pub(crate) fn at_cell_edge(self) -> Space {
+        match self {
+            Space::Auto => Space::Fixed(0.0),
+            fixed => fixed,
+        }
+    }
+
+    /// The space above a paragraph that is the first on its page, px.
+    /// Automatic spacing goes, however the page starts. What becomes of a
+    /// number depends on that and, after `w:pageBreakBefore`, on the
+    /// compatibility mode (measured in Word, in modes 12, 14 and 15).
+    ///
+    /// Declared, not measured: a document that names no mode does as one in
+    /// mode 12, as it does elsewhere, and automatic spacing that is a number
+    /// ([`Space::Fixed`]) does as any other.
+    pub(crate) fn at_page_top(self, start: PageStart) -> f64 {
+        let Space::Fixed(px) = self else { return 0.0 };
+        match start {
+            PageStart::Section => px,
+            PageStart::BreakBefore if crate::LEGACY_LAYOUT.with(|c| c.get()) => px,
+            PageStart::BreakBefore | PageStart::BreakCharacter => 0.0,
+        }
+    }
+}
+
+/// What starts a page, for the paragraph that is the first on it.
+///
+/// A page that starts because the one before it is full is not among them: the
+/// paragraph's space went to that page, with or without some of its lines, and
+/// the next one starts with a line. So it does in Word, for both kinds of space
+/// (measured).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PageStart {
+    /// The document or a section starts there.
+    Section,
+    /// The paragraph's own `w:pageBreakBefore` (§17.3.1.23).
+    BreakBefore,
+    /// A page break character (§17.3.3.1) before it. Declared, not measured: a
+    /// column break in the page's last column is one.
+    BreakCharacter,
+}
+
 pub(crate) struct ParagraphLayout {
     pub(crate) alignment: STJc,
     pub(crate) indent_left_px: f64,
     pub(crate) indent_right_px: f64,
     pub(crate) indent_first_line_px: f64,
-    pub(crate) space_before_px: f64,
-    /// True when `space_before` came from `beforeAutospacing` (§17.3.1.33 HTML
-    /// auto-margin) rather than an explicit `w:before`. Page-top suppression
-    /// (CSS first-child margin-collapse) applies only to the auto margin.
-    pub(crate) before_auto: bool,
-    pub(crate) space_after_px: f64,
+    pub(crate) space_before: Space,
+    pub(crate) space_after: Space,
     line_spacing_twips: Option<i64>,
     line_spacing_rule: STLineSpacingRule,
     /// Document line-grid pitch in px this paragraph snaps its lines up to
@@ -862,7 +911,7 @@ pub(crate) fn join_border_boxes(mut layouts: Vec<Option<&mut ParagraphLayout>>) 
         let (Some(a), Some(b)) = (before[i - 1].as_deref_mut(), after[0].as_deref_mut()) else { continue };
         a.border_bottom = None;
         b.border_top = b.border_between.clone();
-        let reach = paragraph_gap(Some((a.style_id.as_deref(), a.contextual_spacing, a.space_after_px)), b)
+        let reach = paragraph_gap(Some((a.style_id.as_deref(), a.contextual_spacing, a.space_after.px())), b)
             + b.border_reserve_top();
         for side in [&mut b.border_left, &mut b.border_right].into_iter().flatten() {
             side.reach_up = reach;
@@ -874,9 +923,8 @@ pub(crate) fn join_border_boxes(mut layouts: Vec<Option<&mut ParagraphLayout>>) 
 /// lies above the lower paragraph's own top edge.
 #[derive(Clone, Copy)]
 pub(crate) struct ParagraphGap {
-    /// The whole gap: the larger of the upper paragraph's space-after and the
-    /// lower one's space-before (§17.3.1.33), either zeroed first where
-    /// contextual spacing removes it (§17.3.1.9).
+    /// The whole gap, from the upper paragraph's space-after and the lower
+    /// one's space-before ([`paragraph_gap_parts`]).
     pub total: f64,
     /// The part above the lower paragraph's top edge: the upper paragraph's
     /// space-after. The rest is what the lower one's space-before adds beyond
@@ -886,18 +934,22 @@ pub(crate) struct ParagraphGap {
 }
 
 /// The space between two consecutive paragraphs (§17.3.1.33): the larger of
-/// the first's after-spacing and the second's before-spacing. Each side is
-/// dropped when its own paragraph has contextual spacing and the two share a
-/// style (§17.3.1.9). `prev` is the earlier paragraph's style, its
-/// contextual-spacing flag and its after-spacing.
+/// the first's after-spacing and the second's before-spacing, or both together
+/// in a document that sets `doNotUseHTMLParagraphAutoSpacing` (Part 4
+/// §14.8.3.15, which names automatic spacing alone; Word adds fixed ones too).
+/// Both are measured in Word. Each side is dropped when its own paragraph has
+/// contextual spacing and the two share a style (§17.3.1.9). `prev` is the
+/// earlier paragraph's style, its contextual-spacing flag and its
+/// after-spacing.
 pub(crate) fn paragraph_gap_parts(prev: Option<(Option<&str>, bool, f64)>, cur: &ParagraphLayout) -> ParagraphGap {
     let Some((prev_style, prev_contextual, prev_after)) = prev else {
-        return ParagraphGap { total: cur.space_before_px, above_edge: 0.0 };
+        return ParagraphGap { total: cur.space_before.px(), above_edge: 0.0 };
     };
     let same = prev_style.is_some() && prev_style == cur.style_id.as_deref();
     let after = if same && prev_contextual { 0.0 } else { prev_after };
-    let before = if same && cur.contextual_spacing { 0.0 } else { cur.space_before_px };
-    ParagraphGap { total: after.max(before), above_edge: after }
+    let before = if same && cur.contextual_spacing { 0.0 } else { cur.space_before.px() };
+    let total = if crate::NO_HTML_SPACING.with(|c| c.get()) { after + before } else { after.max(before) };
+    ParagraphGap { total, above_edge: after }
 }
 
 /// [`ParagraphGap::total`], for the walks that only advance past the gap.
@@ -924,7 +976,6 @@ impl ParagraphLayout {
         list: Option<ListPpr>,
         table_style_pprs: &[&ooxml_wml::types::CTPPrGeneral],
         section_grid_pitch_px: Option<f64>,
-        exact_row: bool,
         theme_fonts: &ThemeFonts,
     ) -> Self {
         // Below direct formatting, nearest first (§17.7.2): the paragraph's
@@ -1062,71 +1113,32 @@ impl ParagraphLayout {
         );
         let (indent_left, first_line) = (indent_left.unwrap_or(0), first_line.unwrap_or(0));
 
-        // Each w:spacing attribute inherits *independently*: a direct pPr that
-        // sets `after`/`afterAutospacing` but omits `before`/`beforeAutospacing`
-        // must still pick up the latter from the style chain. (Earlier this
-        // short-circuited on "direct spacing element present" and lost the
-        // style's beforeAutospacing, crushing the gap above NormalWeb headings.)
-        let direct_spacing = paragraph.p_pr.as_ref().and_then(|ppr| ppr.spacing.as_deref());
-        let space_before = direct_spacing
-            .and_then(|s| s.before.as_deref()).and_then(|v| v.parse::<i64>().ok())
-            .or_else(|| resolve_ppr_option(&style_pprs, default_ppr, |ppr| {
-                ppr.spacing.as_deref().and_then(|s| s.before.as_deref()).and_then(|v| v.parse().ok())
-            }))
-            .unwrap_or(0);
-        let before_auto = direct_spacing
-            .and_then(|s| s.before_autospacing.as_deref()).map(crate::on_off)
-            .or_else(|| resolve_ppr_option(&style_pprs, default_ppr, |ppr| {
-                ppr.spacing.as_deref().and_then(|s| s.before_autospacing.as_deref()).map(crate::on_off)
-            }))
-            .unwrap_or(false);
-        let space_after = direct_spacing
-            .and_then(|s| s.after.as_deref()).and_then(|v| v.parse::<i64>().ok())
-            .or_else(|| resolve_ppr_option(&style_pprs, default_ppr, |ppr| {
-                ppr.spacing.as_deref().and_then(|s| s.after.as_deref()).and_then(|v| v.parse().ok())
-            }))
-            .unwrap_or(0);
-        let after_auto = direct_spacing
-            .and_then(|s| s.after_autospacing.as_deref()).map(crate::on_off)
-            .or_else(|| resolve_ppr_option(&style_pprs, default_ppr, |ppr| {
-                ppr.spacing.as_deref().and_then(|s| s.after_autospacing.as_deref()).map(crate::on_off)
-            }))
-            .unwrap_or(false);
-
-        // before/afterAutospacing (§17.3.1.32-.33): the literal before/after
-        // value is ignored and Word auto-computes the gap to "match the spacing
-        // which would be applied to the paragraph in an HTML document where no
-        // explicit spacing before/after is specified". In HTML the default `<p>`
-        // top/bottom margin is `1em` — i.e. ONE em of the paragraph's OWN font
-        // size (CSS `margin: 1em 0`), not a fixed pt value. A 10pt heading gets
-        // 10pt of auto-margin; a 14pt heading gets 14pt. Hardcoding a single
-        // 14pt (280-twip) constant over-spaced every small-font auto paragraph
-        // (a dense stack of 10pt NormalWeb headings each got
-        // ~4pt too much before-margin), pushing later rows off the page; using
-        // the em of the paragraph's actual font size is the spec-correct HTML
-        // emulation and removes that excess where small-font auto paragraphs
-        // cluster. The font size is the paragraph mark's resolved size
-        // (§17.3.1.29) — the mark rPr, then the paragraph style chain, then the
-        // run defaults — matching the glyph HTML would lay the margin around.
-        // The auto-margin em uses the paragraph mark's resolved size (§17.3.1.29):
-        // mark rPr → paragraph style chain → docDefaults → default — the same rule
-        // that sizes the empty-paragraph mark line above.
-        let autospace_pt = resolve_mark_size_pt(paragraph, style_ctx);
-        // twips = pt * 20; round to the nearest twip.
-        let autospace_twips = (autospace_pt * 20.0).round() as i64;
-        let space_before = if before_auto { autospace_twips } else { space_before };
-        let space_after = if after_auto { autospace_twips } else { space_after };
-        // §17.4.80 trHeight hRule="exact": the row is a FIXED-height box that does
-        // not grow to fit content; Word positions the cell content within that box
-        // by vertical alignment and does NOT let the paragraph's before-spacing
-        // push it down/out (verified against Word on calibration doc C1: a
-        // NormalWeb title with 1em auto-before sits at the same level as the plain
-        // date cells in an hRule=exact header row, not pushed below them). Drop the
-        // before-spacing here so it can't shove the text out of the fixed row into
-        // the next one. Targeted to exact rows only — auto/atLeast rows keep their
-        // spacing, so pagination is unchanged (an exact row's height is fixed
-        // regardless of this).
-        let space_before = if exact_row { 0 } else { space_before };
+        // Each w:spacing attribute inherits on its own: a direct pPr that sets
+        // `after` alone still takes `beforeAutospacing` from the style chain.
+        let spacings: Vec<&ooxml_wml::types::CTSpacing> = direct_ppr
+            .and_then(|ppr| ppr.spacing.as_deref())
+            .into_iter()
+            .chain(style_pprs.iter().filter_map(|ppr| ppr.spacing.as_deref()))
+            .chain(default_ppr.and_then(|d| d.spacing.as_deref()))
+            .collect();
+        type SpacingAttr = fn(&ooxml_wml::types::CTSpacing) -> Option<&str>;
+        // §17.3.1.33: automatic spacing takes the place of the number beside
+        // it. Under `doNotUseHTMLParagraphAutoSpacing` it is a number: the
+        // specification says 5 pt before and 10 pt after (Part 4 §14.8.3.15).
+        //
+        // DEVIATION, declared: there Word takes the number beside it (measured
+        // in compatibility mode 15). The specification's are `unsaid`, for a
+        // file that gives none, which is not measured.
+        let space = |number: SpacingAttr, auto: SpacingAttr, unsaid: i64| {
+            let auto = spacings.iter().find_map(|s| auto(s).map(crate::on_off)).unwrap_or(false);
+            if auto && !crate::NO_HTML_SPACING.with(|c| c.get()) {
+                return Space::Auto;
+            }
+            let number = spacings.iter().find_map(|s| number(s)?.parse().ok());
+            Space::Fixed(twips_to_px(number.unwrap_or(if auto { unsaid } else { 0 })))
+        };
+        let space_before = space(|s| s.before.as_deref(), |s| s.before_autospacing.as_deref(), 100);
+        let space_after = space(|s| s.after.as_deref(), |s| s.after_autospacing.as_deref(), 200);
 
         let line_spacing_twips = paragraph.line_spacing()
             .or_else(|| resolve_ppr_option(&style_pprs, default_ppr, |ppr| {
@@ -1192,9 +1204,8 @@ impl ParagraphLayout {
             indent_left_px: twips_to_px(indent_left),
             indent_right_px: twips_to_px(indent_right),
             indent_first_line_px: twips_to_px(first_line),
-            space_before_px: twips_to_px(space_before),
-            before_auto,
-            space_after_px: twips_to_px(space_after),
+            space_before,
+            space_after,
             line_spacing_twips,
             line_spacing_rule,
             grid_pitch_px,
@@ -1380,12 +1391,12 @@ mod doc_default_toggle_tests {
             ..Default::default()
         };
         let ctx = StyleContext::default();
-        let layout = ParagraphLayout::from_resolved(&Paragraph::default(), &ctx, Some(&defaults), None, &[], None, false, &ThemeFonts::empty());
+        let layout = ParagraphLayout::from_resolved(&Paragraph::default(), &ctx, Some(&defaults), None, &[], None, &ThemeFonts::empty());
         assert!(!layout.widow_control, "pPrDefault widowControl val=0");
         assert!(layout.keep_next, "pPrDefault keepNext");
         assert!(layout.keep_lines, "pPrDefault keepLines");
 
-        let none = ParagraphLayout::from_resolved(&Paragraph::default(), &ctx, None, None, &[], None, false, &ThemeFonts::empty());
+        let none = ParagraphLayout::from_resolved(&Paragraph::default(), &ctx, None, None, &[], None, &ThemeFonts::empty());
         assert!(none.widow_control && !none.keep_next, "absent everywhere: the site defaults");
     }
 }
@@ -1403,9 +1414,8 @@ mod line_height_tests {
             indent_left_px: 0.0,
             indent_right_px: 0.0,
             indent_first_line_px: 0.0,
-            space_before_px: 0.0,
-            before_auto: false,
-            space_after_px: 0.0,
+            space_before: Space::Fixed(0.0),
+            space_after: Space::Fixed(0.0),
             line_spacing_twips,
             line_spacing_rule: rule,
             grid_pitch_px: None,

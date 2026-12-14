@@ -158,6 +158,17 @@ are held stable regardless.
   table, each part has a border above and below it. This holds in cells,
   headers, footers and text boxes as well, and a border is no longer drawn over
   the text beside it.
+- Documents: the space before and after a paragraph is what Word gives it.
+  Automatic spacing is 14 pt between two paragraphs, whatever the size of
+  their text, and nothing above the first paragraph of a table cell or below
+  the last one. It was as tall as the text, in cells too, so tables came out
+  too tall and other text too tight. Space before a paragraph that opens a page
+  is dropped after a page break, and after "Page break before" where the
+  document is not in Compatibility Mode; it moved the page's text down. In a
+  row of exact height it counts, as in any other row. Documents with the
+  setting "Don't use HTML paragraph auto spacing" take the numbers saved for
+  automatic spacing, and add the space after a paragraph to the space before
+  the next.
 - Documents: where two cells name different thin borders for the edge between
   them, the wider one shows. Borders under 0.75 pt all counted as equal.
 - Documents: a page or column break inside a table cell does nothing, as in

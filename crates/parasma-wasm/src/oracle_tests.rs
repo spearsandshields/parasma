@@ -3697,164 +3697,6 @@ fn header_table_renders_in_header_band() {
     );
 }
 
-/// §17.3.1.32-.33 — `beforeAutospacing`/`afterAutospacing` emulate an HTML `<p>`
-/// margin, which is `1em` of the paragraph's OWN font size, NOT a fixed pt value.
-/// This SYNTHETIC docx builder stacks an anchor line + one more paragraph at a
-/// chosen font `sz` (half-points) and `before` spacing. By laying out the SAME
-/// font size with auto-before ON vs OFF, the second paragraph's baseline shift
-/// isolates the pure auto-before value — which must equal one em of the font
-/// (10pt → ~13.3px, 20pt → ~26.7px), NOT a single hardcoded 14pt/280-twip
-/// constant (the old behaviour that over-spaced small-font auto paragraphs and
-/// pushed dense-stack content off its page).
-fn autospace_em_docx(sz: u32, second_before: &str) -> Vec<u8> {
-    // line=240 lineRule=auto so each paragraph is a single natural line.
-    let anchor = p(
-        r#"<w:spacing w:before="0" w:after="0" w:beforeAutospacing="0" w:afterAutospacing="0" w:line="240" w:lineRule="auto"/>"#,
-        &r(&format!(r#"<w:sz w:val="{sz}"/>"#), "anchor"),
-    );
-    // The auto-before margin is one em of the PARAGRAPH MARK's font (§17.3.1.29
-    // — the pilcrow glyph governs paragraph-level metrics, and Word's HTML
-    // autospacing emulation sizes the `<p>` margin from it). Set the mark rPr
-    // size alongside the run size so this paragraph's em is unambiguous.
-    let second = p(
-        &format!(
-            r#"<w:spacing {second_before} w:after="0" w:afterAutospacing="0" w:line="240" w:lineRule="auto"/><w:rPr><w:sz w:val="{sz}"/></w:rPr>"#
-        ),
-        &r(&format!(r#"<w:sz w:val="{sz}"/>"#), "second paragraph"),
-    );
-    let body = format!(
-        "{anchor}{second}<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
-    );
-    let document = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document {W_NS} {R_NS}><w:body>{body}</w:body></w:document>"#
-    );
-    let styles = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:styles {W_NS}>
-  <w:docDefaults><w:rPrDefault><w:rPr>
-    <w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:cs="Arimo"/>
-    <w:sz w:val="20"/><w:szCs w:val="20"/>
-  </w:rPr></w:rPrDefault></w:docDefaults>
-</w:styles>"#
-    );
-    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
-</Types>"#.to_string();
-    let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>"#.to_string();
-    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>"#.to_string();
-    build_docx(&[
-        ("[Content_Types].xml", content_types),
-        ("_rels/.rels", root_rels),
-        ("word/document.xml", document),
-        ("word/_rels/document.xml.rels", doc_rels),
-        ("word/styles.xml", styles),
-    ])
-}
-
-#[test]
-fn autospacing_gap_scales_with_paragraph_font_size() {
-    // The second paragraph's baseline with auto-before ON minus the same with
-    // auto-before OFF (before="0") == the pure auto-before value at that em.
-    fn second_baseline(sz: u32, second_before: &str) -> f64 {
-        let viewer = layout(autospace_em_docx(sz, second_before));
-        let pages = viewer.pages.borrow();
-        let baselines: Vec<f64> = pages[0].elements.iter().filter_map(|el| match el {
-            PageElement::Line(l) if !l.segments.iter().all(|s| s.items.is_empty()) => Some(l.baseline_y),
-            _ => None,
-        }).collect();
-        assert_eq!(baselines.len(), 2, "expected anchor + second paragraph");
-        baselines[1]
-    }
-    const OFF: &str = r#"w:before="0" w:beforeAutospacing="0""#;
-    const ON: &str = r#"w:beforeAutospacing="1""#;
-
-    // 10pt (sz=20): one em ≈ 10pt = 13.33px. Old constant was 14pt = 18.67px.
-    let auto_10pt = second_baseline(20, ON) - second_baseline(20, OFF);
-    // 20pt (sz=40): one em ≈ 20pt = 26.67px.
-    let auto_20pt = second_baseline(40, ON) - second_baseline(40, OFF);
-
-    // (a) The 10pt auto-before is one em of 10pt (~13.3px), NOT the old fixed
-    // 14pt (~18.7px). Pin it near 13.3px with a tight tolerance that excludes
-    // 18.7px — a regression to the constant fails here.
-    assert!(
-        (auto_10pt - 13.33).abs() < 2.0,
-        "10pt auto-before must be ~1em (13.3px), got {auto_10pt:.1}px \
-         (the old fixed 14pt/18.7px constant would fail this)"
-    );
-    // (b) Auto-before scales with the em: doubling the font ~doubles the gap.
-    assert!(
-        (auto_20pt - 2.0 * auto_10pt).abs() < 2.0,
-        "auto-before must scale with font em (spec §17.3.1.32-.33): \
-         10pt={auto_10pt:.1}px 20pt={auto_20pt:.1}px (20pt should ≈ 2×10pt)"
-    );
-}
-
-/// One 1×1 table whose row uses the given `hRule`; the cell paragraph carries a
-/// big literal before-spacing (50pt). Returns the cell's first line baseline_y
-/// MINUS the row's top — how far the before-spacing pushed the text down inside
-/// the row.
-fn cell_first_line_offset(h_rule: &str) -> f64 {
-    let cell_p = p(
-        r#"<w:spacing w:before="1000" w:after="0" w:line="240" w:lineRule="auto"/>"#,
-        &r("", "Cell text"),
-    );
-    let body = format!(
-        r#"<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="9360"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:hRule="{h_rule}" w:val="2000"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="9360" w:type="dxa"/></w:tcPr>{cell_p}</w:tc></w:tr></w:tbl><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#
-    );
-    let document = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document {W_NS} {R_NS}><w:body>{body}</w:body></w:document>"#
-    );
-    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_string();
-    let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_string();
-    let bytes = build_docx(&[
-        ("[Content_Types].xml", content_types),
-        ("_rels/.rels", root_rels),
-        ("word/document.xml", document),
-    ]);
-    let viewer = layout(bytes);
-    let pages = viewer.pages.borrow();
-    for el in &pages[0].elements {
-        if let PageElement::TableRow(row) = el {
-            let line = &row.cells[0].lines[0];
-            return line.baseline_y - row.y_top;
-        }
-    }
-    panic!("no table row laid out");
-}
-
-#[test]
-fn exact_row_suppresses_paragraph_before_spacing() {
-    // §17.4.80 trHeight hRule="exact": a fixed-height row must not let paragraph
-    // before-spacing push the cell text down/out of the box (calibration doc C1
-    // p11: a NormalWeb title overlapped the next row before this). atLeast (the control)
-    // GROWS to fit, so the 50pt before-spacing pushes the first line ~67px down.
-    let exact = cell_first_line_offset("exact");
-    let at_least = cell_first_line_offset("atLeast");
-    assert!(
-        at_least > exact + 40.0,
-        "atLeast applies the 50pt before-spacing (offset {at_least:.1}px); \
-         exact must suppress it (offset {exact:.1}px)"
-    );
-    assert!(
-        exact < 30.0,
-        "exact-row first line must NOT be pushed down by before-spacing; got {exact:.1}px"
-    );
-}
-
 // ─── perf gate ───────────────────────────────────────────────────────────────
 // ─── restartability self-test ───────────────────────────────────────────────
 // For every fixture, force-capture a checkpoint at every page start, then
@@ -19499,12 +19341,12 @@ fn exact_height(pt: usize) -> String {
 
 /// Each case is a document measured in Word: exact 12 pt lines, `above` pt of
 /// them over `table` and `below` lines under it, and how many pages it has
-/// there, which says how tall the table is and where it breaks. `mode` is the
-/// `compatibilityMode` the documents name.
-fn assert_pages_as_in_word(mode: Option<u32>, cases: &[(&str, usize, String, usize, usize)]) {
+/// there, which says how tall the table is and where it breaks. `compat` is the
+/// documents' compatibility settings.
+fn assert_pages_as_in_word(compat: &str, cases: &[(&str, usize, String, usize, usize)]) {
     let wrong: Vec<String> = cases.iter().filter_map(|(what, above, table, below, pages)| {
         let docx = numbering_docx("", "", &(exact_height(*above) + table + &exact_lines(*below)));
-        let got = layout(in_compat_mode(mode, docx)).pages.borrow().len();
+        let got = layout(in_compat(compat, docx)).pages.borrow().len();
         (got != *pages).then(|| format!("{what} ({below} lines below): {got} pages, {pages} in Word"))
     }).collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -19523,7 +19365,7 @@ fn rows_at_the_end_of_a_page_break_as_in_word() {
     let one = |tr_pr: &str, content: String| bare_rows(0, &[(tr_pr, &content)]);
     let nested = |inner: String| bare_rows(0, &[("", &(inner + "<w:p/>"))]);
     let three = |bottom: usize, line: String| bare_rows(bottom, &[("", &line), ("", &line), ("", &line)]);
-    assert_pages_as_in_word(None, &[
+    assert_pages_as_in_word("", &[
         ("its space above fits, not its first line", 628, one("", spaced_line(24, 0) + &exact_lines(19)), 32, 2),
         ("its space above fits, not its first line", 628, one("", spaced_line(24, 0) + &exact_lines(19)), 33, 3),
         ("its first line fits", 628, one("", exact_lines(20)), 35, 2),
@@ -19577,7 +19419,7 @@ fn a_tables_borders_take_the_height_they_take_in_word() {
     let nested = bare_rows(0, &[("", &(grid.clone() + "<w:p/>"))]);
     let long = ruled(&rows(60, ""), &ALL_SIDES, "single", 48);
     let tall = ruled(&bare_rows(0, &[("", &exact_lines(30))]), &ALL_SIDES, "single", 48) + &exact_height(6);
-    assert_pages_as_in_word(Some(15), &[
+    assert_pages_as_in_word(&compat_mode(15), &[
         ("no borders", 0, rows(20, ""), 34, 1),
         ("one border a row and one more", 0, grid.clone(), 23, 1),
         ("one border a row and one more", 0, grid.clone(), 24, 2),
@@ -19613,7 +19455,7 @@ fn a_tables_borders_take_the_height_they_take_in_word() {
         ("the rest of a cut row has a border above it", 468, tall.clone(), 37, 3),
         ("a page has room for a border below a cut row", 474, tall, 37, 3),
     ]);
-    assert_pages_as_in_word(Some(12), &[("mode 12", 0, grid.clone(), 23, 1), ("mode 12", 0, grid, 24, 2)]);
+    assert_pages_as_in_word(&compat_mode(12), &[("mode 12", 0, grid.clone(), 23, 1), ("mode 12", 0, grid, 24, 2)]);
 }
 
 /// Where something is drawn: from and to, across the page and down it.
@@ -19823,6 +19665,161 @@ fn a_page_or_column_break_inside_a_cell_starts_no_line() {
     }
 }
 
+// ── The space before and after a paragraph (§17.3.1.33) ─────────────────────
+
+/// An [`exact_lines`]`(1)` with `before` and `after` for its space: a number of
+/// points, or "auto" for automatic spacing beside the 5 pt a saved document
+/// names with it.
+fn line_between(before: &str, after: &str) -> String {
+    let side = |name: &str, space: &str| match space {
+        "auto" => format!(r#"w:{name}="100" w:{name}Autospacing="1""#),
+        pt => format!(r#"w:{name}="{}""#, pt.parse::<usize>().unwrap() * 20),
+    };
+    exact_lines(1).replace(r#"w:before="0" w:after="0""#, &format!("{} {}", side("before", before), side("after", after)))
+}
+
+/// The space around paragraphs is what it is in Word, between two of them and
+/// at the edges of a table cell. Each part stands under a 1 pt line, so the
+/// height that fits under it on its page says how tall it is.
+#[test]
+fn the_space_between_paragraphs_is_what_it_is_in_word() {
+    let body = |line: String| line.repeat(20);
+    let rows = |cell: String| bare_rows(0, &vec![("", cell.as_str()); 20]);
+    let sized = |pt: usize| {
+        let size = format!(r#"<w:sz w:val="{}"/>"#, pt * 2);
+        line_between("auto", "auto").replace("</w:pPr><w:r>", &format!("<w:rPr>{size}</w:rPr></w:pPr><w:r><w:rPr>{size}</w:rPr>"))
+    };
+    let (plain, both) = (exact_lines(1), line_between("auto", "auto"));
+    let nested = bare_rows(0, &[("", &(rows(both.clone()) + "<w:p/>"))]);
+    // The most that fits under the part, of steps of 5 pt, and the pages then.
+    let check = |compat: &str, cases: &[(&str, String, Option<usize>, usize)]| {
+        let cases: Vec<_> = cases.iter().flat_map(|(what, part, fits, pages)| {
+            let under = |pt: usize, pages: usize| (*what, 1, part.clone() + &exact_height(pt), 0, pages);
+            match fits {
+                Some(pt) => vec![under(*pt, *pages), under(pt + 5, pages + 1)],
+                None => vec![under(8, pages + 1)],
+            }
+        }).collect();
+        assert_pages_as_in_word(compat, &cases);
+    };
+    let no_html = |mode: u32| format!("<w:doNotUseHTMLParagraphAutoSpacing/>{}", compat_mode(mode));
+    check(&compat_mode(15), &[
+        ("automatic", body(both.clone()), Some(113), 1),
+        ("automatic, 6 pt text", body(sized(6)), Some(113), 1),
+        ("automatic, 24 pt text", body(sized(24)), Some(113), 1),
+        ("automatic before, 6 pt after", body(line_between("auto", "6")), Some(118), 1),
+        ("automatic before, 20 pt after", body(line_between("auto", "20")), None, 1),
+        ("6 pt before, 10 pt after", body(line_between("6", "10")), Some(198), 1),
+        ("in a cell, none", rows(plain.clone()), Some(403), 1),
+        ("in a cell, automatic before", rows(line_between("auto", "0")), Some(403), 1),
+        ("in a cell, automatic after", rows(line_between("0", "auto")), Some(403), 1),
+        ("in a cell, automatic before no text", rows(line_between("auto", "0").replace(">x<", "><")), Some(403), 1),
+        ("in a cell, automatic before the second", rows(plain.clone() + &line_between("auto", "0")), Some(533), 2),
+        ("in a cell, automatic after the first", rows(line_between("0", "auto") + &plain), Some(533), 2),
+        ("in a cell, 6 pt", rows(line_between("6", "6")), Some(163), 1),
+        ("in a nested table's cell", nested, Some(403), 1),
+    ]);
+    check(&compat_mode(12), &[
+        ("mode 12, automatic", body(both.clone()), Some(113), 1),
+        ("mode 12, in a cell", rows(both.clone()), Some(403), 1),
+        ("mode 12, in a cell, automatic after", rows(line_between("0", "auto")), Some(403), 1),
+    ]);
+    check(&no_html(15), &[
+        ("fixed spacing, automatic", body(both.clone()), Some(203), 1),
+        ("fixed spacing, automatic beside 2 pt before and 3 pt after", body(both.replace(r#"before="100""#, r#"before="40""#).replace(r#"after="100""#, r#"after="60""#)), Some(303), 1),
+        ("fixed spacing, 6 pt before, 10 pt after", body(line_between("6", "10")), Some(83), 1),
+        ("fixed spacing, in a cell", rows(both), Some(203), 1),
+    ]);
+}
+
+/// The space before a paragraph that starts a page stays or goes as it does in
+/// Word, by what started the page. 54 lines fill a page, so the last of the 54
+/// here goes to one more where the space stays.
+#[test]
+fn the_space_above_a_page_is_what_it_is_in_word() {
+    let under = |lead: &str, before: &str| lead.to_string() + &line_between(before, "0");
+    let break_before = |before: &str| under(&exact_lines(1), before).replace("<w:pPr>", "<w:pPr><w:pageBreakBefore/>").replacen("<w:pageBreakBefore/>", "", 1);
+    let full = exact_lines(54);
+    let page_break = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
+    let section = format!("<w:p><w:pPr><w:sectPr>{PG}</w:sectPr></w:pPr></w:p>");
+    for mode in [12, 14, 15] {
+        assert_pages_as_in_word(&compat_mode(mode), &[
+            (&format!("mode {mode}, a full page before it"), 0, under(&full, "14"), 53, 2),
+            (&format!("mode {mode}, pageBreakBefore"), 0, break_before("14"), 53, if mode < 15 { 3 } else { 2 }),
+            (&format!("mode {mode}, a page break"), 0, under(page_break, "14"), 53, 2),
+            (&format!("mode {mode}, a section's first"), 0, under(&section, "14"), 53, 3),
+        ]);
+    }
+    for mode in [12, 15] {
+        assert_pages_as_in_word(&compat_mode(mode), &[("the document's first", 0, under("", "14"), 53, 2)]);
+    }
+    assert_pages_as_in_word(&compat_mode(15), &[
+        ("automatic, the document's first", 0, under("", "auto"), 53, 1),
+        ("automatic, a full page before it", 0, under(&full, "auto"), 53, 2),
+        ("automatic, pageBreakBefore", 0, break_before("auto"), 53, 2),
+    ]);
+}
+
+/// A float on a page (§20.4.2.17) leaves the top of the page its top, also
+/// where the page is laid out again because the float wraps text above its
+/// anchor.
+#[test]
+fn a_float_on_the_page_leaves_the_space_above_it_alone() {
+    let float = slab_float(Kind::TextBox, "page", px_emu(128.0), WRAP_RIGHT);
+    let text = |first: &str| format!("{}{first}{}{}", exact_lines(1), exact_lines(6), exact_lines(1).replace("</w:pPr>", &format!("</w:pPr>{float}")));
+    let break_before = line_between("14", "0").replace("<w:pPr>", "<w:pPr><w:pageBreakBefore/>");
+    let page_break = spaced_line(0, 10).replace("<w:t", r#"<w:br w:type="page"/><w:t"#).replace(">x<", "><");
+    for (what, mode, first, top) in [
+        ("a page break", 15, page_break.clone() + &line_between("14", "0"), 96.0),
+        ("a page break, automatic", 15, page_break.clone() + &line_between("auto", "0"), 96.0),
+        ("a page break, a table", 15, page_break + &bare_rows(0, &[("", &exact_lines(1))]), 96.0),
+        ("pageBreakBefore", 15, break_before.clone(), 96.0),
+        ("pageBreakBefore, mode 14", 14, break_before, 96.0 + 14.0 * 4.0 / 3.0),
+    ] {
+        let v = layout(in_compat_mode(Some(mode), numbering_docx("", "", &text(&first))));
+        assert!(v.layout_stats().pages_relaid > 0, "{what}: the page is laid out again");
+        let pages = v.pages.borrow();
+        let got = match &pages[1].elements[0] {
+            PageElement::Line(line) => line.top(),
+            PageElement::TableRow(row) => row.y_top,
+        };
+        assert_px(got, top, what);
+    }
+}
+
+/// A cell in a row of exact height (§17.4.80) has the space a cell in any
+/// other row has: nothing for automatic spacing above its first paragraph, and
+/// a number there, which is not measured in such a row, and both between two
+/// paragraphs.
+#[test]
+fn a_row_of_exact_height_spaces_its_paragraphs_as_any_row() {
+    let tops = |rule: &str, space: &str| {
+        let height = format!(r#"<w:trHeight w:val="2400" w:hRule="{rule}"/>"#);
+        let v = layout(numbering_docx("", "", &bare_rows(0, &[(&height, &line_between(space, "0").repeat(2))])));
+        let rows = table_rows_of(&v);
+        rows[0].cells[0].lines.iter().map(|l| l.top() - rows[0].y_top).collect::<Vec<_>>()
+    };
+    for (space, want) in [("0", [0.0, 16.0]), ("auto", [0.0, 34.67]), ("6", [8.0, 32.0])] {
+        for rule in ["exact", "atLeast"] {
+            let got = tops(rule, space);
+            assert!(got.len() == 2 && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01), "{rule}, {space}: {got:?}, want {want:?}");
+        }
+    }
+}
+
+/// Automatic spacing in a document that sets
+/// `doNotUseHTMLParagraphAutoSpacing` and gives no number beside it is 5 pt
+/// before and 10 pt after (Part 4 §14.8.3.15), and the two add up.
+#[test]
+fn automatic_spacing_without_a_number_has_the_specifications() {
+    let line = line_between("auto", "auto").replace(r#"w:before="100" "#, "").replace(r#"w:after="100" "#, "");
+    let v = layout(in_compat("<w:doNotUseHTMLParagraphAutoSpacing/>", numbering_docx("", "", &line.repeat(2))));
+    let pages = v.pages.borrow();
+    let tops: Vec<f64> = pages[0].elements.iter().map(|e| match e { PageElement::Line(l) => l.top(), _ => panic!("a line") }).collect();
+    assert_px(tops[0], 96.0 + 5.0 * 4.0 / 3.0, "above the first");
+    assert_px(tops[1] - tops[0], 16.0 + 15.0 * 4.0 / 3.0, "between the two");
+}
+
 // ── Vertically merged cells (§17.4.84) ──────────────────────────────────────
 
 /// A fixed table of 156 pt columns whose cells have no margin above or below.
@@ -19864,7 +19861,7 @@ fn merged_cells_are_as_tall_and_break_as_in_word() {
         let at = table.match_indices("<w:tcPr>").nth(if row == 0 { 0 } else { 3 }).expect("the cell").0 + "<w:tcPr>".len();
         format!(r#"{}<w:gridSpan w:val="2"/>{}"#, &table[..at], &table[at..])
     };
-    assert_pages_as_in_word(None, &[
+    assert_pages_as_in_word("", &[
         ("the rows are as tall as the merged text", 0, merged_over("", &twelve, 3, &one), 42, 1),
         ("rows that hold the merged text do not grow", 0, merged_over("", &twelve, 3, &five), 39, 1),
         ("rows of exact height do not grow", 0, merged_over(exact, &twelve, 3, &one), 51, 1),

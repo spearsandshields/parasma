@@ -148,7 +148,7 @@ pub(crate) fn layout_story(
                 // own space and width, which count toward the height.
                 total_height +=
                     cache.layout.border_reserve_top() + cache.layout.border_reserve_bottom();
-                prev_after = cache.layout.space_after_px;
+                prev_after = cache.layout.space_after.px();
                 prev = Some((
                     cache.layout.style_id.clone(),
                     cache.layout.contextual_spacing,
@@ -282,7 +282,7 @@ pub(crate) fn position_story(
                     y += lh;
                 }
                 y += pc.layout.border_reserve_bottom();
-                prev_after = pc.layout.space_after_px;
+                prev_after = pc.layout.space_after.px();
                 prev = Some(&pc.layout);
             }
             BlockCache::Table(table) => {

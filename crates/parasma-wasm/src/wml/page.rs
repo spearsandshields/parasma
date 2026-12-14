@@ -62,11 +62,11 @@ pub(crate) fn balanced_column_height(blocks: &[BlockCache], cols: usize) -> f64 
                     ..Default::default()
                 }));
                 if let Some(u) = units.get_mut(first) {
-                    u.before = c.layout.space_before_px;
+                    u.before = c.layout.space_before.px();
                     u.border_top = c.layout.border_reserve_top();
                 }
                 if let Some(u) = units[first..].last_mut() {
-                    u.after = c.layout.border_reserve_bottom() + c.layout.space_after_px;
+                    u.after = c.layout.border_reserve_bottom() + c.layout.space_after.px();
                 }
             }
             BlockCache::Table(t) => {

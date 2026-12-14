@@ -154,7 +154,7 @@ use wml::page::{
 // `collect_paragraph_style_rprs`/`ResolvedTabStops`/`TabAlignment`/`TabLeader`.
 // lib.rs's own page-assembly/render code also uses several of these.
 pub(crate) use wml::paragraph::{
-    collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts,
+    collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts, PageStart,
     ParaPlace, ParagraphCache, ResolvedTabStops, TabAlignment, TabLeader,
 };
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
@@ -793,10 +793,16 @@ pub(crate) struct WmlRenderer {
     /// document in legacy layout: an autofit table whose words do not fit its
     /// room grows to hold them.
     grow_autofit: bool,
-    /// §17.15.1.x `suppressTopSpacing` — when set, Word suppresses the
-    /// before-spacing of the first paragraph at the top of a page. Absent (the
-    /// common case, incl. compat-less docs) → Word DOES apply the first
-    /// paragraph's before-spacing at a page top. Default false (= apply).
+    /// The `doNotUseHTMLParagraphAutoSpacing` compatibility setting (Part 4
+    /// §14.8.3.15): automatic paragraph spacing is a number
+    /// (`wml::paragraph::Space`), and the spaces of two neighbouring
+    /// paragraphs add up.
+    no_html_spacing: bool,
+    /// The `suppressTopSpacing` compatibility setting (Part 4 §14.8.3.43): the
+    /// paragraph that starts a page has no space before it.
+    ///
+    /// DEVIATION, declared: the specification's is about the line height of
+    /// the page's first line, and Word is not measured on it.
     suppress_top_spacing: bool,
     /// `noColumnBalance` compatibility setting: never balance columns before
     /// a continuous section break.
@@ -1391,7 +1397,7 @@ fn keep_next_chain_height(caches: &[BlockCache], from: usize) -> f64 {
                     return total;
                 }
                 let gap = paragraph_gap(
-                    Some((prev.layout.style_id.as_deref(), prev.layout.contextual_spacing, prev.layout.space_after_px)),
+                    Some((prev.layout.style_id.as_deref(), prev.layout.contextual_spacing, prev.layout.space_after.px())),
                     &nc.layout,
                 );
                 if !nc.layout.keep_next {
@@ -2339,10 +2345,7 @@ impl Viewer {
             .is_none_or(|mode| mode < 15);
         // Word reads it in legacy layout only (measured).
         let grow_autofit = legacy_layout && setting("growAutofit");
-        // §17.15.1.x suppressTopSpacing: suppress the first paragraph's
-        // before-spacing at a page top. Absent → false → apply it (Word's
-        // default; the prior unconditional page-top suppression dropped e.g. a
-        // Title's 12pt before-spacing at the document top).
+        let no_html_spacing = setting("doNotUseHTMLParagraphAutoSpacing");
         let suppress_top_spacing = setting("suppressTopSpacing");
         let no_column_balance = setting("noColumnBalance");
         self.pages.borrow_mut().clear();
@@ -2620,6 +2623,7 @@ impl Viewer {
             ul_trail_space,
             legacy_layout,
             grow_autofit,
+            no_html_spacing,
             suppress_top_spacing,
             no_column_balance,
             numbering_levels,
@@ -3109,6 +3113,7 @@ impl Viewer {
         w.comment_ranges.publish();
         LEGACY_LAYOUT.with(|c| c.set(w.legacy_layout));
         GROW_AUTOFIT.with(|c| c.set(w.grow_autofit));
+        NO_HTML_SPACING.with(|c| c.set(w.no_html_spacing));
         // Reset the cross-paragraph open-comment-range carrier so this layout
         // (a fresh document, or a re-layout after a switch) starts with none open.
         OPEN_COMMENT_IDS.with(|c| c.borrow_mut().clear());
@@ -4528,8 +4533,10 @@ impl Viewer {
                             !resumed_page_break || current.elements.is_empty(),
                             "PageBreakBeforeTop resumes on a page with no emitted content"
                         );
+                        let mut broke_before = resumed_page_break;
                         if !skip_spacing_and_break && !resumed_page_break
                             && cache.layout.page_break_before && !current.is_empty() {
+                            broke_before = true;
                             // page_break_before always forces a new page, not just next column.
                             // The break-bearing paragraph itself opens the new page and runs
                             // its full block preamble there (unlike need_break's ParaTop) —
@@ -4566,7 +4573,7 @@ impl Viewer {
                             // prev_space_after_px is captured verbatim as 0.0.
                             capture_checkpoint!();
                         }
-                        let at_page_top = current.is_empty() && y_in_page == 0.0;
+                        let at_page_top = current.elements.is_empty() && y_in_page == 0.0;
                         // §17.3.1.9: this paragraph's before-spacing is dropped
                         // after a paragraph of its own style when it has
                         // contextual spacing (the previous one's after-spacing
@@ -4581,20 +4588,17 @@ impl Viewer {
                         let mut para_top = y_in_page;
                         if !skip_spacing_and_break {
                             if at_page_top {
-                                // Word applies the FIRST paragraph's OWN before-spacing
-                                // at a page top (it drops the previous page's trailing
-                                // after-spacing, so use space_before, not the max),
-                                // UNLESS suppressTopSpacing is set (§17.15.1.x). The
-                                // prior code suppressed it unconditionally, dropping a
-                                // page-top Title/Heading's before-spacing.
-                                //
-                                // EXCEPTION: an AUTO before-margin (beforeAutospacing,
-                                // §17.3.1.33's HTML emulation) is collapsed away at the
-                                // body/page top — CSS first-child margin-collapse at a
-                                // block-formatting root. Explicit before-spacing is still
-                                // honored.
-                                if !w.suppress_top_spacing && !cache.layout.before_auto && !suppress_before {
-                                    y_in_page += cache.layout.space_before_px;
+                                // The after-spacing of the paragraph on the page
+                                // before counts for nothing here.
+                                let start = if broke_before {
+                                    PageStart::BreakBefore
+                                } else if last_page_start_block == 0 {
+                                    PageStart::Section
+                                } else {
+                                    PageStart::BreakCharacter
+                                };
+                                if !w.suppress_top_spacing && !suppress_before {
+                                    y_in_page += cache.layout.space_before.at_page_top(start);
                                 }
                             } else {
                                 let prev = prev_para_style.as_ref()
@@ -4915,7 +4919,7 @@ impl Viewer {
                                                     l.items.iter().all(|it| it.is_only_whitespace())
                                                 }) =>
                                         {
-                                            c.layout.space_after_px
+                                            c.layout.space_after.px()
                                         }
                                         _ => break,
                                     };
@@ -4955,7 +4959,7 @@ impl Viewer {
                                 // netting the `after` already added above. Zero on
                                 // calibration doc C6 (float-bearer before=0).
                                 if reflowed {
-                                    y_in_page += (cache.layout.space_before_px - last_after).max(0.0);
+                                    y_in_page += paragraph_gap(Some((None, false, last_after)), &cache.layout) - last_after;
                                 }
                             }
                         }
@@ -5253,7 +5257,7 @@ impl Viewer {
                         }
                         // A bottom border's space and width sit below the text.
                         y_in_page += cache.layout.border_reserve_bottom();
-                        prev_space_after_px = cache.layout.space_after_px;
+                        prev_space_after_px = cache.layout.space_after.px();
                         prev_para_style = cache.layout.style_id.clone()
                             .map(|id| (id, cache.layout.contextual_spacing));
                         for &fn_id in &cache.footnote_ids {
@@ -5308,7 +5312,7 @@ impl Viewer {
                         // Consumed ONCE at table entry: a mid-table re-entry's original
                         // run consumed it on an earlier page — never re-add.
                         if !tbl_resumed {
-                            let table_at_page_top = current.is_empty() && y_in_page == 0.0;
+                            let table_at_page_top = current.elements.is_empty() && y_in_page == 0.0;
                             if !table_at_page_top {
                                 y_in_page += prev_space_after_px;
                             }
@@ -5532,8 +5536,7 @@ impl Viewer {
                         match block {
                             BlockCache::Paragraph(cache) => {
                                 if y_in_page > 0.0 {
-                                    let gap = cache.layout.space_before_px;
-                                    y_in_page += gap;
+                                    y_in_page += cache.layout.space_before.px();
                                 }
                                 y_in_page += cache.layout.border_reserve_top();
                                 for (line_idx, line) in cache.lines.iter().enumerate() {
@@ -5581,7 +5584,7 @@ impl Viewer {
                                     }));
                                     y_in_page += line_height;
                                 }
-                                y_in_page += cache.layout.border_reserve_bottom() + cache.layout.space_after_px;
+                                y_in_page += cache.layout.border_reserve_bottom() + cache.layout.space_after.px();
                             }
                             BlockCache::Table(table) => {
                                 let (mut merges, mut placed) = (OpenMerges::default(), Vec::new());
@@ -9054,14 +9057,18 @@ thread_local! {
 
     /// Whether the document uses Word's legacy layout (compatibilityMode < 15
     /// or absent; see `WmlRenderer::legacy_layout`). Published at `run_layout`
-    /// start and read in `pack_lines` and the table grid; same rationale as
-    /// FIELD_DATES (avoids threading through `layout_paragraph`'s and
-    /// `layout_table`'s call sites).
+    /// start and read in `pack_lines`, the table grid and `Space::at_page_top`;
+    /// same rationale as FIELD_DATES (avoids threading through
+    /// `layout_paragraph`'s and `layout_table`'s call sites).
     pub(crate) static LEGACY_LAYOUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 
     /// `WmlRenderer::grow_autofit`, published with LEGACY_LAYOUT and read in
     /// the table grid.
     pub(crate) static GROW_AUTOFIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// `WmlRenderer::no_html_spacing`, published with LEGACY_LAYOUT and read
+    /// where a paragraph's spaces are resolved and where two of them meet.
+    pub(crate) static NO_HTML_SPACING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// External leading (hhea lineGap) folded into a line's descent so the single

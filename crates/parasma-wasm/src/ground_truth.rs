@@ -189,26 +189,23 @@ const MANIFEST: &[Entry] = &[
         // closed by closing the font gap — the engine was never wrong here.
         pages_deviation: None,
         breaks_deviation: Some(Deviation {
-            parasma: 11,
+            parasma: 12,
             class: DeviationClass::Unattributed,
-            why: "11 exact, 1 off by +17 characters, 3 windows unlocatable in Parasma's text \
-                  (fields or symbol-font runs render differently, so the comparison — not the \
-                  layout — fails there). UNCHANGED by the 2026-07-27 shipping-font-basis run \
-                  that resolved the page count, so fonts are eliminated as the variable: what \
-                  remains open is the text-extraction comparison for field/symbol runs, not \
-                  attribution to a face. Note this is ELEVEN OF FIFTEEN with the page count \
-                  now exact, so most of Word's break map is reproduced exactly.",
+            why: "every one of Word's breaks that can be looked up is reproduced, 12 of 15. The \
+                  other 3 windows are unlocatable in Parasma's text (fields or symbol-font runs \
+                  render differently, so the comparison — not the layout — fails there). What \
+                  remains open is the text-extraction comparison for field/symbol runs.",
         }),
         fonts: "Arial, Calibri, Calibri Light, Segoe UI, Times New Roman",
         notes: &[
-            "2026-06-20: in an hRule=\"exact\" header row, a NormalWeb title with 1em auto \
+            "2026-06-20: in an hRule=\"exact\" header row, a NormalWeb title with automatic \
              before-spacing sits at the SAME level as the plain date cells — Word does not \
-             push it below. (§17.4.80; fixed in wml/paragraph.rs.)",
-            "2026-06-20: globally collapsing a table cell's first-paragraph auto before-spacing \
-             gives 20pp, diverging from Word's 21 — which is why the 2026-06-14 and 2026-06-17 attempts \
-             were both reverted. Do not re-try it.",
-            "wml/paragraph.rs:388-397: sizing empty-paragraph marks from the mark rPr rather \
-             than the style chain gives 20pp here. compatMode=15.",
+             push it below. Not for the row's exact height: there is no automatic spacing above \
+             the first paragraph of any cell (§17.3.1.33; Space::at_cell_edge).",
+            "2026-12-14: that rule gave 20pp here, not 21, when it was tried on 2026-06-14 and \
+             2026-06-17, because a table's borders had no height then and the spacing stood in \
+             for it. With both as in Word the count is 21 and the first recorded break, \
+             which either one alone misses, is exact.",
         ],
     },
     Entry {
@@ -223,10 +220,10 @@ const MANIFEST: &[Entry] = &[
         }),
         pages_deviation: None,
         breaks_deviation: Some(Deviation {
-            parasma: 7,
+            parasma: 8,
             class: DeviationClass::Unattributed,
-            why: "the page COUNT agrees with Word exactly, and 2 of Word's 10 breaks still \
-                  land somewhere else entirely (nearest boundary −130 and +173 characters \
+            why: "the page COUNT agrees with Word exactly, and 1 of Word's 10 breaks still \
+                  lands somewhere else entirely (nearest boundary −67 characters \
                   away); 1 window is unlocatable. Total agreement is therefore not evidence of \
                   distribution agreement — this entry is the proof of that. 2026-07-27: the \
                   prescribed Carlito+Tinos run happened (load_substitute_fonts) and changed \

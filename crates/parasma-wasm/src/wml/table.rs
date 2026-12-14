@@ -506,7 +506,7 @@ impl TableCellCache {
                     total += paragraph_gap(Some(gap_prev(prev_para, prev_after)), &pc.layout);
                     total += pc.layout.border_reserve_top() + pc.layout.border_reserve_bottom();
                     total += pc.lines.iter().map(|l| pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height)).sum::<f64>();
-                    prev_after = pc.layout.space_after_px;
+                    prev_after = pc.layout.space_after.px();
                     prev_para = Some(&pc.layout);
                 }
                 CellBlock::Table(tc) => {
@@ -905,9 +905,10 @@ pub(crate) struct OpenMerges(Vec<OpenMerge>);
 impl OpenMerges {
     /// How tall row `row_idx` is with its top at `y`, the border above it
     /// included: as its own cells need, or as what is left of the text of a
-    /// merge that ends there does, past the room it has beside the rows above. So the last row of a merge makes up
-    /// for all its text still lacks, where an earlier merge has made it no
-    /// taller; one of exact height does not (measured in Word).
+    /// merge that ends there does, past the room it has beside the rows above.
+    /// So the last row of a merge makes up for all its text still lacks, where
+    /// an earlier merge has made it no taller; one of exact height does not
+    /// (measured in Word).
     pub(crate) fn height(&self, table: &TableCache, row_idx: usize, y: f64) -> f64 {
         let row = &table.rows[row_idx];
         if row.exact {
@@ -1194,7 +1195,7 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                     cur += lh;
                 }
                 cur += pc.layout.border_reserve_bottom();
-                prev_after = pc.layout.space_after_px;
+                prev_after = pc.layout.space_after.px();
                 prev_para = Some(&pc.layout);
             }
             CellBlock::Table(nested) => {
@@ -1563,7 +1564,7 @@ fn build_cell_float_layout(
                     .map(|l| pc.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.max_image_height))
                     .sum::<f64>()
                 + pc.layout.border_reserve_bottom();
-            prev_after = pc.layout.space_after_px;
+            prev_after = pc.layout.space_after.px();
             prev_para = Some(&pc.layout);
             continue;
         }
@@ -1620,7 +1621,7 @@ fn build_cell_float_layout(
             });
             cursor += lh;
         }
-        prev_after = pc.layout.space_after_px;
+        prev_after = pc.layout.space_after.px();
         prev_para = Some(&pc.layout);
     }
 
@@ -1920,14 +1921,6 @@ fn build_table<'a>(
             row_mar.overlay(m.top.as_deref(), m.bottom.as_deref(), m.start.as_deref().or(m.left.as_deref()), m.end.as_deref().or(m.right.as_deref()));
         }
 
-        // §17.4.80: an hRule="exact" row is a fixed-height box — paragraph spacing
-        // must not push cell content out of it (see paragraph.rs). Known up-front
-        // from the row props, before the cells lay out.
-        let is_exact_row = row.row_properties.as_ref()
-            .and_then(|trpr| trpr.tr_height.as_ref())
-            .map(|trh| matches!(trh.h_rule, Some(ooxml_wml::types::STHeightRule::Exact)))
-            .unwrap_or(false);
-
         for ((cell_idx, cell), slot) in row_cells.iter().enumerate().zip(&shape.cells) {
             let at = CellPlace { row_idx, col_idx: cell_idx, num_rows, num_cols };
 
@@ -1963,7 +1956,7 @@ fn build_table<'a>(
                             if let Some(cap) = capture.as_deref_mut() {
                                 cap.location = cell_para_location(cap.nested, cap_sec, cap_block, row_idx, cell_idx);
                             }
-                            let mut cache = layout_paragraph(font_cache, p, cell_content_width, marker.as_ref(), style_ctx, default_ppr, default_tab_stop_px, theme_fonts, &style_rprs, &style_pprs, None, ParaPlace::Cell { exact_row: is_exact_row }, capture.as_deref_mut())?;
+                            let mut cache = layout_paragraph(font_cache, p, cell_content_width, marker.as_ref(), style_ctx, default_ppr, default_tab_stop_px, theme_fonts, &style_rprs, &style_pprs, None, ParaPlace::Cell, capture.as_deref_mut())?;
                             crate::wml::render::layout_inline_text_boxes(&mut cache, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)?;
                             content = content.or_wider(cache.content_px());
                             cell_blocks.push(CellBlock::Paragraph(cache));
@@ -1990,6 +1983,12 @@ fn build_table<'a>(
             // Word); two empty ones take theirs.
             if matches!(&cell_blocks[..], [.., CellBlock::Table(_), CellBlock::Paragraph(pc)] if pc.is_empty()) {
                 cell_blocks.pop();
+            }
+            if let Some(CellBlock::Paragraph(first)) = cell_blocks.first_mut() {
+                first.layout.space_before = first.layout.space_before.at_cell_edge();
+            }
+            if let Some(CellBlock::Paragraph(last)) = cell_blocks.last_mut() {
+                last.layout.space_after = last.layout.space_after.at_cell_edge();
             }
             contents.push(content.beside(mar.left + mar.right));
 
@@ -2063,6 +2062,10 @@ fn build_table<'a>(
             .chain(style.sources(&regions.at(row_place), row_place).iter().filter(|src| src.row_wide).filter_map(|src| src.tr_pr))
             .find_map(|p| crate::check_toggle(&p.cant_split))
             .unwrap_or(false);
+
+        let is_exact_row = row.row_properties.as_ref()
+            .and_then(|trpr| trpr.tr_height.as_ref())
+            .is_some_and(|trh| matches!(trh.h_rule, Some(ooxml_wml::types::STHeightRule::Exact)));
 
         rows.push(TableRowCache {
             cells,
