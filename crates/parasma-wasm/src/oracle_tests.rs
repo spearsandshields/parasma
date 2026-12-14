@@ -19179,3 +19179,33 @@ fn a_nested_row_ends_with_its_text_at_a_page_break() {
     }
     assert!((5..40).contains(&shortened), "some of the breaks fall in the space: {shortened}");
 }
+
+/// A cut row keeps on a page only lines that fit there. The space above a
+/// cell's first line counts: the space before its paragraph, and in a nested
+/// cell what its vertical alignment puts above it.
+#[test]
+fn a_cut_row_starts_where_its_first_line_fits() {
+    let lead = p(r#"<w:spacing w:before="0" w:after="0" w:line="11600" w:lineRule="exact"/>"#, &r("", "Lead"));
+    let spaced = p(r#"<w:spacing w:before="2000" w:after="0"/>"#, &r("", "first")) + &numbered("x", 60);
+    let first = p("", &r("", "first"));
+    let low = format!("<w:tc><w:tcPr><w:vAlign w:val=\"bottom\"/></w:tcPr>{first}</w:tc>");
+    let aligned = format!(
+        r#"<w:tbl><w:tblPr>{FULL}</w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr><w:trPr><w:trHeight w:val="4000"/></w:trPr>{low}</w:tr><w:tr>{}</w:tr></w:tbl>"#,
+        grid_of(1, 9000), tc(&numbered("x", 60)),
+    );
+    let mut wrong = Vec::new();
+    for (what, inner) in [("space before", spaced.clone()), ("space before, nested", in_a_bare_cell(&spaced)), ("vAlign, nested", aligned)] {
+        let v = layout(numbering_docx("", "", &(lead.clone() + &in_a_cell(&inner))));
+        let mut texts = Vec::new();
+        for (page, rows) in rows_by_page(&v).iter().enumerate() {
+            for l in rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines).filter(|l| !line_text(l).is_empty()) {
+                texts.push(line_text(l));
+                if l.baseline_y > 960.0 {
+                    wrong.push(format!("{what}: {:?} on page {page} at {}", line_text(l), l.baseline_y));
+                }
+            }
+        }
+        assert_eq!(texts.len(), 61, "{what}: every line is drawn once");
+    }
+    assert!(wrong.is_empty(), "below the text area:\n{}", wrong.join("\n"));
+}

@@ -5345,14 +5345,12 @@ impl Viewer {
                             let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
                             let remaining = room - y_in_page;
                             let row_top_chrome = {
-                                // Top margin + first-line ascent budget of the
-                                // tallest cell — the minimum height one line needs.
+                                // How far down the row's top line reaches in the
+                                // cell where it reaches furthest: its top margin,
+                                // the space above the line and the line.
                                 row.cells.iter()
                                     .filter(|c| !c.v_merged_away)
-                                    .map(|c| {
-                                        let first_h = flatten_cell(c, 0.0).lines.first().map(|p| p.height).unwrap_or(0.0);
-                                        c.mar_top + first_h
-                                    })
+                                    .map(|c| c.mar_top + flatten_cell(c, 0.0).first_bottom())
                                     .fold(0.0_f64, f64::max)
                             };
                             let first_line_fits = row_top_chrome <= remaining;

@@ -556,6 +556,13 @@ pub(crate) struct CellContent {
     pub(crate) nested: Vec<NestedRow>,
 }
 
+impl CellContent {
+    /// The bottom of the line that ends highest, 0 in a cell with none.
+    pub(crate) fn first_bottom(&self) -> f64 {
+        self.lines.iter().map(CellLineProto::bottom).reduce(f64::min).unwrap_or(0.0)
+    }
+}
+
 /// A row of a table nested in a cell, as [`PagedTableCell::nested`] draws it.
 pub(crate) struct NestedRow {
     row: PagedTableRow,

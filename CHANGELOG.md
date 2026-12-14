@@ -125,6 +125,9 @@ are held stable regardless.
   borders and diagonal lines, at any depth and on both sides of a page break,
   and text of automatic colour in it turns white over dark shading. Only its
   text was drawn.
+- Documents: a table row starts on a page only when its first line fits there
+  with the space above it. The line could be drawn in the bottom margin, or
+  below the page.
 
 ## [0.1.3] — 2026-12-07
 
