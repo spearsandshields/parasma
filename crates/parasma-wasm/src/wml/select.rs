@@ -154,7 +154,7 @@ impl std::fmt::Debug for RunMeta {
 /// CHART GATE (pinned): an anchor's picture rel ids come from the `<a:blip>`
 /// embeds inside `<wp:anchor>` (`own_picture_rel_ids`), while chart rels
 /// enter the pipeline ONLY under the namespaced `chart::<relId>` key
-/// (`all_chart_rel_ids`, inline items or anchored floats). The prefix check is the
+/// (`own_chart_rel_ids`, inline items or anchored floats). The prefix check is the
 /// invariant-matching defense — chart rels must NEVER be emitted from a text
 /// copy (by design, charts copy as intrinsic PNG via object copy, not here).
 /// The `image_rel_ids` set gate was considered and rejected: it is Viewer

@@ -158,47 +158,57 @@ pub(crate) fn parse_anchor_position(drawing: &ooxml_wml::types::CTDrawing, obj_w
 /// drawn: it names no picture, so it paints as the missing-picture placeholder.
 pub(crate) const UNDRAWN_DIAGRAM_KEY: &str = "\u{0}diagram";
 
-/// Whether a drawing is a SmartArt diagram: its `a:graphicData` has the
-/// diagram URI (§21.4).
-pub(crate) fn is_diagram(drawing: &ooxml_wml::types::CTDrawing) -> bool {
-    fn has_diagram(e: &ooxml_xml::RawXmlElement) -> bool {
-        (xml_local_name(&e.name) == "graphicData"
-            && vml_attr(e, "uri").is_some_and(|u| u.ends_with("/drawingml/2006/diagram")))
-            || e.children.iter().any(|c| matches!(c, ooxml_xml::RawXmlNode::Element(ce) if has_diagram(ce)))
-    }
-    drawing.extra_children.iter().any(|c| matches!(&c.node, ooxml_xml::RawXmlNode::Element(e) if has_diagram(e)))
-}
-
-/// The pictures a drawing draws as itself, at its own extent: the `r:embed`
-/// of each `a:blip` (§20.1.8.13) in its `wp:anchor` (`anchored`) or its
-/// `wp:inline`. A Word shape (`wps:wsp`, §20.4.2.42) is not looked into: a
-/// blip there is the shape's picture fill, which the shape's own paint draws
-/// inside its silhouette, or a picture in its text box's content
-/// (`w:txbxContent`, §20.4.2.38), which the box's story lays out and draws in
-/// its paragraphs. Taken here as well, either was drawn a second time,
-/// stretched over the whole shape.
-pub(crate) fn own_picture_rel_ids(drawing: &ooxml_wml::types::CTDrawing, anchored: bool) -> Vec<&str> {
-    fn collect<'a>(e: &'a ooxml_xml::RawXmlElement, ids: &mut Vec<&'a str>) {
-        match xml_local_name(&e.name) {
-            "wsp" => return,
-            "blip" => ids.extend(e.attributes.iter().filter(|(k, _)| xml_local_name(k) == "embed").map(|(_, v)| v.as_str())),
-            _ => {}
+/// The elements named `name` in a drawing's `wp:anchor` (`anchored`) or its
+/// `wp:inline` that the drawing draws as itself, at its own extent. A Word
+/// shape (`wps:wsp`, §20.4.2.42) is not looked into: a picture there is the
+/// shape's fill, which the shape's own paint draws inside its silhouette, and
+/// a picture, chart or diagram in its text box's content (`w:txbxContent`,
+/// §20.4.2.38) is the box's story's, which draws it in its paragraphs. Taken
+/// here as well, each was drawn a second time, stretched over the whole shape.
+fn own_elements<'a>(drawing: &'a ooxml_wml::types::CTDrawing, anchored: bool, name: &str) -> Vec<&'a ooxml_xml::RawXmlElement> {
+    fn collect<'a>(e: &'a ooxml_xml::RawXmlElement, name: &str, out: &mut Vec<&'a ooxml_xml::RawXmlElement>) {
+        let local = xml_local_name(&e.name);
+        if local == "wsp" {
+            return;
+        }
+        if local == name {
+            out.push(e);
         }
         for c in &e.children {
             if let ooxml_xml::RawXmlNode::Element(ce) = c {
-                collect(ce, ids);
+                collect(ce, name, out);
             }
         }
     }
     let frame = if anchored { "anchor" } else { "inline" };
-    let mut ids = Vec::new();
+    let mut out = Vec::new();
     for c in &drawing.extra_children {
         match &c.node {
-            ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == frame => collect(e, &mut ids),
+            ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == frame => collect(e, name, &mut out),
             _ => {}
         }
     }
-    ids
+    out
+}
+
+/// Whether a drawing is a SmartArt diagram: its `a:graphicData` has the
+/// diagram URI (§21.4).
+pub(crate) fn is_diagram(drawing: &ooxml_wml::types::CTDrawing) -> bool {
+    own_elements(drawing, is_anchored(drawing), "graphicData")
+        .iter()
+        .any(|e| vml_attr(e, "uri").is_some_and(|u| u.ends_with("/drawingml/2006/diagram")))
+}
+
+/// The pictures a drawing draws as itself ([`own_elements`]): the `r:embed`
+/// of each `a:blip` (§20.1.8.13).
+pub(crate) fn own_picture_rel_ids(drawing: &ooxml_wml::types::CTDrawing, anchored: bool) -> Vec<&str> {
+    own_elements(drawing, anchored, "blip").into_iter().filter_map(|e| vml_attr(e, "embed")).collect()
+}
+
+/// The charts a drawing draws as itself ([`own_elements`]): the `r:id` of
+/// each `c:chart` (§21.2.2.26).
+pub(crate) fn own_chart_rel_ids(drawing: &ooxml_wml::types::CTDrawing) -> Vec<&str> {
+    own_elements(drawing, is_anchored(drawing), "chart").into_iter().filter_map(|e| vml_attr(e, "id")).collect()
 }
 
 /// Whether a drawing is anchored (`wp:anchor`) rather than inline.

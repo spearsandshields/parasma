@@ -12190,14 +12190,39 @@ fn chart_drawing(anchored: bool, rel: &str) -> String {
     }
 }
 
+/// A document of `body` that carries the chart part `rId30`
+/// ([`MINIMAL_CHART`]).
+fn chart_docx(body: &str) -> Vec<u8> {
+    let docx = unzip_replace(numbering_docx("", "", body), "word/_rels/document.xml.rels", "</Relationships>",
+        r#"<Relationship Id="rId30" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="charts/chart1.xml"/></Relationships>"#);
+    unzip_add(docx, "word/charts/chart1.xml", MINIMAL_CHART)
+}
+
+/// A chart in a text box's story is its paragraph's, as a picture there is
+/// (§20.4.2.38): it draws once, at its own size in the box, and is not drawn
+/// a second time over the box or set beside it in the line.
+#[test]
+fn a_chart_in_a_text_box_draws_once() {
+    use crate::engine::displaylist::DrawCmd;
+    let labels = |body: String| {
+        let v = layout(chart_docx(&body));
+        let cmds = page_ops(&v, 0, None);
+        cmds.iter().filter(|c| matches!(c, DrawCmd::FillText { text, .. } if text == "1")).count()
+    };
+    // Both axes of the minimal chart have a label reading 1.
+    let alone = labels(p("", &chart_drawing(false, "rId30")));
+    assert!(alone > 0, "control: the chart draws its labels");
+    for anchored in [false, true] {
+        let boxed = story_box_drawing(anchored, NO_INSETS, &p("", &chart_drawing(false, "rId30")));
+        assert_eq!(labels(p("", &boxed)), alone, "anchored {anchored}");
+    }
+}
+
 /// §20.4.2.3: a floating chart is positioned like a floating picture, not
 /// laid out in the line.
 #[test]
 fn a_floating_chart_floats() {
-    let body = format!("<w:p>{}<w:r><w:t>Beside the chart</w:t></w:r></w:p>", chart_drawing(true, "rId30"));
-    let docx = unzip_replace(numbering_docx("", "", &body), "word/_rels/document.xml.rels", "</Relationships>",
-        r#"<Relationship Id="rId30" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="charts/chart1.xml"/></Relationships>"#);
-    let v = layout(unzip_add(docx, "word/charts/chart1.xml", MINIMAL_CHART));
+    let v = layout(chart_docx(&format!("<w:p>{}<w:r><w:t>Beside the chart</w:t></w:r></w:p>", chart_drawing(true, "rId30"))));
     assert!(v.chart_xml.borrow().contains_key("chart::rId30"));
     let pages = v.pages.borrow();
     assert!(pages[0].anchored_images.iter().any(|a| a.rel_id == "chart::rId30"), "anchored, not inline");

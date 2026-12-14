@@ -19,7 +19,7 @@ use std::borrow::Borrow;
 use smallvec::SmallVec;
 use wasm_bindgen::JsValue;
 
-use ooxml_wml::ext::{DrawingChartExt, DrawingExt, RunExt, StyleContext};
+use ooxml_wml::ext::{DrawingExt, RunExt, StyleContext};
 use ooxml_wml::types::CTTxbxContent;
 
 use crate::engine::fonts::{
@@ -862,8 +862,7 @@ pub(crate) fn collect_items(
                 }
             }
 
-            let chart_rel_ids = drawing.all_chart_rel_ids();
-            for chart_rel_id in &chart_rel_ids {
+            for chart_rel_id in crate::wml::drawing::own_chart_rel_ids(drawing) {
                 let fallback_key = format!("chart::{}", chart_rel_id);
                 let (cw, ch) = match drawing.extent_emu() {
                     Some((cx, cy)) => (emu_to_px(cx), emu_to_px(cy)),

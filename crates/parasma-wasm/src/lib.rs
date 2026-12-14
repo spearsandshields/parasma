@@ -2400,22 +2400,16 @@ impl Viewer {
         // that may reference a fallback PNG. We store these with a namespaced
         // key and record the mapping so collect_items can resolve chart drawings.
         {
-            // Charts in the body at any depth, and in its text boxes.
-            fn collect_charts(blocks: &[ooxml_wml::types::BlockContent], out: &mut Vec<String>) {
-                for p in all_paragraphs(blocks) {
-                    for run in crate::wml::content_walk::paragraph_runs(p) {
-                        for drawing in run.drawings() {
-                            out.extend(drawing.all_chart_rel_ids().into_iter().map(str::to_string));
-                            let shape = crate::wml::drawing::extract_drawing_shape(drawing, &ThemeFonts::empty());
-                            if let Some(story) = shape.and_then(|tb| tb.content) {
-                                collect_charts(&story.block_content, out);
-                            }
-                        }
+            // Charts in the body at any depth, those in a text box's story with
+            // them: the walk of a drawing's markup reaches into its story.
+            let mut chart_rel_ids: Vec<String> = Vec::new();
+            for p in all_paragraphs(&doc.body().block_content) {
+                for run in crate::wml::content_walk::paragraph_runs(p) {
+                    for drawing in run.drawings() {
+                        chart_rel_ids.extend(drawing.all_chart_rel_ids().into_iter().map(str::to_string));
                     }
                 }
             }
-            let mut chart_rel_ids: Vec<String> = Vec::new();
-            collect_charts(&doc.body().block_content, &mut chart_rel_ids);
 
             for chart_rel_id in chart_rel_ids {
                 let chart_path = match doc.doc_relationships().get(&chart_rel_id) {

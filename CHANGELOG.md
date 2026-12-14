@@ -59,6 +59,9 @@ are held stable regardless.
   draw their arrowheads. A shape filled with a picture shows the picture
   inside its outline, cropped as saved, where it was drawn as a separate
   picture stretched over the shape's frame.
+- Documents: a chart in a text box is drawn once, in the box. It was drawn a
+  second time over the whole box, and a box set in a line of text took its
+  width there twice.
 - Documents: a shape styled by the document's theme takes the theme's line
   width, line colour and dash, gradient fill and shadow. Its outline was
   drawn at the widths of Office 2013's theme, half as wide as it should be
