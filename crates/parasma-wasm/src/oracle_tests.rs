@@ -13278,6 +13278,45 @@ fn column_and_page_breaks_in_columns() {
     assert_eq!(page_texts(&one_col), ["one", "two"]);
 }
 
+/// `docx`, a [`breaks_docx`] in two columns, with the columns at the same
+/// distance but of unequal width.
+fn unequal(docx: Vec<u8>) -> Vec<u8> {
+    unzip_replace(docx, "word/document.xml", r#"<w:cols w:num="2" w:space="720"/>"#,
+        r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#)
+}
+
+/// Columns of unequal width break as equal ones do, also where the break ends
+/// its paragraph.
+#[test]
+fn column_and_page_breaks_in_unequal_columns() {
+    let t = |t: &str| format!("<w:r><w:t>{t}</w:t></w:r>");
+    let br = |kind: &str| format!(r#"<w:r><w:br w:type="{kind}"/></w:r>"#);
+    for then in ["", "</w:p><w:p>"] {
+        let doc = |kind: &str| layout(unequal(breaks_docx(&[&t("left"), &br(kind), then, &t("right")].concat(), 2)));
+        let v = doc("column");
+        let pages = v.pages.borrow();
+        assert_eq!(pages.len(), 1, "both columns on one page");
+        let lines: Vec<(String, f64)> = pages[0].elements.iter().filter_map(|e| match e {
+            PageElement::Line(l) => Some((l.segments.iter().flat_map(|s| &s.items).map(|i| i.text.trim()).collect(), l.segments[0].x_start)),
+            _ => None,
+        }).collect();
+        assert_eq!(lines.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["left", "right"]);
+        assert!(lines[1].1 > lines[0].1 + 200.0, "the text after the break is in column 2: {lines:?}");
+        assert_eq!(page_texts(&doc("page")), ["left", "right"]);
+    }
+}
+
+/// An empty paragraph is a line high (§17.3.1.29) in columns of any width.
+#[test]
+fn an_empty_paragraph_keeps_its_height_in_unequal_columns() {
+    let drop = |docx: Vec<u8>| {
+        let ys: Vec<f64> = body_lines(&layout(docx)).iter().filter(|l| !l.segments.iter().all(|s| s.items.is_empty())).map(|l| l.baseline_y).collect();
+        ys[1] - ys[0]
+    };
+    let equal = breaks_docx("<w:r><w:t>above</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>below</w:t></w:r>", 2);
+    assert_eq!(drop(unequal(equal.clone())), drop(equal));
+}
+
 /// Columns before a continuous section are balanced, and the last is not left
 /// with the lines the mean height did not divide into.
 #[test]

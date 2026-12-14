@@ -5048,20 +5048,19 @@ impl Viewer {
                             // BlockBoundary / PageBreakBeforeTop / ParaTop ran the
                             // full preamble above — pristine routing.
                             _ => {
-                                if !para_floated && cols_unequal {
-                                    ParaRoute::UnequalCols {
-                                        items: cache.logical().cloned().collect(),
-                                        first_batch: true,
-                                    }
-                                } else if !para_floated {
-                                    ParaRoute::FastPath { start: 0, resume_after_break: false }
+                                let items: Vec<Item> = if para_floated || cols_unequal {
+                                    cache.logical().cloned().collect()
                                 } else {
-                                    let items: Vec<Item> = cache.logical().cloned().collect();
-                                    if items.is_empty() {
-                                        ParaRoute::EmptyPara { start: 0, resume_ch: None }
-                                    } else {
-                                        ParaRoute::FloatAware { items, first_batch: true }
-                                    }
+                                    Vec::new()
+                                };
+                                // An empty paragraph has no items to pack. Its mark
+                                // line is the same at any width, so with no float
+                                // beside it the fast path places it in any column.
+                                match (para_floated, items.is_empty()) {
+                                    (false, true) => ParaRoute::FastPath { start: 0, resume_after_break: false },
+                                    (false, false) => ParaRoute::UnequalCols { items, first_batch: true },
+                                    (true, true) => ParaRoute::EmptyPara { start: 0, resume_ch: None },
+                                    (true, false) => ParaRoute::FloatAware { items, first_batch: true },
                                 }
                             }
                         };
@@ -5084,6 +5083,8 @@ impl Viewer {
                                 let avail = cache.layout.available_width(page_w, col_ml, col_mr, 0.0);
                                 let packed = pack_lines(remaining.clone(), avail, fli, &self.font_cache, tab_stops, cache.layout.base_rtl);
                                 let mut placed = 0usize;
+                                // The page or column break that ends the last line placed.
+                                let mut hard = None;
                                 for (pidx, line) in packed.iter().enumerate() {
                                     let lh = cache.layout.line_height(
                                         line.max_font_pt, line.max_ascent + line.max_descent, line.max_image_height);
@@ -5097,7 +5098,9 @@ impl Viewer {
                                     let cmr = page_w - cur.x_offset_px - cur.width_px;
                                     let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                                     let lie = if is_first_batch && pidx == 0 { cache.layout.indent_first_line_px } else { 0.0 };
-                                    let is_last_line = pidx == packed.len() - 1;
+                                    hard = matches!(line.ends_with, BreakAfter::PageBreak | BreakAfter::ColumnBreak)
+                                        .then_some(line.ends_with);
+                                    let is_last_line = pidx == packed.len() - 1 || hard.is_some();
                                     let mut items = line.items.clone();
                                     let avail2 = cache.layout.available_width(page_w, cml, cmr, lie);
                                     if cache.layout.alignment == STJc::Both && !is_last_line {
@@ -5126,9 +5129,12 @@ impl Viewer {
                                     }));
                                     y_in_page += lh;
                                     placed += 1;
+                                    if hard.is_some() { break; }
                                 }
                                 remaining.drain(..packed[..placed].iter().map(|l| l.unbroken().count()).sum::<usize>());
-                                if !remaining.is_empty() {
+                                // A page break skips any columns left (§17.18.4).
+                                if hard == Some(BreakAfter::PageBreak) { col_idx = geo.columns.len() - 1; }
+                                if hard.is_some() || !remaining.is_empty() {
                                     overflow_col!('relay, block_idx, ResumeAt::ParaItems {
                                         block: block_idx,
                                         items_remaining: remaining.len(),

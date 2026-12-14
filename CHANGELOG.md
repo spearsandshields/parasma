@@ -110,6 +110,8 @@ are held stable regardless.
   column. It started below the last one, and was drawn over the others when a
   column break left that one short. Under a title on the same page, the text
   after balanced columns was drawn over them too.
+- Documents: page breaks and column breaks work in columns of unequal width,
+  and empty paragraphs take up their line there. Both were ignored.
 
 ## [0.1.3] — 2026-12-07
 
