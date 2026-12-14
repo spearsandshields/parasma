@@ -11102,6 +11102,38 @@ fn a_level_line_is_drawn_in_a_window_its_stroke_reaches() {
     assert_eq!(strokes, 1, "the line is drawn in the window");
 }
 
+/// The body lines of `v` whose items include one `is` picks, and where in
+/// its line that item stands: `(line index, item index)`.
+fn object_places(v: &Viewer, is: impl Fn(&super::wml::linebreak::Item) -> bool) -> Vec<(usize, usize)> {
+    body_lines(v).iter().enumerate()
+        .flat_map(|(li, l)| l.segments.iter().flat_map(|s| &s.items).enumerate().filter(|(_, it)| is(it)).map(move |(ii, _)| (li, ii)))
+        .collect()
+}
+
+/// An inline object too wide for what is left of its line starts the next
+/// line, whole, as a picture does (§17.3.1; measured in Word for a shape
+/// with no text: a line as wide as the text pushes the words after it to the
+/// next line, as a picture does). A shape, a text box and an equation carry
+/// no text of their own, and each was dropped at the wrap as if it were a
+/// space.
+#[test]
+fn an_inline_object_too_wide_for_its_line_starts_the_next_one() {
+    let words = r("", &"word ".repeat(15));
+    let after = r("", " after");
+    let shape = layout(shape_docx(&p("", &format!("{words}{}{after}", bare_shape(None, (500, 20), "", &filled_rect("C00000"), "")))));
+    let boxed = layout(shape_docx(&p("", &format!("{words}{}{after}", story_box_drawing(false, NO_INSETS, &p("", &r("", "Boxed")))))));
+    let equation = r#"<m:oMath><m:r><m:t>abcdefghijklmnopqrstuvwxyz</m:t></m:r></m:oMath>"#;
+    let math = layout(math_docx(&p("", &format!("{words}{equation}{after}"))));
+    let placed = [
+        ("a shape", object_places(&shape, |it| it.text_box.is_some())),
+        ("a text box", object_places(&boxed, |it| it.text_box.is_some())),
+        ("an equation", object_places(&math, |it| it.math.is_some())),
+    ];
+    assert_eq!(placed, [("a shape", vec![(1, 0)]), ("a text box", vec![(1, 0)]), ("an equation", vec![(1, 0)])], "each starts the second line");
+    assert_px(bounds_of(&the_mark(&shape, false, "#c00000").points).2, 500.0, "the shape is drawn");
+    assert_eq!(occurrences(&boxed, "Boxed"), 1, "the text box's text is laid out");
+}
+
 // ─── A text box's story (`w:txbxContent`, §20.4.2.38) ───────────────────────
 
 /// The `wps:bodyPr` attributes of a box with no inner margins.

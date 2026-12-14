@@ -1626,14 +1626,8 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
             current.push(item, font_cache);
         } else {
             lines.push(std::mem::replace(&mut current, LayoutLine::new()));
-            // ⚠️ DECLARED, pre-existing and wider than it looks: this drops any
-            // item whose `text` is whitespace-only at a wrap edge — which is
-            // correct for a trailing space, but `is_only_whitespace()` is also
-            // vacuously true for an inline TEXT BOX and a math atom, both of
-            // which carry empty text and their content elsewhere. A text box at
-            // a wrap edge is therefore swallowed. Pre-existing and not fixed
-            // here (it needs its own fixture and re-baseline); recorded
-            // so the next reader does not assume "whitespace" means whitespace.
+            // A space at the wrap is dropped; an inline object there, which
+            // carries no text, starts the new line.
             if item.is_only_whitespace() {
                 continue;
             }
@@ -2690,8 +2684,12 @@ impl Item {
     pub(crate) fn visible_text(&self) -> String {
         self.text.chars().filter(|c| !is_layout_control(*c)).collect()
     }
+    /// Whether the item puts nothing on the page but blank space: its text
+    /// is all whitespace (a space, a tab) and it is no inline object. A
+    /// picture, a text box or shape and an equation carry no text of their
+    /// own, and are content.
     pub(crate) fn is_only_whitespace(&self) -> bool {
-        self.image.is_none() && self.text.chars().all(char::is_whitespace)
+        self.image.is_none() && self.text_box.is_none() && self.math.is_none() && self.text.chars().all(char::is_whitespace)
     }
 }
 

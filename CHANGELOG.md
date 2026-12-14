@@ -59,6 +59,9 @@ are held stable regardless.
   draw their arrowheads. A shape filled with a picture shows the picture
   inside its outline, cropped as saved, where it was drawn as a separate
   picture stretched over the shape's frame.
+- Documents: a text box, shape or equation set in a line of text, too wide
+  for what is left of that line, starts the next line, as a picture does. It
+  was left off the page, with everything in it.
 - Documents: tables are as wide as Word makes them. In a document Word opens
   in Compatibility Mode, a table is laid out in the text width plus its two
   side cell margins: a table set to 100% is that wide, and columns that add
