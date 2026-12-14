@@ -16790,18 +16790,43 @@ fn a_line_with_a_drawing_is_as_tall_as_in_word() {
     assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
 }
 
-/// A drawing lower than the words beside it leaves their line as it is, at
-/// any line spacing. Alone, it makes a line as low as itself.
+/// A drawing lower than a line of text leaves the line as tall as it is, at any
+/// line spacing: with words beside it, with a blank, alone, and where it has no
+/// height at all or its room takes more off than it has. With no word beside
+/// it, it stands at the top of the line.
 #[test]
 fn a_drawing_lower_than_its_text_leaves_the_line_alone() {
-    let height = |line: u32, runs: &str| only_line(&layout_today(&p(&auto_spaced(line), runs))).line_height;
-    let words = |drawing: &str| format!("{}{drawing}{}", r("", "Lorem"), r("", "ipsum"));
+    let line = |spacing: u32, runs: &str| only_line(&layout_today(&p(&auto_spaced(spacing), runs)));
     for kind in DRAWING_KINDS {
-        let low = room_drawing(kind, None, (8, 8), 0, [0; 4]);
-        for line in [200, 240, 276, 480] {
-            assert_px(height(line, &words(&low)), height(line, &words("")), &format!("{kind}, {line}/240"));
+        for (tall, effect) in [(8, [0; 4]), (0, [0; 4]), (8, [0, 0, 0, -12])] {
+            let low = room_drawing(kind, None, (8, tall), 0, effect);
+            for spacing in [200, 240, 276, 480] {
+                let text = line(spacing, &r("", "Loremipsum"));
+                for (before, after) in [("Lorem", "ipsum"), ("", " "), ("", "")] {
+                    let run = |text: &str| if text.is_empty() { String::new() } else { r("", text) };
+                    let got = line(spacing, &format!("{}{low}{}", run(before), run(after)));
+                    let what = format!("{kind} {tall} px tall, room {effect:?}, between {before:?} and {after:?}, {spacing}/240");
+                    assert_px(got.line_height, text.line_height, &what);
+                    if !before.is_empty() {
+                        assert_px(got.ascent, text.ascent, &what);
+                    } else if tall > 0 && effect == [0; 4] {
+                        assert_px(got.ascent, 8.0, &what);
+                    }
+                }
+            }
         }
-        assert_px(height(240, &low), 8.0, &format!("{kind} alone"));
+    }
+}
+
+/// Each case is a document measured in Word: 120 single-spaced paragraphs, each
+/// a drawing 6 pt tall between `before` and `after`. They take the three pages
+/// that 120 lines of text take, and not two.
+#[test]
+fn a_low_drawing_makes_a_line_of_text_as_in_word() {
+    for (kind, before, after) in [("shape", "", ""), ("picture", "", ""), ("picture", "", " "), ("picture", "Lorem ", " ipsum")] {
+        let run = |text: &str| if text.is_empty() { String::new() } else { r("", text) };
+        let body = p(&auto_spaced(240), &format!("{}{}{}", run(before), room_drawing(kind, None, (96, 8), 0, [0; 4]), run(after))).repeat(120);
+        assert_eq!(layout_today(&body).pages.borrow().len(), 3, "{kind} between {before:?} and {after:?}");
     }
 }
 

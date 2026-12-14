@@ -1583,29 +1583,33 @@ fn text_line(style: &RunStyle, font_cache: &FontCache) -> (f64, f64) {
 ///
 /// MEASURED IN WORD: the tallest drawing's room stands on the baseline, and
 /// the descent of the words beside it hangs below. Blanks hang nothing there,
-/// so a drawing with no word beside it makes the line as tall as its room.
-/// The extra is the part `ParagraphLayout::line_height` does not scale.
+/// so a drawing with no word beside it makes the line as tall as its room. But
+/// a line is as tall as its text at the least, with no word in it too and
+/// however low its drawings are (in compatibility mode 15, single-spaced). The
+/// extra is the part `ParagraphLayout::line_height` does not scale.
 ///
 /// Declared, not measured:
-/// - In a line with no text at all, the text it is compared with is that of
-///   the drawing's own run. Word's is the paragraph mark's.
-/// - A drawing with no word beside it makes the line as low as its room, too,
-///   where that is lower than a line of text. One with no height makes none.
+/// - In a line with no text at all, that text is the drawing's own run's.
+///   Word's is the paragraph mark's.
+/// - A drawing lower than its line of text, with no word beside it, stands at
+///   the top of the line. On the baseline of such text it would stand lower.
+///   But a line of exact height has its baseline where its text has it,
+///   however low the line is, so a rule in a line of 1 pt would be drawn over
+///   the next line.
 pub(crate) fn fit_drawings<'a>(
     items: impl Iterator<Item = &'a Item> + Clone, ascent: &mut f64, descent: &mut f64, font_cache: &FontCache,
 ) -> f64 {
     let room = |i: &Item| i.inline_drawing().map(|((w, h), room, _)| room.around((0.0, 0.0, w, h)).3);
-    let Some((drawing, room)) = items.clone().filter_map(|i| room(i).map(|h| (i, h))).max_by(|a, b| a.1.total_cmp(&b.1)).filter(|(_, h)| *h > 0.0) else {
+    let Some((drawing, room)) = items.clone().filter_map(|i| room(i).map(|h| (i, h))).max_by(|a, b| a.1.total_cmp(&b.1)) else {
         return 0.0;
     };
     if *ascent + *descent == 0.0 {
-        (*ascent, *descent) = text_line(&drawing.style, font_cache);
+        let (above, below) = text_line(&drawing.style, font_cache);
+        *descent = above + below;
     }
     let text = *ascent + *descent;
     let mut words = items.filter(|i| i.inline_drawing().is_none() && !i.is_only_whitespace()).peekable();
-    if words.peek().is_none() {
-        (*ascent, *descent) = (room, 0.0);
-    } else if room > *ascent {
+    if room > *ascent || (room > 0.0 && words.peek().is_none()) {
         let mut hanging = 0.0;
         words.for_each(|i| accumulate_item_metrics(i, &mut 0.0, &mut hanging, &mut 0.0, font_cache));
         *descent = text.max(room + hanging) - room;

@@ -206,10 +206,11 @@ are held stable regardless.
   border under it; the space that the line spacing adds below it may run into
   the bottom margin. That space had to fit too, so a page could end a line
   early, and the text after it moved on.
-- Documents: a line with a picture, shape or chart and words beside it is
-  taller by what hangs below the words, and by the line spacing of one line of
-  text, as in Word. A line whose picture is lower than its text was too low
-  for the text, so lines ran into each other.
+- Documents: a line with a picture, shape or chart is taller by the line
+  spacing of one line of text, and by what hangs below the words beside it, as
+  in Word. A line whose picture is lower than its text was too low for the
+  text, so lines ran into each other, and one with nothing but a low picture
+  or a thin rule was as low as that. It is as tall as a line of text now.
 - Documents: a text box that floats in a table cell of another text box
   shows its page's number, search finds its text, and its links can be
   clicked. The number was the one saved with the document.

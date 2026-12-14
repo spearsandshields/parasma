@@ -1505,12 +1505,12 @@ mod line_height_tests {
 
     /// 1.15 spacing (line=276) adds 0.15 of a line's text, never of its
     /// drawing: 2.7 px to a line 618.8 px tall for its drawing with text 18 px
-    /// tall (and not 92.9, a Word-calibrated over-count), as much to a drawing
-    /// alone and lower than text, and 90 px beside text 600 px tall.
+    /// tall (and not 92.9, a Word-calibrated over-count), and 90 px beside text
+    /// 600 px tall.
     #[test]
     fn auto_spacing_scales_the_text_beside_a_drawing() {
         let p = para(Some(276), STLineSpacingRule::Auto);
-        for (line, text, want) in [(618.8, 18.0, 621.5), (618.8, 600.0, 708.8), (8.0, 18.0, 10.7)] {
+        for (line, text, want) in [(618.8, 18.0, 621.5), (618.8, 600.0, 708.8)] {
             let lh = p.line_height(11.0, line, line - text).advance;
             assert!((lh - want).abs() < 1e-6, "{line} tall, text {text}: got {lh}, want {want}");
         }
