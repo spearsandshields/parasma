@@ -243,6 +243,10 @@ are held stable regardless.
   such as the numbers behind a chart, opens as what it is. Where the file
   inside was saved uncompressed, the whole was taken for a spreadsheet or a
   presentation, and did not open. `sniffKind` had the same fault.
+- A file whose main part has an unusual name, such as `word/trial.xml`, opens as
+  what the folder of its parts says it is. `sniffKind` did not know it, so the
+  React and Vue viewers refused it, and a workbook or a presentation like that
+  opened as an empty page in the others.
 - Documents: a font used only in a text box, a shape or a group, in a
   footnote or endnote, for the numbers of a list or by a table style is
   loaded, and so is the math font for an equation in a text box or a note.

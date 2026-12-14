@@ -28,6 +28,30 @@ describe("sniffKind", () => {
     for (const embedded of kinds) expect(sniffKind(holding(kind, embedded)), `holding ${embedded}`).toBe(kind);
   });
 
+  it.each(kinds)("names a %s package by its folder when its main part has another name", (kind) => {
+    const folder = MAIN[kind].split("/")[0];
+    const other = (extra: Record<string, Uint8Array> = {}) => zipSync({
+      "[Content_Types].xml": strToU8("<Types/>"),
+      "docProps/app.xml": strToU8("<Properties/>"),
+      [`${folder}/trial.xml`]: strToU8("<main/>"),
+      ...extra,
+    });
+    expect(sniffKind(other())).toBe(kind);
+    for (const embedded of kinds) {
+      expect(sniffKind(other({ [`${folder}/embeddings/inner.bin`]: pack(embedded) })), `holding ${embedded}`).toBe(kind);
+    }
+    const second = kinds.find((k) => k !== kind)!;
+    expect(sniffKind(other({ [`${MAIN[second].split("/")[0]}/styles.xml`]: strToU8("<styles/>") })), "two folders").toBeNull();
+    expect(sniffKind(other({ [MAIN[second]]: strToU8("<main/>") })), "a main part known by name goes first").toBe(second);
+  });
+
+  it("names no ZIP that is not an Office package", () => {
+    const types = { "[Content_Types].xml": strToU8("<Types/>") };
+    expect(sniffKind(zipSync({ ...types, "3D/model.model": strToU8("<model/>") })), "another kind of package").toBeNull();
+    expect(sniffKind(zipSync({ ...types, "my/word/notes.txt": strToU8("notes") })), "a folder further down").toBeNull();
+    expect(sniffKind(zipSync({ "word/notes.txt": strToU8("notes") })), "a folder of files").toBeNull();
+  });
+
   it("does not take a part name in a part's text for a part", () => {
     expect(sniffKind(pack("word", { "docProps/custom.xml": strToU8("see xl/workbook.xml") }))).toBe("word");
     expect(sniffKind(zipSync({ "notes.txt": strToU8("word/document.xml") }, { level: 0 }))).toBeNull();

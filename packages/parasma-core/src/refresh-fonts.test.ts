@@ -399,7 +399,7 @@ describe("viewer.refreshFonts() — the re-resolve pipeline", () => {
     const completes: number[] = [];
     viewer.on("loadComplete", (n) => completes.push(n as number));
 
-    // ZIP magic + the verbatim part name sniffIsPptx scans for → #doLoadPptx.
+    // ZIP magic + the verbatim part name sniffPackageKind scans for → #doLoadPptx.
     const pptxBytes = Uint8Array.of(
       0x50, 0x4b, 0x03, 0x04,
       ...new TextEncoder().encode("ppt/presentation.xml"),

@@ -125,7 +125,7 @@ class StringThrowingWasm extends FakeWasm {
   }
 }
 
-/** Bytes that core's sniffIsXlsx classifies as a workbook (ZIP magic + part name). */
+/** Bytes that core's sniffPackageKind classifies as a workbook (ZIP magic + part name). */
 function xlsxBytes(): Uint8Array {
   return new Uint8Array([0x50, 0x4b, 0x03, 0x04, ...new TextEncoder().encode("xl/workbook.xml")]);
 }

@@ -2,9 +2,10 @@
  * Load-kind dispatch test.
  *
  * `Viewer.load(bytes)` must branch on the document format sniffed from the ZIP
- * package: an xlsx (whose central directory names `xl/workbook.xml`) routes to
- * the WASM `loadXlsx` entry and reports `documentKind: 'excel'`; everything else
- * (docx, or any non-ZIP blob) routes to `loadDocx` and reports `'word'`. The
+ * package: an xlsx (whose central directory names `xl/workbook.xml`, or other
+ * parts under `xl/`) routes to the WASM `loadXlsx` entry and reports
+ * `documentKind: 'excel'`, a pptx likewise to `loadPptx`; everything else (docx,
+ * or any non-ZIP blob) routes to `loadDocx` and reports `'word'`. The
  * `pageSize`/`pageReady` streaming contracts are identical across both kinds —
  * only the load entry and the reported kind differ.
  *
@@ -157,6 +158,23 @@ describe("load() document-kind dispatch", () => {
     expect(info.documentKind).toBe("word");
     expect(wasm.log).toContain("loadDocx");
     expect(wasm.log).not.toContain("loadXlsx");
+  });
+
+  it.each([
+    ["word", "word/trial.xml", "loadDocx"],
+    ["excel", "xl/trial.xml", "loadXlsx"],
+    ["ppt", "ppt/trial.xml", "loadPptx"],
+    ["word", "other/trial.xml", "loadDocx"],
+  ])("routes a package by its folder when its main part has another name: %s, %s", async (kind, main, entry) => {
+    const wasm = new FakeWasm();
+
+    const info = await makeViewer(wasm).load(zipSync({
+      "[Content_Types].xml": strToU8("<Types/>"),
+      [main]: strToU8("<main/>"),
+    }));
+
+    expect(info.documentKind).toBe(kind);
+    expect(wasm.log.filter((call) => /^load(Docx|Xlsx|Pptx)$/.test(call))).toEqual([entry]);
   });
 
   it("treats a non-ZIP blob as docx (parser surfaces any real error)", async () => {

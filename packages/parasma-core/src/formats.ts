@@ -14,8 +14,8 @@ import type { DocumentKind } from "./index";
 
 // ── the one spelling of the OPC sniff rule ───────────────────────────────────
 // Every OOXML format is an OPC package, a ZIP whose entries are its parts
-// (ECMA-376 Part 2), so the name of its main part classifies it without
-// inflating any entry. `load()` in index.ts routes on the same functions.
+// (ECMA-376 Part 2), so the names of its parts classify it without inflating
+// any entry. `load()` in index.ts routes on the same function.
 
 /**
  * The names of a ZIP's own entries, from the directory at its end. `null` for
@@ -48,14 +48,6 @@ function entryNames(bytes: Uint8Array): string[] | null {
   return at === end || u32(at) === 0x06064b50 ? names : null;
 }
 
-/** Whether the package `bytes` has the part `name`. In a damaged one, without
- *  a directory to read, the name may stand anywhere in the bytes: there is
- *  nothing better to go on, and what is wrong with it is the parser's to say. */
-function hasPart(bytes: Uint8Array, name: string): boolean {
-  if (!sniffIsZip(bytes)) return false;
-  return entryNames(bytes)?.includes(name) ?? hasNeedle(bytes, name);
-}
-
 function hasNeedle(bytes: Uint8Array, ascii: string): boolean {
   const needle = Array.from(ascii, (c) => c.charCodeAt(0));
   const last = bytes.length - needle.length;
@@ -68,20 +60,41 @@ function hasNeedle(bytes: Uint8Array, ascii: string): boolean {
 }
 
 /** ZIP magic ("PK") — the OPC container precondition. */
-export function sniffIsZip(bytes: Uint8Array): boolean {
+function sniffIsZip(bytes: Uint8Array): boolean {
   return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
 }
-/** SpreadsheetML main part present. */
-export function sniffIsXlsxBytes(bytes: Uint8Array): boolean {
-  return hasPart(bytes, "xl/workbook.xml");
-}
-/** PresentationML main part present. */
-export function sniffIsPptxBytes(bytes: Uint8Array): boolean {
-  return hasPart(bytes, "ppt/presentation.xml");
-}
-/** WordprocessingML main part present. */
-export function sniffHasWordPart(bytes: Uint8Array): boolean {
-  return hasPart(bytes, "word/document.xml");
+
+/** The folder each format's producers keep its parts in, and the name they
+ *  give the main one. */
+const PACKAGES: readonly { kind: DocumentKind; folder: string; main: string }[] = [
+  { kind: "excel", folder: "xl/", main: "workbook.xml" },
+  { kind: "ppt", folder: "ppt/", main: "presentation.xml" },
+  { kind: "word", folder: "word/", main: "document.xml" },
+];
+
+/**
+ * The format of an Office package, `null` for anything else.
+ *
+ * The main part's usual name decides. But that name is free: the package's
+ * relationships say which part it is (ECMA-376 Part 2, §9.3), and those are
+ * compressed as a rule. So where no part has a usual name, the folder the
+ * parts stand in decides, if they stand in that of one format only.
+ * Declared: that folder is every producer's habit and no rule either, so a
+ * package that keeps its parts elsewhere reads as `null`.
+ *
+ * In a damaged ZIP, without a directory to read, the usual name may stand
+ * anywhere in the bytes: there is nothing better to go on, and what is wrong
+ * with the file is the parser's to say.
+ */
+export function sniffPackageKind(bytes: Uint8Array): DocumentKind | null {
+  if (!sniffIsZip(bytes)) return null;
+  const names = entryNames(bytes);
+  const known = PACKAGES.find(({ folder, main }) => names?.includes(folder + main) ?? hasNeedle(bytes, folder + main));
+  if (known) return known.kind;
+  // Every package has this entry (Part 2); a ZIP of any other files does not.
+  if (!names?.includes("[Content_Types].xml")) return null;
+  const [used, another] = PACKAGES.filter(({ folder }) => names.some((name) => name.startsWith(folder)));
+  return used && !another ? used.kind : null;
 }
 
 /** One openable format's metadata. */
@@ -117,21 +130,17 @@ export const supportedFormats: readonly SupportedFormat[] = [
 
 /**
  * Classify bytes the way `load()` routes them. `null` = no recognizable
- * signature (not a ZIP with a known main part, not CSV-like) — the caller can
+ * signature (not an Office package, not CSV-like) — the caller can
  * reject early with {@link UnsupportedFormatError} instead of feeding the
  * engine bytes it will reject with a parse error.
  *
  * Note the deliberate asymmetry with `load()`: load() falls through unknown
  * ZIPs to the docx parser (which surfaces the real error); sniffKind reports
- * `word` only when the WordprocessingML main part is actually present, so a
- * ZIP that is none of the three reads as `null` here.
+ * `word` only for a package that looks like a document, so a ZIP that is none
+ * of the three reads as `null` here.
  */
 export function sniffKind(bytes: Uint8Array): DocumentKind | null {
-  if (sniffIsXlsxBytes(bytes)) return "excel";
-  if (sniffIsPptxBytes(bytes)) return "ppt";
-  if (sniffIsZip(bytes)) return sniffHasWordPart(bytes) ? "word" : null;
-  if (sniffIsCsv(bytes)) return "excel";
-  return null;
+  return sniffPackageKind(bytes) ?? (sniffIsCsv(bytes) ? "excel" : null);
 }
 
 /** Typed "exists but not previewable" — routed to an `unsupported` UI state,

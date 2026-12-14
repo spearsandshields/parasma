@@ -722,7 +722,7 @@ import {
 } from "./local-font-provider";
 import { computeFontCoverage, type FontCoverage } from "./font-coverage";
 import { csvToXlsx, sniffIsCsv } from "./csv";
-import { sniffIsPptxBytes, sniffIsXlsxBytes } from "./formats";
+import { sniffPackageKind } from "./formats";
 export { sniffKind, supportedFormats, UnsupportedFormatError } from "./formats";
 export type { SupportedFormat } from "./formats";
 
@@ -804,12 +804,6 @@ export interface FontProvenance {
 // orphaned (never opened again) and eventually evicted by the browser. CDN
 // URL-keyed entries move too (one extra re-fetch per face, then cached again).
 const FONT_CACHE_NAME = "parasma-fonts-v2";
-
-// The OPC byte-sniffers live in ./formats (exported format knowledge); load() keeps its historical routing semantics:
-// an unknown ZIP still falls through to the docx parser for the real error.
-const sniffIsXlsx = sniffIsXlsxBytes;
-const sniffIsPptx = sniffIsPptxBytes;
-
 
 async function fetchWithCache(url: string): Promise<ArrayBuffer> {
   // The Cache API only admits http(s) requests — `cache.put` THROWS for other
@@ -1627,8 +1621,9 @@ export class Viewer {
     // We swallow the previous load's error on the chain (its own caller already
     // received the rejection) so one failed load doesn't poison later switches.
     // Branch on the detected format. docx, xlsx and pptx are all ZIP packages;
-    // the name of the main part, read from the ZIP's directory, tells them
-    // apart without unzipping (./formats).
+    // the names of the parts, read from the ZIP's directory, tell them apart
+    // without unzipping (./formats). An unknown ZIP goes to the docx parser
+    // for the real error.
     // CSV routes through the browser-side converter into the same xlsx path
     // (Excel-style import: the engine needs zero CSV knowledge).
     // Claim this load's generation SYNCHRONOUSLY, before queueing on the chain.
@@ -1642,8 +1637,9 @@ export class Viewer {
     // the newer load() is CALLED.
     const gen = ++this.#loadGeneration;
     let loadBytes = bytes;
-    let isXlsx = sniffIsXlsx(loadBytes);
-    const isPptx = !isXlsx && sniffIsPptx(loadBytes);
+    const packageKind = sniffPackageKind(loadBytes);
+    let isXlsx = packageKind === "excel";
+    const isPptx = packageKind === "ppt";
     if (!isXlsx && !isPptx && sniffIsCsv(loadBytes)) {
       loadBytes = csvToXlsx(new TextDecoder().decode(loadBytes));
       isXlsx = true;
