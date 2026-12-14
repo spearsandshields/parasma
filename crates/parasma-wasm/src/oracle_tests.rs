@@ -21480,16 +21480,19 @@ fn automatic_text_in_a_grouped_box_turns_white_over_its_dark_fill() {
     assert_eq!(colours, ["#ffffff", "#000000"], "over its own dark fill, then over the page");
 }
 
-/// A group member that reaches out of its group's box is drawn whole, and a
-/// windowed paint that sees only the member still draws it.
+/// A group member that reaches out of its group's box is drawn whole, whether
+/// the group floats or is set in a line, and a windowed paint that sees only
+/// the member still draws it.
 #[test]
 fn a_group_member_outside_its_groups_box_draws_in_a_window_over_it() {
     let member = member_rect("", (0, 400, 50, 50), "C00000");
-    let v = layout(shape_docx(&p("", &plain_group(NO_WRAP, (100, 50), &member))));
-    let window = |y0: f64, y1: f64| crate::cull::Rect { x0: 0.0, y0, x1: 816.0, y1 };
-    let drawn = |clip: &crate::cull::Rect| landed_marks(&page_ops(&v, 0, Some(clip))).iter().filter(|m| m.paint == "#c00000").count();
-    assert_eq!(drawn(&window(COLUMN_Y + 390.0, COLUMN_Y + 460.0)), 1, "over the member");
-    assert_eq!(drawn(&window(COLUMN_Y + 600.0, COLUMN_Y + 700.0)), 0, "below it");
+    for wrap in [NO_WRAP, None] {
+        let v = layout(shape_docx(&p("", &plain_group(wrap, (100, 50), &member))));
+        let window = |y0: f64, y1: f64| crate::cull::Rect { x0: 0.0, y0, x1: 816.0, y1 };
+        let drawn = |clip: &crate::cull::Rect| landed_marks(&page_ops(&v, 0, Some(clip))).iter().filter(|m| m.paint == "#c00000").count();
+        assert_eq!(drawn(&window(COLUMN_Y + 390.0, COLUMN_Y + 460.0)), 1, "over the member, wrap {wrap:?}");
+        assert_eq!(drawn(&window(COLUMN_Y + 600.0, COLUMN_Y + 700.0)), 0, "below it, wrap {wrap:?}");
+    }
 }
 
 /// A text box floating in a table cell of another text box is read as any

@@ -6720,16 +6720,17 @@ impl Viewer {
         // (descenders/underline sit below the baseline) × [content_left,
         // content_right]; a table row spans [y_top, y_top + height] across its
         // cells; a line or a cell's line is kept, too, for a drawing set in it
-        // that draws out of the room it takes there, as a turned one can; an
-        // anchored image or text box is the upright box its frame
-        // covers once turned (a text box's text turns on its own, so either),
-        // a text box's grown by the ink its shape draws past its frame (half
-        // its pen, its line ends, its shadow: `ShapePaint::ink_margin`), so a
-        // line whose frame has no height is kept wherever its stroke shows.
+        // that draws out of the room it takes there, as a turned one or a
+        // group's member can; a picture, anchored or in a line, is the upright
+        // box its frame covers once turned, and a text box is what `keep_box`
+        // says.
         let keep_drawings = |l: &PagedLine| {
-            l.drawings().any(|(_, frame, turn)| {
-                let (x, y, w, h) = turn.bounds(frame);
-                cull::keep(clip, x, y, x + w, y + h)
+            l.drawings().any(|(item, frame, turn)| match &item.text_box {
+                Some(tb) => keep_box(clip, &tb.frame, frame, &tb.floats.members),
+                None => {
+                    let (x, y, w, h) = turn.bounds(frame);
+                    cull::keep(clip, x, y, x + w, y + h)
+                }
             })
         };
         let keep_line = |l: &PagedLine| {
@@ -6754,22 +6755,30 @@ impl Viewer {
             let (x, y, w, h) = ai.transform().bounds(ai.frame());
             cull::keep(clip, x, y, x + w, y + h)
         };
-        // A box at `(x, y)`: its frame, or any member of a group, which may
-        // reach out of the group's box.
-        fn keep_box(clip: Option<&cull::Rect>, tb: &PositionedTextBox, x: f64, y: f64) -> bool {
-            let ink = tb.frame.paint.ink_margin((tb.width_px, tb.height_px));
-            [tb.frame.transform, tb.frame.text_transform].iter().any(|turn| {
-                let (x, y, w, h) = turn.bounds((x, y, tb.width_px, tb.height_px));
+        // A text box on the frame `at`, anchored or in a line: the upright box
+        // its frame covers once turned (its text turns on its own, so either),
+        // grown by the ink its shape draws past its frame (half its pen, its
+        // line ends, its shadow: `ShapePaint::ink_margin`), so a line whose
+        // frame has no height is kept wherever its stroke shows; or any of the
+        // `members` it holds as a group, which may reach out of its box.
+        fn keep_box(clip: Option<&cull::Rect>, frame: &wml::drawing::TextBoxFrame, at: engine::transform::Xywh, members: &[PlacedDrawing]) -> bool {
+            let ink = frame.paint.ink_margin((at.2, at.3));
+            [frame.transform, frame.text_transform].iter().any(|turn| {
+                let (x, y, w, h) = turn.bounds(at);
                 cull::keep(clip, x - ink, y - ink, x + w + ink, y + h + ink)
-            }) || tb.floats.members.iter().any(|m| match m {
+            }) || members.iter().any(|m| match m {
                 PlacedDrawing::Image(ai) => {
-                    let (dx, dy, w, h) = ai.transform().bounds(ai.frame());
-                    cull::keep(clip, x + dx, y + dy, x + dx + w, y + dy + h)
+                    let (x, y, w, h) = ai.transform().bounds(ai.frame());
+                    cull::keep(clip, at.0 + x, at.1 + y, at.0 + x + w, at.1 + y + h)
                 }
-                PlacedDrawing::TextBox(inner) => keep_box(clip, inner, x + inner.x, y + inner.y),
+                PlacedDrawing::TextBox(tb) => {
+                    keep_box(clip, &tb.frame, (at.0 + tb.x, at.1 + tb.y, tb.width_px, tb.height_px), &tb.floats.members)
+                }
             })
         }
-        let keep_tb = |tb: &PositionedTextBox| keep_box(clip, tb, tb.x, tb.y);
+        let keep_tb = |tb: &PositionedTextBox| {
+            keep_box(clip, &tb.frame, (tb.x, tb.y, tb.width_px, tb.height_px), &tb.floats.members)
+        };
 
         // The page's floating pictures and text boxes that sit `behind` the
         // text, or those in front of it (§20.4.2.3 `behindDoc`): the
