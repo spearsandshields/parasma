@@ -139,6 +139,8 @@ pub(crate) struct WrappedCellText {
     /// Cell-local `segments[].x_start` (rel. cell left) and `baseline_y`
     /// (rel. cell top).
     pub(crate) lines: Vec<PagedLine>,
+    /// The rows of the tables nested in the cell, cell-local as the lines are.
+    pub(crate) nested: Vec<PagedTableRow>,
     /// Float-aware cell content height (PRE v-margin; `content_height` adds it).
     pub(crate) content_height: f64,
 }
@@ -284,25 +286,31 @@ fn row_height_px(row: &ooxml_wml::types::CTRow, cells: &[TableCellCache], no_hei
 
 impl TableCellCache {
     /// The cell as it is drawn whole, with its left edge at `x` and its
-    /// content's top at `content_top`: its lines as the pack around a float
-    /// that WRAPS (§20.4.2.17) left them, else by the shared cell walk
-    /// ([`flatten_cell_lines`]).
+    /// content's top at `content_top`: its content as the pack around a float
+    /// that WRAPS (§20.4.2.17) left it, else by the shared cell walk
+    /// ([`flatten_cell`]).
     pub(crate) fn placed(&self, x: f64, content_top: f64) -> PagedTableCell {
-        let lines = match self.float_layout.as_ref().and_then(|fl| fl.wrapped.as_ref()) {
-            Some(wrapped) => wrapped.lines.iter().map(|l| l.offset(x, content_top)).collect(),
-            None => flatten_cell_lines(self, x).into_iter().map(|proto| {
-                let mut line = proto.line;
-                line.baseline_y += content_top;
-                line
-            }).collect(),
-        };
-        self.paged(x, lines)
+        if let Some(wrapped) = self.float_layout.as_ref().and_then(|fl| fl.wrapped.as_ref()) {
+            let lines = wrapped.lines.iter().map(|l| l.offset(x, content_top)).collect();
+            let nested = wrapped.nested.iter().map(|r| r.offset(x, content_top)).collect();
+            return self.paged(x, lines, nested);
+        }
+        let mut content = flatten_cell(self, x);
+        content.nested.iter_mut().for_each(|row| row.shift_down(content_top));
+        let lines = content.lines.into_iter().map(|proto| {
+            let mut line = proto.line;
+            line.baseline_y += content_top;
+            line
+        }).collect();
+        self.paged(x, lines, content.nested)
     }
 
-    /// The cell as it is drawn with its left edge at `x`, holding `lines`.
-    pub(crate) fn paged(&self, x: f64, lines: Vec<PagedLine>) -> PagedTableCell {
+    /// The cell as it is drawn with its left edge at `x`, holding `lines` and
+    /// the rows of the tables nested in it.
+    pub(crate) fn paged(&self, x: f64, lines: Vec<PagedLine>, nested: Vec<PagedTableRow>) -> PagedTableCell {
         PagedTableCell {
             lines,
+            nested,
             x,
             width_px: self.width_px,
             fill_color: self.fill_color.clone(),
@@ -426,6 +434,17 @@ impl CutCell {
     }
 }
 
+/// A cell's content flattened: its lines, with those of the tables nested in
+/// it, and the rows of those tables. Both are relative to the cell's content
+/// top, and both hold the document's order, so a row comes before the rows
+/// nested in its cells.
+#[derive(Default)]
+pub(crate) struct CellContent {
+    pub(crate) lines: Vec<CellLineProto>,
+    /// See [`PagedTableCell::nested`].
+    pub(crate) nested: Vec<PagedTableRow>,
+}
+
 /// Flatten a table cell's blocks into content-relative line protos (paragraphs
 /// with before/after gaps + nested tables), recording each line's offset from
 /// the cell content top instead of an absolute baseline. `cell_x` is the cell's
@@ -433,15 +452,15 @@ impl CutCell {
 /// same column). The whole-row emit and the split path both lay a cell's text
 /// out from here, so a row reads the same whole as it does in fragments; only a
 /// cell whose float WRAPS leaves this walk, for the pack that float needs.
-pub(crate) fn flatten_cell_lines(cell: &TableCellCache, cell_x: f64) -> Vec<CellLineProto> {
-    let mut protos = Vec::new();
-    push_cell_lines(cell, cell_x, 0.0, &mut protos);
-    protos
+pub(crate) fn flatten_cell(cell: &TableCellCache, cell_x: f64) -> CellContent {
+    let mut content = CellContent::default();
+    push_cell(cell, cell_x, 0.0, &mut content);
+    content
 }
 
-/// [`flatten_cell_lines`] for a cell whose content starts at `top`: the cell
-/// itself at 0, or a cell nested in it at its place there.
-fn push_cell_lines(cell: &TableCellCache, cell_x: f64, top: f64, protos: &mut Vec<CellLineProto>) {
+/// [`flatten_cell`] for a cell whose content starts at `top`: the cell itself
+/// at 0, or a cell nested in it at its place there.
+fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellContent) {
     let mut cur = top;
     let mut prev_after: f64 = 0.0;
     let mut prev_para: Option<&ParagraphLayout> = None;
@@ -462,7 +481,7 @@ fn push_cell_lines(cell: &TableCellCache, cell_x: f64, top: f64, protos: &mut Ve
                         line.width(),
                         indent_extra,
                     );
-                    protos.push(CellLineProto {
+                    content.lines.push(CellLineProto {
                         rel_top: cur,
                         height: lh,
                         line: PagedLine {
@@ -492,39 +511,43 @@ fn push_cell_lines(cell: &TableCellCache, cell_x: f64, top: f64, protos: &mut Ve
                 cur += prev_after;
                 prev_para = None;
                 let room = cell_text_width(cell.width_px, cell.mar_left, cell.mar_right);
-                cur = push_nested_table_lines(nested, cell_x + cell.mar_left, room, cur, protos);
+                cur = push_nested_table(nested, cell_x + cell.mar_left, room, cur, content);
                 prev_after = 0.0;
             }
         }
     }
 }
 
-/// Place the lines of a table nested in a cell, whose text starts at `left`,
-/// is `room` wide and has reached `top`, and return the cursor just below it.
+/// Place a table nested in a cell, whose text starts at `left`, is `room` wide
+/// and has reached `top`, and return the cursor just below it.
 ///
 /// The one place that knows where a nested table's content sits inside a cell:
-/// the float-blind cell walk ([`flatten_cell_lines`]) and the in-cell float
+/// the float-blind cell walk ([`flatten_cell`]) and the in-cell float
 /// wrap ([`build_cell_float_layout`]) both come here, so a cell keeps the same
 /// nested table whether or not it also hosts a float. Its rows and cells stand
 /// as [`TableCache::whole_row`] stands those of a band's table, so a table
 /// reads the same in a cell, at any depth, as outside one.
 ///
-/// Declared: only the nested table's TEXT is placed. Its own borders and
-/// shading are not drawn, and a float anchored one level deeper — in a cell of
-/// the nested table — is neither drawn nor wrapped (its height is already in
-/// the row's, so the row is the right size but the float is missing).
-fn push_nested_table_lines(
+/// Declared: a float anchored one level deeper — in a cell of the nested
+/// table — is neither drawn nor wrapped (its height is already in the row's,
+/// so the row is the right size but the float is missing).
+fn push_nested_table(
     nested: &TableCache,
     left: f64,
     room: f64,
     top: f64,
-    protos: &mut Vec<CellLineProto>,
+    content: &mut CellContent,
 ) -> f64 {
     let mut cur = top;
     for row in &nested.rows {
         let row_x = left + nested.row_offset(row, room);
+        content.nested.push(PagedTableRow {
+            cells: row.cells.iter().map(|cell| cell.paged(row_x + cell.x_px, Vec::new(), Vec::new())).collect(),
+            y_top: cur,
+            height_px: row.height_px,
+        });
         for cell in &row.cells {
-            push_cell_lines(cell, row_x + cell.x_px, cur + cell.mar_top + cell.v_offset(row.height_px), protos);
+            push_cell(cell, row_x + cell.x_px, cur + cell.mar_top + cell.v_offset(row.height_px), content);
         }
         cur += row.height_px;
     }
@@ -647,7 +670,7 @@ fn floating_box_stories(
 /// around them, all in CELL-LOCAL coordinates (origin = cell content top-left;
 /// the in-cell float-wrap path). Returns `None` (the zero-cost fast path) unless
 /// the cell hosts ≥1 anchored object. A nested table in the cell is kept: it is
-/// placed at its own height by [`push_nested_table_lines`], the same walk the
+/// placed at its own height by [`push_nested_table`], the same walk the
 /// float-blind path uses, and is not re-flowed around the float — only text
 /// wraps (§20.4.2.17). An anchor that does not wrap text (`wrapNone`, in front
 /// of or behind the text) is drawn at its position but excludes no text and does
@@ -718,6 +741,7 @@ fn build_cell_float_layout(
     let mut floats: Vec<ActiveFloat> = Vec::new();
     let mut draws: Vec<CellFloatDraw> = Vec::new();
     let mut lines: Vec<PagedLine> = Vec::new();
+    let mut nested_rows: Vec<PagedTableRow> = Vec::new();
     let mut cursor = 0.0_f64; // cell-local y, origin at cell content top
     let mut prev_after = 0.0_f64;
     let mut prev_para: Option<&ParagraphLayout> = None;
@@ -734,9 +758,10 @@ fn build_cell_float_layout(
                 cursor += prev_after;
                 prev_after = 0.0;
                 prev_para = None;
-                let mut protos = Vec::new();
-                cursor = push_nested_table_lines(nested, dom_left, dom_right - dom_left, cursor, &mut protos);
-                lines.extend(protos.into_iter().map(|p| p.line));
+                let mut content = CellContent::default();
+                cursor = push_nested_table(nested, dom_left, dom_right - dom_left, cursor, &mut content);
+                lines.extend(content.lines.into_iter().map(|p| p.line));
+                nested_rows.extend(content.nested);
                 continue;
             }
         };
@@ -800,7 +825,7 @@ fn build_cell_float_layout(
         // unless nothing in this cell wraps — then the float-blind lines stand
         // and the cursor only has to reach the next paragraph's top, which it
         // does by that paragraph's own height, reserves included, exactly as
-        // `content_height` and `flatten_cell_lines` walk it.
+        // `content_height` and `flatten_cell` walk it.
         if !any_wrap {
             cursor += pc.layout.border_reserve_top()
                 + pc.lines.iter()
@@ -875,6 +900,7 @@ fn build_cell_float_layout(
         draws,
         wrapped: any_wrap.then(|| WrappedCellText {
             lines,
+            nested: nested_rows,
             content_height: text_bottom.max(float_bottom),
         }),
     })

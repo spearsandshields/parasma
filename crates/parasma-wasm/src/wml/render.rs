@@ -23,6 +23,7 @@ use ooxml_wml::ext::StyleContext;
 use ooxml_wml::types::CTTxbxContent;
 
 use crate::chart;
+use crate::engine::border::{stroke_styled, EdgeSide};
 use crate::engine::fonts::{FaceCache, FontCache, ShapedRun, ThemeFonts};
 use crate::engine::images::{draw_picture, PictureStyle};
 use crate::engine::transform::Xywh;
@@ -31,7 +32,7 @@ use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{is_layout_control, TextBoxAnchor, TextBoxFrame};
 use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL};
 use crate::wml::numbering::NumberingLevelDef;
-use crate::wml::page::{PagedLine, PagedTableRow, PlacedStory, PositionedTextBox};
+use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedStory, PositionedTextBox};
 use crate::wml::paragraph::{ParagraphCache, TabLeader};
 use crate::wml::story::{layout_story, position_story};
 use crate::DEFAULT_TEXT_COLOR;
@@ -448,16 +449,8 @@ fn paint_box_floats(
     Ok(())
 }
 
-/// Paint one positioned table row (§17.4): cell fills, then per-cell borders,
-/// then clipped cell text lines. Shared by the body content loop and the
-/// header/footer band (§17.10 header/footer tables).
-pub(crate) fn render_table_row(
-    p: &dyn Painter,
-    row: &PagedTableRow,
-    bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, Vec<u8>>,
-    ul_trail_space: bool,
-) -> Result<(), JsValue> {
+/// Fill the cells of a positioned table row (§17.4.32 shd).
+fn fill_cells(p: &dyn Painter, row: &PagedTableRow) {
     for cell in &row.cells {
         if cell.v_merged_away { continue; }
         if let Some(fill) = &cell.fill_color {
@@ -465,11 +458,14 @@ pub(crate) fn render_table_row(
             p.fill_rect(cell.x, row.y_top, cell.width_px, row.height_px);
         }
     }
+}
+
+/// Stroke the borders and diagonals of a positioned table row's cells.
+fn stroke_cells(p: &dyn Painter, row: &PagedTableRow) {
     for cell in &row.cells {
         if cell.v_merged_away { continue; }
         // Cell borders stroke corner-to-corner (no device-pixel snap), in the
         // order top, bottom, left, right, each in its line style.
-        use crate::engine::border::{stroke_styled, EdgeSide};
         let (x0, y0) = (cell.x, row.y_top);
         let (x1, y1) = (cell.x + cell.width_px, row.y_top + row.height_px);
         for (side, edge, a, b) in [
@@ -492,16 +488,60 @@ pub(crate) fn render_table_row(
             }
         }
     }
+}
+
+/// Paint with the canvas clipped to `cell` of `row`, grown by `room` on every
+/// side.
+fn in_cell<T>(p: &dyn Painter, row: &PagedTableRow, cell: &PagedTableCell, room: f64, paint: impl FnOnce() -> T) -> T {
+    p.save();
+    p.begin_path();
+    p.rect(cell.x - room, row.y_top - room, cell.width_px + 2.0 * room, row.height_px + 2.0 * room);
+    p.clip();
+    let out = paint();
+    p.restore();
+    out
+}
+
+/// Half the width of the widest border of the tables nested in `cell`: what
+/// one on the cell's own edge draws outside it.
+fn nested_border_reach(cell: &PagedTableCell) -> f64 {
+    cell.nested.iter().flat_map(|r| &r.cells)
+        .flat_map(|c| [&c.border_top, &c.border_bottom, &c.border_left, &c.border_right])
+        .flatten()
+        .map(|e| e.band_width() / 2.0)
+        .fold(0.0, f64::max)
+}
+
+/// Paint one positioned table row (§17.4): every fill, then every border, then
+/// the text, each clipped to its cell. Within a step the tables nested in a
+/// cell follow the row itself, so the fill of one that starts at the cell's
+/// edge does not cover the cell's border. Shared by the body content loop and
+/// the header/footer band (§17.10 header/footer tables).
+///
+/// Declared: a nested table is cut where the cell that holds it ends, its
+/// text and its borders alike, whatever its own width or its rows' heights
+/// ask for; a cell of it does not clip its own text.
+pub(crate) fn render_table_row(
+    p: &dyn Painter,
+    row: &PagedTableRow,
+    bitmaps: &HashMap<String, ImageBitmap>,
+    charts: &HashMap<String, Vec<u8>>,
+    ul_trail_space: bool,
+) -> Result<(), JsValue> {
+    let hosts = || row.cells.iter().filter(|c| !c.nested.is_empty());
+    fill_cells(p, row);
+    for cell in hosts() {
+        in_cell(p, row, cell, 0.0, || cell.nested.iter().for_each(|r| fill_cells(p, r)));
+    }
+    stroke_cells(p, row);
+    for cell in hosts() {
+        in_cell(p, row, cell, nested_border_reach(cell), || cell.nested.iter().for_each(|r| stroke_cells(p, r)));
+    }
     p.set_text_baseline("alphabetic");
     for cell in &row.cells {
-        p.save();
-        p.begin_path();
-        p.rect(cell.x, row.y_top, cell.width_px, row.height_px);
-        p.clip();
-        for line in &cell.lines {
-            render_line(p, line, bitmaps, charts, ul_trail_space)?;
-        }
-        p.restore();
+        in_cell(p, row, cell, 0.0, || {
+            cell.lines.iter().try_for_each(|line| render_line(p, line, bitmaps, charts, ul_trail_space))
+        })?;
     }
     Ok(())
 }
@@ -522,7 +562,6 @@ pub(crate) fn render_line(
     }
 
     {
-        use crate::engine::border::{stroke_styled, EdgeSide};
         let (left, right) = (line.content_left, line.content_right);
         if line.is_first_line {
             if let Some(ref b) = line.border_top {
@@ -566,7 +605,6 @@ pub(crate) fn render_line(
       // the line, and Word's border box metrics are approximated from the
       // font size.
       {
-          use crate::engine::border::{stroke_styled, EdgeSide};
           let mut x = seg.x_start;
           let mut i = 0;
           while i < seg.items.len() {

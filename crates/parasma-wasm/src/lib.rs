@@ -159,7 +159,7 @@ pub(crate) use wml::paragraph::{
 };
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{PageGeometry, SectionBreakType};
-use wml::table::{flatten_cell_lines, layout_table, CellVAlign, CutCell};
+use wml::table::{flatten_cell, layout_table, CellVAlign, CutCell};
 use wml::watermark::{find_watermark_in_blocks, Watermark};
 use engine::paint::{GlyphFeatures, Kerning, RunStyle, Underline, VertAlign};
 
@@ -1293,12 +1293,21 @@ fn resolve_text_box_auto_colours(
 }
 
 /// [`resolve_auto_text_colour`] for a table row's cells over `backdrop`: the
-/// page, or the text box they sit in.
+/// page, or the text box they sit in. A line of a table nested in a cell reads
+/// the innermost filled cell it starts in.
 fn resolve_row_auto_colours(row: &mut PagedTableRow, backdrop: Option<&str>) {
     for cell in &mut row.cells {
         let backdrop = cell.fill_color.as_deref().or(backdrop);
+        let filled: Vec<(&PagedTableRow, &PagedTableCell)> = cell.nested.iter()
+            .flat_map(|r| r.cells.iter().filter(|c| c.fill_color.is_some() && !c.v_merged_away).map(move |c| (r, c)))
+            .collect();
         for line in &mut cell.lines {
-            resolve_auto_text_colour(line, backdrop);
+            let (x, y) = (line.segments.first().map_or(line.content_left, |s| s.x_start), line.baseline_y);
+            // An outer row comes before those in its cells.
+            let under = filled.iter().rev().find(|(r, c)| {
+                (r.y_top..r.y_top + r.height_px).contains(&y) && (c.x..c.x + c.width_px).contains(&x)
+            });
+            resolve_auto_text_colour(line, under.and_then(|(_, c)| c.fill_color.as_deref()).or(backdrop));
         }
     }
 }
@@ -4223,7 +4232,7 @@ impl Viewer {
                     for cell in &row.cells {
                         let cell_x = cell_x_start + cell.x_px;
                         cell_xs.push(cell_x);
-                        cut_cells.push(CutCell::new(flatten_cell_lines(cell, cell_x)));
+                        cut_cells.push(CutCell::new(flatten_cell(cell, cell_x).lines));
                     }
 
                     // Total row content extent (max cell content bottom) and how
@@ -4321,7 +4330,7 @@ impl Viewer {
                             paged_cells.push(PagedTableCell {
                                 border_top,
                                 border_bottom,
-                                ..cell.paged(cell_xs[ci], cell_lines)
+                                ..cell.paged(cell_xs[ci], cell_lines, Vec::new())
                             });
                         }
 
@@ -5354,7 +5363,7 @@ impl Viewer {
                             // and the split path places the float itself.
                             let splittable = row.cells.iter()
                                 .filter(|c| !c.v_merged_away)
-                                .map(|c| flatten_cell_lines(c, 0.0).len())
+                                .map(|c| flatten_cell(c, 0.0).lines.len())
                                 .sum::<usize>() >= 2
                                 && !row.cells.iter().any(|c| {
                                     c.float_layout.as_ref().is_some_and(|fl| fl.wrapped.is_some())
@@ -5375,7 +5384,7 @@ impl Viewer {
                                 row.cells.iter()
                                     .filter(|c| !c.v_merged_away)
                                     .map(|c| {
-                                        let first_h = flatten_cell_lines(c, 0.0).first().map(|p| p.height).unwrap_or(0.0);
+                                        let first_h = flatten_cell(c, 0.0).lines.first().map(|p| p.height).unwrap_or(0.0);
                                         c.mar_top + first_h
                                     })
                                     .fold(0.0_f64, f64::max)

@@ -121,6 +121,9 @@ are held stable regardless.
   give it. The text sat at the left and at the top of its cell, with no space
   between paragraphs. A table nested deeper than that shows its text, which
   was left out.
+- Documents: a table inside another table's cell draws its cell shading,
+  borders and diagonal lines, at any depth, and text of automatic colour in it
+  turns white over dark shading. Only its text was drawn.
 
 ## [0.1.3] — 2026-12-07
 

@@ -777,6 +777,8 @@ fn geometry_dump(viewer: &Viewer) -> String {
                     //    repetition, shading fixtures, the table-border tests),
                     //    not by a stream — a NEW field still lands here for a
                     //    stream decision.
+                    //  - cell `nested`: pinned by the nested-table tests, which
+                    //    compare its cells with the body's.
                     let PagedTableRow {
                         cells,
                         y_top,
@@ -786,6 +788,7 @@ fn geometry_dump(viewer: &Viewer) -> String {
                     for cell in cells {
                         let PagedTableCell {
                             lines,
+                            nested: _,
                             x,
                             width_px,
                             fill_color: _,
@@ -1805,7 +1808,7 @@ fn textbox_wrap_excludes_text() {
 
 // ─── anchored text-box wrap INSIDE A TABLE CELL (§20.4.2.17) ─────────────────
 // Same wrapSquare text box as the fixture above, but anchored in a single-cell table. The
-// cell layout path packs float-blind and flatten_cell_lines drops the anchored
+// cell layout path packs float-blind and flatten_cell drops the anchored
 // content, so before the fix the box vanishes (not drawn) AND the cell text
 // runs under where it should be. After: the box draws at the cell origin and
 // the cell's text wraps to its right.
@@ -9774,6 +9777,9 @@ fn page_bytes(p: &PageLayout) -> ItemBytes {
                 b.total += size_of::<PagedTableRow>();
                 for c in &r.cells {
                     b.total += size_of::<PagedTableCell>();
+                    b.total += c.nested.iter()
+                        .map(|n| size_of::<PagedTableRow>() + n.cells.len() * size_of::<PagedTableCell>())
+                        .sum::<usize>();
                     for l in &c.lines {
                         add(line_bytes(l), &mut b);
                     }
@@ -18932,4 +18938,150 @@ fn text_nested_two_deep_is_read_like_any_other() {
     assert!((selected[0].x - at.x).abs() < 0.01 && (selected[0].w - at.w).abs() < 0.01, "{:?}", (selected[0].x, selected[0].w, at.x, at.w));
     let links = pages[0].link_rects();
     assert_eq!(links.iter().map(|l| l.target.as_str()).collect::<Vec<_>>(), ["url:https://nested.example/"]);
+}
+
+/// `table` with a border round and between its cells, every cell filled, and
+/// a diagonal in each: the table tests' way to see where its cells stand.
+fn drawn(table: &str) -> String {
+    let edge = |side: &str| format!(r#"<w:{side} w:val="single" w:sz="8" w:space="0" w:color="C00000"/>"#);
+    let borders: String = ["top", "left", "bottom", "right", "insideH", "insideV"].map(edge).concat();
+    table
+        .replace("</w:tblPr>", &format!("<w:tblBorders>{borders}</w:tblBorders></w:tblPr>"))
+        .replace("<w:tcPr>", &format!(r#"<w:tcPr><w:tcBorders>{}</w:tcBorders><w:shd w:val="clear" w:color="auto" w:fill="00C000"/>"#, edge("tl2br")))
+}
+
+/// The fills, then the strokes, of page 1 of the document `body`.
+fn fills_and_strokes(body: &str) -> (Vec<LandedMark>, Vec<LandedMark>) {
+    landed_marks(&page_ops(&layout(numbering_docx("", "", body)), 0, None)).into_iter().partition(|m| !m.stroke)
+}
+
+/// A table in a cell draws its cells' fills, borders and diagonals where the
+/// same table in the body does, at any depth.
+#[test]
+fn a_nested_table_draws_its_cells_as_in_the_body() {
+    let same = |got: &[LandedMark], want: &[LandedMark]| got.len() == want.len() && got.iter().zip(want).all(|(g, w)| {
+        g.paint == w.paint && (!g.stroke || g.width == w.width) && g.points.len() == w.points.len()
+            && g.points.iter().zip(&w.points).all(|(a, b)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01)
+    });
+    let mut wrong = Vec::new();
+    for (what, table) in placement_tables() {
+        let table = drawn(&table);
+        let (fills, strokes) = fills_and_strokes(&(table.clone() + "<w:p/>"));
+        assert_eq!(fills.iter().filter(|m| m.paint == "#00c000").count(), 6, "{what}: the body fills six cells");
+        assert!(strokes.len() >= 6 + 7, "{what}: the body strokes its borders and diagonals, {}", strokes.len());
+        let once = in_a_bare_cell(&table);
+        for (depth, nested) in [(1, once.clone()), (2, in_a_bare_cell(&once)), (3, in_a_bare_cell(&in_a_bare_cell(&once)))] {
+            let (got_fills, got_strokes) = fills_and_strokes(&nested);
+            if !same(&got_fills, &fills) || !same(&got_strokes, &strokes) {
+                wrong.push(format!("{what}, {depth} deep: {} fills and {} strokes, in the body {} and {}", got_fills.len(), got_strokes.len(), fills.len(), strokes.len()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Wherever a cell is drawn, the table nested in it is drawn with it: its
+/// fill, over that its own border and the cell's, and over those its text.
+#[test]
+fn a_nested_table_is_drawn_wherever_its_cell_is() {
+    use crate::engine::displaylist::DrawCmd as C;
+    let nested = |text: &str| three_by_two("", [[("", &p("", &r("", text))), ("", "<w:p/>"), ("", "<w:p/>")], [("", "<w:p/>"), ("", "<w:p/>"), ("", "<w:p/>")]]);
+    let host = |tr_pr: &str, inner: &str, after: &str| format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblBorders><w:top w:val="single" w:sz="8" w:color="0000C0"/></w:tblBorders></w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr>{tr_pr}<w:tc><w:tcPr/>{inner}<w:p/></w:tc></w:tr>{after}</w:tbl><w:p/>"#,
+        grid_of(1, 9000),
+    );
+    let in_host = host("", &drawn(&nested("Inner")), "");
+    let floating = host("", &format!("{}{}", drawn(&nested("Inner")), p("", &format!("{}{}", floating_text_box_run("Box", "<wp:wrapSquare wrapText=\"bothSides\"/>", 0), r("", "Beside")))), "");
+    let repeated = host("<w:trPr><w:tblHeader/></w:trPr>", &drawn(&nested("Inner")), &format!("<w:tr>{}</w:tr>", tc(&p("", &r("", "Row")))).repeat(60));
+    let styles = HF_STYLES_NO_HEADER;
+    let cases = [
+        ("the body", layout(hf_docx(styles, "<w:p/>", "<w:p/>", &in_host)), 0),
+        ("two deep", layout(hf_docx(styles, "<w:p/>", "<w:p/>", &in_a_cell(&in_host))), 0),
+        ("the header", layout(hf_docx(styles, &in_host, "<w:p/>", "<w:p/>")), 0),
+        ("the footer", layout(hf_docx(styles, "<w:p/>", &in_host, "<w:p/>")), 0),
+        ("a text box", layout(story_box_docx("", "", NO_INSETS, &in_host)), 0),
+        ("a cell whose float wraps its text", layout(hf_docx(styles, "<w:p/>", "<w:p/>", &floating)), 0),
+        ("a repeated header row", layout(hf_docx(styles, "<w:p/>", "<w:p/>", &repeated)), 1),
+    ];
+    let mut wrong = Vec::new();
+    for (place, v, page) in &cases {
+        let ops = page_ops(v, *page, None);
+        let (mut fill, mut stroke) = (String::new(), String::new());
+        let (mut fills, mut strokes, mut host_strokes, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (i, c) in ops.iter().enumerate() {
+            match c {
+                C::SetFillStyle(s) => fill = s.to_ascii_lowercase(),
+                C::SetStrokeStyle(s) => stroke = s.to_ascii_lowercase(),
+                C::FillRect { x, y, w, h } if fill == "#00c000" => fills.push((i, (*x, *y, *w, *h))),
+                C::Stroke if stroke == "#c00000" => strokes.push(i),
+                C::Stroke if stroke == "#0000c0" => host_strokes.push(i),
+                C::FillText { text, x, y } if text.replace('\u{200c}', "") == "Inner" => texts.push((i, (*x, *y))),
+                _ => {}
+            }
+        }
+        let ok = fills.len() == 6 && !strokes.is_empty() && !host_strokes.is_empty() && texts.len() == 1 && {
+            let (at, (tx, ty)) = texts[0];
+            let (x, y, w, h) = fills[0].1;
+            let last_fill = fills[5].0;
+            tx >= x && tx < x + w && ty > y && ty < y + h
+                && strokes.iter().chain(&host_strokes).all(|s| (last_fill..at).contains(s))
+        };
+        if !ok {
+            wrong.push(format!("{place}: {fills:?}, {} strokes, {} of the host's, text {texts:?}", strokes.len(), host_strokes.len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A nested table that starts at its cell's edge draws the border there whole:
+/// the cell does not cut off the half that lies outside it.
+#[test]
+fn a_nested_border_on_its_cells_edge_is_drawn_whole() {
+    use crate::engine::displaylist::DrawCmd as C;
+    let table = drawn(&three_by_two("", [[("", "<w:p/>"), ("", "<w:p/>"), ("", "<w:p/>")], [("", "<w:p/>"), ("", "<w:p/>"), ("", "<w:p/>")]]));
+    let v = layout(numbering_docx("", "", &in_a_bare_cell(&table)));
+    let (mut rect, mut clips, mut from, mut width, mut edges) = (None, vec![None], (0.0, 0.0), 0.0, Vec::new());
+    for c in page_ops(&v, 0, None) {
+        match c {
+            C::Save => clips.push(*clips.last().unwrap()),
+            C::Restore => { clips.pop(); }
+            C::Rect { x, y, w, h } => rect = Some((x, y, x + w, y + h)),
+            C::Clip => *clips.last_mut().unwrap() = rect,
+            C::SetLineWidth(w) => width = w,
+            C::MoveTo { x, y } => from = (x, y),
+            C::LineTo { x, y } => edges.push((from, (x, y), width, *clips.last().unwrap())),
+            _ => {}
+        }
+    }
+    let upright: Vec<_> = edges.iter().filter(|(a, b, ..)| a.0 == b.0 || a.1 == b.1).collect();
+    assert!(upright.len() >= 7, "the borders are stroked: {edges:?}");
+    for (a, b, width, clip) in upright {
+        let (x0, y0, x1, y1) = clip.expect("drawn inside the cell");
+        let half = if a.1 == b.1 { (0.0, width / 2.0) } else { (width / 2.0, 0.0) };
+        assert!(
+            a.0 - half.0 >= x0 - 1e-6 && a.1 - half.1 >= y0 - 1e-6 && b.0 + half.0 <= x1 + 1e-6 && b.1 + half.1 <= y1 + 1e-6,
+            "{a:?}-{b:?}, {width} wide, is cut by {clip:?}"
+        );
+    }
+}
+
+/// Automatic text in a nested cell reads that cell's own fill; where it has
+/// none, the fill of the cell around it.
+#[test]
+fn automatic_text_in_a_nested_cell_reads_the_fill_under_it() {
+    let shaded = |fill: &str, text: &str| (format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#), p("", &r("", text)));
+    let cells = [shaded("1F3864", "OnDark"), shaded("D9E2F3", "OnLight"), (String::new(), p("", &r("", "OnOuter")))];
+    let row = |i: usize| (cells[i].0.as_str(), cells[i].1.as_str());
+    let table = three_by_two("", [[row(0), row(1), row(2)], [("", "<w:p/>"), ("", "<w:p/>"), ("", "<w:p/>")]]);
+    let on = |outer: &str, inner: &str| in_a_bare_cell(inner).replacen("<w:tcPr/>", &format!(r#"<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="{outer}"/></w:tcPr>"#), 1);
+    let colours = |body: &str| -> Vec<(String, String)> {
+        table_rows_of(&layout(numbering_docx("", "", body))).iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines)
+            .flat_map(|l| &l.segments).flat_map(|s| &s.items)
+            .map(|i| (i.text.clone(), i.style.color.clone()))
+            .collect()
+    };
+    let want = |dark: &str, light: &str, outer: &str| [("OnDark", dark), ("OnLight", light), ("OnOuter", outer)].map(|(t, c)| (t.to_owned(), c.to_owned()));
+    assert_eq!(colours(&on("FFFFFF", &table)), want("#FFFFFF", "#000000", "#000000"));
+    assert_eq!(colours(&on("202020", &table)), want("#FFFFFF", "#000000", "#FFFFFF"));
+    assert_eq!(colours(&on("202020", &in_a_bare_cell(&table))), want("#FFFFFF", "#000000", "#FFFFFF"), "two deep");
 }

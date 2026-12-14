@@ -694,7 +694,14 @@ pub(crate) struct PagedTableRow {
 
 #[derive(Clone)]
 pub(crate) struct PagedTableCell {
+    /// The cell's lines and those of the tables nested in it, in the
+    /// document's order.
     pub(crate) lines: Vec<PagedLine>,
+    /// The rows of the tables nested in the cell (§17.4.65), at any depth, an
+    /// outer row before those in its cells: the fills and borders to draw
+    /// under `lines`, which holds their text. So their own cells have no
+    /// lines and nest nothing.
+    pub(crate) nested: Vec<PagedTableRow>,
     pub(crate) x: f64,
     pub(crate) width_px: f64,
     pub(crate) fill_color: Option<String>,
@@ -707,11 +714,12 @@ pub(crate) struct PagedTableCell {
 }
 
 impl PagedTableRow {
-    /// Move the row, and the lines in its cells, down by `dy`.
+    /// Move the row, and what its cells hold, down by `dy`.
     pub(crate) fn shift_down(&mut self, dy: f64) {
         self.y_top += dy;
-        for line in self.cells.iter_mut().flat_map(|c| c.lines.iter_mut()) {
-            line.baseline_y += dy;
+        for cell in &mut self.cells {
+            cell.lines.iter_mut().for_each(|line| line.baseline_y += dy);
+            cell.nested.iter_mut().for_each(|row| row.shift_down(dy));
         }
     }
 
@@ -720,6 +728,7 @@ impl PagedTableRow {
     pub(crate) fn offset(&self, dx: f64, dy: f64) -> PagedTableRow {
         let cells = self.cells.iter().map(|c| PagedTableCell {
             lines: c.lines.iter().map(|l| l.offset(dx, dy)).collect(),
+            nested: c.nested.iter().map(|r| r.offset(dx, dy)).collect(),
             x: dx + c.x,
             width_px: c.width_px,
             fill_color: c.fill_color.clone(),

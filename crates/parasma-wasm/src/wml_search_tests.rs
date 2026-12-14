@@ -129,6 +129,7 @@ fn table_cell_text_participates() {
     let v = viewer();
     let mut page = PageLayout::new();
     let cell = PagedTableCell {
+        nested: Vec::new(),
         lines: vec![line(vec![item("Invoice", 70.0)], 200.0, true)],
         x: 10.0,
         width_px: 100.0,
