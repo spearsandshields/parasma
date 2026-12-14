@@ -14138,19 +14138,81 @@ fn fixed_grid_without_tcw_is_used() {
     assert_cells(&got[0], &[(0.0, 96.0), (96.0, 208.0), (304.0, 96.0)], "the middle column from the grid");
 }
 
-/// §17.4.63: a fixed table grows to a wider preferred table width, in
-/// proportion to its columns, and keeps its columns under a narrower one.
-/// DEVIATION, declared: the growth is read from a Word-saved file, not
-/// measured; whether Word shrinks a fixed table to a narrower tblW is not
-/// measured.
+/// §17.4.63: a fixed table is scaled to its preferred width, up or down, in
+/// proportion to its columns: 3 x 156 pt draws 3 x 180 under 540 pt, 3 x 120
+/// under 360 pt and 3 x 78 under half the text width, whether tcW or the
+/// grid sizes the columns (measured).
 #[test]
-fn fixed_table_scales_up_to_tblw() {
-    let row = format!("{}{}", gcell(&tcw(1440), "a"), gcell(&tcw(2880), "b"));
-    let fixed = |w: u32| format!(r#"<w:tblW w:w="{w}" w:type="dxa"/><w:tblLayout w:type="fixed"/>"#);
-    let got = grid_geometry_in(Some(15), &fixed(8640), &grid_of(2, 1440), std::slice::from_ref(&row));
+fn fixed_table_scales_to_tblw_both_ways() {
+    let sized = three_cells([&tcw(3120), &tcw(3120), &tcw(3120)]);
+    let fixed = |w: u32, unit: &str| format!(r#"<w:tblW w:w="{w}" w:type="{unit}"/><w:tblLayout w:type="fixed"/>"#);
+    for (tbl_pr, row, pt, what) in [
+        (fixed(10800, "dxa"), &sized, 180.0, "540 pt"),
+        (fixed(7200, "dxa"), &sized, 120.0, "360 pt"),
+        (fixed(2500, "pct"), &sized, 78.0, "half the text width"),
+        (fixed(7200, "dxa"), &three_cells([""; 3]), 120.0, "360 pt, sized by the grid"),
+    ] {
+        let got = grid_geometry_in(Some(15), &tbl_pr, &grid_of(3, 3120), std::slice::from_ref(row));
+        assert_cells(&got[0], &three_columns(0.0, pt / 0.75), what);
+    }
+    let uneven = format!("{}{}", gcell(&tcw(1440), "a"), gcell(&tcw(2880), "b"));
+    let got = grid_geometry_in(Some(15), &fixed(8640, "dxa"), &grid_of(2, 1440), &[uneven]);
     assert_cells(&got[0], &[(0.0, 192.0), (192.0, 384.0)], "tcW 1440 / 2880 doubled to 8640");
-    let got = grid_geometry_in(Some(15), &fixed(2880), &grid_of(2, 1440), &[row]);
-    assert_cells(&got[0], &[(0.0, 96.0), (96.0, 192.0)], "kept under a narrower tblW");
+}
+
+/// The column widths, pt, of a table with `tbl_pr` in its tblPr, `grid` in
+/// its tblGrid and the one row `row`, which stands in the only cell (468 pt,
+/// so 457.2 pt between its side margins) of a table with `outer_pr` in its
+/// tblPr, in compatibilityMode `mode`.
+fn nested_widths_pt(mode: u32, outer_pr: &str, tbl_pr: &str, grid: &str, row: &str) -> Vec<f64> {
+    let body = format!(
+        r#"<w:tbl><w:tblPr>{outer_pr}</w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr><w:tc><w:tcPr>{}</w:tcPr><w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>{row}</w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl><w:p/>"#,
+        grid_of(1, 9360), tcw(9360),
+    );
+    let outer = table_cache_in(Some(mode), &body);
+    let nested = outer.rows[0].cells[0].blocks.iter().find_map(|b| match b {
+        super::CellBlock::Table(t) => Some(t.col_widths_px.iter().map(|w| w * 0.75).collect()),
+        super::CellBlock::Paragraph(_) => None,
+    });
+    nested.expect("a nested table")
+}
+
+fn assert_widths_pt(got: &[f64], want: &[f64], what: &str) {
+    let close = got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.05);
+    assert!(close, "{what}: got {got:?} pt, want {want:?} pt");
+}
+
+/// A table nested in a fixed table is laid out as fixed, whatever its own
+/// tblLayout: its tcW, else its grid, stand where they run past the cell, and
+/// its own preferred width scales them in proportion (measured, the first in
+/// compatibilityMode 14 and 15).
+#[test]
+fn a_table_nested_in_a_fixed_table_is_fixed() {
+    let fixed = r#"<w:tblLayout w:type="fixed"/>"#;
+    let autofit = r#"<w:tblLayout w:type="autofit"/>"#;
+    let sized = |w: u32| three_cells([&tcw(w), &tcw(w), &tcw(w)]);
+    for mode in [14, 15] {
+        let over = nested_widths_pt(mode, fixed, "", &grid_of(3, 3600), &sized(3600));
+        assert_widths_pt(&over, &[180.0; 3], &format!("540 pt in a 457.2 pt cell, mode {mode}"));
+    }
+    assert_widths_pt(&nested_widths_pt(15, fixed, autofit, &grid_of(3, 6000), &sized(6000)), &[300.0; 3], "900 pt, itself autofit");
+    let pct = r#"<w:tblW w:w="5000" w:type="pct"/>"#;
+    assert_widths_pt(&nested_widths_pt(15, fixed, pct, &grid_of(3, 3600), &sized(3600)), &[152.4; 3], "100% of the cell");
+    assert_widths_pt(&nested_widths_pt(15, fixed, "", &grid_of(3, 3120), &three_cells([""; 3])), &[156.0; 3], "sized by its grid");
+}
+
+/// A nested table is laid out in the width between its cell's side margins,
+/// 457.2 pt here, and gains no side margins of its own in any
+/// compatibilityMode (measured in 14 and 15).
+#[test]
+fn a_nested_table_has_its_cells_content_width() {
+    let row = three_cells([&tcw(3600), &tcw(3600), &tcw(3600)]);
+    for mode in [14, 15] {
+        for tbl_pr in ["", r#"<w:tblW w:w="5000" w:type="pct"/>"#] {
+            let got = nested_widths_pt(mode, "", tbl_pr, &grid_of(3, 3600), &row);
+            assert_widths_pt(&got, &[152.4; 3], &format!("3 x 180 pt, tblPr {tbl_pr:?}, mode {mode}"));
+        }
+    }
 }
 
 /// §17.4.50: a table with no preferred width fits the available width less
@@ -14537,7 +14599,13 @@ fn a_paragraph_at_its_content_widths_breaks_as_they_say() {
 
 /// The one table of `body`, laid out in the page's text width.
 fn table_cache(body: &str) -> super::wml::table::TableCache {
-    let v = layout(numbering_docx("", "", body));
+    table_cache_in(None, body)
+}
+
+/// [`table_cache`] in a document whose settings name `compatibilityMode`
+/// `mode`, when there is one.
+fn table_cache_in(mode: Option<u32>, body: &str) -> super::wml::table::TableCache {
+    let v = layout(in_compat_mode(mode, numbering_docx("", "", body)));
     body_caches(&v, 624.0).into_iter().find_map(|b| match b {
         super::BlockCache::Table(t) => Some(t),
         super::BlockCache::Paragraph(_) => None,

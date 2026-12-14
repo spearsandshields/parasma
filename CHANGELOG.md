@@ -68,9 +68,11 @@ are held stable regardless.
   up to no more than that keep their widths. Such tables were narrowed to the
   text width, which could rewrap their text and add a page. A table with a
   fixed layout takes each cell's own width over the column widths saved with
-  it, grows to a wider table width, and is never narrowed: one wider than the
-  text runs past the margin, as in Word. An indented table with no width of
-  its own fits the text width less its indent.
+  it, and is scaled to its table width when it has one; without one it is
+  never narrowed, and runs past the margin where it is wider than the text,
+  as in Word. An indented table with no width of its own fits the text width
+  less its indent. A table inside another table's cell fits between that
+  cell's margins, and one inside a table with a fixed layout is fixed too.
 - Presentations: shape outlines, connectors and table borders read their line
   as Word shapes do. A line thinner than a pixel is drawn at its width rather
   than a pixel wide; a shape style's line with no width of its own is drawn at

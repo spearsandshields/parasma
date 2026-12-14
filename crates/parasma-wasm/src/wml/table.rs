@@ -35,7 +35,7 @@ use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, StoryFloats, PA
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{gap_prev, paragraph_gap, paragraph_gap_parts, style_chain, ParagraphLayout};
 use crate::wml::render::layout_text_box;
-use crate::wml::table_grid::{resolve_grid, tbl_width, GridSpace, TableGrid, TblWidth, PX_PER_TWIP};
+use crate::wml::table_grid::{resolve_grid, tbl_width, GridSpace, TableGrid, TableHost, TblWidth, PX_PER_TWIP};
 
 // ─── Table layout cache ─────────────────────────────────────────────────────
 
@@ -899,10 +899,29 @@ pub(crate) fn layout_table(
     theme_fonts: &ThemeFonts,
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
     list_counters: &mut ListCounters,
-    // Selection capture — `Some` on the body cache-build walk (threaded from
-    // `run_layout_impl`); cell paragraphs are captured with a `TableCell`
-    // location. `None` on the hdr/ftr build. The incoming location's `sec`/
-    // `block` are the node-path prefix; per-cell `row`/`cell` are stamped below.
+    // Selection capture: `Some` on the body cache-build walk (threaded from
+    // `run_layout_impl`), `None` on the hdr/ftr build.
+    capture: Option<&mut crate::wml::select::ParaCapture>,
+) -> Result<TableCache, JsValue> {
+    layout_table_in(TableHost::Story, font_cache, table, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture)
+}
+
+/// [`layout_table`] for a table in `host`, whose text is `content_width` wide.
+#[allow(clippy::too_many_arguments)]
+fn layout_table_in(
+    host: TableHost,
+    font_cache: &FontCache,
+    table: &ooxml_wml::types::Table,
+    content_width: f64,
+    style_ctx: &StyleContext,
+    default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
+    default_tab_stop_px: f64,
+    theme_fonts: &ThemeFonts,
+    numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
+    list_counters: &mut ListCounters,
+    // Cell paragraphs are captured with a `TableCell` location. The incoming
+    // location's `sec`/`block` are the node-path prefix; per-cell `row`/`cell`
+    // are stamped below.
     mut capture: Option<&mut crate::wml::select::ParaCapture>,
 ) -> Result<TableCache, JsValue> {
     use crate::wml::select::ParaLocation;
@@ -950,12 +969,13 @@ pub(crate) fn layout_table(
     let table_rows: Vec<&ooxml_wml::types::CTRow> = table_rows(table).into_iter()
         .filter(|r| !r.row_properties.as_ref().and_then(|p| crate::check_toggle(&p.hidden)).unwrap_or(false))
         .collect();
-    // §17.4.52 tblLayout: the table's own, else its style hierarchy's.
-    let fixed = props.tbl_layout.as_deref()
+    // §17.4.52 tblLayout: the table's own, else its style hierarchy's. A table
+    // nested in a fixed table is fixed whatever its own says (measured).
+    let fixed = matches!(host, TableHost::Cell { fixed: true }) || props.tbl_layout.as_deref()
         .or_else(|| style.tbl_prs().filter_map(|tp| tp.tbl_layout.as_deref()).last())
         .and_then(|layout| layout.r#type.as_ref())
         .is_some_and(|t| matches!(t, STTblLayoutType::Fixed));
-    let space = GridSpace { text_width: content_width, side_margins: table_mar.left + table_mar.right, indent: indent_px, fixed };
+    let space = GridSpace { host, text_width: content_width, side_margins: table_mar.left + table_mar.right, indent: indent_px, fixed };
     let TableGrid { widths_px: col_widths_px, rows: row_shapes } = resolve_grid(table, props, &table_rows, &space);
 
     let (border_color, has_borders) = extract_table_border_info(props);
@@ -1048,7 +1068,7 @@ pub(crate) fn layout_table(
                             // outer cell's remaining sibling blocks.
                             let prev_nested = capture.as_deref().map(|c| c.nested).unwrap_or(false);
                             if let Some(cap) = capture.as_deref_mut() { cap.nested = true; }
-                            let nested_cache = layout_table(font_cache, nested, cell_content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture.as_deref_mut())?;
+                            let nested_cache = layout_table_in(TableHost::Cell { fixed }, font_cache, nested, cell_content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture.as_deref_mut())?;
                             if let Some(cap) = capture.as_deref_mut() { cap.nested = prev_nested; }
                             cell_blocks.push(CellBlock::Table(nested_cache));
                         }
