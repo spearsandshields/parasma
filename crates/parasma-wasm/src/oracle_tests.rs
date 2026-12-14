@@ -3931,7 +3931,7 @@ fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usiz
                 out.push_str(&format!("T y{:?} h{:?}\n", row.y_top, row.height_px));
                 for cell in &row.cells {
                     // Border presence pins split-fragment identity
-                    // (is_first/last_fragment derive from `consumed`).
+                    // (whether it is the first or last derives from the cells).
                     out.push_str(&format!(
                         "C x{:?} w{:?} bt{} bb{}\n",
                         cell.x, cell.width_px,
@@ -4193,7 +4193,7 @@ fn restart_explicit_page_break() {
 
 #[test]
 fn restart_split_table_row() {
-    // RowSplit: mid-row page seams (consumed/entry_col replay).
+    // RowSplit: mid-row page seams (cells/entry_col replay).
     let (log, skipped) = assert_restartable("restart_split_table_row", row_split_docx());
     assert_eq!(skipped, 0);
     assert!(
@@ -9489,7 +9489,7 @@ fn rollback_census_covers_every_resume_variant() {
         },
         ResumeAt::RowWhole { block: 0, next_row: 0 },
         ResumeAt::RowSplit {
-            block: 0, row: 0, entry_col: 0, consumed: 0.0,
+            block: 0, row: 0, entry_col: 0, cells: Vec::new(),
         },
     ];
 
@@ -19144,13 +19144,12 @@ fn a_page_break_cuts_a_nested_rows_fill_and_borders() {
     near(drawn_height, 70.0 * rows[0][0].cells[0].lines[0].line_height, "the parts add up to the row");
 }
 
-/// Where a page has room for a nested row's text but not for all the empty
-/// space under it, the row ends on that page and the next one opens with the
-/// row after it. Declared: Word has not been measured on it. Each row is
-/// drawn once, whole but for that space, wherever the page breaks.
+/// Where a page has room for a nested row's text but not for the space under
+/// it, the row opens the next page, as in Word (measured by page counts). Each
+/// row is drawn once and whole, wherever the page breaks.
 #[test]
-fn a_nested_row_ends_with_its_text_at_a_page_break() {
-    let mut shortened = 0;
+fn a_nested_row_moves_on_where_only_its_text_fits() {
+    let mut moved_for_space = 0;
     for lead in 0..40 {
         let v = layout(nested_rows_docx(lead, 40));
         let pages = rows_by_page(&v);
@@ -19167,15 +19166,17 @@ fn a_nested_row_ends_with_its_text_at_a_page_break() {
                 assert!(*baseline > n.y_top && *baseline < n.y_top + n.height_px, "{place}");
                 assert!(n.y_top + n.height_px <= 960.01, "{place}");
                 assert!(n.cells[0].border_top.is_some() && n.cells[0].border_bottom.is_some(), "{place}");
+                near(n.height_px, cell.nested[0].height_px, &place);
             }
-            if page == 0 && cell.nested.last().unwrap().height_px < cell.nested[0].height_px - 0.01 {
-                shortened += 1;
+            let last = cell.nested.last().unwrap();
+            if page == 0 && 960.0 - (last.y_top + last.height_px) >= cell.lines[0].line_height {
+                moved_for_space += 1;
             }
             seen.extend(texts.into_iter().map(|(t, _)| t));
         }
         assert_eq!(seen, (0..40).map(|k| format!("row{k}")).collect::<Vec<_>>(), "lead {lead}");
     }
-    assert!((5..40).contains(&shortened), "some of the breaks fall in the space: {shortened}");
+    assert!((5..40).contains(&moved_for_space), "some of the breaks leave room for the text alone: {moved_for_space}");
 }
 
 /// A cut row keeps on a page only lines that fit there. The space above a
@@ -19228,6 +19229,94 @@ fn the_empty_paragraph_that_closes_a_cell_after_a_nested_table_takes_no_room() {
     let (line, _) = outer_height(&p("", &r("", "x")));
     assert!(line > nested + 10.0, "a paragraph with text has its line: {line}");
     assert_px(outer_height("<w:p/><w:p/>").0, nested + 2.0 * (line - nested), "and so have two empty ones");
+}
+
+// ── A table row at the end of a page (§17.4.6, §17.4.80) ────────────────────
+
+/// `n` paragraphs of one line, each exactly 12 pt tall: a page holds 54.
+fn exact_lines(n: usize) -> String {
+    p(r#"<w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="exact"/>"#, &r("", "x")).repeat(n)
+}
+
+/// As [`exact_lines`]`(1)`, with `before` and `after` pt of space around it.
+fn spaced_line(before: usize, after: usize) -> String {
+    exact_lines(1)
+        .replace(r#"w:before="0""#, &format!(r#"w:before="{}""#, before * 20))
+        .replace(r#"w:after="0""#, &format!(r#"w:after="{}""#, after * 20))
+}
+
+/// A one-column table of `rows`, each a row's properties and its cell's
+/// content, with `bottom` pt of margin under each cell's text and none above.
+fn bare_rows(bottom: usize, rows: &[(&str, &str)]) -> String {
+    let rows: String = rows.iter().map(|(tr_pr, content)| format!("<w:tr><w:trPr>{tr_pr}</w:trPr><w:tc><w:tcPr/>{content}</w:tc></w:tr>")).collect();
+    format!(r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:bottom w:w="{}" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="8000"/></w:tblGrid>{rows}</w:tbl>"#, bottom * 20)
+}
+
+/// Rows that meet the end of a page break there as Word breaks them. Each
+/// document is one measured in Word: exact 12 pt lines, `above` pt of them
+/// over the table and `below` lines under it, so the page count says how much
+/// of the table went on to page 2.
+#[test]
+fn rows_at_the_end_of_a_page_break_as_in_word() {
+    let (cant, tall, exact, low) = (
+        "<w:cantSplit/>",
+        r#"<w:trHeight w:val="6000" w:hRule="atLeast"/>"#,
+        r#"<w:trHeight w:val="6000" w:hRule="exact"/>"#,
+        r#"<w:trHeight w:val="400" w:hRule="atLeast"/>"#,
+    );
+    let last_after = |n: usize, after: usize| exact_lines(n - 1) + &spaced_line(0, after);
+    let one = |tr_pr: &str, content: String| bare_rows(0, &[(tr_pr, &content)]);
+    let nested = |inner: String| bare_rows(0, &[("", &(inner + "<w:p/>"))]);
+    let three = |bottom: usize, line: String| bare_rows(bottom, &[("", &line), ("", &line), ("", &line)]);
+    let mut wrong = Vec::new();
+    for (what, above, table, below, pages) in [
+        ("its space above fits, not its first line", 628, one("", spaced_line(24, 0) + &exact_lines(19)), 32, 2),
+        ("its space above fits, not its first line", 628, one("", spaced_line(24, 0) + &exact_lines(19)), 33, 3),
+        ("its first line fits", 628, one("", exact_lines(20)), 35, 2),
+        ("a one-line row's space after does not fit", 601, three(0, spaced_line(0, 15)), 50, 3),
+        ("a one-line row's bottom margin does not fit", 601, three(15, exact_lines(1)), 50, 3),
+        ("the last line's space after does not fit: the line goes on", 607, one("", last_after(3, 15)), 52, 3),
+        ("the last line's space after does not fit: the row stays", 607, one("", last_after(3, 15)), 50, 2),
+        ("the last line's bottom margin does not fit", 607, bare_rows(15, &[("", &exact_lines(3))]), 52, 3),
+        ("cantSplit, its space after does not fit", 607, one(cant, last_after(3, 15)), 51, 3),
+        ("a minimum height that does not fit, one line", 548, one(tall, exact_lines(1)), 30, 3),
+        ("a minimum height that does not fit, text that does", 548, one(tall, exact_lines(5)), 30, 3),
+        ("a minimum height that does not fit, nor does the text", 548, one(tall, exact_lines(20)), 32, 3),
+        ("a minimum height that does not fit, more text than that", 548, one(tall, exact_lines(30)), 28, 3),
+        ("a minimum height that fits: cut, and met again", 318, one(tall, exact_lines(30)), 27, 2),
+        ("a minimum height that fits: cut, and met again", 318, one(tall, exact_lines(30)), 30, 3),
+        ("a small minimum height", 608, one(low, exact_lines(5)), 50, 2),
+        ("an exact height", 548, one(exact, exact_lines(5)), 30, 3),
+        ("nested, between lines", 480, nested(one("", exact_lines(30))), 30, 2),
+        ("nested, cantSplit", 480, nested(one(cant, exact_lines(30))), 30, 3),
+        ("nested, a minimum height that does not fit", 548, nested(one(tall, exact_lines(1))), 32, 3),
+        ("nested, a one-line row's space does not fit", 601, nested(three(5, spaced_line(0, 10))), 50, 3),
+        ("nested, a header row is not repeated", 480, nested(bare_rows(0, &[&[("<w:tblHeader/>", exact_lines(5).as_str())][..], &[("", exact_lines(1).as_str()); 20]].concat())), 40, 2),
+    ] {
+        let rest = p(&format!(r#"<w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="{}" w:lineRule="exact"/>"#, above % 12 * 20), "");
+        let top = exact_lines(above / 12) + if above % 12 > 0 { &rest } else { "" };
+        let got = layout(numbering_docx("", "", &(top + &table + &exact_lines(below)))).pages.borrow().len();
+        if got != pages { wrong.push(format!("{what} ({below} lines below): {got} pages, {pages} in Word")); }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The cells of a cut row are each cut where their own lines end, and go on at
+/// the top of the next page, as in Word (measured by page counts): 114 pt take
+/// nine lines of 12 pt and, beside them, five of 20 pt.
+#[test]
+fn each_cell_of_a_cut_row_is_cut_where_its_own_lines_end() {
+    let tall = exact_lines(1).replace(r#"w:line="240""#, r#"w:line="400""#);
+    let row = format!("<w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr>", exact_lines(40), tall.repeat(20));
+    let rest = exact_lines(1).replace(r#"w:line="240""#, r#"w:line="120""#);
+    let v = layout(numbering_docx("", "", &(exact_lines(44) + &rest + &fixed_tbl(2, &row) + &exact_lines(1))));
+    let parts: Vec<_> = rows_by_page(&v).into_iter().flatten().collect();
+    let lines: Vec<Vec<usize>> = parts.iter().map(|r| r.cells.iter().map(|c| c.lines.len()).collect()).collect();
+    assert_eq!(lines, [[9, 5], [31, 15]]);
+    for cell in &parts[1].cells {
+        assert_px(cell.lines[0].top(), parts[1].y_top, "the cell goes on at the top of the page");
+    }
+    near(parts[1].height_px, 31.0 * 16.0, "the second part is as tall as the lines it has left");
 }
 
 // ── The text under a click ──────────────────────────────────────────────────

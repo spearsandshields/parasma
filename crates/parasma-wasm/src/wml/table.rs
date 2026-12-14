@@ -54,11 +54,16 @@ pub(crate) struct TableCache {
 pub(crate) struct TableRowCache {
     pub(crate) cells: Vec<TableCellCache>,
     pub(crate) height_px: f64,
+    /// The least the row's height can be (§17.4.80 trHeight, atLeast), and
+    /// that of each part of it on a page of its own (measured in Word); 0 with
+    /// no such height.
+    pub(crate) min_height_px: f64,
     /// §17.4.6 `w:cantSplit` (trPr): if set, the row is not broken across a
     /// page boundary — it is placed whole, pushed to a fresh page if it does not
     /// fit the page remainder. When unset (the default here), a row taller than
     /// the remaining space splits across the break at line granularity. A row
-    /// that fits on no page splits either way.
+    /// that fits on no page splits either way. Word does not break a row of
+    /// exact height (§17.4.80) either (measured), so it counts as set there.
     pub(crate) cant_split: bool,
     /// The row's alignment and indent: its own jc (§17.4.27), else its
     /// table-level exception's (§17.4.26, §17.4.51), else the table's.
@@ -264,6 +269,17 @@ fn leading_header_rows(rows: &[&ooxml_wml::types::CTRow]) -> usize {
         .count()
 }
 
+/// The height a row is at least (§17.4.80 trHeight, §17.18.37), px: 0 where it
+/// has none, or another rule.
+fn at_least_height_px(row: &ooxml_wml::types::CTRow) -> f64 {
+    let height = row.row_properties.as_ref().and_then(|p| p.tr_height.as_ref());
+    height.filter(|h| matches!(h.h_rule, Some(ooxml_wml::types::STHeightRule::AtLeast) | None)).map_or(0.0, |h| specified_height_px(h))
+}
+
+fn specified_height_px(height: &ooxml_wml::types::CTHeight) -> f64 {
+    height.value.as_deref().and_then(|v| v.parse::<i64>().ok()).map(twips_to_px).unwrap_or(0.0)
+}
+
 /// A row's height, px: its tallest cell's content and vertical margins,
 /// under the row's own height rule (§17.4.80 trHeight, §17.18.37). `no_height`
 /// marks the cells whose content does not count (§17.4.21 hideMark), only
@@ -273,14 +289,26 @@ fn row_height_px(row: &ooxml_wml::types::CTRow, cells: &[TableCellCache], no_hei
         .map(|(c, empty)| if *empty { c.mar_top + c.mar_bottom } else { c.content_height(c.mar_top + c.mar_bottom) })
         .fold(0.0_f64, f64::max);
     let Some(height) = row.row_properties.as_ref().and_then(|p| p.tr_height.as_ref()) else { return content };
-    let specified = height.value.as_deref()
-        .and_then(|v| v.parse::<i64>().ok())
-        .map(twips_to_px)
-        .unwrap_or(0.0);
     match height.h_rule {
-        Some(ooxml_wml::types::STHeightRule::Exact) => specified,
-        Some(ooxml_wml::types::STHeightRule::AtLeast) | None => content.max(specified),
+        Some(ooxml_wml::types::STHeightRule::Exact) => specified_height_px(height),
+        Some(ooxml_wml::types::STHeightRule::AtLeast) | None => content.max(specified_height_px(height)),
         Some(ooxml_wml::types::STHeightRule::Auto) => content,
+    }
+}
+
+impl TableRowCache {
+    /// How much of the row has to fit on a page for the row to start there: the
+    /// first line of each cell and the row's minimum height, or all of a row
+    /// that is not cut (measured in Word). `starts` is what each cell needs,
+    /// from the row's top ([`CellContent::start`]).
+    fn start_height(&self, starts: impl Iterator<Item = f64>) -> f64 {
+        if self.cant_split { self.height_px } else { starts.fold(self.min_height_px, f64::max) }
+    }
+
+    /// Whether the row can start in `room` px of a page.
+    pub(crate) fn starts_in(&self, room: f64) -> bool {
+        let cells = self.cells.iter().filter(|c| !c.v_merged_away);
+        self.start_height(cells.map(|c| c.mar_top + flatten_cell(c, 0.0).start)) <= room
     }
 }
 
@@ -386,12 +414,16 @@ impl TableCellCache {
 pub(crate) struct CellLineProto {
     pub(crate) rel_top: f64,
     pub(crate) height: f64,
+    /// What has to fit on the page under the line: for a cell's last one, the
+    /// space after its paragraph and the cell's bottom margin. Where only the
+    /// line fits, Word takes it to the next page (measured).
+    under: f64,
     pub(crate) line: PagedLine,
 }
 
 impl CellLineProto {
     fn bottom(&self) -> f64 {
-        self.rel_top + self.height
+        self.rel_top + self.height + self.under
     }
 }
 
@@ -399,11 +431,22 @@ impl CellLineProto {
 /// on it, px.
 const CUT_EPS: f64 = 0.01;
 
-/// A cell's content, to be cut across pages (§17.4.6): a fragment of the row
-/// takes the lines whose bottoms lie between two heights, and the part of each
-/// nested row that stands there. The lines are kept in the document's order,
-/// which is not that of their bottoms where the cells of a nested row stand
-/// side by side.
+/// How far a cell of a cut row is drawn, and so where the row's next fragment
+/// goes on in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CellAt {
+    /// How many of its lines are drawn, counted from the one that ends highest.
+    lines: usize,
+    /// The height in its content the next fragment starts at.
+    from: f64,
+}
+
+/// A cell's content, to be cut across pages (§17.4.6). Each cell of the row is
+/// cut where its own lines end, and goes on at the top of the next fragment
+/// (measured in Word). Within the cell there is one height it is cut at, so
+/// the cells of a nested row, which stand side by side in it, are cut together.
+/// Its lines are kept in the document's order, which is not that of their
+/// bottoms there.
 pub(crate) struct CutCell {
     content: CellContent,
     /// Each line's bottom and its place in `content.lines`, from the highest
@@ -411,60 +454,113 @@ pub(crate) struct CutCell {
     by_bottom: Vec<(f64, usize)>,
     /// For each line in `by_bottom`, the highest top of it and those after.
     tops: Vec<f64>,
+    at: CellAt,
 }
 
 impl CutCell {
-    pub(crate) fn new(content: CellContent) -> Self {
+    /// `content`, drawn as far as `at`.
+    pub(crate) fn new(content: CellContent, at: CellAt) -> Self {
         let mut by_bottom: Vec<(f64, usize)> = content.lines.iter().enumerate().map(|(i, p)| (p.bottom(), i)).collect();
         by_bottom.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut tops: Vec<f64> = by_bottom.iter().map(|(_, i)| content.lines[*i].rel_top).collect();
         for i in (1..tops.len()).rev() {
             tops[i - 1] = tops[i - 1].min(tops[i]);
         }
-        CutCell { content, by_bottom, tops }
+        CutCell { content, by_bottom, tops, at }
     }
 
-    /// How many lines end at `y` or above it.
+    pub(crate) fn at(&self) -> CellAt {
+        self.at
+    }
+
+    pub(crate) fn is_started(&self) -> bool {
+        self.at.lines > 0
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.at.lines == self.by_bottom.len()
+    }
+
+    /// How many lines end at `y` or above it, at least those already drawn.
     fn ending_by(&self, y: f64) -> usize {
-        self.by_bottom.partition_point(|(bottom, _)| *bottom <= y + CUT_EPS)
+        self.by_bottom.partition_point(|(bottom, _)| *bottom <= y + CUT_EPS).max(self.at.lines)
     }
 
-    /// The bottom of the cell's lowest line.
-    pub(crate) fn bottom(&self) -> Option<f64> {
-        self.by_bottom.last().map(|(bottom, _)| *bottom)
+    /// How many lines are drawn once a page with `room` px has taken what fits
+    /// of the rest. A nested row that cannot start there goes on to the next
+    /// page ([`TableRowCache::start_height`]).
+    fn fitting(&self, room: f64) -> usize {
+        let room_bottom = self.at.from + room;
+        self.ending_by(self.content.nested.iter()
+            .filter(|n| self.is_to_start(n) && n.start > room_bottom + CUT_EPS)
+            .map(|n| n.row.y_top)
+            .fold(room_bottom, f64::min))
     }
 
-    /// The bottom of the lowest line that ends by `y`.
-    fn lowest_by(&self, y: f64) -> Option<f64> {
-        self.ending_by(y).checked_sub(1).map(|i| self.by_bottom[i].0)
+    /// How many lines are drawn once the next one is, whatever the room.
+    fn one_more(&self) -> usize {
+        self.by_bottom.get(self.at.lines).map_or(self.at.lines, |(bottom, _)| self.ending_by(*bottom))
     }
 
-    /// The bottom of the first line that ends below `y`.
-    fn next_below(&self, y: f64) -> Option<f64> {
-        self.by_bottom.get(self.ending_by(y)).map(|(bottom, _)| *bottom)
+    /// The bottom of the last line drawn.
+    fn drawn_to(&self) -> f64 {
+        self.at.lines.checked_sub(1).map_or(f64::NEG_INFINITY, |i| self.by_bottom[i].0)
     }
 
-    /// The highest top of the lines that end below `y`.
-    fn top_below(&self, y: f64) -> Option<f64> {
-        self.tops.get(self.ending_by(y)).copied()
+    /// Whether nothing of `nested` is drawn yet.
+    fn is_to_start(&self, nested: &NestedRow) -> bool {
+        nested.row.y_top + CUT_EPS >= self.drawn_to()
     }
 
-    /// `cell`, whose content this is, as it is drawn in the fragment `cut`
-    /// with its left edge at `x` and the fragment's content at `content_top`.
-    pub(crate) fn fragment(&self, cell: &TableCellCache, x: f64, cut: &RowCut, content_top: f64) -> PagedTableCell {
-        let mut picked: Vec<usize> = self.by_bottom[self.ending_by(cut.placed())..self.ending_by(cut.resume)].iter().map(|(_, i)| *i).collect();
+    /// The nested rows with text left that start above `y`.
+    fn nested_above(&self, y: f64) -> impl Iterator<Item = &NestedRow> {
+        let drawn_to = self.drawn_to();
+        self.content.nested.iter().filter(move |n| n.text_bottom > drawn_to + CUT_EPS && n.row.y_top + CUT_EPS < y)
+    }
+
+    /// The part of the cell on a page with `room` px that takes its lines up to
+    /// `end`.
+    fn part(&self, end: usize, room: f64) -> CellPart {
+        let CellAt { lines, from } = self.at;
+        if end == lines {
+            return CellPart { text_bottom: from, bottom: from, next: self.at };
+        }
+        let text_bottom = self.by_bottom[end - 1].0;
+        // The empty height under the text of a nested row that ends here goes
+        // with it, but not past the top of a line still to come.
+        let next_top = self.tops.get(end).copied().unwrap_or(f64::INFINITY);
+        let ended = self.nested_above(text_bottom).filter(|n| n.text_bottom <= text_bottom + CUT_EPS)
+            .map(NestedRow::bottom)
+            .fold(text_bottom, f64::max)
+            .min(next_top);
+        CellPart {
+            text_bottom,
+            bottom: ended.min(from + room).max(text_bottom),
+            next: CellAt { lines: end, from: ended },
+        }
+    }
+
+    /// `cell`, whose content this is, as it is drawn in `part` of fragment
+    /// `cut`, with its left edge at `x` and the fragment's content at
+    /// `content_top`.
+    fn fragment(&self, cell: &TableCellCache, x: f64, cut: &RowCut, part: &CellPart, content_top: f64) -> PagedTableCell {
+        let on_page = |y: f64| content_top + (y - self.at.from);
+        let mut picked: Vec<usize> = self.by_bottom[self.at.lines..part.next.lines].iter().map(|(_, i)| *i).collect();
         picked.sort_unstable();
+        let nested = if picked.is_empty() { Vec::new() } else {
+            self.nested_above(part.text_bottom).map(|n| {
+                let (top, bottom) = (n.row.y_top.max(self.at.from), n.bottom().min(part.bottom));
+                let ends = n.text_bottom <= part.text_bottom + CUT_EPS;
+                let cells = n.row.cells.iter().map(|c| c.clone().cut(self.is_to_start(n), ends)).collect();
+                PagedTableRow { cells, y_top: on_page(top), height_px: bottom - top }
+            }).collect()
+        };
         let lines = picked.into_iter().map(|i| {
             let mut line = self.content.lines[i].line.clone();
-            line.baseline_y = content_top + (line.baseline_y - cut.from);
+            line.baseline_y = on_page(line.baseline_y);
             line
         }).collect();
-        let nested = self.content.nested.iter().filter(|n| cut.holds(n)).map(|n| {
-            let (top, bottom) = (n.row.y_top.max(cut.placed()), n.bottom().min(cut.bottom));
-            let cells = n.row.cells.iter().map(|c| c.clone().cut(n.row.y_top + CUT_EPS >= cut.placed(), cut.ends(n))).collect();
-            PagedTableRow { cells, y_top: content_top + (top - cut.from), height_px: bottom - top }
-        }).collect();
-        cell.paged(x, lines, nested).cut(cut.is_first(), cut.last)
+        cell.paged(x, lines, nested).cut(cut.first, cut.last)
     }
 }
 
@@ -480,71 +576,82 @@ impl PagedTableCell {
     }
 }
 
-/// One fragment of a row cut across pages, in heights of the row's content.
-///
-/// Declared, none of it measured in Word. A nested row whose text ends in the
-/// fragment ends with it: the empty height under that text (the cell's bottom
-/// margin, the space after its last paragraph, the row's own minimum height)
-/// is drawn as far as the page has room and the rest is dropped, as the cut
-/// row drops its own. A nested row with text left is cut as the row around it
-/// is, even one marked cantSplit, and its cells keep the vertical alignment
-/// (§17.4.83) they have in the whole row, where those of the row around it
-/// start at the top. A nested table's header rows (§17.4.49) are not drawn
-/// again in the next fragment.
-pub(crate) struct RowCut {
-    /// Where the fragment starts; 0 in the row's first.
-    from: f64,
+/// What one fragment of a cut row takes of one cell, in heights of the cell's
+/// content.
+struct CellPart {
+    /// Where its text ends, with what has to fit under that.
+    text_bottom: f64,
     /// Where what it draws ends.
-    pub(crate) bottom: f64,
-    /// Where the next fragment starts: `bottom`, or below it by the empty
-    /// height dropped there.
-    pub(crate) resume: f64,
+    bottom: f64,
+    /// Where the next fragment goes on.
+    next: CellAt,
+}
+
+/// One fragment of a row cut across pages.
+///
+/// A nested row is cut where a row of a body table is, and moves to the next
+/// page where that one does; a nested table's header rows (§17.4.49) are not
+/// drawn again there (both measured in Word).
+///
+/// Declared, not measured: the part of a nested row on the next page does not
+/// have the row's minimum height again, as that of a body table's row does, and
+/// its cells keep the vertical alignment (§17.4.83) they have in the whole row,
+/// where those of the row around it start at the top.
+pub(crate) struct RowCut {
+    parts: Vec<CellPart>,
+    /// Whether the row starts here.
+    first: bool,
     /// Whether no line is left for another fragment.
     pub(crate) last: bool,
+    /// How tall the tallest of its parts is.
+    pub(crate) height: f64,
 }
 
 impl RowCut {
-    /// The fragment of the row of `cells` that starts at `from` on a page with
-    /// room down to `room_bottom`.
-    pub(crate) fn new(cells: &[CutCell], from: f64, room_bottom: f64) -> Self {
-        // Largest line-bottom that still fits this fragment.
-        let mut bottom = cells.iter().filter_map(|c| c.lowest_by(room_bottom)).fold(from, f64::max);
-        // Progress guarantee: if no line fit (e.g. a single huge line that
-        // exceeds even a fresh page), force the next unplaced line in onto this
-        // fragment so the loop advances.
-        if bottom <= from + CUT_EPS {
-            bottom = cells.iter().filter_map(|c| c.next_below(from)).fold(bottom, f64::max);
+    /// The next fragment of the row of `cells`, on a page with `room` px for
+    /// their content.
+    pub(crate) fn new(cells: &[CutCell], room: f64) -> Self {
+        // Every fragment draws something. Where nothing is let start here, a
+        // nested row fits on no page and is cut after all; where no line fits
+        // either, as one taller than a page, the next is drawn all the same.
+        let ways: [&dyn Fn(&CutCell) -> usize; 3] = [&|c| c.fitting(room), &|c| c.ending_by(c.at.from + room), &CutCell::one_more];
+        let ends = ways.iter()
+            .map(|ends| cells.iter().map(ends).collect::<Vec<usize>>())
+            .find(|ends| cells.iter().zip(ends).any(|(c, end)| *end > c.at.lines))
+            .unwrap_or_else(|| cells.iter().map(|c| c.at.lines).collect());
+        let parts: Vec<CellPart> = cells.iter().zip(&ends).map(|(c, end)| c.part(*end, room)).collect();
+        RowCut {
+            first: !cells.iter().any(CutCell::is_started),
+            last: cells.iter().zip(&ends).all(|(c, end)| *end == c.by_bottom.len()),
+            height: cells.iter().zip(&parts).map(|(c, part)| part.bottom - c.at.from).fold(0.0, f64::max),
+            parts,
         }
-        let last = cells.iter().all(|c| c.next_below(bottom).is_none());
-        let mut cut = RowCut { from, bottom, resume: bottom, last };
-        let ended = cells.iter().flat_map(|c| &c.content.nested)
-            .filter(|n| cut.holds(n) && cut.ends(n))
-            .map(NestedRow::bottom)
-            .fold(bottom, f64::max);
-        // Not past the top of a line still to come, in another cell.
-        let next_top = cells.iter().filter_map(|c| c.top_below(bottom)).fold(f64::INFINITY, f64::min);
-        cut.resume = ended.min(next_top).max(bottom);
-        cut.bottom = cut.resume.min(room_bottom).max(bottom);
-        cut
     }
 
-    pub(crate) fn is_first(&self) -> bool {
-        self.from <= 0.0
+    /// Whether the fragment draws a float that stands at `y` in the content of
+    /// cell `i`, one of `cells`: the first also takes one that reaches above
+    /// the content, and the last one below every line, so none is dropped.
+    pub(crate) fn holds(&self, cells: &[CutCell], i: usize, y: f64) -> bool {
+        (self.first || y + CUT_EPS >= cells[i].at.from) && (self.last || y < self.parts[i].next.from + CUT_EPS)
     }
 
-    /// What ends at this height or above it has been drawn before.
-    fn placed(&self) -> f64 {
-        if self.is_first() { f64::NEG_INFINITY } else { self.from }
+    /// How far down the page cell `i` of `cells` starts over its content's top,
+    /// in a fragment whose content is at `content_top`.
+    pub(crate) fn origin(&self, cells: &[CutCell], i: usize, content_top: f64) -> f64 {
+        content_top - cells[i].at.from
     }
 
-    /// Whether the fragment draws a part of `nested`.
-    fn holds(&self, nested: &NestedRow) -> bool {
-        nested.text_bottom > self.placed() + CUT_EPS && nested.row.y_top + CUT_EPS < self.bottom
+    /// Cell `i` of `cells`, which is `cell`, as it is drawn in the fragment
+    /// with its left edge at `x` and its content at `content_top`.
+    pub(crate) fn cell(&self, cells: &[CutCell], i: usize, cell: &TableCellCache, x: f64, content_top: f64) -> PagedTableCell {
+        cells[i].fragment(cell, x, self, &self.parts[i], content_top)
     }
 
-    /// Whether `nested`, which the fragment holds, has no text below it.
-    fn ends(&self, nested: &NestedRow) -> bool {
-        nested.text_bottom <= self.bottom + CUT_EPS
+    /// Mark what the fragment draws of `cells` as drawn.
+    pub(crate) fn advance(self, cells: &mut [CutCell]) {
+        for (cell, part) in cells.iter_mut().zip(self.parts) {
+            cell.at = part.next;
+        }
     }
 }
 
@@ -556,13 +663,11 @@ impl RowCut {
 pub(crate) struct CellContent {
     pub(crate) lines: Vec<CellLineProto>,
     pub(crate) nested: Vec<NestedRow>,
-}
-
-impl CellContent {
-    /// The bottom of the line that ends highest, 0 in a cell with none.
-    pub(crate) fn first_bottom(&self) -> f64 {
-        self.lines.iter().map(CellLineProto::bottom).reduce(f64::min).unwrap_or(0.0)
-    }
+    /// How far down the content has to fit on a page for the cell to start
+    /// there: the bottom of its first line, or as far as a table it opens with
+    /// needs for its first row ([`TableRowCache::start_height`]). 0 in a cell
+    /// with neither.
+    start: f64,
 }
 
 /// A row of a table nested in a cell, as [`PagedTableCell::nested`] draws it.
@@ -571,6 +676,9 @@ pub(crate) struct NestedRow {
     /// The bottom of the lowest line in the row's cells, or of the row where
     /// it ends above that line or has none.
     text_bottom: f64,
+    /// How far down a page has to have room for the row to start on it
+    /// ([`TableRowCache::start_height`]).
+    start: f64,
 }
 
 impl NestedRow {
@@ -588,13 +696,17 @@ impl NestedRow {
 /// cell whose float WRAPS leaves this walk, for the pack that float needs.
 pub(crate) fn flatten_cell(cell: &TableCellCache, cell_x: f64) -> CellContent {
     let mut content = CellContent::default();
-    push_cell(cell, cell_x, 0.0, &mut content);
+    content.start = push_cell(cell, cell_x, 0.0, &mut content);
     content
 }
 
 /// [`flatten_cell`] for a cell whose content starts at `top`: the cell itself
-/// at 0, or a cell nested in it at its place there.
-fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellContent) {
+/// at 0, or a cell nested in it at its place there. Returns how far down that
+/// content has to fit for the cell to start on a page ([`CellContent::start`]).
+fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellContent) -> f64 {
+    let first_line = content.lines.len();
+    // The nested row the cell opens with, where no text is above it.
+    let mut opening_row = None;
     let mut cur = top;
     let mut prev_after: f64 = 0.0;
     let mut prev_para: Option<&ParagraphLayout> = None;
@@ -618,6 +730,7 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                     content.lines.push(CellLineProto {
                         rel_top: cur,
                         height: lh,
+                        under: 0.0,
                         line: PagedLine {
                             segments: PagedLine::single(line.items.clone(), x_start),
                             para: pc.para_id.unwrap_or(PARA_SENTINEL),
@@ -646,11 +759,20 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                 cur += prev_after;
                 prev_para = None;
                 let room = cell_text_width(cell.width_px, cell.mar_left, cell.mar_right);
+                if content.lines.len() == first_line && !nested.rows.is_empty() {
+                    opening_row.get_or_insert(content.nested.len());
+                }
                 cur = push_nested_table(nested, cell_x + cell.mar_left, room, cur, content);
                 prev_after = 0.0;
             }
         }
     }
+    let end = cur + prev_after + cell.mar_bottom;
+    if let Some(last) = content.lines[first_line..].iter_mut().max_by(|a, b| a.bottom().total_cmp(&b.bottom())) {
+        last.under += (end - last.bottom()).max(0.0);
+    }
+    let first_bottom = content.lines.get(first_line).map_or(top, CellLineProto::bottom);
+    opening_row.map_or(first_bottom, |row| first_bottom.max(content.nested[row].start))
 }
 
 /// Place a table nested in a cell, whose text starts at `left`, is `room` wide
@@ -684,10 +806,12 @@ fn push_nested_table(
                 height_px: row.height_px,
             },
             text_bottom: cur + row.height_px,
+            start: cur,
         });
-        for cell in &row.cells {
-            push_cell(cell, row_x + cell.x_px, cur + cell.mar_top + cell.v_offset(row.height_px), content);
-        }
+        let starts: Vec<f64> = row.cells.iter()
+            .map(|cell| push_cell(cell, row_x + cell.x_px, cur + cell.mar_top + cell.v_offset(row.height_px), content) - cur)
+            .collect();
+        content.nested[at].start += row.start_height(starts.into_iter());
         cur += row.height_px;
         if let Some(text_bottom) = content.lines[first_line..].iter().map(CellLineProto::bottom).reduce(f64::max) {
             content.nested[at].text_bottom = text_bottom.min(cur);
@@ -1471,7 +1595,8 @@ fn build_table<'a>(
         rows.push(TableRowCache {
             cells,
             height_px: 0.0,
-            cant_split,
+            min_height_px: at_least_height_px(row),
+            cant_split: cant_split || is_exact_row,
             alignment: row.row_properties.as_ref().and_then(|p| p.justification.as_deref())
                 .or_else(|| exception.and_then(|ex| ex.justification.as_deref()))
                 .map_or(alignment, |j| j.value),
@@ -2219,6 +2344,7 @@ mod tests {
                 TableRowCache {
                     cells: vec![cell(false, Some("#FF0000"))],
                     height_px: 20.0,
+                    min_height_px: 0.0,
                     cant_split: false,
                     alignment: STJcTable::Start,
                     indent_px: 0.0,
@@ -2226,6 +2352,7 @@ mod tests {
                 TableRowCache {
                     cells: vec![cell(true, None)],
                     height_px: 20.0,
+                    min_height_px: 0.0,
                     cant_split: false,
                     alignment: STJcTable::Start,
                     indent_px: 0.0,

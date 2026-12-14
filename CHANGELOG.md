@@ -128,6 +128,13 @@ are held stable regardless.
 - Documents: a table row starts on a page only when its first line fits there
   with the space above it. The line could be drawn in the bottom margin, or
   below the page.
+- Documents: rows at the end of a page break where Word breaks them. A row
+  whose minimum height does not fit there opens the next page, and so does a
+  row of exact height; the second part of a row that is cut has the minimum
+  height again. A cell's last line goes to the next page where the space
+  after it does not fit. Each cell is cut where its own lines end, and goes
+  on at the top of the next page. Rows of a table inside a cell follow the
+  same rules, and one that may not break moves to the next page whole.
 - Documents: a cell that ends with a table is as tall as that table, as in
   Word. The empty paragraph the format requires after the inner table took a
   line.
