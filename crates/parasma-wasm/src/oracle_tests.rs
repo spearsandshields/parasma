@@ -14295,6 +14295,19 @@ fn a_heading_goes_with_its_table_for_the_space_between_them() {
     }
 }
 
+/// The room of a top border (§17.3.1.42) has to fit as well, over the paragraph
+/// that ends the chain and over one in it. A page with room for exactly the
+/// chain's lines keeps it whole, and with a 6 pt border it starts the next one.
+#[test]
+fn a_heading_goes_with_the_paragraph_under_a_top_border() {
+    const BORDER: &str = r#"<w:pBdr><w:top w:val="single" w:sz="48" w:space="0" w:color="000000"/></w:pBdr>"#;
+    for (what, second, last, page) in [("no border", "", "", 0), ("over the last", "", BORDER, 1), ("over the one between", BORDER, "", 1)] {
+        let heading = |border: &str, text: &str| p(&format!("<w:keepNext/>{border}"), &r("", text));
+        let v = layout(paged_docx(&(fillers(51) + &heading("", "H1") + &heading(second, "H2") + &p(last, &r("", "Body")))));
+        assert_eq!((page_of(&v, "H1"), page_of(&v, "H2"), page_of(&v, "Body")), (page, page, page), "{what}");
+    }
+}
+
 /// An orphan: only the first of a two-line paragraph's lines fits, so the
 /// paragraph starts the next page.
 #[test]

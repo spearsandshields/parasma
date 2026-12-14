@@ -1397,7 +1397,7 @@ fn shift_page_body(page: &mut PageLayout, dy: f64) {
 /// The height that the keepNext paragraph `first` must find room for on its
 /// page (§17.3.1.15): its own lines, each following keepNext paragraph whole,
 /// then the first line, or first table row, of the block that ends the chain,
-/// with the gaps between them. `after` are the blocks that follow it. A
+/// with the gaps and the borders between them. `after` are the blocks that follow it. A
 /// paragraph that starts on a new page (pageBreakBefore) ends the chain
 /// without joining it: Word cannot keep with it, and does not try.
 ///
@@ -1412,6 +1412,7 @@ fn keep_next_chain_height(first: &ParagraphCache, after: &[BlockCache]) -> LineH
         match next {
             BlockCache::Paragraph(nc) if nc.layout.page_break_before => break,
             BlockCache::Paragraph(nc) => {
+                let gap = gap + nc.layout.border_reserve_top();
                 if !nc.layout.keep_next {
                     return chain.then(gap, nc.height(0..1));
                 }
