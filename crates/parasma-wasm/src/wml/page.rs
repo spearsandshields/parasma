@@ -11,7 +11,7 @@
 use crate::engine::transform::{Transform, Xywh};
 use crate::wml::border::BorderEdge;
 use crate::wml::linebreak::{Item, LineSegment};
-use crate::wml::paragraph::ParagraphCache;
+use crate::wml::paragraph::{gap_beyond_after, ParagraphCache, ParagraphLayout};
 use crate::wml::table::{CellBorderEdge, TableCache};
 
 // Table layout caches (§17.4) relocated to wml::table (TableCache /
@@ -53,6 +53,7 @@ pub(crate) fn balanced_column_height(blocks: &[BlockCache], cols: usize) -> f64 
     #[derive(Default)]
     struct Unit { before: f64, border_top: f64, height: f64, closing: f64, after: f64 }
     let mut units: Vec<Unit> = Vec::new();
+    let mut prev: Option<&ParagraphLayout> = None;
     for block in blocks {
         match block {
             BlockCache::Paragraph(c) => {
@@ -62,12 +63,13 @@ pub(crate) fn balanced_column_height(blocks: &[BlockCache], cols: usize) -> f64 
                     ..Default::default()
                 }));
                 if let Some(u) = units.get_mut(first) {
-                    u.before = c.layout.space_before.px();
+                    u.before = gap_beyond_after(prev, &c.layout);
                     u.border_top = c.layout.border_reserve_top();
                 }
                 if let Some(u) = units[first..].last_mut() {
                     u.after = c.layout.border_reserve_bottom() + c.layout.space_after.px();
                 }
+                prev = Some(&c.layout);
             }
             BlockCache::Table(t) => {
                 units.extend(t.rows.iter().enumerate().map(|(r, row)| Unit {
@@ -78,6 +80,7 @@ pub(crate) fn balanced_column_height(blocks: &[BlockCache], cols: usize) -> f64 
                 if let Some(u) = units.last_mut().filter(|_| !t.rows.is_empty()) {
                     u.after = t.closing_border();
                 }
+                prev = None;
             }
         }
     }
@@ -542,7 +545,7 @@ impl PagedLine {
     /// themselves: table cells, headers and footers, notes, text boxes.
     pub(crate) fn decorated(
         mut self,
-        layout: &crate::wml::paragraph::ParagraphLayout,
+        layout: &ParagraphLayout,
         li: usize,
         n: usize,
         left: f64,

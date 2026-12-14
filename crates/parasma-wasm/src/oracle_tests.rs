@@ -19820,6 +19820,33 @@ fn automatic_spacing_without_a_number_has_the_specifications() {
     assert_px(tops[1] - tops[0], 16.0 + 15.0 * 4.0 / 3.0, "between the two");
 }
 
+/// The space between two paragraphs is the same in balanced columns as on a
+/// page of one column, in a document that adds the two up as well, and between
+/// paragraphs of one style that leave it out (§17.3.1.9).
+#[test]
+fn balanced_columns_space_their_paragraphs_as_a_page_does() {
+    let sect = r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="2" w:space="720"/></w:sectPr>"#;
+    let contextual = line_between("6", "10")
+        .replace("<w:pPr>", r#"<w:pPr><w:pStyle w:val="List"/>"#)
+        .replace("</w:pPr>", "<w:contextualSpacing/></w:pPr>");
+    for (what, compat, line, gap) in [
+        ("6 and 10 pt", "", line_between("6", "10"), 10.0),
+        ("automatic", "", line_between("auto", "auto"), 14.0),
+        ("added up", "<w:doNotUseHTMLParagraphAutoSpacing/>", line_between("6", "10"), 16.0),
+        ("contextual", "", contextual, 0.0),
+    ] {
+        let body = line.repeat(5) + &line.replace("</w:pPr>", &format!("{sect}</w:pPr>")) + &exact_lines(1);
+        let docx = unzip_replace(numbering_docx("", "", &body), "word/document.xml", "</w:p><w:sectPr>", r#"</w:p><w:sectPr><w:type w:val="continuous"/>"#);
+        let v = layout(in_compat(compat, docx));
+        let tops: Vec<(bool, f64)> = body_lines(&v).iter().map(|l| (l.segments[0].x_start > 400.0, l.top())).collect();
+        let step = 16.0 + gap * 4.0 / 3.0;
+        for right in [false, true] {
+            let column: Vec<f64> = tops[..6].iter().filter(|t| t.0 == right).map(|t| t.1).collect();
+            assert!(column.len() == 3 && column.windows(2).all(|w| (w[1] - w[0] - step).abs() < 0.01), "{what}: {column:?}, want {step} apart");
+        }
+    }
+}
+
 // ── Vertically merged cells (§17.4.84) ──────────────────────────────────────
 
 /// A fixed table of 156 pt columns whose cells have no margin above or below.

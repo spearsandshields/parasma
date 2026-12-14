@@ -154,8 +154,8 @@ use wml::page::{
 // `collect_paragraph_style_rprs`/`ResolvedTabStops`/`TabAlignment`/`TabLeader`.
 // lib.rs's own page-assembly/render code also uses several of these.
 pub(crate) use wml::paragraph::{
-    collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, paragraph_gap_parts, PageStart,
-    ParaPlace, ParagraphCache, ResolvedTabStops, TabAlignment, TabLeader,
+    collect_paragraph_style_rprs, gap_beyond_after, layout_paragraph, paragraph_gap, paragraph_gap_parts, PageStart,
+    ParaPlace, ParagraphCache, ParagraphLayout, ResolvedTabStops, TabAlignment, TabLeader,
 };
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{PageGeometry, SectionBreakType};
@@ -5528,6 +5528,7 @@ impl Viewer {
                         }
                     }
 
+                    let mut prev: Option<&ParagraphLayout> = None;
                     // Absolute block index into `block_caches`; range-loop kept
                     // (the body indexes and reasons about the absolute position).
                     #[allow(clippy::needless_range_loop)]
@@ -5536,7 +5537,7 @@ impl Viewer {
                         match block {
                             BlockCache::Paragraph(cache) => {
                                 if y_in_page > 0.0 {
-                                    y_in_page += cache.layout.space_before.px();
+                                    y_in_page += gap_beyond_after(prev, &cache.layout);
                                 }
                                 y_in_page += cache.layout.border_reserve_top();
                                 for (line_idx, line) in cache.lines.iter().enumerate() {
@@ -5585,6 +5586,7 @@ impl Viewer {
                                     y_in_page += line_height;
                                 }
                                 y_in_page += cache.layout.border_reserve_bottom() + cache.layout.space_after.px();
+                                prev = Some(&cache.layout);
                             }
                             BlockCache::Table(table) => {
                                 let (mut merges, mut placed) = (OpenMerges::default(), Vec::new());
@@ -5617,6 +5619,7 @@ impl Viewer {
                                     table.place_row(row_idx, cell_x_start, row_y_top, &mut merges, &mut placed, None);
                                 }
                                 y_in_page += table.closing_border();
+                                prev = None;
                                 placed.into_iter().for_each(|row| current.push(PageElement::TableRow(row)));
                             }
                         }

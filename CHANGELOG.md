@@ -168,7 +168,8 @@ are held stable regardless.
   row of exact height it counts, as in any other row. Documents with the
   setting "Don't use HTML paragraph auto spacing" take the numbers saved for
   automatic spacing, and add the space after a paragraph to the space before
-  the next.
+  the next. Balanced columns space their paragraphs as the rest of the page
+  does; they always added the two.
 - Documents: where two cells name different thin borders for the edge between
   them, the wider one shows. Borders under 0.75 pt all counted as equal.
 - Documents: a page or column break inside a table cell does nothing, as in

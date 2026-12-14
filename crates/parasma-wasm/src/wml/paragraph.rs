@@ -957,6 +957,13 @@ pub(crate) fn paragraph_gap(prev: Option<(Option<&str>, bool, f64)>, cur: &Parag
     paragraph_gap_parts(prev, cur).total
 }
 
+/// What [`paragraph_gap`] adds to the space after `prev`, for a walk that is
+/// already past that when it comes to `cur`.
+pub(crate) fn gap_beyond_after(prev: Option<&ParagraphLayout>, cur: &ParagraphLayout) -> f64 {
+    let after = prev.map_or(0.0, |p| p.space_after.px());
+    paragraph_gap(Some(gap_prev(prev, after)), cur) - after
+}
+
 /// The `prev` of [`paragraph_gap`] for a walk that tracks the previous
 /// paragraph (none after a table) and the after-spacing still pending.
 pub(crate) fn gap_prev(prev: Option<&ParagraphLayout>, pending_after: f64) -> (Option<&str>, bool, f64) {
