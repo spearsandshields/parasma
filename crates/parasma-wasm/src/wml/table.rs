@@ -31,7 +31,7 @@ use crate::wml::float::{
     build_active_float, clear_below_floats, pack_lines_around_floats, ActiveFloat, WRAP_EPS,
 };
 use crate::wml::float_resolve::{resolve_anchor_position, FrameCtx};
-use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedStory, StoryFloats, PARA_SENTINEL};
+use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{gap_prev, paragraph_gap, paragraph_gap_parts, style_chain, ParaPlace, ParagraphLayout};
 use crate::wml::render::layout_text_box;
@@ -184,7 +184,7 @@ fn cell_diagonals(theme: &ThemeFonts, cell: &ooxml_wml::types::TableCell) -> Opt
 /// (`content_height`) and the emit pass agree from a single pack.
 pub(crate) struct CellFloatLayout {
     /// The floats to draw, cell-local top-left.
-    pub(crate) draws: Vec<CellFloatDraw>,
+    pub(crate) draws: Vec<PlacedDrawing>,
     /// The cell's text re-packed around the floats that WRAP.
     ///
     /// `None` when no anchor in the cell wraps — a `wrapNone` logo or stamp
@@ -207,51 +207,6 @@ pub(crate) struct WrappedCellText {
     pub(crate) nested: Vec<PagedTableRow>,
     /// Float-aware cell content height (PRE v-margin; `content_height` adds it).
     pub(crate) content_height: f64,
-}
-
-// One per floating object: the text box's size is moot here, as in
-// `FrozenDraw` (lib.rs), which says what boxing it cost.
-#[allow(clippy::large_enum_variant)]
-pub(crate) enum CellFloatDraw {
-    /// The picture placed at its cell-local top-left, anchored in the
-    /// paragraph that hosts it (`anchor_para`, for anchored-image copy).
-    Image(crate::wml::page::AnchoredImageLayout),
-    /// The box placed at its cell-local top-left.
-    TextBox(crate::wml::page::PositionedTextBox),
-}
-
-impl CellFloatDraw {
-    /// The float's cell-local top-left.
-    pub(crate) fn origin(&self) -> (f64, f64) {
-        match self {
-            CellFloatDraw::Image(ai) => (ai.x, ai.y),
-            CellFloatDraw::TextBox(tb) => (tb.x, tb.y),
-        }
-    }
-
-    /// Queue the float in its host with its top-left moved to `(x, y)` in
-    /// the host's space: the page, a header or footer band (both in page
-    /// space), or a text box (box-local). The one place a cell float leaves
-    /// its cell: the body's whole-row and split-row emits (`lib.rs`) and
-    /// [`TableCache::place_row`], which places the rows of a band's or a text
-    /// box's table, all come here, so a split cell's logo is placed the same
-    /// way an unsplit one's is.
-    pub(crate) fn emit_at(
-        &self,
-        x: f64,
-        y: f64,
-        images: &mut Vec<crate::wml::page::AnchoredImageLayout>,
-        text_boxes: &mut Vec<crate::wml::page::PositionedTextBox>,
-    ) {
-        match self {
-            CellFloatDraw::Image(ai) => {
-                images.push(crate::wml::page::AnchoredImageLayout { x, y, ..ai.clone() });
-            }
-            CellFloatDraw::TextBox(tb) => {
-                text_boxes.push(crate::wml::page::PositionedTextBox { x, y, ..tb.clone() });
-            }
-        }
-    }
 }
 
 impl TableCache {
@@ -977,7 +932,7 @@ pub(crate) struct MergedBox<'t> {
     pub(crate) nested: Vec<PagedTableRow>,
     pub(crate) height_px: f64,
     /// The floats it draws, each with where the cell's own origin is.
-    pub(crate) floats: Vec<(f64, f64, &'t CellFloatDraw)>,
+    pub(crate) floats: Vec<(f64, f64, &'t PlacedDrawing)>,
 }
 
 impl MergedBox<'_> {
@@ -1370,7 +1325,7 @@ fn build_cell_float_layout(
 
     let mut box_stories = box_stories.into_iter();
     let mut floats: Vec<ActiveFloat> = Vec::new();
-    let mut draws: Vec<CellFloatDraw> = Vec::new();
+    let mut draws: Vec<PlacedDrawing> = Vec::new();
     let mut lines: Vec<PagedLine> = Vec::new();
     let mut nested_rows: Vec<PagedTableRow> = Vec::new();
     let mut cursor = 0.0_f64; // cell-local y, origin at cell content top
@@ -1433,7 +1388,7 @@ fn build_cell_float_layout(
                 }
                 float_bottom = float_bottom.max(by + bh);
             }
-            draws.push(CellFloatDraw::Image(ai.placed(fx, fy, pc.para_id)));
+            draws.push(PlacedDrawing::Image(ai.placed(fx, fy, pc.para_id)));
         }
         for (tb, story) in pc.anchored_text_boxes.iter().zip(box_stories.by_ref()) {
             let wraps = !matches!(tb.wrap.mode, WrapMode::None);
@@ -1449,7 +1404,7 @@ fn build_cell_float_layout(
                 }
                 float_bottom = float_bottom.max(by + bh);
             }
-            draws.push(CellFloatDraw::TextBox(tb.placed(story, tx, ty)));
+            draws.push(PlacedDrawing::TextBox(tb.placed(story, tx, ty)));
         }
 
         // (2) Re-pack this paragraph's items around ALL floats resolved so far,

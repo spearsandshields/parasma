@@ -146,7 +146,7 @@ use wml::numbering::{resolve_numbering_marker, NumberingLevelDef};
 pub(crate) use wml::page::{CellBlock, PagedLine, PARA_SENTINEL};
 use wml::page::{
     AnchoredImageLayout, BlockCache, PageElement, PageLayout, PagedTableCell, PagedTableRow,
-    PositionedTextBox, StoryFloats,
+    PlacedDrawing, PositionedTextBox, StoryFloats,
 };
 // Re-export paragraph-cluster symbols at the crate root so the unedited
 // `crate::X` imports in sibling modules keep resolving (canaries):
@@ -878,22 +878,13 @@ enum AnchorKind { Image, TextBox }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 struct FloatId { section_idx: usize, block_idx: usize, kind: AnchorKind, within_idx: usize }
 
-/// A cursor-independent float's FROZEN draw payload — cloned
-/// once at first resolution and re-emitted verbatim on every re-lay of the page
-/// (the frozen-rect rule). `Image`/`TextBox` mirror the two `current` draw
-/// arrays. All three carriers (AnchoredImageLayout, PositionedTextBox,
-/// ActiveFloat) already derive Clone, so no field-by-field enum is needed.
-// One per floating object, so the text box's size is moot; boxing it grew
-// the shipped wasm by about 600 gzip bytes (measured).
-#[allow(clippy::large_enum_variant)]
-#[derive(Clone)]
-enum FrozenDraw { Image(AnchoredImageLayout), TextBox(PositionedTextBox) }
-
-/// One frozen cursor-independent float: its identity, exclusion band, and draw.
+/// One frozen cursor-independent float: its identity, exclusion band, and
+/// draw, kept from its first resolution and re-emitted verbatim on every
+/// re-lay of the page (the frozen-rect rule).
 /// Carried in `page_preset` (pre-registered floats for the page under fixpoint)
 /// and `demoted_floats` (force-registered on the anchor's page).
 #[derive(Clone)]
-struct FrozenFloat { id: FloatId, af: ActiveFloat, draw: FrozenDraw }
+struct FrozenFloat { id: FloatId, af: ActiveFloat, draw: PlacedDrawing }
 
 /// Fixpoint seal verdict: the batched set of cursor-independent floats
 /// to PRE-REGISTER on a page re-lay (their band overlaps content emitted above
@@ -3584,7 +3575,7 @@ impl Viewer {
             //   demoted_floats:     id → frozen carrier, force-registered at the
             //                       anchor when the block loop reaches it.
             let mut page_preset: Vec<FrozenFloat> = Vec::new();
-            let mut resolved_this_page: HashMap<FloatId, (ActiveFloat, FrozenDraw)> = HashMap::new();
+            let mut resolved_this_page: HashMap<FloatId, (ActiveFloat, PlacedDrawing)> = HashMap::new();
             let mut demoted_floats: HashMap<FloatId, FrozenFloat> = HashMap::new();
             let mut relay_iters: u32 = 0;
             let mut preset_injected: bool = false;
@@ -4486,8 +4477,8 @@ impl Viewer {
                         scope.page_floats.push(fr.af.clone());
                         scope.page_ids.push(fr.id);
                         match &fr.draw {
-                            FrozenDraw::Image(im) => current.anchored_images.push(im.clone()),
-                            FrozenDraw::TextBox(tb) => current.positioned_text_boxes.push(tb.clone()),
+                            PlacedDrawing::Image(im) => current.anchored_images.push(im.clone()),
+                            PlacedDrawing::TextBox(tb) => current.positioned_text_boxes.push(tb.clone()),
                         }
                     }
                 }
@@ -4722,7 +4713,7 @@ impl Viewer {
                                     if let Some(fr) = demoted_floats.get(&id) {
                                         scope.page_floats.push(fr.af.clone());
                                         scope.page_ids.push(id);
-                                        if let FrozenDraw::Image(im) = &fr.draw {
+                                        if let PlacedDrawing::Image(im) = &fr.draw {
                                             current.anchored_images.push(im.clone());
                                         }
                                         resolved_this_page.insert(id, (fr.af.clone(), fr.draw.clone()));
@@ -4783,7 +4774,7 @@ impl Viewer {
                                             // (a positionH=column/positionV=page float's
                                             // fx could otherwise shift on re-lay).
                                             resolved_this_page.entry(id)
-                                                .or_insert_with(|| (af.clone(), FrozenDraw::Image(layout.clone())));
+                                                .or_insert_with(|| (af.clone(), PlacedDrawing::Image(layout.clone())));
                                             scope.page_floats.push(af);
                                             scope.page_ids.push(id);
                                         } else {
@@ -4811,7 +4802,7 @@ impl Viewer {
                                     if let Some(fr) = demoted_floats.get(&id) {
                                         scope.page_floats.push(fr.af.clone());
                                         scope.page_ids.push(id);
-                                        if let FrozenDraw::TextBox(tbx) = &fr.draw {
+                                        if let PlacedDrawing::TextBox(tbx) = &fr.draw {
                                             current.positioned_text_boxes.push(tbx.clone());
                                         }
                                         resolved_this_page.insert(id, (fr.af.clone(), fr.draw.clone()));
@@ -4852,7 +4843,7 @@ impl Viewer {
                                         // STRICT FREEZE: first resolution wins (see the
                                         // image first-discovery site) — frozen-rect is immutable.
                                         resolved_this_page.entry(id)
-                                            .or_insert_with(|| (af.clone(), FrozenDraw::TextBox(ptb.clone())));
+                                            .or_insert_with(|| (af.clone(), PlacedDrawing::TextBox(ptb.clone())));
                                         scope.page_floats.push(af);
                                         scope.page_ids.push(id);
                                     } else {

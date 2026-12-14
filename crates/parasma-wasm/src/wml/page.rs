@@ -209,6 +209,47 @@ pub(crate) struct AnchoredImageLayout {
     pub(crate) style: Option<Box<crate::engine::images::PictureStyle>>,
 }
 
+/// A picture or a text box placed in its host, in the host's space: a float
+/// of a table cell, or one a page keeps while it is laid out again.
+// One per drawing, so the text box's size is moot; boxing it grew the
+// shipped wasm by about 600 gzip bytes (measured).
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone)]
+pub(crate) enum PlacedDrawing {
+    Image(AnchoredImageLayout),
+    TextBox(PositionedTextBox),
+}
+
+impl PlacedDrawing {
+    /// Its frame's top-left.
+    pub(crate) fn origin(&self) -> (f64, f64) {
+        match self {
+            PlacedDrawing::Image(ai) => (ai.x, ai.y),
+            PlacedDrawing::TextBox(tb) => (tb.x, tb.y),
+        }
+    }
+
+    /// Queue a float of a table cell in its cell's host with its top-left
+    /// moved to `(x, y)` in the host's space: the page, a header or footer
+    /// band (both in page space), or a text box (box-local). The one place a
+    /// cell float leaves its cell: the body's whole-row and split-row emits
+    /// (`lib.rs`) and `TableCache::place_row`, which places the rows of a
+    /// band's or a text box's table, all come here, so a split cell's logo is
+    /// placed the same way an unsplit one's is.
+    pub(crate) fn emit_at(
+        &self,
+        x: f64,
+        y: f64,
+        images: &mut Vec<AnchoredImageLayout>,
+        text_boxes: &mut Vec<PositionedTextBox>,
+    ) {
+        match self {
+            PlacedDrawing::Image(ai) => images.push(AnchoredImageLayout { x, y, ..ai.clone() }),
+            PlacedDrawing::TextBox(tb) => text_boxes.push(PositionedTextBox { x, y, ..tb.clone() }),
+        }
+    }
+}
+
 impl AnchoredImageLayout {
     /// The picture's frame on the page, before it turns.
     pub(crate) fn frame(&self) -> crate::engine::transform::Xywh {
