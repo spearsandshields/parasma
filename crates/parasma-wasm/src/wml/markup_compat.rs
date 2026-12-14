@@ -40,7 +40,7 @@ use quick_xml::Reader;
 /// these is selected over its `Fallback`.
 const UNDERSTOOD: &[&str] = &[
     // Word 2010 shapes and text boxes (`wps:wsp`), read by
-    // `wml::drawing::extract_drawing_text_box`.
+    // `wml::drawing::extract_drawing_shape`.
     "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
 ];
 

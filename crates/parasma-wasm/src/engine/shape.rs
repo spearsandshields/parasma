@@ -11,12 +11,15 @@
 use wasm_bindgen::JsValue;
 
 use ooxml_dml::types::{
-    CTShapeProperties, EGColorChoice, EGLineFillProperties, STSchemeColorVal, ShapeStyle,
+    BlipFillProperties, CTShapeProperties, EGColorChoice, EGLineFillProperties, STSchemeColorVal,
+    ShapeStyle,
 };
 
 use crate::engine::effect::{self, OuterShadow};
-use crate::engine::geom::{preset_path, trace_path, PathCmd, PictureShape, ShadedFace};
-use crate::engine::images::{ImageCrop, PictureStyle};
+use crate::engine::geom::{
+    is_line_preset, open_path_ends, preset_path, trace_path, PathCmd, PictureShape, ShadedFace,
+};
+use crate::engine::images::{blip_alpha, draw_cropped, ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::emu_to_px;
@@ -38,10 +41,10 @@ pub(crate) const DEFAULT_OUTLINE_PX: f64 = 1.0;
 /// makes, but shape-scoped: the painter spans the gradient across the SHAPE
 /// box, not the page. Sources, in precedence order (§20.1.8 / §20.1.4.2.19):
 /// explicit `spPr` fill (`solidFill` → `Solid`, `gradFill` → `Gradient`,
-/// `pattFill` → fg/bg 50/50-blend `Solid` — documented v1) → the style-matrix
-/// `fillRef` (idx ≥ 1 → solid of the ref's phClr-substitute colour — v1, no
-/// fmtScheme fill-style lookup). An explicit `noFill` yields no fill and does
-/// NOT fall back to the style.
+/// `pattFill` → `Pattern` or its fg/bg 50/50-blend `Solid`, `blipFill` →
+/// `Picture`) → the style-matrix `fillRef` (idx ≥ 1 → solid of the ref's
+/// phClr-substitute colour — v1, no fmtScheme fill-style lookup). An explicit
+/// `noFill` yields no fill and does NOT fall back to the style.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ShapeFill {
     /// `#rrggbb`.
@@ -65,6 +68,34 @@ pub(crate) enum ShapeFill {
         fg: String,
         bg: String,
     },
+    /// A picture (`a:blipFill`, §20.1.8.14), drawn inside the shape's
+    /// silhouette.
+    Picture(PictureFill),
+}
+
+/// A picture a shape is filled with (`a:blipFill`, §20.1.8.14).
+///
+/// Deviation, declared: a tiled fill (`a:tile`, §20.1.8.58) is drawn
+/// stretched over the shape's box, as a tiled picture is.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PictureFill {
+    /// The relationship id of its picture (`a:blip@r:embed`, §20.1.8.13),
+    /// which a host's bitmaps must be keyed by for it to draw.
+    pub key: String,
+    /// The part of the picture drawn, and where in the shape's box
+    /// ([`blip_fill_crop`]); `None` for the whole picture over the whole box.
+    pub crop: Option<ImageCrop>,
+    /// The opacity it draws at ([`blip_alpha`]).
+    pub alpha: f64,
+}
+
+/// The decorations at a line's two ends, each a filled path in SHAPE-LOCAL
+/// px drawn in the line's colour ([`arrowhead_for`]): at its start
+/// (`a:headEnd`, §20.1.8.38) and at its end (`a:tailEnd`, §20.1.8.57).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct LineEnds {
+    pub head: Option<Vec<PathCmd>>,
+    pub tail: Option<Vec<PathCmd>>,
 }
 
 /// A shape outline: a colour + a stroke width in CSS px (§20.1.2.2.24) + an
@@ -76,7 +107,8 @@ pub(crate) enum ShapeFill {
 pub(crate) use crate::engine::border::Edge as ShapeOutline;
 
 /// How a shape is drawn in its frame: its silhouette, its fill, its outline
-/// and the shadow it casts, everything but its text and its turn.
+/// with its line ends and the shadow it casts, everything but its text and
+/// its turn.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ShapePaint {
     /// The shape's preset-geometry path (§20.1.9.18 `a:prstGeom` → tier-1
@@ -97,13 +129,16 @@ pub(crate) struct ShapePaint {
     /// freeform: the measurable field-gap signal the painter logs under
     /// debug-probe.
     pub unknown_preset: Option<String>,
-    /// Shape fill (solid, linear gradient or pattern), resolved from the
-    /// explicit `spPr` fill or the style's `fillRef`.
+    /// Shape fill (solid, linear gradient, pattern or picture), resolved from
+    /// the explicit `spPr` fill or the style's `fillRef`.
     pub fill: Option<ShapeFill>,
     /// Outline (colour, width-px, dash) stroked around the silhouette when
     /// the shape carries an `a:ln` with a solid or gradient line fill, or a
     /// style `lnRef` (§20.1.2.2.24). `None` = no outline / a `noFill` line.
     pub outline: Option<ShapeOutline>,
+    /// The decorations at the ends of an open silhouette, drawn with the
+    /// outline; none for a closed one or a shape with no outline.
+    pub ends: LineEnds,
     /// The shadow the shape casts (`a:effectLst/a:outerShdw`, §20.1.8.45),
     /// `None` for a shape that casts none.
     pub shadow: Option<OuterShadow>,
@@ -115,6 +150,17 @@ impl ShapePaint {
     /// `a:custGeom` as markup when it has one: it wins over the parsed
     /// geometry, which cannot hold it (see [`shape_geometry`]). `turn` is how
     /// the shape turns on its frame, which turns its shadow with it.
+    ///
+    /// A line or connector preset (§20.1.9.18) is its open path and takes no
+    /// fill, as its preset definition draws it with `fill="none"`. A
+    /// silhouette that does not close, a line's or a freeform's, draws the
+    /// line's end decorations (`a:headEnd`, `a:tailEnd`) at its ends
+    /// ([`open_path_ends`]), sized by its outline's width.
+    ///
+    /// Deviations, declared: a closed silhouette draws no end decorations
+    /// whatever its line says, nor does one that starts or ends in an arc
+    /// (the `arc` preset, a freeform's `a:arcTo`). The line is not shortened
+    /// under its decorations.
     pub(crate) fn of(
         sp_pr: &CTShapeProperties,
         style: Option<&ShapeStyle>,
@@ -124,14 +170,44 @@ impl ShapePaint {
         scheme: SchemeColor,
     ) -> Self {
         let (geometry, unknown_preset) = shape_geometry(sp_pr, w, h, custgeom);
+        let line = custgeom.is_none() && preset_geometry(sp_pr).is_some_and(|(preset, _)| is_line_preset(&preset));
+        let outline = shape_outline(sp_pr, style, scheme);
+        let ends = match (&outline, geometry.as_deref().and_then(open_path_ends)) {
+            (Some(out), Some((head, tail))) => {
+                let ln = sp_pr.line.as_deref();
+                let end = |e: Option<&ooxml_dml::types::CTLineEndProperties>, at| e.and_then(|e| arrowhead_for(e, at, out.width_px));
+                LineEnds {
+                    head: end(ln.and_then(|l| l.head_end.as_deref()), head),
+                    tail: end(ln.and_then(|l| l.tail_end.as_deref()), tail),
+                }
+            }
+            _ => LineEnds::default(),
+        };
         ShapePaint {
             geometry,
             faces: shape_faces(sp_pr, w, h, custgeom),
             unknown_preset,
-            fill: shape_fill(sp_pr, style, scheme),
-            outline: shape_outline(sp_pr, style, scheme),
+            fill: if line { None } else { shape_fill(sp_pr, style, scheme) },
+            outline,
+            ends,
             shadow: outer_shadow(sp_pr, scheme, turn),
         }
+    }
+
+    /// How far past its `w` by `h` px frame the shape's ink can reach, px:
+    /// half its outline's pen, how far its end decorations stand out of the
+    /// frame, and its shadow's offset and blur. A window that culls the shape
+    /// by its frame grows the frame by this, so a line whose frame has no
+    /// height is drawn in every window its stroke reaches.
+    pub(crate) fn ink_margin(&self, (w, h): (f64, f64)) -> f64 {
+        let pen = self.outline.as_ref().map_or(0.0, |o| o.width_px / 2.0);
+        let outside = |c: &PathCmd| match *c {
+            PathCmd::MoveTo { x, y } | PathCmd::LineTo { x, y } => (-x).max(x - w).max(-y).max(y - h).max(0.0),
+            _ => 0.0,
+        };
+        let ends = [&self.ends.head, &self.ends.tail].into_iter().flatten().flatten().map(outside).fold(0.0, f64::max);
+        let shadow = self.shadow.as_ref().map_or(0.0, |s| s.dx.abs().max(s.dy.abs()) + s.blur);
+        pen.max(ends) + shadow
     }
 
     /// The solid fill hex when the fill is [`ShapeFill::Solid`] (`None` for a
@@ -168,6 +244,9 @@ impl ShapePaint {
         }
         if self.fill.is_none() {
             return false;
+        }
+        if let Some(ShapeFill::Picture(pic)) = &self.fill {
+            return self.paint_picture(p, pic, (x, y, w, h));
         }
         let shadow = self.shadow.as_ref();
         let Some(cmds) = &self.geometry else {
@@ -238,11 +317,49 @@ impl ShapePaint {
         painted_faces || filled
     }
 
+    /// Fill the shape with the picture `pic` in `frame`: its bitmap drawn as
+    /// its crop places it in the frame, at its opacity, clipped to the
+    /// silhouette or the frame's rectangle. A clip cuts away the shadow of
+    /// what it clips, so the silhouette casts the shadow, filled under the
+    /// picture, as for a picture cropped to a shape
+    /// ([`draw_picture`](crate::engine::images::draw_picture)).
+    ///
+    /// Deviation, declared: that shadow pass is opaque black under the
+    /// bitmap, so a translucent picture fill shows it through.
+    fn paint_picture(&self, p: &dyn Painter, pic: &PictureFill, frame: Xywh) -> bool {
+        let (x, y, w, h) = frame;
+        let silhouette = || {
+            p.begin_path();
+            match &self.geometry {
+                Some(cmds) => trace_path(p, cmds, (x, y)),
+                None => p.rect(x, y, w, h),
+            }
+        };
+        if let Some(shadow) = &self.shadow {
+            let _ = effect::cast(p, Some(shadow), || {
+                p.set_fill_style_str("#000000");
+                silhouette();
+                p.fill();
+                Ok(())
+            });
+        }
+        p.save();
+        silhouette();
+        p.clip();
+        if pic.alpha < 1.0 {
+            p.set_global_alpha(pic.alpha);
+        }
+        let _ = draw_cropped(p, &pic.key, frame, pic.crop.as_ref());
+        p.restore();
+        true
+    }
+
     /// Stroke the shape's outline upright in `frame`, round its silhouette,
     /// or on the frame's rectangle when it has none: centred on the edge,
-    /// as `a:ln@algn` defaults to (`ctr`, §20.1.2.2.24). It casts the
-    /// shadow only when [`paint_fill`](Self::paint_fill) painted no body
-    /// (`filled` false). The caller turns the frame.
+    /// as `a:ln@algn` defaults to (`ctr`, §20.1.2.2.24); then fill its end
+    /// decorations ([`LineEnds`]) in its colour. It casts the shadow only
+    /// when [`paint_fill`](Self::paint_fill) painted no body (`filled`
+    /// false). The caller turns the frame.
     pub(crate) fn paint_outline(&self, p: &dyn Painter, (x, y, w, h): Xywh, filled: bool) {
         let Some(out) = &self.outline else {
             return;
@@ -268,6 +385,18 @@ impl ShapePaint {
                 p.begin_path();
                 trace_path(p, cmds, AT_SHAPE);
                 stroke();
+                let ends = [&self.ends.head, &self.ends.tail];
+                if ends.iter().any(|e| e.is_some()) {
+                    p.set_fill_style_str(&out.color);
+                    for end in ends.into_iter().flatten() {
+                        p.begin_path();
+                        trace_path(p, end, AT_SHAPE);
+                        let _ = effect::cast(p, shadow, || {
+                            p.fill();
+                            Ok(())
+                        });
+                    }
+                }
                 p.restore();
             }
             None => stroke(),
@@ -352,9 +481,55 @@ fn shape_fill(
         }
         Some(F::GradFill(gf)) => gradient_shape_fill(gf, scheme),
         Some(F::PattFill(pf)) => pattern_shape_fill(pf, scheme),
-        Some(F::BlipFill(_)) | Some(F::GrpFill(_)) => None,
+        Some(F::BlipFill(bf)) => picture_fill(bf).map(ShapeFill::Picture),
+        Some(F::GrpFill(_)) => None,
         None => style_fill_ref(style, scheme),
     }
+}
+
+/// An explicit `spPr/blipFill` (§20.1.8.14) on a SHAPE: its blip's picture,
+/// crop and opacity. `None` for a fill with no embedded picture (a linked
+/// one, `r:link`, is not read).
+fn picture_fill(bf: &BlipFillProperties) -> Option<PictureFill> {
+    let blip = bf.blip.as_deref()?;
+    let crop = blip_fill_crop(bf);
+    Some(PictureFill {
+        key: blip.embed.clone()?,
+        crop: (crop != ImageCrop::default()).then_some(crop),
+        alpha: blip_alpha(blip_alpha_mod_fix(bf)),
+    })
+}
+
+/// What part of a picture fill's bitmap is drawn (`a:srcRect`, §20.1.8.55)
+/// and where in its box (`a:stretch/a:fillRect`, §20.1.8.56, §20.1.8.30), an
+/// absent rectangle being zero: for a slide's picture and a shape's picture
+/// fill alike.
+pub(crate) fn blip_fill_crop(bf: &BlipFillProperties) -> ImageCrop {
+    use ooxml_dml::types::{CTRelativeRect, EGFillModeProperties};
+    let rect = |r: Option<&CTRelativeRect>| {
+        RelativeRect::from_attrs(|edge| {
+            let r = r?;
+            // The fork names the `r` attribute `relationship_id`.
+            match edge {
+                "l" => r.l.as_deref(),
+                "t" => r.t.as_deref(),
+                "r" => r.relationship_id.as_deref(),
+                "b" => r.b.as_deref(),
+                _ => None,
+            }
+        })
+    };
+    let fill = match bf.fill_mode_properties.as_deref() {
+        Some(EGFillModeProperties::Stretch(s)) => s.fill_rect.as_deref(),
+        _ => None,
+    };
+    ImageCrop { src: rect(bf.src_rect.as_deref()), fill: rect(fill) }
+}
+
+/// The `amt` of each `a:alphaModFix` effect (§20.1.8.6) of a picture fill's
+/// blip, for [`blip_alpha`].
+pub(crate) fn blip_alpha_mod_fix(bf: &BlipFillProperties) -> impl Iterator<Item = Option<&str>> {
+    bf.blip.iter().flat_map(|b| &b.alpha_mod_fix).map(|e| e.amt.as_deref())
 }
 
 /// The style-matrix fill: `style/a:fillRef`. `idx="0"` means "no
@@ -662,16 +837,16 @@ pub(crate) fn outer_shadow(
 }
 
 /// Build the filled arrowhead triangle for one line end (`a:headEnd`/`a:tailEnd`)
-/// at `(tip, dir)` (the connector endpoint + its outward unit direction).
+/// at `(tip, dir)` (the line's end + its outward unit direction, a
+/// [`PathEnd`](crate::engine::geom::PathEnd)).
 /// `type="none"` (or absent type) → `None`. All other types
 /// (triangle/arrow/stealth/diamond/oval) render as a filled triangle (v1, see
 /// [`crate::engine::geom::arrowhead_path`]). The triangle is sized from the pen
 /// width × the sm/med/lg `@w`/`@len` multipliers (PowerPoint's defaults are ~3–5
 /// pen widths for a med head).
-#[cfg_attr(not(feature = "pml"), allow(dead_code))]
 pub(crate) fn arrowhead_for(
     e: &ooxml_dml::types::CTLineEndProperties,
-    endpoint: ((f64, f64), (f64, f64)),
+    endpoint: crate::engine::geom::PathEnd,
     width_px: f64,
 ) -> Option<Vec<PathCmd>> {
     use ooxml_dml::types::{STLineEndLength as L, STLineEndType as T, STLineEndWidth as W};
@@ -705,7 +880,7 @@ pub(crate) fn arrowhead_for(
 /// gradient builds a linear gradient spanning the `(x, y, w, h)` box (falling
 /// back to the first stop as a solid on a surface miss); a pattern rasterises a
 /// tile (falling back to the 50/50 fg/bg blend). Returns `false` when there is
-/// no fill to paint.
+/// no fill to paint this way: none, or a picture.
 fn set_shape_fill_style(
     p: &dyn Painter,
     fill: &Option<ShapeFill>,
@@ -745,7 +920,8 @@ fn set_shape_fill_style(
             }
             true
         }
-        None => false,
+        // A picture draws by its own paint (`ShapePaint::paint_picture`).
+        Some(ShapeFill::Picture(_)) | None => false,
     }
 }
 
@@ -869,5 +1045,66 @@ mod line_tests {
         let p = sp_pr(r#"<a:ln w="12700"><a:gradFill><a:gsLst><a:gs pos="100000"><a:srgbClr val="00FF00"/></a:gs><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs></a:gsLst></a:gradFill></a:ln>"#);
         let out = ShapePaint::of(&p, None, (10.0, 10.0), None, Transform::default(), &|_| None).outline.expect("an outline");
         assert_eq!(out.color, "#00ff00");
+    }
+
+    /// The paint of a 200 by 100 px shape with properties `inner`.
+    fn paint(inner: &str, custgeom: Option<&str>) -> ShapePaint {
+        ShapePaint::of(&sp_pr(inner), None, (200.0, 100.0), custgeom, Transform::default(), &|_| None)
+    }
+
+    /// A connector is its open line, unfilled whatever its fill says, and
+    /// draws its head at its start and its tail at its end, each pointing
+    /// out of the line.
+    #[test]
+    fn a_connector_is_its_line_and_draws_its_ends() {
+        let ends = r#"<a:headEnd type="oval"/><a:tailEnd type="triangle" w="lg" len="lg"/>"#;
+        let p = paint(&format!(r#"<a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>{ends}</a:ln>"#), None);
+        assert_eq!(p.fill, None, "a line takes no fill");
+        assert_eq!(p.geometry, Some(vec![PathCmd::MoveTo { x: 0.0, y: 0.0 }, PathCmd::LineTo { x: 200.0, y: 100.0 }]));
+        let tip = |end: &Option<Vec<PathCmd>>| match end.as_deref() {
+            Some([PathCmd::MoveTo { x, y }, ..]) => (*x, *y),
+            other => panic!("an arrowhead: {other:?}"),
+        };
+        assert_eq!(tip(&p.ends.head), (0.0, 0.0), "the head at the start");
+        assert_eq!(tip(&p.ends.tail), (200.0, 100.0), "the tail at the end");
+    }
+
+    /// A shape's ink reaches past its frame by half its pen, or by as far as
+    /// its line ends stand out of the frame: a level 3 px line's large head
+    /// is 6 pens wide, so 9 px above and below it.
+    #[test]
+    fn the_ink_reaches_past_the_frame_by_the_pen_or_the_line_ends() {
+        let ln = |end: &str| format!(r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="28575"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>{end}</a:ln>"#);
+        let level = |end: &str| ShapePaint::of(&sp_pr(&ln(end)), None, (200.0, 0.0), None, Transform::default(), &|_| None).ink_margin((200.0, 0.0));
+        assert!((level("") - 1.5).abs() < 1e-9, "half the pen: {}", level(""));
+        let wide = level(r#"<a:tailEnd type="triangle" w="lg" len="lg"/>"#);
+        assert!((wide - 9.0).abs() < 1e-9, "half the head's width: {wide}");
+    }
+
+    /// End decorations sit on an open silhouette only, and only when it has
+    /// an outline to size them.
+    #[test]
+    fn a_closed_or_unlined_shape_draws_no_ends() {
+        let tail = r#"<a:tailEnd type="triangle"/>"#;
+        let rect = paint(&format!(r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>{tail}</a:ln>"#), None);
+        assert_eq!(rect.ends, LineEnds::default(), "a closed rectangle");
+        let unlined = paint(&format!(r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="12700"><a:noFill/>{tail}</a:ln>"#), None);
+        assert_eq!(unlined.ends, LineEnds::default(), "a line with no line fill");
+        let open = r#"<a:custGeom><a:pathLst><a:path w="2" h="2"><a:moveTo><a:pt x="0" y="2"/></a:moveTo><a:lnTo><a:pt x="2" y="0"/></a:lnTo></a:path></a:pathLst></a:custGeom>"#;
+        let freeform = paint(&format!(r#"<a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>{tail}</a:ln>"#), Some(open));
+        assert!(freeform.ends.tail.is_some() && freeform.ends.head.is_none(), "an open freeform: {:?}", freeform.ends);
+    }
+
+    /// A picture fill keeps its blip, its crop and its opacity.
+    #[test]
+    fn a_picture_fill_keeps_its_picture_crop_and_opacity() {
+        let p = paint(r#"<a:blipFill><a:blip r:embed="rId7"><a:alphaModFix amt="70000"/></a:blip><a:srcRect l="10000"/><a:stretch><a:fillRect t="-20000"/></a:stretch></a:blipFill>"#, None);
+        let Some(ShapeFill::Picture(pic)) = p.fill else { panic!("a picture fill: {:?}", p.fill) };
+        assert_eq!(pic.key, "rId7");
+        let crop = pic.crop.expect("cropped");
+        assert_eq!((crop.src.l, crop.fill.t), (0.1, -0.2));
+        assert!((pic.alpha - 0.7).abs() < 1e-9);
+        let whole = paint(r#"<a:blipFill><a:blip r:embed="rId7"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#, None);
+        assert!(matches!(whole.fill, Some(ShapeFill::Picture(PictureFill { crop: None, alpha: 1.0, .. }))), "uncropped and opaque: {:?}", whole.fill);
     }
 }

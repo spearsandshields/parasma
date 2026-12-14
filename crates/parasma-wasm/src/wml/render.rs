@@ -277,7 +277,7 @@ pub(crate) fn layout_inline_text_boxes(
         let Some(tb) = item.text_box.as_mut() else { continue };
         if let Some(raw) = tb.raw.take() {
             let content = layout_text_box(
-                &raw, tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx,
+                Some(&raw), tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx,
                 default_ppr, default_tab_stop_px, theme_fonts, numbering_levels,
             )?;
             (tb.lines, tb.rows, tb.floats) = (content.lines, content.rows, content.floats);
@@ -294,7 +294,8 @@ pub(crate) fn layout_inline_text_boxes(
 /// when the frame anchors it to the centre or bottom (§20.4.2.22). Content
 /// taller than that space starts at the top margin when top-anchored and
 /// overflows evenly or upward otherwise, as anchoring specifies; the paint
-/// clips it to the box.
+/// clips it to the box. A shape with no story (`raw` `None`) lays out
+/// nothing.
 ///
 /// Declared:
 /// - Its lists are counted afresh in each box (`wml::story::layout_story`).
@@ -309,7 +310,7 @@ pub(crate) fn layout_inline_text_boxes(
 /// - Nested boxes, which the spec makes non-conformant, are drawn one level
 ///   deep; a box past [`TEXT_BOX_DEPTH_LIMIT`] is left empty.
 pub(crate) fn layout_text_box(
-    raw: &CTTxbxContent,
+    raw: Option<&CTTxbxContent>,
     width_px: f64,
     height_px: f64,
     frame: &TextBoxFrame,
@@ -321,9 +322,9 @@ pub(crate) fn layout_text_box(
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<PlacedStory, JsValue> {
     let depth = TEXT_BOX_DEPTH.with(|d| d.get());
-    if depth >= TEXT_BOX_DEPTH_LIMIT {
+    let Some(raw) = raw.filter(|_| depth < TEXT_BOX_DEPTH_LIMIT) else {
         return Ok(PlacedStory::default());
-    }
+    };
     let ins = frame.insets;
     let inner_width = (width_px - ins.left - ins.right).max(10.0);
     TEXT_BOX_DEPTH.with(|d| d.set(depth + 1));
@@ -366,13 +367,14 @@ pub(crate) fn layout_text_box(
     Ok(PlacedStory { lines, rows, floats })
 }
 
-/// Paint a text box: its fill, its content clipped to the box, then its
-/// outline, the fill and outline on the box's silhouette by the shared shape
-/// paint ([`ShapePaint`](crate::engine::shape::ShapePaint), which casts the
-/// box's shadow once). The content is its lines and table rows, with the
-/// floats its cells hold behind or in front of them by `behindDoc`
-/// (§20.4.2.3). The fill and outline turn with the box, the clipped content
-/// with its text
+/// Paint a text box, or a Word shape drawn as one: its fill, its content
+/// clipped to the box, then its outline and line ends, the fill and outline
+/// on the box's silhouette by the shared shape paint
+/// ([`ShapePaint`](crate::engine::shape::ShapePaint), which casts the box's
+/// shadow once). The content is its lines and table rows, with the floats
+/// its cells hold behind or in front of them by `behindDoc` (§20.4.2.3); a
+/// shape with no story has none, and nothing is clipped. The fill and
+/// outline turn with the box, the clipped content with its text
 /// ([`TextBoxFrame::text_transform`](crate::wml::drawing::TextBoxFrame)),
 /// each about the frame's centre.
 ///
@@ -391,26 +393,29 @@ pub(crate) fn render_text_box(
 
     let filled = tb.frame.transform.paint(p, frame, || Ok(tb.frame.paint.paint_fill(p, frame)))?;
 
-    tb.frame.text_transform.paint(p, frame, || {
-        // Clip content to box bounds
-        p.save();
-        p.begin_path();
-        p.rect(tb.x, tb.y, tb.width_px, tb.height_px);
-        p.clip();
+    let has_content = !(tb.lines.is_empty() && tb.rows.is_empty() && tb.floats.images.is_empty() && tb.floats.text_boxes.is_empty());
+    if has_content {
+        tb.frame.text_transform.paint(p, frame, || {
+            // Clip content to box bounds
+            p.save();
+            p.begin_path();
+            p.rect(tb.x, tb.y, tb.width_px, tb.height_px);
+            p.clip();
 
-        // Content, its lines then its tables, as a header paints its band,
-        // between the floats behind them and those in front.
-        paint_box_floats(p, tb, true, bitmaps, charts, ul_trail_space)?;
-        for line in &tb.lines {
-            render_line(p, &line.offset(tb.x, tb.y), bitmaps, charts, ul_trail_space)?;
-        }
-        for row in &tb.rows {
-            render_table_row(p, &row.offset(tb.x, tb.y), bitmaps, charts, ul_trail_space)?;
-        }
-        paint_box_floats(p, tb, false, bitmaps, charts, ul_trail_space)?;
-        p.restore(); // remove clip
-        Ok(())
-    })?;
+            // Content, its lines then its tables, as a header paints its band,
+            // between the floats behind them and those in front.
+            paint_box_floats(p, tb, true, bitmaps, charts, ul_trail_space)?;
+            for line in &tb.lines {
+                render_line(p, &line.offset(tb.x, tb.y), bitmaps, charts, ul_trail_space)?;
+            }
+            for row in &tb.rows {
+                render_table_row(p, &row.offset(tb.x, tb.y), bitmaps, charts, ul_trail_space)?;
+            }
+            paint_box_floats(p, tb, false, bitmaps, charts, ul_trail_space)?;
+            p.restore(); // remove clip
+            Ok(())
+        })?;
+    }
 
     // The outline, outside the clip so it's crisp on the edge.
     tb.frame.transform.paint(p, frame, || {

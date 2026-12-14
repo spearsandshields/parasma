@@ -171,14 +171,16 @@ pub(crate) fn is_diagram(drawing: &ooxml_wml::types::CTDrawing) -> bool {
 
 /// The pictures a drawing draws as itself, at its own extent: the `r:embed`
 /// of each `a:blip` (§20.1.8.13) in its `wp:anchor` (`anchored`) or its
-/// `wp:inline`. A text box's content (`w:txbxContent`, §20.4.2.38) is not
-/// looked into: the pictures there belong to the box's own story, which lays
-/// them out and draws them in its paragraphs. Taken here as well, a picture
-/// in a text box was drawn a second time, stretched over the whole box.
+/// `wp:inline`. A Word shape (`wps:wsp`, §20.4.2.42) is not looked into: a
+/// blip there is the shape's picture fill, which the shape's own paint draws
+/// inside its silhouette, or a picture in its text box's content
+/// (`w:txbxContent`, §20.4.2.38), which the box's story lays out and draws in
+/// its paragraphs. Taken here as well, either was drawn a second time,
+/// stretched over the whole shape.
 pub(crate) fn own_picture_rel_ids(drawing: &ooxml_wml::types::CTDrawing, anchored: bool) -> Vec<&str> {
     fn collect<'a>(e: &'a ooxml_xml::RawXmlElement, ids: &mut Vec<&'a str>) {
         match xml_local_name(&e.name) {
-            "txbxContent" => return,
+            "wsp" => return,
             "blip" => ids.extend(e.attributes.iter().filter(|(k, _)| xml_local_name(k) == "embed").map(|(_, v)| v.as_str())),
             _ => {}
         }
@@ -393,8 +395,13 @@ fn parse_pos_child(parent: &ooxml_xml::RawXmlElement) -> AnchorPos {
     AnchorPos::Offset(0.0)
 }
 
+/// A Word shape or a legacy text box as read from its drawing: a text box
+/// whose story may be absent, for a shape that holds no text.
 pub(crate) struct ExtractedTextBox {
-    pub(crate) content: CTTxbxContent,
+    /// The box's story (`w:txbxContent`, §20.4.2.38); `None` for a shape
+    /// with no text box, or one that continues a linked story
+    /// (`wps:linkedTxbx`, §20.4.2.34), which lays out none of its own.
+    pub(crate) content: Option<CTTxbxContent>,
     pub(crate) is_anchored: bool,
     /// The box's width and height, px: its drawing's `wp:extent`
     /// (§20.4.2.7), or 200 by 100 px when it has none.
@@ -469,12 +476,12 @@ impl TextBoxFrame {
     /// The colour the box's automatic text is read against
     /// (`resolve_auto_text_colour`): its solid fill, or its gradient's first
     /// stop. Declared: a gradient counts as that one colour, and a pattern
-    /// fill as none, whatever shows through it.
+    /// or picture fill as none, whatever shows through it.
     pub(crate) fn backdrop(&self) -> Option<&str> {
         match &self.paint.fill {
             Some(ShapeFill::Solid(c)) => Some(c),
             Some(ShapeFill::Gradient { stops, .. }) => stops.first().map(|(_, c)| c.as_str()),
-            Some(ShapeFill::Pattern { .. }) | None => None,
+            Some(ShapeFill::Pattern { .. } | ShapeFill::Picture(_)) | None => None,
         }
     }
 }
@@ -484,15 +491,17 @@ impl TextBoxFrame {
     /// Serialize every field into the oracle ITEM stream. The exhaustive
     /// destructure fails to compile when a field is added and not emitted.
     pub(crate) fn dump_into(&self, out: &mut String) {
+        use crate::engine::shape::{LineEnds, PictureFill};
         use std::fmt::Write;
         let TextBoxFrame { paint, insets, anchor, text_color, transform, text_transform } = self;
-        let ShapePaint { geometry, faces, unknown_preset, fill, outline, shadow } = paint;
+        let ShapePaint { geometry, faces, unknown_preset, fill, outline, ends, shadow } = paint;
         let Insets { left, top, right, bottom } = insets;
         let fill_token = match fill {
             None => "-".to_string(),
             Some(ShapeFill::Solid(c)) => c.clone(),
             Some(ShapeFill::Gradient { stops, angle_deg }) => format!("grad{angle_deg}{stops:?}"),
             Some(ShapeFill::Pattern { prst, fg, bg }) => format!("patt{prst}:{fg}/{bg}"),
+            Some(ShapeFill::Picture(PictureFill { key, crop, alpha })) => format!("pic{key}{crop:?}a{alpha}"),
         };
         let (border, border_width_px) = outline.as_ref().map_or(("-", 0.0), |o| (o.color.as_str(), o.width_px));
         let _ = write!(out, "fill{fill_token} border{border}/{border_width_px:.2} ins{left:.2},{top:.2},{right:.2},{bottom:.2} anc{anchor:?}");
@@ -501,6 +510,10 @@ impl TextBoxFrame {
         // fill nor outline draws nothing, whatever its geometry.
         if let Some(dash) = outline.as_ref().and_then(|o| o.dash.as_ref()) {
             let _ = write!(out, " dash{dash:?}");
+        }
+        let LineEnds { head, tail } = ends;
+        if head.is_some() || tail.is_some() {
+            let _ = write!(out, " ends{}{}", u8::from(head.is_some()), u8::from(tail.is_some()));
         }
         if fill.is_some() || outline.is_some() {
             if let Some(g) = geometry {
@@ -527,7 +540,16 @@ impl TextBoxFrame {
     }
 }
 
-pub(crate) fn extract_drawing_text_box(
+/// The Word shape a drawing holds (`wp:inline` or `wp:anchor` →
+/// `a:graphic` → `a:graphicData` → `wps:wsp`, §20.4.2.42), with or without
+/// a text box: drawn as a text box whose story may be absent, so it is
+/// placed, wraps text, takes its space in a line and paints as one.
+///
+/// Deviation, declared: a group or a canvas written without a markup
+/// compatibility fallback (`wpg:wgp`, `wpc:wpc`) is not drawn. When its
+/// first shape holds text, that shape alone is read, and drawn over the
+/// group's whole extent, unturned; otherwise nothing of it is.
+pub(crate) fn extract_drawing_shape(
     drawing: &ooxml_wml::types::CTDrawing,
     theme: &ThemeFonts,
 ) -> Option<ExtractedTextBox> {
@@ -538,16 +560,15 @@ pub(crate) fn extract_drawing_text_box(
         let is_anchored = ln == "anchor";
         if ln != "anchor" && ln != "inline" { continue; }
 
-        // Find wsp element to get shape properties + text box content
+        if let Some(wsp) = ["graphic", "graphicData", "wsp"].iter().try_fold(elem, |e, name| child(e, name)) {
+            let content = find_txbx_content_in(wsp);
+            return Some(ExtractedTextBox { content, is_anchored, size, frame: wsp_frame(wsp, theme, false, size) });
+        }
+        // A shape in a group lies in the group's space: it turns with its
+        // group, which is not drawn turned yet.
         if let Some(wsp) = vml_find_descendant(elem, "wsp") {
-            let content = find_txbx_content_in(wsp)?;
-            // A shape in a group (`wpg:wgp`) lies in the group's space: it
-            // turns with its group, which is not drawn turned yet.
-            let grouped = !["graphic", "graphicData", "wsp"]
-                .iter()
-                .try_fold(elem, |e, name| child(e, name))
-                .is_some_and(|top| std::ptr::eq(top, wsp));
-            return Some(ExtractedTextBox { content, is_anchored, size, frame: wsp_frame(wsp, theme, grouped, size) });
+            let content = Some(find_txbx_content_in(wsp)?);
+            return Some(ExtractedTextBox { content, is_anchored, size, frame: wsp_frame(wsp, theme, true, size) });
         }
     }
     None
@@ -571,7 +592,6 @@ pub(crate) fn extract_drawing_text_box(
 ///   (§20.1.4.2.19) is not read at all.
 /// - A shape with neither a fill nor an outline casts no shadow, where Word
 ///   shadows the text of a shape that is only text.
-/// - A picture fill (`a:blipFill`) is not drawn.
 /// - Text in a shape that is not a rectangle is laid out in the frame inside
 ///   its margins, not in the preset's text rectangle (§20.1.9.22).
 /// - `bodyPr` autofit is not applied: Word stores the grown size in the
@@ -716,7 +736,7 @@ pub(crate) fn extract_pict_text_box(pict: &ooxml_wml::types::CTPicture) -> Optio
             let stroke = vml_attr(elem, "strokecolor").map_or_else(|| "#000000".to_string(), vml_color_to_css);
             let textbox = vml_find_descendant(elem, "textbox");
             return Some(ExtractedTextBox {
-                content,
+                content: Some(content),
                 is_anchored: false,
                 size: extract_vml_dimensions(pict).unwrap_or((200.0, 100.0)),
                 frame: TextBoxFrame {

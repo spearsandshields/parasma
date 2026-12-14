@@ -326,7 +326,7 @@ impl Band {
             wraps |= wrap_modes.any(|mode| !matches!(mode, WrapMode::None));
             for tb in &pc.anchored_text_boxes {
                 boxes.push(layout_text_box(
-                    &tb.raw, tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
+                    tb.raw.as_ref(), tb.width_px, tb.height_px, &tb.frame, font_cache, style_ctx, default_ppr,
                     default_tab_stop_px, theme_fonts, numbering,
                 )?);
             }

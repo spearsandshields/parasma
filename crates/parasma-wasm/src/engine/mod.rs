@@ -18,7 +18,7 @@ pub(crate) mod counter;
 /// natively testable.
 pub(crate) mod displaylist;
 /// DrawingML effects (`a:effectLst`): the outer shadow a picture, a slide
-/// shape or connector, or a Word text box casts, read by all three formats.
+/// shape or connector, or a Word shape casts, read by all three formats.
 pub(crate) mod effect;
 pub(crate) mod fonts;
 /// Number-format interpreter (§18.8.30): spreadsheet cells and chart axis and
@@ -34,7 +34,7 @@ pub(crate) mod fragment;
 /// custGeom + connectors land on the same painter). Every format reaches it
 /// now, which is why the `pml` feature gate and the LAYERING-EXCEPTION it
 /// used to carry are gone: a picture cropped to a shape (`geom::PictureShape`)
-/// clips to the same path a PowerPoint autoshape or a Word text box fills,
+/// clips to the same path a PowerPoint autoshape or a Word shape fills,
 /// and all three formats read one.
 pub(crate) mod geom;
 pub(crate) mod images;
@@ -56,10 +56,10 @@ pub(crate) mod paint;
 /// always-compiled `Painter` trait (`set_pattern_fill`) and the display-list
 /// encoder, so it stays here, unconditional.
 pub(crate) mod pattern;
-/// A DrawingML shape's geometry, fill, outline and shadow, read from its typed
-/// shape properties and style, and the paint that draws them in its frame:
-/// Word's text boxes and pictures and PowerPoint's shapes, pictures,
-/// connectors and table borders.
+/// A DrawingML shape's geometry, fill, outline, line ends and shadow, read
+/// from its typed shape properties and style, and the paint that draws them
+/// in its frame: Word's shapes, text boxes and pictures and PowerPoint's
+/// shapes, pictures, connectors and table borders.
 pub(crate) mod shape;
 /// How a drawing turns on its frame (`a:xfrm`): pictures, shapes and their
 /// text, connectors, graphic frames and text boxes in all three formats.

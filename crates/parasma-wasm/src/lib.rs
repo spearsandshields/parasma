@@ -2425,8 +2425,9 @@ impl Viewer {
                     for run in crate::wml::content_walk::paragraph_runs(p) {
                         for drawing in run.drawings() {
                             out.extend(drawing.all_chart_rel_ids().into_iter().map(str::to_string));
-                            if let Some(tb) = crate::wml::drawing::extract_drawing_text_box(drawing, &ThemeFonts::empty()) {
-                                collect_charts(&tb.content.block_content, out);
+                            let shape = crate::wml::drawing::extract_drawing_shape(drawing, &ThemeFonts::empty());
+                            if let Some(story) = shape.and_then(|tb| tb.content) {
+                                collect_charts(&story.block_content, out);
                             }
                         }
                     }
@@ -4920,7 +4921,7 @@ impl Viewer {
                                     tb.width_px, tb.height_px, wraps, &fctx,
                                 );
                                 let content = layout_text_box(
-                                    &tb.raw, tb.width_px, tb.height_px, &tb.frame,
+                                    tb.raw.as_ref(), tb.width_px, tb.height_px, &tb.frame,
                                     &self.font_cache, &w.style_ctx,
                                     w.default_ppr.as_ref(),
                                     w.default_tab_stop_px, &w.theme_fonts,
@@ -7009,7 +7010,10 @@ impl Viewer {
         // (descenders/underline sit below the baseline) × [content_left,
         // content_right]; a table row spans [y_top, y_top + height] across its
         // cells; an anchored image or text box is the upright box its frame
-        // covers once turned (a text box's text turns on its own, so either).
+        // covers once turned (a text box's text turns on its own, so either),
+        // a text box's grown by the ink its shape draws past its frame (half
+        // its pen, its line ends, its shadow: `ShapePaint::ink_margin`), so a
+        // line whose frame has no height is kept wherever its stroke shows.
         let keep_line = |l: &PagedLine| {
             cull::keep(
                 clip,
@@ -7032,9 +7036,10 @@ impl Viewer {
             cull::keep(clip, x, y, x + w, y + h)
         };
         let keep_tb = |tb: &PositionedTextBox| {
+            let ink = tb.frame.paint.ink_margin((tb.width_px, tb.height_px));
             [tb.frame.transform, tb.frame.text_transform].iter().any(|turn| {
                 let (x, y, w, h) = turn.bounds((tb.x, tb.y, tb.width_px, tb.height_px));
-                cull::keep(clip, x, y, x + w, y + h)
+                cull::keep(clip, x - ink, y - ink, x + w + ink, y + h + ink)
             })
         };
 

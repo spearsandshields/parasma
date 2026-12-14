@@ -10768,6 +10768,340 @@ fn a_styled_oval_takes_its_theme_colours_on_the_oval() {
     assert_px(line.width, 12_700.0 / 9_525.0, "lnRef 2 is the theme's 1 pt line");
 }
 
+// ─── A Word shape with no text (§20.4.2.3, §20.4.2.8) ──────────────────────
+
+/// The run of a Word shape that holds no text (a `wps:wsp` with no
+/// `wps:txbx`), `w` by `h` px: `xfrm` the attributes of its `a:xfrm`,
+/// `sp_pr` the rest of its `wps:spPr` (geometry, fill, line) and `after` what
+/// follows the `wps:spPr` before its `wps:bodyPr` (a `wps:style`, or
+/// nothing). Inline when `wrap` is `None`; else anchored at the column's left
+/// edge and its paragraph's top, `wrap` its wrap element.
+fn bare_shape(wrap: Option<&str>, (w, h): (i64, i64), xfrm: &str, sp_pr: &str, after: &str) -> String {
+    let ns = r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#;
+    let (cx, cy) = (w * 9525, h * 9525);
+    let graphic = format!(r#"<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{}<wp:docPr id="9" name="Shape 9"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm {xfrm}><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>{sp_pr}</wps:spPr>{after}<wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>"#,
+        wrap.unwrap_or(""));
+    match wrap {
+        None => format!(r#"<w:r><w:drawing><wp:inline {ns} distT="0" distB="0" distL="0" distR="0">{graphic}</wp:inline></w:drawing></w:r>"#),
+        Some(_) => format!(r#"<w:r><w:drawing><wp:anchor {ns} distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>{graphic}</wp:anchor></w:drawing></w:r>"#),
+    }
+}
+
+/// A rectangle filled in `hex` with no line, for [`bare_shape`].
+fn filled_rect(hex: &str) -> String {
+    format!(r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="{hex}"/></a:solidFill><a:ln><a:noFill/></a:ln>"#)
+}
+
+/// A document of `body` with the shape tests' theme ([`SHAPE_THEME`]).
+fn shape_docx(body: &str) -> Vec<u8> {
+    unzip_add(numbering_docx("", "", body), "word/theme/theme1.xml", SHAPE_THEME)
+}
+
+/// One fill or stroke a recorded paint makes, where it lands on the page:
+/// whether it strokes, its paint (a CSS colour in lower case), its pen width,
+/// and the points of its path (each `MoveTo` and `LineTo`, and each curve's
+/// end) or the corners of its rectangle, each under the canvas transform in
+/// force when it was added.
+#[derive(Debug)]
+struct LandedMark {
+    stroke: bool,
+    paint: String,
+    width: f64,
+    points: Vec<(f64, f64)>,
+}
+
+/// Every fill and stroke `cmds` make, landed on the page ([`LandedMark`]).
+fn landed_marks(cmds: &[crate::engine::displaylist::DrawCmd]) -> Vec<LandedMark> {
+    use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd as C};
+    #[derive(Clone)]
+    struct State { fill: String, stroke: String, width: f64 }
+    let (mut state, mut saved) = (State { fill: String::new(), stroke: String::new(), width: 1.0 }, Vec::new());
+    let (mut points, mut out) = (Vec::new(), Vec::new());
+    for (c, m) in transform_at_each_cmd(cmds) {
+        let corners = |x: f64, y: f64, w: f64, h: f64| [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|pt| landed(&m, pt)).to_vec();
+        match c {
+            C::Save => saved.push(state.clone()),
+            C::Restore => state = saved.pop().unwrap_or_else(|| state.clone()),
+            C::SetFillStyle(s) => state.fill = s.to_ascii_lowercase(),
+            C::SetStrokeStyle(s) => state.stroke = s.to_ascii_lowercase(),
+            C::SetLineWidth(w) => state.width = *w,
+            C::BeginPath => points.clear(),
+            C::MoveTo { x, y } | C::LineTo { x, y } | C::QuadraticCurveTo { x, y, .. } | C::BezierCurveTo { x, y, .. } => points.push(landed(&m, (*x, *y))),
+            C::Rect { x, y, w, h } => points.extend(corners(*x, *y, *w, *h)),
+            C::Fill | C::Stroke => out.push(LandedMark {
+                stroke: matches!(c, C::Stroke),
+                paint: if matches!(c, C::Stroke) { state.stroke.clone() } else { state.fill.clone() },
+                width: state.width,
+                points: points.clone(),
+            }),
+            C::FillRect { x, y, w, h } => out.push(LandedMark { stroke: false, paint: state.fill.clone(), width: state.width, points: corners(*x, *y, *w, *h) }),
+            C::StrokeRect { x, y, w, h } => out.push(LandedMark { stroke: true, paint: state.stroke.clone(), width: state.width, points: corners(*x, *y, *w, *h) }),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The one mark of page 0 of `v` that strokes (`stroke`) or fills in `paint`.
+fn the_mark(v: &Viewer, stroke: bool, paint: &str) -> LandedMark {
+    let mut marks: Vec<LandedMark> = landed_marks(&page_ops(v, 0, None)).into_iter().filter(|m| m.stroke == stroke && m.paint == paint).collect();
+    assert_eq!(marks.len(), 1, "one {} in {paint}: {marks:?}", if stroke { "stroke" } else { "fill" });
+    marks.remove(0)
+}
+
+/// The upright box holding `points`.
+fn bounds_of(points: &[(f64, f64)]) -> (f64, f64, f64, f64) {
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for &(x, y) in points {
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// Whether two point lists agree to within 1e-6 px.
+fn same_points(got: &[(f64, f64)], want: &[(f64, f64)]) -> bool {
+    got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g.0 - w.0).abs() < 1e-6 && (g.1 - w.1).abs() < 1e-6)
+}
+
+/// The left and right edges of the first item of `line` whose text holds
+/// `word`.
+fn word_span(line: &PagedLine, word: &str) -> (f64, f64) {
+    let items = line_item_positions(line);
+    let &(_, x, w) = items.iter().find(|(t, _, _)| t.contains(word)).unwrap_or_else(|| panic!("no {word:?} in {items:?}"));
+    (x, x + w)
+}
+
+/// The one body line of `v`.
+fn only_line(v: &Viewer) -> PagedLine {
+    let lines = body_lines(v);
+    assert_eq!(lines.len(), 1, "one line");
+    lines[0].clone()
+}
+
+/// An inline shape with no text takes its extent in its line exactly as a
+/// picture does (§20.4.2.8; measured in Word, where a 1 in shape sets its
+/// line's height as a 1 in picture does), and is drawn there.
+#[test]
+fn an_inline_shape_without_text_takes_its_extent_in_its_line() {
+    let body = |shape: &str| p("", &format!("{}{shape}{}", r("", "Lorem "), r("", " ipsum")));
+    let plain = only_line(&layout(shape_docx(&body(""))));
+    let v = layout(shape_docx(&body(&bare_shape(None, (96, 96), "", &filled_rect("C00000"), ""))));
+    let line = only_line(&v);
+    assert!(line.line_height >= 96.0, "the line is as tall as the shape: {}", line.line_height);
+    assert_px(word_span(&line, "ipsum").0 - word_span(&plain, "ipsum").0, 96.0, "the shape takes its width");
+    let (x, _, w, h) = bounds_of(&the_mark(&v, false, "#c00000").points);
+    assert_px(x, word_span(&line, "Lorem").1, "drawn where it stands in the line, after Lorem");
+    assert_px(w, 96.0, "drawn its width");
+    assert_px(h, 96.0, "drawn its height");
+}
+
+/// An inline line, a shape whose extent has no height, adds no height to its
+/// line but takes its width, as a picture as wide does (measured in Word: a
+/// 4 in line in each of 40 lines added under 0.09 pt a line).
+#[test]
+fn an_inline_line_adds_no_height_but_takes_its_width() {
+    let line_props = r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="12700"><a:solidFill><a:srgbClr val="0070C0"/></a:solidFill></a:ln>"#;
+    let body = |shape: &str| p("", &format!("{}{shape}{}", r("", "Lorem "), r("", " ipsum")));
+    let plain = only_line(&layout(shape_docx(&body(""))));
+    let v = layout(shape_docx(&body(&bare_shape(None, (384, 0), "", line_props, ""))));
+    let line = only_line(&v);
+    assert_px(line.line_height, plain.line_height, "the line adds no height");
+    assert_px(word_span(&line, "ipsum").0 - word_span(&plain, "ipsum").0, 384.0, "it takes its width");
+    let (x, _, w, h) = bounds_of(&the_mark(&v, true, "#0070c0").points);
+    assert_px(x, word_span(&line, "Lorem").1, "drawn where it stands, after Lorem");
+    assert_px(w, 384.0, "drawn its length");
+    assert_px(h, 0.0, "level");
+}
+
+/// An anchored shape with no text keeps text out of its box as a text box
+/// does when it wraps square (§20.4.2.17), and keeps nothing out with no
+/// wrapping (§20.4.2.15). Both measured in Word.
+#[test]
+fn a_square_wrapped_shape_without_text_keeps_text_beside_it() {
+    let text = "Text beside the shape ".repeat(80);
+    let body = |wrap: &str| p("", &format!("{}{}", bare_shape(Some(wrap), (200, 300), "", &filled_rect("C00000"), ""), r("", text.trim_end())));
+    let none = layout(shape_docx(&body("<wp:wrapNone/>")));
+    let square = layout(shape_docx(&body(r#"<wp:wrapSquare wrapText="bothSides"/>"#)));
+    let left = body_lines(&none)[0].content_left;
+    for l in body_lines(&none).iter().take(3) {
+        assert_px(l.segments[0].x_start, left, "wrapNone keeps no text out");
+    }
+    for l in body_lines(&square).iter().take(3) {
+        assert!(l.segments[0].x_start >= left + 200.0 - 0.01, "wrapSquare keeps the text beside the shape: {}", l.segments[0].x_start);
+    }
+    assert_eq!(the_mark(&square, false, "#c00000").points.len(), 4, "the shape is drawn");
+}
+
+/// The points of a shape-local path, each `MoveTo` and `LineTo` and each
+/// curve's end, moved to the frame at `(x, y)`.
+fn path_points(cmds: &[crate::engine::geom::PathCmd], (x, y): (f64, f64)) -> Vec<(f64, f64)> {
+    use crate::engine::geom::PathCmd as P;
+    cmds.iter().filter_map(|c| match *c {
+        P::MoveTo { x: px, y: py } | P::LineTo { x: px, y: py } | P::Cubic { x: px, y: py, .. } | P::Quad { x: px, y: py, .. } => Some((x + px, y + py)),
+        _ => None,
+    }).collect()
+}
+
+/// Where page 0 of `v` places its one floating shape: its frame's top-left.
+fn shape_at(v: &Viewer) -> (f64, f64) {
+    let pages = v.pages.borrow();
+    assert_eq!(pages[0].positioned_text_boxes.len(), 1, "one shape is placed");
+    (pages[0].positioned_text_boxes[0].x, pages[0].positioned_text_boxes[0].y)
+}
+
+/// A shape with no text fills and outlines its preset's silhouette
+/// (§20.1.9.18): a block arrow, and a callout with its tail.
+#[test]
+fn a_shape_without_text_draws_its_preset_geometry() {
+    for preset in ["rightArrow", "wedgeRectCallout"] {
+        let sp = format!(r#"<a:prstGeom prst="{preset}"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFC000"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>"#);
+        let v = layout(shape_docx(&p("", &bare_shape(Some("<wp:wrapNone/>"), (200, 100), "", &sp, ""))));
+        let fill = the_mark(&v, false, "#ffc000");
+        let outline = the_mark(&v, true, "#000000");
+        let want = path_points(&crate::engine::geom::preset_path(preset, 200.0, 100.0, &[]).expect("a tier-1 preset"), shape_at(&v));
+        assert!(same_points(&fill.points, &want), "{preset}: filled as the preset: {:?}, want {want:?}", fill.points);
+        assert!(same_points(&outline.points, &want), "{preset}: outlined as the preset: {:?}", outline.points);
+    }
+}
+
+/// A shape's hand-drawn geometry (`a:custGeom`, §20.1.9.8) fills its path,
+/// scaled from the path's own size to the frame.
+#[test]
+fn a_freeform_shape_without_text_draws_its_path() {
+    let cust = r#"<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="100"/></a:moveTo><a:lnTo><a:pt x="50" y="0"/></a:lnTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom><a:solidFill><a:srgbClr val="00B050"/></a:solidFill>"#;
+    let v = layout(shape_docx(&p("", &bare_shape(Some("<wp:wrapNone/>"), (200, 100), "", cust, ""))));
+    let (x, y) = shape_at(&v);
+    let fill = the_mark(&v, false, "#00b050");
+    assert!(same_points(&fill.points, &[(x, y + 100.0), (x + 100.0, y), (x + 200.0, y + 100.0)]), "the path at the frame: {:?}", fill.points);
+}
+
+/// A line's `a:tailEnd` (§20.1.8.57) draws an arrowhead in the line's colour
+/// whose tip is the line's end, pointing on along it: a straight connector
+/// as drawn, flipped (`flipV`, its end then the frame's top right), and a
+/// hand-drawn open path.
+#[test]
+fn a_line_with_a_tail_end_draws_an_arrowhead_at_its_end() {
+    let ln = r#"<a:ln w="12700"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:tailEnd type="triangle"/></a:ln>"#;
+    let connector = format!(r#"<a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:noFill/>{ln}"#);
+    let freeform = format!(r#"<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="21600" h="21600"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="21600" y="21600"/></a:lnTo></a:path></a:pathLst></a:custGeom><a:noFill/>{ln}"#);
+    for (what, xfrm, sp, end) in [
+        ("as drawn", "", &connector, (200.0, 100.0)),
+        ("flipped", r#"flipV="1""#, &connector, (200.0, 0.0)),
+        ("a freeform", "", &freeform, (200.0, 100.0)),
+    ] {
+        let v = layout(shape_docx(&p("", &bare_shape(Some("<wp:wrapNone/>"), (200, 100), xfrm, sp, ""))));
+        let (x, y) = shape_at(&v);
+        let tail = (x + end.0, y + end.1);
+        let line = the_mark(&v, true, "#ff0000");
+        assert_px(line.width, 12_700.0 / 9_525.0, &format!("{what}: a 1 pt line"));
+        let last = *line.points.last().expect("a line");
+        assert!((last.0 - tail.0).abs() < 1e-6 && (last.1 - tail.1).abs() < 1e-6, "{what}: the line ends at {tail:?}: {:?}", line.points);
+        let head = the_mark(&v, false, "#ff0000");
+        assert_eq!(head.points.len(), 3, "{what}: a triangle: {:?}", head.points);
+        let tip = head.points[0];
+        assert!((tip.0 - tail.0).abs() < 1e-6 && (tip.1 - tail.1).abs() < 1e-6, "{what}: its tip is the line's end: {:?}", head.points);
+        // Its base lies back along the line, toward the line's start.
+        let start = line.points[0];
+        let along = |pt: (f64, f64)| (pt.0 - tail.0) * (start.0 - tail.0) + (pt.1 - tail.1) * (start.1 - tail.1);
+        assert!(along(head.points[1]) > 0.0 && along(head.points[2]) > 0.0, "{what}: it points along the line: {:?}", head.points);
+    }
+}
+
+/// The canvas transform in force at `ops[at]`.
+fn transform_before(ops: &[crate::engine::displaylist::DrawCmd], at: usize) -> crate::engine::displaylist::Matrix {
+    crate::engine::displaylist::transform_at_each_cmd(ops)[at].1
+}
+
+/// A shape filled with a picture (`a:blipFill`, §20.1.8.14) draws its
+/// picture once, cropped by its `a:srcRect` (§20.1.8.55), inside its
+/// silhouette: not as a separate picture stretched over its frame.
+#[test]
+fn a_picture_filled_shape_draws_its_picture_inside_its_silhouette_once() {
+    use crate::engine::displaylist::DrawCmd as C;
+    let sp = r#"<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom><a:blipFill><a:blip r:embed="rId40"/><a:srcRect l="25000" r="25000"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#;
+    let v = layout(unzip_add(picture_docx(&p("", &bare_shape(Some("<wp:wrapNone/>"), (200, 100), "", sp, ""))), "word/theme/theme1.xml", SHAPE_THEME));
+    let ops = page_ops(&v, 0, None);
+    let draws: Vec<usize> = ops.iter().enumerate()
+        .filter(|(_, c)| matches!(c, C::DrawImage { key, .. } | C::DrawImageCrop { key, .. } if key == "rId40"))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(draws.len(), 1, "the picture is drawn once: {ops:?}");
+    let (x, y) = shape_at(&v);
+    let C::DrawImageCrop { sx, sw, dx, dy, dw, dh, .. } = ops[draws[0]] else { panic!("drawn cropped: {:?}", ops[draws[0]]) };
+    assert_eq!((sx, sw), (0.25, 0.5), "the middle half of the bitmap");
+    let (left, top) = crate::engine::displaylist::landed(&transform_before(&ops, draws[0]), (dx, dy));
+    assert!((left - x).abs() < 1e-6 && (top - y).abs() < 1e-6 && (dw, dh) == (200.0, 100.0), "over the frame: {:?}", ops[draws[0]]);
+    // Clipped to the ellipse, a clip still in force when it draws.
+    let clip = ops[..draws[0]].iter().rposition(|c| matches!(c, C::Clip)).expect("a clip before the picture");
+    let path_start = ops[..clip].iter().rposition(|c| matches!(c, C::BeginPath)).expect("its path");
+    assert!(ops[path_start..clip].iter().any(|c| matches!(c, C::Ellipse { .. })), "the clip is the ellipse: {:?}", &ops[path_start..clip]);
+    let mut depth = 0i32;
+    for c in &ops[clip..draws[0]] {
+        depth += match c { C::Save => 1, C::Restore => -1, _ => 0 };
+        assert!(depth >= 0, "the clip is restored away before the picture draws");
+    }
+}
+
+/// A shape with no text in a header is drawn on every page whose header it
+/// is in, as a header's text box is.
+#[test]
+fn a_header_shape_without_text_draws_on_every_page() {
+    let shape = bare_shape(Some("<wp:wrapNone/>"), (100, 20), "", &filled_rect("7030A0"), "");
+    let v = layout(band_docx(&p("", &shape), "<w:p/>", &n_pages(2), ""));
+    for page in 0..2 {
+        let fills: Vec<LandedMark> = landed_marks(&page_ops(&v, page, None)).into_iter().filter(|m| !m.stroke && m.paint == "#7030a0").collect();
+        assert_eq!(fills.len(), 1, "page {page}: the header's shape is drawn: {fills:?}");
+    }
+}
+
+/// A shape with no text is drawn where a text box would be: floating in a
+/// table cell, and set in a text box's own text.
+#[test]
+fn a_shape_without_text_in_a_cell_or_a_text_box_is_drawn() {
+    let cell = format!(r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl><w:p/>"#,
+        p("", &format!("{}{}", bare_shape(Some("<wp:wrapNone/>"), (50, 20), "", &filled_rect("7030A0"), ""), r("", "In a cell"))));
+    let v = layout(shape_docx(&cell));
+    assert_px(bounds_of(&the_mark(&v, false, "#7030a0").points).2, 50.0, "the shape in the cell");
+    let in_box = story_box_docx("", "", NO_INSETS, &p("", &format!("{}{}", r("", "In a box "), bare_shape(None, (50, 20), "", &filled_rect("00B0F0"), ""))));
+    let v = layout(unzip_add(in_box, "word/theme/theme1.xml", SHAPE_THEME));
+    assert_px(bounds_of(&the_mark(&v, false, "#00b0f0").points).2, 50.0, "the shape in the text box");
+}
+
+/// A hidden shape (`wp:docPr@hidden`, §20.4.2.5) is neither placed nor
+/// drawn.
+#[test]
+fn a_hidden_shape_without_text_is_not_drawn() {
+    let shape = bare_shape(Some("<wp:wrapNone/>"), (100, 20), "", &filled_rect("7030A0"), "")
+        .replace(r#"name="Shape 9"/>"#, r#"name="Shape 9" hidden="1"/>"#);
+    let v = layout(shape_docx(&p("", &format!("{shape}{}", r("", "Text")))));
+    assert!(v.pages.borrow()[0].positioned_text_boxes.is_empty(), "not placed");
+    assert!(!landed_marks(&page_ops(&v, 0, None)).iter().any(|m| m.paint == "#7030a0"), "not drawn");
+}
+
+/// A text box that continues a linked story (`wps:linkedTxbx`, §20.4.2.34)
+/// holds no `w:txbxContent` of its own; it still draws its frame.
+#[test]
+fn a_linked_text_box_continuation_draws_its_frame() {
+    let sp = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>"#;
+    let v = layout(shape_docx(&p("", &bare_shape(Some("<wp:wrapNone/>"), (200, 100), "", sp, r#"<wps:linkedTxbx id="1" seq="1"/>"#))));
+    assert_px(bounds_of(&the_mark(&v, false, "#ffff00").points).2, 200.0, "its fill");
+    assert_px(bounds_of(&the_mark(&v, true, "#000000").points).2, 200.0, "its outline");
+}
+
+/// A windowed paint keeps a level line when the window's edge cuts its
+/// stroke: the frame has no height, and the half of the pen that reaches
+/// into the window is drawn.
+#[test]
+fn a_level_line_is_drawn_in_a_window_its_stroke_reaches() {
+    let ln = r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="38100"><a:solidFill><a:srgbClr val="0070C0"/></a:solidFill></a:ln>"#;
+    let v = layout(shape_docx(&p("", &format!("{}{}", bare_shape(Some("<wp:wrapNone/>"), (300, 0), "", ln, ""), r("", "Text")))));
+    let (_, y) = shape_at(&v);
+    // The pen is 4 px wide: the stroke reaches 2 px below the frame.
+    let window = crate::cull::Rect { x0: 0.0, y0: y + 1.0, x1: 816.0, y1: 1056.0 };
+    let strokes = landed_marks(&page_ops(&v, 0, Some(&window))).into_iter().filter(|m| m.stroke && m.paint == "#0070c0").count();
+    assert_eq!(strokes, 1, "the line is drawn in the window");
+}
+
 // ─── A text box's story (`w:txbxContent`, §20.4.2.38) ───────────────────────
 
 /// The `wps:bodyPr` attributes of a box with no inner margins.

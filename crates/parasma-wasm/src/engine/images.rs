@@ -145,17 +145,13 @@ impl PictureStyle {
     /// here) and is `line_width_emu` (`@w`) wide, and that turns by
     /// `transform`. `None` when it draws none of them, as most pictures do.
     ///
-    /// Each effect multiplies the bitmap's opacity by its `amt`, 100 % when
-    /// absent (the schema default) or unreadable, the result kept within 0
-    /// to 100 % after each.
+    /// The opacity is [`blip_alpha`]'s.
     ///
     /// Deviations, declared: a line without `@w` is drawn 9525 EMU (1px)
     /// wide, where the spec reads an absent width as 0; not measured in
     /// Office. A line of zero width draws nothing. The dash, compound line,
     /// pen alignment, caps and joins are not read: the outline is a solid
-    /// single stroke. The opacity applies to the whole bitmap at once, so an
-    /// `amt` above 100 % cannot raise a translucent pixel of the bitmap
-    /// itself and draws it as it is. The blip's other effects are not read.
+    /// single stroke.
     pub(crate) fn of<'a>(
         crop: ImageCrop,
         alpha_mod_fix: impl IntoIterator<Item = Option<&'a str>>,
@@ -170,12 +166,38 @@ impl PictureStyle {
             .filter(|_| width_px > 0.0)
             .map(|color| Edge { color, width_px, dash: None, style: LineStyle::Single });
         let crop = (crop != ImageCrop::default()).then_some(crop);
-        let alpha = alpha_mod_fix
-            .into_iter()
-            .map(|amt| amt.and_then(parse_dml_pct).unwrap_or(1.0))
-            .fold(1.0, |alpha, amt| (alpha * amt).clamp(0.0, 1.0));
+        let alpha = blip_alpha(alpha_mod_fix);
         (outline.is_some() || crop.is_some() || alpha < 1.0 || transform != Transform::default() || shape.is_some() || shadow.is_some())
             .then(|| Box::new(PictureStyle { outline, crop, alpha, transform, shape, shadow }))
+    }
+}
+
+/// The opacity a bitmap draws at, from 0 (invisible) to 1 (opaque), whose
+/// blip (`a:blip`, §20.1.8.13) carries an alpha modulate fixed effect
+/// (`a:alphaModFix`, §20.1.8.6) with each `amt` of `alpha_mod_fix`: each
+/// multiplies the opacity by its `amt`, 100 % when absent (the schema
+/// default) or unreadable, the result kept within 0 to 100 % after each.
+///
+/// Deviations, declared: the opacity applies to the whole bitmap at once, so
+/// an `amt` above 100 % cannot raise a translucent pixel of the bitmap itself
+/// and draws it as it is. The blip's other effects are not read.
+pub(crate) fn blip_alpha<'a>(alpha_mod_fix: impl IntoIterator<Item = Option<&'a str>>) -> f64 {
+    alpha_mod_fix
+        .into_iter()
+        .map(|amt| amt.and_then(parse_dml_pct).unwrap_or(1.0))
+        .fold(1.0, |alpha, amt| (alpha * amt).clamp(0.0, 1.0))
+}
+
+/// Draw bitmap `key` into `frame`: whole, or the part `crop` keeps where
+/// [`crop_draw`] places it, and nothing when it keeps none.
+pub(crate) fn draw_cropped(p: &dyn Painter, key: &str, frame: Xywh, crop: Option<&ImageCrop>) -> Result<(), JsValue> {
+    let (x, y, w, h) = frame;
+    match crop {
+        None => p.draw_image(key, x, y, w, h),
+        Some(crop) => match crop_draw(frame, crop) {
+            Some(((sx, sy, sw, sh), (dx, dy, dw, dh))) => p.draw_image_crop(key, sx, sy, sw, sh, dx, dy, dw, dh),
+            None => Ok(()),
+        },
     }
 }
 
@@ -235,13 +257,7 @@ pub(crate) fn draw_picture(p: &dyn Painter, key: &str, frame: Xywh, style: Optio
             p.set_global_alpha(alpha);
         }
         // The bitmap casts the shadow when nothing clips it away.
-        let drawn = effect::cast(p, shadow.filter(|_| silhouette.is_none()), || match style.and_then(|s| s.crop.as_ref()) {
-            None => p.draw_image(key, x, y, w, h),
-            Some(crop) => match crop_draw(frame, crop) {
-                Some(((sx, sy, sw, sh), (dx, dy, dw, dh))) => p.draw_image_crop(key, sx, sy, sw, sh, dx, dy, dw, dh),
-                None => Ok(()),
-            },
-        });
+        let drawn = effect::cast(p, shadow.filter(|_| silhouette.is_none()), || draw_cropped(p, key, frame, style.and_then(|s| s.crop.as_ref())));
         if alpha < 1.0 {
             p.restore();
         }

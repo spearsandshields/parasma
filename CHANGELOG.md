@@ -51,6 +51,14 @@ are held stable regardless.
   pattern fill and its dashed outline. A rounded box drew square, a box in
   any other shape showed its text with no frame at all, a gradient drew as
   one colour and a pattern not at all.
+- Documents: shapes with no text in them are drawn: rectangles, bars,
+  arrows, callouts, stars, lines, connectors and freehand shapes, in the
+  body, in tables, headers, footers and text boxes. They were left off the
+  page. A shape set in a line of text takes its width and height there, as a
+  picture does, and one set to wrap text keeps text out of its frame. Lines
+  draw their arrowheads. A shape filled with a picture shows the picture
+  inside its outline, cropped as saved, where it was drawn as a separate
+  picture stretched over the shape's frame.
 - Documents: tables are as wide as Word makes them. In a document Word opens
   in Compatibility Mode, a table is laid out in the text width plus its two
   side cell margins: a table set to 100% is that wide, and columns that add
@@ -66,6 +74,11 @@ are held stable regardless.
   the theme line's width (1 pt for most shapes) rather than a pixel; a
   gradient line takes its first colour; and the outline of a shape with no
   geometry is centred on its edge.
+- Presentations: a line or connector drawn as an ordinary shape draws its
+  arrowheads, as connectors already did, and an elbow or curved connector
+  shape draws its elbow or curve, where it drew a straight line or, for some,
+  a rectangle. An arrowhead on a curved connector points along the curve
+  where it ends.
 
 ## [0.1.3] — 2026-12-07
 

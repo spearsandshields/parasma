@@ -792,10 +792,8 @@ pub(crate) fn preset_path(preset: &str, w: f64, h: f64, adjs: &[(String, f64)]) 
             p
         }
 
-        // ── connectors / lines (stroke-only paths) ──────────────────────────
-        "line" | "straightConnector1" | "bentConnector2" | "bentConnector3" | "curvedConnector3" => {
-            vec![MoveTo { x: 0.0, y: 0.0 }, LineTo { x: w, y: h }]
-        }
+        // ── connectors / lines (stroke-only paths), unflipped ───────────────
+        p if is_line_preset(p) => connector_path(p, w, h, false, false).path,
 
         _ => return None,
     })
@@ -1636,18 +1634,72 @@ fn wedge_rect_callout(w: f64, h: f64, tail_dx: f64, tail_dy: f64, corners: [Corn
 
 // ─── connectors (§19.3.1.19 `p:cxnSp`) ──────────────────────────────────────
 
+/// One end of an open path: the point it ends at, and the unit direction
+/// pointing OUT of the path there, along which an arrowhead at that end
+/// points ([`arrowhead_path`]).
+pub(crate) type PathEnd = ((f64, f64), (f64, f64));
+
+/// Whether `preset` (`ST_ShapeType`, §20.1.10.56) is a line: `line` or one of
+/// the connectors, whose one path is open and unfilled. [`connector_path`]
+/// builds them, and [`preset_path`] returns that path unflipped.
+pub(crate) fn is_line_preset(preset: &str) -> bool {
+    matches!(
+        preset,
+        "line"
+            | "straightConnector1"
+            | "bentConnector2"
+            | "bentConnector3"
+            | "bentConnector4"
+            | "bentConnector5"
+            | "curvedConnector2"
+            | "curvedConnector3"
+            | "curvedConnector4"
+            | "curvedConnector5"
+    )
+}
+
+/// The two ends of an open path, where a line's end decorations sit: its
+/// start (`a:headEnd`, §20.1.8.38) and its end (`a:tailEnd`, §20.1.8.57),
+/// each pointing out of the path along its tangent there, which for a curve
+/// is the line to its nearest control point. `None` for a path that closes,
+/// has no segment, or starts or ends in an arc.
+pub(crate) fn open_path_ends(path: &[PathCmd]) -> Option<(PathEnd, PathEnd)> {
+    if path.iter().any(|c| matches!(c, Close)) {
+        return None;
+    }
+    let end_of = |c: &PathCmd| match *c {
+        MoveTo { x, y } | LineTo { x, y } | Cubic { x, y, .. } | Quad { x, y, .. } => Some((x, y)),
+        Arc { .. } | Close => None,
+    };
+    let start = match *path.first()? {
+        MoveTo { x, y } => (x, y),
+        _ => return None,
+    };
+    let after_start = match *path.get(1)? {
+        Cubic { x1, y1, .. } | Quad { x1, y1, .. } => (x1, y1),
+        ref c => end_of(c)?,
+    };
+    let last = path.last()?;
+    let before_end = match *last {
+        Cubic { x2, y2, .. } => (x2, y2),
+        Quad { x1, y1, .. } => (x1, y1),
+        _ => end_of(path.get(path.len().checked_sub(2)?)?)?,
+    };
+    let end = end_of(last)?;
+    Some(((start, unit(after_start, start)), (end, unit(before_end, end))))
+}
+
 /// A built connector: the stroked path (in SHAPE-LOCAL px, the painter
-/// translates to the box like [`preset_path`]) plus the two endpoints and their
-/// OUTWARD tangent directions (unit vectors pointing AWAY from the line, along
-/// which an arrowhead points). `head` is the line START (`a:headEnd`), `tail`
-/// the line END (`a:tailEnd`) — the spec's connection order, §20.1.8.30/.43.
+/// translates to the box like [`preset_path`]) plus its two ends
+/// ([`open_path_ends`]). `head` is the line START (`a:headEnd`), `tail` the
+/// line END (`a:tailEnd`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ConnectorGeom {
     pub path: Vec<PathCmd>,
     /// Line start point (where `headEnd` sits) + its outward unit direction.
-    pub head: ((f64, f64), (f64, f64)),
+    pub head: PathEnd,
     /// Line end point (where `tailEnd` sits) + its outward unit direction.
-    pub tail: ((f64, f64), (f64, f64)),
+    pub tail: PathEnd,
 }
 
 /// Build a connector's geometry for `preset` in a `w × h` px box, honouring the
@@ -1657,8 +1709,8 @@ pub(crate) struct ConnectorGeom {
 /// box-diagonal segment; bent (`bentConnector2/3`) is an elbow polyline; curved
 /// (`curvedConnector2/3`) is a best-effort single cubic. An unknown connector
 /// preset falls back to the straight diagonal (connectors are line-like by
-/// definition — never a rect). The outward directions point along the segment
-/// AWAY from the shape so [`arrowhead_path`] orients correctly.
+/// definition — never a rect). The ends point out of the line along its
+/// tangent ([`open_path_ends`]) so [`arrowhead_path`] orients correctly.
 pub(crate) fn connector_path(
     preset: &str,
     w: f64,
@@ -1671,8 +1723,6 @@ pub(crate) fn connector_path(
     // its start/end (hence head/tail) follow the transform (§20.1.7.6).
     let (x0, x1) = if flip_h { (w, 0.0) } else { (0.0, w) };
     let (y0, y1) = if flip_v { (h, 0.0) } else { (0.0, h) };
-    let start = (x0, y0);
-    let end = (x1, y1);
 
     let path: Vec<PathCmd> = match preset {
         // Elbow connectors: a single right-angle bend at the box mid (v1 — the
@@ -1700,35 +1750,10 @@ pub(crate) fn connector_path(
         _ => vec![MoveTo { x: x0, y: y0 }, LineTo { x: x1, y: y1 }],
     };
 
-    // Outward directions point AWAY from the line at each end (the direction an
-    // arrowhead at that tip aims): at the head, from the first-segment neighbour
-    // back toward the start; at the tail, from the last-segment neighbour toward
-    // the end.
-    let head_dir = unit(segment_neighbor(&path, true), start);
-    let tail_dir = unit(segment_neighbor(&path, false), end);
-    ConnectorGeom {
-        path,
-        head: (start, head_dir),
-        tail: (end, tail_dir),
-    }
-}
-
-/// The point adjacent to an endpoint along the path: for the head, the SECOND
-/// path point (so head→neighbor is the first segment); for the tail, the
-/// SECOND-TO-LAST. Used to derive the endpoint tangent for arrowhead aiming.
-fn segment_neighbor(path: &[PathCmd], head: bool) -> (f64, f64) {
-    let pt = |c: &PathCmd| match *c {
-        MoveTo { x, y } | LineTo { x, y } => Some((x, y)),
-        Cubic { x, y, .. } => Some((x, y)),
-        Quad { x, y, .. } => Some((x, y)),
-        _ => None,
-    };
-    let pts: Vec<(f64, f64)> = path.iter().filter_map(pt).collect();
-    if head {
-        pts.get(1).copied().unwrap_or((0.0, 0.0))
-    } else {
-        pts.iter().rev().nth(1).copied().unwrap_or((0.0, 0.0))
-    }
+    // Every arm above is a move and then lines or a curve, which never
+    // closes, so its ends always read; the fallback only keeps this total.
+    let (head, tail) = open_path_ends(&path).unwrap_or((((x0, y0), (-1.0, 0.0)), ((x1, y1), (1.0, 0.0))));
+    ConnectorGeom { path, head, tail }
 }
 
 /// Unit vector from `a` to `b` (the outward arrow direction at `b`). Zero-length
@@ -2325,6 +2350,34 @@ mod tests {
         assert_eq!(g.path.len(), 4);
         assert!(g.path.contains(&LineTo { x: 50.0, y: 0.0 }));
         assert!(g.path.contains(&LineTo { x: 50.0, y: 60.0 }));
+    }
+
+    /// A line or connector preset is the connector's path, unflipped.
+    #[test]
+    fn a_connector_preset_is_the_connector_path() {
+        for preset in ["line", "straightConnector1", "bentConnector3", "curvedConnector3", "bentConnector5"] {
+            assert!(is_line_preset(preset), "{preset}");
+            assert_eq!(preset_path(preset, 100.0, 60.0, &[]), Some(connector_path(preset, 100.0, 60.0, false, false).path), "{preset}");
+        }
+        assert!(!is_line_preset("rect"));
+    }
+
+    /// A curved line's ends point out of it along its tangent there, which
+    /// runs to its nearest control point, not along the chord.
+    #[test]
+    fn a_curved_connector_ends_point_along_its_tangent() {
+        let g = connector_path("curvedConnector3", 100.0, 60.0, false, false);
+        assert_eq!(g.head, ((0.0, 0.0), (-1.0, 0.0)), "the start leaves level, to the right");
+        assert_eq!(g.tail, ((100.0, 60.0), (1.0, 0.0)), "the end arrives level, from the left");
+    }
+
+    /// Only an open path has ends.
+    #[test]
+    fn a_closed_path_or_one_ending_in_an_arc_has_no_ends() {
+        assert_eq!(open_path_ends(&preset_path("rect", 10.0, 10.0, &[]).unwrap()), None, "closed");
+        let arc = [MoveTo { x: 0.0, y: 0.0 }, Arc { cx: 5.0, cy: 0.0, rx: 5.0, ry: 5.0, start_deg: 180.0, sweep_deg: 90.0 }];
+        assert_eq!(open_path_ends(&arc), None, "an arc's end");
+        assert_eq!(open_path_ends(&[MoveTo { x: 0.0, y: 0.0 }]), None, "no segment");
     }
 
     #[test]

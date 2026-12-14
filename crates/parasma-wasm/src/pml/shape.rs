@@ -20,8 +20,11 @@ use crate::engine::counter;
 use crate::engine::effect::OuterShadow;
 use crate::engine::fonts::{self, font_metrics, DEFAULT_FONT_FAMILY, FontCache};
 use crate::engine::geom::PathCmd;
-use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
-use crate::engine::shape::{arrowhead_for, line_dash, line_width_px, outer_shadow, style_ln_color, ShapeOutline, ShapePaint};
+use crate::engine::images::PictureStyle;
+use crate::engine::shape::{
+    arrowhead_for, blip_alpha_mod_fix, blip_fill_crop, line_dash, line_width_px, outer_shadow, style_ln_color, ShapeFill,
+    ShapeOutline, ShapePaint,
+};
 use crate::engine::transform::{Mat, Transform, Xywh};
 use crate::engine::units::{emu_to_px, pt_to_px};
 
@@ -1064,33 +1067,15 @@ pub(crate) fn slide_picture_items(
 /// of its fill (`p:blipFill`, §19.3.1.4: `a:srcRect`, `a:stretch/a:fillRect`
 /// and the `a:alphaModFix` effects of its `a:blip`), and what its shape
 /// properties (`p:spPr`, §19.3.1.44) give it through the slide theme, read
-/// by [`crate::engine::shape::picture_style`].
+/// by [`crate::engine::shape::picture_style`]; the fill as a shape's picture
+/// fill is read ([`blip_fill_crop`], [`blip_alpha_mod_fix`]).
 ///
 /// Deviations, declared: a picture's style reference (`p:style`) is not
 /// read, so a theme line or a theme effect alone draws nothing. A tiled fill
 /// (`a:tile`) is drawn stretched.
 fn picture_style(pic: &ooxml_pml::types::Picture, theme: &SlideTheme) -> Option<Box<PictureStyle>> {
-    use ooxml_dml::types::{CTRelativeRect, EGFillModeProperties};
-    let rect = |r: Option<&CTRelativeRect>| {
-        RelativeRect::from_attrs(|edge| {
-            let r = r?;
-            // The fork names the `r` attribute `relationship_id`.
-            match edge {
-                "l" => r.l.as_deref(),
-                "t" => r.t.as_deref(),
-                "r" => r.relationship_id.as_deref(),
-                "b" => r.b.as_deref(),
-                _ => None,
-            }
-        })
-    };
-    let fill = match pic.blip_fill.fill_mode_properties.as_deref() {
-        Some(EGFillModeProperties::Stretch(s)) => s.fill_rect.as_deref(),
-        _ => None,
-    };
-    let crop = ImageCrop { src: rect(pic.blip_fill.src_rect.as_deref()), fill: rect(fill) };
-    let alpha_mod_fix = pic.blip_fill.blip.iter().flat_map(|b| &b.alpha_mod_fix).map(|e| e.amt.as_deref());
-    crate::engine::shape::picture_style(Some(&pic.shape_properties), crop, alpha_mod_fix, &|v| resolve_scheme_color(v, theme))
+    let fill = &pic.blip_fill;
+    crate::engine::shape::picture_style(Some(&pic.shape_properties), blip_fill_crop(fill), blip_alpha_mod_fix(fill), &|v| resolve_scheme_color(v, theme))
 }
 
 /// Where a slide shape (`p:sp`, §19.3.1.43) drawn upright in `frame` lands,
@@ -1223,7 +1208,7 @@ pub(crate) fn build_slide_page(
         let custgeom_xml = custgeom_paths.get(sp_idx).and_then(|o| o.as_deref());
         // The shadow turns with the shape's own `a:xfrm`; a group's turn of it
         // is not read (see `OuterShadow::of`).
-        let paint = ShapePaint::of(
+        let mut paint = ShapePaint::of(
             &sp.shape_properties,
             sp.style.as_deref(),
             (w_px, h_px),
@@ -1231,6 +1216,13 @@ pub(crate) fn build_slide_page(
             Transform::of_xfrm(sp.shape_properties.transform.as_deref()),
             &|v| resolve_scheme_color(v, theme),
         );
+        // Deviation, declared: a shape's picture fill (`a:blipFill`) is not
+        // drawn. The slide registers bitmaps for its pictures only, under
+        // slide-namespaced keys (`image_key`), so the fill's relationship id
+        // names none.
+        if matches!(paint.fill, Some(ShapeFill::Picture(_))) {
+            paint.fill = None;
+        }
         // Skip shapes contributing nothing: no text, no fill, no outline, AND
         // neither a geometry nor a `<p:style>` ref (a style-matrix shape always
         // renders, and a geometry-only shape is kept so a later fill source
