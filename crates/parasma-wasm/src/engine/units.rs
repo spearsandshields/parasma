@@ -1,5 +1,5 @@
-//! Measurement-unit conversions (format-agnostic): twips, points, EMU and CSS
-//! lengths → CSS pixels at 96 DPI. Moved verbatim from `lib.rs`.
+//! Measurement-unit conversions (format-agnostic): twips, points and EMU →
+//! CSS pixels at 96 DPI. Moved verbatim from `lib.rs`.
 
 // English Metric Units: 914400 EMU = 1 inch = 96 CSS pixels at 96 DPI.
 // 1 EMU = 96 / 914400 = 1 / 9525 px.
@@ -30,21 +30,4 @@ pub(crate) fn twips_to_px(twips: i64) -> f64 {
 
 pub(crate) fn emu_to_px(emu: i64) -> f64 {
     emu as f64 / EMU_PER_PX
-}
-
-pub(crate) fn css_length_to_px(s: &str) -> f64 {
-    let s = s.trim();
-    if let Some(num) = s.strip_suffix("pt") {
-        num.trim().parse::<f64>().unwrap_or(0.0) * 4.0 / 3.0
-    } else if let Some(num) = s.strip_suffix("in") {
-        num.trim().parse::<f64>().unwrap_or(0.0) * 96.0
-    } else if let Some(num) = s.strip_suffix("cm") {
-        num.trim().parse::<f64>().unwrap_or(0.0) * 96.0 / 2.54
-    } else if let Some(num) = s.strip_suffix("mm") {
-        num.trim().parse::<f64>().unwrap_or(0.0) * 96.0 / 25.4
-    } else if let Some(num) = s.strip_suffix("px") {
-        num.trim().parse::<f64>().unwrap_or(0.0)
-    } else {
-        s.parse::<f64>().unwrap_or(0.0) * 4.0 / 3.0
-    }
 }

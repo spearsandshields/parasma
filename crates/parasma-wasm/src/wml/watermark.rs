@@ -11,16 +11,16 @@
 //!
 //! Spec grounding: VML is ECMA-376 Part 4 (Transitional), the VML annex —
 //! `v:shape` / `v:textpath` (WordArt path, the `t136` preset) / `v:imagedata`
-//! (image fill) / `v:fill` washout. Part 4 is a separate volume from the §17
-//! WordprocessingML body extracts; a header's watermark is a legacy VML shape
-//! anchored via `w:pict` (§17.3.3.9).
+//! (image fill) / `v:fill` washout, read through `engine::vml`. Part 4 is a
+//! separate volume from the §17 WordprocessingML body extracts; a header's
+//! watermark is a legacy VML shape anchored via `w:pict` (§17.3.3.9).
 
 use std::collections::HashSet;
 
-use crate::engine::color::vml_color_to_css;
 use crate::engine::fonts::DEFAULT_FONT_FAMILY;
 use crate::engine::raw_xml::{decode_xml_entities, raw_attr, xml_local_name};
-use crate::engine::vml::{parse_vml_opacity, vml_find_descendant, vml_shape_box};
+use crate::engine::vml::{VmlKind, VmlShape, VmlShapeTypes};
+use crate::wml::drawing::pict_elements;
 
 /// A resolved watermark — a VML `<v:shape>` in a header part, either WordArt
 /// text or an image. Rendered page-centered, rotated, behind body content.
@@ -42,9 +42,11 @@ pub(crate) struct TextWatermark {
     pub(crate) font_family: String,
     pub(crate) bold: bool,
     pub(crate) italic: bool,
-    /// Resolved CSS colour (hex or VML named colour → hex), default Word silver.
+    /// The shape's fill colour, `#rrggbb` (Part 4 §19.1.2.5): white when it
+    /// names none. Declared: the text is drawn in it even when the fill is
+    /// off, and the shape's stroke is not drawn.
     pub(crate) color: String,
-    /// Fill opacity 0..=1 (from `<v:fill opacity>`; default 1 — silver is faint).
+    /// The fill's opacity, 0 to 1.
     pub(crate) opacity: f64,
     /// Clockwise rotation in degrees (VML style `rotation`; 315 = the standard
     /// uphill diagonal).
@@ -66,39 +68,36 @@ pub(crate) struct ImageWatermark {
     pub(crate) washout: bool,
 }
 
-/// Resolve a watermark from a `<w:pict>` — a WordArt textpath, else an image.
-/// A `<v:imagedata r:id>` is read against `part`, the header part holding the
-/// shape, to its namespaced decoded-bitmap key (`{part}::{relId}`) in
-/// `image_keys`.
+/// Resolve a watermark from a `<w:pict>`: its first VML `v:shape`, not
+/// hidden, that holds a text path with text, or a picture. A `v:imagedata
+/// r:id` is read against `part`, the header part holding the shape, to its
+/// namespaced decoded-bitmap key (`{part}::{relId}`) in `image_keys`.
 pub(crate) fn extract_watermark(
     pict: &ooxml_wml::types::CTPicture,
     part: Option<&str>,
     image_keys: &HashSet<String>,
 ) -> Option<Watermark> {
-    for child in &pict.extra_children {
-        let ooxml_xml::RawXmlNode::Element(ref shape) = child.node else { continue };
-        if xml_local_name(&shape.name) != "shape" {
+    let types = VmlShapeTypes::new(pict_elements(pict));
+    for elem in pict_elements(pict).filter(|elem| xml_local_name(&elem.name) == "shape") {
+        let shape = VmlShape::read(elem, &types);
+        if shape.style.hidden {
             continue;
         }
-        let (width_px, height_px, rotation_deg) = vml_shape_box(shape);
-
-        // ── Text WordArt ──────────────────────────────────────────────────
-        if let Some(textpath) = vml_find_descendant(shape, "textpath") {
-            let text = decode_xml_entities(raw_attr(textpath, "string").unwrap_or("").trim());
-            if !text.is_empty() {
-                let color = raw_attr(shape, "fillcolor")
-                    .map(vml_color_to_css)
-                    .unwrap_or_else(|| "#C0C0C0".to_string());
-                let opacity = vml_find_descendant(shape, "fill")
-                    .and_then(|f| raw_attr(f, "opacity"))
-                    .map(parse_vml_opacity)
-                    .unwrap_or(1.0);
+        let (width, height) = shape.style.size;
+        let (width_px, height_px) = (width.unwrap_or(0.0).max(1.0), height.unwrap_or(0.0).max(1.0));
+        let rotation_deg = shape.style.rotation_deg;
+        match shape.kind {
+            // ── Text WordArt ──────────────────────────────────────────────
+            VmlKind::TextPath(textpath) => {
+                let text = decode_xml_entities(raw_attr(textpath, "string").unwrap_or("").trim());
+                if text.is_empty() {
+                    continue;
+                }
                 // A path that names no font gets the one a run does. Declared:
                 // not measured in Word.
                 let mut font_family = DEFAULT_FONT_FAMILY.to_string();
                 let (mut bold, mut italic) = (false, false);
-                for part in decode_xml_entities(raw_attr(textpath, "style").unwrap_or("")).split(';')
-                {
+                for part in decode_xml_entities(raw_attr(textpath, "style").unwrap_or("")).split(';') {
                     if let Some((k, v)) = part.split_once(':') {
                         let v = v.trim();
                         match k.trim() {
@@ -125,35 +124,33 @@ pub(crate) fn extract_watermark(
                     font_family,
                     bold,
                     italic,
-                    color,
-                    opacity,
+                    color: shape.fill.color,
+                    opacity: shape.fill.opacity,
                     rotation_deg,
-                    width_px: width_px.max(1.0),
-                    height_px: height_px.max(1.0),
+                    width_px,
+                    height_px,
                 }));
             }
-        }
-
-        // ── Image ─────────────────────────────────────────────────────────
-        if let Some(imagedata) = vml_find_descendant(shape, "imagedata") {
-            if let Some(rel_id) = raw_attr(imagedata, "id") {
+            // ── Image ─────────────────────────────────────────────────────
+            VmlKind::Picture(imagedata) => {
                 // The id is local to the part holding the shape.
-                if let Some(key) = part
-                    .map(|p| crate::wml::loader::part_rel_id(p, rel_id))
-                    .filter(|k| image_keys.contains(k))
-                {
+                let key = raw_attr(imagedata, "id")
+                    .zip(part)
+                    .map(|(rel_id, part)| crate::wml::loader::part_rel_id(part, rel_id))
+                    .filter(|key| image_keys.contains(key));
+                if let Some(image_key) = key {
                     // Washout = Word's brightened/low-contrast watermark fill.
-                    let washout = raw_attr(imagedata, "gain").is_some()
-                        || raw_attr(imagedata, "blacklevel").is_some();
+                    let washout = raw_attr(imagedata, "gain").is_some() || raw_attr(imagedata, "blacklevel").is_some();
                     return Some(Watermark::Image(ImageWatermark {
-                        image_key: key,
+                        image_key,
                         rotation_deg,
-                        width_px: width_px.max(1.0),
-                        height_px: height_px.max(1.0),
+                        width_px,
+                        height_px,
                         washout,
                     }));
                 }
             }
+            VmlKind::TextBox { .. } | VmlKind::Other => {}
         }
     }
     None

@@ -542,12 +542,14 @@ pub(crate) fn resolve_dml_color_xml(
     Some(apply_color_transforms(&base, &xs))
 }
 
-/// The RGB value of a preset colour name (`ST_PresetColorVal`, §20.1.10.48).
+/// The RGB value of a preset colour name (`ST_PresetColorVal`, §20.1.10.48),
+/// matched in any case: they are CSS's names, which VML writes in any case
+/// (`Silver`, `silver`; Part 4 §20.1.2.3).
 ///
 /// Declared: the spec gives `ltGoldenrodYellow` as (250,250,120) but its
 /// long spelling `lightGoldenrodYellow` as (250,250,210); 210 is used for both.
 pub(crate) fn preset_color(name: &str) -> Option<&'static str> {
-    PRESET_COLORS.iter().find(|(n, _)| *n == name).map(|(_, hex)| *hex)
+    PRESET_COLORS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, hex)| *hex)
 }
 
 /// The colour of a system colour name (`ST_SystemColorVal`, §20.1.10.58)
@@ -842,20 +844,6 @@ pub(crate) fn apply_excel_tint(hex: &str, tint: f64) -> String {
     let l = if t < 0.0 { l * (1.0 + t) } else { l * (1.0 - t) + t };
     let (r, g, b) = hsl_to_rgb(h, s, l.clamp(0.0, 1.0));
     fmt(r, g, b)
-}
-
-/// VML `fillcolor` → CSS. Accepts `#RRGGBB`, bare `RRGGBB`, and the handful of
-/// VML named colours Word emits for watermarks. Unknown names pass through (the
-/// browser resolves CSS colour keywords).
-pub(crate) fn vml_color_to_css(s: &str) -> String {
-    let s = s.trim();
-    if let Some(hex) = s.strip_prefix('#') {
-        return format!("#{hex}");
-    }
-    if s.len() == 6 && s.as_bytes().iter().all(|b| b.is_ascii_hexdigit()) {
-        return format!("#{s}");
-    }
-    s.to_string()
 }
 
 pub(crate) fn highlight_color_to_css(color: ooxml_wml::types::STHighlightColor) -> Option<String> {

@@ -20,7 +20,7 @@ use ooxml_wml::types::{
 
 use crate::engine::fonts::ThemeFonts;
 use crate::wml::drawing::{
-    drawing_is_hidden, extract_drawing_shape, extract_pict_text_box, pict_is_hidden, BoxContent, GroupMember,
+    drawing_is_hidden, extract_drawing_shape, extract_pict_text_box, BoxContent, GroupMember,
 };
 
 /// What a tracked change does to the runs inside it (§17.13.5).
@@ -257,7 +257,7 @@ fn box_stories(run: &Run, theme: &ThemeFonts) -> Vec<CTTxbxContent> {
     }
     let drawn = run.drawings().into_iter().filter(|d| !drawing_is_hidden(d)).filter_map(|d| extract_drawing_shape(d, theme));
     let legacy = run.run_content.iter().filter_map(|rc| match rc {
-        ooxml_wml::types::RunContent::Pict(pict) if !pict_is_hidden(pict) => extract_pict_text_box(pict),
+        ooxml_wml::types::RunContent::Pict(pict) => extract_pict_text_box(pict),
         _ => None,
     });
     let mut stories = Vec::new();

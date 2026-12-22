@@ -32,7 +32,7 @@ use crate::engine::units::{emu_to_px, pt_to_px};
 use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{
     extract_drawing_shape, extract_pict_text_box, BoxContent, ExtractedTextBox, Room,
-    drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor, pict_is_hidden, picture_style, TextBoxFrame,
+    drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor, picture_style, TextBoxFrame,
 };
 use crate::wml::float_resolve::Anchor;
 use crate::wml::content_walk::{self, Revision, Visit};
@@ -791,9 +791,6 @@ pub(crate) fn collect_items(
         // line, whatever its `position` style says; VML anchoring is not read.
         for rc in &run.run_content {
             if let ooxml_wml::types::RunContent::Pict(pict) = rc {
-                if pict_is_hidden(pict) {
-                    continue;
-                }
                 if let Some(etb) = extract_pict_text_box(pict) {
                     items.push(Item::text_box(&style, etb, Room::default()));
                 }

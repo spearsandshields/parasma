@@ -10,6 +10,13 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: legacy (VML) text boxes are filled white when they name no fill
+  colour, the format's default; they were see-through. Their fill and line
+  colours show when written with a palette index, as in `#c0504d [3205]`, and
+  their line weight and fill opacity are read; the line was always 1 px. A
+  box filled `none` is not filled. Automatic text in a box filled with a dark
+  named colour turns white. A legacy watermark that names no colour is drawn
+  white, the format's default, not silver, and a hidden one is not drawn.
 - Documents: a page border set to show on the first page only, or on every
   page but the first, counts the pages of its own section. A later section's
   first page went without a first-page-only border, and drew one meant for

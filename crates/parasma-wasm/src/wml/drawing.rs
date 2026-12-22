@@ -13,14 +13,13 @@
 //! Purity is enforced by the oracle snapshot tests — their geometry hashes
 //! must not drift on a pure move.
 
-use crate::engine::color::vml_color_to_css;
 use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
-use crate::engine::shape::{color_css, ShapeFill, ShapeOutline, ShapePaint};
+use crate::engine::shape::{color_css, ShapeFill, ShapePaint};
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
-use crate::engine::units::{css_length_to_px, emu_to_px};
+use crate::engine::units::emu_to_px;
 use crate::engine::raw_xml::{raw_attr, xml_local_name};
-use crate::engine::vml::vml_find_descendant;
+use crate::engine::vml::{VmlKind, VmlShape, VmlShapeTypes, VmlTextAnchor};
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::page::AnchoredImageLayout;
@@ -325,17 +324,6 @@ pub(crate) fn drawing_is_hidden(drawing: &ooxml_wml::types::CTDrawing) -> bool {
     })
 }
 
-/// Whether a VML picture's shape is hidden: `visibility:hidden` in its CSS
-/// `style`, a property every VML shape element defines (Part 4 §19.1.2, e.g.
-/// §19.1.2.1).
-pub(crate) fn pict_is_hidden(pict: &ooxml_wml::types::CTPicture) -> bool {
-    pict.extra_children.iter().any(|child| {
-        let ooxml_xml::RawXmlNode::Element(ref elem) = child.node else { return false };
-        matches!(xml_local_name(&elem.name), "shape" | "rect" | "roundrect" | "oval" | "group" | "line")
-            && vml_style_value(elem, "visibility") == Some("hidden")
-    })
-}
-
 /// Parse a wrapSquare/wrapTight/wrapThrough/wrapTopAndBottom element into
 /// `WrapInfo`. `size` is the object's frame, needed to map the 21600-relative
 /// wrapPolygon coords (§20.4.2.16) into px offsets from the object's
@@ -507,7 +495,8 @@ pub(crate) struct ExtractedTextBox {
     pub(crate) content: Option<BoxContent>,
     pub(crate) is_anchored: bool,
     /// The box's width and height, px: its drawing's `wp:extent`
-    /// (§20.4.2.7), or 200 by 100 px when it has none.
+    /// (§20.4.2.7) or its VML shape's `width` and `height` (Part 4
+    /// §19.1.2.19), or 200 by 100 px when it has none.
     pub(crate) size: (f64, f64),
     pub(crate) frame: TextBoxFrame,
 }
@@ -1013,100 +1002,57 @@ fn find_txbx_content_in(elem: &ooxml_xml::RawXmlElement) -> Option<CTTxbxContent
     None
 }
 
-pub(crate) fn extract_pict_text_box(pict: &ooxml_wml::types::CTPicture) -> Option<ExtractedTextBox> {
-    for child in &pict.extra_children {
-        let ooxml_xml::RawXmlNode::Element(ref elem) = child.node else { continue };
-        let ln = xml_local_name(&elem.name);
-        if !matches!(ln, "shape" | "rect" | "roundrect" | "oval") { continue; }
-        if let Some(content) = find_txbx_content_in(elem) {
-            let off = |name: &str| elem.attributes.iter().any(|(a, v)| xml_local_name(a) == name && (v == "f" || v == "false"));
-            let fill = raw_attr(elem, "fillcolor").map(vml_color_to_css).filter(|_| !off("filled"));
-            let stroke = raw_attr(elem, "strokecolor").map_or_else(|| "#000000".to_string(), vml_color_to_css);
-            let textbox = vml_find_descendant(elem, "textbox");
-            return Some(ExtractedTextBox {
-                content: Some(BoxContent::Story(content)),
-                is_anchored: false,
-                size: extract_vml_dimensions(pict).unwrap_or((200.0, 100.0)),
-                frame: TextBoxFrame {
-                    // A rectangle, filled and outlined in the shape's colours.
-                    // Declared: the stroke's weight and dash are not read;
-                    // the outline is a solid 1 px line.
-                    paint: ShapePaint {
-                        fill: fill.map(ShapeFill::Solid),
-                        outline: (!off("stroked")).then(|| ShapeOutline { color: stroke, width_px: 1.0, ..Default::default() }),
-                        ..ShapePaint::default()
-                    },
-                    insets: textbox.and_then(|t| raw_attr(t, "inset")).map_or_else(Insets::default_px, vml_insets),
-                    anchor: match vml_style_value(elem, "v-text-anchor") {
-                        Some(v) if v.starts_with("middle") => TextBoxAnchor::Center,
-                        Some(v) if v.starts_with("bottom") => TextBoxAnchor::Bottom,
-                        _ => TextBoxAnchor::Top,
-                    },
-                    text_color: None,
-                    // Deviation, declared: the `rotation` and `flip` of the
-                    // shape's CSS `style` (Part 4 §19.1.2) are not read; the
-                    // box draws upright. Neither is a legacy shape's shadow,
-                    // VML's own `v:shadow` (Part 4 §19.1.2.18).
-                    transform: Transform::default(),
-                    text_transform: Transform::default(),
-                },
-            });
-        }
-    }
-    None
-}
-
-/// `v:textbox@inset` (Part 4 §19.1.2.22): left, top, right, bottom, separated
-/// by commas or spaces; a missing value takes its default.
-fn vml_insets(raw: &str) -> Insets {
-    let d = Insets::default_px();
-    // Commas, when present, delimit (an empty slot keeps its default);
-    // otherwise whitespace does.
-    let parts: Vec<&str> = if raw.contains(',') {
-        raw.split(',').map(str::trim).collect()
-    } else {
-        raw.split_whitespace().collect()
-    };
-    let mut parts = parts.into_iter();
-    let mut next = |default: f64| match parts.next() {
-        Some(v) if !v.is_empty() => css_length_to_px(v),
-        _ => default,
-    };
-    Insets { left: next(d.left), top: next(d.top), right: next(d.right), bottom: next(d.bottom) }
-}
-
-/// One property of a VML element's `style` attribute.
-fn vml_style_value<'a>(elem: &'a ooxml_xml::RawXmlElement, key: &str) -> Option<&'a str> {
-    raw_attr(elem, "style")?.split(';').find_map(|part| {
-        let (k, v) = part.split_once(':')?;
-        (k.trim() == key).then(|| v.trim())
+/// The elements of a `w:pict` (§17.3.3.21): its VML shapes and shapetypes.
+pub(crate) fn pict_elements(pict: &ooxml_wml::types::CTPicture) -> impl Iterator<Item = &ooxml_xml::RawXmlElement> {
+    pict.extra_children.iter().filter_map(|child| match &child.node {
+        ooxml_xml::RawXmlNode::Element(elem) => Some(elem),
+        _ => None,
     })
 }
 
-/// Extract width/height from VML shape's CSS style attribute.
-fn extract_vml_dimensions(pict: &ooxml_wml::types::CTPicture) -> Option<(f64, f64)> {
-    for child in &pict.extra_children {
-        let ooxml_xml::RawXmlNode::Element(ref elem) = child.node else { continue };
-        let ln = xml_local_name(&elem.name);
-        if !matches!(ln, "shape" | "rect" | "roundrect" | "oval") { continue; }
-        let style_str = raw_attr(elem, "style").unwrap_or("");
-        let mut w = None;
-        let mut h = None;
-        for part in style_str.split(';') {
-            let part = part.trim();
-            if let Some((k, v)) = part.split_once(':') {
-                match k.trim() {
-                    "width" => w = Some(css_length_to_px(v.trim())),
-                    "height" => h = Some(css_length_to_px(v.trim())),
-                    _ => {}
-                }
-            }
-        }
-        if let (Some(ww), Some(hh)) = (w, h) {
-            return Some((ww, hh));
-        }
+/// The text box of a `w:pict`: its first VML shape, rectangle, rounded
+/// rectangle or oval whose `v:textbox` holds a story, in the paint the shape
+/// gives it. `None` when it has none, or when that shape is hidden
+/// (`visibility:hidden`, Part 4 §19.1.2.19).
+///
+/// Declared: the shapetypes a shape can name are those in its own `w:pict`
+/// and Word's standard ones; one defined in another `w:pict` of its part
+/// (Part 4 §19.1.2.20) is not found.
+pub(crate) fn extract_pict_text_box(pict: &ooxml_wml::types::CTPicture) -> Option<ExtractedTextBox> {
+    let types = VmlShapeTypes::new(pict_elements(pict));
+    let (shape, story, insets) = pict_elements(pict)
+        .filter(|elem| matches!(xml_local_name(&elem.name), "shape" | "rect" | "roundrect" | "oval"))
+        .map(|elem| VmlShape::read(elem, &types))
+        .find_map(|shape| {
+            let VmlKind::TextBox { textbox, insets } = shape.kind else { return None };
+            Some((shape, find_txbx_content_in(textbox)?, insets))
+        })?;
+    if shape.style.hidden {
+        return None;
     }
-    None
+    let [left, top, right, bottom] = insets;
+    Some(ExtractedTextBox {
+        content: Some(BoxContent::Story(story)),
+        is_anchored: false,
+        size: match shape.style.size {
+            (Some(w), Some(h)) => (w, h),
+            _ => (200.0, 100.0),
+        },
+        frame: TextBoxFrame {
+            paint: shape.paint(),
+            insets: Insets { left, top, right, bottom },
+            anchor: match shape.style.text_anchor {
+                VmlTextAnchor::Top => TextBoxAnchor::Top,
+                VmlTextAnchor::Middle => TextBoxAnchor::Center,
+                VmlTextAnchor::Bottom => TextBoxAnchor::Bottom,
+            },
+            text_color: None,
+            // Deviation, declared: the `rotation` and `flip` of the shape's
+            // `style` (Part 4 §19.1.2.19) are not read; the box draws upright.
+            transform: Transform::default(),
+            text_transform: Transform::default(),
+        },
+    })
 }
 
 #[cfg(test)]
@@ -1370,16 +1316,25 @@ mod text_box_frame_tests {
         assert_eq!(f.insets.left, 0.0, "the text is still placed");
     }
 
+    /// A `w:pict` (§17.3.3.21) holding `shape`.
+    fn pict(shape: &str) -> ooxml_wml::types::CTPicture {
+        let mut pict = ooxml_wml::types::CTPicture::default();
+        pict.extra_children.push(ooxml_xml::PositionedNode::new(0, ooxml_xml::RawXmlNode::Element(raw(shape))));
+        pict
+    }
+
+    /// Part 4 §19.1.2.19: a VML shape is filled unless it says not, and its
+    /// fill colour is white unless it names one.
     #[test]
-    fn vml_insets_keep_defaults_for_missing_values() {
-        let d = Insets::default_px();
-        assert_eq!(vml_insets("0,0,0,0"), Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 });
-        let partial = vml_insets("32pt,35pt,,");
-        assert!((partial.left - 32.0 * 4.0 / 3.0).abs() < 1e-9 && (partial.top - 35.0 * 4.0 / 3.0).abs() < 1e-9);
-        assert_eq!((partial.right, partial.bottom), (d.right, d.bottom));
-        let comma_space = vml_insets("20pt, 30pt");
-        assert!((comma_space.top - 40.0).abs() < 1e-9, "a space after a comma is not a separator");
-        let spaced = vml_insets("1mm 2mm 3mm 4mm");
-        assert!((spaced.bottom - 4.0 * 96.0 / 25.4).abs() < 1e-9);
+    fn a_vml_text_box_with_no_fill_colour_paints_white() {
+        let story = "<v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox>";
+        let text_box = |attrs: &str| {
+            extract_pict_text_box(&pict(&format!(r#"<v:shape style="width:100pt;height:50pt"{attrs}>{story}</v:shape>"#)))
+                .expect("a text box")
+                .frame
+        };
+        assert_eq!(fill(&text_box("")), Some("#FFFFFF"));
+        assert_eq!(fill(&text_box(r#" filled="f""#)), None);
+        assert_eq!(line(&text_box("")), Some(("#000000", 1.0)), "black, 0.75 pt");
     }
 }

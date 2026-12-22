@@ -13183,7 +13183,8 @@ fn an_inline_text_box_keeps_its_text_when_a_right_to_left_paragraph_is_packed_ag
 /// Automatic text in a text box set in a line takes its colour from what is
 /// behind it (§17.3.2.6), as floating boxes do: the box's own fill, or the
 /// page under a box with none. A dark fill turns it white, a light fill on a
-/// dark page keeps it black, and a box inside a box resolves the same way.
+/// dark page keeps it black, and a box inside a box resolves the same way. A
+/// VML box that names no fill colour is white (Part 4 §19.1.2.19).
 #[test]
 fn automatic_text_in_an_inline_text_box_reads_the_box_fill() {
     // The box's own shape comes first: `content` may hold shapes of its own.
@@ -13205,10 +13206,11 @@ fn automatic_text_in_an_inline_text_box_reads_the_box_fill() {
         out
     };
     let body = format!(
-        "{}{}{}",
+        "{}{}{}{}",
         p("", &filled("1F3864", &p("", &r("", "DarkFill")))),
         p("", &filled("1F3864", &p("", &filled("D9E2F3", &p("", &r("", "LightInDark")))))),
-        p("", &inline_vml_box(&p("", &r("", "NoFill")))),
+        p("", &inline_vml_box(&p("", &r("", "NoFill"))).replacen("<v:shape ", r#"<v:shape filled="f" "#, 1)),
+        p("", &inline_vml_box(&p("", &r("", "NoColour")))),
     );
     let docx = hf_docx(HF_STYLES_NO_HEADER, "<w:p/>", "<w:p/>", &body);
     let got = colours(docx.clone());
@@ -13219,6 +13221,7 @@ fn automatic_text_in_an_inline_text_box_reads_the_box_fill() {
     let dark_page = unzip_replace(docx, "word/document.xml", "<w:body>", r#"<w:background w:color="202020"/><w:body>"#);
     let got = colours(dark_page);
     assert_eq!(colour(&got, "NoFill"), "#FFFFFF", "a box with no fill shows the dark page");
+    assert_eq!(colour(&got, "NoColour"), "#000000", "a box with no fill colour is white");
     assert_eq!(colour(&got, "LightInDark"), "#000000");
 }
 
