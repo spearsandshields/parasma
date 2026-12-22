@@ -66,15 +66,14 @@ pub(crate) struct TextWatermark {
 }
 
 /// An image watermark (`<v:shape>` with `<v:imagedata r:id>`). `image_key` is the
-/// part-unique `{part}::{relId}` into the decoded-bitmap map. `washout` reflects
-/// the VML `gain`/`blacklevel` brightening Word applies — approximated by drawing
-/// at reduced opacity.
+/// part-unique `{part}::{relId}` into the decoded-bitmap map. `alpha` is the
+/// opacity the shape's washout (`gain`) draws it at, as any legacy picture's.
 pub(crate) struct ImageWatermark {
     pub(crate) image_key: String,
     pub(crate) rotation_deg: f64,
     pub(crate) width_px: f64,
     pub(crate) height_px: f64,
-    pub(crate) washout: bool,
+    pub(crate) alpha: f64,
 }
 
 /// Resolve a watermark from a `<w:pict>`: its first VML `v:shape`, not
@@ -147,14 +146,12 @@ pub(crate) fn extract_watermark(
             VmlKind::Picture(imagedata) => {
                 let key = imagedata_rel_id(imagedata).filter(|key| image_keys.contains(*key));
                 if let Some(image_key) = key.map(str::to_owned) {
-                    // Washout = Word's brightened/low-contrast watermark fill.
-                    let washout = raw_attr(imagedata, "gain").is_some() || raw_attr(imagedata, "blacklevel").is_some();
                     return Some((at, Watermark::Image(ImageWatermark {
                         image_key,
                         rotation_deg,
                         width_px,
                         height_px,
-                        washout,
+                        alpha: shape.picture_style().map_or(1.0, |style| style.alpha),
                     })));
                 }
             }

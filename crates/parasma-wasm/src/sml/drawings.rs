@@ -24,7 +24,7 @@ use super::model::{ColorCtx, MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use crate::engine::color::{css_color, resolve_dml_color_xml};
 use crate::engine::effect::OuterShadow;
 use crate::engine::geom::PictureShape;
-use crate::engine::images::{ImageBytes, ImageCrop, PictureStyle, RelativeRect};
+use crate::engine::images::{blip_alpha, ImageBytes, ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::transform::Transform;
 use crate::engine::opc;
 
@@ -334,7 +334,7 @@ fn picture_style(pic: &str, colors: &ColorCtx) -> Option<Box<PictureStyle>> {
         shdw_attr("rotWithShape").map(|v| matches!(v.trim(), "1" | "true")),
         transform,
     );
-    PictureStyle::of(crop, alpha_mod_fix, color, width, transform, shape, shadow)
+    PictureStyle::of(crop, blip_alpha(alpha_mod_fix), color, width, transform, shape, shadow)
 }
 
 /// Raw-scan an `xdr:wsDr` drawing for CHART anchors: every `twoCellAnchor` /

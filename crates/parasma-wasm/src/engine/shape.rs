@@ -1050,7 +1050,7 @@ pub(crate) fn picture_style<'a>(
     let color = ln.and_then(|l| line_fill_css(l.line_fill_properties.as_deref(), scheme));
     PictureStyle::of(
         crop,
-        alpha_mod_fix,
+        blip_alpha(alpha_mod_fix),
         color,
         ln.and_then(|l| l.width).map(i64::from),
         transform,

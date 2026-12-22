@@ -513,17 +513,28 @@ impl<'a> VmlShape<'a> {
         }
     }
 
+    /// How the shape turns on its frame: clockwise by its `rotation` (Part 4
+    /// §19.1.2.19), about the frame's centre.
+    ///
+    /// Deviation, declared: `flip` is not read.
+    pub(crate) fn transform(&self) -> Transform {
+        Transform {
+            rot: self.style.rotation_deg.to_radians(),
+            ..Transform::default()
+        }
+    }
+
     /// How the picture the shape holds is drawn, in the shared picture
     /// model: cut as its `v:imagedata` says (Part 4 §19.1.2.11: `cropleft`,
     /// `croptop`, `cropright` and `cropbottom`, each a fraction of the
-    /// picture, a decimal or 16.16), with the shape's line over its frame.
-    /// `None` for a shape that holds no picture, or shows it whole with no
+    /// picture, a decimal or 16.16), washed out by its `gain`
+    /// ([`washout_alpha`]), with the shape's line over its frame, all
+    /// turned as the shape turns ([`VmlShape::transform`]). `None` for a
+    /// shape that holds no picture, or shows it whole and upright with no
     /// line, as Word's picture frame (`_x0000_t75`) does.
     ///
     /// Deviation, declared: the shape's fill behind the picture is not
-    /// drawn, and neither are `gain` and `blacklevel`, which wash a picture
-    /// out, the other colour settings of §19.1.2.11, or the shape's
-    /// `rotation` and `flip`.
+    /// drawn, and neither are the other colour settings of §19.1.2.11.
     pub(crate) fn picture_style(&self) -> Option<Box<PictureStyle>> {
         let VmlKind::Picture(imagedata) = self.kind else {
             return None;
@@ -542,14 +553,34 @@ impl<'a> VmlShape<'a> {
         let line_width_emu = (self.stroke.width_px * EMU_PER_PX).round() as i64;
         PictureStyle::of(
             crop,
-            std::iter::empty(),
+            washout_alpha(imagedata),
             line,
             Some(line_width_emu),
-            Transform::default(),
+            self.transform(),
             None,
             None,
         )
     }
+}
+
+/// The opacity a picture draws at whose `v:imagedata` washes it out with
+/// its `gain` (Part 4 §19.1.2.11), 0 to 1: the gain when it is below 1, else
+/// 1.
+///
+/// INFERRED, not measured in Word: reading `gain` g and `blacklevel` b as
+/// moving each colour channel c to g × (c − ½) + ½ + b, a picture washed out
+/// with g below 1 is the picture drawn at opacity g over a grey of level
+/// (½ − g/2 + b) / (1 − g). For Word's own washout (g 0.3, b 0.35) that grey
+/// is white.
+///
+/// Deviation, declared: the grey is not drawn. The picture is drawn at g
+/// over what lies behind it, which is the white the model asks for only on a
+/// white page and for Word's washout. A gain of 1 or more, which raises the
+/// contrast, and the black level alone are not drawn.
+fn washout_alpha(imagedata: &RawXmlElement) -> f64 {
+    raw_attr(imagedata, "gain")
+        .and_then(fraction)
+        .map_or(1.0, |gain| gain.clamp(0.0, 1.0))
 }
 
 /// The relationship id of the picture a `v:imagedata` shows (Part 4

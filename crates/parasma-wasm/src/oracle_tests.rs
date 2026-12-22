@@ -20094,6 +20094,55 @@ fn a_vml_pictures_crop_cuts_fractions_off_its_sides() {
     assert_eq!(crops, [(0.25, 0.5, 0.75, 0.375, 48.0, 48.0)]);
 }
 
+/// The opacity the picture `rId40` draws at, a VML picture whose
+/// `v:imagedata` carries `image`.
+fn vml_picture_alpha(image: &str) -> f64 {
+    use crate::engine::displaylist::{alpha_at_each_draw, DrawCmd};
+    let pic = vml_picture("width:36pt;height:36pt", "", image);
+    let v = layout(band_docx("<w:p/>", "<w:p/>", &p("", &pic), ""));
+    let ops = page_ops(&v, 0, None);
+    let drawn = alpha_at_each_draw(&ops).into_iter().find_map(|(c, alpha)| match c {
+        DrawCmd::DrawImage { key, .. } if key == "rId40" => Some(alpha),
+        _ => None,
+    });
+    drawn.expect("the picture is drawn")
+}
+
+/// Part 4 §19.1.2.11: `gain` and `blacklevel` wash a picture out. Word's own
+/// washout (gain 0.3, black level 0.35, in 16.16) draws at 30 % over the
+/// white page, by the declared model; a picture that sets neither, or a
+/// gain of 1 or more, draws whole.
+#[test]
+fn a_washed_out_vml_picture_draws_at_its_gain() {
+    let alpha = vml_picture_alpha(r#"r:id="rId40" gain="19661f" blacklevel="22938f""#);
+    assert!((alpha - 0.3).abs() < 1e-4, "Word's washout: {alpha}");
+    assert_eq!(vml_picture_alpha(r#"r:id="rId40" gain=".5""#), 0.5);
+    assert_eq!(vml_picture_alpha(r#"r:id="rId40""#), 1.0);
+    assert_eq!(vml_picture_alpha(r#"r:id="rId40" gain="2""#), 1.0);
+}
+
+/// Part 4 §19.1.2.19: a VML picture turns about its frame's centre by its
+/// style's `rotation`, clockwise.
+#[test]
+fn a_vml_picture_turns_by_its_rotation() {
+    use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd};
+    let pic = vml_picture("width:36pt;height:24pt;rotation:90", "", r#"r:id="rId40""#);
+    let v = layout(band_docx("<w:p/>", "<w:p/>", &p("", &pic), ""));
+    let ops = page_ops(&v, 0, None);
+    let (m, (x, y, w, h)) = transform_at_each_cmd(&ops).into_iter().find_map(|(c, m)| match c {
+        DrawCmd::DrawImage { key, dx, dy, dw, dh } if key == "rId40" => Some((m, (*dx, *dy, *dw, *dh))),
+        _ => None,
+    }).expect("the picture is drawn");
+    let centre = (x + w / 2.0, y + h / 2.0);
+    let (cx, cy) = landed(&m, centre);
+    near(cx, centre.0, "the centre stays: x");
+    near(cy, centre.1, "the centre stays: y");
+    // A quarter turn clockwise takes the frame's top-left corner to its top right.
+    let (tx, ty) = landed(&m, (x, y));
+    near(tx, centre.0 + h / 2.0, "the corner turns: x");
+    near(ty, centre.1 - w / 2.0, "the corner turns: y");
+}
+
 /// A legacy shape this engine does not draw yet, a group or WordArt set in
 /// the line, takes its room there as a picture of its size would; one that
 /// floats, or is hidden, takes none.

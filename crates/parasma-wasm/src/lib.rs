@@ -6571,8 +6571,7 @@ impl Viewer {
                 }
                 Watermark::Image(im) => {
                     p.save();
-                    // Approximate Word's gain/blacklevel washout via opacity.
-                    p.set_global_alpha(if im.washout { 0.45 } else { 1.0 });
+                    p.set_global_alpha(im.alpha);
                     let _ = p.translate(w / 2.0, h / 2.0);
                     let _ = p.rotate(im.rotation_deg * std::f64::consts::PI / 180.0);
                     // The painter resolves the image key (dims come from `im`, not

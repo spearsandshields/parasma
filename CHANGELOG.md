@@ -29,7 +29,10 @@ are held stable regardless.
   preview's size, as Word shows it, not at the size it was first inserted
   at. A legacy group or WordArt set in the line takes its room there,
   though it is not drawn yet. A WMF preview shows the placeholder of a
-  picture that cannot be drawn: there is no WMF renderer yet.
+  picture that cannot be drawn: there is no WMF renderer yet. A legacy
+  picture turns as its document turns it, and one washed out by its
+  document, as Word's picture watermarks are, draws as light as the washout
+  asks; a picture watermark drew darker.
 - Documents: legacy form fields show. A check box draws as a box, crossed
   when it is checked, at the size it names or the size of its text; a
   drop-down shows its chosen entry, else its default, else its first, as

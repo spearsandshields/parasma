@@ -781,7 +781,7 @@ fn collect_members<'a>(
                 // as it does text, and as on a slide.
                 let (at, turn) = place.place(b, own);
                 let turn = turn.text(None, false);
-                out.push(picture(at, key, PictureStyle::of(ImageCrop::default(), None, None, None, turn, None, None)));
+                out.push(picture(at, key, PictureStyle::of(ImageCrop::default(), 1.0, None, None, turn, None, None)));
             }
             _ => {}
         }
