@@ -154,6 +154,10 @@ pub(crate) fn for_each_story_line(
 
 /// Give each item of `line` the text `text_of` returns for it, re-measured,
 /// and keep a right-aligned or centred segment on its edge.
+///
+/// Declared: a stretched line is not stretched again. It ends at the right
+/// edge, so it is taken for a right-aligned one, and its start moves off the
+/// left edge by what the text grew or shrank.
 fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: impl Fn(&Item) -> Option<String>) {
     // Shaping scope — one built face per (font, line) for the re-measures below.
     let faces = FaceCache::new();

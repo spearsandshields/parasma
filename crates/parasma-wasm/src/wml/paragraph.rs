@@ -1057,7 +1057,9 @@ impl LineAlign {
     /// the kashida alignments do not stretch it, `distribute` does.
     ///
     /// Declared: the spec does not say whether `distribute` spreads a
-    /// paragraph's last line; it is spread here.
+    /// paragraph's last line; it is spread here. A line a text-wrapping break
+    /// ends is stretched even where the document asks for it not to be
+    /// (`doNotExpandShiftReturn`, §17.15.3.5), which is not read.
     pub(crate) fn place(self, items: &mut [Item], left: f64, right: f64, last: bool) -> f64 {
         if let Self::Justify { fill, .. } = self {
             if (!last || fill == Fill::Characters) && justify(items, right - left, fill) {
