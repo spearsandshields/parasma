@@ -4618,6 +4618,9 @@ impl Viewer {
                                 AnchorKind::Image => PlacedDrawing::Image(cache.anchored_images[id.within_idx].placed(x, y, cache.para_id)),
                                 AnchorKind::TextBox => {
                                     let tb = &cache.anchored_text_boxes[id.within_idx];
+                                    // Its story's shapes take their shares of
+                                    // the page, as when the box was fitted.
+                                    let _page_sizes = wml::vml::size_against(geo);
                                     let content = layout_text_box(
                                         tb.raw.as_ref(), anchor.width_px, anchor.height_px, &tb.frame,
                                         &self.font_cache, &w.style_ctx,
@@ -5341,6 +5344,7 @@ impl Viewer {
                         }
                         for tb in &cache.anchored_text_boxes {
                             let (x, y) = tb.anchor.resolve(&fctx);
+                            let _page_sizes = wml::vml::size_against(geo);
                             let content = layout_text_box(
                                 tb.raw.as_ref(), tb.anchor.width_px, tb.anchor.height_px, &tb.frame,
                                 &self.font_cache, &w.style_ctx, w.default_ppr.as_ref(),

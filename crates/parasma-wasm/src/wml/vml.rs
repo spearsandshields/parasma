@@ -246,7 +246,8 @@ struct PageBox {
 /// Size the floating legacy shapes read while the returned guard lives
 /// against the page of `geo`: the host of a section's layout holds it while
 /// it reads the section's paragraphs, which size their shapes as they read
-/// them ([`relative_size`]).
+/// them ([`relative_size`]), and while it lays out the story of a floating
+/// text box it places, whose shapes were sized so when the box was fitted.
 pub(crate) fn size_against(geo: &PageGeometry) -> PageScope {
     let page = PageBox {
         width: geo.width_px,
@@ -295,8 +296,7 @@ impl Drop for PageScope {
 ///   and the top inner: the page a shape lands on is not known when it is
 ///   sized.
 /// - A shape set in the line keeps its written size, as does a floating one
-///   read where no page is published: in a note, and in the story of a
-///   floating text box of the body, which is laid out where it is placed.
+///   read where no page is published: in a note.
 fn relative_size(style: &VmlStyle, (width, height): (f64, f64)) -> (f64, f64) {
     let Some(page) = PAGE
         .with(|p| p.get())

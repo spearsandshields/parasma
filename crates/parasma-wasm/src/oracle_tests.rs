@@ -20382,6 +20382,36 @@ fn a_legacy_text_box_in_the_line_keeps_its_written_size() {
     assert!(lines[0].line_height < 40.0, "as written: {:.2}", lines[0].line_height);
 }
 
+/// A floating shape in a table cell of a floating box's story takes its
+/// share of the page both where the box fits its text and where its story
+/// is drawn, so the box is as tall as what it draws: here a float half the
+/// page tall that the cell's text wraps below. So it does where the box's
+/// paragraph is in columns balanced above a continuous section.
+#[test]
+fn a_shape_in_a_floating_boxs_story_takes_one_size() {
+    let float = vml_run(&format!(
+        r##"<v:rect style="position:absolute;margin-left:0;margin-top:0;width:20pt;height:20pt;mso-position-horizontal-relative:margin;mso-position-vertical-relative:margin;mso-height-percent:500" fillcolor="#ff0000"><w10:wrap type="topAndBottom"/></v:rect>"##
+    ));
+    let cell = exact_p(&format!("{float}{}", r("", "Lead")));
+    let story = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2880"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2880" w:type="dxa"/></w:tcPr>{cell}</w:tc></w:tr></w:tbl>{}"#,
+        exact_p(&r("", "After"))
+    );
+    let run = vml_box(AT_MARGIN, "12pt", FIT, &story, "");
+    let paragraph = exact_p(&format!("{run}{}", r("", "Anchor")));
+    let balanced = [&paragraph, &ends_section(&exact_lines(1), TWO_COLUMNS), &exact_lines(1)].map(String::as_str).concat();
+    for (what, docx) in [
+        ("a page", band_docx("<w:p/>", "<w:p/>", &paragraph, "")),
+        ("balanced columns", last_section_continuous(drawing_body_docx(&balanced))),
+    ] {
+        let v = layout(docx);
+        let b = v.pages.borrow()[0].positioned_text_boxes[0].clone();
+        let drawn: Vec<f64> = b.floats.text_boxes.iter().map(|t| t.height_px).collect();
+        assert!(matches!(drawn[..], [h] if (h - 528.0).abs() < 0.01), "{what}: half the page: {drawn:?}");
+        near(b.height_px, b.rows[0].height_px + 16.0 + 2.0 * 4.8, &format!("{what}: the box holds its row and its line"));
+    }
+}
+
 // ─── Legacy pictures and object previews (Part 4 §19.1.2.11, §17.3.3.19) ────
 //
 // A VML picture, an embedded object's preview and a signature line's preview
