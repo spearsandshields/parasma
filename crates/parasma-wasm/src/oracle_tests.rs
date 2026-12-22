@@ -20340,6 +20340,206 @@ fn a_legacy_shape_set_in_the_line_takes_its_room_there() {
     near(height(&group("width:60pt;height:72pt;visibility:hidden")), plain, "a hidden group: none");
 }
 
+// ─── Legacy shapes (Part 4 §19.1.2.12 to §19.1.2.21) ────────────────────────
+//
+// A rectangle, a rounded one, an oval, a line, a straight connector and a
+// shape whose path is its frame draw their outline with their fill, line,
+// arrowheads and shadow, turned and mirrored as their style says, in the line
+// or floating, in the body or in a header or footer. The page is
+// `SECT_BASES`'s; the shapes below stand on it from the page's corner.
+
+/// A run holding the legacy shape `shape` (its whole element).
+fn vml_run(shape: &str) -> String {
+    format!(r#"<w:r><w:pict {VML_NS}>{shape}</w:pict></w:r>"#)
+}
+
+/// The style of a shape floating `x`, `y` pt from the page's corner, `w` by
+/// `h` pt, with `more` after it.
+fn on_page(x: f64, y: f64, w: f64, h: f64, more: &str) -> String {
+    format!("position:absolute;margin-left:{x}pt;margin-top:{y}pt;width:{w}pt;height:{h}pt;mso-position-horizontal-relative:page;mso-position-vertical-relative:page;{more}")
+}
+
+/// Page 0 of a document whose body, header and footer each hold `body`,
+/// `header` and `footer` runs in one paragraph.
+fn shape_page(header: &str, footer: &str, body: &str) -> Viewer {
+    let para = |runs: &str| if runs.is_empty() { "<w:p/>".to_owned() } else { p("", runs) };
+    layout(band_docx(&para(header), &para(footer), &p("", &format!("{body}{}", r("", "Anchor"))), ""))
+}
+
+/// Whether `points` are the corners of the box `x`, `y`, `w` by `h`, from
+/// its top left corner clockwise.
+fn is_box(points: &[(f64, f64)], (x, y, w, h): (f64, f64, f64, f64)) -> bool {
+    same_points(points, &[(x, y), (x + w, y), (x + w, y + h), (x, y + h)])
+}
+
+/// Every mark page 0 of `v` makes in `paint`.
+fn the_marks_of(v: &Viewer, paint: &str) -> Vec<LandedMark> {
+    landed_marks(&page_ops(v, 0, None)).into_iter().filter(|m| m.paint == paint).collect()
+}
+
+/// The path the shared shape paint fills for the DrawingML preset `name`,
+/// with `adj`, in `frame`.
+fn preset_fill_path(name: &str, adj: &[(String, f64)], frame: (f64, f64, f64, f64)) -> Vec<crate::engine::displaylist::DrawCmd> {
+    use crate::engine::shape::{ShapeFill, ShapePaint};
+    let rec = crate::engine::displaylist::RecordingPainter::new();
+    let paint = ShapePaint {
+        geometry: crate::engine::geom::preset_path(name, frame.2, frame.3, adj),
+        fill: Some(ShapeFill::Solid("#ff0000".into())),
+        ..ShapePaint::default()
+    };
+    assert!(paint.paint_fill(&rec, frame), "{name} fills");
+    marks(&rec.take()).remove(0).path
+}
+
+/// A floating rectangle, rounded rectangle, oval and a shape whose path is
+/// its frame each fill and line the outline of their frame where their style
+/// places them, in the body, a header and a footer: the preset path of the
+/// same outline a DrawingML shape draws.
+#[test]
+fn a_floating_legacy_shape_draws_its_outline_where_it_stands() {
+    let rect = |color: &str, y: f64| vml_run(&format!(r##"<v:rect style="{}" fillcolor="{color}" strokecolor="#0000ff" strokeweight="2pt"/>"##, on_page(30.0, y, 72.0, 36.0, "")));
+    let v = shape_page(&rect("#ff0000", 15.0), &rect("#00ff00", 690.0), &rect("#ffff00", 300.0));
+    for (color, y) in [("#ff0000", 20.0), ("#00ff00", 920.0), ("#ffff00", 400.0)] {
+        let fill = the_mark(&v, false, color);
+        assert!(is_box(&fill.points, (40.0, y, 96.0, 48.0)), "{color}: {:?}", fill.points);
+    }
+    let lines = the_marks_of(&v, "#0000ff");
+    assert!(lines.len() == 3 && lines.iter().all(|m| m.stroke), "a line round each: {lines:?}");
+    assert!(lines.iter().all(|m| (m.width - 8.0 / 3.0).abs() < 1e-9), "2 pt");
+
+    // The path each fills is the one the shared shape paint fills for the
+    // DrawingML preset of its outline.
+    let fill_of = |shape: String| {
+        let v = shape_page("", "", &vml_run(&shape));
+        marks(&page_ops(&v, 0, None)).into_iter().find(|m| !m.stroke && m.paint == "#ff0000").expect("its fill").path
+    };
+    let preset = |name: &str, adj: &[(String, f64)]| preset_fill_path(name, adj, (40.0, 20.0, 96.0, 48.0));
+    let frame = |kind: &str| format!(r##"<v:{kind} style="{}" fillcolor="#ff0000"/>"##, on_page(30.0, 15.0, 72.0, 36.0, ""));
+    assert_eq!(fill_of(frame("rect")), preset("rect", &[]), "a rectangle");
+    assert_eq!(fill_of(frame("roundrect")), preset("roundRect", &[("adj".to_owned(), 10_000.0)]), "a rounded rectangle");
+    assert_eq!(fill_of(frame("oval")), preset("ellipse", &[]), "an oval");
+    let untyped = format!(r##"<v:shape style="{}" coordsize="21600,21600" path="m,l,21600r21600,l21600,xe" fillcolor="#ff0000"/>"##, on_page(30.0, 15.0, 72.0, 36.0, ""));
+    assert_eq!(fill_of(untyped), preset("rect", &[]), "a shape whose path is its frame");
+}
+
+/// Part 4 §19.1.2.12 and §19.1.2.21: a line runs from its `from` point to
+/// its `to` point, with no fill, in its stroke, and draws the head its
+/// stroke names at its end: a block 3 widths of the line long, its tip on
+/// the line's end. A straight connector runs corner to corner across its
+/// frame, mirrored as its `flip` says.
+#[test]
+fn a_legacy_line_runs_between_its_points_with_its_heads() {
+    let line = vml_run(r##"<v:line style="position:absolute;mso-position-horizontal-relative:page;mso-position-vertical-relative:page" from="30pt,51pt" to="102pt,15pt" strokecolor="#008000" strokeweight="3pt"><v:stroke endarrow="block"/></v:line>"##);
+    let v = shape_page("", "", &line);
+    let marks = the_marks_of(&v, "#008000");
+    let stroke: Vec<_> = marks.iter().filter(|m| m.stroke).collect();
+    assert!(matches!(stroke[..], [m] if same_points(&m.points, &[(40.0, 68.0), (136.0, 20.0)])), "the line: {marks:?}");
+    let heads: Vec<_> = marks.iter().filter(|m| !m.stroke).collect();
+    let [head] = heads[..] else { panic!("one head: {marks:?}") };
+    let tip = head.points[0];
+    assert!((tip.0 - 136.0).abs() < 1e-6 && (tip.1 - 20.0).abs() < 1e-6, "its tip on the line's end: {tip:?}");
+    // The line runs along (2, -1), so its base, across the line, along (1, 2).
+    let across = |(x, y): (f64, f64)| 2.0 * x - y;
+    assert!((across(head.points[1]) - across(head.points[2])).abs() < 1e-6, "its base across the line: {:?}", head.points);
+    let length = ((head.points[1].0 + head.points[2].0) / 2.0 - tip.0).hypot((head.points[1].1 + head.points[2].1) / 2.0 - tip.1);
+    near(length, 3.0 * 4.0, "3 widths of a 3 pt line long");
+
+    let connector = vml_run(&format!(r##"<v:shape type="#_x0000_t32" style="{}" o:connectortype="straight" strokecolor="#008000"/>"##, on_page(30.0, 15.0, 72.0, 36.0, "flip:y")));
+    let v = shape_page("", "", &connector);
+    let stroke = the_mark(&v, true, "#008000");
+    let mut ends = stroke.points.clone();
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(same_points(&ends, &[(40.0, 68.0), (136.0, 20.0)]), "mirrored top to bottom: {:?}", stroke.points);
+}
+
+/// Part 4 §19.1.2.19: a shape is mirrored by its `flip` and turned
+/// clockwise by its `rotation` about its frame's centre. Mirrored both ways
+/// and turned 70 degrees, its outline's first corner lands where a turn of
+/// 250 degrees puts its top left corner.
+#[test]
+fn a_legacy_shape_turns_and_mirrors_about_its_centre() {
+    let rect = vml_run(&format!(r##"<v:rect style="{}" fillcolor="#ff0000" stroked="f"/>"##, on_page(30.0, 150.0, 72.0, 36.0, "rotation:70;flip:x y")));
+    let v = shape_page("", "", &rect);
+    let fill = the_mark(&v, false, "#ff0000");
+    let (cx, cy) = (40.0 + 48.0, 200.0 + 24.0);
+    let (sin, cos) = 250f64.to_radians().sin_cos();
+    let turned = |(x, y): (f64, f64)| (cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos);
+    let want: Vec<_> = [(40.0, 200.0), (136.0, 200.0), (136.0, 248.0), (40.0, 248.0)].map(turned).to_vec();
+    assert!(same_points(&fill.points, &want), "{:?} not {want:?}", fill.points);
+}
+
+/// Part 4 §19.1.2.18: a shadow turned on falls 2 pt across and 2 pt down, in
+/// grey, cast by the shape's fill.
+#[test]
+fn a_legacy_shape_casts_its_shadow() {
+    use crate::engine::displaylist::DrawCmd;
+    let shadow_of = |shadow: &str| {
+        let rect = vml_run(&format!(r##"<v:rect style="{}" fillcolor="#ff0000">{shadow}</v:rect>"##, on_page(30.0, 15.0, 72.0, 36.0, "")));
+        let ops = page_ops(&shape_page("", "", &rect), 0, None);
+        let color = ops.iter().find_map(|c| match c { DrawCmd::SetShadowColor(c) => Some(c.clone()), _ => None });
+        let dx = ops.iter().find_map(|c| match c { DrawCmd::SetShadowOffsetX(d) => Some(*d), _ => None });
+        let dy = ops.iter().find_map(|c| match c { DrawCmd::SetShadowOffsetY(d) => Some(*d), _ => None });
+        (color, dx, dy)
+    };
+    let two_pt = 8.0 / 3.0;
+    assert_eq!(shadow_of(r#"<v:shadow on="t"/>"#), (Some("#808080".to_owned()), Some(two_pt), Some(two_pt)));
+    assert_eq!(shadow_of(r##"<v:shadow color="#868686"/>"##), (None, None, None), "not turned on");
+}
+
+/// Word's picture frame with no picture, and a shape whose path this engine
+/// does not draw, take their room in the line and draw nothing; floating,
+/// they are left out.
+#[test]
+fn a_legacy_shape_whose_path_is_not_drawn_draws_nothing() {
+    let freeform = |style: &str| vml_run(&format!(r##"<v:shape style="{style}" coordsize="21600,21600" path="m,l21600,10800,,21600xe" fillcolor="#ff0000" strokecolor="#0000ff"/>"##));
+    let frame = vml_run(&format!(r##"{T75}<v:shape type="#_x0000_t75" style="width:60pt;height:72pt" fillcolor="#ff0000" stroked="t" strokecolor="#0000ff"/>"##));
+    for (what, run) in [
+        ("an inline freeform", freeform("width:60pt;height:72pt")),
+        ("a floating freeform", freeform(&on_page(30.0, 15.0, 60.0, 72.0, ""))),
+        ("a picture frame with no picture", frame),
+    ] {
+        let v = shape_page("", "", &run);
+        let (fill, line) = (the_marks_of(&v, "#ff0000"), the_marks_of(&v, "#0000ff"));
+        assert!(fill.is_empty() && line.is_empty(), "{what}: {fill:?} {line:?}");
+        let line = body_lines(&v).into_iter().next().expect("a line");
+        let room = line.line_height >= 96.0;
+        assert_eq!(room, !what.starts_with("a floating"), "{what}: {}", line.line_height);
+    }
+}
+
+/// A legacy shape set in a footer's line draws there, in its paint: an
+/// oval's line round the frame the line gives it.
+#[test]
+fn a_legacy_shape_set_in_a_footers_line_draws_there() {
+    let oval = vml_run(r##"<v:oval style="width:24pt;height:24pt;flip:x" filled="f" fillcolor="#ff7d26" strokecolor="#0000ff" strokeweight="3pt"/>"##);
+    let v = shape_page("", &oval, "");
+    let frame = {
+        let pages = v.pages.borrow();
+        let line = pages[0].footer_lines.first().expect("the footer's line");
+        let (_, frame, _) = line.drawings().next().expect("set in the footer's line");
+        frame
+    };
+    near(frame.2, 32.0, "its width");
+    let lines: Vec<_> = marks(&page_ops(&v, 0, None)).into_iter().filter(|m| m.stroke && m.paint == "#0000ff").collect();
+    let [line] = &lines[..] else { panic!("one line: {lines:?}") };
+    assert_eq!(line.path, preset_fill_path("ellipse", &[], frame), "an oval round its frame");
+    assert!((line.width - 4.0).abs() < 1e-9, "3 pt");
+    assert!(the_marks_of(&v, "#ff7d26").is_empty(), "not filled");
+}
+
+/// A legacy text box turns by its `rotation` as any shape does: its fill and
+/// line about its frame's centre.
+#[test]
+fn a_legacy_text_box_turns_by_its_rotation() {
+    let style = on_page(30.0, 150.0, 72.0, 36.0, "rotation:90");
+    let text_box = format!(r##"<w:r><w:pict {VML_NS}><v:shape type="#_x0000_t202" style="{style}" fillcolor="#ffff00"><v:textbox><w:txbxContent><w:p><w:r><w:t>Box</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r>"##);
+    let v = shape_page("", "", &text_box);
+    let (x, y, w, h) = bounds_of(&the_mark(&v, false, "#ffff00").points);
+    for (got, want, what) in [(x, 64.0, "x"), (y, 176.0, "y"), (w, 48.0, "width"), (h, 96.0, "height")] {
+        near(got, want, what);
+    }
+}
+
 // ─── Legacy form fields (§17.16.17 ffData) ──────────────────────────────────
 //
 // A FORMCHECKBOX shows a box, crossed when checked, and a FORMDROPDOWN the

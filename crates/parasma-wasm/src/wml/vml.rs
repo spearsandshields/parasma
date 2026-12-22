@@ -1,16 +1,16 @@
 //! Word's legacy drawings (`w:pict`, §17.3.3.21, and `w:object`,
 //! §17.3.3.19): the VML shapes (ECMA-376 Part 4 §19.1) of documents saved
 //! before DrawingML, read through the shared reader (`engine::vml`) into the
-//! models Word's DrawingML objects use. A text box, a picture, or a shape not
-//! drawn yet is set in the line, or floats at an [`Anchor`], which the float
-//! pipeline places and wraps text around as it does a DrawingML anchor's.
+//! models Word's DrawingML objects use. A text box, a picture, a shape, or a
+//! shape not drawn yet is set in the line, or floats at an [`Anchor`], which
+//! the float pipeline places and wraps text around as it does a DrawingML
+//! anchor's.
 
 use ooxml_wml::types::RunContent;
 use ooxml_xml::{PositionedNode, RawXmlElement, RawXmlNode};
 
 use crate::engine::images::PictureStyle;
 use crate::engine::raw_xml::{raw_attr, xml_local_name};
-use crate::engine::transform::Transform;
 use crate::engine::units::{parse_twips, twips_to_px};
 use crate::engine::vml::{
     imagedata_rel_id, VmlAlign, VmlHBase, VmlKind, VmlPosition, VmlShape, VmlShapeTypes, VmlStyle,
@@ -43,8 +43,9 @@ fn legacy_children(rc: &RunContent) -> Option<&[PositionedNode]> {
 
 /// What a legacy drawing draws.
 pub(crate) enum Legacy {
-    /// A text box; or, its content `None` and its paint none, a shape not
-    /// drawn yet, which takes its room and nothing more.
+    /// A text box, or a shape with no text; or, its content `None` and its
+    /// paint none, a shape not drawn yet, which takes its room and nothing
+    /// more.
     Shape(Box<ExtractedTextBox>),
     /// A picture: a VML picture, an object's preview or a signature line's,
     /// by its relationship id, drawn `size` px with `style`.
@@ -69,9 +70,13 @@ pub(crate) enum Legacy {
 ///   (§19.2.2.30) its own preview, alike.
 /// - Plain-text WordArt, Word's text watermark among it, draws its text
 ///   path across its frame ([`text_path`]).
-/// - Any other shape (a group, warped WordArt, a rule, a shape with no text)
-///   and a picture with no relationship take their room in the line and
-///   draw nothing.
+/// - A rectangle, a rounded one, an oval, a line, a straight connector and
+///   a shape whose path is its frame draw their outline
+///   ([`VmlShape::geometry`]): its fill, its line and the line's heads, its
+///   shadow, turned and mirrored as the shape is ([`shape_of`]).
+/// - Any other shape (a group, warped WordArt, a shape whose path is not
+///   drawn) and a picture with no relationship take their room in the line
+///   and draw nothing.
 ///
 /// MEASURED IN WORD: an object is shown at its shape's `style` size, not at
 /// `dxaOrig` and `dyaOrig`, which size only what the shape does not.
@@ -143,6 +148,9 @@ pub(crate) fn legacy_drawing(rc: &RunContent) -> Option<(Legacy, Option<Anchor>)
             },
             anchor,
         )),
+        (None, anchor) if shape.geometry.is_some() => {
+            Some((Legacy::Shape(Box::new(shape_of(&shape, size))), anchor))
+        }
         (None, None) => Some((
             Legacy::Shape(Box::new(ExtractedTextBox {
                 content: None,
@@ -155,7 +163,12 @@ pub(crate) fn legacy_drawing(rc: &RunContent) -> Option<(Legacy, Option<Anchor>)
     }
 }
 
-/// The text box of `shape`, which holds `story` with `insets`, `size` px.
+/// The text box of `shape`, which holds `story` with `insets`, `size` px:
+/// the shape ([`shape_of`]) with its story.
+///
+/// Declared, not measured in Word: the text turns with the box and is not
+/// mirrored, a vertical flip turning it half round, as a DrawingML text
+/// box's does ([`Transform::text`](crate::engine::transform::Transform::text)).
 fn text_box(
     shape: &VmlShape,
     story: ooxml_wml::types::CTTxbxContent,
@@ -163,39 +176,48 @@ fn text_box(
     size: (f64, f64),
 ) -> ExtractedTextBox {
     let [left, top, right, bottom] = insets;
+    let mut text_box = shape_of(shape, size);
+    text_box.content = Some(BoxContent::Story(story));
+    text_box.frame.insets = Insets {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    text_box.frame.anchor = match shape.style.text_anchor {
+        VmlTextAnchor::Top => TextBoxAnchor::Top,
+        VmlTextAnchor::Middle => TextBoxAnchor::Center,
+        VmlTextAnchor::Bottom => TextBoxAnchor::Bottom,
+    };
+    text_box.frame.text_transform = text_box.frame.transform.text(None, false);
+    text_box
+}
+
+/// The shape `shape` with no content, `size` px: its paint on its frame
+/// ([`VmlShape::paint`]), turned and mirrored as its style says
+/// ([`VmlShape::transform`]).
+fn shape_of(shape: &VmlShape, size: (f64, f64)) -> ExtractedTextBox {
     ExtractedTextBox {
-        content: Some(BoxContent::Story(story)),
+        content: None,
         size,
         frame: TextBoxFrame {
-            paint: shape.paint(),
-            insets: Insets {
-                left,
-                top,
-                right,
-                bottom,
-            },
-            anchor: match shape.style.text_anchor {
-                VmlTextAnchor::Top => TextBoxAnchor::Top,
-                VmlTextAnchor::Middle => TextBoxAnchor::Center,
-                VmlTextAnchor::Bottom => TextBoxAnchor::Bottom,
-            },
-            text_color: None,
-            // Deviation, declared: the `rotation` and `flip` of the shape's
-            // `style` (Part 4 §19.1.2.19) are not read; the box draws upright.
-            transform: Transform::default(),
-            text_transform: Transform::default(),
+            paint: shape.paint(size),
+            transform: shape.transform(),
+            ..TextBoxFrame::default()
         },
     }
 }
 
 /// The plain-text WordArt `shape`, which stretches `path` across its frame,
 /// `size` px (Part 4 §19.1.2.23): drawn in the shape's fill colour at its
-/// opacity, turning as the shape turns. The frame itself draws nothing.
+/// opacity, turning and mirroring as the shape does. The frame itself draws
+/// nothing.
 ///
 /// Deviation, declared: a text path that names no fill colour is drawn
 /// silver, not the format's white, which on a white page would hide it;
 /// what Word draws there is not measured. The text is drawn in its colour
-/// even when the fill is off, and the shape's stroke is not drawn.
+/// even when the fill is off, and the shape's stroke and shadow are not
+/// drawn. Not measured: a flipped text path mirrors its text.
 fn text_path(shape: &VmlShape, path: VmlTextPath, size: (f64, f64)) -> ExtractedTextBox {
     let turn = shape.transform();
     let color = if shape.fill.named {

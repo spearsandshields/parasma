@@ -47,6 +47,14 @@ are held stable regardless.
   Everything a header or footer holds, its pictures and shapes in front of
   its own text included, is drawn under the page's text and the body's own
   pictures, so a background picture in a header no longer hides the text.
+- Documents: legacy (VML) rectangles, rounded rectangles, ovals, lines and
+  straight connectors are drawn, with their fill, line, arrowheads and
+  shadow, turned and mirrored as their document says, in the line or where
+  the document places them, in the body, headers and footers. Floating ones
+  were left out, and those in the line took their room and drew nothing.
+  Legacy text boxes turn and mirror too, and take the outline of their
+  shape: an oval text box is an oval. A legacy shape whose outline is a
+  freeform path still takes its room and draws nothing.
 - Documents and presentations: arrowheads are the size Word draws them: 2,
   3 or 5 times as long and as wide as their line is thick, small, medium or
   large, a line under 2 pt drawing the heads of a 2 pt line. Heads on thick

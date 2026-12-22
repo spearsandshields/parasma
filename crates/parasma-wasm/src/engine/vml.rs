@@ -2,8 +2,9 @@
 //! legacy shapes, pictures and watermarks and of Excel's comment boxes).
 //! [`VmlShape::read`] reads one shape element once, with the shapetype it
 //! names behind it (§19.1.2.20): what it holds ([`VmlKind`]), its `style`
-//! (§19.1.2.19), its fill (§19.1.2.5) and its stroke (§19.1.2.21), and
-//! [`VmlShape::paint`] gives the paint they make in the shared shape model.
+//! (§19.1.2.19), its outline ([`VmlGeometry`]), its fill (§19.1.2.5), its
+//! stroke (§19.1.2.21) and its shadow (§19.1.2.18), and [`VmlShape::paint`]
+//! gives the paint they make in the shared shape model.
 //! It names no format's types: a format reads what the shape holds (a text
 //! box's story, a picture's relationship) and places it.
 //!
@@ -16,9 +17,13 @@ use std::collections::HashMap;
 use ooxml_xml::{RawXmlElement, RawXmlNode};
 
 use super::color::{css_color, preset_color, system_color};
+use super::effect::OuterShadow;
+use super::geom::{connector_path, open_path_ends, preset_path, PathCmd};
 use super::images::{ImageCrop, PictureStyle, RelativeRect};
 use super::raw_xml::{decode_xml_entities, raw_attr, xml_local_name};
-use super::shape::{ShapeFill, ShapeOutline, ShapePaint, DEFAULT_OUTLINE_PX};
+use super::shape::{
+    EndSize, LineEnd, LineEnds, ShapeFill, ShapeOutline, ShapePaint, DEFAULT_OUTLINE_PX,
+};
 use super::transform::Transform;
 use super::units::{emu_to_px, pt_to_px, EMU_PER_PX};
 
@@ -76,6 +81,10 @@ fn standard_type(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
 /// Word's shape type for plain-text WordArt, a line of text stretched
 /// across its shape (MS-ODRAW `msosptTextPlainText`).
 const PLAIN_TEXT: u32 = 136;
+
+/// Word's shape type for a straight connector, a line from its frame's one
+/// corner to the other (MS-ODRAW `msosptStraightConnector1`).
+const STRAIGHT_CONNECTOR: u32 = 32;
 
 /// The shape type N a shapetype id `_x0000_tN` names, as Word names its own.
 fn standard_type_number(id: &str) -> Option<u32> {
@@ -165,12 +174,141 @@ impl<'a> Merged<'a> {
 pub(crate) struct VmlShape<'a> {
     pub(crate) kind: VmlKind<'a>,
     pub(crate) style: VmlStyle,
+    /// Its outline, `None` for a path this reader does not draw.
+    pub(crate) geometry: Option<VmlGeometry>,
     pub(crate) fill: VmlFill,
     pub(crate) stroke: VmlStroke,
+    pub(crate) shadow: Option<VmlShadow>,
+}
+
+/// The outline of a shape, as the shared preset path of its frame draws it
+/// ([`VmlGeometry::path`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum VmlGeometry {
+    /// `v:rect` (Part 4 §19.1.2.16), or a shape whose path is its frame.
+    Rect,
+    /// `v:roundrect` (§19.1.2.17): its corners rounded by `arcsize`, a
+    /// fraction of half the frame's shorter side.
+    RoundRect { arcsize: f64 },
+    /// `v:oval` (§19.1.2.13).
+    Oval,
+    /// A straight line across the frame: a `v:line` (§19.1.2.12), from the
+    /// corner its `from` names to the one its `to` names, or a straight
+    /// connector, from the top left corner to the bottom right. `reversed`
+    /// says, across and down, whether it runs back from the far side.
+    Line { reversed: (bool, bool) },
+}
+
+impl VmlGeometry {
+    /// The path in a frame `w` by `h` px, in the frame's own px: the
+    /// DrawingML preset of the same outline (`rect`, `roundRect`, `ellipse`;
+    /// §20.1.9.18), so a legacy rectangle and a DrawingML one are one path.
+    /// A rounded rectangle's `arcsize` a is the preset's `adj` of a × 50,000:
+    /// both are fractions of the shorter side, the one of its half.
+    pub(crate) fn path(self, (w, h): (f64, f64)) -> Option<Vec<PathCmd>> {
+        match self {
+            VmlGeometry::Rect => preset_path("rect", w, h, &[]),
+            VmlGeometry::RoundRect { arcsize } => preset_path(
+                "roundRect",
+                w,
+                h,
+                &[("adj".to_owned(), arcsize.clamp(0.0, 1.0) * 50_000.0)],
+            ),
+            VmlGeometry::Oval => preset_path("ellipse", w, h, &[]),
+            VmlGeometry::Line { reversed: (x, y) } => Some(connector_path("line", w, h, x, y).path),
+        }
+    }
+}
+
+/// A shape's shadow (Part 4 §19.1.2.18): a copy of the shape cast behind it,
+/// `offset` away, in its colour at its opacity.
+///
+/// Deviation, declared: a shadow casts only when its `on` says so, against
+/// Part 4's default of true. The drawing format's own default is off
+/// (MS-ODRAW `fShadow`), and Word writes `on="t"` on the shadows it shows
+/// and keeps the settings of one turned off without it. Not measured.
+///
+/// Declared: the shadow is drawn as `single`, whatever its `type`; its
+/// `matrix`, `origin`, `obscured`, and the second shadow of `color2` and
+/// `offset2` are not read. Not measured in Word: its offset falls on the
+/// page as written, whatever the shape's turn.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VmlShadow {
+    /// `color`, as `#rrggbb`: grey (128, 128, 128) unless it names a colour
+    /// [`vml_color`] reads.
+    pub(crate) color: String,
+    /// `opacity`, 0 to 1.
+    pub(crate) opacity: f64,
+    /// `offset`, across and down: 2 pt each unless it says otherwise.
+    pub(crate) offset: [ShadowOffset; 2],
+}
+
+/// How far a shadow falls on one axis (Part 4 §19.1.2.18 `offset`): a
+/// length, px, or a fraction of the shape's size on that axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ShadowOffset {
+    Px(f64),
+    Share(f64),
+}
+
+impl VmlShadow {
+    /// The shape's shadow, `None` when it casts none.
+    fn read(m: &Merged) -> Option<Self> {
+        if m.setting("shadow", "on", None).and_then(truth) != Some(true) {
+            return None;
+        }
+        let two_pt = ShadowOffset::Px(pt_to_px(2.0));
+        let mut offset = [two_pt; 2];
+        if let Some(written) = m.setting("shadow", "offset", None) {
+            // Declared: a part left empty, or left out, is its default.
+            for (axis, part) in offset.iter_mut().zip(written.split(',')) {
+                let part = part.trim();
+                *axis = match part.strip_suffix('%') {
+                    Some(pct) => pct
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|p| p.is_finite())
+                        .map(|p| ShadowOffset::Share(p / 100.0)),
+                    None => length_px(part)
+                        .filter(|_| !part.is_empty())
+                        .map(ShadowOffset::Px),
+                }
+                .unwrap_or(two_pt);
+            }
+        }
+        Some(VmlShadow {
+            color: m
+                .setting("shadow", "color", None)
+                .and_then(vml_color)
+                .unwrap_or_else(|| "#808080".to_string()),
+            opacity: m
+                .setting("shadow", "opacity", None)
+                .and_then(fraction)
+                .map_or(1.0, |o| o.clamp(0.0, 1.0)),
+            offset,
+        })
+    }
+
+    /// The shadow in the shared model, cast by a shape `w` by `h` px; `None`
+    /// when it lies exactly under the shape.
+    fn cast(&self, (w, h): (f64, f64)) -> Option<OuterShadow> {
+        let along = |offset: ShadowOffset, size: f64| match offset {
+            ShadowOffset::Px(px) => px,
+            ShadowOffset::Share(share) => share * size,
+        };
+        let (dx, dy) = (along(self.offset[0], w), along(self.offset[1], h));
+        (dx != 0.0 || dy != 0.0).then(|| OuterShadow {
+            color: css_color(&self.color, self.opacity),
+            dx,
+            dy,
+            blur: 0.0,
+        })
+    }
 }
 
 /// What a VML shape holds, its first of a text box, a text path and a
-/// picture.
+/// picture; or nothing but its outline.
 pub(crate) enum VmlKind<'a> {
     /// `v:textbox` (Part 4 §19.1.2.22), whose story the format reads, and
     /// its inner margins, px: left, top, right, bottom.
@@ -184,6 +322,9 @@ pub(crate) enum VmlKind<'a> {
     /// `v:imagedata` (§19.1.2.11): the picture the shape shows
     /// ([`imagedata_rel_id`]), drawn as [`VmlShape::picture_style`] says.
     Picture(&'a RawXmlElement),
+    /// None of them: a shape that draws its outline, if this reader draws it
+    /// ([`VmlShape::geometry`]), or a group or warped WordArt, which draw
+    /// nothing here.
     Other,
 }
 
@@ -253,6 +394,8 @@ pub(crate) struct VmlStyle {
     pub(crate) size: (Option<f64>, Option<f64>),
     /// `rotation`, degrees clockwise.
     pub(crate) rotation_deg: f64,
+    /// `flip`: whether the shape is mirrored across (`x`) and down (`y`).
+    pub(crate) flip: (bool, bool),
     /// `visibility:hidden`.
     pub(crate) hidden: bool,
     /// `v-text-anchor`, where a text box's text stands.
@@ -435,6 +578,7 @@ impl VmlStyle {
                 get("height").as_deref().and_then(length_px),
             ),
             rotation_deg: get("rotation").as_deref().and_then(degrees).unwrap_or(0.0),
+            flip: get("flip").map_or((false, false), |f| (f.contains('x'), f.contains('y'))),
             hidden: get("visibility").as_deref() == Some("hidden"),
             text_anchor: VmlTextAnchor::read(get("v-text-anchor").as_deref()),
             position: match get("position").as_deref() {
@@ -502,7 +646,7 @@ pub(crate) struct VmlFill {
 /// Deviation, declared: the default weight is 0.75 pt, the drawing format's
 /// (MS-ODRAW `lineWidth`, 9,525 EMU), not Part 4's 1 pt. A weight of zero
 /// draws a hairline, as a DrawingML line does here. The line's dash, its
-/// compound style, its opacity and its arrowheads are not read.
+/// compound style and its opacity are not read.
 pub(crate) struct VmlStroke {
     /// `on`, else `stroked`; true unless one says not. A colour of `none`
     /// turns it off.
@@ -512,6 +656,9 @@ pub(crate) struct VmlStroke {
     pub(crate) color: String,
     /// `weight`, else `strokeweight` ([`weight_px`]), px.
     pub(crate) width_px: f64,
+    /// `startarrow` and `endarrow`, the heads at the start and the end of an
+    /// open path, each sized by its `-width` and `-length` ([`arrowhead`]).
+    pub(crate) ends: (Option<LineEnd>, Option<LineEnd>),
 }
 
 impl<'a> VmlShape<'a> {
@@ -543,9 +690,25 @@ impl<'a> VmlShape<'a> {
         } else {
             VmlKind::Other
         };
+        let mut style = VmlStyle::read(&m);
+        let geometry = match xml_local_name(&elem.name) {
+            "rect" => Some(VmlGeometry::Rect),
+            "roundrect" => Some(VmlGeometry::RoundRect {
+                arcsize: raw_attr(elem, "arcsize").and_then(fraction).unwrap_or(0.2),
+            }),
+            "oval" => Some(VmlGeometry::Oval),
+            "line" => Some(line_frame(elem, &mut style)),
+            "shape" if m.shape_type() == Some(STRAIGHT_CONNECTOR) => Some(VmlGeometry::Line {
+                reversed: (false, false),
+            }),
+            "shape" if is_frame_path(&m) => Some(VmlGeometry::Rect),
+            _ => None,
+        };
         VmlShape {
             kind,
-            style: VmlStyle::read(&m),
+            style,
+            geometry,
+            shadow: VmlShadow::read(&m),
             fill: VmlFill {
                 on: m
                     .setting("fill", "on", Some("filled"))
@@ -576,40 +739,61 @@ impl<'a> VmlShape<'a> {
                     Some(_) => DEFAULT_OUTLINE_PX,
                     None => pt_to_px(0.75),
                 },
+                ends: (arrowhead(&m, "start"), arrowhead(&m, "end")),
             },
         }
     }
 
-    /// The shape's paint in the shared shape model: its fill and its line,
-    /// around its frame's rectangle.
+    /// The shape's paint in the shared shape model, on a frame `size` px:
+    /// its outline's path ([`VmlGeometry::path`]), or the frame's rectangle
+    /// when this reader draws no path of it; its fill, which a line does not
+    /// take; its line, with the heads its stroke names at the ends of a line
+    /// ([`LineEnd`], Part 4 §19.1.2.21: a closed path takes none); and its
+    /// shadow.
     ///
-    /// Deviation, declared: the shape is drawn as its frame's rectangle,
-    /// whatever its path; a fill of any `type` (gradient, pattern, tile,
-    /// picture) draws as its colour; its shadow (`v:shadow`, Part 4
-    /// §19.1.2.18) is not drawn.
-    pub(crate) fn paint(&self) -> ShapePaint {
+    /// Deviation, declared: a fill of any `type` (gradient, pattern, tile,
+    /// picture) draws as its colour.
+    pub(crate) fn paint(&self, size: (f64, f64)) -> ShapePaint {
+        let geometry = self.geometry.and_then(|g| g.path(size));
+        let line = matches!(self.geometry, Some(VmlGeometry::Line { .. }));
+        let outline = self.stroke.on.then(|| ShapeOutline {
+            color: self.stroke.color.clone(),
+            width_px: self.stroke.width_px,
+            ..ShapeOutline::default()
+        });
+        let ends = match (geometry.as_deref().and_then(open_path_ends), &outline) {
+            (Some((start, end)), Some(outline)) => {
+                let head = |e: Option<LineEnd>, at| Some(e?.path(at, outline.width_px));
+                LineEnds {
+                    head: head(self.stroke.ends.0, start),
+                    tail: head(self.stroke.ends.1, end),
+                }
+            }
+            _ => LineEnds::default(),
+        };
         ShapePaint {
-            fill: self
-                .fill
-                .on
+            geometry,
+            fill: (self.fill.on && !line)
                 .then(|| ShapeFill::Solid(css_color(&self.fill.color, self.fill.opacity))),
-            outline: self.stroke.on.then(|| ShapeOutline {
-                color: self.stroke.color.clone(),
-                width_px: self.stroke.width_px,
-                ..ShapeOutline::default()
-            }),
+            outline,
+            ends,
+            shadow: self.shadow.as_ref().and_then(|s| s.cast(size)),
             ..ShapePaint::default()
         }
     }
 
-    /// How the shape turns on its frame: clockwise by its `rotation` (Part 4
-    /// §19.1.2.19), about the frame's centre.
+    /// How the shape turns on its frame: mirrored by its `flip`, then
+    /// turned clockwise by its `rotation` (Part 4 §19.1.2.19), about the
+    /// frame's centre.
     ///
-    /// Deviation, declared: `flip` is not read.
+    /// Declared, not measured in Word: the flip comes before the turn, as a
+    /// DrawingML shape's does (`a:xfrm`, §20.1.7.6). Part 4 does not order
+    /// them.
     pub(crate) fn transform(&self) -> Transform {
         Transform {
             rot: self.style.rotation_deg.to_radians(),
-            ..Transform::default()
+            flip_h: self.style.flip.0,
+            flip_v: self.style.flip.1,
         }
     }
 
@@ -622,8 +806,9 @@ impl<'a> VmlShape<'a> {
     /// shape that holds no picture, or shows it whole and upright with no
     /// line, as Word's picture frame (`_x0000_t75`) does.
     ///
-    /// Deviation, declared: the shape's fill behind the picture is not
-    /// drawn, and neither are the other colour settings of §19.1.2.11.
+    /// Deviation, declared: the shape's fill behind the picture and its
+    /// shadow are not drawn, and neither are the other colour settings of
+    /// §19.1.2.11.
     pub(crate) fn picture_style(&self) -> Option<Box<PictureStyle>> {
         let VmlKind::Picture(imagedata) = self.kind else {
             return None;
@@ -684,6 +869,150 @@ pub(crate) fn imagedata_rel_id(imagedata: &RawXmlElement) -> Option<&str> {
             .map(|(_, v)| v.as_str())
     };
     prefixed("id").or_else(|| prefixed("relid"))
+}
+
+/// The frame of the line `elem` (Part 4 §19.1.2.12), whose `from` and `to`
+/// points are measured from where its style places it, a bare number px:
+/// the box between them, which `style` takes, and which way across it the
+/// line runs. `from` is 0,0 and `to` 10,10 unless they say otherwise.
+///
+/// Declared: the points are added to the style's `left` and `top`, which a
+/// line seldom names, and its `width` and `height` are not read.
+fn line_frame(elem: &RawXmlElement, style: &mut VmlStyle) -> VmlGeometry {
+    let point = |name, default: (f64, f64)| {
+        let Some(written) = raw_attr(elem, name) else {
+            return default;
+        };
+        let mut parts = written
+            .split(',')
+            .map(|part| length_px(part).unwrap_or(0.0));
+        (parts.next().unwrap_or(0.0), parts.next().unwrap_or(0.0))
+    };
+    let (from, to) = (point("from", (0.0, 0.0)), point("to", (10.0, 10.0)));
+    style.offset.0 += from.0.min(to.0);
+    style.offset.1 += from.1.min(to.1);
+    style.size = (Some((to.0 - from.0).abs()), Some((to.1 - from.1).abs()));
+    VmlGeometry::Line {
+        reversed: (from.0 > to.0, from.1 > to.1),
+    }
+}
+
+/// Whether the shape's path is its frame: one rectangle around its whole
+/// coordinate space (Part 4 §19.1.2.19 `path`, `coordorigin`, `coordsize`,
+/// each its own, else its shapetype's; the `v` of a `v:path`, §19.1.2.14,
+/// before them), as Word's text box shapetype writes it,
+/// `m,l,21600r21600,l21600,xe`. Only moves and lines, absolute (`m`, `l`) or
+/// relative (`r`), are read, so a path with curves or formulas is not one.
+fn is_frame_path(m: &Merged) -> bool {
+    let Some(path) = m.setting("path", "v", Some("path")) else {
+        return false;
+    };
+    let pair = |name, default| {
+        m.each()
+            .find_map(|s| s.attr(name))
+            .and_then(|v| {
+                let mut nums = v.split(',').map(|n| n.trim().parse::<f64>().ok());
+                Some((nums.next()??, nums.next()??))
+            })
+            .unwrap_or(default)
+    };
+    let (ox, oy) = pair("coordorigin", (0.0, 0.0));
+    let (cw, ch) = pair("coordsize", (1000.0, 1000.0));
+    let Some(mut points) = straight_path(path) else {
+        return false;
+    };
+    if points.len() == 5 && points.first() == points.last() {
+        points.pop();
+    }
+    let corners = [(ox, oy), (ox + cw, oy), (ox + cw, oy + ch), (ox, oy + ch)];
+    let Some(at) = corners.iter().position(|c| points.first() == Some(c)) else {
+        return false;
+    };
+    let turn = |step: usize| (0..4).map(move |i| corners[(at + step * i) % 4]);
+    points.len() == 4 && (turn(1).eq(points.iter().copied()) || turn(3).eq(points.iter().copied()))
+}
+
+/// The points of a VML path (Part 4 §19.1.2.14 `v`) that is one figure of
+/// straight lines: a move (`m`), then lines to points (`l`) and by steps
+/// (`r`), closed (`x`) or not, ended (`e`). `None` for anything else.
+fn straight_path(path: &str) -> Option<Vec<(f64, f64)>> {
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    let mut rest = path.trim();
+    while let Some(command) = rest.chars().next() {
+        let after = &rest[command.len_utf8()..];
+        let (args, next) = after.split_at(
+            after
+                .find(|c: char| c.is_ascii_alphabetic())
+                .unwrap_or(after.len()),
+        );
+        let args = args.trim();
+        rest = next.trim_start();
+        let nums: Vec<f64> = if args.is_empty() {
+            Vec::new()
+        } else {
+            // A number left out between commas is 0.
+            args.split(',')
+                .flat_map(|part| {
+                    let words: Vec<&str> = part.split_whitespace().collect();
+                    if words.is_empty() {
+                        vec![""]
+                    } else {
+                        words
+                    }
+                })
+                .map(|n| {
+                    if n.is_empty() {
+                        Some(0.0)
+                    } else {
+                        n.parse().ok()
+                    }
+                })
+                .collect::<Option<_>>()?
+        };
+        if !nums.len().is_multiple_of(2) {
+            return None;
+        }
+        let pairs = nums.chunks(2).map(|p| (p[0], p[1]));
+        match command {
+            'm' if points.is_empty() && nums.len() == 2 => points.extend(pairs),
+            'l' if !points.is_empty() => points.extend(pairs),
+            'r' if !points.is_empty() => {
+                for (dx, dy) in pairs {
+                    let (x, y) = *points.last()?;
+                    points.push((x + dx, y + dy));
+                }
+            }
+            'x' | 'e' if nums.is_empty() => {}
+            _ => return None,
+        }
+    }
+    Some(points)
+}
+
+/// The head at the `side` end of the shape's line (`start` or `end`; Part 4
+/// §19.1.2.21 `startarrow`, `endarrow`), sized by its `-width` (`narrow`,
+/// `medium`, `wide`) and `-length` (`short`, `medium`, `long`). `None` for
+/// `none`, the default, or a kind the format does not name.
+fn arrowhead(m: &Merged, side: &str) -> Option<LineEnd> {
+    let kind = m.setting("stroke", &format!("{side}arrow"), None)?;
+    if !matches!(
+        kind.trim(),
+        "block" | "classic" | "diamond" | "oval" | "open"
+    ) {
+        return None;
+    }
+    let size = |key: &str, small: &str, large: &str| match m
+        .setting("stroke", &format!("{side}arrow{key}"), None)
+        .map(str::trim)
+    {
+        Some(v) if v == small => EndSize::Small,
+        Some(v) if v == large => EndSize::Large,
+        _ => EndSize::Medium,
+    };
+    Some(LineEnd {
+        width: size("width", "narrow", "wide"),
+        length: size("length", "short", "long"),
+    })
 }
 
 /// A colour (ST_ColorType, Part 4 §20.1.2.3) as `#rrggbb`: `#` and six hex
@@ -1127,10 +1456,10 @@ mod tests {
     }
 
     #[test]
-    fn its_paint_is_a_solid_fill_and_line_around_its_frame() {
+    fn its_paint_is_a_solid_fill_and_line_around_its_outline() {
         let shape = r##"<v:rect fillcolor="#ff9" strokecolor="black [3213]" strokeweight="2.5pt"><v:fill opacity=".5"/></v:rect>"##;
         shape_with(&[], shape, |s| {
-            let paint = s.paint();
+            let paint = s.paint((40.0, 30.0));
             assert_eq!(
                 paint.fill,
                 Some(ShapeFill::Solid("rgba(255,255,153,0.500)".into()))
@@ -1138,11 +1467,287 @@ mod tests {
             let line = paint.outline.as_ref().expect("a line");
             assert_eq!(line.color, "#000000");
             assert!(close(line.width_px, 10.0 / 3.0));
-            assert_eq!(paint.geometry, None, "the frame's rectangle");
+            assert_eq!(paint.geometry, preset_path("rect", 40.0, 30.0, &[]));
         });
         shape_with(&[], r#"<v:rect filled="f" stroked="f"/>"#, |s| {
-            assert_eq!(s.paint(), ShapePaint::default())
+            let paint = s.paint((40.0, 30.0));
+            assert_eq!((paint.fill, paint.outline), (None, None));
         });
+        // A shape this reader draws no path of fills its frame's rectangle.
+        shape_with(&[], r#"<v:shape path="m,l10,c5,5,5,5,,xe"/>"#, |s| {
+            assert_eq!(s.paint((40.0, 30.0)).geometry, None);
+        });
+    }
+
+    /// Part 4 §19.1.2.16 `rect`, §19.1.2.17 `roundrect` (`arcsize`, 0.2 by
+    /// default), §19.1.2.13 `oval`, §19.1.2.12 `line`: each outline is the
+    /// DrawingML preset of the same shape, so the two formats draw one path.
+    #[test]
+    fn each_outline_is_the_preset_path_of_its_frame() {
+        let (w, h) = (120.0, 80.0);
+        let path = |shape: &str| shape_with(&[], shape, |s| s.paint((w, h)).geometry);
+        let adj = |a: f64| [("adj".to_owned(), a)];
+        assert_eq!(path("<v:rect/>"), preset_path("rect", w, h, &[]));
+        assert_eq!(
+            path("<v:roundrect/>"),
+            preset_path("roundRect", w, h, &adj(10_000.0)),
+            "arcsize 0.2"
+        );
+        assert_eq!(
+            path(r#"<v:roundrect arcsize="2637f"/>"#),
+            preset_path("roundRect", w, h, &adj(2637.0 / 65536.0 * 50_000.0)),
+            "a 16.16 arcsize"
+        );
+        assert_eq!(path("<v:oval/>"), preset_path("ellipse", w, h, &[]));
+        assert_eq!(
+            path("<v:line/>"),
+            Some(connector_path("line", w, h, false, false).path)
+        );
+        assert_eq!(
+            path(r#"<v:line from="10pt,20pt" to="0,0"/>"#),
+            Some(connector_path("line", w, h, true, true).path),
+            "back across and up"
+        );
+        // A straight connector, by number or by Word's shapetype id.
+        assert_eq!(
+            path(r#"<v:shape o:spt="32"/>"#),
+            preset_path("straightConnector1", w, h, &[])
+        );
+        assert_eq!(
+            path(r##"<v:shape type="#_x0000_t32"/>"##),
+            preset_path("straightConnector1", w, h, &[])
+        );
+    }
+
+    /// Part 4 §19.1.2.19 `path`, `coordsize`, `coordorigin`: a shape whose
+    /// path is one rectangle around its coordinate space is drawn as its
+    /// frame, in either direction, from any corner, closed or not.
+    #[test]
+    fn a_shape_whose_path_is_its_frame_draws_a_rectangle() {
+        let rect = |types: &[&str], shape: &str| {
+            shape_with(types, shape, |s| s.geometry == Some(VmlGeometry::Rect))
+        };
+        let text_box_type = r#"<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"/>"#;
+        assert!(
+            rect(&[text_box_type], r##"<v:shape type="#_x0000_t202"/>"##),
+            "Word's text box type"
+        );
+        assert!(
+            rect(&[], r#"<v:shape path="m0,0l1000,0,1000,1000,0,1000xe"/>"#),
+            "the default coordinate space"
+        );
+        assert!(rect(
+            &[],
+            r#"<v:shape coordorigin="-50,10" coordsize="100,20" path="m50,30l-50,30,-50,10,50,10e"/>"#
+        ));
+        assert!(
+            rect(
+                &[],
+                r#"<v:shape coordsize="10,10"><v:path v="m,l10,,10,10,,10x"/></v:shape>"#
+            ),
+            "a v:path's v"
+        );
+        // Anything else is a path this reader does not draw.
+        assert!(
+            !rect(&[], r#"<v:shape path="m0,0l1000,0,500,1000xe"/>"#),
+            "a triangle"
+        );
+        assert!(
+            !rect(&[], r#"<v:shape path="m0,0l500,0,500,500,0,500xe"/>"#),
+            "a quarter of the space"
+        );
+        assert!(
+            !rect(&[], r#"<v:shape path="m0,0c1000,0,1000,1000,0,1000xe"/>"#),
+            "a curve"
+        );
+        assert!(
+            !rect(&[], r#"<v:shape path="m@4@5l@4@11@9@11@9@5xe"/>"#),
+            "formulas"
+        );
+        assert!(!rect(&[], r#"<v:shape/>"#), "no path");
+        // Word's picture frame type, with no picture, draws nothing.
+        assert_eq!(
+            shape_with(
+                &[],
+                r##"<v:shape type="#_x0000_t75" style="width:10pt;height:10pt"/>"##,
+                |s| s.geometry
+            ),
+            None
+        );
+    }
+
+    /// Part 4 §19.1.2.12: a line's frame spans its `from` and `to` points,
+    /// a bare number px, 0,0 and 10,10 by default.
+    #[test]
+    fn a_line_spans_its_from_and_to_points() {
+        let pt = pt_to_px;
+        shape_with(
+            &[],
+            r#"<v:line style="position:absolute" from="75pt,49pt" to="168pt,9pt"/>"#,
+            |s| {
+                assert!(
+                    close(s.style.offset.0, pt(75.0)) && close(s.style.offset.1, pt(9.0)),
+                    "{:?}",
+                    s.style.offset
+                );
+                let (w, h) = (s.style.size.0.unwrap(), s.style.size.1.unwrap());
+                assert!(close(w, pt(93.0)) && close(h, pt(40.0)), "{w} by {h}");
+                assert_eq!(
+                    s.geometry,
+                    Some(VmlGeometry::Line {
+                        reversed: (false, true)
+                    })
+                );
+            },
+        );
+        shape_with(&[], "<v:line/>", |s| {
+            assert_eq!(
+                (s.style.offset, s.style.size),
+                ((0.0, 0.0), (Some(10.0), Some(10.0)))
+            );
+        });
+    }
+
+    /// Part 4 §19.1.2.19 `flip` and `rotation`: the shape is mirrored, then
+    /// turned clockwise about its frame's centre. Mirrored both ways and
+    /// turned 70 degrees, a corner lands where a 250 degree turn puts it.
+    #[test]
+    fn a_shape_turns_and_mirrors_as_its_style_says() {
+        let frame = (10.0, 20.0, 100.0, 50.0);
+        let turn = shape_with(
+            &[],
+            r#"<v:rect style="width:75pt;height:37.5pt;rotation:70;flip:x y"/>"#,
+            |s| s.transform(),
+        );
+        assert_eq!(
+            turn,
+            Transform {
+                rot: 70f64.to_radians(),
+                flip_h: true,
+                flip_v: true
+            }
+        );
+        let (cx, cy) = (60.0, 45.0);
+        let (sin, cos) = 250f64.to_radians().sin_cos();
+        let (dx, dy) = (10.0 - cx, 20.0 - cy);
+        let (x, y) = turn.map(frame, (10.0, 20.0));
+        assert!(
+            close(x, cx + dx * cos - dy * sin) && close(y, cy + dx * sin + dy * cos),
+            "({x}, {y})"
+        );
+        for (flip, want) in [
+            ("x", (true, false)),
+            ("y", (false, true)),
+            ("xy", (true, true)),
+            ("yx", (true, true)),
+        ] {
+            assert_eq!(
+                shape_with(&[], &format!(r#"<v:rect style="flip:{flip}"/>"#), |s| s
+                    .style
+                    .flip),
+                want,
+                "{flip}"
+            );
+        }
+    }
+
+    /// Part 4 §19.1.2.18: a shadow is grey, 2 pt across and 2 pt down, and
+    /// opaque unless it says otherwise; an offset can be a share of the
+    /// shape's size. One that is not turned on casts none (declared, against
+    /// Part 4's default).
+    #[test]
+    fn a_shadow_falls_two_points_across_and_down_in_grey() {
+        let shadow = |shape: &str| shape_with(&[], shape, |s| s.paint((100.0, 40.0)).shadow);
+        let two_pt = pt_to_px(2.0);
+        assert_eq!(
+            shadow(r#"<v:rect><v:shadow on="t"/></v:rect>"#),
+            Some(OuterShadow {
+                color: "#808080".into(),
+                dx: two_pt,
+                dy: two_pt,
+                blur: 0.0
+            })
+        );
+        assert_eq!(
+            shadow(
+                r##"<v:rect><v:shadow on="t" color="#622423 [1605]" opacity=".5" offset=",3pt"/></v:rect>"##
+            ),
+            Some(OuterShadow {
+                color: "rgba(98,36,35,0.500)".into(),
+                dx: two_pt,
+                dy: pt_to_px(3.0),
+                blur: 0.0
+            }),
+            "a part left out keeps its default"
+        );
+        assert_eq!(
+            shadow(r#"<v:rect><v:shadow on="t" offset="10%,-25%"/></v:rect>"#),
+            Some(OuterShadow {
+                color: "#808080".into(),
+                dx: 10.0,
+                dy: -10.0,
+                blur: 0.0
+            }),
+            "a share of the shape's size"
+        );
+        assert_eq!(
+            shadow(r##"<v:rect><v:shadow color="#868686"/></v:rect>"##),
+            None,
+            "not turned on"
+        );
+        assert_eq!(shadow(r#"<v:rect><v:shadow on="f"/></v:rect>"#), None);
+        assert_eq!(
+            shadow(r#"<v:rect><v:shadow on="t" offset="0,0"/></v:rect>"#),
+            None,
+            "under the shape"
+        );
+        assert_eq!(shadow("<v:rect/>"), None);
+    }
+
+    /// Part 4 §19.1.2.21: a line's stroke names the heads at its ends, each
+    /// as wide and as long as its `-width` and `-length` say, medium unless
+    /// they do; the heads are the size of DrawingML's of the same size. A
+    /// closed path takes none.
+    #[test]
+    fn a_line_takes_the_heads_its_stroke_names() {
+        let heads = |shape: &str| shape_with(&[], shape, |s| s.paint((100.0, 0.0)).ends);
+        let line = |stroke: &str| {
+            format!(
+                r#"<v:line from="0,0" to="100,0" strokeweight="3pt"><v:stroke {stroke}/></v:line>"#
+            )
+        };
+        let path = connector_path("line", 100.0, 0.0, false, false).path;
+        let (start, end) = open_path_ends(&path).expect("an open line");
+        let head = |width, length, at| Some(LineEnd { width, length }.path(at, pt_to_px(3.0)));
+        assert_eq!(
+            heads(&line(r#"endarrow="block""#)),
+            LineEnds {
+                head: None,
+                tail: head(EndSize::Medium, EndSize::Medium, end)
+            }
+        );
+        assert_eq!(
+            heads(&line(
+                r#"startarrow="oval" startarrowwidth="narrow" startarrowlength="long""#
+            )),
+            LineEnds {
+                head: head(EndSize::Small, EndSize::Large, start),
+                tail: None
+            }
+        );
+        assert_eq!(heads(&line(r#"endarrow="none""#)), LineEnds::default());
+        assert_eq!(heads(&line("")), LineEnds::default());
+        assert_eq!(
+            shape_with(
+                &[],
+                r#"<v:rect><v:stroke endarrow="block"/></v:rect>"#,
+                |s| s.paint((10.0, 10.0)).ends
+            ),
+            LineEnds::default(),
+            "a closed path"
+        );
+        let filled = shape_with(&[], &line(""), |s| s.paint((100.0, 0.0)).fill);
+        assert_eq!(filled, None, "a line takes no fill");
     }
 
     #[test]

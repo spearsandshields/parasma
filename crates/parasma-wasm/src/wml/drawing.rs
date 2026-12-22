@@ -538,7 +538,7 @@ impl Insets {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextBoxFrame {
     /// Its silhouette, fill, outline and shadow, the shared DrawingML shape
-    /// model's; a VML box has no silhouette, a solid fill and a solid line.
+    /// model's; a VML box's fill and line are solid.
     pub(crate) paint: ShapePaint,
     pub(crate) insets: Insets,
     pub(crate) anchor: TextBoxAnchor,
@@ -547,7 +547,7 @@ pub(crate) struct TextBoxFrame {
     /// `None` keeps the document's default text colour.
     pub(crate) text_color: Option<String>,
     /// How the box, its fill and outline, turns on its frame (`a:xfrm`,
-    /// §20.1.7.6).
+    /// §20.1.7.6; a VML shape's `rotation` and `flip`, Part 4 §19.1.2.19).
     pub(crate) transform: Transform,
     /// How its text turns on the same frame: with the box, never mirrored
     /// ([`Transform::text`]).
