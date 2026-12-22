@@ -1,6 +1,8 @@
-//! Kashida (§17.18.44 ST_Jc): a justified line lengthens the joins between
-//! the letters of its Arabic words, with tatweels (U+0640), before it widens
-//! the spaces between its words.
+//! Kashida (§17.18.44 ST_Jc): `mediumKashida` and `highKashida` lengthen one
+//! join between the letters of each Arabic word, with tatweels (U+0640).
+//!
+//! The length is part of the word before the paragraph is broken into lines,
+//! and the lines that are not stretched give it back ([`set_as_last`]).
 //!
 //! A tatweel is drawn and never text. An item keeps its source text and its
 //! place in the paragraph's; the letter before the join widens by the
@@ -10,83 +12,64 @@
 use std::cmp::Reverse;
 use std::ops::Range;
 
+use ooxml_wml::types::STJc;
 use unicode_bidi::{bidi_class, BidiClass};
 
 use crate::engine::fonts::{FaceCache, FontCache, ShapedRun};
-use crate::engine::units::pt_to_px;
-use crate::wml::linebreak::{measure_item_text, BreakAfter, Item, CHAR_START_SENTINEL};
+use crate::wml::linebreak::{
+    measure_item_text, resolve_tab, tab_lookaheads, BreakAfter, Item, CHAR_START_SENTINEL,
+};
+use crate::wml::paragraph::ResolvedTabStops;
 
 const TATWEEL: char = '\u{0640}';
 
-/// The most tatweels a line takes. A line is as wide as its paragraph's
-/// indents make it, which is a number the document names, and the string the
-/// canvas draws must not grow with it. Declared, not measured in Word: a
-/// thousand of the bundled faces' fill a line of Word's widest page, 22 in,
-/// at 6 points; what a wider line has left goes to its spaces.
-const MAX_TATWEELS: usize = 1000;
-
-/// How far justified lines lengthen their joins (§17.18.44): `lowKashida`
-/// "to a slightly longer length", which `both` also applies to Arabic text,
-/// `mediumKashida` "to a medium length determined by the consumer", and
-/// `highKashida` "to its widest possible length".
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Kashida {
-    Low,
-    Medium,
-    High,
-}
-
-impl Kashida {
-    /// The part of its Arabic words' slack that a line gives their joins; the
-    /// spaces take the rest. Declared, not measured in Word: the spec gives
-    /// the levels no lengths.
-    fn share(self) -> f64 {
-        match self {
-            Self::Low => 1.0 / 3.0,
-            Self::Medium => 2.0 / 3.0,
-            Self::High => 1.0,
-        }
+/// How many tatweels of its face longer a paragraph aligned `jc` makes one
+/// join of each Arabic word, if it does. MEASURED IN WORD in Arial and Times
+/// New Roman, at 12 and 24 points: the length follows the size of the text
+/// and not the room its line has left.
+///
+/// DEVIATION, declared: §17.18.44 has `lowKashida` lengthen them "to a
+/// slightly longer length", and `both` apply it to Arabic text. Word lengthens
+/// none under either. The spec leaves the medium length to the consumer, and
+/// calls the high one the "widest possible".
+pub(crate) fn tatweels(jc: STJc) -> Option<f64> {
+    match jc {
+        STJc::MediumKashida => Some(1.0),
+        STJc::HighKashida => Some(2.25),
+        _ => None,
     }
 }
 
-/// The join of a word that a justified line lengthens.
+/// The join of a word that its paragraph lengthens.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Join {
-    /// Its rank among the joins of any word, 0 the best ([`rank`]).
-    rank: u8,
     /// Where its tatweels go in the word: the byte the letter after it starts
     /// at.
     at: usize,
-    /// How much wider the first tatweel makes the word, which its face may
-    /// set otherwise beside one, and how much each tatweel after it does, px.
-    first: f64,
-    more: f64,
-    /// How many tatweels its line gave it.
-    tatweels: usize,
+    /// How much wider it makes the word, px.
+    wider: f64,
+    /// How many tatweels are drawn there, whole ones.
+    drawn: usize,
+    /// How much wider than the string with those in it the word is, px.
+    short: f64,
 }
 
 impl Join {
-    /// How much wider one more tatweel makes the word.
-    fn step(&self) -> f64 {
-        if self.tatweels == 0 {
-            self.first
-        } else {
-            self.more
-        }
-    }
-
-    /// How much wider the tatweels it has make the word.
-    fn added(&self) -> f64 {
-        match self.tatweels {
-            0 => 0.0,
-            n => self.first + self.more * (n - 1) as f64,
-        }
-    }
-
     /// `text`, the word's, with the tatweels in it.
     pub(crate) fn draw(&self, mut text: String) -> String {
-        text.insert_str(self.at, &String::from(TATWEEL).repeat(self.tatweels));
+        text.insert_str(self.at, &String::from(TATWEEL).repeat(self.drawn));
         text
+    }
+
+    /// How far the drawn string is stretched to be as wide as the word with
+    /// its join, `letters` px, where it is not.
+    ///
+    /// Declared, not what Word draws: a length that is not a whole number of
+    /// tatweels, the high one, is drawn with the whole ones it holds, and the
+    /// string stretched over the rest, one or two hundredths of a word's
+    /// width, its letters with it. So the stroke has no gap and no bump.
+    pub(crate) fn stretch(&self, letters: f64) -> Option<f64> {
+        (self.short.abs() > 1e-3).then(|| letters / (letters - self.short))
     }
 
     /// The join of the part of the word at bytes `part`, when both its letters
@@ -99,124 +82,73 @@ impl Join {
     }
 }
 
-/// Find the one join of each word of a justified paragraph that its lines may
-/// lengthen, its best ([`best_join`]). A word whose letters do not connect, or
-/// whose face has no tatweel, has none.
+/// Make the best join ([`best_join`]) of each word of a paragraph `tatweels`
+/// tatweels longer. A word whose letters do not connect, or whose face has no
+/// tatweel, is left as it is. The items are in logical order, the explicit
+/// codes they start under settled (`bidi::carry_explicits`).
 ///
-/// Declared: a word set in two runs is two words here, each with a join of its
-/// own, and the join between the runs is not lengthened.
-pub(crate) fn find_joins<'f>(items: &mut [Item], font_cache: &'f FontCache, faces: &FaceCache<'f>) {
-    for it in items
-        .iter_mut()
-        .filter(|it| it.char_start != CHAR_START_SENTINEL)
-    {
-        let Some(run) = it.shaped.as_ref().filter(|run| has_arabic(&run.text)) else {
-            continue;
-        };
-        let Some((rank, at)) = best_join(run) else {
-            continue;
-        };
-        let mut join = Join {
-            rank,
-            at,
-            first: 0.0,
-            more: 0.0,
-            tatweels: 1,
-        };
-        let (width, _, Some(long)) =
-            measure_item_text(&join.draw(run.text.clone()), &mut it.style, font_cache, faces)
-        else {
-            continue;
-        };
-        let tatweel = long
-            .glyphs
-            .iter()
-            .filter(|g| g.cluster as usize == at)
-            .map(|g| g.x_advance);
-        (join.first, join.more, join.tatweels) = (width - run.total_advance, tatweel.sum(), 0);
-        // One next to nothing wide would take tatweels without end.
-        if join.first.min(join.more) > pt_to_px(it.style.font_pt) * 0.02 {
-            it.join = Some(Box::new(join));
+/// Declared, not measured in Word: a word set in two runs is two words here,
+/// each with a join of its own, and the join between the runs is not
+/// lengthened.
+pub(crate) fn lengthen<'f>(
+    items: &mut [Item],
+    tatweels: f64,
+    font_cache: &'f FontCache,
+    faces: &FaceCache<'f>,
+) {
+    for word in items.chunk_by_mut(|part, _| part.break_after == BreakAfter::Never) {
+        let joins = word.iter().enumerate().filter_map(|(i, it)| {
+            let (rank, at) = best_join(joined_letters(it)?)?;
+            // Letters an override (§17.3.2.3) sets left to right do not
+            // connect.
+            let connect = !it.explicit.after(&it.text[..at]).override_ltr();
+            connect.then_some((rank, Reverse((i, at))))
+        });
+        if let Some((_, Reverse((i, at)))) = joins.min() {
+            lengthen_at(&mut word[i], at, tatweels, font_cache, faces);
         }
     }
 }
 
-/// Lengthen the joins of a justified line's Arabic words by their part of its
-/// `slack` at `level`, and return how much wider that makes the line: no more
-/// than `slack`, and nothing where no word has a join ([`find_joins`]).
-///
-/// Declared, not measured in Word: the slack is shared by words, so one
-/// Arabic word among Latin ones is not drawn out by the room they all leave;
-/// whole tatweels are dealt a word at a time, the best joins first, up to
-/// [`MAX_TATWEELS`] to a line; and the only word of a line is left as it is.
-/// A word set in two faces is one word here, and one whose characters take
-/// two directions is two.
-pub(crate) fn lengthen(items: &mut [Item], slack: f64, level: Kashida) -> f64 {
-    // Letters an override (§17.3.2.3) sets left to right do not connect.
-    let stretches = |it: &Item| it.join.is_some() && it.shaped.as_ref().is_some_and(|run| run.rtl);
-    if !items.iter().any(stretches) {
-        return 0.0;
-    }
-    // The items stand as they are drawn, the parts of a word as they read.
-    let mut parts: Vec<&Item> = items
-        .iter()
-        .filter(|it| it.char_start != CHAR_START_SENTINEL)
-        .collect();
-    parts.sort_by_key(|it| it.char_start);
-    let is_word = |word: &&[&Item]| {
-        word.iter()
-            .any(|it| it.tab.is_none() && !it.is_only_whitespace())
-    };
-    let in_words = || {
-        parts
-            .chunk_by(|part, _| part.break_after == BreakAfter::Never)
-            .filter(is_word)
-    };
-    let words = in_words().count();
-    if words < 2 {
-        return 0.0;
-    }
-    let arabic = in_words()
-        .filter(|word| word.iter().any(|it| has_arabic(&it.text)))
-        .count();
-    let budget = slack * level.share() * arabic as f64 / words as f64;
-
-    let mut joins: Vec<(u32, &mut Join)> = items
-        .iter_mut()
-        .filter(|it| stretches(it))
-        .filter_map(|it| Some((it.char_start, it.join.as_deref_mut()?)))
-        .collect();
-    joins.sort_by_key(|(start, join)| (join.rank, *start));
-    let (mut left, mut tatweels) = (budget, MAX_TATWEELS);
-    while !joins.is_empty() {
-        // What is left only shrinks, so a word its next tatweel does not fit
-        // is done.
-        joins.retain_mut(|(_, join)| {
-            let fits = tatweels > 0 && join.step() <= left;
-            if fits {
-                left -= join.step();
-                join.tatweels += 1;
-                tatweels -= 1;
-            }
-            fits
-        });
-    }
-    items.iter_mut().map(widen_letter).sum()
+/// The glyphs of an item of paragraph text with letters that connect.
+fn joined_letters(item: &Item) -> Option<&ShapedRun> {
+    let run = item.shaped.as_ref()?;
+    (item.char_start != CHAR_START_SENTINEL && has_arabic(&run.text)).then_some(run)
 }
 
-/// Widen the letter before the item's join by the tatweels its line gave it,
-/// and return by how much. The width is its last glyph's advance, as character
-/// spacing's is (§17.3.2.35), so a selection of the letter covers its
-/// tatweels.
-fn widen_letter(item: &mut Item) -> f64 {
-    let Some((at, wider)) = item
-        .join
-        .as_ref()
-        .filter(|join| join.tatweels > 0)
-        .map(|join| (join.at, join.added()))
-    else {
-        return 0.0;
+/// Make the join of `item` before byte `at` `tatweels` tatweels longer, where
+/// its face has one.
+fn lengthen_at<'f>(
+    item: &mut Item,
+    at: usize,
+    tatweels: f64,
+    font_cache: &'f FontCache,
+    faces: &FaceCache<'f>,
+) {
+    let mut join = Join {
+        at,
+        wider: 0.0,
+        drawn: tatweels as usize,
+        short: 0.0,
     };
+    let Some(text) = item.shaped.as_ref().map(|run| join.draw(run.text.clone())) else {
+        return;
+    };
+    let (_, letters, Some(long)) = measure_item_text(&text, &mut item.style, font_cache, faces)
+    else {
+        return;
+    };
+    let tatweel = long.glyphs.iter().filter(|g| g.cluster as usize == at);
+    join.wider = tatweels * tatweel.map(|g| g.x_advance).sum::<f64>();
+    join.short = item.content_width + join.wider - letters;
+    widen_letter(item, at, join.wider);
+    item.join = Some(Box::new(join));
+}
+
+/// Widen the letter before byte `at` of the item. The width is its last
+/// glyph's advance, as character spacing's is (§17.3.2.35), so a selection of
+/// the letter covers its tatweels.
+fn widen_letter(item: &mut Item, at: usize, wider: f64) {
     if let Some(run) = &mut item.shaped {
         let before = run.glyphs.iter_mut().filter(|g| (g.cluster as usize) < at);
         if let Some(g) = before.max_by_key(|g| g.cluster) {
@@ -227,7 +159,37 @@ fn widen_letter(item: &mut Item) -> f64 {
     }
     item.width += wider;
     item.content_width += wider;
-    wider
+}
+
+/// Give back what the words of a line were lengthened by, and set its tabs
+/// again: a paragraph's last line has no kashida (seen in Word). `items` are
+/// the line's, in logical order, and `x` is where they start from its
+/// paragraph's leading edge; no tab reaches past `room` from there.
+///
+/// Declared, not measured in Word: a line that a page or column break ends is
+/// set as the last (`BreakAfter::sets_as_last`) and has none either; and the
+/// lines are broken with the lengths, so a last word that has room only
+/// without them still stands on a line of its own.
+pub(crate) fn set_as_last(items: &mut [Item], x: f64, room: f64, tab_stops: &ResolvedTabStops) {
+    let mut shorter = false;
+    for item in items.iter_mut() {
+        if let Some(join) = item.join.take() {
+            widen_letter(item, join.at, -join.wider);
+            shorter = true;
+        }
+    }
+    if !shorter {
+        return;
+    }
+    let looks = tab_lookaheads(items);
+    let mut at = 0.0;
+    for (item, look) in items.iter_mut().zip(looks) {
+        if item.tab.is_some() {
+            resolve_tab(item, x + at, look, tab_stops);
+            item.keep_tab_within(room - at);
+        }
+        at += item.width;
+    }
 }
 
 /// The best join of a word to lengthen: its rank ([`rank`]), and the byte of
@@ -267,8 +229,11 @@ fn best_join(run: &ShapedRun) -> Option<(u8, usize)> {
 /// when `after` is in its final form, ending its joined letters, and `next`
 /// is the letter after it when that one is.
 ///
-/// Declared, not measured in Word: the order is the customary one of Arabic
-/// typesetting; the spec gives none.
+/// The spec gives no order. This is the customary one of Arabic typesetting,
+/// with a last place for the joins of a heh inside its joined letters: it takes
+/// the joins that Word was seen to take in 49 words, in Arial and Times New
+/// Roman. Declared: what those words do not settle, such as a tatweel the
+/// author typed, is the custom's and not Word's.
 fn rank(before: char, after: char, ends: bool, next: Option<char>) -> u8 {
     match (before as u32, after as u32) {
         // At a tatweel the author typed.
@@ -294,6 +259,8 @@ fn rank(before: char, after: char, ends: bool, next: Option<char>) -> u8 {
         // Before a final waw, ain, ghain, qaf or feh.
         (_, 0x0624 | 0x0648) => 5,
         (_, 0x0639 | 0x063A | 0x0641 | 0x0642) if ends => 5,
+        // Beside a heh that goes on to another letter.
+        (_, 0x0647) | (0x0647, _) => 7,
         _ => 6,
     }
 }
@@ -417,16 +384,33 @@ mod tests {
             rtl: true,
         };
         match best_join(&run) {
-            Some((rank, at)) => Join {
-                rank,
+            Some((_, at)) => Join {
                 at,
-                first: 5.0,
-                more: 5.0,
-                tatweels: 1,
+                wider: 5.0,
+                drawn: 1,
+                short: 0.0,
             }
             .draw(word.into()),
             None => word.into(),
         }
+    }
+
+    /// The join of each word that Word lengthens, seen in Word in Arial and
+    /// Times New Roman: `ـ` marks it. The one word it left alone, "أن", has
+    /// none.
+    #[test]
+    fn a_word_is_lengthened_at_the_join_word_takes() {
+        let seen = "يولـد جميـع النـاس أحـرارا متسـاوين فـي الكرامـة والحقـوق \
+            وقـد وهبـوا عقـلا وضـميرا وعلـيهم يعامـل بعضـهم بعضـا بـروح الإخـاء \
+            ولكـل إنسـان حـق التمتـع بكافـة والحريـات الـواردة هـذا الإعـلان \
+            بسـم سلسـلة كتـاب مكتبـة محمـد شـمس نهـر بيـت طويـل كبيـر صـغير \
+            مدينـة جديـدة قلـم لغـة عربيـة سـيارة طفـل حليـب عنـب تفـاح مشـمش \
+            أن";
+        let ours: Vec<String> = seen
+            .split_whitespace()
+            .map(|word| drawn(&word.replace(TATWEEL, ""), ""))
+            .collect();
+        assert_eq!(ours, seen.split_whitespace().collect::<Vec<_>>());
     }
 
     /// The join a word is lengthened at: after a seen, else before a final
@@ -476,11 +460,10 @@ mod tests {
     #[test]
     fn a_split_word_keeps_its_join_in_the_part_that_holds_it() {
         let at = |at| Join {
-            rank: 6,
             at,
-            first: 5.0,
-            more: 5.0,
-            tatweels: 0,
+            wider: 5.0,
+            drawn: 1,
+            short: 0.0,
         };
         for (join, head, tail) in [(2, Some(at(2)), None), (6, None, Some(at(2))), (4, None, None)]
         {

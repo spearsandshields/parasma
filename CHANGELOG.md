@@ -24,13 +24,14 @@ are held stable regardless.
 - Documents: a right-to-left mark (U+200F) in a left-to-right line orders the
   numbers and punctuation around it from the right, as the Unicode algorithm
   does, with no Hebrew or Arabic in the line too; there it did nothing.
-- Documents: a justified line with Arabic in it lengthens the joins between
-  the letters of its words, as the format asks, and widens its spaces by the
-  rest; it widened its spaces only. Justified text takes the least of this,
-  as the low kashida setting does, and the medium and high settings take
-  more. Selection covers a lengthened word, and search and copied text do
-  not see the lengthening. Text in a font with no kashida keeps its words
-  spaced out.
+- Documents: the medium and high kashida settings lengthen one join between
+  the letters of each Arabic word, by one and by two and a quarter kashidas
+  of its font, as Word does. A line is broken with its words that long, so it
+  may hold fewer of them, and its spaces fill the rest; a paragraph's last
+  line has no kashida. Justified text and the low kashida setting widen the
+  spaces only, as in Word. Selection covers a lengthened word, and search and
+  copied text do not see the lengthening. A font with no kashida keeps its
+  words as they are.
 - Documents: text marked right-to-left or complex-script is set in its
   complex-script font throughout, as the format defines: its Latin letters,
   as Word sets them, and its digits, punctuation and spaces. The viewer

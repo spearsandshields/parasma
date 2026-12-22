@@ -36,7 +36,7 @@ use crate::wml::drawing::{
     drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor, picture_style, TextBoxFrame,
 };
 use crate::wml::float_resolve::Anchor;
-use crate::wml::kashida::{self, Join, Kashida};
+use crate::wml::kashida::{self, Join};
 use crate::wml::content_walk::{self, Revision, Visit};
 use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
 use crate::wml::render::FitToText;
@@ -1291,10 +1291,9 @@ fn decimal_pre_separator_width<I: Borrow<Item>>(span: &[I]) -> f64 {
 /// How a justified line shares its slack (§17.3.1.13, §17.18.44 ST_Jc).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Fill {
-    /// Between words (`both` and the kashida alignments): the joins of Arabic
-    /// words lengthen as far as their kashida level says, and the space that
-    /// ends each word widens.
-    Words(Kashida),
+    /// Between words (`both` and the kashida alignments): the space that ends
+    /// each word widens.
+    Words,
     /// Between characters (`distribute`): every character but the line's
     /// last widens by one pitch.
     Characters,
@@ -1315,7 +1314,7 @@ pub(crate) fn justify(items: &mut [Item], available_width: f64, fill: Fill) -> O
     let extra = available_width - text_width.sum::<f64>();
     let stretched = extra > 0.0
         && match fill {
-            Fill::Words(level) => widen_words(items, &ending, extra, level),
+            Fill::Words => widen_words(items, &ending, extra),
             Fill::Characters => widen_characters(items, &ending, extra),
         };
     stretched.then(|| hang(items, &ending))
@@ -1368,12 +1367,10 @@ fn hang(items: &mut [Item], ending: &[bool]) -> f64 {
     past_left
 }
 
-/// Share `extra` equally among a line's stretchable items, less what the joins
-/// of its Arabic words take of it at `level` ([`kashida::lengthen`]). The
-/// stretchable items are those that end in a space (or an autospace gap);
-/// never a tab, a picture, a sentinel or one of the `ending` ones, whose space
-/// ends the line.
-fn widen_words(items: &mut [Item], ending: &[bool], extra: f64, level: Kashida) -> bool {
+/// Share `extra` equally among a line's stretchable items: those that end in a
+/// space (or an autospace gap); never a tab, a picture, a sentinel or one of
+/// the `ending` ones, whose space ends the line.
+fn widen_words(items: &mut [Item], ending: &[bool], extra: f64) -> bool {
     // Sentinel items (numbering markers, bookmark anchors) are excluded: Word
     // never stretches the marker/suffix gap on justified lines, and a decorated
     // marker legitimately carries content_width < width (the §17.9.24 clamp).
@@ -1396,7 +1393,7 @@ fn widen_words(items: &mut [Item], ending: &[bool], extra: f64, level: Kashida) 
     if gap_count == 0 {
         return false;
     }
-    let per_gap = (extra - kashida::lengthen(items, extra, level)) / gap_count as f64;
+    let per_gap = extra / gap_count as f64;
     for (item, _) in items.iter_mut().zip(gaps).filter(|(_, gap)| *gap) {
         item.width += per_gap;
     }
@@ -1814,6 +1811,13 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
     if !current.is_empty() {
         lines.push(current);
     }
+    // The lines are known now, and so are those that keep no kashida.
+    let n = lines.len();
+    for (idx, line) in lines.iter_mut().enumerate() {
+        if idx + 1 == n || line.ends_with.sets_as_last() {
+            kashida::set_as_last(&mut line.items, leading(idx), f64::INFINITY, tab_stops);
+        }
+    }
     // UAX#9 L2: reorder each finalized line's items into visual order (after
     // line-breaking, per the algorithm), splitting an item whose characters
     // take two levels. No-op for lines with no right-to-left text or
@@ -1925,10 +1929,10 @@ pub(crate) struct LineSegment {
 /// A segment as it was before its alignment stretched it, kept when an item's
 /// text depends on the page it lands on ([`Item::text_depends_on_page`]).
 ///
-/// Stretching writes over the items' measures: it widens spaces and deals
-/// tatweels or a pitch into the glyphs, and what each was given cannot be told
-/// from the result. So the measures are kept, and only they: the rest of an
-/// item, such as its colour, can change until its page is done.
+/// Stretching writes over the items' measures: it widens spaces or deals a
+/// pitch into the glyphs, and what each was given cannot be told from the
+/// result. So the measures are kept, and only they: the rest of an item, such
+/// as its colour, can change until its page is done.
 #[derive(Clone)]
 pub(crate) struct Unstretched {
     pub(crate) align: LineAlign,
@@ -1945,7 +1949,6 @@ pub(crate) struct Measure {
     width: f64,
     content_width: f64,
     shaped: Option<ShapedRun>,
-    join: Option<Box<Join>>,
 }
 
 impl Measure {
@@ -1954,13 +1957,12 @@ impl Measure {
             width: item.width,
             content_width: item.content_width,
             shaped: item.shaped.clone(),
-            join: item.join.clone(),
         }
     }
 
     pub(crate) fn put_back(self, item: &mut Item) {
         (item.width, item.content_width) = (self.width, self.content_width);
-        (item.shaped, item.join) = (self.shaped, self.join);
+        item.shaped = self.shaped;
     }
 }
 
@@ -1986,7 +1988,8 @@ impl BreakAfter {
     }
 
     /// Whether the line it ends is aligned as its paragraph's last is, which
-    /// `both` does not stretch (`LineAlign::place`).
+    /// `both` does not stretch (`LineAlign::place`) and which has no kashida
+    /// (`kashida::set_as_last`).
     pub(crate) fn sets_as_last(self) -> bool {
         matches!(self, Self::PageBreak | Self::ColumnBreak)
     }
@@ -2095,8 +2098,8 @@ pub(crate) struct Item {
     /// slot, at the line's leading edge, and the room to the text is on its
     /// left (§17.9.7, §17.9.28). Zero in a left-to-right paragraph.
     pub(crate) list_number: Option<f64>,
-    /// The join of an Arabic word that a justified line lengthens, and the
-    /// tatweels its line gave it (`wml::kashida`).
+    /// The join of an Arabic word that its paragraph lengthens
+    /// (`wml::kashida`), its length counted in the item's widths and glyphs.
     pub(crate) join: Option<Box<Join>>,
 }
 
@@ -3152,6 +3155,15 @@ impl Item {
         let rest = width - content.width_px;
         content.room = Room { left: rest * rule.lead, right: rest * (1.0 - rule.lead), ..Room::default() };
         (self.width, self.content_width) = (width, width);
+    }
+
+    /// Hold a tab within `room` px, or within the least width of one where
+    /// there is less.
+    pub(crate) fn keep_tab_within(&mut self, room: f64) {
+        if self.width > room {
+            self.width = room.max(pt_to_px(3.0));
+            self.content_width = self.width;
+        }
     }
 
     /// Whether the item is a horizontal rule, as wide as the line it is laid

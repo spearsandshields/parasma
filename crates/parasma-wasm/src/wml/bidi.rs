@@ -109,6 +109,12 @@ impl Explicits {
         matches!(self.codes().last(), Some(Explicit::Lro | Explicit::Rlo))
     }
 
+    /// The innermost code is an override left to right: Arabic letters under it
+    /// do not connect.
+    pub(crate) fn override_ltr(&self) -> bool {
+        self.codes().last() == Some(Explicit::Lro)
+    }
+
     /// Write the codes that take a string from `self` to `next`: a PDF for
     /// each code of `self` that `next` does not share, then `next`'s own.
     fn push_change(&self, next: &Self, out: &mut String) {

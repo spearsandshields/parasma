@@ -154,9 +154,9 @@ pub(crate) fn for_each_story_line(
 
 /// Give each item of `line` the text `text_of` returns for it, re-measured,
 /// and align the segments that changes: one its alignment stretches is
-/// stretched again between the same edges, its kashida dealt again, from the
-/// measures it had before ([`LineAlign::place`]); a right-aligned or centred
-/// one keeps its edge or its middle.
+/// stretched again between the same edges, from the measures it had before
+/// ([`LineAlign::place`]); a right-aligned or centred one keeps its edge or
+/// its middle.
 ///
 /// [`LineAlign::place`]: crate::wml::paragraph::LineAlign::place
 fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: impl Fn(&Item) -> Option<String>) {
@@ -186,6 +186,7 @@ fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: i
             (item.width, item.content_width, item.shaped) =
                 measure_item_text(&text, &mut item.style, font_cache, &faces);
             item.text = text;
+            // Declared: an Arabic word a field sets here has no kashida.
             item.join = None;
         }
         if let Some((align, left, right)) = unstretched {
@@ -898,7 +899,19 @@ pub(crate) fn render_line(
                 VertAlign::Baseline => line.baseline_y,
             } - item.style.baseline_shift_px;
 
-            paint_run_text(p, &item.style, item.shaped.as_ref(), text, TextOrder::of(item), text_x, text_y)?;
+            let (run, order) = (item.shaped.as_ref(), TextOrder::of(item));
+            let paint = || paint_run_text(p, &item.style, run, text, order, text_x, text_y);
+            let join = item.join.as_ref();
+            match join.and_then(|join| join.stretch(item.content_width)) {
+                Some(by) => {
+                    p.save();
+                    p.translate(text_x * (1.0 - by), 0.0)?;
+                    p.scale(by, 1.0)?;
+                    paint()?;
+                    p.restore();
+                }
+                None => paint()?,
+            }
         }
         let is_line_final = line_final.is_some_and(|last| std::ptr::eq(last, item));
         // The left edge and width of the item, and of its text alone.

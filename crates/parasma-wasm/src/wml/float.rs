@@ -9,9 +9,9 @@
 //! must not drift on a pure move.
 
 use crate::engine::fonts::{FontCache, DEFAULT_FONT_PT};
-use crate::engine::units::pt_to_px;
 use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{WrapInfo, WrapMode, WrapTextSide};
+use crate::wml::kashida;
 use crate::wml::linebreak::{
     accumulate_item_metrics, fit_drawings, resolve_tab, tab_lookaheads, BreakAfter, LineFit,
 };
@@ -529,6 +529,14 @@ impl Bands<'_> {
         iv
     }
 
+    /// The room from the paragraph's leading edge to the leading end of `gap`.
+    fn before(&self, gap: (f64, f64)) -> f64 {
+        match self.lead {
+            Side::Left => gap.0 - self.left,
+            Side::Right => self.right - gap.1,
+        }
+    }
+
     /// Given that line `idx` is FULLY BLOCKED (no free gap), find the first
     /// later line that is not — by jumping to float bottoms instead of
     /// stepping one pitch at a time.
@@ -584,9 +592,9 @@ impl Bands<'_> {
 ///
 /// Items go IN in LOGICAL order and come OUT in the order each segment draws
 /// them, as `pack_lines` returns its lines (`bidi_reorder_line`), and stretched
-/// to the segment's gap after that: the kashida of a justified line depends on
-/// the direction the pass gives its words. A caller that packs the rest of a
-/// paragraph again starts from the paragraph's own items (`items_end`).
+/// to the segment's gap after that: which of its blanks ends a justified line
+/// depends on the order the pass gives its words. A caller that packs the rest
+/// of a paragraph again starts from the paragraph's own items (`items_end`).
 ///
 /// DEVIATION, declared: UAX #9 reorders a line, and a float splits one line
 /// into segments, so reordering each on its own is an approximation: a
@@ -725,11 +733,7 @@ pub(crate) fn pack_lines_around_floats(
                         // segment holds. On line 0 the leading gap already
                         // carries the first-line indent, which is exactly what
                         // the float-blind packer adds.
-                        let before = match lead {
-                            Side::Left => s - dom_left,
-                            Side::Right => dom_right - e,
-                        };
-                        resolve_tab(&mut item, before + seg_w, looks[i], tab_stops);
+                        resolve_tab(&mut item, bands.before((s, e)) + seg_w, looks[i], tab_stops);
                         // DEVIATION, declared: §17.3.1.37 defines stops in the
                         // paragraph frame and says NOTHING about float
                         // exclusions, so a stop beyond this interval would send
@@ -739,11 +743,7 @@ pub(crate) fn pack_lines_around_floats(
                         // following text then misses its stop, which is the
                         // lesser of the two wrongs and is visible rather than
                         // overprinting.
-                        let room = avail - seg_w;
-                        if item.width > room {
-                            item.width = room.max(pt_to_px(3.0));
-                            item.content_width = item.width;
-                        }
+                        item.keep_tab_within(avail - seg_w);
                     }
                     // The rest of a word goes where its first part went.
                     let goes_on = seg_items
@@ -825,6 +825,10 @@ pub(crate) fn pack_lines_around_floats(
     for (i, (wl, line_gaps)) in out.iter_mut().zip(&gaps).enumerate() {
         let last = i + 1 == n || wl.ends_with.sets_as_last();
         for (seg, &(start, end)) in wl.segments.iter_mut().zip(line_gaps) {
+            if last {
+                let room = end - start;
+                kashida::set_as_last(&mut seg.items, bands.before((start, end)), room, tab_stops);
+            }
             bidi_reorder_line(&mut seg.items, base_rtl);
             *seg = align.place(std::mem::take(&mut seg.items), start, end, last);
         }

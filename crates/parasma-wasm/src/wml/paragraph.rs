@@ -40,7 +40,7 @@ use crate::engine::units::{pt_to_px, twips_to_px};
 use crate::wml::loader::DEFAULT_PARAGRAPH_STYLE_KEY;
 use crate::wml::border::{resolve_border_edge, BorderEdge};
 use crate::wml::float_resolve::Anchor;
-use crate::wml::kashida::Kashida;
+use crate::wml::kashida;
 use crate::wml::linebreak::{
     apply_east_asian_refinements, collect_items, justify, pack_lines, AnchoredImageInfo,
     AnchoredTextBoxInfo, BreakAfter, EaToggles, Fill, ImageItem, LayoutLine, Measure, Unstretched,
@@ -480,13 +480,12 @@ pub(crate) fn layout_paragraph(
     // and byte tiling, and the autospace fold touches no text/bytes, so the
     // capture's byte basis is intact.
     apply_east_asian_refinements(&mut items, layout.ea, font_cache, &faces);
-    // A justified line may lengthen its Arabic words' joins: their widths are
-    // settled here, where the faces are, and spent where a line is placed.
-    if matches!(layout.alignment, LineAlign::Justify { fill: Fill::Words(_), .. }) {
-        crate::wml::kashida::find_joins(&mut items, font_cache, &faces);
-    }
-    // And the explicit codes each item starts under, its items now final.
+    // The explicit codes each item starts under, its items now final.
     crate::wml::bidi::carry_explicits(&mut items);
+    // Its Arabic words are as long as its lines are broken with.
+    if let Some(tatweels) = layout.kashida {
+        kashida::lengthen(&mut items, tatweels, font_cache, &faces);
+    }
 
     // Capture ParaMeta HERE: after collect_items, BEFORE the
     // numbering-marker insert, so `logical_text` shares the exact byte basis of
@@ -1021,10 +1020,9 @@ impl LineAlign {
             STJc::Start | STJc::Left | STJc::NumTab => lead,
             STJc::End | STJc::Right => trail,
             STJc::Center => Self::Center,
-            // `both` applies the low kashida to Arabic text.
-            STJc::Both | STJc::LowKashida => justify(Fill::Words(Kashida::Low)),
-            STJc::MediumKashida => justify(Fill::Words(Kashida::Medium)),
-            STJc::HighKashida => justify(Fill::Words(Kashida::High)),
+            STJc::Both | STJc::LowKashida | STJc::MediumKashida | STJc::HighKashida => {
+                justify(Fill::Words)
+            }
             // Declared: `thaiDistribute` spreads as `distribute` does.
             STJc::Distribute | STJc::ThaiDistribute => justify(Fill::Characters),
         }
@@ -1093,6 +1091,9 @@ impl LineAlign {
 
 pub(crate) struct ParagraphLayout {
     pub(crate) alignment: LineAlign,
+    /// How many tatweels longer its alignment makes a join of each of its
+    /// Arabic words, if it does ([`kashida::tatweels`]).
+    kashida: Option<f64>,
     /// The indent at the left, px: the start indent (§17.3.1.12), or the
     /// end one in a right-to-left paragraph.
     pub(crate) indent_left_px: f64,
@@ -1421,6 +1422,7 @@ impl ParagraphLayout {
             .or_else(|| resolve_ppr_option(&style_pprs, default_ppr, |ppr| {
                 ppr.justification.as_deref().map(|j| j.value)
             }));
+        let kashida = explicit_jc.and_then(kashida::tatweels);
         // OMML display-equation centering: a paragraph whose only significant
         // content is a bare `<m:oMath>` / `<m:oMathPara>` is a display equation.
         // Word centers it via the built-in `centerGroup` default math
@@ -1577,6 +1579,7 @@ impl ParagraphLayout {
 
         Self {
             alignment,
+            kashida,
             indent_left_px: twips_to_px(indent_left),
             indent_right_px: twips_to_px(indent_right),
             indent_first_line_px: twips_to_px(first_line),
@@ -1798,6 +1801,7 @@ mod line_height_tests {
     fn para(line_spacing_twips: Option<i64>, rule: STLineSpacingRule) -> ParagraphLayout {
         ParagraphLayout {
             alignment: LineAlign::Left,
+            kashida: None,
             base_rtl: false,
             indent_left_px: 0.0,
             indent_right_px: 0.0,

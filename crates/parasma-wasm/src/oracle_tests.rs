@@ -10512,7 +10512,8 @@ fn a_justified_right_to_left_paragraphs_last_line_sits_at_the_right() {
 
 /// `both` does not stretch a line that a page or column break ends
 /// (§17.3.3.1), as it does not the paragraph's last: not on the page, beside a
-/// picture, nor in balanced columns, where the line stood stretched.
+/// picture, nor in balanced columns, where the line stood stretched. Nor does
+/// such a line of Arabic have a kashida, as the last has none.
 #[test]
 fn a_justified_line_a_page_or_column_break_ends_is_not_stretched() {
     let picture = drawing_at(&wrapped_drawing("picture", (150, 60)), (0, 0), "paragraph");
@@ -10523,6 +10524,14 @@ fn a_justified_line_a_page_or_column_break_ends_is_not_stretched() {
     };
     let first = |v: Viewer| line_item_positions(&body_lines(&v)[0]);
     let columns = r#"<w:cols w:num="3" w:space="720"/>"#;
+    let arabic = |jc: &str, before: &str, br: &str| {
+        arabic_para(jc, "كتب المعلم سلسلة")
+            .replacen("<w:r>", &format!("{before}<w:r>"), 1)
+            .replace(
+                "</w:r>",
+                &format!(r#"<w:br w:type="{br}"/><w:t>كتاب</w:t></w:r>"#),
+            )
+    };
     for br in ["page", "column"] {
         let on_page = |jc: &str| first(layout_today(&para(jc, "", br)));
         let beside = |jc: &str| first(layout_today(&para(jc, &picture, br)));
@@ -10536,6 +10545,15 @@ fn a_justified_line_a_page_or_column_break_ends_is_not_stretched() {
             beside("start"),
             "a {br} break beside a picture"
         );
+        for before in ["", &picture] {
+            let laid = |jc: &str| first(arabic_picture_layout(&arabic(jc, before, br)));
+            assert_eq!(laid("both"), laid("start"), "Arabic, a {br} break");
+            for ((text, x, w), (_, want_x, want_w)) in laid("highKashida").iter().zip(laid("start"))
+            {
+                assert_px(*x, want_x, &format!("highKashida, a {br} break: {text:?}"));
+                assert_px(*w, want_w, &format!("highKashida, a {br} break: {text:?}"));
+            }
+        }
     }
     let balanced = |jc: &str| {
         let body = ends_section(&para(jc, "", "column"), columns) + &p("", &r("", "after"));
@@ -10985,124 +11003,230 @@ fn tatweels(line: &[String]) -> usize {
     line.iter().flat_map(|t| t.chars()).filter(|c| *c == TATWEEL).count()
 }
 
-/// A justified Arabic line fills its width by lengthening the joins of its
-/// words as well as widening the spaces between them: `both` applies the low
-/// kashida to Arabic text (§17.18.44). Its last line is not stretched.
+/// `both` and `lowKashida` lengthen no join, as in Word, though §17.18.44 has
+/// both lengthen them slightly: the words of an Arabic line are as wide as in
+/// an unjustified one, its lines break where that one's do, and only the
+/// spaces between its words widen. Its last line is not stretched.
 #[test]
-fn a_justified_arabic_line_lengthens_its_joins() {
-    let (body, plain) = (ARABIC.repeat(6), arabic_layout(&arabic_para("start", &ARABIC.repeat(6))));
-    let v = arabic_layout(&arabic_para("both", &body));
-    let (lines, drawn) = (body_lines(&v), drawn_lines(&v));
-    let (last, filled) = lines.split_last().expect("lines");
-    assert!(filled.len() >= 3, "the paragraph wraps: {} lines", lines.len());
-    for (i, l) in filled.iter().enumerate() {
-        let (start, end) = letters_span(&l.segments[0]);
-        assert_px(start, 96.0, &format!("line {i} starts at the left margin"));
-        assert_px(end, 720.0, &format!("line {i} ends at the right margin"));
+fn a_justified_arabic_line_lengthens_no_join() {
+    let laid = |jc: &str| arabic_layout(&arabic_para(jc, &ARABIC.repeat(6)));
+    let plain = laid("start");
+    for jc in ["both", "lowKashida"] {
+        let v = laid(jc);
+        let (lines, drawn) = (body_lines(&v), drawn_lines(&v));
+        let (last, filled) = lines.split_last().expect("lines");
+        assert!(filled.len() >= 3, "{jc}: {} lines", lines.len());
+        for (i, l) in filled.iter().enumerate() {
+            let (start, end) = letters_span(&l.segments[0]);
+            assert_px(
+                start,
+                96.0,
+                &format!("{jc}: line {i} starts at the left margin"),
+            );
+            assert_px(
+                end,
+                720.0,
+                &format!("{jc}: line {i} ends at the right margin"),
+            );
+        }
+        assert!(line_span(last).0 > 97.0, "{jc}: the last is not stretched");
+        assert_eq!(drawn, drawn_lines(&plain), "{jc}: the strings of each line");
+        assert_eq!(word_widths(&v), word_widths(&plain), "{jc}: the words");
     }
-    let counts: Vec<usize> = drawn.iter().map(|l| tatweels(l)).collect();
-    assert!(counts[..filled.len()].iter().sum::<usize>() > 0, "the filled lines draw tatweels: {drawn:?}");
-    assert_eq!(counts[filled.len()], 0, "the last line draws none: {drawn:?}");
-    assert!(line_span(last).0 > 97.0, "and is not stretched");
-    let bare: Vec<Vec<String>> = drawn.iter().map(|l| l.iter().map(|t| t.replace(TATWEEL, "")).collect()).collect();
-    assert_eq!(bare, drawn_lines(&plain), "the letters are the ones an unjustified line draws");
 }
 
-/// A lengthened word is measured as wide as the string the canvas is given:
-/// a word typed with those tatweels.
+/// The text of each word of each body line and its width without the space
+/// after it, px.
+fn word_widths(v: &Viewer) -> Vec<Vec<(String, f64)>> {
+    let words = |l: &PagedLine| {
+        let items = l.segments.iter().flat_map(|s| &s.items);
+        let words = items.filter(|it| !it.is_only_whitespace());
+        words
+            .map(|it| (it.text.trim_end().to_owned(), it.content_width))
+            .collect()
+    };
+    body_lines(v).iter().map(words).collect()
+}
+
+/// How much wider the medium and the high kashida make a word: in tatweels of
+/// its face, as measured in Word.
+const KASHIDAS: [(&str, f64); 2] = [("mediumKashida", 1.0), ("highKashida", 2.25)];
+
+/// The width of a tatweel in the face and at the size of [`arabic_para`], px.
+fn tatweel_px() -> f64 {
+    line_widths(&arabic_layout(&arabic_para("start", "ـ")))[0]
+}
+
+/// `mediumKashida` and `highKashida` make each Arabic word one tatweel and two
+/// and a quarter longer, whatever room its line has left (§17.18.44, the
+/// lengths measured in Word), and a word with no join, or in Latin letters, no
+/// longer. The slack goes to the spaces alike, and the last line has no
+/// kashida.
 #[test]
-fn a_lengthened_word_is_measured_as_it_is_drawn() {
-    for (face, file) in [("Noto Sans Arabic", "NotoSansArabic-Regular.ttf"), ("DejaVu Sans", "DejaVuSans.ttf")] {
+fn medium_and_high_kashida_lengthen_each_word_by_a_set_length() {
+    let text = "كتب المعلم سلسلة دار من word الدروس المفيدة ".repeat(8);
+    let laid = |jc: &str| arabic_layout(&arabic_para(jc, &text));
+    let bare: std::collections::BTreeMap<_, _> =
+        word_widths(&laid("start")).concat().into_iter().collect();
+    for (jc, tatweels) in KASHIDAS {
+        let v = laid(jc);
+        let (lines, words) = (body_lines(&v), word_widths(&v));
+        let filled = lines.len() - 1;
+        assert!(filled >= 3, "{jc}: {} lines", lines.len());
+        for (i, (line, words)) in lines.iter().zip(&words).enumerate() {
+            let (start, end) = letters_span(&line.segments[0]);
+            assert_px(
+                end,
+                720.0,
+                &format!("{jc}: line {i} ends at the right margin"),
+            );
+            assert_eq!(
+                (start - 96.0).abs() < 0.01,
+                i < filled,
+                "{jc}: line {i} is filled"
+            );
+            let spaced = |it: &&Item| it.width > it.content_width && !it.is_only_whitespace();
+            let gaps = line.segments[0].items.iter().filter(spaced);
+            let mut gaps: Vec<f64> = gaps.map(|it| it.width - it.content_width).collect();
+            gaps.sort_by(f64::total_cmp);
+            // The space the line wraps at is as wide as it was.
+            for gap in &gaps[1..] {
+                assert_px(*gap, gaps[1], &format!("{jc}, line {i}: its spaces"));
+            }
+            for (word, width) in words {
+                let joins = i < filled && word != "دار" && word != "word";
+                let longer = if joins { tatweels * tatweel_px() } else { 0.0 };
+                assert_px(
+                    width - bare[word],
+                    longer,
+                    &format!("{jc}, line {i}: {word}"),
+                );
+            }
+        }
+    }
+}
+
+/// The length is part of a word before its line is broken, as in Word: a line
+/// holds as many words as have room with their kashida, and one word less as
+/// soon as they have not. Under `both`, which does not lengthen them, they
+/// still have.
+#[test]
+fn a_line_breaks_by_the_width_of_its_lengthened_words() {
+    let text = "محمد ".repeat(12);
+    let laid = |jc: &str, room: f64| {
+        let end = ((624.0 - room) * 15.0).round();
+        let para =
+            arabic_para(jc, &text).replace("<w:jc", &format!(r#"<w:ind w:end="{end}"/><w:jc"#));
+        let v = layout_with_faces(
+            in_compat_mode(Some(15), numbering_docx("", "", &para)),
+            &[("Noto Sans Arabic", "NotoSansArabic-Regular.ttf")],
+        );
+        word_widths(&v).iter().map(Vec::len).collect::<Vec<_>>()
+    };
+    let one = &body_lines(&arabic_layout(&arabic_para("start", "محمد محمد")))[0];
+    let (word, space) = (one.segments[0].items[0].content_width, line_span(one));
+    let space = space.1 - space.0 - 2.0 * word;
+    for (jc, tatweels) in KASHIDAS {
+        let five = 5.0 * (word + tatweels * tatweel_px()) + 4.0 * space;
+        assert_eq!(laid(jc, five + 0.5), [5, 5, 2], "{jc}: room for five words");
+        assert_eq!(
+            laid(jc, five - 0.5),
+            [4, 4, 4],
+            "{jc}: and for not quite five"
+        );
+        assert!(laid("both", five - 0.5)[0] >= 5, "`both` in the same room");
+    }
+}
+
+/// A lengthened word is drawn as one string with whole tatweels in it, as wide
+/// as the word is set: as it is where its length is whole ones, and otherwise
+/// stretched over the part of one left. So nothing parts or overlaps its
+/// letters. The string starts where the word does.
+#[test]
+fn a_lengthened_word_is_drawn_as_wide_as_it_is_set() {
+    use crate::engine::displaylist::DrawCmd;
+    for (face, file) in [
+        ("Noto Sans Arabic", "NotoSansArabic-Regular.ttf"),
+        ("DejaVu Sans", "DejaVuSans.ttf"),
+    ] {
         let laid = |jc: &str, text: &str| {
             let body = arabic_para(jc, text).replace("Noto Sans Arabic", face);
             layout_with_faces(numbering_docx("", "", &body), &[(face, file)])
         };
-        let v = laid("highKashida", &ARABIC.repeat(8));
-        let widths = body_lines(&v).into_iter().flat_map(|l| l.segments).flat_map(|s| s.items).map(|it| it.content_width);
-        let words: Vec<(String, f64)> = drawn_lines(&v).concat().into_iter().zip(widths).filter(|(t, _)| t.contains(TATWEEL)).collect();
-        assert!(words.len() >= 5, "{face}: words are lengthened: {words:?}");
-        for (typed, width) in words {
-            assert_px(width, line_widths(&laid("start", &typed))[0], &format!("{face}: {typed:?}"));
+        for (jc, whole) in [("mediumKashida", 1), ("highKashida", 2)] {
+            let v = laid(jc, &ARABIC.repeat(4));
+            // Each string drawn with a tatweel, where it starts and its width.
+            let (mut drawn, mut by, mut moved) = (Vec::new(), 1.0, 0.0);
+            for c in page_ops(&v, 0, None) {
+                match c {
+                    DrawCmd::Save | DrawCmd::Restore => (by, moved) = (1.0, 0.0),
+                    DrawCmd::Translate { x, .. } => moved = x,
+                    DrawCmd::Scale { x, .. } => by = x,
+                    DrawCmd::FillText { text, x, .. } if text.contains(TATWEEL) => {
+                        let text = text.replace(['\u{2067}', '\u{2069}'], "");
+                        assert_eq!(text.matches(TATWEEL).count(), whole, "{jc}: {text}");
+                        drawn.push((moved + x * by, by * line_widths(&laid("start", &text))[0]));
+                    }
+                    _ => {}
+                }
+            }
+            assert!(drawn.len() >= 20, "{face}, {jc}: {} words", drawn.len());
+            let mut set = Vec::new();
+            for l in body_lines(&v) {
+                let mut x = l.segments[0].x_start;
+                for it in &l.segments[0].items {
+                    if it.join.is_some() {
+                        set.push((x + it.width - it.content_width, it.content_width));
+                    }
+                    x += it.width;
+                }
+            }
+            assert_eq!(drawn.len(), set.len(), "{face}, {jc}");
+            for ((x, w), (set_x, set_w)) in drawn.into_iter().zip(set) {
+                assert_px(x, set_x, &format!("{face}, {jc}: where a word starts"));
+                assert_px(w, set_w, &format!("{face}, {jc}: its width"));
+            }
         }
     }
 }
 
-/// `lowKashida`, `mediumKashida` and `highKashida` lengthen the joins more and
-/// more, "slightly", to a "medium length" and to the "widest possible" one,
-/// and `both` as `lowKashida` does (§17.18.44). The share of the slack each
-/// takes is declared, not measured in Word.
+/// A line set as its paragraph's last has no kashida, and its tabs stand where
+/// they do without: a right-aligned number ends at its stop, a line of the
+/// page as one beside a picture. The tabs were set for the longer words.
 #[test]
-fn a_higher_kashida_level_lengthens_the_joins_more() {
-    let count = |jc: &str| -> usize {
-        drawn_lines(&arabic_layout(&arabic_para(jc, &ARABIC.repeat(6)))).iter().map(|l| tatweels(l)).sum()
-    };
-    let [low, medium, high] = ["lowKashida", "mediumKashida", "highKashida"].map(count);
-    assert!(0 < low && low < medium && medium < high, "low {low}, medium {medium}, high {high}");
-    assert_eq!(count("both"), low, "`both` applies the low level");
-}
-
-/// A Latin line of an Arabic paragraph is justified between its words alone:
-/// every gap of it is as wide as the next, and its words are as wide as in an
-/// unjustified line.
-#[test]
-fn a_latin_line_of_an_arabic_paragraph_is_justified_between_its_words() {
-    let latin = r("", &"words of an even line ".repeat(12));
-    let body = |jc: &str| arabic_para(jc, &ARABIC.repeat(3)).replace("</w:p>", &format!("{latin}</w:p>"));
-    let (v, plain) = (arabic_layout(&body("highKashida")), arabic_layout(&body("start")));
-    let is_latin = |l: &PagedLine| l.segments.iter().flat_map(|s| &s.items).all(|it| it.text.is_ascii());
-    let (lines, plain) = (body_lines(&v), body_lines(&plain));
-    let filled = lines.len() - 1;
-    let mut seen = 0;
-    for (l, plain) in lines.iter().zip(&plain).take(filled).filter(|(l, _)| is_latin(l)) {
-        let items = |l: &PagedLine| -> Vec<Item> { l.segments.iter().flat_map(|s| s.items.clone()).collect() };
-        let (items, plain) = (items(l), items(plain));
-        // The space that ends the line, on its own at the left, does not widen.
-        let spaced = |it: &Item| it.width > it.content_width && !it.is_only_whitespace();
-        let (start, end) = letters_span(&l.segments[0]);
-        assert_px(start, 96.0, "the line starts at the left margin");
-        assert_px(end, 720.0, "and ends at the right one");
-        let words = plain.iter().filter(|it| !it.is_only_whitespace());
-        let slack = 720.0 - 96.0 - words.map(|it| it.width).sum::<f64>();
-        let gap = slack / plain.iter().filter(|it| spaced(it)).count() as f64;
-        for (it, plain) in items.iter().zip(&plain) {
-            assert_eq!(it.content_width, plain.content_width, "{:?} is as wide as unjustified", it.text);
-            assert_px(it.width - plain.width, if spaced(plain) { gap } else { 0.0 }, &format!("the space after {:?}", it.text));
+fn a_last_lines_tabs_stand_as_they_do_without_kashida() {
+    let picture = drawing_at(&wrapped_drawing("picture", (120, 60)), (0, 0), "paragraph");
+    let tabs = r#"<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="5000"/><w:tab w:val="center" w:pos="6500"/></w:tabs>"#;
+    let more = |text: &str| format!("<w:tab/><w:t>{text}</w:t>");
+    for before in ["", &picture] {
+        let laid = |jc: &str| {
+            let para = arabic_para(jc, "كتب المعلم")
+                .replace("<w:jc", &format!("{tabs}<w:jc"))
+                .replace(
+                    "</w:r>",
+                    &format!("{}{}</w:r>", more("سلسلة"), more("كتاب")),
+                )
+                .replacen("<w:r>", &format!("{before}<w:r>"), 1);
+            line_item_positions(&body_lines(&arabic_picture_layout(&para))[0])
+        };
+        let plain = laid("start");
+        for (jc, _) in KASHIDAS {
+            for ((text, x, w), (want, want_x, want_w)) in laid(jc).iter().zip(&plain) {
+                let what = format!("{jc}, beside a picture {}: {text:?}", !before.is_empty());
+                assert_eq!(text, want, "{what}");
+                assert_px(*x, *want_x, &what);
+                assert_px(*w, *want_w, &what);
+            }
         }
-        seen += 1;
     }
-    assert!(seen >= 1, "a filled line holds only Latin words");
-    assert!(drawn_lines(&v).iter().map(|l| tatweels(l)).sum::<usize>() > 0, "the Arabic lines are lengthened");
 }
 
-/// A line far wider than any page, from an indent of thousands of inches,
-/// takes a bounded number of tatweels, and its spaces the rest: it still ends
-/// at both edges. The indent is a number the document names, and the tatweels
-/// once grew with it.
-#[test]
-fn a_line_wider_than_any_page_takes_a_bounded_number_of_tatweels() {
-    let para = |indent: &str| {
-        arabic_para("highKashida", "كتاب كبير")
-            .replace("<w:jc", &format!(r#"<w:ind w:start="{indent}"/><w:jc"#))
-            .replace("<w:rtl/>", r#"<w:rtl/><w:szCs w:val="2"/>"#)
-            .replace("</w:r>", "<w:br/><w:t>كتاب</w:t></w:r>")
-    };
-    for indent in ["-10000000", "-9000000000000000000"] {
-        let v = arabic_layout(&para(indent));
-        let drawn = drawn_lines(&v).remove(0);
-        assert!(
-            (1..=1000).contains(&tatweels(&drawn)),
-            "start {indent}: {} tatweels",
-            tatweels(&drawn)
-        );
-        let line = &body_lines(&v)[0];
-        let (start, end) = line_span(line);
-        assert_px(start, 96.0, "the line starts at the left margin");
-        let right = 720.0 - indent.parse::<f64>().expect("a number") / 15.0;
-        assert!(
-            ((end - right) / right).abs() < 1e-9,
-            "start {indent}: it ends at the right edge, {right}: {end}"
-        );
-    }
+/// [`picture_docx`] laid out with Noto Sans Arabic loaded.
+fn arabic_picture_layout(body: &str) -> Viewer {
+    layout_with_faces(
+        picture_docx(body),
+        &[("Noto Sans Arabic", "NotoSansArabic-Regular.ttf")],
+    )
 }
 
 /// Arabic in each face the engine reads right to left, whether or not its
@@ -11177,7 +11301,7 @@ fn an_overridden_arabic_line_beside_a_float_keeps_its_words_width() {
 /// The joins of a long word are looked for in one pass over its glyphs.
 #[test]
 fn a_long_word_of_joined_letters_lays_out_in_time() {
-    let body = arabic_para("both", &"ب".repeat(80_000));
+    let body = arabic_para("highKashida", &"ب".repeat(80_000));
     laid_out_in_time(|| arabic_layout(&body));
 }
 
@@ -11281,9 +11405,9 @@ fn a_lengthened_lines_text_and_selection_are_the_sources() {
     let text = ARABIC.repeat(4);
     let (v, plain) = (arabic_layout(&arabic_para("highKashida", &text)), arabic_layout(&arabic_para("start", &text)));
     assert!(drawn_lines(&v).iter().map(|l| tatweels(l)).sum::<usize>() > 0, "joins are lengthened");
-    let spans = |v: &Viewer| -> Vec<(String, u32, u32)> {
+    let spans = |v: &Viewer| -> std::collections::BTreeSet<(u32, u32, String)> {
         body_lines(v).iter().flat_map(|l| &l.segments).flat_map(|s| &s.items)
-            .map(|it| (it.text.clone(), it.char_start, it.char_len)).collect()
+            .map(|it| (it.char_start, it.char_len, it.text.clone())).collect()
     };
     assert_eq!(spans(&v), spans(&plain), "each item keeps its text and its place in it");
     let paras = v.para_meta.borrow();
@@ -11574,14 +11698,17 @@ fn a_cell_in_a_header_or_a_text_box_aligns_its_lines_as_they_do() {
 
 /// Stretching a cell's lines moves no line break and no row: each line holds
 /// the text it holds unjustified, at the same height, in a row as tall. Only
-/// a line that is stretched is drawn otherwise.
+/// a line that is stretched is drawn otherwise. The medium and the high
+/// kashida lengthen Arabic words before their lines are broken, so those are
+/// left out under them.
 #[test]
 fn justifying_a_cell_moves_no_line_and_no_row() {
     // The picture that keeps text out has every line of its cell packed again.
-    let laid = |jc: &str, beside: bool| {
+    let laid = |jc: &str, beside: bool, arabic: bool| {
         let story = aligned_paragraphs(jc)
             .into_iter()
-            .filter(|(what, _)| beside || *what != "beside a picture");
+            .filter(|(what, _)| beside || *what != "beside a picture")
+            .filter(|(what, _)| arabic || *what != "Arabic");
         let row = [bare_cell(
             5000,
             "",
@@ -11609,9 +11736,9 @@ fn justifying_a_cell_moves_no_line_and_no_row() {
             .collect()
     };
     for beside in [false, true] {
-        let plain = laid("start", beside);
         for jc in &ALIGNMENTS[..6] {
-            let v = laid(jc, beside);
+            let arabic = !KASHIDAS.iter().any(|(longer, _)| longer == jc);
+            let (v, plain) = (laid(jc, beside, arabic), laid("start", beside, arabic));
             assert_eq!(lines(&v), lines(&plain), "{jc}: the lines");
             assert_eq!(heights(&v), heights(&plain), "{jc}: the row");
             assert_ne!(
@@ -11675,9 +11802,8 @@ fn in_every_host(text: &str) -> Vec<(&'static str, Viewer)> {
 /// A page number is set in its line as typed text is: whatever the line's
 /// alignment and wherever it is, all of it stands as with "13" typed for the
 /// field of a document of 13 pages. A stretched line fills the room between
-/// its two edges, its kashida dealt for the number it shows. It kept the
-/// widths dealt for the digit the line was laid out with, and moved off its
-/// left edge by the digit more.
+/// its two edges. It kept the widths dealt for the digit the line was laid out
+/// with, and moved off its left edge by the digit more.
 #[test]
 fn a_page_number_is_set_in_its_line_as_typed_text_is() {
     let field = complex_field("NUMPAGES");
@@ -11733,7 +11859,7 @@ fn a_line_its_page_number_overfills_keeps_its_spaces() {
             let widths = |l: &PagedLine| -> Vec<f64> {
                 l.segments[0].items.iter().map(|it| it.width).collect()
             };
-            let (line, plain) = (first("highKashida"), first("start"));
+            let (line, plain) = (first("both"), first("start"));
             let (start, finish) = letters_span(&line.segments[0]);
             let letters = letters_span(&plain.segments[0]);
             let indent = f64::from(end);
@@ -12546,48 +12672,34 @@ fn with_word_wrap_off_a_line_ends_between_two_faces() {
     }
 }
 
-/// A justified line lengthens a word in parentheses as it does the word
-/// alone, and gives its Arabic words the share of the slack they are of its
-/// words, a word set in two faces counted once.
+/// A word in parentheses, set in two faces where one has no parentheses, is
+/// lengthened as the word alone is: at one join, and its parentheses keep
+/// their width.
 #[test]
 fn a_word_in_parentheses_is_lengthened_as_one_word() {
     for rpr in ARABIC_RUNS {
         let text = "(كبير) one two (سلسلة) three four ".repeat(8);
-        let para = |jc: &str| p(&format!(r#"<w:bidi/><w:jc w:val="{jc}"/>"#), &r(rpr, &text));
-        let (v, plain) = (
-            arabic_layout(&para("mediumKashida")),
-            arabic_layout(&para("start")),
-        );
-        let (lines, plain) = (body_lines(&v), body_lines(&plain));
-        let filled = lines.len() - 1;
-        assert!(filled >= 2, "the paragraph wraps");
-        for (i, (line, plain)) in lines.iter().zip(&plain).take(filled).enumerate() {
-            let sum = |l: &PagedLine, w: fn(&Item) -> f64| -> f64 {
-                l.segments.iter().flat_map(|s| &s.items).map(w).sum()
+        let laid = |jc: &str, text: &str| {
+            arabic_layout(&p(
+                &format!(r#"<w:bidi/><w:jc w:val="{jc}"/>"#),
+                &r(rpr, text),
+            ))
+        };
+        let tatweel = line_widths(&laid("start", "ـ"))[0];
+        let bare: std::collections::BTreeMap<_, _> = word_widths(&laid("start", &text))
+            .concat()
+            .into_iter()
+            .collect();
+        let mut lines = word_widths(&laid("mediumKashida", &text));
+        lines.pop();
+        assert!(lines.len() >= 2, "the paragraph wraps");
+        for (part, width) in lines.concat() {
+            let longer = if part.chars().any(char::is_alphabetic) && !part.is_ascii() {
+                tatweel
+            } else {
+                0.0
             };
-            assert_px(
-                line_span(line).1,
-                720.0,
-                &format!("line {i} ends at the margin"),
-            );
-            let mut items: Vec<&Item> = plain.segments.iter().flat_map(|s| &s.items).collect();
-            items.sort_by_key(|it| it.char_start);
-            let text: String = items.iter().map(|it| it.text.as_str()).collect();
-            let words: Vec<&str> = text.split_whitespace().collect();
-            let arabic = words.iter().filter(|w| !w.is_ascii()).count();
-            assert!(
-                arabic > 0 && arabic < words.len(),
-                "line {i} mixes the two: {words:?}"
-            );
-            let (start, end) = letters_span(&plain.segments[0]);
-            let slack = 624.0 - (end - start);
-            let share = slack * 2.0 / 3.0 * arabic as f64 / words.len() as f64;
-            let taken = sum(line, |it| it.content_width) - sum(plain, |it| it.content_width);
-            // Whole tatweels, so up to one is left over.
-            assert!(
-                taken <= share + 0.01 && taken > share - 5.0,
-                "line {i}: its joins take {taken} of {share}: {words:?}"
-            );
+            assert_px(width - bare[&part], longer, &format!("{rpr}: {part:?}"));
         }
     }
 }
