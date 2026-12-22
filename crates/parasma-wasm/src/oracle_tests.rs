@@ -10583,6 +10583,37 @@ fn a_latin_line_of_an_arabic_paragraph_is_justified_between_its_words() {
     assert!(drawn_lines(&v).iter().map(|l| tatweels(l)).sum::<usize>() > 0, "the Arabic lines are lengthened");
 }
 
+/// A line far wider than any page, from an indent of thousands of inches,
+/// takes a bounded number of tatweels, and its spaces the rest: it still ends
+/// at both edges. The indent is a number the document names, and the tatweels
+/// once grew with it.
+#[test]
+fn a_line_wider_than_any_page_takes_a_bounded_number_of_tatweels() {
+    let para = |indent: &str| {
+        arabic_para("highKashida", "كتاب كبير")
+            .replace("<w:jc", &format!(r#"<w:ind w:start="{indent}"/><w:jc"#))
+            .replace("<w:rtl/>", r#"<w:rtl/><w:szCs w:val="2"/>"#)
+            .replace("</w:r>", "<w:br/><w:t>كتاب</w:t></w:r>")
+    };
+    for indent in ["-10000000", "-9000000000000000000"] {
+        let v = arabic_layout(&para(indent));
+        let drawn = drawn_lines(&v).remove(0);
+        assert!(
+            (1..=1000).contains(&tatweels(&drawn)),
+            "start {indent}: {} tatweels",
+            tatweels(&drawn)
+        );
+        let line = &body_lines(&v)[0];
+        let (start, end) = line_span(line);
+        assert_px(start, 96.0, "the line starts at the left margin");
+        let right = 720.0 - indent.parse::<f64>().expect("a number") / 15.0;
+        assert!(
+            ((end - right) / right).abs() < 1e-9,
+            "start {indent}: it ends at the right edge, {right}: {end}"
+        );
+    }
+}
+
 /// Words whose letters do not join (dal, reh, zain, waw and alef join only
 /// the letter before them) have no join to lengthen: the line is justified
 /// between its words.

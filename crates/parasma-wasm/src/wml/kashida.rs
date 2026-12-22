@@ -17,6 +17,13 @@ use crate::wml::linebreak::{measure_item_text, Item, CHAR_START_SENTINEL};
 
 const TATWEEL: char = '\u{0640}';
 
+/// The most tatweels a line takes. A line is as wide as its paragraph's
+/// indents make it, which is a number the document names, and the string the
+/// canvas draws must not grow with it. Declared, not measured in Word: a
+/// thousand of the bundled faces' fill a line of Word's widest page, 22 in,
+/// at 6 points; what a wider line has left goes to its spaces.
+const MAX_TATWEELS: usize = 1000;
+
 /// How far justified lines lengthen their joins (§17.18.44): `lowKashida`
 /// "to a slightly longer length", which `both` also applies to Arabic text,
 /// `mediumKashida` "to a medium length determined by the consumer", and
@@ -64,6 +71,14 @@ impl Join {
             self.first
         } else {
             self.more
+        }
+    }
+
+    /// How much wider the tatweels it has make the word.
+    fn added(&self) -> f64 {
+        match self.tatweels {
+            0 => 0.0,
+            n => self.first + self.more * (n - 1) as f64,
         }
     }
 
@@ -130,8 +145,8 @@ pub(crate) fn find_joins<'f>(items: &mut [Item], font_cache: &'f FontCache, face
 ///
 /// Declared, not measured in Word: the slack is shared by words, so one
 /// Arabic word among Latin ones is not drawn out by the room they all leave;
-/// whole tatweels are dealt a word at a time, the best joins first; and the
-/// only word of a line is left as it is.
+/// whole tatweels are dealt a word at a time, the best joins first, up to
+/// [`MAX_TATWEELS`] to a line; and the only word of a line is left as it is.
 pub(crate) fn lengthen(items: &mut [Item], slack: f64, level: Kashida) -> f64 {
     // Letters an override (§17.3.2.3) sets left to right do not connect.
     let stretches = |it: &Item| it.join.is_some() && it.shaped.as_ref().is_some_and(|run| run.rtl);
@@ -152,30 +167,37 @@ pub(crate) fn lengthen(items: &mut [Item], slack: f64, level: Kashida) -> f64 {
         .count();
     let budget = slack * level.share() * arabic as f64 / words as f64;
 
-    let mut words: Vec<&mut Item> = items.iter_mut().filter(|it| stretches(it)).collect();
-    words.sort_by_key(|it| (it.join.as_ref().map(|join| join.rank), it.char_start));
-    let mut left = budget;
-    loop {
-        let before = left;
-        for it in &mut words {
-            let Some(join) = it.join.as_mut().filter(|join| join.step() <= left) else {
-                continue;
-            };
-            let (at, wider) = (join.at, join.step());
-            join.tatweels += 1;
-            left -= wider;
-            widen_letter(it, at, wider);
-        }
-        if left == before {
-            return budget - left;
-        }
+    let mut joins: Vec<(u32, &mut Join)> = items
+        .iter_mut()
+        .filter(|it| stretches(it))
+        .filter_map(|it| Some((it.char_start, it.join.as_deref_mut()?)))
+        .collect();
+    joins.sort_by_key(|(start, join)| (join.rank, *start));
+    let (mut left, mut tatweels) = (budget, MAX_TATWEELS);
+    while !joins.is_empty() {
+        // What is left only shrinks, so a word its next tatweel does not fit
+        // is done.
+        joins.retain_mut(|(_, join)| {
+            let fits = tatweels > 0 && join.step() <= left;
+            if fits {
+                left -= join.step();
+                join.tatweels += 1;
+                tatweels -= 1;
+            }
+            fits
+        });
     }
+    items.iter_mut().map(widen_letter).sum()
 }
 
-/// Widen the letter whose join ends at byte `at` of the item's text by `wider`
-/// px. The width is its last glyph's advance, as character spacing's is
-/// (§17.3.2.35), so a selection of the letter covers its tatweels.
-fn widen_letter(item: &mut Item, at: usize, wider: f64) {
+/// Widen the letter before the item's join by the tatweels its line gave it,
+/// and return by how much. The width is its last glyph's advance, as character
+/// spacing's is (§17.3.2.35), so a selection of the letter covers its
+/// tatweels.
+fn widen_letter(item: &mut Item) -> f64 {
+    let Some((at, wider)) = item.join.as_ref().filter(|join| join.tatweels > 0).map(|join| (join.at, join.added())) else {
+        return 0.0;
+    };
     if let Some(run) = &mut item.shaped {
         let before = run.glyphs.iter_mut().filter(|g| (g.cluster as usize) < at);
         if let Some(g) = before.max_by_key(|g| g.cluster) {
@@ -186,6 +208,7 @@ fn widen_letter(item: &mut Item, at: usize, wider: f64) {
     }
     item.width += wider;
     item.content_width += wider;
+    wider
 }
 
 /// The best join of a word to lengthen: its rank ([`rank`]), and the byte of
