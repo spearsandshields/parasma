@@ -23,15 +23,14 @@
 //! Its offset from the paragraph (§20.4.2.11, Part 4 §19.1.2.19) is not kept.
 //! Measured the same way, for a shape: the same holds at the top of either
 //! column; the lifted object keeps its place across (§20.4.3.4); one tall enough
-//! to reach up beside its own line leaves that line where it is, at the top, and
-//! the lines after it wrap around the object; and one taller than the body,
-//! which no bottom margin can hold, is not lifted: it stands where
+//! to reach up beside its own line has that line wrap around it too, as any line
+//! does where its first word has room beside the object, and where none is left
+//! leaves the line where it is, at the top, under the object, and only the lines
+//! after it wrap around it, those of its own paragraph too; and one taller than
+//! the body, which no bottom margin can hold, is not lifted: it stands where
 //! [`Anchor::resolve_held`] has it.
 //!
 //! Declared, not measured:
-//! - the lifted object keeps text out of the lines below its own line only: the
-//!   later lines of its paragraph wrap around it, and its own line runs on under
-//!   a narrow one as under a wide one;
 //! - widow control (§17.3.1.44) and keepLines (§17.3.1.14) count for this break
 //!   as for any other and can take more lines along (the measured paragraphs had
 //!   neither), but not from the top of a page;
@@ -139,10 +138,6 @@ pub(crate) struct Arrival<'a, 'p> {
 struct Lines {
     /// The item that starts each of them, and then the one that starts the next.
     starts: Vec<usize>,
-    /// Where the first ends, below the body's top, whether it has room or not.
-    /// It is as tall as the paragraph's first line, as when it wraps around a
-    /// float (`pack_lines_around_floats`).
-    first_end: f64,
     /// How many lines the text has, here and after.
     of: usize,
     /// What ends the last one here.
@@ -210,14 +205,14 @@ impl<'a> Arrival<'a, '_> {
         // nowhere to go.
         let mut held = 0;
         loop {
-            // The lines with the first `n` of them here.
-            let lines = |n: usize| {
+            // What text wraps around with the first `n` of them here, and the
+            // lines then.
+            let floats = |n: usize| -> Vec<ActiveFloat> {
                 let placed = (0..objects.len()).filter(|&i| self.rest.is_none() && !objects[i].anchor.follows_line())
                     .chain(order[..n].iter().map(|&(_, i)| i));
-                let floats: Vec<ActiveFloat> = self.floats.iter().cloned()
-                    .chain(placed.filter_map(|i| objects[i].exclusion.clone())).collect();
-                self.lines(&floats)
+                self.floats.iter().cloned().chain(placed.filter_map(|i| objects[i].exclusion.clone())).collect()
             };
+            let lines = |n: usize| self.lines(&floats(n));
             let stand = |n: usize| {
                 let here = lines(n);
                 order[held.min(n)..n].iter().all(|&(item, i)| !no_room(&objects[i]) && here.holding(item).is_some())
@@ -230,28 +225,37 @@ impl<'a> Arrival<'a, '_> {
             let standing = held + reach / 2 + between.partition_point(|&n| stand(n));
             if standing == order.len() { return None; }
             let mut n = standing;
-            let (cut, line_end) = loop {
+            let cut = loop {
                 // Those at one place in the text go together.
                 n = order[..n].partition_point(|&(item, _)| item < order[n].0);
                 let here = lines(n);
                 let line = self.break_line(&here, order[n].0);
                 // One that stands by itself goes where its line does.
                 if n > 0 && order[n - 1].0 >= here.starts[line] { n -= 1; continue; }
-                break (Cut {
+                break Cut {
                     lines: if here.starts[line] == here.starts[0] { 0 } else { line },
                     packed: here.packed,
                     going: order[n..].iter().map(|&(_, i)| objects[i].id).collect(),
-                }, here.first_end);
+                };
             };
             if cut.lines > 0 || self.above > 0.0 { return Some(cut); }
             // Its line is the first in the column and stays. Without room, and
             // no taller than the body, the object is lifted to end at the
-            // bottom margin, and keeps text out of the lines below that line only.
+            // bottom margin. The line wraps around it as around any float. Where
+            // that would take the line below it, to the margin or past it, no
+            // room being left beside it, the line stays where it is, under the
+            // object, which keeps text out of the lines below it only.
             let i = order[standing].1;
             let Standing { anchor, at: (x, y), .. } = objects[i];
             if no_room(&objects[i]) && anchor.reach() <= self.room {
                 let mut lifted = self.standing(i, anchor, (x, y.min(self.frame.story_top + self.room - anchor.reach())));
-                lifted.exclusion = lifted.exclusion.map(|af| af.below(self.frame.story_top + line_end));
+                let mut around = floats(standing);
+                let top = self.first_top(&around, f64::INFINITY);
+                around.extend(lifted.exclusion.clone());
+                if self.first_top(&around, f64::INFINITY) > top {
+                    let end = self.frame.story_top + top + self.cache.height(0..1).advance;
+                    lifted.exclusion = lifted.exclusion.map(|af| af.below(end));
+                }
                 objects[i] = lifted;
             }
             held = standing + 1;
@@ -297,6 +301,18 @@ impl<'a> Arrival<'a, '_> {
         Standing { id, anchor, at, exclusion, lifted, over_text }
     }
 
+    /// How far below the body's top the paragraph's first line stands around
+    /// `floats`: below each one that leaves its first word no room beside it,
+    /// unless that ends more than `room` down.
+    fn first_top(&self, floats: &[ActiveFloat], room: f64) -> f64 {
+        let (left, right) = self.edges();
+        let from = self.rest.map_or(0, |r| r.from);
+        let mut y = self.text_top;
+        clear_below_floats(floats, &mut y, self.frame.story_top, self.cache.height(0..1).advance, left, right,
+            first_word_room(self.cache.logical().skip(from)), room, true);
+        y
+    }
+
     /// The lines of the paragraph's text that have room here around `floats`,
     /// broken and measured as `run_layout` places them: the paragraph's own
     /// where no float is beside them, else packed anew.
@@ -306,12 +322,9 @@ impl<'a> Arrival<'a, '_> {
         let top = self.frame.story_top;
         let from = self.rest.map_or(0, |r| r.from);
         let mut y = self.text_top;
-        let first = cache.height(0..1);
         let height = cache.height(0..cache.lines.len()).advance + layout.border_reserve_bottom();
         let packed = self.rest.is_some() || self.repack || floats.iter().any(|f| f.overlaps_band(top + y, top + y + height));
-        let mut lines = Lines {
-            starts: vec![from], first_end: y + first.advance, of: cache.lines.len(), ends_with: BreakAfter::Allowed, packed,
-        };
+        let mut lines = Lines { starts: vec![from], of: cache.lines.len(), ends_with: BreakAfter::Allowed, packed };
         if !packed {
             for (i, line) in cache.lines.iter().enumerate() {
                 if cache.breaks_before(i, y, self.frame.content_height) { break; }
@@ -323,9 +336,9 @@ impl<'a> Arrival<'a, '_> {
             return lines;
         }
         let items: Vec<Item> = cache.logical().skip(from).cloned().collect();
+        let first = cache.height(0..1);
         let (left, right) = self.edges();
-        clear_below_floats(floats, &mut y, top, first.advance, left, right, first_word_room(&items), self.room, true);
-        lines.first_end = y + first.advance;
+        y = self.first_top(floats, self.room);
         if items.is_empty() {
             if !first.overflows(y, self.room) { lines.starts.push(from); }
             return lines;

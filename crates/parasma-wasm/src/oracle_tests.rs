@@ -17827,11 +17827,12 @@ fn anchoring_first(object: &str) -> String {
 /// it wraps around it there (measured in Word, mode 15, a shape and a legacy
 /// text box alike): one as wide as the column moves the last lines on, a narrow
 /// one does not. Lifted to the edge of the paper it would keep no line out. It
-/// keeps its place across, so the last lines stand beside a narrow one; one that
-/// reaches up beside its own line leaves that line at the top of the page, under
-/// it; and one taller than the body is not lifted (all measured). Declared in
-/// `wml::float_break`, not measured: the later lines of its own paragraph wrap
-/// around it, and its own line runs on under a narrow one too.
+/// keeps its place across, so the last lines stand beside a narrow one. One
+/// that reaches up beside its own line has that line wrap around it where the
+/// line's first word has room beside it, as any line does, and leaves it at the
+/// top of the page, under it, where none is left; the later lines of its
+/// paragraph wrap around it. One taller than the body is not lifted (all
+/// measured).
 #[test]
 fn an_object_with_no_room_whose_line_starts_a_page_is_lifted_to_the_margin() {
     // 880 px below its paragraph's top, one 48 px tall ends 64 px below the
@@ -17864,15 +17865,23 @@ fn an_object_with_no_room_whose_line_starts_a_page_is_lifted_to_the_margin() {
             want.retain(|page| !page.is_empty());
             assert_eq!(lines_and_covered(&v), (want, vec!["A0".to_owned()]), "{what}");
         }
-        // The later lines of its own paragraph wrap around it (declared).
+        // The later lines of its own paragraph wrap around it.
         let v = layout_today(&anchoring("", &object((624, 860)), 0));
         assert_eq!(objects_at(&v), [(0, 96.0, 100.0)], "a {kind} 860 px tall in a paragraph of three lines");
         let want = lines_of(&[&[("L", 0..1)], &[("L", 1..3)]]);
         assert_eq!(lines_and_covered(&v), (want, vec!["L0".to_owned()]), "a {kind} 860 px tall in a paragraph of three lines");
-        // Its own line runs on under a narrow one too (declared).
-        let v = layout_today(&(anchoring_first(&object((100, 860))) + &short_lines("f", 2)));
+        // Its own line wraps around one that leaves its first word room beside
+        // it: this text takes one line across the text and two beside a box half
+        // as wide, so the last line goes on.
+        let text = "Anchor line with words enough to need two lines beside the box, one across the text";
+        let what = format!("a {kind} 312 px wide and 860 px tall");
+        let v = layout_today(&(exact_p(&(object((312, 860)) + &r("", text))) + &short_lines("f", 53)));
+        assert_eq!(objects_at(&v), [(0, 96.0, 100.0)], "{what}");
+        let mut want = lines_of(&[&[("f", 0..52)], &[("f", 52..53)]]);
+        want[0].splice(0..0, ["Anchor line with words enough to need two", "lines beside the box, one across the text"].map(str::to_owned));
+        assert_eq!(lines_and_covered(&v), (want, vec![]), "{what}");
         let beside: Vec<f64> = page_lines(&v.pages.borrow()[0]).iter().map(|l| l.segments[0].x_start).collect();
-        assert_eq!(beside, [96.0, 196.0, 196.0], "a {kind} 100 px wide and 860 px tall");
+        assert_eq!(beside, [408.0; 54], "{what}");
     }
     // Taller than the body, it is not lifted: it stands where its offset puts it.
     let v = layout_today(&anchoring_first(&drawing_at(&wrapped_drawing("shape", (100, 900)), (0, 30), "paragraph")));
