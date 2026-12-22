@@ -4,18 +4,78 @@
 //! `numPr` resolution, the per-list counters, and `lvlText` `%n`
 //! substitution; the numbers themselves are written by the shared
 //! `engine::counter`. The load-side `word/numbering.xml` parse that builds
-//! the `(num_id, ilvl)` → `NumberingLevelDef` lookup is
+//! the `(num_id, ilvl)` → `NumberingLevelDef` lookup, with each level's
+//! picture bullet ([`PictureBullet`]) and the numbering part's pictures, is
 //! `wml::loader::build_numbering_lookup`.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use ooxml_wml::ext::StyleContext;
+use ooxml_wml::ext::{DrawingExt, StyleContext};
 use ooxml_wml::types::{STLevelSuffix, STNumberFormat};
 
+use crate::engine::fonts::ThemeFonts;
+use crate::engine::images::PictureStyle;
+use crate::engine::units::{emu_to_px, pt_to_px};
 use crate::wml::paragraph::paragraph_style_chain;
 use crate::engine::paint::Underline;
 use crate::wml::symbol_font::{SymbolFace, SymbolFont};
+
+/// §17.9.20 `w:numPicBullet`: a picture a level that names it
+/// (`w:lvlPicBulletId`, §17.9.9) draws in place of each character of its
+/// text. It holds a VML picture (`w:pict`, Part 4 §19.1.2.11) or a DrawingML
+/// one (`w:drawing`).
+#[derive(Clone)]
+pub(crate) struct PictureBullet {
+    /// The picture's image key: its numbering-part relationship, made unique
+    /// across the package (`wml::loader::part_rel_id`).
+    pub(crate) key: String,
+    /// Its written width over its written height.
+    aspect: f64,
+    /// Its crop, washout and turn, as its picture's reader gives them.
+    pub(crate) style: Option<Box<PictureStyle>>,
+}
+
+impl PictureBullet {
+    /// The picture `bullet` holds, read by the reader of the same picture
+    /// in a run, its relationship resolved against the part `part`. `None`
+    /// when it holds none (a VML shape with no `v:imagedata`) or one with no
+    /// positive size. Declared, not measured in Word: then its level keeps
+    /// its text.
+    pub(crate) fn read(bullet: &ooxml_wml::types::CTNumPicBullet, part: &str, theme: &ThemeFonts) -> Option<Self> {
+        let (rel_id, (width, height), style) = if let Some(pict) = &bullet.pict {
+            match crate::wml::vml::legacy_vml(&pict.extra_children, (None, None), None)? {
+                (crate::wml::vml::Legacy::Picture { rel_id, size, style }, _) => (rel_id, size, style),
+                _ => return None,
+            }
+        } else {
+            let drawing = bullet.drawing.as_deref()?;
+            let anchored = crate::wml::drawing::is_anchored(drawing);
+            let rel_id = crate::wml::drawing::own_picture_rel_ids(drawing, anchored).first()?.to_string();
+            let (cx, cy) = drawing.extent_emu()?;
+            (rel_id, (emu_to_px(cx), emu_to_px(cy)), crate::wml::drawing::picture_style(drawing, theme))
+        };
+        (width > 0.0 && height > 0.0).then(|| PictureBullet {
+            key: crate::wml::loader::part_rel_id(part, &rel_id),
+            aspect: width / height,
+            style,
+        })
+    }
+
+    /// The picture's frame, px, in a marker of `font_pt`: as tall as the
+    /// marker's em, the size its character would take, and as wide as its
+    /// written aspect makes that.
+    ///
+    /// Declared, not measured in Word: the sizes bullets write run from a few
+    /// points to inches, so Word does not draw them at their written size.
+    /// The picture stands on the baseline as a picture set in a line does;
+    /// the marker advances by its width, and its suffix (a tab, a space or
+    /// nothing) follows as it follows text.
+    pub(crate) fn size(&self, font_pt: f64) -> (f64, f64) {
+        let height = pt_to_px(font_pt);
+        (height * self.aspect, height)
+    }
+}
 
 /// §17.9.24 "Numbering Symbol Run Properties" — the digest of a `<w:lvl>`'s
 /// own `<w:rPr>`, i.e. the formatting of the NUMBERING TEXT (marker) itself.
@@ -118,6 +178,9 @@ pub(crate) struct NumberingLevelDef {
     pub(crate) suffix: STLevelSuffix,
     /// §17.9.24 — the level's own `<w:rPr>` digest (marker formatting).
     pub(crate) rpr: MarkerRunOverrides,
+    /// §17.9.9 `w:lvlPicBulletId`: the picture bullet drawn in place of each
+    /// character of the level's text; `None` draws the text.
+    pub(crate) picture: Option<PictureBullet>,
 }
 
 pub(crate) struct NumberingMarker {
@@ -151,6 +214,8 @@ pub(crate) struct NumberingMarker {
     /// §17.9.24 — the level's own rPr digest, overlaid onto the marker's
     /// `RunStyle` in `layout_paragraph` (after the run-decoration strip).
     pub(crate) rpr: MarkerRunOverrides,
+    /// See `NumberingLevelDef::picture`.
+    pub(crate) picture: Option<PictureBullet>,
 }
 
 /// §17.9.7 `lvlJc`: the number starts at the first line's position, is
@@ -308,6 +373,7 @@ pub(crate) fn resolve_marker_for(
                 null_text: false,
                 suffix: STLevelSuffix::Tab,
                 rpr: MarkerRunOverrides::default(),
+                picture: None,
             };
             &default_level
         }
@@ -425,6 +491,7 @@ pub(crate) fn resolve_marker_for(
         fmt: level.format,
         list,
         rpr: level.rpr.clone(),
+        picture: level.picture.clone(),
     }
 }
 
@@ -559,6 +626,7 @@ mod tests {
             null_text: false,
             suffix: STLevelSuffix::Tab,
             rpr: MarkerRunOverrides::default(),
+            picture: None,
         }
     }
 

@@ -43,9 +43,9 @@ use crate::wml::border::{resolve_border_edge, BorderEdge};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::linebreak::{
     apply_east_asian_refinements, collect_items, pack_lines, AnchoredImageInfo,
-    AnchoredTextBoxInfo, BreakAfter, EaToggles, LayoutLine,
+    AnchoredTextBoxInfo, BreakAfter, EaToggles, ImageItem, LayoutLine,
 };
-use crate::wml::drawing::Insets;
+use crate::wml::drawing::{Insets, Room};
 use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
 use crate::wml::render::fitted_height;
 use crate::{check_toggle, resolve_run_option, Item};
@@ -595,7 +595,19 @@ pub(crate) fn layout_paragraph(
             ooxml_wml::types::STLevelSuffix::Space => "\u{00A0}",
             _ => "",
         };
-        let marker_text = format!("{}{}", m.text, suffix_gap);
+        // §17.9.9: a picture bullet replaces each character of the marker's
+        // text with one instance of its picture, the size
+        // `PictureBullet::size` gives it at the marker's size; only the
+        // suffix is shaped. Declared: the characters counted are the
+        // marker's text, its `lvlText` for a bullet and its number for a
+        // numbered level.
+        let pictures = m.picture.as_ref()
+            .map(|pic| (pic, m.text.chars().count(), pic.size(style.font_pt)))
+            .filter(|&(_, n, _)| n > 0);
+        let marker_text = match pictures {
+            Some(_) => suffix_gap.to_owned(),
+            None => format!("{}{}", m.text, suffix_gap),
+        };
         let font = font_cache.resolve(
             &style.family,
             if style.bold { 700 } else { 400 },
@@ -615,6 +627,9 @@ pub(crate) fn layout_paragraph(
             let estimated = marker_text.chars().count() as f64 * pt_to_px(style.font_pt) * 0.5;
             (estimated, estimated, None)
         };
+        // The pictures advance the marker as its glyphs would.
+        let pictures_width = pictures.map_or(0.0, |(_, n, (w, _))| n as f64 * w);
+        let (marker_advance, marker_cw) = (marker_advance + pictures_width, marker_cw + pictures_width);
         // §17.9.7 lvlJc: a centred or end-aligned number begins before the
         // first line's position, so the line does (the tab stops above were
         // resolved from the unshifted position).
@@ -644,17 +659,36 @@ pub(crate) fn layout_paragraph(
             || style.strikethrough
             || style.double_strike;
         let marker_content_width = if marker_deco { marker_cw } else { marker_width };
-        items.insert(0, Item {
-            text: marker_text,
-            style,
-            width: marker_width,
-            content_width: marker_content_width,
-            shaped,
-            // The numbering marker is synthesized AFTER collect_items, so it
-            // carries no logical byte span (default char_start=CHAR_START_SENTINEL);
-            // hit snaps to para-start.
-            ..Default::default()
-        });
+        match pictures {
+            // Each picture is as wide as itself, and the last takes the rest
+            // of the slot, so the text after them begins where it begins
+            // after a glyph. A picture draws no decoration: each item is all
+            // content. Like the text marker, they carry no byte span.
+            Some((pic, n, (w, h))) => {
+                let picture_items = (0..n).map(|i| {
+                    let width = if i + 1 < n { w } else { marker_width - w * (n - 1) as f64 };
+                    Item {
+                        image: Some(ImageItem { rel_id: pic.key.clone(), width_px: w, height_px: h, room: Room::default(), style: pic.style.clone() }),
+                        style: style.clone(),
+                        width,
+                        content_width: width,
+                        ..Default::default()
+                    }
+                });
+                items.splice(0..0, picture_items);
+            }
+            None => items.insert(0, Item {
+                text: marker_text,
+                style,
+                width: marker_width,
+                content_width: marker_content_width,
+                shaped,
+                // The numbering marker is synthesized AFTER collect_items, so it
+                // carries no logical byte span (default char_start=CHAR_START_SENTINEL);
+                // hit snaps to para-start.
+                ..Default::default()
+            }),
+        }
     }
 
     // `pack_lines` reorders each finished line into UAX#9 VISUAL order, which

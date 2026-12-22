@@ -2441,7 +2441,7 @@ impl Viewer {
         // disjoint from numbering-style ids and the map is only ever read by
         // keyed pStyle lookups, never iterated.
         inject_builtin_hdr_ftr_styles(&mut style_ctx);
-        let numbering_levels = build_numbering_lookup(&mut doc, &style_ctx);
+        let numbering_levels = build_numbering_lookup(&mut doc, &style_ctx, &theme_fonts, &mut self.images.borrow_mut());
 
         let mut footnotes_map: HashMap<i64, FootnoteEndnote> = HashMap::new();
         let mut endnotes_map: HashMap<i64, FootnoteEndnote> = HashMap::new();

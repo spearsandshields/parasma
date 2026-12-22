@@ -54,6 +54,11 @@ are held stable regardless.
   picture turns as its document turns it, and one washed out by its
   document, as Word's picture watermarks are, draws as light as the washout
   asks; a picture watermark drew darker.
+- Documents: picture bullets draw their picture, as tall as the bullet's
+  text, in place of the bullet character they drew, in the body and in
+  headers and footers. A bullet whose picture cannot be drawn, such as a
+  WMF picture, shows the placeholder there; one that holds no picture keeps
+  its character.
 - Documents: watermarks stand where their document places them, as any
   other picture or shape in a header does. Word's gallery centres them on
   the margins, not the page, so on a page whose margins differ they stood

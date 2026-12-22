@@ -1,9 +1,10 @@
 //! WML package-loader plumbing. The helpers `load_docx` calls to
 //! walk the parsed `Document` at load time: building the section model
 //! (§17.6 `w:sectPr`), loading header/footer parts (§17.10) and their images,
-//! building the numbering lookup (§17.9), and extracting core-property dates
-//! (`docProps/core.xml`). The `Section`/`SectionHdrFtr` model types live here
-//! too — they carry header/footer block content (§17.10). Verbatim relocation
+//! building the numbering lookup (§17.9) and loading its pictures, and
+//! extracting core-property dates (`docProps/core.xml`). The
+//! `Section`/`SectionHdrFtr` model types live here too — they carry
+//! header/footer block content (§17.10). Verbatim relocation
 //! from `lib.rs`; `load_docx` itself (a `#[wasm_bindgen]` `Viewer` method)
 //! stays in `lib.rs` and calls these via `wml::loader::*`.
 
@@ -12,11 +13,12 @@ use std::collections::HashMap;
 use ooxml_wml::ext::{BodyExt, SectionPropertiesExt};
 use ooxml_wml::types::{BlockContent, HeaderFooterRef, RunContent, STHdrFtr, STNumberFormat};
 
+use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::ImageBytes;
 use crate::field;
 use crate::wml::content_walk::ContentMut;
 use crate::wml::hdr_ftr::HdrFtrSlot;
-use crate::wml::numbering::{MarkerRunOverrides, NumberingLevelDef};
+use crate::wml::numbering::{MarkerRunOverrides, NumberingLevelDef, PictureBullet};
 use crate::wml::section::{PageGeometry, PageNumbering, SectionBreakType};
 
 // ─── Section model ─────────────────────────────────────────────────────────
@@ -93,13 +95,22 @@ fn core_date_text<'a>(xml: &'a str, local_name: &str) -> Option<&'a str> {
 
 // ─── Numbering helpers ──────────────────────────────────────────────────────
 
+const NUMBERING_PART: &str = "word/numbering.xml";
+
+/// The `(num_id, ilvl)` → level lookup of the numbering part (§17.9), each
+/// level with its picture bullet (§17.9.20), whose pictures, the part's own
+/// image relationships, are loaded into `images` under their part-unique ids
+/// ([`part_rel_id`]): a list in a header reads the numbering part's
+/// relationship, never the header's of the same id.
 pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
     doc: &mut ooxml_wml::Document<R>,
     style_ctx: &ooxml_wml::ext::StyleContext,
+    theme: &ThemeFonts,
+    images: &mut HashMap<String, ImageBytes>,
 ) -> HashMap<(i64, i64), NumberingLevelDef> {
     let mut map = HashMap::new();
 
-    let numbering_xml = match doc.package_mut().read_part("word/numbering.xml") {
+    let numbering_xml = match doc.package_mut().read_part(NUMBERING_PART) {
         Ok(xml) => xml,
         Err(_) => return map,
     };
@@ -110,6 +121,15 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
             return map;
         }
     };
+
+    if let Ok(rels) = doc.package_mut().read_part_relationships(NUMBERING_PART) {
+        for rel in rels.iter().filter(|rel| rel.relationship_type.contains("/image")) {
+            load_image(doc, &part_target(NUMBERING_PART, &rel.target), part_rel_id(NUMBERING_PART, &rel.id), images);
+        }
+    }
+    let pictures: HashMap<i64, PictureBullet> = numbering.num_pic_bullet.iter()
+        .filter_map(|b| PictureBullet::read(b, NUMBERING_PART, theme).map(|p| (b.num_pic_bullet_id, p)))
+        .collect();
 
     let abstract_map: HashMap<i64, &ooxml_wml::types::AbstractNumbering> = numbering
         .abstract_num
@@ -166,6 +186,9 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
             // closure receives the already-override-resolved lvl (§17.9.8
             // whole-level replacement), so an override's rPr comes free.
             rpr: level.r_pr.as_ref().map(|r| MarkerRunOverrides::from_rpr(r)).unwrap_or_default(),
+            // §17.9.9: a bullet the part does not define, or one that holds
+            // no picture, leaves the level its text.
+            picture: level.lvl_pic_bullet_id.as_ref().and_then(|id| pictures.get(&id.value)).cloned(),
         }
     };
 
@@ -596,12 +619,49 @@ fn inherit_hdr_ftr(cur: &mut SectionHdrFtr, prev: &SectionHdrFtr) {
     }
 }
 
-/// A relationship id of a header or footer part, made unique across the
-/// package: `<part>::<rId>`. Each part has its own relationships (OPC, ECMA-376
-/// Part 2), so two parts that both use `rId1` mean different targets; every
-/// lookup keyed by a header's or footer's relationship goes through this name.
+/// A relationship id of a part other than the main document (a header, a
+/// footer, the numbering part), made unique across the package:
+/// `<part>::<rId>`. Each part has its own relationships (OPC, ECMA-376 Part
+/// 2), so two parts that both use `rId1` mean different targets; every lookup
+/// keyed by such a part's relationship goes through this name.
 pub(crate) fn part_rel_id(part: &str, id: &str) -> String {
     format!("{part}::{id}")
+}
+
+/// The package path of the relationship target `target` of the part `part`:
+/// an absolute target without its leading slash, a relative one joined to
+/// the part's folder.
+///
+/// Declared: a `..` in a relative target is not resolved, so its part is
+/// not found. The package layer's resolver, which resolves it
+/// (`engine::opc::resolve_target`), is built only with the sheet and slide
+/// formats.
+fn part_target(part: &str, target: &str) -> String {
+    if target.starts_with('/') {
+        target.trim_start_matches('/').to_string()
+    } else if let Some(slash) = part.rfind('/') {
+        format!("{}/{}", &part[..slash], target)
+    } else {
+        target.to_string()
+    }
+}
+
+/// Load the image part at `path` into `images` under `key`, its type named
+/// by its extension. A key already loaded is not read again; a part the
+/// package does not hold loads nothing, and its picture draws the
+/// placeholder.
+fn load_image<R: std::io::Read + std::io::Seek>(
+    doc: &mut ooxml_wml::Document<R>,
+    path: &str,
+    key: String,
+    images: &mut HashMap<String, ImageBytes>,
+) {
+    if images.contains_key(&key) {
+        return;
+    }
+    if let Ok(data) = doc.package_mut().read_part(path) {
+        images.insert(key, ImageBytes { mime: crate::engine::images::mime_from_path(path), data });
+    }
 }
 
 /// The URL a relationship points to when it is an external hyperlink
@@ -638,13 +698,6 @@ pub(crate) fn extract_hdr_ftr_rels<R: std::io::Read + std::io::Seek>(
         let mut remap: HashMap<String, String> = HashMap::new();
 
         for rel in part_rels.iter() {
-            let target_path = || if rel.target.starts_with('/') {
-                rel.target.trim_start_matches('/').to_string()
-            } else if let Some(slash) = part_path.rfind('/') {
-                format!("{}/{}", &part_path[..slash], &rel.target)
-            } else {
-                rel.target.clone()
-            };
             if let Some(url) = external_link(&rel.relationship_type, rel.is_external(), &rel.target) {
                 links.insert(part_rel_id(&part_path, &rel.id), url.to_owned());
                 continue;
@@ -652,7 +705,7 @@ pub(crate) fn extract_hdr_ftr_rels<R: std::io::Read + std::io::Seek>(
             if rel.relationship_type.ends_with("/chart") {
                 let namespaced_id = part_rel_id(&part_path, &rel.id);
                 remap.insert(rel.id.clone(), namespaced_id.clone());
-                if let Ok(xml) = doc.package_mut().read_part(&target_path()) {
+                if let Ok(xml) = doc.package_mut().read_part(&part_target(&part_path, &rel.target)) {
                     charts.insert(format!("chart::{namespaced_id}"), xml);
                 }
                 continue;
@@ -661,20 +714,7 @@ pub(crate) fn extract_hdr_ftr_rels<R: std::io::Read + std::io::Seek>(
 
             let namespaced_id = part_rel_id(&part_path, &rel.id);
             remap.insert(rel.id.clone(), namespaced_id.clone());
-
-            if images.contains_key(&namespaced_id) { continue; }
-
-            let image_path = target_path();
-
-            match doc.package_mut().read_part(&image_path) {
-                Ok(data) => {
-                    images.insert(namespaced_id.clone(), ImageBytes {
-                        mime: crate::engine::images::mime_from_path(&image_path),
-                        data,
-                    });
-                }
-                Err(_) => continue,
-            }
+            load_image(doc, &part_target(&part_path, &rel.target), namespaced_id, images);
         }
         remaps.insert(part_path, remap);
     }

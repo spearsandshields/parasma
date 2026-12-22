@@ -110,6 +110,26 @@ pub(crate) fn legacy_drawing(
     fit: Option<FitToText>,
 ) -> Option<(Legacy, Option<Anchor>)> {
     let children = legacy_children(rc)?;
+    let original = |at: Option<&String>| at.and_then(|t| parse_twips(t)).map(twips_to_px);
+    let inserted = match rc {
+        RunContent::Object(object) => (
+            original(object.dxa_orig.as_ref()),
+            original(object.dya_orig.as_ref()),
+        ),
+        _ => (None, None),
+    };
+    legacy_vml(children, inserted, fit)
+}
+
+/// What the VML `children` of a legacy drawing draw and where they float,
+/// as [`legacy_drawing`] reads them; `(dxa, dya)` is the size an object was
+/// first inserted at, px, which sizes what its shape does not. A picture
+/// bullet's `w:pict` (§17.9.20) is read here too.
+pub(crate) fn legacy_vml(
+    children: &[PositionedNode],
+    (dxa, dya): (Option<f64>, Option<f64>),
+    fit: Option<FitToText>,
+) -> Option<(Legacy, Option<Anchor>)> {
     let types = VmlShapeTypes::new(vml_elements(children));
     let elem = vml_elements(children).find(|elem| {
         matches!(
@@ -169,14 +189,6 @@ pub(crate) fn legacy_drawing(
         }
         _ => {}
     }
-    let original = |at: Option<&String>| at.and_then(|t| parse_twips(t)).map(twips_to_px);
-    let (dxa, dya) = match rc {
-        RunContent::Object(object) => (
-            original(object.dxa_orig.as_ref()),
-            original(object.dya_orig.as_ref()),
-        ),
-        _ => (None, None),
-    };
     let size = relative_size(
         &shape.style,
         (shape.style.size.0.or(dxa)?, shape.style.size.1.or(dya)?),

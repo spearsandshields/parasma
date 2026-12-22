@@ -20658,6 +20658,161 @@ fn a_legacy_shape_set_in_the_line_takes_its_room_there() {
     near(height(&group("width:60pt;height:72pt;visibility:hidden")), plain, "a hidden group: none");
 }
 
+// ─── Picture bullets (§17.9.9, §17.9.20) ────────────────────────────────────
+//
+// A list level that names `w:lvlPicBulletId` draws the picture of the
+// `w:numPicBullet` it names, one in place of each character of its text, as
+// tall as that text and standing on the baseline; the paragraph's text
+// begins where it begins after a glyph bullet. The list is
+// `numbering_docx`'s: Arimo 11 pt (an em of 14.667 px), text from x = 96, so
+// a level indented 720 hanging 360 puts its number at 120 and its text at
+// 144.
+
+/// The key the numbering part's own relationship `rId40` is read under.
+const BULLET_PIC: &str = "word/numbering.xml::rId40";
+
+/// The numbering part's children: list 1, whose level 0 is the bullet
+/// `lvl_text`, drawn as picture bullet 0 when `named`, which holds `bullet`.
+fn pic_bullet_numbering(lvl_text: &str, bullet: &str, named: bool) -> String {
+    let pic = if named { r#"<w:lvlPicBulletId w:val="0"/>"# } else { "" };
+    format!(
+        r#"<w:numPicBullet w:numPicBulletId="0">{bullet}</w:numPicBullet><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="{lvl_text}"/>{pic}<w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#
+    )
+}
+
+/// `docx` whose numbering part gives `rId40` the picture `target`, holding
+/// the picture `media/bullet.png`.
+fn with_bullet_rel(docx: Vec<u8>, target: &str) -> Vec<u8> {
+    let rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId40" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="{target}"/></Relationships>"#
+    );
+    unzip_add(unzip_add(docx, "word/_rels/numbering.xml.rels", rels), "word/media/bullet.png", "B")
+}
+
+/// A one-item list whose level is the bullet `lvl_text` drawn as the
+/// picture bullet `bullet`, whose `rId40` is the picture `target`.
+fn pic_bullet_docx(lvl_text: &str, bullet: &str, named: bool, target: &str) -> Vec<u8> {
+    with_bullet_rel(numbering_docx("", &pic_bullet_numbering(lvl_text, bullet, named), &num_p(1, "Item")), target)
+}
+
+/// A picture bullet's VML picture (Part 4 §19.1.2.11) of style `style`,
+/// showing `rId40`.
+fn vml_bullet(style: &str) -> String {
+    format!(r##"<w:pict {VML_NS} {R_NS}><v:shape type="#_x0000_t75" style="{style}" o:bullet="t"><v:imagedata r:id="rId40" o:title=""/></v:shape></w:pict>"##)
+}
+
+/// Where `v`'s first page draws the picture `key`, each frame's top given
+/// as its height above the first line's baseline; and where the text
+/// `Item` begins on that line.
+fn bullet_draws(v: &Viewer, key: &str) -> (Vec<(f64, f64, f64, f64)>, f64) {
+    let line = body_lines(v).into_iter().next().expect("a line");
+    let frames = picture_frames(&page_ops(v, 0, None), key).into_iter()
+        .map(|(x, y, w, h)| (x, line.baseline_y - y, w, h))
+        .collect();
+    let text = line_item_positions(&line).into_iter().find(|(t, ..)| t.starts_with("Item")).expect("the item's text");
+    (frames, text.1)
+}
+
+/// `frames` is the one picture of a bullet 9 by 18 pt (half as wide as it
+/// is tall) drawn in an 11 pt list: an em tall, on the baseline, at the
+/// number's place, and the text after it at the hang's stop.
+fn assert_one_em_bullet(what: &str, (frames, text): (Vec<(f64, f64, f64, f64)>, f64)) {
+    let em = 11.0 * 4.0 / 3.0;
+    let [(x, rise, w, h)] = frames[..] else { panic!("{what}: drawn once: {frames:?}") };
+    near(x, 120.0, &format!("{what}: at the number's place"));
+    near(h, em, &format!("{what}: an em tall"));
+    near(w, em / 2.0, &format!("{what}: its aspect"));
+    near(rise, h, &format!("{what}: on the baseline"));
+    near(text, 144.0, &format!("{what}: the text at the hang's stop"));
+}
+
+/// §17.9.9: a level that names a VML picture bullet draws its picture in
+/// place of its character, an em tall whatever size its shape writes.
+#[test]
+fn a_picture_bullet_draws_its_picture_as_tall_as_its_text() {
+    let v = layout(pic_bullet_docx("o", &vml_bullet("width:9pt;height:18pt"), true, "media/bullet.png"));
+    assert!(v.image_rel_ids.borrow().contains(BULLET_PIC), "the picture is loaded");
+    assert_one_em_bullet("vml", bullet_draws(&v, BULLET_PIC));
+}
+
+/// §17.9.20: a bullet may hold a DrawingML picture in place of a VML one;
+/// it draws alike, sized by its extent's aspect.
+#[test]
+fn a_drawingml_picture_bullet_draws_as_a_vml_one() {
+    let drawing = format!(
+        r#"<w:drawing {DML_NS} {R_NS} xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="114300" cy="228600"/><wp:docPr id="1" name="Bullet"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Bullet"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId40"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="114300" cy="228600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#
+    );
+    let v = layout(pic_bullet_docx("o", &drawing, true, "media/bullet.png"));
+    assert_one_em_bullet("drawingml", bullet_draws(&v, BULLET_PIC));
+}
+
+/// A level whose text is two characters draws two pictures side by side;
+/// the text after them still begins at the hang's stop.
+#[test]
+fn a_picture_bullet_draws_one_picture_for_each_character() {
+    let v = layout(pic_bullet_docx("oo", &vml_bullet("width:9pt;height:18pt"), true, "media/bullet.png"));
+    let (frames, text) = bullet_draws(&v, BULLET_PIC);
+    let xs: Vec<f64> = frames.iter().map(|f| f.0).collect();
+    assert_eq!(xs.len(), 2, "one for each character: {frames:?}");
+    near(xs[0], 120.0, "the first");
+    near(xs[1], 120.0 + 22.0 / 3.0, "the second, beside it");
+    near(text, 144.0, "the text at the hang's stop");
+}
+
+/// A picture bullet whose relationship names a part the package does not
+/// hold, or a picture there is no renderer for (WMF), is still drawn at its
+/// frame: the painter shows the placeholder of a picture that cannot be
+/// drawn there, as it does for any such picture.
+#[test]
+fn a_picture_bullet_that_cannot_be_drawn_stands_at_its_frame() {
+    let bullet = vml_bullet("width:9pt;height:18pt");
+    let missing = layout(pic_bullet_docx("o", &bullet, true, "media/missing.png"));
+    assert_one_em_bullet("a part not in the package", bullet_draws(&missing, BULLET_PIC));
+    let wmf = unzip_add(pic_bullet_docx("o", &bullet, true, "media/bullet.wmf"), "word/media/bullet.wmf", "W");
+    assert_one_em_bullet("wmf", bullet_draws(&layout(wmf), BULLET_PIC));
+}
+
+/// A level that names no picture bullet, and one whose bullet holds no
+/// picture (a shape with no `v:imagedata`), keep their character.
+#[test]
+fn a_level_with_no_picture_keeps_its_bullet_character() {
+    let no_picture = format!(r##"<w:pict {VML_NS}><v:shape type="#_x0000_t75" style="width:9pt;height:18pt" o:bullet="t"/></w:pict>"##);
+    for (what, bullet, named) in [
+        ("not named", vml_bullet("width:9pt;height:18pt"), false),
+        ("no picture", no_picture, true),
+    ] {
+        let v = layout(pic_bullet_docx("&#8226;", &bullet, named, "media/bullet.png"));
+        let ops = page_ops(&v, 0, None);
+        assert!(!ops.iter().any(|c| matches!(c, crate::engine::displaylist::DrawCmd::DrawImage { .. })), "{what}: no picture drawn");
+        let line = body_lines(&v).into_iter().next().expect("a line");
+        let items = line_item_positions(&line);
+        assert_eq!(items[0].0, "\u{2022}", "{what}: the bullet character");
+        near(items[0].1, 120.0, &format!("{what}: at the number's place"));
+    }
+}
+
+/// §17.10: a list paragraph in a header draws its picture bullet from the
+/// numbering part's own relationship, not the header's or the document's
+/// relationship of the same id.
+#[test]
+fn a_header_lists_picture_bullet_reads_the_numbering_parts_relationship() {
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let docx = band_docx(&num_p(1, "Head"), "<w:p/>", &n_pages(1), "");
+    let numbering = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering {W_NS}>{}</w:numbering>"#,
+        pic_bullet_numbering("o", &vml_bullet("width:9pt;height:18pt"), true)
+    );
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>",
+        &format!(r#"<Relationship Id="rId50" Type="{REL}/numbering" Target="numbering.xml"/></Relationships>"#));
+    let docx = unzip_replace(docx, "[Content_Types].xml", "</Types>",
+        r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#);
+    let v = layout(with_bullet_rel(unzip_add(docx, "word/numbering.xml", numbering), "media/bullet.png"));
+    let ops = page_ops(&v, 0, None);
+    assert_eq!(picture_frames(&ops, BULLET_PIC).len(), 1, "the numbering part's picture");
+    assert!(picture_frames(&ops, HEADER_PIC).is_empty(), "not the header's");
+    assert!(picture_frames(&ops, "rId40").is_empty(), "not the document's");
+}
+
 // ─── Legacy shapes (Part 4 §19.1.2.12 to §19.1.2.21) ────────────────────────
 //
 // A rectangle, a rounded one, an oval, a line, a straight connector and a
