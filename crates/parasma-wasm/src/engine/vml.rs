@@ -311,15 +311,17 @@ impl VmlShadow {
 /// of every shape element): a bar a paragraph sets alone across its line,
 /// its height its style's, its width taken from the line it is laid in.
 ///
-/// Inferred, not measured: an `o:hrpct` of 0, which Word writes on its
-/// standard rules (`o:hrstd`), spans the whole line. Declared: the
-/// percentage is of the line's text width, not of the page's width Part 4
-/// names, and a rule is drawn flat in its fill colour, without the shading
-/// `o:hrnoshade` turns off.
+/// Its `o:hrpct` is the drawing format's `pctHR` (MS-ODRAW §2.3.4.23), from
+/// which its unit, tenths of a percent, and its range, up to 100 %, are
+/// taken; not measured in Word. A rule that names none spans the whole
+/// line, the format's default. Declared: one of 0 or past 100 % spans the
+/// whole line too, the share is of the line's text width, not of the page's
+/// width Part 4 and the format name, and a rule is drawn flat in its fill
+/// colour, without the shading `o:hrnoshade` turns off.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct VmlRule {
-    /// The share of the line's width it spans (`o:hrpct`, a percentage),
-    /// 0 to 1: all of it when it names none, or 0.
+    /// The share of the line's width it spans (`o:hrpct`), above 0 to 1:
+    /// all of it when it names none, 0 or more than all.
     pub(crate) share: f64,
     /// Where it stands in the width it leaves (`o:hralign`, ST_HrAlign,
     /// §19.2.3.16): 0 at the left, the default, 0.5 centred, 1 at the right.
@@ -333,9 +335,8 @@ impl VmlRule {
         if attr("hr").and_then(truth) != Some(true) {
             return None;
         }
-        let percent = attr("hrpct").and_then(|p| p.parse::<f64>().ok()).filter(|p| p.is_finite() && *p > 0.0);
         Some(VmlRule {
-            share: percent.map_or(1.0, |p| (p / 100.0).min(1.0)),
+            share: attr("hrpct").and_then(|p| tenths_of_a_percent(p, 1.0)).unwrap_or(1.0),
             lead: match attr("hralign") {
                 Some("center") => 0.5,
                 Some("right") => 1.0,
@@ -684,12 +685,15 @@ impl VmlStyle {
 /// `mso-{side}-percent`, `side` being `width` or `height`, as a fraction:
 /// tenths of a percent, read from above 0 to 1000 % ([`VmlShare`]).
 fn share(get: &impl Fn(&str) -> Option<String>, side: &str) -> Option<f64> {
-    get(&format!("mso-{side}-percent"))?
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|p| *p > 0.0 && *p <= 10_000.0)
-        .map(|p| p / 1000.0)
+    tenths_of_a_percent(&get(&format!("mso-{side}-percent"))?, 10.0)
+}
+
+/// A share the drawing format writes in tenths of a percent (MS-ODRAW
+/// §2.3.4.23 `pctHR`, §2.3.5.1 `pctHoriz`), as a fraction, 1 for the whole:
+/// `None` unless it is a number above 0 and no more than `most`.
+fn tenths_of_a_percent(written: &str, most: f64) -> Option<f64> {
+    let fraction = written.trim().parse::<f64>().ok()? / 1000.0;
+    (fraction > 0.0 && fraction <= most).then_some(fraction)
 }
 
 /// Where a text box's text stands between its top and bottom (Part 4
@@ -1889,9 +1893,9 @@ mod tests {
     }
 
     /// Part 4 §19.1.2.16 `o:hr`, `o:hrpct` and `o:hralign` (ST_HrAlign,
-    /// §19.2.3.16): a horizontal rule spans its percentage of the line, all
-    /// of it when that is 0 (inferred: Word writes 0 on its standard rules),
-    /// and stands at the left unless it says otherwise.
+    /// §19.2.3.16): a horizontal rule spans its share of the line, in tenths
+    /// of a percent (MS-ODRAW §2.3.4.23), all of it when it names none, 0 or
+    /// more than all, and stands at the left unless it says otherwise.
     #[test]
     fn a_rule_spans_its_share_of_the_line_where_its_alignment_puts_it() {
         let rule = |attrs: &str| {
@@ -1903,8 +1907,9 @@ mod tests {
         let at = |share, lead| VmlRule { share, lead };
         assert_eq!(rule(r#"o:hrstd="t" o:hralign="center" o:hrpct="0""#), at(1.0, 0.5));
         assert_eq!(rule(""), at(1.0, 0.0), "the defaults");
-        assert_eq!(rule(r#"o:hrpct="50" o:hralign="right""#), at(0.5, 1.0));
-        assert_eq!(rule(r#"o:hrpct="250""#), at(1.0, 0.0), "no wider than the line");
+        assert_eq!(rule(r#"o:hrpct="500" o:hralign="right""#), at(0.5, 1.0));
+        assert_eq!(rule(r#"o:hrpct="250""#), at(0.25, 0.0), "tenths of a percent");
+        assert_eq!(rule(r#"o:hrpct="2500""#), at(1.0, 0.0), "no wider than the line");
     }
 
     /// §19.1.2.11: a picture is cut by a fraction of itself on each side,

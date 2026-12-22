@@ -21118,18 +21118,18 @@ fn rule_box(body: &str) -> (f64, f64, f64, f64) {
 }
 
 /// A rule lies across its line's text width, all of it when its `o:hrpct`
-/// is 0, else that percentage of it, where its `o:hralign` puts it, left
-/// unless it says otherwise, whatever the paragraph's own alignment. It is
-/// its fill colour and its style's height.
+/// is 0, else that share of it in tenths of a percent, where its
+/// `o:hralign` puts it, left unless it says otherwise, whatever the
+/// paragraph's own alignment. It is its fill colour and its style's height.
 #[test]
 fn a_horizontal_rule_lies_across_the_text_width() {
     let after = p("", &r("", "After"));
     let rule = |ppr: &str, attrs: &str| rule_box(&format!("{}{after}", p(ppr, &vml_rule(attrs))));
     for (what, ppr, attrs, (x, w)) in [
-        ("Word's", r#"<w:jc w:val="center"/>"#, r#"o:hralign="center" o:hrpct="0""#, (48.0, 576.0)),
-        ("half, centred", "", r#"o:hralign="center" o:hrpct="50""#, (192.0, 288.0)),
-        ("a quarter, right", "", r#"o:hralign="right" o:hrpct="25""#, (480.0, 144.0)),
-        ("a quarter, left", r#"<w:jc w:val="right"/>"#, r#"o:hrpct="25""#, (48.0, 144.0)),
+        ("0, centred", r#"<w:jc w:val="center"/>"#, r#"o:hralign="center" o:hrpct="0""#, (48.0, 576.0)),
+        ("half, centred", "", r#"o:hralign="center" o:hrpct="500""#, (192.0, 288.0)),
+        ("a quarter, right", "", r#"o:hralign="right" o:hrpct="250""#, (480.0, 144.0)),
+        ("a quarter, left", r#"<w:jc w:val="right"/>"#, r#"o:hrpct="250""#, (48.0, 144.0)),
         ("indented", r#"<w:ind w:left="720" w:right="1440"/>"#, r#"o:hralign="center" o:hrpct="0""#, (96.0, 432.0)),
     ] {
         let (rx, _, rw, rh) = rule(ppr, attrs);
