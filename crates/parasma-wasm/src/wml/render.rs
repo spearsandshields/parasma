@@ -783,6 +783,13 @@ pub(crate) fn render_line(
         p.begin_path(); p.move_to(x, bdr_top); p.line_to(x, bdr_top + line.line_height); p.stroke();
     }
 
+    // The item the line's text ends with, which a right-to-left line draws at
+    // its left.
+    let line_final = line
+        .segments
+        .last()
+        .and_then(|seg| seg.items.iter().max_by_key(|it| it.line_order));
+
     for seg in &line.segments {
       // §17.3.2.4 run borders: one box round each stretch of neighbouring
       // items with the same border, from a little above the text to a little
@@ -852,23 +859,12 @@ pub(crate) fn render_line(
         if let (Some(img), Some(frame)) = (&item.image, frame) {
             paint_picture(p, &img.rel_id, frame, img.style.as_deref(), charts)?;
         } else {
-            // A word stored right to left keeps its trailing spaces on its
-            // left, its visual end, which is where its width counts them. The
-            // canvas puts a string's trailing spaces on its own base side, the
-            // right (UAX #9 L1), isolate or not. So the word is drawn without
-            // them, against the right of its box, and its highlight with it.
-            // The bidi pass stores a run of neutrals at a right-to-left level
-            // that way too; a lone glyph has no order and keeps its spaces on
-            // the right, as the canvas does. A list number is drawn its
-            // `number_inset` into its slot.
+            // The canvas puts a string's trailing spaces on its own base side,
+            // the right (UAX #9 L1), isolate or not. So a word that has them on
+            // its left is drawn without them.
             let full = item.drawn_text();
-            let spaces_left = item.rtl && item.shaped.as_ref().is_none_or(|s| s.rtl);
-            let text = if spaces_left { full.trim_end() } else { full.as_str() };
-            let text_x = if text.len() < full.len() {
-                x + item.width - item.content_width
-            } else {
-                x + item.number_inset
-            };
+            let text = if spaces_on_left(item) { full.trim_end() } else { full.as_str() };
+            let text_x = text_left(item, x);
             let bg = item.style.highlight.as_ref().or(item.style.run_shading.as_ref());
             if let Some(bg_color) = bg {
                 p.set_fill_style_str(bg_color);
@@ -892,27 +888,25 @@ pub(crate) fn render_line(
 
             paint_run_text(p, &item.style, item.shaped.as_ref(), text, TextOrder::of(item), text_x, text_y)?;
         }
-        // Decoration extent rules: see `decoration_width` (trailing-whitespace
-        // suppression + §17.9.24 decorated-marker lvlText-only scope).
-        let is_line_final = std::ptr::eq(seg, line.segments.last().unwrap())
-            && std::ptr::eq(item, seg.items.last().unwrap());
-        let deco_w = decoration_width(item, is_line_final, ul_trail_space);
-        let deco_x = x + item.number_inset;
+        let is_line_final = line_final.is_some_and(|last| std::ptr::eq(last, item));
+        // The left edge and width of the item, and of its text alone.
+        let (whole, letters) = ((x, item.width), (text_left(item, x), item.content_width));
+        let (deco_x, deco_w) = if rules_text_only(item, is_line_final, ul_trail_space) { letters } else { whole };
 
         // Underline. Tabs are underlined too (fill-in blanks are underlined
         // tabs), over their whole width; "words" skips the spaces.
         let ul = item.style.underline;
         if ul != Underline::None && item.image.is_none() && !(ul == Underline::Words && item.tab.is_some()) {
-            let width = if item.tab.is_some() {
-                item.width
+            let (left, width) = if item.tab.is_some() {
+                whole
             } else if ul == Underline::Words {
-                item.content_width
+                letters
             } else {
-                deco_w
+                (deco_x, deco_w)
             };
             let colour = item.style.underline_color.as_deref().unwrap_or(&item.style.color);
             let font_px = pt_to_px(item.style.font_pt);
-            paint_underline(p, ul, colour, deco_x, line.baseline_y + font_px * 0.15, width);
+            paint_underline(p, ul, colour, left, line.baseline_y + font_px * 0.15, width);
         }
 
         // Draw strikethrough
@@ -1132,23 +1126,36 @@ fn paint_underline(p: &dyn Painter, ul: Underline, colour: &str, x: f64, y: f64,
     }
 }
 
-/// Horizontal extent of an item's text decorations (underline/strike).
-/// Line-final items rule over `content_width` so the rule never runs under
+/// Whether an item keeps the spaces after its text on its left, its visual
+/// end, which is where its width counts them: a word stored right to left, and
+/// a run of neutrals the bidi pass stores that way. A lone glyph has no order
+/// and keeps its spaces on the right, as the canvas does.
+fn spaces_on_left(item: &Item) -> bool {
+    item.rtl && item.shaped.as_ref().is_none_or(|run| run.rtl)
+}
+
+/// Where the text of an item whose left edge is at `x` starts, which is where
+/// what marks the text alone starts: after the spaces on its left
+/// ([`spaces_on_left`]), or a list number's `number_inset` into its slot.
+fn text_left(item: &Item, x: f64) -> f64 {
+    if spaces_on_left(item) && item.visible_text().ends_with(char::is_whitespace) {
+        x + item.width - item.content_width
+    } else {
+        x + item.number_inset
+    }
+}
+
+/// Whether an item's underline and strike cover its text alone, not the space
+/// after it. The item that ends its line does, so the rule never runs under
 /// end-of-line trailing whitespace (Word behavior; `ul_trail_space`
 /// §17.15.3.8 restores full width). Synthesized zero-length-span items
 /// (numbering markers — §17.9.24: the level rPr formats the lvlText only,
-/// never the suff gap or the hanging-slot pad) also rule over
-/// `content_width` MID-line. Every other sentinel item construction sets
-/// `content_width == width`, so the sentinel arm only diverges for a
-/// decorated marker.
-pub(crate) fn decoration_width(item: &Item, is_line_final: bool, ul_trail_space: bool) -> f64 {
-    if (is_line_final && !ul_trail_space)
+/// never the suff gap or the hanging-slot pad) do so MID-line too. Every other
+/// sentinel item construction sets `content_width == width`, so the sentinel
+/// arm only diverges for a decorated marker.
+pub(crate) fn rules_text_only(item: &Item, is_line_final: bool, ul_trail_space: bool) -> bool {
+    (is_line_final && !ul_trail_space)
         || (item.char_start == CHAR_START_SENTINEL && item.char_len == 0)
-    {
-        item.content_width
-    } else {
-        item.width
-    }
 }
 
 #[cfg(test)]
@@ -1171,38 +1178,36 @@ mod tests {
         }
     }
 
-    /// The §17.9.24 decorated-marker branch: a sentinel (marker) item rules
-    /// over `content_width` even MID-line, so a level-rPr underline never
+    /// The §17.9.24 decorated-marker branch: a sentinel (marker) item is ruled
+    /// over its text even MID-line, so a level-rPr underline never
     /// runs across the suff gap or the hanging-slot pad. This is the branch
     /// the layout-level assertions cannot reach (native tests do not paint).
     #[test]
-    fn decoration_width_sentinel_marker_clamps_mid_line() {
+    fn a_decorated_marker_is_ruled_over_its_text_only() {
         let marker = item(CHAR_START_SENTINEL, 0);
-        assert_eq!(decoration_width(&marker, false, false), 24.0);
-        assert_eq!(decoration_width(&marker, false, true), 24.0);
-        // Line-final too — the sentinel arm dominates.
-        assert_eq!(decoration_width(&marker, true, false), 24.0);
-        assert_eq!(decoration_width(&marker, true, true), 24.0);
+        for (is_line_final, ul_trail_space) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(rules_text_only(&marker, is_line_final, ul_trail_space));
+        }
     }
 
-    /// Regular text items keep the pre-existing rules: full width mid-line
-    /// (continuous underline across inter-word spaces), `content_width` when
-    /// line-final (no rule under trailing whitespace) unless §17.15.3.8
-    /// `ulTrailSpace` restores it.
+    /// Regular text items are ruled whole mid-line (a continuous underline
+    /// across inter-word spaces), over their text when line-final (no rule
+    /// under trailing whitespace) unless §17.15.3.8 `ulTrailSpace` restores
+    /// it.
     #[test]
-    fn decoration_width_regular_item_rules() {
+    fn text_is_ruled_over_its_space_but_at_the_lines_end() {
         let text = item(0, 2);
-        assert_eq!(decoration_width(&text, false, false), 30.0);
-        assert_eq!(decoration_width(&text, true, false), 24.0);
-        assert_eq!(decoration_width(&text, true, true), 30.0);
+        assert!(!rules_text_only(&text, false, false));
+        assert!(rules_text_only(&text, true, false));
+        assert!(!rules_text_only(&text, true, true));
     }
 
     /// A sentinel with a nonzero span (defensive: no such item exists today)
     /// is NOT treated as a marker — both sentinel conditions must hold.
     #[test]
-    fn decoration_width_requires_zero_len_sentinel() {
+    fn a_sentinel_with_a_span_is_ruled_whole() {
         let odd = item(CHAR_START_SENTINEL, 2);
-        assert_eq!(decoration_width(&odd, false, false), 30.0);
+        assert!(!rules_text_only(&odd, false, false));
     }
 
     /// `<w:sz w:val="0"/>` on a run carrying a leader tab (§17.3.1.37), a

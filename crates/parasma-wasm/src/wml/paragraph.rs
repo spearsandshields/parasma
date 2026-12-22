@@ -652,7 +652,7 @@ pub(crate) fn layout_paragraph(
         // content_width == width (byte-identical to before).
         //
         // Known content_width consumers for a DECORATED marker (all intended):
-        // `decoration_width` (render.rs) rules over the glyphs; the highlight/
+        // `rules_text_only` (render.rs) keeps a rule to the glyphs; the highlight/
         // run-shading rect (render.rs, filled at content_width) narrows to the
         // glyphs likewise — the marker inherits highlight from its base run
         // clone, and lvlText scoping is the faithful extent for it too;

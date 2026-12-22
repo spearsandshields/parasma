@@ -18,6 +18,9 @@ are held stable regardless.
 - Documents: a line of one Arabic or Hebrew word in DejaVu Sans is drawn from
   the right, its Arabic letters joined; it was drawn letter by letter from the
   left.
+- Documents: the underline and the strikethrough of right-to-left text cover
+  its letters to the line's right edge; under a line of Hebrew or Arabic they
+  sat a space too far left.
 - Documents: a justified line with Arabic in it lengthens the joins between
   the letters of its words, as the format asks, and widens its spaces by the
   rest; it widened its spaces only. Justified text takes the least of this,

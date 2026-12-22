@@ -13207,6 +13207,65 @@ fn underlines_draw_tabs_styles_and_their_own_colour() {
     assert!(wavy.iter().any(|c| matches!(c, DrawCmd::QuadraticCurveTo { .. })));
 }
 
+/// A right-to-left word has the space after it on its left, and what is drawn
+/// with the word covers it where it stands: an underline and a strike run on
+/// across the space to the next word and stop at the last letter of the line,
+/// not at the space that ends it, and an underline of words alone
+/// (§17.18.99 ST_Underline) and a highlight cover the letters.
+#[test]
+fn what_marks_a_right_to_left_word_covers_its_letters() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let marked = |ppr: &str, before: &str, mark: &str| {
+        let body = p(ppr, &format!("{before}{}", r(mark, "אבג דהו ")));
+        let v = bidi_layout(&body);
+        let rec = RecordingPainter::new();
+        v.paint_wml_page(0, &rec, None).expect("paint");
+        let cmds = rec.take();
+        let ruled = cmds.windows(2).filter_map(|w| match (&w[0], &w[1]) {
+            (DrawCmd::MoveTo { x: from, .. }, DrawCmd::LineTo { x: to, .. }) => Some((*from, *to)),
+            _ => None,
+        });
+        let filled = cmds.iter().filter_map(|c| match c {
+            DrawCmd::FillRect { x, w, .. } if *w < 100.0 => Some((*x, x + w)),
+            _ => None,
+        });
+        let spans: Vec<(f64, f64)> = ruled.chain(filled).filter(|(a, b)| b > a).collect();
+        let word = |text: &str| {
+            let (left, width) = selected_at(&v, text)[0];
+            (left, left + width)
+        };
+        (
+            crate::wml::select::merge_spans(spans),
+            word("אבג"),
+            word("דהו"),
+        )
+    };
+    let (underline, words) = (r#"<w:u w:val="single"/>"#, r#"<w:u w:val="words"/>"#);
+    let highlight = r#"<w:highlight w:val="yellow"/>"#;
+    for (ppr, before) in [("<w:bidi/>", ""), ("", &r("", "Word ")[..])] {
+        for (mark, joined) in [
+            (underline, true),
+            ("<w:strike/>", true),
+            ("<w:dstrike/>", true),
+            (words, false),
+            (highlight, false),
+        ] {
+            let (spans, first, last) = marked(ppr, before, mark);
+            let want = if joined {
+                vec![(last.0, first.1)]
+            } else {
+                vec![last, first]
+            };
+            let what = format!("{mark} {ppr}: {spans:?}, want {want:?}");
+            assert_eq!(spans.len(), want.len(), "{what}");
+            for (got, want) in spans.iter().zip(want) {
+                assert_px(got.0, want.0, &what);
+                assert_px(got.1, want.1, &what);
+            }
+        }
+    }
+}
+
 /// A document with a default header (`header1.xml`, its picture in a table
 /// cell) and a first-page header (`header2.xml`), whose pictures both use
 /// `rId1` in their own part. `title_pg` sets `w:titlePg`; `first` includes the
