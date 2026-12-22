@@ -84,6 +84,11 @@ are held stable regardless.
 - Documents: a line beside a floating picture, shape or text box is centred
   or right-aligned in the room beside it, as its paragraph asks. Every such
   line started at the left of that room.
+- Documents: a justified or distributed line ends with its last letter at
+  the edge, as it starts with its first. The space the line wraps at stayed
+  inside the edge and was widened with the others, so each line, in any
+  script, ended short of the edge by another distance. It now hangs past the
+  edge. Lines break where they did.
 - Documents: a justified line that a page or column break ends is not
   stretched beside a floating picture, shape or text box, nor in columns
   that are balanced or of unequal width; it was there, and nowhere else.

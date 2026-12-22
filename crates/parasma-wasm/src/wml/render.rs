@@ -875,7 +875,7 @@ pub(crate) fn render_line(
             // the right (UAX #9 L1), isolate or not. So a word that has them on
             // its left is drawn without them.
             let full = item.drawn_text();
-            let text = if spaces_on_left(item) { full.trim_end() } else { full.as_str() };
+            let text = if item.spaces_on_left() { full.trim_end() } else { full.as_str() };
             let text_x = text_left(item, x);
             let bg = item.style.highlight.as_ref().or(item.style.run_shading.as_ref());
             if let Some(bg_color) = bg {
@@ -1138,22 +1138,14 @@ fn paint_underline(p: &dyn Painter, ul: Underline, colour: &str, x: f64, y: f64,
     }
 }
 
-/// Whether an item keeps the spaces after its text on its left, its visual
-/// end, which is where its width counts them: a word stored right to left, and
-/// a run of neutrals the bidi pass stores that way. A lone glyph has no order
-/// and keeps its spaces on the right, as the canvas does.
-fn spaces_on_left(item: &Item) -> bool {
-    item.rtl && item.shaped.as_ref().is_none_or(|run| run.rtl)
-}
-
 /// Where the text of an item whose left edge is at `x` starts, which is where
 /// what marks the text alone starts: after the spaces on its left
-/// ([`spaces_on_left`]), or where a list number's does in its slot
+/// ([`Item::spaces_on_left`]), or where a list number's does in its slot
 /// (`Item::list_number`), which leaves the space of its suffix out.
 fn text_left(item: &Item, x: f64) -> f64 {
     match item.list_number {
         Some(inset) => x + inset,
-        None if spaces_on_left(item) && item.visible_text().ends_with(char::is_whitespace) => {
+        None if item.spaces_on_left() && item.visible_text().ends_with(char::is_whitespace) => {
             x + item.width - item.content_width
         }
         None => x,

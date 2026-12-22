@@ -1244,7 +1244,13 @@ fn resolve_row_auto_colours(row: &mut PagedTableRow, backdrop: Option<&str>) {
             .flat_map(|r| r.cells.iter().filter(|c| c.fill_color.is_some() && !c.v_merged_away).map(move |c| (r.y_top, c)))
             .collect();
         for line in &mut cell.lines {
-            let (x, y) = (line.segments.first().map_or(line.content_left, |s| s.x_start), line.baseline_y);
+            // A line can start left of its cell: the space it ends with hangs
+            // there, right to left, or its text is too wide for it.
+            let start = line
+                .segments
+                .first()
+                .map_or(line.content_left, |s| s.x_start);
+            let (x, y) = (start.max(line.content_left), line.baseline_y);
             // An outer row comes before those in its cells.
             let under = filled.iter().rev().find(|(top, c)| {
                 (*top..top + c.height_px).contains(&y) && (c.x..c.x + c.width_px).contains(&x)

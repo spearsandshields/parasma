@@ -1297,29 +1297,80 @@ pub(crate) enum Fill {
     Characters,
 }
 
-/// Stretch a line, in place, by its slack: `available_width` less the width
-/// of its `items`, shared as `fill` says. Returns whether the line was
-/// stretched; it is not when it already fills (or overflows) the width, or has
-/// nowhere to put the slack.
+/// Stretch a line, in place, until its text is `available_width` wide, the
+/// slack shared as `fill` says. Returns how far left of the line's left edge
+/// its `items` then start, or `None` when the line was not stretched: its text
+/// already fills (or overflows) the width, or has nowhere to put the slack.
 ///
-/// Declared: the line's trailing space stays inside the width, so a line that
-/// ends in one ends that much short of the edge.
-pub(crate) fn justify(items: &mut [Item], available_width: f64, fill: Fill) -> bool {
-    let extra = available_width - items.iter().map(|it| it.width).sum::<f64>();
-    if extra <= 0.0 {
-        return false;
+/// The blank that ends the line takes no part in it ([`ending_blank`]): it is
+/// as wide as it was and hangs past the edge ([`hang`]), so the line's last
+/// letter meets the edge as its first one does.
+pub(crate) fn justify(items: &mut [Item], available_width: f64, fill: Fill) -> Option<f64> {
+    let ending = ending_blank(items);
+    let of_text = items.iter().zip(&ending);
+    let text_width = of_text.map(|(it, ends)| if *ends { it.content_width } else { it.width });
+    let extra = available_width - text_width.sum::<f64>();
+    let stretched = extra > 0.0
+        && match fill {
+            Fill::Words(level) => widen_words(items, &ending, extra, level),
+            Fill::Characters => widen_characters(items, &ending, extra),
+        };
+    stretched.then(|| hang(items, &ending))
+}
+
+/// Which of a line's items hold the blank that ends it: the blank ones after
+/// its last word, as the line reads, and that word, for the spaces after it.
+/// The bidi pass has put the items in the order they are drawn, so they can
+/// stand anywhere in it. A tab keeps the room up to its stop, and an inline
+/// object or a list number its own.
+fn ending_blank(items: &[Item]) -> Vec<bool> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| items[i].line_order);
+    let mut ending = vec![false; items.len()];
+    for i in order
+        .into_iter()
+        .rev()
+        .take_while(|&i| !items[i].stands_alone())
+    {
+        ending[i] = true;
+        if !items[i].is_only_whitespace() {
+            break;
+        }
     }
-    match fill {
-        Fill::Words(level) => widen_words(items, extra, level),
-        Fill::Characters => widen_characters(items, extra),
+    ending
+}
+
+/// Let the blank that ends a stretched line hang past the edge it stands at,
+/// and return how much of it is past the left one. Where the direction of the
+/// last word puts it between two words, there is no edge to hang past, and it
+/// takes no room.
+///
+/// Declared: UAX #9 rule L1, which the bidi pass does not apply, would put
+/// that blank at the line's end too.
+fn hang(items: &mut [Item], ending: &[bool]) -> f64 {
+    let is_text = |i: &usize| !(ending[*i] && items[*i].is_only_whitespace());
+    let at = 0..items.len();
+    let (Some(first), Some(last)) = (at.clone().find(is_text), at.rev().find(is_text)) else {
+        return 0.0;
+    };
+    let mut past_left = 0.0;
+    for (i, item) in items.iter_mut().enumerate().filter(|(i, _)| ending[*i]) {
+        let on_left = item.spaces_on_left();
+        if i < first || (i == first && on_left) {
+            past_left += item.width - item.content_width;
+        } else if i < last || (i == last && on_left) {
+            item.close_blank();
+        }
     }
+    past_left
 }
 
 /// Share `extra` equally among a line's stretchable items, less what the joins
 /// of its Arabic words take of it at `level` ([`kashida::lengthen`]). The
 /// stretchable items are those that end in a space (or an autospace gap);
-/// never a tab, a picture or a sentinel.
-fn widen_words(items: &mut [Item], extra: f64, level: Kashida) -> bool {
+/// never a tab, a picture, a sentinel or one of the `ending` ones, whose space
+/// ends the line.
+fn widen_words(items: &mut [Item], ending: &[bool], extra: f64, level: Kashida) -> bool {
     // Sentinel items (numbering markers, bookmark anchors) are excluded: Word
     // never stretches the marker/suffix gap on justified lines, and a decorated
     // marker legitimately carries content_width < width (the §17.9.24 clamp).
@@ -1330,43 +1381,62 @@ fn widen_words(items: &mut [Item], extra: f64, level: Kashida) -> bool {
     // becomes a justify stretch target, indistinguishable from a trailing-space
     // item — accepted over adding an Item field (every construction site would
     // change). Word can flex the autospace gap under justification anyway.
-    let gap_count = items.iter()
-        .filter(|it| it.tab.is_none() && it.image.is_none()
-            && it.char_start != CHAR_START_SENTINEL && it.width > it.content_width)
-        .count();
+    let widens = |(it, ends): (&Item, &bool)| {
+        !ends
+            && it.tab.is_none()
+            && it.image.is_none()
+            && it.char_start != CHAR_START_SENTINEL
+            && it.width > it.content_width
+    };
+    let gaps: Vec<bool> = items.iter().zip(ending).map(widens).collect();
+    let gap_count = gaps.iter().filter(|gap| **gap).count();
     if gap_count == 0 {
         return false;
     }
     let per_gap = (extra - kashida::lengthen(items, extra, level)) / gap_count as f64;
-    for item in items.iter_mut() {
-        if item.tab.is_none() && item.image.is_none()
-            && item.char_start != CHAR_START_SENTINEL && item.width > item.content_width {
-            item.width += per_gap;
-        }
+    for (item, _) in items.iter_mut().zip(gaps).filter(|(_, gap)| *gap) {
+        item.width += per_gap;
     }
     true
 }
 
 /// Share `extra` among the characters of a line: one pitch after each but the
-/// last, which ends the line. A character is a cluster of the item's shaped
-/// run, so a mark stays on its letter; the pitch widens its advance as
-/// character spacing does (§17.3.2.35), so painting and selection see it.
+/// last, which ends the line. The spaces of the `ending` items, which end it
+/// too, take none. A character is a cluster of the item's shaped run, so a
+/// mark stays on its letter; the pitch widens its advance as character spacing
+/// does (§17.3.2.35), so painting and selection see it.
 ///
 /// Declared: a right-to-left run is drawn whole, so that its letters join;
 /// the pitch inside one shows only as its width.
-fn widen_characters(items: &mut [Item], extra: f64) -> bool {
+fn widen_characters(items: &mut [Item], ending: &[bool], extra: f64) -> bool {
     let takes = |it: &Item| it.tab.is_none() && it.char_start != CHAR_START_SENTINEL;
-    let characters = |it: &Item| match &it.shaped {
-        Some(run) => run.glyphs.chunk_by(|a, b| a.cluster == b.cluster).count(),
-        None => it.visible_text().chars().count(),
+    // The bytes of an item's text that take a pitch.
+    let spread = |text: &str, ends: bool| {
+        if ends {
+            text.trim_end().len()
+        } else {
+            text.len()
+        }
     };
-    let n: usize = items.iter().filter(|it| takes(it)).map(characters).sum();
+    let characters = |(it, ends): (&Item, &bool)| match &it.shaped {
+        Some(run) => {
+            let end = spread(&run.text, *ends) as u32;
+            let clusters = run.glyphs.chunk_by(|a, b| a.cluster == b.cluster);
+            clusters.filter(|glyphs| glyphs[0].cluster < end).count()
+        }
+        None => {
+            let text = it.visible_text();
+            text[..spread(&text, *ends)].chars().count()
+        }
+    };
+    let of_text = items.iter().zip(ending).filter(|(it, _)| takes(it));
+    let n: usize = of_text.map(characters).sum();
     if n < 2 {
         return false;
     }
     let pitch = extra / (n - 1) as f64;
     let mut to_widen = n - 1;
-    for item in items.iter_mut().filter(|it| takes(it)) {
+    for (item, ends) in items.iter_mut().zip(ending).filter(|(it, _)| takes(it)) {
         // The pitch after a trailing space is not the item's content.
         let (mut wide, mut content) = (0.0, 0.0);
         let mut widen = |in_words: bool| {
@@ -1382,7 +1452,9 @@ fn widen_characters(items: &mut [Item], extra: f64) -> bool {
         };
         if let Some(run) = &mut item.shaped {
             let words_end = run.text.trim_end().len() as u32;
-            for cluster in run.glyphs.chunk_by_mut(|a, b| a.cluster == b.cluster) {
+            let end = spread(&run.text, *ends) as u32;
+            let clusters = run.glyphs.chunk_by_mut(|a, b| a.cluster == b.cluster);
+            for cluster in clusters.filter(|glyphs| glyphs[0].cluster < end) {
                 if !widen(cluster[0].cluster < words_end) {
                     break;
                 }
@@ -1395,7 +1467,7 @@ fn widen_characters(items: &mut [Item], extra: f64) -> bool {
         } else {
             let text = item.visible_text();
             let words_end = text.trim_end().len();
-            for (at, _) in text.char_indices() {
+            for (at, _) in text[..spread(&text, *ends)].char_indices() {
                 if !widen(at < words_end) {
                     break;
                 }
@@ -3103,6 +3175,26 @@ impl Item {
     pub(crate) fn drawn_at(&self, x_left: f64, baseline_y: f64) -> Option<(Xywh, Transform)> {
         let ((w, h), room, turn) = self.inline_drawing()?;
         Some(((x_left + room.left, baseline_y - room.bottom - h, w, h), turn))
+    }
+
+    /// Whether it keeps the spaces after its text on its left, its visual end,
+    /// which is where its width counts them: a word stored right to left, and
+    /// a run of neutrals the bidi pass stores that way. A lone glyph has no
+    /// order and keeps its spaces on the right, as the canvas does.
+    pub(crate) fn spaces_on_left(&self) -> bool {
+        self.rtl && self.shaped.as_ref().is_none_or(|run| run.rtl)
+    }
+
+    /// Take the room of the spaces after its text away.
+    fn close_blank(&mut self) {
+        self.width = self.content_width;
+        if let Some(run) = &mut self.shaped {
+            let end = run.text.trim_end().len() as u32;
+            for g in run.glyphs.iter_mut().filter(|g| g.cluster >= end) {
+                g.x_advance = 0.0;
+            }
+            run.total_advance = run.glyphs.iter().map(|g| g.x_advance).sum();
+        }
     }
 
     pub(crate) fn visible_text(&self) -> String {

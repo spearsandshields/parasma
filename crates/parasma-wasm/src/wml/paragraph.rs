@@ -1046,10 +1046,12 @@ impl LineAlign {
     }
 
     /// Set a line's `items` between the text edges `left` and `right`,
-    /// stretched as the alignment says. `last` is the paragraph's last line or
-    /// one a page or column break ends: `both` and the kashida alignments do
-    /// not stretch it, `distribute` does. What sets the line again is kept
-    /// where its page can still change its text ([`Unstretched`]).
+    /// stretched as the alignment says: its text from one edge to the other,
+    /// the blank that ends it past them ([`justify`]). `last` is the
+    /// paragraph's last line or one a page or column break ends: `both` and
+    /// the kashida alignments do not stretch it, `distribute` does. What sets
+    /// the line again is kept where its page can still change its text
+    /// ([`Unstretched`]).
     ///
     /// Declared: the spec does not say whether `distribute` spreads a
     /// paragraph's last line; it is spread here. A line a text-wrapping break
@@ -1069,10 +1071,9 @@ impl LineAlign {
         let measures: Option<Vec<Measure>> = fill
             .filter(|_| items.iter().any(Item::text_depends_on_page))
             .map(|_| items.iter().map(Measure::of).collect());
-        let x_start = if fill.is_some_and(|fill| justify(&mut items, right - left, fill)) {
-            left
-        } else {
-            self.x(left, right, items.iter().map(|it| it.width).sum())
+        let x_start = match fill.and_then(|fill| justify(&mut items, right - left, fill)) {
+            Some(past_left) => left - past_left,
+            None => self.x(left, right, items.iter().map(|it| it.width).sum()),
         };
         let unstretched = measures.map(|measures| {
             Box::new(Unstretched {

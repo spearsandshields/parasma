@@ -1412,6 +1412,9 @@ fn oracle_flow_layout_snapshot() {
     // its half-point border lower than the one above did, so the last that was
     // on page 3 opens page 4. Nothing outside the table moved, and the page count
     // held at 5.
+    // Items re-recorded for the space that ends a justified line, which is no
+    // longer widened and hangs past the edge (§17.18.44): the other gaps of each
+    // such line widen by its share. Only item widths moved.
     assert_oracle("oracle-flow", oracle_flow_docx(), 5, 0x1120228cbdd0c40a);
 }
 
@@ -10498,7 +10501,7 @@ fn a_justified_right_to_left_paragraphs_last_line_sits_at_the_right() {
     let (last, filled) = lines.split_last().expect("lines");
     assert!(!filled.is_empty(), "the paragraph wraps: {} lines", lines.len());
     for l in filled {
-        let (start, end) = line_span(l);
+        let (start, end) = letters_span(&l.segments[0]);
         assert_px(start, 96.0, "a justified line starts at the left margin");
         assert_px(end, 720.0, "and ends at the right one");
     }
@@ -10562,12 +10565,18 @@ fn a_distributed_paragraph_spreads_every_line_between_its_characters() {
             .collect()
     };
     for (i, (s, p)) in spread.iter().zip(&plain).enumerate() {
-        let (start, end) = line_span(s);
+        let (start, end) = letters_span(&s.segments[0]);
         assert_px(start, 96.0, &format!("line {i} starts at the left margin"));
         assert_px(end, 720.0, &format!("line {i} ends at the right margin"));
         let added: Vec<f64> = advances(s).iter().zip(advances(p)).map(|(a, b)| a - b).collect();
-        let (after_last, between) = added.split_last().expect("characters");
-        assert_px(*after_last, 0.0, &format!("line {i}: no pitch after its last character"));
+        let (between, ending) = added.split_at(line_text(p).trim_end().len() - 1);
+        for a in ending {
+            assert_px(
+                *a,
+                0.0,
+                &format!("line {i}: no pitch after its last letter, nor its space"),
+            );
+        }
         let pitch = between[0];
         assert!(pitch > 0.1, "line {i}: a pitch is added, got {pitch}");
         for a in between {
@@ -10588,6 +10597,343 @@ fn kashida_alignments_justify_latin_text_between_words_as_both_does() {
     assert!(both.len() >= 2, "the paragraph wraps: {} lines", both.len());
     for jc in ["lowKashida", "mediumKashida", "highKashida"] {
         assert_eq!(geometry(jc), both, "{jc} lays out as `both`");
+    }
+}
+
+// ── The blank that ends a justified line (§17.3.1.13, §17.18.44) ─────────────
+
+/// Where the letters of `seg` start and end: its items without the spaces
+/// after their words, which a right-to-left word has on its left.
+fn letters_span(seg: &crate::wml::linebreak::LineSegment) -> (f64, f64) {
+    let (mut x, mut start, mut end) = (seg.x_start, f64::INFINITY, f64::NEG_INFINITY);
+    for it in &seg.items {
+        let on_left = it.rtl && it.shaped.as_ref().is_some_and(|run| run.rtl);
+        let blank = it.width - it.content_width;
+        let left = if on_left { x + blank } else { x };
+        if !it.is_only_whitespace() {
+            (start, end) = (start.min(left), end.max(left + it.content_width));
+        }
+        x += it.width;
+    }
+    (start, end)
+}
+
+/// Every line the first page of `v` draws text in, wherever that is.
+fn lines_in_any_host(v: &Viewer) -> Vec<PagedLine> {
+    use crate::wml::render::for_each_story_line;
+    let mut page = v.pages.borrow()[0].clone();
+    let mut lines = Vec::new();
+    let mut take = |l: &mut PagedLine| lines.push(l.clone());
+    for el in &mut page.elements {
+        let (lines, rows) = match el {
+            PageElement::Line(l) => (std::slice::from_mut(l), &mut [][..]),
+            PageElement::TableRow(r) => (&mut [][..], std::slice::from_mut(r)),
+        };
+        for_each_story_line(lines, rows, &mut Default::default(), &mut take);
+    }
+    for tb in &mut page.positioned_text_boxes {
+        for_each_story_line(&mut tb.lines, &mut tb.rows, &mut tb.floats, &mut take);
+    }
+    for band in [&mut page.header_lines, &mut page.footer_lines] {
+        for_each_story_line(band, &mut [], &mut Default::default(), &mut take);
+    }
+    lines.retain(|l| !line_text(l).trim().is_empty());
+    lines
+}
+
+/// The last letter of a justified line ends at the line's edge, not a space
+/// short of it, wherever the line stands: the space the line wraps at hangs
+/// past the edge. In a right-to-left line that is the left edge. Beside a
+/// picture each stretch of the line fills its own room.
+#[test]
+fn a_justified_line_ends_with_its_last_letter_at_the_edge() {
+    let arabic = r#"<w:rFonts w:cs="Noto Sans Arabic"/><w:rtl/>"#;
+    for (dir, runs) in [
+        ("", r("", &filler(0, 3))),
+        ("<w:bidi/>", r(arabic, &ARABIC.repeat(5))),
+    ] {
+        for jc in &ALIGNMENTS[..6] {
+            let para = p(&format!(r#"{dir}<w:jc w:val="{jc}"/>"#), &runs);
+            for (host, v) in in_every_host(&para) {
+                let lines = lines_in_any_host(&v);
+                assert!(lines.len() > 2, "{jc} in {host}: {} lines", lines.len());
+                // `distribute` spreads a paragraph's last line too.
+                let filled = if jc.ends_with("istribute") { 0 } else { 1 };
+                for (i, line) in lines[..lines.len() - filled].iter().enumerate() {
+                    let (left, right) = (line.content_left, line.content_right);
+                    let rooms = match line.segments.len() {
+                        1 => vec![(left, right)],
+                        _ => vec![(left, left + 250.0), (left + 400.0, right)],
+                    };
+                    let mut segments: Vec<_> = line.segments.iter().collect();
+                    segments.sort_by(|a, b| a.x_start.total_cmp(&b.x_start));
+                    for (seg, room) in segments.into_iter().zip(rooms) {
+                        let what = format!("{dir}{jc} in {host}, line {i}");
+                        let (start, end) = letters_span(seg);
+                        assert_px(start, room.0, &format!("{what}: its left"));
+                        assert_px(end, room.1, &format!("{what}: its right"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The blank that ends a justified line takes no part in it: the line draws
+/// every word where it does without that blank, however many spaces and runs
+/// it is and wherever the direction of the last word puts it, which in a line
+/// of two directions can be between two words.
+#[test]
+fn the_blank_that_ends_a_justified_line_moves_no_word() {
+    let he = "<w:rtl/>";
+    let tab = "<w:r><w:tab/></w:r>";
+    let mark = r#"<w:bookmarkStart w:id="7" w:name="m"/><w:bookmarkEnd w:id="7"/>"#;
+    let more = [r(r#"<w:sz w:val="40"/>"#, "  "), r("<w:b/>", " ")].concat();
+    let one_tab = [&r("", "one"), tab].concat();
+    let (latin, hebrew) = (r("", "one two "), r(he, "שלום עולם "));
+    let embedded = [&hebrew, r#"<w:dir w:val="ltr">"#].concat();
+    // The direction, the runs before the last one, its properties and its
+    // words, the blank after them, and what follows.
+    let cases = [
+        ("a space", "", "", "", "one two three", " ", ""),
+        ("three spaces", "", "", "", "one two three", "   ", ""),
+        (
+            "spaces in runs",
+            "",
+            "",
+            "",
+            "one two three",
+            " ",
+            more.as_str(),
+        ),
+        ("a bookmark", "", "", "", "one two three", " ", mark),
+        ("after a tab", "", &one_tab, "", "two three", " ", ""),
+        ("Hebrew in Latin", "", "", "", "one two שלום עולם", " ", ""),
+        (
+            "marked Hebrew in Latin",
+            "",
+            &latin,
+            he,
+            "שלום עולם",
+            " ",
+            "",
+        ),
+        ("marked Hebrew alone", "", "", he, "שלום עולם אבג", "  ", ""),
+        ("Hebrew", "<w:bidi/>", "", he, "שלום עולם אבג", " ", ""),
+        ("a number", "<w:bidi/>", "", he, "שלום עולם 12.", " ", ""),
+        (
+            "Latin in Hebrew",
+            "<w:bidi/>",
+            &hebrew,
+            "",
+            "one two",
+            " ",
+            "",
+        ),
+        ("Latin alone", "<w:bidi/>", "", "", "one two three", " ", ""),
+        (
+            "embedded Latin",
+            "<w:bidi/>",
+            &embedded,
+            "",
+            "one two",
+            " ",
+            "</w:dir>",
+        ),
+    ];
+    let drawn = |dir: &str, jc: &str, runs: &str| -> Vec<(String, f64)> {
+        let runs = format!("{runs}<w:r><w:br/></w:r>{}", r("", "and on"));
+        let v = aligned_layout(&p(&format!(r#"{dir}<w:jc w:val="{jc}"/>"#), &runs));
+        let words = drawn_on_all_pages(&v).into_iter();
+        words
+            .map(|(t, x)| (t.replace(['\u{200c}', '\u{2067}', '\u{2069}'], ""), x))
+            .map(|(t, x)| (t.trim_end().to_owned(), x))
+            .filter(|(t, _)| !t.is_empty())
+            .collect()
+    };
+    for jc in &ALIGNMENTS[..6] {
+        for (what, dir, before, rpr, words, blank, after) in cases {
+            let close = if after == "</w:dir>" { after } else { "" };
+            let want = drawn(dir, jc, &[before, &r(rpr, words), close].concat());
+            let apart = [r(rpr, words), r(rpr, blank)].concat();
+            let one = r(rpr, &[words, blank].concat());
+            for (runs, how) in [(apart, "apart"), (one, "in one run")] {
+                let got = drawn(dir, jc, &[before, &runs, after].concat());
+                assert_drawn_alike(&got, &want, &format!("{what}, {how}, {jc}"));
+            }
+        }
+    }
+}
+
+/// With less room left than its last space is wide a line is still filled, and
+/// with none its words are not squeezed together: its spaces are never
+/// narrower than the font's, and it breaks where it breaks unjustified.
+#[test]
+fn a_justified_line_as_wide_as_its_words_is_not_squeezed() {
+    for (dir, runs) in [("", r("", &filler(0, 3))), ("<w:bidi/>", hebrew_text())] {
+        let (mut brim, mut whole) = (0, 0);
+        for end in 0..60 {
+            let lines = |jc: &str| {
+                let ind = format!(r#"<w:ind w:end="{}"/>"#, end * 15);
+                aligned_lines(&p(&format!(r#"{dir}{ind}<w:jc w:val="{jc}"/>"#), &runs))
+            };
+            let (filled, plain) = (lines("both"), lines("start"));
+            assert_eq!(filled.len(), plain.len());
+            let room = 720.0 - 96.0 - f64::from(end);
+            for (line, plain) in filled.iter().zip(&plain).take(plain.len() - 1) {
+                assert_eq!(line_text(line), line_text(plain), "{dir}{end}: its words");
+                let (seg, plain) = (&line.segments[0], &plain.segments[0]);
+                for (it, plain) in seg.items.iter().zip(&plain.items) {
+                    assert!(it.width > plain.width - 1e-9, "{dir}{end}: {:?}", it.text);
+                }
+                let ((left, right), (a, b)) = (letters_span(seg), letters_span(plain));
+                assert_px(right - left, room.max(b - a), &format!("{dir}{end}"));
+                let width: f64 = plain.items.iter().map(|it| it.width).sum();
+                brim += usize::from(width > room && b - a < room);
+                whole += usize::from(width < room);
+            }
+        }
+        assert!(
+            brim > 0 && whole > 0,
+            "{dir}: {brim} filled by less than a space, {whole} by more"
+        );
+    }
+}
+
+/// What marks the text of a justified line stops with its last letter: its
+/// highlight, its underline and its strike do not cover the space past the
+/// edge. The two rules do where the document has its trailing spaces
+/// underlined (`ulTrailSpace`, §17.15.3.8), as in an unjustified line, and
+/// cover the space alone.
+#[test]
+fn a_justified_line_is_marked_up_to_its_last_letter() {
+    use crate::engine::displaylist::DrawCmd;
+    let rpr = r#"<w:strike/><w:highlight w:val="yellow"/><w:u w:val="single"/>"#;
+    let space = 11.0 * 96.0 / 72.0 * 569.0 / 2048.0;
+    for (dir, runs) in [
+        ("", r(rpr, &filler(0, 3))),
+        (
+            "<w:bidi/>",
+            r(&format!("{rpr}<w:rtl/>"), &"שלום עולם ".repeat(20)),
+        ),
+    ] {
+        for (compat, past) in [("", 0.0), ("<w:compat><w:ulTrailSpace/></w:compat>", space)] {
+            let body = p(&format!(r#"{dir}<w:jc w:val="both"/>"#), &runs);
+            let settings = format!("<w:settings {W_NS}>{compat}</w:settings>");
+            let docx = unzip_add(numbering_docx("", "", &body), "word/settings.xml", settings);
+            let v = layout(docx);
+            let (lines, ops) = (body_lines(&v), page_ops(&v, 0, None));
+            for line in &lines[..lines.len() - 1] {
+                let near = |y: f64| (line.top()..line.top() + line.line_height).contains(&y);
+                let span = |of: &dyn Fn(&DrawCmd) -> Option<(f64, f64, f64)>| {
+                    let ends = ops.iter().filter_map(of).filter(|(y, ..)| near(*y));
+                    ends.fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| {
+                        (a.0.min(b.1), a.1.max(b.2))
+                    })
+                };
+                let rules = span(&|c| match *c {
+                    DrawCmd::MoveTo { x, y } | DrawCmd::LineTo { x, y } => Some((y, x, x)),
+                    _ => None,
+                });
+                let highlight = span(&|c| match *c {
+                    DrawCmd::FillRect { x, y, w, .. } => Some((y, x, x + w)),
+                    _ => None,
+                });
+                let (left, right) = if dir.is_empty() {
+                    (0.0, past)
+                } else {
+                    (past, 0.0)
+                };
+                let what = format!("{dir}{compat}");
+                assert_px(rules.0, 96.0 - left, &format!("{what}: the rules' left"));
+                assert_px(rules.1, 720.0 + right, &format!("{what}: the rules' right"));
+                assert_px(highlight.0, 96.0, &format!("{what}: the highlight's left"));
+                assert_px(
+                    highlight.1,
+                    720.0,
+                    &format!("{what}: the highlight's right"),
+                );
+            }
+        }
+    }
+}
+
+/// The space that ends a justified line is still there to select and to
+/// click, past the line's last letter, as wide as in an unjustified line.
+#[test]
+fn the_space_that_ends_a_justified_line_is_selected_past_its_edge() {
+    use crate::wml::select::{hit_test_impl, selection_rects_impl, TextPos};
+    let space = 11.0 * 96.0 / 72.0 * 569.0 / 2048.0;
+    for (dir, runs) in [("", r("", &filler(0, 3))), ("<w:bidi/>", hebrew_text())] {
+        let v = layout(numbering_docx(
+            "",
+            "",
+            &p(&format!(r#"{dir}<w:jc w:val="both"/>"#), &runs),
+        ));
+        let page = v.pages.borrow()[0].clone();
+        let lines = body_lines(&v);
+        for line in &lines[..lines.len() - 1] {
+            let last = line.segments[0]
+                .items
+                .iter()
+                .max_by_key(|it| it.char_start)
+                .expect("items");
+            let end = last.char_start + last.char_len;
+            let word_end = last.char_start + last.text.trim_end().len() as u32;
+            let at = |byte: u32| TextPos::new(line.para, byte);
+            let rects = |from: u32, to: u32| selection_rects_impl(&page, at(from), at(to));
+            let (word, blank) = (rects(last.char_start, word_end), rects(word_end, end));
+            assert_eq!(
+                (word.len(), blank.len()),
+                (1, 1),
+                "{dir}: {word:?} {blank:?}"
+            );
+            let (edge, past) = if dir.is_empty() {
+                (720.0, 720.0)
+            } else {
+                (96.0, 96.0 - space)
+            };
+            let word_edge = if dir.is_empty() {
+                word[0].x + word[0].w
+            } else {
+                word[0].x
+            };
+            assert_px(
+                word_edge,
+                edge,
+                &format!("{dir}: the last word ends at the edge"),
+            );
+            assert_px(blank[0].x, past, &format!("{dir}: the space is past it"));
+            assert_px(blank[0].w, space, &format!("{dir}: as wide as it is"));
+            let out = if dir.is_empty() {
+                space - 0.5
+            } else {
+                0.5 - space
+            };
+            let hit = |x: f64| hit_test_impl(&page, x, line.baseline_y).map(|pos| pos.byte);
+            assert_eq!(hit(edge + out), Some(end), "{dir}: a click past the space");
+            assert_eq!(hit(edge), Some(word_end), "{dir}: a click at the edge");
+        }
+    }
+}
+
+/// Text in the automatic colour takes it from the cell it stands in, though a
+/// justified right-to-left line has its last space past that cell's edge.
+#[test]
+fn a_justified_right_to_left_line_takes_its_colour_from_its_own_cell() {
+    let w = 5000;
+    let story = p(r#"<w:bidi/><w:jc w:val="both"/>"#, &hebrew_text());
+    let dark = r#"<w:shd w:val="clear" w:color="auto" w:fill="202020"/>"#;
+    let nested = bare_table(w, &[bare_cell(w, dark, &story)]);
+    let body = bare_table(w, &[bare_cell(w, "", &format!("{nested}<w:p/>"))]);
+    let lines = lines_in_any_host(&aligned_layout(&format!("{body}<w:p/>")));
+    assert!(lines.len() > 2, "{} lines", lines.len());
+    for it in lines
+        .iter()
+        .flat_map(|l| &l.segments)
+        .flat_map(|s| &s.items)
+    {
+        assert_eq!(it.style.color, "#FFFFFF", "{:?} on the dark fill", it.text);
     }
 }
 
@@ -10650,7 +10996,7 @@ fn a_justified_arabic_line_lengthens_its_joins() {
     let (last, filled) = lines.split_last().expect("lines");
     assert!(filled.len() >= 3, "the paragraph wraps: {} lines", lines.len());
     for (i, l) in filled.iter().enumerate() {
-        let (start, end) = line_span(l);
+        let (start, end) = letters_span(&l.segments[0]);
         assert_px(start, 96.0, &format!("line {i} starts at the left margin"));
         assert_px(end, 720.0, &format!("line {i} ends at the right margin"));
     }
@@ -10710,8 +11056,13 @@ fn a_latin_line_of_an_arabic_paragraph_is_justified_between_its_words() {
     for (l, plain) in lines.iter().zip(&plain).take(filled).filter(|(l, _)| is_latin(l)) {
         let items = |l: &PagedLine| -> Vec<Item> { l.segments.iter().flat_map(|s| s.items.clone()).collect() };
         let (items, plain) = (items(l), items(plain));
-        let spaced = |it: &Item| it.width > it.content_width;
-        let slack = 720.0 - 96.0 - plain.iter().map(|it| it.width).sum::<f64>();
+        // The space that ends the line, on its own at the left, does not widen.
+        let spaced = |it: &Item| it.width > it.content_width && !it.is_only_whitespace();
+        let (start, end) = letters_span(&l.segments[0]);
+        assert_px(start, 96.0, "the line starts at the left margin");
+        assert_px(end, 720.0, "and ends at the right one");
+        let words = plain.iter().filter(|it| !it.is_only_whitespace());
+        let slack = 720.0 - 96.0 - words.map(|it| it.width).sum::<f64>();
         let gap = slack / plain.iter().filter(|it| spaced(it)).count() as f64;
         for (it, plain) in items.iter().zip(&plain) {
             assert_eq!(it.content_width, plain.content_width, "{:?} is as wide as unjustified", it.text);
@@ -10840,7 +11191,7 @@ fn letters_that_do_not_join_are_never_lengthened() {
     let (_, filled) = lines.split_last().expect("lines");
     assert!(!filled.is_empty(), "the paragraph wraps");
     for l in filled {
-        let (start, end) = line_span(l);
+        let (start, end) = letters_span(&l.segments[0]);
         assert_px(start, 96.0, "a line starts at the left margin");
         assert_px(end, 720.0, "and ends at the right one");
     }
@@ -10859,7 +11210,7 @@ fn arabic_in_a_left_to_right_paragraph_is_lengthened() {
     assert_eq!(drawn.iter().map(|t| t.replace(TATWEEL, "")).collect::<Vec<_>>(), drawn_lines(&plain).concat());
     let once = |t: &String| t.split(TATWEEL).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("ـ");
     let stretched: std::collections::BTreeSet<String> = drawn.iter().filter(|t| t.contains(TATWEEL)).map(once).collect();
-    assert_eq!(stretched, ["المعلـم.", "سلسـلة", "كتـب", ".مفيـدة"].map(str::to_owned).into());
+    assert_eq!(stretched, ["المعلـم", "المعلـم.", "سلسـلة", "كتـب", ".مفيـدة"].map(str::to_owned).into());
 }
 
 /// A lengthened word keeps its marks on their letters and its lam-alef whole:
@@ -10914,7 +11265,7 @@ fn a_face_without_a_tatweel_is_justified_between_its_words() {
     v.run_layout_native().expect("run_layout_native");
     let (lines, drawn) = (body_lines(&v), drawn_lines(&v));
     assert!(lines[0].segments[0].items.iter().all(|it| it.shaped.is_some()), "the face has the letters");
-    let (start, end) = line_span(&lines[0]);
+    let (start, end) = letters_span(&lines[0].segments[0]);
     assert_px(start, 96.0, "the first line starts at the left margin");
     assert_px(end, 720.0, "and ends at the right one");
     assert_eq!(drawn.iter().map(|l| tatweels(l)).sum::<usize>(), 0, "{drawn:?}");
@@ -11382,8 +11733,9 @@ fn a_line_its_page_number_overfills_keeps_its_spaces() {
             let widths = |l: &PagedLine| -> Vec<f64> {
                 l.segments[0].items.iter().map(|it| it.width).collect()
             };
-            let (line, plain) = (first("highKashida"), widths(&first("start")));
-            let (start, finish) = line_span(&line);
+            let (line, plain) = (first("highKashida"), first("start"));
+            let (start, finish) = letters_span(&line.segments[0]);
+            let letters = letters_span(&plain.segments[0]);
             let indent = f64::from(end);
             let (left, right) = if dir.is_empty() {
                 (96.0, 720.0 - indent)
@@ -11391,13 +11743,13 @@ fn a_line_its_page_number_overfills_keeps_its_spaces() {
                 (96.0 + indent, 720.0)
             };
             let what = format!("{dir} {end} px in: {start} to {finish} of {left} to {right}");
-            if plain.iter().sum::<f64>() < right - left {
+            if letters.1 - letters.0 < right - left {
                 filled += 1;
                 assert_px(start, left, &what);
                 assert_px(finish, right, &what);
             } else {
                 overfull += 1;
-                assert_eq!(widths(&line), plain, "{what}");
+                assert_eq!(widths(&line), widths(&plain), "{what}");
                 let off = if dir.is_empty() {
                     start - left
                 } else {
@@ -11675,7 +12027,8 @@ fn a_word_too_wide_for_the_last_gap_beside_a_float_goes_to_the_next_line() {
                 let mut x = seg.x_start;
                 for it in &seg.items {
                     let end = x + it.content_width;
-                    let clear = end <= left + 0.01 || x >= right - 0.01;
+                    // A space that ends the line hangs past the room's edge.
+                    let clear = end <= left + 0.01 || x >= right - 0.01 || it.is_only_whitespace();
                     assert!(
                         clear && x >= 96.0 - 0.01 && end <= 720.01,
                         "{ppr}: {:?} is set from {x:.1} to {end:.1}, the picture from {left} to {right}",
@@ -12113,7 +12466,8 @@ fn a_word_in_parentheses_is_lengthened_as_one_word() {
                 arabic > 0 && arabic < words.len(),
                 "line {i} mixes the two: {words:?}"
             );
-            let slack = 624.0 - sum(plain, |it| it.width);
+            let (start, end) = letters_span(&plain.segments[0]);
+            let slack = 624.0 - (end - start);
             let share = slack * 2.0 / 3.0 * arabic as f64 / words.len() as f64;
             let taken = sum(line, |it| it.content_width) - sum(plain, |it| it.content_width);
             // Whole tatweels, so up to one is left over.
@@ -13486,7 +13840,7 @@ fn a_justified_line_in_a_text_box_fills_its_width() {
     let (last, filled) = tb.lines.split_last().expect("lines");
     assert!(filled.len() >= 2, "the paragraph wraps: {} lines", tb.lines.len());
     for l in filled {
-        let (start, end) = line_span(l);
+        let (start, end) = letters_span(&l.segments[0]);
         assert_px(start, left, "a justified line starts at the left margin");
         assert_px(end, right, "and ends at the right one");
     }
