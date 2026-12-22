@@ -963,18 +963,25 @@ fn washout_alpha(imagedata: &RawXmlElement) -> f64 {
         .map_or(1.0, |gain| gain.clamp(0.0, 1.0))
 }
 
-/// The relationship id of the picture a `v:imagedata` shows (Part 4
-/// §19.1.2.11): its `r:id`, else its `o:relid`. Its `id` with no prefix
-/// names the element, not a relationship.
+/// Whether the attribute `name` of a `v:imagedata` names the relationship
+/// of the picture it shows (Part 4 §19.1.2.11): its `r:id` or its
+/// `o:relid`. Its `id` with no prefix names the element, not a
+/// relationship.
+pub(crate) fn names_imagedata_rel(name: &str) -> bool {
+    name.contains(':') && matches!(xml_local_name(name), "id" | "relid")
+}
+
+/// The relationship id of the picture a `v:imagedata` shows: its `r:id`,
+/// else its `o:relid` ([`names_imagedata_rel`]).
 pub(crate) fn imagedata_rel_id(imagedata: &RawXmlElement) -> Option<&str> {
-    let prefixed = |local: &str| {
+    let named = |local: &str| {
         imagedata
             .attributes
             .iter()
-            .find(|(name, _)| name.contains(':') && xml_local_name(name) == local)
+            .find(|(name, _)| names_imagedata_rel(name) && xml_local_name(name) == local)
             .map(|(_, v)| v.as_str())
     };
-    prefixed("id").or_else(|| prefixed("relid"))
+    named("id").or_else(|| named("relid"))
 }
 
 /// The frame of the line `elem` (Part 4 §19.1.2.12), whose `from` and `to`

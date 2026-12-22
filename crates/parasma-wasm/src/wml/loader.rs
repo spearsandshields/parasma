@@ -15,6 +15,8 @@ use ooxml_wml::types::{BlockContent, HeaderFooterRef, RunContent, STHdrFtr, STNu
 
 use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::ImageBytes;
+use crate::engine::raw_xml::xml_local_name;
+use crate::engine::vml::names_imagedata_rel;
 use crate::field;
 use crate::wml::content_walk::ContentMut;
 use crate::wml::hdr_ftr::HdrFtrSlot;
@@ -762,23 +764,22 @@ pub(crate) fn extract_hdr_ftr_rels<R: std::io::Read + std::io::Seek>(
 
 /// Rewrite the relationship references in a drawing's or a legacy
 /// drawing's markup to their part-unique ids: a picture's `a:blip@r:embed`,
-/// a VML picture's `v:imagedata@r:id` or `@o:relid` (Part 4 §19.1.2.11) and
-/// a chart's `c:chart@r:id` (§21.2.2.27) through `remap`, which holds the
-/// part's image and chart relationships, and a hyperlink's
-/// `w:hyperlink@r:id` (§17.16.22) in a text box's content always, so that a
-/// link the part does not define resolves to nothing rather than to the main
-/// document's relationship of the same id.
+/// a VML picture's `v:imagedata@r:id` or `@o:relid` (Part 4 §19.1.2.11,
+/// [`names_imagedata_rel`]) and a chart's `c:chart@r:id` (§21.2.2.27)
+/// through `remap`, which holds the part's image and chart relationships,
+/// and a hyperlink's `w:hyperlink@r:id` (§17.16.22) in a text box's content
+/// always, so that a link the part does not define resolves to nothing
+/// rather than to the main document's relationship of the same id.
 pub(crate) fn rewrite_rel_ids(elem: &mut ooxml_xml::RawXmlElement, part: &str, remap: &HashMap<String, String>) {
-    let local = elem.name.rsplit_once(':').map(|(_, l)| l).unwrap_or(&elem.name);
-    let references: &[&str] = match local {
-        "blip" => &["embed"],
-        "chart" | "hyperlink" => &["id"],
-        "imagedata" => &["id", "relid"],
-        _ => &[],
+    let local = xml_local_name(&elem.name);
+    let references = |attr: &str| match local {
+        "blip" => xml_local_name(attr) == "embed",
+        "chart" | "hyperlink" => xml_local_name(attr) == "id",
+        "imagedata" => names_imagedata_rel(attr),
+        _ => false,
     };
     for (attr_name, attr_val) in &mut elem.attributes {
-        let attr_local = attr_name.rsplit_once(':').map(|(_, l)| l).unwrap_or(attr_name);
-        if !references.contains(&attr_local) {
+        if !references(attr_name) {
             continue;
         }
         if local == "hyperlink" {
@@ -791,6 +792,30 @@ pub(crate) fn rewrite_rel_ids(elem: &mut ooxml_xml::RawXmlElement, part: &str, r
         if let ooxml_xml::RawXmlNode::Element(ref mut child_elem) = child {
             rewrite_rel_ids(child_elem, part, remap);
         }
+    }
+}
+
+#[cfg(test)]
+mod rewrite_tests {
+    use super::*;
+
+    /// A `v:imagedata`'s relationship, its `r:id` or `o:relid`, takes its
+    /// part's id; its `id` with no prefix names the element, and is left as
+    /// written even where it reads as a relationship id of the part.
+    #[test]
+    fn a_vml_pictures_relationship_takes_its_parts_id_and_its_own_id_stays() {
+        let mut imagedata = ooxml_xml::RawXmlElement {
+            name: "v:imagedata".to_owned(),
+            attributes: [("id", "rId1"), ("r:id", "rId1"), ("o:relid", "rId2")]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .to_vec(),
+            children: Vec::new(),
+            self_closing: true,
+        };
+        let remap = HashMap::from([("rId1", "hdr::rId1"), ("rId2", "hdr::rId2")].map(|(k, v)| (k.to_owned(), v.to_owned())));
+        rewrite_rel_ids(&mut imagedata, "hdr", &remap);
+        let got: Vec<(&str, &str)> = imagedata.attributes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(got, [("id", "rId1"), ("r:id", "hdr::rId1"), ("o:relid", "hdr::rId2")]);
     }
 }
 
