@@ -255,7 +255,7 @@ fn box_stories(run: &Run, theme: &ThemeFonts) -> Vec<CTTxbxContent> {
             BoxContent::TextPath { .. } => {}
         }
     }
-    let drawn = run.drawings().into_iter().filter(|d| !drawing_is_hidden(d)).filter_map(|d| extract_drawing_shape(d, theme));
+    let drawn = run.drawings().into_iter().filter(|d| !drawing_is_hidden(d)).filter_map(|d| extract_drawing_shape(d, theme, None));
     let legacy = run.run_content.iter().filter_map(|rc| crate::wml::vml::legacy_drawing(rc, None)).filter_map(|(drawn, _)| match drawn {
         crate::wml::vml::Legacy::Shape(text_box) => Some(*text_box),
         crate::wml::vml::Legacy::Picture { .. } | crate::wml::vml::Legacy::Rule { .. } => None,

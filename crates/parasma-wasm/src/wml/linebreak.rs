@@ -169,8 +169,8 @@ type CollectedItems = (
 /// Walk a paragraph's runs, find UAX #14 break opportunities, emit
 /// break-bounded items with measured widths. Known limits: a token with no
 /// break opportunity overflows the line; see also the ⚠️ gotcha about terminal
-/// Mandatory markers. A legacy text box that fits its text is sized by
-/// `fit` as its run is read.
+/// Mandatory markers. A text box that fits its text is sized by `fit` as its
+/// run is read.
 pub(crate) fn collect_items(
     font_cache: &FontCache,
     paragraph: &ooxml_wml::types::Paragraph,
@@ -787,7 +787,7 @@ pub(crate) fn collect_items(
             // Word shapes, a text box or not, groups and canvases: placed,
             // wrapped and set in the line as a text box whose content may be
             // absent.
-            if let Some(etb) = extract_drawing_shape(drawing, theme_fonts) {
+            if let Some(etb) = extract_drawing_shape(drawing, theme_fonts, fit) {
                 if anchored {
                     let anchor = Anchor { text_after: text_before, ..parse_anchor(drawing, etb.size, etb.frame.transform) };
                     anchored_text_boxes.push(AnchoredTextBoxInfo { raw: etb.content, anchor, frame: etb.frame });

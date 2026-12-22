@@ -24,6 +24,7 @@ use crate::engine::raw_xml::{raw_attr, xml_local_name};
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::page::AnchoredImageLayout;
+use crate::wml::render::FitToText;
 use ooxml_dml::types::{CTShapeProperties, STSchemeColorVal, ShapeStyle};
 use ooxml_wml::ext::DrawingExt;
 use ooxml_wml::types::CTTxbxContent;
@@ -499,8 +500,9 @@ pub(crate) struct ExtractedTextBox {
     pub(crate) content: Option<BoxContent>,
     /// The box's width and height, px: its drawing's `wp:extent`
     /// (§20.4.2.7) or its VML shape's `width` and `height` (Part 4
-    /// §19.1.2.19), or 200 by 100 px when it has none; a VML text box that
-    /// fits its text is as tall as its text (§19.1.2.22).
+    /// §19.1.2.19), or the shares of the page that shape's style gives, or
+    /// 200 by 100 px when it has none; a text box that fits its text is as
+    /// tall as its text (§21.1.2.1.4, Part 4 §19.1.2.22).
     pub(crate) size: (f64, f64),
     pub(crate) frame: TextBoxFrame,
 }
@@ -641,15 +643,33 @@ impl TextBoxFrame {
 /// `wpg:wgp`, §20.4.2.39, or `wpc:wpc`, §20.4.2.41), a shape with or without a
 /// text box: drawn as a text box whose content may be absent, so it is placed,
 /// wraps text, takes its space in a line and paints as one.
+///
+/// A shape whose `bodyPr` says `a:spAutoFit` (§21.1.2.1.4), that it "should
+/// be auto-fit to fully contain the text", is as tall as `fit` makes its
+/// text box, and keeps its extent where there is no `fit`: the rule a legacy
+/// text box fits its text by ([`fitted_height`](crate::wml::render::fitted_height)),
+/// which is measured in Word on that form. Declared, not measured on this
+/// one: Word writes both forms of one text box, and the rule is taken to be
+/// the same box's.
+///
+/// Declared: a shape's relative size (`wp14:sizeRelH`, `wp14:sizeRelV`) is
+/// not read; it is as big as its extent.
 pub(crate) fn extract_drawing_shape(
     drawing: &ooxml_wml::types::CTDrawing,
     theme: &ThemeFonts,
+    fit: Option<FitToText>,
 ) -> Option<ExtractedTextBox> {
     let (cx, cy) = drawing.extent_emu().unwrap_or((200 * 9525, 100 * 9525));
-    let size = (emu_to_px(cx), emu_to_px(cy));
+    let mut size = (emu_to_px(cx), emu_to_px(cy));
     let data = ["graphic", "graphicData"].iter().try_fold(holder(drawing)?, |e, name| child(e, name))?;
     let (content, frame) = if let Some(wsp) = child(data, "wsp") {
-        (find_txbx_content_in(wsp).map(BoxContent::Story), wsp_frame(wsp, theme, None, None, size))
+        let story = find_txbx_content_in(wsp);
+        let body = child(wsp, "bodyPr");
+        let fits = body.is_some_and(|b| child(b, "spAutoFit").is_some());
+        if let (Some(fit), Some(story)) = (fit.filter(|_| fits), &story) {
+            size.1 = fit(story, size, body.map_or_else(Insets::default_px, body_insets));
+        }
+        (story.map(BoxContent::Story), wsp_frame(wsp, theme, None, None, size))
     } else {
         let root = child(data, "wgp").or_else(|| child(data, "wpc"))?;
         let (members, transform) = group_members(root, theme, (cx, cy));
@@ -859,10 +879,10 @@ fn fill_of(props: &ooxml_xml::RawXmlElement) -> Option<&ooxml_xml::RawXmlElement
 ///   shadows the text of a shape that is only text.
 /// - Text in a shape that is not a rectangle is laid out in the frame inside
 ///   its margins, not in the preset's text rectangle (§20.1.9.22).
-/// - `bodyPr` autofit is not applied: Word stores the grown size in the
-///   extent when it saves. A shape that fits its text (`a:spAutoFit`,
-///   §21.1.2.1.4) would fit by the rule a legacy text box fits by,
-///   [`fitted_height`](crate::wml::render::fitted_height).
+/// - `bodyPr` text autofit (`a:normAutofit`, §21.1.2.1.3), which shrinks the
+///   text, is not applied. A shape that fits its text (`a:spAutoFit`) is
+///   given its fitted `size` where its drawing is read
+///   ([`extract_drawing_shape`]); one in a group keeps its own.
 fn wsp_frame(
     wsp: &ooxml_xml::RawXmlElement,
     theme: &ThemeFonts,
@@ -888,16 +908,7 @@ fn wsp_frame(
     frame.text_color = style.as_ref().and_then(|st| color_css(st.font_ref.color_choice.as_deref(), &scheme));
 
     if let Some(body) = body {
-        let emu = |name: &str, default: f64| {
-            raw_attr(body, name).and_then(|v| v.parse::<i64>().ok()).map_or(default, emu_to_px)
-        };
-        let d = Insets::default_px();
-        frame.insets = Insets {
-            left: emu("lIns", d.left),
-            top: emu("tIns", d.top),
-            right: emu("rIns", d.right),
-            bottom: emu("bIns", d.bottom),
-        };
+        frame.insets = body_insets(body);
         // `just` and `dist` spread lines vertically; they are drawn centred.
         frame.anchor = match raw_attr(body, "anchor") {
             Some("ctr" | "just" | "dist") => TextBoxAnchor::Center,
@@ -906,6 +917,21 @@ fn wsp_frame(
         };
     }
     frame
+}
+
+/// The inner margins a shape's `bodyPr` gives its text (`lIns`, `tIns`,
+/// `rIns`, `bIns`, §21.1.2.1.1), px; one absent or unread is its default.
+fn body_insets(body: &ooxml_xml::RawXmlElement) -> Insets {
+    let emu = |name: &str, default: f64| {
+        raw_attr(body, name).and_then(|v| v.parse::<i64>().ok()).map_or(default, emu_to_px)
+    };
+    let d = Insets::default_px();
+    Insets {
+        left: emu("lIns", d.left),
+        top: emu("tIns", d.top),
+        right: emu("rIns", d.right),
+        bottom: emu("bIns", d.bottom),
+    }
 }
 
 /// A Word shape's or picture's shape properties (`wps:spPr`, `pic:spPr`:

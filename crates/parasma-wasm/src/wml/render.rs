@@ -298,7 +298,8 @@ pub(crate) type FitToText<'a> = &'a dyn Fn(&CTTxbxContent, (f64, f64), Insets) -
 
 /// How tall a text box written `size` px, its story `raw` inside its
 /// `insets`, is once it fits its text (Part 4 §19.1.2.22
-/// `mso-fit-shape-to-text`, "the shape stretches to fit the text"): as tall
+/// `mso-fit-shape-to-text`, "the shape stretches to fit the text"; the same
+/// box's DrawingML form says `a:spAutoFit`, §21.1.2.1.4): as tall
 /// as its story and its top and bottom insets, taller or shorter than
 /// written, so none of its text is cut and no room is left below it; its
 /// width as written. Its host measures it where it reads the box, before the

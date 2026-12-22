@@ -27,6 +27,10 @@ are held stable regardless.
   wraps around the box at that height. Its text was cut at the height the
   box was saved at. A box whose text is shorter than its saved height
   shrinks to it, as in Word.
+- Documents: a Word text box set to resize to fit its text takes its
+  text's height, as its legacy (VML) form does. It kept the size it was
+  saved at, which cut its text where the engine lays the text out taller
+  than Word did, and left room below it where shorter.
 - Documents: a floating legacy (VML) shape sized as a share of its page or
   of the page's margins takes that share of the page it is laid out on, as
   Word sizes it, not the size it was saved at. A text box set to resize to

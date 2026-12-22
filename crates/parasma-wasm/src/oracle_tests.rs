@@ -20170,6 +20170,34 @@ fn a_legacy_text_box_in_the_line_grows_its_line_to_its_text() {
     assert!(line_height("") < 40.0, "as written: {:.2}", line_height(""));
 }
 
+// ─── A Word text box fits its text (§21.1.2.1.4) ─────────────────────────────
+
+/// A run holding a Word 2010 text box (`wps:wsp`) floating at the margin's
+/// top left corner, 300 pt wide and `cy` EMU tall as its extent says, `n`
+/// exact 16 px lines `T0`.. in its story and `body` in its `wps:bodyPr`.
+fn wps_box_of_lines(cy: i64, n: usize, body: &str) -> String {
+    let story: String = (0..n).map(|i| exact_p(&r("", &format!("T{i}")))).collect();
+    let cx = 3_810_000;
+    format!(
+        r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="1" name="TB"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>{story}</w:txbxContent></wps:txbx><wps:bodyPr>{body}</wps:bodyPr></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
+    )
+}
+
+/// A Word 2010 text box whose `bodyPr` says `a:spAutoFit` (§21.1.2.1.4)
+/// fits its text by the rule a legacy text box fits by, MEASURED IN WORD on
+/// the legacy form, which Word writes beside this one for the same box;
+/// declared, not measured, for this form. Five lines grow a box written
+/// 12 pt tall to them, one line shrinks a box written 600 pt tall to it,
+/// and a box that does not say it keeps its extent.
+#[test]
+fn a_word_text_box_that_fits_its_text_takes_its_height() {
+    let height = |cy, n, body| the_floating_box(&wps_box_of_lines(cy, n, body)).height_px;
+    near(height(152_400, 5, "<a:spAutoFit/>"), 5.0 * 16.0 + 2.0 * 4.8, "grown to its five lines");
+    near(height(7_620_000, 1, "<a:spAutoFit/>"), 16.0 + 2.0 * 4.8, "shrunk to its one line");
+    near(height(152_400, 5, ""), 16.0, "without it, its extent");
+    near(height(7_620_000, 1, "<a:noAutofit/>"), 800.0, "no autofit, its extent");
+}
+
 // ─── A legacy shape takes its relative size ─────────────────────────────────
 //
 // `mso-width-percent` and `mso-height-percent`, in tenths of a percent, of
