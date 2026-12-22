@@ -54,6 +54,8 @@ are held stable regardless.
   picture turns as its document turns it, and one washed out by its
   document, as Word's picture watermarks are, draws as light as the washout
   asks; a picture watermark drew darker.
+- Documents: a chart in a legacy (VML) text box is drawn, as one in a Word
+  text box is. It drew nothing.
 - Documents: picture bullets draw their picture, as tall as the bullet's
   text, in place of the bullet character they drew, in the body and in
   headers and footers. A bullet whose picture cannot be drawn, such as a

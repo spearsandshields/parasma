@@ -172,9 +172,8 @@ fn flatten_block_choices<'a>(
 }
 
 /// Every paragraph in `blocks`, in document order: through block wrappers and
-/// into every table cell, nested tables included. The load-time collector of
-/// charts reads the document through it, so content inside a cover page's
-/// content control is not missed; what a text box holds is not in it
+/// into every table cell, nested tables included, so content inside a cover
+/// page's content control is not missed. What a text box holds is not in it
 /// ([`walk_drawn`]).
 pub(crate) fn all_paragraphs(blocks: &[ooxml_wml::types::BlockContent]) -> Vec<&Paragraph> {
     fn walk_blocks<'a>(blocks: &'a [ooxml_wml::types::BlockContent], out: &mut Vec<&'a Paragraph>) {

@@ -122,7 +122,7 @@ use wml::border::BorderEdge;
 use wml::float::{clear_below_floats, first_word_room, min_float_top, pack_lines_around_floats, ActiveFloat, WRAP_EPS};
 use wml::float_break::{Arrival, Part, Rest, Standing};
 use wml::float_resolve::{Anchor, FrameCtx, PageFrame};
-use wml::content_walk::{all_paragraphs, flatten_blocks, FlatBlock};
+use wml::content_walk::{flatten_blocks, FlatBlock};
 use wml::hdr_ftr::{layout_section_hdr_ftr, HdrFtrSlot, LaidOutHdrFtr};
 use wml::story::position_story;
 use wml::linebreak::{
@@ -2320,22 +2320,24 @@ impl Viewer {
             theme_fonts.read_color_mapping(&settings);
         }
 
-        // The pictures of the body at any depth, those in the story of a
-        // text box, a legacy one too, with them: every paragraph drawn.
-        let rel_ids: Vec<String> = {
-            let mut ids: Vec<String> = Vec::new();
+        // The pictures and charts of the body at any depth, those in the
+        // story of a text box, a legacy one too, with them: every paragraph
+        // drawn.
+        let (rel_ids, chart_rel_ids) = {
+            let (mut ids, mut charts) = (Vec::<String>::new(), Vec::<String>::new());
             wml::content_walk::walk_drawn(&doc.body().block_content, &theme_fonts, &mut |block| {
                 let FlatBlock::Para(p) = block else { return };
                 for run in crate::wml::content_walk::paragraph_runs(p) {
                     for drawing in run.drawings() {
                         ids.extend(drawing.all_image_rel_ids().into_iter().map(str::to_string));
+                        charts.extend(drawing.all_chart_rel_ids().into_iter().map(str::to_string));
                     }
                     for rc in &run.run_content {
                         ids.extend(crate::wml::vml::legacy_picture_rel_ids(rc).into_iter().map(str::to_string));
                     }
                 }
             });
-            ids
+            (ids, charts)
         };
 
         for rel_id in rel_ids {
@@ -2363,17 +2365,6 @@ impl Viewer {
         // that may reference a fallback PNG. We store these with a namespaced
         // key and record the mapping so collect_items can resolve chart drawings.
         {
-            // Charts in the body at any depth, those in a text box's story with
-            // them: the walk of a drawing's markup reaches into its story.
-            let mut chart_rel_ids: Vec<String> = Vec::new();
-            for p in all_paragraphs(&doc.body().block_content) {
-                for run in crate::wml::content_walk::paragraph_runs(p) {
-                    for drawing in run.drawings() {
-                        chart_rel_ids.extend(drawing.all_chart_rel_ids().into_iter().map(str::to_string));
-                    }
-                }
-            }
-
             for chart_rel_id in chart_rel_ids {
                 let chart_path = match doc.doc_relationships().get(&chart_rel_id) {
                     Some(rel) => {

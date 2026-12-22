@@ -12048,7 +12048,8 @@ fn chart_docx(body: &str) -> Vec<u8> {
 
 /// A chart in a text box's story is its paragraph's, as a picture there is
 /// (§20.4.2.38): it draws once, at its own size in the box, and is not drawn
-/// a second time over the box or set beside it in the line.
+/// a second time over the box or set beside it in the line. So it is in a
+/// legacy text box's story.
 #[test]
 fn a_chart_in_a_text_box_draws_once() {
     use crate::engine::displaylist::DrawCmd;
@@ -12058,11 +12059,15 @@ fn a_chart_in_a_text_box_draws_once() {
         cmds.iter().filter(|c| matches!(c, DrawCmd::FillText { text, .. } if text == "1")).count()
     };
     // Both axes of the minimal chart have a label reading 1.
-    let alone = labels(p("", &chart_drawing(false, "rId30")));
+    let chart = p("", &chart_drawing(false, "rId30"));
+    let alone = labels(chart.clone());
     assert!(alone > 0, "control: the chart draws its labels");
-    for anchored in [false, true] {
-        let boxed = story_box_drawing(anchored, NO_INSETS, &p("", &chart_drawing(false, "rId30")));
-        assert_eq!(labels(p("", &boxed)), alone, "anchored {anchored}");
+    for (what, boxed) in [
+        ("inline", story_box_drawing(false, NO_INSETS, &chart)),
+        ("anchored", story_box_drawing(true, NO_INSETS, &chart)),
+        ("legacy", vml_box("", "200pt", "", &chart, "")),
+    ] {
+        assert_eq!(labels(p("", &boxed)), alone, "{what}");
     }
 }
 
