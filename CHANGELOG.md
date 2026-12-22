@@ -47,6 +47,10 @@ are held stable regardless.
   Everything a header or footer holds, its pictures and shapes in front of
   its own text included, is drawn under the page's text and the body's own
   pictures, so a background picture in a header no longer hides the text.
+- Documents and presentations: arrowheads are the size Word draws them: 2,
+  3 or 5 times as long and as wide as their line is thick, small, medium or
+  large, a line under 2 pt drawing the heads of a 2 pt line. Heads on thick
+  lines were half as large again, and those on thin lines too small.
 - Documents: legacy form fields show. A check box draws as a box, crossed
   when it is checked, at the size it names or the size of its text; a
   drop-down shows its chosen entry, else its default, else its first, as

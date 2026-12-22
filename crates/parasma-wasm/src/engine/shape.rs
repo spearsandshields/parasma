@@ -25,7 +25,7 @@ use crate::engine::geom::{
 use crate::engine::images::{blip_alpha, draw_cropped, ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Transform, Xywh};
-use crate::engine::units::emu_to_px;
+use crate::engine::units::{emu_to_px, pt_to_px};
 
 /// Resolves a `schemeClr` value (§20.1.2.3.29) to its base `#rrggbb` through
 /// the host's theme and colour mapping; `None` for a slot the theme lacks.
@@ -93,8 +93,9 @@ pub(crate) struct PictureFill {
 }
 
 /// The decorations at a line's two ends, each a filled path in SHAPE-LOCAL
-/// px drawn in the line's colour ([`arrowhead_for`]): at its start
-/// (`a:headEnd`, §20.1.8.38) and at its end (`a:tailEnd`, §20.1.8.57).
+/// px drawn in the line's colour ([`LineEnd::path`]): at its start
+/// (DrawingML's `a:headEnd`, §20.1.8.38, VML's `startarrow`) and at its end
+/// (`a:tailEnd`, §20.1.8.57, `endarrow`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct LineEnds {
     pub head: Option<Vec<PathCmd>>,
@@ -686,9 +687,9 @@ pub(crate) struct ShapeLine<'a> {
 
 impl ShapeLine<'_> {
     /// Its decorations on a path that starts at `head` and ends at `tail`,
-    /// sized by its width ([`arrowhead_for`]).
+    /// sized by its width ([`LineEnd::path`]).
     pub(crate) fn ends(&self, (head, tail): (PathEnd, PathEnd)) -> LineEnds {
-        let end = |e: Option<&CTLineEndProperties>, at| arrowhead_for(e?, at, self.outline.width_px);
+        let end = |e: Option<&CTLineEndProperties>, at| Some(line_end(e?)?.path(at, self.outline.width_px));
         LineEnds { head: end(self.head, head), tail: end(self.tail, tail) }
     }
 }
@@ -902,44 +903,75 @@ pub(crate) fn outer_shadow(
     )
 }
 
-/// Build the filled arrowhead triangle for one line end (`a:headEnd`/`a:tailEnd`)
-/// at `(tip, dir)` (the line's end + its outward unit direction, a
-/// [`PathEnd`](crate::engine::geom::PathEnd)).
-/// `type="none"` (or absent type) → `None`. All other types
-/// (triangle/arrow/stealth/diamond/oval) render as a filled triangle (v1, see
-/// [`crate::engine::geom::arrowhead_path`]). The triangle is sized from the pen
-/// width × the sm/med/lg `@w`/`@len` multipliers (PowerPoint's defaults are ~3–5
-/// pen widths for a med head).
-fn arrowhead_for(
-    e: &CTLineEndProperties,
-    endpoint: PathEnd,
-    width_px: f64,
-) -> Option<Vec<PathCmd>> {
-    use ooxml_dml::types::{STLineEndLength as L, STLineEndType as T, STLineEndWidth as W};
-    match e.r#type {
-        None | Some(T::None) => return None,
-        _ => {}
+/// How wide or how long a line's end decoration is: DrawingML's `sm`, `med`
+/// and `lg` (§20.1.10.37 `ST_LineEndLength`, §20.1.10.38 `ST_LineEndWidth`),
+/// VML's `narrow` to `wide` and `short` to `long` (Part 4 §19.1.2.21). Both
+/// default to medium.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EndSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl EndSize {
+    /// The size in widths of the line.
+    fn pens(self) -> f64 {
+        match self {
+            EndSize::Small => 2.0,
+            EndSize::Medium => 3.0,
+            EndSize::Large => 5.0,
+        }
     }
-    // sm/med/lg → small multipliers on the pen width (med is the spec default).
-    let wmul = match e.width {
-        Some(W::Sm) => 3.0,
-        Some(W::Lg) => 6.0,
-        _ => 4.5,
-    };
-    let lmul = match e.len {
-        Some(L::Sm) => 3.0,
-        Some(L::Lg) => 6.0,
-        _ => 4.5,
-    };
-    // Floor the pen width so a hairline still yields a visible head.
-    let pen = width_px.max(1.0);
-    let (tip, dir) = endpoint;
-    Some(crate::engine::geom::arrowhead_path(
-        tip,
-        dir,
-        pen * lmul,
-        pen * wmul,
-    ))
+}
+
+/// The decoration at one end of a line, of either format: its size across
+/// the line and along it.
+///
+/// Deviation, declared: every kind (a triangle, a stealth or open arrow, a
+/// diamond, an oval) is drawn as a filled triangle
+/// ([`arrowhead_path`](crate::engine::geom::arrowhead_path)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LineEnd {
+    pub(crate) width: EndSize,
+    pub(crate) length: EndSize,
+}
+
+impl LineEnd {
+    /// The decoration at the line end `(tip, dir)`, on a line `pen_px` wide,
+    /// as a filled path in the line's own px.
+    ///
+    /// MEASURED IN WORD, on lines of 0.5, 1 and 3 pt with heads as wide as
+    /// they are long: small is 2 widths of the line, medium 3 and large 5,
+    /// and a line under 2 pt sizes its heads as a 2 pt line does. Declared,
+    /// not measured: a head whose width and length differ takes each
+    /// multiple alone, and PowerPoint's and Excel's heads are Word's.
+    pub(crate) fn path(self, (tip, dir): PathEnd, pen_px: f64) -> Vec<PathCmd> {
+        let pen = pen_px.max(pt_to_px(2.0));
+        crate::engine::geom::arrowhead_path(tip, dir, pen * self.length.pens(), pen * self.width.pens())
+    }
+}
+
+/// The decoration a DrawingML line end draws (`a:headEnd`, §20.1.8.38;
+/// `a:tailEnd`, §20.1.8.57), `None` for `type="none"` or no type.
+fn line_end(e: &CTLineEndProperties) -> Option<LineEnd> {
+    use ooxml_dml::types::{STLineEndLength as L, STLineEndType as T, STLineEndWidth as W};
+    if matches!(e.r#type, None | Some(T::None)) {
+        return None;
+    }
+    Some(LineEnd {
+        width: match e.width {
+            Some(W::Sm) => EndSize::Small,
+            Some(W::Lg) => EndSize::Large,
+            _ => EndSize::Medium,
+        },
+        length: match e.len {
+            Some(L::Sm) => EndSize::Small,
+            Some(L::Lg) => EndSize::Large,
+            _ => EndSize::Medium,
+        },
+    })
 }
 
 /// Set the `fillStyle` for a shape fill: a solid sets the colour string; a
@@ -1146,14 +1178,44 @@ mod line_tests {
 
     /// A shape's ink reaches past its frame by half its pen, or by as far as
     /// its line ends stand out of the frame: a level 3 px line's large head
-    /// is 6 pens wide, so 9 px above and below it.
+    /// is 5 pens wide, so 7.5 px above and below it.
     #[test]
     fn the_ink_reaches_past_the_frame_by_the_pen_or_the_line_ends() {
         let ln = |end: &str| format!(r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="28575"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>{end}</a:ln>"#);
         let level = |end: &str| ShapePaint::of(&sp_pr(&ln(end)), None, None, (200.0, 0.0), None, Transform::default(), &|_| None).ink_margin((200.0, 0.0));
         assert!((level("") - 1.5).abs() < 1e-9, "half the pen: {}", level(""));
         let wide = level(r#"<a:tailEnd type="triangle" w="lg" len="lg"/>"#);
-        assert!((wide - 9.0).abs() < 1e-9, "half the head's width: {wide}");
+        assert!((wide - 7.5).abs() < 1e-9, "half the head's width: {wide}");
+    }
+
+    /// MEASURED IN WORD: an arrowhead is 2, 3 or 5 line widths long and
+    /// wide, small, medium (the default) or large, and a line under 2 pt
+    /// sizes it as a 2 pt line does. Its tip is the line's end.
+    #[test]
+    fn an_arrowhead_is_two_three_or_five_line_widths() {
+        let head = |w_emu: u32, size: &str| {
+            let ln = format!(r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="{w_emu}"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:tailEnd type="triangle"{size}/></a:ln>"#);
+            let p = ShapePaint::of(&sp_pr(&ln), None, None, (200.0, 0.0), None, Transform::default(), &|_| None);
+            match p.ends.tail.as_deref() {
+                Some([PathCmd::MoveTo { x: tip, y: 0.0 }, PathCmd::LineTo { x: base, y: y1 }, PathCmd::LineTo { y: y2, .. }, PathCmd::Close]) => {
+                    assert_eq!(*tip, 200.0, "the tip is the line's end");
+                    (tip - base, (y1 - y2).abs())
+                }
+                other => panic!("a triangle: {other:?}"),
+            }
+        };
+        let pt = |pt: f64| pt * 4.0 / 3.0;
+        for (w_emu, size, long, wide) in [
+            (38_100, r#" w="sm" len="sm""#, pt(6.0), pt(6.0)),
+            (38_100, "", pt(9.0), pt(9.0)),
+            (38_100, r#" w="lg" len="lg""#, pt(15.0), pt(15.0)),
+            (38_100, r#" w="sm" len="lg""#, pt(15.0), pt(6.0)),
+            (12_700, "", pt(6.0), pt(6.0)),
+            (6_350, r#" w="lg" len="lg""#, pt(10.0), pt(10.0)),
+        ] {
+            let (got_long, got_wide) = head(w_emu, size);
+            assert!((got_long - long).abs() < 1e-9 && (got_wide - wide).abs() < 1e-9, "{w_emu} EMU{size}: {got_long} by {got_wide}, not {long} by {wide}");
+        }
     }
 
     /// End decorations sit on an open silhouette only, and only when it has

@@ -10687,7 +10687,7 @@ fn a_shapes_own_line_replaces_only_what_it_says_of_its_themes() {
     let dashed = OFFICE_2007.replace(r#"<a:prstDash val="solid"/>"#, r#"<a:prstDash val="dash"/><a:tailEnd type="triangle"/>"#);
     assert_eq!(seen(&dashed, "").2, [4.0, 3.0], "the theme's dash");
     assert_eq!(seen(&dashed, r#"<a:ln><a:prstDash val="solid"/></a:ln>"#).2, [], "its own solid line");
-    // The theme's arrowhead, on a connector, 4.5 pens long; none of its own.
+    // The theme's arrowhead, on a connector; none of its own.
     let connector = |ln: &str| shape_mark(&styled_box_paint(&dashed, (2, 0, 0), &format!(r#"<a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>{ln}"#)), false);
     let head = connector("").expect("the theme's arrowhead");
     assert_eq!(head.path.len(), 4, "a triangle, closed: {:?}", head.path);
