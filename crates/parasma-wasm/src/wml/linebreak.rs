@@ -756,19 +756,21 @@ pub(crate) fn collect_items(
         for drawing in drawings.iter().filter(|d| !drawing_is_hidden(d)) {
             let anchored = crate::wml::drawing::is_anchored(drawing);
             let extent = |missing| drawing.extent_emu().map_or(missing, |(cx, cy)| (emu_to_px(cx), emu_to_px(cy)));
-            // What it draws as itself: its pictures, its chart under its
-            // namespaced key, or a SmartArt diagram (§21.4) under a key that
-            // names no picture. Declared: a diagram is not drawn; it takes its
-            // room and paints as the missing-picture placeholder.
+            // Word shapes, a text box or not, groups and canvases.
+            let shape = extract_drawing_shape(drawing, theme_fonts, fit);
+            // What it draws as itself: its pictures and its chart under its
+            // namespaced key. One that draws none of these and no shape still
+            // takes its room, under a key that names no picture
+            // (`drawing::UNDRAWN_KEY`).
             let mut pictures = Vec::new();
-            if crate::wml::drawing::is_diagram(drawing) {
-                pictures.push((crate::wml::drawing::UNDRAWN_DIAGRAM_KEY.to_owned(), extent((0.0, 0.0)), None));
-            }
             for rel_id in own_picture_rel_ids(drawing, anchored) {
                 pictures.push((rel_id.to_owned(), extent((200.0, 150.0)), picture_style(drawing, theme_fonts)));
             }
             for rel_id in crate::wml::drawing::own_chart_rel_ids(drawing) {
                 pictures.push((format!("chart::{rel_id}"), extent((400.0, 300.0)), None));
+            }
+            if pictures.is_empty() && shape.is_none() {
+                pictures.push((crate::wml::drawing::UNDRAWN_KEY.to_owned(), extent((0.0, 0.0)), None));
             }
             for (rel_id, (width_px, height_px), picture) in pictures {
                 let turn = Transform::of_style(picture.as_deref());
@@ -784,10 +786,9 @@ pub(crate) fn collect_items(
                 }
             }
 
-            // Word shapes, a text box or not, groups and canvases: placed,
-            // wrapped and set in the line as a text box whose content may be
-            // absent.
-            if let Some(etb) = extract_drawing_shape(drawing, theme_fonts, fit) {
+            // A shape is placed, wrapped and set in the line as a text box
+            // whose content may be absent.
+            if let Some(etb) = shape {
                 if anchored {
                     let anchor = Anchor { text_after: text_before, ..parse_anchor(drawing, etb.size, etb.frame.transform) };
                     anchored_text_boxes.push(AnchoredTextBoxInfo { raw: etb.content, anchor, frame: etb.frame });

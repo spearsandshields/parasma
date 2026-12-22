@@ -12025,17 +12025,6 @@ fn page_and_column_geometry() {
     assert!(y > 48.0 && y < 80.0, "body starts 0.5in from the top edge: {y}");
 }
 
-/// A SmartArt diagram takes its space in the text flow (§21.4): the text
-/// after a 2-inch diagram starts below it.
-#[test]
-fn a_smartart_diagram_takes_its_space() {
-    let diagram = r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="2743200" cy="1828800"/><wp:docPr id="7" name="Diagram 7"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rId20" r:lo="rId21" r:qs="rId22" r:cs="rId23"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
-    let v = layout(numbering_docx("", "", &format!("{}{diagram}{}", para("Before"), para("After"))));
-    let lines = body_lines(&v);
-    let y = |t: &str| lines.iter().find(|l| l.segments.iter().flat_map(|s| &s.items).any(|i| i.text.contains(t))).map(|l| l.baseline_y).expect(t);
-    assert!(y("After") - y("Before") > 192.0, "2 in = 192 px between them: {} -> {}", y("Before"), y("After"));
-}
-
 const MINIMAL_CHART: &str = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
 
 fn chart_drawing(anchored: bool, rel: &str) -> String {
@@ -20074,6 +20063,11 @@ const FIT: &str = r#" style="mso-fit-shape-to-text:t""#;
 /// its style: where it stands, or nothing to set it in the line.
 fn vml_box_of_lines(place: &str, height: &str, textbox: &str, n: usize, wrap: &str) -> String {
     let story: String = (0..n).map(|i| exact_p(&r("", &format!("T{i}")))).collect();
+    vml_box(place, height, textbox, &story, wrap)
+}
+
+/// [`vml_box_of_lines`] with `story` as its story's paragraphs.
+fn vml_box(place: &str, height: &str, textbox: &str, story: &str, wrap: &str) -> String {
     format!(
         r##"<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w10="urn:schemas-microsoft-com:office:word"><v:shape type="#_x0000_t202" style="width:300pt;height:{height}{place}"><v:textbox{textbox}><w:txbxContent>{story}</w:txbxContent></v:textbox>{wrap}</v:shape></w:pict></w:r>"##
     )
@@ -20168,6 +20162,117 @@ fn a_legacy_text_box_in_the_line_grows_its_line_to_its_text() {
     };
     assert!(line_height(FIT) >= 5.0 * 16.0 + 2.0 * 4.8 - 0.05, "grown: {:.2}", line_height(FIT));
     assert!(line_height("") < 40.0, "as written: {:.2}", line_height(""));
+}
+
+// ─── A graphic the engine does not draw (§20.1.2.2.17) ──────────────────────
+//
+// Not every application draws every graphic a drawing can hold. One it does
+// not draw still has its extent, the object's "final height and width"
+// (§20.4.2.7), and takes that room. The ruled lines are those of the band
+// tests: the line `k` lines into the body tops at 96 + 16k.
+
+/// The `a:graphicData` of a locked canvas (§20.3.2.1) holding a red square.
+const LOCKED_CANVAS: &str = r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas"><lc:lockedCanvas xmlns:lc="http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas"><a:nvGrpSpPr><a:cNvPr id="0" name=""/><a:cNvGrpSpPr/></a:nvGrpSpPr><a:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/></a:xfrm></a:grpSpPr><a:sp><a:nvSpPr><a:cNvPr id="1" name="Square"/><a:cNvSpPr/></a:nvSpPr><a:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="C00000"/></a:solidFill></a:spPr></a:sp></lc:lockedCanvas></a:graphicData>"#;
+
+/// A `pic:pic` whose `a:blip` has the attributes `blip`.
+fn pic_of(blip: &str) -> String {
+    format!(r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="9" name="Picture"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip {blip}/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>"#)
+}
+
+/// Graphics the engine draws nothing of, as `a:graphicData`: a locked canvas,
+/// a SmartArt diagram (§21.4), markup it does not read, and a picture that
+/// links to its image rather than embedding it.
+fn undrawn_graphics() -> [(&'static str, String); 4] {
+    [
+        ("a locked canvas", LOCKED_CANVAS.to_owned()),
+        ("a SmartArt diagram", r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rId20" r:lo="rId21" r:qs="rId22" r:cs="rId23"/></a:graphicData>"#.to_owned()),
+        ("an unknown graphic", r#"<a:graphicData uri="urn:example:graphic"><x:thing xmlns:x="urn:example:graphic"/></a:graphicData>"#.to_owned()),
+        ("a linked picture", format!(r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">{}</a:graphicData>"#, pic_of(r#"r:link="rId41""#))),
+    ]
+}
+
+/// A run holding an inline drawing `w` × `h` px whose graphic's data is `data`.
+fn inline_graphic(w: f64, h: f64, data: &str) -> String {
+    format!(
+        r#"<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{}" cy="{}"/><wp:docPr id="9" name="Object 9"/><a:graphic>{data}</a:graphic></wp:inline></w:drawing></w:r>"#,
+        px_emu(w),
+        px_emu(h)
+    )
+}
+
+/// `drawing` with its graphic's data swapped for `data`.
+fn with_graphic(drawing: &str, data: &str) -> String {
+    let start = drawing.find("<a:graphicData").expect("a graphic");
+    let end = drawing.find("</a:graphicData>").expect("its end") + "</a:graphicData>".len();
+    format!("{}{data}{}", &drawing[..start], &drawing[end..])
+}
+
+/// Where page 0 of `v` shows the placeholder of a graphic not drawn: each
+/// frame, as `(x, y, w, h)`.
+fn undrawn_frames(v: &Viewer) -> Vec<(f64, f64, f64, f64)> {
+    picture_frames(&page_ops(v, 0, None), crate::wml::drawing::UNDRAWN_KEY)
+}
+
+/// Whether `frames` is the one frame `w` × `h` px.
+fn one_frame_of(frames: &[(f64, f64, f64, f64)], (w, h): (f64, f64)) -> bool {
+    matches!(frames, [(_, _, fw, fh)] if (fw - w).abs() < 0.01 && (fh - h).abs() < 0.01)
+}
+
+/// A graphic the engine draws nothing of takes its extent's room in the line
+/// (§20.4.2.8), as a picture does, and shows there the placeholder of a
+/// picture that cannot be drawn, so it is never blank.
+#[test]
+fn a_graphic_not_drawn_takes_its_room_and_shows_the_placeholder() {
+    for (what, data) in undrawn_graphics() {
+        let body = format!("{}{}{}", exact_p(&r("", "Before")), p("", &inline_graphic(192.0, 144.0, &data)), exact_p(&r("", "After")));
+        let v = layout(band_docx("<w:p/>", "<w:p/>", &body, ""));
+        let lines = body_lines(&v);
+        let y = |t: &str| lines.iter().find(|l| line_text(l).contains(t)).map(|l| l.baseline_y).expect(t);
+        assert!(y("After") - y("Before") > 144.0, "{what}: its 144 px between them: {} -> {}", y("Before"), y("After"));
+        let frames = undrawn_frames(&v);
+        assert!(one_frame_of(&frames, (192.0, 144.0)), "{what}: the placeholder at its size: {frames:?}");
+    }
+}
+
+/// A legacy text box that fits its text fits a graphic not drawn in its
+/// story as well: the graphic holds its room in its line there, so the box
+/// is at least as tall as the graphic and its insets.
+#[test]
+fn a_legacy_text_box_fits_a_graphic_not_drawn_in_its_story() {
+    let story = p("", &inline_graphic(192.0, 144.0, LOCKED_CANVAS));
+    let fitted = the_floating_box(&vml_box(AT_MARGIN, "12pt", FIT, &story, ""));
+    assert!(fitted.height_px >= 144.0 + 2.0 * 4.8, "the canvas and the default insets: {:.2}", fitted.height_px);
+}
+
+/// A floating graphic the engine draws nothing of takes its room where it
+/// floats (§20.4.2.3): text wraps around it as around a picture there, and
+/// the placeholder fills its frame. 400 × 88 px at the margin's top left
+/// corner, it keeps L0 to L5 (y 96..192) right of x 448.
+#[test]
+fn text_wraps_around_a_floating_graphic_not_drawn() {
+    let float = with_graphic(&sized_pic("margin", 0.0, "margin", 0.0, 400.0, 88.0, WRAP_RIGHT), LOCKED_CANVAS);
+    let body = ruled_lines("L", 8, "").replacen("<w:r>", &format!("{float}<w:r>"), 1);
+    let v = layout(band_docx("<w:p/>", "<w:p/>", &body, ""));
+    assert_narrowed(&v.pages.borrow()[0], &BESIDE_SLAB, 448.0, 48.0, "a locked canvas");
+    let frames = undrawn_frames(&v);
+    assert!(matches!(frames[..], [(x, y, _, _)] if (x - 48.0).abs() < 0.01 && (y - 96.0).abs() < 0.01), "at the margin's corner: {frames:?}");
+    assert!(one_frame_of(&frames, (400.0, 88.0)), "at its size: {frames:?}");
+}
+
+/// A SmartArt diagram that carries a picture of itself, as one may in a
+/// markup compatibility fallback, draws that picture, once, at its extent:
+/// the engine draws the picture, so the diagram is not a graphic it draws
+/// nothing of, and shows no placeholder beside it.
+#[test]
+fn a_diagram_that_carries_a_picture_draws_the_picture() {
+    let fallback = pic_of(r#"r:embed="rId40""#);
+    let data = format!(
+        r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" Requires="dgm"><dgm:relIds r:dm="rId20" r:lo="rId21" r:qs="rId22" r:cs="rId23"/></mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent></a:graphicData>"#
+    );
+    let v = layout(band_docx("<w:p/>", "<w:p/>", &p("", &inline_graphic(192.0, 144.0, &data)), ""));
+    let pictures = picture_frames(&page_ops(&v, 0, None), "rId40");
+    assert!(one_frame_of(&pictures, (192.0, 144.0)), "the picture, once, at its extent: {pictures:?}");
+    assert_eq!(undrawn_frames(&v), [], "no placeholder");
 }
 
 // ─── A Word text box fits its text (§21.1.2.1.4) ─────────────────────────────
@@ -23310,6 +23415,23 @@ fn a_chart_in_a_group_draws_at_its_frame() {
     // Its frame's left edge goes from 10 to 400 - 10 - 288.
     let got = texts_in_column(&group(r#"flipH="1""#));
     assert!(same_texts(&got, &shifted_texts(&want, 102.0, 20.0)), "moved with the group and not mirrored: {got:?}");
+}
+
+/// A graphic frame in a group whose graphic the engine draws nothing of, a
+/// locked canvas here, shows the placeholder of a graphic not drawn at its
+/// own frame in the group, as it does by itself.
+#[test]
+fn a_graphic_not_drawn_in_a_group_shows_the_placeholder_at_its_frame() {
+    use crate::engine::displaylist::{corners_of_each_rect, DrawCmd};
+    let member = with_graphic(&member_chart("", (40, 20, 80, 40)), LOCKED_CANVAS);
+    let v = layout(numbering_docx("", "", &p("", &plain_group(NO_WRAP, (200, 100), &member))));
+    let undrawn = crate::wml::drawing::UNDRAWN_KEY;
+    let at: Vec<Vec<(f64, f64)>> = corners_of_each_rect(&page_ops(&v, 0, None))
+        .iter()
+        .filter(|(c, _)| matches!(c, DrawCmd::DrawImage { key, .. } if key == undrawn))
+        .map(|(_, at)| at.iter().map(|(x, y)| (x - COLUMN_X, y - COLUMN_Y)).collect())
+        .collect();
+    assert!(matches!(&at[..], [one] if same_points(one, &corners_of((40.0, 20.0, 80.0, 40.0)))), "at its frame: {at:?}");
 }
 
 /// An inline group takes the room its `wp:extent` (§20.4.2.7) says, whatever

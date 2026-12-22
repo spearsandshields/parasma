@@ -52,9 +52,10 @@ pub(crate) enum WrapTextSide { BothSides, Left, Right, Largest }
 
 /// The room a drawing takes beyond its frame, px on each side: a line holds
 /// its frame grown by it, and wrapped text keeps out of the same box. One
-/// value for pictures, charts, diagrams, shapes, groups and canvases, inline
-/// and anchored, read once with the drawing. What marks a drawing (a click, a
-/// selection, a link) is on its frame, not on its room.
+/// value for pictures, charts, shapes, groups, canvases and graphics not drawn
+/// ([`UNDRAWN_KEY`]), inline and anchored, read once with the drawing. What
+/// marks a drawing (a click, a selection, a link) is on its frame, not on its
+/// room.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Room {
     pub(crate) left: f64,
@@ -84,7 +85,7 @@ impl Room {
     /// - A negative `effectExtent` was measured at the bottom of an inline
     ///   shape only. It is read alike on every side, and anchored. The box
     ///   [`around`](Self::around) the frame never gets smaller than nothing.
-    /// - Charts and diagrams follow the same rule.
+    /// - Charts and graphics not drawn follow the same rule.
     ///
     /// The distances an inline drawing keeps from the text (`wp:inline`
     /// `distL`, `distT`, `distR`, `distB`, §20.4.2.8) are part of its room.
@@ -244,9 +245,19 @@ pub(crate) fn parse_anchor(drawing: &ooxml_wml::types::CTDrawing, size: (f64, f6
     anchor
 }
 
-/// The image key a SmartArt diagram is laid out under until diagrams are
-/// drawn: it names no picture, so it paints as the missing-picture placeholder.
-pub(crate) const UNDRAWN_DIAGRAM_KEY: &str = "\u{0}diagram";
+/// The image key of a graphic the engine draws nothing of, neither a picture
+/// nor a chart nor a shape: a SmartArt diagram (§21.4), a locked canvas
+/// (§20.3.2.1), a picture that does not embed its image, or a graphic whose
+/// markup the engine does not read (`a:graphicData`, §20.1.2.2.17, whose
+/// note allows that not every application renders every graphic). The object
+/// still has its extent, its "final height and width" (§20.4.2.7): laid out
+/// under this key, it takes that room as a picture does, in the line
+/// (§20.4.2.8) or where it floats and as it wraps (§20.4.2.3), and as the key
+/// names no picture it paints as the missing-picture placeholder, so it is
+/// never blank.
+///
+/// Declared: the graphic itself is not drawn. Not measured in Word.
+pub(crate) const UNDRAWN_KEY: &str = "\u{0}undrawn";
 
 /// The elements named `name` in a drawing's `wp:anchor` (`anchored`) or its
 /// `wp:inline` that the drawing draws as itself, at its own extent. A Word
@@ -281,17 +292,6 @@ fn own_elements<'a>(drawing: &'a ooxml_wml::types::CTDrawing, anchored: bool, na
         }
     }
     out
-}
-
-/// Whether a drawing is a SmartArt diagram.
-pub(crate) fn is_diagram(drawing: &ooxml_wml::types::CTDrawing) -> bool {
-    own_elements(drawing, is_anchored(drawing), "graphicData").into_iter().any(holds_diagram)
-}
-
-/// Whether an `a:graphicData` holds a SmartArt diagram: it has the diagram
-/// URI (§21.4).
-fn holds_diagram(graphic_data: &ooxml_xml::RawXmlElement) -> bool {
-    raw_attr(graphic_data, "uri").is_some_and(|u| u.ends_with("/drawingml/2006/diagram"))
 }
 
 /// The pictures a drawing draws as itself ([`own_elements`]): the `r:embed`
@@ -732,8 +732,10 @@ fn canvas_paint(canvas: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, size: (f6
 /// - A member whose transform gives no box is not drawn.
 /// - A group's effects (`a:effectLst` in its `wpg:grpSpPr`) are not drawn.
 /// - Ink (`wpg:contentPart`, `w14:contentPart` in a canvas) is not drawn; a
-///   picture in its markup compatibility fallback is. A SmartArt diagram is
-///   its placeholder, as outside a group.
+///   picture in its markup compatibility fallback is. A graphic frame
+///   (`wpg:graphicFrame`) that holds no chart, a SmartArt diagram among
+///   them, is the placeholder of a graphic not drawn ([`UNDRAWN_KEY`]), as
+///   outside a group.
 fn group_members(root: &ooxml_xml::RawXmlElement, theme: &ThemeFonts, extent: (i64, i64)) -> (Vec<GroupMember>, Transform) {
     let props = child(root, "grpSpPr");
     let (own, turn) = props.and_then(xfrm_of).unzip();
@@ -798,8 +800,7 @@ fn collect_members<'a>(
                 let (Some((b, own)), Some(data)) = (xfrm_of(e), data) else { continue };
                 let key = match child(data, "chart").and_then(|c| raw_attr(c, "id")) {
                     Some(id) => format!("chart::{id}"),
-                    None if holds_diagram(data) => UNDRAWN_DIAGRAM_KEY.to_owned(),
-                    None => continue,
+                    None => UNDRAWN_KEY.to_owned(),
                 };
                 // Deviation, declared: a chart never mirrors. A flip moves it
                 // with the group, and turns it half round when it is vertical,

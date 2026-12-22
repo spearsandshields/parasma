@@ -35,6 +35,14 @@ are held stable regardless.
   of the page's margins takes that share of the page it is laid out on, as
   Word sizes it, not the size it was saved at. A text box set to resize to
   fit its text still takes its text's height.
+- Documents: a drawing the viewer cannot draw, such as a locked canvas, a
+  picture that links to its image rather than embedding it, or a graphic of
+  a kind it does not read, takes its room in the line or where it floats,
+  and shows the placeholder of a picture that cannot be drawn, as a
+  SmartArt diagram does. It took no room, so the text closed over it, and a
+  text box set to fit its text shrank to the text around it. A SmartArt
+  diagram that carries a picture of itself shows that picture, once,
+  instead of a placeholder beside it.
 - Documents: legacy (VML) pictures, the previews of embedded objects, such
   as a spreadsheet range or an equation, and signature lines are drawn, in
   the line or where the document places them, in the body, headers and
