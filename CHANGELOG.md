@@ -21,6 +21,9 @@ are held stable regardless.
 - Documents: the underline and the strikethrough of right-to-left text cover
   its letters to the line's right edge; under a line of Hebrew or Arabic they
   sat a space too far left.
+- Documents: a right-to-left mark (U+200F) in a left-to-right line orders the
+  numbers and punctuation around it from the right, as the Unicode algorithm
+  does, with no Hebrew or Arabic in the line too; there it did nothing.
 - Documents: a justified line with Arabic in it lengthens the joins between
   the letters of its words, as the format asks, and widens its spaces by the
   rest; it widened its spaces only. Justified text takes the least of this,

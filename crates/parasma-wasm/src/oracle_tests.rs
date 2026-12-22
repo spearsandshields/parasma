@@ -7161,7 +7161,7 @@ fn rtl_paragraph_around_a_float_packs_in_logical_order() {
 /// LTR-base paragraph containing a complex-script run.
 ///
 /// The two gates disagreed. `ParagraphCache::logical_items` is populated when
-/// `bidi::may_reorder` holds — `base_rtl` OR any complex-script text (or direction markup) — but the
+/// `bidi::may_reorder` holds — `base_rtl` OR any right-to-left text (or direction markup) — but the
 /// float placer re-gated the reorder on `base_rtl` ALONE. So a `<w:bidi/>`-less
 /// paragraph with Hebrew in it was carried in LOGICAL order and then never
 /// reordered: the Hebrew rendered left-to-right, backwards, on every float path.
@@ -10169,6 +10169,22 @@ fn a_line_of_one_word_is_ordered_as_a_longer_one() {
     ] {
         let v = bidi_layout(&p(ppr, &r("", word)));
         assert_eq!(reads_left_to_right(&v), want, "{word:?} {ppr}");
+    }
+}
+
+/// A right-to-left mark (U+200F) is a strong right-to-left character, though
+/// it is no letter and draws nothing: the numbers after it read from the
+/// right (UAX #9 N1, where a number counts as right to left) in a
+/// left-to-right line with nothing else right to left in it. So they do in an
+/// embedding whose code (U+202B) is typed in the text.
+#[test]
+fn a_right_to_left_mark_orders_the_numbers_after_it() {
+    for (code, end) in [('\u{200F}', ""), ('\u{061C}', ""), ('\u{202B}', "\u{202C}")] {
+        let text = format!("abc {code}12 34 56{end}");
+        let v = bidi_layout(&p("", &r("", &text)));
+        let drawn: String = drawn_at_x(&v).into_iter().map(|(t, _)| t).collect();
+        let digits: String = drawn.chars().filter(char::is_ascii_digit).collect();
+        assert_eq!(digits, "563412", "{text:?} is drawn as {drawn:?}");
     }
 }
 

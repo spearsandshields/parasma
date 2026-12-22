@@ -4,7 +4,6 @@
 
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 
-use crate::engine::fonts::text_has_complex;
 use crate::Item;
 
 /// An explicit directional code of UAX #9, what a `w:dir` (§17.3.2.8) or a
@@ -173,10 +172,10 @@ pub(crate) fn bidi_l2_order(levels: &[u8]) -> Vec<usize> {
 /// Could rule L2 permute this run of items?
 ///
 /// The negation of `bidi_reorder_line`'s fast path, hoisted so the two cannot
-/// drift: an LTR paragraph with no complex-script character, explicit code or
-/// `rtl` mark is left in logical order, and only paragraphs for which this is TRUE
-/// need their pristine logical item order preserved for the re-pack sites
-/// (`ParagraphCache::logical_items`).
+/// drift: an LTR paragraph with nothing right to left in its text, no explicit
+/// code and no `rtl` mark is left in logical order, and only paragraphs for which
+/// this is TRUE need their pristine logical item order preserved for the re-pack
+/// sites (`ParagraphCache::logical_items`).
 /// Over-approximate by design — a paragraph can satisfy this and still not
 /// permute — because the cost of a false positive is one `Vec<Item>` clone on a
 /// bidi document, and the cost of a false negative is silent corruption.
@@ -184,7 +183,16 @@ pub(crate) fn may_reorder(items: &[Item], base_rtl: bool) -> bool {
     base_rtl
         || items
             .iter()
-            .any(|it| it.rtl_run || !it.explicit.is_empty() || text_has_complex(&it.text))
+            .any(|it| it.rtl_run || !it.explicit.is_empty() || it.text.chars().any(is_right_to_left))
+}
+
+/// Whether a character sets text right to left: a letter or a mark (U+200F)
+/// that is strong right to left, an Arabic number, or a code that opens a
+/// right-to-left embedding, override or isolate. None is below the Hebrew
+/// block, which spares most text the class lookup.
+fn is_right_to_left(c: char) -> bool {
+    use BidiClass::*;
+    c >= '\u{0590}' && matches!(bidi_class(c), R | AL | AN | RLE | RLO | RLI)
 }
 
 /// Which characters a run's `rtl` mark (§17.3.2.30) turns right to left,
@@ -272,9 +280,9 @@ impl Analysis {
 /// direction, which its script did not give a run of neutrals at a
 /// right-to-left level, or an overridden run.
 ///
-/// Returns how many items the splits added. A line with no complex-script
-/// character, explicit code or `rtl` mark in a left-to-right paragraph is
-/// left as it is ([`may_reorder`]). The explicit levels are the paragraph's
+/// Returns how many items the splits added. A line with nothing right to left
+/// in its text, no explicit code and no `rtl` mark in a left-to-right paragraph
+/// is left as it is ([`may_reorder`]). The explicit levels are the paragraph's
 /// ([`carry_explicits`]). DEVIATION, declared: the weak and neutral types are
 /// resolved per line, not over the paragraph's isolating run sequences, and
 /// rule L1 is not applied.

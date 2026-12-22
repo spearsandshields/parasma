@@ -203,9 +203,10 @@ pub(crate) struct ParagraphCache {
     pub(crate) para_id: Option<u32>,
     /// The paragraph's items in LOGICAL order, before `pack_lines` permuted each
     /// line into UAX#9 visual order — `Some` only when `bidi::may_reorder` holds,
-    /// i.e. for base-RTL, complex-script or direction-marked paragraphs. Re-pack sites read it
-    /// through [`ParagraphCache::logical`]. Its text boxes
-    /// are filled along with the lines' (`render::layout_inline_text_boxes`).
+    /// i.e. for base-RTL and direction-marked paragraphs and those with
+    /// right-to-left text. Re-pack sites read it through
+    /// [`ParagraphCache::logical`]. Its text boxes are filled along with the
+    /// lines' (`render::layout_inline_text_boxes`).
     pub(crate) logical_items: Option<Vec<Item>>,
 }
 
