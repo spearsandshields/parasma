@@ -1930,7 +1930,7 @@ mod tests {
     /// `mso-fit-shape-to-text` in the `v:textbox`'s own style (§19.1.2.22):
     /// false unless it says true, its last declaration counting.
     #[test]
-    fn a_text_box_grows_to_its_text_only_when_its_style_says_so() {
+    fn a_text_box_fits_its_text_only_when_its_style_says_so() {
         let fits = |attr: &str| {
             shape_with(
                 &[],

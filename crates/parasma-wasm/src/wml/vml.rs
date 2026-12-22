@@ -72,10 +72,10 @@ pub(crate) enum Legacy {
 /// - A text box is its story, in the paint the shape gives it, its frame 200
 ///   by 100 px when its style names no size. One whose `v:textbox` says
 ///   `mso-fit-shape-to-text` (Part 4 §19.1.2.22) is as tall as `fit` makes
-///   it, and keeps its written size where there is no `fit`. Declared: it
-///   grows down only. Its shape's `mso-wrap-style` (§19.1.2.19), whose
-///   `none` does not wrap its text, is not read: the text wraps at the
-///   box's written width.
+///   it, and keeps its written size where there is no `fit`. Declared: only
+///   its height fits, its width stays as written. Its shape's
+///   `mso-wrap-style` (§19.1.2.19), whose `none` does not wrap its text, is
+///   not read: the text wraps at the box's written width.
 /// - A picture (Part 4 §19.1.2.11) draws what its `v:imagedata` names. An
 ///   object (§17.3.3.19) draws its preview, which shows its content or its
 ///   icon (§19.2.2.20 `OLEObject@DrawAspect`), and a signature line

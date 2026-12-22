@@ -20059,7 +20059,7 @@ fn a_header_legacy_text_box_with_no_wrap_type_keeps_no_body_text_out() {
     }
 }
 
-// ─── A legacy text box grows to its text (Part 4 §19.1.2.22) ───────────────
+// ─── A legacy text box fits its text (Part 4 §19.1.2.22) ───────────────────
 //
 // `mso-fit-shape-to-text` in a `v:textbox`'s style says "the shape stretches
 // to fit the text in the textbox". Its story here is `n` exact 16 px lines,
@@ -20092,14 +20092,13 @@ fn the_floating_box(run: &str) -> PositionedTextBox {
 }
 
 /// MEASURED IN WORD, by page counts: a legacy text box that says
-/// `mso-fit-shape-to-text` grows to its text where the page is laid out, so
-/// none of its text is cut at the height it was written. It is as tall as its
-/// story and its top and bottom insets. One whose story is shorter keeps its
-/// written height (declared: Word was measured growing a box, not keeping
-/// one), and a box that does not say it keeps its written height and cuts
-/// its text.
+/// `mso-fit-shape-to-text` takes its text's height where the page is laid
+/// out, taller or shorter than it was written: as tall as its story and its
+/// top and bottom insets, so none of its text is cut, and a box written
+/// 600 pt tall holding one line is one line tall. A box that does not say it
+/// keeps its written height and cuts its text.
 #[test]
-fn a_legacy_text_box_that_fits_its_text_grows_to_it() {
+fn a_legacy_text_box_that_fits_its_text_takes_its_height() {
     let grown = the_floating_box(&vml_box_of_lines(AT_MARGIN, "12pt", FIT, 5, ""));
     near(grown.height_px, 5.0 * 16.0 + 2.0 * 4.8, "five lines and the default insets");
     assert_eq!(grown.lines.len(), 5, "the whole story is laid out");
@@ -20110,22 +20109,30 @@ fn a_legacy_text_box_that_fits_its_text_grows_to_it() {
     near(as_written.height_px, 16.0, "without the key, as written");
     let off = the_floating_box(&vml_box_of_lines(AT_MARGIN, "12pt", r#" style="mso-fit-shape-to-text:f""#, 5, ""));
     near(off.height_px, 16.0, "turned off, as written");
-    let short = the_floating_box(&vml_box_of_lines(AT_MARGIN, "60pt", FIT, 1, ""));
-    near(short.height_px, 80.0, "a shorter story keeps the written height");
+    let shrunk = the_floating_box(&vml_box_of_lines(AT_MARGIN, "600pt", FIT, 1, ""));
+    near(shrunk.height_px, 16.0 + 2.0 * 4.8, "a shorter story: one line and the default insets");
+    let tall = the_floating_box(&vml_box_of_lines(AT_MARGIN, "600pt", "", 1, ""));
+    near(tall.height_px, 800.0, "without the key, 600 pt as written");
 
     // 10 pt above and 20 pt below: 13.33 and 26.67 px.
     let inset = the_floating_box(&vml_box_of_lines(AT_MARGIN, "12pt", &format!(r#"{FIT} inset="0,10pt,0,20pt""#), 5, ""));
     near(inset.height_px, 5.0 * 16.0 + 40.0, "its own insets count");
 }
 
-/// Text wraps around a legacy text box at the height it grows to. Written
+/// Text wraps around a legacy text box at the height it fits to. Written
 /// 24 px tall at the margin's top left corner, wrapping square, it keeps
 /// out L0 and L1 (y 96..128); grown to its five lines (89.6 px) it keeps out
-/// L0 to L5 (y 96..192), as a box written that tall does.
+/// L0 to L5 (y 96..192), as a box written that tall does. Written 88 px tall
+/// and shrunk to its one line (25.6 px), it keeps out L0 and L1 only.
 #[test]
-fn text_wraps_around_a_legacy_text_box_at_the_height_it_grows_to() {
-    for (what, textbox, beside) in [("grown", FIT, &BESIDE_SLAB[..]), ("as written", "", &["L0", "L1"][..])] {
-        let float = vml_box_of_lines(AT_MARGIN, "18pt", textbox, 5, r#"<w10:wrap type="square"/>"#);
+fn text_wraps_around_a_legacy_text_box_at_the_height_it_fits_to() {
+    let cases = [
+        ("grown", "18pt", FIT, 5, &BESIDE_SLAB[..]),
+        ("as written", "18pt", "", 5, &["L0", "L1"][..]),
+        ("shrunk", "66pt", FIT, 1, &["L0", "L1"][..]),
+    ];
+    for (what, height, textbox, n, beside) in cases {
+        let float = vml_box_of_lines(AT_MARGIN, height, textbox, n, r#"<w10:wrap type="square"/>"#);
         let body = ruled_lines("L", 8, "").replacen("<w:r>", &format!("{float}<w:r>"), 1);
         let v = layout(band_docx("<w:p/>", "<w:p/>", &body, ""));
         let pages = v.pages.borrow();

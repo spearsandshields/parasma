@@ -169,7 +169,7 @@ type CollectedItems = (
 /// Walk a paragraph's runs, find UAX #14 break opportunities, emit
 /// break-bounded items with measured widths. Known limits: a token with no
 /// break opportunity overflows the line; see also the ⚠️ gotcha about terminal
-/// Mandatory markers. A legacy text box that grows to its text is sized by
+/// Mandatory markers. A legacy text box that fits its text is sized by
 /// `fit` as its run is read.
 pub(crate) fn collect_items(
     font_cache: &FontCache,

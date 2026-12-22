@@ -395,7 +395,7 @@ pub(crate) enum ParaPlace {
 /// packs them into lines against the content width, then applies numbering /
 /// tab-stops / justification. Governing spec: §17.3.1.x paragraph properties
 /// (indent §17.3.1.12, spacing §17.3.1.33, justification §17.3.1.13). A text
-/// box in its runs that grows to its text lays its story out with the
+/// box in its runs that fits its text lays its story out with the
 /// document's `numbering_levels` ([`fitted_height`]).
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 #[allow(clippy::too_many_arguments)]

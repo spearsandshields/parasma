@@ -290,27 +290,28 @@ fn box_story(
     story.map(Some)
 }
 
-/// How tall a text box that grows to its text is, from its story, its size
-/// as written and its insets: [`fitted_height`], with what the paragraph that
+/// How tall a text box that fits its text is, from its story, its size as
+/// written and its insets: [`fitted_height`], with what the paragraph that
 /// holds the box is laid out with. Where nothing is laid out there is none,
 /// and such a box keeps its written size.
 pub(crate) type FitToText<'a> = &'a dyn Fn(&CTTxbxContent, (f64, f64), Insets) -> f64;
 
 /// How tall a text box written `size` px, its story `raw` inside its
-/// `insets`, is once it grows to its text (Part 4 §19.1.2.22
+/// `insets`, is once it fits its text (Part 4 §19.1.2.22
 /// `mso-fit-shape-to-text`, "the shape stretches to fit the text"): as tall
-/// as its story and its top and bottom insets, so none of its text is cut,
-/// and its width as written. Its host measures it where it reads the box,
-/// before the box is placed, wrapped around and painted, which all take the
-/// grown size; laying the story out leaves the open comment ranges as it
-/// found them.
+/// as its story and its top and bottom insets, taller or shorter than
+/// written, so none of its text is cut and no room is left below it; its
+/// width as written. Its host measures it where it reads the box, before the
+/// box is placed, wrapped around and painted, which all take the fitted
+/// size; laying the story out leaves the open comment ranges as it found
+/// them. A box nested too deep to lay its story out keeps its written height.
 ///
-/// MEASURED IN WORD, by page counts: a floating box grows where the page is
-/// laid out, and text wraps around the grown box.
+/// MEASURED IN WORD, by page counts: a floating box takes its text's height
+/// where the page is laid out, growing past its written height and shrinking
+/// below it, and text wraps around the fitted box.
 ///
-/// Declared, not measured: a box whose text is shorter keeps its written
-/// height, where the specification's "stretches" may shrink it too; and a
-/// box set in the line grows as a floating one does, and its line with it.
+/// Declared, not measured: a box set in the line fits its text as a floating
+/// one does, and its line with it.
 #[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
 pub(crate) fn fitted_height(
     raw: &CTTxbxContent,
@@ -328,7 +329,7 @@ pub(crate) fn fitted_height(
         raw, width_px, insets, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels,
     );
     OPEN_COMMENT_IDS.with(|c| *c.borrow_mut() = open);
-    Ok(story?.map_or(height_px, |story| height_px.max(insets.top + story.total_height + insets.bottom)))
+    Ok(story?.map_or(height_px, |story| insets.top + story.total_height + insets.bottom))
 }
 
 /// Lay out the content of each text box, shape, group or canvas set in a
