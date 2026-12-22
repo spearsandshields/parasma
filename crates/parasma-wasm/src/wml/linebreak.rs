@@ -15,7 +15,6 @@
 //! must not drift on a pure move.
 
 use std::borrow::Borrow;
-use std::ops::Range;
 
 use smallvec::SmallVec;
 use wasm_bindgen::JsValue;
@@ -23,7 +22,7 @@ use wasm_bindgen::JsValue;
 use ooxml_wml::ext::{DrawingExt, RunExt, StyleContext};
 
 use crate::engine::fonts::{
-    font_metrics, font_slot_class, resolve_font_slot, script_face, FaceCache, FontCache, FontSlot,
+    font_metrics, font_slot_class, parts_between, resolve_font_slot, script_face, FaceCache, FontCache, FontSlot,
     ShapedRun, ThemeFonts, DEFAULT_FONT_PT,
 };
 use crate::engine::images::PictureStyle;
@@ -2766,8 +2765,15 @@ impl Item {
         self.text.len().max(1)
     }
 
+    /// Its text up to the line break that may end it (§17.3.3.1), which no
+    /// glyph draws and nothing measures.
+    fn text_before_break(&self) -> &str {
+        self.text.trim_end_matches(is_layout_control)
+    }
+
     /// The bytes of its text where [`split`](Self::split) can cut the item, in
-    /// order: where its glyph clusters start. An item is cut only when it is
+    /// order: where its glyph clusters start, so a line break that ends it
+    /// stays with the character before it. An item is cut only when it is
     /// paragraph text that measured itself, no field whose text was rewritten
     /// and no tab.
     pub(crate) fn split_points(&self) -> Vec<usize> {
@@ -2776,9 +2782,10 @@ impl Item {
             && self.field.is_none()
             && self.tab.is_none()
             && !self.is_inline_object();
+        let text = self.text_before_break();
         match &self.shaped {
-            Some(run) if plain && run.text == self.text => run.cluster_starts(),
-            None if plain => self.text.char_indices().map(|(at, _)| at).collect(),
+            Some(run) if plain && run.text == text => run.cluster_starts(),
+            None if plain => text.char_indices().map(|(at, _)| at).collect(),
             _ => Vec::new(),
         }
     }
@@ -2791,21 +2798,14 @@ impl Item {
     /// together they fill the item's room. An item with no glyphs is shared by
     /// characters, as it was estimated.
     pub(crate) fn split(mut self, cuts: &[usize]) -> Vec<Item> {
+        let per_character = self.width / self.text_before_break().chars().count() as f64;
         let text = std::mem::take(&mut self.text);
-        let ends = cuts.iter().copied().chain([text.len()]);
-        let parts: Vec<Range<usize>> = std::iter::once(0)
-            .chain(cuts.iter().copied())
-            .zip(ends)
-            .map(|(start, end)| start..end)
-            .collect();
-        let per_character = self.width / text.chars().count() as f64;
         let runs = match self.shaped.take() {
-            Some(run) => run.split(&parts).into_iter().map(Some).collect(),
-            None => vec![None; parts.len()],
+            Some(run) => run.split(cuts).into_iter().map(Some).collect(),
+            None => vec![None; cuts.len() + 1],
         };
         let join = self.join.take();
-        let mut pieces: Vec<Item> = parts
-            .iter()
+        let mut pieces: Vec<Item> = parts_between(cuts, text.len())
             .zip(runs)
             .map(|(part, shaped)| {
                 let text = text[part.clone()].to_owned();
@@ -2825,7 +2825,7 @@ impl Item {
                     explicit,
                     char_start: self.char_start + part.start as u32,
                     char_len: part.len() as u32,
-                    join: join.as_ref().and_then(|join| join.within(part)).map(Box::new),
+                    join: join.as_ref().and_then(|join| join.within(&part)).map(Box::new),
                     ..self.clone()
                 }
             })

@@ -813,6 +813,13 @@ pub(crate) struct ShapedRun {
     pub(crate) rtl: bool,
 }
 
+/// The parts of a text `len` bytes long that `cuts` cuts it into, in order.
+pub(crate) fn parts_between(cuts: &[usize], len: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let starts = std::iter::once(0).chain(cuts.iter().copied());
+    let ends = cuts.iter().copied().chain([len]);
+    starts.zip(ends).map(|(start, end)| start..end)
+}
+
 impl ShapedRun {
     pub(crate) fn trailing_ws_advance(&self) -> f64 {
         let trailing_ws_bytes: usize = self.text
@@ -831,24 +838,25 @@ impl ShapedRun {
             .sum()
     }
 
-    /// The run cut into `parts`, which cover its text in order, each starting
-    /// where a cluster does: the glyphs of a part's clusters, in their storage
-    /// order, their clusters counted from its start.
-    pub(crate) fn split(self, parts: &[std::ops::Range<usize>]) -> Vec<ShapedRun> {
-        let mut glyphs: Vec<Vec<ShapedGlyph>> = vec![Vec::new(); parts.len()];
+    /// The run cut at each of `cuts`, bytes of its text where a cluster
+    /// starts, in order: each piece has the glyphs of its clusters, in their
+    /// storage order, their clusters counted from its start.
+    pub(crate) fn split(self, cuts: &[usize]) -> Vec<ShapedRun> {
+        let mut glyphs: Vec<Vec<ShapedGlyph>> = vec![Vec::new(); cuts.len() + 1];
         for g in self.glyphs {
-            let at = parts.partition_point(|part| part.end <= g.cluster as usize);
-            glyphs[at].push(ShapedGlyph {
-                cluster: g.cluster - parts[at].start as u32,
+            let piece = cuts.partition_point(|&cut| cut <= g.cluster as usize);
+            let start = piece.checked_sub(1).map_or(0, |before| cuts[before]);
+            glyphs[piece].push(ShapedGlyph {
+                cluster: g.cluster - start as u32,
                 ..g
             });
         }
         glyphs
             .into_iter()
-            .zip(parts)
+            .zip(parts_between(cuts, self.text.len()))
             .map(|(glyphs, part)| ShapedRun {
                 total_advance: glyphs.iter().map(|g| g.x_advance).sum(),
-                text: self.text[part.clone()].to_owned(),
+                text: self.text[part].to_owned(),
                 is_simple: self.is_simple,
                 rtl: stored_rtl(&glyphs),
                 glyphs,

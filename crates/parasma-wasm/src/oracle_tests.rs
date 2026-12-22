@@ -10154,6 +10154,34 @@ fn a_number_and_its_period_before_hebrew_read_from_the_right() {
     );
 }
 
+/// The period that ends a line at a break (§17.3.3.1) in its run stands
+/// where the paragraph's last one does, on the word's left, and the break
+/// stays with it, so the text and its bytes are the source's.
+#[test]
+fn a_period_before_a_line_break_in_its_run_stands_at_the_lines_end() {
+    let runs = r#"<w:r><w:t xml:space="preserve">אבג Word.</w:t><w:br/><w:t>דהו Word.</w:t></w:r>"#;
+    let v = bidi_layout(&p("<w:bidi/>", runs));
+    let lines: Vec<Vec<(String, u32, bool)>> = body_lines(&v)
+        .into_iter()
+        .map(|l| l.segments.into_iter().flat_map(|s| s.items))
+        .map(|items| items.map(|it| (it.text, it.char_start, it.rtl)).collect())
+        .collect();
+    let second = "אבג Word.\n".len() as u32;
+    let line = |hebrew: &str, end: &str, at: u32| {
+        vec![
+            (end.to_owned(), at + "אבג Word".len() as u32, true),
+            ("Word".to_owned(), at + "אבג ".len() as u32, false),
+            (hebrew.to_owned(), at, true),
+        ]
+    };
+    assert_eq!(lines, [line("אבג ", ".\n", 0), line("דהו ", ".", second)]);
+    let periods = drawn_at_x(&v).into_iter().filter(|(t, _)| t.contains('.')).count();
+    assert_eq!(periods, 2, "each period is drawn on its own");
+    for needle in ["Word.\nדהו", ".\n"] {
+        assert_eq!(found_at(&v, needle).len(), 1, "{needle:?} is found once");
+    }
+}
+
 /// Selecting "1." in "1. אבג", whose first item the line draws as two,
 /// tints the number and the period where they are drawn, and not the space
 /// between the period and the Hebrew.
