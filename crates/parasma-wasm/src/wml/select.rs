@@ -300,13 +300,14 @@ pub(crate) fn build_para_runs(items: &[Item]) -> Vec<RunMeta> {
 // ─── Intra-item x↔byte ──────────────────────────────────────────────────────
 
 /// Forward map: local x offset (px, from the item's LEFT edge) of LOCAL byte
-/// `byte` (an offset into `it.text`, i.e. `global_byte − char_start`). LTR walks
-/// the shaped cluster advances (the same walk as lib.rs `item_width_to_byte`);
-/// RTL (gated on `ShapedRun.rtl`) MIRRORS about the item width
+/// `byte` (an offset into `it.text`, i.e. `global_byte − char_start`), for a
+/// selection, a hit and a search match alike. LTR walks the shaped cluster
+/// advances; RTL (gated on `ShapedRun.rtl`) MIRRORS about the item width
 /// because glyphs are stored right-to-left, so byte 0 sits at the RIGHT edge.
-/// Unshaped items fall back to a proportional char-fraction split (accepted v1
-/// approximation — `item.text` vs `ShapedRun.text` divergence on
-/// stripped-control-char segments is not reconciled).
+/// Unshaped items, drawn in their own direction (`Item.rtl`), fall back to a
+/// proportional char-fraction split (accepted v1 approximation — `item.text`
+/// vs `ShapedRun.text` divergence on stripped-control-char segments is not
+/// reconciled).
 pub(crate) fn byte_to_x_local(it: &Item, byte: usize) -> f64 {
     let len = it.text.len();
     // v1 LIMITATION: a lone RTL glyph shapes as `rtl = false` (see the
@@ -315,32 +316,32 @@ pub(crate) fn byte_to_x_local(it: &Item, byte: usize) -> f64 {
     // cluster is atomic (fully-covered → whole box), so no wrong-region
     // highlight results; only the sub-glyph caret can be off-by-one on a
     // one-character RTL word. Reconciled by the RTL/float-bidi selection follow-on.
-    let rtl = it.shaped.as_ref().is_some_and(|s| s.rtl);
+    let rtl = it.shaped.as_ref().map_or(it.rtl, |s| s.rtl);
     if byte == 0 {
         return if rtl { it.width } else { 0.0 };
     }
     if byte >= len {
         return if rtl { 0.0 } else { it.width };
     }
-    if let Some(shaped) = &it.shaped {
-        // Sum advances of glyphs whose cluster is logically BEFORE `byte`. For
-        // RTL storage those glyphs sit to the RIGHT, so the pre-byte width is
-        // measured from the right edge → mirror about `it.width`.
-        let before: f64 = shaped
+    // The width of what is logically BEFORE `byte`. In a right-to-left item
+    // that sits to the RIGHT, so it is measured from the right edge → mirror
+    // about `it.width`.
+    let before: f64 = if let Some(shaped) = &it.shaped {
+        shaped
             .glyphs
             .iter()
             .filter(|g| (g.cluster as usize) < byte)
             .map(|g| g.x_advance)
-            .sum();
-        if rtl {
-            it.width - before
-        } else {
-            before
-        }
+            .sum()
     } else {
         let total = it.text.chars().count().max(1) as f64;
         let before = it.text[..byte.min(len)].chars().count() as f64;
         it.width * (before / total)
+    };
+    if rtl {
+        it.width - before
+    } else {
+        before
     }
 }
 

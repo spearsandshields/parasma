@@ -742,34 +742,6 @@ fn find_matches_any(haystack: &str, needle: &str, opts: SearchOpts) -> bool {
     false
 }
 
-/// Width (px) from a text item's left edge to byte offset `byte` within its text:
-/// the sum of the shaped glyph advances up to that byte (`cluster` = byte offset),
-/// with a proportional char-count fallback when the item is unshaped. Lets the
-/// search highlight slice to the matched CHARACTERS instead of the whole item
-/// (just-the-term highlighting, the find standard). `byte` must be a char
-/// boundary in `it.text` (search match offsets always are). Mirrors the partial-
-/// width math in `decimal_pre_separator_width`.
-fn item_width_to_byte(it: &Item, byte: usize) -> f64 {
-    if byte == 0 {
-        return 0.0;
-    }
-    if byte >= it.text.len() {
-        return it.width; // whole item (incl. any justification stretch)
-    }
-    if let Some(shaped) = &it.shaped {
-        shaped
-            .glyphs
-            .iter()
-            .filter(|g| (g.cluster as usize) < byte)
-            .map(|g| g.x_advance)
-            .sum()
-    } else {
-        let total = it.text.chars().count().max(1) as f64;
-        let before = it.text[..byte].chars().count() as f64;
-        it.width * (before / total)
-    }
-}
-
 /// The Word renderer's document-specific state — everything `loadDocx` derives
 /// from the parsed package that only WML layout/render reads. Field docs are
 /// verbatim from the pre-split `Viewer`.
@@ -7337,9 +7309,10 @@ impl Viewer {
     /// Each match's char-range is mapped back to the covering items and SPLIT by
     /// display line, emitting one `SearchMatch` whose `rects` carry one rect per
     /// line-portion (as tall as the line, like `collect_comment_rects`). The first/last
-    /// covered item are SLICED to the matched characters via `item_width_to_byte`
-    /// (shaped glyph advances), so the rect hugs the search TERM, not the whole
-    /// word — the find standard. (Comment rects stay whole-item.)
+    /// covered item are SLICED to the matched characters via
+    /// `select::byte_to_x_local`, as a selection's are, so the rect hugs the
+    /// search TERM, not the whole word — the find standard. (Comment rects stay
+    /// whole-item.)
     fn collect_search_rects(&self, page_idx: usize, page: &PageLayout, needle: &str, opts: SearchOpts) -> Vec<SearchMatch> {
         let mut matches: Vec<SearchMatch> = Vec::new();
         if needle.is_empty() {
@@ -7563,14 +7536,14 @@ impl Viewer {
                 if sp.byte_end <= m_start || sp.byte_start >= m_end {
                     continue; // item fully outside the match
                 }
-                // Slice THIS item to the matched byte range: x0/x1 are the match's
-                // start/end WITHIN the item (whole-item bounds for a fully-covered
-                // middle item), so the rect hugs the matched characters, not the
-                // whole word/run.
+                // Slice THIS item to the matched byte range: x0/x1 are the left
+                // and right of the match WITHIN the item (whole-item bounds for a
+                // fully-covered middle item), so the rect hugs the matched
+                // characters, not the whole word/run.
                 let rel_start = m_start.saturating_sub(sp.byte_start);
                 let rel_end = m_end.min(sp.byte_end) - sp.byte_start;
-                let x0 = sp.x_left + item_width_to_byte(sp.item, rel_start);
-                let x1 = sp.x_left + item_width_to_byte(sp.item, rel_end);
+                let [a, b] = [rel_start, rel_end].map(|byte| sp.x_left + wml::select::byte_to_x_local(sp.item, byte));
+                let (x0, x1) = (a.min(b), a.max(b));
                 match cur_line {
                     Some(cl) if cl == sp.line => rx1 = x1,
                     Some(cl) => {

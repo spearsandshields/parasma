@@ -10,6 +10,8 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: a search match on part of a Hebrew or Arabic word is marked over
+  the letters it matches; it was marked as far from the word's other end.
 - Documents: a justified line with Arabic in it lengthens the joins between
   the letters of its words, as the format asks, and widens its spaces by the
   rest; it widened its spaces only. Justified text takes the least of this,

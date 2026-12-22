@@ -10156,6 +10156,74 @@ fn a_selection_across_an_item_drawn_in_two_tints_what_it_covers() {
     );
 }
 
+/// The matches of `needle` on the first page, each one's rectangles as their
+/// left edge and width.
+fn found_at(viewer: &Viewer, needle: &str) -> Vec<Vec<(f64, f64)>> {
+    let page = viewer.pages.borrow()[0].clone();
+    viewer
+        .collect_search_rects(0, &page, needle, crate::SearchOpts::default())
+        .iter()
+        .map(|m| m.rects.iter().map(|r| (r.x, r.w)).collect())
+        .collect()
+}
+
+/// What selecting `needle`, which stands once in the text of the first
+/// paragraph, tints: the left edge and width of each rectangle.
+fn selected_at(viewer: &Viewer, needle: &str) -> Vec<(f64, f64)> {
+    use crate::wml::select::{selection_rects_impl, TextPos};
+    let para = &viewer.para_meta.borrow()[0];
+    let at = para.logical_text.find(needle).expect("the text holds it");
+    let pos = |byte: usize| TextPos::new(para.para_id, byte as u32);
+    selection_rects_impl(&viewer.pages.borrow()[0], pos(at), pos(at + needle.len()))
+        .iter()
+        .map(|r| (r.x, r.w))
+        .collect()
+}
+
+/// `needle` is found once in the paragraph `v` lays out, where selecting it
+/// tints.
+fn assert_found_where_selected(v: &Viewer, needle: &str) {
+    let found = found_at(v, needle);
+    let [found] = &found[..] else {
+        panic!("{needle:?} is found once: {found:?}")
+    };
+    let selected = selected_at(v, needle);
+    assert_eq!(
+        found.len(),
+        selected.len(),
+        "{needle:?}: found {found:?}, selected {selected:?}"
+    );
+    for (found, selected) in found.iter().zip(&selected) {
+        assert_px(found.0, selected.0, &format!("the left of {needle:?}"));
+        assert_px(found.1, selected.1, &format!("the width of {needle:?}"));
+    }
+}
+
+/// A match on part of a right-to-left word is marked where those letters are
+/// drawn, from the word's right end: the last letter of a Hebrew word at its
+/// left, whether its face is loaded or its width is an estimate.
+#[test]
+fn a_match_in_a_right_to_left_word_is_marked_over_its_letters() {
+    let hebrew = bidi_layout(&p("", &r("", "Word שלום end")));
+    for needle in ["ש", "של", "לו", "ם"] {
+        assert_found_where_selected(&hebrew, needle);
+    }
+    let word = found_at(&hebrew, "שלום")[0][0];
+    assert_px(
+        found_at(&hebrew, "ם")[0][0].0,
+        word.0,
+        "the last letter is at the word's left",
+    );
+
+    let arabic = bidi_layout(&p("", &r("", "Word سلام end")));
+    let item = &body_lines(&arabic)[0].segments[0].items[1];
+    assert!(item.shaped.is_none(), "no loaded face has the letters");
+    let word = found_at(&arabic, "سلام")[0][0];
+    let last = found_at(&arabic, "م")[0][0];
+    assert_px(last.0, word.0, "the last letter is at the word's left");
+    assert_found_where_selected(&arabic, "م");
+}
+
 /// A line whose items the bidi pass draws in more pieces than it broke them
 /// into still hands the next column exactly the text after it: every byte
 /// of the paragraph is drawn once, across columns of unequal width, but the
