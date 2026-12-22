@@ -11272,6 +11272,145 @@ fn justifying_a_cell_moves_no_line_and_no_row() {
     }
 }
 
+// ── A page number in a stretched line (§17.16.5, §17.3.1.13) ─────────────────
+
+/// A paragraph aligned `jc` whose first line holds `count`, a run, after its
+/// first word, and ends at a line break, which every alignment that stretches
+/// lines stretches it for; right to left in Arabic.
+fn paragraph_with(count: &str, jc: &str, arabic: bool) -> String {
+    let (dir, rpr, [first, rest]) = if arabic {
+        let rpr = r#"<w:rFonts w:cs="Noto Sans Arabic"/><w:rtl/>"#;
+        ("<w:bidi/>", rpr, ["كتب ", " المعلم سلسلة"])
+    } else {
+        ("", "", ["All ", " pages of it"])
+    };
+    let end = "<w:r><w:br/></w:r>";
+    let runs = [&r(rpr, first), count, &r(rpr, rest), end, &r(rpr, first)].concat();
+    p(&format!(r#"{dir}<w:jc w:val="{jc}"/>"#), &runs)
+}
+
+/// `text`, a paragraph, in every place a page draws one, each on the first of
+/// 13 pages.
+fn in_every_host(text: &str) -> Vec<(&'static str, Viewer)> {
+    let faces = [("Noto Sans Arabic", "NotoSansArabic-Regular.ttf")];
+    let cell = format!("{}<w:p/>", bare_table(8000, &[bare_cell(8000, "", text)]));
+    let picture = drawing_at(
+        &wrapped_drawing("picture", (150, 40)),
+        (250, 0),
+        "paragraph",
+    );
+    let beside = text.replacen("</w:pPr>", &format!("</w:pPr>{picture}"), 1);
+    let floating = p("", &story_box_drawing(true, NO_INSETS, text));
+    let in_line = p("", &inline_vml_box(text));
+    let empty = "<w:p/>";
+    [
+        ("the page", empty, empty, text),
+        ("a cell", empty, empty, &cell),
+        ("a header", text, empty, empty),
+        ("a footer", empty, text, empty),
+        ("a floating text box", empty, empty, &floating),
+        ("a text box in the line", empty, empty, &in_line),
+        ("the room beside a picture", empty, empty, &beside),
+    ]
+    .map(|(host, header, footer, body)| {
+        let next = p("<w:pageBreakBefore/>", "");
+        let body = format!("{body}{}", next.repeat(12));
+        let docx = band_docx(header, footer, &body, "");
+        (host, layout_with_faces(docx, &faces))
+    })
+    .into()
+}
+
+/// A page number is set in its line as typed text is: whatever the line's
+/// alignment and wherever it is, all of it stands as with "13" typed for the
+/// field of a document of 13 pages. A stretched line fills the room between
+/// its two edges, its kashida dealt for the number it shows. It kept the
+/// widths dealt for the digit the line was laid out with, and moved off its
+/// left edge by the digit more.
+#[test]
+fn a_page_number_is_set_in_its_line_as_typed_text_is() {
+    let field = complex_field("NUMPAGES");
+    for arabic in [false, true] {
+        for jc in ALIGNMENTS {
+            let got = in_every_host(&paragraph_with(&field, jc, arabic));
+            let want = in_every_host(&paragraph_with(&r("", "13"), jc, arabic));
+            // Not aligned again in the room beside a float when not stretched.
+            let stretched = ALIGNMENTS[..6].contains(&jc);
+            let hosts = got
+                .iter()
+                .zip(&want)
+                .filter(|((host, _), _)| stretched || !host.contains("picture"));
+            for ((host, got), (_, want)) in hosts {
+                let what = format!("{jc}, Arabic {arabic}, in {host}");
+                assert_eq!(got.page_count(), 13, "{what}");
+                let (got, want) = (drawn_on_all_pages(got), drawn_on_all_pages(want));
+                assert_drawn_alike(&got, &want, &what);
+                let lengthened = got.iter().any(|(text, _)| text.contains(TATWEEL));
+                assert!(
+                    lengthened || !arabic || jc != "highKashida",
+                    "{what}: its joins"
+                );
+            }
+        }
+    }
+}
+
+/// A stretched line that its page number leaves no room is not squeezed to
+/// fit: its words and spaces are as wide as in an unstretched one, from its
+/// leading edge on. With room left, however little, it fills its two edges.
+#[test]
+fn a_line_its_page_number_overfills_keeps_its_spaces() {
+    let field = complex_field("NUMPAGES");
+    let faces = [("Noto Sans Arabic", "NotoSansArabic-Regular.ttf")];
+    let pages = p("<w:pageBreakBefore/>", "").repeat(12);
+    for (dir, rpr, text) in [
+        ("", "", filler(0, 4)),
+        (
+            "<w:bidi/>",
+            r#"<w:rFonts w:cs="Noto Sans Arabic"/><w:rtl/>"#,
+            ARABIC.repeat(4),
+        ),
+    ] {
+        let (mut filled, mut overfull) = (0, 0);
+        for end in 0..40 {
+            let first = |jc: &str| {
+                let ppr = format!(r#"{dir}<w:ind w:end="{}"/><w:jc w:val="{jc}"/>"#, end * 15);
+                let body = p(&ppr, &format!("{field}{}", r(rpr, &format!(" {text}"))));
+                let docx = numbering_docx("", "", &format!("{body}{pages}"));
+                body_lines(&layout_with_faces(docx, &faces))[0].clone()
+            };
+            let widths = |l: &PagedLine| -> Vec<f64> {
+                l.segments[0].items.iter().map(|it| it.width).collect()
+            };
+            let (line, plain) = (first("highKashida"), widths(&first("start")));
+            let (start, finish) = line_span(&line);
+            let indent = f64::from(end);
+            let (left, right) = if dir.is_empty() {
+                (96.0, 720.0 - indent)
+            } else {
+                (96.0 + indent, 720.0)
+            };
+            let what = format!("{dir} {end} px in: {start} to {finish} of {left} to {right}");
+            if plain.iter().sum::<f64>() < right - left {
+                filled += 1;
+                assert_px(start, left, &what);
+                assert_px(finish, right, &what);
+            } else {
+                overfull += 1;
+                assert_eq!(widths(&line), plain, "{what}");
+                let off = if dir.is_empty() {
+                    start - left
+                } else {
+                    finish - right
+                };
+                assert_px(off, 0.0, &what);
+            }
+        }
+        let both = filled > 0 && overfull > 0;
+        assert!(both, "{dir}: {filled} filled, {overfull} overfull");
+    }
+}
+
 /// A copied paragraph's alignment names where its lines sit: `start` at the
 /// leading edge of its direction, which is where HTML puts a paragraph of
 /// that direction, and otherwise the side. So a right-to-left paragraph

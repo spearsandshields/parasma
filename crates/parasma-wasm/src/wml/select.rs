@@ -1453,7 +1453,10 @@ mod tests {
     /// A single body line at baseline 20, line_height 20, one segment at x=0.
     fn line_with(items: Vec<Item>, para: u32) -> PagedLine {
         PagedLine {
-            segments: vec![LineSegment { x_start: 0.0, items }],
+            segments: vec![LineSegment {
+                items,
+                ..Default::default()
+            }],
             para,
             baseline_y: 20.0,
             ascent: 17.0,

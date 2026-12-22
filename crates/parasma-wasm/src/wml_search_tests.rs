@@ -34,7 +34,10 @@ fn item(text: &str, width: f64) -> Item {
 /// `is_first_line` marking a paragraph boundary.
 fn line(items: Vec<Item>, baseline_y: f64, is_first_line: bool) -> PagedLine {
     PagedLine {
-        segments: vec![LineSegment { x_start: 0.0, items }],
+        segments: vec![LineSegment {
+            items,
+            ..Default::default()
+        }],
         para: PARA_SENTINEL,
         baseline_y,
         ascent: 17.0,

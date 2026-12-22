@@ -87,6 +87,9 @@ are held stable regardless.
 - Documents: a justified line that a page or column break ends is not
   stretched beside a floating picture, shape or text box, nor in columns
   that are balanced or of unequal width; it was there, and nowhere else.
+- Documents: a justified line of the body that shows a page number or a page
+  count fills its width with the number it shows. Its first word moved off
+  the left margin when that number has more than one digit.
 - Documents: justified and distributed text in a table cell fills the cell's
   width, as it fills the page's: every line but a paragraph's last, or for
   distributed text every line. It was set flush left. Lines break where they

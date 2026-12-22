@@ -529,12 +529,6 @@ pub(crate) struct PagedLine {
 }
 
 impl PagedLine {
-    /// Convenience for the common single-segment (no-float) line. Lets the
-    /// many construction sites pass `items`/`x_start` as before.
-    pub(crate) fn single(items: Vec<Item>, x_start: f64) -> Vec<LineSegment> {
-        vec![LineSegment { x_start, items }]
-    }
-
     /// The drawings set in the line, each with where it draws
     /// ([`Item::drawn_at`]).
     pub(crate) fn drawings(&self) -> impl Iterator<Item = (&Item, Xywh, Transform)> {
@@ -583,7 +577,14 @@ impl PagedLine {
     pub(crate) fn offset(&self, dx: f64, dy: f64) -> PagedLine {
         PagedLine {
             para: self.para,
-            segments: self.segments.iter().map(|s| LineSegment { x_start: dx + s.x_start, items: s.items.clone() }).collect(),
+            segments: self
+                .segments
+                .iter()
+                .map(|s| LineSegment {
+                    x_start: dx + s.x_start,
+                    ..s.clone()
+                })
+                .collect(),
             baseline_y: dy + self.baseline_y,
             ascent: self.ascent,
             para_shading: self.para_shading.clone(),

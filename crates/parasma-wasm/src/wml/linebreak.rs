@@ -40,7 +40,7 @@ use crate::wml::kashida::{self, Join, Kashida};
 use crate::wml::content_walk::{self, Revision, Visit};
 use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
 use crate::wml::render::FitToText;
-use crate::wml::paragraph::AbsoluteTab;
+use crate::wml::paragraph::{AbsoluteTab, LineAlign};
 use crate::wml::symbol_font::SymbolFont;
 use crate::wml::word_faces;
 use crate::{
@@ -1838,10 +1838,55 @@ pub(crate) fn fit_drawings<'a>(
 /// with no float exclusions has exactly one segment spanning its full width;
 /// a line wrapping around a float has one segment per free interval. Making
 /// this the universal model keeps the renderer/justifier float-agnostic.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct LineSegment {
     pub(crate) x_start: f64,
     pub(crate) items: Vec<Item>,
+    /// What aligns it again once the page has put its own text in it, where
+    /// its alignment stretches it ([`Unstretched`]).
+    pub(crate) unstretched: Option<Box<Unstretched>>,
+}
+
+/// A segment as it was before its alignment stretched it, kept when an item's
+/// text depends on the page it lands on ([`Item::text_depends_on_page`]).
+///
+/// Stretching writes over the items' measures: it widens spaces and deals
+/// tatweels or a pitch into the glyphs, and what each was given cannot be told
+/// from the result. So the measures are kept, and only they: the rest of an
+/// item, such as its colour, can change until its page is done.
+#[derive(Clone)]
+pub(crate) struct Unstretched {
+    pub(crate) align: LineAlign,
+    /// The edges it is aligned between, from its start, so that they move
+    /// with it.
+    pub(crate) left: f64,
+    pub(crate) right: f64,
+    pub(crate) measures: Vec<Measure>,
+}
+
+/// What stretching a line changes of an item.
+#[derive(Clone)]
+pub(crate) struct Measure {
+    width: f64,
+    content_width: f64,
+    shaped: Option<ShapedRun>,
+    join: Option<Box<Join>>,
+}
+
+impl Measure {
+    pub(crate) fn of(item: &Item) -> Self {
+        Self {
+            width: item.width,
+            content_width: item.content_width,
+            shaped: item.shaped.clone(),
+            join: item.join.clone(),
+        }
+    }
+
+    pub(crate) fn put_back(self, item: &mut Item) {
+        (item.width, item.content_width) = (self.width, self.content_width);
+        (item.shaped, item.join) = (self.shaped, self.join);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3072,6 +3117,13 @@ impl Item {
             Some(join) => join.draw(text),
             None => text,
         }
+    }
+
+    /// Whether the page the item lands on can give it another text
+    /// (`render::substitute_page_text`): a page-dependent field's value, or a
+    /// note's mark.
+    pub(crate) fn text_depends_on_page(&self) -> bool {
+        self.field.is_some() || self.footnote_id.is_some() || self.endnote_id.is_some()
     }
 
     /// Whether the item puts nothing on the page but blank space: its text

@@ -43,12 +43,12 @@ use crate::wml::float_resolve::Anchor;
 use crate::wml::kashida::Kashida;
 use crate::wml::linebreak::{
     apply_east_asian_refinements, collect_items, justify, pack_lines, AnchoredImageInfo,
-    AnchoredTextBoxInfo, BreakAfter, EaToggles, Fill, ImageItem, LayoutLine,
+    AnchoredTextBoxInfo, BreakAfter, EaToggles, Fill, ImageItem, LayoutLine, Measure, Unstretched,
 };
 use crate::wml::drawing::{Insets, Room};
 use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
 use crate::wml::render::fitted_height;
-use crate::{check_toggle, resolve_run_option, Item, LineSegment, PagedLine};
+use crate::{check_toggle, resolve_run_option, Item, LineSegment};
 
 // ─── Tab stop types ────────────────────────────────────────────────────────
 
@@ -343,21 +343,19 @@ impl ParagraphCache {
         margin_left_px: f64,
         margin_right_px: f64,
     ) -> Vec<LineSegment> {
-        let mut items = self.lines[li].items.clone();
         let indent = if li == 0 {
             self.layout.indent_first_line_px
         } else {
             0.0
         };
-        let x_start = self.layout.place_line(
-            &mut items,
+        vec![self.layout.place_line(
+            self.lines[li].items.clone(),
             page_width_px,
             margin_left_px,
             margin_right_px,
             indent,
             self.sets_as_last(li),
-        );
-        PagedLine::single(items, x_start)
+        )]
     }
 
     /// Break the paragraph's lines again for a content box `content_width`
@@ -1047,22 +1045,48 @@ impl LineAlign {
         }
     }
 
-    /// Stretch a line's `items` between the text edges `left` and `right` as
-    /// the alignment says, and return where the line starts. `last` is the
-    /// paragraph's last line or one a page or column break ends: `both` and
-    /// the kashida alignments do not stretch it, `distribute` does.
+    /// Set a line's `items` between the text edges `left` and `right`,
+    /// stretched as the alignment says. `last` is the paragraph's last line or
+    /// one a page or column break ends: `both` and the kashida alignments do
+    /// not stretch it, `distribute` does. What sets the line again is kept
+    /// where its page can still change its text ([`Unstretched`]).
     ///
     /// Declared: the spec does not say whether `distribute` spreads a
     /// paragraph's last line; it is spread here. A line a text-wrapping break
     /// ends is stretched even where the document asks for it not to be
     /// (`doNotExpandShiftReturn`, §17.15.3.5), which is not read.
-    pub(crate) fn place(self, items: &mut [Item], left: f64, right: f64, last: bool) -> f64 {
-        if let Self::Justify { fill, .. } = self {
-            if (!last || fill == Fill::Characters) && justify(items, right - left, fill) {
-                return left;
-            }
+    pub(crate) fn place(
+        self,
+        mut items: Vec<Item>,
+        left: f64,
+        right: f64,
+        last: bool,
+    ) -> LineSegment {
+        let fill = match self {
+            Self::Justify { fill, .. } if !last || fill == Fill::Characters => Some(fill),
+            _ => None,
+        };
+        let measures: Option<Vec<Measure>> = fill
+            .filter(|_| items.iter().any(Item::text_depends_on_page))
+            .map(|_| items.iter().map(Measure::of).collect());
+        let x_start = if fill.is_some_and(|fill| justify(&mut items, right - left, fill)) {
+            left
+        } else {
+            self.x(left, right, items.iter().map(|it| it.width).sum())
+        };
+        let unstretched = measures.map(|measures| {
+            Box::new(Unstretched {
+                align: self,
+                left: left - x_start,
+                right: right - x_start,
+                measures,
+            })
+        });
+        LineSegment {
+            x_start,
+            items,
+            unstretched,
         }
-        self.x(left, right, items.iter().map(|it| it.width).sum())
     }
 }
 
@@ -1607,17 +1631,17 @@ impl ParagraphLayout {
         (left + self.indent_left_px + l, right - self.indent_right_px - r)
     }
 
-    /// Stretch the `items` of one of the paragraph's lines as its alignment
-    /// says and return where the line starts ([`LineAlign::place`]).
+    /// Set the `items` of one of the paragraph's lines as its alignment says
+    /// ([`LineAlign::place`]).
     pub(crate) fn place_line(
         &self,
-        items: &mut [Item],
+        items: Vec<Item>,
         page_width_px: f64,
         margin_left_px: f64,
         margin_right_px: f64,
         line_indent_extra: f64,
         last: bool,
-    ) -> f64 {
+    ) -> LineSegment {
         let (left, right) = self.text_edges(
             margin_left_px,
             page_width_px - margin_right_px,

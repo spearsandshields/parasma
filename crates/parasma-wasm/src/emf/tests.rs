@@ -532,7 +532,7 @@ fn itype_constants_are_authoritative() {
 
 /// A single-segment PagedLine holding one inline-image item for `rel`.
 fn image_line(rel: &str) -> crate::wml::page::PagedLine {
-    use crate::wml::linebreak::{ImageItem, Item};
+    use crate::wml::linebreak::{ImageItem, Item, LineSegment};
     use crate::wml::page::PagedLine;
     let item = Item {
         width: 100.0,
@@ -548,7 +548,10 @@ fn image_line(rel: &str) -> crate::wml::page::PagedLine {
         ..Item::default()
     };
     PagedLine {
-        segments: PagedLine::single(vec![item], 0.0),
+        segments: vec![LineSegment {
+            items: vec![item],
+            ..Default::default()
+        }],
         baseline_y: 60.0,
         line_height: 50.0,
         content_left: 0.0,

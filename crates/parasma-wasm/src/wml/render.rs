@@ -153,49 +153,56 @@ pub(crate) fn for_each_story_line(
 }
 
 /// Give each item of `line` the text `text_of` returns for it, re-measured,
-/// and keep a right-aligned or centred segment on its edge.
+/// and align the segments that changes: one its alignment stretches is
+/// stretched again between the same edges, its kashida dealt again, from the
+/// measures it had before ([`LineAlign::place`]); a right-aligned or centred
+/// one keeps its edge or its middle.
 ///
-/// Declared: a stretched line is not stretched again. It ends at the right
-/// edge, so it is taken for a right-aligned one, and its start moves off the
-/// left edge by what the text grew or shrank.
+/// [`LineAlign::place`]: crate::wml::paragraph::LineAlign::place
 fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: impl Fn(&Item) -> Option<String>) {
     // Shaping scope — one built face per (font, line) for the re-measures below.
     let faces = FaceCache::new();
     let content_left = line.content_left;
     let content_right = line.content_right;
     for seg in &mut line.segments {
-        let old_total: f64 = seg.items.iter().map(|i| i.width).sum();
-        let mut changed = false;
-        for item in &mut seg.items {
-            let new_text = text_of(item);
-            if let Some(nt) = new_text {
-                if nt != item.text {
-                    // A wider result (e.g. "11" vs the cached "1") must update the
-                    // item width, or following items (the " | Page" separator) get
-                    // positioned at the stale one-digit advance and overlap it.
-                    let (w, cw, shaped) =
-                        measure_item_text(&nt, &mut item.style, font_cache, &faces);
-                    item.text = nt;
-                    item.width = w;
-                    item.content_width = cw;
-                    item.shaped = shaped;
-                    item.join = None;
-                    changed = true;
-                }
-            }
+        let changes = |item: &Item| text_of(item).filter(|text| *text != item.text);
+        let texts: Vec<Option<String>> = seg.items.iter().map(changes).collect();
+        if texts.iter().all(Option::is_none) {
+            continue;
         }
-        if changed {
-            // Re-align the segment for the width delta so a right-aligned (or
-            // centered) footer keeps its edge instead of overflowing the margin.
-            let delta = seg.items.iter().map(|i| i.width).sum::<f64>() - old_total;
-            if delta.abs() > 0.001 {
-                let old_right = seg.x_start + old_total;
-                let near = |a: f64, b: f64| (a - b).abs() < 1.0;
-                if near(old_right, content_right) {
-                    seg.x_start -= delta; // right-aligned
-                } else if near(seg.x_start + old_total / 2.0, (content_left + content_right) / 2.0) {
-                    seg.x_start -= delta / 2.0; // centered
-                }
+        let old_total: f64 = seg.items.iter().map(|i| i.width).sum();
+        let unstretched = seg.unstretched.take().map(|kept| {
+            for (item, measure) in seg.items.iter_mut().zip(kept.measures) {
+                measure.put_back(item);
+            }
+            let (left, right) = (seg.x_start + kept.left, seg.x_start + kept.right);
+            (kept.align, left, right)
+        });
+        for (item, text) in seg.items.iter_mut().zip(texts) {
+            let Some(text) = text else { continue };
+            // A wider result (e.g. "11" vs the cached "1") must update the
+            // item width, or following items (the " | Page" separator) get
+            // positioned at the stale one-digit advance and overlap it.
+            (item.width, item.content_width, item.shaped) =
+                measure_item_text(&text, &mut item.style, font_cache, &faces);
+            item.text = text;
+            item.join = None;
+        }
+        if let Some((align, left, right)) = unstretched {
+            *seg = align.place(std::mem::take(&mut seg.items), left, right, false);
+            continue;
+        }
+        // Re-align the segment for the width delta so a right-aligned (or
+        // centered) footer keeps its edge instead of overflowing the margin.
+        let delta = seg.items.iter().map(|i| i.width).sum::<f64>() - old_total;
+        if delta.abs() > 0.001 {
+            let old_right = seg.x_start + old_total;
+            let old_middle = seg.x_start + old_total / 2.0;
+            let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+            if near(old_right, content_right) {
+                seg.x_start -= delta; // right-aligned
+            } else if near(old_middle, (content_left + content_right) / 2.0) {
+                seg.x_start -= delta / 2.0; // centered
             }
         }
     }

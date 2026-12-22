@@ -4822,12 +4822,11 @@ impl Viewer {
                                     hard = matches!(line.ends_with, BreakAfter::PageBreak | BreakAfter::ColumnBreak)
                                         .then_some(line.ends_with);
                                     let is_last_line = pidx == packed.len() - 1 || hard.is_some();
-                                    let mut items = line.items.clone();
-                                    let x_start = cache.layout.place_line(&mut items, page_w, cml, cmr, lie, is_last_line);
+                                    let segment = cache.layout.place_line(line.items.clone(), page_w, cml, cmr, lie, is_last_line);
                                     let baseline_y = margin_top + y_in_page + line.max_ascent;
                                     let (content_left, content_right) = cache.layout.box_sides(cml, page_w - cmr);
                                     current.push(PageElement::Line(PagedLine {
-                                        segments: PagedLine::single(items, x_start),
+                                        segments: vec![segment],
                                         para: cache.para_id.unwrap_or(PARA_SENTINEL),
                                         baseline_y,
                                         ascent: line.max_ascent,

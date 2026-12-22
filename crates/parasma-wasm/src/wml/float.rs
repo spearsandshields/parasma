@@ -664,7 +664,11 @@ pub(crate) fn pack_lines_around_floats(
         if !seg_items.is_empty() {
             let gap = intervals[seg_idx];
             line_gaps.push(gap);
-            line_segs.push(LineSegment { x_start: gap.0, items: std::mem::take(&mut seg_items) });
+            line_segs.push(LineSegment {
+                x_start: gap.0,
+                items: std::mem::take(&mut seg_items),
+                ..Default::default()
+            });
         }
         seg_w = 0.0;
     }}; }
@@ -822,7 +826,7 @@ pub(crate) fn pack_lines_around_floats(
         let last = i + 1 == n || wl.ends_with.sets_as_last();
         for (seg, &(start, end)) in wl.segments.iter_mut().zip(line_gaps) {
             bidi_reorder_line(&mut seg.items, base_rtl);
-            seg.x_start = align.place(&mut seg.items, start, end, last);
+            *seg = align.place(std::mem::take(&mut seg.items), start, end, last);
         }
     }
 
