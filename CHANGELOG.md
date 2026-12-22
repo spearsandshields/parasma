@@ -10,6 +10,10 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: text in the theme's complex-script fonts takes the face the
+  theme gives the document's complex-script language, such as its Hebrew or
+  Arabic face, else the theme's complex-script face; it took the theme's
+  Latin face.
 - Documents: text marked right-to-left or complex-script is measured and
   drawn at its complex-script size, as Word sets it, and with its
   complex-script bold and italic, Latin letters in it too. It took the size,

@@ -1,7 +1,4 @@
 //! Font resolution, shaping, and metrics core.
-//!
-//! VERBATIM relocation from `lib.rs` — behavior changes are forbidden, enforced
-//! by the oracle snapshot tests whose geometry hashes must not drift.
 
 use std::collections::HashMap;
 
@@ -43,6 +40,9 @@ pub(crate) fn text_has_complex(text: &str) -> bool {
 pub(crate) struct ThemeFonts {
     pub(crate) major_latin: Option<String>,
     pub(crate) minor_latin: Option<String>,
+    /// The faces `majorBidi` and `minorBidi` name: see [`font_collection`].
+    major_bidi: Option<String>,
+    minor_bidi: Option<String>,
     colors: HashMap<String, String>,
     /// The document's colour mapping (§17.15.1.20 `w:clrSchemeMapping`):
     /// mapped name (`tx1`, `bg1`, `accent1`, `hlink`, …) to scheme slot.
@@ -56,7 +56,10 @@ pub(crate) struct ThemeFonts {
 
 impl ThemeFonts {
     pub(crate) fn empty() -> Self {
-        Self { major_latin: None, minor_latin: None, colors: HashMap::new(), mapping: HashMap::new(), format_scheme: None }
+        Self {
+            major_latin: None, minor_latin: None, major_bidi: None, minor_bidi: None,
+            colors: HashMap::new(), mapping: HashMap::new(), format_scheme: None,
+        }
     }
 
     /// The scheme slot a mapped colour name uses: the document's
@@ -220,46 +223,89 @@ impl ThemeFonts {
         self.colors.get(self.slot(name)).map(|s| s.as_str())
     }
 
+    /// The face a theme font (§17.18.96 `ST_Theme`) names. Declared: the East
+    /// Asian values take the Latin face, where §17.15.1.88 picks the theme's
+    /// face for the document's East Asian language, else its `a:ea` face.
     pub(crate) fn resolve(&self, theme: &ooxml_wml::types::STTheme) -> Option<&str> {
         use ooxml_wml::types::STTheme::*;
         match theme {
-            MajorAscii | MajorHAnsi | MajorEastAsia | MajorBidi => {
-                self.major_latin.as_deref()
-            }
-            MinorAscii | MinorHAnsi | MinorEastAsia | MinorBidi => {
-                self.minor_latin.as_deref()
-            }
+            MajorAscii | MajorHAnsi | MajorEastAsia => self.major_latin.as_deref(),
+            MinorAscii | MinorHAnsi | MinorEastAsia => self.minor_latin.as_deref(),
+            MajorBidi => self.major_bidi.as_deref(),
+            MinorBidi => self.minor_bidi.as_deref(),
         }
     }
 }
 
-pub(crate) fn parse_theme_fonts(xml: &str) -> ThemeFonts {
-    let major = xml.find("<a:majorFont")
-        .and_then(|start| {
-            let chunk = &xml[start..];
-            chunk.find("<a:latin").and_then(|lt| {
-                let tag = &chunk[lt..];
-                let end = tag.find("/>")?;
-                let tag_str = &tag[..end];
-                let ti = tag_str.find("typeface=\"")?;
-                let val_start = ti + "typeface=\"".len();
-                let val_end = tag_str[val_start..].find('"')? + val_start;
-                Some(tag_str[val_start..val_end].to_string())
-            })
-        });
-    let minor = xml.find("<a:minorFont")
-        .and_then(|start| {
-            let chunk = &xml[start..];
-            chunk.find("<a:latin").and_then(|lt| {
-                let tag = &chunk[lt..];
-                let end = tag.find("/>")?;
-                let tag_str = &tag[..end];
-                let ti = tag_str.find("typeface=\"")?;
-                let val_start = ti + "typeface=\"".len();
-                let val_end = tag_str[val_start..].find('"')? + val_start;
-                Some(tag_str[val_start..val_end].to_string())
-            })
-        });
+/// The document's complex-script language for theme fonts:
+/// `w:themeFontLang@bidi` in the settings part (§17.15.1.88).
+pub(crate) fn theme_font_bidi_language(settings_xml: &str) -> Option<String> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(settings_xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == b"themeFontLang" => {
+                return e.attributes().flatten()
+                    .find(|a| a.key.local_name().as_ref() == b"bidi")
+                    .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()));
+            }
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+    }
+}
+
+/// The theme script (`a:font@script`, §20.1.4.1.16, ISO 15924) of a
+/// language tag (§22.9.2.6 `ST_Lang`): Hebrew, and the languages written in
+/// Arabic script. Declared: any other language, and a language given as a
+/// hexadecimal LCID, finds no script face.
+fn language_script(lang: &str) -> Option<&'static str> {
+    match lang.split(['-', '_']).next()?.to_ascii_lowercase().as_str() {
+        "he" | "yi" => Some("Hebr"),
+        "ar" | "fa" | "ur" | "ps" | "sd" | "ug" | "ckb" => Some("Arab"),
+        _ => None,
+    }
+}
+
+/// A theme font collection, `a:majorFont` or `a:minorFont` (§20.1.4.1.24,
+/// §20.1.4.1.25): its Latin face, and its complex-script face, which is the
+/// face it lists for `script`, the script of the document's complex-script
+/// language, else its `a:cs` face (§17.15.1.88). An empty typeface names no
+/// face.
+fn font_collection(theme_xml: &str, name: &[u8], script: Option<&str>) -> (Option<String>, Option<String>) {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(theme_xml);
+    let (mut inside, mut latin, mut cs, mut scripted) = (false, None, None, None);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == name => inside = true,
+            Ok(Event::Empty(e)) if e.local_name().as_ref() == name => break,
+            Ok(Event::End(e)) if e.local_name().as_ref() == name => break,
+            Ok(Event::Start(e) | Event::Empty(e)) if inside => {
+                let attr = |key: &[u8]| e.attributes().flatten()
+                    .find(|a| a.key.local_name().as_ref() == key)
+                    .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()))
+                    .filter(|v| !v.is_empty());
+                match e.local_name().as_ref() {
+                    b"latin" => latin = attr(b"typeface"),
+                    b"cs" => cs = attr(b"typeface"),
+                    b"font" if script.is_some() && attr(b"script").as_deref() == script => scripted = attr(b"typeface"),
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    (latin, scripted.or(cs))
+}
+
+/// The fonts and colours of a theme part. `bidi_language` is the document's
+/// complex-script language ([`theme_font_bidi_language`]).
+pub(crate) fn parse_theme_fonts(xml: &str, bidi_language: Option<&str>) -> ThemeFonts {
+    let script = bidi_language.and_then(language_script);
+    let (major_latin, major_bidi) = font_collection(xml, b"majorFont", script);
+    let (minor_latin, minor_bidi) = font_collection(xml, b"minorFont", script);
     let mut colors = HashMap::new();
     let color_slots = ["dk1", "lt1", "dk2", "lt2",
         "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
@@ -276,7 +322,10 @@ pub(crate) fn parse_theme_fonts(xml: &str) -> ThemeFonts {
             }
         }
     }
-    ThemeFonts { major_latin: major, minor_latin: minor, colors, mapping: HashMap::new(), format_scheme: parse_format_scheme(xml) }
+    ThemeFonts {
+        major_latin, minor_latin, major_bidi, minor_bidi,
+        colors, mapping: HashMap::new(), format_scheme: parse_format_scheme(xml),
+    }
 }
 
 /// The `a:fmtScheme` of a theme part (§20.1.4.1.14), `None` when it has none

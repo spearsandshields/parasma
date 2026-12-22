@@ -111,7 +111,7 @@ mod ground_truth;
 
 use engine::color::highlight_color_to_css;
 use engine::fonts::{
-    parse_theme_fonts, resolve_font_with_fallbacks,
+    parse_theme_fonts, resolve_font_with_fallbacks, theme_font_bidi_language,
     text_has_complex, text_has_east_asia, DEFAULT_COMPLEX_FAMILY, DEFAULT_EAST_ASIA_FAMILY,
     DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT, FontCache, ThemeFonts,
 };
@@ -2312,12 +2312,14 @@ impl Viewer {
         #[cfg(feature = "emf")]
         self.emf_pics.borrow_mut().clear();
 
+        let settings = doc.package_mut().read_part_string("word/settings.xml").ok();
+        let bidi_language = settings.as_deref().and_then(theme_font_bidi_language);
         let mut theme_fonts = doc.package_mut()
             .read_part_string("word/theme/theme1.xml")
-            .map(|xml| parse_theme_fonts(&xml))
+            .map(|xml| parse_theme_fonts(&xml, bidi_language.as_deref()))
             .unwrap_or_else(|_| ThemeFonts::empty());
-        if let Ok(settings) = doc.package_mut().read_part_string("word/settings.xml") {
-            theme_fonts.read_color_mapping(&settings);
+        if let Some(settings) = &settings {
+            theme_fonts.read_color_mapping(settings);
         }
 
         // The pictures and charts of the body at any depth, those in the

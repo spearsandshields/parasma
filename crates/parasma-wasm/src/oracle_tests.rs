@@ -10240,6 +10240,48 @@ fn complex_script_bold_and_italic_format_complex_script_runs_only() {
     assert!(widths[0] > widths[1] + 1.0, "the cuts differ: {widths:?}");
 }
 
+/// `docx` laid out with the oracle fonts and the regular cut of each of
+/// `faces`, a family and its file in `test-fonts`.
+fn layout_with_faces(docx: Vec<u8>, faces: &[(&str, &str)]) -> Viewer {
+    let mut v = Viewer::new().unwrap_or_else(|_| panic!("Viewer::new failed"));
+    load_test_fonts(&mut v);
+    for (family, file) in faces {
+        let path = format!("{}/test-fonts/{file}", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|_| panic!("test font missing: {path}\n  run: ./scripts/fetch-test-fonts.sh"));
+        v.load_font(family, bytes, 400, false).unwrap_or_else(|_| panic!("load_font failed for {file}"));
+    }
+    v.load_docx(docx).expect("load_docx");
+    v.run_layout_native().expect("run_layout_native");
+    v
+}
+
+/// A run in the theme's complex-script font (`minorBidi`) takes the theme's
+/// face for the document's complex-script language, `themeFontLang@bidi`,
+/// and the theme's `a:cs` face when the document names no such language
+/// (§17.15.1.88, §20.1.4.1.16). It took the theme's Latin face.
+#[test]
+fn a_bidi_theme_font_takes_the_face_for_the_documents_complex_script_language() {
+    let theme = |cs: &str| format!(
+        r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T"><a:themeElements><a:fontScheme name="F"><a:majorFont><a:latin typeface="Carlito"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Carlito"/><a:ea typeface=""/><a:cs typeface="{cs}"/><a:font script="Arab" typeface="DejaVu Sans"/><a:font script="Hebr" typeface="Tinos"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#);
+    let faces = [("Carlito", "Carlito-Regular.ttf"), ("Tinos", "Tinos-Regular.ttf"), ("DejaVu Sans", "DejaVuSans.ttf"), ("Open Sans", "OpenSans-Regular.ttf")];
+    let laid = |cs: &str, lang: &str| {
+        let docx = run_paras(&[(r#"<w:rFonts w:cstheme="minorBidi"/><w:rtl/>"#, "שלום")]);
+        let docx = unzip_add(docx, "word/theme/theme1.xml", theme(cs));
+        layout_with_faces(unzip_add(docx, "word/settings.xml", format!("<w:settings {W_NS}>{lang}</w:settings>")), &faces)
+    };
+    for (cs, lang, want) in [
+        ("", r#"<w:themeFontLang w:val="en-US" w:bidi="he-IL"/>"#, "Tinos"),
+        ("", r#"<w:themeFontLang w:val="en-US" w:bidi="ar-SA"/>"#, "DejaVu Sans"),
+        ("Open Sans", r#"<w:themeFontLang w:val="en-US" w:bidi="he-IL"/>"#, "Tinos"),
+        ("Open Sans", r#"<w:themeFontLang w:val="en-US"/>"#, "Open Sans"),
+    ] {
+        let v = laid(cs, lang);
+        let fonts = drawn_fonts(&v);
+        assert!(fonts.iter().all(|(_, font)| font.contains(&format!("\"{want}\""))), "a:cs {cs:?}, {lang}: drawn in {fonts:?}");
+        assert!(v.families_used_native().iter().any(|f| f == want), "a:cs {cs:?}, {lang}: {want} is in the font plan");
+    }
+}
+
 /// A right tab stop at the right margin puts the text after it flush against
 /// the margin, on the same line (§17.3.1.37). The fit test compared the
 /// line's summed widths exactly, and the tab's advance (stop minus the
