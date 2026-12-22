@@ -702,7 +702,11 @@ fn selection_tints(page: &PageLayout, start: TextPos, end: TextPos) -> Vec<Place
             }
         }
         let (top, h) = (line.top(), line.line_height);
-        rects.extend(merge_spans(intervals).into_iter().map(|(l, r)| Placed::upright((l, top, r - l, h))));
+        rects.extend(
+            merge_spans(intervals)
+                .into_iter()
+                .map(|(l, r)| Placed::upright((l, top, r - l, h))),
+        );
     });
     rects
 }

@@ -814,7 +814,10 @@ pub(crate) struct ShapedRun {
 }
 
 /// The parts of a text `len` bytes long that `cuts` cuts it into, in order.
-pub(crate) fn parts_between(cuts: &[usize], len: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+pub(crate) fn parts_between(
+    cuts: &[usize],
+    len: usize,
+) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     let starts = std::iter::once(0).chain(cuts.iter().copied());
     let ends = cuts.iter().copied().chain([len]);
     starts.zip(ends).map(|(start, end)| start..end)

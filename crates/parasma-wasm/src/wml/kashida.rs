@@ -197,7 +197,12 @@ pub(crate) fn lengthen(items: &mut [Item], slack: f64, level: Kashida) -> f64 {
 /// spacing's is (§17.3.2.35), so a selection of the letter covers its
 /// tatweels.
 fn widen_letter(item: &mut Item) -> f64 {
-    let Some((at, wider)) = item.join.as_ref().filter(|join| join.tatweels > 0).map(|join| (join.at, join.added())) else {
+    let Some((at, wider)) = item
+        .join
+        .as_ref()
+        .filter(|join| join.tatweels > 0)
+        .map(|join| (join.at, join.added()))
+    else {
         return 0.0;
     };
     if let Some(run) = &mut item.shaped {

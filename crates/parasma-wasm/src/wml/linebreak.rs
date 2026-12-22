@@ -876,7 +876,8 @@ pub(crate) fn collect_items(
                 mark_style.vert_align = VertAlign::Superscript;
                 mark_style.font_pt *= crate::SCRIPT_SCALE;
             }
-            let (width, content_width, shaped) = measure_item_text(&text, &mut mark_style, font_cache, &faces);
+            let (width, content_width, shaped) =
+                measure_item_text(&text, &mut mark_style, font_cache, &faces);
             items.push(Item {
                 text,
                 style: mark_style,
@@ -2700,7 +2701,12 @@ fn hyperlink_target(h: &ooxml_wml::types::Hyperlink) -> Option<String> {
 /// settled from it (`GlyphFeatures::for_text`), so it is drawn as it is
 /// measured. `faces` is the caller's shaping scope; a caller with only one item
 /// to measure passes a fresh `FaceCache`.
-pub(crate) fn measure_item_text<'f>(text: &str, style: &mut RunStyle, font_cache: &'f FontCache, faces: &FaceCache<'f>) -> (f64, f64, Option<ShapedRun>) {
+pub(crate) fn measure_item_text<'f>(
+    text: &str,
+    style: &mut RunStyle,
+    font_cache: &'f FontCache,
+    faces: &FaceCache<'f>,
+) -> (f64, f64, Option<ShapedRun>) {
     if text.is_empty() {
         return (0.0, 0.0, None);
     }
@@ -2824,7 +2830,10 @@ impl Item {
                     explicit,
                     char_start: self.char_start + part.start as u32,
                     char_len: part.len() as u32,
-                    join: join.as_ref().and_then(|join| join.within(&part)).map(Box::new),
+                    join: join
+                        .as_ref()
+                        .and_then(|join| join.within(&part))
+                        .map(Box::new),
                     ..self.clone()
                 }
             })

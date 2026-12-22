@@ -7483,12 +7483,22 @@ impl Viewer {
         let mut logical = String::new();
         let mut spans: Vec<ItemSpan> = Vec::new();
         for (line, of) in lines.iter().enumerate() {
-            for (x_left, item) in of.segments.iter().flat_map(wml::select::items_in_reading_order) {
+            for (x_left, item) in of
+                .segments
+                .iter()
+                .flat_map(wml::select::items_in_reading_order)
+            {
                 let byte_start = logical.len();
                 logical.push_str(&item.text);
                 let byte_end = logical.len();
                 if byte_end > byte_start {
-                    spans.push(ItemSpan { byte_start, byte_end, line, x_left, item });
+                    spans.push(ItemSpan {
+                        byte_start,
+                        byte_end,
+                        line,
+                        x_left,
+                        item,
+                    });
                 }
             }
         }
@@ -7506,7 +7516,8 @@ impl Viewer {
                 let covered = on_line.iter().map(|sp| {
                     let rel_start = m_start.saturating_sub(sp.byte_start);
                     let rel_end = m_end.min(sp.byte_end) - sp.byte_start;
-                    let [a, b] = [rel_start, rel_end].map(|byte| sp.x_left + wml::select::byte_to_x_local(sp.item, byte));
+                    let [a, b] = [rel_start, rel_end]
+                        .map(|byte| sp.x_left + wml::select::byte_to_x_local(sp.item, byte));
                     (a.min(b), a.max(b))
                 });
                 let l = lines[on_line[0].line];
@@ -7987,7 +7998,13 @@ fn dbg_page_index(pg: &PageLayout, fc: &FontCache) -> JsValue {
                 dbg_set(&e, "w", (if x1.is_finite() { x1 - x0 } else { 0.0 }).into());
                 dbg_set(&e, "h", r.height_px.into());
                 dbg_set(&e, "cols", (r.cells.len() as f64).into());
-                let t = r.cells.iter().flat_map(|c| &c.lines).map(dbg_line_text).collect::<Vec<_>>().join(" ");
+                let t = r
+                    .cells
+                    .iter()
+                    .flat_map(|c| &c.lines)
+                    .map(dbg_line_text)
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 dbg_set(&e, "preview", dbg_truncate(&t, 60).into());
             }
         }

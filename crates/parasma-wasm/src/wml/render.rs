@@ -169,7 +169,8 @@ fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: i
                     // A wider result (e.g. "11" vs the cached "1") must update the
                     // item width, or following items (the " | Page" separator) get
                     // positioned at the stale one-digit advance and overlap it.
-                    let (w, cw, shaped) = measure_item_text(&nt, &mut item.style, font_cache, &faces);
+                    let (w, cw, shaped) =
+                        measure_item_text(&nt, &mut item.style, font_cache, &faces);
                     item.text = nt;
                     item.width = w;
                     item.content_width = cw;
@@ -1185,7 +1186,9 @@ mod tests {
     #[test]
     fn a_decorated_marker_is_ruled_over_its_text_only() {
         let marker = item(CHAR_START_SENTINEL, 0);
-        for (is_line_final, ul_trail_space) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (is_line_final, ul_trail_space) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
             assert!(rules_text_only(&marker, is_line_final, ul_trail_space));
         }
     }
