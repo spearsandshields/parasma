@@ -187,32 +187,38 @@ pub(crate) fn may_reorder(items: &[Item], base_rtl: bool) -> bool {
             .any(|it| it.rtl_run || !it.explicit.is_empty() || text_has_complex(&it.text))
 }
 
-/// Whether a run's `rtl` mark (§17.3.2.30) turns the character at `k` right
-/// to left, given the classes of the line's characters: a neutral or weak
-/// character does, except a number (EN, AN) and a separator or terminator
-/// that is part of one (W4, W5).
+/// Which characters a run's `rtl` mark (§17.3.2.30) turns right to left,
+/// given the classes of the line's characters: the neutral and the weak ones,
+/// except a number (EN, AN) and a separator or terminator that is part of one
+/// (W4, W5). A stretch of one class is one answer: a separator is part of a
+/// number only alone between two digits, and terminators all are where a digit
+/// stands at either end of them.
 ///
-/// DEVIATION, declared: neither do the characters the algorithm sets apart,
+/// DEVIATION, declared: neither are the characters the algorithm sets apart,
 /// a nonspacing mark (it takes its base's class, W1), a boundary neutral
 /// (removed, X9), a segment or paragraph separator (reset to the paragraph's
 /// level, L1). The spec leaves open whether "part of a number" bounds the
 /// terminator and common separator exceptions as it does the European
 /// separator one; it is read as bounding all three, in every script.
-fn turned_by_rtl_mark(classes: &[BidiClass], k: usize) -> bool {
+fn turned_by_rtl_mark(classes: &[BidiClass]) -> Vec<bool> {
     use BidiClass::*;
-    let before = k.checked_sub(1).map(|j| classes[j]);
-    let after = classes.get(k + 1).copied();
-    match classes[k] {
-        WS | ON => true,
-        ES => !(before == Some(EN) && after == Some(EN)),
-        CS => !(before == after && matches!(before, Some(EN | AN))),
-        ET => {
-            let before = classes[..k].iter().rev().find(|c| **c != ET);
-            let after = classes[k + 1..].iter().find(|c| **c != ET);
-            !(before == Some(&EN) || after == Some(&EN))
-        }
-        _ => false,
+    let mut turned = Vec::with_capacity(classes.len());
+    let mut before = None;
+    for stretch in classes.chunk_by(|a, b| a == b) {
+        let end = turned.len() + stretch.len();
+        let after = classes.get(end).copied();
+        let alone = stretch.len() == 1;
+        let turns = match stretch[0] {
+            WS | ON => true,
+            ES => !(alone && before == Some(EN) && after == Some(EN)),
+            CS => !(alone && before == after && matches!(before, Some(EN | AN))),
+            ET => before != Some(EN) && after != Some(EN),
+            _ => false,
+        };
+        turned.resize(end, turns);
+        before = Some(stretch[0]);
     }
+    turned
 }
 
 /// The text UAX #9 reads for a line of items: each item's text, with the
@@ -233,22 +239,17 @@ impl Analysis {
             .flat_map(|it| it.text.chars())
             .map(bidi_class)
             .collect();
+        let mut turned = turned_by_rtl_mark(&classes).into_iter();
         let mut text = String::new();
         let mut at = Vec::with_capacity(items.len());
         let mut codes = Explicits::default();
-        let mut k = 0;
         for it in items {
             codes.push_change(&it.explicit, &mut text);
             codes = it.explicit.after(&it.text);
             let mut item_at = Vec::with_capacity(it.text.len());
-            for c in it.text.chars() {
+            for (c, turned) in it.text.chars().zip(&mut turned) {
                 item_at.push(text.len());
-                text.push(if it.rtl_run && turned_by_rtl_mark(&classes, k) {
-                    '\u{200F}'
-                } else {
-                    c
-                });
-                k += 1;
+                text.push(if it.rtl_run && turned { '\u{200F}' } else { c });
             }
             at.push(item_at);
         }
@@ -332,4 +333,31 @@ pub(crate) fn bidi_reorder_line(items: &mut Vec<Item>, base_rtl: bool) -> usize 
             .filter_map(|i| placed[i].take()),
     );
     items.len() - n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In a run marked `rtl`, "." turns a space or a mark right to left and
+    /// "-" leaves a character its class: a number whole, a separator alone
+    /// between its digits, and every terminator beside one.
+    #[test]
+    fn an_rtl_mark_turns_neutrals_and_leaves_numbers_whole() {
+        for (text, want) in [
+            ("ab c!", "--.-."),
+            ("1,000", "-----"),
+            ("1+2 1++2", "---.-..-"),
+            ("1,,2 a,2", "-..-.-.-"),
+            ("٣,٤ ٣,4", "---.-.-"),
+            ("##12## #,", "------..."),
+        ] {
+            let classes: Vec<BidiClass> = text.chars().map(bidi_class).collect();
+            let turned: String = turned_by_rtl_mark(&classes)
+                .into_iter()
+                .map(|t| if t { '.' } else { '-' })
+                .collect();
+            assert_eq!(turned, want, "{text:?}");
+        }
+    }
 }

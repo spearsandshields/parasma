@@ -10079,6 +10079,23 @@ fn an_rtl_runs_neutrals_take_its_direction() {
     );
 }
 
+/// Lay out `runs` in a right-to-left paragraph, and return the seconds it
+/// took: for inputs whose layout once took time with the square of their
+/// size, against a bound far above what they take and far below that.
+fn seconds_to_lay_out(runs: &str) -> f64 {
+    let start = std::time::Instant::now();
+    bidi_layout(&p("<w:bidi/>", runs));
+    start.elapsed().as_secs_f64()
+}
+
+/// A long run of number signs marked `rtl` is read in one pass: whether they
+/// are part of a number is a fact about the whole run of them.
+#[test]
+fn a_long_right_to_left_run_of_number_signs_lays_out_in_time() {
+    let took = seconds_to_lay_out(&format!("{}{}", r("", "a "), r("<w:rtl/>", &"#".repeat(60_000))));
+    assert!(took < 10.0, "{took:.1} s");
+}
+
 /// "1. " before Hebrew in a right-to-left paragraph reads "1." from the
 /// right. The period and the space take the paragraph's direction (UAX #9
 /// N1, where a number counts as right to left) and the number keeps its own
