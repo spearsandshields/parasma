@@ -17817,6 +17817,63 @@ fn an_object_taller_than_the_page_stands_at_the_top_of_one() {
     }
 }
 
+/// A paragraph of one 16 px line, `A0`, that anchors `object`.
+fn anchoring_first(object: &str) -> String {
+    exact_p(&(object.to_owned() + &r("", "A0")))
+}
+
+/// A line that is the first on its page has nowhere to go. An object of it that
+/// has no room there is lifted to end at the bottom margin, and the text after
+/// it wraps around it there (measured in Word, mode 15, a shape and a legacy
+/// text box alike): one as wide as the column moves the last lines on, a narrow
+/// one does not. Lifted to the edge of the paper it would keep no line out.
+/// Declared in `wml::float_break`, not measured: it keeps its place across, so
+/// the last lines stand beside a narrow one, and one taller than the body is not
+/// lifted.
+#[test]
+fn an_object_with_no_room_whose_line_starts_a_page_is_lifted_to_the_margin() {
+    // 48 px tall and 880 px below its paragraph's top, it ends 64 px below the
+    // margin; lifted, it stands beside the page's last three lines.
+    let shape = |width: i64| drawing_at(&wrapped_drawing("shape", (width, 48)), (0, 880), "paragraph");
+    let legacy = |width: i64| vml_float("Box", &format!(
+        "margin-left:0;margin-top:660pt;width:{}pt;height:36pt;mso-position-horizontal-relative:margin;\
+         mso-wrap-distance-left:0;mso-wrap-distance-right:0;mso-wrap-distance-top:0;mso-wrap-distance-bottom:0",
+        width * 3 / 4), r#"<w10:wrap type="square"/>"#);
+    for (kind, object) in [("shape", &shape as &dyn Fn(i64) -> String), ("legacy text box", &legacy)] {
+        for (width, after) in [(624, 53), (100, 53), (624, 2), (624, 0)] {
+            let what = format!("a {kind} {width} px wide, {after} lines after it");
+            let v = layout_today(&(anchoring_first(&object(width)) + &short_lines("f", after)));
+            assert_eq!(objects_at(&v), [(0, 96.0, 912.0)], "{what}");
+            let here = if width == 624 { after.min(50) } else { after };
+            let mut want = lines_of(&[&[("A", 0..1), ("f", 0..here)], &[("f", here..after)]]);
+            want.retain(|page| !page.is_empty());
+            assert_eq!(lines_and_covered(&v), (want, vec![]), "{what}");
+            if width == 100 {
+                let beside: Vec<f64> = page_lines(&v.pages.borrow()[0]).iter().map(|l| l.segments[0].x_start).collect();
+                assert_eq!(beside, [vec![96.0; 51], vec![196.0; 3]].concat(), "{what}");
+            }
+        }
+    }
+    // Taller than the body, it is not lifted (declared): it stands where its
+    // offset puts it.
+    let v = layout_today(&anchoring_first(&drawing_at(&wrapped_drawing("shape", (100, 900)), (0, 30), "paragraph")));
+    assert_eq!(objects_at(&v), [(0, 96.0, 126.0)], "taller than the body");
+}
+
+/// At the top of a later column as at the top of a page, the object is lifted in
+/// its column (declared in `wml::float_break`, not measured).
+#[test]
+fn an_object_with_no_room_whose_line_starts_a_column_is_lifted_there() {
+    let object = drawing_at(&wrapped_drawing("shape", (288, 48)), (0, 880), "paragraph");
+    let body = short_lines("f", 54) + &anchoring_first(&object) + &short_lines("s", 53);
+    let size = r#"<w:pgSz w:w="12240" w:h="15840"/>"#;
+    let docx = unzip_replace(picture_docx(&body), "word/document.xml", size, &format!("{size}{TWO_COLUMNS}"));
+    let v = layout(in_compat_mode(Some(15), docx));
+    assert_eq!(objects_at(&v), [(0, 432.0, 912.0)]);
+    let want = lines_of(&[&[("f", 0..54), ("A", 0..1), ("s", 0..50)], &[("s", 50..53)]]);
+    assert_eq!(lines_and_covered(&v), (want, vec![]));
+}
+
 /// At the end of a section as at the end of the document, the object and its
 /// text go on to a page of that section, and nothing is lost. A section that
 /// starts a page follows on the page after it. One that goes on below (a

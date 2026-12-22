@@ -15,7 +15,20 @@
 //! before that, its line's, next to the object where [`Anchor::resolve_held`] has
 //! it.
 //!
+//! MEASURED IN WORD, in mode 15, by page counts, for a shape and a legacy (VML)
+//! text box alike: an object that stays so without room of its own is lifted to
+//! end at the bottom margin, and the text after it wraps around it there. A box
+//! as wide as the column moved the page's last lines on, and a narrow one did
+//! not; lifted to the edge of the paper, the wide one would not have either. Its
+//! offset from the paragraph (§20.4.2.11, Part 4 §19.1.2.19) is not kept.
+//!
 //! Declared, not measured:
+//! - the top of any column counts as the top of a page: a later column would give
+//!   the object no more room;
+//! - a lifted object keeps its place across (§20.4.3.4), and the lines of its own
+//!   paragraph wrap around it too;
+//! - one taller than the body is not lifted, as no bottom margin can hold it: it
+//!   stands where [`Anchor::resolve_held`] has it;
 //! - widow control (§17.3.1.44) and keepLines (§17.3.1.14) count for this break
 //!   as for any other and can take more lines along (the measured paragraphs had
 //!   neither), but not from the top of a page;
@@ -159,7 +172,8 @@ impl<'a> Arrival<'a, '_> {
     /// What of the paragraph stands here. `in_vain` says of an object lifted
     /// over text above that laying the page out again does not help.
     pub(crate) fn part(&self, in_vain: impl Fn(&Standing) -> bool) -> Part<'a> {
-        let mut objects = self.objects();
+        let mut objects: Vec<Standing<'a>> = self.cache.anchors().enumerate()
+            .map(|(i, anchor)| self.standing(i, anchor, anchor.resolve_held(&self.frame))).collect();
         // Those that stand where their line does, in the order of the text.
         let mut order: Vec<(usize, usize)> = objects.iter().enumerate()
             .filter(|(_, o)| o.anchor.follows_line())
@@ -169,7 +183,7 @@ impl<'a> Arrival<'a, '_> {
         if let Some(rest) = self.rest {
             order.drain(..order.len() - rest.objects);
         }
-        let cut = self.cut(&objects, &order, in_vain);
+        let cut = self.cut(&mut objects, &order, in_vain);
         let nothing_here = cut.as_ref().is_some_and(|c| c.lines == 0);
         objects.retain(|o| if o.anchor.follows_line() {
             order.iter().any(|&(_, i)| self.id(i) == o.id) && cut.as_ref().is_none_or(|c| !c.going.contains(&o.id))
@@ -180,23 +194,23 @@ impl<'a> Arrival<'a, '_> {
     }
 
     /// Where the paragraph breaks off, if one of the `objects` does not stand
-    /// here. `order` has the item that each one that could go on stands before,
-    /// and its index.
-    fn cut(&self, objects: &[Standing], order: &[(usize, usize)], in_vain: impl Fn(&Standing) -> bool) -> Option<Cut> {
-        // The lines with the first `n` of them here.
-        let lines = |n: usize| {
-            let placed = (0..objects.len()).filter(|&i| self.rest.is_none() && !objects[i].anchor.follows_line())
-                .chain(order[..n].iter().map(|&(_, i)| i));
-            let floats: Vec<ActiveFloat> = self.floats.iter().cloned()
-                .chain(placed.filter_map(|i| objects[i].exclusion.clone())).collect();
-            self.lines(&floats)
-        };
+    /// here, and where those stand whose line has nowhere to go. `order` has the
+    /// item that each one that could go on stands before, and its index.
+    fn cut(&self, objects: &mut [Standing<'a>], order: &[(usize, usize)], in_vain: impl Fn(&Standing) -> bool) -> Option<Cut> {
         let no_room = |o: &Standing| o.over_text && in_vain(o)
             || o.anchor.depth().is_some_and(|depth| self.frame.para_top + depth > self.room);
         // How many of them stay whatever room there is: those of a line that has
         // nowhere to go.
         let mut held = 0;
         loop {
+            // The lines with the first `n` of them here.
+            let lines = |n: usize| {
+                let placed = (0..objects.len()).filter(|&i| self.rest.is_none() && !objects[i].anchor.follows_line())
+                    .chain(order[..n].iter().map(|&(_, i)| i));
+                let floats: Vec<ActiveFloat> = self.floats.iter().cloned()
+                    .chain(placed.filter_map(|i| objects[i].exclusion.clone())).collect();
+                self.lines(&floats)
+            };
             let stand = |n: usize| {
                 let here = lines(n);
                 order[held.min(n)..n].iter().all(|&(item, i)| !no_room(&objects[i]) && here.holding(item).is_some())
@@ -223,6 +237,14 @@ impl<'a> Arrival<'a, '_> {
                 };
             };
             if cut.lines > 0 || self.above > 0.0 { return Some(cut); }
+            // Its line is the first in the column and stays. Without room, and
+            // no taller than the body, the object is lifted to end at the
+            // bottom margin.
+            let i = order[standing].1;
+            let Standing { anchor, at: (x, y), .. } = objects[i];
+            if no_room(&objects[i]) && anchor.reach() <= self.room {
+                objects[i] = self.standing(i, anchor, (x, y.min(self.frame.story_top + self.room - anchor.reach())));
+            }
             held = standing + 1;
         }
     }
@@ -251,21 +273,19 @@ impl<'a> Arrival<'a, '_> {
         FloatId { section_idx: self.section_idx, block_idx: self.block_idx, kind, within_idx }
     }
 
-    /// The paragraph's floating objects with the paragraph where it is. A
-    /// `TopAndBottom` one blocks the text from edge to edge of the paragraph.
-    fn objects(&self) -> Vec<Standing<'a>> {
+    /// The paragraph's floating object `i`, `anchor`, with its frame's top-left
+    /// at `at`. A `TopAndBottom` one blocks the text from edge to edge of the
+    /// paragraph.
+    fn standing(&self, i: usize, anchor: &'a Anchor, at: (f64, f64)) -> Standing<'a> {
         let (left, right) = self.edges();
         let paper = self.frame.page.map_or(f64::INFINITY, |p| p.height);
-        self.cache.anchors().enumerate().map(|(i, anchor)| {
-            let id = self.id(i);
-            let at = anchor.resolve_held(&self.frame);
-            let (x, y, w, h) = anchor.wrap_box(at.0, at.1);
-            let exclusion = build_active_float(&anchor.wrap, x, y, w, h, left, right).filter(|_| !self.drawn.contains(&id));
-            let lifted = anchor.follows_line() && y + h > paper - WRAP_EPS;
-            let over_text = lifted && self.above > 0.0
-                && exclusion.as_ref().is_some_and(|af| af.top() < self.frame.story_top + self.above);
-            Standing { id, anchor, at, exclusion, lifted, over_text }
-        }).collect()
+        let id = self.id(i);
+        let (x, y, w, h) = anchor.wrap_box(at.0, at.1);
+        let exclusion = build_active_float(&anchor.wrap, x, y, w, h, left, right).filter(|_| !self.drawn.contains(&id));
+        let lifted = anchor.follows_line() && y + h > paper - WRAP_EPS;
+        let over_text = lifted && self.above > 0.0
+            && exclusion.as_ref().is_some_and(|af| af.top() < self.frame.story_top + self.above);
+        Standing { id, anchor, at, exclusion, lifted, over_text }
     }
 
     /// The lines of the paragraph's text that have room here around `floats`,

@@ -312,6 +312,12 @@ impl Anchor {
         self.wrap.room.around((x, y, self.width_px, self.height_px))
     }
 
+    /// How far below its frame's top the box of [`wrap_box`](Self::wrap_box)
+    /// ends.
+    pub(crate) fn reach(&self) -> f64 {
+        self.height_px + self.wrap.room.bottom
+    }
+
     /// The object's top-left in absolute page px, from its relative-from and
     /// position children and the surrounding frame.
     pub(crate) fn resolve(&self, ctx: &FrameCtx) -> (f64, f64) {
@@ -343,10 +349,12 @@ impl Anchor {
     /// wrapped square: an object that hangs over the paper from a page's last
     /// lines is lifted to the paper's edge, not to the margin, and the lines
     /// there are as many as wrap around it. Declared, not measured: one with any
-    /// other wrapping does the same; and so does, from mode 15 on, the one that
-    /// has nowhere to go ([`depth`](Self::depth)). An object in front of the
-    /// text or behind it stays on its page (measured), where its offset puts it,
-    /// off the paper too (not measured).
+    /// other wrapping does the same. From mode 15 on, one that has no room
+    /// ([`depth`](Self::depth)) goes on with its line, or, where that line has
+    /// nowhere to go and the body is tall enough, is lifted further, to end at
+    /// the bottom margin (measured, `wml::float_break`). An object in front of
+    /// the text or behind it stays on its page (measured), where its offset puts
+    /// it, off the paper too (not measured).
     ///
     /// DEVIATION, declared: the frame's top is what is held, so a turned float's
     /// covered box or its `distT` can still reach above the line (not measured).
@@ -357,13 +365,15 @@ impl Anchor {
         if !self.follows_line() {
             return (x, y);
         }
-        let lowest = ctx.page.map_or(f64::INFINITY, |p| p.height - self.height_px - self.wrap.room.bottom);
+        let lowest = ctx.page.map_or(f64::INFINITY, |p| p.height - self.reach());
         (x, y.min(lowest).max(ctx.story_top))
     }
 
     /// How far below its paragraph's top edge the object ends, if it has to end
     /// above the bottom margin: when it does not, the line that anchors it starts
-    /// the next page or column and the object goes with it (`wml::float_break`).
+    /// the next page or column and the object goes with it, or, where that line
+    /// has nowhere to go, the object is lifted to end there if the body is tall
+    /// enough (`wml::float_break`).
     ///
     /// MEASURED IN WORD, for a picture, a shape and a group alike, square and
     /// top and bottom: with 57 pt left over the margin an object 50 pt tall
@@ -385,6 +395,6 @@ impl Anchor {
             AnchorPos::Offset(offset) => offset,
             AnchorPos::Align(_) => 0.0,
         };
-        Some(offset + self.height_px + self.wrap.room.bottom)
+        Some(offset + self.reach())
     }
 }
