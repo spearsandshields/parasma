@@ -5,7 +5,7 @@
 //! pipeline places and wraps text around as it does a DrawingML anchor's.
 
 use ooxml_wml::types::CTPicture;
-use ooxml_xml::{RawXmlElement, RawXmlNode};
+use ooxml_xml::{PositionedNode, RawXmlElement, RawXmlNode};
 
 use crate::engine::raw_xml::{raw_attr, xml_local_name};
 use crate::engine::transform::Transform;
@@ -20,14 +20,13 @@ use crate::wml::drawing::{
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
 
-/// The elements of a `w:pict` (§17.3.3.21): its VML shapes and shapetypes.
-pub(crate) fn pict_elements(pict: &CTPicture) -> impl Iterator<Item = &RawXmlElement> {
-    pict.extra_children
-        .iter()
-        .filter_map(|child| match &child.node {
-            RawXmlNode::Element(elem) => Some(elem),
-            _ => None,
-        })
+/// The elements of a `w:pict` or a `w:object`: its VML shapes and
+/// shapetypes, and an object's `o:OLEObject`.
+pub(crate) fn vml_elements(children: &[PositionedNode]) -> impl Iterator<Item = &RawXmlElement> {
+    children.iter().filter_map(|child| match &child.node {
+        RawXmlNode::Element(elem) => Some(elem),
+        _ => None,
+    })
 }
 
 /// The text box of a `w:pict` and where it floats, `None` when it is set in
@@ -40,8 +39,8 @@ pub(crate) fn pict_elements(pict: &CTPicture) -> impl Iterator<Item = &RawXmlEle
 /// and Word's standard ones; one defined in another `w:pict` of its part
 /// (Part 4 §19.1.2.20) is not found.
 pub(crate) fn pict_text_box(pict: &CTPicture) -> Option<(ExtractedTextBox, Option<Anchor>)> {
-    let types = VmlShapeTypes::new(pict_elements(pict));
-    let (elem, shape, story, insets) = pict_elements(pict)
+    let types = VmlShapeTypes::new(vml_elements(&pict.extra_children));
+    let (elem, shape, story, insets) = vml_elements(&pict.extra_children)
         .filter(|elem| {
             matches!(
                 xml_local_name(&elem.name),

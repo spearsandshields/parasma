@@ -511,6 +511,20 @@ impl<'a> VmlShape<'a> {
     }
 }
 
+/// The relationship id of the picture a `v:imagedata` shows (Part 4
+/// §19.1.2.11): its `r:id`, else its `o:relid`. Its `id` with no prefix
+/// names the element, not a relationship.
+pub(crate) fn imagedata_rel_id(imagedata: &RawXmlElement) -> Option<&str> {
+    let prefixed = |local: &str| {
+        imagedata
+            .attributes
+            .iter()
+            .find(|(name, _)| name.contains(':') && xml_local_name(name) == local)
+            .map(|(_, v)| v.as_str())
+    };
+    prefixed("id").or_else(|| prefixed("relid"))
+}
+
 /// A colour (ST_ColorType, Part 4 §20.1.2.3) as `#rrggbb`: `#` and six hex
 /// digits; one of its sixteen named colours, in any case; or a palette
 /// entry, a system colour by its CSS name ([`system_color`]). The palette
@@ -1022,5 +1036,18 @@ mod tests {
             insets(r#" inset="1mm 2mm 3mm 4mm""#),
             [1.0, 2.0, 3.0, 4.0].map(|mm| mm * 96.0 / 25.4)
         ));
+    }
+
+    #[test]
+    fn imagedata_names_its_picture_by_r_id_else_o_relid() {
+        let rel = |attrs: &str| {
+            imagedata_rel_id(&raw(&format!("<v:imagedata {attrs}/>"))).map(str::to_owned)
+        };
+        assert_eq!(
+            rel(r#"r:id="rId4" o:relid="rId5""#).as_deref(),
+            Some("rId4")
+        );
+        assert_eq!(rel(r#"id="img1" o:relid="rId5""#).as_deref(), Some("rId5"));
+        assert_eq!(rel(r#"id="img1""#), None);
     }
 }

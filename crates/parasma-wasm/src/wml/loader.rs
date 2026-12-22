@@ -711,6 +711,7 @@ pub(crate) fn extract_hdr_ftr_rels<R: std::io::Read + std::io::Seek>(
                     let children = match rc {
                         RunContent::Drawing(d) => &mut d.extra_children,
                         RunContent::Pict(p) => &mut p.extra_children,
+                        RunContent::Object(o) => &mut o.extra_children,
                         _ => continue,
                     };
                     for child in children {
@@ -724,31 +725,31 @@ pub(crate) fn extract_hdr_ftr_rels<R: std::io::Read + std::io::Seek>(
     }
 }
 
-/// Rewrite the relationship references in a drawing's or a VML picture's
-/// markup to their part-unique ids: a picture's `a:blip@r:embed` and a
-/// chart's `c:chart@r:id` (§21.2.2.27) through `remap`, which holds the
+/// Rewrite the relationship references in a drawing's or a legacy
+/// drawing's markup to their part-unique ids: a picture's `a:blip@r:embed`,
+/// a VML picture's `v:imagedata@r:id` or `@o:relid` (Part 4 §19.1.2.11) and
+/// a chart's `c:chart@r:id` (§21.2.2.27) through `remap`, which holds the
 /// part's image and chart relationships, and a hyperlink's
 /// `w:hyperlink@r:id` (§17.16.22) in a text box's content always, so that a
 /// link the part does not define resolves to nothing rather than to the main
 /// document's relationship of the same id.
 pub(crate) fn rewrite_rel_ids(elem: &mut ooxml_xml::RawXmlElement, part: &str, remap: &HashMap<String, String>) {
     let local = elem.name.rsplit_once(':').map(|(_, l)| l).unwrap_or(&elem.name);
-    let reference = match local {
-        "blip" => Some("embed"),
-        "chart" | "hyperlink" => Some("id"),
-        _ => None,
+    let references: &[&str] = match local {
+        "blip" => &["embed"],
+        "chart" | "hyperlink" => &["id"],
+        "imagedata" => &["id", "relid"],
+        _ => &[],
     };
-    if let Some(reference) = reference {
-        for (attr_name, attr_val) in &mut elem.attributes {
-            let attr_local = attr_name.rsplit_once(':').map(|(_, l)| l).unwrap_or(attr_name);
-            if attr_local != reference {
-                continue;
-            }
-            if local == "hyperlink" {
-                *attr_val = part_rel_id(part, attr_val);
-            } else if let Some(new_id) = remap.get(attr_val.as_str()) {
-                *attr_val = new_id.clone();
-            }
+    for (attr_name, attr_val) in &mut elem.attributes {
+        let attr_local = attr_name.rsplit_once(':').map(|(_, l)| l).unwrap_or(attr_name);
+        if !references.contains(&attr_local) {
+            continue;
+        }
+        if local == "hyperlink" {
+            *attr_val = part_rel_id(part, attr_val);
+        } else if let Some(new_id) = remap.get(attr_val.as_str()) {
+            *attr_val = new_id.clone();
         }
     }
     for child in &mut elem.children {

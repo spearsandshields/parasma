@@ -5,10 +5,12 @@
 //! Deliberately limited to WordArt text and image shapes; other VML is ignored.
 //!
 //! Ownership: this module is the only reader of these VML shapes in a
-//! header; a header's DrawingML shapes are not its concern, nor its VML text
-//! boxes, which `wml::vml` places. A VML positioning path for the shapes
-//! `extract_watermark` claims must take watermarks over and delete this
-//! paint, never both.
+//! header; a header's DrawingML shapes are not its concern, nor its other
+//! VML shapes, which `wml::vml` places. It takes each shape it claims out of
+//! its header's story ([`take_watermark`]), so the header, which lays its
+//! legacy drawings out through `wml::vml`, does not draw it a second time.
+//! A VML positioning path for the shapes `extract_watermark` claims must
+//! take watermarks over and delete this paint, never both.
 //!
 //! Spec grounding: VML is ECMA-376 Part 4 (Transitional), the VML annex —
 //! `v:shape` / `v:textpath` (WordArt path, the `t136` preset) / `v:imagedata`
@@ -18,10 +20,13 @@
 
 use std::collections::HashSet;
 
+use ooxml_wml::types::RunContent;
+
 use crate::engine::fonts::DEFAULT_FONT_FAMILY;
 use crate::engine::raw_xml::{decode_xml_entities, raw_attr, xml_local_name};
-use crate::engine::vml::{VmlKind, VmlShape, VmlShapeTypes};
-use crate::wml::vml::pict_elements;
+use crate::engine::vml::{imagedata_rel_id, VmlKind, VmlShape, VmlShapeTypes};
+use crate::wml::content_walk::ContentMut;
+use crate::wml::vml::vml_elements;
 
 /// A resolved watermark — a VML `<v:shape>` in a header part, either WordArt
 /// text or an image. Rendered page-centered, rotated, behind body content.
@@ -61,7 +66,7 @@ pub(crate) struct TextWatermark {
 }
 
 /// An image watermark (`<v:shape>` with `<v:imagedata r:id>`). `image_key` is the
-/// namespaced `{part}::{relId}` into the decoded-bitmap map. `washout` reflects
+/// part-unique `{part}::{relId}` into the decoded-bitmap map. `washout` reflects
 /// the VML `gain`/`blacklevel` brightening Word applies — approximated by drawing
 /// at reduced opacity.
 pub(crate) struct ImageWatermark {
@@ -73,16 +78,19 @@ pub(crate) struct ImageWatermark {
 }
 
 /// Resolve a watermark from a `<w:pict>`: its first VML `v:shape`, not
-/// hidden, that holds a text path with text, or a picture. A `v:imagedata
-/// r:id` is read against `part`, the header part holding the shape, to its
-/// namespaced decoded-bitmap key (`{part}::{relId}`) in `image_keys`.
+/// hidden, that holds a text path with text, or a picture among
+/// `image_keys`, with the shape's index among the `w:pict`'s children. A
+/// header's picture ids are part-unique already (`loader::rewrite_rel_ids`).
 pub(crate) fn extract_watermark(
     pict: &ooxml_wml::types::CTPicture,
-    part: Option<&str>,
     image_keys: &HashSet<String>,
-) -> Option<Watermark> {
-    let types = VmlShapeTypes::new(pict_elements(pict));
-    for elem in pict_elements(pict).filter(|elem| xml_local_name(&elem.name) == "shape") {
+) -> Option<(usize, Watermark)> {
+    let types = VmlShapeTypes::new(vml_elements(&pict.extra_children));
+    let shapes = pict.extra_children.iter().enumerate().filter_map(|(at, child)| match &child.node {
+        ooxml_xml::RawXmlNode::Element(elem) if xml_local_name(&elem.name) == "shape" => Some((at, elem)),
+        _ => None,
+    });
+    for (at, elem) in shapes {
         let shape = VmlShape::read(elem, &types);
         if shape.style.hidden {
             continue;
@@ -123,7 +131,7 @@ pub(crate) fn extract_watermark(
                         }
                     }
                 }
-                return Some(Watermark::Text(TextWatermark {
+                return Some((at, Watermark::Text(TextWatermark {
                     text,
                     font_family,
                     bold,
@@ -133,25 +141,21 @@ pub(crate) fn extract_watermark(
                     rotation_deg,
                     width_px,
                     height_px,
-                }));
+                })));
             }
             // ── Image ─────────────────────────────────────────────────────
             VmlKind::Picture(imagedata) => {
-                // The id is local to the part holding the shape.
-                let key = raw_attr(imagedata, "id")
-                    .zip(part)
-                    .map(|(rel_id, part)| crate::wml::loader::part_rel_id(part, rel_id))
-                    .filter(|key| image_keys.contains(key));
-                if let Some(image_key) = key {
+                let key = imagedata_rel_id(imagedata).filter(|key| image_keys.contains(*key));
+                if let Some(image_key) = key.map(str::to_owned) {
                     // Washout = Word's brightened/low-contrast watermark fill.
                     let washout = raw_attr(imagedata, "gain").is_some() || raw_attr(imagedata, "blacklevel").is_some();
-                    return Some(Watermark::Image(ImageWatermark {
+                    return Some((at, Watermark::Image(ImageWatermark {
                         image_key,
                         rotation_deg,
                         width_px,
                         height_px,
                         washout,
-                    }));
+                    })));
                 }
             }
             VmlKind::TextBox { .. } | VmlKind::Other => {}
@@ -160,26 +164,26 @@ pub(crate) fn extract_watermark(
     None
 }
 
-/// The first watermark in a header part's blocks (`part` resolves its image
-/// ids, see `extract_watermark`).
-pub(crate) fn find_watermark_in_blocks(
-    blocks: &[ooxml_wml::types::BlockContent],
-    part: Option<&str>,
+/// Take the first watermark out of a header slot's blocks: its shape
+/// ([`extract_watermark`]) leaves the header's story, so the header draws it
+/// no second time.
+pub(crate) fn take_watermark(
+    blocks: &mut [ooxml_wml::types::BlockContent],
     image_keys: &HashSet<String>,
 ) -> Option<Watermark> {
     // Every paragraph, through content controls: Word's watermark gallery
     // wraps the watermark's header paragraph in one.
-    for p in crate::wml::content_walk::all_paragraphs(blocks) {
-        for run in crate::wml::content_walk::paragraph_runs(p) {
-            for rc in &run.run_content {
-                if let ooxml_wml::types::RunContent::Pict(pict) = rc {
-                    if let Some(wm) = extract_watermark(pict, part, image_keys) {
-                        return Some(wm);
-                    }
-                }
+    let mut taken = None;
+    crate::wml::content_walk::for_each_content_mut(blocks, &mut |content| {
+        let (None, ContentMut::Run(run)) = (&taken, content) else { return };
+        for rc in &mut run.run_content {
+            let RunContent::Pict(pict) = rc else { continue };
+            if let Some((at, watermark)) = extract_watermark(pict, image_keys) {
+                pict.extra_children.remove(at);
+                taken = Some(watermark);
+                return;
             }
         }
-    }
-    None
+    });
+    taken
 }
-

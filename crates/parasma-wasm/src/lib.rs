@@ -159,7 +159,7 @@ pub(crate) use wml::paragraph::{
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{ColumnDef, PageGeometry, SectionBreakType};
 use wml::table::{layout_table, CellAt, CellMerge, CellVAlign, CutCell, MergedBox, OpenMerges, RowCut};
-use wml::watermark::{find_watermark_in_blocks, Watermark};
+use wml::watermark::{take_watermark, Watermark};
 use engine::paint::{GlyphFeatures, Kerning, RunStyle, Underline, VertAlign};
 
 use std::cell::RefCell;
@@ -2543,16 +2543,15 @@ impl Viewer {
         // object hit-test (`is_image`) keeps working post-decode. Charts are
         // absent from `images`, so this set naturally excludes them.
         *self.image_rel_ids.borrow_mut() = image_keys.clone();
-        // Each header slot's watermark (a WordArt textpath or image), read from
-        // the slot's resolved (inherited) blocks against its own part, so a page
-        // draws the watermark of the header it uses.
+        // Each header slot's watermark (a WordArt textpath or image), taken out
+        // of the slot's resolved (inherited) blocks, so a page draws the
+        // watermark of the header it uses, and that header does not draw it too.
         for section in &mut sections {
-            let hf = &section.hdr_ftr;
+            let hf = &mut section.hdr_ftr;
             let watermarks = HdrFtrSlot::ALL.map(|slot| {
-                hf.slot_blocks(true, slot)
-                    .and_then(|blocks| find_watermark_in_blocks(blocks, hf.slot_part(true, slot), &image_keys))
+                hf.slot_blocks_mut(true, slot).and_then(|blocks| take_watermark(blocks, &image_keys))
             });
-            section.hdr_ftr.watermarks = watermarks;
+            hf.watermarks = watermarks;
         }
         let running_head_styles = wml::running_head::mark_sections(&mut sections, &style_ctx);
 

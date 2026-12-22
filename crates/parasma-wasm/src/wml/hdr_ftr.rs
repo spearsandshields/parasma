@@ -202,10 +202,16 @@ impl SectionHdrFtr {
             (false, HdrFtrSlot::Default) => self.default_footer.as_ref(),
         }
     }
-    /// The part a slot's blocks came from, header or footer (inherited with
-    /// the blocks, §17.10.5).
-    pub(crate) fn slot_part(&self, header: bool, slot: HdrFtrSlot) -> Option<&str> {
-        self.slot_parts[slot.part_index(header)].as_deref()
+    /// A slot's blocks, header or footer, to change at load.
+    pub(crate) fn slot_blocks_mut(&mut self, header: bool, slot: HdrFtrSlot) -> Option<&mut Vec<BlockContent>> {
+        match (header, slot) {
+            (true, HdrFtrSlot::First) => self.first_header.as_mut(),
+            (true, HdrFtrSlot::Even) => self.even_header.as_mut(),
+            (true, HdrFtrSlot::Default) => self.default_header.as_mut(),
+            (false, HdrFtrSlot::First) => self.first_footer.as_mut(),
+            (false, HdrFtrSlot::Even) => self.even_footer.as_mut(),
+            (false, HdrFtrSlot::Default) => self.default_footer.as_mut(),
+        }
     }
     /// The watermark a header slot's part holds. A page draws the one of the
     /// slot it uses, so a first-page or even-page header that titlePg or
