@@ -19285,6 +19285,24 @@ fn a_table_without_a_style_uses_the_default_table_style() {
     assert_eq!(rows[1].cells[0].fill_color, fill("AAAAAA"), "its band");
 }
 
+/// Its cell margins too (§17.4.42), at both sides, as `TableNormal`, which
+/// Word writes in its files, gives them to every table with no style.
+#[test]
+fn a_table_without_a_style_takes_the_default_table_styles_margins() {
+    let sides = |default: &str| {
+        let margins = r#"<w:left w:w="300" w:type="dxa"/><w:right w:w="450" w:type="dxa"/>"#;
+        let style = format!(
+            r#"<w:style w:type="table" {default} w:styleId="Any"><w:name w:val="Any"/><w:tblPr><w:tblCellMar>{margins}</w:tblCellMar></w:tblPr></w:style>"#
+        );
+        let cell = margin_row("", "", &style, "a").cells.remove(0);
+        let line = &cell.lines[0];
+        let right = cell.x + cell.width_px - line.content_right;
+        [line.content_left - cell.x, right].map(|px| (px / PX_PER_TWIP).round())
+    };
+    assert_eq!(sides(r#"w:default="1""#), [300.0, 450.0]);
+    assert_ne!(sides(""), [300.0, 450.0], "a style that is not the default");
+}
+
 /// A direct tblBorders that names one edge keeps the style's other edges.
 #[test]
 fn direct_table_borders_override_the_style_edge_by_edge() {
