@@ -253,8 +253,10 @@ pub(crate) fn legacy_picture_rel_ids(rc: &RunContent) -> Vec<&str> {
 ///   names no `type`, as Word writes it for its watermarks.
 /// - A negative `z-index` puts the shape behind the text, and text still
 ///   wraps around it as its `w10:wrap` says.
-/// - With no `mso-position-vertical-relative` the shape is placed from its
-///   paragraph (`text`), as §19.1.2.19 gives the default.
+/// - With no `mso-position-vertical-relative`, and a `w10:wrap` naming no
+///   `anchory`, the shape is placed from its paragraph (`text`), as
+///   §19.1.2.19 gives the default, not from the `page` §19.3.2.6 gives a
+///   wrap with no `anchory`.
 /// - Word's `top-margin-area` and `bottom-margin-area` are the strips of the
 ///   page's top and bottom margins.
 ///
@@ -263,8 +265,10 @@ pub(crate) fn legacy_picture_rel_ids(rc: &RunContent) -> Vec<&str> {
 ///   margins, as the top and bottom ones are.
 /// - `tight` and `through` wrap as `square`: the wrap polygon
 ///   (`wrapcoords`) is not read.
-/// - `w10:wrap`'s `anchorx` and `anchory` are not read: the style's bases
-///   place the shape.
+/// - On an axis whose base the style does not name, the wrap's `anchorx`
+///   or `anchory` (§19.3.2.6) names it, and a wrap naming none leaves
+///   `text` across as down; where the style names one, the style's holds.
+///   Word writes both on its own watermarks, and they agree there.
 /// - A `relative` shape is set in the line as a `static` one is, its offset
 ///   not applied.
 /// - The shape's room is its frame: VML gives it nothing more.
@@ -277,13 +281,15 @@ fn anchor(elem: &RawXmlElement, style: &VmlStyle, size: (f64, f64)) -> Option<An
         _ => None,
     });
     let wrap_attr = |name| wrap.and_then(|w| raw_attr(w, name));
+    let h_base = style.h.base.or_else(|| VmlHBase::read(wrap_attr("anchorx")));
+    let v_base = style.v.base.or_else(|| VmlVBase::read(wrap_attr("anchory")));
     let [dist_l, dist_t, dist_r, dist_b] = style.wrap_distance;
     Some(Anchor {
         width_px: size.0,
         height_px: size.1,
         pos_h: position(style.h.align, style.offset.0),
         pos_v: position(style.v.align, style.offset.1),
-        h_relative_from: match style.h.base {
+        h_relative_from: match h_base.unwrap_or_default() {
             VmlHBase::Text => AnchorHRelFrom::Column,
             VmlHBase::Margin => AnchorHRelFrom::Margin,
             VmlHBase::Page => AnchorHRelFrom::Page,
@@ -293,7 +299,7 @@ fn anchor(elem: &RawXmlElement, style: &VmlStyle, size: (f64, f64)) -> Option<An
             VmlHBase::InnerMarginArea => AnchorHRelFrom::InsideMargin,
             VmlHBase::OuterMarginArea => AnchorHRelFrom::OutsideMargin,
         },
-        v_relative_from: match style.v.base {
+        v_relative_from: match v_base.unwrap_or_default() {
             VmlVBase::Text => AnchorVRelFrom::Paragraph,
             VmlVBase::Margin => AnchorVRelFrom::Margin,
             VmlVBase::Page => AnchorVRelFrom::Page,

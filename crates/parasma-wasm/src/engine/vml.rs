@@ -289,11 +289,12 @@ pub(crate) enum VmlPosition {
 /// Where a shape stands on one axis of a WordprocessingML page (Part 4
 /// §19.1.2.19 `mso-position-horizontal` or `mso-position-vertical`, and its
 /// `-relative`): in `base`, aligned, or at its offset when `align` is
-/// `None`, which `absolute`, the default, gives.
+/// `None`, which `absolute`, the default, gives. `base` is `None` when the
+/// style names none, for the reader to take it from elsewhere or to default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct VmlPlace<B> {
     pub(crate) align: Option<VmlAlign>,
-    pub(crate) base: B,
+    pub(crate) base: Option<B>,
 }
 
 /// The alignments of `mso-position-horizontal` (left, center, right, inside,
@@ -312,9 +313,11 @@ pub(crate) enum VmlAlign {
 
 /// `mso-position-horizontal-relative`: `text`, the default, `margin`, `page`
 /// and `char` (Part 4 §19.1.2.19), and the strips of the page's margins
-/// Word writes beyond them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Word writes beyond them. The first four are also the values of a
+/// WordprocessingML shape's `w10:wrap` `anchorx` (Part 4 §19.3.3.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum VmlHBase {
+    #[default]
     Text,
     Margin,
     Page,
@@ -327,9 +330,11 @@ pub(crate) enum VmlHBase {
 
 /// `mso-position-vertical-relative`: `text`, the default, `margin`, `page`
 /// and `line` (Part 4 §19.1.2.19), and the strips of the page's margins
-/// Word writes beyond them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Word writes beyond them. The first four are also the values of a
+/// WordprocessingML shape's `w10:wrap` `anchory` (Part 4 §19.3.3.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum VmlVBase {
+    #[default]
     Text,
     Margin,
     Page,
@@ -357,32 +362,34 @@ impl VmlAlign {
 }
 
 impl VmlHBase {
-    fn read(v: Option<&str>) -> Self {
-        match v {
-            Some("margin") => VmlHBase::Margin,
-            Some("page") => VmlHBase::Page,
-            Some("char") => VmlHBase::Char,
-            Some("left-margin-area") => VmlHBase::LeftMarginArea,
-            Some("right-margin-area") => VmlHBase::RightMarginArea,
-            Some("inner-margin-area") => VmlHBase::InnerMarginArea,
-            Some("outer-margin-area") => VmlHBase::OuterMarginArea,
+    /// `None` when `v` is; a value it does not know is `text`.
+    pub(crate) fn read(v: Option<&str>) -> Option<Self> {
+        Some(match v? {
+            "margin" => VmlHBase::Margin,
+            "page" => VmlHBase::Page,
+            "char" => VmlHBase::Char,
+            "left-margin-area" => VmlHBase::LeftMarginArea,
+            "right-margin-area" => VmlHBase::RightMarginArea,
+            "inner-margin-area" => VmlHBase::InnerMarginArea,
+            "outer-margin-area" => VmlHBase::OuterMarginArea,
             _ => VmlHBase::Text,
-        }
+        })
     }
 }
 
 impl VmlVBase {
-    fn read(v: Option<&str>) -> Self {
-        match v {
-            Some("margin") => VmlVBase::Margin,
-            Some("page") => VmlVBase::Page,
-            Some("line") => VmlVBase::Line,
-            Some("top-margin-area") => VmlVBase::TopMarginArea,
-            Some("bottom-margin-area") => VmlVBase::BottomMarginArea,
-            Some("inner-margin-area") => VmlVBase::InnerMarginArea,
-            Some("outer-margin-area") => VmlVBase::OuterMarginArea,
+    /// `None` when `v` is; a value it does not know is `text`.
+    pub(crate) fn read(v: Option<&str>) -> Option<Self> {
+        Some(match v? {
+            "margin" => VmlVBase::Margin,
+            "page" => VmlVBase::Page,
+            "line" => VmlVBase::Line,
+            "top-margin-area" => VmlVBase::TopMarginArea,
+            "bottom-margin-area" => VmlVBase::BottomMarginArea,
+            "inner-margin-area" => VmlVBase::InnerMarginArea,
+            "outer-margin-area" => VmlVBase::OuterMarginArea,
             _ => VmlVBase::Text,
-        }
+        })
     }
 }
 
@@ -987,7 +994,7 @@ mod tests {
     }
 
     /// §19.1.2.19: where a shape stands. It is in the flow of the text, at
-    /// no offset, at its base's start, from the text both ways, and keeps no
+    /// no offset, at its base's start, from no base it names, and keeps no
     /// distance from text, unless it says otherwise.
     #[test]
     fn a_shape_reads_where_it_stands_and_how_far_text_keeps_from_it() {
@@ -998,14 +1005,14 @@ mod tests {
                 s.style.h,
                 VmlPlace {
                     align: None,
-                    base: VmlHBase::Text
+                    base: None
                 }
             );
             assert_eq!(
                 s.style.v,
                 VmlPlace {
                     align: None,
-                    base: VmlVBase::Text
+                    base: None
                 }
             );
             assert_eq!(s.style.wrap_distance, [0.0; 4]);
@@ -1027,14 +1034,14 @@ mod tests {
                 s.style.h,
                 VmlPlace {
                     align: Some(VmlAlign::Center),
-                    base: VmlHBase::LeftMarginArea
+                    base: Some(VmlHBase::LeftMarginArea)
                 }
             );
             assert_eq!(
                 s.style.v,
                 VmlPlace {
                     align: None,
-                    base: VmlVBase::Line
+                    base: Some(VmlVBase::Line)
                 }
             );
             assert!(close(s.style.wrap_distance[0], 12.0) && close(s.style.wrap_distance[3], 4.0));

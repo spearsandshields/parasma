@@ -19927,6 +19927,39 @@ fn a_legacy_text_box_floats_from_the_base_its_style_names() {
     }
 }
 
+/// Part 4 §19.3.2.6: a shape whose style names no base on an axis is placed
+/// from the base its `w10:wrap` names, `anchorx` across and `anchory` down;
+/// where the style names one, the style's holds, axis by axis (not measured
+/// in Word). A wrap that names neither leaves the style's default, `text`
+/// (measured in Word), not the `page` §19.3.2.6 gives the attributes.
+#[test]
+fn a_legacy_text_box_floats_from_the_base_its_wrap_names_where_its_style_names_none() {
+    let size = "width:36pt;height:36pt;margin-left:30pt;margin-top:15pt";
+    let page = r#"<w10:wrap anchorx="page" anchory="page"/>"#;
+    let probes = [
+        ("wrap page", "", page),
+        ("wrap margin", "", r#"<w10:wrap anchorx="margin" anchory="margin"/>"#),
+        ("style margin", ";mso-position-horizontal-relative:margin;mso-position-vertical-relative:margin", page),
+        ("style margin across", ";mso-position-horizontal-relative:margin", page),
+        ("wrap silent", "", r#"<w10:wrap type="none"/>"#),
+    ]
+    .map(|(label, style, wrap)| vml_float(label, &format!("{size}{style}"), wrap))
+    .concat();
+    // Three 16 px lines above the anchor's paragraph put its top at 144.
+    let body = format!("{}{}", ruled_lines("A", 3, ""), exact_p(&format!("{probes}{}", r("", "Anchor"))));
+    let at = &probe_pages(band_docx("<w:p/>", "<w:p/>", &body, ""))[0];
+    for (label, x, y) in [
+        ("wrap page", 40.0, 20.0),
+        ("wrap margin", 48.0 + 40.0, 96.0 + 20.0),
+        ("style margin", 48.0 + 40.0, 96.0 + 20.0),
+        ("style margin across", 48.0 + 40.0, 20.0),
+        ("wrap silent", 48.0 + 40.0, 144.0 + 20.0),
+    ] {
+        near(at[label].0, x, &format!("{label}: x"));
+        near(at[label].1, y, &format!("{label}: y"));
+    }
+}
+
 /// A legacy text box keeps text out only when its `w10:wrap` names a wrap
 /// that does: none is absent, a `w10:wrap` with no type (Word's own markup
 /// for its watermarks) or `none`, all MEASURED IN WORD against Part 4

@@ -40,7 +40,10 @@ are held stable regardless.
   that line, not as a watermark in the middle of the page, and every
   watermark a header holds is drawn, not only its first. Plain WordArt
   draws its text stretched across its shape, as a text watermark does,
-  wherever it stands; it drew nothing.
+  wherever it stands; it drew nothing. A legacy shape whose style does not
+  say what it is placed from is placed from what its wrapping names, the
+  page or the margins, as the format has it; a page-sized background
+  picture in a header stood off the page's corner by the margins.
 - Documents: legacy form fields show. A check box draws as a box, crossed
   when it is checked, at the size it names or the size of its text; a
   drop-down shows its chosen entry, else its default, else its first, as
