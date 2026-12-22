@@ -950,18 +950,6 @@ pub(crate) fn render_line(
     Ok(())
 }
 
-/// Draw a run's `text` from `x`, as body text and math both do. A shaped run
-/// that is not one glyph per character (ligatures, marks, offsets) is drawn
-/// cluster by cluster, each cluster at its shaped position. Any other run is
-/// drawn whole, and so is a right-to-left one: drawn a cluster at a time,
-/// Arabic letters could not join.
-///
-/// `rtl` is the item's bidi direction (an odd embedding level). The canvas
-/// lays out every string left to right, so a right-to-left item handed over
-/// as it is gets its edge neutrals on the wrong side: "שלום." with the period
-/// right of the word, "1. שלום" with "1." left of it. RLI…PDI (U+2067,
-/// U+2069) give the string the item's own direction (UAX #9 X5c); the marks
-/// have no advance, so the measured width still holds.
 /// Draw a check box (§17.16.7) whose item starts at `x` on a line whose
 /// baseline is at `baseline_y`: a square in the text's colour, crossed
 /// corner to corner when `checked`, through the shared shape outline.
@@ -998,6 +986,18 @@ fn paint_check_box(p: &dyn Painter, checked: bool, x: f64, baseline_y: f64, styl
     paint.paint_outline(p, (x + (em - side) / 2.0, baseline_y - side, side, side), false);
 }
 
+/// Draw a run's `text` from `x`, as body text and math both do. A shaped run
+/// that is not one glyph per character (ligatures, marks, offsets) is drawn
+/// cluster by cluster, each cluster at its shaped position. Any other run is
+/// drawn whole, and so is a right-to-left one: drawn a cluster at a time,
+/// Arabic letters could not join.
+///
+/// `rtl` is the item's bidi direction (an odd embedding level). The canvas
+/// lays out every string left to right, so a right-to-left item handed over
+/// as it is gets its edge neutrals on the wrong side: "שלום." with the period
+/// right of the word, "1. שלום" with "1." left of it. RLI…PDI (U+2067,
+/// U+2069) give the string the item's own direction (UAX #9 X5c); the marks
+/// have no advance, so the measured width still holds.
 pub(crate) fn paint_run_text(
     p: &dyn Painter,
     style: &RunStyle,
