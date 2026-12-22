@@ -126,7 +126,7 @@ use wml::content_walk::{flatten_blocks, FlatBlock};
 use wml::hdr_ftr::{layout_section_hdr_ftr, HdrFtrSlot, LaidOutHdrFtr};
 use wml::story::position_story;
 use wml::linebreak::{
-    author_color, comment_anchor_name, pack_lines, BreakAfter, LineSegment,
+    author_color, comment_anchor_name, pack_lines, BreakAfter, LayoutLine, LineSegment,
     OPEN_COMMENT_IDS,
 };
 use wml::loader::{
@@ -4901,7 +4901,7 @@ impl Viewer {
                                     placed += 1;
                                     if hard.is_some() { break; }
                                 }
-                                remaining.drain(..packed[..placed].iter().map(|l| l.unbroken().count()).sum::<usize>());
+                                remaining.drain(..packed[..placed].iter().map(LayoutLine::consumed).sum::<usize>());
                                 // A page break skips any columns left (§17.18.4).
                                 if hard == Some(BreakAfter::PageBreak) { col_idx = geo.columns.len() - 1; }
                                 if hard.is_some() || !remaining.is_empty() {
@@ -4923,7 +4923,7 @@ impl Viewer {
                         // float handoff replays before the line is
                         // placed unconditionally at the current y.
                         let mut resume_after_break = resume_after_break;
-                        let placed_items = |lines: usize| cache.lines[..lines].iter().map(|l| l.unbroken().count()).sum::<usize>();
+                        let placed_items = |lines: usize| cache.lines[..lines].iter().map(LayoutLine::consumed).sum::<usize>();
                         for (line_idx, line) in cache.lines.iter().enumerate().skip(start) {
                             let line_height = cache.height(line_idx..line_idx + 1).advance;
                             let run_handoff = if std::mem::replace(&mut resume_after_break, false) {
@@ -8886,7 +8886,7 @@ pub(crate) const SCRIPT_SCALE: f64 = 0.583;
 ///
 /// The common case (a single non-redundant toggle at one level) is preserved:
 /// one true across the three levels XORs to true (on).
-fn resolve_run_toggle(
+pub(crate) fn resolve_run_toggle(
     direct_rpr: &Option<Box<ooxml_wml::types::RunProperties>>,
     char_style_rprs: &[&ooxml_wml::types::RunProperties],
     para_style_rprs: &[&ooxml_wml::types::RunProperties],

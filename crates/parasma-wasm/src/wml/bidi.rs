@@ -1,14 +1,154 @@
-//! Bidirectional text (§17.3.1.6 `w:bidi`, §17.3.2.30 `w:rtl`) — UAX#9 rule-L2
-//! reordering of a line's items into visual order. Relocated verbatim from
-//! `lib.rs`.
+//! Bidirectional text (§17.3.1.6 `w:bidi`, §17.3.2.8 `w:dir`, §17.3.2.3
+//! `w:bdo`, §17.3.2.30 `w:rtl`): the embedding levels of a line's characters
+//! (UAX #9) and the line's items in visual order (rule L2).
+
+use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 
 use crate::engine::fonts::text_has_complex;
 use crate::Item;
 
+/// An explicit directional code of UAX #9, what a `w:dir` (§17.3.2.8) or a
+/// `w:bdo` (§17.3.2.3) element stands for: an embedding (RLE, LRE: X2, X3)
+/// or an override (RLO, LRO: X4, X5), closed by a PDF (X7) where the
+/// element ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Explicit {
+    Lre,
+    Rle,
+    Lro,
+    Rlo,
+}
+
+impl Explicit {
+    /// What a `w:dir` stands for.
+    pub(crate) fn embedding(rtl: bool) -> Self {
+        if rtl {
+            Self::Rle
+        } else {
+            Self::Lre
+        }
+    }
+
+    /// What a `w:bdo` stands for.
+    pub(crate) fn override_of(rtl: bool) -> Self {
+        if rtl {
+            Self::Rlo
+        } else {
+            Self::Lro
+        }
+    }
+
+    const ALL: [Self; 4] = [Self::Lre, Self::Rle, Self::Lro, Self::Rlo];
+
+    fn code(self) -> char {
+        ['\u{202A}', '\u{202B}', '\u{202D}', '\u{202E}'][self as usize]
+    }
+
+    /// The code a character of the text is, if it is one.
+    fn of(c: char) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.code() == c)
+    }
+}
+
+/// A stack of explicit codes, outermost first: the `w:dir` and `w:bdo`
+/// elements a run sits in, or the codes in force where an item's text starts.
+/// Fixed in size, so a content walk's context stays `Copy`. DEVIATION,
+/// declared: a code nested deeper than `DEPTH` adds nothing, and its content
+/// takes the codes around it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Explicits([Option<Explicit>; Explicits::DEPTH]);
+
+impl Explicits {
+    const DEPTH: usize = 16;
+
+    /// These codes with `code` inside them.
+    pub(crate) fn with(mut self, code: Explicit) -> Self {
+        if let Some(slot) = self.0.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(code);
+        }
+        self
+    }
+
+    /// These codes as the explicit formatting characters in `text` leave
+    /// them: an embedding or an override opens (X2–X5) and a PDF closes the
+    /// innermost one (X7). DEVIATION, declared: an isolate (X5a–X6a) is
+    /// followed within `text` only. The codes inside one are passed over, but
+    /// one that `text` leaves open does not hold the codes of the text after.
+    pub(crate) fn after(mut self, text: &str) -> Self {
+        let mut isolates = 0usize;
+        for c in text.chars() {
+            match c {
+                '\u{2066}'..='\u{2068}' => isolates += 1,
+                '\u{2069}' => isolates = isolates.saturating_sub(1),
+                _ if isolates > 0 => {}
+                '\u{202C}' => {
+                    if let Some(innermost) = self.0.iter_mut().rev().find(|slot| slot.is_some()) {
+                        *innermost = None;
+                    }
+                }
+                c => {
+                    if let Some(code) = Explicit::of(c) {
+                        self = self.with(code);
+                    }
+                }
+            }
+        }
+        self
+    }
+
+    fn codes(&self) -> impl Iterator<Item = Explicit> + '_ {
+        self.0.iter().map_while(|code| *code)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0[0].is_none()
+    }
+
+    /// The innermost code is an override: the text takes its direction
+    /// whatever the classes of its characters.
+    pub(crate) fn overrides(&self) -> bool {
+        matches!(self.codes().last(), Some(Explicit::Lro | Explicit::Rlo))
+    }
+
+    /// Write the codes that take a string from `self` to `next`: a PDF for
+    /// each code of `self` that `next` does not share, then `next`'s own.
+    fn push_change(&self, next: &Self, out: &mut String) {
+        let shared = self
+            .codes()
+            .zip(next.codes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        out.extend(std::iter::repeat_n(
+            '\u{202C}',
+            self.codes().count() - shared,
+        ));
+        out.extend(next.codes().skip(shared).map(Explicit::code));
+    }
+}
+
+/// Stamp each of a paragraph's items, in logical order, with the explicit
+/// codes in force where its text starts: those of its run's direction markup,
+/// as the explicit formatting characters before it in the paragraph left
+/// them. A PDF in the text can close a `w:dir` on the line before the one
+/// its element ends on, and a line read on its own would not know (X1–X8 are
+/// the paragraph's).
+pub(crate) fn carry_explicits(items: &mut [Item]) {
+    let (mut markup, mut state) = (Explicits::default(), Explicits::default());
+    for it in items {
+        if it.explicit != markup {
+            let mut change = String::new();
+            markup.push_change(&it.explicit, &mut change);
+            (markup, state) = (it.explicit, state.after(&change));
+        }
+        it.explicit = state;
+        state = state.after(&it.text);
+    }
+}
+
 /// UAX#9 rule L2 over a per-item embedding-level array → the visual order
 /// (item indices). Reverse contiguous item runs from the highest level down to
-/// the lowest odd level. Items are uniform-level (items are segmented by script),
-/// so we reorder at item granularity rather than per character.
+/// the lowest odd level. `bidi_reorder_line` splits items where their level
+/// changes, so each item here has one level.
 pub(crate) fn bidi_l2_order(levels: &[u8]) -> Vec<usize> {
     let n = levels.len();
     let mut order: Vec<usize> = (0..n).collect();
@@ -33,54 +173,160 @@ pub(crate) fn bidi_l2_order(levels: &[u8]) -> Vec<usize> {
 /// Could rule L2 permute this run of items?
 ///
 /// The negation of `bidi_reorder_line`'s fast path, hoisted so the two cannot
-/// drift: an LTR paragraph with no complex-script character is left in logical
-/// order, and only paragraphs for which this is TRUE need their pristine logical
-/// item order preserved for the re-pack sites (`ParagraphCache::logical_items`).
+/// drift: an LTR paragraph with no complex-script character, explicit code or
+/// `rtl` mark is left in logical order, and only paragraphs for which this is TRUE
+/// need their pristine logical item order preserved for the re-pack sites
+/// (`ParagraphCache::logical_items`).
 /// Over-approximate by design — a paragraph can satisfy this and still not
 /// permute — because the cost of a false positive is one `Vec<Item>` clone on a
 /// bidi document, and the cost of a false negative is silent corruption.
 pub(crate) fn may_reorder(items: &[Item], base_rtl: bool) -> bool {
-    base_rtl || items.iter().any(|it| text_has_complex(&it.text))
+    base_rtl
+        || items
+            .iter()
+            .any(|it| it.rtl_run || !it.explicit.is_empty() || text_has_complex(&it.text))
 }
 
-/// Reorder a line's items into UAX#9 visual order (rule L2) for display, using
-/// the paragraph base direction from `<w:bidi/>` (§17.3.1.6, "HL1 in UAX#9").
-/// Item-granular: each item's level is that of its first character (uniform
-/// after script segmentation); empty/non-text items take the base
-/// level. Run `<w:rtl/>` (§17.3.2.30) already routed those runs to the cs slot
-/// at font-slot selection; here the Arabic/Hebrew characters' strong-R class drives
-/// the reorder. No-op for lines with no complex-script characters (the common
-/// Latin/CJK case pays only a cheap scan). v1 simplifications (documented):
-/// per-line level computation (not full paragraph isolating-run-sequence), and
-/// `<w:dir>` embedding (§17.3.2.8) / explicit `<w:rtl/>` neutral-override are
-/// approximated by UAX#9's standard resolution.
-pub(crate) fn bidi_reorder_line(items: &mut [Item], base_rtl: bool) {
-    // Stamp each item's bidi-level parity (`Item.rtl`) for
-    // reorder/paint semantics, BEFORE any early return and BEFORE the L2 permute
-    // so it cannot perturb the permutation. A degenerate line (0/1 item) takes
-    // the base direction; the no-complex LTR fast path leaves the collect-time
-    // `rtl = false` (all levels even). This is distinct from `ShapedRun.rtl`
-    // (actual glyph storage), which the x↔byte mirror gates on — the two can
-    // disagree (a neutral-only item under an RTL base carries an odd level yet
-    // shapes LTR). Not load-bearing for selection (selectionRects gates on
-    // `ShapedRun.rtl`); it is a cheap correctness nicety for future consumers.
-    if items.len() < 2 {
-        if let Some(it) = items.first_mut() { it.rtl = base_rtl; }
-        return;
+/// Whether a run's `rtl` mark (§17.3.2.30) turns the character at `k` right
+/// to left, given the classes of the line's characters: a neutral or weak
+/// character does, except a number (EN, AN) and a separator or terminator
+/// that is part of one (W4, W5).
+///
+/// DEVIATION, declared: neither do the characters the algorithm sets apart,
+/// a nonspacing mark (it takes its base's class, W1), a boundary neutral
+/// (removed, X9), a segment or paragraph separator (reset to the paragraph's
+/// level, L1). The spec leaves open whether "part of a number" bounds the
+/// terminator and common separator exceptions as it does the European
+/// separator one; it is read as bounding all three, in every script.
+fn turned_by_rtl_mark(classes: &[BidiClass], k: usize) -> bool {
+    use BidiClass::*;
+    let before = k.checked_sub(1).map(|j| classes[j]);
+    let after = classes.get(k + 1).copied();
+    match classes[k] {
+        WS | ON => true,
+        ES => !(before == Some(EN) && after == Some(EN)),
+        CS => !(before == after && matches!(before, Some(EN | AN))),
+        ET => {
+            let before = classes[..k].iter().rev().find(|c| **c != ET);
+            let after = classes[k + 1..].iter().find(|c| **c != ET);
+            !(before == Some(&EN) || after == Some(&EN))
+        }
+        _ => false,
     }
-    if !may_reorder(items, base_rtl) { return; }
-    let mut text = String::new();
-    let mut offsets = Vec::with_capacity(items.len());
-    for it in items.iter() { offsets.push(text.len()); text.push_str(&it.text); }
-    let base = if base_rtl { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
-    let info = unicode_bidi::BidiInfo::new(&text, Some(base));
-    let base_num = base.number();
-    let levels: Vec<u8> = items.iter().enumerate()
-        .map(|(i, it)| if it.text.is_empty() { base_num } else { info.levels[offsets[i]].number() })
+}
+
+/// The text UAX #9 reads for a line of items: each item's text, with the
+/// explicit codes it starts under (§17.3.2.8, §17.3.2.3, `carry_explicits`)
+/// inserted where they differ from those the text before left, and each character an `rtl`
+/// mark turns right to left (§17.3.2.30) replaced by U+200F, a strong
+/// right-to-left character. `at[i][k]` is where item `i`'s `k`th character
+/// stands in it. The items' own text never changes.
+struct Analysis {
+    text: String,
+    at: Vec<Vec<usize>>,
+}
+
+impl Analysis {
+    fn of(items: &[Item]) -> Self {
+        let classes: Vec<BidiClass> = items
+            .iter()
+            .flat_map(|it| it.text.chars())
+            .map(bidi_class)
+            .collect();
+        let mut text = String::new();
+        let mut at = Vec::with_capacity(items.len());
+        let mut codes = Explicits::default();
+        let mut k = 0;
+        for it in items {
+            codes.push_change(&it.explicit, &mut text);
+            codes = it.explicit.after(&it.text);
+            let mut item_at = Vec::with_capacity(it.text.len());
+            for c in it.text.chars() {
+                item_at.push(text.len());
+                text.push(if it.rtl_run && turned_by_rtl_mark(&classes, k) {
+                    '\u{200F}'
+                } else {
+                    c
+                });
+                k += 1;
+            }
+            at.push(item_at);
+        }
+        Analysis { text, at }
+    }
+}
+
+/// Reorder a line's items into UAX #9 visual order (rule L2) for display,
+/// with the paragraph's base direction from `<w:bidi/>` (§17.3.1.6, HL1).
+///
+/// The levels come from one pass of the algorithm over the line's
+/// [`Analysis`], its explicit codes and `rtl` marks applied there, so an
+/// item's text and byte span never change and search, copy and selection
+/// read the source text. An item whose characters resolve to more than one
+/// level is split where the level changes: "1. " before Hebrew in a
+/// right-to-left paragraph is drawn as "1" and ". ", each at its own level.
+/// Only plain text with its own glyphs splits ([`Item::split_off`]). Each
+/// item is stamped with its level's parity (`Item.rtl`), and a shaped one
+/// stores its glyphs in that direction, which its script did not give a run
+/// of neutrals at a right-to-left level, or an overridden run.
+///
+/// Returns how many items the splits added. A line with no complex-script
+/// character, explicit code or `rtl` mark in a left-to-right paragraph is
+/// left as it is, and a line of one item with neither only takes the base
+/// direction: the canvas sets its characters itself. The explicit levels are
+/// the paragraph's ([`carry_explicits`]). DEVIATION, declared: the weak and
+/// neutral types are resolved per line, not over the paragraph's isolating
+/// run sequences, and rule L1 is not applied.
+pub(crate) fn bidi_reorder_line(items: &mut Vec<Item>, base_rtl: bool) -> usize {
+    if items.len() < 2 && items.first().is_none_or(|it| it.explicit.is_empty() && !it.rtl_run) {
+        if let Some(it) = items.first_mut() { it.rtl = base_rtl; }
+        return 0;
+    }
+    if !may_reorder(items, base_rtl) {
+        return 0;
+    }
+    let base = if base_rtl { Level::rtl() } else { Level::ltr() };
+    let analysis = Analysis::of(items);
+    let info = BidiInfo::new(&analysis.text, Some(base));
+    let level_at = |byte: usize| info.levels[byte].number();
+    let n = items.len();
+    let mut pieces: Vec<(Item, u8)> = Vec::with_capacity(n);
+    for (it, at) in std::mem::take(items).into_iter().zip(&analysis.at) {
+        let Some(&first) = at.first() else {
+            pieces.push((it, base.number()));
+            continue;
+        };
+        let mut level = level_at(first);
+        let mut cuts = Vec::new();
+        for ((byte, _), &a) in it.text.char_indices().zip(at).skip(1) {
+            if level_at(a) != level && it.can_split_at(byte) {
+                level = level_at(a);
+                cuts.push((byte, level));
+            }
+        }
+        let (mut piece, mut level, mut from) = (it, level_at(first), 0);
+        for (byte, next) in cuts {
+            let rest = piece.split_off(byte - from);
+            pieces.push((std::mem::replace(&mut piece, rest), level));
+            (level, from) = (next, byte);
+        }
+        pieces.push((piece, level));
+    }
+    let levels: Vec<u8> = pieces.iter().map(|(_, level)| *level).collect();
+    let mut placed: Vec<Option<Item>> = pieces
+        .into_iter()
+        .map(|(mut it, level)| {
+            it.rtl = level % 2 == 1;
+            if let Some(run) = it.shaped.as_mut() {
+                run.store(it.rtl);
+            }
+            Some(it)
+        })
         .collect();
-    for (i, lvl) in levels.iter().enumerate() { items[i].rtl = lvl % 2 == 1; }
-    let order = bidi_l2_order(&levels);
-    if order.iter().enumerate().all(|(i, &o)| i == o) { return; } // already in order
-    let reordered: Vec<Item> = order.iter().map(|&i| items[i].clone()).collect();
-    items.clone_from_slice(&reordered);
+    items.extend(
+        bidi_l2_order(&levels)
+            .into_iter()
+            .filter_map(|i| placed[i].take()),
+    );
+    items.len() - n
 }

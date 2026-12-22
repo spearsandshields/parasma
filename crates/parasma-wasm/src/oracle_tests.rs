@@ -7161,7 +7161,7 @@ fn rtl_paragraph_around_a_float_packs_in_logical_order() {
 /// LTR-base paragraph containing a complex-script run.
 ///
 /// The two gates disagreed. `ParagraphCache::logical_items` is populated when
-/// `bidi::may_reorder` holds — `base_rtl` OR any complex-script text — but the
+/// `bidi::may_reorder` holds — `base_rtl` OR any complex-script text (or direction markup) — but the
 /// float placer re-gated the reorder on `base_rtl` ALONE. So a `<w:bidi/>`-less
 /// paragraph with Hebrew in it was carried in LOGICAL order and then never
 /// reordered: the Hebrew rendered left-to-right, backwards, on every float path.
@@ -9929,6 +9929,309 @@ fn the_space_after_a_right_to_left_word_stays_between_the_words() {
     assert!(!shalom.trim_end_matches('\u{2069}').ends_with(' '), "the word is drawn without its trailing space: {shalom:?}");
     let gap = shalom_x - (olam_x + olam_width);
     assert!(gap > 2.0, "a space's width separates the words, got {gap}");
+}
+
+// ── Embeddings, overrides and mixed levels (§17.3.2.8, §17.3.2.3, §17.3.2.30) ─
+
+/// `body` laid out on a Letter page.
+fn bidi_layout(body: &str) -> Viewer {
+    layout(wps_docx(&format!("{body}{SECT_1COL}")))
+}
+
+/// The first body line as it reads from left to right: its items in the
+/// order they are drawn, the characters of each one at a right-to-left level
+/// reversed, as the canvas sets a right-to-left string of one level.
+fn reads_left_to_right(viewer: &Viewer) -> String {
+    let line = body_lines(viewer).into_iter().next().expect("a body line");
+    line.segments
+        .iter()
+        .flat_map(|s| &s.items)
+        .map(|it| {
+            if it.rtl {
+                it.text.chars().rev().collect()
+            } else {
+                it.text.clone()
+            }
+        })
+        .collect()
+}
+
+/// Every string the first page hands the canvas, with the non-joiners that
+/// block ligatures taken out, and the x it is drawn at.
+fn drawn_at_x(viewer: &Viewer) -> Vec<(String, f64)> {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let rec = RecordingPainter::new();
+    viewer.paint_wml_page(0, &rec, None).expect("paint page");
+    rec.take()
+        .into_iter()
+        .filter_map(|c| match c {
+            DrawCmd::FillText { text, x, .. } => Some((text.replace('\u{200c}', ""), x)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The example of §17.3.2.8, built as written, with Hebrew for its upper
+/// case. The `w:dir` element embeds the quote right to left, as RLE…PDF
+/// would, so its left-to-right words stay inside it: "he said: “WORROMOT
+/// united states ROF EVAEL I”.". Read without the embedding, the quote came
+/// apart around "united states".
+#[test]
+fn a_direction_element_embeds_its_content() {
+    let (i, leave, for_, tomorrow) = ("א", "בגדהו", "זחט", "יכלמנסעפ");
+    let body = p(
+        "",
+        &format!(
+            r#"{}<w:dir w:val="rtl">{}{}{}</w:dir>{}"#,
+            r("", "he said: “"),
+            r("<w:rtl/>", &format!("{i} {leave} {for_} ")),
+            r("", "united states"),
+            r("<w:rtl/>", &format!(" {tomorrow}")),
+            r("", "”."),
+        ),
+    );
+    let rev = |s: &str| s.chars().rev().collect::<String>();
+    assert_eq!(
+        reads_left_to_right(&bidi_layout(&body)),
+        format!(
+            "he said: “{} united states {} {} {}”.",
+            rev(tomorrow),
+            rev(for_),
+            rev(leave),
+            rev(i)
+        ),
+    );
+}
+
+/// The example of §17.3.2.3: a `w:bdo` override, as RLO…PDF would, sets
+/// every character of its content right to left whatever its class, so the
+/// part number reads "GF-D623-da". The canvas is handed the override with
+/// the text, so it draws the characters in that order. An `ltr` override
+/// keeps Hebrew in its stored order, in a right-to-left paragraph too.
+#[test]
+fn a_bidirectional_override_sets_its_content_in_its_direction() {
+    let v = bidi_layout(&p(
+        "",
+        &format!(
+            r#"{}<w:bdo w:val="rtl">{}</w:bdo>"#,
+            r("", "part number: "),
+            r("", "ad-326D-FG")
+        ),
+    ));
+    assert_eq!(reads_left_to_right(&v), "part number: GF-D623-da");
+    let drawn = drawn_at_x(&v);
+    let text_of = |part: &str| {
+        drawn
+            .iter()
+            .map(|(t, _)| t)
+            .find(|t| t.contains(part))
+            .unwrap_or_else(|| panic!("{part:?} not drawn: {drawn:?}"))
+            .clone()
+    };
+    for part in ["ad", "FG"] {
+        let t = text_of(part);
+        assert!(
+            t.starts_with('\u{202E}') && t.ends_with('\u{202C}'),
+            "{part:?} reaches the canvas inside RLO…PDF: {t:?}"
+        );
+    }
+    assert!(
+        !text_of("part").contains('\u{202E}'),
+        "the text before the override is drawn as it is"
+    );
+
+    let v = bidi_layout(&p(
+        "<w:bidi/>",
+        &format!(r#"<w:bdo w:val="ltr">{}</w:bdo>"#, r("", "אבג")),
+    ));
+    assert_eq!(reads_left_to_right(&v), "אבג");
+    let t = drawn_at_x(&v)
+        .into_iter()
+        .map(|(t, _)| t)
+        .find(|t| t.contains('א'))
+        .expect("the Hebrew is drawn");
+    assert!(
+        t.starts_with('\u{202D}') && t.ends_with('\u{202C}'),
+        "it reaches the canvas inside LRO…PDF: {t:?}"
+    );
+}
+
+/// The rationale of §17.3.2.30: a space typed between two words of a run
+/// marked `rtl` reads right to left, so in a right-to-left paragraph "first
+/// second" reads "second first". UAX #9 alone resolves a space between two
+/// left-to-right words left to right (N1), as it does in an unmarked run.
+/// A separator inside a number keeps its class: the override leaves numbers
+/// whole.
+#[test]
+fn an_rtl_runs_neutrals_take_its_direction() {
+    let reads =
+        |rpr: &str, text: &str| reads_left_to_right(&bidi_layout(&p("<w:bidi/>", &r(rpr, text))));
+    assert_eq!(reads("<w:rtl/>", "first second"), "second first");
+    assert_eq!(reads("<w:rtl/>", "1,000 first"), "first 1,000");
+    assert_eq!(
+        reads("", "first second"),
+        "first second",
+        "control: an unmarked run"
+    );
+}
+
+/// "1. " before Hebrew in a right-to-left paragraph reads "1." from the
+/// right. The period and the space take the paragraph's direction (UAX #9
+/// N1, where a number counts as right to left) and the number keeps its own
+/// (I2), so the one item they came in is drawn as two, the period against
+/// the number's left. It was drawn whole at the number's level, "1. " left
+/// to right, the period on the number's right.
+#[test]
+fn a_number_and_its_period_before_hebrew_read_from_the_right() {
+    let v = bidi_layout(&p("<w:bidi/>", &r("", "1. אבג")));
+    assert_eq!(reads_left_to_right(&v), "גבא .1");
+    let drawn = drawn_at_x(&v);
+    let bare = |t: &str| {
+        t.chars()
+            .filter(|c| !matches!(c, '\u{2066}'..='\u{2069}' | '\u{202A}'..='\u{202E}'))
+            .collect::<String>()
+    };
+    let x_of = |s: &str| {
+        drawn
+            .iter()
+            .find(|(t, _)| bare(t) == s)
+            .unwrap_or_else(|| panic!("{s:?} not drawn alone: {drawn:?}"))
+            .1
+    };
+    let period = body_lines(&v)[0].segments[0]
+        .items
+        .iter()
+        .find(|it| it.text == ". ")
+        .expect("the period's item")
+        .content_width;
+    assert_px(
+        x_of(".") + period,
+        x_of("1"),
+        "the period is drawn against the number's left",
+    );
+}
+
+/// Selecting "1." in "1. אבג", whose first item the line draws as two,
+/// tints the number and the period where they are drawn, and not the space
+/// between the period and the Hebrew.
+#[test]
+fn a_selection_across_an_item_drawn_in_two_tints_what_it_covers() {
+    use crate::wml::select::{selection_rects_impl, TextPos};
+    let v = bidi_layout(&p("<w:bidi/>", &r("", "1. אבג")));
+    let drawn = drawn_at_x(&v);
+    let line = body_lines(&v).remove(0);
+    let one = line.segments[0]
+        .items
+        .iter()
+        .find(|it| it.text == "1")
+        .expect("the number's item");
+    let period = line.segments[0]
+        .items
+        .iter()
+        .find(|it| it.text == ". ")
+        .expect("the period's item");
+    let period_x = drawn
+        .iter()
+        .find(|(t, _)| t.contains('.'))
+        .expect("the period is drawn")
+        .1;
+    let pages = v.pages.borrow();
+    let rects = selection_rects_impl(
+        &pages[0],
+        TextPos::new(line.para, 0),
+        TextPos::new(line.para, 2),
+    );
+    let [rect] = rects[..] else {
+        panic!("one rect: {rects:?}")
+    };
+    assert_px(rect.x, period_x, "the tint starts at the period");
+    assert_px(
+        rect.w,
+        period.content_width + one.width,
+        "and covers the period and the number",
+    );
+}
+
+/// A line whose items the bidi pass draws in more pieces than it broke them
+/// into still hands the next column exactly the text after it: every byte
+/// of the paragraph is drawn once, across columns of unequal width, but the
+/// spaces dropped where lines wrap.
+#[test]
+fn a_paragraph_continued_past_split_items_loses_and_repeats_nothing() {
+    let text = "1. אבג דהו ".repeat(250);
+    let body = format!(
+        r#"{}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols></w:sectPr>"#,
+        p("<w:bidi/>", &r("", &text)),
+    );
+    let v = layout(wps_docx(&body));
+    let lines = body_lines(&v);
+    assert!(
+        lines.iter().filter(|l| l.para == lines[0].para).count() > 10,
+        "the paragraph runs on for lines"
+    );
+    let mut spans: Vec<(u32, u32)> = lines
+        .iter()
+        .filter(|l| l.para == lines[0].para)
+        .flat_map(|l| l.segments.iter().flat_map(|s| &s.items))
+        .filter(|it| it.char_start != crate::wml::linebreak::CHAR_START_SENTINEL)
+        .map(|it| (it.char_start, it.char_len))
+        .collect();
+    spans.sort();
+    let skipped = |from: u32, to: u32| {
+        text.get(from as usize..to as usize)
+            .is_some_and(|t| t.trim().is_empty())
+    };
+    let mut at = 0;
+    for (start, len) in spans {
+        assert!(
+            start >= at && skipped(at, start),
+            "the text from byte {at} is drawn once: the next item starts at {start}"
+        );
+        at = start + len;
+    }
+    assert!(
+        skipped(at, text.len() as u32),
+        "up to the end: {at} of {}",
+        text.len()
+    );
+}
+
+/// A PDF in the text closes the embedding a `w:dir` opened though the
+/// element runs on (X7), and the levels are the paragraph's: the words after
+/// it sit at the paragraph's level on every line, not only on the PDF's own.
+/// Read a line at a time, the next line sat in the embedding again and set
+/// its words left to right.
+#[test]
+fn a_pdf_in_the_text_closes_a_direction_element_on_the_lines_after() {
+    let text = "אבג abc דהו ".repeat(60);
+    let body = p(
+        "<w:bidi/>",
+        &format!(
+            r#"<w:dir w:val="ltr">{}{}{}</w:dir>"#,
+            r("<w:rtl/>", "קרש "),
+            r("", "\u{202C}"),
+            r("", &text),
+        ),
+    );
+    let viewer = bidi_layout(&body);
+    let lines = body_lines(&viewer);
+    assert!(
+        lines.len() > 2,
+        "the paragraph runs on for lines: {}",
+        lines.len()
+    );
+    for (n, line) in lines.iter().enumerate().skip(1) {
+        let starts: Vec<u32> = line
+            .segments
+            .iter()
+            .flat_map(|s| &s.items)
+            .map(|it| it.char_start)
+            .collect();
+        assert!(
+            starts.windows(2).all(|w| w[0] > w[1]),
+            "line {n} reads from the right, its items drawn last to first: {starts:?}",
+        );
+    }
 }
 
 // ── Alignment from the leading edge (§17.3.1.13) ─────────────────────────────

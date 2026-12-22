@@ -1581,11 +1581,11 @@ fn build_cell_float_layout(
         for mut wl in wrapped {
             // UAX#9 L2 at placement — the packer keeps logical order so its
             // remainder can be re-packed; see `pack_lines_around_floats`. A cell
-            // places every line it produces, so there is no remainder here.
-            if pc.layout.base_rtl {
-                for seg in &mut wl.segments {
-                    crate::wml::bidi::bidi_reorder_line(&mut seg.items, pc.layout.base_rtl);
-                }
+            // places every line it produces, so there is no remainder here. The
+            // pass decides itself whether a line can reorder: a left-to-right
+            // paragraph can, with Hebrew in it or direction markup.
+            for seg in &mut wl.segments {
+                crate::wml::bidi::bidi_reorder_line(&mut seg.items, pc.layout.base_rtl);
             }
             let lh = pc.layout.line_height(wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.drawing_extra).advance;
             lines.push(PagedLine {

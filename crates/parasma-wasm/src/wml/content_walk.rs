@@ -19,6 +19,7 @@ use ooxml_wml::types::{
 };
 
 use crate::engine::fonts::ThemeFonts;
+use crate::wml::bidi::{Explicit, Explicits};
 use crate::wml::drawing::{drawing_is_hidden, extract_drawing_shape, BoxContent, GroupMember};
 
 /// What a tracked change does to the runs inside it (§17.13.5).
@@ -38,6 +39,24 @@ pub(crate) struct Context<'a> {
     /// The tracked change and its author. Nested changes keep the outer one,
     /// so text inserted inside a deletion draws as deleted.
     pub(crate) revision: Option<(Revision, &'a str)>,
+    /// The `w:dir` and `w:bdo` elements around it, outermost first.
+    pub(crate) explicit: Explicits,
+}
+
+impl Context<'_> {
+    /// This context inside a `w:dir` or `w:bdo` element standing for `code`.
+    fn within(self, code: Explicit) -> Self {
+        Context {
+            explicit: self.explicit.with(code),
+            ..self
+        }
+    }
+}
+
+/// The direction a `w:dir` or `w:bdo` names; without one it is `ltr`
+/// (§17.3.2.8, §17.3.2.3).
+fn rtl(value: Option<ooxml_wml::types::STDirection>) -> bool {
+    matches!(value, Some(ooxml_wml::types::STDirection::Rtl))
 }
 
 /// One thing the walk reports, with the context it was found in.
@@ -81,8 +100,16 @@ pub(crate) fn walk_one<'a>(
         }
         P::SmartTag(s) => walk(&s.paragraph_content, ctx, visit),
         P::CustomXml(c) => walk(&c.paragraph_content, ctx, visit),
-        P::Dir(d) => walk(&d.paragraph_content, ctx, visit),
-        P::Bdo(b) => walk(&b.paragraph_content, ctx, visit),
+        P::Dir(d) => walk(
+            &d.paragraph_content,
+            ctx.within(Explicit::embedding(rtl(d.value))),
+            visit,
+        ),
+        P::Bdo(b) => walk(
+            &b.paragraph_content,
+            ctx.within(Explicit::override_of(rtl(b.value))),
+            visit,
+        ),
         P::Ins(c) | P::MoveTo(c) => walk_revision(c, Revision::Inserted, ctx, visit),
         P::Del(c) | P::MoveFrom(c) => walk_revision(c, Revision::Deleted, ctx, visit),
         _ => {}
@@ -110,8 +137,16 @@ fn walk_revision<'a>(
             }
             C::SmartTag(s) => walk(&s.paragraph_content, ctx, visit),
             C::CustomXml(c) => walk(&c.paragraph_content, ctx, visit),
-            C::Dir(d) => walk(&d.paragraph_content, ctx, visit),
-            C::Bdo(b) => walk(&b.paragraph_content, ctx, visit),
+            C::Dir(d) => walk(
+                &d.paragraph_content,
+                ctx.within(Explicit::embedding(rtl(d.value))),
+                visit,
+            ),
+            C::Bdo(b) => walk(
+                &b.paragraph_content,
+                ctx.within(Explicit::override_of(rtl(b.value))),
+                visit,
+            ),
             C::Ins(c) | C::MoveTo(c) => walk_revision(c, Revision::Inserted, ctx, visit),
             C::Del(c) | C::MoveFrom(c) => walk_revision(c, Revision::Deleted, ctx, visit),
             _ => {}

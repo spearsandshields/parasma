@@ -851,14 +851,16 @@ pub(crate) fn render_line(
         if let (Some(img), Some(frame)) = (&item.image, frame) {
             paint_picture(p, &img.rel_id, frame, img.style.as_deref(), charts)?;
         } else {
-            // A word shaped right to left keeps its trailing spaces on its
+            // A word stored right to left keeps its trailing spaces on its
             // left, its visual end, which is where its width counts them. The
             // canvas puts a string's trailing spaces on its own base side, the
             // right (UAX #9 L1), isolate or not. So the word is drawn without
             // them, against the right of its box, and its highlight with it.
-            // A neutral-only item at a right-to-left level shapes left to
-            // right and keeps its spaces on the right, as the canvas does. A
-            // list number is drawn its `number_inset` into its slot.
+            // The bidi pass stores a run of neutrals at a right-to-left level
+            // that way too; a lone glyph, or the one item of a line the pass
+            // leaves at the base direction, keeps its spaces on the right, as
+            // the canvas does. A list number is drawn its `number_inset` into
+            // its slot.
             let full = item.visible_text();
             let spaces_left = item.rtl && item.shaped.as_ref().is_none_or(|s| s.rtl);
             let text = if spaces_left { full.trim_end() } else { full.as_str() };
@@ -888,7 +890,7 @@ pub(crate) fn render_line(
                 VertAlign::Baseline => line.baseline_y,
             } - item.style.baseline_shift_px;
 
-            paint_run_text(p, &item.style, item.shaped.as_ref(), text, item.rtl, text_x, text_y)?;
+            paint_run_text(p, &item.style, item.shaped.as_ref(), text, TextOrder::of(item), text_x, text_y)?;
         }
         // Decoration extent rules: see `decoration_width` (trailing-whitespace
         // suppression + §17.9.24 decorated-marker lvlText-only scope).
@@ -995,32 +997,53 @@ fn paint_check_box(p: &dyn Painter, checked: bool, x: f64, baseline_y: f64, styl
     paint.paint_outline(p, (x + (em - side) / 2.0, baseline_y - side, side, side), false);
 }
 
-/// Draw a run's `text` from `x`, as body text and math both do. A shaped run
-/// that is not one glyph per character (ligatures, marks, offsets) is drawn
-/// cluster by cluster, each cluster at its shaped position. Any other run is
-/// drawn whole, and so is a right-to-left one: drawn a cluster at a time,
-/// Arabic letters could not join.
-///
-/// `rtl` is the item's bidi direction (an odd embedding level). The canvas
-/// lays out every string left to right, so a right-to-left item handed over
-/// as it is gets its edge neutrals on the wrong side: "שלום." with the period
-/// right of the word, "1. שלום" with "1." left of it. RLI…PDI (U+2067,
-/// U+2069) give the string the item's own direction (UAX #9 X5c); the marks
-/// have no advance, so the measured width still holds.
+/// The order the canvas is to set a string's characters in. The canvas lays
+/// out every string left to right, so a right-to-left item handed over as it
+/// is gets its edge neutrals on the wrong side: "שלום." with the period right
+/// of the word. The marks that give it another order have no advance, so the
+/// measured width still holds.
+#[derive(Clone, Copy)]
+pub(crate) enum TextOrder {
+    /// As the canvas sets them, left to right.
+    Ltr,
+    /// In the item's own direction, an odd embedding level: inside RLI…PDI
+    /// (U+2067, U+2069, UAX #9 X5a).
+    Rtl,
+    /// In one direction whatever the characters' classes, as an override
+    /// (§17.3.2.3) sets them: inside RLO or LRO…PDF (X4, X5).
+    Forced { rtl: bool },
+}
+
+impl TextOrder {
+    pub(crate) fn of(item: &Item) -> Self {
+        match (item.explicit.overrides(), item.rtl) {
+            (true, rtl) => Self::Forced { rtl },
+            (false, true) => Self::Rtl,
+            (false, false) => Self::Ltr,
+        }
+    }
+}
+
+/// Draw a run's `text` from `x` in `order`, as body text and math both do. A
+/// shaped run that is not one glyph per character (ligatures, marks,
+/// offsets) is drawn cluster by cluster, each cluster at its shaped position.
+/// Any other run is drawn whole, and so is a right-to-left one: drawn a
+/// cluster at a time, Arabic letters could not join.
 pub(crate) fn paint_run_text(
     p: &dyn Painter,
     style: &RunStyle,
     shaped: Option<&ShapedRun>,
     text: &str,
-    rtl: bool,
+    order: TextOrder,
     x: f64,
     y: f64,
 ) -> Result<(), JsValue> {
-    let draw = |t: &str, x: f64, y: f64| {
-        if rtl {
-            p.paint_glyph_run(style, &format!("\u{2067}{t}\u{2069}"), x, y)
-        } else {
-            p.paint_glyph_run(style, t, x, y)
+    let draw = |t: &str, x: f64, y: f64| match order {
+        TextOrder::Ltr => p.paint_glyph_run(style, t, x, y),
+        TextOrder::Rtl => p.paint_glyph_run(style, &format!("\u{2067}{t}\u{2069}"), x, y),
+        TextOrder::Forced { rtl } => {
+            let code = if rtl { '\u{202E}' } else { '\u{202D}' };
+            p.paint_glyph_run(style, &format!("{code}{t}\u{202C}"), x, y)
         }
     };
     let Some(shaped) = shaped.filter(|s| !s.is_simple && !s.rtl) else {

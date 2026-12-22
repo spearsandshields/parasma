@@ -93,5 +93,5 @@ L6 p5 f1 l1 segs1
     i0 y0 w30.98 cw26.91 c18+6 "latin " sh6g adv30.98 r0 s1
     i1 y0 w22.82 cw18.75 c24+5 "tail " sh5g adv22.82 r0 s1
     i2 y0 w24.47 cw24.47 c29+3 "123" sh3g adv24.47 r0 s1
-    i3 y20 w34.14 cw30.06 c9+9 "עולם " rtl sh5g adv34.14 r1 s0
-    i4 y20 w36.31 cw32.23 c0+9 "שלום " rtl sh5g adv36.31 r1 s0
+    i3 y20 w34.14 cw30.06 c9+9 "עולם " rtl rtlrun sh5g adv34.14 r1 s0
+    i4 y20 w36.31 cw32.23 c0+9 "שלום " rtl rtlrun sh5g adv36.31 r1 s0

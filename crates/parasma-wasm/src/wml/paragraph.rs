@@ -202,7 +202,7 @@ pub(crate) struct ParagraphCache {
     pub(crate) para_id: Option<u32>,
     /// The paragraph's items in LOGICAL order, before `pack_lines` permuted each
     /// line into UAX#9 visual order — `Some` only when `bidi::may_reorder` holds,
-    /// i.e. for base-RTL or complex-script paragraphs. Re-pack sites read it
+    /// i.e. for base-RTL, complex-script or direction-marked paragraphs. Re-pack sites read it
     /// through [`ParagraphCache::logical`]. Its text boxes
     /// are filled along with the lines' (`render::layout_inline_text_boxes`).
     pub(crate) logical_items: Option<Vec<Item>>,
@@ -448,6 +448,8 @@ pub(crate) fn layout_paragraph(
     // and byte tiling, and the autospace fold touches no text/bytes, so the
     // capture's byte basis is intact.
     apply_east_asian_refinements(&mut items, layout.ea, font_cache, &faces);
+    // And the explicit codes each item starts under, its items now final.
+    crate::wml::bidi::carry_explicits(&mut items);
 
     // Capture ParaMeta HERE: after collect_items, BEFORE the
     // numbering-marker insert, so `logical_text` shares the exact byte basis of

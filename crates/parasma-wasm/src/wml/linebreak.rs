@@ -30,7 +30,7 @@ use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{RunStyle, Underline, VertAlign};
 use crate::engine::units::{emu_to_px, pt_to_px};
 use crate::engine::vml::VmlRule;
-use crate::wml::bidi::bidi_reorder_line;
+use crate::wml::bidi::{bidi_reorder_line, Explicits};
 use crate::wml::drawing::{
     extract_drawing_shape, BoxContent, ExtractedTextBox, Room,
     drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor, picture_style, TextBoxFrame,
@@ -127,6 +127,8 @@ struct RunEntry<'a> {
     /// The run sits in a table-of-contents entry: a hyperlink to a `_Toc`
     /// bookmark, as Word's TOC field writes them.
     toc_entry: bool,
+    /// The `w:dir` and `w:bdo` elements around the run.
+    explicit: Explicits,
 }
 
 /// A queued paragraph-content atom, in document order: either a text run
@@ -152,6 +154,7 @@ impl<'a> RunEntry<'a> {
             track_change: None,
             comment_ids,
             toc_entry: false,
+            explicit: Explicits::default(),
         }
     }
 }
@@ -346,6 +349,7 @@ pub(crate) fn collect_items(
                         Revision::Inserted => TrackChange::Inserted(author.to_owned()),
                         Revision::Deleted => TrackChange::Deleted(author.to_owned()),
                     }),
+                    explicit: ctx.explicit,
                     ..RunEntry::new(r, snapshot(&open_comments))
                 };
                 // Simple field (§17.16.19): a page-dependent field keeps its
@@ -511,6 +515,7 @@ pub(crate) fn collect_items(
             track_change,
             comment_ids: run_comment_ids,
             toc_entry,
+            explicit,
         } = entry;
         // Deleted runs store their text in <w:delText>. In All-Markup view that
         // text must still render (struck through), so it counts for deletions.
@@ -895,6 +900,21 @@ pub(crate) fn collect_items(
                 it.comment_ids = run_comment_ids.clone();
             }
         }
+        // And what the bidi pass reads the run's text under: its direction
+        // markup and its `rtl` mark (§17.3.2.30), which unlike `cs` turns its
+        // neutrals right to left.
+        let rtl_run = crate::resolve_run_toggle(
+            &run.r_pr,
+            &collect_char_style_rprs(run, style_ctx),
+            &para_style_rprs,
+            table_style_rprs,
+            style_ctx,
+            |rpr| &rpr.rtl,
+        );
+        for it in &mut items[link_start..] {
+            it.explicit = *explicit;
+            it.rtl_run = rtl_run;
+        }
     }
 
     // What came before each floating object is known; what comes after it is now.
@@ -1113,6 +1133,8 @@ pub(crate) fn apply_east_asian_refinements<'f>(
                     // the original item only.
                     bookmark: if pi == 0 { item.bookmark.clone() } else { None },
                     comment_ids: item.comment_ids.clone(),
+                    explicit: item.explicit,
+                    rtl_run: item.rtl_run,
                     // Same stamping discipline as the collect-time emit: the
                     // piece's LOGICAL span is its own bytes at its own offset.
                     char_start: item.char_start + s as u32,
@@ -1618,10 +1640,11 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
         lines.push(current);
     }
     // UAX#9 L2: reorder each finalized line's items into visual order (after
-    // line-breaking, per the algorithm). No-op for non-RTL lines. And its
-    // drawings find their room in it.
+    // line-breaking, per the algorithm), splitting an item whose characters
+    // take two levels. No-op for lines with no right-to-left text or
+    // direction markup. And its drawings find their room in it.
     for line in &mut lines {
-        bidi_reorder_line(&mut line.items, base_rtl);
+        line.splits = bidi_reorder_line(&mut line.items, base_rtl);
         line.drawing_extra = fit_drawings(line.items.iter(), &mut line.max_ascent, &mut line.max_descent, font_cache);
     }
     lines
@@ -1797,9 +1820,9 @@ pub(crate) struct Item {
     /// LOGICAL text (the `collect_items` emit-order, post-`to_uppercase`,
     /// pre-`pack_lines`, pre-marker-insert concatenation of every collected
     /// `Item.text`). Stamped in `collect_items` BEFORE packing, so it rides
-    /// through `pack_lines` AND `bidi_reorder_line` (whole-`Item` permutation,
-    /// not a split) — a painted item in VISUAL order still carries its
-    /// LOGICAL start. `CHAR_START_SENTINEL` for items NOT born in `collect_items`
+    /// through `pack_lines` AND `bidi_reorder_line`, whose split gives each
+    /// piece its own part of the span — a painted item in VISUAL order still
+    /// carries its LOGICAL start. `CHAR_START_SENTINEL` for items NOT born in `collect_items`
     /// (numbering markers, images, footnote refs, page breaks): hit-test on a
     /// sentinel snaps to para-start (byte 0), `selectionRects` paints it when the
     /// covered range includes byte 0. Additive like `comment_ids` — never touches
@@ -1813,11 +1836,20 @@ pub(crate) struct Item {
     /// mutated `text.len()`. `0` for sentinel items.
     pub(crate) char_len: u32,
     /// This item's bidi embedding-level parity (`level % 2 == 1`),
-    /// stamped in `bidi_reorder_line`. Kept for reorder/paint SEMANTICS only; the
-    /// x↔byte mirror gates on `ShapedRun.rtl` (actual glyph storage order), which
-    /// can DISAGREE (a neutral-only item under an RTL base carries an odd level
-    /// yet shapes LTR). `false` at collect time; assigned before the L2 permute.
+    /// stamped in `bidi_reorder_line`, which also stores a shaped item's
+    /// glyphs in that direction. The x↔byte mirror gates on `ShapedRun.rtl`
+    /// (actual glyph storage order), which still DISAGREES where the pass
+    /// cannot order the glyphs: a run of one glyph, and the one item of a
+    /// line the pass leaves at the base direction. `false` at collect time.
     pub(crate) rtl: bool,
+    /// The explicit codes the bidi pass reads this item's text under: the
+    /// `w:dir` and `w:bdo` elements around its run (§17.3.2.8, §17.3.2.3) as
+    /// collected, then those in force where its text starts
+    /// (`carry_explicits`).
+    pub(crate) explicit: Explicits,
+    /// Its run is marked `rtl` (§17.3.2.30): the bidi pass reads the run's
+    /// neutral and weak characters right to left.
+    pub(crate) rtl_run: bool,
     /// How far into its slot a list number's text starts: a right-to-left
     /// paragraph's number ends its slot, at the line's leading edge, and the
     /// room to the text is on its left (§17.9.7, §17.9.28). Zero for every
@@ -1855,6 +1887,8 @@ impl Default for Item {
             char_start: CHAR_START_SENTINEL,
             char_len: 0,
             rtl: false,
+            explicit: Explicits::default(),
+            rtl_run: false,
             number_inset: 0.0,
         }
     }
@@ -1889,7 +1923,7 @@ impl Item {
         let Item {
             text, style, width, content_width, break_after, shaped, image, field,
             tab, text_box, footnote_id, endnote_id, math, check_box, link, bookmark,
-            comment_ids, char_start, char_len, rtl, number_inset,
+            comment_ids, char_start, char_len, rtl, explicit, rtl_run, number_inset,
         } = self;
         // This item's contribution to the GLYPH stream, emitted here (not
         // in a second walk) so `shaped` and `math` are read by the SAME
@@ -1945,6 +1979,14 @@ impl Item {
         }
         if *rtl {
             out.push_str(" rtl");
+        }
+        // Written only when set, so items outside direction markup dump as
+        // before.
+        if !explicit.is_empty() {
+            let _ = write!(out, " dir{explicit:?}");
+        }
+        if *rtl_run {
+            out.push_str(" rtlrun");
         }
         if *number_inset != 0.0 {
             let _ = write!(out, " inset{number_inset:.2}");
@@ -2696,6 +2738,62 @@ impl Item {
         self.text.len().max(1)
     }
 
+    /// Whether [`split_off`](Self::split_off) can cut the item at byte `at`
+    /// of its text: it is paragraph text that measured itself, no field whose
+    /// text was rewritten, no tab, and `at` starts one of its glyph clusters.
+    pub(crate) fn can_split_at(&self, at: usize) -> bool {
+        let plain = self.char_start != CHAR_START_SENTINEL
+            && self.char_len as usize == self.text.len()
+            && self.field.is_none()
+            && self.tab.is_none()
+            && !self.is_inline_object();
+        plain
+            && self.text.is_char_boundary(at)
+            && self.shaped.as_ref().is_none_or(|run| {
+                run.text == self.text && run.glyphs.iter().any(|g| g.cluster as usize == at)
+            })
+    }
+
+    /// Cut the item at byte `at` of its text (see [`can_split_at`](Self::can_split_at)):
+    /// it keeps the text before, and the returned item has the text from
+    /// there. Each keeps the item's style, link and marks, its own part of the
+    /// byte span, the explicit codes in force where it starts, and its own
+    /// glyphs, and the second takes what the first's glyphs leave of the
+    /// width, so together they fill the item's room. An item with no glyphs is
+    /// shared by characters, as it was estimated.
+    pub(crate) fn split_off(&mut self, at: usize) -> Item {
+        let text = self.text.split_off(at);
+        let (shaped, width) = match self.shaped.as_mut() {
+            Some(run) => (Some(run.split_off(at)), run.total_advance),
+            None => {
+                let (head, tail) = (
+                    self.text.chars().count() as f64,
+                    text.chars().count() as f64,
+                );
+                (None, self.width * head / (head + tail))
+            }
+        };
+        let content_width = width
+            - self
+                .shaped
+                .as_ref()
+                .map_or(0.0, ShapedRun::trailing_ws_advance);
+        let rest = Item {
+            text,
+            width: self.width - width,
+            content_width: (self.content_width - width).max(0.0),
+            shaped,
+            bookmark: None,
+            explicit: self.explicit.after(&self.text),
+            char_start: self.char_start + at as u32,
+            char_len: self.char_len - at as u32,
+            ..self.clone()
+        };
+        (self.width, self.content_width, self.char_len) = (width, content_width, at as u32);
+        self.break_after = BreakAfter::Allowed;
+        rest
+    }
+
     /// The item of a drawing set in a line, in a run styled `style`: as wide
     /// as a frame `size` px big and its `room`. The caller adds the picture or
     /// the text box it holds. It is no paragraph text, so its `char_start` is
@@ -2827,6 +2925,10 @@ pub(crate) struct LayoutLine {
     /// takes no room and is not drawn, but stands between the words again
     /// when the lines are broken at another width ([`LayoutLine::unbroken`]).
     pub(crate) dropped_space: Option<Box<Item>>,
+    /// How many more items the line holds than it was broken into: the bidi
+    /// pass splits an item whose characters take two levels
+    /// (`bidi_reorder_line`).
+    splits: usize,
 }
 
 impl LayoutLine {
@@ -2840,6 +2942,7 @@ impl LayoutLine {
             drawing_extra: 0.0,
             ends_with: BreakAfter::Allowed,
             dropped_space: None,
+            splits: 0,
         }
     }
     /// The line's items and the space its wrap dropped: what breaking the
@@ -2847,6 +2950,11 @@ impl LayoutLine {
     /// this line to the first of the next.
     pub(crate) fn unbroken(&self) -> impl Iterator<Item = &Item> {
         self.items.iter().chain(self.dropped_space.as_deref())
+    }
+    /// How many of the paragraph's items, in logical order, the line took:
+    /// where breaking the rest of the paragraph starts.
+    pub(crate) fn consumed(&self) -> usize {
+        self.unbroken().count() - self.splits
     }
     fn is_empty(&self) -> bool {
         self.items.is_empty()

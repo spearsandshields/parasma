@@ -63,7 +63,7 @@ use wasm_bindgen::JsValue;
 use crate::engine::fonts::{font_metrics, FaceCache, FontCache, LoadedFont, ShapedRun, MATH_FAMILY};
 use crate::engine::paint::{Painter, RunStyle};
 use crate::engine::units::pt_to_px;
-use crate::wml::render::paint_run_text;
+use crate::wml::render::{paint_run_text, TextOrder};
 
 // ─── Real OpenType math font + MATH table ─────────────────────────────────────
 
@@ -1995,7 +1995,7 @@ pub(crate) fn render_math_box(
                 let gx = x0 + dx;
                 let gy = baseline + dy;
                 // Math lays out left to right; its glyphs are placed one by one.
-                paint_run_text(p, style, shaped.as_ref(), text, false, gx, gy)?;
+                paint_run_text(p, style, shaped.as_ref(), text, TextOrder::Ltr, gx, gy)?;
             }
             MathNode::Rule { x, y, w, thickness } => {
                 p.set_fill_style_str(crate::DEFAULT_TEXT_COLOR);

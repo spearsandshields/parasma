@@ -329,7 +329,7 @@ impl<'a> Arrival<'a, '_> {
             for (i, line) in cache.lines.iter().enumerate() {
                 if cache.breaks_before(i, y, self.frame.content_height) { break; }
                 y += cache.height(i..i + 1).advance;
-                lines.starts.push(lines.starts[i] + line.unbroken().count());
+                lines.starts.push(lines.starts[i] + line.consumed());
                 lines.ends_with = line.ends_with;
                 if lines.end_column() { break; }
             }

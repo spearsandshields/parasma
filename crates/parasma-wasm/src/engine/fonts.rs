@@ -801,13 +801,14 @@ pub(crate) struct ShapedRun {
     pub(crate) is_simple: bool,
     /// Actual glyph STORAGE order is RTL (visual, right-to-left).
     /// rustybuzz's `GlyphBuffer` exposes no `direction()` accessor, so this is
-    /// derived by DESCENDING-cluster detection: an RTL run stores its glyphs
-    /// right-to-left, so the first glyph's cluster is GREATER than the last's.
-    /// A single-glyph (or single-cluster) run is `false` — direction is
-    /// immaterial there and the x↔byte inverse treats it trivially. This gates
-    /// the mirrored x↔byte variant and drawing the run whole (`paint_run_text`),
-    /// NOT `Item.rtl`, which is bidi-level parity and can disagree: a
-    /// neutral-only item under an RTL base shapes LTR.
+    /// derived by DESCENDING-cluster detection ([`stored_rtl`]): an RTL run
+    /// stores its glyphs right-to-left, so the first glyph's cluster is
+    /// GREATER than the last's. A single-glyph (or single-cluster) run is
+    /// `false` — direction is immaterial there and the x↔byte inverse treats
+    /// it trivially. This gates the mirrored x↔byte variant and drawing the
+    /// run whole (`paint_run_text`). The shaper takes the direction from the
+    /// script, so a run of neutrals is stored LTR; the WML bidi pass then
+    /// stores each run in its item's level's direction ([`ShapedRun::store`]).
     pub(crate) rtl: bool,
 }
 
@@ -827,6 +828,49 @@ impl ShapedRun {
             .filter(|g| g.cluster >= ws_start_byte)
             .map(|g| g.x_advance)
             .sum()
+    }
+
+    /// Cut the run at byte `at` of its text, where a cluster starts: it keeps
+    /// the glyphs of the clusters before `at`, in their storage order, and
+    /// the returned run has the rest, their clusters counted from `at`.
+    pub(crate) fn split_off(&mut self, at: usize) -> ShapedRun {
+        let (head, tail): (Vec<ShapedGlyph>, Vec<ShapedGlyph>) = std::mem::take(&mut self.glyphs)
+            .into_iter()
+            .partition(|g| (g.cluster as usize) < at);
+        let tail: Vec<ShapedGlyph> = tail
+            .into_iter()
+            .map(|g| ShapedGlyph {
+                cluster: g.cluster - at as u32,
+                ..g
+            })
+            .collect();
+        let rest = ShapedRun {
+            total_advance: tail.iter().map(|g| g.x_advance).sum(),
+            text: self.text.split_off(at),
+            is_simple: self.is_simple,
+            rtl: stored_rtl(&tail),
+            glyphs: tail,
+        };
+        self.total_advance = head.iter().map(|g| g.x_advance).sum();
+        self.rtl = stored_rtl(&head);
+        self.glyphs = head;
+        rest
+    }
+
+    /// Store the glyphs right to left when `rtl`, else left to right, a
+    /// cluster at a time: in the direction the run is drawn, which for a run
+    /// of neutrals or an overridden one is not the one its script gave the
+    /// shaper. Their advances stay as shaped.
+    pub(crate) fn store(&mut self, rtl: bool) {
+        if self.rtl == rtl {
+            return;
+        }
+        let clusters: Vec<&[ShapedGlyph]> = self
+            .glyphs
+            .chunk_by(|a, b| a.cluster == b.cluster)
+            .collect();
+        self.glyphs = clusters.into_iter().rev().flatten().cloned().collect();
+        self.rtl = stored_rtl(&self.glyphs);
     }
 
     /// Each cluster in glyph storage order: its glyphs and the bytes of text it
@@ -1060,6 +1104,20 @@ impl<'f> FaceCache<'f> {
     }
 }
 
+/// Descending-cluster detection of RTL glyph storage order (see
+/// `ShapedRun::rtl`). v1 LIMITATION: a single-glyph run (`glyphs.len() < 2`)
+/// cannot express an order and reports `false`. The selection forward map
+/// (select.rs `byte_to_x_local`) therefore treats a lone RTL glyph's caret side
+/// as LTR — an off-by-one sub-glyph caret only, never a wrong-region highlight
+/// (the cluster is atomic). Reconciled by the RTL/float-bidi selection
+/// follow-on.
+fn stored_rtl(glyphs: &[ShapedGlyph]) -> bool {
+    glyphs.len() >= 2
+        && glyphs
+            .first()
+            .is_some_and(|f| f.cluster > glyphs.last().unwrap().cluster)
+}
+
 fn shape_with_face(
     face: &rustybuzz::Face<'_>,
     text: &str,
@@ -1122,21 +1180,12 @@ fn shape_with_face(
         total_advance += x_advance;
     }
 
-    // Descending-cluster detection of RTL glyph storage order (see field).
-    // v1 LIMITATION: a single-glyph run (`glyphs.len() < 2`) cannot express an
-    // order and reports `rtl = false`. The selection forward map (select.rs
-    // `byte_to_x_local`) therefore treats a lone RTL glyph's caret side as LTR —
-    // an off-by-one sub-glyph caret only, never a wrong-region highlight (the
-    // cluster is atomic). Reconciled by the RTL/float-bidi selection follow-on.
-    let rtl = glyphs.len() >= 2
-        && glyphs.first().is_some_and(|f| f.cluster > glyphs.last().unwrap().cluster);
-
     Some(ShapedRun {
+        rtl: stored_rtl(&glyphs),
         glyphs,
         total_advance,
         text: text.to_string(),
         is_simple,
-        rtl,
     })
 }
 

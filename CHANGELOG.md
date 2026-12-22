@@ -10,6 +10,18 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: text inside a direction element is embedded or overridden in
+  its direction, as RLE, LRE, RLO or LRO would set it: a quote embedded
+  right to left keeps its left-to-right words inside it, and overridden text
+  is drawn in the order it names whatever its letters. A run marked
+  right-to-left sets its spaces and punctuation right to left, numbers
+  excepted. Text whose characters take two directions is drawn in two
+  pieces: "1." before Hebrew in a right-to-left paragraph reads "1." from
+  the right, and the period closing Latin text in a right-to-left paragraph
+  stands at the line's left end. Punctuation and spaces between
+  right-to-left words are drawn in their order, a period against the word
+  it ends. These elements were read as plain text, and such pieces were
+  drawn in one direction.
 - Documents: Hebrew and Arabic set in a font that has no letters for them,
   such as Calibri, are measured and drawn in a bundled face that has them,
   Arimo for Hebrew and Noto Sans Arabic for Arabic, which the viewer now
