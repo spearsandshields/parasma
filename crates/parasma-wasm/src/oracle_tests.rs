@@ -20062,15 +20062,19 @@ fn a_picture_frame_draws_a_line_only_when_stroked() {
 }
 
 /// Declared: a WMF picture has no renderer here. An object whose preview is
-/// one takes its room in the line and draws nothing there.
+/// one takes its room in the line and is drawn there as any picture is: it
+/// never decodes, so it shows the placeholder of a picture that cannot be
+/// drawn (`engine::images::draw_image_placeholder`), as a DrawingML WMF
+/// picture does, and is never blank.
 #[test]
-fn an_object_whose_preview_is_wmf_takes_its_room_and_draws_nothing() {
+fn an_object_whose_preview_is_wmf_takes_its_room_and_shows_the_placeholder() {
     let object = vml_object(2880, "width:72pt;height:72pt", "rId42");
     let docx = band_docx("<w:p/>", "<w:p/>", &p("", &format!("{}{object}", r("", "Lorem "))), "");
     let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>",
         r#"<Relationship Id="rId42" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/preview.wmf"/></Relationships>"#);
     let v = layout(unzip_add(docx, "word/media/preview.wmf", "W"));
-    assert!(picture_frames(&page_ops(&v, 0, None), "rId42").is_empty(), "nothing drawn");
+    let frames = picture_frames(&page_ops(&v, 0, None), "rId42");
+    assert!(matches!(frames[..], [(_, _, w, h)] if (w - 96.0).abs() < 0.01 && (h - 96.0).abs() < 0.01), "drawn at its size: {frames:?}");
     let line = body_lines(&v).into_iter().next().expect("a line");
     assert!(line.line_height >= 96.0, "its room: {}", line.line_height);
 }

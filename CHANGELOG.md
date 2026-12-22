@@ -28,8 +28,8 @@ are held stable regardless.
   footers. They drew nothing and took no room. An object is shown at its
   preview's size, as Word shows it, not at the size it was first inserted
   at. A legacy group or WordArt set in the line takes its room there,
-  though it is not drawn yet. A WMF picture takes its room and draws
-  nothing, rather than a placeholder: there is no WMF renderer yet.
+  though it is not drawn yet. A WMF preview shows the placeholder of a
+  picture that cannot be drawn: there is no WMF renderer yet.
 - Documents: a page border set to show on the first page only, or on every
   page but the first, counts the pages of its own section. A later section's
   first page went without a first-page-only border, and drew one meant for

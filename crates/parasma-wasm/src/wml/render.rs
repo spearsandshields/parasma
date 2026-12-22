@@ -195,26 +195,9 @@ fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: i
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-thread_local! {
-    /// The pictures of the page being painted that draw nothing, by key
-    /// ([`set_undrawn_pictures`]). Set per page paint, as the EMF pictures
-    /// are, so that it is always the painted document's.
-    static UNDRAWN: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
-}
-
-/// Name the pictures of the page about to be painted that draw nothing.
-///
-/// Declared: a WMF picture has no renderer here, so the viewer names every
-/// one. It takes its room and draws nothing there, rather than the
-/// missing-picture placeholder a picture shows until it decodes.
-pub(crate) fn set_undrawn_pictures(keys: &std::collections::HashSet<String>) {
-    UNDRAWN.with(|undrawn| undrawn.borrow_mut().clone_from(keys));
-}
-
 /// Paint one picture, inline or floating, into its frame: an EMF picture's
 /// raster, a chart, or a bitmap, the raster and the bitmap through
-/// [`draw_picture`] with their crop, opacity and outline; nothing for a
-/// picture [`set_undrawn_pictures`] names.
+/// [`draw_picture`] with their crop, opacity and outline.
 ///
 /// An `image/x-emf` rel draws under the synthetic `emf-pic:{rel}` key and
 /// logs the drawn footprint; the TS adapter rasterizes it off the hot path and
@@ -229,9 +212,6 @@ pub(crate) fn paint_picture(
     style: Option<&PictureStyle>,
     charts: &HashMap<String, Vec<u8>>,
 ) -> Result<(), JsValue> {
-    if UNDRAWN.with(|undrawn| undrawn.borrow().contains(key)) {
-        return Ok(());
-    }
     #[cfg(feature = "emf")]
     if crate::emf::is_active(key) {
         // A cropped raster is asked for at the size the WHOLE picture draws
