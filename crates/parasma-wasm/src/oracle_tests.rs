@@ -10173,6 +10173,73 @@ fn a_word_too_wide_for_the_gap_before_a_float_goes_to_the_next_gap() {
     assert_px(x, 396.0, "the word starts right of the picture");
 }
 
+// ── Complex-script runs (§17.3.2.26) ─────────────────────────────────────────
+
+/// Each text page 1 draws, in order, with the CSS font it is drawn in.
+fn drawn_fonts(v: &Viewer) -> Vec<(String, String)> {
+    use crate::engine::displaylist::DrawCmd;
+    let mut font = String::new();
+    page_ops(v, 0, None).into_iter().filter_map(|c| match c {
+        DrawCmd::SetFont(f) => {
+            font = f;
+            None
+        }
+        DrawCmd::FillText { text, .. } => Some((text, font.clone())),
+        _ => None,
+    }).collect()
+}
+
+/// The width of each body line's items.
+fn line_widths(v: &Viewer) -> Vec<f64> {
+    body_lines(v).iter().map(|l| l.segments.iter().flat_map(|s| &s.items).map(|it| it.width).sum()).collect()
+}
+
+/// One paragraph a run, each with its run properties.
+fn run_paras(runs: &[(&str, &str)]) -> Vec<u8> {
+    let body: String = runs.iter().map(|(rpr, text)| p("", &r(rpr, text))).collect();
+    wps_docx(&format!("{body}{SECT_1COL}"))
+}
+
+/// A run marked `rtl` or `cs` is measured and drawn at its complex-script
+/// size, Latin letters and Hebrew alike: every character of such a run is in
+/// the complex-script slot, which `szCs` sizes (§17.3.2.26 step 2,
+/// §17.3.2.39). An unmarked run, its Hebrew too, takes `sz` (§17.3.2.38).
+/// Measured in Word.
+#[test]
+fn a_complex_script_run_takes_its_complex_script_size() {
+    let sizes = r#"<w:sz w:val="22"/><w:szCs w:val="72"/>"#;
+    let (rtl, cs) = (format!("<w:rtl/>{sizes}"), format!("<w:cs/>{sizes}"));
+    let v = layout(run_paras(&[(&rtl, "שלום"), (sizes, "שלום"), (&cs, "Latin"), (sizes, "Latin")]));
+    let fonts = drawn_fonts(&v);
+    let sizes: Vec<bool> = fonts.iter().map(|(_, font)| font.contains(" 36pt ")).collect();
+    assert_eq!(sizes, [true, false, true, false], "marked runs drawn at szCs, the others at sz: {fonts:?}");
+    let widths = line_widths(&v);
+    let [rtl, plain, cs, latin] = widths[..] else { panic!("four lines: {widths:?}") };
+    assert!((rtl / plain - 36.0 / 11.0).abs() < 1e-6, "Hebrew measured at 36 pt and 11 pt: {rtl} and {plain}");
+    assert!((cs / latin - 36.0 / 11.0).abs() < 1e-6, "Latin measured at 36 pt and 11 pt: {cs} and {latin}");
+}
+
+/// `bCs` and `iCs` make a run marked `rtl` bold and italic and leave an
+/// unmarked run plain; `b` and `i` do the reverse. A character takes the
+/// complex-script properties or the others by its slot (§17.3.2.26,
+/// §17.3.2.2, §17.3.2.17).
+#[test]
+fn complex_script_bold_and_italic_format_complex_script_runs_only() {
+    let v = layout(run_paras(&[
+        ("<w:rtl/><w:bCs/><w:iCs/>", "שלום"),
+        ("<w:bCs/><w:iCs/>", "שלום"),
+        ("<w:rtl/><w:b/><w:i/>", "שלום"),
+        ("<w:b/><w:i/>", "שלום"),
+    ]));
+    let fonts = drawn_fonts(&v);
+    let emphasis: Vec<&str> = fonts.iter().map(|(_, font)| font.split(" 11pt").next().unwrap_or("")).collect();
+    assert_eq!(emphasis, ["italic bold", "normal normal", "normal normal", "italic bold"], "{fonts:?}");
+    let widths = line_widths(&v);
+    assert_px(widths[0], widths[3], "a complex-script run is measured in the bold italic cut");
+    assert_px(widths[1], widths[2], "the plain runs are measured in the regular cut");
+    assert!(widths[0] > widths[1] + 1.0, "the cuts differ: {widths:?}");
+}
+
 /// A right tab stop at the right margin puts the text after it flush against
 /// the margin, on the same line (§17.3.1.37). The fit test compared the
 /// line's summed widths exactly, and the tab's advance (stop minus the

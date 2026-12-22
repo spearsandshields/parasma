@@ -10,6 +10,11 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: text marked right-to-left or complex-script is measured and
+  drawn at its complex-script size, as Word sets it, and with its
+  complex-script bold and italic, Latin letters in it too. It took the size,
+  bold and italic set for other text. Hebrew and Arabic that are not so
+  marked keep that other size.
 - Documents: a right-to-left paragraph aligned left sits against its right
   margin and one aligned right against its left, as the format defines left
   and right in such a paragraph; they sat on the side they named. A justified

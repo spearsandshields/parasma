@@ -8509,21 +8509,36 @@ impl RunStyle {
     ) -> Self {
         let char_style_rprs = collect_char_style_rprs(run, ctx);
 
+        // Step 2 of §17.3.2.26: a run carrying <w:cs/> or <w:rtl/> has every
+        // character in the complex-script slot, so its complex-script size,
+        // bold and italic (§17.3.2.39, §17.3.2.2, §17.3.2.17) format all of
+        // it, Latin letters too, and an unmarked run's Hebrew and Arabic take
+        // `sz`, `b` and `i`. Measured in Word for the size.
+        let run_is_complex = resolve_run_toggle(
+            &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx, |rpr| &rpr.cs,
+        ) || resolve_run_toggle(
+            &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx, |rpr| &rpr.rtl,
+        );
         let bold = resolve_run_toggle(
             &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx,
-            |rpr| &rpr.bold,
+            |rpr| if run_is_complex { &rpr.b_cs } else { &rpr.bold },
         );
         let italic = resolve_run_toggle(
             &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx,
-            |rpr| &rpr.italic,
+            |rpr| if run_is_complex { &rpr.i_cs } else { &rpr.italic },
         );
-
-        let font_pt = resolve_run_option(
+        let size_pt = |complex: bool| resolve_run_option(
             &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx,
-            |rpr| rpr.size.as_ref().and_then(|sz| sz.value.parse::<u32>().ok()),
+            |rpr| (if complex { &rpr.size_complex_script } else { &rpr.size })
+                .as_ref().and_then(|sz| sz.value.parse::<u32>().ok()),
         )
         .map(|hp| hp as f64 / 2.0)
         .unwrap_or(DEFAULT_FONT_PT);
+        // An absent `szCs` takes the default an absent `sz` does: the spec
+        // leaves it open (§17.3.2.39). `sz_pt` is the size the kerning
+        // threshold reads (§17.3.2.19), `font_pt` the size the run is set at.
+        let sz_pt = size_pt(false);
+        let font_pt = if run_is_complex { size_pt(true) } else { sz_pt };
 
         let doc_family = declared_ascii_family(
             run, &char_style_rprs, para_style_rprs, table_style_rprs, ctx, theme_fonts,
@@ -8552,12 +8567,6 @@ impl RunStyle {
             ),
         ).unwrap_or_else(|| DEFAULT_COMPLEX_FAMILY.to_owned());
         let family_complex = resolve_font_with_fallbacks(&doc_family_cs, font_cache);
-        // Step 2 of §17.3.2.26: run carries <w:cs/> or <w:rtl/>.
-        let run_is_complex = resolve_run_toggle(
-            &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx, |rpr| &rpr.cs,
-        ) || resolve_run_toggle(
-            &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx, |rpr| &rpr.rtl,
-        );
 
         let color = resolve_run_option(
             &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx,
@@ -8617,7 +8626,7 @@ impl RunStyle {
             |rpr| rpr.kern.as_ref().and_then(|k| k.value.parse::<f64>().ok()),
         )
         .filter(|&min_half_pts| min_half_pts > 0.0)
-        .map(|min_half_pts| if font_pt * 2.0 + 1e-9 >= min_half_pts { Kerning::On } else { Kerning::Off })
+        .map(|min_half_pts| if sz_pt * 2.0 + 1e-9 >= min_half_pts { Kerning::On } else { Kerning::Off })
         .unwrap_or(Kerning::Off);
         // Ligatures are off unless Word's own setting turns them on; its
         // blank-document template does, in the document defaults.
