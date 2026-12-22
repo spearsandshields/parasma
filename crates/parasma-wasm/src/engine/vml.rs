@@ -460,6 +460,29 @@ pub(crate) struct VmlStyle {
     /// `mso-wrap-distance-left`, `-top`, `-right` and `-bottom`, px: how far
     /// text that wraps around the shape keeps from it. One unread is 0.
     pub(crate) wrap_distance: [f64; 4],
+    /// `mso-width-percent` and `mso-width-relative`, and
+    /// `mso-height-percent` and `mso-height-relative`: the shape's width and
+    /// height as shares of boxes of a WordprocessingML page, `None` on an
+    /// axis whose percent is 0, absent or not read.
+    pub(crate) relative_size: (Option<VmlShare<VmlHBase>>, Option<VmlShare<VmlVBase>>),
+}
+
+/// A shape's width or height as a share of a box of a WordprocessingML page:
+/// `mso-width-percent` or `mso-height-percent`, in tenths of a percent, of
+/// the box `mso-width-relative` or `mso-height-relative` names. Nothing in
+/// Part 4 names these keys. They are Office's VML spelling of the drawing
+/// format's `pctHoriz`, `pctVert`, `sizerelh` and `sizerelv` (MS-ODRAW
+/// §2.3.5.1, §2.3.5.2, §2.3.5.5, §2.3.5.6), from which their unit and range
+/// (0 to 1000 %, read only above 0) are taken; a percent out of that range
+/// is not read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VmlShare<B> {
+    /// The share, 1 for the whole box.
+    pub(crate) fraction: f64,
+    /// The box: `margin`, `page` or one of the margin strips, as the
+    /// position keys name them (`VmlHBase::read`, `VmlVBase::read`). `None`
+    /// when the style names none, for the reader to default.
+    pub(crate) base: Option<B>,
 }
 
 /// `position` (Part 4 §19.1.2.19): in the flow of the text (`static`, the
@@ -641,8 +664,29 @@ impl VmlStyle {
             },
             wrap_distance: ["left", "top", "right", "bottom"]
                 .map(|side| px(&format!("mso-wrap-distance-{side}"))),
+            relative_size: (
+                share(&get, "width").map(|fraction| VmlShare {
+                    fraction,
+                    base: VmlHBase::read(get("mso-width-relative").as_deref()),
+                }),
+                share(&get, "height").map(|fraction| VmlShare {
+                    fraction,
+                    base: VmlVBase::read(get("mso-height-relative").as_deref()),
+                }),
+            ),
         }
     }
+}
+
+/// `mso-{side}-percent`, `side` being `width` or `height`, as a fraction:
+/// tenths of a percent, read from above 0 to 1000 % ([`VmlShare`]).
+fn share(get: &impl Fn(&str) -> Option<String>, side: &str) -> Option<f64> {
+    get(&format!("mso-{side}-percent"))?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|p| *p > 0.0 && *p <= 10_000.0)
+        .map(|p| p / 1000.0)
 }
 
 /// Where a text box's text stands between its top and bottom (Part 4
@@ -1946,6 +1990,47 @@ mod tests {
         assert!(fits(r#" style="mso-next-textbox:#_x0000_s1; mso-fit-shape-to-text : true""#));
         assert!(!fits(r#" style="mso-fit-shape-to-text:f""#));
         assert!(!fits(r#" style="mso-fit-shape-to-text:t;mso-fit-shape-to-text:f""#));
+    }
+
+    /// `mso-width-percent` and `mso-height-percent` are tenths of a percent
+    /// of the box their `-relative` names, which the reader defaults; 0, a
+    /// percent past 1000 % and one that is no number are none.
+    #[test]
+    fn a_shape_reads_its_relative_size_in_tenths_of_a_percent() {
+        let read = |style: &str| {
+            shape_with(&[], &format!(r#"<v:shape style="{style}"/>"#), |s| {
+                s.style.relative_size
+            })
+        };
+        let (width, height) =
+            read("mso-width-percent:400;mso-width-relative:margin;mso-height-percent:1000");
+        assert_eq!(
+            width,
+            Some(VmlShare {
+                fraction: 0.4,
+                base: Some(VmlHBase::Margin)
+            })
+        );
+        assert_eq!(
+            height,
+            Some(VmlShare {
+                fraction: 1.0,
+                base: None
+            })
+        );
+        let (_, height) = read("mso-height-percent:900;mso-height-relative:bottom-margin-area");
+        assert_eq!(
+            height,
+            Some(VmlShare {
+                fraction: 0.9,
+                base: Some(VmlVBase::BottomMarginArea)
+            })
+        );
+        assert_eq!(
+            read("mso-width-percent:0;mso-height-percent:10001"),
+            (None, None)
+        );
+        assert_eq!(read("mso-width-percent:wide"), (None, None));
     }
 
     #[test]

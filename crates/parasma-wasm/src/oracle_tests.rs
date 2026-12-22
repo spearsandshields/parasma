@@ -20170,6 +20170,80 @@ fn a_legacy_text_box_in_the_line_grows_its_line_to_its_text() {
     assert!(line_height("") < 40.0, "as written: {:.2}", line_height(""));
 }
 
+// ─── A legacy shape takes its relative size ─────────────────────────────────
+//
+// `mso-width-percent` and `mso-height-percent`, in tenths of a percent, of
+// the box of the page that `mso-width-relative` and `mso-height-relative`
+// name. On this page (`SECT_BASES`) the box inside the margins is 576 by
+// 883.2 px, and the page 816 by 1056.
+
+/// The one floating legacy text box of a page holding `n` exact lines, 300 pt
+/// wide and `height` tall as written, at the margin's top left corner, with
+/// `rest` added to its style and `textbox` among its `v:textbox`'s attributes.
+fn relative_box(rest: &str, height: &str, textbox: &str, n: usize) -> PositionedTextBox {
+    the_floating_box(&vml_box_of_lines(&format!("{AT_MARGIN}{rest}"), height, textbox, n, ""))
+}
+
+/// MEASURED IN WORD, by page counts: a legacy text box whose height is 90 %
+/// of the `margin` box is 90 % of the page inside its margins, not the 20 pt
+/// it was written; one that fits its text takes its text's height whatever
+/// its relative height and its written one.
+#[test]
+fn a_legacy_text_box_takes_its_relative_height_unless_it_fits_its_text() {
+    const NINETY: &str = ";mso-height-percent:900;mso-height-relative:margin";
+    near(relative_box(NINETY, "20pt", "", 1).height_px, 0.9 * 883.2, "90 % of the margin box");
+    for written in ["20pt", "600pt"] {
+        let fitted = relative_box(NINETY, written, FIT, 1);
+        near(fitted.height_px, 16.0 + 2.0 * 4.8, &format!("written {written}, it fits its one line"));
+    }
+}
+
+/// Declared, not measured: a width is a share of its box as a height is, and
+/// each box is the page's: inside its margins, the page itself, the default,
+/// or the strip of one margin, the inner one that of an odd page.
+#[test]
+fn a_legacy_shape_takes_its_relative_width_and_every_box_of_the_page() {
+    let width = |rest: &str| relative_box(rest, "20pt", "", 1).width_px;
+    near(width(";mso-width-percent:400;mso-width-relative:margin"), 0.4 * 576.0, "40 % of the margin box");
+    near(width(";mso-width-percent:500"), 0.5 * 816.0, "half the page, the default");
+    near(width(";mso-width-percent:1000;mso-width-relative:page"), 816.0, "the page");
+    near(width(";mso-width-percent:1000;mso-width-relative:left-margin-area"), 48.0, "the left margin");
+    near(width(";mso-width-percent:1000;mso-width-relative:right-margin-area"), 192.0, "the right margin");
+    near(width(";mso-width-percent:1000;mso-width-relative:inner-margin-area"), 48.0, "the inner margin");
+    near(width(";mso-width-percent:0;mso-width-relative:margin"), 400.0, "a percent of 0 keeps 300 pt");
+    let height = |rest: &str| relative_box(rest, "20pt", "", 1).height_px;
+    near(height(";mso-height-percent:1000;mso-height-relative:top-margin-area"), 96.0, "the top margin");
+    near(height(";mso-height-percent:1000;mso-height-relative:bottom-margin-area"), 76.8, "the bottom margin");
+    near(height(";mso-height-percent:500"), 528.0, "half the page, the default");
+}
+
+/// A box of relative width lays its text out across that width, and fits
+/// its text there: three words that share a line 300 pt wide stand one to a
+/// line in a box 10 % of the margin box wide (57.6 px, 38.4 inside its
+/// insets).
+#[test]
+fn a_legacy_text_box_lays_its_text_out_across_its_relative_width() {
+    let story = exact_p(&r("", "Alpha Beta Gamma"));
+    let float = format!(
+        r##"<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape type="#_x0000_t202" style="width:300pt;height:12pt{AT_MARGIN};mso-width-percent:100;mso-width-relative:margin"><v:textbox{FIT}><w:txbxContent>{story}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>"##
+    );
+    let tb = the_floating_box(&float);
+    near(tb.width_px, 57.6, "10 % of the margin box");
+    assert_eq!(tb.lines.len(), 3, "one word to a line");
+    near(tb.height_px, 3.0 * 16.0 + 2.0 * 4.8, "it fits its three lines");
+}
+
+/// Declared, not measured: a legacy text box set in the line keeps its
+/// written size, whatever share of the page its style gives.
+#[test]
+fn a_legacy_text_box_in_the_line_keeps_its_written_size() {
+    let run = vml_box_of_lines(";mso-height-percent:900;mso-height-relative:margin", "12pt", "", 1, "");
+    let v = layout(band_docx("<w:p/>", "<w:p/>", &p("", &run), ""));
+    let lines = body_lines(&v);
+    assert_eq!(lines.len(), 1, "one line holds the box");
+    assert!(lines[0].line_height < 40.0, "as written: {:.2}", lines[0].line_height);
+}
+
 // ─── Legacy pictures and object previews (Part 4 §19.1.2.11, §17.3.3.19) ────
 //
 // A VML picture, an embedded object's preview and a signature line's preview

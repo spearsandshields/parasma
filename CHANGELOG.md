@@ -27,6 +27,10 @@ are held stable regardless.
   wraps around the box at that height. Its text was cut at the height the
   box was saved at. A box whose text is shorter than its saved height
   shrinks to it, as in Word.
+- Documents: a floating legacy (VML) shape sized as a share of its page or
+  of the page's margins takes that share of the page it is laid out on, as
+  Word sizes it, not the size it was saved at. A text box set to resize to
+  fit its text still takes its text's height.
 - Documents: legacy (VML) pictures, the previews of embedded objects, such
   as a spreadsheet range or an equation, and signature lines are drawn, in
   the line or where the document places them, in the body, headers and

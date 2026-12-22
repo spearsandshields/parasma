@@ -23,6 +23,7 @@ use crate::wml::drawing::{
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::render::FitToText;
+use crate::wml::section::PageGeometry;
 
 /// The elements of a `w:pict` or a `w:object`: its VML shapes and
 /// shapetypes, and an object's `o:OLEObject`.
@@ -69,13 +70,15 @@ pub(crate) enum Legacy {
 /// content, for a drawing with no shape, and for a hidden shape
 /// (`visibility:hidden`, Part 4 §19.1.2.19).
 ///
+/// - A shape that floats and gives its width or height as a share of a box
+///   of the page takes that share of it ([`relative_size`]).
 /// - A text box is its story, in the paint the shape gives it, its frame 200
 ///   by 100 px when its style names no size. One whose `v:textbox` says
 ///   `mso-fit-shape-to-text` (Part 4 §19.1.2.22) is as tall as `fit` makes
-///   it, and keeps its written size where there is no `fit`. Declared: only
-///   its height fits, its width stays as written. Its shape's
-///   `mso-wrap-style` (§19.1.2.19), whose `none` does not wrap its text, is
-///   not read: the text wraps at the box's written width.
+///   it, whatever its written or relative height, and keeps that height
+///   where there is no `fit`. Declared: only its height fits, its width
+///   stays. Its shape's `mso-wrap-style` (§19.1.2.19), whose `none` does not
+///   wrap its text, is not read: the text wraps at the box's width.
 /// - A picture (Part 4 §19.1.2.11) draws what its `v:imagedata` names. An
 ///   object (§17.3.3.19) draws its preview, which shows its content or its
 ///   icon (§19.2.2.20 `OLEObject@DrawAspect`), and a signature line
@@ -140,10 +143,13 @@ pub(crate) fn legacy_drawing(
             right,
             bottom,
         };
-        let mut size = match shape.style.size {
-            (Some(w), Some(h)) => (w, h),
-            _ => (200.0, 100.0),
-        };
+        let mut size = relative_size(
+            &shape.style,
+            match shape.style.size {
+                (Some(w), Some(h)) => (w, h),
+                _ => (200.0, 100.0),
+            },
+        );
         if let Some(fit) = fit.filter(|_| fit_to_text) {
             size.1 = fit(&story, size, insets);
         }
@@ -171,7 +177,10 @@ pub(crate) fn legacy_drawing(
         ),
         _ => (None, None),
     };
-    let size = (shape.style.size.0.or(dxa)?, shape.style.size.1.or(dya)?);
+    let size = relative_size(
+        &shape.style,
+        (shape.style.size.0.or(dxa)?, shape.style.size.1.or(dya)?),
+    );
     let anchor = anchor(elem, &shape.style, size);
     if let VmlKind::TextPath(path) = &shape.kind {
         return Some((Legacy::Shape(Box::new(text_path(&shape, path.clone(), size))), anchor));
@@ -202,6 +211,107 @@ pub(crate) fn legacy_drawing(
         )),
         (None, Some(_)) => None,
     }
+}
+
+thread_local! {
+    /// The page the floating legacy shapes read now take their relative
+    /// sizes against ([`size_against`]); `None` outside one.
+    static PAGE: std::cell::Cell<Option<PageBox>> = const { std::cell::Cell::new(None) };
+}
+
+/// A page's width and height and its margins, px: what a relative size is a
+/// share of.
+#[derive(Clone, Copy)]
+struct PageBox {
+    width: f64,
+    height: f64,
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+/// Size the floating legacy shapes read while the returned guard lives
+/// against the page of `geo`: the host of a section's layout holds it while
+/// it reads the section's paragraphs, which size their shapes as they read
+/// them ([`relative_size`]).
+pub(crate) fn size_against(geo: &PageGeometry) -> PageScope {
+    let page = PageBox {
+        width: geo.width_px,
+        height: geo.height_px,
+        left: geo.margin_left_px,
+        top: geo.margin_top_px,
+        right: geo.margin_right_px,
+        bottom: geo.margin_bottom_px,
+    };
+    PageScope(PAGE.with(|p| p.replace(Some(page))))
+}
+
+/// The page shapes were sized against before [`size_against`], put back when
+/// this is dropped.
+#[must_use = "the page holds only while the guard lives"]
+pub(crate) struct PageScope(Option<PageBox>);
+
+impl Drop for PageScope {
+    fn drop(&mut self) {
+        PAGE.with(|p| p.set(self.0));
+    }
+}
+
+/// The size of a floating shape written `size` px: on each axis its style
+/// gives as a share of a box of the page
+/// ([`VmlShare`](crate::engine::vml::VmlShare)), that share of that box of
+/// the page being laid out ([`size_against`]), and as written on the other.
+/// `margin` is the page inside its margins, `page` the page, the default,
+/// and a margin area the strip of that margin. A text box that fits its text
+/// then takes its text's height whatever its relative height
+/// ([`legacy_drawing`]).
+///
+/// MEASURED IN WORD, by page counts: a floating text box whose height is a
+/// share of `margin` is that share of the page inside its margins, not the
+/// height it was written at.
+///
+/// Declared, not measured:
+/// - A width is a share of its box as a height is, and the other boxes are
+///   shares as `margin` is. That `page` is the default is the drawing
+///   format's (MS-ODRAW §2.3.5.5, §2.3.5.6); a base that names no box of the
+///   page (`text`, `char`, `line`) reads as the page.
+/// - `margin` is the page less the margins its section writes, where the
+///   `margin` a shape is placed from is the body band a header taller than
+///   its margin pushes down (`wml::float_resolve`).
+/// - The inner and outer margin areas are those of an odd page, the left
+///   and the top inner: the page a shape lands on is not known when it is
+///   sized.
+/// - A shape set in the line keeps its written size, as does a floating one
+///   read where no page is published: in a note, and in the story of a
+///   floating text box of the body, which is laid out where it is placed.
+fn relative_size(style: &VmlStyle, (width, height): (f64, f64)) -> (f64, f64) {
+    let Some(page) = PAGE
+        .with(|p| p.get())
+        .filter(|_| style.position == VmlPosition::Absolute)
+    else {
+        return (width, height);
+    };
+    let (across, down) = style.relative_size;
+    let across = across.map_or(width, |share| {
+        share.fraction
+            * match share.base.unwrap_or(VmlHBase::Page) {
+                VmlHBase::Margin => page.width - page.left - page.right,
+                VmlHBase::LeftMarginArea | VmlHBase::InnerMarginArea => page.left,
+                VmlHBase::RightMarginArea | VmlHBase::OuterMarginArea => page.right,
+                VmlHBase::Page | VmlHBase::Text | VmlHBase::Char => page.width,
+            }
+    });
+    let down = down.map_or(height, |share| {
+        share.fraction
+            * match share.base.unwrap_or(VmlVBase::Page) {
+                VmlVBase::Margin => page.height - page.top - page.bottom,
+                VmlVBase::TopMarginArea | VmlVBase::InnerMarginArea => page.top,
+                VmlVBase::BottomMarginArea | VmlVBase::OuterMarginArea => page.bottom,
+                VmlVBase::Page | VmlVBase::Text | VmlVBase::Line => page.height,
+            }
+    });
+    (across, down)
 }
 
 /// The text box of `shape`, which holds `story` with `insets`, `size` px:

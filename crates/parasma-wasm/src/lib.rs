@@ -1155,13 +1155,14 @@ fn page_exclusions(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, section_page
 impl WmlRenderer {
     /// A section's header (`header`) or footer in `slot`, laid out for one
     /// page with its page fields at `fields` and its running heads at `heads`,
-    /// the page's (`hdr_ftr::layout_page_hdr_ftr`); none when the slot is
-    /// empty.
+    /// the page's (`hdr_ftr::layout_page_hdr_ftr`), and its floating legacy
+    /// shapes sized against the section's page; none when the slot is empty.
     fn page_band(&self, font_cache: &FontCache, sec_idx: usize, header: bool, slot: HdrFtrSlot,
                  fields: wml::linebreak::PageFields, heads: Option<&wml::running_head::PageHeads>)
                  -> Result<Option<wml::hdr_ftr::Band>, JsValue> {
         let section = &self.sections[sec_idx];
         let Some(blocks) = section.hdr_ftr.slot_blocks(header, slot) else { return Ok(None) };
+        let _page_sizes = wml::vml::size_against(&section.geometry);
         let lay = || wml::hdr_ftr::layout_page_hdr_ftr(
             blocks, fields, font_cache, section.geometry.content_width_px(),
             &self.style_ctx, self.default_ppr.as_ref(), self.default_tab_stop_px, &self.theme_fonts,
@@ -3158,6 +3159,10 @@ impl Viewer {
             let cols_unequal = geo.columns.len() > 1
                 && geo.columns.iter().any(|c| (c.width_px - geo.columns[0].width_px).abs() > 0.5);
 
+            // The floating legacy shapes its header, footer and body read
+            // take their relative sizes against its page.
+            let page_sizes = wml::vml::size_against(geo);
+
             // Layout header/footer content for this section: across the
             // page's text width, whatever its columns (§17.10).
             let mut laid_out_hf = layout_section_hdr_ftr(
@@ -3216,6 +3221,7 @@ impl Viewer {
                     heads.collect(block, &para_sink);
                 }
             }
+            drop(page_sizes);
 
             // §17.3.1.24: paragraphs with the same borders share one box.
             wml::paragraph::join_border_boxes(block_caches.iter_mut().map(|b| match b {
