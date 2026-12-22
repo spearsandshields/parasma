@@ -66,11 +66,20 @@ const STANDARD_TYPES: [(u32, &[(&str, &str)]); 4] = [
 ];
 
 fn standard_type(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
-    let spt: u32 = id.strip_prefix("_x0000_t")?.parse().ok()?;
+    let spt = standard_type_number(id)?;
     STANDARD_TYPES
         .iter()
         .find(|(n, _)| *n == spt)
         .map(|(_, keys)| *keys)
+}
+
+/// Word's shape type for plain-text WordArt, a line of text stretched
+/// across its shape (MS-ODRAW `msosptTextPlainText`).
+const PLAIN_TEXT: u32 = 136;
+
+/// The shape type N a shapetype id `_x0000_tN` names, as Word names its own.
+fn standard_type_number(id: &str) -> Option<u32> {
+    id.strip_prefix("_x0000_t")?.parse().ok()
 }
 
 /// A shape element, or the shapetype behind it.
@@ -129,6 +138,15 @@ impl<'a> Merged<'a> {
         self.each().find_map(|s| s.child(local))
     }
 
+    /// The shape's type, as Word numbers its shapes: its own `o:spt`, else
+    /// its shapetype's, else the N of a `type` naming Word's `#_x0000_tN`.
+    fn shape_type(&self) -> Option<u32> {
+        self.each()
+            .find_map(|s| s.attr("spt"))
+            .and_then(|n| n.trim().parse().ok())
+            .or_else(|| standard_type_number(self.shape.attr("type")?.trim().trim_start_matches('#')))
+    }
+
     /// A setting kept on the element `sub` as `key` and on the shape as
     /// `attr` (`v:fill@color` and `fillcolor`): the element's wins over the
     /// shape's (§19.1.2.5, §19.1.2.21), and both of the shape over its
@@ -160,13 +178,72 @@ pub(crate) enum VmlKind<'a> {
         textbox: &'a RawXmlElement,
         insets: [f64; 4],
     },
-    /// `v:textpath` (§19.1.2.23): a line of text set along the shape, as in
-    /// WordArt and Word's text watermark.
-    TextPath(&'a RawXmlElement),
+    /// `v:textpath` (§19.1.2.23) on a plain-text WordArt shape, as in Word's
+    /// text watermark: a line of text stretched across the shape.
+    TextPath(VmlTextPath),
     /// `v:imagedata` (§19.1.2.11): the picture the shape shows
     /// ([`imagedata_rel_id`]), drawn as [`VmlShape::picture_style`] says.
     Picture(&'a RawXmlElement),
     Other,
+}
+
+/// The line of text a text path (Part 4 §19.1.2.23) sets, and the font of
+/// its `style`.
+///
+/// Declared: only `font-family`, `font-weight` and `font-style` are read,
+/// not the `font` shorthand, and not kerning or letter spacing. `fitshape`
+/// and `trim` are not read: the text is stretched to its shape, as Word's
+/// plain-text WordArt sets it.
+#[derive(Clone)]
+pub(crate) struct VmlTextPath {
+    /// `string`, never empty.
+    pub(crate) text: String,
+    /// `font-family`: its names separated by semicolons, as a run's font
+    /// list is; `None` when it names none.
+    pub(crate) font_family: Option<String>,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+}
+
+impl VmlTextPath {
+    /// The text path `textpath` sets, `None` when its `string` is empty.
+    fn read(textpath: &RawXmlElement) -> Option<Self> {
+        let text = decode_xml_entities(raw_attr(textpath, "string").unwrap_or("").trim());
+        if text.is_empty() {
+            return None;
+        }
+        let mut path = VmlTextPath {
+            text,
+            font_family: None,
+            bold: false,
+            italic: false,
+        };
+        for part in decode_xml_entities(raw_attr(textpath, "style").unwrap_or("")).split(';') {
+            let Some((key, value)) = part.split_once(':') else {
+                continue;
+            };
+            let value = value.trim();
+            match key.trim() {
+                "font-family" => {
+                    let names: Vec<&str> = value
+                        .split(',')
+                        .map(|name| name.trim().trim_matches(['"', '\'']).trim())
+                        .filter(|name| !name.is_empty())
+                        .collect();
+                    if !names.is_empty() {
+                        path.font_family = Some(names.join(";"));
+                    }
+                }
+                "font-weight" => {
+                    path.bold = matches!(value, "bold" | "bolder")
+                        || value.parse::<u16>().is_ok_and(|w| w >= 500);
+                }
+                "font-style" => path.italic = matches!(value, "italic" | "oblique"),
+                _ => {}
+            }
+        }
+        Some(path)
+    }
 }
 
 /// The `style` of a shape (Part 4 §19.1.2.19), what this reader reads of it.
@@ -448,7 +525,12 @@ impl<'a> VmlShape<'a> {
                 insets: insets(raw_attr(textbox, "inset")),
             }
         } else if let Some(textpath) = m.child("textpath") {
-            VmlKind::TextPath(textpath)
+            // Declared: WordArt of any other shape type warps its text along
+            // its path, which is not drawn.
+            match VmlTextPath::read(textpath) {
+                Some(path) if m.shape_type() == Some(PLAIN_TEXT) => VmlKind::TextPath(path),
+                _ => VmlKind::Other,
+            }
         } else if let Some(imagedata) = m.child("imagedata") {
             VmlKind::Picture(imagedata)
         } else {
@@ -1058,18 +1140,25 @@ mod tests {
 
     #[test]
     fn a_shape_is_what_it_holds() {
-        let kind = |inner: &str| {
-            shape_with(&[], &format!("<v:shape>{inner}</v:shape>"), |s| {
-                match s.kind {
-                    VmlKind::TextBox { .. } => "text box",
-                    VmlKind::TextPath(_) => "text path",
-                    VmlKind::Picture(_) => "picture",
-                    VmlKind::Other => "other",
-                }
+        let typed = |types: &[&str], shape: &str| {
+            shape_with(types, shape, |s| match s.kind {
+                VmlKind::TextBox { .. } => "text box",
+                VmlKind::TextPath(_) => "text path",
+                VmlKind::Picture(_) => "picture",
+                VmlKind::Other => "other",
             })
         };
+        let kind = |inner: &str| typed(&[], &format!("<v:shape>{inner}</v:shape>"));
         assert_eq!(kind("<v:textbox/>"), "text box");
-        assert_eq!(kind(r#"<v:textpath string="DRAFT"/>"#), "text path");
+        // Plain-text WordArt is shape type 136, named by the shape, by its
+        // shapetype or by Word's id for it.
+        let art = |attrs: &str, string: &str| format!(r#"<v:shape {attrs}><v:textpath string="{string}"/></v:shape>"#);
+        assert_eq!(typed(&[], &art(r##"type="#_x0000_t136""##, "DRAFT")), "text path");
+        assert_eq!(typed(&[], &art(r#"o:spt="136""#, "DRAFT")), "text path");
+        assert_eq!(typed(&[r#"<v:shapetype id="art" o:spt="136"/>"#], &art(r##"type="#art""##, "DRAFT")), "text path");
+        assert_eq!(typed(&[], &art(r##"type="#_x0000_t144""##, "DRAFT")), "other", "warped WordArt");
+        assert_eq!(kind(r#"<v:textpath string="DRAFT"/>"#), "other", "no shape type");
+        assert_eq!(typed(&[], &art(r##"type="#_x0000_t136""##, " ")), "other", "no text");
         assert_eq!(kind(r#"<v:imagedata r:id="rId1"/>"#), "picture");
         assert_eq!(
             kind(r#"<v:imagedata r:id="rId1"/><o:signatureline issignatureline="t"/>"#),
