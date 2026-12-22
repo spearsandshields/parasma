@@ -13,8 +13,8 @@ use crate::engine::images::PictureStyle;
 use crate::engine::raw_xml::{raw_attr, xml_local_name};
 use crate::engine::units::{parse_twips, twips_to_px};
 use crate::engine::vml::{
-    imagedata_rel_id, VmlAlign, VmlHBase, VmlKind, VmlPosition, VmlShape, VmlShapeTypes, VmlStyle,
-    VmlTextAnchor, VmlTextPath, VmlVBase,
+    imagedata_rel_id, VmlAlign, VmlHBase, VmlKind, VmlPosition, VmlRule, VmlShape, VmlShapeTypes,
+    VmlStyle, VmlTextAnchor, VmlTextPath, VmlVBase,
 };
 use crate::wml::drawing::{
     find_txbx_content_in, BoxContent, ExtractedTextBox, Insets, Room, TextBoxAnchor, TextBoxFrame,
@@ -54,6 +54,12 @@ pub(crate) enum Legacy {
         size: (f64, f64),
         style: Option<Box<PictureStyle>>,
     },
+    /// A horizontal rule set in the line, `shape` its paint and its height,
+    /// as wide as `rule` makes it in the line it is laid in.
+    Rule {
+        shape: Box<ExtractedTextBox>,
+        rule: VmlRule,
+    },
 }
 
 /// What the legacy drawing `rc` (a `w:pict` or a `w:object`) draws and
@@ -74,6 +80,8 @@ pub(crate) enum Legacy {
 ///   a shape whose path is its frame draw their outline
 ///   ([`VmlShape::geometry`]): its fill, its line and the line's heads, its
 ///   shadow, turned and mirrored as the shape is ([`shape_of`]).
+/// - A horizontal rule set in the line lies across it ([`Legacy::Rule`]), a
+///   bar as tall as its style says. One that floats is the rectangle it is.
 /// - Any other shape (a group, warped WordArt, a shape whose path is not
 ///   drawn) and a picture with no relationship take their room in the line
 ///   and draw nothing.
@@ -121,6 +129,16 @@ pub(crate) fn legacy_drawing(rc: &RunContent) -> Option<(Legacy, Option<Anchor>)
             Legacy::Shape(Box::new(text_box)),
             anchor(elem, &shape.style, size),
         ));
+    }
+    match shape.kind {
+        VmlKind::Rule(rule) if shape.style.position != VmlPosition::Absolute => {
+            let height = shape.style.size.1?;
+            // Its frame's rectangle, whatever width its line gives it.
+            let mut bar = shape_of(&shape, (0.0, height));
+            bar.frame.paint.geometry = None;
+            return Some((Legacy::Rule { shape: Box::new(bar), rule }, None));
+        }
+        _ => {}
     }
     let original = |at: Option<&String>| at.and_then(|t| parse_twips(t)).map(twips_to_px);
     let (dxa, dya) = match rc {

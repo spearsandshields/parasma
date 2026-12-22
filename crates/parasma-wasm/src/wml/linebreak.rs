@@ -29,6 +29,7 @@ use crate::engine::images::PictureStyle;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{RunStyle, Underline, VertAlign};
 use crate::engine::units::{emu_to_px, pt_to_px};
+use crate::engine::vml::VmlRule;
 use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{
     extract_drawing_shape, BoxContent, ExtractedTextBox, Room,
@@ -794,10 +795,10 @@ pub(crate) fn collect_items(
             }
         }
 
-        // Legacy drawings (`w:pict`, `w:object`): text boxes, pictures and
-        // the room of shapes not drawn yet, floating where their style places
-        // them, or set in the line (`wml::vml`). VML gives a drawing no room
-        // beyond its frame.
+        // Legacy drawings (`w:pict`, `w:object`): text boxes, shapes, pictures,
+        // rules and the room of shapes not drawn yet, floating where their
+        // style places them, or set in the line (`wml::vml`). VML gives a
+        // drawing no room beyond its frame.
         for (drawn, anchor) in run.run_content.iter().filter_map(crate::wml::vml::legacy_drawing) {
             use crate::wml::vml::Legacy;
             let anchor = anchor.map(|anchor| Anchor { text_after: text_before, ..anchor });
@@ -806,6 +807,7 @@ pub(crate) fn collect_items(
                     anchored_text_boxes.push(AnchoredTextBoxInfo { raw: etb.content, anchor, frame: etb.frame });
                 }
                 (Legacy::Shape(etb), None) => items.push(Item::text_box(&style, *etb, Room::default())),
+                (Legacy::Rule { shape, rule }, _) => items.push(Item::rule(&style, *shape, rule)),
                 (Legacy::Picture { rel_id, style: picture, .. }, Some(anchor)) => {
                     anchored_images.push(AnchoredImageInfo { rel_id, anchor, style: picture });
                 }
@@ -1488,6 +1490,7 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
         if item.tab.is_some() {
             resolve_tab(&mut item, leading(lines.len()) + current.width(), looks[i], tab_stops);
         }
+        item.fit_rule(line_width(lines.len()));
 
         if current.is_empty() {
             current.push(item, font_cache);
@@ -1503,6 +1506,7 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
                 continue;
             }
             lines.push(full);
+            item.fit_rule(line_width(lines.len()));
             current.push(item, font_cache);
         }
 
@@ -1905,7 +1909,7 @@ impl Item {
         }
         // `lines` and `rows` are emitted as COUNTS here and walked in full by
         // `PagedLine::dump_into`, which recurses into the interior stream.
-        if let Some(TextBoxContent { raw, lines, rows, floats, width_px, height_px, room, frame }) = text_box {
+        if let Some(TextBoxContent { raw, lines, rows, floats, width_px, height_px, room, frame, rule }) = text_box {
             let _ = write!(out, " tbx{width_px:.2}x{height_px:.2} raw{} lines{} ",
                 raw.is_some() as u8, lines.len());
             frame.dump_into(out);
@@ -1920,6 +1924,9 @@ impl Item {
             }
             if !floats.images.is_empty() || !floats.text_boxes.is_empty() {
                 let _ = write!(out, " floats{}+{}", floats.images.len(), floats.text_boxes.len());
+            }
+            if let Some(rule) = rule {
+                let _ = write!(out, " rule{:.2},{:.2}", rule.share, rule.lead);
             }
         }
         if let Some(checked) = check_box {
@@ -2013,6 +2020,9 @@ pub(crate) struct TextBoxContent {
     pub(crate) height_px: f64,
     pub(crate) room: Room,
     pub(crate) frame: TextBoxFrame,
+    /// `Some` for a horizontal rule, whose width and room the line it is
+    /// laid in gives it ([`Item::fit_rule`]).
+    pub(crate) rule: Option<VmlRule>,
 }
 
 /// A page field: a number that depends on where the page falls (§17.16.5),
@@ -2604,8 +2614,40 @@ impl Item {
             height_px,
             room,
             frame: etb.frame,
+            rule: None,
         };
         Item { text_box: Some(content), ..Item::drawing(style, etb.size, room) }
+    }
+
+    /// The item of the horizontal rule `rule` in a run styled `style`, `etb`
+    /// its paint and its height: as wide as nothing until it is laid in a
+    /// line ([`fit_rule`](Self::fit_rule)).
+    fn rule(style: &RunStyle, etb: ExtractedTextBox, rule: VmlRule) -> Self {
+        let mut item = Item::text_box(style, etb, Room::default());
+        if let Some(content) = item.text_box.as_mut() {
+            content.rule = Some(rule);
+        }
+        item
+    }
+
+    /// Lay a horizontal rule in a line `width` px wide: the item takes all of
+    /// it, so the rule stands on a line of its own; the rule takes its share
+    /// of it, and stands where its alignment puts it in the rest. Any other
+    /// item is left as it is.
+    pub(crate) fn fit_rule(&mut self, width: f64) {
+        let Some(content) = self.text_box.as_mut() else { return };
+        let Some(rule) = content.rule else { return };
+        let width = width.max(0.0);
+        content.width_px = width * rule.share;
+        let rest = width - content.width_px;
+        content.room = Room { left: rest * rule.lead, right: rest * (1.0 - rule.lead), ..Room::default() };
+        (self.width, self.content_width) = (width, width);
+    }
+
+    /// Whether the item is a horizontal rule, as wide as the line it is laid
+    /// in ([`fit_rule`](Self::fit_rule)).
+    pub(crate) fn is_rule(&self) -> bool {
+        self.text_box.as_ref().is_some_and(|t| t.rule.is_some())
     }
 
     /// The picture, text box, shape or group set here: its frame's size, the

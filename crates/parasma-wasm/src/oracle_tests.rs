@@ -20527,6 +20527,93 @@ fn a_legacy_shape_set_in_a_footers_line_draws_there() {
     assert!(the_marks_of(&v, "#ff7d26").is_empty(), "not filled");
 }
 
+// ─── Horizontal rules (Part 4 §19.1.2.16 `o:hr`) ─────────────────────────
+//
+// A rule is a legacy rectangle Word sets alone in a paragraph: a bar across
+// the text width, in its fill colour, as tall as its style says. The page is
+// `SECT_BASES`'s, its text 48 to 624 px across.
+
+/// A run holding a horizontal rule as Word writes it, with `attrs` on it.
+fn vml_rule(attrs: &str) -> String {
+    vml_run(&format!(r##"<v:rect style="width:0;height:1.5pt" o:hrstd="t" o:hr="t" fillcolor="#a0a0a0" stroked="f" {attrs}/>"##))
+}
+
+/// Where the rule of the document `body` draws, on page 0.
+fn rule_box(body: &str) -> (f64, f64, f64, f64) {
+    let v = layout(band_docx("<w:p/>", "<w:p/>", body, ""));
+    bounds_of(&the_mark(&v, false, "#a0a0a0").points)
+}
+
+/// A rule lies across its line's text width, all of it when its `o:hrpct`
+/// is 0, else that percentage of it, where its `o:hralign` puts it, left
+/// unless it says otherwise, whatever the paragraph's own alignment. It is
+/// its fill colour and its style's height.
+#[test]
+fn a_horizontal_rule_lies_across_the_text_width() {
+    let after = p("", &r("", "After"));
+    let rule = |ppr: &str, attrs: &str| rule_box(&format!("{}{after}", p(ppr, &vml_rule(attrs))));
+    for (what, ppr, attrs, (x, w)) in [
+        ("Word's", r#"<w:jc w:val="center"/>"#, r#"o:hralign="center" o:hrpct="0""#, (48.0, 576.0)),
+        ("half, centred", "", r#"o:hralign="center" o:hrpct="50""#, (192.0, 288.0)),
+        ("a quarter, right", "", r#"o:hralign="right" o:hrpct="25""#, (480.0, 144.0)),
+        ("a quarter, left", r#"<w:jc w:val="right"/>"#, r#"o:hrpct="25""#, (48.0, 144.0)),
+        ("indented", r#"<w:ind w:left="720" w:right="1440"/>"#, r#"o:hralign="center" o:hrpct="0""#, (96.0, 432.0)),
+    ] {
+        let (rx, _, rw, rh) = rule(ppr, attrs);
+        near(rx, x, &format!("{what}: x"));
+        near(rw, w, &format!("{what}: width"));
+        near(rh, 2.0, &format!("{what}: 1.5 pt tall"));
+    }
+    // Text before it in its paragraph leaves it a line of its own.
+    let (x, _, w, _) = rule_box(&format!("{}{after}", p("", &format!("{}{}", r("", "Before"), vml_rule("")))));
+    assert!((x - 48.0).abs() < 0.05 && (w - 576.0).abs() < 0.05, "a line of its own: {x} {w}");
+}
+
+/// A rule beside a float that keeps text out lies across the room the float
+/// leaves its line.
+#[test]
+fn a_horizontal_rule_beside_a_float_lies_across_the_room_it_leaves() {
+    let distances = "mso-wrap-distance-left:0;mso-wrap-distance-top:0;mso-wrap-distance-right:0;mso-wrap-distance-bottom:0";
+    let float = vml_run(&format!(r##"<v:rect style="{}" fillcolor="#00ff00" stroked="f"><w10:wrap type="square"/></v:rect>"##, on_page(36.0, 72.0, 144.0, 144.0, distances)));
+    let body = format!(
+        "{}{}{}",
+        p("", &format!("{float}{}", r("", "Anchor"))),
+        p(r#"<w:jc w:val="center"/>"#, &vml_rule(r#"o:hralign="center" o:hrpct="0""#)),
+        p("", &r("", "After")),
+    );
+    let (x, y, w, _) = rule_box(&body);
+    assert!(y < 288.0, "beside the float: {y}");
+    near(x, 240.0, "from the float's right side");
+    near(w, 384.0, "to the right margin");
+}
+
+/// A rule in a table cell lies across the cell's text width, between its
+/// margins, and does not widen a column fitted to its content.
+#[test]
+fn a_horizontal_rule_in_a_table_cell_lies_across_the_cells_text_width() {
+    let table = |layout: &str, tc_w: &str, rule: &str| format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/>{layout}<w:tblCellMar><w:left w:w="144" w:type="dxa"/><w:right w:w="144" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="4320"/></w:tblGrid><w:tr><w:tc><w:tcPr>{tc_w}</w:tcPr>{}{rule}</w:tc></w:tr></w:tbl><w:p/>"#,
+        p("", &r("", "Above")),
+    );
+    let rule = p(r#"<w:jc w:val="center"/>"#, &vml_rule(r#"o:hralign="center" o:hrpct="0""#));
+    let cell_of = |v: &Viewer| {
+        let pages = v.pages.borrow();
+        let cell = &only_row(&pages[0]).cells[0];
+        (cell.x, cell.width_px)
+    };
+    let v = layout(band_docx("<w:p/>", "<w:p/>", &table(r#"<w:tblLayout w:type="fixed"/>"#, r#"<w:tcW w:w="4320" w:type="dxa"/>"#, &rule), ""));
+    let (x, w) = cell_of(&v);
+    near(w, 288.0, "the cell");
+    let (rx, _, rw, _) = bounds_of(&the_mark(&v, false, "#a0a0a0").points);
+    near(rx, x + 9.6, "from the cell's left margin");
+    near(rw, w - 19.2, "to its right margin");
+
+    let fitted = |rule: &str| cell_of(&layout(band_docx("<w:p/>", "<w:p/>", &table("", r#"<w:tcW w:w="0" w:type="auto"/>"#, rule), ""))).1;
+    let (with, without) = (fitted(&rule), fitted(""));
+    assert!(without < 200.0, "fitted to its word: {without}");
+    near(with, without, "a column fitted to its content");
+}
+
 /// A legacy text box turns by its `rotation` as any shape does: its fill and
 /// line about its frame's centre.
 #[test]

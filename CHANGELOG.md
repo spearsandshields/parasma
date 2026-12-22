@@ -47,6 +47,10 @@ are held stable regardless.
   Everything a header or footer holds, its pictures and shapes in front of
   its own text included, is drawn under the page's text and the body's own
   pictures, so a background picture in a header no longer hides the text.
+- Documents: horizontal rules lie across the text width of their line, in
+  the body and in table cells, in their colour and as tall as the document
+  says, centred or aligned as it asks. They drew nothing. A rule is drawn
+  flat, without the shading Word can give it.
 - Documents: legacy (VML) rectangles, rounded rectangles, ovals, lines and
   straight connectors are drawn, with their fill, line, arrowheads and
   shadow, turned and mirrored as their document says, in the line or where

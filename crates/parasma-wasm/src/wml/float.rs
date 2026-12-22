@@ -417,8 +417,13 @@ pub(crate) fn clear_below_floats(
 /// loop drops it past a full-width float (zero free interval)
 /// instead of stranding it in the float band. Partial
 /// floats (widest > WRAP_EPS) still break out and wrap beside.
+///
+/// A horizontal rule needs as little, as wide as whatever room it is laid
+/// in (`Item::fit_rule`). Declared, not measured in Word: so a rule beside a
+/// float lies across the room the float leaves, not below the float.
 pub(crate) fn first_word_room<'a>(items: impl IntoIterator<Item = &'a Item>) -> f64 {
-    items.into_iter().find(|it| !it.is_only_whitespace()).map_or(WRAP_EPS * 2.0, |it| it.content_width)
+    let least = WRAP_EPS * 2.0;
+    items.into_iter().find(|it| !it.is_only_whitespace()).map_or(least, |it| if it.is_rule() { least } else { it.content_width })
 }
 
 /// Pack already-measured items into multi-segment lines that flow around
@@ -659,6 +664,7 @@ pub(crate) fn pack_lines_around_floats(
                 }
                 Some((s, e)) => {
                     let avail = e - s;
+                    item.fit_rule(avail);
                     if item.tab.is_some() {
                         // §17.3.1.37 measures the stop from the LINE's leading
                         // edge; inside a float band that edge is still the

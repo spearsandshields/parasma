@@ -307,8 +307,46 @@ impl VmlShadow {
     }
 }
 
+/// A horizontal rule (Part 4 §19.1.2.16 `o:hr`, and the `o:hr` attributes
+/// of every shape element): a bar a paragraph sets alone across its line,
+/// its height its style's, its width taken from the line it is laid in.
+///
+/// Inferred, not measured: an `o:hrpct` of 0, which Word writes on its
+/// standard rules (`o:hrstd`), spans the whole line. Declared: the
+/// percentage is of the line's text width, not of the page's width Part 4
+/// names, and a rule is drawn flat in its fill colour, without the shading
+/// `o:hrnoshade` turns off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VmlRule {
+    /// The share of the line's width it spans (`o:hrpct`, a percentage),
+    /// 0 to 1: all of it when it names none, or 0.
+    pub(crate) share: f64,
+    /// Where it stands in the width it leaves (`o:hralign`, ST_HrAlign,
+    /// §19.2.3.16): 0 at the left, the default, 0.5 centred, 1 at the right.
+    pub(crate) lead: f64,
+}
+
+impl VmlRule {
+    /// The rule the shape is, `None` unless its `o:hr` says it is one.
+    fn read(m: &Merged) -> Option<Self> {
+        let attr = |name| m.each().find_map(|s| s.attr(name)).map(str::trim);
+        if attr("hr").and_then(truth) != Some(true) {
+            return None;
+        }
+        let percent = attr("hrpct").and_then(|p| p.parse::<f64>().ok()).filter(|p| p.is_finite() && *p > 0.0);
+        Some(VmlRule {
+            share: percent.map_or(1.0, |p| (p / 100.0).min(1.0)),
+            lead: match attr("hralign") {
+                Some("center") => 0.5,
+                Some("right") => 1.0,
+                _ => 0.0,
+            },
+        })
+    }
+}
+
 /// What a VML shape holds, its first of a text box, a text path and a
-/// picture; or nothing but its outline.
+/// picture; or what it is, a horizontal rule; or nothing but its outline.
 pub(crate) enum VmlKind<'a> {
     /// `v:textbox` (Part 4 §19.1.2.22), whose story the format reads, and
     /// its inner margins, px: left, top, right, bottom.
@@ -322,6 +360,8 @@ pub(crate) enum VmlKind<'a> {
     /// `v:imagedata` (§19.1.2.11): the picture the shape shows
     /// ([`imagedata_rel_id`]), drawn as [`VmlShape::picture_style`] says.
     Picture(&'a RawXmlElement),
+    /// A horizontal rule (`o:hr`).
+    Rule(VmlRule),
     /// None of them: a shape that draws its outline, if this reader draws it
     /// ([`VmlShape::geometry`]), or a group or warped WordArt, which draw
     /// nothing here.
@@ -687,6 +727,8 @@ impl<'a> VmlShape<'a> {
             }
         } else if let Some(imagedata) = m.child("imagedata") {
             VmlKind::Picture(imagedata)
+        } else if let Some(rule) = VmlRule::read(&m) {
+            VmlKind::Rule(rule)
         } else {
             VmlKind::Other
         };
@@ -1757,6 +1799,7 @@ mod tests {
                 VmlKind::TextBox { .. } => "text box",
                 VmlKind::TextPath(_) => "text path",
                 VmlKind::Picture(_) => "picture",
+                VmlKind::Rule(_) => "rule",
                 VmlKind::Other => "other",
             })
         };
@@ -1778,6 +1821,27 @@ mod tests {
             "a signature line shows its preview"
         );
         assert_eq!(kind("<v:stroke/>"), "other");
+        assert_eq!(typed(&[], r#"<v:rect o:hr="t"/>"#), "rule");
+        assert_eq!(typed(&[], r#"<v:rect o:hr="f"/>"#), "other");
+    }
+
+    /// Part 4 §19.1.2.16 `o:hr`, `o:hrpct` and `o:hralign` (ST_HrAlign,
+    /// §19.2.3.16): a horizontal rule spans its percentage of the line, all
+    /// of it when that is 0 (inferred: Word writes 0 on its standard rules),
+    /// and stands at the left unless it says otherwise.
+    #[test]
+    fn a_rule_spans_its_share_of_the_line_where_its_alignment_puts_it() {
+        let rule = |attrs: &str| {
+            shape_with(&[], &format!(r#"<v:rect o:hr="t" {attrs}/>"#), |s| match s.kind {
+                VmlKind::Rule(rule) => rule,
+                _ => panic!("{attrs}: not a rule"),
+            })
+        };
+        let at = |share, lead| VmlRule { share, lead };
+        assert_eq!(rule(r#"o:hrstd="t" o:hralign="center" o:hrpct="0""#), at(1.0, 0.5));
+        assert_eq!(rule(""), at(1.0, 0.0), "the defaults");
+        assert_eq!(rule(r#"o:hrpct="50" o:hralign="right""#), at(0.5, 1.0));
+        assert_eq!(rule(r#"o:hrpct="250""#), at(1.0, 0.0), "no wider than the line");
     }
 
     /// §19.1.2.11: a picture is cut by a fraction of itself on each side,

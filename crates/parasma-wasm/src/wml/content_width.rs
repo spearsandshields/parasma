@@ -60,12 +60,17 @@ impl ParagraphCache {
 ///
 /// Declared: the items of a run are joined where UAX #14 finds no break
 /// between them, though the line packer breaks between any two items. A tab
-/// counts nothing. A list number is a run of its own, as wide as its slot
+/// counts nothing, and so does a horizontal rule, as wide as whatever line it
+/// is laid in. A list number is a run of its own, as wide as its slot
 /// (§17.9.28), or as its glyphs if it is underlined or struck through.
 fn widest_unbreakable(items: &[&Item], first_line: f64, ea: EaToggles) -> f64 {
     let (mut widest, mut run) = (0.0_f64, first_line);
     let mut before: Option<&Item> = None;
     for &item in items {
+        if item.is_rule() {
+            (run, before) = (0.0, None);
+            continue;
+        }
         if before.is_some_and(|b| can_break_between(b, item, ea)) {
             run = 0.0;
         }
@@ -88,13 +93,18 @@ fn widest_unbreakable(items: &[&Item], first_line: f64, ea: EaToggles) -> f64 {
 ///
 /// Declared: a tab reaches the stop it would reach on such a line, and an
 /// absolute position tab (§17.3.3.23), whose place depends on the width
-/// itself, counts nothing. Whether a trailing space widens Word's columns is
-/// not measured.
+/// itself, counts nothing. A horizontal rule, as wide as its line, counts
+/// nothing and stands on a line of its own. Whether a trailing space widens
+/// Word's columns is not measured.
 fn widest_line(items: &[&Item], first_line: f64, tab_stops: &ResolvedTabStops) -> f64 {
     let looks = tab_lookaheads(items);
     let reserve = trailing_blank_reserve();
     let (mut widest, mut x) = (0.0_f64, first_line);
     for (i, item) in items.iter().enumerate() {
+        if item.is_rule() {
+            x = 0.0;
+            continue;
+        }
         match &item.tab {
             Some(tab) if tab.absolute.is_some() => {}
             Some(_) => {
