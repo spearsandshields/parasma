@@ -1848,9 +1848,8 @@ pub(crate) struct Item {
     /// This item's bidi embedding-level parity (`level % 2 == 1`),
     /// stamped in `bidi_reorder_line`, which also stores a shaped item's
     /// glyphs in that direction. The x↔byte mirror gates on `ShapedRun.rtl`
-    /// (actual glyph storage order), which still DISAGREES where the pass
-    /// cannot order the glyphs: a run of one glyph, and the one item of a
-    /// line the pass leaves at the base direction. `false` at collect time.
+    /// (actual glyph storage order), which still DISAGREES for a run of one
+    /// glyph, which has no order. `false` at collect time.
     pub(crate) rtl: bool,
     /// Its place among its line's items as the text reads, which the bidi
     /// pass stamps where it puts them in the order they are drawn; zero on a

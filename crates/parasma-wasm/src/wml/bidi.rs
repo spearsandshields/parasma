@@ -274,16 +274,11 @@ impl Analysis {
 ///
 /// Returns how many items the splits added. A line with no complex-script
 /// character, explicit code or `rtl` mark in a left-to-right paragraph is
-/// left as it is, and a line of one item with neither only takes the base
-/// direction: the canvas sets its characters itself. The explicit levels are
-/// the paragraph's ([`carry_explicits`]). DEVIATION, declared: the weak and
-/// neutral types are resolved per line, not over the paragraph's isolating
-/// run sequences, and rule L1 is not applied.
+/// left as it is ([`may_reorder`]). The explicit levels are the paragraph's
+/// ([`carry_explicits`]). DEVIATION, declared: the weak and neutral types are
+/// resolved per line, not over the paragraph's isolating run sequences, and
+/// rule L1 is not applied.
 pub(crate) fn bidi_reorder_line(items: &mut Vec<Item>, base_rtl: bool) -> usize {
-    if items.len() < 2 && items.first().is_none_or(|it| it.explicit.is_empty() && !it.rtl_run) {
-        if let Some(it) = items.first_mut() { it.rtl = base_rtl; }
-        return 0;
-    }
     if !may_reorder(items, base_rtl) {
         return 0;
     }

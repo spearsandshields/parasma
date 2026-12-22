@@ -10112,7 +10112,7 @@ fn a_long_word_of_alternating_directions_lays_out_in_time() {
         .flat_map(|s| s.items)
         .map(|it| (it.char_start, it.text))
         .collect();
-    assert_eq!(pieces.len(), 32_001, "a piece for each letter");
+    assert_eq!(pieces.len(), 32_002, "a piece for each character");
     pieces.sort();
     let text: String = pieces.into_iter().map(|(_, text)| text).collect();
     assert!(text == format!("x {word}"), "the pieces hold the text in order");
@@ -10152,6 +10152,24 @@ fn a_number_and_its_period_before_hebrew_read_from_the_right() {
         x_of("1"),
         "the period is drawn against the number's left",
     );
+}
+
+/// A line of one word is ordered as a longer one is: the period that ends it
+/// takes the paragraph's direction (UAX #9 N2) and stands at its left in a
+/// right-to-left paragraph, at its right in a left-to-right one.
+#[test]
+fn a_line_of_one_word_is_ordered_as_a_longer_one() {
+    for (ppr, word, want) in [
+        ("<w:bidi/>", "Word.", ".Word"),
+        ("", "Word.", "Word."),
+        ("<w:bidi/>", "שלום.", ".םולש"),
+        ("", "שלום.", "םולש."),
+        ("", "(שלום)", "(םולש)"),
+        ("<w:bidi/>", "2024", "2024"),
+    ] {
+        let v = bidi_layout(&p(ppr, &r("", word)));
+        assert_eq!(reads_left_to_right(&v), want, "{word:?} {ppr}");
+    }
 }
 
 /// The period that ends a line at a break (§17.3.3.1) in its run stands

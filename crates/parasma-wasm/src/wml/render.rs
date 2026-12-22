@@ -858,10 +858,9 @@ pub(crate) fn render_line(
             // right (UAX #9 L1), isolate or not. So the word is drawn without
             // them, against the right of its box, and its highlight with it.
             // The bidi pass stores a run of neutrals at a right-to-left level
-            // that way too; a lone glyph, or the one item of a line the pass
-            // leaves at the base direction, keeps its spaces on the right, as
-            // the canvas does. A list number is drawn its `number_inset` into
-            // its slot.
+            // that way too; a lone glyph has no order and keeps its spaces on
+            // the right, as the canvas does. A list number is drawn its
+            // `number_inset` into its slot.
             let full = item.drawn_text();
             let spaces_left = item.rtl && item.shaped.as_ref().is_none_or(|s| s.rtl);
             let text = if spaces_left { full.trim_end() } else { full.as_str() };
