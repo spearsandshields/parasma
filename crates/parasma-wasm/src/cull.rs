@@ -223,10 +223,11 @@ mod tests {
 
     #[test]
     fn watermark_rotated_box_keeps_when_visible() {
-        // The watermark cull box is the upright box its page-centred box
-        // covers once rotated about the page centre (the standard 315°). A
-        // page-centred watermark is visible from a centre window and culled
-        // from a far-corner tiny window.
+        // A turned drawing's cull box is the upright box its frame covers
+        // once rotated about its centre, as `keep_box` in `lib.rs` takes it:
+        // here a watermark centred on the page at the standard 315°. It is
+        // visible from a centre window and culled from a far-corner tiny
+        // window.
         let (pw, ph) = (816.0_f64, 1056.0_f64);
         let (bw, bh) = (600.0_f64, 120.0_f64);
         let turn = crate::engine::transform::Transform { rot: 315f64.to_radians(), ..Default::default() };

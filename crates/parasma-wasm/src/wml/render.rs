@@ -5,7 +5,7 @@
 //! `PaintCtx` (`render_line` calls `p.paint_glyph_run` directly for each glyph
 //! run). The
 //! `render_page` `#[wasm_bindgen]` method stays in `lib.rs`: its body has heavy
-//! inline canvas drawing (page borders, watermark, table cell fill/border,
+//! inline canvas drawing (page borders, table cell fill/border,
 //! footnote/endnote layout+draw, column separators) that reads `self` fields and
 //! is not a clean free-fn lift. `substitute_page_text` rewrites a `PagedLine`'s
 //! page-dependent fields and note marks once the pages are known (the layout's
@@ -23,17 +23,18 @@ use ooxml_wml::ext::StyleContext;
 
 use crate::chart;
 use crate::engine::border::{stroke_styled, EdgeSide};
-use crate::engine::fonts::{FaceCache, FontCache, ShapedRun, ThemeFonts};
+use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache, ShapedRun, ThemeFonts, DEFAULT_FONT_FAMILY};
 use crate::engine::images::{draw_picture, PictureStyle};
 use crate::engine::transform::{Transform, Xywh};
-use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
+use crate::engine::paint::{GlyphFeatures, Kerning, Painter, RunStyle, Underline, VertAlign};
 use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{is_layout_control, BoxContent, GroupMember, TextBoxAnchor, TextBoxFrame};
 use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL};
 use crate::wml::numbering::NumberingLevelDef;
+use crate::engine::vml::VmlTextPath;
 use crate::wml::page::{
-    AnchoredImageLayout, PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory, PositionedTextBox,
-    StoryFloats,
+    AnchoredImageLayout, FittedTextPath, PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory,
+    PositionedTextBox, StoryFloats,
 };
 use crate::wml::paragraph::{ParagraphCache, TabLeader};
 use crate::wml::story::{layout_story, position_story};
@@ -303,7 +304,8 @@ pub(crate) fn layout_inline_text_boxes(
 /// top-anchored and overflows evenly or upward otherwise, as anchoring
 /// specifies; the paint clips it to the box. A group's or a canvas's members
 /// ([`GroupMember`]) stand where they are, each laid out in its own frame. A
-/// shape that holds nothing (`raw` `None`) lays out nothing.
+/// text path is fitted to the box ([`fit_text_path`]). A shape that holds
+/// nothing (`raw` `None`) lays out nothing.
 ///
 /// Declared:
 /// - Its lists are counted afresh in each box (`wml::story::layout_story`).
@@ -349,6 +351,10 @@ pub(crate) fn layout_text_box(
             let members = members.iter().map(place).collect::<Result<_, JsValue>>()?;
             return Ok(PlacedStory { floats: StoryFloats { members, ..StoryFloats::default() }, ..PlacedStory::default() });
         }
+        Some(BoxContent::TextPath { path, color, opacity }) => {
+            let text_path = Some(Box::new(fit_text_path(path, color, *opacity, height_px, font_cache)));
+            return Ok(PlacedStory { floats: StoryFloats { text_path, ..StoryFloats::default() }, ..PlacedStory::default() });
+        }
         _ => return Ok(PlacedStory::default()),
     };
     let ins = frame.insets;
@@ -393,6 +399,57 @@ pub(crate) fn layout_text_box(
     Ok(PlacedStory { lines, rows, floats })
 }
 
+/// A text path (Part 4 §19.1.2.23) laid out in a box `height_px` tall, drawn
+/// in `color` at `opacity`: in its font, bold and italic as it names them,
+/// through the substitute every other text gets, the default when it names
+/// none; its em sized so its capitals fill the box's height; and the width
+/// it has in that face, for the paint to stretch it to the box's width
+/// ([`paint_text_path`]).
+///
+/// Declared, not measured in Word: capitals are taken as 0.72 em whatever
+/// the face's own are, with no room for ascenders and descenders, which the
+/// box holds too where the path does not `trim` it; and a path that names no
+/// font is drawn in the one a run is.
+fn fit_text_path(path: &VmlTextPath, color: &str, opacity: f64, height_px: f64, font_cache: &FontCache) -> FittedTextPath {
+    let family = path.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
+    let style = RunStyle {
+        bold: path.bold,
+        italic: path.italic,
+        font_pt: (height_px / 0.72).max(1.0) * 72.0 / 96.0,
+        family: resolve_font_with_fallbacks(family, font_cache),
+        color: color.to_owned(),
+        // As `fill_text` draws on a page.
+        glyph_features: GlyphFeatures { kerning: Kerning::Off, ligatures: true },
+        ..RunStyle::default()
+    };
+    let (_, _, shaped) = measure_item_text(&path.text, &style, font_cache, &FaceCache::new());
+    FittedTextPath { text: path.text.clone(), style, opacity, natural_width: shaped.map(|run| run.total_advance) }
+}
+
+/// Paint the text path `path` on its box's `frame`, the caller having
+/// turned the canvas as the box turns: centred on the frame, and stretched
+/// across its width from the width the text has in its face. Text the face
+/// has no glyphs for draws in a font of the browser's, which alone knows its
+/// width, and is measured here; a recorded page has no browser to ask (0.0),
+/// and that text stays as wide as it is.
+fn paint_text_path(p: &dyn Painter, path: &FittedTextPath, frame: Xywh) -> Result<(), JsValue> {
+    let (x, y, w, h) = frame;
+    p.save();
+    p.set_global_alpha(path.opacity);
+    p.set_fill_style_str(&path.style.color);
+    p.translate(x + w / 2.0, y + h / 2.0)?;
+    p.set_text_align("center");
+    p.set_text_baseline("middle");
+    p.set_font(&path.style.font_css());
+    let natural = path.natural_width.unwrap_or_else(|| p.measure_text_width(&path.text));
+    if natural > 1.0 {
+        p.scale(w / natural, 1.0)?;
+    }
+    p.fill_text(&path.text, 0.0, 0.0)?;
+    p.restore();
+    Ok(())
+}
+
 /// Paint a text box, or a Word shape, group or canvas drawn as one: its fill, its
 /// content clipped to the box, then its outline and line ends, the fill and
 /// outline on the box's silhouette by the shared shape paint
@@ -405,7 +462,8 @@ pub(crate) fn layout_text_box(
 /// each about the frame's centre. The members of a group or a canvas paint in
 /// order in place of a story, each turned where it stands, and its box clips
 /// none of them. A group has no fill or outline of its own; a canvas's are its
-/// background, under its members, and its border, over them.
+/// background, under its members, and its border, over them. A text path
+/// paints in place of a story too, turned with its box and not clipped to it.
 ///
 /// Deviation, declared: the outline is drawn over the text, where DrawingML
 /// draws a shape's text over the shape. It keeps the edge crisp over text
@@ -451,6 +509,9 @@ pub(crate) fn render_text_box(
             PlacedDrawing::Image(ai) => paint_held_picture(p, tb, ai, charts)?,
             PlacedDrawing::TextBox(inner) => paint_held_box(p, tb, inner, bitmaps, charts, ul_trail_space)?,
         }
+    }
+    if let Some(path) = &tb.floats.text_path {
+        tb.frame.text_transform.paint(p, frame, || paint_text_path(p, path, frame))?;
     }
 
     // The outline, outside the clip so it's crisp on the edge.

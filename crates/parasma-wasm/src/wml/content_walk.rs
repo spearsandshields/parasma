@@ -7,8 +7,8 @@
 //! moves (§17.13.5). Readers that only looked at direct runs, or at one wrapper
 //! kind one level deep, dropped the rest: a corpus probe found no text inside
 //! smart tags at all. Layout and the load-time collectors (fonts, code points,
-//! images, watermarks) now all walk the content through this one function, so
-//! they agree on which runs a paragraph has. [`flatten_blocks`] does the same
+//! images) now all walk the content through this one function, so they agree
+//! on which runs a paragraph has. [`flatten_blocks`] does the same
 //! for the blocks of a body, cell, header or text box, and [`walk_drawn`]
 //! for what is drawn from them, text boxes too.
 
@@ -239,7 +239,8 @@ pub(crate) fn walk_drawn(
 }
 
 /// The stories of the text boxes `run` draws, hidden ones left out, and those
-/// of the shapes of its groups.
+/// of the shapes of its groups. A text path is no story: WordArt's text is
+/// drawn, not walked.
 fn box_stories(run: &Run, theme: &ThemeFonts) -> Vec<CTTxbxContent> {
     fn collect(content: BoxContent, out: &mut Vec<CTTxbxContent>) {
         match content {
@@ -251,6 +252,7 @@ fn box_stories(run: &Run, theme: &ThemeFonts) -> Vec<CTTxbxContent> {
                     }
                 }
             }
+            BoxContent::TextPath { .. } => {}
         }
     }
     let drawn = run.drawings().into_iter().filter(|d| !drawing_is_hidden(d)).filter_map(|d| extract_drawing_shape(d, theme));

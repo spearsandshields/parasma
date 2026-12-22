@@ -673,8 +673,6 @@ fn geometry_dump(viewer: &Viewer) -> String {
         //    and which header the page uses. Pinned indirectly: the field's
         //    text enters the ITEM stream and the chosen header's lines the
         //    LINE stream; the page-numbering fixtures assert them directly.
-        //    The slot also picks the page's watermark, which is paint-only
-        //    and pinned by the watermark tests.
         //  - `section_idx`: geometry-carrying (per-section page size/margins),
         //    pinned INDIRECTLY through every line box it moves; the index
         //    itself is checked by the section fixtures' targeted asserts.
@@ -3757,8 +3755,8 @@ fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usiz
     // selector (first/even/odd bands can share heights and differ only in
     // content).
     // `slot`: the header/footer slot finish_page stamped (none on a page
-    // that has no band, such as a parity blank), which picks the page's
-    // watermark at paint time.
+    // that has no band, such as a parity blank), which picks the bands the
+    // field pass lays out again for the page.
     let frame = page.band_frame.map(|f| (f.body_top, f.body_height));
     out.push_str(&format!("P n{} spi{} slot{:?} fr{:?} open{:?}\n", page.page_number, spi, page.hdr_ftr_slot, frame, open_ids));
     for ai in &page.anchored_images {
@@ -12253,7 +12251,7 @@ fn watermark_fill(v: &Viewer, mark: &str) -> Option<String> {
 
 /// A text watermark is drawn in the fill colour its shape names (Part 4
 /// §19.1.2.19 `fillcolor`), palette index dropped; one that names none is
-/// drawn silver, as declared at `TextWatermark::color`, not the format's
+/// drawn silver, as declared at `wml::vml::text_path`, not the format's
 /// white default, which would hide it.
 #[test]
 fn a_text_watermark_names_its_colour_or_is_silver() {
@@ -12509,6 +12507,58 @@ fn wm_odd_page_docx() -> Vec<u8> {
 fn a_blank_parity_page_draws_no_watermark() {
     let v = layout(wm_odd_page_docx());
     assert_eq!(all_watermarks(&v), [vec!["DRAFTMARK"], vec![], vec!["DRAFTMARK"]]);
+}
+
+/// Part 4 §19.1.2.19: a watermark is placed by its own style, as any header
+/// shape is. Word's gallery centres it on the margins
+/// (`mso-position-horizontal:center` and `-vertical:center`, both relative
+/// to `margin`), so on a page whose left margin (1,843 twips) is wider than
+/// its right (1,133) it stands half their difference, 17.75 pt, right of the
+/// page's centre. A picture watermark is washed out as its `gain` says.
+#[test]
+fn a_watermark_is_centred_on_the_margins_not_the_page() {
+    use crate::engine::displaylist::{alpha_at_each_draw, landed, transform_at_each_cmd, DrawCmd};
+    let sect = r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1133" w:bottom="1440" w:left="1843" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
+    // The margin box's centre: 816 px across, 96 px margins top and bottom.
+    let centre = (816.0 / 2.0 + 17.75 * 96.0 / 72.0, 1056.0 / 2.0);
+    let v = layout(wm_docx(&[wm_text("DRAFTMARK")], &para("Body"), sect, None));
+    let ops = page_ops(&v, 0, None);
+    let at = transform_at_each_cmd(&ops).into_iter().find_map(|(c, m)| match c {
+        DrawCmd::FillText { text, x, y } if text == "DRAFTMARK" => Some(landed(&m, (*x, *y))),
+        _ => None,
+    });
+    let at = at.expect("the text watermark is drawn");
+    near(at.0, centre.0, "the text across");
+    near(at.1, centre.1, "the text down");
+
+    let v = layout(wm_docx(&[WM_IMAGE.to_owned()], &para("Body"), sect, None));
+    let ops = page_ops(&v, 0, None);
+    let drawn = alpha_at_each_draw(&ops).into_iter().find_map(|(c, alpha)| match c {
+        DrawCmd::DrawImage { key, dx, dy, dw, dh } if key == "word/header1.xml::rId1" => Some(((dx + dw / 2.0, dy + dh / 2.0), alpha)),
+        _ => None,
+    });
+    let (at, alpha) = drawn.expect("the picture watermark is drawn");
+    near(at.0, centre.0, "the picture across");
+    near(at.1, centre.1, "the picture down");
+    assert!((alpha - 0.3).abs() < 1e-4, "Word's washout: {alpha}");
+}
+
+/// A windowed paint keeps a turned watermark in a window that the upright
+/// box around its turned frame reaches, though its upright frame does not,
+/// and culls it from one neither reaches. The frame, 624 × 186.7 px at the
+/// centre of the page, turned 315°, spans 121 to 695 px across and 241 to
+/// 815 px down.
+#[test]
+fn a_windowed_paint_keeps_a_turned_watermark_where_it_reaches() {
+    use crate::engine::displaylist::DrawCmd;
+    let v = layout(wm_docx(&[wm_text("DRAFTMARK")], &para("Body"), &wm_sect(&[("default", 1)], "", ""), None));
+    let drawn = |x0: f64, y0: f64| {
+        let window = crate::cull::Rect { x0, y0, x1: x0 + 10.0, y1: y0 + 10.0 };
+        page_ops(&v, 0, Some(&window)).iter().any(|c| matches!(c, DrawCmd::FillText { text, .. } if text == "DRAFTMARK"))
+    };
+    assert!(drawn(403.0, 523.0), "the centre");
+    assert!(drawn(150.0, 300.0), "above its upright frame, inside its turned one's box");
+    assert!(!drawn(0.0, 0.0), "the page's corner");
 }
 
 /// The blank parity page, and which header each page uses, survive a resume
@@ -20143,11 +20193,76 @@ fn a_vml_picture_turns_by_its_rotation() {
     near(ty, centre.1 - w / 2.0, "the corner turns: y");
 }
 
-/// A legacy shape this engine does not draw yet, a group or WordArt set in
-/// the line, takes its room there as a picture of its size would; one that
-/// floats, or is hidden, takes none.
+/// §17.10: a legacy picture set in a header's line is drawn in that line,
+/// as any picture set there is. It is no page watermark.
 #[test]
-fn a_legacy_shape_not_drawn_takes_its_room_in_the_line() {
+fn a_header_picture_set_in_the_line_is_drawn_there() {
+    let header = p("", &vml_picture("width:36pt;height:24pt", "", r#"r:id="rId40""#));
+    let v = layout(band_docx(&header, "<w:p/>", &n_pages(1), ""));
+    let drawn = picture_frames(&page_ops(&v, 0, None), HEADER_PIC);
+    let pages = v.pages.borrow();
+    let line = pages[0].header_lines.first().expect("the header's line");
+    let (_, frame, _) = line.drawings().next().expect("set in the header's line");
+    near(frame.2, 48.0, "its width");
+    assert_eq!(drawn, [frame]);
+}
+
+/// The width of `text` in Arimo's regular face, in ems: its glyphs'
+/// advances, unkerned.
+fn arimo_em_width(text: &str) -> f64 {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts/Arimo-Regular.ttf");
+    let bytes = std::fs::read(path).expect("the test fonts");
+    let face = ttf_parser::Face::parse(&bytes, 0).expect("a font");
+    let units: u32 = text.chars().map(|c| u32::from(face.glyph_hor_advance(face.glyph_index(c).expect("a glyph")).expect("an advance"))).sum();
+    f64::from(units) / f64::from(face.units_per_em())
+}
+
+/// Part 4 §19.1.2.23: plain-text WordArt (shape type 136) draws its text
+/// path's string across its shape: centred on it, in the shape's fill
+/// colour, its em the shape's height over 0.72, and stretched to the
+/// shape's width by the width the string has in its face, measured at
+/// layout. WordArt of any other shape type is warped, and is not drawn.
+#[test]
+fn plain_wordart_draws_its_text_fit_to_its_shape() {
+    use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd};
+    let laid = |ty: &str| {
+        let wordart = format!(
+            r##"<w:r><w:pict {VML_NS}><v:shape type="#_x0000_t{ty}" style="width:150pt;height:36pt" fillcolor="#c0504d" stroked="f"><v:textpath style="font-family:&quot;Arimo&quot;" string="WordArt"/></v:shape></w:pict></w:r>"##
+        );
+        layout(band_docx("<w:p/>", "<w:p/>", &p("", &format!("{}{wordart}", r("", "Lorem "))), ""))
+    };
+    let v = laid("136");
+    let ops = page_ops(&v, 0, None);
+    let (mut font, mut fill) = (String::new(), String::new());
+    let mut drawn = Vec::new();
+    for (cmd, m) in transform_at_each_cmd(&ops) {
+        match cmd {
+            DrawCmd::SetFont(f) => font = f.clone(),
+            DrawCmd::SetFillStyle(f) => fill = f.clone(),
+            DrawCmd::FillText { text, x, y } if text == "WordArt" => drawn.push((m, (*x, *y), font.clone(), fill.clone())),
+            _ => {}
+        }
+    }
+    let [(m, origin, font, fill)] = &drawn[..] else { panic!("drawn once: {} times", drawn.len()) };
+    let lines = body_lines(&v);
+    let (_, (x, y, w, h), _) = lines[0].drawings().next().expect("the shape in the line");
+    near(w, 200.0, "the shape's width");
+    let (cx, cy) = landed(m, *origin);
+    near(cx, x + w / 2.0, "centred across");
+    near(cy, y + h / 2.0, "centred down");
+    assert_eq!(fill, "#c0504d");
+    assert!(font.starts_with("normal normal 50pt ") && font.to_lowercase().contains("arimo"), "{font}");
+    let em_px = 48.0 / 0.72;
+    near(arimo_em_width("WordArt") * em_px * m[0], w, "stretched to the shape's width");
+    let v = laid("144");
+    assert!(!page_ops(&v, 0, None).iter().any(|c| matches!(c, DrawCmd::FillText { text, .. } if text == "WordArt")), "warped WordArt");
+}
+
+/// A legacy shape set in the line, a group this engine does not draw yet or
+/// WordArt, takes its room there as a picture of its size would; one that
+/// floats and is not drawn, or is hidden, takes none.
+#[test]
+fn a_legacy_shape_set_in_the_line_takes_its_room_there() {
     let height = |run: &str| {
         let v = layout(band_docx("<w:p/>", "<w:p/>", &p("", &format!("{}{run}", r("", "Lorem "))), ""));
         let line = body_lines(&v).into_iter().next().expect("a line");

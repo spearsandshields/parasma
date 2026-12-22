@@ -43,4 +43,3 @@ pub(crate) mod symbol_font;
 pub(crate) mod table;
 pub(crate) mod table_grid;
 pub(crate) mod vml;
-pub(crate) mod watermark;

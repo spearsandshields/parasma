@@ -113,7 +113,7 @@ use engine::color::highlight_color_to_css;
 use engine::fonts::{
     parse_theme_fonts, resolve_font_with_fallbacks,
     text_has_complex, text_has_east_asia, DEFAULT_COMPLEX_FAMILY, DEFAULT_EAST_ASIA_FAMILY,
-    DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT, FaceCache, FontCache, ThemeFonts,
+    DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT, FontCache, ThemeFonts,
 };
 use engine::images::ImageBytes;
 use engine::units::{pt_to_px, twips_to_px};
@@ -126,7 +126,7 @@ use wml::content_walk::{all_paragraphs, flatten_blocks, FlatBlock};
 use wml::hdr_ftr::{layout_section_hdr_ftr, HdrFtrSlot, LaidOutHdrFtr};
 use wml::story::position_story;
 use wml::linebreak::{
-    author_color, comment_anchor_name, justify_line, measure_item_text, pack_lines, BreakAfter, LineSegment,
+    author_color, comment_anchor_name, justify_line, pack_lines, BreakAfter, LineSegment,
     OPEN_COMMENT_IDS,
 };
 use wml::loader::{
@@ -159,7 +159,6 @@ pub(crate) use wml::paragraph::{
 use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
 use wml::section::{ColumnDef, PageGeometry, SectionBreakType};
 use wml::table::{layout_table, CellAt, CellMerge, CellVAlign, CutCell, MergedBox, OpenMerges, RowCut};
-use wml::watermark::{take_watermark, Watermark};
 use engine::paint::{GlyphFeatures, Kerning, RunStyle, Underline, VertAlign};
 
 use std::cell::RefCell;
@@ -2540,22 +2539,11 @@ impl Viewer {
             }
         }
 
-        let image_keys: HashSet<String> = self.images.borrow().keys().cloned().collect();
         // Retain the image-rel SET independently of
         // the bytes: `clearImageBytes` frees the values but this survives so the
         // object hit-test (`is_image`) keeps working post-decode. Charts are
         // absent from `images`, so this set naturally excludes them.
-        *self.image_rel_ids.borrow_mut() = image_keys.clone();
-        // Each header slot's watermark (a WordArt textpath or image), taken out
-        // of the slot's resolved (inherited) blocks, so a page draws the
-        // watermark of the header it uses, and that header does not draw it too.
-        for section in &mut sections {
-            let hf = &mut section.hdr_ftr;
-            let watermarks = HdrFtrSlot::ALL.map(|slot| {
-                hf.slot_blocks_mut(true, slot).and_then(|blocks| take_watermark(blocks, &image_keys))
-            });
-            hf.watermarks = watermarks;
-        }
+        *self.image_rel_ids.borrow_mut() = self.images.borrow().keys().cloned().collect();
         let running_head_styles = wml::running_head::mark_sections(&mut sections, &style_ctx);
 
         let page_color = doc.gen_doc().background.as_deref().and_then(|bg| {
@@ -2760,12 +2748,6 @@ impl Viewer {
                 }
             }
         });
-        // A watermark's font is named in its shape, which holds no story.
-        for watermark in w.sections.iter().flat_map(|s| &s.hdr_ftr.watermarks).flatten() {
-            if let Watermark::Text(t) = watermark {
-                add_families(&mut families, &t.font_family);
-            }
-        }
 
         // Always include the fonts the layout falls back to when a run declares
         // no explicit font (collect_para_fonts only emits *explicit* families).
@@ -6435,7 +6417,7 @@ impl Viewer {
         clip: Option<&cull::Rect>,
     ) -> Result<(), JsValue> {
         // Per-format dispatch: the paint walk reads only the shared
-        // page model; the WML-specific bits (watermark, footnote re-layout,
+        // page model; the WML-specific bits (page colour, footnote re-layout,
         // ulTrailSpace) read the Wml arm, defaulting safely when absent.
         let wml = self.wml();
         let ul_trail_space = wml.is_some_and(|w| w.ul_trail_space);
@@ -6510,82 +6492,6 @@ impl Viewer {
                 draw_edge(&pb.bottom, EdgeSide::Bottom, (x0, y1), (x1, y1));
                 draw_edge(&pb.left, EdgeSide::Left, (x0, y0), (x0, y1));
                 draw_edge(&pb.right, EdgeSide::Right, (x1, y0), (x1, y1));
-            }
-        }
-
-        // Watermark (VML WordArt / image) — the one the header this page uses
-        // holds (none on a page without a header band), page-centered, behind
-        // all content.
-        // CULL FIRST: the text watermark is measured for every paint, so not
-        // when the page-centred box is off-screen. The box is centred at (w/2, h/2) sized width×height,
-        // possibly rotated about that centre — cull by the upright box it then
-        // covers.
-        let watermark_visible = |bw: f64, bh: f64, rotation_deg: f64| -> bool {
-            let turn = engine::transform::Transform { rot: rotation_deg.to_radians(), ..Default::default() };
-            let (x, y, bw, bh) = turn.bounds((w / 2.0 - bw / 2.0, h / 2.0 - bh / 2.0, bw, bh));
-            cull::keep(clip, x, y, x + bw, y + bh)
-        };
-        let watermark = wml.zip(page.hdr_ftr_slot)
-            .and_then(|(w, slot)| w.sections.get(page.section_idx)?.hdr_ftr.watermark(slot));
-        if let Some(wm) = watermark.filter(|wm| match wm {
-            Watermark::Text(t) => watermark_visible(t.width_px, t.height_px, t.rotation_deg),
-            Watermark::Image(im) => watermark_visible(im.width_px, im.height_px, im.rotation_deg),
-        }) {
-            match wm {
-                Watermark::Text(t) => {
-                    p.save();
-                    p.set_global_alpha(t.opacity);
-                    p.set_fill_style_str(&t.color);
-                    let _ = p.translate(w / 2.0, h / 2.0);
-                    let _ = p.rotate(t.rotation_deg * std::f64::consts::PI / 180.0);
-                    p.set_text_align("center");
-                    p.set_text_baseline("middle");
-                    // Box height drives the glyph size; cap height fills ~0.7 em,
-                    // so scale the em up to fill the box vertically, then stretch
-                    // horizontally to fill the box width (t136 "plain text").
-                    // Declared, not measured in Word: 0.72 em whatever the
-                    // face's own capitals are, and no room for ascenders and
-                    // descenders, which the box holds too where the path does
-                    // not `trim` it (VML §19.1.2.23).
-                    let style = RunStyle {
-                        bold: t.bold,
-                        italic: t.italic,
-                        font_pt: (t.height_px / 0.72).max(1.0) * 72.0 / 96.0,
-                        family: resolve_font_with_fallbacks(&t.font_family, &self.font_cache),
-                        // As `fill_text` draws on this page.
-                        glyph_features: GlyphFeatures { kerning: Kerning::Off, ligatures: true },
-                        ..RunStyle::default()
-                    };
-                    p.set_font(&style.font_css());
-                    // Text the face has no glyphs for draws in a font of the
-                    // browser's, which alone knows its width. A recorded page
-                    // has no browser to ask (0.0), and that text stays as wide
-                    // as it is.
-                    let (_, _, shaped) = measure_item_text(&t.text, &style, &self.font_cache, &FaceCache::new());
-                    let natural = shaped.map_or_else(|| p.measure_text_width(&t.text), |run| run.total_advance);
-                    if natural > 1.0 {
-                        let _ = p.scale(t.width_px / natural, 1.0);
-                    }
-                    let _ = p.fill_text(&t.text, 0.0, 0.0);
-                    p.restore();
-                }
-                Watermark::Image(im) => {
-                    p.save();
-                    p.set_global_alpha(im.alpha);
-                    let _ = p.translate(w / 2.0, h / 2.0);
-                    let _ = p.rotate(im.rotation_deg * std::f64::consts::PI / 180.0);
-                    // The painter resolves the image key (dims come from `im`, not
-                    // the bitmap) — no bitmap lookup here, so the worker path can
-                    // record the same draw.
-                    let _ = p.draw_image(
-                        &im.image_key,
-                        -im.width_px / 2.0,
-                        -im.height_px / 2.0,
-                        im.width_px,
-                        im.height_px,
-                    );
-                    p.restore();
-                }
             }
         }
 
@@ -8382,6 +8288,15 @@ impl WmlRenderer {
             families.extend(crate::wml::linebreak::symbol_face_families(run, symbol_font, font_cache));
             if let Some(f) = family {
                 add_families(families, &f);
+            }
+            // A WordArt text path names its font in its shape, which holds
+            // no story (Part 4 §19.1.2.23).
+            for (drawn, _) in run.run_content.iter().filter_map(wml::vml::legacy_drawing) {
+                if let wml::vml::Legacy::Shape(shape) = drawn {
+                    if let Some(wml::drawing::BoxContent::TextPath { path, .. }) = &shape.content {
+                        add_families(families, path.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY));
+                    }
+                }
             }
             // Script-aware (§17.3.2.26): report the East Asian / Complex Script
             // slot family only when this run actually contains those scripts, so

@@ -19,6 +19,7 @@ use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::shape::{color_css, ShapeFill, ShapePaint};
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::units::emu_to_px;
+use crate::engine::vml::VmlTextPath;
 use crate::engine::raw_xml::{raw_attr, xml_local_name};
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
@@ -471,6 +472,9 @@ pub(crate) enum BoxContent {
     /// (`wpc:wpc`, §20.4.2.41) holds, in document order, which is the order it
     /// paints in.
     Group(Vec<GroupMember>),
+    /// The line of text a plain-text WordArt shape stretches across its box
+    /// (Part 4 §19.1.2.23), filled in `color`, `#rrggbb`, at `opacity`.
+    TextPath { path: VmlTextPath, color: String, opacity: f64 },
 }
 
 /// One drawing of a group or a canvas, or of a group nested in it, where it is
@@ -485,9 +489,9 @@ pub(crate) enum GroupMember {
     Picture(AnchoredImageLayout),
 }
 
-/// A Word shape, a drawing group or canvas, or a legacy text box as read from
-/// its drawing: a text box whose content may be absent, for a shape that holds
-/// no text.
+/// A Word shape, a drawing group or canvas, or a legacy text box or WordArt
+/// as read from its drawing: a text box whose content may be absent, for a
+/// shape that holds no text.
 pub(crate) struct ExtractedTextBox {
     /// What the box holds; `None` for a shape with no text box, or one that
     /// continues a linked story (`wps:linkedTxbx`, §20.4.2.34), which lays

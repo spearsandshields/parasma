@@ -18,8 +18,9 @@
 //! `draw_image` takes a string KEY, not an `ImageBitmap` (the worker holds no
 //! bitmaps — the main thread resolves the key at replay time). One method is not
 //! a primitive draw and gates the worker port: `measure_text_width` (a sync
-//! browser query — for a chart's legend, and a watermark whose face lacks its
-//! characters; the recording backend returns 0.0). `RunStyle` lives here as the
+//! browser query — for a chart's legend, and WordArt text, a watermark's
+//! among it, whose face lacks its characters; the recording backend returns
+//! 0.0). `RunStyle` lives here as the
 //! format-neutral "what to draw" payload (SML cell text constructs one too);
 //! the WML style-cascade `impl RunStyle` block stays in lib.rs
 //! (classification/policy split).

@@ -14,7 +14,7 @@ use crate::engine::transform::Transform;
 use crate::engine::units::{parse_twips, twips_to_px};
 use crate::engine::vml::{
     imagedata_rel_id, VmlAlign, VmlHBase, VmlKind, VmlPosition, VmlShape, VmlShapeTypes, VmlStyle,
-    VmlTextAnchor, VmlVBase,
+    VmlTextAnchor, VmlTextPath, VmlVBase,
 };
 use crate::wml::drawing::{
     find_txbx_content_in, BoxContent, ExtractedTextBox, Insets, Room, TextBoxAnchor, TextBoxFrame,
@@ -25,7 +25,7 @@ use crate::wml::float_resolve::Anchor;
 
 /// The elements of a `w:pict` or a `w:object`: its VML shapes and
 /// shapetypes, and an object's `o:OLEObject`.
-pub(crate) fn vml_elements(children: &[PositionedNode]) -> impl Iterator<Item = &RawXmlElement> {
+fn vml_elements(children: &[PositionedNode]) -> impl Iterator<Item = &RawXmlElement> {
     children.iter().filter_map(|child| match &child.node {
         RawXmlNode::Element(elem) => Some(elem),
         _ => None,
@@ -67,9 +67,11 @@ pub(crate) enum Legacy {
 ///   object (§17.3.3.19) draws its preview, which shows its content or its
 ///   icon (§19.2.2.20 `OLEObject@DrawAspect`), and a signature line
 ///   (§19.2.2.30) its own preview, alike.
-/// - Any other shape (a group, WordArt, a rule, a shape with no text) and a
-///   picture with no relationship take their room in the line and draw
-///   nothing.
+/// - Plain-text WordArt, Word's text watermark among it, draws its text
+///   path across its frame ([`text_path`]).
+/// - Any other shape (a group, warped WordArt, a rule, a shape with no text)
+///   and a picture with no relationship take their room in the line and
+///   draw nothing.
 ///
 /// MEASURED IN WORD: an object is shown at its shape's `style` size, not at
 /// `dxaOrig` and `dyaOrig`, which size only what the shape does not.
@@ -125,6 +127,9 @@ pub(crate) fn legacy_drawing(rc: &RunContent) -> Option<(Legacy, Option<Anchor>)
     };
     let size = (shape.style.size.0.or(dxa)?, shape.style.size.1.or(dya)?);
     let anchor = anchor(elem, &shape.style, size);
+    if let VmlKind::TextPath(path) = &shape.kind {
+        return Some((Legacy::Shape(Box::new(text_path(&shape, path.clone(), size))), anchor));
+    }
     let rel_id = match shape.kind {
         VmlKind::Picture(imagedata) => imagedata_rel_id(imagedata),
         _ => None,
@@ -179,6 +184,36 @@ fn text_box(
             // `style` (Part 4 §19.1.2.19) are not read; the box draws upright.
             transform: Transform::default(),
             text_transform: Transform::default(),
+        },
+    }
+}
+
+/// The plain-text WordArt `shape`, which stretches `path` across its frame,
+/// `size` px (Part 4 §19.1.2.23): drawn in the shape's fill colour at its
+/// opacity, turning as the shape turns. The frame itself draws nothing.
+///
+/// Deviation, declared: a text path that names no fill colour is drawn
+/// silver, not the format's white, which on a white page would hide it;
+/// what Word draws there is not measured. The text is drawn in its colour
+/// even when the fill is off, and the shape's stroke is not drawn.
+fn text_path(shape: &VmlShape, path: VmlTextPath, size: (f64, f64)) -> ExtractedTextBox {
+    let turn = shape.transform();
+    let color = if shape.fill.named {
+        shape.fill.color.clone()
+    } else {
+        "#C0C0C0".to_string()
+    };
+    ExtractedTextBox {
+        content: Some(BoxContent::TextPath {
+            path,
+            color,
+            opacity: shape.fill.opacity,
+        }),
+        size,
+        frame: TextBoxFrame {
+            transform: turn,
+            text_transform: turn,
+            ..TextBoxFrame::default()
         },
     }
 }

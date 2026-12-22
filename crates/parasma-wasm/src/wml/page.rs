@@ -104,9 +104,8 @@ pub(crate) struct PageLayout {
     pub(crate) number: i64,
     pub(crate) number_style: crate::engine::counter::CounterStyle,
     /// Which of its section's headers and footers the page uses (§17.10.1),
-    /// stamped with its bands; it also picks the page's watermark. `None` on
-    /// a page that has no header or footer band: the blank page before an
-    /// odd- or even-page section.
+    /// stamped with its bands. `None` on a page that has no header or footer
+    /// band: the blank page before an odd- or even-page section.
     pub(crate) hdr_ftr_slot: Option<crate::wml::hdr_ftr::HdrFtrSlot>,
     /// Vertical column separator lines: (x, y_start, y_end) in absolute page px.
     pub(crate) col_separator_lines: Vec<(f64, f64, f64)>,
@@ -128,7 +127,8 @@ pub(crate) struct PageMark {
 
 /// The floating pictures and text boxes a story places (§20.4.2.3): a
 /// header's or footer's on the page, or those of a text box's table cells.
-/// Or what a drawing group or canvas holds in place of a story.
+/// Or what a drawing group or canvas, or a text path, holds in place of a
+/// story.
 #[derive(Clone, Default)]
 pub(crate) struct StoryFloats {
     pub(crate) images: Vec<AnchoredImageLayout>,
@@ -138,6 +138,21 @@ pub(crate) struct StoryFloats {
     /// box of one of these has any, and it has nothing else. Where the code
     /// speaks of a placed group, a canvas is one too.
     pub(crate) members: Vec<PlacedDrawing>,
+    /// The line of text a plain-text WordArt shape stretches across its
+    /// box. Only the box of one has it, and it has nothing else.
+    pub(crate) text_path: Option<Box<FittedTextPath>>,
+}
+
+/// A text path (Part 4 §19.1.2.23) laid out in its box
+/// (`wml::render::layout_text_box`): its text in `style`, at `opacity`, and
+/// the width the text has in that face, `None` where the face has no glyphs
+/// for it.
+#[derive(Clone)]
+pub(crate) struct FittedTextPath {
+    pub(crate) text: String,
+    pub(crate) style: crate::engine::paint::RunStyle,
+    pub(crate) opacity: f64,
+    pub(crate) natural_width: Option<f64>,
 }
 
 impl StoryFloats {

@@ -27,12 +27,20 @@ are held stable regardless.
   the line or where the document places them, in the body, headers and
   footers. They drew nothing and took no room. An object is shown at its
   preview's size, as Word shows it, not at the size it was first inserted
-  at. A legacy group or WordArt set in the line takes its room there,
-  though it is not drawn yet. A WMF preview shows the placeholder of a
-  picture that cannot be drawn: there is no WMF renderer yet. A legacy
+  at. A legacy group or warped WordArt set in the line takes its room
+  there, though it is not drawn yet. A WMF preview shows the placeholder of
+  a picture that cannot be drawn: there is no WMF renderer yet. A legacy
   picture turns as its document turns it, and one washed out by its
   document, as Word's picture watermarks are, draws as light as the washout
   asks; a picture watermark drew darker.
+- Documents: watermarks stand where their document places them, as any
+  other picture or shape in a header does. Word's gallery centres them on
+  the margins, not the page, so on a page whose margins differ they stood
+  off by half the difference. A picture set in a header's line is drawn in
+  that line, not as a watermark in the middle of the page, and every
+  watermark a header holds is drawn, not only its first. Plain WordArt
+  draws its text stretched across its shape, as a text watermark does,
+  wherever it stands; it drew nothing.
 - Documents: legacy form fields show. A check box draws as a box, crossed
   when it is checked, at the size it names or the size of its text; a
   drop-down shows its chosen entry, else its default, else its first, as

@@ -18,7 +18,6 @@ use crate::wml::content_walk::ContentMut;
 use crate::wml::hdr_ftr::HdrFtrSlot;
 use crate::wml::numbering::{MarkerRunOverrides, NumberingLevelDef};
 use crate::wml::section::{PageGeometry, PageNumbering, SectionBreakType};
-use crate::wml::watermark::Watermark;
 
 // ─── Section model ─────────────────────────────────────────────────────────
 
@@ -35,9 +34,6 @@ pub(crate) struct SectionHdrFtr {
     /// even header; default, first, even footer), so a slot's relationship ids
     /// (pictures, charts, links) are read against its own part's relationships.
     pub(crate) slot_parts: [Option<String>; 6],
-    /// The watermark each header slot's part holds (default, first, even),
-    /// resolved once the slots are inherited and the parts' images loaded.
-    pub(crate) watermarks: [Option<Watermark>; 3],
     /// Whether each slot, in `slot_parts` order, holds a running head
     /// (STYLEREF, §17.16.5.59), which the field pass lays out again for
     /// each page. Marked once the slots are inherited
@@ -55,7 +51,6 @@ impl SectionHdrFtr {
             default_footer: None, first_footer: None, even_footer: None,
             part_paths: Vec::new(),
             slot_parts: Default::default(),
-            watermarks: Default::default(),
             running_heads: [false; 6],
             title_pg, even_odd,
         }

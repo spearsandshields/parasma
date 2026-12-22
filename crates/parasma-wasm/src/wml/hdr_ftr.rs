@@ -41,7 +41,6 @@ use crate::wml::page::{PagedLine, PagedTableRow, PlacedStory, StoryFloats};
 use crate::wml::render::layout_text_box;
 use crate::wml::section::PageGeometry;
 use crate::wml::story::{layout_story, position_story, StoryCache};
-use crate::wml::watermark::Watermark;
 
 // ─── Per-page layout (the streaming output) ──────────────────────────────────
 
@@ -201,24 +200,6 @@ impl SectionHdrFtr {
             (false, HdrFtrSlot::Even) => self.even_footer.as_ref(),
             (false, HdrFtrSlot::Default) => self.default_footer.as_ref(),
         }
-    }
-    /// A slot's blocks, header or footer, to change at load.
-    pub(crate) fn slot_blocks_mut(&mut self, header: bool, slot: HdrFtrSlot) -> Option<&mut Vec<BlockContent>> {
-        match (header, slot) {
-            (true, HdrFtrSlot::First) => self.first_header.as_mut(),
-            (true, HdrFtrSlot::Even) => self.even_header.as_mut(),
-            (true, HdrFtrSlot::Default) => self.default_header.as_mut(),
-            (false, HdrFtrSlot::First) => self.first_footer.as_mut(),
-            (false, HdrFtrSlot::Even) => self.even_footer.as_mut(),
-            (false, HdrFtrSlot::Default) => self.default_footer.as_mut(),
-        }
-    }
-    /// The watermark a header slot's part holds. A page draws the one of the
-    /// slot it uses, so a first-page or even-page header that titlePg or
-    /// evenAndOddHeaders leaves unused lends its watermark to no page
-    /// (§17.10.6, §17.10.1).
-    pub(crate) fn watermark(&self, slot: HdrFtrSlot) -> Option<&Watermark> {
-        self.watermarks[slot.index()].as_ref()
     }
     /// Whether a slot's header or footer holds a running head (STYLEREF,
     /// §17.16.5.59).
