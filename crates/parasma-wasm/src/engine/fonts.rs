@@ -1145,7 +1145,16 @@ fn shape_with_face(
     let off = |tag: &[u8; 4]| rustybuzz::Feature::new(rustybuzz::ttf_parser::Tag::from_bytes(tag), 0, ..);
     let mut overrides = Vec::new();
     if !features.kerns() {
-        overrides.push(off(b"kern"));
+        // Off for every cluster of the text, not for the whole run: with
+        // kerning off for the run, rustybuzz 0.20 still walks a face's `kern`
+        // table, turns a right-to-left buffer round to read it and leaves it
+        // so, its glyphs stored left to right. The range is `..=` because the
+        // crate ends an exclusive one a byte early.
+        overrides.push(rustybuzz::Feature::new(
+            rustybuzz::ttf_parser::Tag::from_bytes(b"kern"),
+            0,
+            ..=text.len(),
+        ));
     }
     if !features.ligatures {
         overrides.extend([off(b"liga"), off(b"clig"), off(b"calt")]);

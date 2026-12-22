@@ -10681,6 +10681,45 @@ fn a_line_wider_than_any_page_takes_a_bounded_number_of_tatweels() {
     }
 }
 
+/// Arabic in each face the engine reads right to left, whether or not its
+/// run is kerned: a line of one word is drawn whole, so its letters join, and
+/// its first letter is at its right. Unkerned, a word in DejaVu Sans was
+/// stored left to right and drawn letter by letter.
+#[test]
+fn a_line_of_one_arabic_word_is_drawn_whole() {
+    for (face, file) in [("Noto Sans Arabic", "NotoSansArabic-Regular.ttf"), ("DejaVu Sans", "DejaVuSans.ttf")] {
+        for ppr in ["", "<w:bidi/>"] {
+            for kern in ["", r#"<w:kern w:val="2"/>"#] {
+                let rpr = format!(r#"<w:rFonts w:ascii="{face}" w:hAnsi="{face}" w:cs="{face}"/>{kern}"#);
+                let v = layout_with_faces(numbering_docx("", "", &p(ppr, &r(&rpr, "سلام"))), &[(face, file)]);
+                let what = format!("{face} {ppr} {kern}");
+                assert_eq!(drawn_lines(&v), [["سلام"]], "{what}: one string");
+                let (first, word) = (selected_at(&v, "س")[0], selected_at(&v, "سلام")[0]);
+                assert!(first.1 < word.1, "{what}: a letter is narrower than the word");
+                assert_px(first.0 + first.1, word.0 + word.1, &format!("{what}: the first letter ends the word"));
+            }
+        }
+    }
+}
+
+/// An Arabic line beside a picture is lengthened as one across the page is,
+/// in either face that has a tatweel.
+#[test]
+fn an_arabic_line_beside_a_float_lengthens_its_joins() {
+    let picture = drawing_at(&wrapped_drawing("picture", (200, 240)), (212, 0), "paragraph");
+    for (face, file) in [("Noto Sans Arabic", "NotoSansArabic-Regular.ttf"), ("DejaVu Sans", "DejaVuSans.ttf")] {
+        for before in ["", &picture] {
+            let body = arabic_para("highKashida", &ARABIC.repeat(4))
+                .replace("Noto Sans Arabic", face)
+                .replacen("<w:r>", &format!("{before}<w:r>"), 1);
+            let v = layout_with_faces(numbering_docx("", "", &body), &[(face, file)]);
+            let beside = body_lines(&v)[0].segments.len() > 1;
+            assert_eq!(beside, !before.is_empty(), "{face}: the lines stand on both sides of a picture");
+            assert!(tatweels(&drawn_lines(&v).concat()) > 0, "{face}, beside a picture: {beside}");
+        }
+    }
+}
+
 /// The joins of a long word are looked for in one pass over its glyphs.
 #[test]
 fn a_long_word_of_joined_letters_lays_out_in_time() {
