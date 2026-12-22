@@ -515,11 +515,11 @@ pub(crate) fn collect_items(
         };
         let drawings = run.drawings();
 
-        let has_pict = run.run_content.iter().any(|rc| matches!(rc, ooxml_wml::types::RunContent::Pict(_)));
+        let has_legacy = run.run_content.iter().any(|rc| matches!(rc, ooxml_wml::types::RunContent::Pict(_) | ooxml_wml::types::RunContent::Object(_)));
         let has_note_mark = run.run_content.iter().any(|rc| matches!(rc,
             ooxml_wml::types::RunContent::FootnoteReference(_) | ooxml_wml::types::RunContent::EndnoteReference(_)
             | ooxml_wml::types::RunContent::FootnoteRef(_) | ooxml_wml::types::RunContent::EndnoteRef(_)));
-        let has_content = has_text || !drawings.is_empty() || has_pict || has_note_mark;
+        let has_content = has_text || !drawings.is_empty() || has_legacy || has_note_mark;
         if !has_content {
             continue;
         }
@@ -738,7 +738,7 @@ pub(crate) fn collect_items(
         // Declared: of a run that mixes the two, the drawings come after the
         // text, unless it begins with one.
         let before = match run.run_content.first() {
-            Some(ooxml_wml::types::RunContent::Drawing(_) | ooxml_wml::types::RunContent::Pict(_)) => link_start,
+            Some(ooxml_wml::types::RunContent::Drawing(_) | ooxml_wml::types::RunContent::Pict(_) | ooxml_wml::types::RunContent::Object(_)) => link_start,
             _ => items.len(),
         };
         let text_before = items[..before].iter().map(Item::span).sum();
@@ -787,17 +787,28 @@ pub(crate) fn collect_items(
             }
         }
 
-        // Legacy text boxes (`w:pict`): floating where their style places
-        // them, or set in the line (`wml::vml`).
-        for rc in &run.run_content {
-            let ooxml_wml::types::RunContent::Pict(pict) = rc else { continue };
-            match crate::wml::vml::pict_text_box(pict) {
-                Some((etb, Some(anchor))) => {
-                    let anchor = Anchor { text_after: text_before, ..anchor };
+        // Legacy drawings (`w:pict`, `w:object`): text boxes, pictures and
+        // the room of shapes not drawn yet, floating where their style places
+        // them, or set in the line (`wml::vml`). VML gives a drawing no room
+        // beyond its frame.
+        for (drawn, anchor) in run.run_content.iter().filter_map(crate::wml::vml::legacy_drawing) {
+            use crate::wml::vml::Legacy;
+            let anchor = anchor.map(|anchor| Anchor { text_after: text_before, ..anchor });
+            match (drawn, anchor) {
+                (Legacy::Shape(etb), Some(anchor)) => {
                     anchored_text_boxes.push(AnchoredTextBoxInfo { raw: etb.content, anchor, frame: etb.frame });
                 }
-                Some((etb, None)) => items.push(Item::text_box(&style, etb, Room::default())),
-                None => {}
+                (Legacy::Shape(etb), None) => items.push(Item::text_box(&style, *etb, Room::default())),
+                (Legacy::Picture { rel_id, style: picture, .. }, Some(anchor)) => {
+                    anchored_images.push(AnchoredImageInfo { rel_id, anchor, style: picture });
+                }
+                (Legacy::Picture { rel_id, size: (width_px, height_px), style: picture }, None) => {
+                    let room = Room::default();
+                    items.push(Item {
+                        image: Some(ImageItem { rel_id, width_px, height_px, room, style: picture }),
+                        ..Item::drawing(&style, (width_px, height_px), room)
+                    });
+                }
             }
         }
 

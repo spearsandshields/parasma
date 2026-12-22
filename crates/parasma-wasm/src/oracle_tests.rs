@@ -19948,6 +19948,169 @@ fn a_header_legacy_text_box_with_no_wrap_type_keeps_no_body_text_out() {
     }
 }
 
+// ─── Legacy pictures and object previews (Part 4 §19.1.2.11, §17.3.3.19) ────
+//
+// A VML picture, an embedded object's preview and a signature line's preview
+// draw the picture their `v:imagedata` names, set in the line or floating
+// where their style places them, as a DrawingML picture of that placement
+// does. A legacy shape not drawn yet still takes its room in the line. The
+// page is `SECT_BASES`'s; `band_docx` gives the document and the header the
+// picture `rId40`.
+
+/// The VML namespaces a legacy drawing's markup uses.
+const VML_NS: &str = r#"xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w10="urn:schemas-microsoft-com:office:word""#;
+
+/// Word's picture frame shapetype, as Word writes it beside an object.
+const T75: &str = r#"<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f"><v:stroke joinstyle="miter"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>"#;
+
+/// A run holding an embedded object (§17.3.3.19), `dxa` twips square as
+/// first inserted, whose preview shape, sized by `style`, shows the picture
+/// `rel`.
+fn vml_object(dxa: u32, style: &str, rel: &str) -> String {
+    format!(
+        r##"<w:r><w:object {VML_NS} w:dxaOrig="{dxa}" w:dyaOrig="{dxa}">{T75}<v:shape id="ole" type="#_x0000_t75" style="{style}" o:ole=""><v:imagedata r:id="{rel}" o:title=""/></v:shape><o:OLEObject Type="Embed" ProgID="Excel.Sheet.8" ShapeID="ole" DrawAspect="Content" ObjectID="_1" r:id="rId41"/></w:object></w:r>"##
+    )
+}
+
+/// A run holding a VML picture (`w:pict`) of style `style` with `attrs` on
+/// its shape, whose `v:imagedata` carries `image`. It names Word's picture
+/// frame and does not define it, as many documents do.
+fn vml_picture(style: &str, attrs: &str, image: &str) -> String {
+    format!(r##"<w:r><w:pict {VML_NS}><v:shape type="#_x0000_t75" style="{style}"{attrs}><v:imagedata {image} o:title=""/></v:shape></w:pict></w:r>"##)
+}
+
+/// Where and how big `ops` draw the picture `key`, whole or cropped.
+fn picture_frames(ops: &[crate::engine::displaylist::DrawCmd], key: &str) -> Vec<(f64, f64, f64, f64)> {
+    use crate::engine::displaylist::DrawCmd;
+    ops.iter().filter_map(|c| match c {
+        DrawCmd::DrawImage { key: k, dx, dy, dw, dh } | DrawCmd::DrawImageCrop { key: k, dx, dy, dw, dh, .. } if k == key => Some((*dx, *dy, *dw, *dh)),
+        _ => None,
+    }).collect()
+}
+
+/// MEASURED IN WORD: an object is shown at its preview shape's `style` size,
+/// not at `dxaOrig` and `dyaOrig`, the size it was first inserted at; those
+/// size it only when the shape names none. Its picture is loaded, drawn in
+/// its frame, and its line grows to hold it.
+#[test]
+fn an_objects_preview_is_shown_at_its_shapes_size() {
+    let body = |object: &str| p("", &format!("{}{object}{}", r("", "Lorem "), r("", " ipsum")));
+    for (what, object, (w, h)) in [
+        ("style", vml_object(2880, "width:72pt;height:36pt", "rId40"), (96.0, 48.0)),
+        ("no style size", vml_object(1440, "", "rId40"), (96.0, 96.0)),
+    ] {
+        let v = layout(band_docx("<w:p/>", "<w:p/>", &body(&object), ""));
+        assert!(v.image_rel_ids.borrow().contains("rId40"), "{what}: the preview is loaded");
+        let frames = picture_frames(&page_ops(&v, 0, None), "rId40");
+        assert_eq!(frames.len(), 1, "{what}: drawn once: {frames:?}");
+        near(frames[0].2, w, &format!("{what}: width"));
+        near(frames[0].3, h, &format!("{what}: height"));
+        let line = body_lines(&v).into_iter().next().expect("a line");
+        assert!(line.line_height >= h && line.line_height < h + 20.0, "{what}: the line holds it: {}", line.line_height);
+    }
+}
+
+/// A VML picture whose style says `position:absolute` floats at the anchor
+/// the shared mapping gives it, and draws there.
+#[test]
+fn a_floating_vml_picture_stands_where_its_style_places_it() {
+    let pic = vml_picture(
+        "position:absolute;margin-left:30pt;margin-top:15pt;width:36pt;height:24pt;mso-position-horizontal-relative:page;mso-position-vertical-relative:page",
+        "",
+        r#"r:id="rId40""#,
+    );
+    let v = layout(band_docx("<w:p/>", "<w:p/>", &p("", &format!("{pic}{}", r("", "Anchor"))), ""));
+    {
+        let pages = v.pages.borrow();
+        let floats = &pages[0].anchored_images;
+        assert_eq!(floats.len(), 1, "the picture floats");
+        assert_eq!(floats[0].rel_id, "rId40");
+        near(floats[0].x, 40.0, "x");
+        near(floats[0].y, 20.0, "y");
+    }
+    assert_eq!(picture_frames(&page_ops(&v, 0, None), "rId40"), [(40.0, 20.0, 48.0, 32.0)]);
+}
+
+/// §17.10: an object in a header shows the picture its own part's
+/// relationship names, not the main document's of the same id.
+#[test]
+fn a_header_objects_preview_reads_its_own_parts_relationship() {
+    let header = p("", &vml_object(2880, "width:36pt;height:36pt", "rId40"));
+    let v = layout(band_docx(&header, "<w:p/>", &n_pages(1), ""));
+    let ops = page_ops(&v, 0, None);
+    assert_eq!(picture_frames(&ops, HEADER_PIC).len(), 1, "the header's own picture is drawn");
+    assert!(picture_frames(&ops, "rId40").is_empty(), "not the body's");
+}
+
+/// Word's picture frame (`_x0000_t75`) neither fills nor strokes, so a
+/// picture that names it and sets no `stroked` draws no line round it; one
+/// that sets `stroked` draws its line over the picture's frame.
+#[test]
+fn a_picture_frame_draws_a_line_only_when_stroked() {
+    use crate::engine::displaylist::DrawCmd;
+    let strokes = |attrs: &str| {
+        let pic = vml_picture("width:36pt;height:36pt", attrs, r#"r:id="rId40""#);
+        let v = layout(band_docx("<w:p/>", "<w:p/>", &p("", &pic), ""));
+        let ops = page_ops(&v, 0, None);
+        assert_eq!(picture_frames(&ops, "rId40").len(), 1, "{attrs}: drawn");
+        // Every rectangle but the page's own background.
+        ops.iter().filter(|c| matches!(c, DrawCmd::StrokeRect { w, .. } | DrawCmd::FillRect { w, .. } if *w < 816.0)).cloned().collect::<Vec<_>>()
+    };
+    assert!(strokes("").is_empty(), "no line and no fill: {:?}", strokes(""));
+    let line = strokes(r#" stroked="t" strokecolor="red""#);
+    assert!(matches!(line[..], [DrawCmd::StrokeRect { w, h, .. }] if (w - 48.0).abs() < 0.01 && (h - 48.0).abs() < 0.01), "the frame's line: {line:?}");
+}
+
+/// Declared: a WMF picture has no renderer here. An object whose preview is
+/// one takes its room in the line and draws nothing there.
+#[test]
+fn an_object_whose_preview_is_wmf_takes_its_room_and_draws_nothing() {
+    let object = vml_object(2880, "width:72pt;height:72pt", "rId42");
+    let docx = band_docx("<w:p/>", "<w:p/>", &p("", &format!("{}{object}", r("", "Lorem "))), "");
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>",
+        r#"<Relationship Id="rId42" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/preview.wmf"/></Relationships>"#);
+    let v = layout(unzip_add(docx, "word/media/preview.wmf", "W"));
+    assert!(picture_frames(&page_ops(&v, 0, None), "rId42").is_empty(), "nothing drawn");
+    let line = body_lines(&v).into_iter().next().expect("a line");
+    assert!(line.line_height >= 96.0, "its room: {}", line.line_height);
+}
+
+/// Part 4 §19.1.2.11: `cropleft`, `croptop`, `cropright` and `cropbottom`
+/// cut a fraction of the picture off each side, written as a decimal or in
+/// 16.16 fixed point, and what is left fills the frame.
+#[test]
+fn a_vml_pictures_crop_cuts_fractions_off_its_sides() {
+    use crate::engine::displaylist::DrawCmd;
+    let pic = vml_picture("width:36pt;height:36pt", "", r#"r:id="rId40" cropleft="16384f" croptop=".5" cropbottom="8192f""#);
+    let v = layout(band_docx("<w:p/>", "<w:p/>", &p("", &pic), ""));
+    let crops: Vec<_> = page_ops(&v, 0, None).into_iter().filter_map(|c| match c {
+        DrawCmd::DrawImageCrop { key, sx, sy, sw, sh, dw, dh, .. } if key == "rId40" => Some((sx, sy, sw, sh, dw, dh)),
+        _ => None,
+    }).collect();
+    assert_eq!(crops, [(0.25, 0.5, 0.75, 0.375, 48.0, 48.0)]);
+}
+
+/// A legacy shape this engine does not draw yet, a group or WordArt set in
+/// the line, takes its room there as a picture of its size would; one that
+/// floats, or is hidden, takes none.
+#[test]
+fn a_legacy_shape_not_drawn_takes_its_room_in_the_line() {
+    let height = |run: &str| {
+        let v = layout(band_docx("<w:p/>", "<w:p/>", &p("", &format!("{}{run}", r("", "Lorem "))), ""));
+        let line = body_lines(&v).into_iter().next().expect("a line");
+        line.line_height
+    };
+    let plain = height("");
+    let group = |style: &str| format!(r#"<w:r><w:pict {VML_NS}><v:group style="{style}" coordsize="100,100"><v:rect style="width:100;height:100"/></v:group></w:pict></w:r>"#);
+    let wordart = format!(r##"<w:r><w:pict {VML_NS}><v:shape type="#_x0000_t136" style="width:60pt;height:60pt"><v:textpath string="Art"/></v:shape></w:pict></w:r>"##);
+    let inline = height(&group("width:60pt;height:72pt"));
+    assert!((96.0..120.0).contains(&inline), "an inline group takes its 96 px: {inline}");
+    let art = height(&wordart);
+    assert!((80.0..104.0).contains(&art), "inline WordArt takes its 80 px: {art}");
+    near(height(&group("position:absolute;width:60pt;height:72pt")), plain, "a floating group: none");
+    near(height(&group("width:60pt;height:72pt;visibility:hidden")), plain, "a hidden group: none");
+}
+
 // ─── Running heads (STYLEREF in a header or footer, §17.16.5.59) ────────────
 //
 // Which paragraph a running head shows was measured in Word: the first

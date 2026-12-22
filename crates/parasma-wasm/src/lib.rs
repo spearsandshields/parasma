@@ -1923,6 +1923,10 @@ pub struct Viewer {
     /// the compiled wasm byte-identical.
     #[cfg(feature = "emf")]
     emf_pics: RefCell<HashMap<String, std::rc::Rc<emf::EmfPicture>>>,
+    /// The pictures that draw nothing, keyed as `images` is: each WMF one,
+    /// which has no renderer here. Filled at load, beside `emf_pics`, and
+    /// handed to each page paint (`wml::render::set_undrawn_pictures`).
+    undrawn_pictures: RefCell<HashSet<String>>,
     /// Document-level dates for field evaluation. `created`/`modified` come
     /// from core properties (set in `load_docx`); `now` is supplied by JS via
     /// `setNow`. Optional → unset date fields fall back to cached result.
@@ -2128,6 +2132,7 @@ impl Viewer {
             chart_xml: RefCell::new(HashMap::new()),
             #[cfg(feature = "emf")]
             emf_pics: RefCell::new(HashMap::new()),
+            undrawn_pictures: RefCell::new(HashSet::new()),
             doc_dates: RefCell::new(field::DocDates::default()),
             layout_gen: std::cell::Cell::new(0),
             memory_budget_bytes: std::cell::Cell::new(DEFAULT_MEMORY_BUDGET_BYTES),
@@ -2308,6 +2313,7 @@ impl Viewer {
         self.chart_xml.borrow_mut().clear();
         #[cfg(feature = "emf")]
         self.emf_pics.borrow_mut().clear();
+        self.undrawn_pictures.borrow_mut().clear();
 
         let rel_ids: Vec<String> = {
             let mut ids: Vec<String> = Vec::new();
@@ -2317,6 +2323,9 @@ impl Viewer {
                         for rel_id in drawing.all_image_rel_ids() {
                             ids.push(rel_id.to_string());
                         }
+                    }
+                    for rc in &run.run_content {
+                        ids.extend(crate::wml::vml::legacy_picture_rel_ids(rc).into_iter().map(str::to_string));
                     }
                 }
             };
@@ -2537,6 +2546,8 @@ impl Viewer {
             }
         }
 
+        *self.undrawn_pictures.borrow_mut() =
+            self.images.borrow().iter().filter(|(_, img)| img.mime == "image/x-wmf").map(|(key, _)| key.clone()).collect();
         let image_keys: HashSet<String> = self.images.borrow().keys().cloned().collect();
         // Retain the image-rel SET independently of
         // the bytes: `clearImageBytes` frees the values but this survives so the
@@ -6595,6 +6606,7 @@ impl Viewer {
         // no call — byte-identical.
         #[cfg(feature = "emf")]
         emf::set_active(&self.emf_pics.borrow());
+        crate::wml::render::set_undrawn_pictures(&self.undrawn_pictures.borrow());
 
         // ── Per-item bbox cull predicates (page-logical px). `clip ==
         // None` ⇒ every `keep` returns true ⇒ this code paints every item in

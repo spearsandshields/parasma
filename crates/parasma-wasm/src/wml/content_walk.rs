@@ -254,9 +254,9 @@ fn box_stories(run: &Run, theme: &ThemeFonts) -> Vec<CTTxbxContent> {
         }
     }
     let drawn = run.drawings().into_iter().filter(|d| !drawing_is_hidden(d)).filter_map(|d| extract_drawing_shape(d, theme));
-    let legacy = run.run_content.iter().filter_map(|rc| match rc {
-        ooxml_wml::types::RunContent::Pict(pict) => crate::wml::vml::pict_text_box(pict).map(|(text_box, _)| text_box),
-        _ => None,
+    let legacy = run.run_content.iter().filter_map(crate::wml::vml::legacy_drawing).filter_map(|(drawn, _)| match drawn {
+        crate::wml::vml::Legacy::Shape(text_box) => Some(*text_box),
+        crate::wml::vml::Legacy::Picture { .. } => None,
     });
     let mut stories = Vec::new();
     for content in drawn.chain(legacy).filter_map(|text_box| text_box.content) {

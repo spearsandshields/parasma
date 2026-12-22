@@ -1,17 +1,20 @@
-//! Word's legacy drawings (`w:pict`, §17.3.3.21): the VML shapes (ECMA-376
-//! Part 4 §19.1) of documents saved before DrawingML, read through the shared
-//! reader (`engine::vml`) into the models Word's DrawingML objects use. A
-//! text box is set in the line, or floats at an [`Anchor`], which the float
+//! Word's legacy drawings (`w:pict`, §17.3.3.21, and `w:object`,
+//! §17.3.3.19): the VML shapes (ECMA-376 Part 4 §19.1) of documents saved
+//! before DrawingML, read through the shared reader (`engine::vml`) into the
+//! models Word's DrawingML objects use. A text box, a picture, or a shape not
+//! drawn yet is set in the line, or floats at an [`Anchor`], which the float
 //! pipeline places and wraps text around as it does a DrawingML anchor's.
 
-use ooxml_wml::types::CTPicture;
+use ooxml_wml::types::RunContent;
 use ooxml_xml::{PositionedNode, RawXmlElement, RawXmlNode};
 
+use crate::engine::images::PictureStyle;
 use crate::engine::raw_xml::{raw_attr, xml_local_name};
 use crate::engine::transform::Transform;
+use crate::engine::units::{parse_twips, twips_to_px};
 use crate::engine::vml::{
-    VmlAlign, VmlHBase, VmlKind, VmlPosition, VmlShape, VmlShapeTypes, VmlStyle, VmlTextAnchor,
-    VmlVBase,
+    imagedata_rel_id, VmlAlign, VmlHBase, VmlKind, VmlPosition, VmlShape, VmlShapeTypes, VmlStyle,
+    VmlTextAnchor, VmlVBase,
 };
 use crate::wml::drawing::{
     find_txbx_content_in, BoxContent, ExtractedTextBox, Insets, Room, TextBoxAnchor, TextBoxFrame,
@@ -29,40 +32,133 @@ pub(crate) fn vml_elements(children: &[PositionedNode]) -> impl Iterator<Item = 
     })
 }
 
-/// The text box of a `w:pict` and where it floats, `None` when it is set in
-/// the line ([`anchor`]). The box is its first VML shape, rectangle, rounded
-/// rectangle or oval whose `v:textbox` holds a story, in the paint the shape
-/// gives it. `None` when it has none, or when that shape is hidden
+/// The children of a legacy drawing in a run, `None` for anything else.
+fn legacy_children(rc: &RunContent) -> Option<&[PositionedNode]> {
+    match rc {
+        RunContent::Pict(pict) => Some(&pict.extra_children),
+        RunContent::Object(object) => Some(&object.extra_children),
+        _ => None,
+    }
+}
+
+/// What a legacy drawing draws.
+pub(crate) enum Legacy {
+    /// A text box; or, its content `None` and its paint none, a shape not
+    /// drawn yet, which takes its room and nothing more.
+    Shape(Box<ExtractedTextBox>),
+    /// A picture: a VML picture, an object's preview or a signature line's,
+    /// by its relationship id, drawn `size` px with `style`.
+    Picture {
+        rel_id: String,
+        size: (f64, f64),
+        style: Option<Box<PictureStyle>>,
+    },
+}
+
+/// What the legacy drawing `rc` (a `w:pict` or a `w:object`) draws and
+/// where it floats, `None` when it is set in the line ([`anchor`]): its VML
+/// shape, read with the shapetypes beside it. `None` for any other run
+/// content, for a drawing with no shape, and for a hidden shape
 /// (`visibility:hidden`, Part 4 §19.1.2.19).
 ///
-/// Declared: the shapetypes a shape can name are those in its own `w:pict`
-/// and Word's standard ones; one defined in another `w:pict` of its part
-/// (Part 4 §19.1.2.20) is not found.
-pub(crate) fn pict_text_box(pict: &CTPicture) -> Option<(ExtractedTextBox, Option<Anchor>)> {
-    let types = VmlShapeTypes::new(vml_elements(&pict.extra_children));
-    let (elem, shape, story, insets) = vml_elements(&pict.extra_children)
-        .filter(|elem| {
-            matches!(
-                xml_local_name(&elem.name),
-                "shape" | "rect" | "roundrect" | "oval"
-            )
-        })
-        .map(|elem| (elem, VmlShape::read(elem, &types)))
-        .find_map(|(elem, shape)| {
-            let VmlKind::TextBox { textbox, insets } = shape.kind else {
-                return None;
-            };
-            Some((elem, shape, find_txbx_content_in(textbox)?, insets))
-        })?;
+/// - A text box is its story, in the paint the shape gives it, its frame 200
+///   by 100 px when its style names no size.
+/// - A picture (Part 4 §19.1.2.11) draws what its `v:imagedata` names. An
+///   object (§17.3.3.19) draws its preview, which shows its content or its
+///   icon (§19.2.2.20 `OLEObject@DrawAspect`), and a signature line
+///   (§19.2.2.30) its own preview, alike.
+/// - Any other shape (a group, WordArt, a rule, a shape with no text) and a
+///   picture with no relationship take their room in the line and draw
+///   nothing.
+///
+/// MEASURED IN WORD: an object is shown at its shape's `style` size, not at
+/// `dxaOrig` and `dyaOrig`, which size only what the shape does not.
+///
+/// Declared:
+/// - The shapetypes a shape can name are those in its own `w:pict` or
+///   `w:object` and Word's standard ones; one defined in another drawing of
+///   its part (Part 4 §19.1.2.20) is not found.
+/// - A shape not drawn yet that floats takes no room: it is left out.
+/// - Any shape but a text box that has no size, from its style or, for an
+///   object, from `dxaOrig` and `dyaOrig`, is left out.
+pub(crate) fn legacy_drawing(rc: &RunContent) -> Option<(Legacy, Option<Anchor>)> {
+    let children = legacy_children(rc)?;
+    let types = VmlShapeTypes::new(vml_elements(children));
+    let elem = vml_elements(children).find(|elem| {
+        matches!(
+            xml_local_name(&elem.name),
+            "shape"
+                | "rect"
+                | "roundrect"
+                | "oval"
+                | "line"
+                | "polyline"
+                | "curve"
+                | "arc"
+                | "group"
+                | "image"
+        )
+    })?;
+    let shape = VmlShape::read(elem, &types);
     if shape.style.hidden {
         return None;
     }
-    let size = match shape.style.size {
-        (Some(w), Some(h)) => (w, h),
-        _ => (200.0, 100.0),
+    if let VmlKind::TextBox { textbox, insets } = shape.kind {
+        let story = find_txbx_content_in(textbox)?;
+        let size = match shape.style.size {
+            (Some(w), Some(h)) => (w, h),
+            _ => (200.0, 100.0),
+        };
+        let text_box = text_box(&shape, story, insets, size);
+        return Some((
+            Legacy::Shape(Box::new(text_box)),
+            anchor(elem, &shape.style, size),
+        ));
+    }
+    let original = |at: Option<&String>| at.and_then(|t| parse_twips(t)).map(twips_to_px);
+    let (dxa, dya) = match rc {
+        RunContent::Object(object) => (
+            original(object.dxa_orig.as_ref()),
+            original(object.dya_orig.as_ref()),
+        ),
+        _ => (None, None),
     };
+    let size = (shape.style.size.0.or(dxa)?, shape.style.size.1.or(dya)?);
+    let anchor = anchor(elem, &shape.style, size);
+    let rel_id = match shape.kind {
+        VmlKind::Picture(imagedata) => imagedata_rel_id(imagedata),
+        _ => None,
+    };
+    match (rel_id, anchor) {
+        (Some(rel_id), anchor) => Some((
+            Legacy::Picture {
+                rel_id: rel_id.to_owned(),
+                size,
+                style: shape.picture_style(),
+            },
+            anchor,
+        )),
+        (None, None) => Some((
+            Legacy::Shape(Box::new(ExtractedTextBox {
+                content: None,
+                size,
+                frame: TextBoxFrame::default(),
+            })),
+            None,
+        )),
+        (None, Some(_)) => None,
+    }
+}
+
+/// The text box of `shape`, which holds `story` with `insets`, `size` px.
+fn text_box(
+    shape: &VmlShape,
+    story: ooxml_wml::types::CTTxbxContent,
+    insets: [f64; 4],
+    size: (f64, f64),
+) -> ExtractedTextBox {
     let [left, top, right, bottom] = insets;
-    let text_box = ExtractedTextBox {
+    ExtractedTextBox {
         content: Some(BoxContent::Story(story)),
         size,
         frame: TextBoxFrame {
@@ -84,8 +180,31 @@ pub(crate) fn pict_text_box(pict: &CTPicture) -> Option<(ExtractedTextBox, Optio
             transform: Transform::default(),
             text_transform: Transform::default(),
         },
-    };
-    Some((text_box, anchor(elem, &shape.style, size)))
+    }
+}
+
+/// The relationship ids of every picture the legacy drawing `rc` shows, at
+/// any depth: each `v:imagedata`'s ([`imagedata_rel_id`]), and each
+/// DrawingML picture's (`a:blip@r:embed`, §20.1.8.13) in the stories of its
+/// text boxes. Empty for any other run content.
+pub(crate) fn legacy_picture_rel_ids(rc: &RunContent) -> Vec<&str> {
+    fn walk<'a>(elem: &'a RawXmlElement, out: &mut Vec<&'a str>) {
+        match xml_local_name(&elem.name) {
+            "imagedata" => out.extend(imagedata_rel_id(elem)),
+            "blip" => out.extend(raw_attr(elem, "embed")),
+            _ => {}
+        }
+        for child in &elem.children {
+            if let RawXmlNode::Element(child) = child {
+                walk(child, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for elem in legacy_children(rc).into_iter().flat_map(vml_elements) {
+        walk(elem, &mut out);
+    }
+    out
 }
 
 /// Where the shape `elem`, whose style is `style` and whose frame is `size`
@@ -193,7 +312,7 @@ mod tests {
     use super::*;
 
     /// A `w:pict` (§17.3.3.21) holding `shape`.
-    fn pict(shape: &str) -> CTPicture {
+    fn pict(shape: &str) -> RunContent {
         let mut reader = quick_xml::Reader::from_str(shape);
         let elem = loop {
             match reader.read_event().expect("xml") {
@@ -204,10 +323,10 @@ mod tests {
                 _ => {}
             }
         };
-        let mut pict = CTPicture::default();
+        let mut pict = ooxml_wml::types::CTPicture::default();
         pict.extra_children
-            .push(ooxml_xml::PositionedNode::new(0, RawXmlNode::Element(elem)));
-        pict
+            .push(PositionedNode::new(0, RawXmlNode::Element(elem)));
+        RunContent::Pict(Box::new(pict))
     }
 
     /// Part 4 §19.1.2.19: a VML shape is filled unless it says not, and its
@@ -216,10 +335,12 @@ mod tests {
     fn a_vml_text_box_with_no_fill_colour_paints_white() {
         let story = "<v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox>";
         let paint = |attrs: &str| {
-            let (text_box, _) = pict_text_box(&pict(&format!(
+            let drawn = legacy_drawing(&pict(&format!(
                 r#"<v:shape style="width:100pt;height:50pt"{attrs}>{story}</v:shape>"#
-            )))
-            .expect("a text box");
+            )));
+            let Some((Legacy::Shape(text_box), None)) = drawn else {
+                panic!("a text box in the line")
+            };
             text_box.frame.paint
         };
         assert_eq!(paint("").solid_fill_hex(), Some("#FFFFFF"));

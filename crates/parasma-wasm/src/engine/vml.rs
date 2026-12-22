@@ -16,8 +16,10 @@ use std::collections::HashMap;
 use ooxml_xml::{RawXmlElement, RawXmlNode};
 
 use super::color::{css_color, preset_color, system_color};
+use super::images::{ImageCrop, PictureStyle, RelativeRect};
 use super::raw_xml::{decode_xml_entities, raw_attr, xml_local_name};
 use super::shape::{ShapeFill, ShapeOutline, ShapePaint, DEFAULT_OUTLINE_PX};
+use super::transform::Transform;
 use super::units::{emu_to_px, pt_to_px, EMU_PER_PX};
 
 /// The shapetypes a shape may name by its `type` (Part 4 §19.1.2.20): the
@@ -161,7 +163,8 @@ pub(crate) enum VmlKind<'a> {
     /// `v:textpath` (§19.1.2.23): a line of text set along the shape, as in
     /// WordArt and Word's text watermark.
     TextPath(&'a RawXmlElement),
-    /// `v:imagedata` (§19.1.2.11).
+    /// `v:imagedata` (§19.1.2.11): the picture the shape shows
+    /// ([`imagedata_rel_id`]), drawn as [`VmlShape::picture_style`] says.
     Picture(&'a RawXmlElement),
     Other,
 }
@@ -508,6 +511,44 @@ impl<'a> VmlShape<'a> {
             }),
             ..ShapePaint::default()
         }
+    }
+
+    /// How the picture the shape holds is drawn, in the shared picture
+    /// model: cut as its `v:imagedata` says (Part 4 §19.1.2.11: `cropleft`,
+    /// `croptop`, `cropright` and `cropbottom`, each a fraction of the
+    /// picture, a decimal or 16.16), with the shape's line over its frame.
+    /// `None` for a shape that holds no picture, or shows it whole with no
+    /// line, as Word's picture frame (`_x0000_t75`) does.
+    ///
+    /// Deviation, declared: the shape's fill behind the picture is not
+    /// drawn, and neither are `gain` and `blacklevel`, which wash a picture
+    /// out, the other colour settings of §19.1.2.11, or the shape's
+    /// `rotation` and `flip`.
+    pub(crate) fn picture_style(&self) -> Option<Box<PictureStyle>> {
+        let VmlKind::Picture(imagedata) = self.kind else {
+            return None;
+        };
+        let cut = |side| raw_attr(imagedata, side).and_then(fraction).unwrap_or(0.0);
+        let crop = ImageCrop {
+            src: RelativeRect {
+                l: cut("cropleft"),
+                t: cut("croptop"),
+                r: cut("cropright"),
+                b: cut("cropbottom"),
+            },
+            fill: RelativeRect::default(),
+        };
+        let line = self.stroke.on.then(|| self.stroke.color.clone());
+        let line_width_emu = (self.stroke.width_px * EMU_PER_PX).round() as i64;
+        PictureStyle::of(
+            crop,
+            std::iter::empty(),
+            line,
+            Some(line_width_emu),
+            Transform::default(),
+            None,
+            None,
+        )
     }
 }
 
@@ -999,7 +1040,49 @@ mod tests {
         assert_eq!(kind("<v:textbox/>"), "text box");
         assert_eq!(kind(r#"<v:textpath string="DRAFT"/>"#), "text path");
         assert_eq!(kind(r#"<v:imagedata r:id="rId1"/>"#), "picture");
+        assert_eq!(
+            kind(r#"<v:imagedata r:id="rId1"/><o:signatureline issignatureline="t"/>"#),
+            "picture",
+            "a signature line shows its preview"
+        );
         assert_eq!(kind("<v:stroke/>"), "other");
+    }
+
+    /// §19.1.2.11: a picture is cut by a fraction of itself on each side,
+    /// written as a decimal or in 16.16; Word's picture frame draws no line,
+    /// and a shape that strokes draws its line over the frame.
+    #[test]
+    fn a_picture_is_cropped_and_lined_as_its_shape_says() {
+        let style = |attrs: &str, image: &str| {
+            shape_with(
+                &[],
+                &format!(
+                    r##"<v:shape type="#_x0000_t75"{attrs}><v:imagedata r:id="rId1"{image}/></v:shape>"##
+                ),
+                |s| s.picture_style(),
+            )
+        };
+        assert_eq!(style("", ""), None, "whole, no line");
+        let cut = style(
+            "",
+            r#" cropleft="16384f" croptop=".1" cropright="10%" cropbottom="0""#,
+        )
+        .expect("a crop");
+        assert_eq!(cut.outline, None);
+        let src = cut.crop.expect("a crop").src;
+        assert!(close(src.l, 0.25) && close(src.t, 0.1) && close(src.r, 0.1) && close(src.b, 0.0));
+        let lined =
+            style(r#" stroked="t" strokecolor="red" strokeweight="2pt""#, "").expect("a line");
+        let line = lined.outline.expect("a line");
+        assert_eq!(line.color, "#FF0000");
+        assert!(close(line.width_px, 8.0 / 3.0));
+        assert_eq!(lined.crop, None);
+        assert_eq!(
+            shape_with(&[], r#"<v:shape><v:textbox/></v:shape>"#, |s| s
+                .picture_style()),
+            None,
+            "no picture"
+        );
     }
 
     /// §19.1.2.22 `inset`: left, top, right, bottom, by commas or else by

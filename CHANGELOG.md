@@ -22,6 +22,14 @@ are held stable regardless.
   text after them down, a page in some documents. A box that names no wrap,
   or no wrap type, floats over the text, as Word has it; one with a negative
   stacking order sits behind the text.
+- Documents: legacy (VML) pictures, the previews of embedded objects, such
+  as a spreadsheet range or an equation, and signature lines are drawn, in
+  the line or where the document places them, in the body, headers and
+  footers. They drew nothing and took no room. An object is shown at its
+  preview's size, as Word shows it, not at the size it was first inserted
+  at. A legacy group or WordArt set in the line takes its room there,
+  though it is not drawn yet. A WMF picture takes its room and draws
+  nothing, rather than a placeholder: there is no WMF renderer yet.
 - Documents: a page border set to show on the first page only, or on every
   page but the first, counts the pages of its own section. A later section's
   first page went without a first-page-only border, and drew one meant for
