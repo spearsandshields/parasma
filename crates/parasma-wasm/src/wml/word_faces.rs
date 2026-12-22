@@ -11,8 +11,8 @@ use unicode_bidi::{bidi_class, BidiClass};
 use crate::engine::fonts::{font_slot_class, script_face, FontSlot};
 
 /// The parts of `word`, each its bytes and the face that sets it:
-/// the first of `faces` that `sets` it, and for Hebrew or Arabic letters the
-/// script's own face after the first two of them. Letters stay together, with
+/// the first of `faces` that `sets` it, and for Hebrew or Arabic characters
+/// the script's own face after the first two of them. Letters stay together, with
 /// their marks ([`units`]), and what no face sets is a part in the first, so
 /// that the rest is measured.
 pub(crate) fn parts_by_face<'a>(
@@ -47,14 +47,15 @@ pub(crate) fn parts_by_face<'a>(
 /// join and their marks stand on them: letters in a row, those of a
 /// complex script with its digits and punctuation, and any other character
 /// alone. Letters with different faces of their own ([`script_face`]) never
-/// join. A mark, a joiner or non-joiner, an emoji's skin tone and a space stay
+/// join; a digit or a punctuation mark stays with either. A mark, a joiner or non-joiner, an emoji's skin tone and a space stay
 /// with the character before them, and a joiner between two pictures makes
 /// them one emoji.
 fn units(word: &str) -> Vec<Range<usize>> {
     let complex = |c: char| font_slot_class(c) == FontSlot::ComplexScript;
     let together = |before: char, c: char| {
         let letters = complex(before) || (before.is_alphabetic() && c.is_alphabetic());
-        let own_faces = script_face(before).zip(script_face(c));
+        let own_face = |c: char| script_face(c).filter(|_| c.is_alphabetic());
+        let own_faces = own_face(before).zip(own_face(c));
         complex(before) == complex(c) && letters && own_faces.is_none_or(|(a, b)| a == b)
     };
     let mut units: Vec<Range<usize>> = Vec::new();

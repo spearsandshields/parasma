@@ -705,7 +705,9 @@ pub(crate) fn collect_items(
                 };
                 // A character the face has no glyph for sets the segment in a
                 // face that has it, when that is loaded. A Hebrew or Arabic
-                // letter takes the script's bundled face (see `script_face`).
+                // letter takes the script's bundled face (see `script_face`);
+                // a digit, sign or punctuation mark of its blocks takes that
+                // face alone, below, and leaves the rest in the slot's.
                 // In a complex-script segment with no letter of such a script
                 // a Latin or other ASCII- or High ANSI-class character takes
                 // the run's own face, the one it has in an unmarked run.
@@ -714,7 +716,8 @@ pub(crate) fn collect_items(
                 let (slot_family, run_family) = (seg_family, &style.family);
                 let lacks = |c: char| !seg_font.is_some_and(|f| faces.has_glyph(f, c));
                 let is_complex = text_has_complex(&visible);
-                let mut letters = visible.chars().filter_map(|c| Some((c, script_face(c)?)));
+                let letters = visible.chars().filter(|c| c.is_alphabetic());
+                let mut letters = letters.filter_map(|c| Some((c, script_face(c)?)));
                 let fallback = match letters.find(|&(c, _)| lacks(c)) {
                     Some((_, family)) => Some(family),
                     None if seg_slot == FontSlot::ComplexScript && !is_complex => visible
@@ -749,7 +752,7 @@ pub(crate) fn collect_items(
                     }
                 };
                 let mut parts = vec![set(&visible, seg_family, seg_font)];
-                // A word with complex-script letters that no one face sets
+                // A word with complex-script characters that no one face sets
                 // takes a face for each part, and no line ends between them.
                 // Declared: any other word stays whole, its width estimated,
                 // and so does a field's, which is written again as one item.

@@ -26,9 +26,10 @@ pub(crate) const MATH_FAMILY: &str = "XITS Math";
 pub(crate) const DEFAULT_EAST_ASIA_FAMILY: &str = "Noto Sans CJK";
 pub(crate) const DEFAULT_COMPLEX_FAMILY: &str = "Noto Sans Arabic";
 
-/// The bundled face that sets a Hebrew or Arabic letter the face measuring
-/// it has no glyph for: Noto Sans Arabic for Arabic, Arimo for Hebrew;
-/// `None` for any other character.
+/// The bundled face that sets a character of the Hebrew or Arabic blocks, a
+/// letter, digit, sign or punctuation mark, that the face measuring it has no
+/// glyph for: Noto Sans Arabic for Arabic, Arimo for Hebrew; `None` for any
+/// other character.
 ///
 /// Declared: the spec names no such face (§17.3.2.26 leaves text in no
 /// applied font to "any default font which supports that set of
@@ -37,9 +38,6 @@ pub(crate) const DEFAULT_COMPLEX_FAMILY: &str = "Noto Sans Arabic";
 /// writes an empty PANOSE), and the font plan is settled before any face
 /// loads, so a choice by class would have to fetch both.
 pub(crate) fn script_face(c: char) -> Option<&'static str> {
-    if !c.is_alphabetic() {
-        return None;
-    }
     match c as u32 {
         0x0590..=0x05FF | 0xFB1D..=0xFB4F => Some("Arimo"),
         0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {

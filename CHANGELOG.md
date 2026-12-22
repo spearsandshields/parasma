@@ -84,6 +84,10 @@ are held stable regardless.
 - Documents: a line beside a floating picture, shape or text box is centred
   or right-aligned in the room beside it, as its paragraph asks. Every such
   line started at the left of that room.
+- Documents: Arabic punctuation, digits and signs, and Hebrew punctuation,
+  are set in a bundled face that has them where their run's face does not, as
+  the letters are. With no letter beside them, as the comma of "، ثم", their
+  width was a guess, which left a gap before that comma.
 - Documents: a justified or distributed line ends with its last letter at
   the edge, as it starts with its first. The space the line wraps at stayed
   inside the edge and was widened with the others, so each line, in any

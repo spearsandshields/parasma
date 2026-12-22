@@ -8247,9 +8247,9 @@ impl WmlRenderer {
                         DEFAULT_COMPLEX_FAMILY);
                     add_families(families, &cs);
                 }
-                // The faces that set Hebrew and Arabic letters a run's face
-                // lacks (`script_face`): which faces lack them is known only
-                // once they load, after this plan.
+                // The faces that set Hebrew and Arabic characters a run's
+                // face lacks (`script_face`): which faces lack them is known
+                // only once they load, after this plan.
                 families.extend(text.chars().filter_map(script_face).map(str::to_owned));
             }
         }

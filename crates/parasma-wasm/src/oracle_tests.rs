@@ -12203,6 +12203,119 @@ fn hebrew_in_a_face_without_hebrew_is_set_in_the_bundled_hebrew_face() {
     assert!(planned, "Arimo is in the font plan");
 }
 
+/// The punctuation, digits and signs of the Arabic and Hebrew blocks, with
+/// no letter beside them, take the script's bundled face too where the run's
+/// face lacks them, which joins the font plan. They were not measured, and
+/// the font plan did not ask for a face that has them. Declared, as for the
+/// letters.
+#[test]
+fn arabic_and_hebrew_punctuation_and_digits_are_set_in_the_bundled_face() {
+    let arabic = [
+        "،",
+        "؛",
+        "؟",
+        "٪",
+        "٫",
+        "٬",
+        "۔",
+        "٠١٢٣٤٥٦٧٨٩",
+        "۰۱۲۳۴۵۶۷۸۹",
+        "٣٫٥٪",
+        "، ؟",
+    ];
+    let arabic = arabic.map(|text| ("Arimo", "Noto Sans Arabic", text));
+    let hebrew = ["־", "׳", "״", "׳ ״"].map(|text| ("Carlito", "Arimo", text));
+    for (lacking, face, text) in arabic.into_iter().chain(hebrew) {
+        let (v, planned) = set_in_a_face_without_its_letters(lacking, face, text, face);
+        let fonts = drawn_fonts(&v);
+        assert!(
+            fonts
+                .iter()
+                .all(|(_, font)| font.contains(&format!("\"{face}\""))),
+            "{text:?} in {face}: {fonts:?}"
+        );
+        let widths = line_widths(&v);
+        assert_px(
+            widths[0],
+            widths[1],
+            &format!("{text:?} is as wide as in {face}"),
+        );
+        assert!(planned, "{face} is in the font plan for {text:?}");
+    }
+}
+
+/// A right-to-left line that starts with an Arabic comma its run's face
+/// lacks is drawn as in a face that has it: the comma at the right edge, its
+/// space after it, at the left.
+#[test]
+fn a_comma_at_the_start_of_a_right_to_left_line_stands_before_its_space() {
+    let faces = [
+        ("Tinos", "Tinos-Regular.ttf"),
+        ("Noto Sans Arabic", "NotoSansArabic-Regular.ttf"),
+    ];
+    let drawn = |face: &str| {
+        let rpr = format!(r#"<w:rFonts w:ascii="{face}" w:hAnsi="{face}" w:cs="{face}"/><w:rtl/>"#);
+        let v = layout_with_faces(
+            wps_docx(&format!(
+                "{}{SECT_1COL}",
+                p("<w:bidi/>", &r(&rpr, "، رسمياً"))
+            )),
+            &faces,
+        );
+        let texts: Vec<(String, f64)> = page_ops(&v, 0, None)
+            .into_iter()
+            .filter_map(|c| match c {
+                crate::engine::displaylist::DrawCmd::FillText { text, x, .. } => Some((text, x)),
+                _ => None,
+            })
+            .collect();
+        texts
+    };
+    let (tinos, noto) = (drawn("Tinos"), drawn("Noto Sans Arabic"));
+    assert_eq!(tinos.len(), noto.len(), "{tinos:?}, {noto:?}");
+    for ((text, x), (want, at)) in tinos.iter().zip(&noto) {
+        assert_eq!(text, want);
+        assert_px(
+            *x,
+            *at,
+            &format!("{text:?} is drawn where it is in Noto Sans Arabic"),
+        );
+    }
+}
+
+/// What a run's face has stays in it: the comma and digits of a face with
+/// Arabic, and the digits before a percent sign the face lacks.
+#[test]
+fn punctuation_and_digits_a_face_has_stay_in_it() {
+    let faces = [
+        ("DejaVu Sans", "DejaVuSans.ttf"),
+        ("Noto Sans Arabic", "NotoSansArabic-Regular.ttf"),
+    ];
+    let drawn = |face: &str, text: &str| {
+        let rpr = format!(r#"<w:rFonts w:ascii="{face}" w:hAnsi="{face}"/>"#);
+        drawn_fonts(&layout_with_faces(run_paras(&[(&rpr, text)]), &faces))
+    };
+    for text in ["، رسمياً", "٣٫٥٪ ؟", "שלום־עולם"] {
+        let fonts = drawn("DejaVu Sans", text);
+        assert!(
+            fonts
+                .iter()
+                .all(|(_, font)| font.contains("\"DejaVu Sans\"")),
+            "{text:?}: {fonts:?}"
+        );
+    }
+    let fonts = drawn("Arimo", "12٪");
+    let face = |c: char| {
+        &fonts
+            .iter()
+            .find(|(text, _)| text.contains(c))
+            .expect("drawn")
+            .1
+    };
+    assert!(face('1').contains("\"Arimo\""), "{fonts:?}");
+    assert!(face('٪').contains("\"Noto Sans Arabic\""), "{fonts:?}");
+}
+
 /// A Latin word in a run marked `rtl` or `cs` whose ASCII face is Arimo and
 /// complex-script face Carlito, then the same word in an unmarked run in
 /// Carlito: the face each line is drawn in, each line's width, and whether
