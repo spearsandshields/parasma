@@ -22,8 +22,8 @@ use wasm_bindgen::JsValue;
 use ooxml_wml::ext::{DrawingExt, RunExt, StyleContext};
 
 use crate::engine::fonts::{
-    font_metrics, font_slot_class, resolve_font_slot, FaceCache, FontCache, FontSlot, ShapedRun,
-    ThemeFonts, DEFAULT_FONT_PT,
+    font_metrics, font_slot_class, resolve_font_slot, script_face, FaceCache, FontCache, FontSlot,
+    ShapedRun, ThemeFonts, DEFAULT_FONT_PT,
 };
 use crate::engine::images::PictureStyle;
 use crate::engine::transform::{Transform, Xywh};
@@ -683,17 +683,31 @@ pub(crate) fn collect_items(
                 // A re-encoded symbol character draws in the face its span
                 // names, whatever its slot (§17.3.3.30: a sym ignores rFonts).
                 let face = run_text.face_at(base + last_emit_idx);
-                let seg_family: &str = match (face, seg_slot) {
+                let mut seg_family: &str = match (face, seg_slot) {
                     (Some(f), _) => &f.family,
                     (None, FontSlot::EastAsia) => &style.family_east_asia,
                     (None, FontSlot::ComplexScript) => &style.family_complex,
                     (None, _) => &style.family,
                 };
-                let seg_font = if seg_family == style.family {
+                let weight = if style.bold { 700 } else { 400 };
+                let mut seg_font = if seg_family == style.family {
                     font
                 } else {
-                    font_cache.resolve(seg_family, if style.bold { 700 } else { 400 }, style.italic)
+                    font_cache.resolve(seg_family, weight, style.italic)
                 };
+                // A Hebrew or Arabic letter the face has no glyph for sets
+                // the segment in the script's bundled face, when that is
+                // loaded (see `script_face`).
+                let fallback = visible.chars()
+                    .find_map(|c| Some((c, script_face(c)?)))
+                    .filter(|&(c, family)| face.is_none()
+                        && !seg_font.is_some_and(|f| faces.has_glyph(f, c))
+                        && font_cache.has_family(family))
+                    .map(|(_, family)| family);
+                if let Some(family) = fallback {
+                    seg_family = family;
+                    seg_font = font_cache.resolve(family, weight, style.italic);
+                }
                 let mut seg_style = style.clone();
                 seg_style.family = seg_family.to_string();
                 if face.is_some_and(|f| f.base_metrics) {
@@ -702,7 +716,7 @@ pub(crate) fn collect_items(
                 // Complex scripts keep their ligatures: Word's "no standard
                 // ligatures" default is a Latin-text choice, and joining
                 // scripts depend on them.
-                if seg_slot == FontSlot::ComplexScript {
+                if seg_slot == FontSlot::ComplexScript || fallback.is_some() {
                     seg_style.glyph_features.ligatures = true;
                 }
                 let (width, content_width, shaped) = if visible.is_empty() {

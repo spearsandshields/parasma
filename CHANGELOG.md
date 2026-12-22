@@ -10,6 +10,11 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: Hebrew and Arabic set in a font that has no letters for them,
+  such as Calibri, are measured and drawn in a bundled face that has them,
+  Arimo for Hebrew and Noto Sans Arabic for Arabic, which the viewer now
+  loads for such text. They were measured by an estimate and drawn in the
+  browser's own fallback.
 - Documents: text in the theme's complex-script fonts takes the face the
   theme gives the document's complex-script language, such as its Hebrew or
   Arabic face, else the theme's complex-script face; it took the theme's

@@ -25,6 +25,29 @@ pub(crate) const MATH_FAMILY: &str = "XITS Math";
 pub(crate) const DEFAULT_EAST_ASIA_FAMILY: &str = "Noto Sans CJK";
 pub(crate) const DEFAULT_COMPLEX_FAMILY: &str = "Noto Sans Arabic";
 
+/// The bundled face that sets a Hebrew or Arabic letter the face measuring
+/// it has no glyph for: Noto Sans Arabic for Arabic, Arimo for Hebrew;
+/// `None` for any other character.
+///
+/// Declared: the spec names no such face (§17.3.2.26 leaves text in no
+/// applied font to "any default font which supports that set of
+/// characters"). Hebrew takes the one sans face whatever the run's face: a
+/// face's serif class is not reliably in its data (a bundled serif cut
+/// writes an empty PANOSE), and the font plan is settled before any face
+/// loads, so a choice by class would have to fetch both.
+pub(crate) fn script_face(c: char) -> Option<&'static str> {
+    if !c.is_alphabetic() {
+        return None;
+    }
+    match c as u32 {
+        0x0590..=0x05FF | 0xFB1D..=0xFB4F => Some("Arimo"),
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
+            Some(DEFAULT_COMPLEX_FAMILY)
+        }
+        _ => None,
+    }
+}
+
 /// True if `text` contains any East Asian (CJK) character — used to load CJK
 /// fonts on-demand only when needed.
 pub(crate) fn text_has_east_asia(text: &str) -> bool {
@@ -1009,6 +1032,15 @@ impl<'f> FaceCache<'f> {
     /// already built. Replaces an earlier free `shape_text` function.
     pub(crate) fn shape(&self, text: &str, font: &'f LoadedFont, font_pt: f64) -> Option<ShapedRun> {
         self.shape_with(text, font, font_pt, crate::engine::paint::GlyphFeatures::HOST_DEFAULT)
+    }
+
+    /// Whether `font` has a glyph for `c`, through this scope's face for it.
+    pub(crate) fn has_glyph(&self, font: &'f LoadedFont, c: char) -> bool {
+        let mut faces = self.faces.borrow_mut();
+        let face = faces
+            .entry(font as *const LoadedFont as usize)
+            .or_insert_with(|| build_face(font));
+        face.glyph_index(c).is_some()
     }
 
     /// `shape` with explicit kerning and ligature features. The canvas draws

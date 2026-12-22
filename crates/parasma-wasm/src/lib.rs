@@ -111,7 +111,7 @@ mod ground_truth;
 
 use engine::color::highlight_color_to_css;
 use engine::fonts::{
-    parse_theme_fonts, resolve_font_with_fallbacks, theme_font_bidi_language,
+    parse_theme_fonts, resolve_font_with_fallbacks, script_face, theme_font_bidi_language,
     text_has_complex, text_has_east_asia, DEFAULT_COMPLEX_FAMILY, DEFAULT_EAST_ASIA_FAMILY,
     DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT, FontCache, ThemeFonts,
 };
@@ -8316,6 +8316,10 @@ impl WmlRenderer {
                         DEFAULT_COMPLEX_FAMILY);
                     add_families(families, &cs);
                 }
+                // The faces that set Hebrew and Arabic letters a run's face
+                // lacks (`script_face`): which faces lack them is known only
+                // once they load, after this plan.
+                families.extend(text.chars().filter_map(script_face).map(str::to_owned));
             }
         }
     }

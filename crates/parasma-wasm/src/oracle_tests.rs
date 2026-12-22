@@ -10282,6 +10282,44 @@ fn a_bidi_theme_font_takes_the_face_for_the_documents_complex_script_language() 
     }
 }
 
+/// Hebrew or Arabic `text` in a run whose every slot names `face`, then the
+/// same text in a right-to-left run in `control`; and whether `script_face`
+/// is in the font plan of a document holding the first run alone.
+fn set_in_a_face_without_its_letters(face: &str, control: &str, text: &str, script_face: &str) -> (Viewer, bool) {
+    let in_face = format!(r#"<w:rFonts w:ascii="{face}" w:hAnsi="{face}" w:cs="{face}"/>"#);
+    let in_control = format!(r#"<w:rFonts w:cs="{control}"/><w:rtl/>"#);
+    let faces = [("Carlito", "Carlito-Regular.ttf"), ("Noto Sans Arabic", "NotoSansArabic-Regular.ttf")];
+    let plan = layout_with_faces(run_paras(&[(&in_face, text)]), &faces).families_used_native();
+    (layout_with_faces(run_paras(&[(&in_face, text), (&in_control, text)]), &faces), plan.iter().any(|f| f == script_face))
+}
+
+/// Arabic in a face without Arabic letters is measured and drawn in Noto
+/// Sans Arabic, the bundled Arabic face, which joins the font plan so the
+/// browser loads it. Declared: the spec names no face for a letter the
+/// run's face lacks (§17.3.2.26).
+#[test]
+fn arabic_in_a_face_without_arabic_is_set_in_the_bundled_arabic_face() {
+    let (v, planned) = set_in_a_face_without_its_letters("Arimo", "Noto Sans Arabic", "مرحبا بالعالم", "Noto Sans Arabic");
+    let fonts = drawn_fonts(&v);
+    assert!(fonts.iter().all(|(_, font)| font.contains("\"Noto Sans Arabic\"")), "{fonts:?}");
+    let widths = line_widths(&v);
+    assert_px(widths[0], widths[1], "measured as a run in Noto Sans Arabic is");
+    assert!(planned, "Noto Sans Arabic is in the font plan");
+}
+
+/// Hebrew in a face without Hebrew letters is measured and drawn in Arimo,
+/// the bundled face for them, which joins the font plan. Declared, as for
+/// Arabic.
+#[test]
+fn hebrew_in_a_face_without_hebrew_is_set_in_the_bundled_hebrew_face() {
+    let (v, planned) = set_in_a_face_without_its_letters("Carlito", "Arimo", "שלום עולם", "Arimo");
+    let fonts = drawn_fonts(&v);
+    assert!(fonts.iter().all(|(_, font)| font.contains("\"Arimo\"")), "{fonts:?}");
+    let widths = line_widths(&v);
+    assert_px(widths[0], widths[1], "measured as a run in Arimo is");
+    assert!(planned, "Arimo is in the font plan");
+}
+
 /// A right tab stop at the right margin puts the text after it flush against
 /// the margin, on the same line (§17.3.1.37). The fit test compared the
 /// line's summed widths exactly, and the tab's advance (stop minus the

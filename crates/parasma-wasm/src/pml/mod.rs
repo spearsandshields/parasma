@@ -2369,7 +2369,7 @@ fn scan_clr_scheme(xml: &str) -> std::collections::HashMap<String, String> {
 
 /// Scan a theme part's `<a:fontScheme>` (§20.1.4.1.18) into the six
 /// major/minor × latin/ea/cs typefaces. Raw string scan, mirroring
-/// `scan_clr_scheme` (and the WML `parse_theme_fonts` latin scan). An attribute
+/// `scan_clr_scheme`. Unlike the Word theme parse, an attribute
 /// that EXISTS but is empty (`<a:ea typeface=""/>`) is kept as `Some("")` —
 /// the resolution chain distinguishes "theme delegates EA to latin" from "no
 /// theme at all" (see `shape::run_doc_east_asia`).
