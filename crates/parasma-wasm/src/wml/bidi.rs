@@ -266,9 +266,10 @@ impl Analysis {
 /// level is split where the level changes: "1. " before Hebrew in a
 /// right-to-left paragraph is drawn as "1" and ". ", each at its own level.
 /// Only plain text with its own glyphs splits ([`Item::split_off`]). Each
-/// item is stamped with its level's parity (`Item.rtl`), and a shaped one
-/// stores its glyphs in that direction, which its script did not give a run
-/// of neutrals at a right-to-left level, or an overridden run.
+/// item is stamped with its place in the text (`Item.line_order`) and its
+/// level's parity (`Item.rtl`), and a shaped one stores its glyphs in that
+/// direction, which its script did not give a run of neutrals at a
+/// right-to-left level, or an overridden run.
 ///
 /// Returns how many items the splits added. A line with no complex-script
 /// character, explicit code or `rtl` mark in a left-to-right paragraph is
@@ -315,7 +316,9 @@ pub(crate) fn bidi_reorder_line(items: &mut Vec<Item>, base_rtl: bool) -> usize 
     let levels: Vec<u8> = pieces.iter().map(|(_, level)| *level).collect();
     let mut placed: Vec<Option<Item>> = pieces
         .into_iter()
-        .map(|(mut it, level)| {
+        .zip(0..)
+        .map(|((mut it, level), place)| {
+            it.line_order = place;
             it.rtl = level % 2 == 1;
             if let Some(run) = it.shaped.as_mut() {
                 run.store(it.rtl);

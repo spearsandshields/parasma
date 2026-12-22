@@ -10199,6 +10199,60 @@ fn assert_found_where_selected(v: &Viewer, needle: &str) {
     }
 }
 
+/// Text is found as it reads, not as its line draws it: a word with the
+/// punctuation a right-to-left paragraph draws on its other side, a phrase of
+/// Hebrew words, and a match whose pieces stand apart, which has a rectangle
+/// for each.
+#[test]
+fn search_reads_a_line_in_the_order_of_its_text() {
+    for (ppr, text, needle) in [
+        ("<w:bidi/>", "אבג Word.", "Word."),
+        ("<w:bidi/>", "1. אבג", "1."),
+        ("<w:bidi/>", "בשנת ב-2024 היה", "ב-2024"),
+        ("<w:bidi/>", "אבג (Word) דהו", "(Word)"),
+        ("<w:bidi/>", "אבג שלום עולם", "שלום עולם"),
+        ("", "say שלום עולם now", "שלום עולם now"),
+        ("<w:bidi/>", "אבג one two", "אבג one"),
+    ] {
+        assert_found_where_selected(&bidi_layout(&p(ppr, &r("", text))), needle);
+    }
+    let v = bidi_layout(&p("<w:bidi/>", &r("", "אבג one two")));
+    assert_eq!(
+        found_at(&v, "אבג one")[0].len(),
+        2,
+        "\"two\" stands between them"
+    );
+}
+
+/// The number of a list and a note's mark, which are not in the paragraph's
+/// text, are read where they stand in it: the number first, the mark after
+/// its word.
+#[test]
+fn search_reads_a_list_number_and_a_note_mark_in_their_places() {
+    let num = format!(
+        r#"<w:abstractNum w:abstractNumId="0">{}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+        lvl(0, "decimal", "%1", 720, 360, "")
+    );
+    let numbered = p(
+        r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:bidi/>"#,
+        &r("", "אבג דהו"),
+    );
+    let v = layout(numbering_docx("", &num, &numbered));
+    assert_eq!(found_at(&v, "1אבג דהו").len(), 1, "the number, then the text");
+
+    let noted = format!(
+        r#"<w:p><w:pPr><w:bidi/></w:pPr>{}<w:r><w:footnoteReference w:id="2"/></w:r>{}</w:p>{SECT_1COL}"#,
+        r("", "אבג דהו"),
+        r("", " זחט יכל"),
+    );
+    let notes = format!(
+        r#"<w:footnotes {W_NS}><w:footnote w:id="2"><w:p>{}</w:p></w:footnote></w:footnotes>"#,
+        r("", "note")
+    );
+    let v = layout(unzip_add(wps_docx(&noted), "word/footnotes.xml", notes));
+    assert_eq!(found_at(&v, "אבג דהו1 זחט").len(), 1, "the mark after its word");
+}
+
 /// A match on part of a right-to-left word is marked where those letters are
 /// drawn, from the word's right end: the last letter of a Hebrew word at its
 /// left, whether its face is loaded or its width is an estimate.

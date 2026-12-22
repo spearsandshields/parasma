@@ -413,7 +413,8 @@ enum PaintLayer {
 
 /// One full-text-search match on a page — the cross-boundary result of
 /// `search_page`. `rects` are the per-line-portion highlight rects (≥1; >1 when
-/// the match wraps). `y` is the top of the first rect, the scroll target the TS
+/// the match wraps, or a line draws its pieces apart). `y` is the top of the
+/// first rect, the scroll target the TS
 /// navigation layer routes through `scrollToPage(page, y)`. `sheet` is the
 /// Excel tab name (`Some` for SML, `None` for WML's single logical document).
 struct SearchMatch {
@@ -7308,7 +7309,8 @@ impl Viewer {
     /// packer stamps); each table cell's lines form their own paragraph group.
     /// Each match's char-range is mapped back to the covering items and SPLIT by
     /// display line, emitting one `SearchMatch` whose `rects` carry one rect per
-    /// line-portion (as tall as the line, like `collect_comment_rects`). The first/last
+    /// stretch of a line it covers (as tall as the line, like
+    /// `collect_comment_rects`). The first/last
     /// covered item are SLICED to the matched characters via
     /// `select::byte_to_x_local`, as a selection's are, so the rect hugs the
     /// search TERM, not the whole word — the find standard. (Comment rects stay
@@ -7470,13 +7472,12 @@ impl Viewer {
 
     /// Match `needle` against ONE paragraph's logical text (its display lines'
     /// items concatenated in reading order) and emit one `SearchMatch` per hit,
-    /// each carrying one rect per covered display-line portion. The char→item
-    /// map records, per item, its byte range in the concatenated string and its
-    /// (line index, x-left, width) so a match's byte range maps back to the
-    /// covering items, split at line boundaries. `page`/`y` are filled by the
-    /// caller. Items are already in visual order post-bidi, so the cumulative
-    /// `seg.x_start + Σ width` advance (mirroring `collect_comment_rects`) gives
-    /// each item's left edge.
+    /// each carrying one rect per stretch it covers of a display line: more
+    /// than one where a line draws the match's pieces apart, because their
+    /// directions differ or a float stands between them. The char→item map
+    /// records, per item, its byte range in the concatenated string, its line
+    /// and its left edge, so a match's byte range maps back to the covering
+    /// items. `page`/`y` are filled by the caller.
     fn search_paragraph(
         &self,
         lines: &[&PagedLine],
@@ -7495,72 +7496,40 @@ impl Viewer {
         }
         let mut logical = String::new();
         let mut spans: Vec<ItemSpan> = Vec::new();
-        for (li, line) in lines.iter().enumerate() {
-            for seg in &line.segments {
-                let mut x = seg.x_start;
-                for item in &seg.items {
-                    let byte_start = logical.len();
-                    logical.push_str(&item.text);
-                    let byte_end = logical.len();
-                    if byte_end > byte_start {
-                        spans.push(ItemSpan {
-                            byte_start,
-                            byte_end,
-                            line: li,
-                            x_left: x,
-                            item,
-                        });
-                    }
-                    x += item.width;
+        for (line, of) in lines.iter().enumerate() {
+            for (x_left, item) in of.segments.iter().flat_map(wml::select::items_in_reading_order) {
+                let byte_start = logical.len();
+                logical.push_str(&item.text);
+                let byte_end = logical.len();
+                if byte_end > byte_start {
+                    spans.push(ItemSpan { byte_start, byte_end, line, x_left, item });
                 }
             }
         }
         for (m_start, m_end) in find_matches(&logical, needle, opts) {
-            // Items whose text byte-range overlaps the match range. Spans are in
-            // reading order, so the covered items are contiguous and already
-            // grouped by display line.
+            // The spans are in reading order, so the items the match overlaps
+            // are contiguous and grouped by display line.
+            let from = spans.partition_point(|sp| sp.byte_end <= m_start);
+            let to = spans.partition_point(|sp| sp.byte_start < m_end);
             let mut rects: Vec<SearchRect> = Vec::new();
-            let mut cur_line: Option<usize> = None;
-            let mut rx0 = 0.0_f64; // left edge of the matched span on the current line
-            let mut rx1 = 0.0_f64; // right edge so far on the current line
-            let flush = |line: usize, rx0: f64, rx1: f64, rects: &mut Vec<SearchRect>| {
-                let l = lines[line];
-                rects.push(SearchRect {
-                    x: rx0,
-                    y: l.top(),
-                    w: (rx1 - rx0).max(0.0),
-                    h: l.line_height,
-                });
-            };
-            for sp in &spans {
-                if sp.byte_end <= m_start || sp.byte_start >= m_end {
-                    continue; // item fully outside the match
-                }
-                // Slice THIS item to the matched byte range: x0/x1 are the left
-                // and right of the match WITHIN the item (whole-item bounds for a
+            for on_line in spans[from..to].chunk_by(|a, b| a.line == b.line) {
+                // Slice each item to the matched byte range: the left and right
+                // of the match WITHIN the item (whole-item bounds for a
                 // fully-covered middle item), so the rect hugs the matched
                 // characters, not the whole word/run.
-                let rel_start = m_start.saturating_sub(sp.byte_start);
-                let rel_end = m_end.min(sp.byte_end) - sp.byte_start;
-                let [a, b] = [rel_start, rel_end].map(|byte| sp.x_left + wml::select::byte_to_x_local(sp.item, byte));
-                let (x0, x1) = (a.min(b), a.max(b));
-                match cur_line {
-                    Some(cl) if cl == sp.line => rx1 = x1,
-                    Some(cl) => {
-                        flush(cl, rx0, rx1, &mut rects);
-                        cur_line = Some(sp.line);
-                        rx0 = x0;
-                        rx1 = x1;
-                    }
-                    None => {
-                        cur_line = Some(sp.line);
-                        rx0 = x0;
-                        rx1 = x1;
-                    }
-                }
-            }
-            if let Some(cl) = cur_line {
-                flush(cl, rx0, rx1, &mut rects);
+                let covered = on_line.iter().map(|sp| {
+                    let rel_start = m_start.saturating_sub(sp.byte_start);
+                    let rel_end = m_end.min(sp.byte_end) - sp.byte_start;
+                    let [a, b] = [rel_start, rel_end].map(|byte| sp.x_left + wml::select::byte_to_x_local(sp.item, byte));
+                    (a.min(b), a.max(b))
+                });
+                let l = lines[on_line[0].line];
+                rects.extend(wml::select::merge_spans(covered.collect()).into_iter().map(|(x0, x1)| SearchRect {
+                    x: x0,
+                    y: l.top(),
+                    w: x1 - x0,
+                    h: l.line_height,
+                }));
             }
             if !rects.is_empty() {
                 out.push(SearchMatch {
@@ -7959,13 +7928,11 @@ fn dbg_set(o: &js_sys::Object, k: &str, v: JsValue) {
 
 #[cfg(feature = "debug-probe")]
 fn dbg_line_text(l: &PagedLine) -> String {
-    let mut s = String::new();
-    for seg in &l.segments {
-        for it in &seg.items {
-            s.push_str(&it.text);
-        }
-    }
-    s
+    l.segments
+        .iter()
+        .flat_map(wml::select::items_in_reading_order)
+        .map(|(_, it)| it.text.as_str())
+        .collect()
 }
 
 #[cfg(feature = "debug-probe")]
@@ -8034,12 +8001,7 @@ fn dbg_page_index(pg: &PageLayout, fc: &FontCache) -> JsValue {
                 dbg_set(&e, "w", (if x1.is_finite() { x1 - x0 } else { 0.0 }).into());
                 dbg_set(&e, "h", r.height_px.into());
                 dbg_set(&e, "cols", (r.cells.len() as f64).into());
-                let t: String = r.cells.iter()
-                    .flat_map(|c| c.lines.iter())
-                    .flat_map(|l| l.segments.iter())
-                    .flat_map(|s| s.items.iter())
-                    .map(|it| it.text.as_str())
-                    .collect::<Vec<_>>().join(" ");
+                let t = r.cells.iter().flat_map(|c| &c.lines).map(dbg_line_text).collect::<Vec<_>>().join(" ");
                 dbg_set(&e, "preview", dbg_truncate(&t, 60).into());
             }
         }
@@ -8130,11 +8092,7 @@ fn dbg_row_detail(r: &PagedTableRow, id: usize) -> JsValue {
         dbg_set(&co, "w", c.width_px.into());
         if c.v_merged_away { dbg_set(&co, "vMergedAway", true.into()); }
         if let Some(ref f) = c.fill_color { dbg_set(&co, "fill", f.clone().into()); }
-        let t: String = c.lines.iter()
-            .flat_map(|l| l.segments.iter())
-            .flat_map(|s| s.items.iter())
-            .map(|it| it.text.as_str())
-            .collect::<Vec<_>>().join(" ");
+        let t = c.lines.iter().map(dbg_line_text).collect::<Vec<_>>().join(" ");
         dbg_set(&co, "text", t.into());
         dbg_set(&co, "lineCount", (c.lines.len() as f64).into());
         cells.push(&co);

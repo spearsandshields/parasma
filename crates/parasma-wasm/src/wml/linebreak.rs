@@ -1851,6 +1851,10 @@ pub(crate) struct Item {
     /// cannot order the glyphs: a run of one glyph, and the one item of a
     /// line the pass leaves at the base direction. `false` at collect time.
     pub(crate) rtl: bool,
+    /// Its place among its line's items as the text reads, which the bidi
+    /// pass stamps where it puts them in the order they are drawn; zero on a
+    /// line it leaves in order (`select::items_in_reading_order`).
+    pub(crate) line_order: u32,
     /// The explicit codes the bidi pass reads this item's text under: the
     /// `w:dir` and `w:bdo` elements around its run (§17.3.2.8, §17.3.2.3) as
     /// collected, then those in force where its text starts
@@ -1899,6 +1903,7 @@ impl Default for Item {
             char_start: CHAR_START_SENTINEL,
             char_len: 0,
             rtl: false,
+            line_order: 0,
             explicit: Explicits::default(),
             rtl_run: false,
             number_inset: 0.0,
@@ -1937,6 +1942,8 @@ impl Item {
             text, style, width, content_width, break_after, shaped, image, field,
             tab, text_box, footnote_id, endnote_id, math, check_box, link, bookmark,
             comment_ids, char_start, char_len, rtl, explicit, rtl_run, number_inset, join,
+            // The order the text reads in, which the spans give already.
+            line_order: _,
         } = self;
         // This item's contribution to the GLYPH stream, emitted here (not
         // in a second walk) so `shaped` and `math` are read by the SAME

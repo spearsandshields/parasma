@@ -486,6 +486,28 @@ fn items_with_left(seg: &LineSegment) -> impl Iterator<Item = (f64, &Item)> {
     })
 }
 
+/// A segment's items in the order their text reads, each with its LEFT edge:
+/// the bidi pass leaves them in the order they are drawn. Whoever joins the
+/// text of a line's items joins it in this order.
+pub(crate) fn items_in_reading_order(seg: &LineSegment) -> Vec<(f64, &Item)> {
+    let mut items: Vec<(f64, &Item)> = items_with_left(seg).collect();
+    items.sort_by_key(|(_, it)| it.line_order);
+    items
+}
+
+/// Merge the x-spans that touch or overlap, left to right.
+pub(crate) fn merge_spans(mut spans: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
+    for (left, right) in spans {
+        match merged.last_mut() {
+            Some(last) if left <= last.1 + 0.5 => last.1 = last.1.max(right),
+            _ => merged.push((left, right)),
+        }
+    }
+    merged
+}
+
 /// Resolve `(para, byte)` for a horizontal position `x` on a specific line
 /// (its items already laid out left-to-right per segment). Cluster-snapped at
 /// consumption (inherent in `x_to_byte_local`). Outside all item boxes →
@@ -679,23 +701,8 @@ fn selection_tints(page: &PageLayout, start: TextPos, end: TextPos) -> Vec<Place
                 }
             }
         }
-        if intervals.is_empty() {
-            return;
-        }
-        // Merge overlapping/adjacent intervals → disjoint rects (linkRects idiom).
-        intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        let top = line.top();
-        let h = line.line_height;
-        let mut cur = intervals[0];
-        for &(l, r) in &intervals[1..] {
-            if l <= cur.1 + 0.5 {
-                cur.1 = cur.1.max(r);
-            } else {
-                rects.push(Placed::upright((cur.0, top, cur.1 - cur.0, h)));
-                cur = (l, r);
-            }
-        }
-        rects.push(Placed::upright((cur.0, top, cur.1 - cur.0, h)));
+        let (top, h) = (line.top(), line.line_height);
+        rects.extend(merge_spans(intervals).into_iter().map(|(l, r)| Placed::upright((l, top, r - l, h))));
     });
     rects
 }
