@@ -85,11 +85,10 @@ are held stable regardless.
   line started at the left of that room.
 - Documents: justified and distributed text in a table cell fills the cell's
   width, as it fills the page's: every line but a paragraph's last, or for
-  distributed text every line. It was set flush left, or flush right in a
-  right-to-left paragraph. Lines break where they did, and rows are as tall.
-  Centred and right-aligned text in a cell whose left and right margins
-  differ is aligned between them; it was aligned as though the right margin
-  were as wide as the left.
+  distributed text every line. It was set flush left. Lines break where they
+  did, and rows are as tall. Centred and right-aligned text in a cell whose
+  left and right margins differ is aligned between them; it was aligned as
+  though the right margin were as wide as the left.
 - Documents: a right-to-left paragraph's start indent is at the right and
   its end indent at the left, as Word lays them out, and its first line is
   indented or hangs at the right. They stood where a left-to-right paragraph
