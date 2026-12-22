@@ -17826,23 +17826,26 @@ fn anchoring_first(object: &str) -> String {
 /// has no room there is lifted to end at the bottom margin, and the text after
 /// it wraps around it there (measured in Word, mode 15, a shape and a legacy
 /// text box alike): one as wide as the column moves the last lines on, a narrow
-/// one does not. Lifted to the edge of the paper it would keep no line out.
-/// Declared in `wml::float_break`, not measured: it keeps its place across, so
-/// the last lines stand beside a narrow one, and one taller than the body is not
-/// lifted.
+/// one does not. Lifted to the edge of the paper it would keep no line out. It
+/// keeps its place across, so the last lines stand beside a narrow one; one that
+/// reaches up beside its own line leaves that line at the top of the page, under
+/// it; and one taller than the body is not lifted (all measured). Declared in
+/// `wml::float_break`, not measured: the later lines of its own paragraph wrap
+/// around it, and its own line runs on under a narrow one too.
 #[test]
 fn an_object_with_no_room_whose_line_starts_a_page_is_lifted_to_the_margin() {
-    // 48 px tall and 880 px below its paragraph's top, it ends 64 px below the
-    // margin; lifted, it stands beside the page's last three lines.
-    let shape = |width: i64| drawing_at(&wrapped_drawing("shape", (width, 48)), (0, 880), "paragraph");
-    let legacy = |width: i64| vml_float("Box", &format!(
-        "margin-left:0;margin-top:660pt;width:{}pt;height:36pt;mso-position-horizontal-relative:margin;\
+    // 880 px below its paragraph's top, one 48 px tall ends 64 px below the
+    // margin; lifted, it stands beside the page's last three lines. Lifted, one
+    // 860 px tall stands from y 100, beside its own line.
+    let shape = |size: (i64, i64)| drawing_at(&wrapped_drawing("shape", size), (0, 880), "paragraph");
+    let legacy = |(width, height): (i64, i64)| vml_float("Box", &format!(
+        "margin-left:0;margin-top:660pt;width:{}pt;height:{}pt;mso-position-horizontal-relative:margin;\
          mso-wrap-distance-left:0;mso-wrap-distance-right:0;mso-wrap-distance-top:0;mso-wrap-distance-bottom:0",
-        width * 3 / 4), r#"<w10:wrap type="square"/>"#);
-    for (kind, object) in [("shape", &shape as &dyn Fn(i64) -> String), ("legacy text box", &legacy)] {
+        width * 3 / 4, height * 3 / 4), r#"<w10:wrap type="square"/>"#);
+    for (kind, object) in [("shape", &shape as &dyn Fn((i64, i64)) -> String), ("legacy text box", &legacy)] {
         for (width, after) in [(624, 53), (100, 53), (624, 2), (624, 0)] {
             let what = format!("a {kind} {width} px wide, {after} lines after it");
-            let v = layout_today(&(anchoring_first(&object(width)) + &short_lines("f", after)));
+            let v = layout_today(&(anchoring_first(&object((width, 48))) + &short_lines("f", after)));
             assert_eq!(objects_at(&v), [(0, 96.0, 912.0)], "{what}");
             let here = if width == 624 { after.min(50) } else { after };
             let mut want = lines_of(&[&[("A", 0..1), ("f", 0..here)], &[("f", here..after)]]);
@@ -17853,15 +17856,31 @@ fn an_object_with_no_room_whose_line_starts_a_page_is_lifted_to_the_margin() {
                 assert_eq!(beside, [vec![96.0; 51], vec![196.0; 3]].concat(), "{what}");
             }
         }
+        for after in [0, 48] {
+            let what = format!("a {kind} 860 px tall, {after} lines after it");
+            let v = layout_today(&(anchoring_first(&object((624, 860))) + &short_lines("f", after)));
+            assert_eq!(objects_at(&v), [(0, 96.0, 100.0)], "{what}");
+            let mut want = lines_of(&[&[("A", 0..1)], &[("f", 0..after)]]);
+            want.retain(|page| !page.is_empty());
+            assert_eq!(lines_and_covered(&v), (want, vec!["A0".to_owned()]), "{what}");
+        }
+        // The later lines of its own paragraph wrap around it (declared).
+        let v = layout_today(&anchoring("", &object((624, 860)), 0));
+        assert_eq!(objects_at(&v), [(0, 96.0, 100.0)], "a {kind} 860 px tall in a paragraph of three lines");
+        let want = lines_of(&[&[("L", 0..1)], &[("L", 1..3)]]);
+        assert_eq!(lines_and_covered(&v), (want, vec!["L0".to_owned()]), "a {kind} 860 px tall in a paragraph of three lines");
+        // Its own line runs on under a narrow one too (declared).
+        let v = layout_today(&(anchoring_first(&object((100, 860))) + &short_lines("f", 2)));
+        let beside: Vec<f64> = page_lines(&v.pages.borrow()[0]).iter().map(|l| l.segments[0].x_start).collect();
+        assert_eq!(beside, [96.0, 196.0, 196.0], "a {kind} 100 px wide and 860 px tall");
     }
-    // Taller than the body, it is not lifted (declared): it stands where its
-    // offset puts it.
+    // Taller than the body, it is not lifted: it stands where its offset puts it.
     let v = layout_today(&anchoring_first(&drawing_at(&wrapped_drawing("shape", (100, 900)), (0, 30), "paragraph")));
     assert_eq!(objects_at(&v), [(0, 96.0, 126.0)], "taller than the body");
 }
 
 /// At the top of a later column as at the top of a page, the object is lifted in
-/// its column (declared in `wml::float_break`, not measured).
+/// its column (measured in Word).
 #[test]
 fn an_object_with_no_room_whose_line_starts_a_column_is_lifted_there() {
     let object = drawing_at(&wrapped_drawing("shape", (288, 48)), (0, 880), "paragraph");

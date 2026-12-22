@@ -17,18 +17,21 @@
 //!
 //! MEASURED IN WORD, in mode 15, by page counts, for a shape and a legacy (VML)
 //! text box alike: an object that stays so without room of its own is lifted to
-//! end at the bottom margin, and the text after it wraps around it there. A box
-//! as wide as the column moved the page's last lines on, and a narrow one did
-//! not; lifted to the edge of the paper, the wide one would not have either. Its
-//! offset from the paragraph (§20.4.2.11, Part 4 §19.1.2.19) is not kept.
+//! end at the bottom margin, and the text after its line wraps around it there.
+//! A box as wide as the column moved the page's last lines on, and a narrow one
+//! did not; lifted to the edge of the paper, the wide one would not have either.
+//! Its offset from the paragraph (§20.4.2.11, Part 4 §19.1.2.19) is not kept.
+//! Measured the same way, for a shape: the same holds at the top of either
+//! column; the lifted object keeps its place across (§20.4.3.4); one tall enough
+//! to reach up beside its own line leaves that line where it is, at the top, and
+//! the lines after it wrap around the object; and one taller than the body,
+//! which no bottom margin can hold, is not lifted: it stands where
+//! [`Anchor::resolve_held`] has it.
 //!
 //! Declared, not measured:
-//! - the top of any column counts as the top of a page: a later column would give
-//!   the object no more room;
-//! - a lifted object keeps its place across (§20.4.3.4), and the lines of its own
-//!   paragraph wrap around it too;
-//! - one taller than the body is not lifted, as no bottom margin can hold it: it
-//!   stands where [`Anchor::resolve_held`] has it;
+//! - the lifted object keeps text out of the lines below its own line only: the
+//!   later lines of its paragraph wrap around it, and its own line runs on under
+//!   a narrow one as under a wide one;
 //! - widow control (§17.3.1.44) and keepLines (§17.3.1.14) count for this break
 //!   as for any other and can take more lines along (the measured paragraphs had
 //!   neither), but not from the top of a page;
@@ -136,6 +139,10 @@ pub(crate) struct Arrival<'a, 'p> {
 struct Lines {
     /// The item that starts each of them, and then the one that starts the next.
     starts: Vec<usize>,
+    /// Where the first ends, below the body's top, whether it has room or not.
+    /// It is as tall as the paragraph's first line, as when it wraps around a
+    /// float (`pack_lines_around_floats`).
+    first_end: f64,
     /// How many lines the text has, here and after.
     of: usize,
     /// What ends the last one here.
@@ -223,27 +230,29 @@ impl<'a> Arrival<'a, '_> {
             let standing = held + reach / 2 + between.partition_point(|&n| stand(n));
             if standing == order.len() { return None; }
             let mut n = standing;
-            let cut = loop {
+            let (cut, line_end) = loop {
                 // Those at one place in the text go together.
                 n = order[..n].partition_point(|&(item, _)| item < order[n].0);
                 let here = lines(n);
                 let line = self.break_line(&here, order[n].0);
                 // One that stands by itself goes where its line does.
                 if n > 0 && order[n - 1].0 >= here.starts[line] { n -= 1; continue; }
-                break Cut {
+                break (Cut {
                     lines: if here.starts[line] == here.starts[0] { 0 } else { line },
                     packed: here.packed,
                     going: order[n..].iter().map(|&(_, i)| objects[i].id).collect(),
-                };
+                }, here.first_end);
             };
             if cut.lines > 0 || self.above > 0.0 { return Some(cut); }
             // Its line is the first in the column and stays. Without room, and
             // no taller than the body, the object is lifted to end at the
-            // bottom margin.
+            // bottom margin, and keeps text out of the lines below that line only.
             let i = order[standing].1;
             let Standing { anchor, at: (x, y), .. } = objects[i];
             if no_room(&objects[i]) && anchor.reach() <= self.room {
-                objects[i] = self.standing(i, anchor, (x, y.min(self.frame.story_top + self.room - anchor.reach())));
+                let mut lifted = self.standing(i, anchor, (x, y.min(self.frame.story_top + self.room - anchor.reach())));
+                lifted.exclusion = lifted.exclusion.map(|af| af.below(self.frame.story_top + line_end));
+                objects[i] = lifted;
             }
             held = standing + 1;
         }
@@ -297,9 +306,12 @@ impl<'a> Arrival<'a, '_> {
         let top = self.frame.story_top;
         let from = self.rest.map_or(0, |r| r.from);
         let mut y = self.text_top;
+        let first = cache.height(0..1);
         let height = cache.height(0..cache.lines.len()).advance + layout.border_reserve_bottom();
         let packed = self.rest.is_some() || self.repack || floats.iter().any(|f| f.overlaps_band(top + y, top + y + height));
-        let mut lines = Lines { starts: vec![from], of: cache.lines.len(), ends_with: BreakAfter::Allowed, packed };
+        let mut lines = Lines {
+            starts: vec![from], first_end: y + first.advance, of: cache.lines.len(), ends_with: BreakAfter::Allowed, packed,
+        };
         if !packed {
             for (i, line) in cache.lines.iter().enumerate() {
                 if cache.breaks_before(i, y, self.frame.content_height) { break; }
@@ -311,9 +323,9 @@ impl<'a> Arrival<'a, '_> {
             return lines;
         }
         let items: Vec<Item> = cache.logical().skip(from).cloned().collect();
-        let first = cache.height(0..1);
         let (left, right) = self.edges();
         clear_below_floats(floats, &mut y, top, first.advance, left, right, first_word_room(&items), self.room, true);
+        lines.first_end = y + first.advance;
         if items.is_empty() {
             if !first.overflows(y, self.room) { lines.starts.push(from); }
             return lines;

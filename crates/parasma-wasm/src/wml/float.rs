@@ -304,6 +304,11 @@ impl ActiveFloat {
     pub(crate) fn top(&self) -> f64 {
         self.y0
     }
+    /// The same exclusion for the lines below `y` only: a band meets it only if
+    /// it reaches below `y`, and then meets all of it.
+    pub(crate) fn below(self, y: f64) -> Self {
+        Self { y0: self.y0.max(y), ..self }
+    }
     /// True when the float's exclusion spans the full content width — no usable
     /// text interval remains on either side (e.g. an image wider than the
     /// column, or wrapTopAndBottom). Used to decide whether preceding empty

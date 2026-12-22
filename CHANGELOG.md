@@ -266,9 +266,9 @@ are held stable regardless.
   compatibility modes it moves up to the edge of the paper instead, and the
   text beside and above it wraps around it, as it does there. In Word's
   current mode, where that line already starts its page, the object moves up
-  to end at the bottom margin, and the text after it wraps around it there,
-  as in Word; a legacy text box does the same. It stayed below the margin and
-  kept no text out.
+  to end at the bottom margin, and the text after that line wraps around it
+  there, as in Word; a legacy text box does the same. It stayed below the
+  margin and kept no text out.
 - Documents: a floating picture that text does not wrap around stays on the
   page of its paragraph, as in Word. One that lies below the edge of the paper
   was drawn on a later page, and blank pages were added to reach it.
