@@ -298,7 +298,7 @@ pub fn parse(input: &str) -> FieldInstruction {
 /// attribute values through with their entities undecoded, and Word writes
 /// a quoted argument's quotes as `&quot;`.
 pub fn simple_instr(fld: &ooxml_wml::types::CTSimpleField) -> String {
-    crate::engine::vml::decode_char_refs(&fld.instr)
+    crate::engine::raw_xml::decode_char_refs(&fld.instr)
 }
 
 /// Whether a field's `w:fldLock` (§17.16.18, §17.16.19) is on: its stored

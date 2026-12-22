@@ -229,7 +229,7 @@ fn scan_workbook_sheets(xml: &str) -> Vec<(String, String)> {
         let tag = &tag_start[..end];
         if let (Some(name), Some(rid)) = (attr_value(tag, "name"), attr_value(tag, "r:id")) {
             out.push((
-                crate::engine::vml::decode_xml_entities(name),
+                crate::engine::raw_xml::decode_xml_entities(name),
                 rid.to_string(),
             ));
         }

@@ -452,7 +452,7 @@ pub(crate) fn marker_family<'a>(
 /// glyph, not the literal entity string. Delegates to the ONE shared decoder,
 /// keeping malformed references verbatim as this site always has.
 fn decode_lvl_text_entities(s: &str) -> String {
-    crate::engine::vml::decode_char_refs_verbatim(s)
+    crate::engine::raw_xml::decode_char_refs_verbatim(s)
 }
 
 /// The shared counter style of a WML number format (§17.18.59), with the

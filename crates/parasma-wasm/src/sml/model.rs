@@ -863,7 +863,7 @@ impl<'a> StyleResolver<'a> {
                         .map(|nf| {
                             (
                                 nf.number_format_id,
-                                crate::engine::vml::decode_xml_entities(&nf.format_code),
+                                crate::engine::raw_xml::decode_xml_entities(&nf.format_code),
                             )
                         })
                         .collect()

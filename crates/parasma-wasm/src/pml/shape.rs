@@ -678,7 +678,7 @@ pub(crate) fn level_style_from(p: &ooxml_dml::types::TextParagraphProperties) ->
     let bullet = p.text_bullet.as_deref().map(|b| match b {
         EGTextBullet::BuNone(_) => BulletSpec::None,
         EGTextBullet::BuChar(bc) => {
-            BulletSpec::Char(crate::engine::vml::decode_char_refs(&bc.char))
+            BulletSpec::Char(crate::engine::raw_xml::decode_char_refs(&bc.char))
         }
         EGTextBullet::BuAutoNum(an) => BulletSpec::AutoNum {
             scheme: an.r#type.to_string(),
@@ -1472,7 +1472,7 @@ fn paragraph_bullet(
         .map(|b| match b {
             EGTextBullet::BuNone(_) => BulletSpec::None,
             EGTextBullet::BuChar(bc) => {
-                BulletSpec::Char(crate::engine::vml::decode_char_refs(&bc.char))
+                BulletSpec::Char(crate::engine::raw_xml::decode_char_refs(&bc.char))
             }
             EGTextBullet::BuAutoNum(an) => BulletSpec::AutoNum {
                 scheme: an.r#type.to_string(),
@@ -1805,7 +1805,7 @@ mod geom_tests {
     /// named + numeric refs decode; malformed refs emit `&` + rescan.
     #[test]
     fn decode_char_refs_handles_numeric_and_named() {
-        use crate::engine::vml::decode_char_refs;
+        use crate::engine::raw_xml::decode_char_refs;
         assert_eq!(decode_char_refs("&#8226;"), "\u{2022}");
         assert_eq!(decode_char_refs("&#x2022;"), "\u{2022}");
         assert_eq!(decode_char_refs("&amp;"), "&");

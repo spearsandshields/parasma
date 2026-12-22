@@ -19,7 +19,8 @@ use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::shape::{color_css, ShapeFill, ShapeOutline, ShapePaint};
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::units::{css_length_to_px, emu_to_px};
-use crate::engine::vml::{vml_attr, vml_find_descendant, xml_local_name};
+use crate::engine::raw_xml::{raw_attr, xml_local_name};
+use crate::engine::vml::vml_find_descendant;
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::page::AnchoredImageLayout;
@@ -90,7 +91,7 @@ impl Room {
     pub(crate) fn of(drawing: &ooxml_wml::types::CTDrawing, (w, h): (f64, f64), turn: Transform) -> Self {
         let Some(holder) = holder(drawing) else { return Room::default() };
         let sides = |e: Option<&ooxml_xml::RawXmlElement>, names: [&str; 4]| {
-            names.map(|name| e.and_then(|e| vml_attr(e, name)).and_then(|v| v.trim().parse().ok()).map_or(0.0, emu_to_px))
+            names.map(|name| e.and_then(|e| raw_attr(e, name)).and_then(|v| v.trim().parse().ok()).map_or(0.0, emu_to_px))
         };
         let effect = sides(child(holder, "effectExtent"), ["l", "t", "r", "b"]);
         let inline = (xml_local_name(&holder.name) == "inline").then_some(holder);
@@ -184,7 +185,7 @@ pub(crate) fn parse_anchor(drawing: &ooxml_wml::types::CTDrawing, size: (f64, f6
         // §20.4.2.3: the anchor's own distances, which apply to every side
         // its wrap element does not set. Word writes them here (typically
         // 0.125" left and right) with a bare <wp:wrapSquare/>.
-        let anchor_dist = |key: &str| vml_attr(elem, key).and_then(|v| v.parse::<i64>().ok()).map(emu_to_px).unwrap_or(0.0);
+        let anchor_dist = |key: &str| raw_attr(elem, key).and_then(|v| v.parse::<i64>().ok()).map(emu_to_px).unwrap_or(0.0);
         let anchor_dists = (anchor_dist("distL"), anchor_dist("distT"), anchor_dist("distR"), anchor_dist("distB"));
 
         for inner in &elem.children {
@@ -289,19 +290,19 @@ pub(crate) fn is_diagram(drawing: &ooxml_wml::types::CTDrawing) -> bool {
 /// Whether an `a:graphicData` holds a SmartArt diagram: it has the diagram
 /// URI (§21.4).
 fn holds_diagram(graphic_data: &ooxml_xml::RawXmlElement) -> bool {
-    vml_attr(graphic_data, "uri").is_some_and(|u| u.ends_with("/drawingml/2006/diagram"))
+    raw_attr(graphic_data, "uri").is_some_and(|u| u.ends_with("/drawingml/2006/diagram"))
 }
 
 /// The pictures a drawing draws as itself ([`own_elements`]): the `r:embed`
 /// of each `a:blip` (§20.1.8.13).
 pub(crate) fn own_picture_rel_ids(drawing: &ooxml_wml::types::CTDrawing, anchored: bool) -> Vec<&str> {
-    own_elements(drawing, anchored, "blip").into_iter().filter_map(|e| vml_attr(e, "embed")).collect()
+    own_elements(drawing, anchored, "blip").into_iter().filter_map(|e| raw_attr(e, "embed")).collect()
 }
 
 /// The charts a drawing draws as itself ([`own_elements`]): the `r:id` of
 /// each `c:chart` (§21.2.2.26).
 pub(crate) fn own_chart_rel_ids(drawing: &ooxml_wml::types::CTDrawing) -> Vec<&str> {
-    own_elements(drawing, is_anchored(drawing), "chart").into_iter().filter_map(|e| vml_attr(e, "id")).collect()
+    own_elements(drawing, is_anchored(drawing), "chart").into_iter().filter_map(|e| raw_attr(e, "id")).collect()
 }
 
 /// Whether a drawing is anchored (`wp:anchor`) rather than inline.
@@ -317,7 +318,7 @@ pub(crate) fn drawing_is_hidden(drawing: &ooxml_wml::types::CTDrawing) -> bool {
         matches!(xml_local_name(&elem.name), "inline" | "anchor")
             && elem.children.iter().any(|c| match c {
                 ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "docPr" => {
-                    vml_attr(e, "hidden").is_some_and(crate::on_off)
+                    raw_attr(e, "hidden").is_some_and(crate::on_off)
                 }
                 _ => false,
             })
@@ -775,14 +776,14 @@ fn collect_members<'a>(
             "pic" => {
                 let Some((b, own)) = child(e, "spPr").and_then(xfrm_of) else { continue };
                 let blip = child(e, "blipFill").and_then(|f| child(f, "blip"));
-                let Some(key) = blip.and_then(|b| vml_attr(b, "embed")) else { continue };
+                let Some(key) = blip.and_then(|b| raw_attr(b, "embed")) else { continue };
                 let (at, turn) = place.place(b, own);
                 out.push(picture(at, key.to_string(), pic_style(e, Some(turn), theme)));
             }
             "graphicFrame" => {
                 let data = ["graphic", "graphicData"].iter().try_fold(e, |e, name| child(e, name));
                 let (Some((b, own)), Some(data)) = (xfrm_of(e), data) else { continue };
-                let key = match child(data, "chart").and_then(|c| vml_attr(c, "id")) {
+                let key = match child(data, "chart").and_then(|c| raw_attr(c, "id")) {
                     Some(id) => format!("chart::{id}"),
                     None if holds_diagram(data) => UNDRAWN_DIAGRAM_KEY.to_owned(),
                     None => continue,
@@ -804,7 +805,7 @@ fn collect_members<'a>(
 /// Declared: as for a whole drawing (`wp:docPr@hidden`), and not measured.
 fn member_is_hidden(member: &ooxml_xml::RawXmlElement) -> bool {
     let holder = child(member, "nvPicPr").unwrap_or(member);
-    child(holder, "cNvPr").and_then(|p| vml_attr(p, "hidden")).is_some_and(crate::on_off)
+    child(holder, "cNvPr").and_then(|p| raw_attr(p, "hidden")).is_some_and(crate::on_off)
 }
 
 /// The box and the turn of the `xfrm` in `props`: the `a:xfrm` of shape or
@@ -813,12 +814,12 @@ fn member_is_hidden(member: &ooxml_xml::RawXmlElement) -> bool {
 fn xfrm_of(props: &ooxml_xml::RawXmlElement) -> Option<(EmuBox, Transform)> {
     let xfrm = child(props, "xfrm")?;
     let ((off_x, off_y), (ext_cx, ext_cy)) = (emu_pair(child(xfrm, "off")?, "x", "y"), emu_pair(child(xfrm, "ext")?, "cx", "cy"));
-    Some((EmuBox { off_x, off_y, ext_cx, ext_cy }, Transform::from_attrs(|name| vml_attr(xfrm, name))))
+    Some((EmuBox { off_x, off_y, ext_cx, ext_cy }, Transform::from_attrs(|name| raw_attr(xfrm, name))))
 }
 
 /// Two EMU attributes of `e`, an absent or unreadable one 0.
 fn emu_pair(e: &ooxml_xml::RawXmlElement, a: &str, b: &str) -> (i64, i64) {
-    let emu = |name| vml_attr(e, name).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    let emu = |name| raw_attr(e, name).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
     (emu(a), emu(b))
 }
 
@@ -880,8 +881,8 @@ fn wsp_frame(
     };
     let transform = turn.unwrap_or_else(|| Transform::of_xfrm(sp_pr.as_ref().and_then(|sp| sp.transform.as_deref())));
     let body = child(wsp, "bodyPr");
-    let body_rot = body.and_then(|b| vml_attr(b, "rot")).and_then(|v| v.trim().parse().ok());
-    let upright = body.and_then(|b| vml_attr(b, "upright")).is_some_and(|v| matches!(v.trim(), "1" | "true"));
+    let body_rot = body.and_then(|b| raw_attr(b, "rot")).and_then(|v| v.trim().parse().ok());
+    let upright = body.and_then(|b| raw_attr(b, "upright")).is_some_and(|v| matches!(v.trim(), "1" | "true"));
     let mut frame = TextBoxFrame { transform, text_transform: transform.text(body_rot, upright), ..TextBoxFrame::default() };
     let style = child(wsp, "style").and_then(|st| st.parse_as::<ShapeStyle>().ok());
     let scheme = |v: &STSchemeColorVal| scheme_hex(theme, v);
@@ -893,7 +894,7 @@ fn wsp_frame(
 
     if let Some(body) = body {
         let emu = |name: &str, default: f64| {
-            vml_attr(body, name).and_then(|v| v.parse::<i64>().ok()).map_or(default, emu_to_px)
+            raw_attr(body, name).and_then(|v| v.parse::<i64>().ok()).map_or(default, emu_to_px)
         };
         let d = Insets::default_px();
         frame.insets = Insets {
@@ -903,7 +904,7 @@ fn wsp_frame(
             bottom: emu("bIns", d.bottom),
         };
         // `just` and `dist` spread lines vertically; they are drawn centred.
-        frame.anchor = match vml_attr(body, "anchor") {
+        frame.anchor = match raw_attr(body, "anchor") {
             Some("ctr" | "just" | "dist") => TextBoxAnchor::Center,
             Some("b") => TextBoxAnchor::Bottom,
             _ => TextBoxAnchor::Top,
@@ -982,7 +983,7 @@ fn pic_style(pic: &ooxml_xml::RawXmlElement, turn: Option<Transform>, theme: &Th
     let blip_fill = child(pic, "blipFill");
     let crop = blip_fill.map_or_else(ImageCrop::default, blip_crop);
     let alpha_mod_fix = blip_fill.and_then(|f| child(f, "blip")).into_iter().flat_map(|blip| &blip.children).filter_map(|c| match c {
-        ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "alphaModFix" => Some(vml_attr(e, "amt")),
+        ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "alphaModFix" => Some(raw_attr(e, "amt")),
         _ => None,
     });
     crate::engine::shape::picture_style(sp_pr.as_ref(), turn, crop, alpha_mod_fix, &|v| scheme_hex(theme, v))
@@ -991,7 +992,7 @@ fn pic_style(pic: &ooxml_xml::RawXmlElement, turn: Option<Transform>, theme: &Th
 /// The crop of a picture's fill (`pic:blipFill`, §20.2.2.1): its `a:srcRect`
 /// and its `a:stretch/a:fillRect`, an absent rectangle being zero.
 fn blip_crop(blip_fill: &ooxml_xml::RawXmlElement) -> ImageCrop {
-    let rect = |e: Option<&ooxml_xml::RawXmlElement>| RelativeRect::from_attrs(|name| e.and_then(|e| vml_attr(e, name)));
+    let rect = |e: Option<&ooxml_xml::RawXmlElement>| RelativeRect::from_attrs(|name| e.and_then(|e| raw_attr(e, name)));
     ImageCrop {
         src: rect(child(blip_fill, "srcRect")),
         fill: rect(child(blip_fill, "stretch").and_then(|s| child(s, "fillRect"))),
@@ -1019,8 +1020,8 @@ pub(crate) fn extract_pict_text_box(pict: &ooxml_wml::types::CTPicture) -> Optio
         if !matches!(ln, "shape" | "rect" | "roundrect" | "oval") { continue; }
         if let Some(content) = find_txbx_content_in(elem) {
             let off = |name: &str| elem.attributes.iter().any(|(a, v)| xml_local_name(a) == name && (v == "f" || v == "false"));
-            let fill = vml_attr(elem, "fillcolor").map(vml_color_to_css).filter(|_| !off("filled"));
-            let stroke = vml_attr(elem, "strokecolor").map_or_else(|| "#000000".to_string(), vml_color_to_css);
+            let fill = raw_attr(elem, "fillcolor").map(vml_color_to_css).filter(|_| !off("filled"));
+            let stroke = raw_attr(elem, "strokecolor").map_or_else(|| "#000000".to_string(), vml_color_to_css);
             let textbox = vml_find_descendant(elem, "textbox");
             return Some(ExtractedTextBox {
                 content: Some(BoxContent::Story(content)),
@@ -1035,7 +1036,7 @@ pub(crate) fn extract_pict_text_box(pict: &ooxml_wml::types::CTPicture) -> Optio
                         outline: (!off("stroked")).then(|| ShapeOutline { color: stroke, width_px: 1.0, ..Default::default() }),
                         ..ShapePaint::default()
                     },
-                    insets: textbox.and_then(|t| vml_attr(t, "inset")).map_or_else(Insets::default_px, vml_insets),
+                    insets: textbox.and_then(|t| raw_attr(t, "inset")).map_or_else(Insets::default_px, vml_insets),
                     anchor: match vml_style_value(elem, "v-text-anchor") {
                         Some(v) if v.starts_with("middle") => TextBoxAnchor::Center,
                         Some(v) if v.starts_with("bottom") => TextBoxAnchor::Bottom,
@@ -1076,7 +1077,7 @@ fn vml_insets(raw: &str) -> Insets {
 
 /// One property of a VML element's `style` attribute.
 fn vml_style_value<'a>(elem: &'a ooxml_xml::RawXmlElement, key: &str) -> Option<&'a str> {
-    vml_attr(elem, "style")?.split(';').find_map(|part| {
+    raw_attr(elem, "style")?.split(';').find_map(|part| {
         let (k, v) = part.split_once(':')?;
         (k.trim() == key).then(|| v.trim())
     })
@@ -1088,7 +1089,7 @@ fn extract_vml_dimensions(pict: &ooxml_wml::types::CTPicture) -> Option<(f64, f6
         let ooxml_xml::RawXmlNode::Element(ref elem) = child.node else { continue };
         let ln = xml_local_name(&elem.name);
         if !matches!(ln, "shape" | "rect" | "roundrect" | "oval") { continue; }
-        let style_str = vml_attr(elem, "style").unwrap_or("");
+        let style_str = raw_attr(elem, "style").unwrap_or("");
         let mut w = None;
         let mut h = None;
         for part in style_str.split(';') {

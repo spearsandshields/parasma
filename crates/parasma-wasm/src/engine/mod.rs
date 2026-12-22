@@ -56,6 +56,9 @@ pub(crate) mod paint;
 /// always-compiled `Painter` trait (`set_pattern_fill`) and the display-list
 /// encoder, so it stays here, unconditional.
 pub(crate) mod pattern;
+/// Markup the parser keeps raw, read by local name, with its entities and
+/// character references decoded.
+pub(crate) mod raw_xml;
 /// A DrawingML shape's geometry, fill, outline, line ends and shadow, read
 /// from its typed shape properties and style, and the paint that draws them
 /// in its frame: Word's shapes, text boxes and pictures and PowerPoint's
@@ -65,6 +68,10 @@ pub(crate) mod shape;
 /// text, connectors, graphic frames and text boxes in all three formats.
 pub(crate) mod transform;
 pub(crate) mod units;
+/// VML (ECMA-376 Part 4 §19.1), the drawing markup of Word's legacy shapes,
+/// pictures and watermarks and of Excel's comment boxes.
+///
+/// LAYERING-EXCEPTION(vml): Word's legacy drawings are its only reader; Excel's comment boxes and form controls are VML too, so it names no Word type.
 pub(crate) mod vml;
 
 /// Goldens that exist on disk but are NOT tracked by git — the failure a
