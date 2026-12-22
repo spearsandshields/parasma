@@ -18,7 +18,6 @@ use ooxml_wml::types::BlockContent;
 
 use crate::engine::fonts::{FontCache, ThemeFonts};
 use crate::wml::content_walk::{flatten_blocks, FlatBlock};
-use crate::wml::linebreak::{BreakAfter, Item};
 use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLevelDef};
 use crate::wml::page::{BlockCache, PagedLine, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::paragraph::{
@@ -201,36 +200,15 @@ pub(crate) fn position_story(
                 }
                 let n = pc.lines.len();
                 for (li, line) in pc.lines.iter().enumerate() {
-                    let indent = if li == 0 {
-                        pc.layout.indent_first_line_px
-                    } else {
-                        0.0
-                    };
                     let baseline_y = y + line.max_ascent;
                     // A header's page-dependent fields already hold the
                     // page's values (`layout_page_hdr_ftr`), so the packed line
                     // is final.
-                    let mut items: Vec<Item> = line.items.clone();
-                    // Justified lines stretch to the band, as in the body: all
-                    // but a paragraph's last line and one ending in a page or
-                    // column break.
-                    let last = li + 1 == pc.lines.len()
-                        || matches!(
-                            line.ends_with,
-                            BreakAfter::PageBreak | BreakAfter::ColumnBreak
-                        );
-                    let x_start = pc.layout.place_line(
-                        &mut items,
-                        outer_width,
-                        inset_left,
-                        inset_right,
-                        indent,
-                        last,
-                    );
+                    let segments = pc.placed_line(li, outer_width, inset_left, inset_right);
                     let lh = pc.height(li..li + 1).advance;
                     lines.push(
                         PagedLine {
-                            segments: PagedLine::single(items, x_start),
+                            segments,
                             para: PARA_SENTINEL,
                             baseline_y,
                             ascent: line.max_ascent,

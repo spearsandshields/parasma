@@ -1167,35 +1167,27 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                 let (box_left, box_right) = (cell_x + cell.mar_left, cell_x + cell.width_px - cell.mar_right);
                 for (li, line) in pc.lines.iter().enumerate() {
                     let lh = pc.height(li..li + 1).advance;
-                    let indent_extra = if li == 0 { pc.layout.indent_first_line_px } else { 0.0 };
-                    let x_start = pc.layout.x_start(
-                        cell_x + cell.width_px,
-                        cell_x + cell.mar_left,
-                        cell.mar_left,
-                        line.width(),
-                        indent_extra,
-                    );
                     content.lines.push(CellLineProto {
                         rel_top: cur,
                         height: lh,
                         under: 0.0,
                         closing: 0.0,
                         line: PagedLine {
-                            segments: PagedLine::single(line.items.clone(), x_start),
+                            segments: pc.placed_line(
+                                li,
+                                cell_x + cell.width_px,
+                                cell_x + cell.mar_left,
+                                cell.mar_right,
+                            ),
                             para: pc.para_id.unwrap_or(PARA_SENTINEL),
                             baseline_y: cur + line.max_ascent,
                             ascent: line.max_ascent,
-                            para_shading: None,
                             line_height: lh,
-                            content_left: x_start,
-                            content_right: cell_x + cell.width_px - cell.mar_right,
-                            border_top: None, border_bottom: None,
-                            border_left: None, border_right: None,
                             bar_tabs: pc.tab_stops.bar_xs(
                                 cell_x + cell.mar_left + pc.layout.indent_left_px,
                                 cell_x + cell.width_px - cell.mar_right - pc.layout.indent_right_px,
                                 pc.layout.base_rtl),
-                            is_first_line: false, is_last_line: false,
+                            ..Default::default()
                         }.decorated(&pc.layout, li, n, box_left, box_right),
                     });
                     cur += lh;
@@ -1554,7 +1546,7 @@ fn build_cell_float_layout(
             continue;
         }
         // The TEXT band honors the paragraph's L/R indent (the float-blind path
-        // applies it via x_start — paragraph.rs); the float EXCLUSION frame
+        // applies it in `ParagraphLayout::place_line`); the float EXCLUSION frame
         // (build_active_float above) stays the full cell content box, matching
         // the body (floats anchor to the column, text indents within).
         let text_left = dom_left + pc.layout.indent_left_px;

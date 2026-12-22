@@ -4026,12 +4026,10 @@ impl Viewer {
                         let cur_col = &geo.columns[col_idx];
                         let col_ml = cur_col.x_offset_px;
                         let col_mr = page_w - cur_col.x_offset_px - cur_col.width_px;
-                        let fli = if i == 0 { $cache.layout.indent_first_line_px } else { 0.0 };
-                        let x_start = $cache.layout.x_start(page_w, col_ml, col_mr, line.width(), fli);
                         let baseline_y = margin_top + y_in_page + line.max_ascent;
                         let (content_left, content_right) = $cache.layout.box_sides(col_ml, page_w - col_mr);
                         current.push(PageElement::Line(PagedLine {
-                            segments: PagedLine::single(line.items.clone(), x_start),
+                            segments: $cache.placed_line(i, page_w, col_ml, col_mr),
                             para: $cache.para_id.unwrap_or(PARA_SENTINEL),
                             baseline_y,
                             ascent: line.max_ascent,
@@ -4924,22 +4922,12 @@ impl Viewer {
                             let col_ml = col.x_offset_px;
                             let col_mr = page_w - col.x_offset_px - col.width_px;
                             let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                            let line_indent_extra = if line_idx == 0 {
-                                cache.layout.indent_first_line_px
-                            } else {
-                                0.0
-                            };
-                            let is_last_line = line_idx == cache.lines.len() - 1
-                                || matches!(line.ends_with, BreakAfter::PageBreak | BreakAfter::ColumnBreak);
-                            let mut items = line.items.clone();
-                            let x_start = cache.layout.place_line(
-                                &mut items, page_w, col_ml, col_mr, line_indent_extra, is_last_line,
-                            );
+                            let is_last_line = cache.sets_as_last(line_idx);
                             let baseline_y = margin_top + y_in_page + line.max_ascent;
                             let is_first = line_idx == 0;
                             let (content_left, content_right) = cache.layout.box_sides(col_ml, page_w - col_mr);
                             current.push(PageElement::Line(PagedLine {
-                                segments: PagedLine::single(items, x_start),
+                                segments: cache.placed_line(line_idx, page_w, col_ml, col_mr),
                                 para: cache.para_id.unwrap_or(PARA_SENTINEL),
                                 baseline_y,
                                 ascent: line.max_ascent,

@@ -10939,6 +10939,300 @@ fn a_line_beside_a_float_is_aligned_in_its_gap() {
     assert_px(line("right").1, gap_end, "a right-aligned line ends at the margin");
 }
 
+// ── Justified text in table cells (§17.3.1.13, §17.18.44) ────────────────────
+
+/// Every string the pages of `v` draw, with the x it is drawn at, page after
+/// page.
+fn drawn_on_all_pages(v: &Viewer) -> Vec<(String, f64)> {
+    use crate::engine::displaylist::DrawCmd;
+    let ops = (0..v.page_count()).flat_map(|i| page_ops(v, i, None));
+    ops.filter_map(|c| match c {
+        DrawCmd::FillText { text, x, .. } => Some((text, x)),
+        _ => None,
+    })
+    .collect()
+}
+
+/// A fixed table `width` twips wide, its cells without margins, one row for
+/// each of `rows`, its `w:tc` elements.
+fn bare_table(width: i64, rows: &[String]) -> String {
+    let rows: String = rows
+        .iter()
+        .map(|cells| format!("<w:tr>{cells}</w:tr>"))
+        .collect();
+    let half = width / 2;
+    format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="{width}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="{half}"/><w:gridCol w:w="{half}"/></w:tblGrid>{rows}</w:tbl>"#
+    )
+}
+
+/// A cell `width` twips wide over both columns of a [`bare_table`].
+fn bare_cell(width: i64, tc_pr: &str, story: &str) -> String {
+    format!(
+        r#"<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/><w:gridSpan w:val="2"/>{tc_pr}</w:tcPr>{story}</w:tc>"#
+    )
+}
+
+/// Paragraphs aligned `jc` of every kind that changes where a line starts or
+/// ends: indents, a hanging first line, a list number, tabs, a line break, a
+/// direction and a kashida, and floating pictures that sit over the text and
+/// that keep it out.
+fn aligned_paragraphs(jc: &str) -> Vec<(&'static str, String)> {
+    let jc = format!(r#"<w:jc w:val="{jc}"/>"#);
+    let text = |i: usize| r("", &filler(i, 2));
+    let square = drawing_at(&wrapped_drawing("picture", (60, 40)), (100, 0), "paragraph");
+    let over = square.replace(r#"<wp:wrapSquare wrapText="bothSides"/>"#, "<wp:wrapNone/>");
+    assert_ne!(over, square);
+    let arabic = r(
+        r#"<w:rFonts w:cs="Noto Sans Arabic"/><w:rtl/>"#,
+        &ARABIC.repeat(3),
+    );
+    vec![
+        ("plain", p(&jc, &text(0))),
+        (
+            "indented",
+            p(
+                &format!(r#"<w:ind w:start="500" w:end="300" w:firstLine="240"/>{jc}"#),
+                &text(1),
+            ),
+        ),
+        (
+            "hanging",
+            p(
+                &format!(r#"<w:ind w:start="720" w:hanging="360"/>{jc}"#),
+                &text(2),
+            ),
+        ),
+        ("a list item", list_p(0, &jc, &filler(3, 2))),
+        (
+            "tabs",
+            p(
+                &jc,
+                &[text(4), "<w:r><w:tab/></w:r>".to_owned(), text(0)].concat(),
+            ),
+        ),
+        (
+            "a line break",
+            p(
+                &jc,
+                &[
+                    r("", "one two three"),
+                    "<w:r><w:br/></w:r>".to_owned(),
+                    text(1),
+                ]
+                .concat(),
+            ),
+        ),
+        (
+            "right to left",
+            p(
+                &format!(r#"<w:bidi/><w:ind w:start="400" w:firstLine="200"/>{jc}"#),
+                &text(2),
+            ),
+        ),
+        ("Arabic", p(&format!("<w:bidi/>{jc}"), &arabic)),
+        ("under a picture", p(&jc, &[over, text(3)].concat())),
+        ("beside a picture", p(&jc, &[square, text(4)].concat())),
+        ("one line", p(&jc, &r("", "one two three"))),
+    ]
+}
+
+const ALIGNMENTS: [&str; 9] = [
+    "both",
+    "distribute",
+    "thaiDistribute",
+    "lowKashida",
+    "mediumKashida",
+    "highKashida",
+    "start",
+    "center",
+    "end",
+];
+
+/// [`list_docx`] with one level and the picture of [`picture_docx`], laid out
+/// with Noto Sans Arabic loaded.
+fn aligned_layout(body: &str) -> Viewer {
+    let list = format!(
+        r#"<w:abstractNum w:abstractNumId="0">{}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+        lvl(0, "decimal", "%1.", 720, 360, "")
+    );
+    let docx = unzip_replace(
+        picture_docx(body),
+        "word/numbering.xml",
+        "</w:numbering>",
+        &format!("{list}</w:numbering>"),
+    );
+    layout_with_faces(docx, &[("Noto Sans Arabic", "NotoSansArabic-Regular.ttf")])
+}
+
+/// Two drawings of the same text at the same places.
+fn assert_drawn_alike(got: &[(String, f64)], want: &[(String, f64)], what: &str) {
+    let texts =
+        |of: &[(String, f64)]| -> Vec<String> { of.iter().map(|(t, _)| t.clone()).collect() };
+    assert_eq!(texts(got), texts(want), "{what}: the text drawn");
+    for ((text, x), (_, want)) in got.iter().zip(want) {
+        assert_px(*x, *want, &format!("{what}: {text:?}"));
+    }
+}
+
+/// A cell sets its lines by the same rule as the page: in a cell as wide as
+/// the page's text every string is drawn where the page draws it, whatever
+/// the alignment (§17.3.1.13), in a cell of one column or two, one row or
+/// two, and in a table nested in one.
+#[test]
+fn a_cell_aligns_its_lines_as_the_page_does() {
+    let w = 9360;
+    let one = |story: &str| bare_table(w, &[bare_cell(w, "", story)]);
+    let merged = |story: &str| {
+        let merge =
+            |val: &str, story: &str| bare_cell(w, &format!(r#"<w:vMerge w:val="{val}"/>"#), story);
+        bare_table(w, &[merge("restart", story), merge("continue", "<w:p/>")])
+    };
+    let nested = |story: &str| one(&format!("{}<w:p/>", one(story)));
+    for jc in ALIGNMENTS {
+        for (what, story) in aligned_paragraphs(jc) {
+            let want = drawn_on_all_pages(&aligned_layout(&story));
+            let hosts = [
+                ("a cell", one(&story)),
+                ("a merged cell", merged(&story)),
+                ("a nested table", nested(&story)),
+            ];
+            // A nested table's floating pictures keep no text out yet.
+            let beside = what == "beside a picture";
+            for (host, body) in hosts
+                .into_iter()
+                .filter(|(host, _)| !beside || *host != "a nested table")
+            {
+                let got = drawn_on_all_pages(&aligned_layout(&format!("{body}<w:p/>")));
+                assert_drawn_alike(&got, &want, &format!("{what}, {jc}, in {host}"));
+            }
+        }
+    }
+}
+
+/// A cell's lines are aligned between its own two margins (§17.4.68), which
+/// need not be as wide as each other.
+#[test]
+fn a_cell_aligns_its_lines_between_its_margins() {
+    let margins =
+        r#"<w:tcMar><w:left w:w="200" w:type="dxa"/><w:right w:w="900" w:type="dxa"/></w:tcMar>"#;
+    for jc in ALIGNMENTS {
+        let para = |ind: &str| {
+            p(
+                &format!(r#"{ind}<w:jc w:val="{jc}"/>"#),
+                &r("", &filler(0, 2)),
+            )
+        };
+        let page = aligned_layout(&para(r#"<w:ind w:start="200" w:end="900"/>"#));
+        let cell = bare_table(9360, &[bare_cell(9360, margins, &para(""))]);
+        let cell = aligned_layout(&format!("{cell}<w:p/>"));
+        assert_drawn_alike(&drawn_on_all_pages(&cell), &drawn_on_all_pages(&page), jc);
+    }
+}
+
+/// A cell cut between two pages stretches the line above the cut, which is
+/// not its paragraph's last.
+#[test]
+fn a_cell_cut_by_a_page_is_justified_on_both() {
+    let w = 9360;
+    for jc in ["both", "distribute"] {
+        let story: String = (0..9)
+            .map(|i| p(&format!(r#"<w:jc w:val="{jc}"/>"#), &r("", &filler(i, 9))))
+            .collect();
+        let (page, cell) = (
+            aligned_layout(&story),
+            aligned_layout(&format!(
+                "{}<w:p/>",
+                bare_table(w, &[bare_cell(w, "", &story)])
+            )),
+        );
+        assert!(
+            cell.page_count() > 1 && table_rows_of(&cell).len() == 1,
+            "the row is cut"
+        );
+        assert_drawn_alike(&drawn_on_all_pages(&cell), &drawn_on_all_pages(&page), jc);
+    }
+}
+
+/// The same for a table in a header and in a text box: its cells align their
+/// lines as the header and the box do.
+#[test]
+fn a_cell_in_a_header_or_a_text_box_aligns_its_lines_as_they_do() {
+    let faces = [("Noto Sans Arabic", "NotoSansArabic-Regular.ttf")];
+    let header = |story: &str| layout_with_faces(band_docx(story, "<w:p/>", "<w:p/>", ""), &faces);
+    let text_box =
+        |story: &str| layout_with_faces(story_box_docx("", "", NO_INSETS, story), &faces);
+    for jc in ALIGNMENTS {
+        for (what, story) in aligned_paragraphs(jc)
+            .into_iter()
+            .filter(|(what, _)| !what.contains("picture") && *what != "a list item")
+        {
+            for (host, w, laid) in [
+                ("a header", 8640, &header as &dyn Fn(&str) -> Viewer),
+                ("a text box", 3000, &text_box),
+            ] {
+                let cell = format!("{}<w:p/>", bare_table(w, &[bare_cell(w, "", &story)]));
+                let (got, want) = (
+                    drawn_on_all_pages(&laid(&cell)),
+                    drawn_on_all_pages(&laid(&story)),
+                );
+                assert_drawn_alike(&got, &want, &format!("{what}, {jc}, in {host}"));
+            }
+        }
+    }
+}
+
+/// Stretching a cell's lines moves no line break and no row: each line holds
+/// the text it holds unjustified, at the same height, in a row as tall. Only
+/// a line that is stretched is drawn otherwise.
+#[test]
+fn justifying_a_cell_moves_no_line_and_no_row() {
+    // The picture that keeps text out has every line of its cell packed again.
+    let laid = |jc: &str, beside: bool| {
+        let story = aligned_paragraphs(jc)
+            .into_iter()
+            .filter(|(what, _)| beside || *what != "beside a picture");
+        let row = [bare_cell(
+            5000,
+            "",
+            &story.map(|(_, para)| para).collect::<String>(),
+        )];
+        aligned_layout(&format!("{}<w:p/>", bare_table(5000, &row)))
+    };
+    let lines = |v: &Viewer| -> Vec<(String, f64, f64)> {
+        let texts = |l: &PagedLine| {
+            let mut items: Vec<&Item> = l.segments.iter().flat_map(|s| &s.items).collect();
+            items.sort_by_key(|it| it.char_start);
+            items.iter().map(|it| it.text.as_str()).collect::<String>()
+        };
+        table_rows_of(v)
+            .iter()
+            .flat_map(|r| &r.cells)
+            .flat_map(|c| &c.lines)
+            .map(|l| (texts(l), l.baseline_y, l.line_height))
+            .collect()
+    };
+    let heights = |v: &Viewer| -> Vec<(f64, f64)> {
+        table_rows_of(v)
+            .iter()
+            .map(|r| (r.y_top, r.height_px))
+            .collect()
+    };
+    for beside in [false, true] {
+        let plain = laid("start", beside);
+        for jc in &ALIGNMENTS[..6] {
+            let v = laid(jc, beside);
+            assert_eq!(lines(&v), lines(&plain), "{jc}: the lines");
+            assert_eq!(heights(&v), heights(&plain), "{jc}: the row");
+            assert_ne!(
+                drawn_on_all_pages(&v),
+                drawn_on_all_pages(&plain),
+                "{jc}: stretched"
+            );
+        }
+    }
+}
+
 /// A copied paragraph's alignment names where its lines sit: `start` at the
 /// leading edge of its direction, which is where HTML puts a paragraph of
 /// that direction, and otherwise the side. So a right-to-left paragraph

@@ -1,7 +1,7 @@
 //! Paragraph layout (§17.3.1 — the orchestration + paragraph-property half).
 //! Verbatim relocation from `lib.rs`: the paragraph orchestrator
 //! (`layout_paragraph`), paragraph-property resolution (`ParagraphLayout` +
-//! `ParagraphLayout::from_resolved`/`x_start`/`available_width`/`line_height`),
+//! `ParagraphLayout::from_resolved`/`place_line`/`available_width`/`line_height`),
 //! the per-paragraph cache (`ParagraphCache`), tab-stop *types* and resolution
 //! (`TabAlignment`/`TabLeader`/`ResolvedTabStops`/`resolve_paragraph_tab_stops`),
 //! and the paragraph/character style-chain collectors
@@ -48,7 +48,7 @@ use crate::wml::linebreak::{
 use crate::wml::drawing::{Insets, Room};
 use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
 use crate::wml::render::fitted_height;
-use crate::{check_toggle, resolve_run_option, Item};
+use crate::{check_toggle, resolve_run_option, Item, LineSegment, PagedLine};
 
 // ─── Tab stop types ────────────────────────────────────────────────────────
 
@@ -326,6 +326,42 @@ impl ParagraphCache {
     /// in its line or floating.
     pub(crate) fn is_empty(&self) -> bool {
         self.lines.iter().all(|l| l.items.is_empty()) && self.anchors().next().is_none()
+    }
+
+    /// Whether line `li` is set as the paragraph's last: it is, or a page or
+    /// column break ends it.
+    pub(crate) fn sets_as_last(&self, li: usize) -> bool {
+        li + 1 == self.lines.len()
+            || matches!(
+                self.lines[li].ends_with,
+                BreakAfter::PageBreak | BreakAfter::ColumnBreak
+            )
+    }
+
+    /// Line `li` set between the margins of a page, a cell or a box as the
+    /// paragraph's alignment says ([`ParagraphLayout::place_line`]).
+    pub(crate) fn placed_line(
+        &self,
+        li: usize,
+        page_width_px: f64,
+        margin_left_px: f64,
+        margin_right_px: f64,
+    ) -> Vec<LineSegment> {
+        let mut items = self.lines[li].items.clone();
+        let indent = if li == 0 {
+            self.layout.indent_first_line_px
+        } else {
+            0.0
+        };
+        let x_start = self.layout.place_line(
+            &mut items,
+            page_width_px,
+            margin_left_px,
+            margin_right_px,
+            indent,
+            self.sets_as_last(li),
+        );
+        PagedLine::single(items, x_start)
     }
 
     /// Break the paragraph's lines again for a content box `content_width`
@@ -1571,24 +1607,6 @@ impl ParagraphLayout {
             (line_indent_extra, 0.0)
         };
         (left + self.indent_left_px + l, right - self.indent_right_px - r)
-    }
-
-    /// Where a line `line_width` wide starts when it is not stretched
-    /// ([`LineAlign::x`]).
-    pub(crate) fn x_start(
-        &self,
-        page_width_px: f64,
-        margin_left_px: f64,
-        margin_right_px: f64,
-        line_width: f64,
-        line_indent_extra: f64,
-    ) -> f64 {
-        let (left, right) = self.text_edges(
-            margin_left_px,
-            page_width_px - margin_right_px,
-            line_indent_extra,
-        );
-        self.alignment.x(left, right, line_width)
     }
 
     /// Stretch the `items` of one of the paragraph's lines as its alignment
