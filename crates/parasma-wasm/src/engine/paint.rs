@@ -112,13 +112,26 @@ pub(crate) enum Kerning {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct GlyphFeatures {
     pub(crate) kerning: Kerning,
-    /// Standard and contextual ligatures (`liga`, `clig`, `calt`).
+    /// Standard and contextual ligatures (`liga`, `clig`, `calt`), as the
+    /// text is set with them.
     pub(crate) ligatures: bool,
+    /// The run's own setting of them, which settles whatever other text takes
+    /// its formatting ([`Self::for_text`]).
+    run_ligatures: bool,
 }
 
 impl GlyphFeatures {
     /// The shaper's and the canvas's own defaults.
-    pub(crate) const HOST_DEFAULT: Self = Self { kerning: Kerning::HostDefault, ligatures: true };
+    pub(crate) const HOST_DEFAULT: Self = Self::new(Kerning::HostDefault, true);
+
+    /// The features a run asks for.
+    pub(crate) const fn new(kerning: Kerning, ligatures: bool) -> Self {
+        Self {
+            kerning,
+            ligatures,
+            run_ligatures: ligatures,
+        }
+    }
 
     pub(crate) fn kerns(self) -> bool {
         !matches!(self.kerning, Kerning::Off)
@@ -137,7 +150,10 @@ impl GlyphFeatures {
         let optional = |c: char| {
             (c as u32) < 0x0590 || (0x1E00..=0x1FFF).contains(&(c as u32)) || (0x2000..=0x2BFF).contains(&(c as u32))
         };
-        Self { ligatures: self.ligatures || !text.chars().all(optional), ..self }
+        Self {
+            ligatures: self.run_ligatures || !text.chars().all(optional),
+            ..self
+        }
     }
 }
 
@@ -1162,7 +1178,7 @@ mod offset_tests {
     #[test]
     fn ligatures_turn_off_only_for_text_in_scripts_where_they_are_optional() {
         use super::{GlyphFeatures, Kerning};
-        let off = GlyphFeatures { kerning: Kerning::Off, ligatures: false };
+        let off = GlyphFeatures::new(Kerning::Off, false);
         assert!(!off.for_text("office – ½").ligatures);
         assert!(!off.for_text("Ελλάδα, Россия").ligatures);
         // Joining scripts, CJK, and any text mixing them in keep theirs.

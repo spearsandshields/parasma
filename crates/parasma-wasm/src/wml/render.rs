@@ -495,7 +495,7 @@ fn fit_text_path(path: &VmlTextPath, color: &str, opacity: f64, height_px: f64, 
         family: resolve_font_with_fallbacks(family, font_cache),
         color: color.to_owned(),
         // As `fill_text` draws on a page.
-        glyph_features: GlyphFeatures { kerning: Kerning::Off, ligatures: true },
+        glyph_features: GlyphFeatures::new(Kerning::Off, true),
         ..RunStyle::default()
     };
     let (_, _, shaped) = measure_item_text(&path.text, &mut style, font_cache, &FaceCache::new());

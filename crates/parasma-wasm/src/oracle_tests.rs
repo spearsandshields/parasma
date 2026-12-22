@@ -12102,6 +12102,33 @@ fn a_word_mixing_latin_and_hebrew_keeps_its_ligatures() {
     assert!(drawn.iter().all(|t| !t.contains('\u{200C}')), "nothing blocks a ligature when drawn: {drawn:?}");
 }
 
+/// A list number has ligatures when its run asks for them, whatever text the
+/// item starts with. Before Hebrew, which keeps its own whatever the run
+/// asks, "office 1." took them too, "ffi" in DejaVu Sans as one glyph.
+#[test]
+fn a_list_number_has_the_ligatures_its_run_asks_for() {
+    let numbering = format!(
+        r#"<w:abstractNum w:abstractNumId="0">{}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+        lvl(0, "decimal", "office %1.", 720, 360, "")
+    );
+    let number = |text: &str| {
+        let ppr = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
+        let face = r#"<w:rFonts w:ascii="DejaVu Sans" w:hAnsi="DejaVu Sans" w:cs="DejaVu Sans"/>"#;
+        let docx = numbering_docx("", &numbering, &p(ppr, &r(face, text)));
+        let faces = [("DejaVu Sans", "DejaVuSans.ttf")];
+        let (number, drawn) = first_item_and_drawn_text(&layout_with_faces(docx, &faces));
+        let glyphs = number.shaped.expect("shaped").glyphs.len();
+        (number.text, glyphs, drawn[0].clone())
+    };
+    let (text, glyphs, drawn) = number("word");
+    assert_eq!(
+        (text.as_str(), glyphs),
+        ("office 1.", 9),
+        "a glyph a character"
+    );
+    assert_eq!(number("שלום"), (text, glyphs, drawn));
+}
+
 /// A number the layout writes in Arabic letters is drawn with them joined,
 /// as a word of the text is: no non-joiner, which is how the canvas is kept
 /// from forming ligatures, stands between them. A page number replaces its

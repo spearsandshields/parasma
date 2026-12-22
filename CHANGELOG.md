@@ -42,7 +42,8 @@ are held stable regardless.
   keeps its ligatures whatever the document's ligature setting, and is
   measured with them as it is drawn. Unless marked complex-script or set in
   a bundled face, such text was drawn with its ligatures and measured
-  without them. A list number follows the same rule.
+  without them. A list number follows the same rule by its own characters;
+  before such text it had ligatures the document did not ask for.
 - Documents: text inside a direction element is embedded or overridden in
   its direction, as RLE, LRE, RLO or LRO would set it: a quote embedded
   right to left keeps its left-to-right words inside it, and overridden text

@@ -8576,7 +8576,7 @@ impl RunStyle {
             &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx, w14_ligatures,
         )
         .unwrap_or(false);
-        let glyph_features = GlyphFeatures { kerning, ligatures };
+        let glyph_features = GlyphFeatures::new(kerning, ligatures);
 
         let font_pt = if vert_align != VertAlign::Baseline {
             font_pt * SCRIPT_SCALE

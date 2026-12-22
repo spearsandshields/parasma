@@ -673,10 +673,10 @@ pub(crate) fn layout_math_zone(
     // Math measures with the math font's full features (see `glyph_box`), so
     // it is drawn with them too, not with the body text's Word defaults.
     let base = &RunStyle {
-        glyph_features: crate::engine::paint::GlyphFeatures {
-            kerning: crate::engine::paint::Kerning::On,
-            ligatures: true,
-        },
+        glyph_features: crate::engine::paint::GlyphFeatures::new(
+            crate::engine::paint::Kerning::On,
+            true,
+        ),
         ..base.clone()
     };
     let mut b = layout_zone(zone, base, &ctx);
