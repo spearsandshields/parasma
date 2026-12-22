@@ -47,8 +47,9 @@ pub(crate) fn parts_by_face<'a>(
 /// join and their marks stand on them: letters in a row, those of a
 /// complex script with its digits and punctuation, and any other character
 /// alone. Letters with different faces of their own ([`script_face`]) never
-/// join. A mark, a joiner or non-joiner and a space stay with the character
-/// before them.
+/// join. A mark, a joiner or non-joiner, an emoji's skin tone and a space stay
+/// with the character before them, and a joiner between two pictures makes
+/// them one emoji.
 fn units(word: &str) -> Vec<Range<usize>> {
     let complex = |c: char| font_slot_class(c) == FontSlot::ComplexScript;
     let together = |before: char, c: char| {
@@ -59,10 +60,16 @@ fn units(word: &str) -> Vec<Range<usize>> {
     let mut units: Vec<Range<usize>> = Vec::new();
     let mut last: Option<char> = None;
     for (at, c) in word.char_indices() {
-        let follows = c == ' ' || matches!(bidi_class(c), BidiClass::NSM | BidiClass::BN);
+        let follows = matches!(c, ' ' | '\u{1f3fb}'..='\u{1f3ff}')
+            || matches!(bidi_class(c), BidiClass::NSM | BidiClass::BN);
+        let joined = word[..at].ends_with('\u{200d}');
+        let one_emoji = |before: char| joined && !before.is_alphanumeric() && !c.is_alphanumeric();
         let end = at + c.len_utf8();
         match units.last_mut() {
-            Some(unit) if follows || last.is_some_and(|before| together(before, c)) => {
+            Some(unit)
+                if follows
+                    || last.is_some_and(|before| together(before, c) || one_emoji(before)) =>
+            {
                 unit.end = end
             }
             _ => units.push(at..end),
@@ -100,5 +107,21 @@ mod tests {
         assert_eq!(cut("كبير )"), ["كبير ", ")"], "a space inside");
         assert_eq!(cut("(हिन्दी)"), ["(", "हिन्दी", ")"]);
         assert_eq!(cut(""), [""; 0]);
+    }
+
+    /// Pictures that a joiner makes one emoji are never cut apart, nor is one
+    /// from its skin tone.
+    #[test]
+    fn an_emoji_sequence_is_one_unit() {
+        for emoji in [
+            "🤷\u{200d}♂\u{fe0f}",
+            "👨\u{200d}👩\u{200d}👧",
+            "🏳\u{fe0f}\u{200d}🌈",
+            "⛹🏽\u{200d}♂\u{fe0f}",
+        ] {
+            assert_eq!(cut(&format!("{emoji}שלום")), [emoji, "שלום"]);
+            assert_eq!(cut(&format!("كبير{emoji}")), ["كبير", emoji]);
+        }
+        assert_eq!(cut("🙂🙂ש"), ["🙂", "🙂", "ש"], "no joiner between them");
     }
 }
