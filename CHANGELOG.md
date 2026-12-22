@@ -15,12 +15,12 @@ are held stable regardless.
   the order a line draws them. A match on part of a Hebrew or Arabic word is
   marked over the letters it matches; it was marked as far from the word's
   other end.
-- Documents: a line of one Arabic or Hebrew word in DejaVu Sans is drawn from
-  the right, its Arabic letters joined; it was drawn letter by letter from the
-  left.
-- Documents: the underline and the strikethrough of right-to-left text cover
-  its letters to the line's right edge; under a line of Hebrew or Arabic they
-  sat a space too far left.
+- Documents: an Arabic word in DejaVu Sans with a ligature or a vowel mark in
+  it is drawn from the right, its letters joined; it was drawn letter by
+  letter from the left. Selecting part of a Hebrew or Arabic word in that font
+  covers the letters selected, not as many at the word's other end.
+- Documents: the underline and the strikethrough of a line of Hebrew or Arabic
+  reach the first letter at its right; they ended a space short of it.
 - Documents: a right-to-left mark (U+200F) in a left-to-right line orders the
   numbers and punctuation around it from the right, as the Unicode algorithm
   does, with no Hebrew or Arabic in the line too; there it did nothing.
