@@ -10741,6 +10741,23 @@ fn word_ligature_setting_turns_ligatures_on_for_measuring_and_drawing() {
     assert!(!none.style.glyph_features.ligatures, "the run's none overrides the defaults");
 }
 
+/// A word that mixes Latin and Hebrew letters keeps its ligatures whatever
+/// Word's setting, as any text not wholly in a script whose ligatures are
+/// optional does: it is measured with them and drawn with them, "ffi" in
+/// DejaVu Sans as one glyph. It was drawn with them and measured without.
+#[test]
+fn a_word_mixing_latin_and_hebrew_keeps_its_ligatures() {
+    let dejavu = r#"<w:rFonts w:ascii="DejaVu Sans" w:hAnsi="DejaVu Sans"/>"#;
+    let laid = |defaults: &str| first_item_and_drawn_text(&layout_with_faces(
+        glyph_features_docx(defaults, "", dejavu, "officeשלום"),
+        &[("DejaVu Sans", "DejaVuSans.ttf")],
+    ));
+    let (plain, drawn) = laid("");
+    let (on, _) = laid(STANDARD_CONTEXTUAL);
+    assert_px(plain.width, on.width, "measured as with Word's ligatures on");
+    assert!(drawn.iter().all(|t| !t.contains('\u{200C}')), "nothing blocks a ligature when drawn: {drawn:?}");
+}
+
 #[test]
 fn ligature_values_canvas_cannot_draw_map_to_the_nearest() {
     use super::wml_ligatures_on;

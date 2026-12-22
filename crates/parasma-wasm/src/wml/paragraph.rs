@@ -606,6 +606,7 @@ pub(crate) fn layout_paragraph(
             Some(_) => suffix_gap.to_owned(),
             None => format!("{}{}", m.text, suffix_gap),
         };
+        style.glyph_features = style.glyph_features.for_text(&marker_text);
         let font = font_cache.resolve(
             &style.family,
             if style.bold { 700 } else { 400 },

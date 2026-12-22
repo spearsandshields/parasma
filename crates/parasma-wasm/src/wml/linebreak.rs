@@ -718,12 +718,7 @@ pub(crate) fn collect_items(
                 if face.is_some_and(|f| f.base_metrics) {
                     seg_style.line_metrics_family = Some(style.family.clone());
                 }
-                // Complex scripts keep their ligatures: Word's "no standard
-                // ligatures" default is a Latin-text choice, and joining
-                // scripts depend on them.
-                if seg_slot == FontSlot::ComplexScript || fallback.is_some() {
-                    seg_style.glyph_features.ligatures = true;
-                }
+                seg_style.glyph_features = seg_style.glyph_features.for_text(&visible);
                 let (width, content_width, shaped) = if visible.is_empty() {
                     (0.0, 0.0, None)
                 } else if let Some(mut run) = seg_font.and_then(|f| faces.shape_with(&visible, f, seg_style.font_pt, seg_style.glyph_features)) {

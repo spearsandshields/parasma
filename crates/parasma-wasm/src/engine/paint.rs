@@ -123,21 +123,32 @@ impl GlyphFeatures {
     pub(crate) fn kerns(self) -> bool {
         !matches!(self.kerning, Kerning::Off)
     }
+
+    /// These features as `text` is set with them. A run's ligature setting
+    /// governs only text wholly in scripts whose ligatures are optional:
+    /// Latin, Greek, Cyrillic and their punctuation and symbols. Any other
+    /// text keeps its ligatures, which joining scripts depend on; Word's
+    /// default of no standard ligatures is a choice for Latin text. Whoever
+    /// measures a text settles its features with this, and the canvas draws
+    /// what they settled.
+    pub(crate) fn for_text(self, text: &str) -> Self {
+        let optional = |c: char| {
+            (c as u32) < 0x0590 || (0x1E00..=0x1FFF).contains(&(c as u32)) || (0x2000..=0x2BFF).contains(&(c as u32))
+        };
+        Self { ligatures: self.ligatures || !text.chars().all(optional), ..self }
+    }
 }
 
 /// Insert a zero-width non-joiner between the characters of `text`, so the
-/// browser forms no ligatures when it draws it. Applied only to text in scripts
-/// whose ligatures are optional; complex scripts keep their joining, and a
-/// combining mark is never separated from its base.
+/// browser forms no ligatures when it draws it. A combining mark is never
+/// separated from its base. Only for text whose settled features turn
+/// ligatures off (`GlyphFeatures::for_text`), which no joining script's does.
 pub(crate) fn block_ligatures(text: &str) -> std::borrow::Cow<'_, str> {
-    let optional_ligature_script = |c: char| {
-        (c as u32) < 0x0590 || (0x1E00..=0x1FFF).contains(&(c as u32)) || (0x2000..=0x2BFF).contains(&(c as u32))
-    };
     let joins_previous = |c: char| {
         matches!(c as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF
             | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0x200C | 0x200D)
     };
-    if text.chars().count() < 2 || !text.chars().all(optional_ligature_script) {
+    if text.chars().count() < 2 {
         return std::borrow::Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len() * 2);
@@ -1138,15 +1149,24 @@ impl Painter for OffsetPainter<'_> {
 #[cfg(test)]
 mod offset_tests {
     #[test]
-    fn block_ligatures_separates_letters_but_keeps_marks_and_complex_scripts() {
+    fn block_ligatures_separates_letters_but_keeps_marks() {
         use super::block_ligatures;
         assert_eq!(block_ligatures("office"), "o\u{200C}f\u{200C}f\u{200C}i\u{200C}c\u{200C}e");
         // A combining mark stays on its base letter.
         assert_eq!(block_ligatures("e\u{0301}f"), "e\u{0301}\u{200C}f");
-        // Joining scripts and CJK pass through untouched.
-        assert_eq!(block_ligatures("سلام"), "سلام");
-        assert_eq!(block_ligatures("日本語"), "日本語");
         assert_eq!(block_ligatures("f"), "f");
+    }
+
+    #[test]
+    fn ligatures_turn_off_only_for_text_in_scripts_where_they_are_optional() {
+        use super::{GlyphFeatures, Kerning};
+        let off = GlyphFeatures { kerning: Kerning::Off, ligatures: false };
+        assert!(!off.for_text("office – ½").ligatures);
+        assert!(!off.for_text("Ελλάδα, Россия").ligatures);
+        // Joining scripts, CJK, and any text mixing them in keep theirs.
+        assert!(off.for_text("سلام").ligatures);
+        assert!(off.for_text("日本語").ligatures);
+        assert!(off.for_text("officeשלום").ligatures);
     }
 
     use super::*;
