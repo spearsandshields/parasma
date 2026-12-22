@@ -1612,8 +1612,10 @@ struct CellMargins {
 }
 
 impl CellMargins {
-    /// With no margin anywhere in the style hierarchy. DEVIATION, declared:
-    /// §17.4.34 and §17.4.11 give 115 twentieths for the sides; Word uses 108.
+    /// With no margin anywhere in the style hierarchy (§17.4.34, §17.4.11).
+    /// Declared: Word has none at the sides there (seen in Word), and its text
+    /// touches the borders. The 108 its tables have are named by `TableNormal`,
+    /// the default table style it writes in its files.
     const DEFAULT: Self = Self {
         top: DEFAULT_CELL_MARGIN_V_TWIPS as f64 * PX_PER_TWIP,
         bottom: DEFAULT_CELL_MARGIN_V_TWIPS as f64 * PX_PER_TWIP,

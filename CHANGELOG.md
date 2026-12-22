@@ -78,6 +78,9 @@ are held stable regardless.
   and right in such a paragraph; they sat on the side they named. A justified
   right-to-left paragraph ends with its last line at the right margin, where
   it ended at the left. Copied text keeps the side such a paragraph sits on.
+- Documents: a table that names no side cell margins, in itself or in its
+  styles, has the 0.08 inch the format gives it; it had 0.075. Tables from
+  Word name theirs and stay as they were.
 - Documents: distributed text fills every line, the last one too, with even
   gaps between its words, Latin and Arabic alike, each East Asian character a
   word of its own, and centres a line of one word, as Word does; it was

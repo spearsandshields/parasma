@@ -229,8 +229,8 @@ pub(crate) const DEFAULT_MARGIN_TWIPS: i64 = 1440; // 1 in on every side
 pub(crate) const DEFAULT_HEADER_MARGIN_TWIPS: i64 = 720; // 0.5 in from page edge
 pub(crate) const DEFAULT_FOOTER_MARGIN_TWIPS: i64 = 720;
 
-// Word's default cell margins: 0 top/bottom, 108 twips (0.15") left/right.
-pub(crate) const DEFAULT_CELL_MARGIN_H_TWIPS: i64 = 108;
+// The cell margins of a table that nothing gives any (`CellMargins::DEFAULT`).
+pub(crate) const DEFAULT_CELL_MARGIN_H_TWIPS: i64 = 115;
 pub(crate) const DEFAULT_CELL_MARGIN_V_TWIPS: i64 = 0;
 
 /// Platform-split console logging. On wasm32 this is the browser console; on

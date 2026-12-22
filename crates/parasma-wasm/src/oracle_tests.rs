@@ -189,6 +189,7 @@ fn oracle_flow_docx() -> Vec<u8> {
     <w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr>
     <w:rPr><w:b/><w:sz w:val="32"/></w:rPr>
   </w:style>
+  {NORMAL_TABLE}
 </w:styles>"#
     );
 
@@ -5423,9 +5424,17 @@ fn ltr_paragraph_tab_measures_from_left_edge() {
 // (numbering.rs). Tests therefore assert lvlText CONTENT + level GEOMETRY,
 // never mere marker presence.
 
+/// The default table style Word writes in its files: where the 108 twentieths
+/// of a table's side cell margins come from.
+const NORMAL_TABLE: &str = r#"<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>"#;
+
 /// Minimal docx with word/numbering.xml + word/styles.xml (Arimo 11pt
 /// docDefaults) around the given body paragraphs.
 fn numbering_docx(styles_extra: &str, numbering_inner: &str, body: &str) -> Vec<u8> {
+    let normal_table = match styles_extra.contains(r#"w:type="table" w:default="1""#) {
+        true => "",
+        false => NORMAL_TABLE,
+    };
     let styles = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles {W_NS}>
@@ -5433,7 +5442,7 @@ fn numbering_docx(styles_extra: &str, numbering_inner: &str, body: &str) -> Vec<
     <w:rPrDefault><w:rPr><w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:cs="Arimo"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>
     <w:pPrDefault><w:pPr/></w:pPrDefault>
   </w:docDefaults>
-  {styles_extra}
+  {normal_table}{styles_extra}
 </w:styles>"#
     );
     let numbering = format!(
@@ -26583,7 +26592,8 @@ fn long_merge(tr_pr: &str, n: usize, rows: usize) -> String {
 fn a_merged_cell_goes_on_where_its_rows_do() {
     let two_columns = |docx: Vec<u8>| unzip_replace(docx, "word/document.xml", "</w:sectPr>", r#"<w:cols w:num="2" w:space="720"/></w:sectPr>"#);
     let narrow = |t: String| t.replace(r#"w:w="3120""#, r#"w:w="2000""#);
-    let doc = |body: String| hf_docx(HF_STYLES_NO_HEADER, "<w:p/>", "<w:p/>", &body);
+    let styles = format!("{HF_STYLES_NO_HEADER}{NORMAL_TABLE}");
+    let doc = |body: String| hf_docx(&styles, "<w:p/>", "<w:p/>", &body);
     let cant = "<w:cantSplit/>";
     for (what, docx, count) in [
         ("cut in its last row", doc(numbered("above", 30) + &long_merge("", 70, 3) + "<w:p/>"), 70),
