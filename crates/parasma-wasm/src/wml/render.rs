@@ -174,6 +174,7 @@ fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: i
                     item.width = w;
                     item.content_width = cw;
                     item.shaped = shaped;
+                    item.join = None;
                     changed = true;
                 }
             }
@@ -861,7 +862,7 @@ pub(crate) fn render_line(
             // leaves at the base direction, keeps its spaces on the right, as
             // the canvas does. A list number is drawn its `number_inset` into
             // its slot.
-            let full = item.visible_text();
+            let full = item.drawn_text();
             let spaces_left = item.rtl && item.shaped.as_ref().is_none_or(|s| s.rtl);
             let text = if spaces_left { full.trim_end() } else { full.as_str() };
             let text_x = if text.len() < full.len() {

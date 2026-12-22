@@ -10,6 +10,13 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: a justified line with Arabic in it lengthens the joins between
+  the letters of its words, as the format asks, and widens its spaces by the
+  rest; it widened its spaces only. Justified text takes the least of this,
+  as the low kashida setting does, and the medium and high settings take
+  more. Selection covers a lengthened word, and search and copied text do
+  not see the lengthening. Text in a font with no kashida keeps its words
+  spaced out.
 - Documents: text marked right-to-left or complex-script is set in its
   complex-script font throughout, as the format defines: its Latin letters,
   as Word sets them, and its digits, punctuation and spaces. The viewer
@@ -54,9 +61,9 @@ are held stable regardless.
   right-to-left paragraph ends with its last line at the right margin, where
   it ended at the left. Copied text keeps the side such a paragraph sits on.
 - Documents: distributed text spreads every line, the last one too, with
-  even spacing between its characters; it was aligned left. Arabic
-  justification (the kashida settings) spaces its words out as justified
-  text does, without stretching the letters yet; it was aligned left.
+  even spacing between its characters; it was aligned left. Text set to
+  Arabic justification (the kashida settings) is justified; it was aligned
+  left.
 - Documents: a line beside a floating picture, shape or text box is centred
   or right-aligned in the room beside it, as its paragraph asks. Every such
   line started at the left of that room.

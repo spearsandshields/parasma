@@ -36,6 +36,7 @@ use crate::wml::drawing::{
     drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor, picture_style, TextBoxFrame,
 };
 use crate::wml::float_resolve::Anchor;
+use crate::wml::kashida::{self, Join, Kashida};
 use crate::wml::content_walk::{self, Revision, Visit};
 use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
 use crate::wml::render::FitToText;
@@ -1241,8 +1242,10 @@ fn decimal_pre_separator_width<I: Borrow<Item>>(span: &[I]) -> f64 {
 /// How a justified line shares its slack (§17.3.1.13, §17.18.44 ST_Jc).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Fill {
-    /// Between words (`both`): the space that ends each word widens.
-    Words,
+    /// Between words (`both` and the kashida alignments): the joins of Arabic
+    /// words lengthen as far as their kashida level says, and the space that
+    /// ends each word widens.
+    Words(Kashida),
     /// Between characters (`distribute`): every character but the line's
     /// last widens by one pitch.
     Characters,
@@ -1261,14 +1264,16 @@ pub(crate) fn justify(items: &mut [Item], available_width: f64, fill: Fill) -> b
         return false;
     }
     match fill {
-        Fill::Words => widen_words(items, extra),
+        Fill::Words(level) => widen_words(items, extra, level),
         Fill::Characters => widen_characters(items, extra),
     }
 }
 
-/// Share `extra` equally among a line's stretchable items: those that end in
-/// a space (or an autospace gap); never a tab, a picture or a sentinel.
-fn widen_words(items: &mut [Item], extra: f64) -> bool {
+/// Share `extra` equally among a line's stretchable items, less what the joins
+/// of its Arabic words take of it at `level` ([`kashida::lengthen`]). The
+/// stretchable items are those that end in a space (or an autospace gap);
+/// never a tab, a picture or a sentinel.
+fn widen_words(items: &mut [Item], extra: f64, level: Kashida) -> bool {
     // Sentinel items (numbering markers, bookmark anchors) are excluded: Word
     // never stretches the marker/suffix gap on justified lines, and a decorated
     // marker legitimately carries content_width < width (the §17.9.24 clamp).
@@ -1286,7 +1291,7 @@ fn widen_words(items: &mut [Item], extra: f64) -> bool {
     if gap_count == 0 {
         return false;
     }
-    let per_gap = extra / gap_count as f64;
+    let per_gap = (extra - kashida::lengthen(items, extra, level)) / gap_count as f64;
     for item in items.iter_mut() {
         if item.tab.is_none() && item.image.is_none()
             && item.char_start != CHAR_START_SENTINEL && item.width > item.content_width {
@@ -1859,6 +1864,9 @@ pub(crate) struct Item {
     /// room to the text is on its left (§17.9.7, §17.9.28). Zero for every
     /// other item.
     pub(crate) number_inset: f64,
+    /// The join of an Arabic word that a justified line lengthens, and the
+    /// tatweels its line gave it (`wml::kashida`).
+    pub(crate) join: Option<Box<Join>>,
 }
 
 impl Default for Item {
@@ -1894,6 +1902,7 @@ impl Default for Item {
             explicit: Explicits::default(),
             rtl_run: false,
             number_inset: 0.0,
+            join: None,
         }
     }
 }
@@ -1927,7 +1936,7 @@ impl Item {
         let Item {
             text, style, width, content_width, break_after, shaped, image, field,
             tab, text_box, footnote_id, endnote_id, math, check_box, link, bookmark,
-            comment_ids, char_start, char_len, rtl, explicit, rtl_run, number_inset,
+            comment_ids, char_start, char_len, rtl, explicit, rtl_run, number_inset, join,
         } = self;
         // This item's contribution to the GLYPH stream, emitted here (not
         // in a second walk) so `shaped` and `math` are read by the SAME
@@ -1994,6 +2003,9 @@ impl Item {
         }
         if *number_inset != 0.0 {
             let _ = write!(out, " inset{number_inset:.2}");
+        }
+        if join.is_some() {
+            let _ = write!(out, " drawn{:?}", self.drawn_text());
         }
         if let Some(s) = shaped {
             // `rtl` here is glyph STORAGE order (≠ `Item::rtl`, bidi parity) and
@@ -2791,6 +2803,7 @@ impl Item {
             explicit: self.explicit.after(&self.text),
             char_start: self.char_start + at as u32,
             char_len: self.char_len - at as u32,
+            join: Join::split_off(&mut self.join, at),
             ..self.clone()
         };
         (self.width, self.content_width, self.char_len) = (width, content_width, at as u32);
@@ -2891,6 +2904,17 @@ impl Item {
     pub(crate) fn visible_text(&self) -> String {
         self.text.chars().filter(|c| !is_layout_control(*c)).collect()
     }
+
+    /// The characters the canvas draws for the item: its visible text, with
+    /// the tatweels that lengthen it.
+    pub(crate) fn drawn_text(&self) -> String {
+        let text = self.visible_text();
+        match &self.join {
+            Some(join) => join.draw(text),
+            None => text,
+        }
+    }
+
     /// Whether the item puts nothing on the page but blank space: its text
     /// is all whitespace (a space, a tab) and it is no inline object. A
     /// picture, a text box or shape, an equation and a check box carry no

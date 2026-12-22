@@ -10314,10 +10314,10 @@ fn a_distributed_paragraph_spreads_every_line_between_its_characters() {
     }
 }
 
-/// The kashida alignments justify a line between its words as `both` does:
-/// the engine draws no kashida yet (§17.18.44).
+/// The kashida alignments justify a line with no Arabic between its words, as
+/// `both` does (§17.18.44).
 #[test]
-fn kashida_alignments_justify_between_words_as_both_does() {
+fn kashida_alignments_justify_latin_text_between_words_as_both_does() {
     let geometry = |jc: &str| -> Vec<((f64, f64), Vec<f64>)> {
         let lines = aligned_lines(&p(&format!(r#"<w:jc w:val="{jc}"/>"#), &r("", &filler(0, 3))));
         lines.iter().map(|l| (line_span(l), l.segments.iter().flat_map(|s| &s.items).map(|it| it.width).collect())).collect()
@@ -10326,6 +10326,269 @@ fn kashida_alignments_justify_between_words_as_both_does() {
     assert!(both.len() >= 2, "the paragraph wraps: {} lines", both.len());
     for jc in ["lowKashida", "mediumKashida", "highKashida"] {
         assert_eq!(geometry(jc), both, "{jc} lays out as `both`");
+    }
+}
+
+// ── Kashida (§17.18.44) ──────────────────────────────────────────────────────
+
+const TATWEEL: char = '\u{0640}';
+
+/// Ten words, nine of them with letters that join.
+const ARABIC: &str = "كتب المعلم سلسلة من الدروس المفيدة للطلاب في المدرسة الجديدة ";
+
+/// A right-to-left paragraph aligned `jc`, its `text` a run in Noto Sans
+/// Arabic.
+fn arabic_para(jc: &str, text: &str) -> String {
+    p(
+        &format!(r#"<w:bidi/><w:jc w:val="{jc}"/>"#),
+        &r(
+            r#"<w:rFonts w:cs="Noto Sans Arabic"/><w:rtl/>"#,
+            text,
+        ),
+    )
+}
+
+/// `body` laid out as `aligned_lines` does, with Noto Sans Arabic loaded.
+fn arabic_layout(body: &str) -> Viewer {
+    layout_with_faces(
+        numbering_docx("", "", body),
+        &[("Noto Sans Arabic", "NotoSansArabic-Regular.ttf")],
+    )
+}
+
+/// The strings page 1 draws, a line of them for each body line, the codes
+/// that set their direction taken out.
+fn drawn_lines(v: &Viewer) -> Vec<Vec<String>> {
+    use crate::engine::displaylist::DrawCmd;
+    let drawn: Vec<(String, f64)> = page_ops(v, 0, None)
+        .into_iter()
+        .filter_map(|c| match c {
+            DrawCmd::FillText { text, y, .. } => Some((text.replace(['\u{2067}', '\u{2069}', '\u{200c}'], ""), y)),
+            _ => None,
+        })
+        .collect();
+    body_lines(v)
+        .iter()
+        .map(|l| drawn.iter().filter(|(_, y)| (y - l.baseline_y).abs() < 0.01).map(|(t, _)| t.clone()).collect())
+        .collect()
+}
+
+fn tatweels(line: &[String]) -> usize {
+    line.iter().flat_map(|t| t.chars()).filter(|c| *c == TATWEEL).count()
+}
+
+/// A justified Arabic line fills its width by lengthening the joins of its
+/// words as well as widening the spaces between them: `both` applies the low
+/// kashida to Arabic text (§17.18.44). Its last line is not stretched.
+#[test]
+fn a_justified_arabic_line_lengthens_its_joins() {
+    let (body, plain) = (ARABIC.repeat(6), arabic_layout(&arabic_para("start", &ARABIC.repeat(6))));
+    let v = arabic_layout(&arabic_para("both", &body));
+    let (lines, drawn) = (body_lines(&v), drawn_lines(&v));
+    let (last, filled) = lines.split_last().expect("lines");
+    assert!(filled.len() >= 3, "the paragraph wraps: {} lines", lines.len());
+    for (i, l) in filled.iter().enumerate() {
+        let (start, end) = line_span(l);
+        assert_px(start, 96.0, &format!("line {i} starts at the left margin"));
+        assert_px(end, 720.0, &format!("line {i} ends at the right margin"));
+    }
+    let counts: Vec<usize> = drawn.iter().map(|l| tatweels(l)).collect();
+    assert!(counts[..filled.len()].iter().sum::<usize>() > 0, "the filled lines draw tatweels: {drawn:?}");
+    assert_eq!(counts[filled.len()], 0, "the last line draws none: {drawn:?}");
+    assert!(line_span(last).0 > 97.0, "and is not stretched");
+    let bare: Vec<Vec<String>> = drawn.iter().map(|l| l.iter().map(|t| t.replace(TATWEEL, "")).collect()).collect();
+    assert_eq!(bare, drawn_lines(&plain), "the letters are the ones an unjustified line draws");
+}
+
+/// A lengthened word is measured as wide as the string the canvas is given:
+/// a word typed with those tatweels.
+#[test]
+fn a_lengthened_word_is_measured_as_it_is_drawn() {
+    for (face, file) in [("Noto Sans Arabic", "NotoSansArabic-Regular.ttf"), ("DejaVu Sans", "DejaVuSans.ttf")] {
+        let laid = |jc: &str, text: &str| {
+            let body = arabic_para(jc, text).replace("Noto Sans Arabic", face);
+            layout_with_faces(numbering_docx("", "", &body), &[(face, file)])
+        };
+        let v = laid("highKashida", &ARABIC.repeat(8));
+        let widths = body_lines(&v).into_iter().flat_map(|l| l.segments).flat_map(|s| s.items).map(|it| it.content_width);
+        let words: Vec<(String, f64)> = drawn_lines(&v).concat().into_iter().zip(widths).filter(|(t, _)| t.contains(TATWEEL)).collect();
+        assert!(words.len() >= 5, "{face}: words are lengthened: {words:?}");
+        for (typed, width) in words {
+            assert_px(width, line_widths(&laid("start", &typed))[0], &format!("{face}: {typed:?}"));
+        }
+    }
+}
+
+/// `lowKashida`, `mediumKashida` and `highKashida` lengthen the joins more and
+/// more, "slightly", to a "medium length" and to the "widest possible" one,
+/// and `both` as `lowKashida` does (§17.18.44). The share of the slack each
+/// takes is declared, not measured in Word.
+#[test]
+fn a_higher_kashida_level_lengthens_the_joins_more() {
+    let count = |jc: &str| -> usize {
+        drawn_lines(&arabic_layout(&arabic_para(jc, &ARABIC.repeat(6)))).iter().map(|l| tatweels(l)).sum()
+    };
+    let [low, medium, high] = ["lowKashida", "mediumKashida", "highKashida"].map(count);
+    assert!(0 < low && low < medium && medium < high, "low {low}, medium {medium}, high {high}");
+    assert_eq!(count("both"), low, "`both` applies the low level");
+}
+
+/// A Latin line of an Arabic paragraph is justified between its words alone:
+/// every gap of it is as wide as the next, and its words are as wide as in an
+/// unjustified line.
+#[test]
+fn a_latin_line_of_an_arabic_paragraph_is_justified_between_its_words() {
+    let latin = r("", &"words of an even line ".repeat(12));
+    let body = |jc: &str| arabic_para(jc, &ARABIC.repeat(3)).replace("</w:p>", &format!("{latin}</w:p>"));
+    let (v, plain) = (arabic_layout(&body("highKashida")), arabic_layout(&body("start")));
+    let is_latin = |l: &PagedLine| l.segments.iter().flat_map(|s| &s.items).all(|it| it.text.is_ascii());
+    let (lines, plain) = (body_lines(&v), body_lines(&plain));
+    let filled = lines.len() - 1;
+    let mut seen = 0;
+    for (l, plain) in lines.iter().zip(&plain).take(filled).filter(|(l, _)| is_latin(l)) {
+        let items = |l: &PagedLine| -> Vec<Item> { l.segments.iter().flat_map(|s| s.items.clone()).collect() };
+        let (items, plain) = (items(l), items(plain));
+        let spaced = |it: &Item| it.width > it.content_width;
+        let slack = 720.0 - 96.0 - plain.iter().map(|it| it.width).sum::<f64>();
+        let gap = slack / plain.iter().filter(|it| spaced(it)).count() as f64;
+        for (it, plain) in items.iter().zip(&plain) {
+            assert_eq!(it.content_width, plain.content_width, "{:?} is as wide as unjustified", it.text);
+            assert_px(it.width - plain.width, if spaced(plain) { gap } else { 0.0 }, &format!("the space after {:?}", it.text));
+        }
+        seen += 1;
+    }
+    assert!(seen >= 1, "a filled line holds only Latin words");
+    assert!(drawn_lines(&v).iter().map(|l| tatweels(l)).sum::<usize>() > 0, "the Arabic lines are lengthened");
+}
+
+/// Words whose letters do not join (dal, reh, zain, waw and alef join only
+/// the letter before them) have no join to lengthen: the line is justified
+/// between its words.
+#[test]
+fn letters_that_do_not_join_are_never_lengthened() {
+    let v = arabic_layout(&arabic_para("highKashida", &"دار ورد أرز داود ".repeat(14)));
+    let (lines, drawn) = (body_lines(&v), drawn_lines(&v));
+    let (_, filled) = lines.split_last().expect("lines");
+    assert!(!filled.is_empty(), "the paragraph wraps");
+    for l in filled {
+        let (start, end) = line_span(l);
+        assert_px(start, 96.0, "a line starts at the left margin");
+        assert_px(end, 720.0, "and ends at the right one");
+    }
+    assert_eq!(drawn.iter().map(|l| tatweels(l)).sum::<usize>(), 0, "{drawn:?}");
+}
+
+/// Arabic in a left-to-right paragraph is lengthened too, and at its own join
+/// where the bidi pass cuts a number from the word.
+#[test]
+fn arabic_in_a_left_to_right_paragraph_is_lengthened() {
+    // The long word fits no line with the Arabic ones, which leaves them room.
+    let text = format!("1.كتب المعلم. سلسلة 2.مفيدة. {} ", "m".repeat(42)).repeat(2);
+    let body = |jc: &str| arabic_para(jc, &text).replace("<w:bidi/>", "").replace("<w:rtl/>", "<w:cs/>");
+    let (v, plain) = (arabic_layout(&body("highKashida")), arabic_layout(&body("start")));
+    let drawn = drawn_lines(&v).concat();
+    assert_eq!(drawn.iter().map(|t| t.replace(TATWEEL, "")).collect::<Vec<_>>(), drawn_lines(&plain).concat());
+    let once = |t: &String| t.split(TATWEEL).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("ـ");
+    let stretched: std::collections::BTreeSet<String> = drawn.iter().filter(|t| t.contains(TATWEEL)).map(once).collect();
+    assert_eq!(stretched, ["المعلـم.", "سلسـلة", "كتـب", ".مفيـدة"].map(str::to_owned).into());
+}
+
+/// A lengthened word keeps its marks on their letters and its lam-alef whole:
+/// a tatweel follows a letter's marks, and never stands between the lam and
+/// the alef, which one glyph draws.
+#[test]
+fn a_tatweel_never_parts_a_letter_from_its_marks_or_a_lam_from_its_alef() {
+    let mark = |c: char| matches!(c, '\u{064B}'..='\u{0652}');
+    let v = arabic_layout(&arabic_para("highKashida", &"السَّلَامُ عَلَيْكُمْ إِسْلَامٌ بِلَا مُسْتَقْبَلٌ ".repeat(9)));
+    let drawn = drawn_lines(&v).concat();
+    let stretched: Vec<&String> = drawn.iter().filter(|t| t.contains(TATWEEL)).collect();
+    assert!(stretched.len() >= 5, "words are lengthened: {drawn:?}");
+    for word in stretched {
+        let chars: Vec<char> = word.chars().collect();
+        for w in chars.windows(2) {
+            assert!(!(w[0] == TATWEEL && mark(w[1])), "a mark after a tatweel in {word:?}");
+        }
+        let letters: Vec<char> = chars.into_iter().filter(|c| !mark(*c)).collect();
+        for (i, _) in letters.windows(2).enumerate().filter(|(_, w)| *w == ['ل', TATWEEL]) {
+            let next = letters[i + 1..].iter().find(|c| **c != TATWEEL);
+            assert!(!matches!(next, Some('ا' | 'أ' | 'إ' | 'آ')), "a lam parted from its alef in {word:?}");
+        }
+    }
+}
+
+/// `bytes`, a face, with U+0640 taken out of its character map.
+fn without_tatweel(mut bytes: Vec<u8>) -> Vec<u8> {
+    let glyph = {
+        let face = rustybuzz::ttf_parser::Face::parse(&bytes, 0).expect("face");
+        move |c: u32| char::from_u32(c).and_then(|c| face.glyph_index(c)).expect("a glyph").0
+    };
+    // The glyph array of a format 4 subtable, and a group of a format 12 one.
+    let array: Vec<u8> = (0x063F..=0x0641).flat_map(|c| glyph(c).to_be_bytes()).collect();
+    let group = [0x0640, 0x0640, u32::from(glyph(0x0640))].map(u32::to_be_bytes).concat();
+    for (entry, id) in [(array, 2..4), (group, 8..12)] {
+        let at = bytes.windows(entry.len()).position(|w| w == entry).expect("the entry");
+        bytes[at..][id].fill(0);
+    }
+    bytes
+}
+
+/// A face with Arabic letters and no tatweel cannot lengthen a join: its
+/// lines are justified between their words.
+#[test]
+fn a_face_without_a_tatweel_is_justified_between_its_words() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts/NotoSansArabic-Regular.ttf");
+    let face = without_tatweel(std::fs::read(path).unwrap_or_else(|_| panic!("test font missing: {path}\n  run: ./scripts/fetch-test-fonts.sh")));
+    let mut v = Viewer::new().unwrap_or_else(|_| panic!("Viewer::new failed"));
+    load_test_fonts(&mut v);
+    v.load_font("Noto Sans Arabic", face, 400, false).unwrap_or_else(|_| panic!("load_font failed"));
+    v.load_docx(numbering_docx("", "", &arabic_para("highKashida", &ARABIC.repeat(4)))).expect("load_docx");
+    v.run_layout_native().expect("run_layout_native");
+    let (lines, drawn) = (body_lines(&v), drawn_lines(&v));
+    assert!(lines[0].segments[0].items.iter().all(|it| it.shaped.is_some()), "the face has the letters");
+    let (start, end) = line_span(&lines[0]);
+    assert_px(start, 96.0, "the first line starts at the left margin");
+    assert_px(end, 720.0, "and ends at the right one");
+    assert_eq!(drawn.iter().map(|l| tatweels(l)).sum::<usize>(), 0, "{drawn:?}");
+}
+
+/// Tatweels are drawn, never text: the paragraph's text, each item's part of
+/// it and a copy are the source's, as in an unjustified paragraph. A
+/// selection of a lengthened word covers it from end to end.
+#[test]
+fn a_lengthened_lines_text_and_selection_are_the_sources() {
+    use crate::engine::fragment::Block;
+    use crate::wml::select::{extract_range_impl, selection_rects_impl, TextPos};
+    let text = ARABIC.repeat(4);
+    let (v, plain) = (arabic_layout(&arabic_para("highKashida", &text)), arabic_layout(&arabic_para("start", &text)));
+    assert!(drawn_lines(&v).iter().map(|l| tatweels(l)).sum::<usize>() > 0, "joins are lengthened");
+    let spans = |v: &Viewer| -> Vec<(String, u32, u32)> {
+        body_lines(v).iter().flat_map(|l| &l.segments).flat_map(|s| &s.items)
+            .map(|it| (it.text.clone(), it.char_start, it.char_len)).collect()
+    };
+    assert_eq!(spans(&v), spans(&plain), "each item keeps its text and its place in it");
+    let paras = v.para_meta.borrow();
+    assert_eq!(paras[0].logical_text, text);
+    let copied = extract_range_impl(&paras, &v.table_meta.borrow(), TextPos::new(0, 0), TextPos::new(0, text.len() as u32));
+    let Block::Para(copied) = &copied.blocks[0] else { panic!("a paragraph") };
+    assert_eq!(copied.runs.iter().map(|r| r.text.as_str()).collect::<String>(), text);
+
+    let pages = v.pages.borrow();
+    for l in &body_lines(&v)[..2] {
+        let mut x = l.segments[0].x_start;
+        for it in &l.segments[0].items {
+            let word = it.text.trim_end().len() as u32;
+            let rects = selection_rects_impl(&pages[0], TextPos::new(0, it.char_start), TextPos::new(0, it.char_start + word));
+            assert_eq!(rects.len(), 1, "one rectangle over {:?}: {rects:?}", it.text);
+            assert_px(rects[0].x, x + it.width - it.content_width, &format!("the left of {:?}", it.text));
+            assert_px(rects[0].w, it.content_width, &format!("the width of {:?}", it.text));
+            // Letter by letter, the rectangles tile the word.
+            let sum: f64 = it.text.trim_end().char_indices().map(|(at, c)| {
+                let from = it.char_start + at as u32;
+                selection_rects_impl(&pages[0], TextPos::new(0, from), TextPos::new(0, from + c.len_utf8() as u32)).iter().map(|r| r.w).sum::<f64>()
+            }).sum();
+            assert_px(sum, it.content_width, &format!("the letters of {:?}", it.text));
+            x += it.width;
+        }
     }
 }
 

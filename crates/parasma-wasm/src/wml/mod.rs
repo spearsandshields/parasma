@@ -4,6 +4,7 @@
 //! VERBATIM, organized by ECMA-376 chapter so a spec audit maps one chapter
 //! to one module:
 //!   bidi.rs      §17.3.1.6 / §17.3.2.30 + UAX#9 — RTL base direction & reorder
+//!   kashida.rs   §17.18.44 — the joins of justified Arabic words
 //!   border.rs    stands alone deliberately: border-edge RESOLUTION is shared
 //!                by paragraph (§17.3.1.24) and page (§17.6.10) borders, which
 //!                live in different spec chapters — a shared-mechanism module
@@ -26,6 +27,7 @@ pub(crate) mod float;
 pub(crate) mod float_break;
 pub(crate) mod float_resolve;
 pub(crate) mod hdr_ftr;
+pub(crate) mod kashida;
 pub(crate) mod linebreak;
 pub(crate) mod loader;
 pub(crate) mod markup_compat;

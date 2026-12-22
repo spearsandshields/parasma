@@ -40,6 +40,7 @@ use crate::engine::units::{pt_to_px, twips_to_px};
 use crate::wml::loader::DEFAULT_PARAGRAPH_STYLE_KEY;
 use crate::wml::border::{resolve_border_edge, BorderEdge};
 use crate::wml::float_resolve::Anchor;
+use crate::wml::kashida::Kashida;
 use crate::wml::linebreak::{
     apply_east_asian_refinements, collect_items, justify, pack_lines, AnchoredImageInfo,
     AnchoredTextBoxInfo, BreakAfter, EaToggles, Fill, ImageItem, LayoutLine,
@@ -448,6 +449,11 @@ pub(crate) fn layout_paragraph(
     // and byte tiling, and the autospace fold touches no text/bytes, so the
     // capture's byte basis is intact.
     apply_east_asian_refinements(&mut items, layout.ea, font_cache, &faces);
+    // A justified line may lengthen its Arabic words' joins: their widths are
+    // settled here, where the faces are, and spent where a line is placed.
+    if matches!(layout.alignment, LineAlign::Justify { fill: Fill::Words(_), .. }) {
+        crate::wml::kashida::find_joins(&mut items, font_cache, &faces);
+    }
     // And the explicit codes each item starts under, its items now final.
     crate::wml::bidi::carry_explicits(&mut items);
 
@@ -984,11 +990,10 @@ impl LineAlign {
             STJc::Start | STJc::Left | STJc::NumTab => lead,
             STJc::End | STJc::Right => trail,
             STJc::Center => Self::Center,
-            // Declared: the kashida alignments widen the spaces between
-            // words, as `both` does; no kashida is drawn.
-            STJc::Both | STJc::LowKashida | STJc::MediumKashida | STJc::HighKashida => {
-                justify(Fill::Words)
-            }
+            // `both` applies the low kashida to Arabic text.
+            STJc::Both | STJc::LowKashida => justify(Fill::Words(Kashida::Low)),
+            STJc::MediumKashida => justify(Fill::Words(Kashida::Medium)),
+            STJc::HighKashida => justify(Fill::Words(Kashida::High)),
             // Declared: `thaiDistribute` spreads as `distribute` does.
             STJc::Distribute | STJc::ThaiDistribute => justify(Fill::Characters),
         }
@@ -1011,8 +1016,8 @@ impl LineAlign {
 
     /// Stretch a line's `items` between the text edges `left` and `right` as
     /// the alignment says, and return where the line starts. `last` is the
-    /// paragraph's last line or one a page or column break ends: `both` does
-    /// not stretch it, `distribute` does.
+    /// paragraph's last line or one a page or column break ends: `both` and
+    /// the kashida alignments do not stretch it, `distribute` does.
     ///
     /// Declared: the spec does not say whether `distribute` spreads a
     /// paragraph's last line; it is spread here.
