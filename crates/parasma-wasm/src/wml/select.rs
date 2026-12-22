@@ -22,7 +22,7 @@ use crate::engine::fragment::{
 };
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
-use crate::wml::linebreak::{Item, LineSegment, CHAR_START_SENTINEL};
+use crate::wml::linebreak::{ImageItem, Item, LineSegment, CHAR_START_SENTINEL};
 use crate::wml::numbering::NumberingMarker;
 use crate::wml::page::{
     AnchoredImageLayout, PageElement, PageLayout, PagedLine, PagedTableCell, PagedTableRow, PARA_SENTINEL,
@@ -642,13 +642,14 @@ fn selection_tints(page: &PageLayout, start: TextPos, end: TextPos) -> Vec<Place
                         // the object. Emitted as its OWN rect (never merged into
                         // the text intervals, whose band stays the line box).
                         // Text-only lines are byte-identical.
-                        if it.image.is_some() {
+                        if object_picture(it).is_some() {
                             if let Some(r) = inline_image_box(line, left, it) {
                                 rects.push(r);
                             }
                             continue;
                         }
-                        // Numbering markers keep the line band (unchanged).
+                        // Numbering markers, picture bullets included, keep
+                        // the line band.
                         intervals.push((left, left + width));
                     }
                     continue;
@@ -850,6 +851,13 @@ fn anchored_box(ai: &AnchoredImageLayout) -> Placed {
     Placed { frame: ai.frame(), turn: ai.transform() }
 }
 
+/// The picture `it` sets in the line as an object of the document: none for
+/// a list's picture bullet, which is its paragraph's numbering, as a bullet
+/// character is.
+fn object_picture(it: &Item) -> Option<&ImageItem> {
+    it.image.as_ref().filter(|img| !img.list_marker)
+}
+
 /// Painted bitmap box for one inline-image `Item`, where the renderer draws
 /// it (`Item::drawn_at`), turned with the picture. `x_cursor` is the item's
 /// left edge.
@@ -897,7 +905,7 @@ pub(crate) fn hit_test_object_impl(
         }
         for seg in &line.segments {
             for (left, it) in items_with_left(seg) {
-                if let Some(img) = it.image.as_ref() {
+                if let Some(img) = object_picture(it) {
                     let kind = if is_image(&img.rel_id) {
                         Some("inlineImage")
                     } else if is_chart(&img.rel_id) {
@@ -963,7 +971,7 @@ fn object_boxes(page: &PageLayout, rel_id: &str) -> Vec<Placed> {
     for_each_body_line(page, |line| {
         for seg in &line.segments {
             for (left, it) in items_with_left(seg) {
-                if it.image.as_ref().is_some_and(|i| i.rel_id == rel_id) {
+                if object_picture(it).is_some_and(|i| i.rel_id == rel_id) {
                     if let Some(r) = inline_image_box(line, left, it) {
                         rects.push(r);
                     }
@@ -2343,7 +2351,6 @@ mod tests {
     }
 
     // ── Object hit-test + outline pass ───────────────────────────────────────
-    use crate::wml::linebreak::ImageItem;
 
     /// A body-line item carrying an inline image as wide as the item and
     /// `height_px` tall, which takes no room beyond that. No
@@ -2358,6 +2365,7 @@ mod tests {
             height_px,
             room: Default::default(),
             style: None,
+            list_marker: false,
         });
         it
     }

@@ -543,6 +543,7 @@ fn image_line(rel: &str) -> crate::wml::page::PagedLine {
             height_px: 50.0,
             room: Default::default(),
             style: None,
+            list_marker: false,
         }),
         ..Item::default()
     };

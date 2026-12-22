@@ -58,7 +58,8 @@ are held stable regardless.
   text, in place of the bullet character they drew, in the body and in
   headers and footers. A bullet whose picture cannot be drawn, such as a
   WMF picture, shows the placeholder there; one that holds no picture keeps
-  its character.
+  its character. Like the character, the picture is not selectable as a
+  picture of the document.
 - Documents: watermarks stand where their document places them, as any
   other picture or shape in a header does. Word's gallery centres them on
   the margins, not the page, so on a page whose margins differ they stood

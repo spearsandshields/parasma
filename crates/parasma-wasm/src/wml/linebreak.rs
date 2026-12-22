@@ -780,7 +780,7 @@ pub(crate) fn collect_items(
                 } else {
                     let room = Room::of(drawing, (width_px, height_px), turn);
                     items.push(Item {
-                        image: Some(ImageItem { rel_id, width_px, height_px, room, style: picture }),
+                        image: Some(ImageItem { rel_id, width_px, height_px, room, style: picture, list_marker: false }),
                         ..Item::drawing(&style, (width_px, height_px), room)
                     });
                 }
@@ -818,7 +818,7 @@ pub(crate) fn collect_items(
                 (Legacy::Picture { rel_id, size: (width_px, height_px), style: picture }, None) => {
                     let room = Room::default();
                     items.push(Item {
-                        image: Some(ImageItem { rel_id, width_px, height_px, room, style: picture }),
+                        image: Some(ImageItem { rel_id, width_px, height_px, room, style: picture, list_marker: false }),
                         ..Item::drawing(&style, (width_px, height_px), room)
                     });
                 }
@@ -1861,11 +1861,15 @@ impl Item {
         // `Item` one above, applied to the structs that HANG off an item: both
         // are complete today, so what they buy is that the NEXT field (a
         // text-box inset, say) cannot reach the painter while staying
-        // invisible to this stream. Every field of both affects what is drawn.
+        // invisible to this stream. Every field of both affects what is
+        // drawn, but a picture's `list_marker`, which affects what selects it.
         if let Some(ImageItem {
-            rel_id, width_px, height_px, room: Room { left, top, right, bottom }, style,
+            rel_id, width_px, height_px, room: Room { left, top, right, bottom }, style, list_marker,
         }) = image {
             let _ = write!(out, " img{rel_id:?} h{height_px:.2} dist{left:.2},{top:.2},{right:.2},{bottom:.2}");
+            if *list_marker {
+                out.push_str(" marker");
+            }
             // Written only when set, so pictures without one dump as before.
             let (outline, crop, alpha, transform, shape, shadow) = style.as_deref().map_or(
                 (None, None, 1.0, Transform::default(), None, None),
@@ -2574,6 +2578,11 @@ pub(crate) struct ImageItem {
     /// What it takes in the line beyond its frame.
     pub(crate) room: Room,
     pub(crate) style: Option<Box<PictureStyle>>,
+    /// The picture is a list's picture bullet (§17.9.9): it draws as any
+    /// picture in the line, but it is the paragraph's numbering, as a bullet
+    /// character is, not a picture of the document, so nothing selects,
+    /// outlines or tints it as one.
+    pub(crate) list_marker: bool,
 }
 
 impl Item {

@@ -668,7 +668,7 @@ pub(crate) fn layout_paragraph(
                 let picture_items = (0..n).map(|i| {
                     let width = if i + 1 < n { w } else { marker_width - w * (n - 1) as f64 };
                     Item {
-                        image: Some(ImageItem { rel_id: pic.key.clone(), width_px: w, height_px: h, room: Room::default(), style: pic.style.clone() }),
+                        image: Some(ImageItem { rel_id: pic.key.clone(), width_px: w, height_px: h, room: Room::default(), style: pic.style.clone(), list_marker: true }),
                         style: style.clone(),
                         width,
                         content_width: width,

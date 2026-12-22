@@ -20813,6 +20813,52 @@ fn a_header_lists_picture_bullet_reads_the_numbering_parts_relationship() {
     assert!(picture_frames(&ops, "rId40").is_empty(), "not the document's");
 }
 
+/// A picture bullet is the list's numbering, not the paragraph's content,
+/// as its character would be: a click on it selects no picture, nothing
+/// outlines it, and a selection over its paragraph covers it as it covers a
+/// bullet character, across the line. The document's picture after it is
+/// still a picture there.
+#[test]
+fn a_picture_bullet_is_no_picture_of_the_document() {
+    use crate::wml::select::{extract_range_impl, hit_test_object_impl, object_outline_rects, selection_rects_impl, TextPos};
+    let body = p(
+        r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#,
+        &format!("{}{}", picture_drawing(false, ""), r("", "Item")),
+    );
+    let docx = numbering_docx("", &pic_bullet_numbering("o", &vml_bullet("width:9pt;height:18pt"), true), &body);
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>",
+        r#"<Relationship Id="rId40" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#);
+    let v = layout(with_bullet_rel(unzip_add(docx, "word/media/pic.png", "P"), "media/bullet.png"));
+    let ops = page_ops(&v, 0, None);
+    let ([bullet], [picture]) = (&picture_frames(&ops, BULLET_PIC)[..], &picture_frames(&ops, "rId40")[..]) else {
+        panic!("one bullet and one picture drawn: {ops:?}")
+    };
+    let pages = v.pages.borrow();
+    let images = v.image_rel_ids.borrow();
+    let hit = |(x, y, w, h): (f64, f64, f64, f64)| {
+        hit_test_object_impl(&pages[0], x + w / 2.0, y + h / 2.0, &|r: &str| images.contains(r), &|_: &str| false)
+    };
+    assert!(hit(*bullet).is_none(), "a click on the bullet selects nothing");
+    assert_eq!(hit(*picture).map(|h| (h.rel_id, h.kind)), Some(("rId40".to_owned(), "inlineImage")), "the picture is hit");
+    assert!(object_outline_rects(&pages[0], BULLET_PIC).is_empty(), "nothing outlines the bullet");
+
+    let (start, end) = (TextPos::new(0, 0), TextPos::new(0, 4));
+    let rects = selection_rects_impl(&pages[0], start, end);
+    let line = body_lines(&v).into_iter().next().expect("a line");
+    assert!(rects.iter().all(|r| (r.x, r.y, r.w, r.h) != *bullet), "the bullet is no object box: {rects:?}");
+    assert!(
+        rects.iter().any(|r| (r.x - bullet.0).abs() < 1e-6 && (r.y - line.top()).abs() < 1e-6 && (r.h - line.line_height).abs() < 1e-6),
+        "the bullet is covered across the line, as a character is: {rects:?}"
+    );
+    assert!(rects.iter().any(|r| (r.x, r.y, r.w, r.h) == *picture), "the picture keeps its box: {rects:?}");
+    let copied = extract_range_impl(&v.para_meta.borrow(), &v.table_meta.borrow(), start, end);
+    let keys: Vec<String> = copied.blocks.iter().filter_map(|b| match b {
+        crate::engine::fragment::Block::Para(p) => Some(p),
+        _ => None,
+    }).flat_map(|p| p.runs.iter().filter_map(|r| r.image.as_ref())).map(|i| i.rel_id.clone()).collect();
+    assert_eq!(keys, ["rId40"], "a copy carries the picture, not the bullet");
+}
+
 // ─── Legacy shapes (Part 4 §19.1.2.12 to §19.1.2.21) ────────────────────────
 //
 // A rectangle, a rounded one, an oval, a line, a straight connector and a
