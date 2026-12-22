@@ -20586,6 +20586,37 @@ fn a_header_picture_set_in_the_line_is_drawn_there() {
     assert_eq!(drawn, [frame]);
 }
 
+/// A picture or an object's preview in the story of a text box in the body,
+/// a Word text box or a legacy one, at any depth, is loaded and drawn, as it
+/// is in a header: a legacy picture in a Word text box as a Word picture in
+/// a legacy one.
+#[test]
+fn a_picture_in_a_text_boxs_story_is_drawn() {
+    let picture = p("", &vml_picture("width:36pt;height:36pt", "", r#"r:id="rId40""#));
+    let object = p("", &vml_object(2880, "width:36pt;height:36pt", "rId40"));
+    let word_picture = p("", &inline_graphic(48.0, 48.0, &format!(
+        r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">{}</a:graphicData>"#,
+        pic_of(r#"r:embed="rId40""#))));
+    let word_box = |story: &str| story_box_drawing(true, "", story);
+    let legacy_box = |story: &str| vml_box("", "100pt", "", story, "");
+    let mut not_loaded = Vec::new();
+    for (what, run) in [
+        ("a picture in a Word text box", word_box(&picture)),
+        ("an object in a Word text box", word_box(&object)),
+        ("a picture in a legacy text box", legacy_box(&picture)),
+        ("a Word picture in a legacy text box", legacy_box(&word_picture)),
+        ("a picture in a legacy box in a Word box", word_box(&p("", &legacy_box(&picture)))),
+    ] {
+        let v = layout(band_docx("<w:p/>", "<w:p/>", &p("", &format!("{run}{}", r("", "Anchor"))), ""));
+        let drawn = picture_frames(&page_ops(&v, 0, None), "rId40");
+        assert!(matches!(drawn[..], [(_, _, w, _)] if (w - 48.0).abs() < 0.01), "{what}: drawn once: {drawn:?}");
+        if !v.image_rel_ids.borrow().contains("rId40") {
+            not_loaded.push(what);
+        }
+    }
+    assert!(not_loaded.is_empty(), "the picture is not loaded, so its placeholder shows: {not_loaded:?}");
+}
+
 /// The width of `text` in Arimo's regular face, in ems: its glyphs'
 /// advances, unkerned.
 fn arimo_em_width(text: &str) -> f64 {

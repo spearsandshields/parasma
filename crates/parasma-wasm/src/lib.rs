@@ -2312,23 +2312,29 @@ impl Viewer {
         #[cfg(feature = "emf")]
         self.emf_pics.borrow_mut().clear();
 
+        let mut theme_fonts = doc.package_mut()
+            .read_part_string("word/theme/theme1.xml")
+            .map(|xml| parse_theme_fonts(&xml))
+            .unwrap_or_else(|_| ThemeFonts::empty());
+        if let Ok(settings) = doc.package_mut().read_part_string("word/settings.xml") {
+            theme_fonts.read_color_mapping(&settings);
+        }
+
+        // The pictures of the body at any depth, those in the story of a
+        // text box, a legacy one too, with them: every paragraph drawn.
         let rel_ids: Vec<String> = {
             let mut ids: Vec<String> = Vec::new();
-            let mut collect_from_para = |p: &ooxml_wml::types::Paragraph| {
+            wml::content_walk::walk_drawn(&doc.body().block_content, &theme_fonts, &mut |block| {
+                let FlatBlock::Para(p) = block else { return };
                 for run in crate::wml::content_walk::paragraph_runs(p) {
                     for drawing in run.drawings() {
-                        for rel_id in drawing.all_image_rel_ids() {
-                            ids.push(rel_id.to_string());
-                        }
+                        ids.extend(drawing.all_image_rel_ids().into_iter().map(str::to_string));
                     }
                     for rc in &run.run_content {
                         ids.extend(crate::wml::vml::legacy_picture_rel_ids(rc).into_iter().map(str::to_string));
                     }
                 }
-            };
-            for p in all_paragraphs(&doc.body().block_content) {
-                collect_from_para(p);
-            }
+            });
             ids
         };
 
@@ -2412,14 +2418,6 @@ impl Viewer {
                     break; // one fallback per chart
                 }
             }
-        }
-
-        let mut theme_fonts = doc.package_mut()
-            .read_part_string("word/theme/theme1.xml")
-            .map(|xml| parse_theme_fonts(&xml))
-            .unwrap_or_else(|_| ThemeFonts::empty());
-        if let Ok(settings) = doc.package_mut().read_part_string("word/settings.xml") {
-            theme_fonts.read_color_mapping(&settings);
         }
 
         // Core properties: created / modified dates for CREATEDATE / SAVEDATE.

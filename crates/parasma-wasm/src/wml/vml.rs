@@ -397,15 +397,15 @@ fn text_path(shape: &VmlShape, path: VmlTextPath, size: (f64, f64)) -> Extracted
     }
 }
 
-/// The relationship ids of every picture the legacy drawing `rc` shows, at
-/// any depth: each `v:imagedata`'s ([`imagedata_rel_id`]), and each
-/// DrawingML picture's (`a:blip@r:embed`, §20.1.8.13) in the stories of its
-/// text boxes. Empty for any other run content.
+/// The relationship ids of the pictures of the legacy drawing `rc`: each
+/// `v:imagedata`'s ([`imagedata_rel_id`]) in its shapes. Those in the story
+/// of a text box are its paragraphs' (`content_walk::walk_drawn`). Empty for
+/// any other run content.
 pub(crate) fn legacy_picture_rel_ids(rc: &RunContent) -> Vec<&str> {
     fn walk<'a>(elem: &'a RawXmlElement, out: &mut Vec<&'a str>) {
         match xml_local_name(&elem.name) {
             "imagedata" => out.extend(imagedata_rel_id(elem)),
-            "blip" => out.extend(raw_attr(elem, "embed")),
+            "txbxContent" => return,
             _ => {}
         }
         for child in &elem.children {
