@@ -230,13 +230,10 @@ fn best_join(run: &ShapedRun) -> Option<(u8, usize)> {
             .get(i + 1)
             .is_some_and(|(_, next)| connects(letters[i].1, *next))
     };
+    let starts = run.cluster_starts();
     (1..letters.len())
         .filter(|&i| connect(i - 1))
-        .filter(|&i| {
-            run.glyphs
-                .iter()
-                .any(|g| g.cluster as usize == letters[i].0)
-        })
+        .filter(|&i| starts.binary_search(&letters[i].0).is_ok())
         .filter(|&i| !(letters[i - 1].1 == '\u{0644}' && is_alef(letters[i].1)))
         .map(|i| {
             let ends = !connect(i);

@@ -10079,12 +10079,12 @@ fn an_rtl_runs_neutrals_take_its_direction() {
     );
 }
 
-/// `body` laid out in time: for an input whose layout once took time with the
-/// square of its size, against a bound far above what it takes and far below
-/// that.
-fn laid_out_in_time(body: &str) -> Viewer {
+/// What `lay_out` lays out, in time: for an input whose layout once took time
+/// with the square of its size, against a bound far above what it takes and
+/// far below that.
+fn laid_out_in_time(lay_out: impl FnOnce() -> Viewer) -> Viewer {
     let start = std::time::Instant::now();
-    let v = bidi_layout(body);
+    let v = lay_out();
     let took = start.elapsed().as_secs_f64();
     assert!(took < 10.0, "{took:.1} s");
     v
@@ -10095,7 +10095,8 @@ fn laid_out_in_time(body: &str) -> Viewer {
 #[test]
 fn a_long_right_to_left_run_of_number_signs_lays_out_in_time() {
     let signs = "#".repeat(60_000);
-    laid_out_in_time(&p("<w:bidi/>", &format!("{}{}", r("", "a "), r("<w:rtl/>", &signs))));
+    let body = p("<w:bidi/>", &format!("{}{}", r("", "a "), r("<w:rtl/>", &signs)));
+    laid_out_in_time(|| bidi_layout(&body));
 }
 
 /// A word whose every letter changes its direction is cut into its pieces in
@@ -10103,7 +10104,8 @@ fn a_long_right_to_left_run_of_number_signs_lays_out_in_time() {
 #[test]
 fn a_long_word_of_alternating_directions_lays_out_in_time() {
     let word = "aא".repeat(16_000);
-    let v = laid_out_in_time(&p("<w:bidi/>", &format!("{}{}", r("", "x "), r("<w:rtl/>", &word))));
+    let body = p("<w:bidi/>", &format!("{}{}", r("", "x "), r("<w:rtl/>", &word)));
+    let v = laid_out_in_time(|| bidi_layout(&body));
     let mut pieces: Vec<(u32, String)> = body_lines(&v)
         .into_iter()
         .flat_map(|l| l.segments)
@@ -10649,6 +10651,13 @@ fn a_line_wider_than_any_page_takes_a_bounded_number_of_tatweels() {
             "start {indent}: it ends at the right edge, {right}: {end}"
         );
     }
+}
+
+/// The joins of a long word are looked for in one pass over its glyphs.
+#[test]
+fn a_long_word_of_joined_letters_lays_out_in_time() {
+    let body = arabic_para("both", &"ب".repeat(80_000));
+    laid_out_in_time(|| arabic_layout(&body));
 }
 
 /// Words whose letters do not join (dal, reh, zain, waw and alef join only
