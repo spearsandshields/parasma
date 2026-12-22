@@ -31,7 +31,7 @@ use crate::engine::paint::{RunStyle, Underline, VertAlign};
 use crate::engine::units::{emu_to_px, pt_to_px};
 use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{
-    extract_drawing_shape, extract_pict_text_box, BoxContent, ExtractedTextBox, Room,
+    extract_drawing_shape, BoxContent, ExtractedTextBox, Room,
     drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor, picture_style, TextBoxFrame,
 };
 use crate::wml::float_resolve::Anchor;
@@ -738,7 +738,7 @@ pub(crate) fn collect_items(
         // Declared: of a run that mixes the two, the drawings come after the
         // text, unless it begins with one.
         let before = match run.run_content.first() {
-            Some(ooxml_wml::types::RunContent::Drawing(_)) => link_start,
+            Some(ooxml_wml::types::RunContent::Drawing(_) | ooxml_wml::types::RunContent::Pict(_)) => link_start,
             _ => items.len(),
         };
         let text_before = items[..before].iter().map(Item::span).sum();
@@ -777,7 +777,7 @@ pub(crate) fn collect_items(
             // wrapped and set in the line as a text box whose content may be
             // absent.
             if let Some(etb) = extract_drawing_shape(drawing, theme_fonts) {
-                if etb.is_anchored {
+                if anchored {
                     let anchor = Anchor { text_after: text_before, ..parse_anchor(drawing, etb.size, etb.frame.transform) };
                     anchored_text_boxes.push(AnchoredTextBoxInfo { raw: etb.content, anchor, frame: etb.frame });
                 } else {
@@ -787,13 +787,17 @@ pub(crate) fn collect_items(
             }
         }
 
-        // VML text boxes from RunContent::Pict. Declared: each is set in the
-        // line, whatever its `position` style says; VML anchoring is not read.
+        // Legacy text boxes (`w:pict`): floating where their style places
+        // them, or set in the line (`wml::vml`).
         for rc in &run.run_content {
-            if let ooxml_wml::types::RunContent::Pict(pict) = rc {
-                if let Some(etb) = extract_pict_text_box(pict) {
-                    items.push(Item::text_box(&style, etb, Room::default()));
+            let ooxml_wml::types::RunContent::Pict(pict) = rc else { continue };
+            match crate::wml::vml::pict_text_box(pict) {
+                Some((etb, Some(anchor))) => {
+                    let anchor = Anchor { text_after: text_before, ..anchor };
+                    anchored_text_boxes.push(AnchoredTextBoxInfo { raw: etb.content, anchor, frame: etb.frame });
                 }
+                Some((etb, None)) => items.push(Item::text_box(&style, etb, Room::default())),
+                None => {}
             }
         }
 

@@ -5,9 +5,10 @@
 //! Deliberately limited to WordArt text and image shapes; other VML is ignored.
 //!
 //! Ownership: this module is the only reader of these VML shapes in a
-//! header; a header's DrawingML shapes are not its concern. A future VML
-//! positioning path must skip the shapes `extract_watermark` claims, or take
-//! watermarks over and delete this paint, never both.
+//! header; a header's DrawingML shapes are not its concern, nor its VML text
+//! boxes, which `wml::vml` places. A VML positioning path for the shapes
+//! `extract_watermark` claims must take watermarks over and delete this
+//! paint, never both.
 //!
 //! Spec grounding: VML is ECMA-376 Part 4 (Transitional), the VML annex —
 //! `v:shape` / `v:textpath` (WordArt path, the `t136` preset) / `v:imagedata`
@@ -20,7 +21,7 @@ use std::collections::HashSet;
 use crate::engine::fonts::DEFAULT_FONT_FAMILY;
 use crate::engine::raw_xml::{decode_xml_entities, raw_attr, xml_local_name};
 use crate::engine::vml::{VmlKind, VmlShape, VmlShapeTypes};
-use crate::wml::drawing::pict_elements;
+use crate::wml::vml::pict_elements;
 
 /// A resolved watermark — a VML `<v:shape>` in a header part, either WordArt
 /// text or an image. Rendered page-centered, rotated, behind body content.

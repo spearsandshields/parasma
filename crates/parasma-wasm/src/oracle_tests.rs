@@ -19741,6 +19741,128 @@ fn restart_header_float_with_a_page_float_rollback() {
     assert_eq!(skipped, 0);
 }
 
+// ─── Legacy text boxes float (Part 4 §19.1.2.19 style, §19.3.2.6 w10:wrap) ──
+//
+// A VML text box whose `style` says `position:absolute` stands where its
+// `mso-position-*` keys put it and wraps text as its `w10:wrap` says, as a
+// DrawingML anchor of the same placement does. The page is `SECT_BASES`'s.
+
+/// A run holding a VML text box labelled `label`, absolute, with `style`
+/// after its own and `wrap` (a `w10:wrap`, or nothing) among its children.
+fn vml_float(label: &str, style: &str, wrap: &str) -> String {
+    format!(
+        r##"<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w10="urn:schemas-microsoft-com:office:word"><v:shape type="#_x0000_t202" style="position:absolute;{style}"><v:textbox><w:txbxContent><w:p><w:r><w:t>{label}</w:t></w:r></w:p></w:txbxContent></v:textbox>{wrap}</v:shape></w:pict></w:r>"##
+    )
+}
+
+/// Every base `mso-position-horizontal-relative` and
+/// `mso-position-vertical-relative` name measures from its own box, as its
+/// DrawingML namesake does: the absent one is `text`, the column across and
+/// the anchor's paragraph down (measured in Word), and Word's margin areas
+/// are the strips of the page's margins (measured in Word for the top and
+/// bottom ones). An offset is `margin-left` and `margin-top`, an alignment
+/// `mso-position-horizontal` and `mso-position-vertical`.
+#[test]
+fn a_legacy_text_box_floats_from_the_base_its_style_names() {
+    let size = "width:36pt;height:36pt";
+    let probes = [
+        ("page", "margin-left:30pt;margin-top:15pt;mso-position-horizontal-relative:page;mso-position-vertical-relative:page"),
+        ("margin", "margin-left:30pt;margin-top:15pt;mso-position-horizontal-relative:margin;mso-position-vertical-relative:margin"),
+        ("text", "margin-left:30pt;margin-top:15pt"),
+        ("areas-near", "mso-position-horizontal-relative:left-margin-area;mso-position-vertical:bottom;mso-position-vertical-relative:top-margin-area"),
+        ("areas-far", "margin-top:15pt;mso-position-horizontal-relative:right-margin-area;mso-position-vertical-relative:bottom-margin-area"),
+        ("aligned", "mso-position-horizontal:center;mso-position-horizontal-relative:page;mso-position-vertical:bottom;mso-position-vertical-relative:margin"),
+    ]
+    .map(|(label, style)| vml_float(label, &format!("{size};{style}"), ""))
+    .concat();
+    // Three 16 px lines above the anchor's paragraph put its top at 144.
+    let body = format!("{}{}", ruled_lines("A", 3, ""), exact_p(&format!("{probes}{}", r("", "Anchor"))));
+    let at = &probe_pages(band_docx("<w:p/>", "<w:p/>", &body, ""))[0];
+    assert_eq!(at.len(), 6, "every box floats: {:?}", at.keys());
+    for (label, x, y) in [
+        ("page", 40.0, 20.0),
+        ("margin", 48.0 + 40.0, 96.0 + 20.0),
+        ("text", 48.0 + 40.0, 144.0 + 20.0),
+        ("areas-near", 0.0, 96.0 - 48.0),
+        ("areas-far", 624.0, 979.2 + 20.0),
+        ("aligned", (816.0 - 48.0) / 2.0, 979.2 - 48.0),
+    ] {
+        near(at[label].0, x, &format!("{label}: x"));
+        near(at[label].1, y, &format!("{label}: y"));
+    }
+}
+
+/// A legacy text box keeps text out only when its `w10:wrap` names a wrap
+/// that does: none is absent, a `w10:wrap` with no type (Word's own markup
+/// for its watermarks) or `none`, all MEASURED IN WORD against Part 4
+/// §19.3.2.6, which sets the first in the line. Square, tight and through
+/// wrap square, a negative `z-index` puts the box behind the text and still
+/// wraps it (measured in Word), and top and bottom keeps every line beside
+/// it out. The box, 400 × 88 px at the margin's corner, covers x 48..448 and
+/// the first six lines.
+#[test]
+fn a_legacy_text_box_wraps_text_only_as_its_w10_wrap_says() {
+    let box_at = |z: &str, wrap: &str| vml_float(
+        "Box",
+        &format!("margin-left:0;margin-top:0;width:300pt;height:66pt;z-index:{z};mso-position-horizontal-relative:margin;mso-position-vertical-relative:margin"),
+        wrap,
+    );
+    let doc = |z: &str, wrap: &str| {
+        let body = ruled_lines("L", 8, "").replacen("<w:r>", &format!("{}<w:r>", box_at(z, wrap)), 1);
+        layout(band_docx("<w:p/>", "<w:p/>", &body, ""))
+    };
+    let typeless = r#"<w10:wrap anchorx="page" anchory="page"/>"#;
+    for (what, z, wrap, beside, behind) in [
+        ("no w10:wrap", "251659264", "", &[][..], false),
+        ("a w10:wrap with no type", "251659264", typeless, &[], false),
+        ("no type, behind the text", "-251658240", typeless, &[], true),
+        ("none", "251659264", r#"<w10:wrap type="none"/>"#, &[], false),
+        ("square", "251659264", r#"<w10:wrap type="square"/>"#, &BESIDE_SLAB[..], false),
+        ("tight", "251659264", r#"<w10:wrap type="tight"/>"#, &BESIDE_SLAB, false),
+        ("square, behind the text", "-251658240", r#"<w10:wrap type="square"/>"#, &BESIDE_SLAB, true),
+    ] {
+        let v = doc(z, wrap);
+        let pages = v.pages.borrow();
+        let boxes = &pages[0].positioned_text_boxes;
+        assert_eq!(boxes.len(), 1, "{what}: the box floats");
+        near(boxes[0].x, 48.0, &format!("{what}: x"));
+        near(boxes[0].y, 96.0, &format!("{what}: y"));
+        assert_eq!(boxes[0].behind_text, behind, "{what}: behind the text");
+        assert_narrowed(&pages[0], beside, 448.0, 48.0, what);
+    }
+
+    let v = doc("251659264", r#"<w10:wrap type="topAndBottom"/>"#);
+    let pages = v.pages.borrow();
+    assert_narrowed(&pages[0], &[], 448.0, 48.0, "top and bottom");
+    let first = body_lines(&v).into_iter().next().expect("a line");
+    assert!(first.baseline_y - first.ascent >= 184.0 - 0.5, "top and bottom: L0 starts below the box, at y{:.2}", first.baseline_y - first.ascent);
+}
+
+/// A header's legacy text box with a `w10:wrap` of no type, Word's own
+/// markup for a header shape, floats over the body and keeps none of its
+/// text out (measured in Word); one that wraps square narrows the lines
+/// beside it, as a header's DrawingML float does.
+#[test]
+fn a_header_legacy_text_box_with_no_wrap_type_keeps_no_body_text_out() {
+    let header = |wrap: &str| p("", &vml_float(
+        "Box",
+        "margin-left:36pt;margin-top:72pt;width:300pt;height:66pt;mso-position-horizontal-relative:page;mso-position-vertical-relative:page",
+        wrap,
+    ));
+    for (what, wrap, beside) in [
+        ("no type", r#"<w10:wrap anchorx="page" anchory="page"/>"#, &[][..]),
+        ("square", r#"<w10:wrap type="square"/>"#, &BESIDE_SLAB[..]),
+    ] {
+        let v = layout(band_docx(&header(wrap), "<w:p/>", &ruled_lines("L", 8, ""), ""));
+        let pages = v.pages.borrow();
+        let boxes = &pages[0].header_floats.text_boxes;
+        assert_eq!(boxes.len(), 1, "{what}: the header's box floats");
+        near(boxes[0].x, 48.0, &format!("{what}: x"));
+        near(boxes[0].y, 96.0, &format!("{what}: y"));
+        assert_narrowed(&pages[0], beside, 448.0, 48.0, what);
+    }
+}
+
 // ─── Running heads (STYLEREF in a header or footer, §17.16.5.59) ────────────
 //
 // Which paragraph a running head shows was measured in Word: the first

@@ -1,8 +1,9 @@
-//! DrawingML / VML float + text-box PARSE cluster (§20.4.2 anchored drawings,
+//! DrawingML float + text-box PARSE cluster (§20.4.2 anchored drawings,
 //! §17.3.3 pictures). Resolves anchor position + text-wrap data (`WrapInfo`/
-//! `WrapMode`/`WrapTextSide`) from a `<w:drawing>`/`<w:pict>`, and extracts
-//! text-box content + shape chrome (fill/border) for both DrawingML shapes
-//! (`wsp`) and legacy VML shapes. Verbatim relocation from `lib.rs`;
+//! `WrapMode`/`WrapTextSide`) from a `<w:drawing>`, and extracts text-box
+//! content + shape chrome (fill/border) for DrawingML shapes (`wsp`); a
+//! legacy VML shape (`<w:pict>`) is read into the same types by `wml::vml`.
+//! Verbatim relocation from `lib.rs`;
 //! consumed cross-module by `wml::linebreak` (anchor/textbox extraction) and
 //! `wml::float` (the wrap data types). The exclusion geometry + line packer
 //! that *consume* `WrapInfo` live in `wml::float`; the anchor-position model
@@ -19,7 +20,6 @@ use crate::engine::shape::{color_css, ShapeFill, ShapePaint};
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::units::emu_to_px;
 use crate::engine::raw_xml::{raw_attr, xml_local_name};
-use crate::engine::vml::{VmlKind, VmlShape, VmlShapeTypes, VmlTextAnchor};
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::page::AnchoredImageLayout;
@@ -493,7 +493,6 @@ pub(crate) struct ExtractedTextBox {
     /// continues a linked story (`wps:linkedTxbx`, §20.4.2.34), which lays
     /// out none of its own.
     pub(crate) content: Option<BoxContent>,
-    pub(crate) is_anchored: bool,
     /// The box's width and height, px: its drawing's `wp:extent`
     /// (§20.4.2.7) or its VML shape's `width` and `height` (Part 4
     /// §19.1.2.19), or 200 by 100 px when it has none.
@@ -654,7 +653,7 @@ pub(crate) fn extract_drawing_shape(
         let frame = TextBoxFrame { paint: canvas_paint(root, theme, size), transform, ..TextBoxFrame::default() };
         (Some(BoxContent::Group(members)), frame)
     };
-    Some(ExtractedTextBox { content, is_anchored: is_anchored(drawing), size, frame })
+    Some(ExtractedTextBox { content, size, frame })
 }
 
 /// How a drawing canvas (`wpc:wpc`, §20.4.2.41) `size` px big is drawn around
@@ -988,7 +987,8 @@ fn blip_crop(blip_fill: &ooxml_xml::RawXmlElement) -> ImageCrop {
     }
 }
 
-fn find_txbx_content_in(elem: &ooxml_xml::RawXmlElement) -> Option<CTTxbxContent> {
+/// The first text box story (`w:txbxContent`, §20.4.2.38) at or under `elem`.
+pub(crate) fn find_txbx_content_in(elem: &ooxml_xml::RawXmlElement) -> Option<CTTxbxContent> {
     let ln = xml_local_name(&elem.name);
     if ln == "txbxContent" {
         return elem.parse_as::<CTTxbxContent>().ok();
@@ -1000,59 +1000,6 @@ fn find_txbx_content_in(elem: &ooxml_xml::RawXmlElement) -> Option<CTTxbxContent
         }
     }
     None
-}
-
-/// The elements of a `w:pict` (§17.3.3.21): its VML shapes and shapetypes.
-pub(crate) fn pict_elements(pict: &ooxml_wml::types::CTPicture) -> impl Iterator<Item = &ooxml_xml::RawXmlElement> {
-    pict.extra_children.iter().filter_map(|child| match &child.node {
-        ooxml_xml::RawXmlNode::Element(elem) => Some(elem),
-        _ => None,
-    })
-}
-
-/// The text box of a `w:pict`: its first VML shape, rectangle, rounded
-/// rectangle or oval whose `v:textbox` holds a story, in the paint the shape
-/// gives it. `None` when it has none, or when that shape is hidden
-/// (`visibility:hidden`, Part 4 §19.1.2.19).
-///
-/// Declared: the shapetypes a shape can name are those in its own `w:pict`
-/// and Word's standard ones; one defined in another `w:pict` of its part
-/// (Part 4 §19.1.2.20) is not found.
-pub(crate) fn extract_pict_text_box(pict: &ooxml_wml::types::CTPicture) -> Option<ExtractedTextBox> {
-    let types = VmlShapeTypes::new(pict_elements(pict));
-    let (shape, story, insets) = pict_elements(pict)
-        .filter(|elem| matches!(xml_local_name(&elem.name), "shape" | "rect" | "roundrect" | "oval"))
-        .map(|elem| VmlShape::read(elem, &types))
-        .find_map(|shape| {
-            let VmlKind::TextBox { textbox, insets } = shape.kind else { return None };
-            Some((shape, find_txbx_content_in(textbox)?, insets))
-        })?;
-    if shape.style.hidden {
-        return None;
-    }
-    let [left, top, right, bottom] = insets;
-    Some(ExtractedTextBox {
-        content: Some(BoxContent::Story(story)),
-        is_anchored: false,
-        size: match shape.style.size {
-            (Some(w), Some(h)) => (w, h),
-            _ => (200.0, 100.0),
-        },
-        frame: TextBoxFrame {
-            paint: shape.paint(),
-            insets: Insets { left, top, right, bottom },
-            anchor: match shape.style.text_anchor {
-                VmlTextAnchor::Top => TextBoxAnchor::Top,
-                VmlTextAnchor::Middle => TextBoxAnchor::Center,
-                VmlTextAnchor::Bottom => TextBoxAnchor::Bottom,
-            },
-            text_color: None,
-            // Deviation, declared: the `rotation` and `flip` of the shape's
-            // `style` (Part 4 §19.1.2.19) are not read; the box draws upright.
-            transform: Transform::default(),
-            text_transform: Transform::default(),
-        },
-    })
 }
 
 #[cfg(test)]
@@ -1314,27 +1261,5 @@ mod text_box_frame_tests {
         let f = wsp(r#"<wps:spPr><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr><wps:bodyPr lIns="0"/>"#);
         assert_eq!(f.paint, ShapePaint::default(), "no silhouette, fill, outline or shadow");
         assert_eq!(f.insets.left, 0.0, "the text is still placed");
-    }
-
-    /// A `w:pict` (§17.3.3.21) holding `shape`.
-    fn pict(shape: &str) -> ooxml_wml::types::CTPicture {
-        let mut pict = ooxml_wml::types::CTPicture::default();
-        pict.extra_children.push(ooxml_xml::PositionedNode::new(0, ooxml_xml::RawXmlNode::Element(raw(shape))));
-        pict
-    }
-
-    /// Part 4 §19.1.2.19: a VML shape is filled unless it says not, and its
-    /// fill colour is white unless it names one.
-    #[test]
-    fn a_vml_text_box_with_no_fill_colour_paints_white() {
-        let story = "<v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox>";
-        let text_box = |attrs: &str| {
-            extract_pict_text_box(&pict(&format!(r#"<v:shape style="width:100pt;height:50pt"{attrs}>{story}</v:shape>"#)))
-                .expect("a text box")
-                .frame
-        };
-        assert_eq!(fill(&text_box("")), Some("#FFFFFF"));
-        assert_eq!(fill(&text_box(r#" filled="f""#)), None);
-        assert_eq!(line(&text_box("")), Some(("#000000", 1.0)), "black, 0.75 pt");
     }
 }

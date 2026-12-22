@@ -16,6 +16,12 @@ are held stable regardless.
   their line weight and fill opacity are read; the line was always 1 px. A
   box filled `none` is not filled. Automatic text in a box filled with a dark
   named colour turns white. A hidden legacy watermark is not drawn.
+- Documents: legacy (VML) text boxes that the document places on the page
+  stand where it places them, and text wraps around them as they say, as
+  Word does. They were set in the line of their paragraph, which pushed the
+  text after them down, a page in some documents. A box that names no wrap,
+  or no wrap type, floats over the text, as Word has it; one with a negative
+  stacking order sits behind the text.
 - Documents: a page border set to show on the first page only, or on every
   page but the first, counts the pages of its own section. A later section's
   first page went without a first-page-only border, and drew one meant for

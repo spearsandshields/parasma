@@ -177,6 +177,133 @@ pub(crate) struct VmlStyle {
     pub(crate) hidden: bool,
     /// `v-text-anchor`, where a text box's text stands.
     pub(crate) text_anchor: VmlTextAnchor,
+    /// `position`.
+    pub(crate) position: VmlPosition,
+    /// `left` plus `margin-left`, and `top` plus `margin-top`, px: where an
+    /// absolute shape stands from what places it, as in CSS. One unread is 0.
+    pub(crate) offset: (f64, f64),
+    /// `z-index`, 0 unless a whole number. Below 0 the shape is behind the
+    /// text.
+    pub(crate) z_index: i64,
+    /// `mso-position-horizontal` and `mso-position-horizontal-relative`:
+    /// where the shape stands across a WordprocessingML page.
+    pub(crate) h: VmlPlace<VmlHBase>,
+    /// `mso-position-vertical` and `mso-position-vertical-relative`: where it
+    /// stands down the page.
+    pub(crate) v: VmlPlace<VmlVBase>,
+    /// `mso-wrap-distance-left`, `-top`, `-right` and `-bottom`, px: how far
+    /// text that wraps around the shape keeps from it. One unread is 0.
+    pub(crate) wrap_distance: [f64; 4],
+}
+
+/// `position` (Part 4 §19.1.2.19): in the flow of the text (`static`, the
+/// default, and `relative`, moved by `left` and `top`), or apart from it
+/// where `left` and `top` put it (`absolute`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VmlPosition {
+    Static,
+    Relative,
+    Absolute,
+}
+
+/// Where a shape stands on one axis of a WordprocessingML page (Part 4
+/// §19.1.2.19 `mso-position-horizontal` or `mso-position-vertical`, and its
+/// `-relative`): in `base`, aligned, or at its offset when `align` is
+/// `None`, which `absolute`, the default, gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VmlPlace<B> {
+    pub(crate) align: Option<VmlAlign>,
+    pub(crate) base: B,
+}
+
+/// The alignments of `mso-position-horizontal` (left, center, right, inside,
+/// outside) and of `mso-position-vertical` (top, center, bottom, inside,
+/// outside).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VmlAlign {
+    Left,
+    Center,
+    Right,
+    Top,
+    Bottom,
+    Inside,
+    Outside,
+}
+
+/// `mso-position-horizontal-relative`: `text`, the default, `margin`, `page`
+/// and `char` (Part 4 §19.1.2.19), and the strips of the page's margins
+/// Word writes beyond them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VmlHBase {
+    Text,
+    Margin,
+    Page,
+    Char,
+    LeftMarginArea,
+    RightMarginArea,
+    InnerMarginArea,
+    OuterMarginArea,
+}
+
+/// `mso-position-vertical-relative`: `text`, the default, `margin`, `page`
+/// and `line` (Part 4 §19.1.2.19), and the strips of the page's margins
+/// Word writes beyond them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VmlVBase {
+    Text,
+    Margin,
+    Page,
+    Line,
+    TopMarginArea,
+    BottomMarginArea,
+    InnerMarginArea,
+    OuterMarginArea,
+}
+
+impl VmlAlign {
+    /// `None` for `absolute`, and for a value it does not know.
+    fn read(v: Option<&str>) -> Option<Self> {
+        Some(match v? {
+            "left" => VmlAlign::Left,
+            "center" => VmlAlign::Center,
+            "right" => VmlAlign::Right,
+            "top" => VmlAlign::Top,
+            "bottom" => VmlAlign::Bottom,
+            "inside" => VmlAlign::Inside,
+            "outside" => VmlAlign::Outside,
+            _ => return None,
+        })
+    }
+}
+
+impl VmlHBase {
+    fn read(v: Option<&str>) -> Self {
+        match v {
+            Some("margin") => VmlHBase::Margin,
+            Some("page") => VmlHBase::Page,
+            Some("char") => VmlHBase::Char,
+            Some("left-margin-area") => VmlHBase::LeftMarginArea,
+            Some("right-margin-area") => VmlHBase::RightMarginArea,
+            Some("inner-margin-area") => VmlHBase::InnerMarginArea,
+            Some("outer-margin-area") => VmlHBase::OuterMarginArea,
+            _ => VmlHBase::Text,
+        }
+    }
+}
+
+impl VmlVBase {
+    fn read(v: Option<&str>) -> Self {
+        match v {
+            Some("margin") => VmlVBase::Margin,
+            Some("page") => VmlVBase::Page,
+            Some("line") => VmlVBase::Line,
+            Some("top-margin-area") => VmlVBase::TopMarginArea,
+            Some("bottom-margin-area") => VmlVBase::BottomMarginArea,
+            Some("inner-margin-area") => VmlVBase::InnerMarginArea,
+            Some("outer-margin-area") => VmlVBase::OuterMarginArea,
+            _ => VmlVBase::Text,
+        }
+    }
 }
 
 /// The `style` keys a shapetype does not pass on (Part 4 §19.1.2.20: "CSS
@@ -214,6 +341,7 @@ impl VmlStyle {
             find(&shape, key)
                 .or_else(|| find(&shapetype, key).filter(|_| !POSITIONING.contains(&key)))
         };
+        let px = |key: &str| get(key).as_deref().and_then(length_px).unwrap_or(0.0);
         VmlStyle {
             size: (
                 get("width").as_deref().and_then(length_px),
@@ -222,6 +350,23 @@ impl VmlStyle {
             rotation_deg: get("rotation").as_deref().and_then(degrees).unwrap_or(0.0),
             hidden: get("visibility").as_deref() == Some("hidden"),
             text_anchor: VmlTextAnchor::read(get("v-text-anchor").as_deref()),
+            position: match get("position").as_deref() {
+                Some("absolute") => VmlPosition::Absolute,
+                Some("relative") => VmlPosition::Relative,
+                _ => VmlPosition::Static,
+            },
+            offset: (px("left") + px("margin-left"), px("top") + px("margin-top")),
+            z_index: get("z-index").and_then(|z| z.parse().ok()).unwrap_or(0),
+            h: VmlPlace {
+                align: VmlAlign::read(get("mso-position-horizontal").as_deref()),
+                base: VmlHBase::read(get("mso-position-horizontal-relative").as_deref()),
+            },
+            v: VmlPlace {
+                align: VmlAlign::read(get("mso-position-vertical").as_deref()),
+                base: VmlVBase::read(get("mso-position-vertical-relative").as_deref()),
+            },
+            wrap_distance: ["left", "top", "right", "bottom"]
+                .map(|side| px(&format!("mso-wrap-distance-{side}"))),
         }
     }
 }
@@ -656,17 +801,87 @@ mod tests {
     /// it is, how it turns or whether it shows.
     #[test]
     fn a_shapetype_does_not_pass_on_its_size() {
-        let shapetype = r##"<v:shapetype id="box" style="width:100pt;height:50pt;rotation:45;visibility:hidden;v-text-anchor:middle"/>"##;
+        let shapetype = r##"<v:shapetype id="box" style="width:100pt;height:50pt;rotation:45;visibility:hidden;v-text-anchor:middle;position:absolute;margin-left:9pt;top:9pt;z-index:-1"/>"##;
         shape_with(&[shapetype], r##"<v:shape type="#box"/>"##, |s| {
             assert_eq!(s.style.size, (None, None));
             assert_eq!(s.style.rotation_deg, 0.0);
             assert!(!s.style.hidden);
+            assert_eq!(
+                (s.style.position, s.style.offset, s.style.z_index),
+                (VmlPosition::Static, (0.0, 0.0), 0)
+            );
             assert_eq!(
                 s.style.text_anchor,
                 VmlTextAnchor::Middle,
                 "where the text stands is passed on"
             );
         });
+    }
+
+    /// §19.1.2.19: where a shape stands. It is in the flow of the text, at
+    /// no offset, at its base's start, from the text both ways, and keeps no
+    /// distance from text, unless it says otherwise.
+    #[test]
+    fn a_shape_reads_where_it_stands_and_how_far_text_keeps_from_it() {
+        shape_with(&[], "<v:shape/>", |s| {
+            assert_eq!(s.style.position, VmlPosition::Static);
+            assert_eq!((s.style.offset, s.style.z_index), ((0.0, 0.0), 0));
+            assert_eq!(
+                s.style.h,
+                VmlPlace {
+                    align: None,
+                    base: VmlHBase::Text
+                }
+            );
+            assert_eq!(
+                s.style.v,
+                VmlPlace {
+                    align: None,
+                    base: VmlVBase::Text
+                }
+            );
+            assert_eq!(s.style.wrap_distance, [0.0; 4]);
+        });
+        let style =
+            "position:absolute;left:3pt;margin-left:6pt;margin-top:-1.5pt;z-index:-251658240;\
+            mso-position-horizontal:center;mso-position-horizontal-relative:left-margin-area;\
+            mso-position-vertical:absolute;mso-position-vertical-relative:line;\
+            mso-wrap-distance-left:9pt;mso-wrap-distance-bottom:3pt";
+        shape_with(&[], &format!(r#"<v:shape style="{style}"/>"#), |s| {
+            assert_eq!(s.style.position, VmlPosition::Absolute);
+            assert!(
+                close(s.style.offset.0, 12.0) && close(s.style.offset.1, -2.0),
+                "left plus margin-left, as in CSS: {:?}",
+                s.style.offset
+            );
+            assert_eq!(s.style.z_index, -251658240);
+            assert_eq!(
+                s.style.h,
+                VmlPlace {
+                    align: Some(VmlAlign::Center),
+                    base: VmlHBase::LeftMarginArea
+                }
+            );
+            assert_eq!(
+                s.style.v,
+                VmlPlace {
+                    align: None,
+                    base: VmlVBase::Line
+                }
+            );
+            assert!(close(s.style.wrap_distance[0], 12.0) && close(s.style.wrap_distance[3], 4.0));
+            assert_eq!(
+                (s.style.wrap_distance[1], s.style.wrap_distance[2]),
+                (0.0, 0.0)
+            );
+        });
+        let position = |v: &str| {
+            shape_with(&[], &format!(r#"<v:shape style="position:{v}"/>"#), |s| {
+                s.style.position
+            })
+        };
+        assert_eq!(position("relative"), VmlPosition::Relative);
+        assert_eq!(position("static"), VmlPosition::Static);
     }
 
     /// §19.1.2.19 `rotation` in degrees, or in §19.1.2.4's `fd` units, a
