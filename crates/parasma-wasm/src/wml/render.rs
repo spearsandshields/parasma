@@ -857,18 +857,26 @@ pub(crate) fn render_line(
             // right (UAX #9 L1), isolate or not. So the word is drawn without
             // them, against the right of its box, and its highlight with it.
             // A neutral-only item at a right-to-left level shapes left to
-            // right and keeps its spaces on the right, as the canvas does.
+            // right and keeps its spaces on the right, as the canvas does. A
+            // list number is drawn its `number_inset` into its slot.
             let full = item.visible_text();
             let spaces_left = item.rtl && item.shaped.as_ref().is_none_or(|s| s.rtl);
             let text = if spaces_left { full.trim_end() } else { full.as_str() };
-            let text_x = if text.len() < full.len() { x + item.width - item.content_width } else { x };
+            let text_x = if text.len() < full.len() {
+                x + item.width - item.content_width
+            } else {
+                x + item.number_inset
+            };
             let bg = item.style.highlight.as_ref().or(item.style.run_shading.as_ref());
             if let Some(bg_color) = bg {
                 p.set_fill_style_str(bg_color);
                 let font_px = pt_to_px(item.style.font_pt);
                 let hl_top = line.baseline_y - font_px * 0.85;
                 let hl_height = font_px * 1.15;
-                p.fill_rect(text_x, hl_top, item.content_width, hl_height);
+                // An item whose content is its whole width, an undecorated
+                // number's slot included, is highlighted from its left.
+                let hl_x = if item.content_width < item.width { text_x } else { x };
+                p.fill_rect(hl_x, hl_top, item.content_width, hl_height);
             }
 
             p.set_font(&item.style.font_css());
@@ -887,6 +895,7 @@ pub(crate) fn render_line(
         let is_line_final = std::ptr::eq(seg, line.segments.last().unwrap())
             && std::ptr::eq(item, seg.items.last().unwrap());
         let deco_w = decoration_width(item, is_line_final, ul_trail_space);
+        let deco_x = x + item.number_inset;
 
         // Underline. Tabs are underlined too (fill-in blanks are underlined
         // tabs), over their whole width; "words" skips the spaces.
@@ -901,7 +910,7 @@ pub(crate) fn render_line(
             };
             let colour = item.style.underline_color.as_deref().unwrap_or(&item.style.color);
             let font_px = pt_to_px(item.style.font_pt);
-            paint_underline(p, ul, colour, x, line.baseline_y + font_px * 0.15, width);
+            paint_underline(p, ul, colour, deco_x, line.baseline_y + font_px * 0.15, width);
         }
 
         // Draw strikethrough
@@ -911,14 +920,14 @@ pub(crate) fn render_line(
             let strike_y = line.baseline_y - font_px * 0.3;
             p.set_line_width(1.0);
             p.begin_path();
-            p.move_to(x, strike_y);
-            p.line_to(x + deco_w, strike_y);
+            p.move_to(deco_x, strike_y);
+            p.line_to(deco_x + deco_w, strike_y);
             p.stroke();
             if item.style.double_strike {
                 let y2 = strike_y + 2.0;
                 p.begin_path();
-                p.move_to(x, y2);
-                p.line_to(x + deco_w, y2);
+                p.move_to(deco_x, y2);
+                p.line_to(deco_x + deco_w, y2);
                 p.stroke();
             }
         }

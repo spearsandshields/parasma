@@ -14,7 +14,7 @@ use crate::wml::drawing::{WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::linebreak::{
     accumulate_item_metrics, fit_drawings, item_fits, resolve_tab, tab_lookaheads, trailing_blank_reserve, BreakAfter,
 };
-use crate::wml::paragraph::{LineAlign, LineHeight, ParagraphLayout, ResolvedTabStops};
+use crate::wml::paragraph::{LineAlign, LineHeight, ParagraphLayout, ResolvedTabStops, Side};
 use crate::{Item, LineSegment};
 
 /// The child that positions an anchor on one axis: an absolute offset from
@@ -476,68 +476,87 @@ impl WrappedLine {
     }
 }
 
-/// Compute the free intervals for line `idx` of a paragraph, applying the
-/// first-line indent to the leftmost interval. Pulled out so packing and the
-/// later justification pass agree exactly.
-fn line_free_intervals(
-    floats: &[ActiveFloat], idx: usize, y_first_top: f64, line_height: f64,
-    dom_left: f64, dom_right: f64, first_line_indent: f64,
-) -> Vec<(f64, f64)> {
-    let y_t = y_first_top + idx as f64 * line_height;
-    let mut iv = free_intervals_for_line(floats, y_t, y_t + line_height, dom_left, dom_right);
-    if idx == 0 && first_line_indent > 0.0 {
-        if let Some(first) = iv.first_mut() { first.0 += first_line_indent; }
-        iv.retain(|&(s, e)| e - s > WRAP_EPS);
-    }
-    iv
+/// The bands of a paragraph's lines beside floats: line `idx` is `pitch`
+/// tall from `top + idx * pitch`, and holds its text between the paragraph's
+/// text edges `left` and `right`, outside the floats.
+struct Bands<'a> {
+    floats: &'a [ActiveFloat],
+    top: f64,
+    pitch: f64,
+    left: f64,
+    right: f64,
+    /// How far into its leading gap the first line starts (§17.3.1.12).
+    first_line_indent: f64,
+    /// The paragraph's leading edge (§17.3.1.6): a line fills the gap
+    /// nearest it first.
+    lead: Side,
 }
 
-/// Given that the band at `idx` is FULLY BLOCKED (no free interval), find the
-/// first later band that is not — by jumping to float bottoms instead of stepping
-/// one pitch at a time.
-///
-/// A blocked band can only open where a blocking float ENDS, so the next
-/// candidate is the smallest `y1` among the floats overlapping it. Taking the
-/// MINIMUM is conservative: it can never skip past an opening, and each iteration
-/// clears at least the float that produced it, so the loop is bounded by
-/// `floats.len()` rather than by `blocked_height / pitch`.
-///
-/// This is the same primitive `clear_below_floats` already uses to descend the
-/// page cursor past a float; the packer was the one place still stepping.
-fn next_open_band(
-    floats: &[ActiveFloat], idx: usize, y_first_top: f64, band_pitch: f64,
-    dom_left: f64, dom_right: f64, first_line_indent: f64,
-) -> usize {
-    let mut cur = idx + 1;
-    // One iteration per float at worst: each jump clears the lowest-ending float
-    // still covering the band. `..=` so the final check runs after the last jump.
-    for _ in 0..=floats.len() {
-        if !line_free_intervals(
-            floats, cur, y_first_top, band_pitch, dom_left, dom_right, first_line_indent,
-        )
-        .is_empty()
-        {
-            return cur;
+impl Bands<'_> {
+    /// The free gaps of line `idx`, in the order it fills them: from the
+    /// leading edge. On the first line the leading gap starts the first-line
+    /// indent further in.
+    fn gaps(&self, idx: usize) -> Vec<(f64, f64)> {
+        let y_t = self.top + idx as f64 * self.pitch;
+        let mut iv =
+            free_intervals_for_line(self.floats, y_t, y_t + self.pitch, self.left, self.right);
+        if self.lead == Side::Right {
+            iv.reverse();
         }
-        let band_top = y_first_top + cur as f64 * band_pitch;
-        let band_bottom = band_top + band_pitch;
-        // `overlaps_band` implies `y1 > band_top`, so a finite edge always advances.
-        let next_edge = floats
-            .iter()
-            .filter(|f| f.overlaps_band(band_top, band_bottom))
-            .map(|f| f.y1)
-            .fold(f64::INFINITY, f64::min);
-        if !next_edge.is_finite() {
-            return cur; // nothing overlaps: open, or degenerately narrow domain
+        if idx == 0 && self.first_line_indent > 0.0 {
+            if let Some(first) = iv.first_mut() {
+                match self.lead {
+                    Side::Left => first.0 += self.first_line_indent,
+                    Side::Right => first.1 -= self.first_line_indent,
+                }
+            }
+            iv.retain(|&(s, e)| e - s > WRAP_EPS);
         }
-        let jumped = ((next_edge - y_first_top) / band_pitch).ceil();
-        // Guard the cast: a non-finite or non-advancing target must not wrap.
-        if !jumped.is_finite() || jumped <= cur as f64 {
-            return cur;
-        }
-        cur = jumped as usize;
+        iv
     }
-    cur
+
+    /// Given that line `idx` is FULLY BLOCKED (no free gap), find the first
+    /// later line that is not — by jumping to float bottoms instead of
+    /// stepping one pitch at a time.
+    ///
+    /// A blocked band can only open where a blocking float ENDS, so the next
+    /// candidate is the smallest `y1` among the floats overlapping it. Taking
+    /// the MINIMUM is conservative: it can never skip past an opening, and
+    /// each iteration clears at least the float that produced it, so the loop
+    /// is bounded by `floats.len()` rather than by `blocked_height / pitch`.
+    ///
+    /// This is the same primitive `clear_below_floats` already uses to descend
+    /// the page cursor past a float; the packer was the one place still
+    /// stepping.
+    fn next_open(&self, idx: usize) -> usize {
+        let mut cur = idx + 1;
+        // One iteration per float at worst: each jump clears the lowest-ending
+        // float still covering the band. `..=` so the final check runs after
+        // the last jump.
+        for _ in 0..=self.floats.len() {
+            if !self.gaps(cur).is_empty() {
+                return cur;
+            }
+            let band_top = self.top + cur as f64 * self.pitch;
+            let band_bottom = band_top + self.pitch;
+            // `overlaps_band` implies `y1 > band_top`, so a finite edge always advances.
+            let next_edge = self.floats
+                .iter()
+                .filter(|f| f.overlaps_band(band_top, band_bottom))
+                .map(|f| f.y1)
+                .fold(f64::INFINITY, f64::min);
+            if !next_edge.is_finite() {
+                return cur; // nothing overlaps: open, or degenerately narrow domain
+            }
+            let jumped = ((next_edge - self.top) / self.pitch).ceil();
+            // Guard the cast: a non-finite or non-advancing target must not wrap.
+            if !jumped.is_finite() || jumped <= cur as f64 {
+                return cur;
+            }
+            cur = jumped as usize;
+        }
+        cur
+    }
 }
 
 /// Pack already-measured items into multi-segment lines that flow around
@@ -545,7 +564,8 @@ fn next_open_band(
 /// simplification: not each line's exact post-pack height). `y_first_top` is the
 /// page-y of the first line's top. Segments carry absolute page-x; the caller
 /// places baselines from the returned metrics. Mandatory/page breaks force a
-/// new line. Greedy first-fit per interval, mirroring `pack_lines`.
+/// new line. Greedy first-fit per interval, mirroring `pack_lines`, from the
+/// interval at the paragraph's leading edge `lead`.
 ///
 /// Items go IN and come OUT in LOGICAL order. Unlike `pack_lines`, this
 /// packer does not apply the UAX#9 L2 reorder: the caller reorders each segment
@@ -564,6 +584,7 @@ pub(crate) fn pack_lines_around_floats(
     line_height: f64,
     y_first_top: f64,
     align: LineAlign,
+    lead: Side,
     font_cache: &FontCache,
     tab_stops: &ResolvedTabStops,
 ) -> Vec<WrappedLine> {
@@ -585,6 +606,15 @@ pub(crate) fn pack_lines_around_floats(
     // itself uses. (Caught by the regression test below, which asserts the walk
     // actually clears the float rather than merely terminating.)
     let band_pitch = if line_height > 2.0 * WRAP_EPS { line_height } else { 2.0 * WRAP_EPS };
+    let bands = Bands {
+        floats,
+        top: y_first_top,
+        pitch: band_pitch,
+        left: dom_left,
+        right: dom_right,
+        first_line_indent,
+        lead,
+    };
     // Set when a blocked-band RUN is collapsed into one line — see WrappedLine::walk_height.
     let mut pending_walk: Option<f64> = None;
 
@@ -599,10 +629,8 @@ pub(crate) fn pack_lines_around_floats(
     let looks = tab_lookaheads(&items);
 
     let mut line_idx = 0usize;
-    let mut intervals = line_free_intervals(
-        floats, line_idx, y_first_top, band_pitch, dom_left, dom_right, first_line_indent);
+    let mut intervals = bands.gaps(line_idx);
     let mut seg_idx = 0usize;
-    let mut seg_x = intervals.first().map(|&(s, _)| s).unwrap_or(dom_left);
     let mut seg_w = 0.0_f64;
     let mut seg_items: Vec<Item> = Vec::new();
     let mut line_segs: Vec<LineSegment> = Vec::new();
@@ -614,8 +642,9 @@ pub(crate) fn pack_lines_around_floats(
 
     macro_rules! flush_segment { () => {{
         if !seg_items.is_empty() {
-            line_gaps.push((seg_x, intervals[seg_idx].1));
-            line_segs.push(LineSegment { x_start: seg_x, items: std::mem::take(&mut seg_items) });
+            let gap = intervals[seg_idx];
+            line_gaps.push(gap);
+            line_segs.push(LineSegment { x_start: gap.0, items: std::mem::take(&mut seg_items) });
         }
         seg_w = 0.0;
     }}; }
@@ -633,10 +662,8 @@ pub(crate) fn pack_lines_around_floats(
         });
         line_idx += 1;
         asc = 0.0; desc = 0.0; fpt = DEFAULT_FONT_PT;
-        intervals = line_free_intervals(
-            floats, line_idx, y_first_top, band_pitch, dom_left, dom_right, first_line_indent);
+        intervals = bands.gaps(line_idx);
         seg_idx = 0;
-        seg_x = intervals.first().map(|&(s, _)| s).unwrap_or(dom_left);
     }}; }
 
     for (i, mut item) in items.into_iter().enumerate() {
@@ -653,10 +680,7 @@ pub(crate) fn pack_lines_around_floats(
                     // height. Partially-blocked bands (some interval, just no room
                     // left in THIS segment) fall through unchanged.
                     if intervals.is_empty() {
-                        let next = next_open_band(
-                            floats, line_idx, y_first_top, band_pitch,
-                            dom_left, dom_right, first_line_indent,
-                        );
+                        let next = bands.next_open(line_idx);
                         // `finish_line!` advances by one, so pre-advance by the rest.
                         // The emitted line stands for bands [line_idx, next).
                         if next > line_idx + 1 {
@@ -672,12 +696,16 @@ pub(crate) fn pack_lines_around_floats(
                     if item.tab.is_some() {
                         // §17.3.1.37 measures the stop from the LINE's leading
                         // edge; inside a float band that edge is still the
-                        // paragraph's, not the segment's, so the cursor is the
-                        // absolute advance minus `dom_left`. On line 0 the first
-                        // interval already carries the first-line indent, which
-                        // is exactly what the float-blind packer adds.
-                        let cursor = if seg_items.is_empty() { s.max(seg_x) } else { seg_x + seg_w };
-                        resolve_tab(&mut item, cursor - dom_left, looks[i], tab_stops);
+                        // paragraph's, not the segment's, so the advance is the
+                        // room from it to the gap's leading end, plus what the
+                        // segment holds. On line 0 the leading gap already
+                        // carries the first-line indent, which is exactly what
+                        // the float-blind packer adds.
+                        let before = match lead {
+                            Side::Left => s - dom_left,
+                            Side::Right => dom_right - e,
+                        };
+                        resolve_tab(&mut item, before + seg_w, looks[i], tab_stops);
                         // DEVIATION, declared: §17.3.1.37 defines stops in the
                         // paragraph frame and says NOTHING about float
                         // exclusions, so a stop beyond this interval would send
@@ -687,15 +715,26 @@ pub(crate) fn pack_lines_around_floats(
                         // following text then misses its stop, which is the
                         // lesser of the two wrongs and is visible rather than
                         // overprinting.
-                        let room = e - cursor;
+                        let room = avail - seg_w;
                         if item.width > room {
                             item.width = room.max(pt_to_px(3.0));
                             item.content_width = item.width;
                         }
                     }
                     if seg_items.is_empty() {
-                        // First item in a segment always placed (guarantees progress).
-                        seg_x = s.max(seg_x);
+                        // A word too wide for this gap goes on to a later one
+                        // that holds it, not over the float (§20.4.2.17).
+                        if !item_fits(0.0, &item, avail, trail_reserve)
+                            && !item.is_only_whitespace()
+                            && intervals[seg_idx + 1..]
+                                .iter()
+                                .any(|&(a, b)| item_fits(0.0, &item, b - a, trail_reserve))
+                        {
+                            seg_idx += 1;
+                            continue;
+                        }
+                        // Otherwise the first item in a segment is always
+                        // placed (guarantees progress).
                         accumulate_item_metrics(&item, &mut asc, &mut desc, &mut fpt, font_cache);
                         seg_w += item.width;
                         seg_items.push(item);
@@ -709,16 +748,12 @@ pub(crate) fn pack_lines_around_floats(
                         // Doesn't fit; advance to next interval (new segment), or wrap.
                         flush_segment!();
                         seg_idx += 1;
-                        match intervals.get(seg_idx).copied() {
-                            Some((ns, _)) => {
-                                seg_x = ns;
-                                if item.is_only_whitespace() { dropped_ws += 1; break; } // drop ws at segment edge
-                            }
-                            None => {
-                                let blank = item.is_only_whitespace(); // drop ws at line edge
-                                finish_line!(BreakAfter::Allowed, if blank { i + 1 } else { i });
-                                if blank { dropped_ws += 1; break; }
-                            }
+                        if seg_idx < intervals.len() {
+                            if item.is_only_whitespace() { dropped_ws += 1; break; } // drop ws at segment edge
+                        } else {
+                            let blank = item.is_only_whitespace(); // drop ws at line edge
+                            finish_line!(BreakAfter::Allowed, if blank { i + 1 } else { i });
+                            if blank { dropped_ws += 1; break; }
                         }
                     }
                 }
@@ -1217,7 +1252,7 @@ mod packer_conservation_tests {
             let items = vec![item("word", 40.0, BreakAfter::Allowed)];
             let out = pack_lines_around_floats(
                 items, &floats, 0.0, 600.0, 0.0, pitch, 0.0,
-                LineAlign::Left, &FontCache::new(), &no_tabs(),
+                LineAlign::Left, Side::Left, &FontCache::new(), &no_tabs(),
             );
             // One walk line + one line holding the word. Stepping would have emitted
             // ~17,000 at 1 twip, and never returned at all at 0.
@@ -1247,7 +1282,7 @@ mod packer_conservation_tests {
         ];
         let fc = FontCache::new();
         let out = pack_lines_around_floats(
-            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, &fc, &no_tabs());
+            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, Side::Left, &fc, &no_tabs());
         assert_eq!(out.len(), 2);
         assert!(out[0].ends_with == BreakAfter::PageBreak, "break carrier line must flag the page break");
         assert_eq!(placed_count(&out), 3, "all 3 items must reach segments");
@@ -1264,7 +1299,7 @@ mod packer_conservation_tests {
         ];
         let fc = FontCache::new();
         let out = pack_lines_around_floats(
-            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, &fc, &no_tabs());
+            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, Side::Left, &fc, &no_tabs());
         assert_eq!(out.len(), 2);
         assert_eq!(placed_count(&out), 2, "only the ws item may be lost");
         let texts: Vec<&str> = out.iter().flat_map(|wl| &wl.segments)

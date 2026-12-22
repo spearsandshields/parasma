@@ -492,19 +492,15 @@ pub(crate) fn layout_paragraph(
     // text (a TOC page number + dot leader) overflows `available` and wraps to the
     // next line. Translate every margin-relative stop into the leading-edge frame
     // by subtracting the leading indent — LEFT for LTR base, RIGHT for RTL base
-    // (§17.3.1.37 "left edge for LTR, right edge for RTL"). Stops at or left of the
+    // (§17.3.1.37 "left edge for LTR, right edge for RTL"). Stops at or before the
     // leading edge are inert (`next_stop` needs pos > current_x, and x >= 0) so we
-    // drop them. This also collapses the implicit hanging-indent stop (pushed at
-    // the left indent in `resolve_paragraph_tab_stops`) to ~0 — the guard against
-    // DOUBLE-SHIFTING a hanging-indent numbered list, whose marker is positioned by
-    // `marker_slot_width`, not the tab advance: the now-inert implicit stop cannot
-    // push the body text a second time. Bars are translated too — `bar_xs` re-adds
-    // the leading edge, so a margin-frame bar on an indented paragraph would
-    // otherwise double-count the indent. Un-indented paragraphs (LEADING == 0, incl.
+    // drop them. Bars are translated too — `bar_xs` re-adds the leading edge, so
+    // a margin-frame bar on an indented paragraph would otherwise double-count
+    // the indent. Un-indented paragraphs (LEADING == 0, incl.
     // every hdr/ftr default-tab and body tab in the oracle snapshots) are untouched:
     // the two frames coincide, so the render is byte-identical.
     let (leading_indent, _) = layout.side_indents();
-    // A hanging first line starts left of the leading edge, so stops between
+    // A hanging first line starts before the leading edge, so stops between
     // its start and the edge are live on it.
     let first_line_start = layout.indent_first_line_px.min(0.0);
     if leading_indent.abs() > 0.5 {
@@ -514,10 +510,10 @@ pub(crate) fn layout_paragraph(
     } else {
         tab_stops.custom.retain(|(pos, _, _)| *pos > first_line_start + 0.5);
     }
-    // §17.3.1.12: a hanging indent sets an implicit stop at the left indent,
+    // §17.3.1.12: a hanging indent sets an implicit stop at the start indent,
     // where the first line's text after a tab begins. A numbered paragraph's
     // marker already ends there (`marker_slot_width`), so the stop is inert
-    // for it: the cursor is not left of it.
+    // for it: the cursor is not before it.
     if layout.indent_first_line_px < -0.5 && !tab_stops.custom.iter().any(|(pos, _, _)| pos.abs() < 0.5) {
         tab_stops.custom.push((0.0, TabAlignment::Left, TabLeader::None));
         tab_stops.custom.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -664,6 +660,10 @@ pub(crate) fn layout_paragraph(
             // of the slot, so the text after them begins where it begins
             // after a glyph. A picture draws no decoration: each item is all
             // content. Like the text marker, they carry no byte span.
+            // DEVIATION, declared: a picture draws at its item's left, so in a
+            // right-to-left paragraph the last one sits against the text, the
+            // slot's room on its right, where a text number has it on its left
+            // (§17.9.7).
             Some((pic, n, (w, h))) => {
                 let picture_items = (0..n).map(|i| {
                     let width = if i + 1 < n { w } else { marker_width - w * (n - 1) as f64 };
@@ -682,6 +682,7 @@ pub(crate) fn layout_paragraph(
                 style,
                 width: marker_width,
                 content_width: marker_content_width,
+                number_inset: if layout.base_rtl { marker_width - marker_cw } else { 0.0 },
                 shaped,
                 // The numbering marker is synthesized AFTER collect_items, so it
                 // carries no logical byte span (default char_start=CHAR_START_SENTINEL);
@@ -932,6 +933,18 @@ pub(crate) enum Side {
     Right,
 }
 
+impl Side {
+    /// The leading edge of a line: the right in a right-to-left paragraph
+    /// (§17.3.1.6).
+    pub(crate) fn leading(rtl: bool) -> Self {
+        if rtl {
+            Self::Right
+        } else {
+            Self::Left
+        }
+    }
+}
+
 /// A paragraph's alignment (§17.3.1.13) resolved against its direction:
 /// every edge here is physical.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -959,7 +972,7 @@ impl LineAlign {
             (Self::Left, Self::Right)
         };
         let justify = |fill| Self::Justify {
-            last: if rtl { Side::Right } else { Side::Left },
+            last: Side::leading(rtl),
             fill,
         };
         match jc {
@@ -1012,8 +1025,14 @@ impl LineAlign {
 
 pub(crate) struct ParagraphLayout {
     pub(crate) alignment: LineAlign,
+    /// The indent at the left, px: the start indent (§17.3.1.12), or the
+    /// end one in a right-to-left paragraph.
     pub(crate) indent_left_px: f64,
+    /// The indent at the right, px: the end indent, or the start one in a
+    /// right-to-left paragraph.
     pub(crate) indent_right_px: f64,
+    /// The first line's offset from the start indent, px, into the line;
+    /// negative where it hangs (§17.3.1.12).
     pub(crate) indent_first_line_px: f64,
     pub(crate) space_before: Space,
     pub(crate) space_after: Space,
@@ -1048,8 +1067,6 @@ pub(crate) struct ParagraphLayout {
     pub(crate) ea: EaToggles,
 }
 
-/// A paragraph's left indent and first-line offset (twips) by source:
-/// `[direct, style chain, document defaults]`.
 /// A list paragraph's level pPr (§17.9.22), and whether the paragraph names
 /// its list itself (a direct `numPr`) rather than through its style.
 #[derive(Clone, Copy)]
@@ -1058,14 +1075,16 @@ pub(crate) struct ListPpr<'a> {
     pub(crate) direct: bool,
 }
 
+/// A paragraph's start indent and first-line offset (twips) by source:
+/// `[direct, style chain, document defaults]`.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct IndentLayers {
-    left: [Option<i64>; 3],
+    start: [Option<i64>; 3],
     first: [Option<i64>; 3],
 }
 
 impl IndentLayers {
-    /// The left indent and first-line offset with a list level's indents
+    /// The start indent and first-line offset with a list level's indents
     /// (§17.7.2 style hierarchy): direct formatting wins; a list the
     /// paragraph names itself beats its style, a list it has through its
     /// style is beaten by that style; the list beats the document defaults.
@@ -1076,8 +1095,8 @@ impl IndentLayers {
                 .or(if list_direct { level.or(layers[1]) } else { layers[1].or(level) })
                 .or(layers[2])
         };
-        let (left, first) = list.unwrap_or((None, None));
-        (pick(&self.left, left), pick(&self.first, first))
+        let (start, first) = list.unwrap_or((None, None));
+        (pick(&self.start, start), pick(&self.first, first))
     }
 }
 
@@ -1099,9 +1118,7 @@ impl ParagraphLayout {
     /// modes 14 and 15; the mirrored box of a right-to-left paragraph is not
     /// measured.
     pub(crate) fn box_sides(&self, left: f64, right: f64) -> (f64, f64) {
-        let hang = self.indent_first_line_px.min(0.0);
-        let (l, r) = if self.base_rtl { (0.0, hang) } else { (hang, 0.0) };
-        (left + self.indent_left_px + l, right - self.indent_right_px - r)
+        self.text_edges(left, right, self.indent_first_line_px.min(0.0))
     }
 
     /// The width between the indents of a paragraph laid out in
@@ -1353,18 +1370,18 @@ impl ParagraphLayout {
             LineAlign::resolve(explicit_jc.unwrap_or(STJc::Start), base_rtl)
         };
 
-        let left_of = |ind: &ooxml_wml::types::CTInd| -> Option<i64> {
+        let start_of = |ind: &ooxml_wml::types::CTInd| -> Option<i64> {
             ind.start.as_deref().or(ind.left.as_deref()).and_then(|s| s.parse().ok())
         };
 
-        let indent_right = paragraph.indent_right()
+        let indent_end = paragraph.indent_right()
             .or_else(|| resolve_ppr_indent(&style_pprs, default_ppr, |ind| {
                 ind.end.as_deref().or(ind.right.as_deref()).and_then(|s| s.parse().ok())
             }))
             .unwrap_or(0);
 
         // §17.3.1.12: firstLine and hanging are one setting, the first line's
-        // offset from the left indent. The nearest level that sets either
+        // offset from the start indent. The nearest level that sets either
         // decides, and on one element hanging wins ("the firstLine attribute
         // is ignored"). Resolving them apart let a style's firstLine add to a
         // direct hanging.
@@ -1375,10 +1392,10 @@ impl ParagraphLayout {
         let direct_ind = paragraph.p_pr.as_ref().and_then(|ppr| ppr.indentation.as_deref());
         let default_ind = default_ppr.and_then(|d| d.indentation.as_deref());
         let indent_layers = IndentLayers {
-            left: [
-                direct_ind.and_then(left_of),
-                resolve_ppr_indent(&indent_pprs, None, left_of),
-                default_ind.and_then(left_of),
+            start: [
+                direct_ind.and_then(start_of),
+                resolve_ppr_indent(&indent_pprs, None, start_of),
+                default_ind.and_then(start_of),
             ],
             first: [
                 direct_ind.and_then(first_line_offset),
@@ -1387,13 +1404,22 @@ impl ParagraphLayout {
             ],
         };
         // A direct `<w:ind w:left="0"/>` (common on numbered headings) still
-        // cancels the list's left indent.
+        // cancels the list's start indent.
         let list_ind = list.and_then(|l| l.ppr.indentation.as_deref());
-        let (indent_left, first_line) = indent_layers.with_list(
-            list_ind.map(|ind| (left_of(ind), first_line_offset(ind))),
+        let (indent_start, first_line) = indent_layers.with_list(
+            list_ind.map(|ind| (start_of(ind), first_line_offset(ind))),
             list.is_some_and(|l| l.direct),
         );
-        let (indent_left, first_line) = (indent_left.unwrap_or(0), first_line.unwrap_or(0));
+        let (indent_start, first_line) = (indent_start.unwrap_or(0), first_line.unwrap_or(0));
+        // The start indent is at the leading edge, the right in a
+        // right-to-left paragraph (§17.3.1.6), and Transitional `left` and
+        // `right` are start and end (Part 4 §14.3.1.2): measured in Word in
+        // compatibility modes 15, 14 and 12. The layout keeps physical sides.
+        let (indent_left, indent_right) = if base_rtl {
+            (indent_end, indent_start)
+        } else {
+            (indent_start, indent_end)
+        };
 
         // Each w:spacing attribute inherits on its own: a direct pPr that sets
         // `after` alone still takes `beforeAutospacing` from the style chain.
@@ -1525,20 +1551,17 @@ impl ParagraphLayout {
         }
     }
 
-    /// The text edges of a line of the paragraph in a box from
-    /// `margin_left_px` to `page_width_px - margin_right_px`: inside its
-    /// indents, and `line_indent_extra` further in at the left.
-    fn text_edges(
-        &self,
-        page_width_px: f64,
-        margin_left_px: f64,
-        margin_right_px: f64,
-        line_indent_extra: f64,
-    ) -> (f64, f64) {
-        (
-            margin_left_px + self.indent_left_px + line_indent_extra,
-            page_width_px - margin_right_px - self.indent_right_px,
-        )
+    /// The text edges of a line of the paragraph in a box from `left` to
+    /// `right`: inside its indents, and `line_indent_extra` further in at its
+    /// leading edge, where a first line's offset applies (§17.3.1.12): the
+    /// right in a right-to-left paragraph (§17.3.1.6).
+    fn text_edges(&self, left: f64, right: f64, line_indent_extra: f64) -> (f64, f64) {
+        let (l, r) = if self.base_rtl {
+            (0.0, line_indent_extra)
+        } else {
+            (line_indent_extra, 0.0)
+        };
+        (left + self.indent_left_px + l, right - self.indent_right_px - r)
     }
 
     /// Where a line `line_width` wide starts when it is not stretched
@@ -1552,9 +1575,8 @@ impl ParagraphLayout {
         line_indent_extra: f64,
     ) -> f64 {
         let (left, right) = self.text_edges(
-            page_width_px,
             margin_left_px,
-            margin_right_px,
+            page_width_px - margin_right_px,
             line_indent_extra,
         );
         self.alignment.x(left, right, line_width)
@@ -1572,9 +1594,8 @@ impl ParagraphLayout {
         last: bool,
     ) -> f64 {
         let (left, right) = self.text_edges(
-            page_width_px,
             margin_left_px,
-            margin_right_px,
+            page_width_px - margin_right_px,
             line_indent_extra,
         );
         self.alignment.place(items, left, right, last)
@@ -1588,9 +1609,8 @@ impl ParagraphLayout {
         line_indent_extra: f64,
     ) -> f64 {
         let (left, right) = self.text_edges(
-            page_width_px,
             margin_left_px,
-            margin_right_px,
+            page_width_px - margin_right_px,
             line_indent_extra,
         );
         right - left

@@ -51,7 +51,7 @@ use crate::engine::fonts::FontCache;
 use crate::wml::float::{build_active_float, clear_below_floats, first_word_room, pack_lines_around_floats, ActiveFloat, WRAP_EPS};
 use crate::wml::float_resolve::{Anchor, FrameCtx};
 use crate::wml::linebreak::{BreakAfter, Item};
-use crate::wml::paragraph::ParagraphCache;
+use crate::wml::paragraph::{ParagraphCache, Side};
 use crate::{AnchorKind, FloatId};
 
 /// One of a paragraph's floating objects, as it stands while the paragraph does.
@@ -345,7 +345,8 @@ impl<'a> Arrival<'a, '_> {
         }
         let indent = if from == 0 { layout.indent_first_line_px } else { 0.0 };
         let wrapped = pack_lines_around_floats(
-            items, floats, left, right, indent, first.advance, top + y, layout.alignment, fonts, &cache.tab_stops);
+            items, floats, left, right, indent, first.advance, top + y, layout.alignment,
+            Side::leading(layout.base_rtl), fonts, &cache.tab_stops);
         lines.of = wrapped.len();
         for (i, line) in wrapped.iter().enumerate() {
             let height = line.height(layout);

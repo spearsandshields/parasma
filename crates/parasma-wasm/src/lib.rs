@@ -3916,7 +3916,8 @@ impl Viewer {
                         let y_first_top = margin_top + y_in_page;
                         let wrapped = pack_lines_around_floats(
                             remaining.clone(), scope.floats().as_ref(), dleft, dright,
-                            fli, nominal.advance, y_first_top, $cache.layout.alignment, &self.font_cache,
+                            fli, nominal.advance, y_first_top, $cache.layout.alignment,
+                            wml::paragraph::Side::leading($cache.layout.base_rtl), &self.font_cache,
                             &$cache.tab_stops,
                         );
                         let n = wrapped.len();

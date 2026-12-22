@@ -22,6 +22,14 @@ are held stable regardless.
 - Documents: a line beside a floating picture, shape or text box is centred
   or right-aligned in the room beside it, as its paragraph asks. Every such
   line started at the left of that room.
+- Documents: a right-to-left paragraph's start indent is at the right and
+  its end indent at the left, as Word lays them out, and its first line is
+  indented or hangs at the right. They stood where a left-to-right paragraph
+  has them. A right-to-left list item has its number at the right, and a
+  right-to-left line beside a floating picture fills the room on the
+  picture's right first. In either direction, a word too wide for the room
+  on one side of a floating picture, shape or text box goes on to the room
+  on its other side when that holds it; it was drawn over the picture.
 - Documents: legacy (VML) text boxes are filled white when they name no fill
   colour, the format's default; they were see-through. Their fill and line
   colours show when written with a palette index, as in `#c0504d [3205]`, and

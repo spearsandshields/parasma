@@ -10065,6 +10065,114 @@ fn a_copied_paragraph_carries_the_side_its_lines_sit_on() {
     assert_eq!(got, want);
 }
 
+// ── Indents from the leading edge (§17.3.1.12) ───────────────────────────────
+//
+// `aligned_lines` sets text between x 96 and 720.
+
+/// A right-to-left run long enough to wrap into several lines.
+fn hebrew_text() -> String {
+    r("<w:rtl/>", &"שלום עולם ".repeat(30))
+}
+
+/// A right-to-left paragraph's `start` indent is at its leading edge, the
+/// right, and its `end` indent at the left; Transitional `left` and `right`
+/// are start and end (§17.3.1.12, Part 4 §14.3.1.2). Measured in Word in
+/// compatibility modes 15, 14 and 12.
+#[test]
+fn a_right_to_left_paragraphs_indents_start_at_the_right() {
+    let lines = |ind: &str, jc: &str| aligned_lines(&p(&format!("<w:bidi/><w:ind {ind}/>{jc}"), &hebrew_text()));
+    for ind in [r#"w:start="1440""#, r#"w:left="1440""#] {
+        let lines = lines(ind, "");
+        assert!(lines.len() >= 2, "{ind}: the paragraph wraps: {} lines", lines.len());
+        for l in &lines {
+            assert_px(line_span(l).1, 624.0, &format!("{ind}: a line ends 1 in from the right margin"));
+        }
+    }
+    for ind in [r#"w:end="1440""#, r#"w:right="1440""#] {
+        let lines = lines(ind, r#"<w:jc w:val="end"/>"#);
+        assert!(lines.len() >= 2, "{ind}: the paragraph wraps: {} lines", lines.len());
+        for l in &lines {
+            assert_px(line_span(l).0, 192.0, &format!("{ind}: a line set at the left starts 1 in from the left margin"));
+        }
+    }
+}
+
+/// A right-to-left paragraph's first line is indented at its leading edge,
+/// the right (§17.3.1.12).
+#[test]
+fn a_right_to_left_paragraphs_first_line_is_indented_at_the_right() {
+    let lines = aligned_lines(&p(r#"<w:bidi/><w:ind w:start="1440" w:firstLine="720"/>"#, &hebrew_text()));
+    let (first, rest) = lines.split_first().expect("lines");
+    assert!(!rest.is_empty(), "the paragraph wraps: {} lines", lines.len());
+    assert_px(line_span(first).1, 576.0, "the first line ends 1.5 in from the right margin");
+    for l in rest {
+        assert_px(line_span(l).1, 624.0, "the others end 1 in from it");
+    }
+}
+
+/// A hanging right-to-left list item has its number at the right: the first
+/// line hangs out past the start indent there, and the number is
+/// right-justified at the line's start, as a level that names no other
+/// justification is in a right-to-left paragraph (§17.3.1.12, §17.9.7).
+#[test]
+fn a_hanging_right_to_left_list_puts_its_number_at_the_right() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+    let body = p(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:bidi/>"#, &hebrew_text());
+    let v = layout(numbering_docx("", numbering, &body));
+    let lines = body_lines(&v);
+    let (first, rest) = lines.split_first().expect("lines");
+    assert!(!rest.is_empty(), "the paragraph wraps: {} lines", lines.len());
+    for l in rest {
+        assert_px(line_span(l).1, 672.0, "a line ends at the start indent, 0.5 in from the right margin");
+    }
+    let text_end = line_item_positions(first).iter()
+        .filter(|(t, _, _)| t.contains('ש') || t.contains('ע'))
+        .map(|(_, x, w)| x + w)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert_px(text_end, 672.0, "the first line's text ends at the start indent too");
+    let number = first.segments.iter().flat_map(|s| &s.items).find(|it| it.text == "1.").expect("the number");
+    let advance = number.shaped.as_ref().expect("a shaped number").total_advance;
+    let rec = RecordingPainter::new();
+    v.paint_wml_page(0, &rec, None).expect("paint page 0");
+    let x = rec.cmds().iter().find_map(|c| match c {
+        DrawCmd::FillText { text, x, .. } if text == "1." => Some(*x),
+        _ => None,
+    }).expect("the number is drawn");
+    assert_px(x + advance, 696.0, "the number ends where the first line starts, 0.25 in from the right margin");
+}
+
+/// A right-to-left line beside a float fills the gap nearest its leading
+/// edge, the right, first (§17.3.1.6, §20.4.2.17): its first words are set
+/// right of a picture in the middle of the column, after its first-line
+/// indent, and the line goes on left of the picture.
+#[test]
+fn a_right_to_left_line_beside_a_float_starts_in_the_right_gap() {
+    let picture = drawing_at(&wrapped_drawing("picture", (200, 240)), (212, 0), "paragraph");
+    let words: String = (0..60).map(|i| format!("w{i} ")).collect();
+    let v = layout_today(&p(r#"<w:bidi/><w:ind w:firstLine="720"/>"#, &format!("{picture}{}", r("", &words))));
+    let first = &body_lines(&v)[0];
+    let holds = |s: &&crate::LineSegment, word: &str| s.items.iter().any(|it| it.text.trim() == word);
+    let lead = first.segments.iter().find(|s| holds(s, "w0")).expect("the first word on the first line");
+    let lead_end = lead.x_start + lead.items.iter().map(|it| it.width).sum::<f64>();
+    assert!(lead.x_start > 508.0 - 0.01, "the first word is right of the picture: its segment starts at {}", lead.x_start);
+    assert_px(lead_end, 672.0, "its segment ends at the first-line indent, 0.5 in from the right margin");
+    assert_eq!(first.segments.len(), 2, "the line goes on left of the picture");
+}
+
+/// A word too wide for the gap left of a float is set in the gap right of
+/// it, which holds it, not over the float (§20.4.2.17).
+#[test]
+fn a_word_too_wide_for_the_gap_before_a_float_goes_to_the_next_gap() {
+    let picture = drawing_at(&wrapped_drawing("picture", (200, 240)), (100, 0), "paragraph");
+    let word = "Incomprehensibilities";
+    let v = layout_today(&p("", &format!("{picture}{}", r("", &format!("{word} and the words after it")))));
+    let first = &body_lines(&v)[0];
+    let (_, x, w) = line_item_positions(first).into_iter().find(|(t, _, _)| t.trim() == word).expect("the word on the first line");
+    assert!(w > 100.0 && w < 324.0, "the word is wider than the 100 px gap and fits the 324 px one: {w}");
+    assert_px(x, 396.0, "the word starts right of the picture");
+}
+
 /// A right tab stop at the right margin puts the text after it flush against
 /// the margin, on the same line (§17.3.1.37). The fit test compared the
 /// line's summed widths exactly, and the tab's advance (stop minus the
@@ -14674,9 +14782,11 @@ fn a_paragraphs_box_holds_its_hanging_first_line() {
     assert_px(hanging.content_left, hanging.segments[0].x_start, "where its text starts");
     assert_px(hanging.content_right, plain.content_right, "the other side stays");
     assert_px(indented.content_left, plain.content_left, "not in to an indented one");
-    // Right to left the indents and the hanging line change sides.
-    assert_px(rtl.content_right - rtl.content_left, plain.content_right - plain.content_left + px(720.0), "as wide");
-    assert!(rtl.content_right > plain.content_right + 1.0, "out to the right");
+    // Right to left the indents and the hanging line change sides
+    // (§17.3.1.6): the box is the left-to-right one's mirror image.
+    let page_w = px(12240.0);
+    assert_px(rtl.content_left, page_w - hanging.content_right, "the right indent at the left");
+    assert_px(rtl.content_right, page_w - hanging.content_left, "out to the hanging line at the right");
 
     let cell = format!(r#"<w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>{}</w:tc>"#, ind(r#"w:hanging="720""#, ""));
     let v = layout(bordered_table_docx("", &[&cell], ""));

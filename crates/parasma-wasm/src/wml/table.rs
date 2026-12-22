@@ -32,7 +32,9 @@ use crate::wml::float::{
 use crate::wml::float_resolve::{Anchor, FrameCtx};
 use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
-use crate::wml::paragraph::{paragraph_gap, paragraph_gap_parts, space_below, style_chain, ParaPlace, ParagraphLayout};
+use crate::wml::paragraph::{
+    paragraph_gap, paragraph_gap_parts, space_below, style_chain, ParaPlace, ParagraphLayout, Side,
+};
 use crate::wml::render::layout_text_box;
 use crate::wml::table_grid::{resolve_grid, tbl_width, CellSlot, RowShape, TableFit, TableGrid, TableHost, TblWidth, PX_PER_TWIP};
 
@@ -1573,7 +1575,8 @@ fn build_cell_float_layout(
         let y_first_top = cursor;
         let wrapped = pack_lines_around_floats(
             items, &floats, text_left, text_right, pc.layout.indent_first_line_px,
-            nominal_lh, y_first_top, pc.layout.alignment, font_cache, &pc.tab_stops,
+            nominal_lh, y_first_top, pc.layout.alignment, Side::leading(pc.layout.base_rtl),
+            font_cache, &pc.tab_stops,
         );
         for mut wl in wrapped {
             // UAX#9 L2 at placement — the packer keeps logical order so its

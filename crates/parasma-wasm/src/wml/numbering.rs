@@ -219,9 +219,9 @@ pub(crate) struct NumberingMarker {
 }
 
 /// §17.9.7 `lvlJc`: the number starts at the first line's position, is
-/// centred on it, or ends at it. Values name the leading edge, so `start`
-/// and `left` are one; justified and distributed values act as `start`.
-/// FLOOR: in a right-to-left paragraph the marker is not mirrored here.
+/// centred on it, or ends at it, from the paragraph's leading edge. Values
+/// name the leading edge, so `start` and `left` are one; justified and
+/// distributed values act as `start`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum MarkerJc {
     #[default]

@@ -1804,6 +1804,11 @@ pub(crate) struct Item {
     /// can DISAGREE (a neutral-only item under an RTL base carries an odd level
     /// yet shapes LTR). `false` at collect time; assigned before the L2 permute.
     pub(crate) rtl: bool,
+    /// How far into its slot a list number's text starts: a right-to-left
+    /// paragraph's number ends its slot, at the line's leading edge, and the
+    /// room to the text is on its left (§17.9.7, §17.9.28). Zero for every
+    /// other item.
+    pub(crate) number_inset: f64,
 }
 
 impl Default for Item {
@@ -1836,6 +1841,7 @@ impl Default for Item {
             char_start: CHAR_START_SENTINEL,
             char_len: 0,
             rtl: false,
+            number_inset: 0.0,
         }
     }
 }
@@ -1869,7 +1875,7 @@ impl Item {
         let Item {
             text, style, width, content_width, break_after, shaped, image, field,
             tab, text_box, footnote_id, endnote_id, math, check_box, link, bookmark,
-            comment_ids, char_start, char_len, rtl,
+            comment_ids, char_start, char_len, rtl, number_inset,
         } = self;
         // This item's contribution to the GLYPH stream, emitted here (not
         // in a second walk) so `shaped` and `math` are read by the SAME
@@ -1925,6 +1931,9 @@ impl Item {
         }
         if *rtl {
             out.push_str(" rtl");
+        }
+        if *number_inset != 0.0 {
+            let _ = write!(out, " inset{number_inset:.2}");
         }
         if let Some(s) = shaped {
             // `rtl` here is glyph STORAGE order (≠ `Item::rtl`, bidi parity) and
