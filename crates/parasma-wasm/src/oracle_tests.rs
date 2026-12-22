@@ -19408,31 +19408,59 @@ fn a_page_field_in_a_body_text_box_shows_its_pages_number() {
     assert_eq!(floating, ["2"], "the floating box");
 }
 
-/// A band's floats take their side of the text by `behindDoc` (§20.4.2.3),
-/// as the body's do: a header picture behind the text paints before the
-/// body's behind it and before any text, one in front of the text after all
-/// text, before the body's in front of it.
+/// §17.10: a page's header and footer are drawn as one layer under its
+/// body, their floats behind their text, their text and their floats in
+/// front of it, before the body's floats behind its text; within each layer
+/// a float takes its side of its own story's text by `behindDoc`
+/// (§20.4.2.3). The header's picture in front of its text, here over the
+/// body's first line, is drawn before that line. Not measured in Word. The
+/// order holds whole and through a window, which every paint of a page,
+/// on the page or recorded for another thread, is one of.
 #[test]
-fn band_floats_paint_behind_or_in_front_of_the_text_by_behind_doc() {
+fn the_header_and_footer_paint_under_the_body() {
     use crate::engine::displaylist::DrawCmd;
+    const FOOTER_PIC: &str = "word/footer1.xml::rId40";
     let behind = |s: String| s.replace(r#"behindDoc="0""#, r#"behindDoc="1""#);
-    let at = |y: f64| probe_pic("page", &offset_emu(px_emu(600.0)), "page", &offset_emu(px_emu(y)));
-    let header = p("", &format!("{}{}{}", behind(at(10.0)), at(200.0), r("", "Headtext")));
-    let body = p("", &format!("{}{}{}", behind(at(300.0)), at(400.0), r("", "Bodytext")));
-    let v = layout(band_docx(&header, "<w:p/>", &body, ""));
-    let ops = page_ops(&v, 0, None);
-    let pos = |what: &dyn Fn(&DrawCmd) -> bool, name: &str| ops.iter().position(what).unwrap_or_else(|| panic!("{name} is drawn: {ops:?}"));
-    let pic = |key: &'static str, y: f64| move |c: &DrawCmd| matches!(c, DrawCmd::DrawImage { key: k, dy, .. } if k == key && (dy - y).abs() < 0.05);
-    let text = |t: &'static str| move |c: &DrawCmd| matches!(c, DrawCmd::FillText { text, .. } if text.replace('\u{200c}', "").contains(t));
-    let order = [
-        pos(&pic(HEADER_PIC, 10.0), "the header's behind picture"),
-        pos(&pic("rId40", 300.0), "the body's behind picture"),
-        pos(&text("Headtext"), "the header's text"),
-        pos(&text("Bodytext"), "the body's text"),
-        pos(&pic(HEADER_PIC, 200.0), "the header's front picture"),
-        pos(&pic("rId40", 400.0), "the body's front picture"),
-    ];
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "paint order {order:?}");
+    let at = |x: f64, y: f64| probe_pic("page", &offset_emu(px_emu(x)), "page", &offset_emu(px_emu(y)));
+    let header = p("", &format!("{}{}{}", behind(at(600.0, 10.0)), at(48.0, 96.0), r("", "Headtext")));
+    let footer = p("", &format!("{}{}{}", behind(at(600.0, 980.0)), at(600.0, 1000.0), r("", "Foottext")));
+    let body = p("", &format!("{}{}{}", behind(at(600.0, 300.0)), at(600.0, 400.0), r("", "Bodytext")));
+    let v = layout(band_docx(&header, &footer, &body, ""));
+    let whole_page = crate::cull::Rect { x0: 0.0, y0: 0.0, x1: 816.0, y1: 1056.0 };
+    for (paint, clip) in [("whole", None), ("windowed", Some(&whole_page))] {
+        let ops = page_ops(&v, 0, clip);
+        let pos = |what: &dyn Fn(&DrawCmd) -> bool, name: &str| ops.iter().position(what).unwrap_or_else(|| panic!("{paint}: {name} is drawn: {ops:?}"));
+        let pic = |key: &'static str, y: f64| move |c: &DrawCmd| matches!(c, DrawCmd::DrawImage { key: k, dy, .. } if k == key && (dy - y).abs() < 0.05);
+        let text = |t: &'static str| move |c: &DrawCmd| matches!(c, DrawCmd::FillText { text, .. } if text.replace('\u{200c}', "").contains(t));
+        let order = [
+            pos(&pic(HEADER_PIC, 10.0), "the header's behind picture"),
+            pos(&pic(FOOTER_PIC, 980.0), "the footer's behind picture"),
+            pos(&text("Headtext"), "the header's text"),
+            pos(&text("Foottext"), "the footer's text"),
+            pos(&pic(HEADER_PIC, 96.0), "the header's front picture"),
+            pos(&pic(FOOTER_PIC, 1000.0), "the footer's front picture"),
+            pos(&pic("rId40", 300.0), "the body's behind picture"),
+            pos(&text("Bodytext"), "the body's text"),
+            pos(&pic("rId40", 400.0), "the body's front picture"),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{paint}: paint order {order:?}");
+    }
+}
+
+/// A match's mark is drawn with its text: text in the header, under a box
+/// of the body's that stands behind the body's text but over the header's,
+/// keeps its mark under that box.
+#[test]
+fn a_mark_in_the_header_stays_under_a_body_float_over_it() {
+    let over_header = filled_text_box(NO_WRAP, "FFF2CC", "Nothing here")
+        .replace(r#"behindDoc="0""#, r#"behindDoc="1""#)
+        .replace(
+            r#"<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>"#,
+            &format!(r#"<wp:positionV relativeFrom="page"><wp:posOffset>{}</wp:posOffset></wp:positionV>"#, px_emu(40.0)),
+        );
+    let body = p("", &format!("{over_header}{}", r("", "Body")));
+    let marks = needle_marks(&layout(band_docx(&p("", &r("", "A needle")), "<w:p/>", &body, "")), 0);
+    assert_eq!(marks.iter().map(|(_, _, covered)| *covered).collect::<Vec<_>>(), [true], "{marks:?}");
 }
 
 /// A windowed paint draws a header's float only when the window can see it.

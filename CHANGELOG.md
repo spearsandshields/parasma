@@ -44,6 +44,9 @@ are held stable regardless.
   say what it is placed from is placed from what its wrapping names, the
   page or the margins, as the format has it; a page-sized background
   picture in a header stood off the page's corner by the margins.
+  Everything a header or footer holds, its pictures and shapes in front of
+  its own text included, is drawn under the page's text and the body's own
+  pictures, so a background picture in a header no longer hides the text.
 - Documents: legacy form fields show. A check box draws as a box, crossed
   when it is checked, at the size it names or the size of its text; a
   drop-down shows its chosen entry, else its default, else its first, as

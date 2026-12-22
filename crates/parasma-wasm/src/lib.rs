@@ -400,11 +400,14 @@ struct SearchRect {
 /// on whatever was painted over the text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PaintLayer {
-    /// The floats behind the text, the header and the body.
+    /// The header's and footer's floats behind their text, and their lines
+    /// and tables.
+    Band,
+    /// The header's and footer's floats in front of their text.
+    BandFront,
+    /// The body's floats behind its text, and its lines and tables.
     Body,
-    /// The footer's lines and tables.
-    Footer,
-    /// The floats in front of the text (§20.4.2.3 `behindDoc`).
+    /// The body's floats in front of its text (§20.4.2.3 `behindDoc`).
     Front,
 }
 
@@ -6572,17 +6575,13 @@ impl Viewer {
             keep_box(clip, &tb.frame, (tb.x, tb.y, tb.width_px, tb.height_px), &tb.floats.members)
         };
 
-        // The page's floating pictures and text boxes that sit `behind` the
-        // text, or those in front of it (§20.4.2.3 `behindDoc`): the
-        // header's, the footer's, then the body's, each in document order.
-        //
-        // Declared, not measured in Word: a header's or footer's float takes
-        // its side of the body's text by its own `behindDoc` too, as
-        // §20.4.2.3 reads, whereas Word may keep the whole band under the
-        // body's text. Floats on one side are not ordered by
-        // `wp:anchor/@relativeHeight` (§20.4.2.3), which is not read.
-        let paint_floats = |behind: bool| -> Result<(), JsValue> {
-            for (images, boxes) in page.float_layers() {
+        // The floating pictures and text boxes of `stories` that sit
+        // `behind` their story's text, or those in front of it (§20.4.2.3
+        // `behindDoc`), story by story, each in document order. Floats on one
+        // side are not ordered by `wp:anchor/@relativeHeight` (§20.4.2.3),
+        // which is not read.
+        let paint_floats = |stories: &[(&[AnchoredImageLayout], &[PositionedTextBox])], behind: bool| -> Result<(), JsValue> {
+            for (images, boxes) in stories {
                 for ai in images.iter().filter(|ai| ai.behind_text == behind && keep_ai(ai)) {
                     let _ = crate::wml::render::paint_picture(p, &ai.rel_id, ai.frame(), ai.style.as_deref(), &charts);
                 }
@@ -6592,23 +6591,78 @@ impl Viewer {
             }
             Ok(())
         };
-
-        // Render behind-text anchored images and text boxes
-        paint_floats(true)?;
-
-        // Render header (lines + tables §17.10)
-        for line in &page.header_lines {
-            if keep_line(line) {
+        let band_lines = |lines: &[PagedLine], rows: &[PagedTableRow]| -> Result<(), JsValue> {
+            for line in lines.iter().filter(|l| keep_line(l)) {
                 render_line(p, line, &bitmaps, &charts, ul_trail_space)?;
             }
-        }
-        for row in &page.header_rows {
-            if keep_row(row) {
+            for row in rows.iter().filter(|r| keep_row(r)) {
                 render_table_row(p, row, &bitmaps, &charts, ul_trail_space)?;
             }
-        }
+            Ok(())
+        };
 
-        // Render body content
+        // Search highlights (full-text search) — an additive translucent
+        // pass painted over the text of each layer that holds matches of its
+        // own, right after that layer ([`PaintLayer`]), and in the body after
+        // its comment pass (read-only over the page model; `globalAlpha`/fill
+        // saved & restored). Declared: of two floats in front of the text,
+        // one over the other, a mark in the lower one shows on the upper one.
+        // The active query comes from the viewer-held search state set
+        // by `set_search_highlight` — so a keystroke repaints highlights without
+        // ever touching layout. Every match gets the base swipe; the single
+        // ACTIVE match (focused by next/prev) gets the hotter emphasis, so alpha
+        // + colour are set PER rect here (unlike the comment pass's once-set
+        // alpha). Culled by the same `cull::keep`, so the windowed path
+        // inherits it. `active` indexes `collect_search_rects`'s match order,
+        // which is identical to the JS `searchPage` order (same accessor core).
+        let active = match self.search_active.get() {
+            Some((pg, i)) if pg == idx as usize => Some(i),
+            _ => None,
+        };
+        let matches = self.collect_search_rects(idx as usize, page, &self.search_query.borrow(), self.search_opts.get());
+        let paint_search_marks = |layer: PaintLayer| {
+            if !matches.iter().any(|m| m.layer == layer) {
+                return;
+            }
+            // Through the painter (not the raw ctx) so the worker's
+            // RecordingPainter captures these highlight rects into the
+            // display list — the search canary. SML/PML
+            // already paint their highlights through `&dyn Painter`.
+            p.save();
+            for (mi, m) in matches.iter().enumerate().filter(|(_, m)| m.layer == layer) {
+                let is_active = active == Some(mi);
+                p.set_global_alpha(if is_active { SEARCH_ACTIVE_ALPHA } else { SEARCH_FILL_ALPHA });
+                p.set_fill_style_str(if is_active { SEARCH_ACTIVE_COLOR } else { SEARCH_FILL_COLOR });
+                for r in &m.rects {
+                    if !cull::keep(clip, r.x, r.y, r.x + r.w, r.y + r.h) {
+                        continue;
+                    }
+                    p.fill_rect(r.x, r.y, r.w, r.h);
+                }
+            }
+            p.restore();
+        };
+        // The header and the footer (§17.10), one layer under the body: their
+        // floats behind their text, their lines and tables, then their floats
+        // in front of their text, the header's before the footer's each time.
+        //
+        // Declared, not measured in Word: the whole layer is drawn under the
+        // body's floats and text, a float of the header or footer in front of
+        // its own text included, as Word presents a header and footer under
+        // the document's text. A header's shape that reaches over the body is
+        // nearly always a background, such as a watermark, and the body's
+        // text stays readable over it.
+        let band_floats = page.band_floats();
+        paint_floats(&band_floats, true)?;
+        band_lines(&page.header_lines, &page.header_rows)?;
+        band_lines(&page.footer_lines, &page.footer_rows)?;
+        paint_search_marks(PaintLayer::Band);
+        paint_floats(&band_floats, false)?;
+        paint_search_marks(PaintLayer::BandFront);
+
+        // The body: its floats behind its text, then its content.
+        let body_floats = [page.body_floats()];
+        paint_floats(&body_floats, true)?;
         for element in &page.elements {
             match element {
                 PageElement::Line(line) => {
@@ -6648,48 +6702,6 @@ impl Viewer {
             }
             p.restore();
         }
-
-        // Search highlights (full-text search) — a SECOND additive
-        // translucent pass after the comment pass, painted over the text the
-        // same way (read-only over the page model; `globalAlpha`/fill saved &
-        // restored), and again after each later layer that holds matches of its
-        // own ([`PaintLayer`]). Declared: of two floats in front of the text,
-        // one over the other, a mark in the lower one shows on the upper one.
-        // The active query comes from the viewer-held search state set
-        // by `set_search_highlight` — so a keystroke repaints highlights without
-        // ever touching layout. Every match gets the base swipe; the single
-        // ACTIVE match (focused by next/prev) gets the hotter emphasis, so alpha
-        // + colour are set PER rect here (unlike the comment pass's once-set
-        // alpha). Culled by the same `cull::keep`, so the windowed path
-        // inherits it. `active` indexes `collect_search_rects`'s match order,
-        // which is identical to the JS `searchPage` order (same accessor core).
-        let active = match self.search_active.get() {
-            Some((pg, i)) if pg == idx as usize => Some(i),
-            _ => None,
-        };
-        let matches = self.collect_search_rects(idx as usize, page, &self.search_query.borrow(), self.search_opts.get());
-        let paint_search_marks = |layer: PaintLayer| {
-            if !matches.iter().any(|m| m.layer == layer) {
-                return;
-            }
-            // Through the painter (not the raw ctx) so the worker's
-            // RecordingPainter captures these highlight rects into the
-            // display list — the search canary. SML/PML
-            // already paint their highlights through `&dyn Painter`.
-            p.save();
-            for (mi, m) in matches.iter().enumerate().filter(|(_, m)| m.layer == layer) {
-                let is_active = active == Some(mi);
-                p.set_global_alpha(if is_active { SEARCH_ACTIVE_ALPHA } else { SEARCH_FILL_ALPHA });
-                p.set_fill_style_str(if is_active { SEARCH_ACTIVE_COLOR } else { SEARCH_FILL_COLOR });
-                for r in &m.rects {
-                    if !cull::keep(clip, r.x, r.y, r.x + r.w, r.y + r.h) {
-                        continue;
-                    }
-                    p.fill_rect(r.x, r.y, r.w, r.h);
-                }
-            }
-            p.restore();
-        };
         paint_search_marks(PaintLayer::Body);
 
         // Selection highlight — THIRD additive translucent
@@ -6785,19 +6797,6 @@ impl Viewer {
             }
         }
 
-        // Render footer (lines + tables §17.10)
-        for line in &page.footer_lines {
-            if keep_line(line) {
-                render_line(p, line, &bitmaps, &charts, ul_trail_space)?;
-            }
-        }
-        for row in &page.footer_rows {
-            if keep_row(row) {
-                render_table_row(p, row, &bitmaps, &charts, ul_trail_space)?;
-            }
-        }
-        paint_search_marks(PaintLayer::Footer);
-
         // Column separator lines (§17.6.4 w:sep) — O(1) per page (one short
         // vertical rule per column gap), so paint unconditionally (windowed
         // paint rule: O(1) full-page chrome is not culled).
@@ -6810,8 +6809,8 @@ impl Viewer {
             p.stroke();
         }
 
-        // Render in-front anchored images and text boxes
-        paint_floats(false)?;
+        // The body's floats in front of its text.
+        paint_floats(&body_floats, false)?;
         paint_search_marks(PaintLayer::Front);
 
         // Anchored-float selection TINT (anchored-image copy) — must
@@ -7440,25 +7439,27 @@ impl Viewer {
         // rows are stored BOX-RELATIVE (render_text_box offsets each by
         // tb.x/tb.y), so search them then translate the resulting rects into
         // page coords. Common in callouts/sidebars; without this their text is
-        // visible but unfindable.
-        let search_boxes = |boxes: &[PositionedTextBox], out: &mut Vec<SearchMatch>| {
+        // visible but unfindable. Each is marked on the layer `behind` or
+        // `front`, by the side of its story's text it is painted on.
+        let search_boxes = |boxes: &[PositionedTextBox], [behind, front]: [PaintLayer; 2], out: &mut Vec<SearchMatch>| {
             for tb in boxes {
                 let before = out.len();
                 search_placed_box(self, tb, needle, opts, out);
-                if !tb.behind_text {
-                    put_on_layer(&mut out[before..], PaintLayer::Front);
-                }
+                put_on_layer(&mut out[before..], if tb.behind_text { behind } else { front });
             }
         };
+        let band_boxes = [PaintLayer::Band, PaintLayer::BandFront];
         // HEADER first (it sits at the top of the page) so matches come back in
         // reading order, the text boxes floating in it last. Headers/footers
         // are laid out SEPARATELY from `page.elements`, so without these walks
         // their paragraph + table text is never searched (a table in a
         // header/footer yielded zero hits).
         let header_lines: Vec<&PagedLine> = page.header_lines.iter().collect();
+        let before = matches.len();
         search_lines(&header_lines, &mut matches);
         search_rows(&page.header_rows, &mut matches);
-        search_boxes(&page.header_floats.text_boxes, &mut matches);
+        put_on_layer(&mut matches[before..], PaintLayer::Band);
+        search_boxes(&page.header_floats.text_boxes, band_boxes, &mut matches);
 
         // Body paragraphs: walk runs of consecutive `PageElement::Line`s, a table
         // row flushing the current run (cells handled separately below).
@@ -7483,15 +7484,15 @@ impl Viewer {
         }
 
         // The body's floating text boxes.
-        search_boxes(&page.positioned_text_boxes, &mut matches);
+        search_boxes(&page.positioned_text_boxes, [PaintLayer::Body, PaintLayer::Front], &mut matches);
 
         // FOOTER last (bottom of the page).
         let footer_lines: Vec<&PagedLine> = page.footer_lines.iter().collect();
         let before = matches.len();
         search_lines(&footer_lines, &mut matches);
         search_rows(&page.footer_rows, &mut matches);
-        put_on_layer(&mut matches[before..], PaintLayer::Footer);
-        search_boxes(&page.footer_floats.text_boxes, &mut matches);
+        put_on_layer(&mut matches[before..], PaintLayer::Band);
+        search_boxes(&page.footer_floats.text_boxes, band_boxes, &mut matches);
         // Stamp the 0-based page index + scroll-y (top of the first rect) on each
         // match. The index MUST be the 0-based vector index (what `searchPage` is
         // called with, what `scrollToPage` and the render pass's active-match

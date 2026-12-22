@@ -352,15 +352,18 @@ impl PageLayout {
         (*lines, *rows, *floats) = (band.lines, band.rows, band.floats);
     }
 
-    /// The page's floating pictures and text boxes in the order they paint
-    /// within their layer, behind the text or in front of it: the header's,
-    /// the footer's, then the body's.
-    pub(crate) fn float_layers(&self) -> [(&[AnchoredImageLayout], &[PositionedTextBox]); 3] {
+    /// The floating pictures and text boxes of the page's header and footer,
+    /// the header's first, as they paint on each side of their text.
+    pub(crate) fn band_floats(&self) -> [(&[AnchoredImageLayout], &[PositionedTextBox]); 2] {
         [
             (&self.header_floats.images, &self.header_floats.text_boxes),
             (&self.footer_floats.images, &self.footer_floats.text_boxes),
-            (&self.anchored_images, &self.positioned_text_boxes),
         ]
+    }
+
+    /// The floating pictures and text boxes of the page's body.
+    pub(crate) fn body_floats(&self) -> (&[AnchoredImageLayout], &[PositionedTextBox]) {
+        (&self.anchored_images, &self.positioned_text_boxes)
     }
 }
 
@@ -380,21 +383,20 @@ impl PageLayout {
     /// neighbouring items sharing a target, wherever the page draws text: its
     /// header and footer, its body lines and table cells, and the text boxes
     /// set in any of them or floating on the page or in its header or
-    /// footer. A click takes the first rectangle that holds it, so the
-    /// floating boxes drawn in front of the text come first, the body's
-    /// (drawn last) before the footer's and the header's, and those drawn
-    /// behind it last.
+    /// footer. A click takes the first rectangle that holds it, so they come
+    /// last drawn first: the body's before the header's and the footer's,
+    /// which are drawn under it, and in each layer the boxes floating in
+    /// front of its text, its text, then those behind it.
     pub(crate) fn link_rects(&self) -> Vec<LinkRect> {
         let mut out = Vec::new();
-        let floating = |behind: bool, out: &mut Vec<LinkRect>| {
-            let boxes = self.float_layers().into_iter().rev().flat_map(|(_, boxes)| boxes);
-            for tb in boxes.filter(|tb| tb.behind_text == behind) {
+        let floating = |boxes: &[&[PositionedTextBox]], behind: bool, out: &mut Vec<LinkRect>| {
+            for tb in boxes.iter().rev().flat_map(|boxes| boxes.iter()).filter(|tb| tb.behind_text == behind) {
                 let frame = (tb.x, tb.y, tb.width_px, tb.height_px);
                 link_rects_in_box(&tb.lines, &tb.rows, &tb.floats, frame, tb.frame.text_transform, out);
             }
         };
-        floating(false, &mut out);
-        link_rects_in(&self.header_lines, &self.header_rows, &mut out);
+        let body = [self.body_floats().1];
+        floating(&body, false, &mut out);
         for el in &self.elements {
             match el {
                 PageElement::Line(line) => link_rects_in(std::slice::from_ref(line), &[], &mut out),
@@ -403,8 +405,12 @@ impl PageLayout {
                 }
             }
         }
+        floating(&body, true, &mut out);
+        let band = self.band_floats().map(|(_, boxes)| boxes);
+        floating(&band, false, &mut out);
         link_rects_in(&self.footer_lines, &self.footer_rows, &mut out);
-        floating(true, &mut out);
+        link_rects_in(&self.header_lines, &self.header_rows, &mut out);
+        floating(&band, true, &mut out);
         out
     }
 }
