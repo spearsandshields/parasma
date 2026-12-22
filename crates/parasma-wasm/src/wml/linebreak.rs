@@ -1068,7 +1068,12 @@ fn is_autospace_latin(c: char) -> bool {
 /// excludes CJK punctuation (。、「」 — Word does not autospace punctuation)
 /// and full-width digits (which set solid with CJK).
 fn is_autospace_ea(c: char) -> bool {
-    font_slot_class(c) == FontSlot::EastAsia && c.is_alphabetic()
+    is_east_asian(c) && c.is_alphabetic()
+}
+
+/// A character of the East Asian blocks, a letter or not.
+fn is_east_asian(c: char) -> bool {
+    font_slot_class(c) == FontSlot::EastAsia
 }
 
 /// Combining mark (common blocks): a char that must stay attached to its base —
@@ -1294,15 +1299,25 @@ pub(crate) enum Fill {
     /// Between words (`both` and the kashida alignments): the space that ends
     /// each word widens.
     Words,
-    /// Between characters (`distribute`): every character but the line's
-    /// last widens by one pitch.
+    /// Between words, each East Asian character one of its own
+    /// ([`part_east_asian`]), and one word alone is centred (`distribute`).
+    ///
+    /// DEVIATION, declared: §17.18.44 has it add "an equal amount of additional
+    /// character pitch" to every character. Word was seen to space no letters
+    /// of a word apart, which would break an Arabic one's joins.
+    Distribute,
+    /// Between characters (`thaiDistribute`): every character but the line's
+    /// last widens by one pitch, as seen in Word on Latin text. Declared: so
+    /// it is on Thai and all other text, where the spec asks for "an
+    /// optimization for Thai" and names none.
     Characters,
 }
 
 /// Stretch a line, in place, until its text is `available_width` wide, the
 /// slack shared as `fill` says. Returns how far left of the line's left edge
-/// its `items` then start, or `None` when the line was not stretched: its text
-/// already fills (or overflows) the width, or has nowhere to put the slack.
+/// its `items` then start, a negative number for a word that is centred, or
+/// `None` when the line was not stretched: its text already fills (or
+/// overflows) the width, or has nowhere to put the slack.
 ///
 /// The blank that ends the line takes no part in it ([`ending_blank`]): it is
 /// as wide as it was and hangs past the edge ([`hang`]), so the line's last
@@ -1314,10 +1329,23 @@ pub(crate) fn justify(items: &mut [Item], available_width: f64, fill: Fill) -> O
     let extra = available_width - text_width.sum::<f64>();
     let stretched = extra > 0.0
         && match fill {
-            Fill::Words => widen_words(items, &ending, extra),
+            Fill::Words | Fill::Distribute => widen_words(items, &ending, extra, fill),
             Fill::Characters => widen_characters(items, &ending, extra),
         };
-    stretched.then(|| hang(items, &ending))
+    let centred = !stretched && extra > 0.0 && fill == Fill::Distribute && is_one_word(items);
+    let before = if centred { extra / 2.0 } else { 0.0 };
+    (stretched || centred).then(|| hang(items, &ending) - before)
+}
+
+/// Whether a line in which no gap can widen is one word: not the empty line,
+/// nor one with a tab or a list number, which stays at its leading edge.
+///
+/// Declared, not seen in Word: that edge, and that a picture is such a word.
+fn is_one_word(items: &[Item]) -> bool {
+    items.iter().any(|it| !it.is_only_whitespace())
+        && !items
+            .iter()
+            .any(|it| it.tab.is_some() || it.list_number.is_some())
 }
 
 /// Which of a line's items hold the blank that ends it: the blank ones after
@@ -1369,8 +1397,13 @@ fn hang(items: &mut [Item], ending: &[bool]) -> f64 {
 
 /// Share `extra` equally among a line's stretchable items: those that end in a
 /// space (or an autospace gap); never a tab, a picture, a sentinel or one of
-/// the `ending` ones, whose space ends the line.
-fn widen_words(items: &mut [Item], ending: &[bool], extra: f64) -> bool {
+/// the `ending` ones, whose space ends the line. And for `Fill::Distribute`
+/// those with an East Asian character on either side of their end
+/// ([`east_asian_gap`]).
+///
+/// Declared: a space keeps its own width besides its share. In Word the gaps
+/// of a line with both kinds were seen to be equal, not measured.
+fn widen_words(items: &mut [Item], ending: &[bool], extra: f64, fill: Fill) -> bool {
     // Sentinel items (numbering markers, bookmark anchors) are excluded: Word
     // never stretches the marker/suffix gap on justified lines, and a decorated
     // marker legitimately carries content_width < width (the §17.9.24 clamp).
@@ -1381,14 +1414,15 @@ fn widen_words(items: &mut [Item], ending: &[bool], extra: f64) -> bool {
     // becomes a justify stretch target, indistinguishable from a trailing-space
     // item — accepted over adding an Item field (every construction site would
     // change). Word can flex the autospace gap under justification anyway.
-    let widens = |(it, ends): (&Item, &bool)| {
-        !ends
-            && it.tab.is_none()
+    let spaced = |it: &Item| {
+        it.tab.is_none()
             && it.image.is_none()
             && it.char_start != CHAR_START_SENTINEL
             && it.width > it.content_width
     };
-    let gaps: Vec<bool> = items.iter().zip(ending).map(widens).collect();
+    let each_character = fill == Fill::Distribute;
+    let widens = |i: usize| spaced(&items[i]) || (each_character && east_asian_gap(items, i));
+    let gaps: Vec<bool> = (0..items.len()).map(|i| !ending[i] && widens(i)).collect();
     let gap_count = gaps.iter().filter(|gap| **gap).count();
     if gap_count == 0 {
         return false;
@@ -1396,8 +1430,67 @@ fn widen_words(items: &mut [Item], ending: &[bool], extra: f64) -> bool {
     let per_gap = extra / gap_count as f64;
     for (item, _) in items.iter_mut().zip(gaps).filter(|(_, gap)| *gap) {
         item.width += per_gap;
+        // The share is an East Asian character's own, as pitch is: its
+        // highlight covers it.
+        if each_character && item.text.ends_with(is_east_asian) && !item.spaces_on_left() {
+            item.content_width += per_gap;
+        }
     }
     true
+}
+
+/// Whether item `i` of a line and the one it reads on to, beside it, are two
+/// words by one of the letters that meet, an East Asian one. A space between
+/// can be there unseen: a face that is not loaded has no width for it apart.
+/// Where the bidi pass has parted the two, there is no gap between them.
+fn east_asian_gap(items: &[Item], i: usize) -> bool {
+    let item = &items[i];
+    if item.is_only_whitespace() || item.list_number.is_some() {
+        return false;
+    }
+    let has_room = |it: &&Item| it.width > 0.0;
+    let beside = if item.spaces_on_left() {
+        items[..i].iter().rev().find(has_room)
+    } else {
+        items[i + 1..].iter().find(has_room)
+    };
+    beside.is_some_and(|next| {
+        next.line_order >= item.line_order
+            && !next.is_only_whitespace()
+            && (item.text.trim_end().ends_with(is_east_asian)
+                || next.text.starts_with(is_east_asian))
+    })
+}
+
+/// Make each East Asian character of a distributed paragraph an item of its
+/// own, as it is a word of its own there ([`Fill::Distribute`]). A line breaks
+/// where it did: a word goes on from one part to the next.
+///
+/// Declared: seen in Word for ideographs. A punctuation mark, a kana or a
+/// Hangul syllable is taken for one too: every character of the East Asian
+/// blocks (`font_slot_class`).
+pub(crate) fn part_east_asian(items: &mut Vec<Item>) {
+    for item in std::mem::take(items) {
+        let mut cuts = Vec::new();
+        if item.text.contains(is_east_asian) {
+            cuts = item.split_points();
+            cuts.retain(|&at| {
+                let (before, after) = item.text.split_at(at);
+                !before.is_empty()
+                    && !after.starts_with(char::is_whitespace)
+                    && (before.ends_with(is_east_asian) || after.starts_with(is_east_asian))
+            });
+        }
+        if cuts.is_empty() {
+            items.push(item);
+            continue;
+        }
+        let mut parts = item.split(&cuts);
+        for part in &mut parts[..cuts.len()] {
+            part.break_after = BreakAfter::Never;
+        }
+        items.append(&mut parts);
+    }
 }
 
 /// Share `extra` among the characters of a line: one pitch after each but the

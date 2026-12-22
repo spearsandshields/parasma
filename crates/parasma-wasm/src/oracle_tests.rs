@@ -10567,32 +10567,228 @@ fn a_justified_line_a_page_or_column_break_ends_is_not_stretched() {
     );
 }
 
-/// `distribute` fills every line, the last one too, with one pitch added
-/// between every two characters of the line (§17.18.44). The paragraph
-/// breaks into the lines it has when aligned left.
+/// The room after each word of a line and before the next, px, less the room
+/// it has there in `plain`, the same line unstretched.
+fn added_gaps(line: &PagedLine, plain: &PagedLine) -> Vec<f64> {
+    let gaps = |line: &PagedLine| {
+        let mut words = Vec::new();
+        for seg in &line.segments {
+            let mut x = seg.x_start;
+            for it in &seg.items {
+                let blank = it.width - it.content_width;
+                let left = if it.spaces_on_left() { x + blank } else { x };
+                if !it.is_only_whitespace() {
+                    words.push((left, left + it.content_width));
+                }
+                x += it.width;
+            }
+        }
+        words
+            .windows(2)
+            .map(|w| w[1].0 - w[0].1)
+            .collect::<Vec<f64>>()
+    };
+    let (gaps, plain) = (gaps(line), gaps(plain));
+    assert_eq!(gaps.len(), plain.len(), "the words of the line");
+    gaps.iter().zip(plain).map(|(a, b)| a - b).collect()
+}
+
+/// `distribute` shares a line's slack among the gaps between its words, Latin
+/// and Arabic alike, and never puts any inside one: each word is as wide, and
+/// drawn as the one string, that it is unjustified. The paragraph's last line
+/// is spread too, and lines break where they do unjustified. All seen in Word;
+/// §17.18.44 has it pitch every character alike.
 #[test]
-fn a_distributed_paragraph_spreads_every_line_between_its_characters() {
+fn a_distributed_line_is_spread_between_its_words() {
+    for text in ["Spread these words over the line ", ARABIC] {
+        for body in [text.repeat(5), text.trim_end().to_owned()] {
+            let laid = |jc: &str| {
+                let para = if text.is_ascii() {
+                    p(&format!(r#"<w:jc w:val="{jc}"/>"#), &r("", &body))
+                } else {
+                    arabic_para(jc, &body)
+                };
+                arabic_layout(&para)
+            };
+            let (v, plain) = (laid("distribute"), laid("start"));
+            assert_eq!(drawn_lines(&v), drawn_lines(&plain), "the strings drawn");
+            assert_eq!(word_widths(&v), word_widths(&plain), "the words");
+            for (i, (line, plain)) in body_lines(&v).iter().zip(&body_lines(&plain)).enumerate() {
+                let (start, end) = letters_span(&line.segments[0]);
+                assert_px(start, 96.0, &format!("line {i} starts at the left margin"));
+                assert_px(end, 720.0, &format!("line {i} ends at the right margin"));
+                let added = added_gaps(line, plain);
+                assert!(added[0] > 0.1, "line {i}: {added:?}");
+                for a in &added {
+                    assert_px(*a, added[0], &format!("line {i}: one gap as the next"));
+                }
+            }
+        }
+    }
+}
+
+/// Each East Asian character of a distributed line is a word of its own: the
+/// line's slack goes in equal parts to every gap beside one and to those
+/// between Latin words (seen in Word). Declared, not seen: an East Asian
+/// punctuation mark is a word too, though no line breaks before it, and a
+/// space keeps its own width besides its part.
+#[test]
+fn a_distributed_line_is_spread_between_its_east_asian_characters() {
+    use crate::engine::displaylist::DrawCmd;
+    /// Where the character at byte `at` of the line's text stands.
+    fn x_of(line: &PagedLine, at: usize) -> f64 {
+        let mut x = line.segments[0].x_start;
+        for it in &line.segments[0].items {
+            let from = it.char_start as usize;
+            if (from..from + it.text.len()).contains(&at) {
+                let before = &it.text[..at - from];
+                return x + match &it.shaped {
+                    Some(run) => {
+                        let glyphs = run.glyphs.iter();
+                        let before = glyphs.filter(|g| (g.cluster as usize) < at - from);
+                        before.map(|g| g.x_advance).sum()
+                    }
+                    None => {
+                        it.width * before.chars().count() as f64 / it.text.chars().count() as f64
+                    }
+                };
+            }
+            x += it.width;
+        }
+        panic!("nothing at byte {at}");
+    }
+    let cases: [(&str, &[&str]); 5] = [
+        ("人人生而", &["人", "人", "生", "而"]),
+        (
+            "人人 word 生而 words",
+            &["人", "人", "word", "生", "而", "words"],
+        ),
+        ("生而。word生", &["生", "而", "。", "word", "生"]),
+        // In a face that has them, with no line break between.
+        ("䷀䷁ word ䷂䷃䷄", &["䷀", "䷁", "word", "䷂", "䷃", "䷄"]),
+        ("two words ䷀䷁word", &["two", "words", "䷀", "䷁", "word"]),
+    ];
+    for (text, words) in cases {
+        let laid = |jc: &str| {
+            let rpr = r#"<w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:eastAsia="DejaVu Sans"/>"#;
+            let para = p(&format!(r#"<w:jc w:val="{jc}"/>"#), &r(rpr, text));
+            layout_with_faces(
+                numbering_docx("", "", &para),
+                &[("DejaVu Sans", "DejaVuSans.ttf")],
+            )
+        };
+        let (v, plain) = (laid("distribute"), laid("start"));
+        let (line, plain) = (&body_lines(&v)[0], &body_lines(&plain)[0]);
+        let (start, end) = letters_span(&line.segments[0]);
+        assert_px(start, 96.0, &format!("{text}: starts at the left margin"));
+        assert_px(end, 720.0, &format!("{text}: ends at the right margin"));
+        let part = (720.0 - letters_span(&plain.segments[0]).1) / (words.len() - 1) as f64;
+        let drawn: Vec<(String, f64)> = page_ops(&v, 0, None)
+            .into_iter()
+            .filter_map(|c| match c {
+                DrawCmd::FillText { text, x, .. } => {
+                    Some((text.replace('\u{200c}', "").trim_end().to_owned(), x))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut at = 0;
+        for (i, word) in words.iter().enumerate() {
+            at += text[at..].find(word).expect("the word");
+            let x = x_of(plain, at) + i as f64 * part;
+            assert_px(
+                x_of(line, at),
+                x,
+                &format!("{text}: where {word} is set, {i}"),
+            );
+            assert!(
+                drawn
+                    .iter()
+                    .any(|(t, drawn_at)| t == word && (drawn_at - x).abs() < 0.01),
+                "{text}: {word} is drawn at {x}: {drawn:?}"
+            );
+            at += word.len();
+        }
+    }
+}
+
+/// A distributed line of one word is centred (seen in Word), Latin, Arabic or
+/// one East Asian character, on its letters and not on the space after them:
+/// on the page, in a cell and beside a picture. A tab or a list number keeps
+/// it at its leading edge, which is declared and not seen in Word.
+#[test]
+fn a_distributed_line_of_one_word_is_centred() {
+    let one = |jc: &str, text: &str| p(&format!(r#"<w:jc w:val="{jc}"/>"#), &r("", text));
+    for para in [
+        one("distribute", "word"),
+        one("distribute", "word "),
+        one("distribute", "生"),
+        arabic_para("distribute", "كتاب"),
+        arabic_para("distribute", "كتاب "),
+    ] {
+        for (host, v) in in_every_host(&para) {
+            let lines = lines_in_any_host(&v);
+            let has_text = |l: &&PagedLine| !line_text(l).trim().is_empty();
+            let line = lines.iter().find(has_text).expect("the line");
+            let (start, end) = letters_span(&line.segments[0]);
+            let (left, right) = (line.content_left, line.content_right);
+            let (left, right) = match host {
+                "the room beside a picture" if para.contains("<w:bidi/>") => (left + 400.0, right),
+                "the room beside a picture" => (left, left + 250.0),
+                _ => (left, right),
+            };
+            assert_px(start - left, right - end, &format!("{para} in {host}"));
+        }
+    }
+    let level = lvl(0, "decimal", "%1.", 720, 360, "");
+    let number = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
+    for (ppr, tab) in [("", "<w:tab/>"), (number, "")] {
+        let set = |jc: &str| {
+            let run = format!("<w:r>{tab}<w:t>word</w:t></w:r>");
+            let para = p(&format!(r#"{ppr}<w:jc w:val="{jc}"/>"#), &run);
+            line_item_positions(&body_lines(&layout(list_docx(&level, "", &para)))[0])
+        };
+        assert_eq!(set("distribute"), set("start"), "after {ppr}{tab}");
+    }
+}
+
+/// `thaiDistribute` fills a line with one pitch added between every two of its
+/// characters, spaces too, and leaves the paragraph's last line as it is, as
+/// in Word on Latin text. Lines break where they do aligned left.
+#[test]
+fn a_thai_distributed_paragraph_spreads_its_lines_between_their_characters() {
     let text = "Spread these words over the line ".repeat(4);
     let lines = |jc: &str| aligned_lines(&p(&format!(r#"<w:jc w:val="{jc}"/>"#), &r("", &text)));
-    let (spread, plain) = (lines("distribute"), lines("left"));
+    let (spread, plain) = (lines("thaiDistribute"), lines("start"));
     assert!(spread.len() >= 2, "the paragraph wraps: {} lines", spread.len());
     assert_eq!(spread.len(), plain.len(), "into the lines it has aligned left");
     let advances = |l: &PagedLine| -> Vec<f64> {
-        l.segments.iter().flat_map(|s| &s.items)
-            .flat_map(|it| it.shaped.iter().flat_map(|sh| sh.glyphs.iter().map(|g| g.x_advance)))
-            .collect()
+        let items = l.segments.iter().flat_map(|s| &s.items);
+        let glyphs = items
+            .filter_map(|it| it.shaped.as_ref())
+            .flat_map(|run| &run.glyphs);
+        glyphs.map(|g| g.x_advance).collect()
     };
+    let last = spread.len() - 1;
     for (i, (s, p)) in spread.iter().zip(&plain).enumerate() {
         let (start, end) = letters_span(&s.segments[0]);
         assert_px(start, 96.0, &format!("line {i} starts at the left margin"));
-        assert_px(end, 720.0, &format!("line {i} ends at the right margin"));
         let added: Vec<f64> = advances(s).iter().zip(advances(p)).map(|(a, b)| a - b).collect();
+        if i == last {
+            assert_eq!(
+                line_item_positions(s),
+                line_item_positions(p),
+                "the last line"
+            );
+            continue;
+        }
+        assert_px(end, 720.0, &format!("line {i} ends at the right margin"));
         let (between, ending) = added.split_at(line_text(p).trim_end().len() - 1);
         for a in ending {
             assert_px(
                 *a,
                 0.0,
-                &format!("line {i}: no pitch after its last letter, nor its space"),
+                &format!("line {i}: none after its last letter, nor its space"),
             );
         }
         let pitch = between[0];
@@ -10676,7 +10872,7 @@ fn a_justified_line_ends_with_its_last_letter_at_the_edge() {
                 let lines = lines_in_any_host(&v);
                 assert!(lines.len() > 2, "{jc} in {host}: {} lines", lines.len());
                 // `distribute` spreads a paragraph's last line too.
-                let filled = if jc.ends_with("istribute") { 0 } else { 1 };
+                let filled = if *jc == "distribute" { 0 } else { 1 };
                 for (i, line) in lines[..lines.len() - filled].iter().enumerate() {
                     let (left, right) = (line.content_left, line.content_right);
                     let rooms = match line.segments.len() {

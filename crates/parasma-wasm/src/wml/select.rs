@@ -1257,7 +1257,7 @@ fn alignment_token(align: LineAlign, rtl: bool) -> &'static str {
         LineAlign::Center => "center",
         LineAlign::Justify { fill, .. } => match fill {
             Fill::Words => "both",
-            Fill::Characters => "distribute",
+            Fill::Distribute | Fill::Characters => "distribute",
         },
     }
 }

@@ -78,10 +78,12 @@ are held stable regardless.
   and right in such a paragraph; they sat on the side they named. A justified
   right-to-left paragraph ends with its last line at the right margin, where
   it ended at the left. Copied text keeps the side such a paragraph sits on.
-- Documents: distributed text spreads every line, the last one too, with
-  even spacing between its characters; it was aligned left. Text set to
-  Arabic justification (the kashida settings) is justified; it was aligned
-  left.
+- Documents: distributed text fills every line, the last one too, with even
+  gaps between its words, Latin and Arabic alike, each East Asian character a
+  word of its own, and centres a line of one word, as Word does; it was
+  aligned left. Thai distributed text fills its lines between their
+  characters, all but a paragraph's last. Text set to Arabic justification
+  (the kashida settings) is justified; it was aligned left.
 - Documents: a line beside a floating picture, shape or text box is centred
   or right-aligned in the room beside it, as its paragraph asks. Every such
   line started at the left of that room.

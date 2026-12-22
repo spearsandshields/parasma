@@ -42,7 +42,7 @@ use crate::wml::border::{resolve_border_edge, BorderEdge};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::kashida;
 use crate::wml::linebreak::{
-    apply_east_asian_refinements, collect_items, justify, pack_lines, AnchoredImageInfo,
+    apply_east_asian_refinements, collect_items, justify, pack_lines, part_east_asian, AnchoredImageInfo,
     AnchoredTextBoxInfo, BreakAfter, EaToggles, Fill, ImageItem, LayoutLine, Measure, Unstretched,
 };
 use crate::wml::drawing::{Insets, Room};
@@ -482,6 +482,15 @@ pub(crate) fn layout_paragraph(
     apply_east_asian_refinements(&mut items, layout.ea, font_cache, &faces);
     // The explicit codes each item starts under, its items now final.
     crate::wml::bidi::carry_explicits(&mut items);
+    if matches!(
+        layout.alignment,
+        LineAlign::Justify {
+            fill: Fill::Distribute,
+            ..
+        }
+    ) {
+        part_east_asian(&mut items);
+    }
     // Its Arabic words are as long as its lines are broken with.
     if let Some(tatweels) = layout.kashida {
         kashida::lengthen(&mut items, tatweels, font_cache, &faces);
@@ -1023,8 +1032,8 @@ impl LineAlign {
             STJc::Both | STJc::LowKashida | STJc::MediumKashida | STJc::HighKashida => {
                 justify(Fill::Words)
             }
-            // Declared: `thaiDistribute` spreads as `distribute` does.
-            STJc::Distribute | STJc::ThaiDistribute => justify(Fill::Characters),
+            STJc::Distribute => justify(Fill::Distribute),
+            STJc::ThaiDistribute => justify(Fill::Characters),
         }
     }
 
@@ -1046,15 +1055,14 @@ impl LineAlign {
     /// Set a line's `items` between the text edges `left` and `right`,
     /// stretched as the alignment says: its text from one edge to the other,
     /// the blank that ends it past them ([`justify`]). `last` is the
-    /// paragraph's last line or one a page or column break ends: `both` and
-    /// the kashida alignments do not stretch it, `distribute` does. What sets
-    /// the line again is kept where its page can still change its text
-    /// ([`Unstretched`]).
+    /// paragraph's last line or one a page or column break ends: only
+    /// `distribute` stretches it (seen in Word for the last; the spec does not
+    /// say). What sets the line again is kept where its page can still change
+    /// its text ([`Unstretched`]).
     ///
-    /// Declared: the spec does not say whether `distribute` spreads a
-    /// paragraph's last line; it is spread here. A line a text-wrapping break
-    /// ends is stretched even where the document asks for it not to be
-    /// (`doNotExpandShiftReturn`, §17.15.3.5), which is not read.
+    /// Declared: a line a text-wrapping break ends is stretched even where the
+    /// document asks for it not to be (`doNotExpandShiftReturn`, §17.15.3.5),
+    /// which is not read.
     pub(crate) fn place(
         self,
         mut items: Vec<Item>,
@@ -1063,7 +1071,7 @@ impl LineAlign {
         last: bool,
     ) -> LineSegment {
         let fill = match self {
-            Self::Justify { fill, .. } if !last || fill == Fill::Characters => Some(fill),
+            Self::Justify { fill, .. } if !last || fill == Fill::Distribute => Some(fill),
             _ => None,
         };
         let measures: Option<Vec<Measure>> = fill
