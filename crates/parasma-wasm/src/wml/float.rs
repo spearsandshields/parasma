@@ -747,15 +747,18 @@ pub(crate) fn pack_lines_around_floats(
                         .is_some_and(|before| before.break_after == BreakAfter::Never);
                     if seg_items.is_empty() {
                         // A word too wide for this gap goes on to a later one
-                        // that holds it, not over the float (§20.4.2.17).
-                        if !fit.item_fits(0.0, i, &item, avail)
-                            && !item.is_only_whitespace()
-                            && intervals[seg_idx + 1..]
-                                .iter()
-                                .any(|&(a, b)| fit.item_fits(0.0, i, &item, b - a))
-                        {
-                            seg_idx += 1;
-                            continue;
+                        // that holds it, else to the next line when this one
+                        // holds text already, not over the float (§20.4.2.17).
+                        if !fit.item_fits(0.0, i, &item, avail) && !item.is_only_whitespace() {
+                            let holds = |&(a, b): &(f64, f64)| fit.item_fits(0.0, i, &item, b - a);
+                            if intervals[seg_idx + 1..].iter().any(holds) {
+                                seg_idx += 1;
+                                continue;
+                            }
+                            if !line_segs.is_empty() {
+                                finish_line!(BreakAfter::Allowed, i);
+                                continue;
+                            }
                         }
                         // Otherwise the first item in a segment is always
                         // placed (guarantees progress).

@@ -11479,6 +11479,52 @@ fn a_word_too_wide_for_the_gap_before_a_float_goes_to_the_next_gap() {
     assert_px(x, 396.0, "the word starts right of the picture");
 }
 
+/// A word that fits no gap left on a line beside a float goes to the next
+/// line, not over the float or the margin (§20.4.2.17): here the gap between
+/// the picture and the trailing margin is narrower than most words, in either
+/// direction and whatever the alignment.
+#[test]
+fn a_word_too_wide_for_the_last_gap_beside_a_float_goes_to_the_next_line() {
+    for (dir, x) in [("", 434), ("<w:bidi/>", 40)] {
+        let picture = drawing_at(&wrapped_drawing("picture", (150, 60)), (x, 0), "paragraph");
+        let (left, right) = (96.0 + x as f64, 96.0 + x as f64 + 150.0);
+        for jc in ["start", "end", "center", "both"] {
+            let ppr = format!(r#"{dir}<w:jc w:val="{jc}"/>"#);
+            let body = p(&ppr, &format!("{picture}{}", r("", &filler(0, 5))));
+            let lines = body_lines(&layout_today(&body));
+            let beside = lines.iter().filter(|l| l.top() < lines[0].top() + 60.0);
+            for seg in beside.flat_map(|l| &l.segments) {
+                let mut x = seg.x_start;
+                for it in &seg.items {
+                    let end = x + it.content_width;
+                    let clear = end <= left + 0.01 || x >= right - 0.01;
+                    assert!(
+                        clear && x >= 96.0 - 0.01 && end <= 720.01,
+                        "{ppr}: {:?} is set from {x:.1} to {end:.1}, the picture from {left} to {right}",
+                        it.text
+                    );
+                    x += it.width;
+                }
+            }
+        }
+    }
+}
+
+/// A word wider than every line is still set, once, after text beside a
+/// float, and the text after it follows.
+#[test]
+fn a_word_wider_than_every_line_beside_a_float_is_still_set() {
+    let picture = drawing_at(
+        &wrapped_drawing("picture", (150, 60)),
+        (434, 0),
+        "paragraph",
+    );
+    let text = format!("one {} two", "w".repeat(150));
+    let v = layout_today(&p("", &format!("{picture}{}", r("", &text))));
+    let set: String = body_lines(&v).iter().map(line_text).collect();
+    assert_eq!(set, text);
+}
+
 // ── Complex-script runs (§17.3.2.26) ─────────────────────────────────────────
 
 /// Each text page 1 draws, in order, with the CSS font it is drawn in.

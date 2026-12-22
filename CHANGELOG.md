@@ -96,7 +96,8 @@ are held stable regardless.
   right-to-left line beside a floating picture fills the room on the
   picture's right first. In either direction, a word too wide for the room
   on one side of a floating picture, shape or text box goes on to the room
-  on its other side when that holds it; it was drawn over the picture.
+  on its other side when that holds it, and otherwise to the next line when
+  its own has text already; it was drawn over the picture or the margin.
 - Documents: the number of a right-to-left list item reads from the right, as
   typed text does there: the period of "1." is on the left of its digit. It
   was on the right.
