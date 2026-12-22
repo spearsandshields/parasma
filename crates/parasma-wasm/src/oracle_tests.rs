@@ -13661,10 +13661,52 @@ fn a_table_styles_font_reaches_the_font_plan() {
     let styles = format!(
         r#"<w:style w:type="table" w:styleId="Base"><w:name w:val="Base"/>{}</w:style><w:style w:type="table" w:styleId="Derived"><w:name w:val="Derived"/><w:basedOn w:val="Base"/><w:tblStylePr w:type="firstRow">{}</w:tblStylePr></w:style><w:style w:type="table" w:styleId="Unused"><w:name w:val="Unused"/>{}</w:style>"#,
         fonts("Table Font"), fonts("Header Row Font"), fonts("Unused Font"));
-    let table = tbl(&format!("<w:tr><w:tc>{}</w:tc></w:tr>", p("", &r("", "Cell"))))
+    let table = tbl(&format!("<w:tr><w:tc>{}</w:tc></w:tr>", p("", &r("", "Cell"))).repeat(2))
         .replacen("<w:tblPr>", r#"<w:tblPr><w:tblStyle w:val="Derived"/>"#, 1);
     let wanted = ["Table Font", "Header Row Font", "Unused Font"];
     assert_eq!(fonts_not_planned(numbering_docx(&styles, "", &table), &wanted), wanted[2..], "the style in use and its base");
+}
+
+/// A table's style formats the runs of its cells (§17.7.6), so it settles the
+/// face a run is laid out in beyond the font it names itself: its `rtl` and
+/// `cs` marks set the run in the complex-script face (§17.3.2.26), its
+/// complex-script and East Asian faces are the run's, and its symbol font has
+/// the run drawn in a substitute's. The plan asks for each where the style
+/// formats the cell, and not where it does not.
+#[test]
+fn a_face_a_table_style_picks_reaches_the_font_plan() {
+    use crate::wml::symbol_font::SYMBOLS_FAMILY;
+    // Each cell's text, below a style's run properties for the whole table or
+    // for its header row; the run names a complex-script face of its own.
+    let plan = |region: &str, rpr: &str, look: &str, cell: &str| {
+        let rpr = format!("<w:rPr>{rpr}</w:rPr>");
+        let rpr = if region.is_empty() { rpr } else { format!(r#"<w:tblStylePr w:type="{region}">{rpr}</w:tblStylePr>"#) };
+        let style = format!(r#"<w:style w:type="table" w:styleId="S"><w:name w:val="S"/>{rpr}</w:style>"#);
+        let table = tbl(&format!("<w:tr><w:tc>{cell}</w:tc></w:tr>"))
+            .replacen("<w:tblPr>", &format!(r#"<w:tblPr><w:tblStyle w:val="S"/>{look}"#), 1);
+        layout(numbering_docx(&style, "", &table)).families_used_native()
+    };
+    let run = |text: &str| p("", &r(r#"<w:rFonts w:cs="Run Complex"/>"#, text));
+    let nested = tbl(&format!("<w:tr><w:tc>{}</w:tc></w:tr>", run("Latin"))) + "<w:p/>";
+    let boxed = p("", &story_box_drawing(true, NO_INSETS, &run("Latin")));
+    let faces = |font: &str| format!(r#"<w:rFonts {font}/>"#);
+    let header = |on: u8| format!(r#"<w:tblLook w:firstRow="{on}" w:noHBand="1" w:noVBand="1"/>"#);
+    let plain = |text: &str| p("", &r("", text));
+    for (what, region, rpr, look, cell, want, planned) in [
+        ("rtl", "", "<w:rtl/>", String::new(), run("Latin"), "Run Complex", true),
+        ("cs", "", "<w:cs/>", String::new(), run("Latin"), "Run Complex", true),
+        ("no mark", "", "<w:b/>", String::new(), run("Latin"), "Run Complex", false),
+        ("rtl of a header row", "firstRow", "<w:rtl/>", header(1), run("Latin"), "Run Complex", true),
+        ("rtl of a header row the table does not use", "firstRow", "<w:rtl/>", header(0), run("Latin"), "Run Complex", false),
+        ("rtl of the table around the run's own", "", "<w:rtl/>", String::new(), nested, "Run Complex", false),
+        ("rtl of the table around a text box", "", "<w:rtl/>", String::new(), boxed, "Run Complex", false),
+        ("a complex-script face", "", &faces(r#"w:cs="Style Complex""#), String::new(), plain("שלום"), "Style Complex", true),
+        ("an East Asian face", "", &faces(r#"w:eastAsia="Style Asian""#), String::new(), plain("日本"), "Style Asian", true),
+        ("a symbol font", "", &faces(r#"w:ascii="Wingdings""#), String::new(), plain("\u{FC}"), SYMBOLS_FAMILY, true),
+    ] {
+        let plan = plan(region, rpr, &look, &cell);
+        assert_eq!(plan.iter().any(|f| f == want), planned, "{what}: {want} in {plan:?}");
+    }
 }
 
 /// A watermark's font is named in its shape, not by a run of its header.

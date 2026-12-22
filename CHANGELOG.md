@@ -443,6 +443,11 @@ are held stable regardless.
   Their text was drawn in a fallback font, unless the body used the same one.
   The font for the bullets of symbol fonts is loaded only where a list level
   in use needs it.
+- Documents: the complex-script and East Asian fonts a table style gives its
+  cells are loaded, and so are the complex-script font of text that only the
+  style marks right-to-left or complex-script, and the substitute for a
+  symbol font only the style names. Such text was drawn in a fallback font.
+  Of a table style's own fonts, only those its table's cells use are loaded.
 - Documents: a text watermark draws in its font, bold and italic too, or in the
   substitute that other text in that font gets. Where the font was not
   installed, it drew in the browser's default one. It is also as wide as its

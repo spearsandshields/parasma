@@ -2300,8 +2300,8 @@ impl Viewer {
         // drawn.
         let (rel_ids, chart_rel_ids) = {
             let (mut ids, mut charts) = (Vec::<String>::new(), Vec::<String>::new());
-            wml::content_walk::walk_drawn(&doc.body().block_content, &theme_fonts, &mut |block| {
-                let FlatBlock::Para(p) = block else { return };
+            // Which pictures it draws, no style says.
+            wml::content_walk::walk_drawn(&doc.body().block_content, &theme_fonts, &StyleContext::default(), &mut |p, _| {
                 for run in crate::wml::content_walk::paragraph_runs(p) {
                     for drawing in run.drawings() {
                         ids.extend(drawing.all_image_rel_ids().into_iter().map(str::to_string));
@@ -2697,24 +2697,16 @@ impl Viewer {
 
         // Every font the document's text draws in. Declared: not the font of
         // an empty paragraph's mark, which only sets that line's height
-        // (§17.3.1.29), nor the East Asian and complex-script fonts only a
-        // table style names.
+        // (§17.3.1.29).
         let mut has_math = false;
-        w.walk_drawn(&mut |block| match block {
-            FlatBlock::Para(para) => {
-                w.collect_para_fonts(para, &mut families, &self.font_cache);
-                if let Some(family) = wml::numbering::marker_family(para, &w.numbering_levels, &w.style_ctx) {
-                    add_families(&mut families, family);
-                }
-                has_math = has_math || wml::math::paragraph_has_math(para);
+        w.walk_drawn(&mut |para, table_style_rprs| {
+            w.collect_para_fonts(para, table_style_rprs, &mut families, &self.font_cache);
+            if let Some(family) =
+                wml::numbering::marker_family(para, &w.numbering_levels, &w.style_ctx)
+            {
+                add_families(&mut families, family);
             }
-            FlatBlock::Table(table) => {
-                for rpr in wml::table::table_style_rprs(table, &w.style_ctx) {
-                    if let Some(family) = ascii_family(rpr, &w.theme_fonts) {
-                        add_families(&mut families, &family);
-                    }
-                }
-            }
+            has_math = has_math || wml::math::paragraph_has_math(para);
         });
 
         // Always include the fonts the layout falls back to when a run declares
@@ -2754,8 +2746,8 @@ impl Viewer {
             return JsValue::from(js_sys::Object::new());
         };
 
-        w.walk_drawn(&mut |block| if let FlatBlock::Para(para) = block {
-            w.collect_para_codepoints(para, &mut family_codepoints);
+        w.walk_drawn(&mut |para, table_style_rprs| {
+            w.collect_para_codepoints(para, table_style_rprs, &mut family_codepoints);
         });
 
         let obj = js_sys::Object::new();
@@ -8105,12 +8097,18 @@ fn dbg_row_detail(r: &PagedTableRow, id: usize) -> JsValue {
 }
 
 impl WmlRenderer {
-    /// Report every paragraph and table of the document that can be drawn:
-    /// the body, each section's headers and footers, the notes, and the text
-    /// boxes, shapes and groups in any of them. What a comment holds is not
-    /// among them: the page draws no comment, and its card is plain text.
-    fn walk_drawn(&self, visit: &mut dyn FnMut(&FlatBlock)) {
-        let mut walk = |blocks: &[BlockContent]| wml::content_walk::walk_drawn(blocks, &self.theme_fonts, visit);
+    /// Report every paragraph of the document that can be drawn, with the run
+    /// formatting its table's style gives its cell: the body, each section's
+    /// headers and footers, the notes, and the text boxes, shapes and groups
+    /// in any of them. What a comment holds is not among them: the page draws
+    /// no comment, and its card is plain text.
+    fn walk_drawn(
+        &self,
+        visit: &mut dyn FnMut(&ooxml_wml::types::Paragraph, &[&ooxml_wml::types::RunProperties]),
+    ) {
+        let mut walk = |blocks: &[BlockContent]| {
+            wml::content_walk::walk_drawn(blocks, &self.theme_fonts, &self.style_ctx, visit)
+        };
         for section in &self.sections {
             walk(&section.blocks);
             for header in [true, false] {
@@ -8127,6 +8125,7 @@ impl WmlRenderer {
     fn collect_para_codepoints(
         &self,
         paragraph: &ooxml_wml::types::Paragraph,
+        table_style_rprs: &[&ooxml_wml::types::RunProperties],
         family_codepoints: &mut HashMap<String, HashSet<u32>>,
     ) {
         let theme = &self.theme_fonts;
@@ -8135,7 +8134,7 @@ impl WmlRenderer {
                 run,
                 &collect_char_style_rprs(run, &self.style_ctx),
                 &collect_paragraph_style_rprs(paragraph, &self.style_ctx),
-                &[],
+                table_style_rprs,
                 &self.style_ctx,
                 theme,
             );
@@ -8166,7 +8165,7 @@ impl WmlRenderer {
                 &empty_run.r_pr,
                 &collect_char_style_rprs(&empty_run, &self.style_ctx),
                 &collect_paragraph_style_rprs(paragraph, &self.style_ctx),
-                &[],
+                table_style_rprs,
                 &self.style_ctx,
                 |rpr| rpr.fonts.as_ref().and_then(|f|
                     f.ascii.clone().or_else(||
@@ -8195,6 +8194,7 @@ impl WmlRenderer {
     fn collect_para_fonts(
         &self,
         paragraph: &ooxml_wml::types::Paragraph,
+        table_style_rprs: &[&ooxml_wml::types::RunProperties],
         families: &mut HashSet<String>,
         font_cache: &FontCache,
     ) {
@@ -8204,7 +8204,7 @@ impl WmlRenderer {
                 run,
                 &collect_char_style_rprs(run, &self.style_ctx),
                 &collect_paragraph_style_rprs(paragraph, &self.style_ctx),
-                &[],
+                table_style_rprs,
                 &self.style_ctx,
                 theme,
             );
@@ -8234,7 +8234,11 @@ impl WmlRenderer {
                 let para_rprs = collect_paragraph_style_rprs(paragraph, &self.style_ctx);
                 let slot_family = |get: &dyn Fn(&ooxml_wml::types::Fonts) -> Option<String>, deflt: &str| {
                     resolve_run_option(
-                        &run.r_pr, &char_rprs, &para_rprs, &[], &self.style_ctx,
+                        &run.r_pr,
+                        &char_rprs,
+                        &para_rprs,
+                        table_style_rprs,
+                        &self.style_ctx,
                         |rpr| rpr.fonts.as_ref().and_then(|f| get(f)),
                     ).unwrap_or_else(|| deflt.to_string())
                 };
@@ -8244,7 +8248,7 @@ impl WmlRenderer {
                         DEFAULT_EAST_ASIA_FAMILY);
                     add_families(families, &ea);
                 }
-                if text_has_complex(&text) || run_is_complex(run, &char_rprs, &para_rprs, &[], &self.style_ctx) {
+                if text_has_complex(&text) || run_is_complex(run, &char_rprs, &para_rprs, table_style_rprs, &self.style_ctx) {
                     let cs = slot_family(&|f| f.cs.clone().or_else(||
                         f.cstheme.as_ref().and_then(|t| theme.resolve(t)).map(str::to_owned)),
                         DEFAULT_COMPLEX_FAMILY);
@@ -8410,7 +8414,16 @@ pub(crate) fn declared_ascii_family(
 ) -> Option<String> {
     resolve_run_option(
         &run.r_pr, char_style_rprs, para_style_rprs, table_style_rprs, ctx,
-        |rpr| ascii_family(rpr, theme_fonts),
+        |rpr| {
+            let fonts = rpr.fonts.as_ref()?;
+            fonts.ascii.clone().or_else(|| {
+                fonts
+                    .ascii_theme
+                    .as_ref()
+                    .and_then(|t| theme_fonts.resolve(t))
+                    .map(str::to_owned)
+            })
+        },
     )
 }
 
@@ -8432,15 +8445,6 @@ fn run_is_complex(
 ) -> bool {
     resolve_run_toggle(&run.r_pr, char_style_rprs, para_style_rprs, table_style_rprs, ctx, |rpr| &rpr.cs)
         || resolve_run_toggle(&run.r_pr, char_style_rprs, para_style_rprs, table_style_rprs, ctx, |rpr| &rpr.rtl)
-}
-
-/// The `ascii`-slot family run properties name themselves (§17.3.2.26),
-/// directly or through the theme.
-fn ascii_family(rpr: &ooxml_wml::types::RunProperties, theme_fonts: &ThemeFonts) -> Option<String> {
-    let fonts = rpr.fonts.as_ref()?;
-    fonts.ascii.clone().or_else(|| {
-        fonts.ascii_theme.as_ref().and_then(|t| theme_fonts.resolve(t)).map(str::to_owned)
-    })
 }
 
 impl RunStyle {

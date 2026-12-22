@@ -12,10 +12,10 @@
 //! for the blocks of a body, cell, header or text box, and [`walk_drawn`]
 //! for what is drawn from them, text boxes too.
 
-use ooxml_wml::ext::RunExt;
+use ooxml_wml::ext::{RunExt, StyleContext};
 use ooxml_wml::types::{
     Bookmark, CTRunTrackChange, CTSimpleField, CTTxbxContent, Hyperlink, Paragraph, ParagraphContent, Run,
-    RunContentChoice,
+    RunContentChoice, RunProperties,
 };
 
 use crate::engine::fonts::ThemeFonts;
@@ -232,44 +232,52 @@ pub(crate) fn all_paragraphs(blocks: &[ooxml_wml::types::BlockContent]) -> Vec<&
     out
 }
 
-/// Report every paragraph and table drawn for `blocks`: those of
-/// [`all_paragraphs`], the tables they sit in, and the stories of the text
-/// boxes, shapes and groups in their runs (§20.4.2.38), as deep as boxes
-/// inside boxes are drawn. A box's story is read from its drawing, so it is
-/// in no other walk of the document. `theme` is what reading a drawing needs.
+/// Report every paragraph drawn for `blocks`: those of [`all_paragraphs`] in
+/// the rows a table lays out, and the stories of the text boxes, shapes and
+/// groups in their runs (§20.4.2.38), as deep as boxes inside boxes are
+/// drawn. A box's story is read from its drawing, so it is in no other walk
+/// of the document. `theme` is what reading a drawing needs. Each comes with
+/// the run formatting its table's style in `styles` gives its cell (§17.7.6),
+/// nearest first, as it is laid out: none outside a table, and none in a box,
+/// whose story takes nothing from the table around it.
 pub(crate) fn walk_drawn(
     blocks: &[ooxml_wml::types::BlockContent],
     theme: &ThemeFonts,
-    visit: &mut dyn FnMut(&FlatBlock),
+    styles: &StyleContext,
+    visit: &mut dyn FnMut(&Paragraph, &[&RunProperties]),
 ) {
     fn at_depth(
         blocks: &[ooxml_wml::types::BlockContent],
         theme: &ThemeFonts,
+        styles: &StyleContext,
+        cell_rprs: &[&RunProperties],
         depth: usize,
-        visit: &mut dyn FnMut(&FlatBlock),
+        visit: &mut dyn FnMut(&Paragraph, &[&RunProperties]),
     ) {
         let mut flat = Vec::new();
         flatten_blocks(blocks, &mut flat);
         for block in &flat {
-            visit(block);
             match block {
-                FlatBlock::Para(p) if depth < crate::wml::render::TEXT_BOX_DEPTH_LIMIT => {
-                    for story in paragraph_runs(p).into_iter().flat_map(|run| box_stories(run, theme)) {
-                        at_depth(&story.block_content, theme, depth + 1, visit);
+                FlatBlock::Para(p) => {
+                    visit(p, cell_rprs);
+                    if depth < crate::wml::render::TEXT_BOX_DEPTH_LIMIT {
+                        for story in paragraph_runs(p)
+                            .into_iter()
+                            .flat_map(|run| box_stories(run, theme))
+                        {
+                            at_depth(&story.block_content, theme, styles, &[], depth + 1, visit);
+                        }
                     }
                 }
-                FlatBlock::Para(_) => {}
                 FlatBlock::Table(t) => {
-                    for row in crate::wml::table::table_rows(t) {
-                        for cell in crate::wml::table::collect_row_cells(row) {
-                            at_depth(&cell.block_content, theme, depth, visit);
-                        }
+                    for (cell, rprs) in crate::wml::table::styled_cells(t, styles) {
+                        at_depth(&cell.block_content, theme, styles, &rprs, depth, visit);
                     }
                 }
             }
         }
     }
-    at_depth(blocks, theme, 0, visit);
+    at_depth(blocks, theme, styles, &[], 0, visit);
 }
 
 /// The stories of the text boxes `run` draws, hidden ones left out, and those

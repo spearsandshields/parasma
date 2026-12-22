@@ -1847,11 +1847,7 @@ fn build_table<'a>(
         .or_else(|| style.tbl_prs().filter_map(|tp| tp.tbl_ind.as_deref()).last())
         .map_or(0.0, table_indent_px);
 
-    // §17.4.20 hidden: a hidden row is not laid out. Declared: the row goes
-    // whether or not its text is hidden too.
-    let table_rows: Vec<&ooxml_wml::types::CTRow> = table_rows(table).into_iter()
-        .filter(|r| !r.row_properties.as_ref().and_then(|p| crate::check_toggle(&p.hidden)).unwrap_or(false))
-        .collect();
+    let table_rows = laid_out_rows(table);
     // §17.4.52 tblLayout: the table's own, else its style hierarchy's.
     let fixed = props.tbl_layout.as_deref()
         .or_else(|| style.tbl_prs().filter_map(|tp| tp.tbl_layout.as_deref()).last())
@@ -2150,16 +2146,47 @@ impl<'a> TableStyle<'a> {
     }
 }
 
-/// Every run formatting the style of `table` can give its cells (§17.7.6):
-/// that of the style, of the styles it is based on and of each of their
-/// regions. For the font plan, which asks before the cells' regions are known.
-pub(crate) fn table_style_rprs<'a>(
-    table: &ooxml_wml::types::Table,
+/// Each cell `table` lays out, with the run formatting the table's style
+/// gives it there (§17.7.6), nearest first: what the cell's text is laid out
+/// with, for the load-time collectors.
+pub(crate) fn styled_cells<'a>(
+    table: &'a ooxml_wml::types::Table,
     ctx: &'a StyleContext,
-) -> impl Iterator<Item = &'a ooxml_wml::types::RunProperties> {
-    TableStyle::of(table.properties(), ctx).chain.into_iter().flat_map(|style| {
-        style.r_pr.as_deref().into_iter().chain(style.tbl_style_pr.iter().filter_map(|region| region.r_pr.as_deref()))
-    })
+) -> Vec<(
+    &'a ooxml_wml::types::TableCell,
+    Vec<&'a ooxml_wml::types::RunProperties>,
+)> {
+    let props = table.properties();
+    let style = TableStyle::of(props, ctx);
+    let rows = laid_out_rows(table);
+    let regions = TableRegions::of(
+        TableLook::read(props.tbl_look.as_deref()),
+        &style,
+        props,
+        &rows,
+    );
+    let mut out = Vec::new();
+    for (row_idx, row) in rows.iter().enumerate() {
+        let cells = collect_row_cells(row);
+        let num_cols = cells.len();
+        for (col_idx, cell) in cells.into_iter().enumerate() {
+            let at = CellPlace {
+                row_idx,
+                col_idx,
+                num_rows: rows.len(),
+                num_cols,
+            };
+            out.push((
+                cell,
+                style
+                    .sources(&regions.at(at), at)
+                    .iter()
+                    .filter_map(|src| src.r_pr)
+                    .collect(),
+            ));
+        }
+    }
+    out
 }
 
 /// §17.4.55 tblLook: which of its style's conditional regions a table uses.
@@ -2404,6 +2431,21 @@ pub(crate) fn table_rows(table: &ooxml_wml::types::Table) -> Vec<&ooxml_wml::typ
     let mut out = Vec::new();
     collect(&table.rows, &mut out);
     out
+}
+
+/// The rows of `table` that are laid out: not a hidden one (§17.4.20).
+/// Declared: the row goes whether or not its text is hidden too.
+fn laid_out_rows(table: &ooxml_wml::types::Table) -> Vec<&ooxml_wml::types::CTRow> {
+    let hidden = |r: &&ooxml_wml::types::CTRow| {
+        r.row_properties
+            .as_ref()
+            .and_then(|p| crate::check_toggle(&p.hidden))
+            .unwrap_or(false)
+    };
+    table_rows(table)
+        .into_iter()
+        .filter(|r| !hidden(r))
+        .collect()
 }
 
 /// A row's cells, at any depth inside cell-level content controls
