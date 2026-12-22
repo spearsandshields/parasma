@@ -11338,6 +11338,235 @@ fn latin_letters_a_complex_script_face_lacks_take_the_runs_own_face() {
     assert_px(widths[2], widths[3], "the digits are measured as a run in Noto Sans Arabic is");
 }
 
+/// The two ways Arabic letters come to Noto Sans Arabic in a run in Arimo,
+/// which has none: as the face of a run marked `rtl`, and as the face for
+/// letters the run's own lacks.
+const ARABIC_RUNS: [&str; 2] = [
+    r#"<w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:cs="Noto Sans Arabic"/><w:rtl/>"#,
+    r#"<w:rFonts w:ascii="Arimo" w:hAnsi="Arimo"/>"#,
+];
+
+/// A word with characters no one face has is set in as many as it takes:
+/// each part is as wide as a run of its own in that face, and drawn in it.
+/// Noto Sans Arabic has no parentheses, quotation marks, dashes, ellipsis,
+/// percent sign, slash or Latin letters. The marks of a letter and the
+/// non-joiner in a word go with its letters, and a character no loaded face
+/// has leaves the rest of its word measured. Declared, as above
+/// (§17.3.2.26).
+#[test]
+fn each_part_of_a_word_is_set_in_a_face_that_has_it() {
+    let (arimo, noto) = ("Arimo", "Noto Sans Arabic");
+    let cases: [&[(&str, &str)]; 9] = [
+        &[("(", arimo), ("كبير", noto), (")", arimo)],
+        &[("“", arimo), ("كبير", noto), ("”…", arimo)],
+        &[("كبير", noto), ("/", arimo)],
+        &[("كبير", noto), ("—", arimo)],
+        &[("(", arimo), ("كَبِيرٌ", noto), (")", arimo)],
+        &[("(", arimo), ("می\u{200c}خواهم", noto), (")", arimo)],
+        &[("كبير12", noto), ("%", arimo)],
+        &[("abc", arimo), ("كبير", noto)],
+        &[("كبير", noto), ("★", arimo)],
+    ];
+    for rpr in ARABIC_RUNS {
+        for parts in cases {
+            let word: String = parts.iter().map(|(t, _)| *t).collect();
+            let in_face = |face: &str| format!(r#"<w:rFonts w:ascii="{face}" w:hAnsi="{face}"/>"#);
+            let alone: Vec<(String, &str)> =
+                parts.iter().map(|(t, face)| (in_face(face), *t)).collect();
+            let runs: Vec<(&str, &str)> = [(rpr, word.as_str())]
+                .into_iter()
+                .chain(alone.iter().map(|(rpr, t)| (rpr.as_str(), *t)))
+                .collect();
+            let v = layout_with_faces(run_paras(&runs), &[(noto, "NotoSansArabic-Regular.ttf")]);
+            let widths = line_widths(&v);
+            assert_px(
+                widths[0],
+                widths[1..].iter().sum(),
+                &format!("{word:?} in {rpr}"),
+            );
+
+            let one = layout_with_faces(
+                run_paras(&runs[..1]),
+                &[(noto, "NotoSansArabic-Regular.ttf")],
+            );
+            let drawn = drawn_fonts(&one);
+            for (part, face) in parts.iter().filter(|(t, _)| *t != "★") {
+                let of_part: Vec<&(String, String)> = drawn
+                    .iter()
+                    .filter(|(t, _)| part.chars().any(|c| c != '\u{200c}' && t.contains(c)))
+                    .collect();
+                assert!(
+                    !of_part.is_empty(),
+                    "{part:?} of {word:?} is drawn: {drawn:?}"
+                );
+                assert!(
+                    of_part
+                        .iter()
+                        .all(|(_, font)| font.contains(&format!("\"{face}\""))),
+                    "{part:?} of {word:?} in {face}: {drawn:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A word set in more than one face is one word to the lines: no line, across
+/// the page, beside a picture or in a table sized to its content, ends inside
+/// it, as none does where one face sets it.
+#[test]
+fn a_word_set_in_two_faces_is_never_broken() {
+    let text = "في (كبير) abcكبير “سلام”… المدرسة/ ".repeat(3);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let picture = drawing_at(
+        &wrapped_drawing("picture", (200, 240)),
+        (212, 0),
+        "paragraph",
+    );
+    // The words of a line or of a segment of one, in reading order.
+    let read = |items: &[Item]| -> String {
+        let mut items: Vec<&Item> = items.iter().collect();
+        items.sort_by_key(|it| it.char_start);
+        items.iter().map(|it| it.text.as_str()).collect()
+    };
+    for (rpr, ppr) in ARABIC_RUNS
+        .into_iter()
+        .flat_map(|rpr| [(rpr, "<w:bidi/>"), (rpr, "")])
+    {
+        for before in ["", &picture] {
+            for end in (0..60).map(|i| i * 120) {
+                let para = p(
+                    &format!(r#"{ppr}<w:ind w:end="{end}"/>"#),
+                    &format!("{before}{}", r(rpr, &text)),
+                );
+                let v = arabic_layout(&para);
+                let pieces: Vec<String> = body_lines(&v)
+                    .iter()
+                    .flat_map(|l| &l.segments)
+                    .map(|s| read(&s.items))
+                    .collect();
+                let got: Vec<&str> = pieces.iter().flat_map(|t| t.split_whitespace()).collect();
+                assert_eq!(
+                    got,
+                    words,
+                    "indent {end}, beside a picture: {}, {ppr} {rpr}: {pieces:?}",
+                    !before.is_empty()
+                );
+            }
+        }
+        let widest = |text: &str| {
+            let v = arabic_layout(&p(ppr, &r(rpr, text)));
+            let widths = para_caches(&v, 100.0)
+                .iter()
+                .map(|pc| pc.content_px())
+                .next()
+                .expect("a paragraph");
+            widths
+        };
+        assert_px(
+            widest("في (كبير) في").min,
+            widest("(كبير)").max,
+            "the least width a column needs",
+        );
+    }
+}
+
+/// With word wrap off a line ends after any character (§17.3.1.45), so after
+/// one with its own face too, but never inside joined letters.
+#[test]
+fn with_word_wrap_off_a_line_ends_between_two_faces() {
+    let stars = "★".repeat(12);
+    for rpr in ARABIC_RUNS {
+        let v = arabic_layout(&p(
+            r#"<w:wordWrap w:val="0"/><w:ind w:end="8835"/>"#,
+            &r(rpr, &format!("(كبير){stars}")),
+        ));
+        let lines: Vec<Vec<String>> = body_lines(&v)
+            .iter()
+            .map(|l| {
+                l.segments
+                    .iter()
+                    .flat_map(|s| &s.items)
+                    .map(|it| it.text.clone())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            lines[0].concat().chars().filter(|c| *c == '★').count(),
+            0,
+            "the first line ends after the word: {lines:?}"
+        );
+        assert!(
+            lines[0].iter().any(|t| t == "كبير"),
+            "and holds its letters: {lines:?}"
+        );
+    }
+}
+
+/// A justified line lengthens a word in parentheses as it does the word
+/// alone, and gives its Arabic words the share of the slack they are of its
+/// words, a word set in two faces counted once.
+#[test]
+fn a_word_in_parentheses_is_lengthened_as_one_word() {
+    for rpr in ARABIC_RUNS {
+        let text = "(كبير) one two (سلسلة) three four ".repeat(8);
+        let para = |jc: &str| p(&format!(r#"<w:bidi/><w:jc w:val="{jc}"/>"#), &r(rpr, &text));
+        let (v, plain) = (
+            arabic_layout(&para("mediumKashida")),
+            arabic_layout(&para("start")),
+        );
+        let (lines, plain) = (body_lines(&v), body_lines(&plain));
+        let filled = lines.len() - 1;
+        assert!(filled >= 2, "the paragraph wraps");
+        for (i, (line, plain)) in lines.iter().zip(&plain).take(filled).enumerate() {
+            let sum = |l: &PagedLine, w: fn(&Item) -> f64| -> f64 {
+                l.segments.iter().flat_map(|s| &s.items).map(w).sum()
+            };
+            assert_px(
+                line_span(line).1,
+                720.0,
+                &format!("line {i} ends at the margin"),
+            );
+            let mut items: Vec<&Item> = plain.segments.iter().flat_map(|s| &s.items).collect();
+            items.sort_by_key(|it| it.char_start);
+            let text: String = items.iter().map(|it| it.text.as_str()).collect();
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let arabic = words.iter().filter(|w| !w.is_ascii()).count();
+            assert!(
+                arabic > 0 && arabic < words.len(),
+                "line {i} mixes the two: {words:?}"
+            );
+            let slack = 624.0 - sum(plain, |it| it.width);
+            let share = slack * 2.0 / 3.0 * arabic as f64 / words.len() as f64;
+            let taken = sum(line, |it| it.content_width) - sum(plain, |it| it.content_width);
+            // Whole tatweels, so up to one is left over.
+            assert!(
+                taken <= share + 0.01 && taken > share - 5.0,
+                "line {i}: its joins take {taken} of {share}: {words:?}"
+            );
+        }
+    }
+}
+
+/// A word set in more than one face is one word to the reader: found whole,
+/// where its selection is, and as wide as it is drawn.
+#[test]
+fn a_word_set_in_two_faces_is_found_and_selected_whole() {
+    use crate::wml::select::{selection_rects_impl, TextPos};
+    for rpr in ARABIC_RUNS {
+        let v = arabic_layout(&p("<w:bidi/>", &r(rpr, "في (كبير) في")));
+        assert_found_where_selected(&v, "(كبير)");
+        let word = "في ".len() as u32..("في (كبير)".len() as u32);
+        let rects = selection_rects_impl(
+            &v.pages.borrow()[0],
+            TextPos::new(0, word.start),
+            TextPos::new(0, word.end),
+        );
+        let alone = arabic_layout(&p("<w:bidi/>", &r(rpr, "(كبير)")));
+        assert_eq!(rects.len(), 1, "one rectangle: {rects:?}");
+        assert_px(rects[0].w, line_widths(&alone)[0], "as wide as the word");
+    }
+}
+
 /// A right tab stop at the right margin puts the text after it flush against
 /// the margin, on the same line (§17.3.1.37). The fit test compared the
 /// line's summed widths exactly, and the tab's advance (stop minus the
@@ -22761,6 +22990,24 @@ fn a_horizontal_rule_beside_a_float_lies_across_the_room_it_leaves() {
     assert!(y < 288.0, "beside the float: {y}");
     near(x, 240.0, "from the float's right side");
     near(w, 384.0, "to the right margin");
+
+    // In a cell 384 px wide, beside a picture 200 px wide.
+    let cell = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="5760" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="5760"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5760" w:type="dxa"/></w:tcPr>{}{}</w:tc></w:tr></w:tbl><w:p/>"#,
+        p(
+            "",
+            &format!(
+                "{}{}",
+                wrapped_drawing("picture", (200, 240)),
+                r("", "Anchor")
+            )
+        ),
+        p("", &vml_rule(r#"o:hralign="center" o:hrpct="0""#)),
+    );
+    let (x, y, w, _) = rule_box(&cell);
+    assert!(y < 48.0 + 240.0, "beside the picture: {y}");
+    near(x, 248.0, "from the picture's right side");
+    near(w, 184.0, "to the cell's right side");
 }
 
 /// A rule in a table cell lies across the cell's text width, between its

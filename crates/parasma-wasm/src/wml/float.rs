@@ -13,7 +13,7 @@ use crate::engine::units::pt_to_px;
 use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::linebreak::{
-    accumulate_item_metrics, fit_drawings, item_fits, resolve_tab, tab_lookaheads, trailing_blank_reserve, BreakAfter,
+    accumulate_item_metrics, fit_drawings, resolve_tab, tab_lookaheads, BreakAfter, LineFit,
 };
 use crate::wml::paragraph::{LineAlign, LineHeight, ParagraphLayout, ResolvedTabStops, Side};
 use crate::{Item, LineSegment};
@@ -409,7 +409,8 @@ pub(crate) fn clear_below_floats(
     }
 }
 
-/// The room a line of `items` needs beside a float: its first word's width.
+/// The room a line of `items` needs beside a float: its first word's width, in
+/// however many parts it is set.
 ///
 /// A wordless line (whitespace-only run) still needs REAL room
 /// beside a float: default to a tiny positive so the clear-below
@@ -422,7 +423,19 @@ pub(crate) fn clear_below_floats(
 /// float lies across the room the float leaves, not below the float.
 pub(crate) fn first_word_room<'a>(items: impl IntoIterator<Item = &'a Item>) -> f64 {
     let least = WRAP_EPS * 2.0;
-    items.into_iter().find(|it| !it.is_only_whitespace()).map_or(least, |it| if it.is_rule() { least } else { it.content_width })
+    let mut items = items.into_iter().skip_while(|it| it.is_only_whitespace());
+    let Some(mut part) = items.next().filter(|it| !it.is_rule()) else {
+        return least;
+    };
+    let mut before = 0.0;
+    while let Some(next) = items
+        .next()
+        .filter(|_| part.break_after == BreakAfter::Never)
+    {
+        before += part.width;
+        part = next;
+    }
+    before + part.content_width
 }
 
 /// Pack already-measured items into multi-segment lines that flow around
@@ -626,9 +639,8 @@ pub(crate) fn pack_lines_around_floats(
     // Set when a blocked-band RUN is collapsed into one line — see WrappedLine::walk_height.
     let mut pending_walk: Option<f64> = None;
 
-    // ONE fit predicate with the float-free packer — see `item_fits`.
-    // Sampled once here: the thread-local is per-document, not per-item.
-    let trail_reserve = trailing_blank_reserve();
+    // ONE fit predicate with the float-free packer — see `LineFit`.
+    let fit = LineFit::of(&items);
     // Tab advances are re-resolved HERE rather than inherited: the items handed
     // to this packer were tab-resolved by `pack_lines` against the FLOAT-BLIND
     // geometry, so their stops describe a line that no longer exists. See
@@ -729,14 +741,18 @@ pub(crate) fn pack_lines_around_floats(
                             item.content_width = item.width;
                         }
                     }
+                    // The rest of a word goes where its first part went.
+                    let goes_on = seg_items
+                        .last()
+                        .is_some_and(|before| before.break_after == BreakAfter::Never);
                     if seg_items.is_empty() {
                         // A word too wide for this gap goes on to a later one
                         // that holds it, not over the float (§20.4.2.17).
-                        if !item_fits(0.0, &item, avail, trail_reserve)
+                        if !fit.item_fits(0.0, i, &item, avail)
                             && !item.is_only_whitespace()
                             && intervals[seg_idx + 1..]
                                 .iter()
-                                .any(|&(a, b)| item_fits(0.0, &item, b - a, trail_reserve))
+                                .any(|&(a, b)| fit.item_fits(0.0, i, &item, b - a))
                         {
                             seg_idx += 1;
                             continue;
@@ -747,7 +763,7 @@ pub(crate) fn pack_lines_around_floats(
                         seg_w += item.width;
                         seg_items.push(item);
                         break;
-                    } else if item_fits(seg_w, &item, avail, trail_reserve) {
+                    } else if goes_on || fit.item_fits(seg_w, i, &item, avail) {
                         accumulate_item_metrics(&item, &mut asc, &mut desc, &mut fpt, font_cache);
                         seg_w += item.width;
                         seg_items.push(item);
@@ -768,7 +784,7 @@ pub(crate) fn pack_lines_around_floats(
             }
         }
 
-        if hard_break != BreakAfter::Allowed {
+        if hard_break.ends_line() {
             finish_line!(hard_break, i + 1);
         }
     }

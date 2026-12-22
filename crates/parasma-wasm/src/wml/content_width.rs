@@ -13,7 +13,8 @@
 //! declared where it is decided.
 
 use crate::wml::linebreak::{
-    can_break_between, line_end, resolve_tab, tab_lookaheads, trailing_blank_reserve, BreakAfter, EaToggles, Item,
+    can_break_between, line_end, resolve_tab, tab_lookaheads, trailing_blank_reserve, EaToggles,
+    Item,
 };
 use crate::wml::paragraph::{ParagraphCache, ResolvedTabStops};
 
@@ -114,14 +115,16 @@ fn widest_line(items: &[&Item], first_line: f64, tab_stops: &ResolvedTabStops) -
                 widest = widest.max(x);
             }
             None => {
-                let dropped = i + 1 == items.len() && item.is_only_whitespace() && item.break_after == BreakAfter::Allowed;
+                let dropped = i + 1 == items.len()
+                    && item.is_only_whitespace()
+                    && !item.break_after.ends_line();
                 if !dropped {
                     widest = widest.max(line_end(x, item, reserve));
                 }
                 x += item.width;
             }
         }
-        if item.break_after != BreakAfter::Allowed {
+        if item.break_after.ends_line() {
             x = 0.0;
         }
     }

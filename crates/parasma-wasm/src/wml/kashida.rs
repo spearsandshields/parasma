@@ -14,7 +14,7 @@ use unicode_bidi::{bidi_class, BidiClass};
 
 use crate::engine::fonts::{FaceCache, FontCache, ShapedRun};
 use crate::engine::units::pt_to_px;
-use crate::wml::linebreak::{measure_item_text, Item, CHAR_START_SENTINEL};
+use crate::wml::linebreak::{measure_item_text, BreakAfter, Item, CHAR_START_SENTINEL};
 
 const TATWEEL: char = '\u{0640}';
 
@@ -149,23 +149,35 @@ pub(crate) fn find_joins<'f>(items: &mut [Item], font_cache: &'f FontCache, face
 /// Arabic word among Latin ones is not drawn out by the room they all leave;
 /// whole tatweels are dealt a word at a time, the best joins first, up to
 /// [`MAX_TATWEELS`] to a line; and the only word of a line is left as it is.
+/// A word set in two faces is one word here, and one whose characters take
+/// two directions is two.
 pub(crate) fn lengthen(items: &mut [Item], slack: f64, level: Kashida) -> f64 {
     // Letters an override (§17.3.2.3) sets left to right do not connect.
     let stretches = |it: &Item| it.join.is_some() && it.shaped.as_ref().is_some_and(|run| run.rtl);
     if !items.iter().any(stretches) {
         return 0.0;
     }
-    let is_word = |it: &&Item| {
-        it.char_start != CHAR_START_SENTINEL && it.tab.is_none() && !it.is_only_whitespace()
+    // The items stand as they are drawn, the parts of a word as they read.
+    let mut parts: Vec<&Item> = items
+        .iter()
+        .filter(|it| it.char_start != CHAR_START_SENTINEL)
+        .collect();
+    parts.sort_by_key(|it| it.char_start);
+    let is_word = |word: &&[&Item]| {
+        word.iter()
+            .any(|it| it.tab.is_none() && !it.is_only_whitespace())
     };
-    let words = items.iter().filter(is_word).count();
+    let in_words = || {
+        parts
+            .chunk_by(|part, _| part.break_after == BreakAfter::Never)
+            .filter(is_word)
+    };
+    let words = in_words().count();
     if words < 2 {
         return 0.0;
     }
-    let arabic = items
-        .iter()
-        .filter(is_word)
-        .filter(|it| has_arabic(&it.text))
+    let arabic = in_words()
+        .filter(|word| word.iter().any(|it| has_arabic(&it.text)))
         .count();
     let budget = slack * level.share() * arabic as f64 / words as f64;
 

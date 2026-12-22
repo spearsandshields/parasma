@@ -35,8 +35,8 @@ are held stable regardless.
   complex-script font throughout, as the format defines: its Latin letters,
   as Word sets them, and its digits, punctuation and spaces. The viewer
   loads that font for such text. Only its Hebrew, Arabic, East Asian and
-  similar letters took the font. A word with characters the font does not
-  have is set in the text's other font.
+  similar letters took the font. What the font does not have is set in the
+  text's other font.
 - Documents: text not wholly in Latin, Greek or Cyrillic letters, such as
   Hebrew, Arabic, East Asian text or a word mixing Latin and Hebrew letters,
   keeps its ligatures whatever the document's ligature setting, and is
@@ -59,7 +59,9 @@ are held stable regardless.
   such as Calibri, are measured and drawn in a bundled face that has them,
   Arimo for Hebrew and Noto Sans Arabic for Arabic, which the viewer now
   loads for such text. They were measured by an estimate and drawn in the
-  browser's own fallback.
+  browser's own fallback. A word with characters that face does not have,
+  such as an Arabic word in parentheses or one beside Latin letters, takes
+  each part from a font that has it, and stays one word.
 - Documents: text in the theme's complex-script fonts takes the face the
   theme gives the document's complex-script language, such as its Hebrew or
   Arabic face, else the theme's complex-script face; it took the theme's

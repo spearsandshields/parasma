@@ -27,7 +27,7 @@ use crate::{
     layout_paragraph, CellBlock, Item, DEFAULT_CELL_MARGIN_H_TWIPS, DEFAULT_CELL_MARGIN_V_TWIPS,
 };
 use crate::wml::float::{
-    build_active_float, clear_below_floats, pack_lines_around_floats, ActiveFloat, WRAP_EPS,
+    build_active_float, clear_below_floats, first_word_room, pack_lines_around_floats, ActiveFloat,
 };
 use crate::wml::float_resolve::{Anchor, FrameCtx};
 use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory, StoryFloats, PARA_SENTINEL};
@@ -1564,13 +1564,9 @@ fn build_cell_float_layout(
         // Drop the paragraph below a FULL-WIDTH cell float (no page-fill
         // semantics inside a cell → page_has_content=false so the off-page guard
         // never fires; the cell simply grows to contain it).
-        let first_word_w = items.iter()
-            .find(|it| !it.is_only_whitespace())
-            .map(|it| it.content_width)
-            .unwrap_or(WRAP_EPS * 2.0);
         clear_below_floats(
             &floats, &mut cursor, 0.0, nominal_lh, text_left, text_right,
-            first_word_w, frame_extent, false,
+            first_word_room(&items), frame_extent, false,
         );
         let y_first_top = cursor;
         let wrapped = pack_lines_around_floats(

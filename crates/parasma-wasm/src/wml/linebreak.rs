@@ -22,8 +22,8 @@ use wasm_bindgen::JsValue;
 use ooxml_wml::ext::{DrawingExt, RunExt, StyleContext};
 
 use crate::engine::fonts::{
-    font_metrics, font_slot_class, parts_between, resolve_font_slot, script_face, FaceCache, FontCache, FontSlot,
-    ShapedRun, ThemeFonts, DEFAULT_FONT_PT,
+    font_metrics, font_slot_class, parts_between, resolve_font_slot, script_face, text_has_complex,
+    FaceCache, FontCache, FontSlot, LoadedFont, ShapedRun, ThemeFonts, DEFAULT_FONT_PT,
 };
 use crate::engine::images::PictureStyle;
 use crate::engine::transform::{Transform, Xywh};
@@ -42,6 +42,7 @@ use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, Position
 use crate::wml::render::FitToText;
 use crate::wml::paragraph::AbsoluteTab;
 use crate::wml::symbol_font::SymbolFont;
+use crate::wml::word_faces;
 use crate::{
     collect_char_style_rprs, collect_paragraph_style_rprs, field, PagedLine,
     ResolvedTabStops, TabAlignment, TabLeader, FIELD_DATES,
@@ -705,17 +706,21 @@ pub(crate) fn collect_items(
                 // A character the face has no glyph for sets the segment in a
                 // face that has it, when that is loaded. A Hebrew or Arabic
                 // letter takes the script's bundled face (see `script_face`).
-                // In a complex-script segment with neither, a Latin or other
-                // ASCII- or High ANSI-class character takes the run's own
-                // face, the one it has in an unmarked run. Declared: the spec
-                // names no face for a character the slot's face lacks.
+                // In a complex-script segment with no letter of such a script
+                // a Latin or other ASCII- or High ANSI-class character takes
+                // the run's own face, the one it has in an unmarked run.
+                // Declared: the spec names no face for a character the slot's
+                // face lacks.
+                let (slot_family, run_family) = (seg_family, &style.family);
                 let lacks = |c: char| !seg_font.is_some_and(|f| faces.has_glyph(f, c));
-                let fallback = match visible.chars().find_map(|c| Some((c, script_face(c)?))) {
-                    Some((c, family)) => lacks(c).then_some(family),
-                    None if seg_slot == FontSlot::ComplexScript => visible
+                let is_complex = text_has_complex(&visible);
+                let mut letters = visible.chars().filter_map(|c| Some((c, script_face(c)?)));
+                let fallback = match letters.find(|&(c, _)| lacks(c)) {
+                    Some((_, family)) => Some(family),
+                    None if seg_slot == FontSlot::ComplexScript && !is_complex => visible
                         .chars()
                         .any(|c| matches!(font_slot_class(c), FontSlot::Ascii | FontSlot::HighAnsi) && lacks(c))
-                        .then_some(style.family.as_str()),
+                        .then_some(run_family.as_str()),
                     None => None,
                 }
                 .filter(|&family| face.is_none() && font_cache.has_family(family));
@@ -723,49 +728,74 @@ pub(crate) fn collect_items(
                     seg_family = family;
                     seg_font = font_cache.resolve(family, weight, style.italic);
                 }
-                let mut seg_style = style.clone();
-                seg_style.family = seg_family.to_string();
-                if face.is_some_and(|f| f.base_metrics) {
-                    seg_style.line_metrics_family = Some(style.family.clone());
-                }
-                seg_style.glyph_features = seg_style.glyph_features.for_text(&visible);
-                let (width, content_width, shaped) = if visible.is_empty() {
-                    (0.0, 0.0, None)
-                } else if let Some(mut run) = seg_font.and_then(|f| faces.shape_with(&visible, f, seg_style.font_pt, seg_style.glyph_features)) {
-                    if seg_style.char_spacing_px.abs() > 0.001 {
-                        let n = run.glyphs.len();
-                        for g in &mut run.glyphs {
-                            g.x_advance += seg_style.char_spacing_px;
-                        }
-                        run.total_advance += seg_style.char_spacing_px * n as f64;
-                        run.is_simple = false;
+                let set = |text: &str, family: &str, font| {
+                    let mut style = RunStyle {
+                        family: family.to_owned(),
+                        ..style.clone()
+                    };
+                    if face.is_some_and(|f| f.base_metrics) {
+                        style.line_metrics_family = Some(run_family.clone());
                     }
-                    let cw = run.total_advance - run.trailing_ws_advance();
-                    (run.total_advance, cw, Some(run))
-                } else {
-                    let char_count = visible.chars().count() as f64;
-                    let estimated = char_count * pt_to_px(seg_style.font_pt) * 0.5 + char_count * seg_style.char_spacing_px;
-                    (estimated, estimated, None)
+                    let (width, content_width, shaped) =
+                        measure_text_in(font, text, &mut style, &faces);
+                    Item {
+                        text: text.to_owned(),
+                        style,
+                        width,
+                        content_width,
+                        shaped,
+                        field: *field_code,
+                        ..Default::default()
+                    }
                 };
-                // A page or column break is not paragraph text: it splits
-                // the run but stays out of the item's text and byte span,
-                // as the text-less break item it replaced did.
-                let segment = segment.trim_end_matches([PAGE_BREAK_CHAR, COLUMN_BREAK_CHAR]);
-                items.push(Item {
-                    text: segment.to_string(),
-                    style: seg_style,
-                    width,
-                    content_width,
-                    break_after: hard_break,
-                    shaped,
-                    field: *field_code,
-                    // Logical span = this segment's OWN byte length at stamp
+                let mut parts = vec![set(&visible, seg_family, seg_font)];
+                // A word with complex-script letters that no one face sets
+                // takes a face for each part, and no line ends between them.
+                // Declared: any other word stays whole, its width estimated,
+                // and so does a field's, which is written again as one item.
+                if parts[0].shaped.is_none() && is_complex && face.is_none() && field_code.is_none()
+                {
+                    let font_of = |family: &str| font_cache.resolve(family, weight, style.italic);
+                    let sets = |family: &str, text: &str| {
+                        let loaded = family == slot_family || font_cache.has_family(family);
+                        let features = style.glyph_features.for_text(text);
+                        loaded
+                            && font_of(family).is_some_and(|f| {
+                                faces.shape_with(text, f, style.font_pt, features).is_some()
+                            })
+                    };
+                    parts = word_faces::parts_by_face(
+                        &visible,
+                        [seg_family, slot_family, run_family],
+                        sets,
+                    )
+                    .into_iter()
+                    .map(|(part, family)| set(&visible[part], family, font_of(family)))
+                    .collect();
+                }
+                // The break that ends the segment is its last part's. A page
+                // or column break is not paragraph text: it splits the run but
+                // stays out of the item's text and byte span, as the text-less
+                // break item it replaced did.
+                let line_break =
+                    segment[visible.len()..].trim_end_matches([PAGE_BREAK_CHAR, COLUMN_BREAK_CHAR]);
+                for part in &mut parts {
+                    part.break_after = BreakAfter::Never;
+                }
+                if let Some(last) = parts.last_mut() {
+                    last.text.push_str(line_break);
+                    last.break_after = hard_break;
+                }
+                for mut part in parts {
+                    // Logical span = this part's OWN byte length at stamp
                     // time (robust to later PAGE/NUMPAGES mutation).
-                    char_start: if segment.is_empty() { CHAR_START_SENTINEL } else { byte_cursor },
-                    char_len: segment.len() as u32,
-                    ..Default::default()
-                });
-                byte_cursor += segment.len() as u32;
+                    part.char_len = part.text.len() as u32;
+                    if part.char_len > 0 {
+                        part.char_start = byte_cursor;
+                    }
+                    byte_cursor += part.char_len;
+                    items.push(part);
+                }
                 last_emit_idx = idx;
             }
         }
@@ -1150,6 +1180,20 @@ pub(crate) fn apply_east_asian_refinements<'f>(
                 });
             }
         }
+        // And between two parts of a word that takes two faces.
+        for i in 1..items.len() {
+            let (before, after) = (&items[i - 1], &items[i]);
+            let seam = before
+                .text
+                .chars()
+                .next_back()
+                .zip(after.text.chars().next());
+            if before.break_after == BreakAfter::Never
+                && seam.is_some_and(|(b, a)| ea.allow_break(b, a))
+            {
+                items[i - 1].break_after = BreakAfter::Allowed;
+            }
+        }
     }
 
     // (b) autoSpaceDE/DN width fold — NO new items, so the selection position currency
@@ -1489,32 +1533,69 @@ pub(crate) fn trailing_blank_reserve() -> f64 {
     if crate::legacy_layout() { 0.5 } else { 0.0 }
 }
 
-/// Does `item` still fit on a line (or float segment) that has already consumed
-/// `used` px of `avail`?
-///
-/// THE single fit predicate for both WML packers. It was spelled twice:
-/// the float-aware packer tested `used + content_width <= avail + 1e-2` and so
-/// charged NO trailing-blank reserve and granted an epsilon of slack the
+/// The fit test of a paragraph's lines, for both WML packers. It was spelled
+/// twice: the float-aware packer tested `used + content_width <= avail + 1e-2`
+/// and so charged NO trailing-blank reserve and granted an epsilon of slack the
 /// float-free packer does not — two different answers to one question, on a
-/// rule calibrated against Word. The reserve is passed in rather than read here
-/// so the thread-local is sampled once per paragraph, not once per item.
-///
-/// FLOOR — overflowPunct (§17.3.1.21, default true): Word lets ONE trailing
-/// punctuation character (Latin quotes included, per the spec's own example)
-/// hang past the text extent instead of wrapping; the engine behaves as val="0"
-/// for ALL paragraphs. Honoring it means loosening this test for
-/// punct-terminated boundary words, which would move every punct-terminated
-/// boundary line in the Word-calibrated 500kB / C1 fits — revisit only with
-/// Word-side evidence of a diverging line.
-///
-/// [`FIT_SLACK`] absorbs rounding in the summed advances and nothing more.
-///
-/// A break with no text before it in its item (§17.3.3.1) always fits: it
-/// takes no room, and ends the line it follows however full that line is.
-#[inline]
-pub(crate) fn item_fits(used: f64, item: &Item, avail: f64, trail_reserve: f64) -> bool {
-    line_end(used, item, trail_reserve) <= avail + FIT_SLACK
-        || (item.break_after != BreakAfter::Allowed && item.is_only_whitespace())
+/// rule calibrated against Word.
+pub(crate) struct LineFit {
+    /// [`trailing_blank_reserve`], a thread-local, sampled once per paragraph.
+    trail_reserve: f64,
+    /// For each item whose word goes on in the next (`BreakAfter::Never`), how
+    /// much further the line ends with the rest of the word on it. Empty when
+    /// the paragraph has no such item.
+    rest_of_word: Vec<f64>,
+}
+
+impl LineFit {
+    pub(crate) fn of(items: &[Item]) -> Self {
+        let trail_reserve = trailing_blank_reserve();
+        let mut rest_of_word = Vec::new();
+        if items.iter().any(|it| it.break_after == BreakAfter::Never) {
+            rest_of_word.resize(items.len(), 0.0);
+            for (i, pair) in items
+                .windows(2)
+                .enumerate()
+                .rev()
+                .filter(|(_, pair)| pair[0].break_after == BreakAfter::Never)
+            {
+                let next = &pair[1];
+                rest_of_word[i] = match next.break_after {
+                    BreakAfter::Never => next.width + rest_of_word[i + 1],
+                    _ => line_end(0.0, next, trail_reserve),
+                };
+            }
+        }
+        Self {
+            trail_reserve,
+            rest_of_word,
+        }
+    }
+
+    /// Does `item`, the `i`th, still fit on a line (or float segment) that has
+    /// already consumed `used` px of `avail`? One that starts a word set in
+    /// parts fits when the whole word does.
+    ///
+    /// FLOOR — overflowPunct (§17.3.1.21, default true): Word lets ONE trailing
+    /// punctuation character (Latin quotes included, per the spec's own example)
+    /// hang past the text extent instead of wrapping; the engine behaves as val="0"
+    /// for ALL paragraphs. Honoring it means loosening this test for
+    /// punct-terminated boundary words, which would move every punct-terminated
+    /// boundary line in the Word-calibrated 500kB / C1 fits — revisit only with
+    /// Word-side evidence of a diverging line.
+    ///
+    /// [`FIT_SLACK`] absorbs rounding in the summed advances and nothing more.
+    ///
+    /// A break with no text before it in its item (§17.3.3.1) always fits: it
+    /// takes no room, and ends the line it follows however full that line is.
+    #[inline]
+    pub(crate) fn item_fits(&self, used: f64, i: usize, item: &Item, avail: f64) -> bool {
+        let end = match item.break_after {
+            BreakAfter::Never => used + item.width + self.rest_of_word[i],
+            _ => line_end(used, item, self.trail_reserve),
+        };
+        end <= avail + FIT_SLACK || (item.break_after.ends_line() && item.is_only_whitespace())
+    }
 }
 
 /// Where a line that has consumed `used` px ends with `item` last on it: past
@@ -1529,9 +1610,9 @@ pub(crate) fn line_end(used: f64, item: &Item, trail_reserve: f64) -> f64 {
 /// number, at a space, where the paragraph allows it (`ea`), and where UAX #14
 /// does, which is also before an inline object, whose text is empty.
 ///
-/// The packers do not ask: to them any item boundary is a break, so they
-/// break a word split across runs. The width a table's content needs does
-/// (`wml::content_width`).
+/// The packers do not ask: to them any item boundary but one inside a word of
+/// one run (`BreakAfter::Never`) is a break, so they break a word split across
+/// runs. The width a table's content needs does (`wml::content_width`).
 ///
 /// Declared: a space breaks here even before a slash or an exclamation mark,
 /// where UAX #14 finds no break, and so none is made inside one run. A note
@@ -1539,8 +1620,11 @@ pub(crate) fn line_end(used: f64, item: &Item, trail_reserve: f64) -> f64 {
 /// non-breaking hyphen (§17.3.3.18) at the end of a run is a plain one here
 /// and ends the word.
 pub(crate) fn can_break_between(before: &Item, after: &Item, ea: EaToggles) -> bool {
+    if before.break_after == BreakAfter::Never {
+        return false;
+    }
     let at_space = before.text.ends_with(' ') || after.text.starts_with(' ');
-    if at_space || before.break_after != BreakAfter::Allowed || before.stands_alone() {
+    if at_space || before.break_after.ends_line() || before.stands_alone() {
         return true;
     }
     let seam = before.text.chars().next_back().zip(after.text.chars().next());
@@ -1584,14 +1668,14 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
         if idx == 0 { first_line_indent } else { 0.0 }
     };
 
-    let trail_reserve = trailing_blank_reserve();
+    let fit = LineFit::of(&items);
 
     // The empty-line and fits-on-line arms both push the item but are kept
     // distinct on purpose (always-accept-first vs accept-when-it-fits).
     #[allow(clippy::if_same_then_else)]
     for (i, mut item) in items.into_iter().enumerate() {
         let hard_break = item.break_after;
-        let mandatory_after = item.break_after != BreakAfter::Allowed;
+        let mandatory_after = item.break_after.ends_line();
 
         // Tab advances resolve HERE, against the line being filled, because
         // §17.3.1.37 measures stops from the line's leading edge — see
@@ -1623,9 +1707,14 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
         }
         item.fit_rule(line_width(lines.len()));
 
-        if current.is_empty() {
+        // The rest of a word goes where its first part went.
+        let goes_on = current
+            .items
+            .last()
+            .is_some_and(|before| before.break_after == BreakAfter::Never);
+        if current.is_empty() || goes_on {
             current.push(item, font_cache);
-        } else if item_fits(current.width(), &item, line_width(lines.len()), trail_reserve) {
+        } else if fit.item_fits(current.width(), i, &item, line_width(lines.len())) {
             current.push(item, font_cache);
         } else {
             let mut full = std::mem::replace(&mut current, LayoutLine::new());
@@ -1757,6 +1846,9 @@ pub(crate) struct LineSegment {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BreakAfter {
+    /// The next item goes on with the same word, in another face
+    /// (`wml::word_faces`): no line ends here.
+    Never,
     Allowed,
     /// `<w:br/>` or `<w:cr/>` — force a new line, paragraph continues.
     Mandatory,
@@ -1765,6 +1857,13 @@ pub(crate) enum BreakAfter {
     /// `<w:br w:type="column"/>` — force a new line and move to the next
     /// column, or the next page past the last column (§17.18.4).
     ColumnBreak,
+}
+
+impl BreakAfter {
+    /// Whether the line ends here however much room is left on it.
+    pub(crate) fn ends_line(self) -> bool {
+        !matches!(self, Self::Never | Self::Allowed)
+    }
 }
 
 /// The characters a run's text carries for its page and column breaks, at
@@ -1995,6 +2094,7 @@ impl Item {
         let _ = write!(out, "{text:?}");
         match break_after {
             BreakAfter::Allowed => {}
+            BreakAfter::Never => out.push_str(" brk=N"),
             BreakAfter::Mandatory => out.push_str(" brk=M"),
             BreakAfter::PageBreak => out.push_str(" brk=P"),
             BreakAfter::ColumnBreak => out.push_str(" brk=C"),
@@ -2696,7 +2796,7 @@ fn hyperlink_target(h: &ooxml_wml::types::Hyperlink) -> Option<String> {
     }
 }
 
-/// Measure an item's text the same way `collect_items` does, so a field whose
+/// Measure an item's text as `collect_items` does, so a field whose
 /// result changed (PAGE/NUMPAGES) gets a correct width — not the stale width of
 /// its cached one-digit result. The features `style` sets the text with are
 /// settled from it (`GlyphFeatures::for_text`), so it is drawn as it is
@@ -2708,11 +2808,27 @@ pub(crate) fn measure_item_text<'f>(
     font_cache: &'f FontCache,
     faces: &FaceCache<'f>,
 ) -> (f64, f64, Option<ShapedRun>) {
+    let font = font_cache.resolve(
+        &style.family,
+        if style.bold { 700 } else { 400 },
+        style.italic,
+    );
+    measure_text_in(font, text, style, faces)
+}
+
+/// The width of `text` set as `style` says in `font`, the face its family
+/// resolves to, that width without its trailing blank, and its glyphs, or the
+/// widths estimated and none where the face lacks a character.
+fn measure_text_in<'f>(
+    font: Option<&'f LoadedFont>,
+    text: &str,
+    style: &mut RunStyle,
+    faces: &FaceCache<'f>,
+) -> (f64, f64, Option<ShapedRun>) {
+    style.glyph_features = style.glyph_features.for_text(text);
     if text.is_empty() {
         return (0.0, 0.0, None);
     }
-    style.glyph_features = style.glyph_features.for_text(text);
-    let font = font_cache.resolve(&style.family, if style.bold { 700 } else { 400 }, style.italic);
     if let Some(mut run) = font.and_then(|f| faces.shape_with(text, f, style.font_pt, style.glyph_features)) {
         if style.char_spacing_px.abs() > 0.001 {
             let n = run.glyphs.len();

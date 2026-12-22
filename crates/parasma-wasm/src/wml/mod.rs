@@ -5,6 +5,7 @@
 //! to one module:
 //!   bidi.rs      §17.3.1.6 / §17.3.2.30 + UAX#9 — RTL base direction & reorder
 //!   kashida.rs   §17.18.44 — the joins of justified Arabic words
+//!   word_faces.rs §17.3.2.26 — the parts of a word no one face sets
 //!   border.rs    stands alone deliberately: border-edge RESOLUTION is shared
 //!                by paragraph (§17.3.1.24) and page (§17.6.10) borders, which
 //!                live in different spec chapters — a shared-mechanism module
@@ -45,3 +46,4 @@ pub(crate) mod symbol_font;
 pub(crate) mod table;
 pub(crate) mod table_grid;
 pub(crate) mod vml;
+pub(crate) mod word_faces;
