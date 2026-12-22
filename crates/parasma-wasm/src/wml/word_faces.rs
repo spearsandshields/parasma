@@ -24,7 +24,12 @@ pub(crate) fn parts_by_face<'a>(
     let mut parts: Vec<(Range<usize>, &str, bool)> = Vec::new();
     for bytes in units(word) {
         let unit = &word[bytes.clone()];
-        let tried = [Some(first), Some(second), unit.chars().find_map(script_face), Some(last)];
+        let tried = [
+            Some(first),
+            Some(second),
+            unit.chars().find_map(script_face),
+            Some(last),
+        ];
         let found = tried.into_iter().flatten().find(|face| sets(face, unit));
         let (face, set) = (found.unwrap_or(first), found.is_some());
         match parts.last_mut() {
@@ -32,7 +37,10 @@ pub(crate) fn parts_by_face<'a>(
             _ => parts.push((bytes, face, set)),
         }
     }
-    parts.into_iter().map(|(bytes, face, _)| (bytes, face)).collect()
+    parts
+        .into_iter()
+        .map(|(bytes, face, _)| (bytes, face))
+        .collect()
 }
 
 /// The units of `word`, the stretches one face has to set, for their letters
@@ -54,7 +62,9 @@ fn units(word: &str) -> Vec<Range<usize>> {
         let follows = c == ' ' || matches!(bidi_class(c), BidiClass::NSM | BidiClass::BN);
         let end = at + c.len_utf8();
         match units.last_mut() {
-            Some(unit) if follows || last.is_some_and(|before| together(before, c)) => unit.end = end,
+            Some(unit) if follows || last.is_some_and(|before| together(before, c)) => {
+                unit.end = end
+            }
             _ => units.push(at..end),
         }
         if !follows {
@@ -79,7 +89,11 @@ mod tests {
         assert_eq!(cut("(كَبِيرٌ)"), ["(", "كَبِيرٌ", ")"]);
         assert_eq!(cut("می\u{200c}خواهم"), ["می\u{200c}خواهم"], "a non-joiner");
         assert_eq!(cut("ك\u{200d}/"), ["ك\u{200d}", "/"], "a joiner");
-        assert_eq!(cut("كـبير،٣"), ["كـبير،٣"], "a tatweel, a comma and a digit");
+        assert_eq!(
+            cut("كـبير،٣"),
+            ["كـبير،٣"],
+            "a tatweel, a comma and a digit"
+        );
         assert_eq!(cut("abcكبيرdef"), ["abc", "كبير", "def"]);
         assert_eq!(cut("cafe\u{301}s"), ["cafe\u{301}s"]);
         assert_eq!(cut("שלוםكبير"), ["שלום", "كبير"], "two scripts");

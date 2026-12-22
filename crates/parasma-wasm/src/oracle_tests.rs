@@ -11334,18 +11334,44 @@ fn a_hanging_right_to_left_list_puts_its_number_at_the_right() {
 /// number in `fmt` with the level text `lvl_text` and the suffix `suff`
 /// (§17.9.28): the number as it is drawn, the span of its characters, and
 /// the span of the rest of the line.
-fn numbered_line(ppr: &str, fmt: &str, lvl_text: &str, suff: &str, text: &str) -> (String, (f64, f64), (f64, f64)) {
-    let level = lvl(0, fmt, lvl_text, 720, 360, &format!(r#"<w:suff w:val="{suff}"/>"#));
+fn numbered_line(
+    ppr: &str,
+    fmt: &str,
+    lvl_text: &str,
+    suff: &str,
+    text: &str,
+) -> (String, (f64, f64), (f64, f64)) {
+    let level = lvl(
+        0,
+        fmt,
+        lvl_text,
+        720,
+        360,
+        &format!(r#"<w:suff w:val="{suff}"/>"#),
+    );
     let v = layout(list_docx(&level, "", &list_p(0, ppr, text)));
     let line = body_lines(&v).remove(0);
     let at = line_item_positions(&line);
     let items: Vec<&crate::Item> = line.segments.iter().flat_map(|s| &s.items).collect();
-    let marker = items.iter().position(|it| it.char_start == crate::wml::linebreak::CHAR_START_SENTINEL).expect("the number's item");
-    let ink = items[marker].shaped.as_ref().map(|run| run.total_advance - run.trailing_ws_advance()).expect("a shaped number");
+    let marker = items
+        .iter()
+        .position(|it| it.char_start == crate::wml::linebreak::CHAR_START_SENTINEL)
+        .expect("the number's item");
+    let ink = items[marker]
+        .shaped
+        .as_ref()
+        .map(|run| run.total_advance - run.trailing_ws_advance())
+        .expect("a shaped number");
     // The items are drawn in order, each with one string.
     let (drawn, x) = drawn_at_x(&v).swap_remove(marker);
-    let rest = at.iter().enumerate().filter(|(i, _)| *i != marker).map(|(_, (_, x, w))| (*x, x + w));
-    let rest = rest.fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+    let rest = at
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != marker)
+        .map(|(_, (_, x, w))| (*x, x + w));
+    let rest = rest.fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| {
+        (a.0.min(b.0), a.1.max(b.1))
+    });
     (drawn.replace('\u{200c}', ""), (x, x + ink), rest)
 }
 
@@ -11357,17 +11383,38 @@ fn numbered_line(ppr: &str, fmt: &str, lvl_text: &str, suff: &str, text: &str) -
 #[test]
 fn a_right_to_left_lists_number_reads_from_the_right() {
     for (fmt, lvl_text, number) in [
-        ("decimal", "%1.", "1."), ("decimal", "%1)", "1)"), ("decimal", "(%1)", "(1)"), ("decimal", "%1", "1"),
-        ("decimalZero", "%1 -", "01 -"), ("numberInDash", "%1", "- 1 -"), ("upperRoman", "%1.", "I."), ("lowerLetter", "%1.", "a."),
-        ("hebrew1", "%1.", "א."), ("bullet", "o", "o"), ("decimal", "Item %1:", "Item 1:"),
+        ("decimal", "%1.", "1."),
+        ("decimal", "%1)", "1)"),
+        ("decimal", "(%1)", "(1)"),
+        ("decimal", "%1", "1"),
+        ("decimalZero", "%1 -", "01 -"),
+        ("numberInDash", "%1", "- 1 -"),
+        ("upperRoman", "%1.", "I."),
+        ("lowerLetter", "%1.", "a."),
+        ("hebrew1", "%1.", "א."),
+        ("bullet", "o", "o"),
+        ("decimal", "Item %1:", "Item 1:"),
     ] {
         for suff in ["tab", "space", "nothing"] {
             for text in ["אבג", "2024 אבג", "Word"] {
                 let what = format!("{lvl_text} in {fmt}, {suff}, before {text:?}");
                 let (drawn, ink, rest) = numbered_line("<w:bidi/>", fmt, lvl_text, suff, text);
-                assert_eq!(drawn.trim_end_matches('\u{a0}'), format!("\u{2067}{number}\u{2069}"), "{what}: drawn from the right");
-                assert_px(ink.1, 696.0, &format!("{what}: the number ends where the first line starts"));
-                assert!(rest.1 <= ink.0 + 0.01, "{what}: the text, to {:.2}, is left of the number, from {:.2}", rest.1, ink.0);
+                assert_eq!(
+                    drawn.trim_end_matches('\u{a0}'),
+                    format!("\u{2067}{number}\u{2069}"),
+                    "{what}: drawn from the right"
+                );
+                assert_px(
+                    ink.1,
+                    696.0,
+                    &format!("{what}: the number ends where the first line starts"),
+                );
+                assert!(
+                    rest.1 <= ink.0 + 0.01,
+                    "{what}: the text, to {:.2}, is left of the number, from {:.2}",
+                    rest.1,
+                    ink.0
+                );
             }
         }
     }
@@ -11381,9 +11428,22 @@ fn a_left_to_right_lists_hebrew_number_reads_from_the_left() {
         for text in ["Word", "2024 word", "שלום"] {
             let what = format!("{suff}, before {text:?}");
             let (drawn, ink, rest) = numbered_line("", "hebrew1", "%1.", suff, text);
-            assert_eq!(drawn.trim_end_matches('\u{a0}'), "א.", "{what}: drawn from the left");
-            assert_px(ink.0, 120.0, &format!("{what}: the number starts where the first line does"));
-            assert!(rest.0 >= ink.1 - 0.01, "{what}: the text, from {:.2}, is right of the number, to {:.2}", rest.0, ink.1);
+            assert_eq!(
+                drawn.trim_end_matches('\u{a0}'),
+                "א.",
+                "{what}: drawn from the left"
+            );
+            assert_px(
+                ink.0,
+                120.0,
+                &format!("{what}: the number starts where the first line does"),
+            );
+            assert!(
+                rest.0 >= ink.1 - 0.01,
+                "{what}: the text, from {:.2}, is right of the number, to {:.2}",
+                rest.0,
+                ink.1
+            );
         }
     }
 }
@@ -14255,10 +14315,18 @@ fn a_face_a_table_style_picks_reaches_the_font_plan() {
     // for its header row; the run names a complex-script face of its own.
     let plan = |region: &str, rpr: &str, look: &str, cell: &str| {
         let rpr = format!("<w:rPr>{rpr}</w:rPr>");
-        let rpr = if region.is_empty() { rpr } else { format!(r#"<w:tblStylePr w:type="{region}">{rpr}</w:tblStylePr>"#) };
-        let style = format!(r#"<w:style w:type="table" w:styleId="S"><w:name w:val="S"/>{rpr}</w:style>"#);
-        let table = tbl(&format!("<w:tr><w:tc>{cell}</w:tc></w:tr>"))
-            .replacen("<w:tblPr>", &format!(r#"<w:tblPr><w:tblStyle w:val="S"/>{look}"#), 1);
+        let rpr = if region.is_empty() {
+            rpr
+        } else {
+            format!(r#"<w:tblStylePr w:type="{region}">{rpr}</w:tblStylePr>"#)
+        };
+        let style =
+            format!(r#"<w:style w:type="table" w:styleId="S"><w:name w:val="S"/>{rpr}</w:style>"#);
+        let table = tbl(&format!("<w:tr><w:tc>{cell}</w:tc></w:tr>")).replacen(
+            "<w:tblPr>",
+            &format!(r#"<w:tblPr><w:tblStyle w:val="S"/>{look}"#),
+            1,
+        );
         layout(numbering_docx(&style, "", &table)).families_used_native()
     };
     let run = |text: &str| p("", &r(r#"<w:rFonts w:cs="Run Complex"/>"#, text));
@@ -14268,19 +14336,103 @@ fn a_face_a_table_style_picks_reaches_the_font_plan() {
     let header = |on: u8| format!(r#"<w:tblLook w:firstRow="{on}" w:noHBand="1" w:noVBand="1"/>"#);
     let plain = |text: &str| p("", &r("", text));
     for (what, region, rpr, look, cell, want, planned) in [
-        ("rtl", "", "<w:rtl/>", String::new(), run("Latin"), "Run Complex", true),
-        ("cs", "", "<w:cs/>", String::new(), run("Latin"), "Run Complex", true),
-        ("no mark", "", "<w:b/>", String::new(), run("Latin"), "Run Complex", false),
-        ("rtl of a header row", "firstRow", "<w:rtl/>", header(1), run("Latin"), "Run Complex", true),
-        ("rtl of a header row the table does not use", "firstRow", "<w:rtl/>", header(0), run("Latin"), "Run Complex", false),
-        ("rtl of the table around the run's own", "", "<w:rtl/>", String::new(), nested, "Run Complex", false),
-        ("rtl of the table around a text box", "", "<w:rtl/>", String::new(), boxed, "Run Complex", false),
-        ("a complex-script face", "", &faces(r#"w:cs="Style Complex""#), String::new(), plain("שלום"), "Style Complex", true),
-        ("an East Asian face", "", &faces(r#"w:eastAsia="Style Asian""#), String::new(), plain("日本"), "Style Asian", true),
-        ("a symbol font", "", &faces(r#"w:ascii="Wingdings""#), String::new(), plain("\u{FC}"), SYMBOLS_FAMILY, true),
+        (
+            "rtl",
+            "",
+            "<w:rtl/>",
+            String::new(),
+            run("Latin"),
+            "Run Complex",
+            true,
+        ),
+        (
+            "cs",
+            "",
+            "<w:cs/>",
+            String::new(),
+            run("Latin"),
+            "Run Complex",
+            true,
+        ),
+        (
+            "no mark",
+            "",
+            "<w:b/>",
+            String::new(),
+            run("Latin"),
+            "Run Complex",
+            false,
+        ),
+        (
+            "rtl of a header row",
+            "firstRow",
+            "<w:rtl/>",
+            header(1),
+            run("Latin"),
+            "Run Complex",
+            true,
+        ),
+        (
+            "rtl of a header row the table does not use",
+            "firstRow",
+            "<w:rtl/>",
+            header(0),
+            run("Latin"),
+            "Run Complex",
+            false,
+        ),
+        (
+            "rtl of the table around the run's own",
+            "",
+            "<w:rtl/>",
+            String::new(),
+            nested,
+            "Run Complex",
+            false,
+        ),
+        (
+            "rtl of the table around a text box",
+            "",
+            "<w:rtl/>",
+            String::new(),
+            boxed,
+            "Run Complex",
+            false,
+        ),
+        (
+            "a complex-script face",
+            "",
+            &faces(r#"w:cs="Style Complex""#),
+            String::new(),
+            plain("שלום"),
+            "Style Complex",
+            true,
+        ),
+        (
+            "an East Asian face",
+            "",
+            &faces(r#"w:eastAsia="Style Asian""#),
+            String::new(),
+            plain("日本"),
+            "Style Asian",
+            true,
+        ),
+        (
+            "a symbol font",
+            "",
+            &faces(r#"w:ascii="Wingdings""#),
+            String::new(),
+            plain("\u{FC}"),
+            SYMBOLS_FAMILY,
+            true,
+        ),
     ] {
         let plan = plan(region, rpr, &look, &cell);
-        assert_eq!(plan.iter().any(|f| f == want), planned, "{what}: {want} in {plan:?}");
+        assert_eq!(
+            plan.iter().any(|f| f == want),
+            planned,
+            "{what}: {want} in {plan:?}"
+        );
     }
 }
 
