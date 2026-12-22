@@ -33,7 +33,7 @@ use crate::wml::float_resolve::{Anchor, FrameCtx};
 use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{
-    paragraph_gap, paragraph_gap_parts, space_below, style_chain, ParaPlace, ParagraphLayout, Side,
+    paragraph_gap, paragraph_gap_parts, space_below, style_chain, ParaPlace, ParagraphLayout,
 };
 use crate::wml::render::layout_text_box;
 use crate::wml::table_grid::{resolve_grid, tbl_width, CellSlot, RowShape, TableFit, TableGrid, TableHost, TblWidth, PX_PER_TWIP};
@@ -1575,18 +1575,10 @@ fn build_cell_float_layout(
         let y_first_top = cursor;
         let wrapped = pack_lines_around_floats(
             items, &floats, text_left, text_right, pc.layout.indent_first_line_px,
-            nominal_lh, y_first_top, pc.layout.alignment, Side::leading(pc.layout.base_rtl),
+            nominal_lh, y_first_top, pc.layout.alignment, pc.layout.base_rtl,
             font_cache, &pc.tab_stops,
         );
-        for mut wl in wrapped {
-            // UAX#9 L2 at placement — the packer keeps logical order so its
-            // remainder can be re-packed; see `pack_lines_around_floats`. A cell
-            // places every line it produces, so there is no remainder here. The
-            // pass decides itself whether a line can reorder: a left-to-right
-            // paragraph can, with Hebrew in it or direction markup.
-            for seg in &mut wl.segments {
-                crate::wml::bidi::bidi_reorder_line(&mut seg.items, pc.layout.base_rtl);
-            }
+        for wl in wrapped {
             let lh = pc.layout.line_height(wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.drawing_extra).advance;
             lines.push(PagedLine {
                 segments: wl.segments,

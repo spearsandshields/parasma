@@ -3892,8 +3892,7 @@ impl Viewer {
                         let wrapped = pack_lines_around_floats(
                             remaining.clone(), scope.floats().as_ref(), dleft, dright,
                             fli, nominal.advance, y_first_top, $cache.layout.alignment,
-                            wml::paragraph::Side::leading($cache.layout.base_rtl), &self.font_cache,
-                            &$cache.tab_stops,
+                            $cache.layout.base_rtl, &self.font_cache, &$cache.tab_stops,
                         );
                         let n = wrapped.len();
                         // How many of the batch's items are placed.
@@ -3912,22 +3911,9 @@ impl Viewer {
                             let baseline_y = margin_top + y_in_page + wl.max_ascent;
                             let hard = wl.ends_with;
                             let pb = matches!(hard, BreakAfter::PageBreak | BreakAfter::ColumnBreak);
-                            // UAX#9 L2 — the last moment before paint, and the first
-                            // at which this line is final. DEVIATION, declared: the
-                            // algorithm reorders a LINE, and a float splits one
-                            // logical line into several visual runs, so reordering
-                            // each segment independently is an approximation — an
-                            // RTL phrase spanning both sides of a float does not read
-                            // across the gap. Strictly better than this path's
-                            // previous state, which applied no reorder at all.
-                            let mut segments = wl.segments;
-                            for seg in &mut segments {
-                                crate::wml::bidi::bidi_reorder_line(
-                                    &mut seg.items, $cache.layout.base_rtl);
-                            }
                             let (content_left, content_right) = $cache.layout.box_sides(col_ml, page_w - col_mr);
                             current.push(PageElement::Line(PagedLine {
-                                segments,
+                                segments: wl.segments,
                                 para: $cache.para_id.unwrap_or(PARA_SENTINEL),
                                 baseline_y,
                                 ascent: wl.max_ascent,

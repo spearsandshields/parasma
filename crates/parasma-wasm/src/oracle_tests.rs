@@ -10720,6 +10720,36 @@ fn an_arabic_line_beside_a_float_lengthens_its_joins() {
     }
 }
 
+/// Arabic an override (§17.3.2.3) sets left to right is drawn letter by
+/// letter, its letters joined to nothing, so a justified line of it widens its
+/// spaces and leaves its words their width, beside a picture as across the
+/// page.
+#[test]
+fn an_overridden_arabic_line_beside_a_float_keeps_its_words_width() {
+    let picture = drawing_at(
+        &wrapped_drawing("picture", (200, 240)),
+        (212, 0),
+        "paragraph",
+    );
+    for before in ["", &picture] {
+        let word_widths = |jc: &str| -> Vec<f64> {
+            let body = arabic_para(jc, &ARABIC.repeat(4))
+                .replacen("<w:r>", &format!(r#"{before}<w:bdo w:val="ltr"><w:r>"#), 1)
+                .replace("</w:r></w:p>", "</w:r></w:bdo></w:p>");
+            let lines = body_lines(&arabic_layout(&body));
+            let beside = lines[0].segments.len() > 1;
+            assert_eq!(beside, !before.is_empty(), "lines on both sides of a picture");
+            let segments = lines.into_iter().flat_map(|l| l.segments);
+            segments
+                .flat_map(|s| s.items)
+                .map(|it| it.content_width)
+                .collect()
+        };
+        let (justified, plain) = (word_widths("highKashida"), word_widths("start"));
+        assert_eq!(justified, plain, "beside a picture: {}", !before.is_empty());
+    }
+}
+
 /// The joins of a long word are looked for in one pass over its glyphs.
 #[test]
 fn a_long_word_of_joined_letters_lays_out_in_time() {

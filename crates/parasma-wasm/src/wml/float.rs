@@ -10,6 +10,7 @@
 
 use crate::engine::fonts::{FontCache, DEFAULT_FONT_PT};
 use crate::engine::units::pt_to_px;
+use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::linebreak::{
     accumulate_item_metrics, fit_drawings, item_fits, resolve_tab, tab_lookaheads, trailing_blank_reserve, BreakAfter,
@@ -565,12 +566,18 @@ impl Bands<'_> {
 /// page-y of the first line's top. Segments carry absolute page-x; the caller
 /// places baselines from the returned metrics. Mandatory/page breaks force a
 /// new line. Greedy first-fit per interval, mirroring `pack_lines`, from the
-/// interval at the paragraph's leading edge `lead`.
+/// interval at the leading edge of a paragraph whose base direction (§17.3.1.6)
+/// is right to left where `base_rtl` says so.
 ///
-/// Items go IN and come OUT in LOGICAL order. Unlike `pack_lines`, this
-/// packer does not apply the UAX#9 L2 reorder: the caller reorders each segment
-/// as it places it (`bidi_reorder_line` at the `PagedLine` sites in
-/// `lib.rs`/`table.rs`).
+/// Items go IN in LOGICAL order and come OUT in the order each segment draws
+/// them, as `pack_lines` returns its lines (`bidi_reorder_line`), and stretched
+/// to the segment's gap after that: the kashida of a justified line depends on
+/// the direction the pass gives its words. A caller that packs the rest of a
+/// paragraph again starts from the paragraph's own items (`items_end`).
+///
+/// DEVIATION, declared: UAX #9 reorders a line, and a float splits one line
+/// into segments, so reordering each on its own is an approximation: a
+/// right-to-left phrase on both sides of a float does not read across it.
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 // `unused_assignments`: the `flush_segment!` macro resets `seg_w` after every
 // flush; the reset on the FINAL flush is never read (end of function).
@@ -584,10 +591,11 @@ pub(crate) fn pack_lines_around_floats(
     line_height: f64,
     y_first_top: f64,
     align: LineAlign,
-    lead: Side,
+    base_rtl: bool,
     font_cache: &FontCache,
     tab_stops: &ResolvedTabStops,
 ) -> Vec<WrappedLine> {
+    let lead = Side::leading(base_rtl);
     let mut out: Vec<WrappedLine> = Vec::new();
 
     let n_in = items.len();
@@ -788,10 +796,12 @@ pub(crate) fn pack_lines_around_floats(
         "pack_lines_around_floats: item-count conservation violated"
     );
 
-    // Each segment takes the paragraph's alignment inside its own gap.
+    // Each segment is drawn in its own order, and takes the paragraph's
+    // alignment inside its own gap.
     let n = out.len();
     for (i, (wl, line_gaps)) in out.iter_mut().zip(&gaps).enumerate() {
         for (seg, &(start, end)) in wl.segments.iter_mut().zip(line_gaps) {
+            bidi_reorder_line(&mut seg.items, base_rtl);
             seg.x_start = align.place(&mut seg.items, start, end, i + 1 == n);
         }
     }
@@ -1252,7 +1262,7 @@ mod packer_conservation_tests {
             let items = vec![item("word", 40.0, BreakAfter::Allowed)];
             let out = pack_lines_around_floats(
                 items, &floats, 0.0, 600.0, 0.0, pitch, 0.0,
-                LineAlign::Left, Side::Left, &FontCache::new(), &no_tabs(),
+                LineAlign::Left, false, &FontCache::new(), &no_tabs(),
             );
             // One walk line + one line holding the word. Stepping would have emitted
             // ~17,000 at 1 twip, and never returned at all at 0.
@@ -1282,7 +1292,7 @@ mod packer_conservation_tests {
         ];
         let fc = FontCache::new();
         let out = pack_lines_around_floats(
-            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, Side::Left, &fc, &no_tabs());
+            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, false, &fc, &no_tabs());
         assert_eq!(out.len(), 2);
         assert!(out[0].ends_with == BreakAfter::PageBreak, "break carrier line must flag the page break");
         assert_eq!(placed_count(&out), 3, "all 3 items must reach segments");
@@ -1299,7 +1309,7 @@ mod packer_conservation_tests {
         ];
         let fc = FontCache::new();
         let out = pack_lines_around_floats(
-            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, Side::Left, &fc, &no_tabs());
+            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, false, &fc, &no_tabs());
         assert_eq!(out.len(), 2);
         assert_eq!(placed_count(&out), 2, "only the ws item may be lost");
         let texts: Vec<&str> = out.iter().flat_map(|wl| &wl.segments)
