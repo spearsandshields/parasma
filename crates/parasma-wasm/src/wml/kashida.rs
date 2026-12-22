@@ -122,7 +122,7 @@ pub(crate) fn find_joins<'f>(items: &mut [Item], font_cache: &'f FontCache, face
             tatweels: 1,
         };
         let (width, _, Some(long)) =
-            measure_item_text(&join.draw(run.text.clone()), &it.style, font_cache, faces)
+            measure_item_text(&join.draw(run.text.clone()), &mut it.style, font_cache, faces)
         else {
             continue;
         };

@@ -169,7 +169,7 @@ fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: i
                     // A wider result (e.g. "11" vs the cached "1") must update the
                     // item width, or following items (the " | Page" separator) get
                     // positioned at the stale one-digit advance and overlap it.
-                    let (w, cw, shaped) = measure_item_text(&nt, &item.style, font_cache, &faces);
+                    let (w, cw, shaped) = measure_item_text(&nt, &mut item.style, font_cache, &faces);
                     item.text = nt;
                     item.width = w;
                     item.content_width = cw;
@@ -483,7 +483,7 @@ pub(crate) fn layout_text_box(
 /// font is drawn in the one a run is.
 fn fit_text_path(path: &VmlTextPath, color: &str, opacity: f64, height_px: f64, font_cache: &FontCache) -> FittedTextPath {
     let family = path.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
-    let style = RunStyle {
+    let mut style = RunStyle {
         bold: path.bold,
         italic: path.italic,
         font_pt: (height_px / 0.72).max(1.0) * 72.0 / 96.0,
@@ -493,7 +493,7 @@ fn fit_text_path(path: &VmlTextPath, color: &str, opacity: f64, height_px: f64, 
         glyph_features: GlyphFeatures { kerning: Kerning::Off, ligatures: true },
         ..RunStyle::default()
     };
-    let (_, _, shaped) = measure_item_text(&path.text, &style, font_cache, &FaceCache::new());
+    let (_, _, shaped) = measure_item_text(&path.text, &mut style, font_cache, &FaceCache::new());
     FittedTextPath { text: path.text.clone(), style, opacity, natural_width: shaped.map(|run| run.total_advance) }
 }
 

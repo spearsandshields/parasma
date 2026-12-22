@@ -876,7 +876,7 @@ pub(crate) fn collect_items(
                 mark_style.vert_align = VertAlign::Superscript;
                 mark_style.font_pt *= crate::SCRIPT_SCALE;
             }
-            let (width, content_width, shaped) = measure_item_text(&text, &mark_style, font_cache, &faces);
+            let (width, content_width, shaped) = measure_item_text(&text, &mut mark_style, font_cache, &faces);
             items.push(Item {
                 text,
                 style: mark_style,
@@ -1119,11 +1119,12 @@ pub(crate) fn apply_east_asian_refinements<'f>(
                 let piece = &item.text[s..e];
                 // `item.style.family` was already slot-rewritten to the EA face
                 // at emit time, so the right face resolves here.
+                let mut style = item.style.clone();
                 let (width, content_width, shaped) =
-                    measure_item_text(piece, &item.style, font_cache, faces);
+                    measure_item_text(piece, &mut style, font_cache, faces);
                 items.push(Item {
                     text: piece.to_string(),
-                    style: item.style.clone(),
+                    style,
                     width,
                     content_width,
                     // Interior pieces become break opportunities; the last
@@ -2694,14 +2695,17 @@ fn hyperlink_target(h: &ooxml_wml::types::Hyperlink) -> Option<String> {
     }
 }
 
-/// Re-measure an item's text the same way `collect_items` did, so a field whose
+/// Measure an item's text the same way `collect_items` does, so a field whose
 /// result changed (PAGE/NUMPAGES) gets a correct width — not the stale width of
-/// its cached one-digit result. `faces` is the caller's shaping scope;
-/// a caller with only one item to measure passes a fresh `FaceCache`.
-pub(crate) fn measure_item_text<'f>(text: &str, style: &RunStyle, font_cache: &'f FontCache, faces: &FaceCache<'f>) -> (f64, f64, Option<ShapedRun>) {
+/// its cached one-digit result. The features `style` sets the text with are
+/// settled from it (`GlyphFeatures::for_text`), so it is drawn as it is
+/// measured. `faces` is the caller's shaping scope; a caller with only one item
+/// to measure passes a fresh `FaceCache`.
+pub(crate) fn measure_item_text<'f>(text: &str, style: &mut RunStyle, font_cache: &'f FontCache, faces: &FaceCache<'f>) -> (f64, f64, Option<ShapedRun>) {
     if text.is_empty() {
         return (0.0, 0.0, None);
     }
+    style.glyph_features = style.glyph_features.for_text(text);
     let font = font_cache.resolve(&style.family, if style.bold { 700 } else { 400 }, style.italic);
     if let Some(mut run) = font.and_then(|f| faces.shape_with(text, f, style.font_pt, style.glyph_features)) {
         if style.char_spacing_px.abs() > 0.001 {

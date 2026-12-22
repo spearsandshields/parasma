@@ -11244,6 +11244,52 @@ fn a_word_mixing_latin_and_hebrew_keeps_its_ligatures() {
     assert!(drawn.iter().all(|t| !t.contains('\u{200C}')), "nothing blocks a ligature when drawn: {drawn:?}");
 }
 
+/// A number the layout writes in Arabic letters is drawn with them joined,
+/// as a word of the text is: no non-joiner, which is how the canvas is kept
+/// from forming ligatures, stands between them. A page number replaces its
+/// field's stored result after the text around it is measured, and a note's
+/// mark is no text of the paragraph at all.
+#[test]
+fn a_page_number_and_a_note_mark_in_arabic_letters_are_drawn_joined() {
+    use crate::engine::displaylist::DrawCmd;
+    let face = r#"<w:rPr><w:rFonts w:ascii="DejaVu Sans" w:hAnsi="DejaVu Sans" w:cs="DejaVu Sans"/></w:rPr>"#;
+    let page = [
+        r#"<w:fldChar w:fldCharType="begin"/>"#,
+        r#"<w:instrText xml:space="preserve"> PAGE </w:instrText>"#,
+        r#"<w:fldChar w:fldCharType="separate"/>"#,
+        "<w:t>1</w:t>",
+        r#"<w:fldChar w:fldCharType="end"/>"#,
+        r#"<w:footnoteReference w:id="2"/>"#,
+    ]
+    .map(|content| format!("<w:r>{face}{content}</w:r>"))
+    .concat();
+    let notes = format!(
+        r#"<w:footnotes {W_NS}><w:footnote w:id="2"><w:p>{}</w:p></w:footnote></w:footnotes>"#,
+        r("", "note")
+    );
+    for format in ["arabicAbjad", "arabicAlpha"] {
+        let numbered = SECT_1COL
+            .replace("<w:pgSz", &format!(r#"<w:footnotePr><w:numFmt w:val="{format}"/><w:numStart w:val="30"/></w:footnotePr><w:pgSz"#))
+            .replace("</w:sectPr>", &format!(r#"<w:pgNumType w:fmt="{format}" w:start="30"/></w:sectPr>"#));
+        let docx = wps_docx(&format!("{}{numbered}", p("", &page)));
+        let v = layout_with_faces(
+            unzip_add(docx, "word/footnotes.xml", &notes),
+            &[("DejaVu Sans", "DejaVuSans.ttf")],
+        );
+        let drawn: Vec<String> = page_ops(&v, 0, None)
+            .into_iter()
+            .filter_map(|c| match c {
+                DrawCmd::FillText { text, .. } if text.contains('ب') => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drawn.len(), 2, "{format}: a page number and a mark: {drawn:?}");
+        for text in drawn {
+            assert!(text.contains("بب"), "{format}: the letters of {text:?} join");
+        }
+    }
+}
+
 #[test]
 fn ligature_values_canvas_cannot_draw_map_to_the_nearest() {
     use super::wml_ligatures_on;
