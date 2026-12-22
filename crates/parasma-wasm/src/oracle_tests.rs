@@ -5302,10 +5302,10 @@ fn unequal_cols_reflow_keeps_custom_tab_stops() {
 /// edge for a right-to-left paragraph)", and §17.18.84 start/end alignment is
 /// leading/trailing-edge relative. Our packer resolves tabs in LOGICAL advance
 /// space — which per the spec IS leading-edge-relative — and the base-RTL
-/// End-alignment (`rtl_swap_jc`) plus the UAX#9 L2 reorder map logical
-/// distances onto the right page edge, so a start-tab at 2880tw places the
-/// following text's leading (RIGHT) edge exactly 192px left of the content
-/// right edge. This test pins the composition numerically.
+/// start alignment, at the right (`LineAlign::resolve`), plus the UAX#9 L2
+/// reorder map logical distances onto the right page edge, so a start-tab at
+/// 2880tw places the following text's leading (RIGHT) edge exactly 192px left
+/// of the content right edge. This test pins the composition numerically.
 #[test]
 fn rtl_paragraph_tab_measures_from_right_edge() {
     let styles = format!("<w:docDefaults>{TABS_DOC_DEFAULTS_FONT}</w:docDefaults>");
@@ -5748,7 +5748,7 @@ fn marker_strips_run_decorations() {
 }
 
 /// T9 (level rPr) — a DECORATED marker (content_width < width after the §17.9.24
-/// clamp) must NOT become a justification gap-carrier: `justify_line` treats
+/// clamp) must NOT become a justification gap-carrier: `justify` treats
 /// `width > content_width` as "has a stretchable trailing gap", and without
 /// the sentinel exclusion a jc=both wrapped list paragraph would stretch the
 /// marker slot, pushing first-line text past the hanging indent while
@@ -9929,6 +9929,140 @@ fn the_space_after_a_right_to_left_word_stays_between_the_words() {
     assert!(!shalom.trim_end_matches('\u{2069}').ends_with(' '), "the word is drawn without its trailing space: {shalom:?}");
     let gap = shalom_x - (olam_x + olam_width);
     assert!(gap > 2.0, "a space's width separates the words, got {gap}");
+}
+
+// ── Alignment from the leading edge (§17.3.1.13) ─────────────────────────────
+//
+// `numbering_docx` sets its text between x 96 and 720: Letter, 1 in margins.
+
+/// The body lines of `numbering_docx` around `body`.
+fn aligned_lines(body: &str) -> Vec<PagedLine> {
+    body_lines(&layout(numbering_docx("", "", body)))
+}
+
+/// In a right-to-left paragraph `left` and `start` align to the leading edge,
+/// the right, and `right` and `end` to the left: Transitional `left` and
+/// `right` are start and end (Part 4 §14.11.2). A left-to-right paragraph
+/// keeps `left` on the left and `right` on the right.
+#[test]
+fn left_and_right_alignment_follow_a_right_to_left_paragraphs_direction() {
+    let para = |ppr: &str, jc: &str| p(&format!(r#"{ppr}<w:jc w:val="{jc}"/>"#), &r("", "Aligned"));
+    let rtl = "<w:bidi/>";
+    let body = [para(rtl, "left"), para(rtl, "start"), para(rtl, "right"), para(rtl, "end"), para("", "left"), para("", "right")].concat();
+    let lines = aligned_lines(&body);
+    let [rtl_left, rtl_start, rtl_right, rtl_end, ltr_left, ltr_right] = &lines[..] else { panic!("six lines: {}", lines.len()) };
+    assert_px(line_span(rtl_left).1, 720.0, "right to left, `left` ends at the right margin");
+    assert_px(line_span(rtl_start).1, 720.0, "and so does `start`");
+    assert_px(line_span(rtl_right).0, 96.0, "right to left, `right` starts at the left margin");
+    assert_px(line_span(rtl_end).0, 96.0, "and so does `end`");
+    assert_px(line_span(ltr_left).0, 96.0, "left to right, `left` starts at the left margin");
+    assert_px(line_span(ltr_right).1, 720.0, "left to right, `right` ends at the right margin");
+}
+
+/// A justified right-to-left paragraph fills its lines between the margins
+/// and sets its last line, which it does not stretch, at its leading edge:
+/// the right (§17.3.1.13 `both`).
+#[test]
+fn a_justified_right_to_left_paragraphs_last_line_sits_at_the_right() {
+    let lines = aligned_lines(&p(r#"<w:bidi/><w:jc w:val="both"/>"#, &r("<w:rtl/>", &"שלום עולם ".repeat(30))));
+    let (last, filled) = lines.split_last().expect("lines");
+    assert!(!filled.is_empty(), "the paragraph wraps: {} lines", lines.len());
+    for l in filled {
+        let (start, end) = line_span(l);
+        assert_px(start, 96.0, "a justified line starts at the left margin");
+        assert_px(end, 720.0, "and ends at the right one");
+    }
+    let (start, end) = line_span(last);
+    assert_px(end, 720.0, "the last line ends at the right margin");
+    assert!(start > 96.0 + 1.0, "and is not stretched: it starts at {start}");
+}
+
+/// `distribute` fills every line, the last one too, with one pitch added
+/// between every two characters of the line (§17.18.44). The paragraph
+/// breaks into the lines it has when aligned left.
+#[test]
+fn a_distributed_paragraph_spreads_every_line_between_its_characters() {
+    let text = "Spread these words over the line ".repeat(4);
+    let lines = |jc: &str| aligned_lines(&p(&format!(r#"<w:jc w:val="{jc}"/>"#), &r("", &text)));
+    let (spread, plain) = (lines("distribute"), lines("left"));
+    assert!(spread.len() >= 2, "the paragraph wraps: {} lines", spread.len());
+    assert_eq!(spread.len(), plain.len(), "into the lines it has aligned left");
+    let advances = |l: &PagedLine| -> Vec<f64> {
+        l.segments.iter().flat_map(|s| &s.items)
+            .flat_map(|it| it.shaped.iter().flat_map(|sh| sh.glyphs.iter().map(|g| g.x_advance)))
+            .collect()
+    };
+    for (i, (s, p)) in spread.iter().zip(&plain).enumerate() {
+        let (start, end) = line_span(s);
+        assert_px(start, 96.0, &format!("line {i} starts at the left margin"));
+        assert_px(end, 720.0, &format!("line {i} ends at the right margin"));
+        let added: Vec<f64> = advances(s).iter().zip(advances(p)).map(|(a, b)| a - b).collect();
+        let (after_last, between) = added.split_last().expect("characters");
+        assert_px(*after_last, 0.0, &format!("line {i}: no pitch after its last character"));
+        let pitch = between[0];
+        assert!(pitch > 0.1, "line {i}: a pitch is added, got {pitch}");
+        for a in between {
+            assert_px(*a, pitch, &format!("line {i}: one pitch between every two characters"));
+        }
+    }
+}
+
+/// The kashida alignments justify a line between its words as `both` does:
+/// the engine draws no kashida yet (§17.18.44).
+#[test]
+fn kashida_alignments_justify_between_words_as_both_does() {
+    let geometry = |jc: &str| -> Vec<((f64, f64), Vec<f64>)> {
+        let lines = aligned_lines(&p(&format!(r#"<w:jc w:val="{jc}"/>"#), &r("", &filler(0, 3))));
+        lines.iter().map(|l| (line_span(l), l.segments.iter().flat_map(|s| &s.items).map(|it| it.width).collect())).collect()
+    };
+    let both = geometry("both");
+    assert!(both.len() >= 2, "the paragraph wraps: {} lines", both.len());
+    for jc in ["lowKashida", "mediumKashida", "highKashida"] {
+        assert_eq!(geometry(jc), both, "{jc} lays out as `both`");
+    }
+}
+
+/// A line beside a float takes its paragraph's alignment inside the gap it
+/// is set in (§17.3.1.13, §20.4.2.17): here the gap between a 200 px wide
+/// picture at the left margin and the right margin.
+#[test]
+fn a_line_beside_a_float_is_aligned_in_its_gap() {
+    let picture = wrapped_drawing("picture", (200, 240));
+    let line = |jc: &str| {
+        let v = layout_today(&p(&format!(r#"<w:jc w:val="{jc}"/>"#), &format!("{picture}{}", r("", "Beside"))));
+        line_span(&body_lines(&v)[0])
+    };
+    let (gap_start, gap_end) = (96.0 + 200.0, 720.0);
+    assert_px(line("left").0, gap_start, "a left-aligned line starts at the picture");
+    let (start, end) = line("center");
+    assert_px((start + end) / 2.0, (gap_start + gap_end) / 2.0, "a centred line is centred in the gap");
+    assert_px(line("right").1, gap_end, "a right-aligned line ends at the margin");
+}
+
+/// A copied paragraph's alignment names where its lines sit: `start` at the
+/// leading edge of its direction, which is where HTML puts a paragraph of
+/// that direction, and otherwise the side. So a right-to-left paragraph
+/// aligned `right` copies as left-aligned (Part 4 §14.11.2).
+#[test]
+fn a_copied_paragraph_carries_the_side_its_lines_sit_on() {
+    use crate::engine::fragment::Block;
+    use crate::wml::select::{extract_range_impl, TextPos};
+    let cases = [
+        ("", "start"), (r#"<w:jc w:val="right"/>"#, "right"),
+        ("<w:bidi/>", "start"), (r#"<w:bidi/><w:jc w:val="left"/>"#, "start"), (r#"<w:bidi/><w:jc w:val="right"/>"#, "left"),
+        (r#"<w:jc w:val="center"/>"#, "center"), (r#"<w:jc w:val="both"/>"#, "both"), (r#"<w:jc w:val="distribute"/>"#, "distribute"),
+    ];
+    let body: String = cases.iter().map(|(ppr, _)| p(ppr, &r("", "Copied"))).collect();
+    let v = layout(numbering_docx("", "", &body));
+    let paras = v.para_meta.borrow();
+    let last = paras.len() as u32 - 1;
+    let frag = extract_range_impl(&paras, &v.table_meta.borrow(), TextPos::new(0, 0), TextPos::new(last, 6));
+    let got: Vec<&str> = frag.blocks.iter().filter_map(|b| match b {
+        Block::Para(p) => Some(p.alignment.as_str()),
+        _ => None,
+    }).collect();
+    let want: Vec<&str> = cases.iter().map(|(_, a)| *a).collect();
+    assert_eq!(got, want);
 }
 
 /// A right tab stop at the right margin puts the text after it flush against

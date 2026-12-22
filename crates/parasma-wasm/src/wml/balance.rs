@@ -9,10 +9,8 @@
 
 use wasm_bindgen::JsValue;
 
-use ooxml_wml::types::STJc;
-
 use crate::engine::fonts::FontCache;
-use crate::wml::linebreak::{justify_line, pack_lines, Item, LayoutLine};
+use crate::wml::linebreak::{pack_lines, Item, LayoutLine};
 use crate::wml::page::{
     BlockCache, PageElement, PageLayout, PagedLine, StoryFloats, PARA_SENTINEL,
 };
@@ -432,13 +430,8 @@ pub(crate) fn place(
                         0.0
                     };
                     let mut items = line.items.clone();
-                    if layout.alignment == STJc::Both && li + 1 < lines.len() {
-                        justify_line(
-                            &mut items,
-                            layout.available_width(page_width, ml, mr, indent),
-                        );
-                    }
-                    let x_start = layout.x_start(page_width, ml, mr, line.width(), indent);
+                    let last = li + 1 == lines.len();
+                    let x_start = layout.place_line(&mut items, page_width, ml, mr, indent, last);
                     let placed = PagedLine {
                         segments: PagedLine::single(items, x_start),
                         para: cache.para_id.unwrap_or(PARA_SENTINEL),

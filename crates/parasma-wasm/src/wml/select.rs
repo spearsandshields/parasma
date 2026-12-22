@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use ooxml_wml::types::{STJc, STNumberFormat};
+use ooxml_wml::types::STNumberFormat;
 
 use crate::cull;
 use crate::engine::fragment::{
@@ -22,11 +22,12 @@ use crate::engine::fragment::{
 };
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
-use crate::wml::linebreak::{ImageItem, Item, LineSegment, CHAR_START_SENTINEL};
+use crate::wml::linebreak::{Fill, ImageItem, Item, LineSegment, CHAR_START_SENTINEL};
 use crate::wml::numbering::NumberingMarker;
 use crate::wml::page::{
     AnchoredImageLayout, PageElement, PageLayout, PagedLine, PagedTableCell, PagedTableRow, PARA_SENTINEL,
 };
+use crate::wml::paragraph::LineAlign;
 
 /// The shared position currency. Logical, layout-independent,
 /// stable across zoom AND re-layout. `para` = the document-order paragraph id
@@ -89,15 +90,14 @@ impl NumInfo {
 /// — the byte concatenation, in `collect_items` emit order, of every
 /// collected `Item.text` (post-`to_uppercase`), captured AFTER
 /// `collect_items` and BEFORE the numbering-marker insert. `alignment` is the
-/// already-`rtl_swap_jc`-resolved `layout.alignment` (consumers account for
-/// the swap).
+/// paragraph's resolved `layout.alignment`, every edge in it physical.
 #[derive(Clone, Debug)]
 pub(crate) struct ParaMeta {
     #[allow(dead_code)] // stamped for capture keying; not read back off ParaMeta
     pub(crate) para_id: u32,
     pub(crate) logical_text: String,
     pub(crate) location: ParaLocation,
-    pub(crate) alignment: STJc,
+    pub(crate) alignment: LineAlign,
     pub(crate) base_rtl: bool,
     pub(crate) numbering: Option<NumInfo>,
     /// The paragraph's runs in LOGICAL order, each
@@ -1227,9 +1227,26 @@ fn build_frag_para(meta: &ParaMeta, lo: u32, hi: u32, sel_nonempty: bool) -> Fra
     };
     FragPara {
         runs,
-        alignment: meta.alignment.to_string(),
+        alignment: alignment_token(meta.alignment, meta.base_rtl).to_string(),
         dir: if meta.base_rtl { "rtl" } else { "ltr" },
         list,
+    }
+}
+
+/// A copied paragraph's alignment: `start` where its lines sit at the leading
+/// edge of its direction, which is where HTML puts a paragraph of that
+/// direction, and otherwise the side or the justification.
+fn alignment_token(align: LineAlign, rtl: bool) -> &'static str {
+    match align {
+        LineAlign::Left if !rtl => "start",
+        LineAlign::Right if rtl => "start",
+        LineAlign::Left => "left",
+        LineAlign::Right => "right",
+        LineAlign::Center => "center",
+        LineAlign::Justify { fill, .. } => match fill {
+            Fill::Words => "both",
+            Fill::Characters => "distribute",
+        },
     }
 }
 
@@ -1554,7 +1571,7 @@ mod tests {
             para_id: id,
             logical_text: String::new(),
             location: ParaLocation::Body { sec: 0, block: 0 },
-            alignment: STJc::Start,
+            alignment: LineAlign::Left,
             base_rtl: false,
             numbering: None,
             runs: Vec::new(),
@@ -1872,7 +1889,7 @@ mod tests {
             para_id: id,
             logical_text: logical.to_string(),
             location: ParaLocation::Body { sec: 0, block: 0 },
-            alignment: STJc::Start,
+            alignment: LineAlign::Left,
             base_rtl: false,
             numbering: None,
             runs,
@@ -2087,7 +2104,7 @@ mod tests {
             para_id: id,
             logical_text: logical.to_string(),
             location: ParaLocation::TableCell { sec: 0, block, row, cell },
-            alignment: STJc::Start,
+            alignment: LineAlign::Left,
             base_rtl: false,
             numbering: None,
             runs: vec![text_run_meta(0, logical)],

@@ -1,10 +1,9 @@
 //! Bidirectional text (§17.3.1.6 `w:bidi`, §17.3.2.30 `w:rtl`) — UAX#9 rule-L2
-//! reordering of a line's items into visual order, and the start/end alignment
-//! swap under an RTL base direction. Relocated verbatim from `lib.rs`.
+//! reordering of a line's items into visual order. Relocated verbatim from
+//! `lib.rs`.
 
 use crate::engine::fonts::text_has_complex;
 use crate::Item;
-use ooxml_wml::types::STJc;
 
 /// UAX#9 rule L2 over a per-item embedding-level array → the visual order
 /// (item indices). Reverse contiguous item runs from the highest level down to
@@ -84,15 +83,4 @@ pub(crate) fn bidi_reorder_line(items: &mut [Item], base_rtl: bool) {
     if order.iter().enumerate().all(|(i, &o)| i == o) { return; } // already in order
     let reordered: Vec<Item> = order.iter().map(|&i| items[i].clone()).collect();
     items.clone_from_slice(&reordered);
-}
-
-/// §17.3.1.6 bidi: `jc` start/end is relative to the paragraph base direction,
-/// so under RTL the start edge is the right margin. Swap Start↔End; Left/Right
-/// are absolute and Center/justify unchanged.
-pub(crate) fn rtl_swap_jc(jc: STJc) -> STJc {
-    match jc {
-        STJc::Start => STJc::End,
-        STJc::End => STJc::Start,
-        other => other,
-    }
 }

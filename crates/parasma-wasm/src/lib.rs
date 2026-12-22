@@ -126,7 +126,7 @@ use wml::content_walk::{flatten_blocks, FlatBlock};
 use wml::hdr_ftr::{layout_section_hdr_ftr, HdrFtrSlot, LaidOutHdrFtr};
 use wml::story::position_story;
 use wml::linebreak::{
-    author_color, comment_anchor_name, justify_line, pack_lines, BreakAfter, LineSegment,
+    author_color, comment_anchor_name, pack_lines, BreakAfter, LineSegment,
     OPEN_COMMENT_IDS,
 };
 use wml::loader::{
@@ -175,7 +175,7 @@ use ooxml_wml::ext::{
     DrawingChartExt, DrawingExt, MathExt, RunExt,
     StyleContext,
 };
-use ooxml_wml::types::{BlockContent, FootnoteEndnote, STJc};
+use ooxml_wml::types::{BlockContent, FootnoteEndnote};
 
 const CSS_FONT_FALLBACK: &str = "-apple-system, BlinkMacSystemFont, sans-serif";
 
@@ -4871,11 +4871,7 @@ impl Viewer {
                                         .then_some(line.ends_with);
                                     let is_last_line = pidx == packed.len() - 1 || hard.is_some();
                                     let mut items = line.items.clone();
-                                    let avail2 = cache.layout.available_width(page_w, cml, cmr, lie);
-                                    if cache.layout.alignment == STJc::Both && !is_last_line {
-                                        justify_line(&mut items, avail2);
-                                    }
-                                    let x_start = cache.layout.x_start(page_w, cml, cmr, line.width(), lie);
+                                    let x_start = cache.layout.place_line(&mut items, page_w, cml, cmr, lie, is_last_line);
                                     let baseline_y = margin_top + y_in_page + line.max_ascent;
                                     let (content_left, content_right) = cache.layout.box_sides(cml, page_w - cmr);
                                     current.push(PageElement::Line(PagedLine {
@@ -4982,15 +4978,8 @@ impl Viewer {
                             let is_last_line = line_idx == cache.lines.len() - 1
                                 || matches!(line.ends_with, BreakAfter::PageBreak | BreakAfter::ColumnBreak);
                             let mut items = line.items.clone();
-                            let avail = cache.layout.available_width(
-                                page_w, col_ml, col_mr, line_indent_extra,
-                            );
-                            if cache.layout.alignment == STJc::Both && !is_last_line {
-                                justify_line(&mut items, avail);
-                            }
-                            let x_start = cache.layout.x_start(
-                                page_w, col_ml, col_mr,
-                                line.width(), line_indent_extra,
+                            let x_start = cache.layout.place_line(
+                                &mut items, page_w, col_ml, col_mr, line_indent_extra, is_last_line,
                             );
                             let baseline_y = margin_top + y_in_page + line.max_ascent;
                             let is_first = line_idx == 0;

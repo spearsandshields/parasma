@@ -8,7 +8,7 @@
 //! (`collect_paragraph_style_chain`/`collect_paragraph_style_rprs`).
 //!
 //! The UAX#14 line breaker + measurement half (`collect_items`/`pack_lines`/
-//! `justify_line`) lives in the sibling `wml/linebreak.rs`, which imports
+//! `justify`) lives in the sibling `wml/linebreak.rs`, which imports
 //! `ResolvedTabStops`/`TabAlignment`/`TabLeader`/`collect_paragraph_style_rprs`
 //! from here via `crate::`; the float-aware packer lives in `wml/float.rs`.
 //! `layout_paragraph` calls `collect_items`/`pack_lines` from `wml::linebreak`.
@@ -37,13 +37,12 @@ use crate::engine::fonts::{
 };
 use crate::engine::paint::{RunStyle, Underline};
 use crate::engine::units::{pt_to_px, twips_to_px};
-use crate::wml::bidi::rtl_swap_jc;
 use crate::wml::loader::DEFAULT_PARAGRAPH_STYLE_KEY;
 use crate::wml::border::{resolve_border_edge, BorderEdge};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::linebreak::{
-    apply_east_asian_refinements, collect_items, pack_lines, AnchoredImageInfo,
-    AnchoredTextBoxInfo, BreakAfter, EaToggles, ImageItem, LayoutLine,
+    apply_east_asian_refinements, collect_items, justify, pack_lines, AnchoredImageInfo,
+    AnchoredTextBoxInfo, BreakAfter, EaToggles, Fill, ImageItem, LayoutLine,
 };
 use crate::wml::drawing::{Insets, Room};
 use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
@@ -156,8 +155,9 @@ impl ResolvedTabStops {
     /// which per §17.3.1.37 is leading-edge-relative ("the left edge for a
     /// left-to-right paragraph, and the right edge for a right-to-left
     /// paragraph") — so the same walk serves both directions; for a base-RTL
-    /// paragraph the End-alignment `x_start` plus the UAX#9 L2 reorder map the
-    /// logical distances onto the right edge (see `pack_lines`/`bidi.rs`).
+    /// paragraph its start alignment, at the right, plus the UAX#9 L2 reorder
+    /// map the logical distances onto the right edge (see
+    /// `pack_lines`/`bidi.rs`).
     pub(crate) fn next_stop(&self, current_x: f64) -> (f64, TabAlignment, TabLeader) {
         for &(pos, align, leader) in &self.custom {
             if pos > current_x + 1.0 {
@@ -651,7 +651,7 @@ pub(crate) fn layout_paragraph(
         // run-shading rect (render.rs, filled at content_width) narrows to the
         // glyphs likewise — the marker inherits highlight from its base run
         // clone, and lvlText scoping is the faithful extent for it too;
-        // `justify_line` excludes sentinel items entirely (a marker is never a
+        // `justify` excludes sentinel items entirely (a marker is never a
         // justification gap-carrier — Word does not stretch the marker slot);
         // the paragraph's minimum content width (content_width.rs) counts the
         // glyphs alone, as it counts no word's trailing space.
@@ -925,8 +925,93 @@ pub(crate) enum PageStart {
     BreakCharacter,
 }
 
+/// A physical side of a line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Side {
+    Left,
+    Right,
+}
+
+/// A paragraph's alignment (§17.3.1.13) resolved against its direction:
+/// every edge here is physical.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LineAlign {
+    Left,
+    Right,
+    Center,
+    /// Lines stretched to both edges, the slack shared as `fill` says. A line
+    /// that is not stretched sits at `last`, the leading edge.
+    Justify {
+        last: Side,
+        fill: Fill,
+    },
+}
+
+impl LineAlign {
+    /// Resolve `jc` (§17.18.44 ST_Jc) against the paragraph's direction:
+    /// `start` is the leading edge, the right in a right-to-left paragraph
+    /// (§17.3.1.6), and Transitional `left` and `right` are start and end
+    /// (Part 4 §14.11.2).
+    pub(crate) fn resolve(jc: STJc, rtl: bool) -> Self {
+        let (lead, trail) = if rtl {
+            (Self::Right, Self::Left)
+        } else {
+            (Self::Left, Self::Right)
+        };
+        let justify = |fill| Self::Justify {
+            last: if rtl { Side::Right } else { Side::Left },
+            fill,
+        };
+        match jc {
+            // Declared: `numTab` aligns to a list tab the engine does not
+            // model; it reads as start.
+            STJc::Start | STJc::Left | STJc::NumTab => lead,
+            STJc::End | STJc::Right => trail,
+            STJc::Center => Self::Center,
+            // Declared: the kashida alignments widen the spaces between
+            // words, as `both` does; no kashida is drawn.
+            STJc::Both | STJc::LowKashida | STJc::MediumKashida | STJc::HighKashida => {
+                justify(Fill::Words)
+            }
+            // Declared: `thaiDistribute` spreads as `distribute` does.
+            STJc::Distribute | STJc::ThaiDistribute => justify(Fill::Characters),
+        }
+    }
+
+    /// Where a line `width` wide starts between the text edges `left` and
+    /// `right` when it is not stretched.
+    pub(crate) fn x(self, left: f64, right: f64, width: f64) -> f64 {
+        let at = |side| match side {
+            Side::Left => left,
+            Side::Right => right - width,
+        };
+        match self {
+            Self::Left => at(Side::Left),
+            Self::Right => at(Side::Right),
+            Self::Center => left + (right - left - width) / 2.0,
+            Self::Justify { last, .. } => at(last),
+        }
+    }
+
+    /// Stretch a line's `items` between the text edges `left` and `right` as
+    /// the alignment says, and return where the line starts. `last` is the
+    /// paragraph's last line or one a page or column break ends: `both` does
+    /// not stretch it, `distribute` does.
+    ///
+    /// Declared: the spec does not say whether `distribute` spreads a
+    /// paragraph's last line; it is spread here.
+    pub(crate) fn place(self, items: &mut [Item], left: f64, right: f64, last: bool) -> f64 {
+        if let Self::Justify { fill, .. } = self {
+            if (!last || fill == Fill::Characters) && justify(items, right - left, fill) {
+                return left;
+            }
+        }
+        self.x(left, right, items.iter().map(|it| it.width).sum())
+    }
+}
+
 pub(crate) struct ParagraphLayout {
-    pub(crate) alignment: STJc,
+    pub(crate) alignment: LineAlign,
     pub(crate) indent_left_px: f64,
     pub(crate) indent_right_px: f64,
     pub(crate) indent_first_line_px: f64,
@@ -1251,26 +1336,21 @@ impl ParagraphLayout {
             .or_else(|| resolve_ppr_option(&style_pprs, default_ppr, |ppr| {
                 ppr.justification.as_deref().map(|j| j.value)
             }));
-        let alignment = {
-            let a = explicit_jc.unwrap_or(STJc::Start);
-            // §17.3.1.6: under RTL, the start edge is the right margin.
-            if base_rtl { rtl_swap_jc(a) } else { a }
-        };
         // OMML display-equation centering: a paragraph whose only significant
         // content is a bare `<m:oMath>` / `<m:oMathPara>` is a display equation.
         // Word centers it via the built-in `centerGroup` default math
         // justification even with NO settings.xml mathPr, so an ABSENT jc ⇒
         // center. An explicit w:jc is honored (left/right/center) instead. The
-        // centering rides the existing STJc::Center `x_start` branch: the display
-        // atom owns its line, so line_width == mathbox.width and the equation box
-        // centers on the content width. Gated on `is_display_math_paragraph`, so
-        // every non-math paragraph resolves alignment exactly as before.
+        // centering rides `LineAlign::Center`: the display atom owns its line,
+        // so line_width == mathbox.width and the equation box centers on the
+        // content width. Gated on `is_display_math_paragraph`, so every
+        // non-math paragraph resolves alignment exactly as before.
         let alignment = if explicit_jc.is_none()
             && crate::wml::math::is_display_math_paragraph(paragraph)
         {
-            STJc::Center
+            LineAlign::Center
         } else {
-            alignment
+            LineAlign::resolve(explicit_jc.unwrap_or(STJc::Start), base_rtl)
         };
 
         let left_of = |ind: &ooxml_wml::types::CTInd| -> Option<i64> {
@@ -1445,6 +1525,24 @@ impl ParagraphLayout {
         }
     }
 
+    /// The text edges of a line of the paragraph in a box from
+    /// `margin_left_px` to `page_width_px - margin_right_px`: inside its
+    /// indents, and `line_indent_extra` further in at the left.
+    fn text_edges(
+        &self,
+        page_width_px: f64,
+        margin_left_px: f64,
+        margin_right_px: f64,
+        line_indent_extra: f64,
+    ) -> (f64, f64) {
+        (
+            margin_left_px + self.indent_left_px + line_indent_extra,
+            page_width_px - margin_right_px - self.indent_right_px,
+        )
+    }
+
+    /// Where a line `line_width` wide starts when it is not stretched
+    /// ([`LineAlign::x`]).
     pub(crate) fn x_start(
         &self,
         page_width_px: f64,
@@ -1453,14 +1551,33 @@ impl ParagraphLayout {
         line_width: f64,
         line_indent_extra: f64,
     ) -> f64 {
-        let left_edge = margin_left_px + self.indent_left_px + line_indent_extra;
-        let right_edge = page_width_px - margin_right_px - self.indent_right_px;
-        let content_width = right_edge - left_edge;
-        match self.alignment {
-            STJc::Center => left_edge + (content_width - line_width) / 2.0,
-            STJc::End | STJc::Right => right_edge - line_width,
-            _ => left_edge,
-        }
+        let (left, right) = self.text_edges(
+            page_width_px,
+            margin_left_px,
+            margin_right_px,
+            line_indent_extra,
+        );
+        self.alignment.x(left, right, line_width)
+    }
+
+    /// Stretch the `items` of one of the paragraph's lines as its alignment
+    /// says and return where the line starts ([`LineAlign::place`]).
+    pub(crate) fn place_line(
+        &self,
+        items: &mut [Item],
+        page_width_px: f64,
+        margin_left_px: f64,
+        margin_right_px: f64,
+        line_indent_extra: f64,
+        last: bool,
+    ) -> f64 {
+        let (left, right) = self.text_edges(
+            page_width_px,
+            margin_left_px,
+            margin_right_px,
+            line_indent_extra,
+        );
+        self.alignment.place(items, left, right, last)
     }
 
     pub(crate) fn available_width(
@@ -1470,9 +1587,13 @@ impl ParagraphLayout {
         margin_right_px: f64,
         line_indent_extra: f64,
     ) -> f64 {
-        let left_edge = margin_left_px + self.indent_left_px + line_indent_extra;
-        let right_edge = page_width_px - margin_right_px - self.indent_right_px;
-        right_edge - left_edge
+        let (left, right) = self.text_edges(
+            page_width_px,
+            margin_left_px,
+            margin_right_px,
+            line_indent_extra,
+        );
+        right - left
     }
 
     /// The height of a line whose largest font is `max_font_pt` and whose
@@ -1606,7 +1727,7 @@ mod line_height_tests {
     /// for everything else, so we can exercise `line_height` in isolation.
     fn para(line_spacing_twips: Option<i64>, rule: STLineSpacingRule) -> ParagraphLayout {
         ParagraphLayout {
-            alignment: STJc::Start,
+            alignment: LineAlign::Left,
             base_rtl: false,
             indent_left_px: 0.0,
             indent_right_px: 0.0,

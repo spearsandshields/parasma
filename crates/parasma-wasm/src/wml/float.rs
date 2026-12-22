@@ -2,9 +2,8 @@
 //! and the float-aware line packer. Verbatim relocation from `lib.rs`:
 //! the self-contained float cluster (anchor position resolution, polygon/
 //! interval clipping, `pack_lines_around_floats`). Parse-time wrap data
-//! (`WrapInfo`/`WrapMode`/`WrapTextSide`) and the shared line types
-//! (`Item`/`LineSegment`/`LayoutLine`/`justify_line`) deliberately STAY in
-//! `lib.rs`; this module imports them via `crate::`.
+//! (`WrapInfo`/`WrapMode`/`WrapTextSide`) lives in `wml/drawing.rs` and the
+//! shared line types (`Item`/`LineSegment`) in `wml/linebreak.rs`.
 //!
 //! Purity is enforced by the oracle snapshot tests — their geometry hashes
 //! must not drift on a pure move.
@@ -15,9 +14,8 @@ use crate::wml::drawing::{WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::linebreak::{
     accumulate_item_metrics, fit_drawings, item_fits, resolve_tab, tab_lookaheads, trailing_blank_reserve, BreakAfter,
 };
-use crate::wml::paragraph::{LineHeight, ParagraphLayout, ResolvedTabStops};
-use crate::{justify_line, Item, LineSegment};
-use ooxml_wml::types::STJc;
+use crate::wml::paragraph::{LineAlign, LineHeight, ParagraphLayout, ResolvedTabStops};
+use crate::{Item, LineSegment};
 
 /// The child that positions an anchor on one axis: an absolute offset from
 /// its reference box (§20.4.2.12 posOffset) or an alignment within it
@@ -565,7 +563,7 @@ pub(crate) fn pack_lines_around_floats(
     first_line_indent: f64,
     line_height: f64,
     y_first_top: f64,
-    align: STJc,
+    align: LineAlign,
     font_cache: &FontCache,
     tab_stops: &ResolvedTabStops,
 ) -> Vec<WrappedLine> {
@@ -608,10 +606,15 @@ pub(crate) fn pack_lines_around_floats(
     let mut seg_w = 0.0_f64;
     let mut seg_items: Vec<Item> = Vec::new();
     let mut line_segs: Vec<LineSegment> = Vec::new();
+    // The gap each segment is set in, where it takes its alignment: of the
+    // line being filled in `line_gaps`, of each finished line in `gaps`.
+    let mut line_gaps: Vec<(f64, f64)> = Vec::new();
+    let mut gaps: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut asc = 0.0; let mut desc = 0.0; let mut fpt = DEFAULT_FONT_PT;
 
     macro_rules! flush_segment { () => {{
         if !seg_items.is_empty() {
+            line_gaps.push((seg_x, intervals[seg_idx].1));
             line_segs.push(LineSegment { x_start: seg_x, items: std::mem::take(&mut seg_items) });
         }
         seg_w = 0.0;
@@ -620,6 +623,7 @@ pub(crate) fn pack_lines_around_floats(
     macro_rules! finish_line { ($ends_with:expr, $items_end:expr) => {{
         flush_segment!();
         let drawing_extra = fit_drawings(line_segs.iter().flat_map(|s| &s.items), &mut asc, &mut desc, font_cache);
+        gaps.push(std::mem::take(&mut line_gaps));
         out.push(WrappedLine {
             segments: std::mem::take(&mut line_segs),
             items_end: $items_end,
@@ -728,6 +732,7 @@ pub(crate) fn pack_lines_around_floats(
     if !seg_items.is_empty() || !line_segs.is_empty() {
         flush_segment!();
         let drawing_extra = fit_drawings(line_segs.iter().flat_map(|s| &s.items), &mut asc, &mut desc, font_cache);
+        gaps.push(std::mem::take(&mut line_gaps));
         out.push(WrappedLine {
             segments: std::mem::take(&mut line_segs),
             items_end: n_in,
@@ -748,17 +753,11 @@ pub(crate) fn pack_lines_around_floats(
         "pack_lines_around_floats: item-count conservation violated"
     );
 
-    // Per-segment justification: each segment justifies to its own interval
-    // width (skipping the last line, per normal justify rules).
-    if align == STJc::Both {
-        let n = out.len();
-        for (i, wl) in out.iter_mut().enumerate() {
-            if i + 1 == n { continue; }
-            let ivs = line_free_intervals(
-                floats, i, y_first_top, line_height, dom_left, dom_right, first_line_indent);
-            for (seg, iv) in wl.segments.iter_mut().zip(ivs.iter()) {
-                justify_line(&mut seg.items, iv.1 - iv.0);
-            }
+    // Each segment takes the paragraph's alignment inside its own gap.
+    let n = out.len();
+    for (i, (wl, line_gaps)) in out.iter_mut().zip(&gaps).enumerate() {
+        for (seg, &(start, end)) in wl.segments.iter_mut().zip(line_gaps) {
+            seg.x_start = align.place(&mut seg.items, start, end, i + 1 == n);
         }
     }
 
@@ -1218,7 +1217,7 @@ mod packer_conservation_tests {
             let items = vec![item("word", 40.0, BreakAfter::Allowed)];
             let out = pack_lines_around_floats(
                 items, &floats, 0.0, 600.0, 0.0, pitch, 0.0,
-                STJc::Left, &FontCache::new(), &no_tabs(),
+                LineAlign::Left, &FontCache::new(), &no_tabs(),
             );
             // One walk line + one line holding the word. Stepping would have emitted
             // ~17,000 at 1 twip, and never returned at all at 0.
@@ -1248,7 +1247,7 @@ mod packer_conservation_tests {
         ];
         let fc = FontCache::new();
         let out = pack_lines_around_floats(
-            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, STJc::Start, &fc, &no_tabs());
+            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, &fc, &no_tabs());
         assert_eq!(out.len(), 2);
         assert!(out[0].ends_with == BreakAfter::PageBreak, "break carrier line must flag the page break");
         assert_eq!(placed_count(&out), 3, "all 3 items must reach segments");
@@ -1265,7 +1264,7 @@ mod packer_conservation_tests {
         ];
         let fc = FontCache::new();
         let out = pack_lines_around_floats(
-            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, STJc::Start, &fc, &no_tabs());
+            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, &fc, &no_tabs());
         assert_eq!(out.len(), 2);
         assert_eq!(placed_count(&out), 2, "only the ws item may be lost");
         let texts: Vec<&str> = out.iter().flat_map(|wl| &wl.segments)

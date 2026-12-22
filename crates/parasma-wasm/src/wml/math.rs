@@ -47,10 +47,9 @@
 //! `<m:oMath>` (or an `<m:oMathPara>`) is a DISPLAY equation — Word centers it
 //! via the built-in `centerGroup` default math justification even with no
 //! settings.xml mathPr. [`is_display_math_paragraph`] detects that case and
-//! `ParagraphLayout::resolve` centers the line (honoring an explicit `w:jc`);
-//! the centering rides the existing `STJc::Center` `x_start` branch because the
-//! display atom owns its line. Inline `<m:oMath>` seated among real runs stays
-//! inline (left).
+//! `ParagraphLayout::from_resolved` centers the line (honoring an explicit `w:jc`);
+//! the centering rides `LineAlign::Center` because the display atom owns its
+//! line. Inline `<m:oMath>` seated among real runs stays inline (left).
 
 use ooxml_omml::{
     Accent, Bar, BorderBox, Delimiter, EquationArray, Fraction, Function, GroupChar, Limit,

@@ -3,13 +3,13 @@
 //! the run→item collection state machine (`collect_items` with its complex-
 //! field/tracked-change/hyperlink/bookmark handling), the shared line types
 //! (`Item`/`LineSegment`/`LayoutLine`), and the line packer (`pack_lines`,
-//! `justify_line`). Tab-stop *resolution* (`ResolvedTabStops`) and paragraph
+//! `justify`). Tab-stop *resolution* (`ResolvedTabStops`) and paragraph
 //! layout (`layout_paragraph`) deliberately STAY in `lib.rs` for now (they go
 //! to `wml/paragraph.rs` in a later round); this module imports
 //! `ResolvedTabStops`/`TabAlignment`/`TabLeader` via `crate::`. The float-aware
 //! packer (`pack_lines_around_floats`) lives in the sibling `wml/float.rs`,
-//! which imports `Item`/`LineSegment`/`LayoutLine`/`justify_line` from here via
-//! `crate::`. `bidi_reorder_line` is imported from `wml::bidi`.
+//! which imports `Item`/`LineSegment` from here via `crate::`.
+//! `bidi_reorder_line` is imported from `wml::bidi`.
 //!
 //! Purity is enforced by the oracle snapshot tests — their geometry hashes
 //! must not drift on a pure move.
@@ -1198,18 +1198,37 @@ fn decimal_pre_separator_width<I: Borrow<Item>>(span: &[I]) -> f64 {
     acc
 }
 
-/// Distribute a justified line's slack across its inter-word gaps in place:
-/// widen each stretchable item (trailing-space / autospace gaps, excluding
-/// sentinel markers and tabs/images) by an equal share of `available_width -
-/// line_width`, so the line's last glyph reaches the right margin. No-op when
-/// the line already fills (or overflows) the width. Governing spec: §17.3.1.13
-/// `w:jc="both"` justification.
-pub(crate) fn justify_line(items: &mut [Item], available_width: f64) {
-    let line_width: f64 = items.iter().map(|it| it.width).sum();
-    let extra = available_width - line_width;
+/// How a justified line shares its slack (§17.3.1.13, §17.18.44 ST_Jc).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Fill {
+    /// Between words (`both`): the space that ends each word widens.
+    Words,
+    /// Between characters (`distribute`): every character but the line's
+    /// last widens by one pitch.
+    Characters,
+}
+
+/// Stretch a line, in place, by its slack: `available_width` less the width
+/// of its `items`, shared as `fill` says. Returns whether the line was
+/// stretched; it is not when it already fills (or overflows) the width, or has
+/// nowhere to put the slack.
+///
+/// Declared: the line's trailing space stays inside the width, so a line that
+/// ends in one ends that much short of the edge.
+pub(crate) fn justify(items: &mut [Item], available_width: f64, fill: Fill) -> bool {
+    let extra = available_width - items.iter().map(|it| it.width).sum::<f64>();
     if extra <= 0.0 {
-        return;
+        return false;
     }
+    match fill {
+        Fill::Words => widen_words(items, extra),
+        Fill::Characters => widen_characters(items, extra),
+    }
+}
+
+/// Share `extra` equally among a line's stretchable items: those that end in
+/// a space (or an autospace gap); never a tab, a picture or a sentinel.
+fn widen_words(items: &mut [Item], extra: f64) -> bool {
     // Sentinel items (numbering markers, bookmark anchors) are excluded: Word
     // never stretches the marker/suffix gap on justified lines, and a decorated
     // marker legitimately carries content_width < width (the §17.9.24 clamp).
@@ -1225,7 +1244,7 @@ pub(crate) fn justify_line(items: &mut [Item], available_width: f64) {
             && it.char_start != CHAR_START_SENTINEL && it.width > it.content_width)
         .count();
     if gap_count == 0 {
-        return;
+        return false;
     }
     let per_gap = extra / gap_count as f64;
     for item in items.iter_mut() {
@@ -1234,6 +1253,67 @@ pub(crate) fn justify_line(items: &mut [Item], available_width: f64) {
             item.width += per_gap;
         }
     }
+    true
+}
+
+/// Share `extra` among the characters of a line: one pitch after each but the
+/// last, which ends the line. A character is a cluster of the item's shaped
+/// run, so a mark stays on its letter; the pitch widens its advance as
+/// character spacing does (§17.3.2.35), so painting and selection see it.
+///
+/// Declared: a right-to-left run is drawn whole, so that its letters join;
+/// the pitch inside one shows only as its width.
+fn widen_characters(items: &mut [Item], extra: f64) -> bool {
+    let takes = |it: &Item| it.tab.is_none() && it.char_start != CHAR_START_SENTINEL;
+    let characters = |it: &Item| match &it.shaped {
+        Some(run) => run.glyphs.chunk_by(|a, b| a.cluster == b.cluster).count(),
+        None => it.visible_text().chars().count(),
+    };
+    let n: usize = items.iter().filter(|it| takes(it)).map(characters).sum();
+    if n < 2 {
+        return false;
+    }
+    let pitch = extra / (n - 1) as f64;
+    let mut to_widen = n - 1;
+    for item in items.iter_mut().filter(|it| takes(it)) {
+        // The pitch after a trailing space is not the item's content.
+        let (mut wide, mut content) = (0.0, 0.0);
+        let mut widen = |in_words: bool| {
+            if to_widen == 0 {
+                return false;
+            }
+            to_widen -= 1;
+            wide += pitch;
+            if in_words {
+                content += pitch;
+            }
+            true
+        };
+        if let Some(run) = &mut item.shaped {
+            let words_end = run.text.trim_end().len() as u32;
+            for cluster in run.glyphs.chunk_by_mut(|a, b| a.cluster == b.cluster) {
+                if !widen(cluster[0].cluster < words_end) {
+                    break;
+                }
+                if let Some(g) = cluster.last_mut() {
+                    g.x_advance += pitch;
+                }
+            }
+            run.total_advance += wide;
+            run.is_simple = false;
+        } else {
+            let text = item.visible_text();
+            let words_end = text.trim_end().len();
+            for (at, _) in text.char_indices() {
+                if !widen(at < words_end) {
+                    break;
+                }
+            }
+        }
+        item.width += wide;
+        item.content_width += content;
+    }
+    true
 }
 
 /// The lookahead a tab's alignment needs: the total advance of the run of items
@@ -1693,7 +1773,7 @@ pub(crate) struct Item {
     /// its position, with open-id state carried ACROSS paragraphs by the
     /// `OPEN_COMMENT_IDS` thread-local (comment ranges routinely span
     /// paragraphs). Mirrors the `link`/`bookmark` post-hoc stamp — it never
-    /// changes widths, so the geometry hot loop (`pack_lines`/`justify_line`) is
+    /// changes widths, so the geometry hot loop (`pack_lines`/`justify`) is
     /// untouched. `SmallVec<[i64; 1]>` is allocation-free in the common 0/1-id
     /// case; only overlapping ranges spill to the heap. Read by `comment_rects`
     /// (the post-layout pairing/overlap accessor) — kept generic (no `kind`

@@ -10,6 +10,18 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: a right-to-left paragraph aligned left sits against its right
+  margin and one aligned right against its left, as the format defines left
+  and right in such a paragraph; they sat on the side they named. A justified
+  right-to-left paragraph ends with its last line at the right margin, where
+  it ended at the left. Copied text keeps the side such a paragraph sits on.
+- Documents: distributed text spreads every line, the last one too, with
+  even spacing between its characters; it was aligned left. Arabic
+  justification (the kashida settings) spaces its words out as justified
+  text does, without stretching the letters yet; it was aligned left.
+- Documents: a line beside a floating picture, shape or text box is centred
+  or right-aligned in the room beside it, as its paragraph asks. Every such
+  line started at the left of that room.
 - Documents: legacy (VML) text boxes are filled white when they name no fill
   colour, the format's default; they were see-through. Their fill and line
   colours show when written with a palette index, as in `#c0504d [3205]`, and

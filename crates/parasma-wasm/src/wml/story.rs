@@ -14,11 +14,11 @@ use std::collections::HashMap;
 use wasm_bindgen::JsValue;
 
 use ooxml_wml::ext::StyleContext;
-use ooxml_wml::types::{BlockContent, STJc};
+use ooxml_wml::types::BlockContent;
 
 use crate::engine::fonts::{FontCache, ThemeFonts};
 use crate::wml::content_walk::{flatten_blocks, FlatBlock};
-use crate::wml::linebreak::{justify_line, BreakAfter, Item};
+use crate::wml::linebreak::{BreakAfter, Item};
 use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLevelDef};
 use crate::wml::page::{BlockCache, PagedLine, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::paragraph::{
@@ -219,16 +219,14 @@ pub(crate) fn position_story(
                             line.ends_with,
                             BreakAfter::PageBreak | BreakAfter::ColumnBreak
                         );
-                    if pc.layout.alignment == STJc::Both && !last {
-                        let avail =
-                            pc.layout
-                                .available_width(outer_width, inset_left, inset_right, indent);
-                        justify_line(&mut items, avail);
-                    }
-                    let line_w: f64 = items.iter().map(|i| i.width).sum();
-                    let x_start =
-                        pc.layout
-                            .x_start(outer_width, inset_left, inset_right, line_w, indent);
+                    let x_start = pc.layout.place_line(
+                        &mut items,
+                        outer_width,
+                        inset_left,
+                        inset_right,
+                        indent,
+                        last,
+                    );
                     let lh = pc.height(li..li + 1).advance;
                     lines.push(
                         PagedLine {
