@@ -20115,6 +20115,177 @@ fn a_legacy_shape_not_drawn_takes_its_room_in_the_line() {
     near(height(&group("width:60pt;height:72pt;visibility:hidden")), plain, "a hidden group: none");
 }
 
+// ─── Legacy form fields (§17.16.17 ffData) ──────────────────────────────────
+//
+// A FORMCHECKBOX shows a box, crossed when checked, and a FORMDROPDOWN the
+// text of one of its entries; neither stores a result. A FORMTEXT field shows
+// the result it stores, as a field the engine does not evaluate does. The
+// document is `wps_docx`'s, Arimo 11 pt.
+
+/// A complex form field: the properties `ff_data` (the children of
+/// `w:ffData`), the instruction `instr`, the stored result `result` (runs),
+/// and `rpr` on each of its own runs.
+fn form_field(rpr: &str, ff_data: &str, instr: &str, result: &str) -> String {
+    let rpr = if rpr.is_empty() { String::new() } else { format!("<w:rPr>{rpr}</w:rPr>") };
+    format!(
+        r#"<w:r>{rpr}<w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="F"/><w:enabled/><w:calcOnExit w:val="0"/>{ff_data}</w:ffData></w:fldChar></w:r><w:r>{rpr}<w:instrText xml:space="preserve"> {instr} </w:instrText></w:r><w:r>{rpr}<w:fldChar w:fldCharType="separate"/></w:r>{result}<w:r>{rpr}<w:fldChar w:fldCharType="end"/></w:r>"#
+    )
+}
+
+/// A check box whose `w:checkBox` holds `props`.
+fn form_check_box(rpr: &str, props: &str) -> String {
+    form_field(rpr, &format!("<w:checkBox>{props}</w:checkBox>"), "FORMCHECKBOX", "")
+}
+
+/// A drop-down whose `w:ddList` holds `props` and then the entries `one` and
+/// `two`, storing `result`.
+fn form_drop_down(props: &str, result: &str) -> String {
+    form_field("", &format!(r#"<w:ddList>{props}<w:listEntry w:val="one"/><w:listEntry w:val="two"/></w:ddList>"#), "FORMDROPDOWN", result)
+}
+
+/// A path the paint strokes: the bounds `(x0, y0, x1, y1)` of its points on
+/// the page, whether it runs corner to corner both ways, and its colour.
+#[derive(Debug)]
+struct StrokedPath {
+    bounds: (f64, f64, f64, f64),
+    crossed: bool,
+    color: String,
+}
+
+/// Every path `ops` stroke, its points placed on the page through the
+/// translations in force.
+fn stroked_paths(ops: &[crate::engine::displaylist::DrawCmd]) -> Vec<StrokedPath> {
+    use crate::engine::displaylist::DrawCmd;
+    let (mut at, mut saved) = ((0.0, 0.0), Vec::new());
+    let (mut subpaths, mut color, mut out): (Vec<Vec<(f64, f64)>>, String, Vec<StrokedPath>) = (Vec::new(), String::new(), Vec::new());
+    for op in ops {
+        match op {
+            DrawCmd::Save => saved.push(at),
+            DrawCmd::Restore => at = saved.pop().unwrap_or((0.0, 0.0)),
+            DrawCmd::Translate { x, y } => at = (at.0 + x, at.1 + y),
+            DrawCmd::BeginPath => subpaths.clear(),
+            DrawCmd::MoveTo { x, y } => subpaths.push(vec![(at.0 + x, at.1 + y)]),
+            DrawCmd::LineTo { x, y } => subpaths.last_mut().expect("a subpath").push((at.0 + x, at.1 + y)),
+            DrawCmd::SetStrokeStyle(c) => color = c.clone(),
+            DrawCmd::Stroke => {
+                let points = subpaths.iter().flatten();
+                let bounds = points.fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, &(x, y)| (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y)));
+                let (x0, y0, x1, y1) = bounds;
+                let joins = |a: (f64, f64), b: (f64, f64)| subpaths.iter().any(|s| s.windows(2).any(|w| {
+                    let same = |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).abs() < 0.01 && (p.1 - q.1).abs() < 0.01;
+                    (same(w[0], a) && same(w[1], b)) || (same(w[0], b) && same(w[1], a))
+                }));
+                let crossed = joins((x0, y0), (x1, y1)) && joins((x1, y0), (x0, y1));
+                out.push(StrokedPath { bounds, crossed, color: color.clone() });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A check box is drawn where its field stands: a square box on the line's
+/// baseline, in the text's colour, crossed when it is checked. Its state is
+/// `w:checked` (§17.16.8), which wins over `w:default` (§17.16.12); with
+/// neither it is not checked.
+#[test]
+fn a_check_box_is_a_box_crossed_when_checked() {
+    let cases = [
+        ("no state", "<w:sizeAuto/>", false),
+        ("default on", r#"<w:sizeAuto/><w:default w:val="1"/>"#, true),
+        ("checked off over default on", r#"<w:sizeAuto/><w:default w:val="1"/><w:checked w:val="0"/>"#, false),
+        ("checked over default off", r#"<w:sizeAuto/><w:default w:val="0"/><w:checked/>"#, true),
+    ];
+    let body: String = cases.iter().map(|(_, props, _)| p("", &format!("{}{}", r("", "Box "), form_check_box("", props)))).collect();
+    let v = layout(wps_docx(&body));
+    let paths = stroked_paths(&page_ops(&v, 0, None));
+    assert_eq!(paths.len(), cases.len(), "one box a field: {paths:?}");
+    for (((what, _, checked), path), line) in cases.iter().zip(&paths).zip(body_lines(&v)) {
+        assert_eq!(path.crossed, *checked, "{what}: {path:?}");
+        assert_eq!(path.color, "#000000", "{what}: the text's colour");
+        let (x0, y0, x1, y1) = path.bounds;
+        near(x1 - x0, y1 - y0, &format!("{what}: a square"));
+        near(y1, line.baseline_y, &format!("{what}: on the baseline"));
+        let seg = &line.segments[0];
+        let at = seg.x_start + seg.items[..seg.items.len() - 1].iter().map(|i| i.width).sum::<f64>();
+        let item = seg.items.last().expect("the box's item");
+        assert!(x0 >= at && x1 <= at + item.width, "{what}: inside its item, {at} + {}: {path:?}", item.width);
+        assert_eq!(line_text(&line), "Box ", "{what}: no text of its own");
+    }
+}
+
+/// MEASURED IN WORD (page counts): a check box takes the size `w:size` gives
+/// (§17.16.29) when it names one, else the size of its field's own text
+/// (`w:sizeAuto`, §17.16.30). It is shown in that point size, as a character
+/// is, so its line is as tall as a line of text that size.
+#[test]
+fn a_check_box_takes_its_size_or_its_fields() {
+    let line_of = |runs: String| {
+        let v = layout(wps_docx(&p("", &format!("{}{runs}", r("", "Box ")))));
+        let path = stroked_paths(&page_ops(&v, 0, None)).into_iter().next();
+        (body_lines(&v).remove(0).line_height, path.map(|p| p.bounds.2 - p.bounds.0))
+    };
+    let (plain, _) = line_of(String::new());
+    let (text_36, _) = line_of(r(r#"<w:sz w:val="72"/>"#, "X"));
+    let (auto, auto_side) = line_of(form_check_box("", "<w:sizeAuto/>"));
+    let (sized, sized_side) = line_of(form_check_box("", r#"<w:size w:val="72"/>"#));
+    let (auto_36, auto_36_side) = line_of(form_check_box(r#"<w:sz w:val="72"/>"#, "<w:sizeAuto/>"));
+    let (auto_side, sized_side, auto_36_side) = (auto_side.expect("drawn"), sized_side.expect("drawn"), auto_36_side.expect("drawn"));
+    near(auto, plain, "an 11 pt box: the line of its text");
+    near(sized, text_36, "a 36 pt box: a line of 36 pt text");
+    near(auto_36, text_36, "a box of 36 pt field text: the same");
+    near(sized_side / auto_side, 36.0 / 11.0, "the box scales with its size");
+    near(auto_36_side, sized_side, "36 pt either way");
+}
+
+/// MEASURED IN WORD (page counts): a drop-down shows its `w:result` entry
+/// (§17.16.28), else its `w:default` (§17.16.11), else its first (§17.16.25).
+/// An index with no entry is passed over (§17.16.28, §17.16.11).
+#[test]
+fn a_drop_down_shows_its_result_else_its_default_else_its_first_entry() {
+    for (props, want) in [
+        ("", "one"),
+        (r#"<w:result w:val="1"/>"#, "two"),
+        (r#"<w:default w:val="1"/>"#, "two"),
+        (r#"<w:result w:val="0"/><w:default w:val="1"/>"#, "one"),
+        (r#"<w:result w:val="2"/><w:default w:val="1"/>"#, "two"),
+        (r#"<w:default w:val="-1"/>"#, "one"),
+    ] {
+        let v = layout(wps_docx(&p("", &format!("{}{}", r("", "Pick "), form_drop_down(props, "")))));
+        let text: String = body_lines(&v).iter().map(line_text).collect();
+        assert_eq!(text, format!("Pick {want}"), "{props:?}");
+    }
+}
+
+/// A drop-down's entry is text: it shows in its field's formatting, the
+/// formatting of the result it stores when it stores one, decoded, and in
+/// place of that result.
+#[test]
+fn a_drop_down_entry_is_text_in_its_fields_formatting() {
+    let entities = form_field("", r#"<w:ddList><w:listEntry w:val="Fish &amp; &#x43;hips"/></w:ddList>"#, "FORMDROPDOWN", "");
+    let bold = form_field("<w:b/>", r#"<w:ddList><w:listEntry w:val="one"/></w:ddList>"#, "FORMDROPDOWN", "");
+    let stored = form_drop_down(r#"<w:result w:val="1"/>"#, &r("<w:i/>", "old"));
+    let v = layout(wps_docx(&[p("", &entities), p("", &bold), p("", &stored)].concat()));
+    let lines = body_lines(&v);
+    assert_eq!(lines.iter().map(line_text).collect::<Vec<_>>(), ["Fish & Chips", "one", "two"]);
+    let style = |l: &PagedLine| l.segments[0].items[0].style.clone();
+    assert!(style(&lines[1]).bold, "the field's own runs' formatting");
+    assert!(style(&lines[2]).italic, "the stored result's formatting");
+}
+
+/// A text input (FORMTEXT) shows the result it stores, as before; so does a
+/// field whose instruction is not the kind its properties describe
+/// (§17.16.7: they are then ignored), which draws no box.
+#[test]
+fn a_text_form_field_shows_its_stored_result() {
+    let text = form_field("", r#"<w:textInput><w:maxLength w:val="20"/></w:textInput>"#, "FORMTEXT", &r("", "Ada"));
+    let bare = form_field("", "", "FORMTEXT", &r("", "Lovelace"));
+    let mismatched = form_field("", r#"<w:checkBox><w:sizeAuto/><w:default w:val="1"/></w:checkBox>"#, "FORMTEXT", &r("", "kept"));
+    let v = layout(wps_docx(&[p("", &text), p("", &bare), p("", &mismatched)].concat()));
+    assert_eq!(body_lines(&v).iter().map(line_text).collect::<Vec<_>>(), ["Ada", "Lovelace", "kept"]);
+    assert!(stroked_paths(&page_ops(&v, 0, None)).is_empty(), "no box");
+}
+
 // ─── Running heads (STYLEREF in a header or footer, §17.16.5.59) ────────────
 //
 // Which paragraph a running head shows was measured in Word: the first

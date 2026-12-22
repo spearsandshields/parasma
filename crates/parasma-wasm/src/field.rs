@@ -3,7 +3,8 @@
 //! A complex field's instruction string (from `instrText` runs) or a simple
 //! field's `instr` attribute is parsed into a [`FieldInstruction`], and field
 //! results are formatted via the `\*` (general), `\#` (numeric), and `\@`
-//! (date) switches.
+//! (date) switches. A legacy form field's properties (`w:ffData`) give what
+//! a check box or a drop-down shows.
 //!
 //! Clean-room implementation from ECMA-376 §17.16. The formatter covers the
 //! general, numeric and date switches in full: case-aware roman
@@ -178,6 +179,12 @@ pub enum FieldInstruction {
     /// paragraph's number or position instead of its text. `\t` only changes
     /// what `\n`, `\r` and `\w` show, so on its own the field shows the text.
     StyleRef { style: String, last: bool, numbered: bool, sw: CommonSwitches },
+    /// FORMCHECKBOX (§17.16.5.20): a check box, as its properties
+    /// ([`check_box`]) set it.
+    FormCheckBox,
+    /// FORMDROPDOWN (§17.16.5.21): the entry of its list its properties
+    /// ([`drop_down_entry`]) choose.
+    FormDropDown,
     /// Any field we don't evaluate live — its cached result is rendered as-is.
     Other,
 }
@@ -195,7 +202,7 @@ impl FieldInstruction {
             | FieldInstruction::SaveDate(s)
             | FieldInstruction::PrintDate(s)
             | FieldInstruction::StyleRef { sw: s, .. } => Some(s),
-            FieldInstruction::Other => None,
+            FieldInstruction::FormCheckBox | FieldInstruction::FormDropDown | FieldInstruction::Other => None,
         }
     }
 }
@@ -290,6 +297,8 @@ pub fn parse(input: &str) -> FieldInstruction {
             },
             None => FieldInstruction::Other,
         },
+        "FORMCHECKBOX" => FieldInstruction::FormCheckBox,
+        "FORMDROPDOWN" => FieldInstruction::FormDropDown,
         _ => FieldInstruction::Other,
     }
 }
@@ -780,6 +789,76 @@ pub fn resolve_doc_field(instr: &str, dates: &DocDates) -> Option<String> {
         Some(case) => case.apply(&out),
         None => out,
     })
+}
+
+// ─── Legacy form fields (§17.16.17) ─────────────────────────────────────────
+
+/// A check box (§17.16.7), as its properties set it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CheckBox {
+    /// Whether it is crossed: its state (`w:checked`, §17.16.8), else its
+    /// default state (`w:default`, §17.16.12), else not.
+    pub checked: bool,
+    /// Its size in points (`w:size`, §17.16.29, in half-points), or `None`
+    /// for the size of its field's own characters (`w:sizeAuto`, §17.16.30,
+    /// the other side of the schema's choice). MEASURED IN WORD (page
+    /// counts).
+    pub size_pt: Option<f64>,
+}
+
+/// The properties of the kind `kind` (`checkBox`, `ddList`) a form field's
+/// begin mark carries (`w:ffData`, §17.16.17). The parser keeps them raw.
+fn form_properties<'a>(ff: &'a ooxml_wml::types::CTFFData, kind: &str) -> Option<&'a ooxml_xml::RawXmlElement> {
+    ff.extra_children.iter().find_map(|c| match &c.node {
+        ooxml_xml::RawXmlNode::Element(e) if crate::engine::raw_xml::xml_local_name(&e.name) == kind => Some(e),
+        _ => None,
+    })
+}
+
+/// The first child `name` of `props`, as the value it gives (`w:val`, `None`
+/// when it gives none); `None` when there is no such child.
+fn property<'a>(props: Option<&'a ooxml_xml::RawXmlElement>, name: &'a str) -> Option<Option<&'a str>> {
+    let child = crate::engine::raw_xml::raw_children(props?, name).next()?;
+    Some(crate::engine::raw_xml::raw_attr(child, "val"))
+}
+
+/// The check box a field shows when its instruction is FORMCHECKBOX, from
+/// the properties its begin mark carries (`ff`); `None` for any other
+/// field, whose check box properties are ignored (§17.16.7). Its state and
+/// size are the defaults when it carries none.
+///
+/// Not measured in Word: `w:checked` wins over `w:default`, as §17.16.8
+/// says.
+pub fn check_box(instr: &str, ff: Option<&ooxml_wml::types::CTFFData>) -> Option<CheckBox> {
+    if parse(instr) != FieldInstruction::FormCheckBox {
+        return None;
+    }
+    let props = ff.and_then(|ff| form_properties(ff, "checkBox"));
+    // An on/off property (§17.17.4) with no value is on.
+    let flag = |name| property(props, name).map(|v| v.is_none_or(crate::on_off));
+    let size_pt = property(props, "size").flatten().and_then(|hps| hps.parse::<u32>().ok()).map(|hps| f64::from(hps) / 2.0);
+    Some(CheckBox { checked: flag("checked").or_else(|| flag("default")).unwrap_or(false), size_pt })
+}
+
+/// The entry a field shows when its instruction is FORMDROPDOWN (§17.16.9),
+/// from the properties its begin mark carries (`ff`); `None` for any other
+/// field, or a list with no entries.
+///
+/// MEASURED IN WORD (page counts): it shows its `w:result` entry
+/// (§17.16.28), else its `w:default` (§17.16.11), else its first
+/// (§17.16.25). An index that names no entry is passed over, as both
+/// sections allow.
+pub fn drop_down_entry(instr: &str, ff: Option<&ooxml_wml::types::CTFFData>) -> Option<String> {
+    if parse(instr) != FieldInstruction::FormDropDown {
+        return None;
+    }
+    let props = form_properties(ff?, "ddList")?;
+    let entries: Vec<&str> = crate::engine::raw_xml::raw_children(props, "listEntry")
+        .map(|e| crate::engine::raw_xml::raw_attr(e, "val").unwrap_or(""))
+        .collect();
+    let index = |name| property(Some(props), name).flatten()?.trim().parse::<usize>().ok().filter(|&i| i < entries.len());
+    let shown = index("result").or_else(|| index("default")).unwrap_or(0);
+    entries.get(shown).map(|e| crate::engine::raw_xml::decode_char_refs(e))
 }
 
 // ─── Tests ──────────────────────────────────────────────────────────────────

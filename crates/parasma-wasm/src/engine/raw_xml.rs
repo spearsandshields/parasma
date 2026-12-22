@@ -1,9 +1,10 @@
 //! Reading the markup the parser keeps raw (`ooxml_xml::RawXmlElement`, and
 //! attribute text it hands through undecoded), whatever the format: an
-//! element's or attribute's local name, an attribute by local name, and the
-//! decoding of XML entities and character references. Word's drawings and
-//! legacy shapes, list level text and field instructions, PowerPoint bullet
-//! characters and Excel number formats and sheet names all arrive this way.
+//! element's or attribute's local name, an attribute or the children by local
+//! name, and the decoding of XML entities and character references. Word's
+//! drawings and legacy shapes, list level text, field instructions and form
+//! field properties, PowerPoint bullet characters and Excel number formats and
+//! sheet names all arrive this way.
 
 pub(crate) fn xml_local_name(s: &str) -> &str {
     s.rsplit_once(':').map(|(_, l)| l).unwrap_or(s)
@@ -104,6 +105,14 @@ pub(crate) fn raw_attr<'a>(elem: &'a ooxml_xml::RawXmlElement, name: &str) -> Op
         .iter()
         .find(|(a, _)| xml_local_name(a) == name)
         .map(|(_, v)| v.as_str())
+}
+
+/// The child elements of a raw element with the local name `name`, in order.
+pub(crate) fn raw_children<'a>(elem: &'a ooxml_xml::RawXmlElement, name: &'a str) -> impl Iterator<Item = &'a ooxml_xml::RawXmlElement> {
+    elem.children.iter().filter_map(move |c| match c {
+        ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == name => Some(e),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

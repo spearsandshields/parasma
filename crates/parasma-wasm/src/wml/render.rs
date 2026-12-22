@@ -695,6 +695,11 @@ pub(crate) fn render_line(
             x += item.width;
             continue;
         }
+        if let Some(checked) = item.check_box {
+            paint_check_box(p, checked, x, line.baseline_y, &item.style);
+            x += item.width;
+            continue;
+        }
         let frame = item.drawn_at(x, line.baseline_y).map(|(frame, _)| frame);
         if let (Some(tb), Some((box_x, box_y, width_px, height_px))) = (&item.text_box, frame) {
             let ptb = PositionedTextBox {
@@ -826,6 +831,42 @@ pub(crate) fn render_line(
 /// right of the word, "1. שלום" with "1." left of it. RLI…PDI (U+2067,
 /// U+2069) give the string the item's own direction (UAX #9 X5c); the marks
 /// have no advance, so the measured width still holds.
+/// Draw a check box (§17.16.7) whose item starts at `x` on a line whose
+/// baseline is at `baseline_y`: a square in the text's colour, crossed
+/// corner to corner when `checked`, through the shared shape outline.
+///
+/// Declared, not measured in Word: the look. The square is 0.8 of the em of
+/// its item's size on a side, centred in the item and standing on the
+/// baseline, its line a sixteenth of that em. The shading Word gives form
+/// fields on screen is not drawn.
+fn paint_check_box(p: &dyn Painter, checked: bool, x: f64, baseline_y: f64, style: &RunStyle) {
+    use crate::engine::geom::PathCmd::{Close, LineTo, MoveTo};
+    use crate::engine::shape::{ShapeOutline, ShapePaint};
+    let em = pt_to_px(style.font_pt);
+    let side = em * 0.8;
+    let mut path = vec![
+        MoveTo { x: 0.0, y: 0.0 },
+        LineTo { x: side, y: 0.0 },
+        LineTo { x: side, y: side },
+        LineTo { x: 0.0, y: side },
+        Close,
+    ];
+    if checked {
+        path.extend([
+            MoveTo { x: 0.0, y: 0.0 },
+            LineTo { x: side, y: side },
+            MoveTo { x: side, y: 0.0 },
+            LineTo { x: 0.0, y: side },
+        ]);
+    }
+    let paint = ShapePaint {
+        geometry: Some(path),
+        outline: Some(ShapeOutline { color: style.color.clone(), width_px: em / 16.0, ..Default::default() }),
+        ..Default::default()
+    };
+    paint.paint_outline(p, (x + (em - side) / 2.0, baseline_y - side, side, side), false);
+}
+
 pub(crate) fn paint_run_text(
     p: &dyn Painter,
     style: &RunStyle,

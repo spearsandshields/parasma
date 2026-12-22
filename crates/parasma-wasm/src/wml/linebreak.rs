@@ -107,16 +107,19 @@ impl AnchoredImageInfo {
 }
 
 /// One run queued for the item-emit pass: the run plus its (field tag, hyperlink
-/// target, text override, tracked-change tag, open-comment-id snapshot) context
-/// (§17.16 fields / §17.13.4 comments). Named fields close the tuple hazard: the
-/// two adjacent `Option<String>` slots (`link` vs `text_override`) were
-/// position-swappable and silently miscarry if crossed.
+/// target, text override, check box, tracked-change tag, open-comment-id
+/// snapshot) context (§17.16 fields / §17.13.4 comments). Named fields close the
+/// tuple hazard: the two adjacent `Option<String>` slots (`link` vs
+/// `text_override`) were position-swappable and silently miscarry if crossed.
 #[derive(Clone)]
 struct RunEntry<'a> {
     run: &'a ooxml_wml::types::Run,
     field: Option<FieldCode>,
     link: Option<String>,
     text_override: Option<String>,
+    /// A check box shown in place of the run's text, which is then empty
+    /// (`FieldFrame::show`).
+    check_box: Option<field::CheckBox>,
     track_change: Option<TrackChange>,
     comment_ids: CommentIds,
     /// The run sits in a table-of-contents entry: a hyperlink to a `_Toc`
@@ -134,15 +137,16 @@ enum Pending<'a> {
 }
 
 impl<'a> RunEntry<'a> {
-    /// A plain queued run carrying only its comment-range snapshot; the four
-    /// field/link/override/track-change slots default to `None`. Each call site
-    /// then sets just the one slot it needs via struct-update syntax.
+    /// A plain queued run carrying only its comment-range snapshot; the five
+    /// field/link/override/check-box/track-change slots default to `None`. Each
+    /// call site then sets just the one slot it needs via struct-update syntax.
     fn new(run: &'a ooxml_wml::types::Run, comment_ids: CommentIds) -> Self {
         RunEntry {
             run,
             field: None,
             link: None,
             text_override: None,
+            check_box: None,
             track_change: None,
             comment_ids,
             toc_entry: false,
@@ -200,12 +204,13 @@ pub(crate) fn collect_items(
     // Complex-field state machine (§17.16.18). Complex fields span multiple
     // runs: fldChar(begin) → instrText… → fldChar(separate) → result runs →
     // fldChar(end). A stack handles nested fields. Marker and instruction runs
-    // never render; the first result run of a page field (PAGE, NUMPAGES,
-    // SECTION, SECTIONPAGES) is tagged with its FieldCode for render-time
-    // substitution, and further result runs of that field are suppressed. A
-    // running head (STYLEREF) is settled at its end mark
-    // (`show_running_head`). Unrecognized fields pass their cached result
-    // text through unchanged.
+    // never render; the first result run of a field the engine evaluates
+    // shows its value (`FieldFrame::show`): a page field (PAGE, NUMPAGES,
+    // SECTION, SECTIONPAGES) tagged with its FieldCode for render-time
+    // substitution, a date, a drop-down's entry or a check box. Its further
+    // result runs are suppressed. A running head (STYLEREF) is settled at its
+    // end mark (`show_running_head`). Unrecognized fields pass their cached
+    // result text through unchanged.
     // Bookmark names declared in this paragraph (internal-link anchor targets).
     // Anchored at paragraph-first-line granularity (see Item::bookmark).
     let mut para_bookmarks: Vec<String> = Vec::new();
@@ -395,6 +400,7 @@ pub(crate) fn collect_items(
                             RunContent::FldChar(fc) => match fc.fld_char_type {
                                 STFldCharType::Begin => field_stack.push(FieldFrame {
                                     locked: field::locked(fc.fld_lock.as_deref()),
+                                    form: fc.ff_data.as_deref(),
                                     ..FieldFrame::default()
                                 }),
                                 STFldCharType::Separate => {
@@ -420,12 +426,8 @@ pub(crate) fn collect_items(
                                             show_running_head(&mut runs_to_process, frame.result_start, text, mark, font_cache);
                                         }
                                     } else if visible && !frame.emitted {
-                                        if let Some(text_override) = frame.value() {
-                                            runs_to_process.push(Pending::Run(RunEntry {
-                                                field: frame.code, text_override: Some(text_override),
-                                                link: frame.link.clone().or(entry.link.clone()), ..entry.clone()
-                                            }));
-                                        }
+                                        let mark = RunEntry { link: frame.link.clone().or(entry.link.clone()), ..entry.clone() };
+                                        runs_to_process.extend(frame.show(mark).map(Pending::Run));
                                     }
                                 }
                             },
@@ -448,11 +450,10 @@ pub(crate) fn collect_items(
                     }
                     let frame = field_stack.last_mut().expect("non-empty");
                     let entry = RunEntry { link: frame.link.clone().or(entry.link), ..entry };
-                    if frame.code.is_some() || frame.static_value.is_some() {
+                    if frame.shown.is_some() {
                         if !frame.emitted {
                             frame.emitted = true;
-                            let text_override = frame.value();
-                            runs_to_process.push(Pending::Run(RunEntry { field: frame.code, text_override, ..entry }));
+                            runs_to_process.extend(frame.show(entry).map(Pending::Run));
                         }
                     } else {
                         runs_to_process.push(Pending::Run(entry));
@@ -502,6 +503,7 @@ pub(crate) fn collect_items(
             field: field_code,
             link,
             text_override,
+            check_box,
             track_change,
             comment_ids: run_comment_ids,
             toc_entry,
@@ -519,7 +521,7 @@ pub(crate) fn collect_items(
         let has_note_mark = run.run_content.iter().any(|rc| matches!(rc,
             ooxml_wml::types::RunContent::FootnoteReference(_) | ooxml_wml::types::RunContent::EndnoteReference(_)
             | ooxml_wml::types::RunContent::FootnoteRef(_) | ooxml_wml::types::RunContent::EndnoteRef(_)));
-        let has_content = has_text || !drawings.is_empty() || has_legacy || has_note_mark;
+        let has_content = has_text || !drawings.is_empty() || has_legacy || has_note_mark || check_box.is_some();
         if !has_content {
             continue;
         }
@@ -593,6 +595,11 @@ pub(crate) fn collect_items(
             if style.bold { 700 } else { 400 },
             style.italic,
         );
+
+        // A check box stands where its field's text would.
+        if let Some(check_box) = check_box {
+            items.push(Item::check_box(&style, *check_box));
+        }
 
         let caps = style.all_caps || style.small_caps;
         let run_text = match text_override {
@@ -1532,7 +1539,8 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
 /// the compiler keeps the two readers in step.
 ///
 /// Arm order is significant: a math atom and an inline drawing carry empty
-/// `text`, so each must be tested before the font.
+/// `text`, so each must be tested before the font. A check box carries none
+/// either, and takes the font's line: it is a character of its style's size.
 pub(crate) fn accumulate_item_metrics(
     item: &Item,
     asc: &mut f64, desc: &mut f64, fpt: &mut f64,
@@ -1658,6 +1666,11 @@ pub(crate) struct Item {
     /// paragraph text). Every math-free doc leaves this `None`, so all
     /// cloning/packing stays byte-identical.
     pub(crate) math: Option<Box<crate::wml::math::MathBox>>,
+    /// `Some` when this item is a check box (FORMCHECKBOX), `true` when it
+    /// is crossed. It is set as a character of its style's size: `text` is
+    /// empty, its line takes that size's ascent and descent, and
+    /// `wml::render` draws the box.
+    pub(crate) check_box: Option<bool>,
     /// Hyperlink target for this item, if it sits inside a `<w:hyperlink>`.
     /// `"url:<href>"` for external links, `"anchor:<bookmark>"` for internal.
     /// Used to build clickable link rectangles for the JS hit-test layer.
@@ -1728,6 +1741,7 @@ impl Default for Item {
             footnote_id: None,
             endnote_id: None,
             math: None,
+            check_box: None,
             link: None,
             bookmark: None,
             comment_ids: CommentIds::new(),
@@ -1745,7 +1759,7 @@ impl Item {
     ///
     /// The opening exhaustive destructure (NO rest-dots) is a COMPILE-TIME
     /// completeness guard, the pattern `CellStyle::hash_into` (sml/model.rs)
-    /// established: adding a 20th field to `Item` fails to compile until it is
+    /// established: adding a 21st field to `Item` fails to compile until it is
     /// bound and emitted here. That guard is owed — `math` reached
     /// `LayoutLine::push` but not `accumulate_item_metrics`, shipping a real
     /// mis-measure, because nothing forced the two readers to stay in step.
@@ -1766,7 +1780,7 @@ impl Item {
         use std::fmt::Write;
         let Item {
             text, style, width, content_width, break_after, shaped, image, field,
-            tab, text_box, footnote_id, endnote_id, math, link, bookmark,
+            tab, text_box, footnote_id, endnote_id, math, check_box, link, bookmark,
             comment_ids, char_start, char_len, rtl,
         } = self;
         // This item's contribution to the GLYPH stream, emitted here (not
@@ -1907,6 +1921,9 @@ impl Item {
             if !floats.images.is_empty() || !floats.text_boxes.is_empty() {
                 let _ = write!(out, " floats{}+{}", floats.images.len(), floats.text_boxes.len());
             }
+        }
+        if let Some(checked) = check_box {
+            let _ = write!(out, " cbx{}", u8::from(*checked));
         }
         if let Some(id) = footnote_id {
             let _ = write!(out, " fn{id}");
@@ -2192,16 +2209,17 @@ pub(crate) fn author_color(author: &str) -> &'static str {
 
 /// One frame of the complex-field state machine (§17.16.18).
 #[derive(Default)]
-struct FieldFrame {
+struct FieldFrame<'a> {
     /// Accumulated instruction text (from `instrText` runs before `separate`).
     instr: String,
+    /// The form field properties its begin mark carries (`w:ffData`,
+    /// §17.16.17).
+    form: Option<&'a ooxml_wml::types::CTFFData>,
     /// True once the `fldChar(separate)` marker has been seen.
     in_result: bool,
-    /// Resolved page-dependent field code, set when the instruction ends.
-    code: Option<FieldCode>,
-    /// Document-level field resolved to a string at collect time
-    /// (DATE/TIME/CREATEDATE/SAVEDATE).
-    static_value: Option<String>,
+    /// What it shows in place of its stored result, set when the
+    /// instruction ends; `None` for a field whose stored result stays.
+    shown: Option<Shown>,
     /// The field's link (HYPERLINK, or `\h` on a reference), stamped on its
     /// result runs.
     link: Option<String>,
@@ -2218,28 +2236,48 @@ struct FieldFrame {
     result_start: usize,
 }
 
-impl FieldFrame {
-    /// Read the finished instruction: its page-dependent code, else its
-    /// document value, its running head unless locked, and its link.
+/// What a field shows in place of its stored result.
+enum Shown {
+    /// A page-dependent number.
+    Page(FieldCode),
+    /// Text known once the document is read: a date or time, a drop-down's
+    /// entry.
+    Text(String),
+    /// A check box (FORMCHECKBOX).
+    CheckBox(field::CheckBox),
+}
+
+impl FieldFrame<'_> {
+    /// Read the finished instruction: what it shows, its running head
+    /// unless locked, and its link.
     fn resolve(&mut self, dates: &field::DocDates, ctx: &StyleContext) {
-        self.code = resolve_field_code(&self.instr);
-        if self.code.is_none() {
-            self.static_value = field::resolve_doc_field(&self.instr, dates);
-        }
+        self.shown = match resolve_field_code(&self.instr) {
+            Some(code) => Some(Shown::Page(code)),
+            None => field::resolve_doc_field(&self.instr, dates)
+                .or_else(|| field::drop_down_entry(&self.instr, self.form))
+                .map(Shown::Text)
+                .or_else(|| field::check_box(&self.instr, self.form).map(Shown::CheckBox)),
+        };
         if !self.locked {
             self.running_head = crate::wml::running_head::field_text(&self.instr, ctx);
         }
         self.link = field::link_target(&self.instr).map(link_string);
     }
 
-    /// The text the field shows in place of its stored result, if it has
-    /// one: a page-dependent field's value under `with_page_fields`, else a
-    /// placeholder its page substitutes later; a document field's value.
-    fn value(&self) -> Option<String> {
-        match self.code {
-            Some(code) => Some(page_field_text(code).unwrap_or_else(|| "1".to_string())),
-            None => self.static_value.clone(),
-        }
+    /// `entry`, a result run or the end mark, showing what the field shows
+    /// in its place, in its formatting, if the field shows anything: a page
+    /// field's value under `with_page_fields`, else a placeholder its page
+    /// substitutes later; a document field's text; a check box.
+    fn show<'r>(&self, entry: RunEntry<'r>) -> Option<RunEntry<'r>> {
+        Some(match self.shown.as_ref()? {
+            Shown::Page(code) => RunEntry {
+                field: Some(*code),
+                text_override: Some(page_field_text(*code).unwrap_or_else(|| "1".to_string())),
+                ..entry
+            },
+            Shown::Text(text) => RunEntry { text_override: Some(text.clone()), ..entry },
+            Shown::CheckBox(check_box) => RunEntry { check_box: Some(*check_box), text_override: Some(String::new()), ..entry },
+        })
     }
 }
 
@@ -2541,6 +2579,18 @@ impl Item {
         Item { style: style.clone(), width, content_width: width, ..Default::default() }
     }
 
+    /// The item of a check box in a run styled `style`: a character of its
+    /// size, which is the run's unless the box names its own, shown in that
+    /// point size (§17.16.29). It is no paragraph text, so its `char_start`
+    /// is the sentinel.
+    ///
+    /// Declared, not measured in Word: it is as wide as its em.
+    fn check_box(style: &RunStyle, check_box: field::CheckBox) -> Self {
+        let style = RunStyle { font_pt: check_box.size_pt.unwrap_or(style.font_pt), ..style.clone() };
+        let em = pt_to_px(style.font_pt);
+        Item { style, width: em, content_width: em, check_box: Some(check_box.checked), ..Default::default() }
+    }
+
     /// The item of a text box, shape or group set in a line, taking `room`
     /// there, its content not laid out yet.
     fn text_box(style: &RunStyle, etb: ExtractedTextBox, room: Room) -> Self {
@@ -2583,15 +2633,16 @@ impl Item {
     }
     /// Whether the item puts nothing on the page but blank space: its text
     /// is all whitespace (a space, a tab) and it is no inline object. A
-    /// picture, a text box or shape and an equation carry no text of their
-    /// own, and are content.
+    /// picture, a text box or shape, an equation and a check box carry no
+    /// text of their own, and are content.
     pub(crate) fn is_only_whitespace(&self) -> bool {
         !self.is_inline_object() && self.text.chars().all(char::is_whitespace)
     }
 
-    /// A picture, a text box or shape, or an equation set in the line.
+    /// A picture, a text box or shape, an equation or a check box set in the
+    /// line.
     fn is_inline_object(&self) -> bool {
-        self.inline_drawing().is_some() || self.math.is_some()
+        self.inline_drawing().is_some() || self.math.is_some() || self.check_box.is_some()
     }
 
     /// Whether no word runs through the item: a tab, an inline object, or a
