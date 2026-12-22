@@ -20,6 +20,7 @@ use wasm_bindgen::JsValue;
 use web_sys::ImageBitmap;
 
 use ooxml_wml::ext::StyleContext;
+use ooxml_wml::types::CTTxbxContent;
 
 use crate::chart;
 use crate::engine::border::{stroke_styled, EdgeSide};
@@ -28,8 +29,8 @@ use crate::engine::images::{draw_picture, PictureStyle};
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{GlyphFeatures, Kerning, Painter, RunStyle, Underline, VertAlign};
 use crate::engine::units::pt_to_px;
-use crate::wml::drawing::{is_layout_control, BoxContent, GroupMember, TextBoxAnchor, TextBoxFrame};
-use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL};
+use crate::wml::drawing::{is_layout_control, BoxContent, GroupMember, Insets, TextBoxAnchor, TextBoxFrame};
+use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL, OPEN_COMMENT_IDS};
 use crate::wml::numbering::NumberingLevelDef;
 use crate::engine::vml::VmlTextPath;
 use crate::wml::page::{
@@ -37,7 +38,7 @@ use crate::wml::page::{
     PositionedTextBox, StoryFloats,
 };
 use crate::wml::paragraph::{ParagraphCache, TabLeader};
-use crate::wml::story::{layout_story, position_story};
+use crate::wml::story::{layout_story, position_story, StoryCache};
 use crate::DEFAULT_TEXT_COLOR;
 
 /// How many leader glyphs (§17.3.1.37 `w:leader`) to paint into a tab `width`
@@ -255,8 +256,79 @@ pub(crate) const TEXT_BOX_DEPTH_LIMIT: usize = 2;
 
 thread_local! {
     /// How many text boxes the layout is inside of right now
-    /// (`layout_text_box` counts itself in and out).
+    /// ([`box_story`] counts itself in and out).
     static TEXT_BOX_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The story a text box `width_px` wide holds, laid out between its left and
+/// right `insets`, one text box deeper than the layout is; `None` for a box
+/// nested past [`TEXT_BOX_DEPTH_LIMIT`], which lays out nothing.
+#[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
+fn box_story(
+    raw: &CTTxbxContent,
+    width_px: f64,
+    insets: Insets,
+    font_cache: &FontCache,
+    style_ctx: &StyleContext,
+    default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
+    default_tab_stop_px: f64,
+    theme_fonts: &ThemeFonts,
+    numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
+) -> Result<Option<StoryCache>, JsValue> {
+    let depth = TEXT_BOX_DEPTH.with(|d| d.get());
+    if depth >= TEXT_BOX_DEPTH_LIMIT {
+        return Ok(None);
+    }
+    let inner_width = (width_px - insets.left - insets.right).max(10.0);
+    TEXT_BOX_DEPTH.with(|d| d.set(depth + 1));
+    let story = layout_story(
+        &raw.block_content, font_cache, inner_width, style_ctx, default_ppr,
+        default_tab_stop_px, theme_fonts, numbering_levels,
+    );
+    // Counted out before an error returns, so a failed box leaves no depth behind.
+    TEXT_BOX_DEPTH.with(|d| d.set(depth));
+    story.map(Some)
+}
+
+/// How tall a text box that grows to its text is, from its story, its size
+/// as written and its insets: [`fitted_height`], with what the paragraph that
+/// holds the box is laid out with. Where nothing is laid out there is none,
+/// and such a box keeps its written size.
+pub(crate) type FitToText<'a> = &'a dyn Fn(&CTTxbxContent, (f64, f64), Insets) -> f64;
+
+/// How tall a text box written `size` px, its story `raw` inside its
+/// `insets`, is once it grows to its text (Part 4 §19.1.2.22
+/// `mso-fit-shape-to-text`, "the shape stretches to fit the text"): as tall
+/// as its story and its top and bottom insets, so none of its text is cut,
+/// and its width as written. Its host measures it where it reads the box,
+/// before the box is placed, wrapped around and painted, which all take the
+/// grown size; laying the story out leaves the open comment ranges as it
+/// found them.
+///
+/// MEASURED IN WORD, by page counts: a floating box grows where the page is
+/// laid out, and text wraps around the grown box.
+///
+/// Declared, not measured: a box whose text is shorter keeps its written
+/// height, where the specification's "stretches" may shrink it too; and a
+/// box set in the line grows as a floating one does, and its line with it.
+#[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
+pub(crate) fn fitted_height(
+    raw: &CTTxbxContent,
+    (width_px, height_px): (f64, f64),
+    insets: Insets,
+    font_cache: &FontCache,
+    style_ctx: &StyleContext,
+    default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
+    default_tab_stop_px: f64,
+    theme_fonts: &ThemeFonts,
+    numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
+) -> Result<f64, JsValue> {
+    let open = OPEN_COMMENT_IDS.with(|c| c.borrow().clone());
+    let story = box_story(
+        raw, width_px, insets, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels,
+    );
+    OPEN_COMMENT_IDS.with(|c| *c.borrow_mut() = open);
+    Ok(story?.map_or(height_px, |story| height_px.max(insets.top + story.total_height + insets.bottom)))
 }
 
 /// Lay out the content of each text box, shape, group or canvas set in a
@@ -331,9 +403,8 @@ pub(crate) fn layout_text_box(
     theme_fonts: &ThemeFonts,
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<PlacedStory, JsValue> {
-    let depth = TEXT_BOX_DEPTH.with(|d| d.get());
     let raw = match raw {
-        Some(BoxContent::Story(raw)) if depth < TEXT_BOX_DEPTH_LIMIT => raw,
+        Some(BoxContent::Story(raw)) => raw,
         Some(BoxContent::Group(members)) => {
             let place = |m: &GroupMember| match m {
                 GroupMember::Picture(ai) => Ok(PlacedDrawing::Image(ai.clone())),
@@ -358,15 +429,12 @@ pub(crate) fn layout_text_box(
         _ => return Ok(PlacedStory::default()),
     };
     let ins = frame.insets;
-    let inner_width = (width_px - ins.left - ins.right).max(10.0);
-    TEXT_BOX_DEPTH.with(|d| d.set(depth + 1));
-    let story = layout_story(
-        &raw.block_content, font_cache, inner_width, style_ctx, default_ppr,
-        default_tab_stop_px, theme_fonts, numbering_levels,
-    );
-    // Counted out before an error returns, so a failed box leaves no depth behind.
-    TEXT_BOX_DEPTH.with(|d| d.set(depth));
-    let story = story?;
+    let Some(story) = box_story(
+        raw, width_px, ins, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels,
+    )?
+    else {
+        return Ok(PlacedStory::default());
+    };
     let PlacedStory { mut lines, mut rows, mut floats } = position_story(&story, 0.0, width_px, ins.left, ins.right, None);
     let room = height_px - ins.top - ins.bottom;
     let shift = ins.top + match frame.anchor {

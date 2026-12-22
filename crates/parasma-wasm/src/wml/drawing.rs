@@ -499,7 +499,8 @@ pub(crate) struct ExtractedTextBox {
     pub(crate) content: Option<BoxContent>,
     /// The box's width and height, px: its drawing's `wp:extent`
     /// (§20.4.2.7) or its VML shape's `width` and `height` (Part 4
-    /// §19.1.2.19), or 200 by 100 px when it has none.
+    /// §19.1.2.19), or 200 by 100 px when it has none; a VML text box that
+    /// grows to its text is as tall as it grows (§19.1.2.22).
     pub(crate) size: (f64, f64),
     pub(crate) frame: TextBoxFrame,
 }
@@ -859,7 +860,9 @@ fn fill_of(props: &ooxml_xml::RawXmlElement) -> Option<&ooxml_xml::RawXmlElement
 /// - Text in a shape that is not a rectangle is laid out in the frame inside
 ///   its margins, not in the preset's text rectangle (§20.1.9.22).
 /// - `bodyPr` autofit is not applied: Word stores the grown size in the
-///   extent when it saves.
+///   extent when it saves. A shape that grows to its text (`a:spAutoFit`,
+///   §21.1.2.1.4) would grow by the rule a legacy text box grows by,
+///   [`fitted_height`](crate::wml::render::fitted_height).
 fn wsp_frame(
     wsp: &ooxml_xml::RawXmlElement,
     theme: &ThemeFonts,

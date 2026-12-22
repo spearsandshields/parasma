@@ -3187,7 +3187,7 @@ impl Viewer {
                         let mut cache = layout_paragraph(
                             &self.font_cache, p, content_width, marker.as_ref(),
                             &w.style_ctx, w.default_ppr.as_ref(),
-                            w.default_tab_stop_px, &w.theme_fonts, &[], &[],
+                            w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels, &[], &[],
                             if w.grid_enabled { geo.grid_pitch_px } else { None },
                             ParaPlace::Flow,
                             Some(&mut cap),
@@ -8292,7 +8292,7 @@ impl WmlRenderer {
             }
             // A WordArt text path names its font in its shape, which holds
             // no story (Part 4 §19.1.2.23).
-            for (drawn, _) in run.run_content.iter().filter_map(wml::vml::legacy_drawing) {
+            for (drawn, _) in run.run_content.iter().filter_map(|rc| wml::vml::legacy_drawing(rc, None)) {
                 if let wml::vml::Legacy::Shape(shape) = drawn {
                     if let Some(wml::drawing::BoxContent::TextPath { path, .. }) = &shape.content {
                         add_families(families, path.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY));

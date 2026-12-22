@@ -38,6 +38,7 @@ use crate::wml::drawing::{
 use crate::wml::float_resolve::Anchor;
 use crate::wml::content_walk::{self, Revision, Visit};
 use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
+use crate::wml::render::FitToText;
 use crate::wml::paragraph::AbsoluteTab;
 use crate::wml::symbol_font::SymbolFont;
 use crate::{
@@ -168,13 +169,15 @@ type CollectedItems = (
 /// Walk a paragraph's runs, find UAX #14 break opportunities, emit
 /// break-bounded items with measured widths. Known limits: a token with no
 /// break opportunity overflows the line; see also the ⚠️ gotcha about terminal
-/// Mandatory markers.
+/// Mandatory markers. A legacy text box that grows to its text is sized by
+/// `fit` as its run is read.
 pub(crate) fn collect_items(
     font_cache: &FontCache,
     paragraph: &ooxml_wml::types::Paragraph,
     style_ctx: &StyleContext,
     theme_fonts: &ThemeFonts,
     table_style_rprs: &[&ooxml_wml::types::RunProperties],
+    fit: Option<FitToText>,
 ) -> Result<CollectedItems, JsValue> {
     let mut items = Vec::new();
     // Running byte offset into the paragraph LOGICAL text.
@@ -799,7 +802,7 @@ pub(crate) fn collect_items(
         // rules and the room of shapes not drawn yet, floating where their
         // style places them, or set in the line (`wml::vml`). VML gives a
         // drawing no room beyond its frame.
-        for (drawn, anchor) in run.run_content.iter().filter_map(crate::wml::vml::legacy_drawing) {
+        for (drawn, anchor) in run.run_content.iter().filter_map(|rc| crate::wml::vml::legacy_drawing(rc, fit)) {
             use crate::wml::vml::Legacy;
             let anchor = anchor.map(|anchor| Anchor { text_after: text_before, ..anchor });
             match (drawn, anchor) {

@@ -14278,7 +14278,7 @@ fn a_note_writes_its_own_mark() {
     let (items, ..) = within_note(NoteKind::Foot, Some("7".into()), || {
         crate::wml::linebreak::collect_items(
             &crate::engine::fonts::FontCache::new(), &para, &ooxml_wml::ext::StyleContext::default(),
-            &crate::engine::fonts::ThemeFonts::empty(), &[],
+            &crate::engine::fonts::ThemeFonts::empty(), &[], None,
         ).unwrap()
     });
     assert_eq!(items[0].text, "7");
@@ -15501,7 +15501,7 @@ fn body_caches(v: &Viewer, content_width: f64) -> Vec<super::BlockCache> {
             let marker = super::wml::numbering::resolve_numbering_marker(para, &w.numbering_levels, &mut counters, &w.style_ctx);
             let mut cache = super::layout_paragraph(
                 &v.font_cache, para, content_width, marker.as_ref(), &w.style_ctx, w.default_ppr.as_ref(),
-                w.default_tab_stop_px, &w.theme_fonts, &[], &[], None, crate::wml::paragraph::ParaPlace::Flow, None,
+                w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels, &[], &[], None, crate::wml::paragraph::ParaPlace::Flow, None,
             ).expect("layout_paragraph");
             super::wml::render::layout_inline_text_boxes(
                 &mut cache, &v.font_cache, &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels,
@@ -20057,6 +20057,110 @@ fn a_header_legacy_text_box_with_no_wrap_type_keeps_no_body_text_out() {
         near(boxes[0].y, 96.0, &format!("{what}: y"));
         assert_narrowed(&pages[0], beside, 448.0, 48.0, what);
     }
+}
+
+// ─── A legacy text box grows to its text (Part 4 §19.1.2.22) ───────────────
+//
+// `mso-fit-shape-to-text` in a `v:textbox`'s style says "the shape stretches
+// to fit the text in the textbox". Its story here is `n` exact 16 px lines,
+// so it needs 16n px and its top and bottom insets, 4.8 px each by default.
+
+/// A `v:textbox` style that says the box grows to its text.
+const FIT: &str = r#" style="mso-fit-shape-to-text:t""#;
+
+/// A run holding a legacy text box `height` tall as written and 300 pt wide,
+/// with `textbox` among its `v:textbox`'s attributes, `n` exact 16 px lines
+/// `T0`.. in its story and `wrap` among its children. `place` is the rest of
+/// its style: where it stands, or nothing to set it in the line.
+fn vml_box_of_lines(place: &str, height: &str, textbox: &str, n: usize, wrap: &str) -> String {
+    let story: String = (0..n).map(|i| exact_p(&r("", &format!("T{i}")))).collect();
+    format!(
+        r##"<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w10="urn:schemas-microsoft-com:office:word"><v:shape type="#_x0000_t202" style="width:300pt;height:{height}{place}"><v:textbox{textbox}><w:txbxContent>{story}</w:txbxContent></v:textbox>{wrap}</v:shape></w:pict></w:r>"##
+    )
+}
+
+/// The rest of a box's style that floats it at the margin's top left corner.
+const AT_MARGIN: &str = ";position:absolute;margin-left:0;margin-top:0;mso-position-horizontal-relative:margin;mso-position-vertical-relative:margin";
+
+/// The one floating text box of a page holding `run` in its first paragraph.
+fn the_floating_box(run: &str) -> PositionedTextBox {
+    let v = layout(band_docx("<w:p/>", "<w:p/>", &exact_p(&format!("{run}{}", r("", "Anchor"))), ""));
+    let pages = v.pages.borrow();
+    let boxes = &pages[0].positioned_text_boxes;
+    assert_eq!(boxes.len(), 1, "the box floats");
+    boxes[0].clone()
+}
+
+/// MEASURED IN WORD, by page counts: a legacy text box that says
+/// `mso-fit-shape-to-text` grows to its text where the page is laid out, so
+/// none of its text is cut at the height it was written. It is as tall as its
+/// story and its top and bottom insets. One whose story is shorter keeps its
+/// written height (declared: Word was measured growing a box, not keeping
+/// one), and a box that does not say it keeps its written height and cuts
+/// its text.
+#[test]
+fn a_legacy_text_box_that_fits_its_text_grows_to_it() {
+    let grown = the_floating_box(&vml_box_of_lines(AT_MARGIN, "12pt", FIT, 5, ""));
+    near(grown.height_px, 5.0 * 16.0 + 2.0 * 4.8, "five lines and the default insets");
+    assert_eq!(grown.lines.len(), 5, "the whole story is laid out");
+    let last = grown.lines.last().expect("a line");
+    assert!(last.baseline_y < grown.height_px - 4.8, "T4 stands above the bottom inset, at y{:.2}", last.baseline_y);
+
+    let as_written = the_floating_box(&vml_box_of_lines(AT_MARGIN, "12pt", "", 5, ""));
+    near(as_written.height_px, 16.0, "without the key, as written");
+    let off = the_floating_box(&vml_box_of_lines(AT_MARGIN, "12pt", r#" style="mso-fit-shape-to-text:f""#, 5, ""));
+    near(off.height_px, 16.0, "turned off, as written");
+    let short = the_floating_box(&vml_box_of_lines(AT_MARGIN, "60pt", FIT, 1, ""));
+    near(short.height_px, 80.0, "a shorter story keeps the written height");
+
+    // 10 pt above and 20 pt below: 13.33 and 26.67 px.
+    let inset = the_floating_box(&vml_box_of_lines(AT_MARGIN, "12pt", &format!(r#"{FIT} inset="0,10pt,0,20pt""#), 5, ""));
+    near(inset.height_px, 5.0 * 16.0 + 40.0, "its own insets count");
+}
+
+/// Text wraps around a legacy text box at the height it grows to. Written
+/// 24 px tall at the margin's top left corner, wrapping square, it keeps
+/// out L0 and L1 (y 96..128); grown to its five lines (89.6 px) it keeps out
+/// L0 to L5 (y 96..192), as a box written that tall does.
+#[test]
+fn text_wraps_around_a_legacy_text_box_at_the_height_it_grows_to() {
+    for (what, textbox, beside) in [("grown", FIT, &BESIDE_SLAB[..]), ("as written", "", &["L0", "L1"][..])] {
+        let float = vml_box_of_lines(AT_MARGIN, "18pt", textbox, 5, r#"<w10:wrap type="square"/>"#);
+        let body = ruled_lines("L", 8, "").replacen("<w:r>", &format!("{float}<w:r>"), 1);
+        let v = layout(band_docx("<w:p/>", "<w:p/>", &body, ""));
+        let pages = v.pages.borrow();
+        assert_eq!(pages[0].positioned_text_boxes.len(), 1, "{what}: the box floats");
+        assert_narrowed(&pages[0], beside, 448.0, 48.0, what);
+    }
+}
+
+/// A box grown to its text has no room left over, so text set in its middle
+/// or at its bottom (`v-text-anchor`, Part 4 §19.1.2.19) starts below its top
+/// inset, as text at its top does.
+#[test]
+fn a_grown_legacy_text_box_leaves_its_text_no_slack() {
+    let first_baseline = |anchor: &str| {
+        let place = format!("{AT_MARGIN};v-text-anchor:{anchor}");
+        the_floating_box(&vml_box_of_lines(&place, "12pt", FIT, 5, "")).lines[0].baseline_y
+    };
+    let top = first_baseline("top");
+    near(first_baseline("middle"), top, "middle");
+    near(first_baseline("bottom"), top, "bottom");
+}
+
+/// A legacy text box set in the line grows to its text as a floating one
+/// does, and its line with it: the specification's rule, not measured in
+/// Word for a box in the line.
+#[test]
+fn a_legacy_text_box_in_the_line_grows_its_line_to_its_text() {
+    let line_height = |textbox: &str| {
+        let v = layout(band_docx("<w:p/>", "<w:p/>", &p("", &vml_box_of_lines("", "12pt", textbox, 5, "")), ""));
+        let lines = body_lines(&v);
+        assert_eq!(lines.len(), 1, "one line holds the box");
+        lines[0].line_height
+    };
+    assert!(line_height(FIT) >= 5.0 * 16.0 + 2.0 * 4.8 - 0.05, "grown: {:.2}", line_height(FIT));
+    assert!(line_height("") < 40.0, "as written: {:.2}", line_height(""));
 }
 
 // ─── Legacy pictures and object previews (Part 4 §19.1.2.11, §17.3.3.19) ────

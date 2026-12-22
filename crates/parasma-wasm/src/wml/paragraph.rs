@@ -24,10 +24,12 @@
 //! Purity is enforced by the oracle snapshot tests — their geometry hashes
 //! must not drift on a pure move.
 
+use std::collections::HashMap;
+
 use wasm_bindgen::JsValue;
 
 use ooxml_wml::ext::{ParagraphExt, StyleContext};
-use ooxml_wml::types::{STJc, STLineSpacingRule};
+use ooxml_wml::types::{CTTxbxContent, STJc, STLineSpacingRule};
 
 use crate::engine::fonts::{
     font_metrics, resolve_font_with_fallbacks, try_resolve_font, FaceCache, FontCache,
@@ -43,7 +45,9 @@ use crate::wml::linebreak::{
     apply_east_asian_refinements, collect_items, pack_lines, AnchoredImageInfo,
     AnchoredTextBoxInfo, BreakAfter, EaToggles, LayoutLine,
 };
-use crate::wml::numbering::NumberingMarker;
+use crate::wml::drawing::Insets;
+use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
+use crate::wml::render::fitted_height;
 use crate::{check_toggle, resolve_run_option, Item};
 
 // ─── Tab stop types ────────────────────────────────────────────────────────
@@ -390,7 +394,9 @@ pub(crate) enum ParaPlace {
 /// chain, collects break-bounded items ([`crate::wml::linebreak::collect_items`]),
 /// packs them into lines against the content width, then applies numbering /
 /// tab-stops / justification. Governing spec: §17.3.1.x paragraph properties
-/// (indent §17.3.1.12, spacing §17.3.1.33, justification §17.3.1.13).
+/// (indent §17.3.1.12, spacing §17.3.1.33, justification §17.3.1.13). A text
+/// box in its runs that grows to its text lays its story out with the
+/// document's `numbering_levels` ([`fitted_height`]).
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_paragraph(
@@ -402,6 +408,7 @@ pub(crate) fn layout_paragraph(
     default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
     default_tab_stop_px: f64,
     theme_fonts: &ThemeFonts,
+    numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
     table_style_rprs: &[&ooxml_wml::types::RunProperties],
     table_style_pprs: &[&ooxml_wml::types::CTPPrGeneral],
     grid_pitch_px: Option<f64>,
@@ -418,7 +425,13 @@ pub(crate) fn layout_paragraph(
     let mut layout = ParagraphLayout::from_resolved(paragraph, style_ctx, default_ppr, list, table_style_pprs, grid_pitch_px, theme_fonts);
     layout.list = marker.map(|m| m.list);
 
-    let (mut items, anchored_images, anchored_text_boxes, footnote_ids, endnote_ids) = collect_items(font_cache, paragraph, style_ctx, theme_fonts, table_style_rprs)?;
+    // A story that does not lay out here keeps its box's written height; it
+    // fails again where the box is laid out, which reports it.
+    let fit = |story: &CTTxbxContent, size: (f64, f64), insets: Insets| {
+        fitted_height(story, size, insets, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)
+            .unwrap_or(size.1)
+    };
+    let (mut items, anchored_images, anchored_text_boxes, footnote_ids, endnote_ids) = collect_items(font_cache, paragraph, style_ctx, theme_fonts, table_style_rprs, Some(&fit))?;
 
     // A page or column break (§17.3.3.1) inside a cell does nothing in Word
     // (measured). Declared, not measured: a line may wrap at it.

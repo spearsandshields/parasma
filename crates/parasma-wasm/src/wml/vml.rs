@@ -22,6 +22,7 @@ use crate::wml::drawing::{
 };
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
+use crate::wml::render::FitToText;
 
 /// The elements of a `w:pict` or a `w:object`: its VML shapes and
 /// shapetypes, and an object's `o:OLEObject`.
@@ -69,7 +70,12 @@ pub(crate) enum Legacy {
 /// (`visibility:hidden`, Part 4 §19.1.2.19).
 ///
 /// - A text box is its story, in the paint the shape gives it, its frame 200
-///   by 100 px when its style names no size.
+///   by 100 px when its style names no size. One whose `v:textbox` says
+///   `mso-fit-shape-to-text` (Part 4 §19.1.2.22) is as tall as `fit` makes
+///   it, and keeps its written size where there is no `fit`. Declared: it
+///   grows down only. Its shape's `mso-wrap-style` (§19.1.2.19), whose
+///   `none` does not wrap its text, is not read: the text wraps at the
+///   box's written width.
 /// - A picture (Part 4 §19.1.2.11) draws what its `v:imagedata` names. An
 ///   object (§17.3.3.19) draws its preview, which shows its content or its
 ///   icon (§19.2.2.20 `OLEObject@DrawAspect`), and a signature line
@@ -96,7 +102,10 @@ pub(crate) enum Legacy {
 /// - A shape not drawn yet that floats takes no room: it is left out.
 /// - Any shape but a text box that has no size, from its style or, for an
 ///   object, from `dxaOrig` and `dyaOrig`, is left out.
-pub(crate) fn legacy_drawing(rc: &RunContent) -> Option<(Legacy, Option<Anchor>)> {
+pub(crate) fn legacy_drawing(
+    rc: &RunContent,
+    fit: Option<FitToText>,
+) -> Option<(Legacy, Option<Anchor>)> {
     let children = legacy_children(rc)?;
     let types = VmlShapeTypes::new(vml_elements(children));
     let elem = vml_elements(children).find(|elem| {
@@ -118,12 +127,26 @@ pub(crate) fn legacy_drawing(rc: &RunContent) -> Option<(Legacy, Option<Anchor>)
     if shape.style.hidden {
         return None;
     }
-    if let VmlKind::TextBox { textbox, insets } = shape.kind {
+    if let VmlKind::TextBox {
+        textbox,
+        insets: [left, top, right, bottom],
+        fit_to_text,
+    } = shape.kind
+    {
         let story = find_txbx_content_in(textbox)?;
-        let size = match shape.style.size {
+        let insets = Insets {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let mut size = match shape.style.size {
             (Some(w), Some(h)) => (w, h),
             _ => (200.0, 100.0),
         };
+        if let Some(fit) = fit.filter(|_| fit_to_text) {
+            size.1 = fit(&story, size, insets);
+        }
         let text_box = text_box(&shape, story, insets, size);
         return Some((
             Legacy::Shape(Box::new(text_box)),
@@ -190,18 +213,12 @@ pub(crate) fn legacy_drawing(rc: &RunContent) -> Option<(Legacy, Option<Anchor>)
 fn text_box(
     shape: &VmlShape,
     story: ooxml_wml::types::CTTxbxContent,
-    insets: [f64; 4],
+    insets: Insets,
     size: (f64, f64),
 ) -> ExtractedTextBox {
-    let [left, top, right, bottom] = insets;
     let mut text_box = shape_of(shape, size);
     text_box.content = Some(BoxContent::Story(story));
-    text_box.frame.insets = Insets {
-        left,
-        top,
-        right,
-        bottom,
-    };
+    text_box.frame.insets = insets;
     text_box.frame.anchor = match shape.style.text_anchor {
         VmlTextAnchor::Top => TextBoxAnchor::Top,
         VmlTextAnchor::Middle => TextBoxAnchor::Center,
@@ -416,9 +433,12 @@ mod tests {
     fn a_vml_text_box_with_no_fill_colour_paints_white() {
         let story = "<v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox>";
         let paint = |attrs: &str| {
-            let drawn = legacy_drawing(&pict(&format!(
-                r#"<v:shape style="width:100pt;height:50pt"{attrs}>{story}</v:shape>"#
-            )));
+            let drawn = legacy_drawing(
+                &pict(&format!(
+                    r#"<v:shape style="width:100pt;height:50pt"{attrs}>{story}</v:shape>"#
+                )),
+                None,
+            );
             let Some((Legacy::Shape(text_box), None)) = drawn else {
                 panic!("a text box in the line")
             };

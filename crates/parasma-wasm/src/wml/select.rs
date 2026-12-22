@@ -1623,7 +1623,7 @@ mod tests {
         let theme_fonts = ThemeFonts::empty();
         publish_note_marks(&para);
         let (items, _, _, footnote_ids, _) =
-            collect_items(&font_cache, &para, &style_ctx, &theme_fonts, &[])
+            collect_items(&font_cache, &para, &style_ctx, &theme_fonts, &[], None)
                 .expect("collect_items");
 
         // Sanity: the footnote ref was collected AND produced a sentinel item that
@@ -1982,7 +1982,7 @@ mod tests {
             ..Default::default()
         };
         let (items, _, _, _, _) =
-            collect_items(&FontCache::new(), &para, &StyleContext::default(), &ThemeFonts::empty(), &[])
+            collect_items(&FontCache::new(), &para, &StyleContext::default(), &ThemeFonts::empty(), &[], None)
                 .expect("collect_items");
         let logical = logical_text_of(&items);
         let runs = build_para_runs(&items);
@@ -2185,7 +2185,7 @@ mod tests {
         };
         publish_note_marks(&para);
         let (items, _, _, _, _) =
-            collect_items(&FontCache::new(), &para, &StyleContext::default(), &ThemeFonts::empty(), &[])
+            collect_items(&FontCache::new(), &para, &StyleContext::default(), &ThemeFonts::empty(), &[], None)
                 .expect("collect_items");
         let logical = logical_text_of(&items);
         let runs = build_para_runs(&items);
@@ -2248,7 +2248,7 @@ mod tests {
             ..Default::default()
         };
         let (items, _, _, _, _) =
-            collect_items(&FontCache::new(), &para, &StyleContext::default(), &ThemeFonts::empty(), &[])
+            collect_items(&FontCache::new(), &para, &StyleContext::default(), &ThemeFonts::empty(), &[], None)
                 .expect("collect_items");
         let logical = logical_text_of(&items);
         let runs = build_para_runs(&items);

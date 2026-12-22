@@ -348,11 +348,14 @@ impl VmlRule {
 /// What a VML shape holds, its first of a text box, a text path and a
 /// picture; or what it is, a horizontal rule; or nothing but its outline.
 pub(crate) enum VmlKind<'a> {
-    /// `v:textbox` (Part 4 §19.1.2.22), whose story the format reads, and
-    /// its inner margins, px: left, top, right, bottom.
+    /// `v:textbox` (Part 4 §19.1.2.22), whose story the format reads; its
+    /// inner margins, px: left, top, right, bottom; and whether its style
+    /// says `mso-fit-shape-to-text`, that the shape stretches to fit its
+    /// text, which the format lays out to know how far.
     TextBox {
         textbox: &'a RawXmlElement,
         insets: [f64; 4],
+        fit_to_text: bool,
     },
     /// `v:textpath` (§19.1.2.23) on a plain-text WordArt shape, as in Word's
     /// text watermark: a line of text stretched across the shape.
@@ -717,6 +720,13 @@ impl<'a> VmlShape<'a> {
             VmlKind::TextBox {
                 textbox,
                 insets: insets(raw_attr(textbox, "inset")),
+                fit_to_text: Source::Element(textbox)
+                    .style()
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == "mso-fit-shape-to-text")
+                    .and_then(|(_, v)| truth(v))
+                    == Some(true),
             }
         } else if let Some(textpath) = m.child("textpath") {
             // Declared: WordArt of any other shape type warps its text along
@@ -1915,6 +1925,27 @@ mod tests {
             insets(r#" inset="1mm 2mm 3mm 4mm""#),
             [1.0, 2.0, 3.0, 4.0].map(|mm| mm * 96.0 / 25.4)
         ));
+    }
+
+    /// `mso-fit-shape-to-text` in the `v:textbox`'s own style (§19.1.2.22):
+    /// false unless it says true, its last declaration counting.
+    #[test]
+    fn a_text_box_grows_to_its_text_only_when_its_style_says_so() {
+        let fits = |attr: &str| {
+            shape_with(
+                &[],
+                &format!(r#"<v:shape style="mso-fit-shape-to-text:t"><v:textbox{attr}/></v:shape>"#),
+                |s| match s.kind {
+                    VmlKind::TextBox { fit_to_text, .. } => fit_to_text,
+                    _ => panic!("a text box"),
+                },
+            )
+        };
+        assert!(!fits(""), "the shape's own style is not the text box's");
+        assert!(fits(r#" style="mso-fit-shape-to-text:t""#));
+        assert!(fits(r#" style="mso-next-textbox:#_x0000_s1; mso-fit-shape-to-text : true""#));
+        assert!(!fits(r#" style="mso-fit-shape-to-text:f""#));
+        assert!(!fits(r#" style="mso-fit-shape-to-text:t;mso-fit-shape-to-text:f""#));
     }
 
     #[test]

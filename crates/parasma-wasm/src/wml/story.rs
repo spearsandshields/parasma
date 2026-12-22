@@ -75,6 +75,7 @@ pub(crate) fn layout_story(
                     default_ppr,
                     default_tab_stop_px,
                     theme_fonts,
+                    numbering,
                     &[],
                     &[],
                     None,

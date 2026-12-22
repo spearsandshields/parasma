@@ -22,6 +22,10 @@ are held stable regardless.
   text after them down, a page in some documents. A box that names no wrap,
   or no wrap type, floats over the text, as Word has it; one with a negative
   stacking order sits behind the text.
+- Documents: a legacy (VML) text box set to resize to fit its text grows to
+  its text, as Word grows it when it lays the page out, and text wraps around
+  the box at its grown height. Its text was cut at the height the box was
+  saved at. A box whose text is shorter keeps its saved height.
 - Documents: legacy (VML) pictures, the previews of embedded objects, such
   as a spreadsheet range or an equation, and signature lines are drawn, in
   the line or where the document places them, in the body, headers and
