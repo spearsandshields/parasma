@@ -151,12 +151,12 @@ pub(crate) fn legacy_vml(
         return None;
     }
     if let VmlKind::TextBox {
-        textbox,
+        story,
         insets: [left, top, right, bottom],
         fit_to_text,
     } = shape.kind
     {
-        let story = find_txbx_content_in(textbox)?;
+        let story = find_txbx_content_in(story)?;
         let insets = Insets {
             left,
             top,

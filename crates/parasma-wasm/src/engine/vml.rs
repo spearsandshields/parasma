@@ -20,7 +20,7 @@ use super::color::{css_color, preset_color, system_color};
 use super::effect::OuterShadow;
 use super::geom::{connector_path, open_path_ends, preset_path, PathCmd};
 use super::images::{ImageCrop, PictureStyle, RelativeRect};
-use super::raw_xml::{decode_xml_entities, raw_attr, xml_local_name};
+use super::raw_xml::{decode_xml_entities, raw_attr, raw_children, xml_local_name};
 use super::shape::{
     EndSize, LineEnd, LineEnds, ShapeFill, ShapeOutline, ShapePaint, DEFAULT_OUTLINE_PX,
 };
@@ -348,12 +348,15 @@ impl VmlRule {
 /// What a VML shape holds, its first of a text box, a text path and a
 /// picture; or what it is, a horizontal rule; or nothing but its outline.
 pub(crate) enum VmlKind<'a> {
-    /// `v:textbox` (Part 4 §19.1.2.22), whose story the format reads; its
-    /// inner margins, px: left, top, right, bottom; and whether its style
-    /// says `mso-fit-shape-to-text`, that the shape stretches to fit its
-    /// text, which the format lays out to know how far.
+    /// `v:textbox` (Part 4 §19.1.2.22) holding a story, its `txbxContent`
+    /// (§14.9.1), which the format reads; its inner margins, px: left, top,
+    /// right, bottom; and whether its style says `mso-fit-shape-to-text`,
+    /// that the shape stretches to fit its text, which the format lays out
+    /// to know how far. A `v:textbox` holding no story, as Word writes one
+    /// on a plain shape and on a box linked to the box before it, makes no
+    /// text box: the shape is what else it holds or is.
     TextBox {
-        textbox: &'a RawXmlElement,
+        story: &'a RawXmlElement,
         insets: [f64; 4],
         fit_to_text: bool,
     },
@@ -760,9 +763,12 @@ impl<'a> VmlShape<'a> {
         let fill_color = m.setting("fill", "color", Some("fillcolor"));
         let stroke_color = m.setting("stroke", "color", Some("strokecolor"));
         let named_fill = fill_color.and_then(vml_color);
-        let kind = if let Some(textbox) = m.child("textbox") {
+        let text_box = m
+            .child("textbox")
+            .and_then(|textbox| Some((textbox, raw_children(textbox, "txbxContent").next()?)));
+        let kind = if let Some((textbox, story)) = text_box {
             VmlKind::TextBox {
-                textbox,
+                story,
                 insets: insets(raw_attr(textbox, "inset")),
                 fit_to_text: Source::Element(textbox)
                     .style()
@@ -1858,7 +1864,10 @@ mod tests {
             })
         };
         let kind = |inner: &str| typed(&[], &format!("<v:shape>{inner}</v:shape>"));
-        assert_eq!(kind("<v:textbox/>"), "text box");
+        assert_eq!(kind("<v:textbox><w:txbxContent/></v:textbox>"), "text box");
+        // Part 4 §14.9.1: its story makes a text box, not the element alone.
+        assert_eq!(kind("<v:textbox/>"), "other", "no story");
+        assert_eq!(kind(r#"<v:textbox/><v:imagedata r:id="rId1"/>"#), "picture", "no story");
         // Plain-text WordArt is shape type 136, named by the shape, by its
         // shapetype or by Word's id for it.
         let art = |attrs: &str, string: &str| format!(r#"<v:shape {attrs}><v:textpath string="{string}"/></v:shape>"#);
@@ -1928,7 +1937,7 @@ mod tests {
         assert!(close(line.width_px, 8.0 / 3.0));
         assert_eq!(lined.crop, None);
         assert_eq!(
-            shape_with(&[], r#"<v:shape><v:textbox/></v:shape>"#, |s| s
+            shape_with(&[], r#"<v:shape><v:textbox><w:txbxContent/></v:textbox></v:shape>"#, |s| s
                 .picture_style()),
             None,
             "no picture"
@@ -1942,7 +1951,7 @@ mod tests {
         let insets = |attr: &str| {
             shape_with(
                 &[],
-                &format!("<v:shape><v:textbox{attr}/></v:shape>"),
+                &format!("<v:shape><v:textbox{attr}><w:txbxContent/></v:textbox></v:shape>"),
                 |s| match s.kind {
                     VmlKind::TextBox { insets, .. } => insets,
                     _ => panic!("a text box"),
@@ -1978,7 +1987,7 @@ mod tests {
         let fits = |attr: &str| {
             shape_with(
                 &[],
-                &format!(r#"<v:shape style="mso-fit-shape-to-text:t"><v:textbox{attr}/></v:shape>"#),
+                &format!(r#"<v:shape style="mso-fit-shape-to-text:t"><v:textbox{attr}><w:txbxContent/></v:textbox></v:shape>"#),
                 |s| match s.kind {
                     VmlKind::TextBox { fit_to_text, .. } => fit_to_text,
                     _ => panic!("a text box"),

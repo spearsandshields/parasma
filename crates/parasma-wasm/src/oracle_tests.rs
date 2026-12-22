@@ -20977,6 +20977,24 @@ fn a_floating_legacy_shape_draws_its_outline_where_it_stands() {
     assert_eq!(fill_of(untyped), preset("rect", &[]), "a shape whose path is its frame");
 }
 
+/// Part 4 §14.9.1: a shape is a text box when its `v:textbox` holds a story
+/// (`w:txbxContent`). Word writes a `v:textbox` holding none on plain
+/// shapes, and a box linked to the one before it holds none; such a shape
+/// draws, and takes its room, as the shape it is.
+#[test]
+fn a_legacy_shape_whose_text_box_holds_no_story_is_drawn_as_its_shape() {
+    let drawn = |textbox: &str| {
+        let v = shape_page("", "", &vml_run(&format!(r##"<v:rect style="width:100pt;height:50pt" fillcolor="#ff0000">{textbox}</v:rect>"##)));
+        let fills = the_marks_of(&v, "#ff0000").into_iter().filter(|m| !m.stroke).count();
+        (fills, body_lines(&v)[0].line_height)
+    };
+    let shape = drawn("");
+    assert_eq!(shape.0, 1, "control: the shape fills");
+    for textbox in ["<v:textbox/>", r##"<v:textbox style="mso-next-textbox:#_x0000_s1"/>"##] {
+        assert_eq!(drawn(textbox), shape, "{textbox}");
+    }
+}
+
 /// Part 4 §19.1.2.12 and §19.1.2.21: a line runs from its `from` point to
 /// its `to` point, with no fill, in its stroke, and draws the head its
 /// stroke names at its end: a block 3 widths of the line long, its tip on
