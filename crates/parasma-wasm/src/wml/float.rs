@@ -819,9 +819,10 @@ pub(crate) fn pack_lines_around_floats(
     // alignment inside its own gap.
     let n = out.len();
     for (i, (wl, line_gaps)) in out.iter_mut().zip(&gaps).enumerate() {
+        let last = i + 1 == n || wl.ends_with.sets_as_last();
         for (seg, &(start, end)) in wl.segments.iter_mut().zip(line_gaps) {
             bidi_reorder_line(&mut seg.items, base_rtl);
-            seg.x_start = align.place(&mut seg.items, start, end, i + 1 == n);
+            seg.x_start = align.place(&mut seg.items, start, end, last);
         }
     }
 

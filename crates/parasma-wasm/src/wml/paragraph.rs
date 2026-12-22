@@ -331,11 +331,7 @@ impl ParagraphCache {
     /// Whether line `li` is set as the paragraph's last: it is, or a page or
     /// column break ends it.
     pub(crate) fn sets_as_last(&self, li: usize) -> bool {
-        li + 1 == self.lines.len()
-            || matches!(
-                self.lines[li].ends_with,
-                BreakAfter::PageBreak | BreakAfter::ColumnBreak
-            )
+        li + 1 == self.lines.len() || self.lines[li].ends_with.sets_as_last()
     }
 
     /// Line `li` set between the margins of a page, a cell or a box as the

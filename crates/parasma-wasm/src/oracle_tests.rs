@@ -10507,6 +10507,45 @@ fn a_justified_right_to_left_paragraphs_last_line_sits_at_the_right() {
     assert!(start > 96.0 + 1.0, "and is not stretched: it starts at {start}");
 }
 
+/// `both` does not stretch a line that a page or column break ends
+/// (§17.3.3.1), as it does not the paragraph's last: not on the page, beside a
+/// picture, nor in balanced columns, where the line stood stretched.
+#[test]
+fn a_justified_line_a_page_or_column_break_ends_is_not_stretched() {
+    let picture = drawing_at(&wrapped_drawing("picture", (150, 60)), (0, 0), "paragraph");
+    let para = |jc: &str, before: &str, br: &str| {
+        let end = format!(r#"<w:r><w:br w:type="{br}"/></w:r>"#);
+        let runs = [before, &r("", "three short words"), &end, &r("", "and on")].concat();
+        p(&format!(r#"<w:jc w:val="{jc}"/>"#), &runs)
+    };
+    let first = |v: Viewer| line_item_positions(&body_lines(&v)[0]);
+    let columns = r#"<w:cols w:num="3" w:space="720"/>"#;
+    for br in ["page", "column"] {
+        let on_page = |jc: &str| first(layout_today(&para(jc, "", br)));
+        let beside = |jc: &str| first(layout_today(&para(jc, &picture, br)));
+        assert_eq!(
+            on_page("both"),
+            on_page("start"),
+            "a {br} break on the page"
+        );
+        assert_eq!(
+            beside("both"),
+            beside("start"),
+            "a {br} break beside a picture"
+        );
+    }
+    let balanced = |jc: &str| {
+        let body = ends_section(&para(jc, "", "column"), columns) + &p("", &r("", "after"));
+        let docx = numbering_docx("", "", &body);
+        first(layout(last_section_continuous(docx)))
+    };
+    assert_eq!(
+        balanced("both"),
+        balanced("start"),
+        "a break in balanced columns"
+    );
+}
+
 /// `distribute` fills every line, the last one too, with one pitch added
 /// between every two characters of the line (§17.18.44). The paragraph
 /// breaks into the lines it has when aligned left.

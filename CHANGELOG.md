@@ -84,6 +84,9 @@ are held stable regardless.
 - Documents: a line beside a floating picture, shape or text box is centred
   or right-aligned in the room beside it, as its paragraph asks. Every such
   line started at the left of that room.
+- Documents: a justified line that a page or column break ends is not
+  stretched beside a floating picture, shape or text box, nor in columns
+  that are balanced or of unequal width; it was there, and nowhere else.
 - Documents: justified and distributed text in a table cell fills the cell's
   width, as it fills the page's: every line but a paragraph's last, or for
   distributed text every line. It was set flush left. Lines break where they

@@ -1864,6 +1864,12 @@ impl BreakAfter {
     pub(crate) fn ends_line(self) -> bool {
         !matches!(self, Self::Never | Self::Allowed)
     }
+
+    /// Whether the line it ends is aligned as its paragraph's last is, which
+    /// `both` does not stretch (`LineAlign::place`).
+    pub(crate) fn sets_as_last(self) -> bool {
+        matches!(self, Self::PageBreak | Self::ColumnBreak)
+    }
 }
 
 /// The characters a run's text carries for its page and column breaks, at

@@ -430,7 +430,7 @@ pub(crate) fn place(
                         0.0
                     };
                     let mut items = line.items.clone();
-                    let last = li + 1 == lines.len();
+                    let last = li + 1 == lines.len() || line.ends_with.sets_as_last();
                     let x_start = layout.place_line(&mut items, page_width, ml, mr, indent, last);
                     let placed = PagedLine {
                         segments: PagedLine::single(items, x_start),
