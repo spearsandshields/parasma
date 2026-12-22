@@ -9437,7 +9437,11 @@ fn oracle_arabic_snapshot() {
         "oracle-arabic",
         oracle_arabic_docx(),
         1,
-        0x07357abe537ae984, // derived from the first run; content verified below
+        // The space that opens the second rtl run is an item of its own, set
+        // in the run's complex-script face like the rest of it (§17.3.2.26):
+        // Noto Sans Arabic's space is 0.26px narrower than Arimo's, so the
+        // line starts that much further right than with an Arimo space.
+        0x706029894e106246,
         &[("Noto Sans Arabic", "NotoSansArabic-Regular.ttf")],
     );
 }
@@ -10621,6 +10625,72 @@ fn hebrew_in_a_face_without_hebrew_is_set_in_the_bundled_hebrew_face() {
     let widths = line_widths(&v);
     assert_px(widths[0], widths[1], "measured as a run in Arimo is");
     assert!(planned, "Arimo is in the font plan");
+}
+
+/// A Latin word in a run marked `rtl` or `cs` whose ASCII face is Arimo and
+/// complex-script face Carlito, then the same word in an unmarked run in
+/// Carlito: the face each line is drawn in, each line's width, and whether
+/// Carlito is in the font plan of a document holding the marked run alone.
+fn latin_in_a_marked_run(mark: &str) -> (Vec<(String, String)>, Vec<f64>, bool) {
+    let marked = format!(r#"<w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:cs="Carlito"/>{mark}"#);
+    let carlito = r#"<w:rFonts w:ascii="Carlito" w:hAnsi="Carlito"/>"#;
+    let faces = [("Carlito", "Carlito-Regular.ttf")];
+    let plan = layout_with_faces(run_paras(&[(&marked, "Typeset")]), &faces).families_used_native();
+    let v = layout_with_faces(run_paras(&[(&marked, "Typeset"), (carlito, "Typeset")]), &faces);
+    (drawn_fonts(&v), line_widths(&v), plan.iter().any(|f| f == "Carlito"))
+}
+
+/// Every character of a run marked `rtl` is in the complex-script slot, its
+/// Latin letters too, so they are measured and drawn in the run's
+/// complex-script face (§17.3.2.26 step 2, §17.3.2.30), which joins the font
+/// plan. Measured in Word, in a left-to-right and a right-to-left paragraph.
+#[test]
+fn latin_letters_in_a_right_to_left_run_take_its_complex_script_face() {
+    let (fonts, widths, planned) = latin_in_a_marked_run("<w:rtl/>");
+    assert!(fonts.iter().all(|(_, font)| font.contains("\"Carlito\"")), "{fonts:?}");
+    assert_px(widths[0], widths[1], "measured as a run in Carlito is");
+    assert!(planned, "Carlito is in the font plan");
+}
+
+/// The same for a run marked `cs` (§17.3.2.7). Measured in Word.
+#[test]
+fn latin_letters_in_a_complex_script_run_take_its_complex_script_face() {
+    let (fonts, widths, planned) = latin_in_a_marked_run("<w:cs/>");
+    assert!(fonts.iter().all(|(_, font)| font.contains("\"Carlito\"")), "{fonts:?}");
+    assert_px(widths[0], widths[1], "measured as a run in Carlito is");
+    assert!(planned, "Carlito is in the font plan");
+}
+
+/// An unmarked run's Latin letters take its ASCII face, whatever its
+/// complex-script face (§17.3.2.26). Measured in Word.
+#[test]
+fn latin_letters_in_an_unmarked_run_take_its_ascii_face() {
+    let mixed = r#"<w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:cs="Carlito"/>"#;
+    let v = layout_with_faces(run_paras(&[(mixed, "Typeset"), ("", "Typeset")]), &[("Carlito", "Carlito-Regular.ttf")]);
+    let fonts = drawn_fonts(&v);
+    assert!(fonts.iter().all(|(_, font)| font.contains("\"Arimo\"")), "{fonts:?}");
+    let widths = line_widths(&v);
+    assert_px(widths[0], widths[1], "measured as a run in Arimo is");
+}
+
+/// A run marked `rtl` whose complex-script face has no Latin letters, Noto
+/// Sans Arabic, sets a word of them in the run's own face, Arimo, and its
+/// digits, which that face has, in the face itself. Declared: the spec names
+/// no face for a character the slot's face lacks (§17.3.2.26).
+#[test]
+fn latin_letters_a_complex_script_face_lacks_take_the_runs_own_face() {
+    let marked = r#"<w:rFonts w:ascii="Arimo" w:hAnsi="Arimo" w:cs="Noto Sans Arabic"/><w:rtl/>"#;
+    let noto = r#"<w:rFonts w:ascii="Noto Sans Arabic" w:hAnsi="Noto Sans Arabic"/>"#;
+    let v = layout_with_faces(
+        run_paras(&[(marked, "Typeset"), ("", "Typeset"), (marked, "2026"), (noto, "2026")]),
+        &[("Noto Sans Arabic", "NotoSansArabic-Regular.ttf")],
+    );
+    let fonts = drawn_fonts(&v);
+    let faces: Vec<bool> = fonts.iter().map(|(_, font)| font.contains("\"Noto Sans Arabic\"")).collect();
+    assert_eq!(faces, [false, false, true, true], "the word in Arimo, the digits in Noto Sans Arabic: {fonts:?}");
+    let widths = line_widths(&v);
+    assert_px(widths[0], widths[1], "the word is measured as a run in Arimo is");
+    assert_px(widths[2], widths[3], "the digits are measured as a run in Noto Sans Arabic is");
 }
 
 /// A right tab stop at the right margin puts the text after it flush against

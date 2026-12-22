@@ -20,7 +20,8 @@ pub(crate) const DEFAULT_FONT_FAMILY: &str = "Calibri";
 pub(crate) const MATH_FAMILY: &str = "XITS Math";
 /// Fallback families for the East Asian / Complex Script font slots when the
 /// run sets none (§17.3.2.26). Loaded on-demand (only when the doc actually
-/// contains those scripts — see `collect_para_fonts`). The font-map substitutes
+/// contains those scripts or marks a run `cs` or `rtl` — see
+/// `collect_para_fonts`). The font-map substitutes
 /// real CJK/Arabic font names (MS Mincho, SimSun, …) to these too.
 pub(crate) const DEFAULT_EAST_ASIA_FAMILY: &str = "Noto Sans CJK";
 pub(crate) const DEFAULT_COMPLEX_FAMILY: &str = "Noto Sans Arabic";
@@ -1236,13 +1237,14 @@ pub(crate) fn font_slot_class(c: char) -> FontSlot {
 }
 
 /// Step 2 of §17.3.2.26: resolve the final slot given whether the run carries
-/// complex-script formatting (`<w:cs/>` or `<w:rtl/>`). An East-Asian character
-/// in an rtl run becomes Complex Script; a step-1 complex-script character uses
-/// the cs slot only when the run is complex (else ASCII, per the spec table).
+/// complex-script formatting (`<w:cs/>` or `<w:rtl/>`). Every character of
+/// such a run is in the Complex Script slot, "regardless of its Unicode code
+/// point", Latin letters too (measured in Word); in any other run a step-1
+/// complex-script character uses the ASCII slot, per the spec table.
 pub(crate) fn resolve_font_slot(class: FontSlot, run_is_complex: bool) -> FontSlot {
     match class {
-        FontSlot::ComplexScript if !run_is_complex => FontSlot::Ascii,
-        FontSlot::EastAsia if run_is_complex => FontSlot::ComplexScript,
+        _ if run_is_complex => FontSlot::ComplexScript,
+        FontSlot::ComplexScript => FontSlot::Ascii,
         other => other,
     }
 }
@@ -1409,9 +1411,11 @@ mod font_slot_tests {
         // Arabic: cs slot only when the run is complex, else ASCII (spec table).
         assert_eq!(resolve_font_slot(FontSlot::ComplexScript, false), FontSlot::Ascii);
         assert_eq!(resolve_font_slot(FontSlot::ComplexScript, true), FontSlot::ComplexScript);
-        // East-Asian char in an rtl run → Complex Script (§17.3.2.26 step 2).
-        assert_eq!(resolve_font_slot(FontSlot::EastAsia, true), FontSlot::ComplexScript);
-        assert_eq!(resolve_font_slot(FontSlot::EastAsia, false), FontSlot::EastAsia);
+        // Any other character of an rtl run → Complex Script (§17.3.2.26 step 2).
+        for class in [FontSlot::Ascii, FontSlot::HighAnsi, FontSlot::EastAsia] {
+            assert_eq!(resolve_font_slot(class, true), FontSlot::ComplexScript);
+            assert_eq!(resolve_font_slot(class, false), class);
+        }
     }
 }
 

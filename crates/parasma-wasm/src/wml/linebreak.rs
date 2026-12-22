@@ -679,8 +679,9 @@ pub(crate) fn collect_items(
                 let visible: String = segment.chars().filter(|c| !is_layout_control(*c)).collect();
                 // §17.3.2.26: choose this segment's font slot from its first
                 // strongly-classified char (EastAsia/ComplexScript), defaulting
-                // to the run's ascii/default family. Re-resolve the face only
-                // when the slot differs — pure-Latin runs reuse `font` for free.
+                // to the run's ascii/default family; every char of a run marked
+                // `cs` or `rtl` is ComplexScript. Re-resolve the face only when
+                // the slot differs — pure-Latin runs reuse `font` for free.
                 let seg_slot = visible.chars()
                     .map(|c| resolve_font_slot(font_slot_class(c), style.run_is_complex))
                     .find(|s| matches!(s, FontSlot::EastAsia | FontSlot::ComplexScript))
@@ -700,15 +701,23 @@ pub(crate) fn collect_items(
                 } else {
                     font_cache.resolve(seg_family, weight, style.italic)
                 };
-                // A Hebrew or Arabic letter the face has no glyph for sets
-                // the segment in the script's bundled face, when that is
-                // loaded (see `script_face`).
-                let fallback = visible.chars()
-                    .find_map(|c| Some((c, script_face(c)?)))
-                    .filter(|&(c, family)| face.is_none()
-                        && !seg_font.is_some_and(|f| faces.has_glyph(f, c))
-                        && font_cache.has_family(family))
-                    .map(|(_, family)| family);
+                // A character the face has no glyph for sets the segment in a
+                // face that has it, when that is loaded. A Hebrew or Arabic
+                // letter takes the script's bundled face (see `script_face`).
+                // In a complex-script segment with neither, a Latin or other
+                // ASCII- or High ANSI-class character takes the run's own
+                // face, the one it has in an unmarked run. Declared: the spec
+                // names no face for a character the slot's face lacks.
+                let lacks = |c: char| !seg_font.is_some_and(|f| faces.has_glyph(f, c));
+                let fallback = match visible.chars().find_map(|c| Some((c, script_face(c)?))) {
+                    Some((c, family)) => lacks(c).then_some(family),
+                    None if seg_slot == FontSlot::ComplexScript => visible
+                        .chars()
+                        .any(|c| matches!(font_slot_class(c), FontSlot::Ascii | FontSlot::HighAnsi) && lacks(c))
+                        .then_some(style.family.as_str()),
+                    None => None,
+                }
+                .filter(|&family| face.is_none() && font_cache.has_family(family));
                 if let Some(family) = fallback {
                     seg_family = family;
                     seg_font = font_cache.resolve(family, weight, style.italic);

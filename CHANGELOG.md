@@ -10,6 +10,12 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: text marked right-to-left or complex-script is set in its
+  complex-script font throughout, as the format defines: its Latin letters,
+  as Word sets them, and its digits, punctuation and spaces. The viewer
+  loads that font for such text. Only its Hebrew, Arabic, East Asian and
+  similar letters took the font. A word with characters the font does not
+  have is set in the text's other font.
 - Documents: text not wholly in Latin, Greek or Cyrillic letters, such as
   Hebrew, Arabic, East Asian text or a word mixing Latin and Hebrew letters,
   keeps its ligatures whatever the document's ligature setting, and is

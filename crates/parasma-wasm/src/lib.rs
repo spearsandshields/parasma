@@ -8292,15 +8292,15 @@ impl WmlRenderer {
             }
             // Script-aware (§17.3.2.26): report the East Asian / Complex Script
             // slot family only when this run actually contains those scripts, so
-            // the heavy CJK font is fetched on-demand and Latin docs pay nothing.
+            // the heavy CJK font is fetched on-demand and Latin docs pay nothing;
+            // a run marked `cs` or `rtl` sets all of its text in the latter.
             let text = run.text();
             if !text.is_empty() {
+                let char_rprs = collect_char_style_rprs(run, &self.style_ctx);
+                let para_rprs = collect_paragraph_style_rprs(paragraph, &self.style_ctx);
                 let slot_family = |get: &dyn Fn(&ooxml_wml::types::Fonts) -> Option<String>, deflt: &str| {
                     resolve_run_option(
-                        &run.r_pr,
-                        &collect_char_style_rprs(run, &self.style_ctx),
-                        &collect_paragraph_style_rprs(paragraph, &self.style_ctx),
-                        &[], &self.style_ctx,
+                        &run.r_pr, &char_rprs, &para_rprs, &[], &self.style_ctx,
                         |rpr| rpr.fonts.as_ref().and_then(|f| get(f)),
                     ).unwrap_or_else(|| deflt.to_string())
                 };
@@ -8310,7 +8310,7 @@ impl WmlRenderer {
                         DEFAULT_EAST_ASIA_FAMILY);
                     add_families(families, &ea);
                 }
-                if text_has_complex(&text) {
+                if text_has_complex(&text) || run_is_complex(run, &char_rprs, &para_rprs, &[], &self.style_ctx) {
                     let cs = slot_family(&|f| f.cs.clone().or_else(||
                         f.cstheme.as_ref().and_then(|t| theme.resolve(t)).map(str::to_owned)),
                         DEFAULT_COMPLEX_FAMILY);
@@ -8486,6 +8486,20 @@ fn add_families(families: &mut HashSet<String>, declared: &str) {
     families.extend(declared.split(';').map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned));
 }
 
+/// Whether `run` is marked `cs` (§17.3.2.7) or `rtl` (§17.3.2.30), through
+/// the style hierarchy: every character of such a run is in the
+/// complex-script slot (§17.3.2.26 step 2).
+fn run_is_complex(
+    run: &ooxml_wml::types::Run,
+    char_style_rprs: &[&ooxml_wml::types::RunProperties],
+    para_style_rprs: &[&ooxml_wml::types::RunProperties],
+    table_style_rprs: &[&ooxml_wml::types::RunProperties],
+    ctx: &StyleContext,
+) -> bool {
+    resolve_run_toggle(&run.r_pr, char_style_rprs, para_style_rprs, table_style_rprs, ctx, |rpr| &rpr.cs)
+        || resolve_run_toggle(&run.r_pr, char_style_rprs, para_style_rprs, table_style_rprs, ctx, |rpr| &rpr.rtl)
+}
+
 /// The `ascii`-slot family run properties name themselves (§17.3.2.26),
 /// directly or through the theme.
 fn ascii_family(rpr: &ooxml_wml::types::RunProperties, theme_fonts: &ThemeFonts) -> Option<String> {
@@ -8516,15 +8530,11 @@ impl RunStyle {
         let char_style_rprs = collect_char_style_rprs(run, ctx);
 
         // Step 2 of §17.3.2.26: a run carrying <w:cs/> or <w:rtl/> has every
-        // character in the complex-script slot, so its complex-script size,
-        // bold and italic (§17.3.2.39, §17.3.2.2, §17.3.2.17) format all of
-        // it, Latin letters too, and an unmarked run's Hebrew and Arabic take
-        // `sz`, `b` and `i`. Measured in Word for the size.
-        let run_is_complex = resolve_run_toggle(
-            &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx, |rpr| &rpr.cs,
-        ) || resolve_run_toggle(
-            &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx, |rpr| &rpr.rtl,
-        );
+        // character in the complex-script slot, so its complex-script face,
+        // size, bold and italic (§17.3.2.39, §17.3.2.2, §17.3.2.17) format all
+        // of it, Latin letters too, and an unmarked run's Hebrew and Arabic
+        // take `sz`, `b` and `i`. Measured in Word for the face and the size.
+        let run_is_complex = run_is_complex(run, &char_style_rprs, para_style_rprs, table_style_rprs, ctx);
         let bold = resolve_run_toggle(
             &run.r_pr, &char_style_rprs, para_style_rprs, table_style_rprs, ctx,
             |rpr| if run_is_complex { &rpr.b_cs } else { &rpr.bold },

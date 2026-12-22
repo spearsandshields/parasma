@@ -128,9 +128,11 @@ impl GlyphFeatures {
     /// governs only text wholly in scripts whose ligatures are optional:
     /// Latin, Greek, Cyrillic and their punctuation and symbols. Any other
     /// text keeps its ligatures, which joining scripts depend on; Word's
-    /// default of no standard ligatures is a choice for Latin text. Whoever
-    /// measures a text settles its features with this, and the canvas draws
-    /// what they settled.
+    /// default of no standard ligatures is a choice for Latin text. Declared,
+    /// not measured in Word: Latin letters in a run marked `rtl` or `cs`
+    /// follow the setting too, though the complex-script face sets them.
+    /// Whoever measures a text settles its features with this, and the canvas
+    /// draws what they settled.
     pub(crate) fn for_text(self, text: &str) -> Self {
         let optional = |c: char| {
             (c as u32) < 0x0590 || (0x1E00..=0x1FFF).contains(&(c as u32)) || (0x2000..=0x2BFF).contains(&(c as u32))
