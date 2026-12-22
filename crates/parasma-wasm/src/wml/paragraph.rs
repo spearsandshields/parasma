@@ -692,7 +692,7 @@ pub(crate) fn layout_paragraph(
                 style,
                 width: marker_width,
                 content_width: marker_content_width,
-                number_inset: if layout.base_rtl { marker_width - marker_cw } else { 0.0 },
+                list_number: Some(if layout.base_rtl { marker_width - marker_cw } else { 0.0 }),
                 shaped,
                 // The numbering marker is synthesized AFTER collect_items, so it
                 // carries no logical byte span (default char_start=CHAR_START_SENTINEL);

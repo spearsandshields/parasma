@@ -1137,12 +1137,15 @@ fn spaces_on_left(item: &Item) -> bool {
 
 /// Where the text of an item whose left edge is at `x` starts, which is where
 /// what marks the text alone starts: after the spaces on its left
-/// ([`spaces_on_left`]), or a list number's `number_inset` into its slot.
+/// ([`spaces_on_left`]), or where a list number's does in its slot
+/// (`Item::list_number`), which leaves the space of its suffix out.
 fn text_left(item: &Item, x: f64) -> f64 {
-    if spaces_on_left(item) && item.visible_text().ends_with(char::is_whitespace) {
-        x + item.width - item.content_width
-    } else {
-        x + item.number_inset
+    match item.list_number {
+        Some(inset) => x + inset,
+        None if spaces_on_left(item) && item.visible_text().ends_with(char::is_whitespace) => {
+            x + item.width - item.content_width
+        }
+        None => x,
     }
 }
 

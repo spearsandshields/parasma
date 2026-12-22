@@ -89,6 +89,9 @@ are held stable regardless.
   picture's right first. In either direction, a word too wide for the room
   on one side of a floating picture, shape or text box goes on to the room
   on its other side when that holds it; it was drawn over the picture.
+- Documents: the number of a right-to-left list item reads from the right, as
+  typed text does there: the period of "1." is on the left of its digit. It
+  was on the right.
 - Documents: legacy (VML) text boxes are filled white when they name no fill
   colour, the format's default; they were see-through. Their fill and line
   colours show when written with a palette index, as in `#c0504d [3205]`, and

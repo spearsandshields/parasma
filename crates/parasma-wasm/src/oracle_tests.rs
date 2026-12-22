@@ -11016,7 +11016,6 @@ fn a_right_to_left_paragraphs_first_line_is_indented_at_the_right() {
 /// justification is in a right-to-left paragraph (§17.3.1.12, §17.9.7).
 #[test]
 fn a_hanging_right_to_left_list_puts_its_number_at_the_right() {
-    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
     let body = p(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:bidi/>"#, &hebrew_text());
     let v = layout(numbering_docx("", numbering, &body));
@@ -11033,13 +11032,66 @@ fn a_hanging_right_to_left_list_puts_its_number_at_the_right() {
     assert_px(text_end, 672.0, "the first line's text ends at the start indent too");
     let number = first.segments.iter().flat_map(|s| &s.items).find(|it| it.text == "1.").expect("the number");
     let advance = number.shaped.as_ref().expect("a shaped number").total_advance;
-    let rec = RecordingPainter::new();
-    v.paint_wml_page(0, &rec, None).expect("paint page 0");
-    let x = rec.cmds().iter().find_map(|c| match c {
-        DrawCmd::FillText { text, x, .. } if text == "1." => Some(*x),
-        _ => None,
-    }).expect("the number is drawn");
+    let (_, x) = drawn_at_x(&v).into_iter().find(|(t, _)| t.contains('1')).expect("the number is drawn");
     assert_px(x + advance, 696.0, "the number ends where the first line starts, 0.25 in from the right margin");
+}
+
+/// The first line of a list item of `text` in a paragraph `ppr` sets, its
+/// number in `fmt` with the level text `lvl_text` and the suffix `suff`
+/// (§17.9.28): the number as it is drawn, the span of its characters, and
+/// the span of the rest of the line.
+fn numbered_line(ppr: &str, fmt: &str, lvl_text: &str, suff: &str, text: &str) -> (String, (f64, f64), (f64, f64)) {
+    let level = lvl(0, fmt, lvl_text, 720, 360, &format!(r#"<w:suff w:val="{suff}"/>"#));
+    let v = layout(list_docx(&level, "", &list_p(0, ppr, text)));
+    let line = body_lines(&v).remove(0);
+    let at = line_item_positions(&line);
+    let items: Vec<&crate::Item> = line.segments.iter().flat_map(|s| &s.items).collect();
+    let marker = items.iter().position(|it| it.char_start == crate::wml::linebreak::CHAR_START_SENTINEL).expect("the number's item");
+    let ink = items[marker].shaped.as_ref().map(|run| run.total_advance - run.trailing_ws_advance()).expect("a shaped number");
+    // The items are drawn in order, each with one string.
+    let (drawn, x) = drawn_at_x(&v).swap_remove(marker);
+    let rest = at.iter().enumerate().filter(|(i, _)| *i != marker).map(|(_, (_, x, w))| (*x, x + w));
+    let rest = rest.fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+    (drawn.replace('\u{200c}', ""), (x, x + ink), rest)
+}
+
+/// A list number is text of its paragraph (§17.9), so in a right-to-left one
+/// it reads from the right, as the same characters typed there do: the period
+/// of "1." left of its digit (UAX #9 N2, L2). Whatever its format, its suffix
+/// and the text after it, it ends where the first line starts, right of that
+/// text. Not measured in Word.
+#[test]
+fn a_right_to_left_lists_number_reads_from_the_right() {
+    for (fmt, lvl_text, number) in [
+        ("decimal", "%1.", "1."), ("decimal", "%1)", "1)"), ("decimal", "(%1)", "(1)"), ("decimal", "%1", "1"),
+        ("decimalZero", "%1 -", "01 -"), ("numberInDash", "%1", "- 1 -"), ("upperRoman", "%1.", "I."), ("lowerLetter", "%1.", "a."),
+        ("hebrew1", "%1.", "א."), ("bullet", "o", "o"), ("decimal", "Item %1:", "Item 1:"),
+    ] {
+        for suff in ["tab", "space", "nothing"] {
+            for text in ["אבג", "2024 אבג", "Word"] {
+                let what = format!("{lvl_text} in {fmt}, {suff}, before {text:?}");
+                let (drawn, ink, rest) = numbered_line("<w:bidi/>", fmt, lvl_text, suff, text);
+                assert_eq!(drawn.trim_end_matches('\u{a0}'), format!("\u{2067}{number}\u{2069}"), "{what}: drawn from the right");
+                assert_px(ink.1, 696.0, &format!("{what}: the number ends where the first line starts"));
+                assert!(rest.1 <= ink.0 + 0.01, "{what}: the text, to {:.2}, is left of the number, from {:.2}", rest.1, ink.0);
+            }
+        }
+    }
+}
+
+/// In a left-to-right paragraph a number of Hebrew letters keeps its period
+/// on the right, and stands left of the text whatever that starts with.
+#[test]
+fn a_left_to_right_lists_hebrew_number_reads_from_the_left() {
+    for suff in ["tab", "space", "nothing"] {
+        for text in ["Word", "2024 word", "שלום"] {
+            let what = format!("{suff}, before {text:?}");
+            let (drawn, ink, rest) = numbered_line("", "hebrew1", "%1.", suff, text);
+            assert_eq!(drawn.trim_end_matches('\u{a0}'), "א.", "{what}: drawn from the left");
+            assert_px(ink.0, 120.0, &format!("{what}: the number starts where the first line does"));
+            assert!(rest.0 >= ink.1 - 0.01, "{what}: the text, from {:.2}, is right of the number, to {:.2}", rest.0, ink.1);
+        }
+    }
 }
 
 /// A right-to-left line beside a float fills the gap nearest its leading

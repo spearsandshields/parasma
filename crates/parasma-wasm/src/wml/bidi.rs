@@ -234,7 +234,17 @@ fn turned_by_rtl_mark(classes: &[BidiClass]) -> Vec<bool> {
 /// inserted where they differ from those the text before left, and each character an `rtl`
 /// mark turns right to left (§17.3.2.30) replaced by U+200F, a strong
 /// right-to-left character. `at[i][k]` is where item `i`'s `k`th character
-/// stands in it. The items' own text never changes.
+/// stands in it. The items' own text never changes. A list number's is not
+/// in it, so it has no such place.
+///
+/// DEVIATION, declared: a list number (§17.9) is read apart from the text it
+/// stands before, at the paragraph's level, as an isolate is (X5a-X5c). The
+/// format names no direction for it. With a tab as its suffix (§17.9.28) it
+/// is a segment of the line of its own (L1), and this reads every number of a
+/// list alike, whatever its suffix and the text after it. In one text with
+/// them the period of "a." would take the side its neighbours give it, and
+/// the "1." before a "2024" would join it into one number. Not measured in
+/// Word.
 struct Analysis {
     text: String,
     at: Vec<Vec<usize>>,
@@ -242,8 +252,10 @@ struct Analysis {
 
 impl Analysis {
     fn of(items: &[Item]) -> Self {
+        let is_text = |it: &&Item| it.list_number.is_none();
         let classes: Vec<BidiClass> = items
             .iter()
+            .filter(is_text)
             .flat_map(|it| it.text.chars())
             .map(bidi_class)
             .collect();
@@ -252,6 +264,10 @@ impl Analysis {
         let mut at = Vec::with_capacity(items.len());
         let mut codes = Explicits::default();
         for it in items {
+            if !is_text(&it) {
+                at.push(Vec::new());
+                continue;
+            }
             codes.push_change(&it.explicit, &mut text);
             codes = it.explicit.after(&it.text);
             let mut item_at = Vec::with_capacity(it.text.len());
@@ -328,7 +344,13 @@ pub(crate) fn bidi_reorder_line(items: &mut Vec<Item>, base_rtl: bool) -> usize 
         .map(|((mut it, level), place)| {
             it.line_order = place;
             it.rtl = level % 2 == 1;
-            if let Some(run) = it.shaped.as_mut() {
+            // A number of right-to-left letters keeps its glyphs in their
+            // order in a left-to-right paragraph: it is drawn as one string.
+            if let Some(run) = it
+                .shaped
+                .as_mut()
+                .filter(|_| it.rtl || it.list_number.is_none())
+            {
                 run.store(it.rtl);
             }
             Some(it)

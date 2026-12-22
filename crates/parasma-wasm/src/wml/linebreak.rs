@@ -1848,9 +1848,10 @@ pub(crate) struct Item {
     pub(crate) char_len: u32,
     /// This item's bidi embedding-level parity (`level % 2 == 1`),
     /// stamped in `bidi_reorder_line`, which also stores a shaped item's
-    /// glyphs in that direction. The x↔byte mirror gates on `ShapedRun.rtl`
-    /// (actual glyph storage order), which still DISAGREES for a run of one
-    /// glyph, which has no order. `false` at collect time.
+    /// glyphs in that direction, but not a left-to-right list number's. The
+    /// x↔byte mirror gates on `ShapedRun.rtl` (actual glyph storage order),
+    /// which still DISAGREES for a run of one glyph, which has no order.
+    /// `false` at collect time.
     pub(crate) rtl: bool,
     /// Its place among its line's items as the text reads, which the bidi
     /// pass stamps where it puts them in the order they are drawn; zero on a
@@ -1864,11 +1865,11 @@ pub(crate) struct Item {
     /// Its run is marked `rtl` (§17.3.2.30): the bidi pass reads the run's
     /// neutral and weak characters right to left.
     pub(crate) rtl_run: bool,
-    /// How far into its slot a list number's text starts: a right-to-left
-    /// paragraph's number ends its slot, at the line's leading edge, and the
-    /// room to the text is on its left (§17.9.7, §17.9.28). Zero for every
-    /// other item.
-    pub(crate) number_inset: f64,
+    /// `Some` when this item is a list number (§17.9), with how far into its
+    /// slot its text starts: a right-to-left paragraph's number ends its
+    /// slot, at the line's leading edge, and the room to the text is on its
+    /// left (§17.9.7, §17.9.28). Zero in a left-to-right paragraph.
+    pub(crate) list_number: Option<f64>,
     /// The join of an Arabic word that a justified line lengthens, and the
     /// tatweels its line gave it (`wml::kashida`).
     pub(crate) join: Option<Box<Join>>,
@@ -1907,7 +1908,7 @@ impl Default for Item {
             line_order: 0,
             explicit: Explicits::default(),
             rtl_run: false,
-            number_inset: 0.0,
+            list_number: None,
             join: None,
         }
     }
@@ -1942,7 +1943,7 @@ impl Item {
         let Item {
             text, style, width, content_width, break_after, shaped, image, field,
             tab, text_box, footnote_id, endnote_id, math, check_box, link, bookmark,
-            comment_ids, char_start, char_len, rtl, explicit, rtl_run, number_inset, join,
+            comment_ids, char_start, char_len, rtl, explicit, rtl_run, list_number, join,
             // The order the text reads in, which the spans give already.
             line_order: _,
         } = self;
@@ -2009,8 +2010,8 @@ impl Item {
         if *rtl_run {
             out.push_str(" rtlrun");
         }
-        if *number_inset != 0.0 {
-            let _ = write!(out, " inset{number_inset:.2}");
+        if let Some(inset) = list_number.filter(|inset| *inset != 0.0) {
+            let _ = write!(out, " inset{inset:.2}");
         }
         if join.is_some() {
             let _ = write!(out, " drawn{:?}", self.drawn_text());
@@ -2966,10 +2967,9 @@ impl Item {
     }
 
     /// Whether no word runs through the item: a tab, an inline object, or a
-    /// list number (text that is not the paragraph's, and no note's).
+    /// list number.
     fn stands_alone(&self) -> bool {
-        let number = self.char_start == CHAR_START_SENTINEL && !self.text.is_empty() && self.footnote_id.is_none() && self.endnote_id.is_none();
-        self.tab.is_some() || self.is_inline_object() || number
+        self.tab.is_some() || self.is_inline_object() || self.list_number.is_some()
     }
 }
 
