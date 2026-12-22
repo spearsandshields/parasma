@@ -85,6 +85,9 @@ impl Join {
 /// Find the one join of each word of a justified paragraph that its lines may
 /// lengthen, its best ([`best_join`]). A word whose letters do not connect, or
 /// whose face has no tatweel, has none.
+///
+/// Declared: a word set in two runs is two words here, each with a join of its
+/// own, and the join between the runs is not lengthened.
 pub(crate) fn find_joins<'f>(items: &mut [Item], font_cache: &'f FontCache, faces: &FaceCache<'f>) {
     for it in items
         .iter_mut()
