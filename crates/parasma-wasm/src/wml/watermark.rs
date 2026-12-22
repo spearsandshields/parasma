@@ -42,9 +42,12 @@ pub(crate) struct TextWatermark {
     pub(crate) font_family: String,
     pub(crate) bold: bool,
     pub(crate) italic: bool,
-    /// The shape's fill colour, `#rrggbb` (Part 4 §19.1.2.5): white when it
-    /// names none. Declared: the text is drawn in it even when the fill is
-    /// off, and the shape's stroke is not drawn.
+    /// The shape's fill colour, `#rrggbb` (Part 4 §19.1.2.5).
+    ///
+    /// Deviation, declared: a text path that names no fill colour is drawn
+    /// silver, not the format's white, which on a white page would hide it;
+    /// what Word draws there is not measured. The text is drawn in its
+    /// colour even when the fill is off, and the shape's stroke is not drawn.
     pub(crate) color: String,
     /// The fill's opacity, 0 to 1.
     pub(crate) opacity: f64,
@@ -124,7 +127,7 @@ pub(crate) fn extract_watermark(
                     font_family,
                     bold,
                     italic,
-                    color: shape.fill.color,
+                    color: if shape.fill.named { shape.fill.color } else { "#C0C0C0".to_string() },
                     opacity: shape.fill.opacity,
                     rotation_deg,
                     width_px,

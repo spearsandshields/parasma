@@ -12235,6 +12235,36 @@ fn wm_text(mark: &str) -> String {
     )
 }
 
+/// The fill colour a page's watermark text `mark` is drawn in.
+fn watermark_fill(v: &Viewer, mark: &str) -> Option<String> {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let rec = RecordingPainter::new();
+    v.paint_wml_page(0, &rec, None).expect("paint");
+    let mut fill = None;
+    for cmd in rec.cmds().iter() {
+        match cmd {
+            DrawCmd::SetFillStyle(s) => fill = Some(s.clone()),
+            DrawCmd::FillText { text, .. } if text == mark => return fill,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A text watermark is drawn in the fill colour its shape names (Part 4
+/// §19.1.2.19 `fillcolor`), palette index dropped; one that names none is
+/// drawn silver, as declared at `TextWatermark::color`, not the format's
+/// white default, which would hide it.
+#[test]
+fn a_text_watermark_names_its_colour_or_is_silver() {
+    let red = wm_text("REDMARK").replace(r#"fillcolor="silver""#, r##"fillcolor="#c0504d [3205]""##);
+    let v = layout(wm_docx(&[red], &wm_pages(1), &wm_sect(&[("default", 1)], "", ""), None));
+    assert_eq!(watermark_fill(&v, "REDMARK").as_deref(), Some("#c0504d"));
+    let none = wm_text("NOCOLOURMARK").replace(r#" fillcolor="silver""#, "");
+    let v = layout(wm_docx(&[none], &wm_pages(1), &wm_sect(&[("default", 1)], "", ""), None));
+    assert_eq!(watermark_fill(&v, "NOCOLOURMARK").as_deref(), Some("#C0C0C0"));
+}
+
 /// A header paragraph holding Word's picture watermark, its image `rId1` in
 /// the header's own relationships.
 const WM_IMAGE: &str = r##"<w:p><w:r><w:pict><v:shape id="WordPictureWatermark1" type="#_x0000_t75" style="position:absolute;margin-left:0;margin-top:0;width:300pt;height:200pt;z-index:-251657216;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin"><v:imagedata r:id="rId1" o:title="" gain="19661f" blacklevel="22938f"/></v:shape></w:pict></w:r></w:p>"##;

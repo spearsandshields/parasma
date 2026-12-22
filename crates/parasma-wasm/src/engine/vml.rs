@@ -257,6 +257,9 @@ pub(crate) struct VmlFill {
     /// `color`, else `fillcolor`, as `#rrggbb`: white unless one names a
     /// colour [`vml_color`] reads.
     pub(crate) color: String,
+    /// Whether `color` is one the shape or its shapetype names, not the
+    /// default.
+    pub(crate) named: bool,
     /// `opacity`, 0 to 1.
     pub(crate) opacity: f64,
 }
@@ -290,6 +293,7 @@ impl<'a> VmlShape<'a> {
         let is_none = |color: Option<&str>| color.is_some_and(|c| c.trim() == "none");
         let fill_color = m.setting("fill", "color", Some("fillcolor"));
         let stroke_color = m.setting("stroke", "color", Some("strokecolor"));
+        let named_fill = fill_color.and_then(vml_color);
         let kind = if let Some(textbox) = m.child("textbox") {
             VmlKind::TextBox {
                 textbox,
@@ -311,9 +315,8 @@ impl<'a> VmlShape<'a> {
                     .and_then(truth)
                     .unwrap_or(true)
                     && !is_none(fill_color),
-                color: fill_color
-                    .and_then(vml_color)
-                    .unwrap_or_else(|| "#FFFFFF".to_string()),
+                named: named_fill.is_some(),
+                color: named_fill.unwrap_or_else(|| "#FFFFFF".to_string()),
                 opacity: m
                     .setting("fill", "opacity", None)
                     .and_then(fraction)
