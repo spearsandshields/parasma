@@ -831,31 +831,37 @@ impl ShapedRun {
             .sum()
     }
 
-    /// Cut the run at byte `at` of its text, where a cluster starts: it keeps
-    /// the glyphs of the clusters before `at`, in their storage order, and
-    /// the returned run has the rest, their clusters counted from `at`.
-    pub(crate) fn split_off(&mut self, at: usize) -> ShapedRun {
-        let (head, tail): (Vec<ShapedGlyph>, Vec<ShapedGlyph>) = std::mem::take(&mut self.glyphs)
-            .into_iter()
-            .partition(|g| (g.cluster as usize) < at);
-        let tail: Vec<ShapedGlyph> = tail
-            .into_iter()
-            .map(|g| ShapedGlyph {
-                cluster: g.cluster - at as u32,
+    /// The run cut into `parts`, which cover its text in order, each starting
+    /// where a cluster does: the glyphs of a part's clusters, in their storage
+    /// order, their clusters counted from its start.
+    pub(crate) fn split(self, parts: &[std::ops::Range<usize>]) -> Vec<ShapedRun> {
+        let mut glyphs: Vec<Vec<ShapedGlyph>> = vec![Vec::new(); parts.len()];
+        for g in self.glyphs {
+            let at = parts.partition_point(|part| part.end <= g.cluster as usize);
+            glyphs[at].push(ShapedGlyph {
+                cluster: g.cluster - parts[at].start as u32,
                 ..g
+            });
+        }
+        glyphs
+            .into_iter()
+            .zip(parts)
+            .map(|(glyphs, part)| ShapedRun {
+                total_advance: glyphs.iter().map(|g| g.x_advance).sum(),
+                text: self.text[part.clone()].to_owned(),
+                is_simple: self.is_simple,
+                rtl: stored_rtl(&glyphs),
+                glyphs,
             })
-            .collect();
-        let rest = ShapedRun {
-            total_advance: tail.iter().map(|g| g.x_advance).sum(),
-            text: self.text.split_off(at),
-            is_simple: self.is_simple,
-            rtl: stored_rtl(&tail),
-            glyphs: tail,
-        };
-        self.total_advance = head.iter().map(|g| g.x_advance).sum();
-        self.rtl = stored_rtl(&head);
-        self.glyphs = head;
-        rest
+            .collect()
+    }
+
+    /// The bytes of its text where a cluster starts, in order.
+    pub(crate) fn cluster_starts(&self) -> Vec<usize> {
+        let mut starts: Vec<usize> = self.glyphs.iter().map(|g| g.cluster as usize).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        starts
     }
 
     /// Store the glyphs right to left when `rtl`, else left to right, a
@@ -880,9 +886,7 @@ impl ShapedRun {
     /// stored right to left, so that value belongs to the glyph BEFORE it, not
     /// after.
     pub(crate) fn clusters(&self) -> impl Iterator<Item = (&[ShapedGlyph], std::ops::Range<usize>)> + '_ {
-        let mut starts: Vec<usize> = self.glyphs.iter().map(|g| g.cluster as usize).collect();
-        starts.sort_unstable();
-        starts.dedup();
+        let starts = self.cluster_starts();
         self.glyphs.chunk_by(|a, b| a.cluster == b.cluster).map(move |glyphs| {
             let start = glyphs[0].cluster as usize;
             let end = starts.get(starts.partition_point(|&s| s <= start)).copied().unwrap_or(self.text.len());

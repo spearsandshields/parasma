@@ -15,6 +15,7 @@
 //! must not drift on a pure move.
 
 use std::borrow::Borrow;
+use std::ops::Range;
 
 use smallvec::SmallVec;
 use wasm_bindgen::JsValue;
@@ -2765,61 +2766,77 @@ impl Item {
         self.text.len().max(1)
     }
 
-    /// Whether [`split_off`](Self::split_off) can cut the item at byte `at`
-    /// of its text: it is paragraph text that measured itself, no field whose
-    /// text was rewritten, no tab, and `at` starts one of its glyph clusters.
-    pub(crate) fn can_split_at(&self, at: usize) -> bool {
+    /// The bytes of its text where [`split`](Self::split) can cut the item, in
+    /// order: where its glyph clusters start. An item is cut only when it is
+    /// paragraph text that measured itself, no field whose text was rewritten
+    /// and no tab.
+    pub(crate) fn split_points(&self) -> Vec<usize> {
         let plain = self.char_start != CHAR_START_SENTINEL
             && self.char_len as usize == self.text.len()
             && self.field.is_none()
             && self.tab.is_none()
             && !self.is_inline_object();
-        plain
-            && self.text.is_char_boundary(at)
-            && self.shaped.as_ref().is_none_or(|run| {
-                run.text == self.text && run.glyphs.iter().any(|g| g.cluster as usize == at)
-            })
+        match &self.shaped {
+            Some(run) if plain && run.text == self.text => run.cluster_starts(),
+            None if plain => self.text.char_indices().map(|(at, _)| at).collect(),
+            _ => Vec::new(),
+        }
     }
 
-    /// Cut the item at byte `at` of its text (see [`can_split_at`](Self::can_split_at)):
-    /// it keeps the text before, and the returned item has the text from
-    /// there. Each keeps the item's style, link and marks, its own part of the
-    /// byte span, the explicit codes in force where it starts, and its own
-    /// glyphs, and the second takes what the first's glyphs leave of the
-    /// width, so together they fill the item's room. An item with no glyphs is
-    /// shared by characters, as it was estimated.
-    pub(crate) fn split_off(&mut self, at: usize) -> Item {
-        let text = self.text.split_off(at);
-        let (shaped, width) = match self.shaped.as_mut() {
-            Some(run) => (Some(run.split_off(at)), run.total_advance),
-            None => {
-                let (head, tail) = (
-                    self.text.chars().count() as f64,
-                    text.chars().count() as f64,
+    /// The item cut into the pieces that start at its text's start and at each
+    /// of `cuts`, some of its [`split_points`](Self::split_points) in order.
+    /// Each has the item's style, link and marks, its own part of the byte
+    /// span, the explicit codes in force where it starts, and its own glyphs,
+    /// and the last takes what the others' glyphs leave of the width, so
+    /// together they fill the item's room. An item with no glyphs is shared by
+    /// characters, as it was estimated.
+    pub(crate) fn split(mut self, cuts: &[usize]) -> Vec<Item> {
+        let text = std::mem::take(&mut self.text);
+        let ends = cuts.iter().copied().chain([text.len()]);
+        let parts: Vec<Range<usize>> = std::iter::once(0)
+            .chain(cuts.iter().copied())
+            .zip(ends)
+            .map(|(start, end)| start..end)
+            .collect();
+        let per_character = self.width / text.chars().count() as f64;
+        let runs = match self.shaped.take() {
+            Some(run) => run.split(&parts).into_iter().map(Some).collect(),
+            None => vec![None; parts.len()],
+        };
+        let join = self.join.take();
+        let mut pieces: Vec<Item> = parts
+            .iter()
+            .zip(runs)
+            .map(|(part, shaped)| {
+                let text = text[part.clone()].to_owned();
+                let (width, blank) = shaped.as_ref().map_or_else(
+                    || (per_character * text.chars().count() as f64, 0.0),
+                    |run| (run.total_advance, run.trailing_ws_advance()),
                 );
-                (None, self.width * head / (head + tail))
-            }
-        };
-        let content_width = width
-            - self
-                .shaped
-                .as_ref()
-                .map_or(0.0, ShapedRun::trailing_ws_advance);
-        let rest = Item {
-            text,
-            width: self.width - width,
-            content_width: (self.content_width - width).max(0.0),
-            shaped,
-            bookmark: None,
-            explicit: self.explicit.after(&self.text),
-            char_start: self.char_start + at as u32,
-            char_len: self.char_len - at as u32,
-            join: Join::split_off(&mut self.join, at),
-            ..self.clone()
-        };
-        (self.width, self.content_width, self.char_len) = (width, content_width, at as u32);
-        self.break_after = BreakAfter::Allowed;
-        rest
+                let explicit = self.explicit;
+                self.explicit = explicit.after(&text);
+                Item {
+                    text,
+                    width,
+                    content_width: width - blank,
+                    break_after: BreakAfter::Allowed,
+                    shaped,
+                    bookmark: self.bookmark.take(),
+                    explicit,
+                    char_start: self.char_start + part.start as u32,
+                    char_len: part.len() as u32,
+                    join: join.as_ref().and_then(|join| join.within(part)).map(Box::new),
+                    ..self.clone()
+                }
+            })
+            .collect();
+        if let Some((last, others)) = pieces.split_last_mut() {
+            let taken: f64 = others.iter().map(|it| it.width).sum();
+            last.width = self.width - taken;
+            last.content_width = (self.content_width - taken).max(0.0);
+            last.break_after = self.break_after;
+        }
+        pieces
     }
 
     /// The item of a drawing set in a line, in a run styled `style`: as wide

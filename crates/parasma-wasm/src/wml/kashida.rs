@@ -8,6 +8,7 @@
 //! (`Item::drawn_text`).
 
 use std::cmp::Reverse;
+use std::ops::Range;
 
 use unicode_bidi::{bidi_class, BidiClass};
 
@@ -88,12 +89,13 @@ impl Join {
         text
     }
 
-    /// The join of the part of the word from byte `cut` on, when it is there;
-    /// `self` keeps one before it.
-    pub(crate) fn split_off(this: &mut Option<Box<Self>>, cut: usize) -> Option<Box<Self>> {
-        let mut rest = this.take_if(|join| join.at >= cut)?;
-        rest.at -= cut;
-        (rest.at > 0).then_some(rest)
+    /// The join of the part of the word at bytes `part`, when both its letters
+    /// are in it.
+    pub(crate) fn within(&self, part: &Range<usize>) -> Option<Self> {
+        (part.start < self.at && self.at < part.end).then(|| Self {
+            at: self.at - part.start,
+            ..self.clone()
+        })
     }
 }
 
@@ -459,24 +461,19 @@ mod tests {
     /// holds both its letters.
     #[test]
     fn a_split_word_keeps_its_join_in_the_part_that_holds_it() {
-        let at = |at| {
-            Some(Box::new(Join {
-                rank: 6,
-                at,
-                first: 5.0,
-                more: 5.0,
-                tatweels: 0,
-            }))
+        let at = |at| Join {
+            rank: 6,
+            at,
+            first: 5.0,
+            more: 5.0,
+            tatweels: 0,
         };
-        for (join, cut, head, tail) in
-            [(2, 4, at(2), None), (6, 4, None, at(2)), (4, 4, None, None)]
+        for (join, head, tail) in [(2, Some(at(2)), None), (6, None, Some(at(2))), (4, None, None)]
         {
-            let mut whole = at(join);
-            let rest = Join::split_off(&mut whole, cut);
             assert_eq!(
-                (whole, rest),
-                (head, tail),
-                "a join at {join}, cut at {cut}"
+                [0..4, 4..8].map(|part| at(join).within(&part)),
+                [head, tail],
+                "a join at {join} of a word cut at 4"
             );
         }
     }

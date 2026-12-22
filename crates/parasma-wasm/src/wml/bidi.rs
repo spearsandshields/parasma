@@ -266,7 +266,7 @@ impl Analysis {
 /// read the source text. An item whose characters resolve to more than one
 /// level is split where the level changes: "1. " before Hebrew in a
 /// right-to-left paragraph is drawn as "1" and ". ", each at its own level.
-/// Only plain text with its own glyphs splits ([`Item::split_off`]). Each
+/// Only plain text with its own glyphs splits ([`Item::split`]). Each
 /// item is stamped with its place in the text (`Item.line_order`) and its
 /// level's parity (`Item.rtl`), and a shaped one stores its glyphs in that
 /// direction, which its script did not give a run of neutrals at a
@@ -299,20 +299,24 @@ pub(crate) fn bidi_reorder_line(items: &mut Vec<Item>, base_rtl: bool) -> usize 
             continue;
         };
         let mut level = level_at(first);
-        let mut cuts = Vec::new();
+        let (mut cuts, mut cut_levels) = (Vec::new(), vec![level]);
+        let mut points = None;
         for ((byte, _), &a) in it.text.char_indices().zip(at).skip(1) {
-            if level_at(a) != level && it.can_split_at(byte) {
+            if level_at(a) == level {
+                continue;
+            }
+            let points = points.get_or_insert_with(|| it.split_points());
+            if points.binary_search(&byte).is_ok() {
                 level = level_at(a);
-                cuts.push((byte, level));
+                cuts.push(byte);
+                cut_levels.push(level);
             }
         }
-        let (mut piece, mut level, mut from) = (it, level_at(first), 0);
-        for (byte, next) in cuts {
-            let rest = piece.split_off(byte - from);
-            pieces.push((std::mem::replace(&mut piece, rest), level));
-            (level, from) = (next, byte);
+        if cuts.is_empty() {
+            pieces.push((it, level));
+        } else {
+            pieces.extend(it.split(&cuts).into_iter().zip(cut_levels));
         }
-        pieces.push((piece, level));
     }
     let levels: Vec<u8> = pieces.iter().map(|(_, level)| *level).collect();
     let mut placed: Vec<Option<Item>> = pieces

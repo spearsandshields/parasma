@@ -10079,21 +10079,41 @@ fn an_rtl_runs_neutrals_take_its_direction() {
     );
 }
 
-/// Lay out `runs` in a right-to-left paragraph, and return the seconds it
-/// took: for inputs whose layout once took time with the square of their
-/// size, against a bound far above what they take and far below that.
-fn seconds_to_lay_out(runs: &str) -> f64 {
+/// `body` laid out in time: for an input whose layout once took time with the
+/// square of its size, against a bound far above what it takes and far below
+/// that.
+fn laid_out_in_time(body: &str) -> Viewer {
     let start = std::time::Instant::now();
-    bidi_layout(&p("<w:bidi/>", runs));
-    start.elapsed().as_secs_f64()
+    let v = bidi_layout(body);
+    let took = start.elapsed().as_secs_f64();
+    assert!(took < 10.0, "{took:.1} s");
+    v
 }
 
 /// A long run of number signs marked `rtl` is read in one pass: whether they
 /// are part of a number is a fact about the whole run of them.
 #[test]
 fn a_long_right_to_left_run_of_number_signs_lays_out_in_time() {
-    let took = seconds_to_lay_out(&format!("{}{}", r("", "a "), r("<w:rtl/>", &"#".repeat(60_000))));
-    assert!(took < 10.0, "{took:.1} s");
+    let signs = "#".repeat(60_000);
+    laid_out_in_time(&p("<w:bidi/>", &format!("{}{}", r("", "a "), r("<w:rtl/>", &signs))));
+}
+
+/// A word whose every letter changes its direction is cut into its pieces in
+/// one pass, however many there are, and they still hold its whole text once.
+#[test]
+fn a_long_word_of_alternating_directions_lays_out_in_time() {
+    let word = "aא".repeat(16_000);
+    let v = laid_out_in_time(&p("<w:bidi/>", &format!("{}{}", r("", "x "), r("<w:rtl/>", &word))));
+    let mut pieces: Vec<(u32, String)> = body_lines(&v)
+        .into_iter()
+        .flat_map(|l| l.segments)
+        .flat_map(|s| s.items)
+        .map(|it| (it.char_start, it.text))
+        .collect();
+    assert_eq!(pieces.len(), 32_001, "a piece for each letter");
+    pieces.sort();
+    let text: String = pieces.into_iter().map(|(_, text)| text).collect();
+    assert!(text == format!("x {word}"), "the pieces hold the text in order");
 }
 
 /// "1. " before Hebrew in a right-to-left paragraph reads "1." from the
