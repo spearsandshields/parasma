@@ -600,8 +600,9 @@ fn geometry_dump(viewer: &Viewer) -> String {
                         // `dump_body`), so re-dumping it here would duplicate a
                         // pin, not add one.
                         nodes: _,
-                        // `align` is where the line starts, which its
-                        // segment's `s` token holds.
+                        // `display` and `align` are where the line starts,
+                        // which its segment's `s` token holds.
+                        display: _,
                         align: _,
                         // `slant` places an operator's limits while the atom is
                         // built. Nothing reads it after that.
@@ -7751,6 +7752,78 @@ fn math_justification_leaves_text_alone() {
     for (_, _, x) in items.iter().filter(|(t, ..)| t == "text") {
         assert!(x.abs() < 0.01, "{items:?}");
     }
+}
+
+/// The first line's indent (§17.3.1.12) does not move a display equation that
+/// has the line to itself: it stands between the paragraph's own edges, or at
+/// one of them. Seen in Word for a first line indented further. An equation of
+/// a line of text is text.
+#[test]
+fn math_first_line_indent_leaves_a_display_equation() {
+    let inch = 96.0;
+    let start = |settings: &str, ppr: &str, inner: &str| {
+        let settings = format!("<m:mathPr>{settings}</m:mathPr>");
+        let viewer = layout(math_docx_with(&p(ppr, inner), &settings));
+        let equation = item_snaps(&viewer).into_iter().find(|i| i.is_math).unwrap();
+        (equation.seg_x_start, equation.math.unwrap().width)
+    };
+    let (left, right) = (inch, 7.5 * inch);
+    for (ind, left, right) in [
+        ("w:firstLine=\"1440\"", left, right),
+        ("w:left=\"1440\" w:hanging=\"720\"", left + inch, right),
+        (
+            "w:left=\"720\" w:right=\"1440\" w:firstLine=\"720\"",
+            left + inch / 2.0,
+            right - inch,
+        ),
+    ] {
+        for bidi in ["", "<w:bidi/>"] {
+            // In a right-to-left paragraph `w:left` is the indent at its start,
+            // the right.
+            let (left, right) = match bidi {
+                "" => (left, right),
+                _ => (8.5 * inch - right, 8.5 * inch - left),
+            };
+            let ppr = format!("{bidi}<w:ind {ind}/>");
+            for equation in [EQUATION, &math_para("")] {
+                let (x, width) = start("", &ppr, equation);
+                assert_px(x + width / 2.0, (left + right) / 2.0, &ppr);
+            }
+            let (x, _) = start("", &ppr, &math_para(r#"<m:jc m:val="left"/>"#));
+            assert_px(x, left, &format!("{ppr}, set left"));
+            // As its paragraph is, where the document turns its settings off.
+            let (x, width) = start(r#"<m:dispDef m:val="0"/>"#, &ppr, EQUATION);
+            let (own, edge) = match bidi {
+                "" => (x, left),
+                _ => (x + width, right),
+            };
+            assert_px(own, edge, &format!("{ppr}, set by the paragraph"));
+        }
+    }
+    let indent = "<w:ind w:firstLine=\"1440\"/>";
+    let (text, br) = (r("", "y"), "<w:r><w:br/></w:r>");
+    for line in [
+        format!("{EQUATION}{text}"),
+        format!("{}{text}", math_para("")),
+        // An inline one that text follows on the next line.
+        format!("{EQUATION}{br}{text}"),
+    ] {
+        assert_px(start("", indent, &line).0, 2.0 * inch, &line);
+    }
+    // A display one that text follows on the next line, and one beside a
+    // picture 2 in wide.
+    let (x, width) = start("", indent, &format!("{}{br}{text}", math_para("")));
+    assert_px(x + width / 2.0, (left + right) / 2.0, "over text");
+    let anchor = wrap_square_textbox_anchor(TWO_INCH_EMU);
+    let body = p(indent, &format!("{anchor}{}", math_para("")));
+    let viewer = layout(math_float_docx(&body));
+    let beside = item_snaps(&viewer).into_iter().find(|i| i.is_math).unwrap();
+    let middle = beside.seg_x_start + beside.math.unwrap().width / 2.0;
+    assert_px(
+        middle,
+        (left + 2.0 * inch + right) / 2.0,
+        "beside a picture",
+    );
 }
 
 #[test]

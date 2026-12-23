@@ -48,9 +48,10 @@
 //!
 //! Display equations: an `<m:oMathPara>`, and a bare `<m:oMath>` that is all its
 //! paragraph holds ([`is_lone`]). A line that holds only such equations is
-//! aligned as they say and not as its paragraph is ([`display_align`]): each
-//! `m:oMathPara` by its own `m:jc`, else by the document's [`MathSettings`]. Any
-//! other equation is an atom of its line of text.
+//! aligned as they say and not as its paragraph is ([`lone_display`]): each
+//! `m:oMathPara` by its own `m:jc`, else by the document's [`MathSettings`]. A
+//! first line's indent does not move it. Any other equation is an atom of its
+//! line of text.
 
 use ooxml_omml::{
     Accent, Bar, BorderBox, Delimiter, EquationArray, Fraction, FractionType, Function, GroupChar,
@@ -686,8 +687,10 @@ pub(crate) struct MathBox {
     /// How far the foot of an operator is left of its head: the MATH italic
     /// correction. 0 for anything else.
     pub(crate) slant: f64,
-    /// How a display equation is aligned on a line of its own. `None` in a line
-    /// of text, and where the paragraph's alignment is to stand.
+    /// Whether it is a display equation, and not one in a line of text.
+    pub(crate) display: bool,
+    /// How a display equation is aligned on a line of its own, where that is not
+    /// as its paragraph is.
     pub(crate) align: Option<LineAlign>,
 }
 
@@ -780,6 +783,7 @@ impl MathBox {
             descent: 0.0,
             nodes: Vec::new(),
             slant: 0.0,
+            display: false,
             align: None,
         }
     }
@@ -910,14 +914,14 @@ fn justification(jc: Option<&str>) -> LineAlign {
     }
 }
 
-/// How the display equation a line holds is aligned, where the line holds
-/// nothing else: text beside an equation is its paragraph's to align, and a tab
-/// places what follows it at a stop.
-pub(crate) fn display_align(items: &[Item]) -> Option<LineAlign> {
+/// The display equation that has the line of `items` to itself. Beside text an
+/// equation is part of that line, and a tab places what follows it at a stop.
+pub(crate) fn lone_display(items: &[Item]) -> Option<&MathBox> {
     let blank = |it: &Item| it.is_only_whitespace() && it.tab.is_none();
+    let mut equations = items.iter().filter_map(|it| it.math.as_deref());
+    let first = equations.find(|m| m.display)?;
     let alone = items.iter().all(|it| it.math.is_some() || blank(it));
-    let mut equations = items.iter().filter_map(|it| it.math.as_ref());
-    alone.then(|| equations.find_map(|m| m.align)).flatten()
+    alone.then_some(first)
 }
 
 // ─── entry points ────────────────────────────────────────────────────────────
@@ -949,6 +953,7 @@ fn layout_math_zone(
     MathBox {
         ascent: ascent.max(drawn.ascent + ctx.consts.math_leading * ctx.em(style)),
         descent: descent.max(drawn.descent),
+        display,
         align,
         ..drawn
     }

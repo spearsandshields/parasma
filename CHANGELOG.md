@@ -25,7 +25,8 @@ are held stable regardless.
   justified, moved it to the side, and left and right set on the equation were
   not read. A document can turn these settings off, and then the paragraph's
   alignment counts. Text that shares a paragraph with such an equation keeps
-  the paragraph's alignment; it was centered too.
+  the paragraph's alignment; it was centered too. The indent of a paragraph's
+  first line does not move an equation that has the line to itself.
 - Documents: the parts of an equation stand where its font says they do, by the
   ink of their letters: fractions, scripts and limits are closer, an operator
   and its brackets are centred on the bar of a fraction beside them, the limits

@@ -16,7 +16,9 @@ use crate::wml::linebreak::{
     accumulate_item_metrics, fit_drawings, resolve_tab, tab_lookaheads, BreakAfter, LineEnd,
     LineFit,
 };
-use crate::wml::paragraph::{LineAlign, LineHeight, ParagraphLayout, ResolvedTabStops, Side};
+use crate::wml::paragraph::{
+    first_line_indent, LineAlign, LineHeight, ParagraphLayout, ResolvedTabStops, Side,
+};
 use crate::{Item, LineSegment};
 
 /// The child that positions an anchor on one axis: an absolute offset from
@@ -606,7 +608,7 @@ pub(crate) fn pack_lines_around_floats(
     floats: &[ActiveFloat],
     dom_left: f64,
     dom_right: f64,
-    first_line_indent: f64,
+    indent: f64,
     line_height: f64,
     y_first_top: f64,
     align: LineAlign,
@@ -633,13 +635,15 @@ pub(crate) fn pack_lines_around_floats(
     // itself uses. (Caught by the regression test below, which asserts the walk
     // actually clears the float rather than merely terminating.)
     let band_pitch = if line_height > 2.0 * WRAP_EPS { line_height } else { 2.0 * WRAP_EPS };
+    let forced = items.iter().position(|it| it.break_after.ends_line());
+    let first_line = forced.map_or(&items[..], |at| &items[..=at]);
     let bands = Bands {
         floats,
         top: y_first_top,
         pitch: band_pitch,
         left: dom_left,
         right: dom_right,
-        first_line_indent,
+        first_line_indent: first_line_indent(indent, first_line),
         lead,
     };
     // Set when a blocked-band RUN is collapsed into one line — see WrappedLine::walk_height.

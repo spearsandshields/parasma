@@ -1067,7 +1067,7 @@ impl LineAlign {
     /// spaces typed at a paragraph's end or before a break keep their room.
     /// What sets the line again is kept where its page can still change its
     /// text ([`Unaligned`]). A display equation alone on the line is aligned as
-    /// it says instead ([`math::display_align`]).
+    /// it says instead ([`math::lone_display`]).
     ///
     /// Declared: a line a text-wrapping break ends is stretched even where the
     /// document asks for it not to be (`doNotExpandShiftReturn`, §17.15.3.5),
@@ -1079,7 +1079,9 @@ impl LineAlign {
         right: f64,
         end: LineEnd,
     ) -> LineSegment {
-        let align = math::display_align(&items).unwrap_or(self);
+        let align = math::lone_display(&items)
+            .and_then(|m| m.align)
+            .unwrap_or(self);
         let fill = match align {
             Self::Justify { fill, .. } if !end.as_last || fill == Fill::Distribute => Some(fill),
             _ => None,
@@ -1158,6 +1160,14 @@ pub(crate) struct ParagraphLayout {
     /// East Asian refinement toggles (§17.3.1.2/.3/.16/.45, all default
     /// true), consumed by `apply_east_asian_refinements` post-`collect_items`.
     pub(crate) ea: EaToggles,
+}
+
+/// How far a line of `items` starts from its paragraph's start indent, where
+/// text would start `indent` from it (§17.3.1.12): not at all if a display
+/// equation has the line to itself. Seen in Word for a first line indented
+/// further. Declared: one that hangs is taken to be the same.
+pub(crate) fn first_line_indent(indent: f64, items: &[Item]) -> f64 {
+    math::lone_display(items).map_or(indent, |_| 0.0)
 }
 
 /// A list paragraph's level pPr (§17.9.22), and whether the paragraph names
@@ -1645,7 +1655,8 @@ impl ParagraphLayout {
     }
 
     /// Set the `items` of one of the paragraph's lines as its alignment says
-    /// ([`LineAlign::place`]).
+    /// ([`LineAlign::place`]), a first line with its indent
+    /// ([`first_line_indent`]).
     pub(crate) fn place_line(
         &self,
         items: Vec<Item>,
@@ -1658,7 +1669,7 @@ impl ParagraphLayout {
         let (left, right) = self.text_edges(
             margin_left_px,
             page_width_px - margin_right_px,
-            line_indent_extra,
+            first_line_indent(line_indent_extra, &items),
         );
         self.alignment.place(items, left, right, end)
     }
