@@ -191,7 +191,7 @@ impl RunMeta {
 
 /// The explicit-parameter capture context threaded through the
 /// cache-build walk ONLY (`run_layout_impl` block loop + `layout_table`
-/// recursion). Every OTHER `layout_paragraph` call site (hdr/ftr, footnote band,
+/// recursion). Every OTHER `layout_paragraph` call site (hdr/ftr, the notes,
 /// textbox) passes `None`, because those re-run nondeterministically at paint
 /// time (and may run more than once) — a thread-local counter would drift. `next_id` and
 /// `sink` are borrowed from locals declared beside `list_counters`; `location`
@@ -455,7 +455,7 @@ impl Granularity {
 }
 
 /// Walk every selectable body/table-cell line on a page in paint order
-/// (headers/footers/footnote bands/textboxes are NOT selectable and carry
+/// (headers/footers/notes/textboxes are NOT selectable and carry
 /// `PARA_SENTINEL`, so they are excluded here by construction). Yields each
 /// `&PagedLine`.
 fn for_each_body_line<'a>(page: &'a PageLayout, mut f: impl FnMut(&'a PagedLine)) {

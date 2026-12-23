@@ -705,7 +705,6 @@ fn geometry_dump(viewer: &Viewer) -> String {
             anchored_images,
             positioned_text_boxes,
             footnote_ids,
-            endnote_ids,
             notes,
             page_number: _,
             number: _,
@@ -768,9 +767,6 @@ fn geometry_dump(viewer: &Viewer) -> String {
         // The notes the page's text refers to — serialized only when present.
         if !footnote_ids.is_empty() {
             out.push_str(&format!("FN {footnote_ids:?}\n"));
-        }
-        if !endnote_ids.is_empty() {
-            out.push_str(&format!("EN {endnote_ids:?}\n"));
         }
         for l in header_lines {
             line(&mut out, "H", l);
@@ -954,9 +950,6 @@ fn content_dumps(viewer: &Viewer) -> (String, String) {
         }
         if !page.footnote_ids.is_empty() {
             let _ = writeln!(out, "FN {:?}", page.footnote_ids);
-        }
-        if !page.endnote_ids.is_empty() {
-            let _ = writeln!(out, "EN {:?}", page.endnote_ids);
         }
         for (i, l) in page.header_lines.iter().enumerate() {
             l.dump_into(&mut out, &format!("H{i}"), "", &mut styles, &mut glyphs);
@@ -3868,7 +3861,7 @@ fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usiz
     for &(x, y0, y1) in &page.col_separator_lines {
         out.push_str(&format!("S x{:?} y0{:?} y1{:?}\n", x, y0, y1));
     }
-    out.push_str(&format!("FN {:?} EN {:?}\n", page.footnote_ids, page.endnote_ids));
+    out.push_str(&format!("FN {:?}\n", page.footnote_ids));
     for el in &page.elements {
         match el {
             PageElement::Line(l) => line(&mut out, "L", l),
@@ -13116,7 +13109,7 @@ fn page_bytes(p: &PageLayout) -> ItemBytes {
         }
     }
     b.total += p.anchored_images.len() * size_of::<crate::wml::page::AnchoredImageLayout>();
-    b.total += p.footnote_ids.len() * 8 + p.endnote_ids.len() * 8 + p.col_separator_lines.len() * 24;
+    b.total += p.footnote_ids.len() * 8 + p.col_separator_lines.len() * 24;
     b
 }
 
@@ -20488,7 +20481,7 @@ fn a_notes_links_and_pictures_are_its_own_parts() {
     let mut docx = unzip_replace(paged_docx(&body), "word/_rels/document.xml.rels", "</Relationships>", &format!(
         r#"<Relationship Id="rId9" Type="{HYPERLINK_REL}" Target="https://body.example/" TargetMode="External"/><Relationship Id="rId8" Type="{HYPERLINK_REL}" Target="https://body-eight.example/" TargetMode="External"/></Relationships>"#));
     for (kind, id) in [("footnote", "rId30"), ("endnote", "rId31")] {
-        let picture = picture_drawing(false, "").replacen(r#"r:embed="rId40""#, &format!(r#"{R_NS} r:embed="rId5""#), 1);
+        let picture = picture_drawing(kind == "endnote", "").replacen(r#"r:embed="rId40""#, &format!(r#"{R_NS} r:embed="rId5""#), 1);
         let note = p("", &format!("{}{}{picture}", link_run("rId9", kind), link_run("rId8", &format!("{kind}eight"))));
         docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>", &format!(
             r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}s" Target="/word/{kind}s.xml"/></Relationships>"#));
@@ -20503,11 +20496,12 @@ fn a_notes_links_and_pictures_are_its_own_parts() {
     assert_eq!(links, ["url:https://body.example/", "url:https://endnote.example/", "url:https://footnote.example/"]);
     let rec = RecordingPainter::new();
     v.paint_wml_page(0, &rec, None).expect("paint");
-    let drawn: Vec<String> = rec.cmds().iter().filter_map(|c| match c {
+    let mut drawn: Vec<String> = rec.cmds().iter().filter_map(|c| match c {
         DrawCmd::DrawImage { key, .. } => Some(key.clone()),
         _ => None,
     }).collect();
-    assert_eq!(drawn, ["word/footnotes.xml::rId5", "word/endnotes.xml::rId5"]);
+    drawn.sort();
+    assert_eq!(drawn, ["word/endnotes.xml::rId5", "word/footnotes.xml::rId5"], "the endnote's floats");
 }
 
 /// A header's and a footer's links can be clicked where they are drawn: in
@@ -21484,14 +21478,34 @@ fn with_footnotes(docx: Vec<u8>, notes: &[&str]) -> Vec<u8> {
     unzip_add(docx, "word/footnotes.xml", format!("<w:footnotes {W_NS}>{FOOTNOTE_RULES}{notes}</w:footnotes>"))
 }
 
-/// What stands between each page's text and its foot, a line's text each, a
-/// rule as `-`.
+/// `docx`, which has settings, with endnotes that hold `notes`, numbered from 1.
+/// The settings list their separators after `end_pr`.
+fn with_endnotes(docx: Vec<u8>, end_pr: &str, notes: &[&str]) -> Vec<u8> {
+    let notes: String = notes.iter().zip(1..).map(|(note, id)| format!(r#"<w:endnote w:id="{id}">{note}</w:endnote>"#)).collect();
+    let rules = FOOTNOTE_RULES.replace("w:footnote", "w:endnote");
+    let docx = unzip_replace(docx, "word/settings.xml", "<w:compat>",
+        &format!(r#"<w:endnotePr>{end_pr}<w:endnote w:id="-1"/><w:endnote w:id="0"/></w:endnotePr><w:compat>"#));
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>",
+        r#"<Relationship Id="rId12" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/></Relationships>"#);
+    unzip_add(docx, "word/endnotes.xml", format!("<w:endnotes {W_NS}>{rules}{notes}</w:endnotes>"))
+}
+
+/// A line's text, a rule as `-`.
+fn text_or_rule(line: &PagedLine) -> String {
+    line.segments.iter().flat_map(|s| &s.items).map(|i| if i.drawn_mark.is_some() { "-" } else { i.text.as_str() }).collect()
+}
+
+/// What stands between each page's text and its foot, line by line.
 fn page_notes(v: &Viewer) -> Vec<Vec<String>> {
-    let text = |line: &PagedLine| {
-        let items = line.segments.iter().flat_map(|s| &s.items);
-        items.map(|i| if i.drawn_mark.is_some() { "-" } else { i.text.as_str() }).collect()
-    };
-    v.pages.borrow().iter().map(|page| page.notes.lines.iter().map(text).collect()).collect()
+    v.pages.borrow().iter().map(|page| page.notes.lines.iter().map(text_or_rule).collect()).collect()
+}
+
+/// Each page's text, line by line.
+fn lines_of_pages(v: &Viewer) -> Vec<Vec<String>> {
+    v.pages.borrow().iter().map(|page| page.elements.iter().flat_map(|e| match e {
+        PageElement::Line(line) => vec![text_or_rule(line)],
+        PageElement::TableRow(row) => row.cells.iter().flat_map(|c| &c.lines).map(text_or_rule).collect(),
+    }).collect()).collect()
 }
 
 /// A line that refers to footnote `id`.
@@ -21543,6 +21557,67 @@ fn a_documents_own_separator_is_drawn() {
     let rule = v.pages.borrow()[0].notes.lines[0].segments[0].items[0].clone();
     assert_eq!(rule.drawn_mark, Some(DrawnMark::NoteRule { whole_line: false }));
     assert_eq!(rule.width, 192.0, "2 inches");
+}
+
+/// The endnotes stand after the text of the document, under one separator and in
+/// the order it refers to them, each once (§17.11.22); or after that of each
+/// section, if the settings ask for it, which a section cannot. A mark reads the
+/// same in the text and in the note, and a reference that is hidden brings none.
+#[test]
+fn endnotes_follow_the_text() {
+    let endnote = |text: &str| p("", &("<w:r><w:endnoteRef/></w:r>".to_owned() + &r("", text)));
+    let notes = [endnote(" one"), endnote(" two"), endnote(" three"), endnote("four"), endnote(" five")];
+    let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
+    let line = |text: &str, marks: &[String]| p("", &(r("", text) + &marks.concat()));
+    let end = |id| note_ref("endnote", id, false);
+    let hidden = end(3).replace("<w:r>", "<w:r><w:rPr><w:vanish/></w:rPr>");
+    let document = |end_pr: &str, sect_pr: [&str; 2]| {
+        let first = line("b", &[end(1)]).replacen("<w:p>", &format!("<w:p><w:pPr><w:sectPr>{}{PG}</w:sectPr></w:pPr>", sect_pr[0]), 1);
+        let body = tbl(&format!("<w:tr>{}</w:tr>", tc(&line("a", &[end(2)])))) + &first
+            + &line("c", &[note_ref("endnote", 4, true), end(5), note_ref("footnote", 1, false), end(2), hidden.clone()]);
+        let docx = with_endnotes(noted_docx(15, "", &[&p("", &r("", "foot"))], &body), end_pr, &notes);
+        unzip_replace(docx, "word/document.xml", "<w:sectPr>\n  <w:pgSz", &format!("<w:sectPr>{}<w:pgSz", sect_pr[1]))
+    };
+    let of_document = [vec!["ai", "bii"], vec!["ciii1i", "-", "i two", "ii one", "four", "iii five"]];
+    let v = layout(document("", ["", ""]));
+    assert_eq!(lines_of_pages(&v), of_document);
+    assert_eq!(page_notes(&v), [vec![], vec!["-", "foot"]], "the footnote stands at the foot of its page");
+
+    let after_sections = [vec!["ai", "bii", "-", "i two", "ii one"], vec!["ciii1i", "-", "four", "iii five"]];
+    let sect_end = r#"<w:pos w:val="sectEnd"/>"#;
+    assert_eq!(lines_of_pages(&layout(document(sect_end, ["", ""]))), after_sections);
+    let in_section = format!("<w:endnotePr>{sect_end}</w:endnotePr>");
+    assert_eq!(lines_of_pages(&layout(document("", [&in_section, &in_section]))), of_document, "a section cannot move them");
+
+    let without = [vec!["ai", "bii"], vec!["ciii1i"]];
+    assert_eq!(lines_of_pages(&layout(document("", ["<w:noEndnote/>", ""]))), without, "none in the document (§17.11.16)");
+    assert_eq!(lines_of_pages(&layout(document("", [r#"<w:noEndnote w:val="0"/>"#, "<w:noEndnote/>"]))), of_document, "for the first section to say");
+
+    // Declared: with a number that each page starts afresh they count on.
+    let each_page = r#"<w:numRestart w:val="eachPage"/>"#;
+    assert_eq!(lines_of_pages(&layout(document(each_page, ["", ""]))), of_document);
+}
+
+/// Endnotes go on over the pages and the columns of the last section as text does,
+/// under no separator there (measured in Word), and a page with some can be laid
+/// out again from its start.
+#[test]
+fn endnotes_go_on_as_text() {
+    let notes: Vec<String> = (0..100).map(|i| p("", &r("", &format!("n{i}")))).collect();
+    let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
+    let refs: String = (1..=100).map(|id| note_ref("endnote", id, false)).collect();
+    let docx = with_endnotes(noted_docx(15, "", &[&fillers(9)], &(fillers(9) + &noted("text", 1) + &p("", &refs))), "", &notes);
+    // Above the footnote, which takes ten lines of the first page, or six of each of
+    // its columns. The references are three lines of text, or five in a column.
+    for (docx, held) in [(docx.clone(), vec![44, 54, 16]), (in_columns(docx, TWO_COLUMNS), vec![96, 20])] {
+        let v = layout(docx.clone());
+        let texts = lines_of_pages(&v);
+        assert_eq!(texts.concat().iter().filter(|t| *t == "-").count(), 1);
+        let shown: Vec<String> = texts.concat().into_iter().filter(|t| t.starts_with('n')).collect();
+        assert_eq!(shown, (0..100).map(|i| format!("n{i}")).collect::<Vec<_>>());
+        assert_eq!(lines_per_page(&v), held);
+        assert_restartable("endnotes_go_on_as_text", docx);
+    }
 }
 
 /// How many lines of text each page has, its table rows' too.
@@ -21893,10 +21968,16 @@ fn notes_lose_and_repeat_nothing() {
     let mut wrong = Vec::new();
     for (what, body) in &bodies {
         for mode in [12, 15] {
-            for size in [1, 7, 60, 130] {
-                let what = format!("{what}, notes of {size} lines, mode {mode}");
+            for (size, with_endnote) in [(1, false), (7, false), (60, false), (130, false), (60, true)] {
+                let what = format!("{what}, notes of {size} lines, mode {mode}, an endnote {with_endnote}");
                 let notes = [tagged("n1", size), tagged("n2", size), tagged("n3", 2)];
-                let docx = noted_docx(mode, "", &[&notes[0], &notes[1], &notes[2]], body);
+                let docx = if with_endnote {
+                    let body = body.replace(&note_ref("footnote", 3, false), &note_ref("endnote", 1, false));
+                    let docx = noted_docx(mode, "", &[&notes[0], &notes[1]], &body);
+                    with_endnotes(docx, r#"<w:pos w:val="sectEnd"/>"#, &[&notes[2]])
+                } else {
+                    noted_docx(mode, "", &[&notes[0], &notes[1], &notes[2]], body)
+                };
                 let docx = unzip_replace(docx, "word/document.xml", "<w:body>", &format!("<w:body {ns}>"));
                 let docx = match what.as_str() {
                     _ if what.contains("one page") || what.contains("sections in columns") || what.contains("end a section") => last_section_continuous(docx),
@@ -21908,7 +21989,7 @@ fn notes_lose_and_repeat_nothing() {
                 let mut shown: Vec<String> = (0..v.page_count()).flat_map(|i| page_ops(&v, i, None)).filter_map(|c| match c {
                     DrawCmd::FillText { text, .. } => Some(text.replace('\u{200c}', "")),
                     _ => None,
-                }).filter(|t| t != "head" && t.trim().parse::<u32>().is_err() && !t.trim().is_empty()).collect();
+                }).filter(|t| t != "head" && t != "i" && t.trim().parse::<u32>().is_err() && !t.trim().is_empty()).collect();
                 let mut held = words(&(body.clone() + &notes.concat()));
                 held.retain(|t| t != "head");
                 shown.sort_unstable();

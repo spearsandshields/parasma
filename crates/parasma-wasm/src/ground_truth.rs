@@ -86,7 +86,7 @@
 //! harness cannot render what Word rendered). Do not "fix" a `FontCeiling`
 //! deviation by changing layout.
 
-use crate::wml::page::{PageElement, PageLayout};
+use crate::wml::page::{PageElement, PageLayout, PARA_SENTINEL};
 use crate::Viewer;
 use std::io::Read;
 
@@ -627,33 +627,20 @@ fn word_text(bytes: &[u8]) -> Option<WordText> {
 // ─── Parasma's side ────────────────────────────────────────────────────────
 
 fn page_text_into(out: &mut String, page: &PageLayout) {
-    for el in &page.elements {
-        match el {
-            PageElement::Line(l) => {
-                for seg in &l.segments {
-                    for it in &seg.items {
-                        push_normalized(out, &it.text);
-                    }
-                }
-            }
-            PageElement::TableRow(row) => {
-                for cell in &row.cells {
-                    for l in &cell.lines {
-                        for seg in &l.segments {
-                            for it in &seg.items {
-                                push_normalized(out, &it.text);
-                            }
-                        }
-                    }
-                }
-            }
+    let lines = page.elements.iter().flat_map(|el| match el {
+        PageElement::Line(l) => vec![l],
+        PageElement::TableRow(row) => row.cells.iter().flat_map(|cell| &cell.lines).collect(),
+    });
+    for l in lines.filter(|l| l.para != PARA_SENTINEL) {
+        for it in l.segments.iter().flat_map(|seg| &seg.items) {
+            push_normalized(out, &it.text);
         }
     }
 }
 
 /// The whole body stream, plus the offset at which each page starts. Headers,
-/// footers and footnote bands are excluded — they live in other package parts,
-/// so `word/document.xml` has nothing to compare them against.
+/// footers and notes are excluded — they live in other package parts, so
+/// `word/document.xml` has nothing to compare them against.
 fn parasma_text(viewer: &Viewer) -> (String, Vec<usize>) {
     let pages = viewer.pages.borrow();
     let mut text = String::new();

@@ -10,6 +10,10 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: endnotes stand after the text of the document, or of their section
+  if the file asks for that, and go on over as many pages as they need, as in
+  Word. They stood at the foot of the page that refers to them, with its
+  footnotes. A file can also ask for none.
 - Documents: the footnotes of a section in columns stand in columns too, and the
   text ends above them, as in Word. They stood across the page, over the last
   lines of each column. In a file from before Word 2013 each stands in the column
@@ -26,8 +30,8 @@ are held stable regardless.
   page ran on under the notes.
 - Documents: footnotes that a file sets right under the text stand there. They
   stood at the foot of the page.
-- Documents: a footnote or endnote stands on the page of the line that refers to
-  it. It stood on the page its paragraph ended on.
+- Documents: a footnote stands on the page of the line that refers to it. It
+  stood on the page its paragraph ended on.
 - Documents: footnotes and endnotes that a table refers to are shown. They were
   missing.
 - Documents: the line above the footnotes is the one the file sets, with its

@@ -107,26 +107,20 @@ fn tab_leader_count(width: f64, font_pt: f64) -> usize {
 }
 
 /// Rewrite the items whose text depends on the page: page-dependent fields
-/// with `fields`' values, and note marks with their marks on this page
-/// (a per-page numbering, `wml::notes::mark_on_page`), whose notes of each
-/// kind are `foot_ids` and `end_ids`.
+/// with `fields`' values, and footnote marks with their marks on this page
+/// (a per-page numbering, `wml::notes::mark_on_page`), whose footnotes are
+/// `foot_ids`.
 pub(crate) fn substitute_page_text(
     line: &mut PagedLine,
     fields: &PageFields,
     foot_ids: &[i64],
-    end_ids: &[i64],
     font_cache: &FontCache,
 ) {
-    use crate::wml::notes::{mark_on_page, NoteKind};
     substitute_item_text(line, font_cache, |item| {
         if let Some(code) = item.field {
             fields.text(code)
-        } else if let Some(id) = item.footnote_id {
-            mark_on_page(NoteKind::Foot, id, foot_ids)
-        } else if let Some(id) = item.endnote_id {
-            mark_on_page(NoteKind::End, id, end_ids)
         } else {
-            None
+            crate::wml::notes::mark_on_page(item.footnote_id?, foot_ids)
         }
     });
 }

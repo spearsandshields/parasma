@@ -23,7 +23,6 @@ use ooxml_wml::types::{STJcTable, STTblLayoutType};
 use crate::engine::fonts::{FontCache, ThemeFonts};
 use crate::engine::units::twips_to_px;
 use crate::wml::note_area::refs_on;
-use crate::wml::notes::NoteRef;
 use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLevelDef};
 use crate::{
     layout_paragraph, CellBlock, Item, DEFAULT_CELL_MARGIN_H_TWIPS, DEFAULT_CELL_MARGIN_V_TWIPS,
@@ -385,7 +384,7 @@ impl TableCache {
 
     /// The notes that the next lines of row `row_idx` refer to, whose cells are
     /// drawn as far as `at`.
-    pub(crate) fn refs_after(&self, row_idx: usize, at: &[CellAt]) -> Vec<Vec<NoteRef>> {
+    pub(crate) fn refs_after(&self, row_idx: usize, at: &[CellAt]) -> Vec<Vec<i64>> {
         self.rows[row_idx].cells.iter().zip(at).filter_map(|(here, at)| {
             let cut = CutCell::new(flatten_cell(self.text_ending_in(row_idx, here)?, 0.0), *at);
             Some(cut.refs(cut.one_more()))
@@ -689,7 +688,7 @@ impl CutCell {
     }
 
     /// The notes that each of those refers to, of those that refer to any.
-    fn refs(&self, end: usize) -> Vec<Vec<NoteRef>> {
+    fn refs(&self, end: usize) -> Vec<Vec<i64>> {
         refs_on(self.lines_to(end).map(|proto| &proto.line))
     }
 
@@ -869,7 +868,7 @@ impl RowCut {
     /// px, but that ends above a line whose notes have no room: `has_room` says
     /// whether they do, given a fragment's height and what it refers to.
     pub(crate) fn above_notes(
-        cells: &[CutCell], first: bool, content_top: f64, room: f64, has_room: impl Fn(f64, &[Vec<NoteRef>]) -> bool,
+        cells: &[CutCell], first: bool, content_top: f64, room: f64, has_room: impl Fn(f64, &[Vec<i64>]) -> bool,
     ) -> Self {
         let mut cut = Self::new(cells, first, content_top, room);
         while !has_room(cut.height, &cut.refs(cells)) {
@@ -884,7 +883,7 @@ impl RowCut {
 
     /// The notes that each line of the fragment refers to, of those that refer to
     /// any.
-    pub(crate) fn refs(&self, cells: &[CutCell]) -> Vec<Vec<NoteRef>> {
+    pub(crate) fn refs(&self, cells: &[CutCell]) -> Vec<Vec<i64>> {
         cells.iter().zip(&self.parts).flat_map(|(c, part)| c.refs(part.next.lines)).collect()
     }
 
@@ -1055,7 +1054,7 @@ impl OpenMerges {
     /// those that refer to any, where no page before has drawn it; or, to
     /// `start` the row on a page, that of the lines which have to fit there (as
     /// [`TableCache::start_height`] has it).
-    pub(crate) fn refs_in_row(&self, table: &TableCache, row_idx: usize, start: bool) -> Vec<Vec<NoteRef>> {
+    pub(crate) fn refs_in_row(&self, table: &TableCache, row_idx: usize, start: bool) -> Vec<Vec<i64>> {
         let row = &table.rows[row_idx];
         let cells = row.cells.iter().filter(|c| !start || c.merge == CellMerge::None);
         cells.filter_map(|here| {

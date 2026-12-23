@@ -209,7 +209,7 @@ pub(crate) struct ParagraphCache {
     pub(crate) tab_stops: ResolvedTabStops,
     /// The document-order paragraph id assigned during
     /// the cache-build walk, or `None` for caches built OUTSIDE that walk
-    /// (hdr/ftr, footnote band, textbox — `layout_paragraph` passed `capture:
+    /// (hdr/ftr, the notes, textbox — `layout_paragraph` passed `capture:
     /// None`). Propagated to every `PagedLine.para` at pagination time.
     pub(crate) para_id: Option<u32>,
     /// The paragraph's items in LOGICAL order, before `pack_lines` permuted each
@@ -500,7 +500,7 @@ pub(crate) fn layout_paragraph(
     grid_pitch_px: Option<f64>,
     place: ParaPlace,
     // Selection capture — `Some` ONLY on the cache-build walk (body + table cells);
-    // `None` on every re-runnable call site (hdr/ftr, footnote band, textbox).
+    // `None` on every re-runnable call site (hdr/ftr, the notes, textbox).
     capture: Option<&mut crate::wml::select::ParaCapture>,
 ) -> Result<ParagraphCache, JsValue> {
     // This paragraph's shaping scope: the EA re-measure pass and the

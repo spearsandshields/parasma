@@ -66,10 +66,8 @@ use crate::field::{self, FieldInstruction, TextCase};
 use crate::wml::content_walk;
 use crate::wml::hdr_ftr::HdrFtrSlot;
 use crate::wml::loader::Section;
-use crate::wml::page::{BlockCache, CellBlock, PageElement, PARA_SENTINEL};
-use crate::wml::paragraph::ParagraphCache;
+use crate::wml::page::{BlockCache, PageElement, PARA_SENTINEL};
 use crate::wml::select::ParaMeta;
-use crate::wml::table::TableCache;
 
 /// The paragraph style a STYLEREF argument names: the paragraph style whose
 /// name it is, ignoring case, or for a number 1 to 9, the style named
@@ -227,35 +225,18 @@ impl RunningHeads {
     /// is a running head's, with their text from `metas`, the captured
     /// metadata of the paragraphs laid out so far.
     pub(crate) fn collect(&mut self, block: &BlockCache, metas: &[ParaMeta]) {
-        fn paragraph(heads: &mut RunningHeads, pc: &ParagraphCache, metas: &[ParaMeta]) {
+        block.for_each_paragraph(&mut |pc| {
             let style = pc.layout.style_id.as_deref();
             if let (Some(id), Some(s)) = (
                 pc.para_id,
-                heads.styles.iter().position(|s| Some(s.as_str()) == style),
+                self.styles.iter().position(|s| Some(s.as_str()) == style),
             ) {
                 let text = metas
                     .get(id as usize)
                     .map_or_else(String::new, |m| m.logical_text.clone());
-                heads.push(id, s, text);
+                self.push(id, s, text);
             }
-        }
-        fn table(heads: &mut RunningHeads, tc: &TableCache, metas: &[ParaMeta]) {
-            for block in tc
-                .rows
-                .iter()
-                .flat_map(|r| &r.cells)
-                .flat_map(|c| &c.blocks)
-            {
-                match block {
-                    CellBlock::Paragraph(pc) => paragraph(heads, pc, metas),
-                    CellBlock::Table(tc) => table(heads, tc, metas),
-                }
-            }
-        }
-        match block {
-            BlockCache::Paragraph(pc) => paragraph(self, pc, metas),
-            BlockCache::Table(tc) => table(self, tc, metas),
-        }
+        });
     }
 
     fn push(&mut self, id: u32, style: usize, text: String) {

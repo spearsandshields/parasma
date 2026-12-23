@@ -136,8 +136,7 @@ use wml::loader::{
 // (a canary: bidi.rs's `use crate::Item;` must compile unedited) and for
 // lib.rs's own page-assembly/render references.
 pub(crate) use wml::linebreak::Item;
-use wml::note_area::{NoteArea, NoteBook, Opening};
-use wml::notes::NoteRef;
+use wml::note_area::{Endnotes, NoteArea, NoteBook, Opening};
 use wml::numbering::{resolve_numbering_marker, NumberingLevelDef};
 // Re-export the page-model leaf types whose `crate::X` imports live in sibling
 // modules (canaries): `wml::table` → `CellBlock`; `wml::linebreak` →
@@ -1347,7 +1346,7 @@ fn shift_page_body(page: &mut PageLayout, dy: f64) {
 /// DEVIATION, accepted: a splittable multi-line first table row is reserved
 /// whole, not its first line, which errs toward keeping a heading with its
 /// table; a table's own keepNext rows are not read.
-fn keep_next_chain<'a>(first: &'a ParagraphCache, after: &'a [BlockCache]) -> (LineHeight, Vec<Vec<NoteRef>>, Vec<ChainLink<'a>>) {
+fn keep_next_chain<'a>(first: &'a ParagraphCache, after: &'a [BlockCache]) -> (LineHeight, Vec<Vec<i64>>, Vec<ChainLink<'a>>) {
     let mut prev = first;
     let mut chain = first.height(0..first.lines.len());
     let mut refs = first.refs_of(0..first.lines.len());
@@ -2536,6 +2535,9 @@ impl Viewer {
         }
 
         let mut sections = build_sections(&mut doc, &theme_fonts);
+        if sections[0].notes.hides_endnotes {
+            endnotes_map.clear();
+        }
         let note_marks = wml::notes::NoteMarks::number(sections.iter().map(|s| (s.blocks.as_slice(), s.notes)));
         wml::notes::publish(&note_marks);
         let mut comment_ranges = wml::linebreak::CommentRanges::default();
@@ -3164,6 +3166,7 @@ impl Viewer {
         // that continues on it.
         let note_book = NoteBook::new(w, &self.font_cache);
         let mut notes = NoteArea::default();
+        let mut endnotes = Endnotes::default();
         // Demotion ledger. Doc-scoped HashSet keyed by
         // the doc-unique FloatId; a float may demote at most once EVER (the
         // lifetime cap — an over-tall page-relative float re-materializes at the
@@ -3262,6 +3265,8 @@ impl Viewer {
                 BlockCache::Paragraph(c) => Some(&mut c.layout),
                 BlockCache::Table(_) => None,
             }).collect());
+
+            endnotes.follow(&note_book, &mut block_caches, content_width, section.notes.end_with_section || sec_idx + 1 == w.sections.len());
 
             // Checkpoint re-entry: pre-checkpoint sections contribute ONLY their
             // prologue side effects (list_counters, cache-phase
@@ -5588,9 +5593,9 @@ impl Viewer {
                     page.set_band(header, band.place(header, geo, frame));
                     resolve_band_auto_colours(page, header, w.page_color.as_deref());
                 }
-                let (foot_ids, end_ids) = (page.footnote_ids.clone(), page.endnote_ids.clone());
+                let foot_ids = page.footnote_ids.clone();
                 let mut sub = |line: &mut wml::page::PagedLine| {
-                    substitute_page_text(line, &fields, &foot_ids, &end_ids, &self.font_cache)
+                    substitute_page_text(line, &fields, &foot_ids, &self.font_cache)
                 };
                 let mut none = StoryFloats::default();
                 for el in &mut page.elements {

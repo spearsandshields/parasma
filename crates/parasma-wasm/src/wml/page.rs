@@ -48,6 +48,23 @@ impl BlockCache {
         }
     }
 
+    /// Call `f` on each paragraph of the block, in the document's order: those in
+    /// a table's cells, at any depth, as well.
+    pub(crate) fn for_each_paragraph<'b>(&'b self, f: &mut dyn FnMut(&'b ParagraphCache)) {
+        fn in_table<'b>(table: &'b TableCache, f: &mut dyn FnMut(&'b ParagraphCache)) {
+            for block in table.rows.iter().flat_map(|row| &row.cells).flat_map(|cell| &cell.blocks) {
+                match block {
+                    CellBlock::Paragraph(cache) => f(cache),
+                    CellBlock::Table(nested) => in_table(nested, f),
+                }
+            }
+        }
+        match self {
+            BlockCache::Paragraph(cache) => f(cache),
+            BlockCache::Table(table) => in_table(table, f),
+        }
+    }
+
     /// The space above the block where `prev` is the paragraph before it. A
     /// table has no space of its own, so above one it is what `prev` has below.
     pub(crate) fn gap_above(&self, prev: Option<&ParagraphLayout>) -> ParagraphGap {
@@ -95,11 +112,10 @@ pub(crate) struct PageLayout {
     pub(crate) band_frame: Option<crate::wml::float_resolve::PageFrame>,
     pub(crate) anchored_images: Vec<AnchoredImageLayout>,
     pub(crate) positioned_text_boxes: Vec<PositionedTextBox>,
-    /// The notes the page's text refers to, in its order: what a mark that
+    /// The footnotes the page's text refers to, in its order: what a mark that
     /// counts afresh on each page depends on (`wml::notes::mark_on_page`).
     pub(crate) footnote_ids: Vec<i64>,
-    pub(crate) endnote_ids: Vec<i64>,
-    /// The notes on the page, under their separator (`wml::note_area`). Its
+    /// The footnotes on the page, under their separator (`wml::note_area`). Its
     /// floats are not drawn.
     pub(crate) notes: PlacedStory,
     /// The page's position in the document, 1-based.
@@ -311,7 +327,6 @@ impl PageLayout {
             anchored_images: Vec::new(),
             positioned_text_boxes: Vec::new(),
             footnote_ids: Vec::new(),
-            endnote_ids: Vec::new(),
             notes: PlacedStory::default(),
             page_number: 0,
             number: 0,
@@ -512,8 +527,8 @@ pub(crate) enum PageElement {
 }
 
 /// `PagedLine::para` for lines that carry no captured paragraph
-/// id (header/footer, footnote/endnote band, textbox interior — the streams
-/// excluded from selection). Body/table-cell lines carry the real
+/// id (header/footer, footnote band, endnotes, textbox interior — the streams
+/// excluded from selection). The text's own lines, a table cell's too, carry the real
 /// document-order id propagated from `ParagraphCache::para_id`.
 pub(crate) const PARA_SENTINEL: u32 = u32::MAX;
 
@@ -525,7 +540,7 @@ pub(crate) struct PagedLine {
     pub(crate) segments: Vec<LineSegment>,
     /// The document-order paragraph id this line belongs
     /// to (from `ParagraphCache::para_id`), or `PARA_SENTINEL` for non-captured
-    /// streams (hdr/ftr, footnote band, textbox). Every painted line knows its
+    /// streams (hdr/ftr, footnote band, endnotes, textbox). Every painted line knows its
     /// paragraph so `hitTest` can return `TextPos.para` and `selectionRects` can
     /// filter lines by paragraph range.
     pub(crate) para: u32,

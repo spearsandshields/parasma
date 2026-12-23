@@ -1,5 +1,7 @@
-//! The notes on a page (§17.11): which stand there, where, and where the text
-//! above them ends.
+//! The footnotes on a page (§17.11): which stand there, where, and where the text
+//! above them ends. And the endnotes, which are text themselves: [`Endnotes`]
+//! puts them after that of the document or of their section (§17.11.22), and the
+//! page loop does not tell them from it. Below, a note is a footnote.
 //!
 //! [`NoteArea`] gathers the notes that the text placed on a page refers to, line
 //! by line, so a note stands on the page of its line. [`NoteBook`] lays each of
@@ -34,6 +36,10 @@
 //! In mode 15 `w15:footnoteColumns` sets another number of columns for the notes
 //! (measured for 1).
 //!
+//! Endnotes follow the last line of the text at once, their separator first, in
+//! the columns of the section it ends, and go on over the pages as text does, with
+//! no separator there (measured in mode 15, and taken to hold before it).
+//!
 //! Inferred from these:
 //! - a page with the rest of a note and no room for what comes next is all note;
 //! - a section on a new page is a page break to a rest, and after the last text of
@@ -56,15 +62,18 @@
 //!   it, where the page has no room for it once all its columns end above its
 //!   note;
 //! - notes stand right under the text only in a section of one column;
-//! - an endnote stands with the footnotes of the page that refers to it, below
-//!   them, and not after the text (§17.11.22);
+//! - what an endnote holds does what it does in the text: a page break in it
+//!   starts a page, and a picture or text box floating in it stands there and is
+//!   wrapped around (not measured);
 //! - a floating object is not moved for the notes;
-//! - a reference in a text box, a header or a footer brings no note;
-//! - each note counts its lists afresh ([`layout_story`]), and a picture or text
-//!   box floating in one is not drawn.
+//! - a reference in a text box, a header or a footer brings no note, and no
+//!   endnote;
+//! - each note counts its lists afresh ([`layout_story`]), and so does each
+//!   endnote; neither keeps to the document grid (§17.6.5);
+//! - a picture or text box floating in a footnote is not drawn.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -76,7 +85,7 @@ use ooxml_wml::types::{
 use crate::engine::fonts::FontCache;
 use crate::wml::linebreak::{Item, OPEN_COMMENT_IDS};
 use crate::wml::loader::Section;
-use crate::wml::notes::{mark_on_page, within_note, NoteKind, NoteRef};
+use crate::wml::notes::{mark, mark_on_page, within_note, NoteKind};
 use crate::wml::page::{BlockCache, PageLayout, PagedLine, PlacedStory};
 use crate::wml::paragraph::{LineHeight, ParagraphCache};
 use crate::wml::section::ColumnDef;
@@ -109,10 +118,10 @@ impl Band {
     }
 }
 
-/// A note on a page.
+/// A footnote on a page.
 #[derive(Clone)]
 struct Note {
-    of: NoteRef,
+    id: i64,
     /// The mark its reference has on that one's page, which its own one repeats.
     mark: Option<String>,
     band: Band,
@@ -133,7 +142,7 @@ fn waiting(notes: &[Note]) -> impl Iterator<Item = Note> + '_ {
 #[derive(Clone, Default)]
 pub(crate) struct Lesson {
     /// Those notes in order, each with the height that the page needs up to it.
-    climb: Rc<[(NoteRef, f64)]>,
+    climb: Rc<[(i64, f64)]>,
     /// How many of them the page has room for from the start.
     tried: usize,
     /// How many it can hold for sure, and the least that are too many.
@@ -148,12 +157,12 @@ impl Lesson {
         self.tried.checked_sub(1).map_or(0.0, |last| self.climb[last].1)
     }
 
-    fn goes_on(&self, of: NoteRef) -> bool {
-        self.is_last && self.climb.get(self.tried).is_some_and(|next| next.0 == of)
+    fn goes_on(&self, id: i64) -> bool {
+        self.is_last && self.climb.get(self.tried).is_some_and(|next| next.0 == id)
     }
 }
 
-/// The notes on the page that is being filled, or in its column where each
+/// The footnotes on the page that is being filled, or in its column where each
 /// column has its own.
 #[derive(Clone, Default)]
 pub(crate) struct NoteArea {
@@ -167,7 +176,7 @@ pub(crate) struct NoteArea {
     /// Whether its notes stand right under its text.
     beneath_text: bool,
     /// What the page's text refers to, in its order.
-    refs: Vec<NoteRef>,
+    refs: Vec<i64>,
     notes: Vec<Note>,
     /// The height that text leaves the notes, their separator with them.
     height: f64,
@@ -183,7 +192,7 @@ pub(crate) struct NoteArea {
     learned: Lesson,
     /// The notes of later columns that it left too little room for, each with the
     /// height that they need up to it.
-    climb: Vec<(NoteRef, f64)>,
+    climb: Vec<(i64, f64)>,
     /// Whether it cannot be laid out again.
     final_try: bool,
 }
@@ -193,7 +202,7 @@ pub(crate) struct NoteArea {
 pub(crate) struct Opening {
     pub(crate) lines: LineHeight,
     pub(crate) y: f64,
-    pub(crate) refs: Vec<Vec<NoteRef>>,
+    pub(crate) refs: Vec<Vec<i64>>,
 }
 
 /// Where the text of a page has to end: at `room`, or above its notes.
@@ -208,7 +217,7 @@ impl Foot<'_> {
     /// Whether `lines` set at `y` run over it, or the notes that they refer to
     /// have too little room under them. `refs` has those of each line, or
     /// nothing where none refers to any.
-    pub(crate) fn is_overrun(self, lines: LineHeight, y: f64, refs: &[Vec<NoteRef>]) -> bool {
+    pub(crate) fn is_overrun(self, lines: LineHeight, y: f64, refs: &[Vec<i64>]) -> bool {
         let new = self.notes.height_of(self.book, refs);
         let lines = if self.notes.taken() + new > 0.0 { above_notes(lines) } else { lines };
         self.notes.end.is_some() || lines.overflows(y, self.notes.room(self.room) - new)
@@ -363,7 +372,7 @@ impl NoteArea {
     /// How much more height the notes need for lines to stay that refer to
     /// `refs`, each to its own; no height is enough for lines that go on to the
     /// next page for one of them.
-    pub(crate) fn height_of(&self, book: &NoteBook, refs: &[Vec<NoteRef>]) -> f64 {
+    pub(crate) fn height_of(&self, book: &NoteBook, refs: &[Vec<i64>]) -> f64 {
         if refs.iter().all(Vec::is_empty) {
             return 0.0;
         }
@@ -372,41 +381,39 @@ impl NoteArea {
         match refs.split_last() {
             Some((last, above)) if legacy_layout() => {
                 with.add(book, above.iter().flatten());
-                if let Some(of) = last.iter().find(|of| with.is_new(book, **of)) {
-                    with.add(book, [of]);
-                    can_wait = with.notes.iter().find(|note| note.of == *of).map_or(0.0, |note| book.below_first_line(note));
+                if let Some(id) = last.iter().find(|id| with.is_new(book, **id)) {
+                    with.add(book, [id]);
+                    can_wait = with.notes.last().map_or(0.0, |note| book.below_first_line(note));
                 }
             }
             _ => with.add(book, refs.iter().flatten()),
         }
         let new = (book.fill(&with.notes, None).height - can_wait - self.taken()).max(0.0);
-        let goes_on = |of: &NoteRef| self.learned.goes_on(*of);
+        let goes_on = |id: &i64| self.learned.goes_on(*id);
         if new > 0.0 && self.final_try && self.reaches_back() || refs.iter().flatten().any(goes_on) { f64::INFINITY } else { new }
     }
 
-    /// Whether `of` names a note that the page's text does not refer to yet.
-    fn is_new(&self, book: &NoteBook, of: NoteRef) -> bool {
-        !self.refs.contains(&of) && book.content(of).is_some()
+    /// Whether `id` names a note that the page's text does not refer to yet.
+    fn is_new(&self, book: &NoteBook, id: i64) -> bool {
+        !self.refs.contains(&id) && content(&book.doc.footnotes, id).is_some()
     }
 
-    fn add<'r>(&mut self, book: &NoteBook, refs: impl IntoIterator<Item = &'r NoteRef>) {
-        for &of in refs {
-            let is_new = self.is_new(book, of);
-            if !self.refs.contains(&of) {
-                self.refs.push(of);
+    fn add<'r>(&mut self, book: &NoteBook, refs: impl IntoIterator<Item = &'r i64>) {
+        for &id in refs {
+            let is_new = self.is_new(book, id);
+            if !self.refs.contains(&id) {
+                self.refs.push(id);
             }
             if is_new {
-                let mark = mark_on_page(of.0, of.1, &self.ids(of.0));
-                self.notes.push(Note { of, mark, band: self.band(), rest: None });
+                self.notes.push(Note { id, mark: mark_on_page(id, &self.refs), band: self.band(), rest: None });
             }
         }
-        self.notes.sort_by_key(|note| note.of.0 == NoteKind::End);
     }
 
     /// `lines` are placed at `y` on the page, whose text has the height `room`;
     /// `refs` has the notes that each refers to. Where those do not all fit
     /// under them they are cut, and the page is full.
-    pub(crate) fn take(&mut self, book: &NoteBook, refs: &[Vec<NoteRef>], lines: LineHeight, y: f64, room: f64) {
+    pub(crate) fn take(&mut self, book: &NoteBook, refs: &[Vec<i64>], lines: LineHeight, y: f64, room: f64) {
         let before = self.notes.len();
         self.add(book, refs.iter().flatten());
         if self.notes.len() == before || self.end.is_some() {
@@ -420,7 +427,7 @@ impl NoteArea {
             self.end = Some(BandEnd { bottom: self.height, clip: f64::NEG_INFINITY, roomiest: false });
         }
         if self.height > taken && self.reaches_back() {
-            self.climb.extend(self.refs.last().map(|of| (*of, self.height)));
+            self.climb.extend(self.refs.last().map(|id| (*id, self.height)));
         }
     }
 
@@ -431,11 +438,6 @@ impl NoteArea {
             self.take(book, &refs_on(boxes.iter().flat_map(|merged| &merged.lines)), LineHeight::whole(0.0), y, room);
         }
         boxes
-    }
-
-    /// The notes of `kind` the page's text refers to.
-    fn ids(&self, kind: NoteKind) -> Vec<i64> {
-        self.refs.iter().filter(|of| of.0 == kind).map(|of| of.1).collect()
     }
 
     /// The text of a column of `page` is all placed, and another column follows.
@@ -456,7 +458,7 @@ impl NoteArea {
     }
 
     fn put(&mut self, book: &NoteBook, page: &mut PageLayout, text_bottom: f64, foot: f64) {
-        (page.footnote_ids, page.endnote_ids) = (self.ids(NoteKind::Foot), self.ids(NoteKind::End));
+        page.footnote_ids = self.refs.clone();
         let mut stand = book.fill(&self.notes, self.end);
         let top = foot - stand.height;
         stand.placed.shift_down(if self.beneath_text { top.min(text_bottom) } else { top });
@@ -465,7 +467,7 @@ impl NoteArea {
     }
 }
 
-/// Notes as they stand under a separator.
+/// Footnotes as they stand under a separator.
 #[derive(Default)]
 struct Stand {
     /// From 0 down.
@@ -480,7 +482,7 @@ struct Stand {
 
 /// What a story the book has laid out depends on: the note, or which of its own
 /// separators, the mark it repeats, and its width.
-type StoryKey = (Result<NoteRef, usize>, Option<String>, u64);
+type StoryKey = (Result<i64, usize>, Option<String>, u64);
 
 /// Whether a reference can name `entry`, which it cannot if that is a separator
 /// or a continuation notice (§17.18.33).
@@ -488,11 +490,49 @@ fn is_note(entry: &FootnoteEndnote) -> bool {
     entry.r#type.is_none_or(|t| t == STFtnEdn::Normal)
 }
 
-/// The notes of a document, laid out as its pages need them.
+/// What the one of `notes` that a reference names `id` holds.
+fn content(notes: &HashMap<i64, FootnoteEndnote>, id: i64) -> Option<&[BlockContent]> {
+    notes.get(&id).filter(|note| is_note(note)).map(|note| note.block_content.as_slice())
+}
+
+/// The endnotes that the text refers to. They stand after it, as more of it
+/// (§17.11.22).
+#[derive(Default)]
+pub(crate) struct Endnotes {
+    seen: HashSet<i64>,
+    /// Those that stand nowhere yet.
+    waiting: Vec<i64>,
+}
+
+impl Endnotes {
+    /// Take up those that `text` refers to, the text of a section, `width` wide,
+    /// and put them after it with the others that wait if they are `due` there.
+    pub(crate) fn follow(&mut self, book: &NoteBook, text: &mut Vec<BlockCache>, width: f64, due: bool) {
+        let endnotes = &book.doc.endnotes;
+        if endnotes.is_empty() {
+            return;
+        }
+        for block in text.iter() {
+            block.for_each_paragraph(&mut |p| {
+                self.waiting.extend(p.endnote_ids.iter().filter(|id| content(endnotes, **id).is_some() && self.seen.insert(**id)));
+            });
+        }
+        if !due || self.waiting.is_empty() {
+            return;
+        }
+        let (_, separator) = book.separator(endnotes, false);
+        let notes = self.waiting.drain(..).filter_map(|id| Some((mark(NoteKind::End, id), content(endnotes, id)?)));
+        for (mark, content) in std::iter::once((None, separator)).chain(notes) {
+            text.extend(book.lay_out(NoteKind::End, mark, content, width).into_iter().flat_map(|story| story.blocks));
+        }
+    }
+}
+
+/// The footnotes of a document, laid out as its pages need them.
 pub(crate) struct NoteBook<'a> {
     doc: &'a WmlRenderer,
     fonts: &'a FontCache,
-    /// How many notes there are.
+    /// How many of them there are.
     pub(crate) count: usize,
     /// The separator and the continuation separator of a document whose settings
     /// list none.
@@ -524,38 +564,27 @@ impl<'a> NoteBook<'a> {
             plain(RunContent::Separator(Box::new(CTEmpty))),
             plain(RunContent::ContinuationSeparator(Box::new(CTEmpty))),
         ];
-        let count = doc.footnotes.values().chain(doc.endnotes.values()).filter(|note| is_note(note)).count();
+        let count = doc.footnotes.values().filter(|note| is_note(note)).count();
         Self { doc, fonts, count, plain_separators, laid_out: RefCell::default() }
     }
 
-    fn entries(&self, kind: NoteKind) -> &'a HashMap<i64, FootnoteEndnote> {
-        match kind {
-            NoteKind::Foot => &self.doc.footnotes,
-            NoteKind::End => &self.doc.endnotes,
+    /// What the separator of `notes` holds, or their continuation separator where
+    /// they are `continued`; and which one it is.
+    fn separator<'b>(&'b self, notes: &'b HashMap<i64, FootnoteEndnote>, continued: bool) -> (Result<i64, usize>, &'b [BlockContent]) {
+        let which = if continued { STFtnEdn::ContinuationSeparator } else { STFtnEdn::Separator };
+        match notes.values().filter(|n| n.r#type == Some(which)).min_by_key(|n| n.id) {
+            Some(note) => (Ok(note.id), &note.block_content),
+            None => (Err(usize::from(continued)), &self.plain_separators[usize::from(continued)]),
         }
     }
 
-    /// What the note a reference names holds.
-    fn content(&self, (kind, id): NoteRef) -> Option<&'a [BlockContent]> {
-        self.entries(kind).get(&id).filter(|note| is_note(note)).map(|note| note.block_content.as_slice())
-    }
-
-    /// The story of a separator of the notes, for notes like `below`; of the
-    /// continuation separator where they are `continued`.
-    fn separator(&self, below: &Note, continued: bool) -> Option<Rc<StoryCache>> {
-        let kind = below.of.0;
-        let which = if continued { STFtnEdn::ContinuationSeparator } else { STFtnEdn::Separator };
-        let separators = self.entries(kind).values().filter(|n| n.r#type == Some(which));
-        let (key, content) = match separators.min_by_key(|n| n.id) {
-            Some(note) => (Ok((kind, note.id)), note.block_content.as_slice()),
-            None => (Err(usize::from(continued)), self.plain_separators[usize::from(continued)].as_slice()),
-        };
-        self.story((key, None, below.band.across().1.to_bits()), kind, content)
+    fn separator_over(&self, notes: &Note, continued: bool) -> Option<Rc<StoryCache>> {
+        let (which, content) = self.separator(&self.doc.footnotes, continued);
+        self.story((which, None, notes.band.across().1.to_bits()), content)
     }
 
     fn story_of(&self, note: &Note) -> Option<Rc<StoryCache>> {
-        let key = (Ok(note.of), note.mark.clone(), note.band.width.to_bits());
-        self.story(key, note.of.0, self.content(note.of)?)
+        self.story((Ok(note.id), note.mark.clone(), note.band.width.to_bits()), content(&self.doc.footnotes, note.id)?)
     }
 
     /// The height of `note` below its first line, or its first row.
@@ -567,22 +596,28 @@ impl<'a> NoteBook<'a> {
     }
 
     /// The story of `content`, laid out the first time `key` asks for it.
-    /// `None` if it cannot be, which nothing in it can cause.
-    fn story(&self, key: StoryKey, kind: NoteKind, content: &[BlockContent]) -> Option<Rc<StoryCache>> {
+    fn story(&self, key: StoryKey, content: &[BlockContent]) -> Option<Rc<StoryCache>> {
         if let Some(story) = self.laid_out.borrow().get(&key) {
             return Some(story.clone());
         }
+        let story = Rc::new(self.lay_out(NoteKind::Foot, key.1.clone(), content, f64::from_bits(key.2))?);
+        self.laid_out.borrow_mut().insert(key, story.clone());
+        Some(story)
+    }
+
+    /// The story of `content`, which is of a note of `kind` with the mark `mark`,
+    /// at the width `width`. `None` if it cannot be laid out, which nothing in it
+    /// can cause.
+    fn lay_out(&self, kind: NoteKind, mark: Option<String>, content: &[BlockContent], width: f64) -> Option<StoryCache> {
         // The comments open in the text around a reference do not reach into
         // its note.
         let open = OPEN_COMMENT_IDS.with(RefCell::take);
-        let story = within_note(kind, key.1.clone(), || layout_story(
-            content, self.fonts, f64::from_bits(key.2), &self.doc.style_ctx, self.doc.default_ppr.as_ref(),
+        let story = within_note(kind, mark, || layout_story(
+            content, self.fonts, width, &self.doc.style_ctx, self.doc.default_ppr.as_ref(),
             self.doc.default_tab_stop_px, &self.doc.theme_fonts, &self.doc.numbering_levels, None,
         ));
         OPEN_COMMENT_IDS.with(|c| c.replace(open));
-        let story = Rc::new(story.ok()?);
-        self.laid_out.borrow_mut().insert(key, story.clone());
-        Some(story)
+        story.ok()
     }
 
     /// `notes` under their separator, down to where one has no room above `end`.
@@ -591,9 +626,9 @@ impl<'a> NoteBook<'a> {
         let mut stand = Stand::default();
         let Some(first) = notes.first() else { return stand };
         let continued = first.rest.is_some();
-        let drawn = self.separator(first, continued);
+        let drawn = self.separator_over(first, continued);
         // Which one the notes leave room for.
-        let counts = if continued && !legacy_layout() { self.separator(first, false) } else { drawn.clone() };
+        let counts = if continued && !legacy_layout() { self.separator_over(first, false) } else { drawn.clone() };
         stand.height = counts.as_ref().map_or(0.0, |s| s.total_height);
         let separator = drawn.map(|s| {
             let (left, width) = first.band.across();
@@ -674,44 +709,38 @@ impl<'a> NoteBook<'a> {
     }
 }
 
-/// The notes that `items` refer to, in their order.
-fn refs_in<'i>(items: impl Iterator<Item = &'i Item>) -> Vec<NoteRef> {
-    let mut refs: Vec<(u32, NoteRef)> = items.filter_map(|item| Some((item.line_order, item.note()?))).collect();
+/// The footnotes that `items` refer to, in their order.
+fn refs_in<'i>(items: impl Iterator<Item = &'i Item>) -> Vec<i64> {
+    let mut refs: Vec<(u32, i64)> = items.filter_map(|item| Some((item.line_order, item.footnote_id?))).collect();
     refs.sort_by_key(|&(order, _)| order);
-    refs.into_iter().map(|(_, note)| note).collect()
+    refs.into_iter().map(|(_, id)| id).collect()
 }
 
-/// The notes that each of the `lines` of a table refers to, of those that refer
+/// The footnotes that each of the `lines` of a table refers to, of those that refer
 /// to any. A reference that no item writes a mark for does not count there.
-pub(crate) fn refs_on<'l>(lines: impl Iterator<Item = &'l PagedLine>) -> Vec<Vec<NoteRef>> {
+pub(crate) fn refs_on<'l>(lines: impl Iterator<Item = &'l PagedLine>) -> Vec<Vec<i64>> {
     lines.map(|line| refs_in(line.segments.iter().flat_map(|s| &s.items))).filter(|refs| !refs.is_empty()).collect()
 }
 
 impl ParagraphCache {
-    /// The notes each of its `lines` refers to, or nothing where the paragraph
+    /// The footnotes each of its `lines` refers to, or nothing where the paragraph
     /// refers to none.
-    pub(crate) fn refs_of(&self, lines: Range<usize>) -> Vec<Vec<NoteRef>> {
-        if self.refers_to_none() {
+    pub(crate) fn refs_of(&self, lines: Range<usize>) -> Vec<Vec<i64>> {
+        if self.footnote_ids.is_empty() {
             return Vec::new();
         }
         lines.map(|i| self.refs_on(self.lines[i].items.iter(), i == 0)).collect()
     }
 
-    fn refers_to_none(&self) -> bool {
-        self.footnote_ids.is_empty() && self.endnote_ids.is_empty()
-    }
-
-    /// The notes a line of the paragraph refers to, which holds `items`. Those
+    /// The footnotes a line of the paragraph refers to, which holds `items`. Those
     /// that no item writes a mark for count for its `first` line: one with a
     /// mark of its own and no text after it, and those of a text frame that
     /// hangs on the paragraph.
-    pub(crate) fn refs_on<'i>(&self, items: impl Iterator<Item = &'i Item>, first: bool) -> Vec<NoteRef> {
-        if self.refers_to_none() {
+    pub(crate) fn refs_on<'i>(&self, items: impl Iterator<Item = &'i Item>, first: bool) -> Vec<i64> {
+        if self.footnote_ids.is_empty() {
             return Vec::new();
         }
-        let foot = self.footnote_ids.iter().map(|&id| (NoteKind::Foot, id));
-        let all = foot.chain(self.endnote_ids.iter().map(|&id| (NoteKind::End, id)));
-        let loose = all.filter(|note| first && !self.logical().any(|item| item.note() == Some(*note)));
-        loose.chain(refs_in(items)).collect()
+        let loose = self.footnote_ids.iter().filter(|id| first && !self.logical().any(|item| item.footnote_id == Some(**id)));
+        loose.copied().chain(refs_in(items)).collect()
     }
 }

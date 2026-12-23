@@ -7,8 +7,9 @@
 //! default to decimal, endnotes to lowerRoman). The section's own
 //! `footnotePr`/`endnotePr` override the document's in `settings.xml`. The
 //! numbers are fixed at load, in document order, so the mark in the text and
-//! the mark in the note always agree; per-page restarts are applied once the
-//! pages are known (`mark_on_page`).
+//! the mark in the note always agree; footnotes that restart on each page are
+//! numbered again once the pages are known (`mark_on_page`). Declared: endnotes
+//! that do count on through the document, as they do not stand on that page.
 //!
 //! A reference with `customMarkFollows` takes no number and does not advance
 //! the count: the document writes its mark itself (§17.11.14).
@@ -16,7 +17,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use ooxml_wml::types::{BlockContent, CTEdnDocProps, CTFtnDocProps, CTFtnPos, FootnoteEndnote, RunContent, STFtnEdn, STFtnPos, STRestartNumber};
+use ooxml_wml::types::{BlockContent, CTEdnDocProps, CTFtnDocProps, CTFtnPos, FootnoteEndnote, RunContent, STEdnPos, STFtnEdn, STFtnPos, STRestartNumber};
 
 use crate::engine::counter::{self, CounterStyle};
 use crate::wml::content_walk::{self, Visit};
@@ -126,6 +127,12 @@ pub(crate) struct SectionNotes {
     /// Whether its footnotes stand right under its text, and not at the foot of
     /// the page (§17.11.21, §17.18.34 `beneathText`).
     pub(crate) beneath_text: bool,
+    /// Whether its endnotes stand after its own text, and not after the
+    /// document's (§17.11.22): the document's to say, not a section's.
+    pub(crate) end_with_section: bool,
+    /// Whether it asks for no endnotes, which counts for the whole document in its
+    /// first section and nowhere else (§17.11.16).
+    pub(crate) hides_endnotes: bool,
 }
 
 impl SectionNotes {
@@ -152,6 +159,8 @@ impl SectionNotes {
                 end.and_then(|p| p.num_restart.as_deref()),
             ),
             beneath_text: is_beneath_text(foot.and_then(|p| p.pos.as_deref())).unwrap_or(false),
+            end_with_section: end.and_then(|p| p.pos.as_deref()).is_some_and(|pos| pos.value == STEdnPos::SectEnd),
+            hides_endnotes: false,
         }
     }
 
@@ -171,6 +180,8 @@ impl SectionNotes {
                 end.and_then(|p| p.num_restart.as_deref()),
             ),
             beneath_text: is_beneath_text(foot.and_then(|p| p.pos.as_deref())).unwrap_or(self.beneath_text),
+            end_with_section: self.end_with_section,
+            hides_endnotes: crate::check_toggle(&sect_pr.no_endnote) == Some(true),
         }
     }
 
@@ -249,7 +260,7 @@ pub(crate) fn publish(marks: &NoteMarks) {
 }
 
 /// The mark of note `id`, or `None` for a custom mark or an unknown note.
-/// A note numbered per page is written here with its document number;
+/// A footnote numbered per page is written here with its document number;
 /// `mark_on_page` gives the page's.
 pub(crate) fn mark(kind: NoteKind, id: i64) -> Option<String> {
     NOTE_MARKS.with(|m| match m.borrow().marks.get(&(kind, id)) {
@@ -258,15 +269,16 @@ pub(crate) fn mark(kind: NoteKind, id: i64) -> Option<String> {
     })
 }
 
-/// The mark of note `id` on a page whose notes of this kind are `on_page`,
-/// in reference order: under `eachPage` its place there, from its start.
-pub(crate) fn mark_on_page(kind: NoteKind, id: i64, on_page: &[i64]) -> Option<String> {
+/// The mark of footnote `id` on a page whose footnotes are `on_page`, in
+/// reference order: under `eachPage` its place there, from its start.
+pub(crate) fn mark_on_page(id: i64, on_page: &[i64]) -> Option<String> {
     NOTE_MARKS.with(|m| {
         let marks = m.borrow();
-        match marks.marks.get(&(kind, id)) {
+        let mark_of = |id| marks.marks.get(&(NoteKind::Foot, id));
+        match mark_of(id) {
             Some(Mark::Number { props, .. }) if props.restart == STRestartNumber::EachPage => {
                 let numbered = on_page.iter().filter(|other| {
-                    matches!(marks.marks.get(&(kind, **other)), Some(Mark::Number { .. }))
+                    matches!(mark_of(**other), Some(Mark::Number { .. }))
                 });
                 let place = numbered.take_while(|other| **other != id).count() as i64;
                 Some(counter::format(props.start + place, props.style))
@@ -319,6 +331,6 @@ mod tests {
         assert_eq!(mark(NoteKind::Foot, 1).as_deref(), Some("1"));
         assert_eq!(mark(NoteKind::Foot, 2), None);
         // Per page: note 3 is the first numbered note on its page.
-        assert_eq!(mark_on_page(NoteKind::Foot, 3, &[2, 3]).as_deref(), Some("1"));
+        assert_eq!(mark_on_page(3, &[2, 3]).as_deref(), Some("1"));
     }
 }
