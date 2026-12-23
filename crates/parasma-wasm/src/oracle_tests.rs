@@ -603,6 +603,9 @@ fn geometry_dump(viewer: &Viewer) -> String {
                         // `align` is where the line starts, which its
                         // segment's `s` token holds.
                         align: _,
+                        // `slant` places an operator's limits while the atom is
+                        // built. Nothing reads it after that.
+                        slant: _,
                     } = &**m;
                     out.push_str(&format!(" M{{w{width:.2}a{ascent:.2}d{descent:.2}}}"));
                 }
@@ -8666,7 +8669,7 @@ fn math_scripts_follow_their_base() {
 
 /// A script is at ScriptPercentScaleDown of the equation's size, and a script
 /// of a script, however deep, at ScriptScriptPercentScaleDown of it. So is the
-/// degree of a root (§22.1.2.7: two sizes down). A superscript under a bar is
+/// degree of a root (§22.1.2.6: two sizes down). A superscript under a bar is
 /// raised by SuperscriptShiftUpCramped.
 #[test]
 fn math_scripts_have_two_sizes() {
@@ -8716,6 +8719,202 @@ fn math_limits_stand_off_their_base() {
     let m = object("limLow", &mfrac("", &mr("a"), &mr("b")));
     let gap = math_px(|c| c.lower_limit_gap_min().value);
     assert_px(m.glyph("a").ink.0 - m.glyph("X").ink.1, gap, "a tall limit");
+}
+
+/// An n-ary object of `op` with the children `pr` of its `m:naryPr`, over x, with
+/// the limits i and n.
+fn mnary(op: &str, pr: &str, operand: &str) -> String {
+    format!(
+        "<m:nary><m:naryPr><m:chr m:val=\"{op}\"/>{pr}</m:naryPr>\
+         <m:sub>{}</m:sub><m:sup>{}</m:sup><m:e>{operand}</m:e></m:nary>",
+        mr("i"),
+        mr("n")
+    )
+}
+
+/// Whether the limits of the operator stand over and under it. If not, they are
+/// at its right.
+fn limits_are_stacked(m: &MathSnap, op: &str) -> bool {
+    let (op, i, n) = (m.glyph(op), m.glyph("i"), m.glyph("n"));
+    let stacked = n.ink.1 < op.ink.0 && i.ink.0 > op.ink.1;
+    assert!(
+        stacked || n.dx > op.dx && i.dx > op.dx,
+        "neither at its right nor over it"
+    );
+    stacked
+}
+
+/// In a line of text an operator is the letter of its font, and its limits are
+/// at its right, whatever `m:limLoc` says (§22.1.2.53, and Word for `undOvr`).
+/// So they are in a part of a fraction in a display equation. There the
+/// operator itself is as tall as DisplayOperatorMinHeight.
+#[test]
+fn math_operator_in_a_line_is_text() {
+    let height = |m: &MathSnap| m.glyph("\u{2211}").ink.1 - m.glyph("\u{2211}").ink.0;
+    for at in [
+        "",
+        r#"<m:limLoc m:val="undOvr"/>"#,
+        r#"<m:limLoc m:val="subSup"/>"#,
+    ] {
+        let sum = mnary("\u{2211}", at, &mr("x"));
+        let line = inline_math_snap(&sum);
+        assert!(!limits_are_stacked(&line, "\u{2211}"), "in a line, {at}");
+        assert_px(line.glyph("\u{2211}").font_pt, 11.0, "its size");
+        let part = math_snap(&mfrac("", &sum, &mr("y")));
+        assert!(
+            !limits_are_stacked(&part, "\u{2211}"),
+            "in a fraction, {at}"
+        );
+        assert_px(
+            part.glyph("\u{2211}").font_pt,
+            11.0,
+            "its size in a fraction",
+        );
+        let display = math_snap(&sum);
+        assert_eq!(
+            limits_are_stacked(&display, "\u{2211}"),
+            !at.contains("subSup"),
+            "{at}"
+        );
+        assert!(
+            height(&display) > 1.4 * height(&line),
+            "larger in a display equation"
+        );
+    }
+}
+
+/// In a display equation the limits of an operator that does not say where they
+/// stand are where the document's settings put them: `m:intLim` for an integral
+/// (§22.1.2.49), at its right by default, and `m:naryLim` for any other
+/// (§22.1.2.71), over and under it.
+#[test]
+fn math_settings_place_limits() {
+    let stacked = |settings: &str, op: &str, at: &str| {
+        let body = format!("<w:p><m:oMath>{}</m:oMath></w:p>", mnary(op, at, &mr("x")));
+        let viewer = layout(math_docx_with(
+            &body,
+            &format!("<m:mathPr>{settings}</m:mathPr>"),
+        ));
+        let m = item_snaps(&viewer)
+            .into_iter()
+            .find_map(|i| i.math)
+            .unwrap();
+        limits_are_stacked(&m, op)
+    };
+    let (none, over, beside) = ("", r#"m:val="undOvr""#, r#"m:val="subSup""#);
+    for (op, name, other, usual) in [
+        ("\u{2211}", "naryLim", "intLim", true),
+        ("\u{22C3}", "naryLim", "intLim", true),
+        ("\u{222B}", "intLim", "naryLim", false),
+        ("\u{222E}", "intLim", "naryLim", false),
+    ] {
+        assert_eq!(stacked(none, op, none), usual, "{op}");
+        assert_eq!(
+            stacked(&format!("<m:{name}/>"), op, none),
+            usual,
+            "{op}, no value"
+        );
+        for at in [over, beside] {
+            assert_eq!(
+                stacked(&format!("<m:{name} {at}/>"), op, none),
+                at == over,
+                "{op} {at}"
+            );
+            assert_eq!(
+                stacked(&format!("<m:{other} {at}/>"), op, none),
+                usual,
+                "{op} {other}"
+            );
+        }
+        assert!(
+            stacked(none, op, "<m:limLoc/>"),
+            "{op}, a place with no value"
+        );
+        let own = format!("<m:limLoc {beside}/>");
+        assert!(
+            !stacked(&format!("<m:{name} {over}/>"), op, &own),
+            "{op}, its own place"
+        );
+    }
+}
+
+/// The lower limit of an integral is under its foot, not under its head: left of
+/// the upper one by the italic correction the font gives the sign, or by half of
+/// it to each side where they stand over and under it.
+#[test]
+fn math_integral_limits_follow_its_slant() {
+    let integral = |at: &str| {
+        let at = format!(r#"<m:limLoc m:val="{at}"/>"#);
+        math_snap(&mnary("\u{222B}", &at, &mr("x")))
+    };
+    let slant = |glyph: &str| {
+        with_math_face(|f| {
+            let gid = f.glyph_index_by_name(glyph).unwrap();
+            let info = f.tables().math.unwrap().glyph_info.unwrap();
+            let units = info.italic_corrections.unwrap().get(gid).unwrap().value;
+            f64::from(units) / 1000.0 * crate::engine::units::pt_to_px(11.0)
+        })
+    };
+    let slant = slant("uni222B.display");
+    let m = integral("subSup");
+    assert_px(m.glyph("n").dx - m.glyph("i").dx, slant, "at its right");
+    let m = integral("undOvr");
+    let half = |t: &str| {
+        math_snap(&format!("<m:sSup><m:e/><m:sup>{}</m:sup></m:sSup>", mr(t))).width / 2.0
+    };
+    let apart = m.glyph("n").dx + half("n") - m.glyph("i").dx - half("i");
+    assert_px(apart, slant, "over and under it");
+}
+
+/// An operator with `m:grow` is as tall as what it stands before (§22.1.2.43),
+/// up to three times the usual. Without it, it is not.
+#[test]
+fn math_operator_grows() {
+    let tall = mfrac(
+        "",
+        &mfrac("", &mr("a"), &mr("b")),
+        &mfrac("", &mr("c"), &mr("d")),
+    );
+    for op in ["\u{2211}", "\u{222B}"] {
+        let height = |m: &MathSnap| m.glyph(op).ink.1 - m.glyph(op).ink.0;
+        let of = |pr: &str, operand: &str| math_snap(&mnary(op, pr, operand));
+        let usual = height(&of("", &mr("x")));
+        assert_px(height(&of("", &tall)), usual, "one that does not grow");
+        assert_px(
+            height(&of("<m:grow/>", &mr("x"))),
+            usual,
+            "one before a letter",
+        );
+        let grown = of("<m:grow/>", &tall);
+        let operand = grown.glyph("d").ink.1 - grown.glyph("a").ink.0;
+        assert!(height(&grown) > 0.9 * operand, "one that grows");
+        assert!(height(&grown) > usual, "one that grows");
+        let deep = (0..8).fold(tall.clone(), |t, _| mfrac("", &t, &mr("y")));
+        assert_px(height(&of("<m:grow/>", &deep)), 3.0 * usual, "how far");
+    }
+    // One with no ink has no height to grow from.
+    let blank = math_snap(&mnary("\u{2003}", "<m:grow/>", &tall));
+    assert!(blank.width < 100.0, "{} px wide", blank.width);
+}
+
+/// A limit that the file hides is not drawn and takes no room (§22.1.2.113
+/// `m:subHide`, §22.1.2.115 `m:supHide`).
+#[test]
+fn math_hidden_limits_are_not_drawn() {
+    let drawn = |pr: &str| {
+        let m = math_snap(&mnary("\u{2211}", pr, &mr("x")));
+        (
+            m.glyphs.iter().map(|g| g.text.clone()).collect::<String>(),
+            m.ascent + m.descent,
+        )
+    };
+    let (all, height) = drawn("");
+    assert_eq!(all, "\u{2211}nix");
+    let (no_sub, shorter) = drawn("<m:subHide/>");
+    assert_eq!(no_sub, "\u{2211}nx");
+    assert!(shorter < height);
+    assert_eq!(drawn(r#"<m:supHide m:val="1"/>"#).0, "\u{2211}ix");
+    assert_eq!(drawn(r#"<m:subHide m:val="0"/>"#).0, "\u{2211}nix");
 }
 
 /// Brackets and operators are centred on the math axis, whatever their glyph's
@@ -8835,7 +9034,7 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:sup><m:r><m:t>n</m:t></m:r></m:sup>"#,
             r#"<m:e><m:r><m:t>x</m:t></m:r></m:e>"#,
             r#"</m:nary></m:oMath></w:p>"#,
-        )), 0x2b51d93eac61214e),
+        )), 0x5c88694c71997297),
         ("delimiter-grow", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">d=</w:t></w:r><m:oMath><m:d>"#,
             r#"<m:e><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,

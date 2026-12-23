@@ -18,7 +18,7 @@ are held stable regardless.
   the file says so, those of a function's name too; all were drawn in the usual
   italic, and such names upright. Greek letters take the same styles, the usual
   italic included; they were always upright. A fraction set without a bar has
-  none, and the limits of a sum or an integral stand where the file puts them.
+  none.
 - Documents: an equation on a line of its own stands where the equation says,
   or else where the document's equation settings do, which center it unless
   they say otherwise. The alignment of its paragraph, such as left or
@@ -39,6 +39,14 @@ are held stable regardless.
   are as small as a superscript, as the format's own examples print them; they
   were at the full size. A document can ask for that in the equations on lines
   of their own too.
+- Documents: a sum, an integral or another such operator is as large as its
+  place calls for. In a line of text and in a part of a fraction it is a letter
+  of its line, with its limits at its right, as in Word; it was large there, and
+  a sum had them over and under it. In an equation on a line of its own the
+  limits stand where the file puts them, or else where the document's equation
+  settings do. The lower limit of an integral is at its foot, not under its
+  head. An operator that is to grow is as tall as what it stands before, and a
+  limit the file hides is not drawn.
 - Documents: a bracket, separator or accent that an equation gives as no
   character is not drawn; the usual one was. Where the file names no
   separator, a vertical line stands between the parts of a bracket, as the
