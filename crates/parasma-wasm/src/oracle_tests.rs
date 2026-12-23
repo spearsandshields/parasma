@@ -21953,6 +21953,7 @@ fn notes_lose_and_repeat_nothing() {
         ("sections on one page", line("t", 1) + &ends_section(&last("u", 2), "") + &tagged("f", 30) + &line("v", 3)),
         ("sections in columns", line("t", 1) + &ends_section(&last("u", 2), "") + &tagged("f", 70) + &ends_section(&last("v", 3), TWO_COLUMNS) + &tagged("g", 9)),
         ("columns that end a section", tagged("f", 60) + &line("t", 1) + &tagged("g", 40) + &ends_section(&last("u", 2), TWO_COLUMNS) + &line("v", 3)),
+        ("columns that end a section below another", tagged("e", 20) + &ends_section(&p("<w:keepLines/>", &r("", "e")), "") + &tagged("f", 10) + &line("t", 1) + &tagged("g", 40) + &ends_section(&last("u", 2), TWO_COLUMNS) + &line("v", 3)),
         ("columns under the rest of a wider note", last("t", 1).replacen("</w:pPr>", &format!("<w:sectPr>{PG}</w:sectPr></w:pPr>"), 1) + &tagged("f", 60) + &line("u", 2) + &tagged("g", 60) + &line("v", 3)),
         ("columns of unlike widths", line("t", 1) + &tagged("f", 60) + &line("u", 2) + &tagged("g", 60) + &line("v", 3)),
         ("columns", tagged("f", 20) + &line("t", 1) + &tagged("g", 52) + &line("u", 2) + &tagged("h", 60) + &line("v", 3)),

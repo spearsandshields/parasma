@@ -65,7 +65,8 @@
 //! - what an endnote holds does what it does in the text: a page break in it
 //!   starts a page, and a picture or text box floating in it stands there and is
 //!   wrapped around (not measured);
-//! - a floating object is not moved for the notes;
+//! - a note stands at the foot of the page over whatever floats there, where Word
+//!   sets it above a picture (measured in mode 15);
 //! - a reference in a text box, a header or a footer brings no note, and no
 //!   endnote;
 //! - each note counts its lists afresh ([`layout_story`]), and so does each
@@ -285,9 +286,12 @@ impl NoteArea {
             // them, and waits for a page if the first is full.
             self.per_column &= self.notes.iter().all(|note| note.band.width < self.band().width + 0.5);
             let waits = column > 0 && !self.per_column;
-            let end = BandEnd { bottom: if waits { f64::NEG_INFINITY } else { room }, clip: f64::NEG_INFINITY, roomiest: !waits };
+            // A column that starts below another section has less room than the
+            // next page.
+            let under = room - y;
+            let end = BandEnd { bottom: if waits { f64::NEG_INFINITY } else { under }, clip: f64::NEG_INFINITY, roomiest: !waits && y == 0.0 };
             let stand = book.fill(&self.notes, Some(end));
-            (self.height, self.end) = if stand.rest.is_empty() { (stand.height, None) } else { (room, Some(end)) };
+            (self.height, self.end) = if stand.rest.is_empty() { (stand.height, None) } else { (under, Some(end)) };
         }
         self.full = self.end.is_some() || self.rest_alone || next().is_some_and(|next| {
             (self.taken() > 0.0 || !next.refs.iter().all(Vec::is_empty))
