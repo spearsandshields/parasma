@@ -21,13 +21,15 @@ use ooxml_wml::types::BlockContent;
 use crate::engine::fonts::{FontCache, ThemeFonts};
 use crate::wml::content_walk::{flatten_blocks, FlatBlock};
 use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLevelDef};
-use crate::wml::page::{BlockCache, PagedLine, PlacedStory, StoryFloats, PARA_SENTINEL};
+use crate::wml::page::{BlockCache, PagedLine, PlacedStory, PARA_SENTINEL};
 use crate::wml::paragraph::{
     join_border_boxes, layout_paragraph, paragraph_gap, paragraph_gap_parts, space_below,
     ParaPlace, ParagraphCache, ParagraphLayout,
 };
 use crate::wml::render::layout_inline_text_boxes;
+use crate::wml::section::PageGeometry;
 use crate::wml::table::{layout_table, OpenMerges};
+use crate::wml::text_frame::lift;
 
 /// A story laid out at its band's width: its blocks in document order, and
 /// the height of the stack they make.
@@ -49,6 +51,9 @@ pub(crate) struct StoryCache {
 /// values. The spec names no story for a list's count (§17.9.11 increments it
 /// "for each subsequent paragraph of that level"), and Word has not been
 /// measured on it.
+///
+/// `frames_on` is the page of a header or footer, whose framed paragraphs stand
+/// in their frames (`wml::text_frame`).
 #[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
 pub(crate) fn layout_story(
     blocks: &[BlockContent],
@@ -59,6 +64,7 @@ pub(crate) fn layout_story(
     default_tab_stop_px: f64,
     theme_fonts: &ThemeFonts,
     numbering: &HashMap<(i64, i64), NumberingLevelDef>,
+    frames_on: Option<&PageGeometry>,
 ) -> Result<StoryCache, JsValue> {
     let mut list_counters = ListCounters::default();
     let mut flat = Vec::new();
@@ -113,55 +119,21 @@ pub(crate) fn layout_story(
             }
         }
     }
-    // The shared boxes decide the paragraphs' border reserves, so the
-    // story's height follows.
-    join_border_boxes(
-        out_blocks
-            .iter_mut()
-            .map(|b| match b {
-                BlockCache::Paragraph(pc) => Some(&mut pc.layout),
-                BlockCache::Table(_) => None,
-            })
-            .collect(),
-    );
-    // The stack's height, by the rule `position_story` places it by. It is
-    // summed here rather than taken from placing the blocks because the two
-    // sum in different orders, and a footer's place on the page is pinned to
-    // this order.
-    let mut total_height = 0.0;
-    let mut prev: Option<&ParagraphLayout> = None;
-    for block in &out_blocks {
-        match block {
-            BlockCache::Paragraph(cache) => {
-                total_height += paragraph_gap(prev, &cache.layout);
-                for li in 0..cache.lines.len() {
-                    total_height += cache.height(li..li + 1).advance;
-                }
-                // Paragraph borders (e.g. the footer's top rule) reserve their
-                // own space and width, which count toward the height.
-                total_height +=
-                    cache.layout.border_reserve_top() + cache.layout.border_reserve_bottom();
-                prev = Some(&cache.layout);
-            }
-            BlockCache::Table(cache) => {
-                // A table is whole (no row breaks inside the band), and has no
-                // space of its own.
-                total_height += space_below(prev) + cache.height();
-                prev = None;
-            }
-        }
+    if let Some(geo) = frames_on {
+        lift(&mut out_blocks, width, geo.height_px, font_cache);
     }
-    Ok(StoryCache {
-        blocks: out_blocks,
-        total_height,
-    })
+    let mut story = StoryCache::of(out_blocks);
+    if let Some(geo) = frames_on {
+        story.make_room(geo);
+    }
+    Ok(story)
 }
 
 /// What a story's host does with a paragraph that anchors floats: place them
-/// (§20.4.2.3), given where the paragraph's top edge and its first line's
-/// top are (the `paragraph` and `line` bases, `FrameCtx::para_top`), into the
-/// story's floats.
-pub(crate) type PlaceAnchors<'a> = &'a mut dyn FnMut(&ParagraphCache, f64, f64, &mut StoryFloats);
+/// (§20.4.2.3), and its text frames (§17.3.1.11), given where the paragraph's
+/// top edge and its first line's top are (the `paragraph` and `line` bases,
+/// `FrameCtx::para_top`), into the story.
+pub(crate) type PlaceAnchors<'a> = &'a mut dyn FnMut(&ParagraphCache, f64, f64, &mut PlacedStory);
 
 /// Where a story is cut between two bands: before line or row `part` of block
 /// `block`, the merged cells in `merges` running on over the cut.
@@ -193,6 +165,57 @@ impl BandEnd {
 }
 
 impl StoryCache {
+    /// The story of `blocks`, laid out at one width.
+    pub(crate) fn of(mut blocks: Vec<BlockCache>) -> Self {
+        // The shared boxes decide the paragraphs' border reserves, so the
+        // story's height follows.
+        join_border_boxes(
+            blocks
+                .iter_mut()
+                .map(|b| match b {
+                    BlockCache::Paragraph(pc) => Some(&mut pc.layout),
+                    BlockCache::Table(_) => None,
+                })
+                .collect(),
+        );
+        let total_height = Self::height_of(&blocks);
+        Self {
+            blocks,
+            total_height,
+        }
+    }
+
+    /// The height of the stack `blocks` make, by the rule [`position_story`]
+    /// places it by. It is summed here rather than taken from placing the blocks
+    /// because the two sum in different orders, and a footer's place on the page
+    /// is pinned to this order.
+    pub(crate) fn height_of(blocks: &[BlockCache]) -> f64 {
+        let mut total_height = 0.0;
+        let mut prev: Option<&ParagraphLayout> = None;
+        for block in blocks {
+            match block {
+                BlockCache::Paragraph(cache) => {
+                    total_height += paragraph_gap(prev, &cache.layout) + cache.frame_room;
+                    for li in 0..cache.lines.len() {
+                        total_height += cache.height(li..li + 1).advance;
+                    }
+                    // Paragraph borders (e.g. the footer's top rule) reserve
+                    // their own space and width, which count toward the height.
+                    total_height +=
+                        cache.layout.border_reserve_top() + cache.layout.border_reserve_bottom();
+                    prev = Some(&cache.layout);
+                }
+                BlockCache::Table(cache) => {
+                    // A table is whole (no row breaks inside the band), and has
+                    // no space of its own.
+                    total_height += space_below(prev) + cache.height();
+                    prev = None;
+                }
+            }
+        }
+        total_height
+    }
+
     /// Go on from `cut` in a band `width` wide, for which this is laid out,
     /// where `before`, the same story, was laid out for the band before. The
     /// lines of the paragraph that is cut stay as they were above the cut and
@@ -297,10 +320,11 @@ pub(crate) fn position_part(
                     let edge = y + gap.above_edge;
                     y += gap.total + pc.layout.border_reserve_top();
                     if let Some(place) = anchors.as_mut() {
-                        if !pc.anchored_images.is_empty() || !pc.anchored_text_boxes.is_empty() {
-                            place(pc, edge, y, &mut placed.floats);
+                        if pc.anchors().next().is_some() {
+                            place(pc, edge, y, &mut placed);
                         }
                     }
+                    y += pc.frame_room;
                 }
                 let n = pc.lines.len();
                 for (li, line) in pc.lines.iter().enumerate().skip(first) {

@@ -1143,7 +1143,7 @@ impl WmlRenderer {
         let Some(blocks) = section.hdr_ftr.slot_blocks(header, slot) else { return Ok(None) };
         let _page_sizes = wml::vml::size_against(&section.geometry);
         let lay = || wml::hdr_ftr::layout_page_hdr_ftr(
-            blocks, fields, font_cache, section.geometry.content_width_px(),
+            blocks, fields, font_cache, &section.geometry,
             &self.style_ctx, self.default_ppr.as_ref(), self.default_tab_stop_px, &self.theme_fonts,
             &self.numbering_levels,
         );
@@ -3141,7 +3141,7 @@ impl Viewer {
             // Layout header/footer content for this section: across the
             // page's text width, whatever its columns (§17.10).
             let mut laid_out_hf = layout_section_hdr_ftr(
-                &section.hdr_ftr, &self.font_cache, geo.content_width_px(),
+                &section.hdr_ftr, &self.font_cache, geo,
                 &w.style_ctx, w.default_ppr.as_ref(),
                 w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels,
             )?;
@@ -6707,7 +6707,7 @@ impl Viewer {
                         crate::wml::story::layout_story(
                             &note.block_content, &self.font_cache, content_width,
                             &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts,
-                            &w.numbering_levels,
+                            &w.numbering_levels, None,
                         )
                     })?;
                     bands.push(band);

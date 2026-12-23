@@ -10,6 +10,11 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: a page number that Word sets at the right or in the middle of a
+  header or footer stands there, on the same line as the text beside it. It is
+  in a text frame, and so is other text that a file gives a place of its own
+  there; all of it stood at the left, on lines of its own, and made the header
+  or footer taller.
 - Documents: text that does not fit in a text box goes on in the text box
   linked to it, and from there in the next one, as in Word: on the page, in a
   group, in a table, and in headers and footers. The boxes that continue the

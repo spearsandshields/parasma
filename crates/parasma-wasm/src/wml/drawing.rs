@@ -45,6 +45,10 @@ pub(crate) enum WrapMode {
     Polygon { polygon: Option<Vec<(f64, f64)>> },
     /// §20.4.2.20 wrapTopAndBottom — text stops above and resumes below.
     TopAndBottom,
+    /// A text frame (§17.3.1.11), no drawing: text avoids its rectangle, and
+    /// what is left beside it where text does not stand `beside` it, or has too
+    /// little room there (`wml::text_frame::exclusion`).
+    Frame { beside: bool },
 }
 
 /// §20.4.3.7 ST_WrapText — side(s) of a float text may flow on.

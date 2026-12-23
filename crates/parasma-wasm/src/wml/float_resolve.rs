@@ -393,7 +393,7 @@ impl Anchor {
         }
         let offset = match self.pos_v {
             AnchorPos::Offset(offset) => offset,
-            AnchorPos::Align(_) => 0.0,
+            AnchorPos::Align(_) | AnchorPos::FromEnd(_) => 0.0,
         };
         Some(offset + self.reach())
     }

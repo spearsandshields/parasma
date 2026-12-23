@@ -31664,3 +31664,169 @@ fn a_linked_storys_fonts_are_asked_for() {
     assert_eq!(box_words(&v), ["Text"]);
     assert!(v.families_used_native().iter().any(|f| f == "Caladea"), "{:?}", v.families_used_native());
 }
+
+// ─── text frames (§17.3.1.11) ───────────────────────────────────────────────
+
+/// A paragraph of one exact 16 px line holding `runs`, in the frame `attrs`
+/// (of `w:framePr`) ask for.
+fn framed_p(attrs: &str, runs: &str) -> String {
+    exact_p(runs).replace("<w:pPr>", &format!("<w:pPr><w:framePr {attrs}/>"))
+}
+
+/// The frame Word puts a page number in: from the text, `x_align` in the margins.
+fn number_frame(x_align: &str) -> String {
+    format!(r#"w:wrap="around" w:vAnchor="text" w:hAnchor="margin" w:xAlign="{x_align}" w:y="1""#)
+}
+
+const PAGE_FIELD: &str = r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>9</w:t></w:r></w:fldSimple>"#;
+
+/// Where the one line of `lines` that reads `text` stands: its text's left and
+/// right edges, and its baseline.
+fn line_reading(lines: &[PagedLine], text: &str) -> (f64, f64, f64) {
+    let found: Vec<_> = lines.iter().filter(|l| line_text(l) == text).collect();
+    let [line] = &found[..] else { panic!("{} lines read {text:?}", found.len()) };
+    let items = line_item_positions(line);
+    let ((_, left, _), (_, right, width)) = (&items[0], &items[items.len() - 1]);
+    (*left, right + width, line.baseline_y)
+}
+
+/// Word's own page number: in a frame at the right or in the middle of the
+/// footer, on the line of the paragraph after it, which is where it was.
+#[test]
+fn a_page_number_in_a_frame_stands_beside_the_footers_text() {
+    let after = exact_p(&r("", "Report"));
+    let body = n_pages(2);
+    let footer = |x_align| framed_p(&number_frame(x_align), PAGE_FIELD) + &after;
+    let plain = layout(band_docx("<w:p/>", &after, &body, ""));
+    let (left, _, baseline) = line_reading(&plain.pages.borrow()[0].footer_lines, "Report");
+    for (x_align, at) in [("right", 1.0), ("center", 0.5), ("left", 0.0)] {
+        // At the left the frame is on the paragraph's text, which goes below it.
+        let v = layout(band_docx("<w:p/>", &footer(x_align), &body, ""));
+        for (page, number) in v.pages.borrow().iter().zip(["1", "2"]) {
+            let (from, to, number_at) = line_reading(&page.footer_lines, number);
+            assert_px(from, 48.0 + (576.0 - (to - from)) * at, x_align);
+            let (text_from, _, text_at) = line_reading(&page.footer_lines, "Report");
+            assert_px(text_from, left, "the text after it starts at the margin");
+            assert_px(text_at, baseline, "it is where it was, at the bottom");
+            let below = if at == 0.0 { 16.0 } else { 0.0 };
+            assert!((text_at - number_at - below).abs() < 0.1, "{x_align}: number at {number_at}, text at {text_at}");
+        }
+    }
+}
+
+/// A footer that is only a frame shows it, and is as tall as it is.
+#[test]
+fn a_footer_of_only_a_frame_is_as_tall_as_the_frame() {
+    let v = layout(band_docx("<w:p/>", &framed_p(&number_frame("center"), PAGE_FIELD), "<w:p/>", ""));
+    let plain = layout(band_docx("<w:p/>", &exact_p(PAGE_FIELD), "<w:p/>", ""));
+    let at = |v: &Viewer| line_reading(&v.pages.borrow()[0].footer_lines, "1");
+    let ((from, to, baseline), (.., plain_baseline)) = (at(&v), at(&plain));
+    assert_px((from + to) / 2.0, 48.0 + 288.0, "in the middle");
+    assert!((baseline - plain_baseline).abs() < 0.1, "on the footer's last line: {baseline}, {plain_baseline}");
+}
+
+/// A frame in a footer takes room only where its text goes below it
+/// (`notBeside`), and with it from the body.
+#[test]
+fn a_frame_makes_a_footer_taller_only_with_its_text_below() {
+    let tall = |wrap: &str| format!(r#"w:w="1500" w:h="3000" w:wrap="{wrap}" w:vAnchor="text" w:hAnchor="margin" w:xAlign="right" w:y="1""#);
+    let body: String = (0..60).map(|i| exact_p(&r("", &format!("B{i}")))).collect();
+    let lines_on_page_one = |wrap: &str| {
+        let v = layout(band_docx("<w:p/>", &(framed_p(&tall(wrap), &r("", "Frame")) + &exact_p(&r("", "Text"))), &body, ""));
+        let pages = v.pages.borrow();
+        let (.., frame) = line_reading(&pages[0].footer_lines, "Frame");
+        let (.., text) = line_reading(&pages[0].footer_lines, "Text");
+        (pages[0].elements.len(), text - frame)
+    };
+    let (beside, apart) = lines_on_page_one("around");
+    assert_eq!(beside, 55, "the footer's one line fits in the margin");
+    assert!(apart.abs() < 0.1, "the text starts at the frame's top: {apart}");
+    let (below, apart) = lines_on_page_one("notBeside");
+    assert!((apart - 200.0).abs() < 0.1, "the text starts below the frame: {apart}");
+    assert_eq!(below, 55 - 12, "a footer of 216 px takes 187 from the body");
+}
+
+/// `w:framePr` comes from the paragraph's style too, each attribute on its
+/// own, and the paragraph can put itself back in the text.
+#[test]
+fn a_frame_comes_from_the_style() {
+    let styles = format!(r#"{HF_STYLES_NO_HEADER}<w:style w:type="paragraph" w:styleId="Num"><w:name w:val="Num"/><w:pPr><w:framePr {}/></w:pPr></w:style>"#, number_frame("right"));
+    let footer = |own: &str| p(&format!(r#"<w:pStyle w:val="Num"/>{own}"#), &r("", "Num")) + &p("", &r("", "Text"));
+    let at = |own: &str| {
+        let v = layout(hf_docx(&styles, "<w:p/>", &footer(own), "<w:p/>"));
+        let pages = v.pages.borrow();
+        let (from, to, num) = line_reading(&pages[0].footer_lines, "Num");
+        let (.., text) = line_reading(&pages[0].footer_lines, "Text");
+        (from, to, text - num)
+    };
+    let (_, to, apart) = at("");
+    assert_px(to, 720.0, "at the right");
+    assert!(apart.abs() < 0.1, "beside the text: {apart}");
+    let (from, to, _) = at(r#"<w:framePr w:xAlign="center"/>"#);
+    assert_px((from + to) / 2.0, 408.0, "the paragraph's own alignment, the rest from the style");
+    let (from, ..) = at(r#"<w:framePr w:x="600"/>"#);
+    assert_px(from, 96.0 + 40.0, "a place of its own instead of the style's alignment");
+    let (from, _, apart) = at(r#"<w:framePr w:yAlign="inline"/>"#);
+    assert_px(from, 96.0, "in the text, at the margin");
+    assert!(apart > 10.0, "a line above the next: {apart}");
+}
+
+/// Paragraphs that ask for the same frame stand in it one below the other, as
+/// wide as the widest. One that asks for another has its own.
+#[test]
+fn adjacent_paragraphs_with_the_same_frame_share_it() {
+    let right = number_frame("right");
+    let header = |second: &str| framed_p(&right, &r("", "A wide line")) + &framed_p(second, &r("", "Low")) + &exact_p(&r("", "Text"));
+    let at = |second: &str| {
+        let v = layout(band_docx(&header(second), "<w:p/>", "<w:p/>", ""));
+        let pages = v.pages.borrow();
+        let [wide, low, text] = ["A wide line", "Low", "Text"].map(|t| line_reading(&pages[0].header_lines, t));
+        assert_px(wide.1, 624.0, "the wide line ends at the margin");
+        assert!((text.2 - wide.2).abs() < 0.1, "the text is beside it");
+        (wide, low)
+    };
+    let (wide, low) = at(&right);
+    assert_px(low.0, wide.0, "both start at the frame's left edge");
+    assert_px(low.2 - wide.2, 16.0, "one below the other");
+    let (wide, low) = at(&number_frame("center"));
+    assert_px((low.0 + low.1) / 2.0, 336.0, "a frame of its own, in the middle");
+    assert_px(low.2, wide.2, "on the same line");
+}
+
+/// In a right-to-left paragraph a frame's `x` counts from the right.
+#[test]
+fn a_right_to_left_frame_counts_from_the_right() {
+    let frame = r#"w:w="1500" w:hAnchor="margin" w:vAnchor="text" w:x="300" w:y="1""#;
+    let rtl = framed_p(frame, &r("<w:rtl/>", "שלום")).replace("<w:spacing", "<w:bidi/><w:spacing");
+    let v = layout(band_docx(&(rtl + &exact_p(&r("", "Text"))), "<w:p/>", "<w:p/>", ""));
+    let pages = v.pages.borrow();
+    let line = pages[0].header_lines.iter().find(|l| line_text(l) != "Text").expect("the framed line");
+    assert_px(line.content_right, 624.0 - 20.0, "its right edge is 20 px in from the margin");
+    assert_px(line.content_left, 624.0 - 20.0 - 100.0, "and it is 100 px wide");
+}
+
+/// Text of a header that would run into a frame of it goes below the frame.
+#[test]
+fn a_headers_text_does_not_run_into_its_frame() {
+    let frame = r#"w:w="1500" w:h="600" w:hRule="exact" w:wrap="around" w:vAnchor="text" w:hAnchor="margin" w:xAlign="right" w:y="1""#;
+    let long = "Words that fill the line. ".repeat(5);
+    let v = layout(band_docx(&(framed_p(frame, &r("", "Frame")) + &exact_p(&r("", &long))), "<w:p/>", "<w:p/>", ""));
+    let pages = v.pages.borrow();
+    let (.., frame_at) = line_reading(&pages[0].header_lines, "Frame");
+    let text = pages[0].header_lines.iter().find(|l| line_text(l).starts_with("Words")).expect("the text");
+    assert!((text.baseline_y - frame_at - 40.0).abs() < 0.1, "below the 40 px of the frame: {}", text.baseline_y - frame_at);
+}
+
+/// A header's frame placed on the page keeps the body's text out, as a header's
+/// floating picture does.
+#[test]
+fn a_headers_frame_on_the_page_keeps_the_body_out() {
+    // From 48 to 148 across and from 96 to 156 down.
+    let frame = r#"w:w="1500" w:h="900" w:hRule="exact" w:hAnchor="page" w:vAnchor="page" w:x="720" w:y="1440""#;
+    let body: String = (0..6).map(|i| exact_p(&r("", &format!("B{i}")))).collect();
+    let v = layout(band_docx(&(framed_p(frame, &r("", "Frame")) + "<w:p/>"), "<w:p/>", &body, ""));
+    let (left, _, _) = line_reading(&v.pages.borrow()[0].header_lines, "Frame");
+    assert_px(left, 48.0, "the frame's text is at its left edge");
+    let lefts: Vec<f64> = body_lines(&v).iter().map(|l| line_reading(std::slice::from_ref(l), &line_text(l)).0).collect();
+    assert_eq!(lefts, [148.0, 148.0, 148.0, 148.0, 48.0, 48.0], "beside it, then below it");
+}

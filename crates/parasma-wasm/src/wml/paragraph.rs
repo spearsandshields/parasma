@@ -50,6 +50,7 @@ use crate::wml::math;
 use crate::wml::drawing::{BoxContent, Insets, Room};
 use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
 use crate::wml::render::fitted_height;
+use crate::wml::text_frame::{FrameProps, TextFrame};
 use crate::{check_toggle, resolve_run_option, Item, LineSegment};
 
 // ─── Tab stop types ────────────────────────────────────────────────────────
@@ -190,6 +191,13 @@ pub(crate) struct ParagraphCache {
     pub(crate) lines: Vec<LayoutLine>,
     pub(crate) anchored_images: Vec<AnchoredImageInfo>,
     pub(crate) anchored_text_boxes: Vec<AnchoredTextBoxInfo>,
+    /// The text frames that stand where this paragraph puts them, those right
+    /// before it in the text (`wml::text_frame::lift`).
+    pub(crate) frames: Vec<TextFrame>,
+    /// How much lower its text starts for them, px, in a header or footer
+    /// (`StoryCache::make_room`). In the body it goes around them as around any
+    /// float.
+    pub(crate) frame_room: f64,
     pub(crate) footnote_ids: Vec<i64>,
     pub(crate) endnote_ids: Vec<i64>,
     /// The paragraph's fully resolved tab stops (§17.3.1.38 hierarchy merge).
@@ -321,9 +329,34 @@ impl ParagraphCache {
     }
 
     /// What places each of the paragraph's floating objects: its pictures, then
-    /// its text boxes, shapes, groups and canvases.
+    /// its text boxes, shapes, groups and canvases, then its text frames.
     pub(crate) fn anchors(&self) -> impl Iterator<Item = &Anchor> {
-        self.anchored_images.iter().map(|ai| &ai.anchor).chain(self.anchored_text_boxes.iter().map(|tb| &tb.anchor))
+        self.anchored_images.iter().map(|ai| &ai.anchor)
+            .chain(self.anchored_text_boxes.iter().map(|tb| &tb.anchor))
+            .chain(self.frames.iter().map(|frame| &frame.anchor))
+    }
+
+    /// A paragraph that is not in the document: one line with nothing in it.
+    pub(crate) fn blank() -> Self {
+        Self {
+            layout: ParagraphLayout::blank(),
+            lines: vec![LayoutLine::new()],
+            anchored_images: Vec::new(),
+            anchored_text_boxes: Vec::new(),
+            frames: Vec::new(),
+            frame_room: 0.0,
+            footnote_ids: Vec::new(),
+            endnote_ids: Vec::new(),
+            tab_stops: ResolvedTabStops {
+                custom: Vec::new(),
+                bars: Vec::new(),
+                default_interval: 48.0,
+                default_origin: 0.0,
+                edges: TabEdges::default(),
+            },
+            para_id: None,
+            logical_items: None,
+        }
     }
 
     /// Whether the paragraph has nothing but its mark: no text, and no object
@@ -800,7 +833,7 @@ pub(crate) fn layout_paragraph(
         line.max_font_pt = font_pt;
         lines.push(line);
     }
-    Ok(ParagraphCache { layout, lines, anchored_images, anchored_text_boxes, footnote_ids, endnote_ids, tab_stops, para_id, logical_items })
+    Ok(ParagraphCache { layout, lines, anchored_images, anchored_text_boxes, frames: Vec::new(), frame_room: 0.0, footnote_ids, endnote_ids, tab_stops, para_id, logical_items })
 }
 
 /// §17.3.1.29 — the paragraph mark's resolved point size: the mark's direct
@@ -1160,6 +1193,8 @@ pub(crate) struct ParagraphLayout {
     /// definition (§17.9.1), from its own number or its style's; none where
     /// that is 0 (§17.9.18). [`layout_paragraph`] sets it.
     pub(crate) list: Option<i64>,
+    /// The text frame its `w:framePr` puts it in, if one does (§17.3.1.11).
+    pub(crate) frame: Option<Box<FrameProps>>,
     line_spacing_twips: Option<i64>,
     line_spacing_rule: STLineSpacingRule,
     /// Document line-grid pitch in px this paragraph snaps its lines up to
@@ -1287,6 +1322,44 @@ impl ParagraphLayout {
     /// The height a bottom border takes below the last line (§17.3.1.7).
     pub(crate) fn border_reserve_bottom(&self) -> f64 {
         self.border_bottom.as_ref().map_or(0.0, |b| b.space_px + b.line.band_width())
+    }
+
+    /// The layout of a paragraph with no property set.
+    pub(crate) fn blank() -> Self {
+        Self {
+            alignment: LineAlign::Left,
+            kashida: None,
+            base_rtl: false,
+            indent_left_px: 0.0,
+            indent_right_px: 0.0,
+            indent_first_line_px: 0.0,
+            space_before: Space::Fixed(0.0),
+            space_after: Space::Fixed(0.0),
+            list: None,
+            frame: None,
+            line_spacing_twips: None,
+            line_spacing_rule: STLineSpacingRule::Auto,
+            grid_pitch_px: None,
+            contextual_spacing: false,
+            style_id: None,
+            shading_color: None,
+            border_top: None,
+            border_bottom: None,
+            border_left: None,
+            border_right: None,
+            border_between: None,
+            page_break_before: false,
+            keep_next: false,
+            keep_lines: false,
+            widow_control: true,
+            ea: EaToggles::default(),
+        }
+    }
+
+    /// Make each of its lines `height` px tall, whatever they hold.
+    pub(crate) fn set_exact_height(&mut self, height: f64) {
+        self.line_spacing_rule = STLineSpacingRule::Exact;
+        self.line_spacing_twips = Some((height * 15.0).ceil() as i64);
     }
 
     /// `height`, of a line of the paragraph, with the room its bottom border
@@ -1564,6 +1637,9 @@ impl ParagraphLayout {
         let space_before = space(|s| s.before.as_deref(), |s| s.before_autospacing.as_deref(), 100);
         let space_after = space(|s| s.after.as_deref(), |s| s.after_autospacing.as_deref(), 200);
 
+        let frame_prs = style_pprs.iter().rev().filter_map(|ppr| ppr.frame_pr.as_deref())
+            .chain(direct_ppr.and_then(|ppr| ppr.frame_pr.as_deref()));
+
         let line_spacing_twips = paragraph.line_spacing()
             .or_else(|| resolve_ppr_option(&style_pprs, default_ppr, |ppr| {
                 ppr.spacing.as_deref().and_then(|s| s.line.as_deref()).and_then(|v| v.parse().ok())
@@ -1632,6 +1708,7 @@ impl ParagraphLayout {
             space_before,
             space_after,
             list: None,
+            frame: FrameProps::of(frame_prs, base_rtl).map(Box::new),
             line_spacing_twips,
             line_spacing_rule,
             grid_pitch_px,
@@ -1845,36 +1922,10 @@ mod doc_default_toggle_tests {
 mod line_height_tests {
     use super::*;
 
-    /// Build a `ParagraphLayout` with the given line spacing and inert defaults
-    /// for everything else, so we can exercise `line_height` in isolation.
+    /// A `ParagraphLayout` with the given line spacing and nothing else, so we
+    /// can exercise `line_height` in isolation.
     fn para(line_spacing_twips: Option<i64>, rule: STLineSpacingRule) -> ParagraphLayout {
-        ParagraphLayout {
-            alignment: LineAlign::Left,
-            kashida: None,
-            base_rtl: false,
-            indent_left_px: 0.0,
-            indent_right_px: 0.0,
-            indent_first_line_px: 0.0,
-            space_before: Space::Fixed(0.0),
-            space_after: Space::Fixed(0.0),
-            list: None,
-            line_spacing_twips,
-            line_spacing_rule: rule,
-            grid_pitch_px: None,
-            contextual_spacing: false,
-            style_id: None,
-            shading_color: None,
-            border_top: None,
-            border_bottom: None,
-            border_left: None,
-            border_right: None,
-            border_between: None,
-            page_break_before: false,
-            keep_next: false,
-            keep_lines: false,
-            widow_control: true,
-            ea: EaToggles::default(),
-        }
+        ParagraphLayout { line_spacing_twips, line_spacing_rule: rule, ..ParagraphLayout::blank() }
     }
 
     /// 1.15 spacing (line=276) adds 0.15 of a line's text, never of its

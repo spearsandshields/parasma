@@ -27,9 +27,12 @@ use crate::{Item, LineSegment};
 /// (§20.4.2.1 and §20.4.2.2 align). `wp:positionH` is §20.4.2.10 and `wp:positionV`
 /// §20.4.2.11 — §20.4.2.13 and §20.4.2.14, cited here and on the two
 /// relative-from enums until now, are `simplePos` and `start`.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum AnchorPos {
     Offset(f64),
+    /// An offset of the object's right edge from the right edge of its
+    /// reference box, into it: a right-to-left text frame's (§17.3.1.11).
+    FromEnd(f64),
     Align(AnchorAlign),
 }
 
@@ -38,13 +41,13 @@ pub(crate) enum AnchorPos {
 /// pair, so the axis decides which values are meaningful. `inside`/`outside`
 /// name the binding edge of a facing-page spread, so they mirror by page
 /// parity ([`h_align_edge`], [`v_align_edge`]).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum AnchorAlign { Left, Center, Right, Inside, Outside, Top, Bottom }
 
 /// §20.4.2.10 positionH/@relativeFrom, the full `ST_RelFromH` (§20.4.3.4).
 /// Each variant names its own reference box; `FrameCtx::h_span` holds the
 /// mapping.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum AnchorHRelFrom {
     Page,
     Margin,
@@ -57,7 +60,7 @@ pub(crate) enum AnchorHRelFrom {
 }
 
 /// §20.4.2.11 positionV/@relativeFrom, the full `ST_RelFromV` (§20.4.3.5).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum AnchorVRelFrom {
     Page,
     Margin,
@@ -858,6 +861,7 @@ pub(crate) fn pack_lines_around_floats(
 fn place_in_span(pos: &AnchorPos, size: f64, span: AnchorSpan, edge: impl Fn(AnchorAlign) -> SpanEdge) -> f64 {
     match pos {
         AnchorPos::Offset(off) => span.start + off,
+        AnchorPos::FromEnd(off) => span.start + span.extent - size - off,
         AnchorPos::Align(align) => match edge(*align) {
             SpanEdge::Near => span.start,
             SpanEdge::Center => span.start + (span.extent - size) / 2.0,
@@ -893,7 +897,7 @@ pub(crate) fn build_active_float(
     let (dt, db, dl, dr) = (wrap.dist_t, wrap.dist_b, wrap.dist_l, wrap.dist_r);
     let (poly, x0, x1, y0, y1) = match &wrap.mode {
         WrapMode::None => return None,
-        WrapMode::Square => {
+        WrapMode::Square | WrapMode::Frame { .. } => {
             let (a, b, c, d) = (x - dl, x + w + dr, y - dt, y + h + db);
             (vec![(a, c), (b, c), (b, d), (a, d)], a, b, c, d)
         }
