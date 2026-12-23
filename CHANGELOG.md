@@ -78,6 +78,10 @@ are held stable regardless.
   and right in such a paragraph; they sat on the side they named. A justified
   right-to-left paragraph ends with its last line at the right margin, where
   it ended at the left. Copied text keeps the side such a paragraph sits on.
+- Documents: a word whose letters are in more than one run of formatting stays
+  on one line, and so does a bracket, a quotation mark or a full stop with the
+  word it belongs to; a line could end between any two runs. A word too wide
+  for its line is still broken there.
 - Documents: a table that names no side cell margins, in itself or in its
   styles, has the 0.08 inch the format gives it; it had 0.075. Tables from
   Word name theirs and stay as they were.

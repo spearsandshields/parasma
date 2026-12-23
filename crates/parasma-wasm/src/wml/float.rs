@@ -410,7 +410,7 @@ pub(crate) fn clear_below_floats(
 }
 
 /// The room a line of `items` needs beside a float: its first word's width, in
-/// however many parts it is set.
+/// however many runs and faces it is set.
 ///
 /// A wordless line (whitespace-only run) still needs REAL room
 /// beside a float: default to a tiny positive so the clear-below
@@ -428,10 +428,7 @@ pub(crate) fn first_word_room<'a>(items: impl IntoIterator<Item = &'a Item>) -> 
         return least;
     };
     let mut before = 0.0;
-    while let Some(next) = items
-        .next()
-        .filter(|_| part.break_after == BreakAfter::Never)
-    {
+    while let Some(next) = items.next().filter(|_| part.break_after.goes_on()) {
         before += part.width;
         part = next;
     }
@@ -745,10 +742,6 @@ pub(crate) fn pack_lines_around_floats(
                         // overprinting.
                         item.keep_tab_within(avail - seg_w);
                     }
-                    // The rest of a word goes where its first part went.
-                    let goes_on = seg_items
-                        .last()
-                        .is_some_and(|before| before.break_after == BreakAfter::Never);
                     if seg_items.is_empty() {
                         // A word too wide for this gap goes on to a later one
                         // that holds it, else to the next line when this one
@@ -770,7 +763,14 @@ pub(crate) fn pack_lines_around_floats(
                         seg_w += item.width;
                         seg_items.push(item);
                         break;
-                    } else if goes_on || fit.item_fits(seg_w, i, &item, avail) {
+                    } else if fit.takes(
+                        seg_items.last(),
+                        seg_w,
+                        i,
+                        &item,
+                        avail,
+                        dom_right - dom_left,
+                    ) {
                         accumulate_item_metrics(&item, &mut asc, &mut desc, &mut fpt, font_cache);
                         seg_w += item.width;
                         seg_items.push(item);

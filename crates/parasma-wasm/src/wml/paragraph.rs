@@ -42,8 +42,9 @@ use crate::wml::border::{resolve_border_edge, BorderEdge};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::kashida;
 use crate::wml::linebreak::{
-    apply_east_asian_refinements, collect_items, justify, pack_lines, part_east_asian, AnchoredImageInfo,
-    AnchoredTextBoxInfo, BreakAfter, EaToggles, Fill, ImageItem, LayoutLine, Measure, Unstretched,
+    apply_east_asian_refinements, collect_items, hold_words, justify, pack_lines, part_east_asian,
+    AnchoredImageInfo, AnchoredTextBoxInfo, BreakAfter, EaToggles, Fill, ImageItem, LayoutLine,
+    Measure, Unstretched,
 };
 use crate::wml::drawing::{Insets, Room};
 use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
@@ -465,16 +466,6 @@ pub(crate) fn layout_paragraph(
     };
     let (mut items, anchored_images, anchored_text_boxes, footnote_ids, endnote_ids) = collect_items(font_cache, paragraph, style_ctx, theme_fonts, table_style_rprs, Some(&fit))?;
 
-    // A page or column break (§17.3.3.1) inside a cell does nothing in Word
-    // (measured). Declared, not measured: a line may wrap at it.
-    if place == ParaPlace::Cell {
-        for item in &mut items {
-            if matches!(item.break_after, BreakAfter::PageBreak | BreakAfter::ColumnBreak) {
-                item.break_after = BreakAfter::Allowed;
-            }
-        }
-    }
-
     // East Asian refinements (§17.3.1.2/.3/.16/.45) — one post-pass, BEFORE
     // the ParaMeta capture: the splits preserve the concatenated logical text
     // and byte tiling, and the autospace fold touches no text/bytes, so the
@@ -494,6 +485,21 @@ pub(crate) fn layout_paragraph(
     // Its Arabic words are as long as its lines are broken with.
     if let Some(tatweels) = layout.kashida {
         kashida::lengthen(&mut items, tatweels, font_cache, &faces);
+    }
+    hold_words(&mut items, layout.ea);
+
+    // A page or column break (§17.3.3.1) inside a cell does nothing in Word
+    // (measured). Declared, not measured: a line may wrap at it, so the words
+    // beside it are not held together.
+    if place == ParaPlace::Cell {
+        for item in &mut items {
+            if matches!(
+                item.break_after,
+                BreakAfter::PageBreak | BreakAfter::ColumnBreak
+            ) {
+                item.break_after = BreakAfter::Allowed;
+            }
+        }
     }
 
     // Capture ParaMeta HERE: after collect_items, BEFORE the

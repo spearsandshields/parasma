@@ -1706,40 +1706,63 @@ pub(crate) fn trailing_blank_reserve() -> f64 {
 pub(crate) struct LineFit {
     /// [`trailing_blank_reserve`], a thread-local, sampled once per paragraph.
     trail_reserve: f64,
-    /// For each item whose word goes on in the next (`BreakAfter::Never`), how
-    /// much further the line ends with the rest of the word on it. Empty when
-    /// the paragraph has no such item.
-    rest_of_word: Vec<f64>,
+    /// For each item whose word goes on in the next, how much further the line
+    /// ends with the rest of the word on it.
+    rest_of_word: Vec<Option<f64>>,
+    /// The same with the rest of the word's run alone: where a word is too wide
+    /// for its line, the line can end between two of its runs.
+    rest_of_run: Vec<Option<f64>>,
 }
 
 impl LineFit {
     pub(crate) fn of(items: &[Item]) -> Self {
         let trail_reserve = trailing_blank_reserve();
-        let mut rest_of_word = Vec::new();
-        if items.iter().any(|it| it.break_after == BreakAfter::Never) {
-            rest_of_word.resize(items.len(), 0.0);
-            for (i, pair) in items
-                .windows(2)
-                .enumerate()
-                .rev()
-                .filter(|(_, pair)| pair[0].break_after == BreakAfter::Never)
-            {
-                let next = &pair[1];
-                rest_of_word[i] = match next.break_after {
-                    BreakAfter::Never => next.width + rest_of_word[i + 1],
-                    _ => line_end(0.0, next, trail_reserve),
-                };
+        let rest = |goes_on: fn(BreakAfter) -> bool| {
+            let mut rest = vec![None; items.len()];
+            for i in (1..items.len()).rev() {
+                if goes_on(items[i - 1].break_after) {
+                    let next = &items[i];
+                    rest[i - 1] = Some(match rest[i] {
+                        Some(rest) => next.width + rest,
+                        None => line_end(0.0, next, trail_reserve),
+                    });
+                }
             }
-        }
+            rest
+        };
         Self {
             trail_reserve,
-            rest_of_word,
+            rest_of_word: rest(BreakAfter::goes_on),
+            rest_of_run: rest(|b| b == BreakAfter::Never),
         }
+    }
+
+    /// Does `item`, the `i`th, go on a line (or float segment) that has
+    /// consumed `used` px of `avail` and ends with `before`? The first item
+    /// does always, and so does the rest of a word of one run. A word of
+    /// several runs that is too wide for its line is broken between them, each
+    /// line taking the runs that fit, and one that not even a line `whole` px
+    /// wide holds starts beside its list number, not below it.
+    pub(crate) fn takes(
+        &self,
+        before: Option<&Item>,
+        used: f64,
+        i: usize,
+        item: &Item,
+        avail: f64,
+        whole: f64,
+    ) -> bool {
+        let Some(before) = before else { return true };
+        let after_number = before.list_number.is_some() && !self.item_fits(0.0, i, item, whole);
+        let broken = before.break_after == BreakAfter::Held || after_number;
+        before.break_after == BreakAfter::Never
+            || self.item_fits(used, i, item, avail)
+            || (broken && self.fits(&self.rest_of_run, used, i, item, avail))
     }
 
     /// Does `item`, the `i`th, still fit on a line (or float segment) that has
     /// already consumed `used` px of `avail`? One that starts a word set in
-    /// parts fits when the whole word does.
+    /// parts, in several faces or runs, fits when the whole word does.
     ///
     /// FLOOR — overflowPunct (§17.3.1.21, default true): Word lets ONE trailing
     /// punctuation character (Latin quotes included, per the spec's own example)
@@ -1755,11 +1778,17 @@ impl LineFit {
     /// takes no room, and ends the line it follows however full that line is.
     #[inline]
     pub(crate) fn item_fits(&self, used: f64, i: usize, item: &Item, avail: f64) -> bool {
-        let end = match item.break_after {
-            BreakAfter::Never => used + item.width + self.rest_of_word[i],
-            _ => line_end(used, item, self.trail_reserve),
+        self.fits(&self.rest_of_word, used, i, item, avail)
+            || (item.break_after.ends_line() && item.is_only_whitespace())
+    }
+
+    /// Whether `item`, the `i`th, fits with what `rest` says goes with it.
+    fn fits(&self, rest: &[Option<f64>], used: f64, i: usize, item: &Item, avail: f64) -> bool {
+        let end = match rest[i] {
+            Some(rest) => used + item.width + rest,
+            None => line_end(used, item, self.trail_reserve),
         };
-        end <= avail + FIT_SLACK || (item.break_after.ends_line() && item.is_only_whitespace())
+        end <= avail + FIT_SLACK
     }
 }
 
@@ -1770,35 +1799,47 @@ pub(crate) fn line_end(used: f64, item: &Item, trail_reserve: f64) -> f64 {
     used + item.content_width + (item.width - item.content_width) * trail_reserve
 }
 
-/// Whether a line may end between two items that follow one another in the
-/// paragraph's logical order: after a break, a tab, an inline object or a list
-/// number, at a space, where the paragraph allows it (`ea`), and where UAX #14
-/// does, which is also before an inline object, whose text is empty.
-///
-/// The packers do not ask: to them any item boundary but one inside a word of
-/// one run (`BreakAfter::Never`) is a break, so they break a word split across
-/// runs. The width a table's content needs does (`wml::content_width`).
+/// Hold together the items of a paragraph, in logical order, that no line may
+/// end between. What cut them apart, runs or faces, is no place to break: a
+/// line ends between two beside a tab, an inline object or a break, at a
+/// space, where the paragraph allows it (`ea`), and where UAX #14 finds a
+/// break in the text they make.
 ///
 /// Declared: a space breaks here even before a slash or an exclamation mark,
-/// where UAX #14 finds no break, and so none is made inside one run. A note
-/// reference is text to UAX #14, so it stays with the word before it. A
-/// non-breaking hyphen (§17.3.3.18) at the end of a run is a plain one here
-/// and ends the word.
-pub(crate) fn can_break_between(before: &Item, after: &Item, ea: EaToggles) -> bool {
-    if before.break_after == BreakAfter::Never {
-        return false;
+/// or after an opening bracket (LB13, LB14), where UAX #14 finds no break, and
+/// so none is made inside one run. A note reference is text to UAX #14, so it
+/// stays with the word before it. A non-breaking hyphen (§17.3.3.18) at the
+/// end of a run is a plain one here and ends the word.
+pub(crate) fn hold_words(items: &mut [Item], ea: EaToggles) {
+    let no_space_between = |before: &Item, after: &Item| {
+        let at_space = before.text.ends_with(' ') || after.text.starts_with(' ');
+        let at_object = before.stands_alone() || after.stands_alone();
+        !(at_space || at_object || before.break_after.ends_line())
+    };
+    for word in items
+        .chunk_by_mut(no_space_between)
+        .filter(|word| word.len() > 1)
+    {
+        let text: String = word.iter().map(|it| it.text.as_str()).collect();
+        let mut breaks = unicode_linebreak::linebreaks(&text)
+            .map(|(at, _)| at)
+            .peekable();
+        let mut at = 0;
+        for item in word {
+            at += item.text.len();
+            while breaks.next_if(|b| *b < at).is_some() {}
+            let seam = text[..at]
+                .chars()
+                .next_back()
+                .zip(text[at..].chars().next());
+            let is_break = at == text.len()
+                || breaks.peek() == Some(&at)
+                || seam.is_some_and(|(b, a)| ea.allow_break(b, a));
+            if item.break_after == BreakAfter::Allowed && !is_break {
+                item.break_after = BreakAfter::Held;
+            }
+        }
     }
-    let at_space = before.text.ends_with(' ') || after.text.starts_with(' ');
-    if at_space || before.break_after.ends_line() || before.stands_alone() {
-        return true;
-    }
-    let seam = before.text.chars().next_back().zip(after.text.chars().next());
-    if seam.is_some_and(|(b, a)| ea.allow_break(b, a)) {
-        return true;
-    }
-    let joined = [before.text.as_str(), after.text.as_str()].concat();
-    let allowed = unicode_linebreak::linebreaks(&joined).any(|(at, _)| at == before.text.len());
-    allowed
 }
 
 /// How far past the line's end the summed advances may land and still fit:
@@ -1835,9 +1876,6 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
 
     let fit = LineFit::of(&items);
 
-    // The empty-line and fits-on-line arms both push the item but are kept
-    // distinct on purpose (always-accept-first vs accept-when-it-fits).
-    #[allow(clippy::if_same_then_else)]
     for (i, mut item) in items.into_iter().enumerate() {
         let hard_break = item.break_after;
         let mandatory_after = item.break_after.ends_line();
@@ -1872,14 +1910,14 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
         }
         item.fit_rule(line_width(lines.len()));
 
-        // The rest of a word goes where its first part went.
-        let goes_on = current
-            .items
-            .last()
-            .is_some_and(|before| before.break_after == BreakAfter::Never);
-        if current.is_empty() || goes_on {
-            current.push(item, font_cache);
-        } else if fit.item_fits(current.width(), i, &item, line_width(lines.len())) {
+        if fit.takes(
+            current.items.last(),
+            current.width(),
+            i,
+            &item,
+            line_width(lines.len()),
+            available_width,
+        ) {
             current.push(item, font_cache);
         } else {
             let mut full = std::mem::replace(&mut current, LayoutLine::new());
@@ -2064,6 +2102,10 @@ pub(crate) enum BreakAfter {
     /// The next item goes on with the same word, in another face
     /// (`wml::word_faces`): no line ends here.
     Never,
+    /// The next item is of another run, or in a face of its own, and no line
+    /// may end between the two ([`hold_words`]). One does only inside a word
+    /// wider than the line.
+    Held,
     Allowed,
     /// `<w:br/>` or `<w:cr/>` — force a new line, paragraph continues.
     Mandatory,
@@ -2077,7 +2119,12 @@ pub(crate) enum BreakAfter {
 impl BreakAfter {
     /// Whether the line ends here however much room is left on it.
     pub(crate) fn ends_line(self) -> bool {
-        !matches!(self, Self::Never | Self::Allowed)
+        !matches!(self, Self::Never | Self::Held | Self::Allowed)
+    }
+
+    /// Whether the word goes on in the next item.
+    pub(crate) fn goes_on(self) -> bool {
+        matches!(self, Self::Never | Self::Held)
     }
 
     /// Whether the line it ends is aligned as its paragraph's last is, which
@@ -2317,6 +2364,7 @@ impl Item {
         match break_after {
             BreakAfter::Allowed => {}
             BreakAfter::Never => out.push_str(" brk=N"),
+            BreakAfter::Held => out.push_str(" brk=H"),
             BreakAfter::Mandatory => out.push_str(" brk=M"),
             BreakAfter::PageBreak => out.push_str(" brk=P"),
             BreakAfter::ColumnBreak => out.push_str(" brk=C"),
@@ -2826,7 +2874,8 @@ struct RunText {
     /// Offsets of the break opportunities UAX #14 would report but the document
     /// forbids — each follows a non-breaking hyphen, which draws as U+002D
     /// "without that hyphen being a line breaking position" (§17.3.3.18). Only
-    /// within the run: a run boundary is a break opportunity in this engine.
+    /// within the run: one that ends it is a plain hyphen to
+    /// [`hold_words`].
     no_break: Vec<usize>,
     /// Absolute position tabs: the byte of the `\t` each stands as, and its
     /// target and leader (§17.3.3.23).
@@ -2946,7 +2995,8 @@ impl RunText {
     /// The break opportunities in `chunk`, which starts at byte `base` of the
     /// text, as (offset in `chunk`, mandatory): UAX #14's, less the ones a
     /// non-breaking hyphen forbids, plus every edge of a face span — an item
-    /// carries one face, and an item boundary is a break opportunity.
+    /// carries one face. [`hold_words`] settles which of those a line can end
+    /// at.
     fn breaks(&self, chunk: &str, base: usize) -> Vec<(usize, bool)> {
         let end = base + chunk.len();
         let mut out: Vec<(usize, bool)> = unicode_linebreak::linebreaks(chunk)

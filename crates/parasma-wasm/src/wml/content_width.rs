@@ -13,8 +13,7 @@
 //! declared where it is decided.
 
 use crate::wml::linebreak::{
-    can_break_between, line_end, resolve_tab, tab_lookaheads, trailing_blank_reserve, EaToggles,
-    Item,
+    line_end, resolve_tab, tab_lookaheads, trailing_blank_reserve, Item,
 };
 use crate::wml::paragraph::{ParagraphCache, ResolvedTabStops};
 
@@ -48,7 +47,7 @@ impl ParagraphCache {
         let items: Vec<&Item> = self.logical().collect();
         let first_line = self.layout.indent_first_line_px;
         let indents = self.layout.indent_left_px + self.layout.indent_right_px;
-        let min = (widest_unbreakable(&items, first_line, self.layout.ea) + indents).max(0.0);
+        let min = (widest_unbreakable(&items, first_line) + indents).max(0.0);
         let max = widest_line(&items, first_line, &self.tab_stops) + indents;
         ContentWidth { min, max: max.max(min) }
     }
@@ -59,29 +58,21 @@ impl ParagraphCache {
 /// which a hanging indent makes negative; any other can start a line of its
 /// own.
 ///
-/// Declared: the items of a run are joined where UAX #14 finds no break
-/// between them, though the line packer breaks between any two items. A tab
-/// counts nothing, and so does a horizontal rule, as wide as whatever line it
-/// is laid in. A list number is a run of its own, as wide as its slot
-/// (§17.9.28), or as its glyphs if it is underlined or struck through.
-fn widest_unbreakable(items: &[&Item], first_line: f64, ea: EaToggles) -> f64 {
+/// Declared: a tab counts nothing, and so does a horizontal rule, as wide as
+/// whatever line it is laid in. A list number is a run of its own, as wide as
+/// its slot (§17.9.28), or as its glyphs if it is underlined or struck
+/// through.
+fn widest_unbreakable(items: &[&Item], first_line: f64) -> f64 {
     let (mut widest, mut run) = (0.0_f64, first_line);
-    let mut before: Option<&Item> = None;
-    for &item in items {
-        if item.is_rule() {
-            (run, before) = (0.0, None);
-            continue;
-        }
-        if before.is_some_and(|b| can_break_between(b, item, ea)) {
-            run = 0.0;
-        }
-        if !item.is_only_whitespace() {
+    for item in items {
+        if !item.is_rule() && !item.is_only_whitespace() {
             widest = widest.max(run + item.content_width);
         }
-        if item.tab.is_none() {
-            run += item.width;
-        }
-        before = Some(item);
+        run = if item.break_after.goes_on() {
+            run + item.width
+        } else {
+            0.0
+        };
     }
     widest
 }

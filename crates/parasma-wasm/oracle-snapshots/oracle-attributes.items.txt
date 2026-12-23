@@ -60,7 +60,7 @@ L3 p2 f1 l1 segs1
     i0 y12 w74.31 cw74.31 c0+8 "tracked-" sh8g adv74.31 r0 s0
     i1 y12 w35.13 cw28.39 c8+4 "out " sh4g adv35.13 r0 s0
     i2 y13 w44.02 cw39.95 c12+7 "raised " sh7g adv44.02 r0 s1
-    i3 y14 w21.39 cw21.39 c19+5 "super" sh5g adv21.39 r0 s1
+    i3 y14 w21.39 cw21.39 c19+5 "super" brk=H sh5g adv21.39 r0 s1
     i4 y15 w16.16 cw13.79 c24+4 "sub " sh4g adv16.16 r0 s1
     i5 y16 w56.25 cw52.18 c28+8 "Georgia " sh8g adv56.25 r0 s1
     i6 y16 w15.49 cw11.42 c36+3 "in " sh3g adv15.49 r0 s1

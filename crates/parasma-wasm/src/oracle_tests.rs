@@ -12845,6 +12845,142 @@ fn a_word_set_in_two_faces_is_never_broken() {
     }
 }
 
+/// The text of a line, or of its part beside a float, as it reads, without a
+/// list number.
+fn read_items(items: &[Item]) -> String {
+    let mut items: Vec<&Item> = items.iter().filter(|it| it.list_number.is_none()).collect();
+    items.sort_by_key(|it| it.line_order);
+    items.iter().map(|it| it.text.as_str()).collect()
+}
+
+/// A line ends between two runs only where it would inside one (UAX #14): a
+/// word whose parts differ in format is one word, a bracket stays with the
+/// word it opens or closes (LB13, LB14) and a no-break space with both its
+/// neighbours (LB11, LB12). So in either direction and wherever a line stands.
+#[test]
+fn a_word_in_several_runs_is_never_broken() {
+    let arabic = r#"<w:rFonts w:cs="Noto Sans Arabic"/><w:rtl/>"#;
+    let cases: [(&str, &str, &[(&str, &str)]); 4] = [
+        (
+            "an Arabic list's bracket",
+            r#"<w:bidi/><w:jc w:val="both"/>"#,
+            &[
+                (arabic, "اضغط على زر إعادة التشغيل ("),
+                ("", "Reboot"),
+                (arabic, "). "),
+            ],
+        ),
+        (
+            "a Latin bracket",
+            "",
+            &[("", "press the button ("), ("", "Reboot"), ("", "). ")],
+        ),
+        (
+            "a word in two formats",
+            "",
+            &[("", "press Re"), ("<w:b/>", "boot"), ("", " now ")],
+        ),
+        (
+            "a no-break space",
+            "",
+            &[("", "a walk of 10"), ("", "\u{A0}"), ("<w:b/>", "km ")],
+        ),
+    ];
+    let numbered = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
+    for (what, ppr, runs) in cases {
+        let text = runs.iter().map(|(_, t)| *t).collect::<String>().repeat(3);
+        let words: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
+        let runs: String = runs.iter().map(|(rpr, t)| r(rpr, t)).collect();
+        for end in (0..30).map(|i| i * 50) {
+            let para = |ppr: &str| {
+                let ind = format!(r#"<w:ind w:end="{end}"/>"#);
+                p(&format!("{ind}{ppr}"), &runs.repeat(3))
+            };
+            let mut hosts = in_every_host(&para(ppr));
+            let item = para(&format!("{numbered}{ppr}"));
+            hosts.push(("a list", aligned_layout(&item)));
+            for (host, v) in hosts {
+                let pieces: Vec<String> = lines_in_any_host(&v)
+                    .iter()
+                    .flat_map(|l| &l.segments)
+                    .map(|s| read_items(&s.items))
+                    .collect();
+                let got = pieces.iter().flat_map(|t| t.split(' '));
+                let got: Vec<&str> = got.filter(|w| !w.is_empty()).collect();
+                assert_eq!(got, words, "{what} in {host}, {end} in: {pieces:?}");
+            }
+        }
+    }
+}
+
+/// How a paragraph's text is cut into runs moves no line's end: with a run
+/// for each character it breaks where the same text in one run does, after a
+/// hyphen or a slash and between ideographs too.
+#[test]
+fn a_paragraph_breaks_alike_in_one_run_and_in_many() {
+    let latin = "Post-vacancy (re-entry) at 10\u{A0}km, “quoted” 3.5% off and/or €5; 日本語、「文字」です。or ";
+    let hebrew = "שלום (עולם) בית-ספר, 3.5% ";
+    let lines = |ppr: &str, runs: &str| -> Vec<String> {
+        let docx = numbering_docx("", "", &p(ppr, runs));
+        let v = layout(in_compat_mode(Some(15), docx));
+        let read = |l: &PagedLine| read_items(&l.segments[0].items).trim_end().to_owned();
+        body_lines(&v).iter().map(read).collect()
+    };
+    for (dir, rpr, text) in [("", "", latin), ("<w:bidi/>", "<w:rtl/>", hebrew)] {
+        let text = text.repeat(5);
+        let apart: String = text.chars().map(|c| r(rpr, &c.to_string())).collect();
+        for end in (0..70).map(|i| i * 100) {
+            let ppr = format!(r#"{dir}<w:ind w:end="{end}"/>"#);
+            let (got, want) = (lines(&ppr, &apart), lines(&ppr, &r(rpr, &text)));
+            assert!(want.len() > 1, "the text wraps");
+            assert_eq!(got, want, "{ppr}");
+        }
+    }
+}
+
+/// A word in several runs that no line holds starts a line of its own, or
+/// stands beside its list number, and is broken between its runs, each line
+/// taking as many as it has room for, so that none of it is drawn past the
+/// margin.
+#[test]
+fn a_word_wider_than_its_line_breaks_between_its_runs() {
+    let [a, b, c] = ["a", "b", "c"].map(|letter| letter.repeat(30));
+    let word = [&a, &b, &c].map(|run| r("", run)).concat();
+    let text = format!("{}{word}{}", r("", "see "), r("", " now"));
+    let lines = |ppr: &str, runs: &str, left: f64, right: f64| -> Vec<String> {
+        let lines = body_lines(&aligned_layout(&p(ppr, runs)));
+        for (start, end) in lines.iter().map(line_span) {
+            assert!(start > left - 0.01, "{start} is left of {left}");
+            assert!(end < right + 0.01, "{end} is past {right}");
+        }
+        let read = |l: &PagedLine| read_items(&l.segments[0].items).trim_end().to_owned();
+        lines.iter().map(read).collect()
+    };
+    let (two, last) = ([a.as_str(), &b].concat(), format!("{c} now"));
+    let got = lines(r#"<w:ind w:end="1800"/>"#, &text, 96.0, 600.0);
+    assert_eq!(got, ["see", &two, &last], "a line holds two of the runs");
+    let got = lines(
+        r#"<w:ind w:end="5000"/>"#,
+        &text,
+        96.0,
+        720.0 - 5000.0 / 15.0,
+    );
+    assert_eq!(got, ["see", &a, &b, &last], "a line holds one");
+
+    let numbered =
+        r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:end="1080"/>"#;
+    let got = lines(numbered, &format!("{word}{}", r("", " now")), 96.0, 648.0);
+    assert_eq!(got, [two, last.clone()], "it starts beside the number");
+
+    let picture = wrapped_drawing("picture", (300, 100));
+    let got = lines("", &format!("{picture}{text}"), 396.0, 720.0);
+    assert_eq!(
+        got,
+        ["see", &a, &b, &last],
+        "the room beside a picture holds one"
+    );
+}
+
 /// With word wrap off a line ends after any character (§17.3.1.45), so after
 /// one with its own face too, but never inside joined letters.
 #[test]
