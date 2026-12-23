@@ -184,6 +184,13 @@ pub(crate) struct PlacedStory {
     pub(crate) floats: StoryFloats,
 }
 
+impl PlacedStory {
+    /// Whether no line and no row of it is placed.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lines.is_empty() && self.rows.is_empty()
+    }
+}
+
 /// A floating text box placed on a page, or a Word shape, group or canvas
 /// placed as one: its frame at `(x, y)`, and its story's lines, table rows
 /// and the floats its table cells hold, or a group's members, in box-local

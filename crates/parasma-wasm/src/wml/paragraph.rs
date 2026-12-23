@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use wasm_bindgen::JsValue;
 
 use ooxml_wml::ext::{ParagraphExt, StyleContext};
-use ooxml_wml::types::{CTTxbxContent, STJc, STLineSpacingRule};
+use ooxml_wml::types::{STJc, STLineSpacingRule};
 
 use crate::engine::fonts::{
     font_metrics, resolve_font_with_fallbacks, try_resolve_font, FaceCache, FontCache,
@@ -47,7 +47,7 @@ use crate::wml::linebreak::{
     Fill, ImageItem, LayoutLine, LineEnd, Measure, Unaligned,
 };
 use crate::wml::math;
-use crate::wml::drawing::{Insets, Room};
+use crate::wml::drawing::{BoxContent, Insets, Room};
 use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
 use crate::wml::render::fitted_height;
 use crate::{check_toggle, resolve_run_option, Item, LineSegment};
@@ -222,13 +222,14 @@ pub(crate) struct ParagraphCache {
 /// compatibility modes 12, 14 and 15. Exact and least heights, and spacing
 /// below one line, are needed whole.
 ///
-/// Only [`overflows`](Self::overflows) asks for the second. Everything else
-/// counts a last line whole, as `advance`: a table row (measured) and, declared
-/// and not measured, the part of a row that a page cuts off, a text box, a
-/// header, a footer and the height that balanced columns even out to
-/// (`balance::column_height`). Not measured either is where the shading and the
-/// borders of a line that hangs over end: they are drawn as around any line, so
-/// over the margin.
+/// Only [`overflows`](Self::overflows) asks for the second: for a page, a
+/// column and, declared and not measured, a text box whose story runs on in the
+/// next one. Everything else counts a last line whole, as `advance`: a table row
+/// (measured) and, declared and not measured, the part of a row that a page cuts
+/// off, the height of a text box's story, a header, a footer and the height that
+/// balanced columns even out to (`balance::column_height`). Not measured either
+/// is where the shading and the borders of a line that hangs over end: they are
+/// drawn as around any line, so over the margin.
 #[derive(Clone, Copy)]
 pub(crate) struct LineHeight {
     pub(crate) advance: f64,
@@ -247,8 +248,9 @@ impl LineHeight {
         Self { advance: above + next.advance, needs: above + next.needs }
     }
 
-    /// Whether the lines, set at `y`, run over the bottom of a page or column
-    /// that ends at `room`. The one test of a line against that bottom.
+    /// Whether the lines, set at `y`, run over the bottom of a page, a column
+    /// or a linked text box that ends at `room`. The one test of a line against
+    /// that bottom.
     ///
     /// Deviation, declared: above footnotes a page of a document in
     /// compatibility mode 15 needs its last line whole in Word (measured at
@@ -377,6 +379,20 @@ impl ParagraphCache {
             self.lines = self.layout.pack(items, content_width, &self.tab_stops, font_cache);
         }
     }
+
+    /// Keep the first `kept` lines `before`, the same paragraph laid out at
+    /// another width, was broken into, and break the rest of its text again
+    /// for a content box `content_width` wide, the width this one has.
+    pub(crate) fn repack_below(&mut self, before: ParagraphCache, kept: usize, content_width: f64, font_cache: &FontCache) {
+        let taken = before.lines[..kept].iter().map(LayoutLine::consumed).sum();
+        let rest: Vec<Item> = before.logical().skip(taken).cloned().collect();
+        self.lines = before.lines;
+        self.lines.truncate(kept);
+        if !rest.is_empty() {
+            let width = self.layout.text_width(content_width);
+            self.lines.extend(pack_lines(rest, width, 0.0, font_cache, &self.tab_stops, self.layout.base_rtl));
+        }
+    }
 }
 
 /// Width of the slot a numbering marker takes on the first line; the text
@@ -460,8 +476,8 @@ pub(crate) fn layout_paragraph(
 
     // A story that does not lay out here keeps its box's written height; it
     // fails again where the box is laid out, which reports it.
-    let fit = |story: &CTTxbxContent, size: (f64, f64), insets: Insets| {
-        fitted_height(story, size, insets, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)
+    let fit = |content: &BoxContent, size: (f64, f64), insets: Insets| {
+        fitted_height(content, size, insets, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)
             .unwrap_or(size.1)
     };
     let (mut items, anchored_images, anchored_text_boxes, footnote_ids, endnote_ids) = collect_items(font_cache, paragraph, style_ctx, theme_fonts, table_style_rprs, Some(&fit))?;

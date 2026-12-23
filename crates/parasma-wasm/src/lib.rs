@@ -814,6 +814,10 @@ pub(crate) struct WmlRenderer {
     /// The paragraph styles the running heads (STYLEREF, §17.16.5.59) of the
     /// headers and footers name, each once; empty for most documents.
     running_head_styles: Vec<String>,
+    /// The stories that run through linked text boxes, kept for as long as the
+    /// document: each of their boxes finds its own by number.
+    #[allow(dead_code)]
+    linked_boxes: Vec<std::rc::Rc<wml::linked::Chain>>,
     /// Comment display metadata in document order, parsed from
     /// `word/comments.xml` at load time. Empty when the document has no
     /// comments part. Joined to range-start positions by the `comments()`
@@ -2523,6 +2527,8 @@ impl Viewer {
         *self.image_rel_ids.borrow_mut() = self.images.borrow().keys().cloned().collect();
         let running_head_styles = wml::running_head::mark_sections(&mut sections, &style_ctx);
 
+        let linked_boxes = wml::linked::link(&mut sections, &theme_fonts, &style_ctx);
+
         let page_color = doc.gen_doc().background.as_deref().and_then(|bg| {
             theme_fonts.wml_color(bg.color.as_deref(), bg.theme_color.as_ref(), bg.theme_tint.as_deref(), bg.theme_shade.as_deref())
         });
@@ -2549,6 +2555,7 @@ impl Viewer {
             note_marks,
             comment_ranges,
             running_head_styles,
+            linked_boxes,
             comments: comments_meta,
         });
         Ok(())
@@ -2981,6 +2988,7 @@ impl Viewer {
         FIELD_DATES.with(|d| d.set(*self.doc_dates.borrow()));
         wml::notes::publish(&w.note_marks);
         w.comment_ranges.publish();
+        wml::linked::begin_pass();
         COMPAT_MODE.with(|c| c.set(w.compat_mode));
         GROW_AUTOFIT.with(|c| c.set(w.grow_autofit));
         NO_HTML_SPACING.with(|c| c.set(w.no_html_spacing));
@@ -8109,10 +8117,8 @@ impl WmlRenderer {
         };
         for section in &self.sections {
             walk(&section.blocks);
-            for header in [true, false] {
-                for blocks in HdrFtrSlot::ALL.into_iter().filter_map(|slot| section.hdr_ftr.slot_blocks(header, slot)) {
-                    walk(blocks);
-                }
+            for blocks in section.hdr_ftr.blocks() {
+                walk(blocks);
             }
         }
         for note in self.footnotes.values().chain(self.endnotes.values()) {

@@ -17,11 +17,12 @@ use crate::engine::vml::{
     VmlStyle, VmlTextAnchor, VmlTextPath, VmlVBase,
 };
 use crate::wml::drawing::{
-    find_txbx_content_in, BoxContent, ExtractedTextBox, Insets, Room, TextBoxAnchor, TextBoxFrame,
-    WrapInfo, WrapMode, WrapTextSide,
+    BoxContent, ExtractedTextBox, Insets, Room, TextBoxAnchor, TextBoxFrame, WrapInfo, WrapMode,
+    WrapTextSide,
 };
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
+use crate::wml::linked::text_box_content;
 use crate::wml::render::FitToText;
 use crate::wml::section::PageGeometry;
 
@@ -41,6 +42,36 @@ fn legacy_children(rc: &RunContent) -> Option<&[PositionedNode]> {
         RunContent::Object(object) => Some(&object.extra_children),
         _ => None,
     }
+}
+
+/// Whether a VML element is a shape, or a group of them.
+fn is_shape(elem: &RawXmlElement) -> bool {
+    matches!(
+        xml_local_name(&elem.name),
+        "shape"
+            | "rect"
+            | "roundrect"
+            | "oval"
+            | "line"
+            | "polyline"
+            | "curve"
+            | "arc"
+            | "group"
+            | "image"
+    )
+}
+
+/// The shape a legacy drawing in a run draws ([`legacy_vml`]), to change.
+pub(crate) fn drawn_shape_mut(rc: &mut RunContent) -> Option<&mut RawXmlElement> {
+    let children = match rc {
+        RunContent::Pict(pict) => &mut pict.extra_children,
+        RunContent::Object(object) => &mut object.extra_children,
+        _ => return None,
+    };
+    children.iter_mut().find_map(|child| match &mut child.node {
+        RawXmlNode::Element(elem) if is_shape(elem) => Some(elem),
+        _ => None,
+    })
 }
 
 /// What a legacy drawing draws.
@@ -131,21 +162,7 @@ pub(crate) fn legacy_vml(
     fit: Option<FitToText>,
 ) -> Option<(Legacy, Option<Anchor>)> {
     let types = VmlShapeTypes::new(vml_elements(children));
-    let elem = vml_elements(children).find(|elem| {
-        matches!(
-            xml_local_name(&elem.name),
-            "shape"
-                | "rect"
-                | "roundrect"
-                | "oval"
-                | "line"
-                | "polyline"
-                | "curve"
-                | "arc"
-                | "group"
-                | "image"
-        )
-    })?;
+    let elem = vml_elements(children).find(|elem| is_shape(elem))?;
     let shape = VmlShape::read(elem, &types);
     if shape.style.hidden {
         return None;
@@ -156,7 +173,7 @@ pub(crate) fn legacy_vml(
         fit_to_text,
     } = shape.kind
     {
-        let story = find_txbx_content_in(story)?;
+        let content = text_box_content(elem, story)?;
         let insets = Insets {
             left,
             top,
@@ -171,9 +188,9 @@ pub(crate) fn legacy_vml(
             },
         );
         if let Some(fit) = fit.filter(|_| fit_to_text) {
-            size.1 = fit(&story, size, insets);
+            size.1 = fit(&content, size, insets);
         }
-        let text_box = text_box(&shape, story, insets, size);
+        let text_box = text_box(&shape, content, insets, size);
         return Some((
             Legacy::Shape(Box::new(text_box)),
             anchor(elem, &shape.style, size),
@@ -326,20 +343,20 @@ fn relative_size(style: &VmlStyle, (width, height): (f64, f64)) -> (f64, f64) {
     (across, down)
 }
 
-/// The text box of `shape`, which holds `story` with `insets`, `size` px:
-/// the shape ([`shape_of`]) with its story.
+/// The text box of `shape`, which holds `content` with `insets`, `size` px:
+/// the shape ([`shape_of`]) with its story, or its part of one.
 ///
 /// Declared, not measured in Word: the text turns with the box and is not
 /// mirrored, a vertical flip turning it half round, as a DrawingML text
 /// box's does ([`Transform::text`](crate::engine::transform::Transform::text)).
 fn text_box(
     shape: &VmlShape,
-    story: ooxml_wml::types::CTTxbxContent,
+    content: BoxContent,
     insets: Insets,
     size: (f64, f64),
 ) -> ExtractedTextBox {
     let mut text_box = shape_of(shape, size);
-    text_box.content = Some(BoxContent::Story(story));
+    text_box.content = Some(content);
     text_box.frame.insets = insets;
     text_box.frame.anchor = match shape.style.text_anchor {
         VmlTextAnchor::Top => TextBoxAnchor::Top,

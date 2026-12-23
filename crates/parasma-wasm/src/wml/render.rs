@@ -30,6 +30,7 @@ use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{GlyphFeatures, Kerning, Painter, RunStyle, Underline, VertAlign};
 use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{is_layout_control, BoxContent, GroupMember, Insets, TextBoxAnchor, TextBoxFrame};
+use crate::wml::linked::Part;
 use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL, OPEN_COMMENT_IDS};
 use crate::wml::numbering::NumberingLevelDef;
 use crate::engine::vml::VmlTextPath;
@@ -274,6 +275,12 @@ thread_local! {
     static TEXT_BOX_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The width the story of a text box `width_px` wide is laid out at, between
+/// its left and right `insets`: 10 px where they leave less.
+pub(crate) fn inner_width(width_px: f64, insets: Insets) -> f64 {
+    (width_px - insets.left - insets.right).max(10.0)
+}
+
 /// The story a text box `width_px` wide holds, laid out between its left and
 /// right `insets`, one text box deeper than the layout is; `None` for a box
 /// nested past [`TEXT_BOX_DEPTH_LIMIT`], which lays out nothing.
@@ -293,10 +300,9 @@ fn box_story(
     if depth >= TEXT_BOX_DEPTH_LIMIT {
         return Ok(None);
     }
-    let inner_width = (width_px - insets.left - insets.right).max(10.0);
     TEXT_BOX_DEPTH.with(|d| d.set(depth + 1));
     let story = layout_story(
-        &raw.block_content, font_cache, inner_width, style_ctx, default_ppr,
+        &raw.block_content, font_cache, inner_width(width_px, insets), style_ctx, default_ppr,
         default_tab_stop_px, theme_fonts, numbering_levels,
     );
     // Counted out before an error returns, so a failed box leaves no depth behind.
@@ -304,13 +310,13 @@ fn box_story(
     story.map(Some)
 }
 
-/// How tall a text box that fits its text is, from its story, its size as
+/// How tall a text box that fits its text is, from what it holds, its size as
 /// written and its insets: [`fitted_height`], with what the paragraph that
 /// holds the box is laid out with. Where nothing is laid out there is none,
 /// and such a box keeps its written size.
-pub(crate) type FitToText<'a> = &'a dyn Fn(&CTTxbxContent, (f64, f64), Insets) -> f64;
+pub(crate) type FitToText<'a> = &'a dyn Fn(&BoxContent, (f64, f64), Insets) -> f64;
 
-/// How tall a text box written `size` px, its story `raw` inside its
+/// How tall a text box written `size` px, what it holds, `raw`, inside its
 /// `insets`, is once it fits its text (Part 4 §19.1.2.22
 /// `mso-fit-shape-to-text`, "the shape stretches to fit the text"; the same
 /// box's DrawingML form says `a:spAutoFit`, §21.1.2.1.4): as tall
@@ -319,7 +325,9 @@ pub(crate) type FitToText<'a> = &'a dyn Fn(&CTTxbxContent, (f64, f64), Insets) -
 /// width as written. Its host measures it where it reads the box, before the
 /// box is placed, wrapped around and painted, which all take the fitted
 /// size; laying the story out leaves the open comment ranges as it found
-/// them. A box nested too deep to lay its story out keeps its written height.
+/// them. A box nested too deep to lay its story out keeps its written height,
+/// and so does one of a chain of linked boxes, but for the last, which is as
+/// tall as the part of the story it is left (`wml::linked`).
 ///
 /// MEASURED IN WORD, by page counts: a floating box takes its text's height
 /// where the page is laid out, growing past its written height and shrinking
@@ -329,7 +337,7 @@ pub(crate) type FitToText<'a> = &'a dyn Fn(&CTTxbxContent, (f64, f64), Insets) -
 /// one does, and its line with it.
 #[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
 pub(crate) fn fitted_height(
-    raw: &CTTxbxContent,
+    raw: &BoxContent,
     (width_px, height_px): (f64, f64),
     insets: Insets,
     font_cache: &FontCache,
@@ -339,12 +347,20 @@ pub(crate) fn fitted_height(
     theme_fonts: &ThemeFonts,
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<f64, JsValue> {
-    let open = OPEN_COMMENT_IDS.with(|c| c.borrow().clone());
-    let story = box_story(
+    let lay = |raw: &CTTxbxContent, width_px, insets| box_story(
         raw, width_px, insets, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels,
     );
-    OPEN_COMMENT_IDS.with(|c| *c.borrow_mut() = open);
-    Ok(story?.map_or(height_px, |story| insets.top + story.total_height + insets.bottom))
+    let text_height = match raw {
+        BoxContent::Story(raw) => {
+            let open = OPEN_COMMENT_IDS.with(|c| c.borrow().clone());
+            let story = lay(raw, width_px, insets);
+            OPEN_COMMENT_IDS.with(|c| *c.borrow_mut() = open);
+            story?.map(|story| story.total_height)
+        }
+        BoxContent::Linked(link) if link.is_last() => link.part(font_cache, &lay)?.map(|part| part.height),
+        BoxContent::Linked(_) | BoxContent::Group(_) | BoxContent::TextPath { .. } => None,
+    };
+    Ok(text_height.map_or(height_px, |text| insets.top + text + insets.bottom))
 }
 
 /// Lay out the content of each text box, shape, group or canvas set in a
@@ -390,16 +406,15 @@ pub(crate) fn layout_inline_text_boxes(
 /// the margins leave when the frame anchors it to the centre or bottom
 /// (§20.4.2.22). Content taller than that space starts at the top margin when
 /// top-anchored and overflows evenly or upward otherwise, as anchoring
-/// specifies; the paint clips it to the box. A group's or a canvas's members
-/// ([`GroupMember`]) stand where they are, each laid out in its own frame. A
-/// text path is fitted to the box ([`fit_text_path`]). A shape that holds
-/// nothing (`raw` `None`) lays out nothing.
+/// specifies; the paint clips it to the box. A linked box (§20.4.2.34) does so
+/// with its part of the story it shares (`wml::linked`). A group's or a canvas's
+/// members ([`GroupMember`]) stand where they are, each laid out in its own
+/// frame. A text path is fitted to the box ([`fit_text_path`]). A shape that
+/// holds nothing (`raw` `None`) lays out nothing.
 ///
 /// Declared:
-/// - Its lists are counted afresh in each box (`wml::story::layout_story`).
+/// - Its lists are counted afresh in each story (`wml::story::layout_story`).
 /// - `bodyPr wrap="none"` is not read: the text wraps at the box's width.
-/// - Linked text boxes do not flow into one another: the first holds the
-///   whole story, clipped to it.
 /// - Vertical text (`bodyPr vert`, VML `layout-flow`) is laid out across.
 /// - A picture or text box anchored in the box's own paragraphs is not
 ///   drawn. One floating in a table cell of the box is drawn, at the cell
@@ -419,8 +434,16 @@ pub(crate) fn layout_text_box(
     theme_fonts: &ThemeFonts,
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<PlacedStory, JsValue> {
-    let raw = match raw {
-        Some(BoxContent::Story(raw)) => raw,
+    let ins = frame.insets;
+    let lay = |raw: &CTTxbxContent, width_px, insets| box_story(
+        raw, width_px, insets, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels,
+    );
+    let part = match raw {
+        Some(BoxContent::Story(raw)) => lay(raw, width_px, ins)?.map(|story| Part {
+            placed: position_story(&story, 0.0, width_px, ins.left, ins.right, None),
+            height: story.total_height,
+        }),
+        Some(BoxContent::Linked(link)) => link.part(font_cache, &lay)?,
         Some(BoxContent::Group(members)) => {
             let place = |m: &GroupMember| match m {
                 GroupMember::Picture(ai) => Ok(PlacedDrawing::Image(ai.clone())),
@@ -442,21 +465,15 @@ pub(crate) fn layout_text_box(
             let text_path = Some(Box::new(fit_text_path(path, color, *opacity, height_px, font_cache)));
             return Ok(PlacedStory { floats: StoryFloats { text_path, ..StoryFloats::default() }, ..PlacedStory::default() });
         }
-        _ => return Ok(PlacedStory::default()),
+        None => None,
     };
-    let ins = frame.insets;
-    let Some(story) = box_story(
-        raw, width_px, ins, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels,
-    )?
-    else {
-        return Ok(PlacedStory::default());
-    };
-    let PlacedStory { mut lines, mut rows, mut floats } = position_story(&story, 0.0, width_px, ins.left, ins.right, None);
+    let Some(Part { placed, height }) = part else { return Ok(PlacedStory::default()) };
+    let PlacedStory { mut lines, mut rows, mut floats } = placed;
     let room = height_px - ins.top - ins.bottom;
     let shift = ins.top + match frame.anchor {
         TextBoxAnchor::Top => 0.0,
-        TextBoxAnchor::Center => (room - story.total_height) / 2.0,
-        TextBoxAnchor::Bottom => room - story.total_height,
+        TextBoxAnchor::Center => (room - height) / 2.0,
+        TextBoxAnchor::Bottom => room - height,
     };
     for line in &mut lines {
         line.baseline_y += shift;

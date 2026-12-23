@@ -20,7 +20,7 @@ use ooxml_wml::types::{
 
 use crate::engine::fonts::ThemeFonts;
 use crate::wml::bidi::{Explicit, Explicits};
-use crate::wml::drawing::{drawing_is_hidden, extract_drawing_shape, BoxContent, GroupMember};
+use crate::wml::drawing::{drawing_is_hidden, extract_drawing_shape, BoxContent, ExtractedTextBox, GroupMember};
 
 /// What a tracked change does to the runs inside it (§17.13.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,13 +280,34 @@ pub(crate) fn walk_drawn(
     at_depth(blocks, theme, styles, &[], 0, visit);
 }
 
-/// The stories of the text boxes `run` draws, hidden ones left out, and those
-/// of the shapes of its groups. A text path is no story: WordArt's text is
-/// drawn, not walked.
+/// The text boxes, shapes, groups and canvases `run` draws, hidden ones left
+/// out: its DrawingML ones, then its legacy ones. None is fitted to its text.
+pub(crate) fn drawn_boxes(run: &Run, theme: &ThemeFonts) -> Vec<ExtractedTextBox> {
+    let drawn = run.drawings().into_iter().filter(|d| !drawing_is_hidden(d)).filter_map(|d| extract_drawing_shape(d, theme, None));
+    let legacy = run.run_content.iter().filter_map(|rc| crate::wml::vml::legacy_drawing(rc, None)).filter_map(|(drawn, _)| match drawn {
+        crate::wml::vml::Legacy::Shape(text_box) => Some(*text_box),
+        crate::wml::vml::Legacy::Picture { .. } | crate::wml::vml::Legacy::Rule { .. } => None,
+    });
+    drawn.chain(legacy).collect()
+}
+
+/// Whether `run`, in `paragraph`, is hidden text (`w:vanish`, §17.3.2.41),
+/// which draws nothing. `table_rprs` is the run formatting its cell gives it
+/// ([`walk_drawn`]).
+pub(crate) fn run_is_hidden(run: &Run, paragraph: &Paragraph, table_rprs: &[&RunProperties], styles: &StyleContext) -> bool {
+    let char_rprs = crate::collect_char_style_rprs(run, styles);
+    let para_rprs = crate::collect_paragraph_style_rprs(paragraph, styles);
+    crate::resolve_run_toggle(&run.r_pr, &char_rprs, &para_rprs, table_rprs, styles, |rpr| &rpr.vanish)
+}
+
+/// The stories of the text boxes `run` draws, and those of the shapes of its
+/// groups. One that runs through linked boxes is the first one's. A text path
+/// is no story: WordArt's text is drawn, not walked.
 fn box_stories(run: &Run, theme: &ThemeFonts) -> Vec<CTTxbxContent> {
     fn collect(content: BoxContent, out: &mut Vec<CTTxbxContent>) {
         match content {
             BoxContent::Story(story) => out.push(story),
+            BoxContent::Linked(link) => out.extend(link.story()),
             BoxContent::Group(members) => {
                 for member in members {
                     if let GroupMember::Shape { content: Some(content), .. } = member {
@@ -297,13 +318,8 @@ fn box_stories(run: &Run, theme: &ThemeFonts) -> Vec<CTTxbxContent> {
             BoxContent::TextPath { .. } => {}
         }
     }
-    let drawn = run.drawings().into_iter().filter(|d| !drawing_is_hidden(d)).filter_map(|d| extract_drawing_shape(d, theme, None));
-    let legacy = run.run_content.iter().filter_map(|rc| crate::wml::vml::legacy_drawing(rc, None)).filter_map(|(drawn, _)| match drawn {
-        crate::wml::vml::Legacy::Shape(text_box) => Some(*text_box),
-        crate::wml::vml::Legacy::Picture { .. } | crate::wml::vml::Legacy::Rule { .. } => None,
-    });
     let mut stories = Vec::new();
-    for content in drawn.chain(legacy).filter_map(|text_box| text_box.content) {
+    for content in drawn_boxes(run, theme).into_iter().filter_map(|text_box| text_box.content) {
         collect(content, &mut stories);
     }
     stories

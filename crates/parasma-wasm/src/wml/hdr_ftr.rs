@@ -201,6 +201,16 @@ impl SectionHdrFtr {
             (false, HdrFtrSlot::Default) => self.default_footer.as_ref(),
         }
     }
+    /// The blocks of every slot that has any, the headers' then the footers'.
+    pub(crate) fn blocks(&self) -> impl Iterator<Item = &Vec<BlockContent>> {
+        [true, false].into_iter().flat_map(|header| HdrFtrSlot::ALL.map(|slot| self.slot_blocks(header, slot))).flatten()
+    }
+    /// [`blocks`](Self::blocks), to change.
+    pub(crate) fn blocks_mut(&mut self) -> impl Iterator<Item = &mut Vec<BlockContent>> {
+        let headers = [&mut self.default_header, &mut self.first_header, &mut self.even_header];
+        let footers = [&mut self.default_footer, &mut self.first_footer, &mut self.even_footer];
+        headers.into_iter().chain(footers).flatten()
+    }
     /// Whether a slot's header or footer holds a running head (STYLEREF,
     /// §17.16.5.59).
     pub(crate) fn holds_running_head(&self, header: bool, slot: HdrFtrSlot) -> bool {
@@ -297,6 +307,7 @@ impl Band {
         theme_fonts: &ThemeFonts,
         numbering: &HashMap<(i64, i64), NumberingLevelDef>,
     ) -> Result<Band, JsValue> {
+        crate::wml::linked::begin_pass();
         let story = layout_story(
             blocks, font_cache, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering,
         )?;

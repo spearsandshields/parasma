@@ -3,11 +3,13 @@
 //! §20.4.2.38).
 //!
 //! [`layout_story`] lays the blocks out at the band's width, and
-//! [`position_story`] places them in the band from its top. The hosts put
+//! [`position_story`] places them in the band from its top, or
+//! [`position_part`] as many of them as the band has room for. The hosts put
 //! the band where it belongs: `wml::hdr_ftr` in the page's margins, the note
 //! band at the foot of the page, `wml::render::layout_text_box` inside its
-//! box's inner margins. A header or footer also places the floats its
-//! paragraphs anchor, against the page.
+//! box's inner margins, and `wml::linked` inside those of one linked box after
+//! another. A header or footer also places the floats its paragraphs anchor,
+//! against the page.
 
 use std::collections::HashMap;
 
@@ -43,9 +45,10 @@ pub(crate) struct StoryCache {
 ///
 /// Declared: the story counts its lists afresh, apart from the body's and
 /// from every other story's, so each header or footer part, each note and
-/// each text box starts its lists at their start values. The spec names no
-/// story for a list's count (§17.9.11 increments it "for each subsequent
-/// paragraph of that level"), and Word has not been measured on it.
+/// each text box, or chain of linked ones, starts its lists at their start
+/// values. The spec names no story for a list's count (§17.9.11 increments it
+/// "for each subsequent paragraph of that level"), and Word has not been
+/// measured on it.
 #[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
 pub(crate) fn layout_story(
     blocks: &[BlockContent],
@@ -160,6 +163,62 @@ pub(crate) fn layout_story(
 /// story's floats.
 pub(crate) type PlaceAnchors<'a> = &'a mut dyn FnMut(&ParagraphCache, f64, f64, &mut StoryFloats);
 
+/// Where a story is cut between two bands: before line or row `part` of block
+/// `block`, the merged cells in `merges` running on over the cut.
+#[derive(Clone, Default)]
+pub(crate) struct StoryCut {
+    block: usize,
+    part: usize,
+    merges: OpenMerges,
+}
+
+/// How far down a band goes that another one follows.
+#[derive(Clone, Copy)]
+pub(crate) struct BandEnd {
+    /// Where its room ends.
+    pub(crate) bottom: f64,
+    /// Where what is drawn in it is cut off.
+    pub(crate) clip: f64,
+    /// Whether none of the bands after it has more room.
+    pub(crate) roomiest: bool,
+}
+
+impl BandEnd {
+    /// Whether what has no room in the band stays there all the same, where
+    /// nothing stands above it: a line, given by its baseline, that shows in
+    /// it, and anything at all where no later band has more room.
+    fn keeps(&self, baseline: Option<f64>) -> bool {
+        self.roomiest || baseline.is_some_and(|y| y <= self.clip)
+    }
+}
+
+impl StoryCache {
+    /// Go on from `cut` in a band `width` wide, for which this is laid out,
+    /// where `before`, the same story, was laid out for the band before. The
+    /// lines of the paragraph that is cut stay as they were above the cut and
+    /// break afresh below it. A table that is cut keeps the columns it has.
+    pub(crate) fn carry_on(
+        &mut self,
+        before: StoryCache,
+        cut: &StoryCut,
+        width: f64,
+        font_cache: &FontCache,
+    ) {
+        if cut.part == 0 {
+            return;
+        }
+        let Some(cut_block) = before.blocks.into_iter().nth(cut.block) else {
+            return;
+        };
+        match (&mut self.blocks[cut.block], cut_block) {
+            (BlockCache::Paragraph(here), BlockCache::Paragraph(before)) => {
+                here.repack_below(before, cut.part, width, font_cache);
+            }
+            (here, table) => *here = table,
+        }
+    }
+}
+
 /// Place a story's blocks in its band from `top` down. The band runs from
 /// `inset_left` in from the left of a container `outer_width` wide to
 /// `inset_right` in from its right: a page and its margins, or a text box and
@@ -179,41 +238,101 @@ pub(crate) fn position_story(
     outer_width: f64,
     inset_left: f64,
     inset_right: f64,
-    mut anchors: Option<PlaceAnchors<'_>>,
+    anchors: Option<PlaceAnchors<'_>>,
 ) -> PlacedStory {
-    let mut lines = Vec::new();
-    let mut rows = Vec::new();
-    let mut floats = StoryFloats::default();
+    let whole = StoryCut::default();
+    position_part(
+        cache,
+        &whole,
+        None,
+        top,
+        outer_width,
+        inset_left,
+        inset_right,
+        anchors,
+    )
+    .placed
+}
+
+/// The part of a story one band holds.
+pub(crate) struct StoryPart {
+    pub(crate) placed: PlacedStory,
+    /// Where its last line or row ends, the border below it included.
+    pub(crate) bottom: f64,
+    /// Where the next band goes on; `None` where the story ends here.
+    pub(crate) cut: Option<StoryCut>,
+}
+
+/// Place a story as [`position_story`] does, from the cut `from` on, down to
+/// where a line or a table row has no room above `end`; to the story's end
+/// where there is none. The paragraph that opens the band after a cut above
+/// it has its space-before there, and one that is cut has none.
+///
+/// A line has room by the rule of a page or a column (`LineHeight`), a row
+/// with the border below it, and neither is cut. One that has no room and
+/// nothing above it moves on only to a band that can show more of it
+/// ([`BandEnd::keeps`]).
+#[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
+pub(crate) fn position_part(
+    cache: &StoryCache,
+    from: &StoryCut,
+    end: Option<BandEnd>,
+    top: f64,
+    outer_width: f64,
+    inset_left: f64,
+    inset_right: f64,
+    mut anchors: Option<PlaceAnchors<'_>>,
+) -> StoryPart {
+    let mut placed = PlacedStory::default();
     let mut y = top;
+    let mut bottom = top;
     let mut prev: Option<&ParagraphLayout> = None;
     let band_width = outer_width - inset_left - inset_right;
-    for block in &cache.blocks {
-        match block {
+    for (block, content) in cache.blocks.iter().enumerate().skip(from.block) {
+        let first = if block == from.block { from.part } else { 0 };
+        match content {
             BlockCache::Paragraph(pc) => {
-                let gap = paragraph_gap_parts(prev, &pc.layout);
-                let edge = y + gap.above_edge;
-                y += gap.total + pc.layout.border_reserve_top();
-                if let Some(place) = anchors.as_mut() {
-                    if !pc.anchored_images.is_empty() || !pc.anchored_text_boxes.is_empty() {
-                        place(pc, edge, y, &mut floats);
+                if first == 0 {
+                    let gap = paragraph_gap_parts(prev, &pc.layout);
+                    let edge = y + gap.above_edge;
+                    y += gap.total + pc.layout.border_reserve_top();
+                    if let Some(place) = anchors.as_mut() {
+                        if !pc.anchored_images.is_empty() || !pc.anchored_text_boxes.is_empty() {
+                            place(pc, edge, y, &mut placed.floats);
+                        }
                     }
                 }
                 let n = pc.lines.len();
-                for (li, line) in pc.lines.iter().enumerate() {
+                for (li, line) in pc.lines.iter().enumerate().skip(first) {
                     let baseline_y = y + line.max_ascent;
+                    let height = pc.height(li..li + 1);
+                    if end.is_some_and(|end| {
+                        height.overflows(y, end.bottom)
+                            && !(placed.is_empty() && end.keeps(Some(baseline_y)))
+                    }) {
+                        let cut = StoryCut {
+                            block,
+                            part: li,
+                            ..StoryCut::default()
+                        };
+                        return StoryPart {
+                            placed,
+                            bottom,
+                            cut: Some(cut),
+                        };
+                    }
                     // A header's page-dependent fields already hold the
                     // page's values (`layout_page_hdr_ftr`), so the packed line
                     // is final.
                     let segments = pc.placed_line(li, outer_width, inset_left, inset_right);
-                    let lh = pc.height(li..li + 1).advance;
-                    lines.push(
+                    placed.lines.push(
                         PagedLine {
                             segments,
                             para: PARA_SENTINEL,
                             baseline_y,
                             ascent: line.max_ascent,
                             para_shading: None,
-                            line_height: lh,
+                            line_height: height.advance,
                             content_left: 0.0,
                             content_right: 0.0,
                             border_top: None,
@@ -236,22 +355,67 @@ pub(crate) fn position_story(
                             outer_width - inset_right,
                         ),
                     );
-                    y += lh;
+                    y += height.advance;
+                    bottom = y;
                 }
                 y += pc.layout.border_reserve_bottom();
+                bottom = y;
                 prev = Some(&pc.layout);
             }
             BlockCache::Table(table) => {
                 y += space_below(prev);
                 prev = None;
-                let (mut merges, mut placed) = (OpenMerges::default(), Vec::with_capacity(table.rows.len()));
-                for (row_idx, row) in table.rows.iter().enumerate() {
+                let mut merges = if first == 0 {
+                    OpenMerges::default()
+                } else {
+                    from.merges.clone()
+                };
+                let mut rows = Vec::with_capacity(table.rows.len() - first);
+                let mut cut = None;
+                for (row_idx, row) in table.rows.iter().enumerate().skip(first) {
+                    let needs = merges.height(table, row_idx, y) + table.border_below(row_idx);
+                    if end.is_some_and(|end| {
+                        y + needs > end.bottom
+                            && !(placed.is_empty() && rows.is_empty() && end.keeps(None))
+                    }) {
+                        if row_idx > first {
+                            for merged in merges.break_at(table, row_idx - 1, y) {
+                                merged.put_in(&mut rows, Some(&mut placed.floats));
+                            }
+                            bottom = y + table.border_below(row_idx - 1);
+                        }
+                        cut = Some(StoryCut {
+                            block,
+                            part: row_idx,
+                            merges,
+                        });
+                        break;
+                    }
                     let x = inset_left + table.row_offset(row, band_width);
-                    y = table.place_row(row_idx, x, y, &mut merges, &mut placed, Some(&mut floats));
+                    y = table.place_row(
+                        row_idx,
+                        x,
+                        y,
+                        &mut merges,
+                        &mut rows,
+                        Some(&mut placed.floats),
+                    );
                 }
-                rows.append(&mut placed);
+                placed.rows.append(&mut rows);
+                if cut.is_some() {
+                    return StoryPart {
+                        placed,
+                        bottom,
+                        cut,
+                    };
+                }
+                bottom = y;
             }
         }
     }
-    PlacedStory { lines, rows, floats }
+    StoryPart {
+        placed,
+        bottom,
+        cut: None,
+    }
 }

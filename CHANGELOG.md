@@ -10,6 +10,10 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: text that does not fit in a text box goes on in the text box
+  linked to it, and from there in the next one, as in Word: on the page, in a
+  group, in a table, and in headers and footers. The boxes that continue the
+  text were empty, and what the first one had no room for was not shown.
 - Documents: a line is as tall as its font has it where the file names no line
   spacing, as in Word. It was at least 13.2 points tall there, and a fifth
   taller than its letters, so that small text stood far apart and a document

@@ -24,6 +24,7 @@ use crate::engine::raw_xml::{raw_attr, xml_local_name};
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::page::AnchoredImageLayout;
+use crate::wml::linked::{text_box_content, Link};
 use crate::wml::render::FitToText;
 use ooxml_dml::types::{CTShapeProperties, STSchemeColorVal, ShapeStyle};
 use ooxml_wml::ext::DrawingExt;
@@ -469,6 +470,9 @@ fn parse_pos_child(parent: &ooxml_xml::RawXmlElement) -> AnchorPos {
 pub(crate) enum BoxContent {
     /// Its story (`w:txbxContent`, §20.4.2.38).
     Story(CTTxbxContent),
+    /// A part of a story that runs through linked text boxes, this one among
+    /// them (`wml::linked`).
+    Linked(Link),
     /// What a drawing group (`wpg:wgp`, §20.4.2.39) or a drawing canvas
     /// (`wpc:wpc`, §20.4.2.41) holds, in document order, which is the order it
     /// paints in.
@@ -495,8 +499,8 @@ pub(crate) enum GroupMember {
 /// shape that holds no text.
 pub(crate) struct ExtractedTextBox {
     /// What the box holds; `None` for a shape with no text box, or one that
-    /// continues a linked story (`wps:linkedTxbx`, §20.4.2.34), which lays
-    /// out none of its own.
+    /// continues a linked story (`wps:linkedTxbx`, §20.4.2.34) no box of its
+    /// text holds.
     pub(crate) content: Option<BoxContent>,
     /// The box's width and height, px: its drawing's `wp:extent`
     /// (§20.4.2.7) or its VML shape's `width` and `height` (Part 4
@@ -663,13 +667,13 @@ pub(crate) fn extract_drawing_shape(
     let mut size = (emu_to_px(cx), emu_to_px(cy));
     let data = ["graphic", "graphicData"].iter().try_fold(holder(drawing)?, |e, name| child(e, name))?;
     let (content, frame) = if let Some(wsp) = child(data, "wsp") {
-        let story = find_txbx_content_in(wsp);
+        let content = text_box_content(wsp, wsp);
         let body = child(wsp, "bodyPr");
         let fits = body.is_some_and(|b| child(b, "spAutoFit").is_some());
-        if let (Some(fit), Some(story)) = (fit.filter(|_| fits), &story) {
-            size.1 = fit(story, size, body.map_or_else(Insets::default_px, body_insets));
+        if let (Some(fit), Some(content)) = (fit.filter(|_| fits), &content) {
+            size.1 = fit(content, size, body.map_or_else(Insets::default_px, body_insets));
         }
-        (story.map(BoxContent::Story), wsp_frame(wsp, theme, None, None, size))
+        (content, wsp_frame(wsp, theme, None, None, size))
     } else {
         let root = child(data, "wgp").or_else(|| child(data, "wpc"))?;
         let (members, transform) = group_members(root, theme, (cx, cy));
@@ -786,7 +790,7 @@ fn collect_members<'a>(
                 let Some((b, own)) = child(e, "spPr").and_then(xfrm_of) else { continue };
                 let (at, turn) = place.place(b, own);
                 let frame = Box::new(wsp_frame(e, theme, Some(turn), fill, (at.2, at.3)));
-                out.push(GroupMember::Shape { at, frame, content: find_txbx_content_in(e).map(BoxContent::Story) });
+                out.push(GroupMember::Shape { at, frame, content: text_box_content(e, e) });
             }
             "pic" => {
                 let Some((b, own)) = child(e, "spPr").and_then(xfrm_of) else { continue };

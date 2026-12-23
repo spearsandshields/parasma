@@ -17892,8 +17892,8 @@ fn a_hidden_shape_without_text_is_not_drawn() {
     assert!(!landed_marks(&page_ops(&v, 0, None)).iter().any(|m| m.paint == "#7030a0"), "not drawn");
 }
 
-/// A text box that continues a linked story (`wps:linkedTxbx`, §20.4.2.34)
-/// holds no `w:txbxContent` of its own; it still draws its frame.
+/// A text box that continues a linked story (`wps:linkedTxbx`, §20.4.2.34) no
+/// box holds is empty; it still draws its frame.
 #[test]
 fn a_linked_text_box_continuation_draws_its_frame() {
     let sp = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>"#;
@@ -31252,4 +31252,415 @@ fn a_text_box_floating_in_a_text_boxes_table_cell_is_searched_linked_and_numbere
         }).collect();
         assert_eq!(numbers, [(page + 1).to_string()], "page {page}");
     }
+}
+
+// ── Linked text boxes (`wps:linkedTxbx`, §20.4.2.34; `mso-next-textbox`, Part 4 §19.1.2.22) ──
+//
+// One story runs on from box to box. The tests ask which words each box shows
+// and that every word is painted once.
+
+/// The text box element of a Word shape that holds the story `id`.
+fn holds_story(id: i64, story: &str) -> String {
+    format!(r#"<wps:txbx id="{id}"><w:txbxContent>{story}</w:txbxContent></wps:txbx>"#)
+}
+
+/// The text box element of a Word shape that is number `seq` of those that
+/// continue the story `id`.
+fn continues_story(id: i64, seq: i64) -> String {
+    format!(r#"<wps:linkedTxbx id="{id}" seq="{seq}"/>"#)
+}
+
+/// The run of a Word shape `size` px with no inner margins and `text_box` its
+/// text box element: floating as [`bare_shape`] does, or set in the line.
+fn linked_box(floats: bool, size: (i64, i64), text_box: &str) -> String {
+    bare_shape(floats.then_some("<wp:wrapNone/>"), size, "", r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#, text_box)
+        .replace("<wps:bodyPr/>", &format!("<wps:bodyPr {NO_INSETS}></wps:bodyPr>"))
+}
+
+/// A story of the lines `T0`, `T1`.., 16 px each.
+fn story_of_lines(lines: std::ops::Range<usize>) -> String {
+    lines.map(|i| exact_p(&r("", &format!("T{i}")))).collect()
+}
+
+/// The words each text box of `v` shows, where it stands in the document's
+/// reading order on each page: the header's boxes, the body's floating ones,
+/// those set in lines and those in table cells, the footer's; a group's
+/// members where the group stands. A word on a line whose baseline is not in
+/// the box is cut off, and marked so.
+fn box_words(v: &Viewer) -> Vec<String> {
+    use crate::wml::linebreak::TextBoxContent;
+    use crate::wml::page::StoryFloats;
+    fn show(height: f64, lines: &[PagedLine], rows: &[PagedTableRow], floats: &StoryFloats, out: &mut Vec<String>) {
+        let cells = rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.lines);
+        if floats.members.is_empty() {
+            out.push(lines.iter().chain(cells).map(|l| {
+                let text = line_text(l).trim().to_owned();
+                if (0.0..=height).contains(&l.baseline_y) { text } else { format!("({text})") }
+            }).collect::<Vec<_>>().join(" "));
+        }
+        placed(floats, out);
+    }
+    fn placed(floats: &StoryFloats, out: &mut Vec<String>) {
+        for tb in floats.boxes() {
+            show(tb.height_px, &tb.lines, &tb.rows, &tb.floats, out);
+        }
+    }
+    fn in_lines<'a>(lines: impl Iterator<Item = &'a PagedLine>, out: &mut Vec<String>) {
+        for item in lines.flat_map(|l| &l.segments).flat_map(|s| &s.items) {
+            if let Some(TextBoxContent { height_px, lines, rows, floats, .. }) = &item.text_box {
+                show(*height_px, lines, rows, floats, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for page in v.pages.borrow().iter() {
+        in_lines(page.header_lines.iter(), &mut out);
+        placed(&page.header_floats, &mut out);
+        for tb in &page.positioned_text_boxes {
+            show(tb.height_px, &tb.lines, &tb.rows, &tb.floats, &mut out);
+        }
+        for element in &page.elements {
+            match element {
+                PageElement::Line(l) => in_lines(std::iter::once(l), &mut out),
+                PageElement::TableRow(row) => in_lines(row.cells.iter().flat_map(|c| &c.lines), &mut out),
+            }
+        }
+        in_lines(page.footer_lines.iter(), &mut out);
+        placed(&page.footer_floats, &mut out);
+    }
+    out
+}
+
+/// The words the pages of `v` paint that start with `T`, sorted.
+fn painted_story(v: &Viewer) -> Vec<String> {
+    let pages = v.pages.borrow().len() as u32;
+    let mut words: Vec<String> = (0..pages).flat_map(|i| drawn_texts(v, i)).map(|(t, _)| t.trim().to_owned()).filter(|t| t.starts_with('T')).collect();
+    words.sort();
+    words
+}
+
+/// The words `T0`, `T1`.. of [`story_of_lines`].
+fn words_of(lines: std::ops::Range<usize>) -> Vec<String> {
+    lines.map(|i| format!("T{i}")).collect()
+}
+
+/// The text a box has no room for goes on in the box linked to it (measured
+/// in Word), wherever the two stand: floating, set in the line, in a group, in
+/// a table cell, in a header or a footer. Every line is painted once.
+#[test]
+fn linked_text_boxes_share_one_story() {
+    let (first, second) = (holds_story(7, &story_of_lines(0..5)), continues_story(7, 1));
+    let boxes = |floats| p("", &linked_box(floats, (200, 50), &first)) + &p("", &linked_box(floats, (200, 100), &second));
+    let member = |at: (i64, i64, i64, i64), text_box: &str| {
+        let whole = member_text("", at, "");
+        let (before, after) = whole.split_once("<wps:txbx><w:txbxContent></w:txbxContent></wps:txbx>").expect("a text box");
+        format!("{before}{text_box}{after}")
+    };
+    let group = plain_group(NO_WRAP, (400, 200), &format!("{}{}", member((0, 0, 200, 50), &first), member((200, 0, 200, 100), &second)));
+    let cells = tbl(&format!("<w:tr>{}</w:tr><w:tr>{}</w:tr>",
+        tc(&p("", &linked_box(true, (200, 50), &first))), tc(&p("", &linked_box(false, (200, 100), &second))))) + "<w:p/>";
+    let hosts = [
+        ("floating", shape_docx(&boxes(true))),
+        ("in the line", shape_docx(&boxes(false))),
+        ("in a group", shape_docx(&p("", &group))),
+        ("in table cells", shape_docx(&cells)),
+        ("in a header", band_docx(&boxes(true), "<w:p/>", "<w:p/>", "")),
+        ("in the lines of a footer", band_docx("<w:p/>", &boxes(false), "<w:p/>", "")),
+    ];
+    for (host, docx) in hosts {
+        let v = layout(docx);
+        assert_eq!(box_words(&v), ["T0 T1 T2", "T3 T4"], "{host}");
+        assert_eq!(painted_story(&v), words_of(0..5), "{host}: each line is painted once");
+    }
+}
+
+/// A legacy text box goes on in the box its shape's style, or its
+/// `v:textbox`'s, names, whether or not that one is written with an empty
+/// story, and from there in the one after.
+#[test]
+fn linked_legacy_text_boxes_share_one_story() {
+    let shape = |id: &str, height: &str, shape_style: &str, textbox: &str| format!(
+        r##"<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="{id}" type="#_x0000_t202" style="width:300pt;height:{height};{shape_style}">{textbox}</v:shape></w:pict></w:r>"##);
+    let first = |style: &str| format!(r#"<v:textbox inset="0,0,0,0" style="{style}"><w:txbxContent>{}</w:txbxContent></v:textbox>"#, story_of_lines(0..6));
+    let cases = [
+        ("named by the text box, no story written", "", "mso-next-textbox:#b", r#"<v:textbox inset="0,0,0,0" style="mso-next-textbox:#c"/>"#),
+        ("named by the shape, an empty story written", "mso-next-textbox:#b", "", r#"<v:textbox inset="0,0,0,0" style="mso-next-textbox:#c"><w:txbxContent/></v:textbox>"#),
+    ];
+    for (what, on_shape, on_textbox, second) in cases {
+        let body = p("", &shape("a", "24pt", on_shape, &first(on_textbox)))
+            + &p("", &shape("b", "36pt", "", second))
+            + &p("", &shape("c", "72pt", "", r#"<v:textbox inset="0,0,0,0" style="mso-next-textbox:#c"/>"#));
+        let v = layout(wps_docx(&format!("{body}{SECT_BASES}")));
+        assert_eq!(box_words(&v), ["T0 T1", "T2 T3 T4", "T5"], "{what}");
+        assert_eq!(painted_story(&v), words_of(0..6), "{what}: each line is painted once");
+    }
+}
+
+/// The boxes that continue a story take it by their `seq`, not by where they
+/// stand (§20.4.2.34), and the box that holds it can come after them.
+#[test]
+fn linked_text_boxes_follow_their_sequence() {
+    let linked = |text_box: &str| p("", &linked_box(true, (200, 34), text_box));
+    let body = linked(&continues_story(3, 2)) + &linked(&holds_story(3, &story_of_lines(0..6))) + &linked(&continues_story(3, 1));
+    let v = layout(shape_docx(&body));
+    assert_eq!(box_words(&v), ["T4 T5", "T0 T1", "T2 T3"], "the third part, the first, the second");
+}
+
+/// A story goes on from a box on one page to the next one on another.
+#[test]
+fn linked_text_boxes_can_stand_on_different_pages() {
+    let next_page = |run: &str| p("<w:pageBreakBefore/>", run);
+    let body = p("", &linked_box(true, (200, 34), &holds_story(3, &story_of_lines(0..4)))) + &next_page(&linked_box(false, (200, 100), &continues_story(3, 1)));
+    let v = layout(shape_docx(&body));
+    let pages: Vec<Vec<String>> = (0..2).map(|i| drawn_texts(&v, i).into_iter().map(|(t, _)| t).collect()).collect();
+    assert_eq!(pages, [["T0", "T1"], ["T2", "T3"]]);
+}
+
+/// Links that lead nowhere lose no text and show none twice: what the boxes
+/// that are there have no room for is in the last of them, and a box no story
+/// reaches is empty.
+#[test]
+fn broken_links_between_text_boxes_lose_no_text() {
+    let story = story_of_lines(0..3);
+    let word = |text_box: &str| p("", &linked_box(true, (200, 34), text_box));
+    let hidden = |text_box: &str| word(text_box).replace(r#"name="Shape 9"/>"#, r#"name="Shape 9" hidden="1"/>"#);
+    let vanished = |text_box: &str| word(text_box).replacen("<w:r>", "<w:r><w:rPr><w:vanish/></w:rPr>", 1);
+    let other = holds_story(1, &p("", &r("", "Other")));
+    let legacy = |id: &str, next: &str, story: &str| p("", &format!(
+        r##"<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="{id}" type="#_x0000_t202" style="width:300pt;height:25.5pt"><v:textbox inset="0,0,0,0" style="mso-next-textbox:#{next}"><w:txbxContent>{story}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>"##));
+    let cases: [(&str, String, &[&str]); 12] = [
+        ("no box continues it", word(&holds_story(1, &story)), &["T0 T1 (T2)"]),
+        ("it is continued under another id", word(&holds_story(1, &story)) + &word(&continues_story(2, 1)), &["T0 T1 (T2)", ""]),
+        ("two boxes have one place", word(&holds_story(1, &story_of_lines(0..5))) + &word(&continues_story(1, 1)) + &word(&continues_story(1, 1)), &["T0 T1", "T2 T3", "T4"]),
+        ("a place is left out", word(&holds_story(1, &story)) + &word(&continues_story(1, 4)), &["T0 T1", "T2"]),
+        ("two boxes hold it", word(&holds_story(1, &story)) + &word(&other) + &word(&continues_story(1, 1)), &["T0 T1", "Other", "T2"]),
+        ("a box of it is hidden", word(&holds_story(1, &story)) + &hidden(&continues_story(1, 1)) + &word(&continues_story(1, 2)), &["T0 T1", "T2"]),
+        ("a box of it is in hidden text", word(&holds_story(1, &story)) + &vanished(&continues_story(1, 1)) + &word(&continues_story(1, 2)), &["T0 T1", "T2"]),
+        ("the only other box is hidden", word(&holds_story(1, &story)) + &hidden(&continues_story(1, 1)), &["T0 T1 (T2)"]),
+        ("a legacy box names itself", legacy("a", "a", &story), &["T0 T1 (T2)"]),
+        ("legacy boxes name each other", legacy("a", "b", &story_of_lines(0..5)) + &legacy("b", "a", ""), &["T0 T1", "T2 T3 (T4)"]),
+        ("legacy boxes go round", legacy("a", "b", &story_of_lines(0..7)) + &legacy("b", "c", "") + &legacy("c", "b", ""), &["T0 T1", "T2 T3", "T4 T5 (T6)"]),
+        ("a legacy box names one that has text", legacy("a", "b", &story) + &legacy("b", "gone", &p("", &r("", "Other"))), &["T0 T1 (T2)", "Other"]),
+    ];
+    for (what, body, shows) in cases {
+        assert_eq!(box_words(&layout(shape_docx(&body))), shows, "{what}");
+    }
+}
+
+/// A paragraph that runs on in a box of another width breaks its lines again
+/// for it: they fill that box, and no word is lost or said twice at the cut.
+#[test]
+fn a_linked_story_breaks_its_lines_at_each_boxs_width() {
+    let words: Vec<String> = (0..60).map(|i| format!("w{i}")).collect();
+    for ppr in ["", r#"<w:jc w:val="both"/>"#, "<w:bidi/>"] {
+        let story = p(ppr, &r("", &words.join(" ")));
+        let body = p("", &linked_box(true, (120, 50), &holds_story(1, &story)))
+            + &p("", &linked_box(true, (300, 40), &continues_story(1, 1)))
+            + &p("", &linked_box(true, (120, 400), &continues_story(1, 2)));
+        let v = layout(shape_docx(&body));
+        let pages = v.pages.borrow();
+        let boxes = &pages[0].positioned_text_boxes;
+        let mut shown: Vec<String> = Vec::new();
+        for (tb, width) in boxes.iter().zip([120.0, 300.0, 120.0]) {
+            assert!(tb.lines.len() >= 2, "{ppr}: {} lines in the {width} px box", tb.lines.len());
+            let widest = tb.lines.iter().map(|l| {
+                let (start, end) = letters_span(&l.segments[0]);
+                assert!(start >= -0.01 && end <= width + 0.01, "{ppr}: a line from {start} to {end} in {width} px");
+                end - start
+            }).fold(0.0, f64::max);
+            assert!(widest > width - 40.0, "{ppr}: the lines fill {width} px: the widest is {widest}");
+            for l in &tb.lines {
+                let mut line: Vec<String> = line_text(l).split_whitespace().map(str::to_owned).collect();
+                line.sort_by_key(|w| w[1..].parse::<usize>().expect("a word"));
+                shown.append(&mut line);
+            }
+        }
+        assert_eq!(shown, words, "{ppr}: every word once, in order");
+    }
+}
+
+/// The line a box ends with is not the last of its paragraph, so it is
+/// justified as the others are (§17.3.1.13), and the line the next box starts
+/// with has no first-line indent (§17.3.1.12) and no space before it
+/// (§17.3.1.33).
+#[test]
+fn a_paragraph_cut_between_linked_boxes_goes_on_as_one() {
+    let ppr = r#"<w:spacing w:before="240"/><w:ind w:firstLine="480"/><w:jc w:val="both"/>"#;
+    let story = p(ppr, &r("", &"Words in a box ".repeat(20)));
+    let body = p("", &linked_box(true, (200, 60), &holds_story(1, &story))) + &p("", &linked_box(true, (200, 400), &continues_story(1, 1)));
+    let v = layout(shape_docx(&body));
+    let pages = v.pages.borrow();
+    let [first, second] = &pages[0].positioned_text_boxes[..] else { panic!("two boxes") };
+    assert_px(line_span(&first.lines[0]).0, 32.0, "the paragraph's first line is indented");
+    let cut = first.lines.last().expect("a line");
+    assert_px(letters_span(&cut.segments[0]).1, 200.0, "the line at the cut fills the box");
+    let next = &second.lines[0];
+    assert_px(line_span(next).0, 0.0, "the next box's first line is not indented");
+    assert_px(next.baseline_y, next.ascent, "and stands at its top");
+}
+
+/// A table goes on in the next box from the first row that has no room, which
+/// is not cut, with the borders and the shading its cells have.
+#[test]
+fn a_table_goes_on_in_the_next_linked_box_from_a_whole_row() {
+    let story = box_table(&p("", &r("", "After")));
+    let body = p("", &linked_box(true, (200, 30), &holds_story(1, &story))) + &p("", &linked_box(true, (200, 100), &continues_story(1, 1)));
+    let v = layout(shape_docx(&body));
+    assert_eq!(box_words(&v), ["A1 A2 A3", "After B1 B2 B3"], "one row, then the other with the paragraph after");
+    let pages = v.pages.borrow();
+    let [first, second] = &pages[0].positioned_text_boxes[..] else { panic!("two boxes") };
+    for (tb, what) in [(first, "first"), (second, "second")] {
+        let [row] = &tb.rows[..] else { panic!("{what}: one row") };
+        for cell in &row.cells {
+            assert!(cell.border_top.is_some() && cell.border_bottom.is_some(), "{what}: its cells are closed above and below");
+        }
+    }
+    let row = &second.rows[0];
+    assert!(row.y_top < 2.0, "the row stands at the top of its box: {}", row.y_top);
+    assert!(second.lines[0].baseline_y > row.y_top + row.height_px, "the paragraph after it below");
+}
+
+/// A cell merged over the rows of two boxes shows its text once, through both.
+#[test]
+fn a_merged_cell_runs_on_through_linked_boxes() {
+    let cell = |merge: &str, story: &str| format!(r#"<w:tc><w:tcPr><w:tcW w:w="1400" w:type="dxa"/>{merge}</w:tcPr>{story}</w:tc>"#);
+    let row = |merge: &str, merged: &str, own: usize| format!(r#"<w:tr><w:trPr><w:trHeight w:val="480" w:hRule="atLeast"/></w:trPr>{}{}</w:tr>"#,
+        cell(merge, merged), cell("", &exact_p(&r("", &format!("R{own}")))));
+    let rows = row(r#"<w:vMerge w:val="restart"/>"#, &story_of_lines(0..4), 0) + &row("<w:vMerge/>", "<w:p/>", 1) + &row("<w:vMerge/>", "<w:p/>", 2);
+    let story = format!(r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="1400"/><w:gridCol w:w="1400"/></w:tblGrid>{rows}</w:tbl><w:p/>"#);
+    let body = p("", &linked_box(true, (200, 40), &holds_story(1, &story))) + &p("", &linked_box(true, (300, 200), &continues_story(1, 1)));
+    let v = layout(shape_docx(&body));
+    assert_eq!(box_words(&v), ["T0 T1 R0", " T2 T3 R1 R2"]);
+    assert_eq!(painted_story(&v), words_of(0..4), "each line is painted once");
+    let pages = v.pages.borrow();
+    let widths = |tb: &PositionedTextBox| tb.rows[0].cells.iter().map(|c| c.width_px).collect::<Vec<_>>();
+    let [first, second] = &pages[0].positioned_text_boxes[..] else { panic!("two boxes") };
+    assert_eq!(widths(first), widths(second), "the table keeps its columns in a wider box");
+}
+
+/// A linked story is laid out again when the document is, with the fonts
+/// there are by then.
+#[test]
+fn a_linked_story_is_laid_out_afresh_with_the_document() {
+    let words = p("", &r("", &"Words in a box ".repeat(20)));
+    let body = p("", &linked_box(true, (200, 50), &holds_story(1, &words))) + &p("", &linked_box(true, (200, 400), &continues_story(1, 1)));
+    let mut v = Viewer::new().ok().expect("a viewer");
+    v.load_docx(shape_docx(&body)).ok().expect("it loads");
+    v.run_layout_native().expect("it lays out with no fonts");
+    let without = box_words(&v);
+    load_test_fonts(&mut v);
+    v.run_layout_native().expect("it lays out with them");
+    let with = box_words(&v);
+    assert_ne!(with, without, "control: the fonts change where the lines break");
+    assert_eq!(with, box_words(&layout(shape_docx(&body))));
+}
+
+/// A row no box has room for is in one of them all the same: the first with
+/// the most room.
+#[test]
+fn a_row_too_tall_for_every_linked_box_is_shown_in_the_roomiest() {
+    let row = |story: &str| format!("<w:tr>{}</w:tr>", tc(story));
+    let story = tbl(&(row(&story_of_lines(0..9)) + &row(&story_of_lines(9..10)))) + "<w:p/>";
+    let linked = |height, text_box: &str| p("", &linked_box(true, (200, height), text_box));
+    let body = linked(20, &holds_story(1, &story)) + &linked(60, &continues_story(1, 1)) + &linked(40, &continues_story(1, 2));
+    let v = layout(shape_docx(&body));
+    assert_eq!(box_words(&v), ["", "T0 T1 T2 (T3) (T4) (T5) (T6) (T7) (T8)", " T9"]);
+}
+
+/// A box a little too low for its one line shows it: the line does not move
+/// on to a box that has more room.
+#[test]
+fn a_linked_box_one_line_high_keeps_its_line() {
+    let line = |text: &str| p("", &r("", text));
+    let story = line("Title") + &line("Text");
+    let height = story_box(story_box_docx("", "", NO_INSETS, &story)).lines[0].line_height;
+    let body = p("", &linked_box(true, (200, height as i64 - 1), &holds_story(1, &story))) + &p("", &linked_box(true, (200, 100), &continues_story(1, 1)));
+    assert_eq!(box_words(&layout(shape_docx(&body))), ["Title", "Text"]);
+}
+
+/// A list counts on through the boxes its story runs through (§17.9.11).
+#[test]
+fn a_list_counts_on_through_linked_text_boxes() {
+    let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+    let story: String = (0..4).map(|i| p(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:line="240" w:lineRule="exact"/>"#, &r("", &format!("T{i}")))).collect();
+    // The second box is wider, so the story is laid out again for it.
+    let body = p("", &linked_box(true, (200, 34), &holds_story(1, &story))) + &p("", &linked_box(true, (300, 100), &continues_story(1, 1)));
+    assert_eq!(box_words(&layout(numbering_docx("", numbering, &body))), ["1.T0 2.T1", "3.T2 4.T3"]);
+}
+
+/// The last box of a chain that fits its text (`a:spAutoFit`, §21.1.2.1.4) is
+/// as tall as what is left of the story. One that another follows keeps its
+/// written height, so the text goes on.
+#[test]
+fn only_the_last_linked_box_fits_its_text() {
+    let fits = |run: String| run.replace("></wps:bodyPr>", "><a:spAutoFit/></wps:bodyPr>");
+    let body = p("", &fits(linked_box(true, (200, 34), &holds_story(1, &story_of_lines(0..7)))))
+        + &p("", &fits(linked_box(true, (200, 20), &continues_story(1, 1))));
+    let v = layout(shape_docx(&body));
+    assert_eq!(box_words(&v), ["T0 T1", "T2 T3 T4 T5 T6"]);
+    let heights: Vec<f64> = v.pages.borrow()[0].positioned_text_boxes.iter().map(|tb| tb.height_px).collect();
+    assert_px(heights[0], 34.0, "as written");
+    assert_px(heights[1], 5.0 * 16.0, "as tall as its five lines");
+}
+
+/// Each linked box sets its own part of the story at its top, middle or
+/// bottom (`bodyPr@anchor`).
+#[test]
+fn a_linked_box_anchors_its_own_part_of_the_story() {
+    let at_bottom = |run: String| run.replace(NO_INSETS, &format!(r#"{NO_INSETS} anchor="b""#));
+    let body = p("", &linked_box(true, (200, 34), &holds_story(1, &story_of_lines(0..4)))) + &p("", &at_bottom(linked_box(true, (200, 100), &continues_story(1, 1))));
+    let v = layout(shape_docx(&body));
+    let pages = v.pages.borrow();
+    let second = &pages[0].positioned_text_boxes[1];
+    let last = second.lines.last().expect("a line");
+    assert_px(last.baseline_y - last.ascent + last.line_height, 100.0, "the last line ends at the bottom of the box");
+}
+
+/// Search finds a word in the box it runs on in, and a link there is
+/// clickable, where each is drawn, as in any text box.
+#[test]
+fn text_that_runs_on_in_a_linked_box_can_be_found_and_clicked() {
+    let link = |text: &str| format!(r#"<w:hyperlink w:anchor="there">{}</w:hyperlink>"#, r("", text));
+    let story = story_of_lines(0..2) + &exact_p(&r("", "Needle")) + &exact_p(&link("Link"));
+    let body = p("", &linked_box(true, (200, 34), &holds_story(1, &story))) + &p("<w:ind w:left=\"4500\"/>", &linked_box(false, (200, 100), &continues_story(1, 1)));
+    let v = layout(shape_docx(&body));
+    let at = |word: &str| texts_in_column(&v).into_iter().find(|(t, ..)| t == word).map(|(_, (x, y), _)| (x + COLUMN_X, y + COLUMN_Y)).unwrap_or_else(|| panic!("{word} is drawn"));
+    let page = v.pages.borrow()[0].clone();
+    let hits = v.collect_search_rects(0, &page, "Needle", crate::SearchOpts::default());
+    let [hit] = &hits[..] else { panic!("found once: {}", hits.len()) };
+    let ((x, y), rect) = (at("Needle"), hit.rects[0]);
+    assert_px(rect.x, x, "the hit is where the word is drawn");
+    assert!(rect.y < y && y < rect.y + rect.h, "on its line");
+    assert!(x > COLUMN_X + 299.0, "control: in the second box");
+    let links = page.link_rects();
+    let [rect] = &links[..] else { panic!("one link: {}", links.len()) };
+    let (x, y) = at("Link");
+    assert_eq!(rect.target, "anchor:there");
+    assert_px(rect.x, x, "the link is where its text is drawn");
+    assert!(rect.y < y && y < rect.y + rect.h, "on its line");
+}
+
+/// A page number that runs on into a header's second linked box is each
+/// page's own.
+#[test]
+fn a_linked_box_in_a_header_takes_the_page_number() {
+    let page_field = concat!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+    );
+    let header = p("", &linked_box(true, (200, 18), &holds_story(1, &(exact_p(&r("", "Page")) + &exact_p(page_field)))))
+        + &p("", &linked_box(true, (200, 18), &continues_story(1, 1)));
+    let v = layout(band_docx(&header, "<w:p/>", "<w:p/><w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>", ""));
+    assert_eq!(box_words(&v), ["Page", "1", "Page", "2"]);
+}
+
+/// The fonts a linked story is set in are among those the document asks for,
+/// though its first box is not drawn.
+#[test]
+fn a_linked_storys_fonts_are_asked_for() {
+    let story = p("", &r(r#"<w:rFonts w:ascii="Caladea" w:hAnsi="Caladea"/>"#, "Text"));
+    let hidden = linked_box(true, (200, 34), &holds_story(1, &story)).replace(r#"name="Shape 9"/>"#, r#"name="Shape 9" hidden="1"/>"#);
+    let v = layout(shape_docx(&(p("", &hidden) + &p("", &linked_box(true, (200, 34), &continues_story(1, 1))))));
+    assert_eq!(box_words(&v), ["Text"]);
+    assert!(v.families_used_native().iter().any(|f| f == "Caladea"), "{:?}", v.families_used_native());
 }

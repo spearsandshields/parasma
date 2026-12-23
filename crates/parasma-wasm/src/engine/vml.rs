@@ -131,6 +131,17 @@ impl<'a> Source<'a> {
     }
 }
 
+/// The `id` of the shape the text box of `shape` goes on in
+/// (`mso-next-textbox`), which its own style (Part 4 §19.1.2.19) or its
+/// `v:textbox`'s (§19.1.2.22) names as `#id`.
+pub(crate) fn next_textbox(shape: &RawXmlElement) -> Option<String> {
+    let shape = Source::Element(shape);
+    let textbox = shape.child("textbox").map(Source::Element);
+    let next = |of: Source| of.style().into_iter().rev().find(|(k, _)| k == "mso-next-textbox");
+    let (_, id) = textbox.and_then(next).or_else(|| next(shape))?;
+    Some(id.trim_start_matches('#').to_owned())
+}
+
 /// A shape and the shapetype it names: a key the shape does not set, its
 /// shapetype's says (Part 4 §19.1.2.20).
 struct Merged<'a> {
@@ -354,8 +365,9 @@ pub(crate) enum VmlKind<'a> {
     /// right, bottom; and whether its style says `mso-fit-shape-to-text`,
     /// that the shape stretches to fit its text, which the format lays out
     /// to know how far. A `v:textbox` holding no story, as Word writes one
-    /// on a plain shape and on a box linked to the box before it, makes no
-    /// text box: the shape is what else it holds or is.
+    /// on a plain shape, makes no text box: the shape is what else it holds or
+    /// is. Word writes one so on a box linked to the box before it too, which
+    /// the format gives an empty story before it is read here.
     TextBox {
         story: &'a RawXmlElement,
         insets: [f64; 4],
