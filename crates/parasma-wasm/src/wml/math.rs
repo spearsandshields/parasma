@@ -18,7 +18,7 @@
 //! accents (overlay glyph centred above the base, no advance), bars
 //! (over/under-line rule), group characters (a width-stretched brace above/
 //! below), lower/upper limits (a shared over/under stacker), pre-scripts (a
-//! script column hugging the LEFT of the base), boxes (pass-through), border
+//! script column hugging the LEFT of the base), boxes (one atom), border
 //! boxes (a line for each edge and strike) and phantoms (hidden, or without some
 //! of their sizes).
 //! [`layout_element`] matches `MathElement` exhaustively with a real 2D arm for
@@ -31,9 +31,8 @@
 //! start one. An atom wider than its line is not broken yet: Word breaks one,
 //! at an operator (§22.1.2.16 `m:brkBin`).
 //!
-//! What the file asks for and the layout does not do yet: `boxPr` and
-//! `phantPr/m:transp`, and the formatting of a run or a control character
-//! (§22.1.2.23) by its `w:rPr`.
+//! What the file asks for and the layout does not do yet: the formatting of a
+//! run or a control character (§22.1.2.23) by its `w:rPr`.
 //!
 //! Placement: parts are measured by the ink of their glyphs and placed by the
 //! constants of the OpenType `MATH` table ([`MathConstants`]), in the size and
@@ -1310,11 +1309,7 @@ fn layout_element(
         MathElement::LowerLimit(l) => layout_limits(&l.base, Some(&l.limit), None, style, ctx),
         MathElement::UpperLimit(l) => layout_limits(&l.base, None, Some(&l.limit), style, ctx),
         MathElement::PreScript(p) => layout_pre_script(p, style, ctx),
-        // A box only groups (§22.1.2.13), and what it holds is spaced as without
-        // it. Declared: its properties are not read, so one that is to act as an
-        // operator (§22.1.2.80) does if it starts and ends in one, and none is a
-        // differential (§22.1.2.29).
-        MathElement::Box(b) => layout_zone(&b.content, style, ctx),
+        MathElement::Box(b) => layout_box(b, style, ctx),
         MathElement::BorderBox(b) => layout_border_box(b, style, ctx),
         MathElement::Phantom(p) => layout_phantom(p, style, ctx),
         MathElement::Break => return Vec::new(),
@@ -2461,12 +2456,40 @@ fn layout_border_box(b: &BorderBox, style: Style, ctx: &MathContext) -> MathBox 
     }
 }
 
+/// Box (`m:box`): what it holds, as one atom (§22.1.2.13). It is a term, or an
+/// operator (§22.1.2.80) of the kind at its ends, binary where that is no
+/// operator, or a differential (§22.1.2.29), which has a thin space before it
+/// (measured in Word).
+///
+/// Declared: `m:brk`, `m:aln` and `m:noBreak` say where a line that is too long
+/// ends, which none does yet.
+fn layout_box(b: &ooxml_omml::MathBox, style: Style, ctx: &MathContext) -> MathBox {
+    use AtomClass::{Bin, Inner, Op, Ord, Rel};
+    let held = layout_zone(&b.content, style, ctx);
+    let operator = |class| match class {
+        Op | Rel => class,
+        _ => Bin,
+    };
+    let (first, last) = match &b.properties {
+        pr if pr.operator => (operator(held.first), operator(held.last)),
+        pr if pr.differential => (Inner, Ord),
+        _ => (Ord, Ord),
+    };
+    MathBox {
+        first,
+        last,
+        ..held
+    }
+}
+
 /// Phantom (`m:phant`): what it holds, not drawn if `m:show` says so (§22.1.2.96),
-/// and with none of the sizes that are to be zero (§22.1.2.82). It is a term.
-/// Declared: `m:transp` (§22.1.2.117), by which it is spaced as what it holds, is
-/// not used yet.
+/// and with none of the sizes that are to be zero (§22.1.2.82). It is a term, or
+/// spaced as what it holds if it is transparent (§22.1.2.117).
 fn layout_phantom(p: &Phantom, style: Style, ctx: &MathContext) -> MathBox {
-    let mut out = layout_zone(&p.content, style, ctx).of(AtomClass::Ord);
+    let mut out = layout_zone(&p.content, style, ctx);
+    if !p.transparent {
+        out = out.of(AtomClass::Ord);
+    }
     if !p.show {
         out.nodes.clear();
     }

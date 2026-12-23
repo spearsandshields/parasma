@@ -27,6 +27,8 @@ are held stable regardless.
   its number, and operators in a superscript or subscript stand close, as in
   Word. What follows a slanted letter, such as a bracket or a superscript, is
   clear of it, and there is a little space after a superscript or subscript.
+  An operator in a box, or in a phantom, has this space only where the file says
+  that it counts as one, and a differential has a little before it.
 - Documents: an equation on a line of its own stands where the equation says,
   or else where the document's equation settings do, which center it unless
   they say otherwise. The alignment of its paragraph, such as left or

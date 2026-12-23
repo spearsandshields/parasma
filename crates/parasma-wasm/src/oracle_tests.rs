@@ -9930,8 +9930,6 @@ fn math_objects_are_spaced_as_what_they_are() {
     assert_eq!(terms(&[&bars, &mr("=b")]), [0.0, 0.0, 5.0, 5.0]);
     let sup = |base: &str| format!("<m:sSup><m:e>{base}</m:e><m:sup/></m:sSup>");
     assert_eq!(terms(&[&mr("a"), &sup(&mr("+")), &mr("b")]), [4.0, 4.0]);
-    let boxed = format!("<m:box><m:e>{}</m:e></m:box>", mr("=="));
-    assert_eq!(terms(&[&mr("a"), &boxed, &mr("b")]), [5.0, 0.0, 5.0]);
 
     let e = format!("<m:e>{}</m:e>", mr("="));
     let pre = format!("<m:sPre><m:sub/><m:sup/>{e}</m:sPre>");
@@ -9955,12 +9953,44 @@ fn math_objects_are_spaced_as_what_they_are() {
     };
     assert_eq!(sum(&x), [3.0, 3.0, 4.0, 4.0]);
     assert_eq!(sum(&d("", &x))[..2], [3.0, 0.0]);
+}
 
-    // What a phantom hides is no operator (§22.1.2.117: unless it says so).
-    let phantom = format!("<m:phant><m:e>{}</m:e></m:phant>", mr("="));
-    let m = math_snap(&format!("{}{phantom}{}", mr("a"), mr("b")));
-    let hidden = m.glyph("b").dx - math_advance("\u{1D44E}=", 11.0);
-    assert_px(hidden, 0.0, "beside a phantom");
+/// A box is a term, whatever it holds, unless it is to act as an operator
+/// (§22.1.2.80): then it is one of the kind it holds, and a letter is a binary
+/// one. One that is a differential (§22.1.2.29) has a thin space before it. All
+/// as measured in Word.
+#[test]
+fn math_boxes_are_spaced_as_they_are_asked_to() {
+    let boxed = |pr: &str, e: &str| mobject("box", pr, &mr(e));
+    let between = |a: &str, pr: &str, e: &str| math_gaps(&[mr(a), boxed(pr, e), mr("b")].concat());
+    assert_eq!(between("a", "", "="), [0.0, 0.0]);
+    assert_eq!(between("a", r#"<m:opEmu m:val="0"/>"#, "=="), [0.0; 3]);
+    assert_eq!(between("a", "<m:opEmu/>", "=="), [5.0, 0.0, 5.0]);
+    assert_eq!(between("a", "<m:opEmu/>", "2"), [4.0, 4.0]);
+    assert_eq!(between("a=", "<m:opEmu/>", "2"), [5.0, 5.0, 0.0], "a sign");
+    assert_eq!(between("a", "<m:diff/>", "2"), [3.0, 0.0]);
+    assert_eq!(between("a+", "<m:diff/>", "2"), [4.0, 4.0, 0.0]);
+    let bracket = mobject("d", "", &boxed("<m:diff/>", "2"));
+    assert_eq!(math_gaps(&bracket), [0.0, 0.0]);
+    let script = [mr("a"), boxed("<m:diff/>", "2")].concat();
+    let sup = format!("<m:sSup><m:e>{}</m:e><m:sup>{script}</m:sup></m:sSup>", mr("e"));
+    assert_eq!(math_gaps(&sup)[1..], [0.0]);
+}
+
+/// A phantom is a term, and spaced as what it holds only if it is transparent
+/// (§22.1.2.117, measured in Word), shown or not.
+#[test]
+fn math_transparent_phantom_is_spaced_as_what_it_holds() {
+    let hide = r#"<m:show m:val="0"/>"#;
+    let after = |pr: &str| {
+        let m = math_snap(&[mr("a"), mobject("phant", pr, &mr("=")), mr("b")].concat());
+        let em = crate::engine::units::pt_to_px(11.0);
+        (m.glyph("b").dx - math_advance("\u{1D44E}=", 11.0)) / em * 18.0
+    };
+    assert_px(after(hide), 0.0, "hidden");
+    assert_px(after(""), 0.0, "shown");
+    assert_px(after(&format!("{hide}<m:transp/>")), 10.0, "transparent");
+    assert_px(after("<m:transp/>"), 10.0, "transparent and shown");
 }
 
 /// The bar of a fraction is as wide as the wider part. The fraction is spaced as
