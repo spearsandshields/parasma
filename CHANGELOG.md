@@ -93,6 +93,12 @@ are held stable regardless.
   Brackets that are not to grow stay small, the degree of a root that is to be
   hidden is, and a phantom is drawn unless the file hides it, with the height
   and the width the file leaves it.
+- Documents: the parts of an equation have the colour and the size the file gives
+  them, and so do the brackets, bars and signs around them; all were drawn as
+  the text of the paragraph, and bars and lines in black. Normal text in an
+  equation is in its own font, else in that of the paragraph, as in Word, not
+  in the math font, and so are characters the math font lacks, such as Chinese.
+  On a dark background an equation is white, as text is.
 - Documents: a file whose equations or shapes nest without end no longer
   crashes the page. An equation nested more than 64 deep is left out, and a
   file with markup of that kind nested past 256 levels is refused.

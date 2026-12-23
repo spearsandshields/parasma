@@ -8127,7 +8127,8 @@ impl WmlRenderer {
         family_codepoints: &mut HashMap<String, HashSet<u32>>,
     ) {
         let theme = &self.theme_fonts;
-        for run in crate::wml::content_walk::paragraph_runs(paragraph) {
+        let math_text = wml::math::text_runs(paragraph);
+        for run in crate::wml::content_walk::paragraph_runs(paragraph).into_iter().chain(&math_text) {
             let family = declared_ascii_family(
                 run,
                 &collect_char_style_rprs(run, &self.style_ctx),
@@ -8197,7 +8198,8 @@ impl WmlRenderer {
         font_cache: &FontCache,
     ) {
         let theme = &self.theme_fonts;
-        for run in crate::wml::content_walk::paragraph_runs(paragraph) {
+        let math_text = wml::math::text_runs(paragraph);
+        for run in crate::wml::content_walk::paragraph_runs(paragraph).into_iter().chain(&math_text) {
             let family = declared_ascii_family(
                 run,
                 &collect_char_style_rprs(run, &self.style_ctx),

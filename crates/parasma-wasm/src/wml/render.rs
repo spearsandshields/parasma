@@ -843,7 +843,7 @@ pub(crate) fn render_line(
             // OMML math atom: paint the flattened box at the item's
             // origin on the text baseline; the atom's own ascent/descent already
             // grew the line box (LayoutLine::push).
-            crate::wml::math::render_math_box(p, m, x, line.baseline_y)?;
+            crate::wml::math::render_math_box(p, m, x, line.baseline_y, &item.style.color)?;
             x += item.width;
             continue;
         }

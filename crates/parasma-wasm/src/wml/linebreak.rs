@@ -251,12 +251,13 @@ pub(crate) fn collect_items(
     let mut math_items: std::collections::VecDeque<(usize, Item)> =
         std::collections::VecDeque::new();
     let mut content_child_idx: Vec<usize> = Vec::new();
-    let math_style = (!paragraph.extra_children.is_empty()).then(|| {
-        let empty_run = ooxml_wml::types::Run::default();
-        RunStyle::from_resolved(&empty_run, style_ctx, &para_style_rprs, table_style_rprs, font_cache, theme_fonts)
-    });
-    if let Some(style) = &math_style {
-        let collected = crate::wml::math::collect_paragraph_math(paragraph, style, font_cache);
+    let format = |run: &ooxml_wml::types::Run| {
+        RunStyle::from_resolved(run, style_ctx, &para_style_rprs, table_style_rprs, font_cache, theme_fonts)
+    };
+    let math_formatting = (!paragraph.extra_children.is_empty())
+        .then(|| crate::wml::math::Formatting::new(font_cache, &format));
+    if let Some(formatting) = &math_formatting {
+        let collected = crate::wml::math::collect_paragraph_math(paragraph, formatting);
         if !collected.is_empty() {
             math_items = collected.into();
             let extra_positions: std::collections::BTreeSet<usize> =
@@ -946,8 +947,8 @@ pub(crate) fn collect_items(
         }
     }
 
-    if let Some(style) = &math_style {
-        items.extend(items.last().and_then(|last| crate::wml::math::line_after(last, style, font_cache)));
+    if let Some(formatting) = &math_formatting {
+        items.extend(items.last().and_then(|last| crate::wml::math::line_after(last, formatting)));
     }
 
     // What came before each floating object is known; what comes after it is now.
@@ -2540,7 +2541,7 @@ impl Item {
             //    construction (see the doc above), so it cannot adopt them;
             //  * `style` and `color` are neither — they are content this stream
             //    could express, and does NOT. A math glyph's weight, size and
-            //    colour are pinned by nothing today.
+            //    colour are pinned by no golden.
             // Both holes are declared, not hypothetical. The atom's OUTER box
             // rides `M{w,a,d}` here and `geometry_dump`, but the interior is
             // pinned by neither: +5px on every `Rule` x-shift reds ONE bespoke
@@ -2556,9 +2557,9 @@ impl Item {
                     crate::wml::math::MathNode::GlyphOutline {
                         ch, dx: _, dy: _, pt_equiv: _, color: _, segs: _,
                     } => chars.push_str(ch),
-                    crate::wml::math::MathNode::Rule { x: _, y: _, w: _, thickness: _ } =>
+                    crate::wml::math::MathNode::Rule { x: _, y: _, w: _, thickness: _, color: _ } =>
                         chars.push('\u{2500}'),
-                    crate::wml::math::MathNode::VRule { x: _, y: _, thickness: _, height: _ } =>
+                    crate::wml::math::MathNode::VRule { x: _, y: _, thickness: _, height: _, color: _ } =>
                         chars.push('\u{2502}'),
                 }
             }

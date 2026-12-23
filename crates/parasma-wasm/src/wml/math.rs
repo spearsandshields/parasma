@@ -29,10 +29,8 @@
 //! `w:br` ([`layout_math_zone`]). Two zones with none between them share a line
 //! (measured in Word), though §22.1.2.77 has each `m:oMath` of a math paragraph
 //! start one. An atom wider than its line is not broken yet: Word breaks one,
-//! at an operator (§22.1.2.16 `m:brkBin`).
-//!
-//! What the file asks for and the layout does not do yet: the formatting of a
-//! run or a control character (§22.1.2.23) by its `w:rPr`.
+//! at an operator (§22.1.2.16 `m:brkBin`). Nor does a run with `m:brk`
+//! (§22.1.2.15) start a line, or `m:aln` (§22.1.2.3) line one up.
 //!
 //! Placement: parts are measured by the ink of their glyphs and placed by the
 //! constants of the OpenType `MATH` table ([`MathConstants`]), in the size and
@@ -46,11 +44,14 @@
 //! Font handling: with the math face (`XITS Math`, fetched on demand) loaded,
 //! every math glyph routes through it, letters map onto the Unicode Mathematical
 //! Alphanumeric planes, and stretchy glyphs snap to MATH size variants painted
-//! from their outlines. Without a math face, math renders in the run/body font,
-//! placed by the same constants, and stretchy glyphs are PROXIED by enlarging
-//! the point size, which distorts width with height. Multi-part glyph assembly
-//! (top/ext/bottom pieces) is not implemented. Caladea is metric-compatible with
-//! Cambria but is NOT Cambria Math and must not be substituted for the math face.
+//! from their outlines. Normal text and what that face has no glyph for are in
+//! the font Word's own properties name ([`Formatting`]), which give a run and an
+//! object's own characters their colour and size too. Without a math face, math
+//! renders in the run/body font, placed by the same constants, and stretchy
+//! glyphs are PROXIED by enlarging the point size, which distorts width with
+//! height. Multi-part glyph assembly (top/ext/bottom pieces) is not implemented.
+//! Caladea is metric-compatible with Cambria but is NOT Cambria Math and must not
+//! be substituted for the math face.
 //!
 //! Display equations: an `<m:oMathPara>`, and a bare `<m:oMath>` that is all its
 //! paragraph holds ([`is_lone`]). A line that holds only such equations is
@@ -59,20 +60,26 @@
 //! first line's indent does not move it. Any other equation is an atom of its
 //! line of text.
 
-use std::cell::LazyCell;
+use std::cell::{LazyCell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use ooxml_omml::{
     Accent, Bar, BaseAlign, BorderBox, ColumnAlign, Delimiter, DelimiterShape, EquationArray,
     Fraction, FractionType, Function, GroupChar, LimitLocation, MathElement, MathRun, MathScript,
     MathStyle, MathZone, Matrix, Nary, Phantom, PreScript, Radical, Spacing, SpacingRule,
-    VerticalPosition,
+    VerticalPosition, WordProperties,
 };
 use ooxml_wml::ext::{ParagraphExt, RunExt};
+use ooxml_wml::types::{Run, RunContent, RunProperties, Text};
 use ttf_parser::math::GlyphVariant;
 use ttf_parser::GlyphId;
 use wasm_bindgen::JsValue;
 
-use crate::engine::fonts::{font_metrics, FaceCache, FontCache, LoadedFont, ShapedRun, MATH_FAMILY};
+use crate::engine::fonts::{
+    font_metrics, font_slot_class, resolve_font_slot, FaceCache, FontCache, FontSlot, LoadedFont,
+    ShapedRun, MATH_FAMILY,
+};
 use crate::engine::paint::{Painter, RunStyle};
 use crate::engine::raw_xml::{raw_attr, raw_children};
 use crate::engine::units::{pt_to_px, twips_to_px};
@@ -293,50 +300,146 @@ impl Style {
     }
 }
 
-/// What the layout of one zone reads: the font its letters are set in, the
+/// The formatting of a paragraph's equations by Word's own properties, as they
+/// come in their `w:rPr`.
+///
+/// Declared: of a run in the math face only the colour and the size count, for
+/// its `m:rPr` says which letters it is set in. Normal text is bold and slanted by
+/// them too. A highlight, a border and a line under or through a run are not
+/// drawn, and none is raised or made a script.
+pub(crate) struct Formatting<'a> {
+    fc: &'a FontCache,
+    /// The style of a run through the styles of its paragraph.
+    resolve: &'a dyn Fn(&Run) -> RunStyle,
+    /// Of text that has none of its own.
+    pub(crate) text: Rc<RunStyle>,
+    /// The last one asked for: a run that a break or a mark cuts asks for each
+    /// of its parts.
+    last: RefCell<Option<(WordProperties, Rc<RunStyle>)>>,
+}
+
+impl<'a> Formatting<'a> {
+    pub(crate) fn new(fc: &'a FontCache, resolve: &'a dyn Fn(&Run) -> RunStyle) -> Self {
+        Formatting {
+            fc,
+            resolve,
+            text: Rc::new(resolve(&Run::default())),
+            last: RefCell::new(None),
+        }
+    }
+
+    fn of(&self, word: Option<&WordProperties>) -> Rc<RunStyle> {
+        let Some(word) = word else {
+            return self.text.clone();
+        };
+        let mut last = self.last.borrow_mut();
+        match &*last {
+            Some((asked, style)) if Arc::ptr_eq(asked, word) => style.clone(),
+            _ => {
+                let mut run = word_run(Some(word), String::new());
+                if let Some(pr) = &mut run.r_pr {
+                    pr.vert_align = None;
+                }
+                let mut style = (self.resolve)(&run);
+                let fonts = run.r_pr.and_then(|pr| pr.fonts);
+                let named = fonts.and_then(|f| f.ascii);
+                let math = named.is_some_and(|f| f.eq_ignore_ascii_case("Cambria Math"));
+                if math && self.fc.math_face().is_some() {
+                    style.family = MATH_FAMILY.to_string();
+                }
+                let style = Rc::new(style);
+                *last = Some((word.clone(), style.clone()));
+                style
+            }
+        }
+    }
+}
+
+/// `text` as a run of its paragraph, formatted by `word`. One that is damaged
+/// formats nothing.
+fn word_run(word: Option<&WordProperties>, text: String) -> Run {
+    let text = Text {
+        text: Some(text),
+        ..Default::default()
+    };
+    let r_pr = word.and_then(|word| word.parse_as::<RunProperties>().ok());
+    Run {
+        r_pr: r_pr.map(Box::new),
+        run_content: vec![RunContent::T(Box::new(text))],
+        ..Default::default()
+    }
+}
+
+/// What formats `el`: a run its `w:rPr`, if it has one, and an object that draws
+/// characters or lines itself their `m:ctrlPr`. One without it is formatted, and
+/// any other object is as large, as the first character it holds (§22.1.2.23).
+/// `None` where it holds none.
+fn formatting(el: &MathElement) -> Option<Option<&WordProperties>> {
+    let own = match el {
+        MathElement::Run(r) if r.text.is_empty() => return None,
+        MathElement::Run(r) => return Some(r.word_properties.as_ref()),
+        MathElement::Fraction(_)
+        | MathElement::Radical(_)
+        | MathElement::Nary(_)
+        | MathElement::Delimiter(_)
+        | MathElement::Matrix(_)
+        | MathElement::Accent(_)
+        | MathElement::Bar(_)
+        | MathElement::BorderBox(_)
+        | MathElement::GroupChar(_) => el.control(),
+        _ => None,
+    };
+    let held = || el.arguments().into_iter().find_map(|z| first(&z.elements));
+    own.map(Some).or_else(held)
+}
+
+/// The formatting of the first character in `elements`.
+fn first(elements: &[MathElement]) -> Option<Option<&WordProperties>> {
+    elements.iter().find_map(formatting)
+}
+
+/// What the layout of one zone reads: the formatting of what is laid out, the
 /// constants of the math face, and that face's variants, outlines and cmap.
-pub(crate) struct MathContext<'a> {
+#[derive(Clone)]
+pub(crate) struct MathContext<'z, 'a> {
     fc: &'a FontCache,
     /// The zone's shaping scope. Math measures glyph-at-a-time, so
     /// without this every single math glyph re-parsed a whole OpenType face.
-    faces: FaceCache<'a>,
-    /// The zone's letters at the full size: in the math face, or in the body
-    /// font where none is loaded.
-    base: RunStyle,
-    consts: MathConstants,
+    faces: &'z FaceCache<'a>,
+    /// The zone's letters: in the math face, or in the body font where none is
+    /// loaded.
+    letters: &'z RunStyle,
+    consts: &'z MathConstants,
     face: Option<MathFace<'a>>,
     settings: MathSettings,
+    formatting: &'z Formatting<'a>,
+    /// That of the run, the object or the row that is laid out.
+    own: Rc<RunStyle>,
 }
 
-impl<'a> MathContext<'a> {
-    fn new(fc: &'a FontCache, base: &RunStyle, settings: MathSettings) -> Self {
-        // A face with no MATH table (a subset that stripped it) is no math
-        // face: the zone degrades and nothing blanks.
-        let loaded = fc.math_face().map(MathFace::from_loaded);
-        let (face, consts) = match loaded.and_then(|f| Some((f, f.constants()?))) {
-            Some((face, consts)) => (Some(face), consts),
-            None => (None, MathConstants::PROXY),
-        };
-        // Math measures with the math font's full features (see `measure`), so
-        // it is drawn with them too, not with the body text's Word defaults.
-        let mut base = RunStyle {
-            glyph_features: crate::engine::paint::GlyphFeatures::new(
-                crate::engine::paint::Kerning::On,
-                true,
-            ),
-            ..base.clone()
-        };
-        if face.is_some() {
-            base.family = MATH_FAMILY.to_string();
-        }
+/// The math face with its constants, if there is one. A face with no MATH table
+/// (a subset that stripped it) is no math face: the zone degrades and nothing
+/// blanks.
+fn math_face(fc: &FontCache) -> (Option<MathFace<'_>>, MathConstants) {
+    let loaded = fc.math_face().map(MathFace::from_loaded);
+    match loaded.and_then(|f| Some((f, f.constants()?))) {
+        Some((face, consts)) => (Some(face), consts),
+        None => (None, MathConstants::PROXY),
+    }
+}
+
+impl MathContext<'_, '_> {
+    /// This one for what `word` formats, or the text of the paragraph.
+    fn formatted(&self, word: Option<&WordProperties>) -> Self {
         MathContext {
-            fc,
-            faces: FaceCache::new(),
-            base,
-            consts,
-            face,
-            settings,
+            own: self.formatting.of(word),
+            ..self.clone()
         }
+    }
+
+    /// The colour of what is laid out, `None` where that is automatic.
+    fn color(&self) -> Option<String> {
+        (!self.own.auto_color).then(|| self.own.color.clone())
     }
 
     /// The style of what a fraction in `style` holds over and under its bar.
@@ -349,7 +452,7 @@ impl<'a> MathContext<'a> {
 
     /// The font size of `style`, in points.
     fn pt(&self, style: Style) -> f64 {
-        self.base.font_pt
+        self.own.font_pt
             * match style.size {
                 Size::Text => 1.0,
                 Size::Script => self.consts.script_percent,
@@ -372,7 +475,28 @@ impl<'a> MathContext<'a> {
     fn run(&self, style: Style) -> RunStyle {
         RunStyle {
             font_pt: self.pt(style),
-            ..self.base.clone()
+            color: self.own.color.clone(),
+            auto_color: self.own.auto_color,
+            ..self.letters.clone()
+        }
+    }
+
+    /// Those of `text`, set in the font Word's properties name for it, of the
+    /// four that is `slot` (§17.3.2.26).
+    fn text_run(&self, slot: FontSlot, text: &str, style: Style) -> RunStyle {
+        RunStyle {
+            font_pt: self.pt(style),
+            family: self.text_family(slot).to_string(),
+            glyph_features: self.own.glyph_features.for_text(text),
+            ..(*self.own).clone()
+        }
+    }
+
+    fn text_family(&self, slot: FontSlot) -> &str {
+        match slot {
+            FontSlot::EastAsia => &self.own.family_east_asia,
+            FontSlot::ComplexScript => &self.own.family_complex,
+            FontSlot::Ascii | FontSlot::HighAnsi => &self.own.family,
         }
     }
 
@@ -442,7 +566,7 @@ impl<'a> MathContext<'a> {
                 dy: 0.0,
                 ch: ch.to_string(),
                 pt_equiv: pt * (size(&out) / plain).max(1.0),
-                color: run.color,
+                color: self.color(),
                 segs,
             });
             out
@@ -720,12 +844,14 @@ pub(crate) enum MathNode {
         text: String,
         shaped: Option<ShapedRun>,
     },
-    /// A filled horizontal bar (fraction rule), painted as a crisp rect.
+    /// A filled horizontal bar (fraction rule), painted as a crisp rect. A
+    /// `color` of `None` is automatic, here and below.
     Rule {
         x: f64,
         y: f64,
         w: f64,
         thickness: f64,
+        color: Option<String>,
     },
     /// A filled vertical bar (border-box left/right edge), painted as a crisp
     /// rect. The vertical companion to [`MathNode::Rule`]: `x`/`y` is the top of
@@ -736,6 +862,7 @@ pub(crate) enum MathNode {
         y: f64,
         thickness: f64,
         height: f64,
+        color: Option<String>,
     },
     /// A MATH size-variant glyph painted by its OUTLINE, because a
     /// variant glyph has no cmap entry so `fill_text` cannot reach it. `segs` are
@@ -748,7 +875,7 @@ pub(crate) enum MathNode {
         dy: f64,
         ch: String,
         pt_equiv: f64,
-        color: String,
+        color: Option<String>,
         segs: Vec<PathSeg>,
     },
 }
@@ -764,17 +891,31 @@ impl MathNode {
                 text,
                 shaped,
             },
-            MathNode::Rule { x, y, w, thickness } => MathNode::Rule {
+            MathNode::Rule {
+                x,
+                y,
+                w,
+                thickness,
+                color,
+            } => MathNode::Rule {
                 x: x + dx,
                 y: y + dy,
                 w,
                 thickness,
+                color,
             },
-            MathNode::VRule { x, y, thickness, height } => MathNode::VRule {
+            MathNode::VRule {
+                x,
+                y,
+                thickness,
+                height,
+                color,
+            } => MathNode::VRule {
                 x: x + dx,
                 y: y + dy,
                 thickness,
                 height,
+                color,
             },
             MathNode::GlyphOutline { dx: x, dy: y, ch, pt_equiv, color, segs } => {
                 MathNode::GlyphOutline { dx: x + dx, dy: y + dy, ch, pt_equiv, color, segs }
@@ -856,9 +997,15 @@ impl MathBox {
     }
 
     /// Draw a horizontal rule with the middle of its stroke at `y`, likewise.
-    fn rule(&mut self, x: f64, y: f64, w: f64, thickness: f64) {
-        let half = thickness / 2.0;
-        let nodes = vec![MathNode::Rule { x, y, w, thickness }];
+    fn rule(&mut self, x: f64, y: f64, w: f64, thickness: f64, ctx: &MathContext) {
+        let (half, color) = (thickness / 2.0, ctx.color());
+        let nodes = vec![MathNode::Rule {
+            x,
+            y,
+            w,
+            thickness,
+            color,
+        }];
         let (ascent, descent) = (half - y, y + half);
         let rule = MathBox {
             width: x + w,
@@ -1048,8 +1195,8 @@ pub(crate) fn spread_over(items: &mut [Item], room: f64) {
 // ─── entry points ────────────────────────────────────────────────────────────
 
 /// Lay out one math zone, each line of it as an atom of its own, onto `out`: a
-/// `w:br` in a run ends one, as in the example of §22.1.2.78. `base` carries the
-/// body font family + size + color, `display` is [`MathBox::display`].
+/// `w:br` in a run ends one, as in the example of §22.1.2.78. `display` is
+/// [`MathBox::display`].
 ///
 /// A line is as high as one of the text of its paragraph at least. Declared: ink
 /// that reaches over that has the font's MathLeading above it, and a break inside
@@ -1058,8 +1205,7 @@ pub(crate) fn spread_over(items: &mut [Item], room: f64) {
 /// [`line_after`] is about one that nothing follows.
 fn layout_math_zone(
     zone: &MathZone,
-    base: &RunStyle,
-    fc: &FontCache,
+    formatting: &Formatting,
     settings: MathSettings,
     display: Option<Display>,
     out: &mut Vec<Item>,
@@ -1071,9 +1217,32 @@ fn layout_math_zone(
         small_fractions: settings.small_fractions || display.is_none(),
         ..settings
     };
-    let ctx = MathContext::new(fc, base, settings);
+    let fc = formatting.fc;
+    let (face, consts) = math_face(fc);
+    // Math measures with the math font's full features (see `measure`), so
+    // it is drawn with them too, not with the body text's Word defaults.
+    let mut letters = RunStyle {
+        glyph_features: crate::engine::paint::GlyphFeatures::new(
+            crate::engine::paint::Kerning::On,
+            true,
+        ),
+        ..(*formatting.text).clone()
+    };
+    if face.is_some() {
+        letters.family = MATH_FAMILY.to_string();
+    }
+    let ctx = MathContext {
+        fc,
+        faces: &FaceCache::new(),
+        letters: &letters,
+        consts: &consts,
+        face,
+        settings,
+        formatting,
+        own: formatting.text.clone(),
+    };
     let style = Style::zone(display.is_some());
-    let (ascent, descent) = text_line(base, fc);
+    let (ascent, descent) = text_line(&formatting.text, fc);
     let mut lines = zone
         .elements
         .split(|el| matches!(el, MathElement::Break))
@@ -1099,11 +1268,11 @@ fn layout_math_zone(
     }
 }
 
-/// The empty line after `last`, the last item of a paragraph whose text is styled
-/// `base`, if that is an equation that ends in a break (measured in Word).
-pub(crate) fn line_after(last: &Item, base: &RunStyle, fc: &FontCache) -> Option<Item> {
+/// The empty line after `last`, the last item of a paragraph, if that is an
+/// equation that ends in a break (measured in Word).
+pub(crate) fn line_after(last: &Item, formatting: &Formatting) -> Option<Item> {
     let ended = last.math.as_ref().filter(|_| last.break_after.ends_line())?;
-    let (ascent, descent) = text_line(base, fc);
+    let (ascent, descent) = text_line(&formatting.text, formatting.fc);
     let line = MathBox {
         ascent,
         descent,
@@ -1122,18 +1291,16 @@ struct Equation<'a> {
     jc: Option<Jc>,
 }
 
-/// Lay out `equation` in a paragraph's text styled `base`.
 fn layout_equation(
     equation: &Equation,
-    base: &RunStyle,
-    fc: &FontCache,
+    formatting: &Formatting,
     settings: MathSettings,
 ) -> Vec<Item> {
     let align = equation.jc.map(Jc::align);
     let own = equation.display.then_some(Display { align, block: 0.0 });
     let mut items = Vec::new();
     for zone in &equation.zones {
-        layout_math_zone(&parse_zone(zone), base, fc, settings, own, &mut items);
+        layout_math_zone(&parse_zone(zone), formatting, settings, own, &mut items);
     }
     if equation.jc == Some(Jc::CenterGroup) {
         let width = |line: &[Item]| line.iter().map(|it| it.width).sum();
@@ -1158,20 +1325,15 @@ fn layout_equation(
 /// that node's position.
 pub(crate) fn collect_paragraph_math(
     paragraph: &ooxml_wml::types::Paragraph,
-    base: &RunStyle,
-    fc: &FontCache,
+    formatting: &Formatting,
 ) -> Vec<(usize, Item)> {
     let settings = crate::MATH_SETTINGS.with(|m| m.get());
     let lone = is_lone(paragraph);
     let mut out: Vec<(usize, Item)> = Vec::new();
     for child in &paragraph.extra_children {
-        if let ooxml_wml::RawXmlNode::Element(elem) = &child.node {
-            let mut equations = Vec::new();
-            collect_from_elem(elem, settings.display_jc, lone, &mut equations);
-            for equation in &equations {
-                let items = layout_equation(equation, base, fc, settings);
-                out.extend(items.into_iter().map(|item| (child.position, item)));
-            }
+        for equation in equations(&child.node, settings.display_jc, lone) {
+            let items = layout_equation(&equation, formatting, settings);
+            out.extend(items.into_iter().map(|item| (child.position, item)));
         }
     }
     // Stable sort by position so same-position atoms keep document order.
@@ -1179,37 +1341,31 @@ pub(crate) fn collect_paragraph_math(
     out
 }
 
-/// Add every math paragraph in `elem`, and every bare zone, to `out`. `default`
-/// is how a display equation is justified where its math paragraph does not say
-/// (§22.1.2.51). A zone outside one is `lone` or not.
-fn collect_from_elem<'a>(
-    elem: &'a ooxml_wml::RawXmlElement,
-    default: Option<Jc>,
-    lone: bool,
-    out: &mut Vec<Equation<'a>>,
-) {
+/// Every math paragraph in `node`, and every bare zone, at any depth of unknown
+/// wrappers. `default` is how a display equation is justified where its math
+/// paragraph does not say (§22.1.2.51). A zone outside one is `lone` or not.
+fn equations(node: &ooxml_wml::RawXmlNode, default: Option<Jc>, lone: bool) -> Vec<Equation<'_>> {
+    let ooxml_wml::RawXmlNode::Element(elem) = node else {
+        return Vec::new();
+    };
     match math_local_name(&elem.name) {
         "oMathPara" => {
             let mut own = raw_children(elem, "oMathParaPr").flat_map(|pr| raw_children(pr, "jc"));
             let jc = own.next().map(|jc| Jc::parse(raw_attr(jc, "val")));
-            out.push(Equation {
+            vec![Equation {
                 zones: raw_children(elem, "oMath").collect(),
                 display: true,
                 jc: jc.or(default),
-            });
+            }]
         }
-        "oMath" => out.push(Equation {
+        "oMath" => vec![Equation {
             zones: vec![elem],
             display: lone,
             jc: default.filter(|_| lone),
-        }),
+        }],
         _ => {
-            // Unknown wrapper — recurse so nested math is still found.
-            for c in &elem.children {
-                if let ooxml_wml::RawXmlNode::Element(e) = c {
-                    collect_from_elem(e, default, lone, out);
-                }
-            }
+            let held = elem.children.iter();
+            held.flat_map(|c| equations(c, default, lone)).collect()
         }
     }
 }
@@ -1248,6 +1404,37 @@ pub(crate) fn paragraph_has_math(paragraph: &ooxml_wml::types::Paragraph) -> boo
     zone_count(paragraph) > 0
 }
 
+/// The text of `paragraph`'s equations that is not in the math face, as runs of
+/// the paragraph, so that the font plan holds their fonts: normal text, and what
+/// that face has no letters for.
+pub(crate) fn text_runs(paragraph: &ooxml_wml::types::Paragraph) -> Vec<Run> {
+    fn collect(zone: &MathZone, out: &mut Vec<Run>) {
+        for el in &zone.elements {
+            let MathElement::Run(r) = el else {
+                let arguments = el.arguments().into_iter();
+                arguments.for_each(|zone| collect(zone, out));
+                continue;
+            };
+            let normal = is_normal(r);
+            let other = |c: &char| {
+                normal || !matches!(font_slot_class(*c), FontSlot::Ascii | FontSlot::HighAnsi)
+            };
+            let text: String = r.text.chars().filter(other).collect();
+            if !text.is_empty() {
+                out.push(word_run(r.word_properties.as_ref(), text));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for child in &paragraph.extra_children {
+        for equation in equations(&child.node, None, false) {
+            let zones = equation.zones.into_iter().map(parse_zone);
+            zones.for_each(|zone| collect(&zone, &mut out));
+        }
+    }
+    out
+}
+
 /// Is `paragraph`'s one zone all it holds, no text and no picture beside it? A
 /// bare `<m:oMath>` is a display equation then (measured in Word), and an inline
 /// one among other content (§22.1.2.77). `Paragraph::text()` does not walk
@@ -1267,13 +1454,14 @@ fn layout_zone(zone: &MathZone, style: Style, ctx: &MathContext) -> MathBox {
 }
 
 /// Lay out `elements` in a row. The runs among them that name no style are set in
-/// `default`.
+/// `default`. Declared: the space between them is by the size of the first.
 fn layout_elements(
     elements: &[MathElement],
     default: MathStyle,
     style: Style,
     ctx: &MathContext,
 ) -> MathBox {
+    let ctx = &ctx.formatted(first(elements).flatten());
     let atoms = elements
         .iter()
         .flat_map(|e| layout_element(e, default, style, ctx));
@@ -1287,6 +1475,7 @@ fn layout_element(
     style: Style,
     ctx: &MathContext,
 ) -> Vec<MathBox> {
+    let ctx = &ctx.formatted(formatting(el).flatten());
     vec![match el {
         MathElement::Run(r) => return layout_run(r, style, ctx, default),
         MathElement::Fraction(f) => layout_fraction(f, style, ctx),
@@ -1463,6 +1652,11 @@ fn marked_row(atoms: Vec<MathBox>, style: Style, ctx: &MathContext) -> (MathBox,
 
 // ─── text runs (leaf) ────────────────────────────────────────────────────────
 
+/// Is this run normal text (§22.1.2.74)?
+fn is_normal(r: &MathRun) -> bool {
+    r.properties.as_ref().is_some_and(|p| p.normal)
+}
+
 /// Is `c` a math *variable* letter (rendered italic by the OMML convention)?
 /// ASCII letters, the Greek letter blocks, and the partial differential and
 /// the nabla (seen in Word); digits/operators/space stay upright even inside
@@ -1510,12 +1704,12 @@ fn resolve_plane(script: Option<MathScript>, bold: bool, slant: bool) -> MathPla
 /// Declared: the operators of a literal run are spaced as any other, as measured
 /// in Word. The example of §22.1.2.58 gives them no space.
 ///
-/// Normal text has neither alphabet nor style (CT_RPR, §A.6.1). It is upright,
-/// and one term however it reads (§22.1.2.74).
-/// Declared: it is set in the math font like the runs around it. Its `w:rPr`
-/// can name another, which the parser does not keep.
+/// Normal text has neither alphabet nor style (CT_RPR, §A.6.1), and is one term
+/// however it reads (§22.1.2.74). It is in the font its `w:rPr` names, else in its
+/// paragraph's (measured in Word). A character of any run that the math face has
+/// no glyph for is set likewise.
 fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) -> Vec<MathBox> {
-    let normal = r.properties.as_ref().is_some_and(|p| p.normal);
+    let normal = is_normal(r);
     let (script, sty) = match &r.properties {
         _ if normal => (None, MathStyle::Plain),
         Some(p) => (p.script, p.style.unwrap_or(default)),
@@ -1525,9 +1719,12 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
     let italic = matches!(sty, MathStyle::Italic | MathStyle::BoldItalic);
     let math = ctx.face.is_some();
 
+    let slot = |ch| resolve_font_slot(font_slot_class(ch), ctx.own.run_is_complex);
+    let lacks = |ch: char| !ch.is_whitespace() && ctx.face.is_some_and(|f| f.glyph(ch).is_none());
+
     // Every operator is an atom, and so are the letters, the blanks or the other
-    // terms between two, of one slant.
-    let mut groups: Vec<(AtomClass, bool, String)> = Vec::new();
+    // terms between two, of one slant and font.
+    let mut groups: Vec<(AtomClass, bool, Option<FontSlot>, String)> = Vec::new();
     let mut digit = false;
     let mut chars = r.text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -1539,14 +1736,18 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
             char_class(ch, number)
         };
         let slant = italic && is_math_variable(ch);
+        let slot = (normal || lacks(ch)).then(|| slot(ch));
         let joins = matches!(class, AtomClass::Letter | AtomClass::Ord | AtomClass::Blank);
         match groups.last_mut() {
-            Some((c, s, text)) if joins && (*c, *s) == (class, slant) => text.push(ch),
-            _ => groups.push((class, slant, ch.to_string())),
+            Some((c, s, f, text)) if joins && (*c, *s, *f) == (class, slant, slot) => text.push(ch),
+            _ => groups.push((class, slant, slot, ch.to_string())),
         }
     }
 
-    let set = |(class, slant, text): (AtomClass, bool, String)| {
+    let set = |(class, slant, slot, text): (AtomClass, bool, Option<FontSlot>, String)| {
+        if let Some(slot) = slot {
+            return glyph_box(&text, &ctx.text_run(slot, &text, style), ctx).of(class);
+        }
         let plane = resolve_plane(script, bold, slant);
         // Per-character alphabet mapping — ONLY when a math face is routed (a
         // body-font miss leaves the ASCII char unchanged, as on the proxy path),
@@ -1555,7 +1756,7 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
             text.chars()
                 .map(|c| {
                     let m = match c {
-                        '-' if !normal => '\u{2212}',
+                        '-' => '\u{2212}',
                         _ => math_alpha_pure(c, plane),
                     };
                     if m == c {
@@ -1593,18 +1794,17 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
 /// width, and how far its ink reaches above and below the baseline, in px:
 /// every rule of the `MATH` table counts from the ink. Text with none, such as
 /// a space, reaches nowhere.
-fn measure(
-    text: &str,
-    run: &RunStyle,
-    ctx: &MathContext<'_>,
-) -> (Option<ShapedRun>, f64, f64, f64) {
+fn measure(text: &str, run: &RunStyle, ctx: &MathContext) -> (Option<ShapedRun>, f64, f64, f64) {
     let em = pt_to_px(run.font_pt);
     let estimate = text.chars().count() as f64 * em * 0.5;
     let weight = if run.bold { 700 } else { 400 };
     let Some(font) = ctx.fc.resolve(&run.family, weight, run.italic) else {
         return (None, estimate, em * 0.8, em * 0.2);
     };
-    let Some(shaped) = ctx.faces.shape(text, font, run.font_pt) else {
+    let shaped = ctx
+        .faces
+        .shape_with(text, font, run.font_pt, run.glyph_features);
+    let Some(shaped) = shaped else {
         let m = font_metrics(font, run.font_pt);
         return (None, estimate, m.ascent, m.descent);
     };
@@ -1618,7 +1818,7 @@ fn measure(
 
 /// A single-run box carrying `text` in `run`'s font. No text, as in a character
 /// property without a value, is no box.
-fn glyph_box(text: &str, run: &RunStyle, ctx: &MathContext<'_>) -> MathBox {
+fn glyph_box(text: &str, run: &RunStyle, ctx: &MathContext) -> MathBox {
     if text.is_empty() {
         return MathBox::empty();
     }
@@ -1864,7 +2064,7 @@ fn stacked_fraction(
     out.absorb(num, num_at, -up);
     out.absorb(den, den_at, down);
     if bar {
-        out.rule(0.0, -axis, width, thickness);
+        out.rule(0.0, -axis, width, thickness, ctx);
     }
     out.width = width;
     out
@@ -2023,7 +2223,13 @@ fn layout_radical(r: &Radical, style: Style, ctx: &MathContext) -> MathBox {
     let (sign_width, width) = (sign.width, radicand.width);
     out.absorb(sign, at, dy);
     out.absorb(radicand, at + sign_width, 0.0);
-    out.rule(at + sign_width, thickness / 2.0 - top, width, thickness);
+    out.rule(
+        at + sign_width,
+        thickness / 2.0 - top,
+        width,
+        thickness,
+        ctx,
+    );
     out.ascent = out.ascent.max(top + c.radical_extra_ascender * em);
     out
 }
@@ -2261,14 +2467,19 @@ fn layout_array_row(zone: &MathZone, style: Style, ctx: &MathContext) -> (MathBo
                         text: text.to_string(),
                         ..r.clone()
                     };
-                    atoms.extend(layout_run(&run, style, ctx, MathStyle::Italic));
+                    let run = MathElement::Run(run);
+                    atoms.extend(layout_element(&run, MathStyle::Italic, style, ctx));
                 }
             }
             other => atoms.extend(layout_element(other, MathStyle::Italic, style, ctx)),
         }
     }
     atoms.retain(|b| !b.is_empty() || b.first == AtomClass::Mark);
-    marked_row(atoms, style, ctx)
+    marked_row(
+        atoms,
+        style,
+        &ctx.formatted(first(&zone.elements).flatten()),
+    )
 }
 
 // ─── functions, marks, boxes ─────────────────────────────────────────────────
@@ -2323,13 +2534,13 @@ fn layout_bar(b: &Bar, style: Style, ctx: &MathContext) -> MathBox {
         VerticalPosition::Top => {
             let thickness = (c.overbar_rule_thickness * em).max(1.0);
             let y = out.ascent + c.overbar_vertical_gap * em + thickness / 2.0;
-            out.rule(0.0, -y, width, thickness);
+            out.rule(0.0, -y, width, thickness, ctx);
             out.ascent += c.overbar_extra_ascender * em;
         }
         VerticalPosition::Bottom => {
             let thickness = (c.underbar_rule_thickness * em).max(1.0);
             let y = out.descent + c.underbar_vertical_gap * em + thickness / 2.0;
-            out.rule(0.0, y, width, thickness);
+            out.rule(0.0, y, width, thickness, ctx);
             out.descent += c.underbar_extra_descender * em;
         }
     }
@@ -2406,7 +2617,7 @@ fn layout_border_box(b: &BorderBox, style: Style, ctx: &MathContext) -> MathBox 
         (b.strike_horizontal, middle),
     ] {
         if drawn {
-            out.rule(0.0, y, width, thickness);
+            out.rule(0.0, y, width, thickness, ctx);
         }
     }
     for (drawn, x) in [
@@ -2420,6 +2631,7 @@ fn layout_border_box(b: &BorderBox, style: Style, ctx: &MathContext) -> MathBox 
                 y: -ascent,
                 thickness,
                 height,
+                color: ctx.color(),
             });
         }
     }
@@ -2443,7 +2655,7 @@ fn layout_border_box(b: &BorderBox, style: Style, ctx: &MathContext) -> MathBox 
                 dy: 0.0,
                 ch: ch.to_string(),
                 pt_equiv: ctx.pt(style),
-                color: ctx.run(style).color,
+                color: ctx.color(),
                 segs,
             });
         }
@@ -2461,8 +2673,9 @@ fn layout_border_box(b: &BorderBox, style: Style, ctx: &MathContext) -> MathBox 
 /// operator, or a differential (§22.1.2.29), which has a thin space before it
 /// (measured in Word).
 ///
-/// Declared: `m:brk`, `m:aln` and `m:noBreak` say where a line that is too long
-/// ends, which none does yet.
+/// Declared: `m:brk` (§22.1.2.15), by which a line starts at the box, is not used
+/// yet, and neither are `m:aln` and `m:noBreak`, which are about the lines of an
+/// equation too long for one.
 fn layout_box(b: &ooxml_omml::MathBox, style: Style, ctx: &MathContext) -> MathBox {
     use AtomClass::{Bin, Inner, Op, Ord, Rel};
     let held = layout_zone(&b.content, style, ctx);
@@ -2509,32 +2722,47 @@ fn layout_phantom(p: &Phantom, style: Style, ctx: &MathContext) -> MathBox {
 
 /// Paint a laid-out math atom whose origin sits at `(x0, baseline)`. Reuses the
 /// text glyph paint path wholesale (font + fill + shaped cluster walk) and draws
-/// each fraction rule as a device-snapped `fill_rect`.
+/// each fraction rule as a device-snapped `fill_rect`. What sets no colour of its
+/// own is `auto`.
 pub(crate) fn render_math_box(
     p: &dyn Painter,
     m: &MathBox,
     x0: f64,
     baseline: f64,
+    auto: &str,
 ) -> Result<(), JsValue> {
+    let ink = |color: &Option<String>| p.set_fill_style_str(color.as_deref().unwrap_or(auto));
     for node in &m.nodes {
         match node {
             MathNode::Glyph { dx, dy, style, text, shaped } => {
                 p.set_font(&style.font_css());
-                p.set_fill_style_str(&style.color);
+                p.set_fill_style_str(if style.auto_color { auto } else { &style.color });
                 let gx = x0 + dx;
                 let gy = baseline + dy;
                 // Math lays out left to right; its glyphs are placed one by one.
                 paint_run_text(p, style, shaped.as_ref(), text, TextOrder::Ltr, gx, gy)?;
             }
-            MathNode::Rule { x, y, w, thickness } => {
-                p.set_fill_style_str(crate::DEFAULT_TEXT_COLOR);
+            MathNode::Rule {
+                x,
+                y,
+                w,
+                thickness,
+                color,
+            } => {
+                ink(color);
                 p.fill_rect(x0 + x, baseline + y - thickness / 2.0, *w, *thickness);
             }
-            MathNode::VRule { x, y, thickness, height } => {
+            MathNode::VRule {
+                x,
+                y,
+                thickness,
+                height,
+                color,
+            } => {
                 // Centre the stroke on `x` (mirrors Rule centring `y` on its line)
                 // so the vertical edge paints crisply through the same device-snap
                 // Painter path as every horizontal rule and glyph.
-                p.set_fill_style_str(crate::DEFAULT_TEXT_COLOR);
+                ink(color);
                 p.fill_rect(x0 + x - thickness / 2.0, baseline + y, *thickness, *height);
             }
             MathNode::GlyphOutline { dx, dy, color, segs, .. } => {
@@ -2542,7 +2770,8 @@ pub(crate) fn render_math_box(
                 // its outline through the EXISTING Painter path vocabulary — so it
                 // rides DevicePainter's offset, NullPainter's no-op, and the
                 // worker/replay display list with zero new opcodes.
-                render_glyph_outline(p, segs, x0 + dx, baseline + dy, color);
+                ink(color);
+                render_glyph_outline(p, segs, x0 + dx, baseline + dy);
             }
         }
     }
@@ -2550,10 +2779,9 @@ pub(crate) fn render_math_box(
 }
 
 /// Replay a flattened glyph outline (device px, box-relative) offset to
-/// `(ox, oy)` and fill it in `color`. This is the `fill_glyph_outline` primitive
+/// `(ox, oy)` and fill it. This is the `fill_glyph_outline` primitive
 /// realized on the existing trait path ops (no Path2D FFI, no new replay op).
-fn render_glyph_outline(p: &dyn Painter, segs: &[PathSeg], ox: f64, oy: f64, color: &str) {
-    p.set_fill_style_str(color);
+fn render_glyph_outline(p: &dyn Painter, segs: &[PathSeg], ox: f64, oy: f64) {
     p.begin_path();
     for seg in segs {
         match *seg {

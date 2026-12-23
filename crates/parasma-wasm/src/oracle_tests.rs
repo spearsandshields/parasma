@@ -6774,6 +6774,11 @@ struct GlyphSnap {
     ink: (f64, f64),
     /// The points of the path it is painted by, where it is painted by one.
     outline: Vec<(f64, f64)>,
+    /// Its colour, `None` where that is automatic.
+    color: Option<String>,
+    /// Its font, and whether that is the bold cut.
+    family: String,
+    bold: bool,
 }
 
 /// Reverse the math-alphabet map: a Mathematical Alphanumeric Symbols
@@ -6870,6 +6875,7 @@ struct RuleSnap {
     y: f64,
     w: f64,
     thickness: f64,
+    color: Option<String>,
 }
 
 /// One laid-out border-box VRule (vertical edge) node.
@@ -6879,6 +6885,7 @@ struct VRuleSnap {
     y: f64,
     thickness: f64,
     height: f64,
+    color: Option<String>,
 }
 
 /// A math atom snapshot lifted from a laid-out page (in-crate access to the
@@ -6968,22 +6975,27 @@ fn item_snaps(viewer: &Viewer) -> Vec<ItemSnap> {
                                             italic: style.italic,
                                             ink: math_ink(text, style.font_pt, *dy),
                                             outline: Vec::new(),
+                                            color: (!style.auto_color).then(|| style.color.clone()),
+                                            family: style.family.clone(),
+                                            bold: style.bold,
                                         });
                                     }
-                                    MathNode::Rule { x, y, w, thickness } => {
+                                    MathNode::Rule { x, y, w, thickness, color } => {
                                         rules.push(RuleSnap {
                                             x: *x,
                                             y: *y,
                                             w: *w,
                                             thickness: *thickness,
+                                            color: color.clone(),
                                         });
                                     }
-                                    MathNode::VRule { x, y, thickness, height } => {
+                                    MathNode::VRule { x, y, thickness, height, color } => {
                                         vrules.push(VRuleSnap {
                                             x: *x,
                                             y: *y,
                                             thickness: *thickness,
                                             height: *height,
+                                            color: color.clone(),
                                         });
                                     }
                                     // A MATH size-variant glyph painted by outline
@@ -6995,8 +7007,8 @@ fn item_snaps(viewer: &Viewer) -> Vec<ItemSnap> {
                                         dy,
                                         ch,
                                         pt_equiv,
+                                        color,
                                         segs,
-                                        ..
                                     } => {
                                         glyphs.push(GlyphSnap {
                                             text: demath_str(ch),
@@ -7007,6 +7019,9 @@ fn item_snaps(viewer: &Viewer) -> Vec<ItemSnap> {
                                             italic: false,
                                             ink: outline_ink(segs, *dy),
                                             outline: outline_points(segs, *dx, *dy),
+                                            color: color.clone(),
+                                            family: String::new(),
+                                            bold: false,
                                         });
                                     }
                                 }
@@ -9805,7 +9820,9 @@ fn math_operators_in_a_script_are_not_spaced() {
 /// gives it the usual one (measured), which is what its author saw.
 #[test]
 fn math_normal_text_is_not_spaced() {
-    let run = |pr: &str, t: &str| format!("<m:r><m:rPr>{pr}</m:rPr><m:t>{t}</m:t></m:r>");
+    // In the math face, whose advances the gaps are counted by.
+    let font = r#"<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr>"#;
+    let run = |pr: &str, t: &str| format!("<m:r><m:rPr>{pr}</m:rPr>{font}<m:t>{t}</m:t></m:r>");
     let between = |pr: &str, t: &str| format!("{}{}{}", mr("a"), run(pr, t), mr("b"));
     assert_eq!(math_gaps(&between("<m:nor/>", "=")), [0.0, 0.0]);
     assert_eq!(math_gaps(&between("<m:lit/>", "=")), [5.0, 5.0]);
@@ -10272,6 +10289,179 @@ fn math_phantom_has_the_sizes_it_is_asked_for() {
     };
     assert_px(beside("<m:zeroWid/>"), 0.0, "no width");
     assert_px(beside(""), bare.width, "its width");
+}
+
+/// A run of an equation with the children `rpr` of its `w:rPr`.
+fn mword(rpr: &str, text: &str) -> String {
+    format!("<m:r><w:rPr>{rpr}</w:rPr><m:t>{text}</m:t></m:r>")
+}
+
+/// The same as normal text.
+fn mtext(rpr: &str, text: &str) -> String {
+    format!("<m:r><m:rPr><m:nor/></m:rPr><w:rPr>{rpr}</w:rPr><m:t>{text}</m:t></m:r>")
+}
+
+const RED: &str = r#"<w:color w:val="FF0000"/>"#;
+const BLUE: &str = r#"<w:color w:val="0000FF"/>"#;
+const DOUBLE: &str = r#"<w:sz w:val="44"/>"#;
+
+/// A run takes the colour and the size of its `w:rPr`, and stays in the math
+/// face and in the alphabet its `m:rPr` gives. The parts of an equation set twice
+/// as large are twice as far apart.
+#[test]
+fn math_runs_take_their_colour_and_size() {
+    let font = r#"<w:rFonts w:ascii="Arimo" w:hAnsi="Arimo"/>"#;
+    let m = math_snap(&[mr("a="), mword(&[font, RED, DOUBLE].concat(), "x")].concat());
+    let of = |t: &str| (m.glyph(t).font_pt, m.glyph(t).color.as_deref());
+    assert_eq!(of("a"), (11.0, None));
+    assert_eq!(of("x"), (22.0, Some("#FF0000")));
+    assert_eq!((m.glyph("x").raw.as_str(), m.glyph("x").family.as_str()), ("\u{1D465}", "XITS Math"));
+
+    let whole = |rpr: &str| {
+        let r = |t: &str| mword(rpr, t);
+        let sup = format!("<m:sSup><m:e>{}</m:e><m:sup>{}</m:sup></m:sSup>", r("b"), r("2"));
+        math_snap(&[r("a=b+"), mfrac("", &r("m"), &r("i")), sup].concat())
+    };
+    let (once, twice) = (whole(""), whole(DOUBLE));
+    assert_px(twice.width, 2.0 * once.width, "twice as wide");
+    for t in ["a", "=", "m", "i", "2"] {
+        assert_px(twice.glyph(t).font_pt, 2.0 * once.glyph(t).font_pt, t);
+        assert_px(twice.glyph(t).dx, 2.0 * once.glyph(t).dx, t);
+    }
+}
+
+/// What an object draws itself is formatted as its `m:ctrlPr` says, and with none
+/// as the first character it holds (§22.1.2.23).
+#[test]
+fn math_control_characters_take_their_formatting() {
+    let ctrl = |rpr: &str| format!("<m:ctrlPr><w:rPr>{rpr}</w:rPr></m:ctrlPr>");
+    let red = Some("#FF0000");
+    let m = math_snap(&mfrac(&ctrl(RED), &mr("a"), &mword(BLUE, "b")));
+    assert_eq!(m.rules[0].color.as_deref(), red);
+    assert_eq!(m.glyph("a").color, None);
+    assert_eq!(m.glyph("b").color.as_deref(), Some("#0000FF"));
+    let bar = |pr: &str| {
+        let m = math_snap(&mfrac(pr, &mword(RED, "a"), &mr("b")));
+        m.rules[0].color.clone()
+    };
+    assert_eq!(bar("").as_deref(), red, "as the first character");
+    assert_eq!(bar(&ctrl("")), None, "as the paragraph");
+
+    let inner = mfrac("", &mword(RED, "a"), &mr("b"));
+    assert_eq!(math_snap(&mobject("d", "", &inner)).glyph("(").color.as_deref(), red);
+    let inner = mfrac(&ctrl(BLUE), &mword(RED, "a"), &mr("b"));
+    let m = math_snap(&mobject("d", "", &inner));
+    assert_eq!(m.glyph(")").color.as_deref(), Some("#0000FF"), "as the bar, which is its first");
+    let m = math_snap(&mobject("d", &ctrl(DOUBLE), &mr("x")));
+    assert_eq!((m.glyph("(").font_pt, m.glyph("x").font_pt), (22.0, 11.0));
+
+    // Every character and every line an object draws.
+    let glyph = |object: String, t: &str| math_snap(&object).glyph(t).color.clone();
+    let rule = |object: String| math_snap(&object).rules[0].color.clone();
+    let root = |pr: &str| format!("<m:rad><m:radPr>{pr}</m:radPr><m:deg/><m:e>{}</m:e></m:rad>", mr("x"));
+    let sum = format!("<m:nary><m:naryPr>{}</m:naryPr><m:sub/><m:sup/><m:e/></m:nary>", ctrl(RED));
+    let of = |name: &str, pr: &str| mobject(name, &[pr, &ctrl(RED)].concat(), &mr("x"));
+    for color in [
+        glyph(root(&ctrl(RED)), "\u{221A}"),
+        rule(root(&ctrl(RED))),
+        glyph(sum, "\u{222B}"),
+        glyph(of("acc", ""), "^"),
+        rule(of("bar", "")),
+        glyph(of("groupChr", ""), "\u{23DF}"),
+        rule(of("borderBox", "")),
+        math_snap(&of("borderBox", "")).vrules[0].color.clone(),
+        glyph(of("borderBox", "<m:strikeBLTR/>"), "\u{2571}"),
+        glyph(mgrid(&ctrl(RED), &[&["", ""]]), "\u{2B1A}"),
+    ] {
+        assert_eq!(color.as_deref(), red);
+    }
+}
+
+/// An equation takes the colour of its paragraph's text, its lines too. Where
+/// that is automatic it is white over a dark background, as text is.
+#[test]
+fn math_lines_take_the_colour_of_the_text() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let body = |ppr: &str| {
+        let math = mfrac("", &mr("a"), &mr("b"));
+        format!("<w:p><w:pPr>{ppr}</w:pPr><m:oMath>{math}</m:oMath></w:p>")
+    };
+    let colours = |docx: Vec<u8>| {
+        let v = layout(docx);
+        let rec = RecordingPainter::new();
+        v.paint_wml_page(0, &rec, None).expect("paint page 0");
+        let mut fill = String::new();
+        let mut drawn = Vec::new();
+        for cmd in rec.take() {
+            match cmd {
+                DrawCmd::SetFillStyle(c) => fill = c,
+                DrawCmd::FillText { .. } => drawn.push(fill.clone()),
+                DrawCmd::FillRect { h, .. } if h < 3.0 => drawn.push(fill.clone()),
+                _ => {}
+            }
+        }
+        drawn
+    };
+    assert_eq!(colours(math_docx(&body(""))), ["#000000"; 3]);
+    let black = r#"<w:shd w:val="clear" w:color="auto" w:fill="000000"/>"#;
+    assert_eq!(colours(math_docx(&body(black))), ["#FFFFFF"; 3]);
+    let green = |x: Vec<u8>| {
+        let color = r#"<w:color w:val="00B050"/><w:sz w:val="22"/>"#;
+        unzip_replace(x, "word/styles.xml", r#"<w:sz w:val="22"/>"#, color)
+    };
+    assert_eq!(colours(green(math_docx(&body(black)))), ["#00B050"; 3]);
+}
+
+/// Normal text is in the font its `w:rPr` names, else in its paragraph's
+/// (measured in Word), and bold or slanted by that. Cambria Math is the math
+/// face. The font is one of those the document is known to use.
+#[test]
+fn math_normal_text_is_in_its_own_font() {
+    let faces = [("Tinos", "Tinos-Regular.ttf")];
+    let fonts = |ascii: &str, ea: &str| {
+        format!(r#"<w:rFonts w:ascii="{ascii}" w:hAnsi="{ascii}" w:eastAsia="{ea}"/>"#)
+    };
+    let set = |math: &str| {
+        let docx = math_docx(&format!("<w:p><m:oMath>{math}</m:oMath></w:p>"));
+        let v = layout_with_faces(docx, &faces);
+        let m = item_snaps(&v).into_iter().find_map(|i| i.math).expect("a math atom");
+        (m, v.families_used_native())
+    };
+    let family = |math: &str, text: &str| set(math).0.glyph(text).family.clone();
+    assert_eq!(family(&mtext("", "rate"), "rate"), "Arimo");
+    assert_eq!(family(&mtext(&fonts("Tinos", "Tinos"), "rate"), "rate"), "Tinos");
+    assert_eq!(family(&mtext(&fonts("Cambria Math", "Tinos"), "rate"), "rate"), "XITS Math");
+
+    let (m, _) = set(&[mtext(&["<w:b/><w:i/>", DOUBLE].concat(), "rate"), mr("x")].concat());
+    let rate = m.glyph("rate");
+    assert_eq!((rate.raw.as_str(), rate.bold, rate.italic, rate.font_pt), ("rate", true, true, 22.0));
+    assert_eq!(rate.color, None);
+    let (m, _) = set(&[mtext("", "rate"), mr("x")].concat());
+    let arimo = concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts/Arimo-Regular.ttf");
+    let bytes = std::fs::read(arimo).expect("Arimo");
+    let face = ttf_parser::Face::parse(&bytes, 0).expect("parse Arimo");
+    let units = |c| f64::from(face.glyph_hor_advance(face.glyph_index(c).unwrap()).unwrap());
+    let width: f64 = "rate".chars().map(units).sum::<f64>() / f64::from(face.units_per_em());
+    assert_px(m.glyph("x").dx, width * crate::engine::units::pt_to_px(11.0), "its width");
+
+    // What the math face has no letter for is in the text's font, in any run.
+    let han = "\u{901F}\u{5EA6}";
+    let ea = fonts("Cambria Math", "Tinos");
+    let mixed = [mword(&ea, &format!("v{han}")), mtext(&fonts("Arimo", "Tinos"), &format!("{han}v"))];
+    for run in &mixed {
+        let (m, plan) = set(run);
+        assert_eq!(m.glyph(han).family, "Tinos", "{run}");
+        assert_ne!(m.glyph("v").family, "Tinos");
+        assert!(plan.iter().any(|f| f == "Tinos"));
+    }
+    let planned = |math: &str| set(math).1.iter().any(|f| f == "Tinos");
+    assert!(planned(&mtext(&fonts("Tinos", "Arimo"), "rate")));
+    assert!(planned(&mobject("bar", "", &mtext(&fonts("Tinos", "Arimo"), "rate"))));
+    assert!(!planned(&mword(&fonts("Tinos", "Tinos"), "x")), "a letter of the math face");
+    // In the second equation of a math paragraph too.
+    let zones = format!("<m:oMath/><m:oMath>{}</m:oMath>", mtext(&fonts("Tinos", "Arimo"), "rate"));
+    let docx = math_docx(&format!("<w:p><m:oMathPara>{zones}</m:oMathPara></w:p>"));
+    assert!(layout(docx).families_used_native().iter().any(|f| f == "Tinos"));
 }
 
 /// A line that holds an equation is as tall as a line of its paragraph's text
