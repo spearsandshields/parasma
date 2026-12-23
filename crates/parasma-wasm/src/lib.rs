@@ -9230,7 +9230,7 @@ mod fixpoint_invalid_checkpoint_tests {
         let filler = vec!["a"; 6000].join(" ");
         let body = format!(
             r#"<w:p><w:pPr><w:spacing w:line="12840" w:lineRule="exact"/></w:pPr><w:r>{top_anchor}</w:r><w:r><w:t>filler</w:t></w:r></w:p>
-<w:p><w:pPr><w:rPr><w:sz w:val="2"/></w:rPr></w:pPr><w:r><w:rPr><w:sz w:val="2"/></w:rPr><w:t xml:space="preserve">{filler}</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="264" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/></w:rPr></w:pPr><w:r><w:rPr><w:sz w:val="2"/></w:rPr><w:t xml:space="preserve">{filler}</w:t></w:r></w:p>
 <w:p><w:pPr><w:spacing w:line="1500" w:lineRule="exact"/></w:pPr><w:r><w:t>above the anchor</w:t></w:r></w:p>
 <w:p><w:pPr><w:spacing w:line="1500" w:lineRule="exact"/></w:pPr><w:r>{low_anchor}</w:r><w:r><w:t>anchor paragraph</w:t></w:r></w:p>
 <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#,

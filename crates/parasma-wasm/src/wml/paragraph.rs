@@ -1719,9 +1719,11 @@ impl ParagraphLayout {
             Some(p) if p > 0.0 => lh.max(p),
             _ => lh,
         };
+        // Where nothing names a height the line is single-spaced, as tall as its
+        // font has it (measured in Word, in compatibility modes 12 and 15).
         let Some(spacing_twips) = self.line_spacing_twips else {
-            // No explicit line rule → single spacing.
-            return LineHeight::whole(snap((font_px * 1.2).max(content_height)));
+            let single = if content_height > 0.0 { content_height } else { font_px };
+            return LineHeight::whole(snap(single));
         };
         match self.line_spacing_rule {
             STLineSpacingRule::Exact => LineHeight::whole(twips_to_px(spacing_twips)),
@@ -1890,13 +1892,17 @@ mod line_height_tests {
         assert!((lh - 568.0).abs() < 1e-6, "got {lh}");
     }
 
+    /// With no line rule, a line is as tall as with one of a single line, however
+    /// small its font is.
     #[test]
-    fn no_explicit_spacing_text_only_unchanged() {
-        // Text alone: never less than 1.2 times its font.
-        let p = para(None, STLineSpacingRule::Auto);
-        let lh = p.line_height(12.0, 20.0, 0.0).advance;
-        let expected = (pt_to_px(12.0) * 1.2).max(20.0);
-        assert!((lh - expected).abs() < 1e-6, "None text-only changed: {lh} vs {expected}");
+    fn no_explicit_spacing_is_single_spacing() {
+        let absent = para(None, STLineSpacingRule::Auto);
+        let single = para(Some(240), STLineSpacingRule::Auto);
+        for (pt, height) in [(8.0, 12.27), (12.0, 18.4), (12.0, 20.0)] {
+            let lh = absent.line_height(pt, height, 0.0).advance;
+            assert!((lh - height).abs() < 1e-6, "{pt} pt: {lh}");
+            assert_eq!(lh, single.line_height(pt, height, 0.0).advance);
+        }
     }
 
     #[test]

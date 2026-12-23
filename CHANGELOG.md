@@ -10,6 +10,10 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: a line is as tall as its font has it where the file names no line
+  spacing, as in Word. It was at least 13.2 points tall there, and a fifth
+  taller than its letters, so that small text stood far apart and a document
+  could take more pages.
 - Documents: an equation draws every character its file holds. A "<", ">" or
   "&", and any character the file gives by its number, was left out of its
   text, and read wrong as a bracket or an operator sign.

@@ -1430,7 +1430,10 @@ fn oracle_flow_layout_snapshot() {
     // Items re-recorded for the space that ends a justified line, which is no
     // longer widened and hangs past the edge (§17.18.44): the other gaps of each
     // such line widen by its share. Only item widths moved.
-    assert_oracle("oracle-flow", oracle_flow_docx(), 5, 0x1120228cbdd0c40a);
+    // Re-baselined for lines that name no spacing, which are as tall as their font
+    // has them, no longer 13.2 pt at least: text moves up, some of it a page.
+    // The items are the same. Page count held at 5.
+    assert_oracle("oracle-flow", oracle_flow_docx(), 5, 0x9e8391b210474c50);
 }
 
 #[test]
@@ -1472,7 +1475,10 @@ fn oracle_objects_layout_snapshot() {
     // columns is above both, so the second starts 8 px lower on page 1, with its
     // rule. The heading below them keeps the larger of its 12 pt and the 6 pt
     // after the paragraph above it, not both: it and its page stand 8 px higher.
-    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0x94b13e6b4901286a);
+    // Re-baselined for lines that name no spacing, which are as tall as their font
+    // has them, no longer 13.2 pt at least: text moves up, some of it a page.
+    // The items are the same. Page count held at 5.
+    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0x63860001b45df848);
 }
 
 // ─── oracle document: "hdr-ftr-inherit" ─────────────────────────────────────
@@ -1549,7 +1555,10 @@ fn oracle_hdr_ftr_inherit() {
     // Recorded from the first GREEN run with the inheritance post-pass live.
     // Re-baselined: header/footer lines record the band's real text edges
     // (see oracle-flow); segment starts unchanged.
-    assert_oracle("oracle-hdr-ftr-inherit", oracle_hdr_ftr_inherit_docx(), 2, 0xf2e5840c3c26607f);
+    // Re-baselined for lines that name no spacing, which are as tall as their font
+    // has them, no longer 13.2 pt at least.
+    // Only heights and baselines moved.
+    assert_oracle("oracle-hdr-ftr-inherit", oracle_hdr_ftr_inherit_docx(), 2, 0x77088ae6d404452b);
 }
 
 // ─── selection setter lineage: the setter round-trip / normalize / clear pins
@@ -2919,9 +2928,10 @@ fn multicol_page_float_cascade_docx() -> Vec<u8> {
     // 1.75in..3.25in band). Three small paras then sit atop column 1 so the anchor
     // lands DEEP in column 1 (content above it there) — the cross-column detection
     // the PAGE-scoped block_tops + page tier make visible.
-    for i in 0..5 { body.push_str(&p("", &r("", &filler(i, 6)))); }
-    for i in 5..8 { body.push_str(&p("", &r("", &filler(i, 2)))); }
-    body.push_str(&format!("<w:p>{tb}{}</w:p>", r("", &filler(8, 2))));
+    let line = r#"<w:spacing w:line="264" w:lineRule="exact"/>"#;
+    for i in 0..5 { body.push_str(&p(line, &r("", &filler(i, 6)))); }
+    for i in 5..8 { body.push_str(&p(line, &r("", &filler(i, 2)))); }
+    body.push_str(&p(line, &format!("{tb}{}", r("", &filler(8, 2)))));
     body.push_str(r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="2" w:space="720"/></w:sectPr>"#);
     wps_docx(&body)
 }
@@ -11480,7 +11490,7 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:fName><m:r><m:t>sin</m:t></m:r></m:fName>"#,
             r#"<m:e><m:r><m:t>x</m:t></m:r></m:e>"#,
             r#"</m:func></m:oMath></w:p>"#,
-        )), 0xe407218b632afc72),
+        )), 0x852dbda16897b418),
         ("accent-hat", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">a=</w:t></w:r>"#,
             r#"<m:oMath><m:acc><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc></m:oMath></w:p>"#,
@@ -11516,12 +11526,12 @@ fn math_fixtures_geometry_pinned() {
         ("borderbox", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">x=</w:t></w:r>"#,
             r#"<m:oMath><m:borderBox><m:e><m:r><m:t>x</m:t></m:r></m:e></m:borderBox></m:oMath></w:p>"#,
-        )), 0x4e2ceb0dbc531516),
+        )), 0xa694b1d6e4bbc2c0),
         ("phantom", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">h=</w:t></w:r>"#,
             r#"<m:oMath><m:phant><m:phantPr><m:show m:val="0"/></m:phantPr>"#,
             r#"<m:e><m:r><m:t>xyz</m:t></m:r></m:e></m:phant></m:oMath></w:p>"#,
-        )), 0x076221619ae99efc),
+        )), 0xdfb2532327d622f2),
     ];
     let dump_all = std::env::var("ORACLE_DUMP").is_ok();
     let mut drift = Vec::new();
@@ -11810,7 +11820,10 @@ fn oracle_blocked_band_snapshot() {
     // box's interior line moved down 4.80 px (b13.28 -> b18.08), the default
     // 0.05 inch top margin the layout used to omit. Nothing else in the dump
     // changed (diffed in full, before and after).
-    assert_oracle("oracle-blocked-band", blocked_band_midparagraph_docx(), 1, 0xb4283ad30f4eb401);
+    // Re-baselined for lines that name no spacing, which are as tall as their font
+    // has them, no longer 13.2 pt at least.
+    // Only heights and baselines moved.
+    assert_oracle("oracle-blocked-band", blocked_band_midparagraph_docx(), 1, 0x31aad700aee69813);
 }
 
 // ─── fixture debt: the "attributes" oracle ──────────────────────────────────
@@ -11978,7 +11991,10 @@ fn oracle_attributes_snapshot() {
     // Re-baselined for §17.3.1.24 border reserves: the bordered paragraph's
     // top border (2px + 5.33px space) moves its text down 7.33px, and its
     // bottom border (1.33px + 2.67px) the lines after it a further 4px.
-    assert_oracle("oracle-attributes", oracle_attributes_docx(), 1, 0xc91bd188f07dd54e);
+    // Re-baselined for lines that name no spacing, which are as tall as their font
+    // has them, no longer 13.2 pt at least.
+    // Only heights and baselines moved.
+    assert_oracle("oracle-attributes", oracle_attributes_docx(), 1, 0xc9d1f631ae98e472);
 }
 
 /// The fixture above is only worth its weight if it really does carry the axes
@@ -12921,7 +12937,10 @@ fn oracle_both_sides_snapshot() {
     // Re-baselined 2026-11-25 for text-box margins: the text box's interior
     // line moved down 4.80 px, the default 0.05 inch top margin; nothing else
     // in the dump changed.
-    assert_oracle("oracle-both-sides", oracle_both_sides_docx(), 1, 0x7f990f51fb7024e7);
+    // Re-baselined for lines that name no spacing, which are as tall as their font
+    // has them, no longer 13.2 pt at least.
+    // Only heights and baselines moved.
+    assert_oracle("oracle-both-sides", oracle_both_sides_docx(), 1, 0x47c9d102a9e0845c);
 }
 
 // ─── the memory census ───────────────────────────────────────────────────────
@@ -24699,7 +24718,7 @@ fn a_floating_drawing_keeps_text_out_of_its_room() {
 /// fit above the bottom margin too, or the picture goes to the next page.
 #[test]
 fn a_floating_picture_needs_room_for_the_effect_below_it() {
-    let filler = p("", &r("", "Filler line")).repeat(40);
+    let filler = p(r#"<w:spacing w:line="264" w:lineRule="exact"/>"#, &r("", "Filler line")).repeat(40);
     for (effect, page) in [(0, 0), (20, 1)] {
         let picture = room_drawing("picture", Some(r#"<wp:wrapSquare wrapText="bothSides"/>"#), (50, 150), 0, [0, 30, 0, effect]);
         let v = layout_today(&format!("{filler}{}", p("", &format!("{picture}{}", r("", "Text")))));
