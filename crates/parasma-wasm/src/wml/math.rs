@@ -31,7 +31,8 @@
 //! at an operator, as Word breaks one (measured): it is laid out in the parts that
 //! a line can end between ([`layout_parts`]), each an Item for the packers, and
 //! those that share a line are made one again when that is placed
-//! ([`join_parts`]). Declared: a run or a box with `m:brk` (§22.1.2.15) does not
+//! ([`join_parts`]). The document says which of the two lines has the operator
+//! ([`BreakAt`]). Declared: a run or a box with `m:brk` (§22.1.2.15) does not
 //! start a line yet, nor does `m:aln` (§22.1.2.3) line one up.
 //!
 //! Placement: parts are measured by the ink of their glyphs and placed by the
@@ -829,6 +830,12 @@ pub(crate) struct MathBox {
     /// The space between it and the next part of its equation, where a line can
     /// end between the two ([`may_break`]). `None` where nothing follows it there.
     pub(crate) gap: Option<f64>,
+    /// The operator that a line that ends in the gap has there, where that is to be
+    /// on both lines ([`BreakAt::Repeat`]).
+    pub(crate) again: Option<Box<MathBox>>,
+    /// The plus sign that stands for the minus it starts with, where one that an
+    /// equation breaks at can be the other (§22.1.2.17).
+    pub(crate) plus: Option<Box<MathBox>>,
 }
 
 /// A single flattened math primitive.
@@ -942,6 +949,8 @@ impl MathBox {
             display: None,
             spread: Vec::new(),
             gap: None,
+            again: None,
+            plus: None,
         }
     }
 
@@ -992,17 +1001,37 @@ impl MathBox {
         self.gap.unwrap_or(0.0)
     }
 
+    /// How wide it is if a line ends in it.
+    pub(crate) fn width_at_end(&self) -> f64 {
+        let again = self.again.as_ref();
+        again.map_or(self.width, |operator| {
+            self.width + self.gap() + operator.width
+        })
+    }
+
     /// Whether another part of its equation follows.
     pub(crate) fn goes_on(&self) -> bool {
         self.gap.is_some()
     }
 
     /// Take in `part`, the next one of its equation.
-    fn append(&mut self, part: MathBox) {
+    fn append(&mut self, mut part: MathBox) {
         (self.last, self.slant) = (part.last, part.slant);
         let at = self.width + self.gap();
         self.gap = part.gap;
+        self.again = part.again.take();
         self.absorb(part, at, 0.0);
+    }
+
+    /// Make it all that its line holds of its equation.
+    fn end_line(&mut self) {
+        let gap = self.gap.take().unwrap_or(0.0);
+        if let Some(operator) = self.again.take() {
+            self.absorb(*operator, self.width + gap, 0.0);
+        }
+        if let Some(plus) = self.plus.take() {
+            self.nodes.splice(..1, plus.nodes);
+        }
     }
 
     /// Move the nodes from one on, up to the next in `by`, by so many times
@@ -1095,6 +1124,8 @@ pub(crate) struct MathSettings {
     /// those of any other operator (§22.1.2.71 `m:naryLim`).
     integral_limits_over: bool,
     nary_limits_over: bool,
+    /// Where the operator is that an equation breaks at.
+    break_at: BreakAt,
     /// How far from the left edge a line of a display equation starts that is
     /// broken off the one before it, px (§22.1.2.120 `m:wrapIndent`). `None`
     /// where it stands at the right edge (§22.1.2.121 `m:wrapRight`).
@@ -1108,6 +1139,7 @@ impl MathSettings {
         small_fractions: false,
         integral_limits_over: false,
         nary_limits_over: true,
+        break_at: BreakAt::Before,
         wrap_indent: Some(Self::INCH),
     };
 
@@ -1119,21 +1151,24 @@ impl MathSettings {
             let value = settings_value(settings_xml, name);
             value.map(|v| v.as_deref().is_none_or(crate::on_off))
         };
-        let is = |name, other: &str| {
-            settings_value(settings_xml, name).flatten().as_deref() == Some(other)
-        };
-        let jc = settings_value(settings_xml, "defJc").flatten();
-        let twips = |name| {
-            let value = settings_value(settings_xml, name).flatten()?;
-            Some(twips_to_px(parse_twips(&value)?))
-        };
+        let value = |name| settings_value(settings_xml, name).flatten();
+        let is = |name, other: &str| value(name).as_deref() == Some(other);
+        let twips = |name| Some(twips_to_px(parse_twips(&value(name)?)?));
         Self {
             display_jc: on("dispDef")
                 .unwrap_or(true)
-                .then(|| Jc::parse(jc.as_deref())),
+                .then(|| Jc::parse(value("defJc").as_deref())),
             small_fractions: on("smallFrac").unwrap_or(false),
             integral_limits_over: is("intLim", "undOvr"),
             nary_limits_over: !is("naryLim", "subSup"),
+            break_at: match value("brkBin").as_deref() {
+                Some("after") => BreakAt::After,
+                Some("repeat") => BreakAt::Repeat {
+                    plus_ends: is("brkBinSub", "+-"),
+                    plus_starts: is("brkBinSub", "-+"),
+                },
+                _ => BreakAt::Before,
+            },
             wrap_indent: (!on("wrapRight").unwrap_or(false))
                 .then(|| twips("wrapIndent").unwrap_or(Self::INCH)),
         }
@@ -1153,6 +1188,19 @@ impl MathSettings {
             lead: self.wrap_indent.unwrap_or(0.0),
         })
     }
+}
+
+/// Where the operator is that an equation breaks at (§22.1.2.16 `m:brkBin`). It is
+/// for relations too, which the clause does not name.
+#[derive(Clone, Copy, PartialEq)]
+enum BreakAt {
+    /// At the start of the next line.
+    Before,
+    /// At the end of the line.
+    After,
+    /// At both. There a minus is a plus at the end of the line, or at the start of
+    /// the next, where the document says so (§22.1.2.17 `m:brkBinSub`).
+    Repeat { plus_ends: bool, plus_starts: bool },
 }
 
 /// How a math paragraph is justified (§22.1.3.7 `ST_Jc`), its edges physical.
@@ -1241,8 +1289,9 @@ pub(crate) fn join_text(items: &mut [Item]) {
 }
 
 /// Make the parts of an equation that share a line one again. The space after the
-/// last one is not on the line, if the next part is on another. `items` are the
-/// line's, as they are drawn, the parts in their order (`bidi_reorder_line`).
+/// last one is not on the line, if the next part is on another and the operator
+/// between them is not on both. `items` are the line's, as they are drawn, the
+/// parts in their order (`bidi_reorder_line`).
 pub(crate) fn join_parts(items: &mut Vec<Item>) {
     if items.iter().all(|it| it.math.is_none()) {
         return;
@@ -1260,7 +1309,7 @@ pub(crate) fn join_parts(items: &mut Vec<Item>) {
     }
     for item in items {
         if let Some(math) = &mut item.math {
-            math.gap = None;
+            math.end_line();
             (item.width, item.content_width) = (math.width, math.width);
         }
     }
@@ -1715,16 +1764,20 @@ fn glue(before: AtomClass, after: AtomClass, style: Style) -> f64 {
     }
 }
 
-/// Whether an equation too wide for its line can break between two atoms: before a
-/// relation or a binary operator, as §22.1.2.16 has it by default, but not between
-/// two relations, which are one.
+/// Whether an equation too wide for its line can break between two atoms: on the
+/// side of a relation or a binary operator that `at` says, but not between two
+/// relations, which are one.
 ///
 /// Declared: ECMA-376 leaves it to the layout where an equation breaks of itself
-/// (§22.1.2.15), and Word was measured to break one, not where. So the last
-/// operator that fits ends the line, be it a relation or not.
-fn may_break(before: AtomClass, after: AtomClass) -> bool {
+/// (§22.1.2.15), and Word was measured to break one, not where. So a line has as
+/// many terms as fit, and a relation is no better a break than another operator.
+fn may_break(before: AtomClass, after: AtomClass, at: BreakAt) -> bool {
     use AtomClass::{Bin, Rel};
-    matches!(after, Bin | Rel) && before != Rel
+    let operator = match at {
+        BreakAt::After => before,
+        BreakAt::Before | BreakAt::Repeat { .. } => after,
+    };
+    matches!(operator, Bin | Rel) && (before, after) != (Rel, Rel)
 }
 
 /// The class of an atom that is a term or an operator, not what stands between two.
@@ -1799,13 +1852,24 @@ fn layout_parts(atoms: Vec<MathBox>, style: Style, ctx: &MathContext) -> Vec<Mat
     let mut part = MathBox::empty().of(AtomClass::Blank);
     // How wide it is up to its last term.
     let mut end = 0.0;
-    for (space, atom) in spaced(atoms, style, ctx) {
+    let break_at = ctx.settings.break_at;
+    for (space, mut atom) in spaced(atoms, style, ctx) {
         part.width += space;
         let term = is_term(atom.first);
-        if term && is_term(part.last) && may_break(part.last, atom.first) {
+        let plus = atom.plus.take();
+        if term && is_term(part.last) && may_break(part.last, atom.first, break_at) {
             part.gap = Some(part.width - end);
             part.width = end;
-            parts.push(std::mem::replace(&mut part, MathBox::empty()));
+            let mut next = MathBox::empty();
+            if let BreakAt::Repeat { plus_ends, .. } = break_at {
+                let (ends, starts) = match plus_ends {
+                    true => (plus, None),
+                    false => (None, plus),
+                };
+                part.again = Some(ends.unwrap_or_else(|| Box::new(atom.clone())));
+                next.plus = starts;
+            }
+            parts.push(std::mem::replace(&mut part, next));
         }
         let at = part.width;
         if term {
@@ -1993,7 +2057,20 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
         out.width += out.slant;
         out
     };
-    groups.into_iter().map(set).collect()
+    // A minus that can be a plus where its equation breaks.
+    let turns = matches!(
+        ctx.settings.break_at,
+        BreakAt::Repeat { plus_ends, plus_starts } if plus_ends || plus_starts
+    );
+    let atoms = groups.into_iter().map(|(class, slant, slot, text)| {
+        let minus = turns && class == AtomClass::Bin && matches!(&*text, "-" | "\u{2212}");
+        let plus = minus.then(|| Box::new(set((class, slant, slot, "+".to_owned()))));
+        MathBox {
+            plus,
+            ..set((class, slant, slot, text))
+        }
+    });
+    atoms.collect()
 }
 
 /// Shape `text` in `run`'s font (or estimate). Returns the shaped run, its

@@ -3309,7 +3309,7 @@ impl Item {
     pub(crate) fn equation(math: MathBox, break_after: BreakAfter) -> Self {
         Item {
             width: math.width + math.gap(),
-            content_width: math.width,
+            content_width: math.width_at_end(),
             break_after,
             math: Some(Box::new(math)),
             ..Default::default()

@@ -609,6 +609,10 @@ fn geometry_dump(viewer: &Viewer) -> String {
                         // `gap` is in the width where its line goes on past it,
                         // and gone where that ends.
                         gap: _,
+                        // `again` and `plus` are among the nodes where the line
+                        // breaks at them.
+                        again: _,
+                        plus: _,
                         // `slant`, `first` and `last` place what is beside a box
                         // while the atom is built. Nothing reads them after that.
                         slant: _,
@@ -8234,6 +8238,61 @@ fn math_breaks_at_the_operators_of_its_row() {
             "{whole}"
         );
     }
+}
+
+/// §22.1.2.16: an operator at a break ends the line, or is on both lines, where
+/// the document asks for it, and what is on both of a minus can be a plus on one
+/// (§22.1.2.17).
+#[test]
+fn math_settings_place_the_operator_at_a_break() {
+    let ends = |settings: &str, term: &str| -> Vec<(char, char)> {
+        let lines = display_lines(settings, "", &long_sum(60, term));
+        assert!(lines.len() > 1);
+        assert!(
+            lines.iter().all(|(_, width, _)| *width <= MATH_ROOM),
+            "{lines:?}"
+        );
+        let end = |i: usize| lines[i].2.chars().next_back().unwrap();
+        let start = |i: usize| lines[i].2.chars().next().unwrap();
+        (1..lines.len()).map(|i| (end(i - 1), start(i))).collect()
+    };
+    let all = |settings: &str, term: &str, want: (char, char)| {
+        let got = ends(settings, term);
+        assert!(got.iter().all(|e| *e == want), "{settings} {term}: {got:?}");
+    };
+    let minus = '\u{2212}';
+    let brk = |at: &str| format!(r#"<m:brkBin m:val="{at}"/>"#);
+    for settings in ["", "<m:brkBin/>", &brk("before")] {
+        all(settings, "+a", ('a', '+'));
+        all(settings, "=a", ('a', '='));
+    }
+    all(&brk("after"), "+a", ('+', 'a'));
+    all(&brk("after"), "=a", ('=', 'a'));
+    all(&brk("repeat"), "+a", ('+', '+'));
+    all(&brk("repeat"), "=a", ('=', '='));
+    for (sub, want) in [
+        ("", (minus, minus)),
+        ("<m:brkBinSub/>", (minus, minus)),
+        (r#"<m:brkBinSub m:val="--"/>"#, (minus, minus)),
+        (r#"<m:brkBinSub m:val="-+"/>"#, (minus, '+')),
+        (r#"<m:brkBinSub m:val="+-"/>"#, ('+', minus)),
+    ] {
+        let settings = format!("{}{sub}", brk("repeat"));
+        all(&settings, "-a", want);
+        all(&settings, "+a", ('+', '+'));
+        // Only where the operator is on both.
+        all(&format!("{}{sub}", brk("before")), "-a", ('a', minus));
+    }
+    // An equation that fits is drawn as it is written.
+    let whole = display_lines(&brk("repeat"), "", &long_sum(5, "-a"));
+    assert_eq!(whole[0].2, format!("f=a{}", "\u{2212}a".repeat(5)));
+    // The operator at the end of a line stands off as it does within one.
+    let settings = format!(r#"{}<m:defJc m:val="left"/>"#, brk("repeat"));
+    let (_, width, text) = display_lines(&settings, "", &long_sum(60, "+a")).remove(0);
+    let terms = text.strip_suffix('+').unwrap();
+    let within = display_lines("", "", &mr(terms)).remove(0).1;
+    let space = 4.0 / 18.0 * 11.0 * 4.0 / 3.0;
+    assert_px(width - within, space + math_advance("+", 11.0), "the end");
 }
 
 /// §22.1.2.120, §22.1.2.121: the lines after the first are indented as far as the
