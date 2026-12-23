@@ -52,7 +52,7 @@
 //! around).
 
 use crate::engine::fonts::FontCache;
-use crate::wml::float::{build_active_float, clear_below_floats, first_word_room, pack_lines_around_floats, ActiveFloat, WRAP_EPS};
+use crate::wml::float::{build_active_float, clear_below_floats, first_word_room, pack_lines_around_floats, ActiveFloat, AnchorVRelFrom, WRAP_EPS};
 use crate::wml::float_resolve::{Anchor, FrameCtx};
 use crate::wml::linebreak::{BreakAfter, Item};
 use crate::wml::paragraph::ParagraphCache;
@@ -209,8 +209,12 @@ impl<'a> Arrival<'a, '_> {
     /// here, and where those stand whose line has nowhere to go. `order` has the
     /// item that each one that could go on stands before, and its index.
     fn cut(&self, objects: &mut [Standing<'a>], order: &[(usize, usize)], in_vain: impl Fn(&Standing) -> bool) -> Option<Cut> {
-        let no_room = |o: &Standing| o.over_text && in_vain(o)
-            || o.anchor.depth().is_some_and(|depth| self.frame.para_top + depth > self.room);
+        let no_room = |o: &Standing| {
+            // A drop cap stands on the first line.
+            let on_line = o.anchor.is_frame() && o.anchor.v_relative_from == AnchorVRelFrom::Line;
+            let from = if on_line { self.frame.first_line_top } else { self.frame.para_top };
+            o.over_text && in_vain(o) || o.anchor.depth().is_some_and(|depth| from + depth > self.room)
+        };
         // How many of them stay whatever room there is: those of a line that has
         // nowhere to go.
         let mut held = 0;

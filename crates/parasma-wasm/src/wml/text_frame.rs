@@ -16,7 +16,8 @@
 //! - `h` without `hRule` is the least height the frame has. The standard takes
 //!   `hRule` to be `auto` there, which ignores `h`.
 //! - A paragraph with no `y` and no `yAlign`, or with `yAlign="inline"`, stands
-//!   in the text like any other, whatever else the property says.
+//!   in the text like any other, whatever else the property says; a drop cap,
+//!   which needs none, was not measured.
 //! - Without `w` the frame is as wide as its text.
 //! - `vSpace` lies above and below the frame, whether text stands beside it or
 //!   not: from the text, the frame stands that much lower.
@@ -55,9 +56,19 @@
 //!   has them go below it.
 //! - What does not fit in a frame of an exact height hangs over its edge.
 //! - A page break in a frame does nothing.
-//! - A drop cap (`w:dropCap`) stands in the text, a paragraph of its own.
+//! - A drop cap (`w:dropCap`, §17.18.20) stands at the top of its paragraph's
+//!   first line, at the edge of the text, or outside it by its `hSpace` where it
+//!   is in the margin, and is as tall as the first line times its `lines`. Any
+//!   other place or height the file gives it is not read. The standard says so
+//!   of the vertical ones, and its example of one in the margin is placed from
+//!   the page at no `x`.
+//! - Text stands beside a drop cap however little room it has there.
+//! - The letter of a drop cap can hang into the line below those it spans. Its
+//!   own line has an exact height, less than the letter's, and the text of such
+//!   a line starts at its top here, in a frame or not. Word has it higher, going
+//!   by how far it lowers the letters it sets in drop caps (`w:position`).
 
-use ooxml_wml::types::{CTFramePr, STHAnchor, STHeightRule, STVAnchor, STWrap, STXAlign, STYAlign};
+use ooxml_wml::types::{CTFramePr, STDropCap, STHAnchor, STHeightRule, STVAnchor, STWrap, STXAlign, STYAlign};
 
 use crate::engine::fonts::FontCache;
 use crate::engine::units::{parse_twips_signed, pt_to_px, twips_to_px};
@@ -65,7 +76,7 @@ use crate::wml::drawing::{Room, WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::float::{build_active_float, ActiveFloat, AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom, WRAP_EPS};
 use crate::wml::float_resolve::{Anchor, FrameCtx, PageFrame};
 use crate::wml::page::{BlockCache, CellBlock, PagedLine};
-use crate::wml::paragraph::ParagraphCache;
+use crate::wml::paragraph::{ParagraphCache, Space};
 use crate::wml::section::{ColumnDef, PageGeometry};
 use crate::wml::story::{position_story, StoryCache};
 
@@ -92,8 +103,12 @@ pub(crate) struct FrameProps {
     v_from: AnchorVRelFrom,
     h_space: f64,
     v_space: f64,
-    /// Whether text stands beside the frame, where it has the room.
-    beside: bool,
+    /// The least room text has beside the frame, px; with less it goes below, as
+    /// it always does where this is infinite.
+    least: f64,
+    /// For a drop cap, how many lines of its paragraph it is as tall as, and
+    /// whether it stands in the margin.
+    cap: Option<(f64, bool)>,
 }
 
 impl FrameProps {
@@ -109,7 +124,10 @@ impl FrameProps {
         let (mut width, mut height, mut rule, mut wrap) = (None, None, None, None);
         let (mut x, mut y, mut h_anchor, mut v_anchor) = ((None, None), (None, None), STHAnchor::Page, STVAnchor::Page);
         let (mut h_space, mut v_space) = (0.0, 0.0);
+        let (mut drop_cap, mut lines) = (STDropCap::None, 1);
         for l in layers {
+            drop_cap = l.drop_cap.unwrap_or(drop_cap);
+            lines = l.lines.unwrap_or(lines);
             width = px(&l.width).or(width);
             height = px(&l.height).or(height);
             rule = l.h_rule.or(rule);
@@ -126,6 +144,11 @@ impl FrameProps {
             }
         }
         let size = |size: Option<f64>| size.filter(|&size| size > 0.0);
+        let cap = (drop_cap != STDropCap::None).then(|| (lines.max(1) as f64, drop_cap == STDropCap::Margin));
+        if cap.is_some() {
+            (x, y, h_anchor, v_anchor) = ((None, None), (None, Some(0.0)), STHAnchor::Text, STVAnchor::Text);
+            v_space = 0.0;
+        }
         Some(Self {
             width: size(width),
             height: size(height)
@@ -160,13 +183,19 @@ impl FrameProps {
                 STHAnchor::Page => AnchorHRelFrom::Page,
             },
             v_from: match v_anchor {
+                STVAnchor::Text if cap.is_some() => AnchorVRelFrom::Line,
                 STVAnchor::Text => AnchorVRelFrom::Paragraph,
                 STVAnchor::Margin => AnchorVRelFrom::Margin,
                 STVAnchor::Page => AnchorVRelFrom::Page,
             },
             h_space,
             v_space,
-            beside: !matches!(wrap, Some(STWrap::NotBeside | STWrap::None)),
+            least: match wrap {
+                Some(STWrap::NotBeside | STWrap::None) => f64::INFINITY,
+                _ if cap.is_some() => 0.0,
+                _ => pt_to_px(LEAST_ROOM_PT),
+            },
+            cap,
         })
     }
 }
@@ -175,6 +204,8 @@ impl FrameProps {
 pub(crate) struct TextFrame {
     pub(crate) anchor: Anchor,
     story: StoryCache,
+    /// For a drop cap, how many lines of its paragraph it is as tall as.
+    cap_lines: Option<f64>,
 }
 
 impl TextFrame {
@@ -184,7 +215,7 @@ impl TextFrame {
     }
 
     /// Of a frame placed from the text, where the room it takes there starts
-    /// and ends, below its paragraph's top edge.
+    /// and ends, below its paragraph's top edge or, for a drop cap, first line.
     fn span(&self) -> Option<(f64, f64)> {
         let wrap = &self.anchor.wrap;
         match self.anchor.pos_v {
@@ -198,7 +229,7 @@ impl TextFrame {
     /// where it takes its room in the text ([`stand_in`]).
     fn text_beside(&self) -> Option<bool> {
         match self.anchor.wrap.mode {
-            WrapMode::Frame { beside, .. } => Some(beside),
+            WrapMode::Frame { least, .. } => Some(least.is_finite()),
             _ => None,
         }
     }
@@ -207,15 +238,17 @@ impl TextFrame {
     /// overlap and one of them has its text below it.
     fn go_below(&mut self, other: &Self) {
         let (Some((top, bottom)), Some((from, to))) = (self.span(), other.span()) else { return };
-        let beside = self.text_beside() != Some(false);
-        if !(beside && other.text_beside() != Some(false)) && top < to && bottom > from {
+        let apart = self.text_beside() == Some(false) || other.text_beside() == Some(false);
+        if apart && top < to && bottom > from {
             self.anchor.pos_v = AnchorPos::Offset(to + self.anchor.wrap.dist_t);
-            self.anchor.wrap.mode = WrapMode::Frame { beside, lift: 0.0 };
+            if let WrapMode::Frame { lift, .. } = &mut self.anchor.wrap.mode {
+                *lift = 0.0;
+            }
         }
     }
 
-    /// Whether one of `lines`, a header's or footer's, runs into the frame,
-    /// placed from a paragraph whose top edge is at `edge`.
+    /// Whether one of `lines`, a header's or footer's, runs into the frame, its
+    /// place counted from `edge` ([`span`](Self::span)).
     fn covers(&self, lines: &[PagedLine], edge: f64, geo: &PageGeometry) -> bool {
         let Some((top, bottom)) = self.span() else { return false };
         // `inside` and `outside` change sides from page to page.
@@ -280,7 +313,7 @@ pub(crate) fn lift(blocks: &mut Vec<BlockCache>, width: f64, tallest: f64, fonts
         }
         if !waiting.frames.is_empty() {
             match &mut run[0] {
-                BlockCache::Paragraph(pc) => hang(pc, &mut waiting),
+                BlockCache::Paragraph(pc) => hang(pc, &mut waiting, tallest),
                 BlockCache::Table(_) => blocks.push(stand_in(std::mem::replace(&mut waiting, ParagraphCache::blank()))),
             }
         }
@@ -322,7 +355,17 @@ fn size(props: &FrameProps, paragraphs: &mut [BlockCache], width: f64, tallest: 
 
 /// Add the frame of `paragraphs` that `props` ask for to those of `host`, with
 /// what the paragraphs refer to.
-fn add(host: &mut ParagraphCache, props: &FrameProps, (width_px, height): (f64, Option<f64>), paragraphs: Vec<BlockCache>) {
+fn add(host: &mut ParagraphCache, props: &FrameProps, (width_px, height): (f64, Option<f64>), mut paragraphs: Vec<BlockCache>) {
+    let mut pos_h = props.x.clone();
+    if let Some((_, in_margin)) = props.cap {
+        if let (true, AnchorPos::Offset(x) | AnchorPos::FromEnd(x)) = (in_margin, &mut pos_h) {
+            *x -= width_px + props.h_space;
+        }
+        // It stands on the first line, below the space above the paragraph.
+        if let BlockCache::Paragraph(pc) = &mut paragraphs[0] {
+            pc.layout.space_before = Space::Fixed(0.0);
+        }
+    }
     for block in &paragraphs {
         if let BlockCache::Paragraph(pc) = block {
             host.layout.page_break_before |= pc.layout.page_break_before;
@@ -339,13 +382,13 @@ fn add(host: &mut ParagraphCache, props: &FrameProps, (width_px, height): (f64, 
         anchor: Anchor {
             width_px,
             height_px: height.unwrap_or(story.total_height),
-            pos_h: props.x.clone(),
+            pos_h,
             pos_v,
             h_relative_from: props.h_from,
             v_relative_from: props.v_from,
             behind_text: false,
             wrap: WrapInfo {
-                mode: WrapMode::Frame { beside: props.beside, lift },
+                mode: WrapMode::Frame { least: props.least, lift },
                 wrap_text: WrapTextSide::BothSides,
                 room: Room::default(),
                 dist_t: props.v_space,
@@ -357,19 +400,27 @@ fn add(host: &mut ParagraphCache, props: &FrameProps, (width_px, height): (f64, 
             text_after: usize::MAX,
         },
         story,
+        cap_lines: props.cap.map(|(lines, _)| lines),
     };
     host.frames.iter().for_each(|other| frame.go_below(other));
     host.frames.push(frame);
 }
 
-/// Give what is `waiting` to `host`, the paragraph after it.
-fn hang(host: &mut ParagraphCache, waiting: &mut ParagraphCache) {
+/// Give what is `waiting` to `host`, the paragraph after it, whose lines a drop
+/// cap is measured in, up to `tallest`.
+fn hang(host: &mut ParagraphCache, waiting: &mut ParagraphCache, tallest: f64) {
     host.layout.page_break_before |= std::mem::take(&mut waiting.layout.page_break_before);
     for (own, first) in [(&mut host.footnote_ids, &mut waiting.footnote_ids), (&mut host.endnote_ids, &mut waiting.endnote_ids)] {
         first.append(own);
         std::mem::swap(own, first);
     }
     host.frames = std::mem::take(&mut waiting.frames);
+    let line = host.height(0..1).advance;
+    for frame in &mut host.frames {
+        if let Some(lines) = frame.cap_lines {
+            frame.anchor.height_px = (lines * line).min(tallest);
+        }
+    }
 }
 
 /// What frames hang on where no paragraph follows them: a line with nothing in
@@ -396,11 +447,7 @@ fn stand_in(mut host: ParagraphCache) -> BlockCache {
 /// keeps nothing out of it, one with its text below it too.
 pub(crate) fn exclusion(anchor: &Anchor, (x, y): (f64, f64), columns: &[ColumnDef]) -> Option<ActiveFloat> {
     let wrap = &anchor.wrap;
-    let least = match wrap.mode {
-        WrapMode::Frame { beside: true, .. } => pt_to_px(LEAST_ROOM_PT),
-        WrapMode::Frame { beside: false, .. } => f64::INFINITY,
-        _ => return None,
-    };
+    let WrapMode::Frame { least, .. } = wrap.mode else { return None };
     let (left, right) = (x - wrap.dist_l, x + anchor.width_px + wrap.dist_r);
     let (mut from, mut to) = (left, right);
     for column in columns {
@@ -440,9 +487,9 @@ impl StoryCache {
             for (&i, &(edge, first_line)) in hosts.iter().zip(&at) {
                 let BlockCache::Paragraph(pc) = &mut self.blocks[i] else { continue };
                 let below = pc.frames.iter()
-                    .filter(|frame| frame.text_beside().is_some_and(|beside| !beside || frame.covers(&lines, edge, geo)))
-                    .filter_map(|frame| frame.span())
-                    .map(|(_, end)| edge + end - first_line)
+                    .map(|frame| (frame, if frame.cap_lines.is_some() { first_line } else { edge }))
+                    .filter(|&(frame, from)| frame.text_beside().is_some_and(|beside| !beside || frame.covers(&lines, from, geo)))
+                    .filter_map(|(frame, from)| frame.span().map(|(_, end)| from + end - first_line))
                     .fold(pc.frame_room, f64::max);
                 moved |= below > pc.frame_room;
                 pc.frame_room = below;

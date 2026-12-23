@@ -396,9 +396,9 @@ impl Anchor {
     /// margins, or one that no text wraps around, stays.
     ///
     /// Declared, not measured: its wrap distances need no room; `line` counts
-    /// as the paragraph's top; an object aligned in a box as tall as the page
-    /// (`FrameCtx::v_span`) counts as standing at its paragraph's top; and a text
-    /// frame goes as an object does in mode 15 in every mode.
+    /// as the paragraph's top, but for a drop cap; an object aligned in a box as
+    /// tall as the page (`FrameCtx::v_span`) counts as standing at its paragraph's
+    /// top; and a text frame goes as an object does in mode 15 in every mode.
     pub(crate) fn depth(&self) -> Option<f64> {
         if crate::legacy_layout() && !self.is_frame() || !self.follows_line() {
             return None;

@@ -32054,6 +32054,65 @@ fn a_frame_that_goes_on_in_a_table_stays_with_it() {
     assert_px(top("Text"), top("Behind") + 16.0, "and the text goes on below");
 }
 
+/// A drop cap stands beside the first lines of its paragraph, as many as it
+/// says, and its text is read before theirs.
+#[test]
+fn a_drop_cap_stands_beside_the_first_lines_of_its_paragraph() {
+    use crate::wml::select::{extract_range_impl, hit_test_impl, TextPos};
+    use crate::engine::fragment::Block;
+    let space = r#"w:before="240" w:after="0" w:line="240""#;
+    let cap = |attrs: &str| framed_p(&format!(r#"w:lines="3" w:hSpace="150" w:wrap="around" w:vAnchor="text" {attrs}"#), &r(r#"<w:sz w:val="96"/>"#, "T"))
+        .replace(r#"w:line="240""#, r#"w:line="720""#);
+    let text = exact_p(&r("", &"word ".repeat(100))).replace(r#"w:before="0" w:after="0" w:line="240""#, space);
+    // Its own place and height are not read.
+    let v = layout(numbering_docx("", "", &(exact_p(&r("", "Above")) + &cap(r#"w:dropCap="drop" w:hAnchor="text" w:h="4000" w:y="900""#) + &text)));
+    let places = body_places(&v, 0);
+    let at = places.iter().position(|p| p.0 == "T").expect("the letter");
+    assert_px(places[at].1, 0.0, "at the edge of the text");
+    assert_px(places[at].2, 32.0, "at the top of the first line, below the space above it");
+    let lines = &places[at + 1..];
+    let beside = lines[0].1;
+    assert!(beside > 40.0 && beside < 70.0, "clear of the letter: {beside}");
+    let lefts: Vec<f64> = lines.iter().map(|p| p.1).collect();
+    assert_eq!(lefts[..3], [beside; 3], "three lines beside it");
+    assert!(lefts.len() > 4 && lefts[3..].iter().all(|&x| x == 0.0), "and the rest below: {lefts:?}");
+    assert_px(lines[3].2, 32.0 + 48.0, "with no gap");
+
+    let pages = v.pages.borrow();
+    let pos = hit_test_impl(&pages[0], COLUMN_X + 10.0, COLUMN_Y + 50.0).expect("text there");
+    assert_eq!(v.para_meta.borrow()[pos.para as usize].logical_text, "T", "a click reads it");
+    let copied = extract_range_impl(&v.para_meta.borrow(), &v.table_meta.borrow(), TextPos::new(1, 0), TextPos::new(2, 4));
+    let copied: Vec<String> = copied.blocks.iter().map(|b| match b {
+        Block::Para(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+        _ => panic!("a paragraph"),
+    }).collect();
+    assert_eq!(copied, ["T", "word"]);
+
+    // One in the margin leaves the text all its width, at either side.
+    let v = layout(numbering_docx("", "", &(cap(r#"w:dropCap="margin" w:hAnchor="page""#) + &text)));
+    let places = body_places(&v, 0);
+    let letter = places.iter().find(|p| p.0 == "T").expect("the letter");
+    assert_px(letter.1, -beside, "outside the text by its space");
+    assert!(places.iter().filter(|p| p.0 != "T").all(|p| p.1 == 0.0), "{places:?}");
+    let rtl = |p: String| p.replace("<w:spacing", "<w:bidi/><w:spacing");
+    let v = layout(numbering_docx("", "", &(rtl(cap(r#"w:dropCap="margin" w:hAnchor="page""#)) + &rtl(text.clone()))));
+    let places = body_places(&v, 0);
+    let letter = places.iter().find(|p| p.0 == "T").expect("the letter");
+    assert_px(letter.1, 624.0 + 10.0, "right of a right-to-left text");
+
+    // Two lines are left, too few for it: the paragraph goes on with it.
+    let drop = cap(r#"w:dropCap="drop" w:hAnchor="text""#);
+    let v = layout(numbering_docx("", "", &(story_of_lines(0..51) + &drop + &text)));
+    assert_eq!(body_places(&v, 0).len(), 51);
+    assert_eq!(body_places(&v, 1).iter().filter(|p| p.0 == "T").count(), 1);
+
+    // The text of a header goes below frames, and so below its drop cap.
+    let v = layout(band_docx(&(drop + &text.replace(&"word ".repeat(100), "Text")), "<w:p/>", "<w:p/>", ""));
+    let lines = &v.pages.borrow()[0].header_lines;
+    let top = |text: &str| lines.iter().find(|l| line_text(l) == text).expect("in the header").top();
+    assert_px(top("Text") - top("T"), 48.0, "below the letter");
+}
+
 /// A frame that no paragraph follows, at the end of the document or before a
 /// table, is shown, and takes its room in the text there.
 #[test]
