@@ -8198,9 +8198,9 @@ fn math_wider_than_its_line_breaks_before_an_operator() {
     assert_eq!(display_lines("", "", &long_sum(20, "+a")).len(), 1);
 }
 
-/// Where an equation can break: at the binary operators and the relations of its
-/// own row. Not at a sign, between two relations, in a script, a bracket or an
-/// array, nor at normal text.
+/// Where an equation can break: at the binary operators, the slashes and the
+/// relations of its own row. Not at a sign, between two operators, beside a bracket,
+/// in a script, a fraction or an array, nor at a comma or normal text.
 #[test]
 fn math_breaks_at_the_operators_of_its_row() {
     let starts = |math: &str| -> Vec<char> {
@@ -8208,7 +8208,7 @@ fn math_breaks_at_the_operators_of_its_row() {
         let first = |(_, _, text): &(f64, f64, String)| text.chars().next().unwrap();
         lines[1..].iter().map(first).collect()
     };
-    for operator in "+-\u{D7}\u{22C5}\u{2212}=\u{2264}\u{2192}\u{2208}".chars() {
+    for operator in "+-/\u{D7}\u{22C5}\u{2212}=\u{2264}\u{2192}\u{2208}".chars() {
         let got = starts(&mr(&format!("x{operator}aaa").repeat(24)));
         assert!(!got.is_empty(), "{operator}");
         let drawn = if operator == '-' {
@@ -8218,15 +8218,18 @@ fn math_breaks_at_the_operators_of_its_row() {
         };
         assert!(got.iter().all(|c| *c == drawn), "{operator}: {got:?}");
     }
-    assert!(starts(&mr(&"x+-aaa".repeat(24))).iter().all(|c| *c == '+'));
+    for (term, start) in [("x+-aaa", '+'), ("x=/aaa", '='), ("x/=aaa", '='), ("x(=aaa=)", 'x')] {
+        let got = starts(&mr(&format!("x{}", format!("+{term}").repeat(24))));
+        assert!(got.iter().all(|c| *c == '+' || *c == start), "{term}: {got:?}");
+    }
     let wide = "a+".repeat(40);
     let text = |t: &str| format!("<m:r><m:rPr><m:nor/></m:rPr><m:t>{t}</m:t></m:r>");
     let row = mr(&format!("{wide}a"));
     for whole in [
         text(&wide),
         mr(&"a, ".repeat(60)),
-        format!("<m:d><m:e>{row}</m:e></m:d>"),
         mfrac("", &row, &mr("b")),
+        mfrac("", &format!("<m:d><m:e>{row}</m:e></m:d>"), &mr("b")),
         format!("<m:eqArr><m:e>{row}</m:e></m:eqArr>"),
         format!(
             "<m:sSup><m:e>{}</m:e><m:sup>{row}{row}</m:sup></m:sSup>",
@@ -8239,6 +8242,80 @@ fn math_breaks_at_the_operators_of_its_row() {
             usize::from(whole.contains("w:br")),
             "{whole}"
         );
+    }
+}
+
+/// An equation breaks in brackets too, and in what a sum stands before (measured in
+/// Word), however deep they are in one another. The brackets are as tall as all they
+/// hold, and a separator starts no line.
+#[test]
+fn math_breaks_in_brackets_and_after_a_sum() {
+    let bare = r#"<m:chr m:val="\u{2211}"/><m:subHide/><m:supHide/>"#;
+    let sum = |held: &str| {
+        format!("<m:nary><m:naryPr>{bare}</m:naryPr><m:sub/><m:sup/><m:e>{held}</m:e></m:nary>")
+    };
+    let brackets = |held: &str| format!("<m:d><m:e>{held}</m:e></m:d>");
+    let row = |term: &str| mr(&format!("a{}", term.repeat(60)));
+    // Signs and brackets that are drawn large have no text here.
+    let whole = format!("a{}", "+a".repeat(60));
+    for math in [
+        brackets(&row("+a")),
+        sum(&row("+a")),
+        brackets(&brackets(&row("+a"))),
+        sum(&brackets(&row("+a"))),
+        brackets(&sum(&row("+a"))),
+    ] {
+        let lines = display_lines("", "", &math);
+        assert_eq!(lines.len(), 3, "{math}");
+        let text: String = lines.iter().map(|(_, _, text)| &**text).collect();
+        assert_eq!(text.replace(['(', ')'], ""), whole, "{math}");
+        for (x, width, text) in &lines[1..] {
+            assert!(text.starts_with("+a"), "{math}: {text}");
+            assert_px(*x, MATH_LEFT + 96.0, &math);
+            assert!(*width <= MATH_ROOM - 96.0, "{math}");
+        }
+    }
+
+    // The bracket that ends on another line than the fraction is as tall as it.
+    let tall = mfrac("", &mr("b"), &mr("c"));
+    let body = |held: &str| {
+        let zone = format!("<m:oMathPara><m:oMath>{}</m:oMath></m:oMathPara>", brackets(held));
+        layout(math_docx(&p("", &zone)))
+    };
+    let heights = |viewer: &Viewer, bracket: &str| -> Vec<(f64, f64)> {
+        let items = item_snaps(viewer).into_iter().filter_map(|i| i.math);
+        let glyphs = items.flat_map(|m| m.glyphs).filter(|g| g.raw == bracket);
+        glyphs.map(|g| g.ink).collect()
+    };
+    let fits = body(&format!("{}{tall}", mr("a+")));
+    let broken = body(&format!("{}{}{tall}", row("+a"), mr("+")));
+    assert_eq!(equation_lines(&broken).len(), 3);
+    for bracket in ["(", ")"] {
+        assert_eq!(heights(&broken, bracket), heights(&fits, bracket), "{bracket}");
+    }
+
+    // Its separators, and an operator beside a bracket.
+    for sep in [",", "|"] {
+        let pr = format!(r#"<m:dPr><m:sepChr m:val="{sep}"/></m:dPr>"#);
+        let held = format!("<m:e>{}</m:e>", mr("a+a=a")).repeat(20);
+        let lines = display_lines("", "", &format!("<m:d>{pr}{held}</m:d>"));
+        assert!(lines.len() > 1);
+        for (_, _, text) in &lines[1..] {
+            assert!(text.starts_with(['+', '=']), "{sep}: {text}");
+        }
+    }
+    let wide = "a".repeat(80);
+    for (at, held) in [("before", format!("={wide}")), ("after", format!("{wide}="))] {
+        let settings = format!(r#"<m:brkBin m:val="{at}"/>"#);
+        let lines = display_lines(&settings, "", &brackets(&mr(&held)));
+        assert_eq!(lines.len(), 1, "{at}");
+    }
+
+    // The operator is on both lines there too.
+    let settings = r#"<m:brkBin m:val="repeat"/><m:brkBinSub m:val="-+"/>"#;
+    for math in [brackets(&row("-a")), sum(&row("-a")), brackets(&sum(&row("-a")))] {
+        let lines = display_lines(settings, "", &math);
+        assert!(lines[0].2.ends_with('\u{2212}') && lines[1].2.starts_with("+a"), "{lines:?}");
     }
 }
 
@@ -8821,15 +8898,19 @@ fn math_goes_on_in_a_wider_column() {
 }
 
 /// An equation of very many terms lays out in time, in every place that breaks
-/// it, and so does one in boxes in boxes, one of very many lines that an author
-/// broke off, and very many on one line.
+/// it, and so does one in boxes, brackets or sums in one another, one of very many
+/// lines that an author broke off, and very many on one line.
 #[test]
 fn math_of_many_terms_lays_out_in_time() {
     let sum = mr(&"+a".repeat(20_000));
     let zone = |math: &str| format!("<m:oMath>{math}</m:oMath>");
-    let boxed = (0..50).fold(mr(&"+a".repeat(1_000)), |held, _| {
-        format!("<m:box><m:boxPr><m:noBreak m:val=\"0\"/></m:boxPr><m:e>{held}</m:e></m:box>")
-    });
+    let nested = |open: &str, close: &str| {
+        let row = mr(&"+a".repeat(1_000));
+        (0..50).fold(row, |held, _| format!("{open}<m:e>{held}</m:e>{close}"))
+    };
+    let boxed = nested(r#"<m:box><m:boxPr><m:noBreak m:val="0"/></m:boxPr>"#, "</m:box>");
+    let brackets = nested("<m:d>", "</m:d>");
+    let sums = nested("<m:nary><m:sub/><m:sup/>", "</m:nary>");
     let broken_off = mrp(r#"<m:brk m:alnAt="2"/><m:aln/>"#, "+a+a").repeat(3_000);
     let zones = format!(
         "<m:oMathPara>{}</m:oMathPara>",
@@ -8844,6 +8925,8 @@ fn math_of_many_terms_lays_out_in_time() {
         p("<w:bidi/>", &format!("{rtl}{}", zone(&sum))),
         p("", &format!("{anchor}{}", zone(&sum))),
         p("", &zone(&boxed)),
+        p("", &zone(&brackets)),
+        p("", &zone(&sums)),
         p("", &zone(&broken_off)),
         p("", &zones),
     ] {

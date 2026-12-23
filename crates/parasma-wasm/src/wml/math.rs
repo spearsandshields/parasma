@@ -18,9 +18,8 @@
 //! accents (overlay glyph centred above the base, no advance), bars
 //! (over/under-line rule), group characters (a width-stretched brace above/
 //! below), lower/upper limits (a shared over/under stacker), pre-scripts (a
-//! script column hugging the LEFT of the base), boxes (one atom, or the parts of
-//! it that a line can end between), border boxes (a line for each edge and strike)
-//! and phantoms (hidden, or without some of their sizes).
+//! script column hugging the LEFT of the base), boxes, border boxes (a line for each
+//! edge and strike) and phantoms (hidden, or without some of their sizes).
 //! [`layout_element`] matches `MathElement` exhaustively with a real 2D arm for
 //! every variant. An argument that holds nothing draws nothing, but for a cell of
 //! a matrix (§22.1.2.83).
@@ -31,7 +30,8 @@
 //! as in Word (measured), and does so at an operator ([`may_break`]): it is laid
 //! out in the parts that a line can end between ([`layout_lines`]), each an Item
 //! for the packers, and those that share a line are made one again when that is
-//! placed ([`join_parts`]). The document says which of the two lines has the operator
+//! placed ([`join_parts`]). So are brackets, a sum and a box that allows it
+//! ([`as_object`]). The document says which of the two lines has the operator
 //! ([`BreakAt`]). An author can break a zone too, at a run or a box, and have its
 //! lines stand below one another at an operator ([`leads`]).
 //!
@@ -1787,8 +1787,8 @@ fn element_atoms(
     elements.iter().flat_map(atoms).collect()
 }
 
-/// The atoms of `el`: those of a run, the parts of a box, or the one that any other
-/// object is.
+/// The atoms of `el`: those of a run, the parts of an object that a line can end in
+/// ([`as_object`]), or the one that any other object is.
 fn layout_element(
     el: &MathElement,
     default: MathStyle,
@@ -1806,9 +1806,9 @@ fn layout_element(
         MathElement::SubSuperscript(s) => {
             layout_scripts(&s.base, Some(&s.subscript), Some(&s.superscript), style, ctx)
         }
-        MathElement::Nary(n) => layout_nary(n, style, ctx),
+        MathElement::Nary(n) => return layout_nary(n, style, ctx),
         MathElement::Radical(r) => layout_radical(r, style, ctx),
-        MathElement::Delimiter(d) => layout_delimiter(d, style, ctx),
+        MathElement::Delimiter(d) => return layout_delimiter(d, style, ctx),
         MathElement::Matrix(m) => layout_matrix(m, style, ctx),
         MathElement::EquationArray(e) => layout_equation_array(e, style, ctx),
         MathElement::Function(f) => layout_function(f, style, ctx),
@@ -1846,6 +1846,8 @@ pub(crate) enum AtomClass {
     Open,
     Close,
     Punct,
+    /// A slash. It is spaced as a term, and an equation can break at it.
+    Slash,
     /// A factorial sign, which closes the term before it.
     Factorial,
     /// A term that stands off the ones beside it: a fraction, a tall bracket.
@@ -1866,6 +1868,7 @@ fn char_class(ch: char, number: bool) -> AtomClass {
         0x29 | 0x5D | 0x7D | 0x2309 | 0x230B | 0x27E7 | 0x27E9 | 0x27EB => Close,
         0x2C | 0x2E if number => Letter,
         0x2C | 0x3A | 0x3B => Punct,
+        0x2F | 0x2215 => Slash,
         0x21 => Factorial,
         0x2026 | 0x22EE..=0x22F1 => Inner,
         0x220F..=0x2211 | 0x222B..=0x2233 | 0x22C0..=0x22C3 | 0x2A00..=0x2A1C => Op,
@@ -1903,23 +1906,26 @@ fn glue(before: AtomClass, after: AtomClass, style: Style) -> f64 {
 }
 
 /// Whether an equation too wide for its line can break between two atoms: on the
-/// side of a relation or a binary operator that `at` says, but not between two
-/// relations, which are one.
+/// side of an operator that `at` says, but not between two operators, which are one,
+/// nor between an operator and the bracket that it is at the edge of.
 ///
-/// Declared: ECMA-376 leaves it to the layout where an equation breaks of itself
-/// (§22.1.2.15), and Word was measured to break one, not where. So a line has as
-/// many terms as fit, and a relation is no better a break than another operator.
+/// ECMA-376 leaves it to the layout where an equation breaks of itself (§22.1.2.15).
+/// Word was measured to break one at a plus, a times sign, a slash, an equals sign
+/// and an arrow, and at no comma and no blank. Declared: so it does at any other
+/// character of their classes.
 fn may_break(before: AtomClass, after: AtomClass, at: BreakAt) -> bool {
     let operator = match at {
         BreakAt::After => before,
         BreakAt::Before | BreakAt::Repeat { .. } => after,
     };
-    is_operator(operator) && (before, after) != (AtomClass::Rel, AtomClass::Rel)
+    let one = is_operator(before) && is_operator(after);
+    let at_edge = before == AtomClass::Open || after == AtomClass::Close;
+    is_operator(operator) && !one && !at_edge
 }
 
 /// The class of an operator that an equation can break at.
 fn is_operator(class: AtomClass) -> bool {
-    matches!(class, AtomClass::Bin | AtomClass::Rel)
+    matches!(class, AtomClass::Bin | AtomClass::Slash | AtomClass::Rel)
 }
 
 /// The class of an atom that is a term or an operator, not what stands between two.
@@ -1928,10 +1934,10 @@ fn is_term(class: AtomClass) -> bool {
 }
 
 /// `atoms`, each as what it is in its row and with the space before it. The parts of
-/// a box ([`layout_box`]) are as far apart as in it.
+/// an object ([`as_object`]) are as far apart as in it.
 ///
-/// A binary operator that lacks a term on one side is a sign, and stands close
-/// to the other. One that is all there is keeps its class, for what it is part
+/// A binary operator or a slash that lacks a term on one side is a sign, and stands
+/// close to the other. One that is all there is keeps its class, for what it is part
 /// of. A letter or a digit stands under the lean of a slanted letter, and
 /// anything else clear of it.
 fn spaced(
@@ -1955,7 +1961,8 @@ fn spaced(
         let sign = matches!(before, None | Some(Bin | Rel | Op | Open | Punct))
             || matches!(after, None | Some(Rel | Close | Punct));
         let alone = before.is_none() && after.is_none();
-        if (atom.first, atom.last) == (Bin, Bin) && sign && !alone {
+        let binary = matches!((atom.first, atom.last), (Bin, Bin) | (Slash, Slash));
+        if binary && sign && !alone {
             atom = atom.of(Ord);
         }
         let space = match term {
@@ -2075,8 +2082,8 @@ fn layout_lines(atoms: Vec<Atom>, style: Style, ctx: &MathContext) -> Vec<Line> 
     let mut part = begun();
     // How wide the part is up to its last term.
     let mut end = 0.0;
-    // What the line has at its end after the last atom, if that is the part of a box
-    // that another one follows.
+    // What the line has at its end after the last atom, if that is the part of an
+    // object that another one follows.
     let mut seam: Option<Option<Box<MathBox>>> = None;
     for ((space, mut atom), (brk, point)) in spaced(atoms, style, ctx).zip(said) {
         let term = is_term(atom.first);
@@ -2128,6 +2135,39 @@ fn layout_lines(atoms: Vec<Atom>, style: Style, ctx: &MathContext) -> Vec<Line> 
     line.push(part);
     lines.push(line);
     lines
+}
+
+/// The [`row`] of `atoms` in the parts that a line can end between.
+fn row_parts(atoms: Vec<MathBox>, style: Style, ctx: &MathContext) -> Vec<MathBox> {
+    let atoms = atoms.into_iter().filter(|held| !held.is_empty());
+    let mut lines = layout_lines(atoms.map(Atom::from).collect(), style, ctx);
+    lines.remove(0).parts
+}
+
+/// The same of `zone`, an argument that a line can end in.
+fn zone_parts(zone: &MathZone, style: Style, ctx: &MathContext) -> Vec<MathBox> {
+    let held = &zone.elements;
+    let ctx = &ctx.formatted(first(held).flatten());
+    row_parts(element_atoms(held, MathStyle::Italic, style, ctx), style, ctx)
+}
+
+/// `parts` as those of one object, which is `first` to what is before it and `last`
+/// to what is after it. Where two of them meet both are terms, so that an operator
+/// there is none of the row that the object is in.
+///
+/// Declared: `m:brk` and `m:aln` are for the objects of a zone, and do nothing in
+/// another object.
+fn as_object(mut parts: Vec<MathBox>, first: AtomClass, last: AtomClass) -> Vec<MathBox> {
+    for part in &mut parts {
+        (part.first, part.last) = (AtomClass::Ord, AtomClass::Ord);
+    }
+    if let Some(part) = parts.first_mut() {
+        part.first = first;
+    }
+    if let Some(part) = parts.last_mut() {
+        part.last = last;
+    }
+    parts
 }
 
 /// Where a mark of an equation array stands in its row: the first node after it,
@@ -2251,7 +2291,10 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
         };
         let slant = italic && is_math_variable(ch);
         let slot = (normal || lacks(ch)).then(|| slot(ch));
-        let joins = matches!(class, AtomClass::Letter | AtomClass::Ord | AtomClass::Blank);
+        let joins = matches!(
+            class,
+            AtomClass::Letter | AtomClass::Ord | AtomClass::Blank | AtomClass::Slash
+        );
         match groups.last_mut() {
             Some((c, s, f, text)) if joins && (*c, *s, *f) == (class, slant, slot) => text.push(ch),
             _ => groups.push((class, slant, slot, ch.to_string())),
@@ -2636,10 +2679,11 @@ fn is_integral(op: &str) -> bool {
 
 /// Lay out an n-ary object (§22.1.2.70): the operator, its limits, and what it
 /// stands before. In a display equation the operator is of the size
-/// DisplayOperatorMinHeight asks for, elsewhere it is a letter of its font.
-fn layout_nary(n: &Nary, style: Style, ctx: &MathContext) -> MathBox {
+/// DisplayOperatorMinHeight asks for, elsewhere it is a letter of its font. A line
+/// can end in what it stands before (measured in Word).
+fn layout_nary(n: &Nary, style: Style, ctx: &MathContext) -> Vec<MathBox> {
     let em = ctx.em(style);
-    let operand = layout_zone(&n.base, style, ctx);
+    let operand = zone_parts(&n.base, style, ctx);
     let sub = layout_optional((!n.hide_sub).then_some(&n.subscript), style.sub(), ctx);
     let sup = layout_optional((!n.hide_sup).then_some(&n.superscript), style.sup(), ctx);
 
@@ -2650,7 +2694,8 @@ fn layout_nary(n: &Nary, style: Style, ctx: &MathContext) -> MathBox {
         0.0
     };
     if n.grow {
-        height = height.max(ctx.cover(&operand, style));
+        let covers = operand.iter().map(|part| ctx.cover(part, style));
+        height = covers.fold(height, f64::max);
     }
     let op = ctx.vstretch(op_char, height, style);
 
@@ -2666,7 +2711,11 @@ fn layout_nary(n: &Nary, style: Style, ctx: &MathContext) -> MathBox {
     } else {
         with_scripts(op, true, sub, sup, style, ctx)
     };
-    row([op.of(AtomClass::Op), operand], style, ctx)
+    let mut atoms = vec![op.of(AtomClass::Op)];
+    atoms.extend(operand);
+    let parts = row_parts(atoms, style, ctx);
+    let (first, last) = (parts[0].first, parts[parts.len() - 1].last);
+    as_object(parts, first, last)
 }
 
 // ─── delimiters (stretchy brackets) ──────────────────────────────────────────
@@ -2676,11 +2725,15 @@ fn layout_nary(n: &Nary, style: Style, ctx: &MathContext) -> MathBox {
 /// match it (§22.1.2.97). Those that are not to grow (§22.1.2.43) are letters.
 /// One with brackets larger than that is spaced as a term of its own, which is
 /// how the standard's equations are printed.
-fn layout_delimiter(d: &Delimiter, style: Style, ctx: &MathContext) -> MathBox {
+///
+/// A line can end in it (measured in Word). Declared: its brackets reach over all it
+/// holds then too, on whichever line that is, and a separator that is an operator is
+/// one to break at.
+fn layout_delimiter(d: &Delimiter, style: Style, ctx: &MathContext) -> Vec<MathBox> {
     use AtomClass::{Close, Inner, Open, Ord};
-    let lay_out = |part| layout_zone(part, style, ctx);
-    let parts: Vec<MathBox> = d.elements.iter().map(lay_out).collect();
-    let most = |of: &dyn Fn(&MathBox) -> f64| parts.iter().map(of).fold(0.0, f64::max);
+    let lay_out = |part| zone_parts(part, style, ctx);
+    let held: Vec<Vec<MathBox>> = d.elements.iter().map(lay_out).collect();
+    let most = |of: &dyn Fn(&MathBox) -> f64| held.iter().flatten().map(of).fold(0.0, f64::max);
     let (ascent, descent) = (most(&|part| part.ascent), most(&|part| part.descent));
     let (height, middle) = match d.shape {
         _ if !d.grow => (0.0, 0.0),
@@ -2703,16 +2756,15 @@ fn layout_delimiter(d: &Delimiter, style: Style, ctx: &MathContext) -> MathBox {
     let sep = d.separator_char.as_deref().unwrap_or("\u{2502}");
     let class = sep.chars().next().map_or(Ord, |ch| char_class(ch, false));
     let mut atoms = vec![begin];
-    for (i, part) in parts.into_iter().enumerate() {
+    for (i, parts) in held.into_iter().enumerate() {
         if i > 0 {
             atoms.push(glyph_box(sep, &ctx.run(style), ctx).of(class));
         }
-        atoms.push(part);
+        atoms.extend(parts);
     }
     atoms.push(end);
-    let out = row(atoms, style, ctx);
     let (first, last) = if tall { (Inner, Inner) } else { (Open, Close) };
-    MathBox { first, last, ..out }
+    as_object(row_parts(atoms, style, ctx), first, last)
 }
 
 // ─── radicals (√ + vinculum) ─────────────────────────────────────────────────
@@ -3212,18 +3264,11 @@ fn breaks_inside(pr: &BoxProperties) -> bool {
 /// line can end between. It is a term, or an operator (§22.1.2.80) of the kind at
 /// its ends, binary where that is no operator, or a differential (§22.1.2.29),
 /// which has a thin space before it (measured in Word).
-///
-/// Declared: `m:brk` and `m:aln` are for the objects of a zone, and do nothing in
-/// a box or another object.
 fn layout_box(b: &ooxml_omml::MathBox, style: Style, ctx: &MathContext) -> Vec<MathBox> {
     use AtomClass::{Bin, Inner, Op, Ord, Rel};
     let pr = &b.properties;
-    let mut parts = if breaks_inside(pr) {
-        let held = &b.content.elements;
-        let ctx = &ctx.formatted(first(held).flatten());
-        let atoms = element_atoms(held, MathStyle::Italic, style, ctx).into_iter();
-        let atoms = atoms.filter(|held| !held.is_empty()).map(Atom::from);
-        layout_lines(atoms.collect(), style, ctx).remove(0).parts
+    let parts = if breaks_inside(pr) {
+        zone_parts(&b.content, style, ctx)
     } else {
         vec![layout_zone(&b.content, style, ctx)]
     };
@@ -3232,17 +3277,12 @@ fn layout_box(b: &ooxml_omml::MathBox, style: Style, ctx: &MathContext) -> Vec<M
         _ => Bin,
     };
     let last = parts.len() - 1;
-    let (start, end) = match pr {
+    let (first, last) = match pr {
         _ if pr.operator => (operator(parts[0].first), operator(parts[last].last)),
         _ if pr.differential => (Inner, Ord),
         _ => (Ord, Ord),
     };
-    for part in &mut parts {
-        (part.first, part.last) = (Ord, Ord);
-    }
-    parts[0].first = start;
-    parts[last].last = end;
-    parts
+    as_object(parts, first, last)
 }
 
 /// Phantom (`m:phant`): what it holds, not drawn if `m:show` says so (§22.1.2.96),
