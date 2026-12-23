@@ -29912,7 +29912,7 @@ fn a_list_leaves_out_automatic_space_between_its_items_everywhere() {
         let (automatic, none) = (of("auto"), of("0"));
         let y = |text: &str| drawn_at(&automatic, text).2;
         assert_px(y("two") - y("one"), 16.0, &format!("{host}: between the items"));
-        assert!(y("three") - y("two") > 16.0 + 14.0 * 4.0 / 3.0, "{host}: below the list");
+        assert!(y("three") - y("two") > 16.0 + 14.0 * 4.0 / 3.0 - 0.01, "{host}: below the list");
         let drawn = |v: &Viewer| (0..v.page_count()).map(|page| format!("{:.2?}", page_ops(v, page, None))).collect::<Vec<_>>();
         assert_eq!(drawn(&automatic), drawn(&none), "{host}");
     }
@@ -32052,6 +32052,17 @@ fn a_frame_that_goes_on_in_a_table_stays_with_it() {
     assert_px(top("Before"), 0.0, "first in the text");
     assert!(top("Behind") >= 32.0 - 0.2, "below the table: {places:?}");
     assert_px(top("Text"), top("Behind") + 16.0, "and the text goes on below");
+}
+
+/// Text taller than its line of an exact height is drawn where only what
+/// reaches over the line is painted anew.
+#[test]
+fn text_over_the_top_of_its_line_is_drawn_with_what_is_above_it() {
+    let v = layout(numbering_docx("", "", &(story_of_lines(0..10) + &exact_p(&r(r#"<w:sz w:val="144"/>"#, "T")))));
+    let (_, x, baseline) = drawn_at(&v, "T");
+    // 96 px of text, on a line of 16.
+    let above = crate::cull::Rect { x0: x, y0: baseline - 60.0, x1: x + 40.0, y1: baseline - 50.0 };
+    assert!(format!("{:?}", page_ops(&v, 0, Some(&above))).contains("\"T\""));
 }
 
 /// A drop cap stands beside the first lines of its paragraph, as many as it

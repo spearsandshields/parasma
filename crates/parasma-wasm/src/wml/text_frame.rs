@@ -63,10 +63,6 @@
 //!   of the vertical ones, and its example of one in the margin is placed from
 //!   the page at no `x`.
 //! - Text stands beside a drop cap however little room it has there.
-//! - The letter of a drop cap can hang into the line below those it spans. Its
-//!   own line has an exact height, less than the letter's, and the text of such
-//!   a line starts at its top here, in a frame or not. Word has it higher, going
-//!   by how far it lowers the letters it sets in drop caps (`w:position`).
 
 use ooxml_wml::types::{CTFramePr, STDropCap, STHAnchor, STHeightRule, STVAnchor, STWrap, STXAlign, STYAlign};
 

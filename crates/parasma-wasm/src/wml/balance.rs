@@ -431,11 +431,12 @@ pub(crate) fn place(
                     };
                     let end = LineEnd::of(line.ends_with, li + 1 == lines.len());
                     let items = line.items.clone();
+                    let ascent = layout.ascent(line.max_ascent, line.drawing_extra);
                     let placed = PagedLine {
                         segments: vec![layout.place_line(items, page_width, ml, mr, indent, end)],
                         para: cache.para_id.unwrap_or(PARA_SENTINEL),
-                        baseline_y: top + y + line.max_ascent,
-                        ascent: line.max_ascent,
+                        baseline_y: top + y + ascent,
+                        ascent,
                         line_height: height,
                         bar_tabs: cache.tab_stops.bar_xs(
                             ml + layout.indent_left_px,

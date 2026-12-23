@@ -10,6 +10,10 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: text on lines of an exact height stands four fifths of the way
+  down its line, as Word sets it. It stood by its size alone, so small text was
+  too high on a tall line, and large text, a drop cap's letter too, ran into the
+  line below.
 - Documents: a drop cap, the large first letter of a paragraph, stands beside
   the first lines of its paragraph, or in the margin beside them. It stood
   above the paragraph on a line of its own.

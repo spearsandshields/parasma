@@ -328,7 +328,8 @@ pub(crate) fn position_part(
                 }
                 let n = pc.lines.len();
                 for (li, line) in pc.lines.iter().enumerate().skip(first) {
-                    let baseline_y = y + line.max_ascent;
+                    let ascent = pc.layout.ascent(line.max_ascent, line.drawing_extra);
+                    let baseline_y = y + ascent;
                     let height = pc.height(li..li + 1);
                     if end.is_some_and(|end| {
                         height.overflows(y, end.bottom)
@@ -355,7 +356,7 @@ pub(crate) fn position_part(
                             // None but in a text frame of the body.
                             para: pc.para_id.unwrap_or(PARA_SENTINEL),
                             baseline_y,
-                            ascent: line.max_ascent,
+                            ascent,
                             para_shading: None,
                             line_height: height.advance,
                             content_left: 0.0,
