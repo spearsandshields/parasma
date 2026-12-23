@@ -10,6 +10,8 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: search finds the text of footnotes and endnotes too. A match there
+  is marked and scrolled to like any other.
 - Documents: endnotes stand after the text of the document, or of their section
   if the file asks for that, and go on over as many pages as they need, as in
   Word. They stood at the foot of the page that refers to them, with its

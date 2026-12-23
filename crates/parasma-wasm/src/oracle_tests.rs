@@ -21682,6 +21682,39 @@ fn line_spacing_hangs_over_into_the_notes_before_mode_15() {
     }
 }
 
+/// A search finds the text of notes and marks it where it stands, over the shading
+/// behind it, each part of a note that goes on on its own page. The matches of a page
+/// come from its header down: its text, the endnotes after it, the boxes that float
+/// on it, its footnotes and its footer.
+#[test]
+fn search_finds_the_text_of_notes() {
+    let needle = |ppr: &str| p(ppr, &r("", "needle"));
+    let shaded = needle(r#"<w:shd w:val="clear" w:color="auto" w:fill="DDEBF7"/>"#);
+    let foot = shaded + &tbl(&format!("<w:tr>{}</w:tr>", tc(&needle("")))) + "<w:p/>";
+    let body = p("", &(r("", "needle") + &note_ref("footnote", 1, false) + &note_ref("endnote", 1, false) + &filled_text_box(NO_WRAP, "FFF2CC", "needle")));
+    let docx = with_footnotes(in_compat_mode(Some(15), band_docx(&needle(""), &needle(""), &body, "")), &[&foot]);
+    let v = layout(with_endnotes(docx, "", &[&needle("")]));
+    let page = v.pages.borrow()[0].clone();
+    let top = |line: &PagedLine| line.top();
+    let text = page_lines(&page);
+    let tb = &page.positioned_text_boxes[0];
+    let want = [
+        top(&page.header_lines[0]), top(text[0]), top(text[2]), tb.y + top(&tb.lines[0]),
+        top(&page.notes.lines[1]), top(&page.notes.rows[0].cells[0].lines[0]), top(&page.footer_lines[0]),
+    ];
+    let found: Vec<f64> = v.collect_search_rects(0, &page, "needle", crate::SearchOpts::default()).iter().map(|m| m.y).collect();
+    assert_eq!(found, want);
+    let on_notes: Vec<bool> = needle_marks(&v, 4).into_iter()
+        .filter(|(_, (_, y), _)| (want[4]..want[6]).contains(y)).map(|(_, _, covered)| covered).collect();
+    assert_eq!(on_notes, [false, false], "both marks over the shading");
+
+    let v = layout(noted_docx(15, "", &[&(needle("") + &fillers(58) + &needle(""))], &noted("text", 1)));
+    let pages = v.pages.borrow();
+    let found: Vec<(usize, f64)> = pages.iter().enumerate()
+        .flat_map(|(i, page)| v.collect_search_rects(i, page, "needle", crate::SearchOpts::default())).map(|m| (m.page, m.y)).collect();
+    assert_eq!(found, [(0, top(&pages[0].notes.lines[1])), (1, top(pages[1].notes.lines.last().unwrap()))], "a note on two pages");
+}
+
 /// The lines of text and of notes on each page, the separator with the notes.
 fn text_and_notes(v: &Viewer) -> Vec<(usize, usize)> {
     lines_per_page(v).into_iter().zip(page_notes(v).iter().map(Vec::len)).collect()

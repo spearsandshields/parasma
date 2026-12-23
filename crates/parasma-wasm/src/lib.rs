@@ -405,7 +405,7 @@ enum PaintLayer {
     Band,
     /// The header's and footer's floats in front of their text.
     BandFront,
-    /// The body's floats behind its text, and its lines and tables.
+    /// The body's floats behind its text, its lines and tables, and the notes.
     Body,
     /// The body's floats in front of its text (§20.4.2.3 `behindDoc`).
     Front,
@@ -6782,6 +6782,9 @@ impl Viewer {
             }
         }
 
+        // The notes (§17.11) under the text, their separator with them.
+        band_lines(&page.notes.lines, &page.notes.rows)?;
+
         // Comment highlights — a SEPARATE additive translucent pass,
         // painted AFTER body text so it stacks over run-shading/highlight as a
         // marker swipe (NOT the mutually-exclusive `highlight.or(run_shading)`
@@ -6816,9 +6819,6 @@ impl Viewer {
         // filters by para, so a cross-page selection paints on every page owning
         // covered paras (each page re-invokes this).
         crate::wml::select::paint_selection_pass(p, page, self.selection.get(), clip);
-
-        // The notes (§17.11) under the text, their separator with them.
-        band_lines(&page.notes.lines, &page.notes.rows)?;
 
         // Column separator lines (§17.6.4 w:sep) — O(1) per page (one short
         // vertical rule per column gap), so paint unconditionally (windowed
@@ -7374,6 +7374,9 @@ impl Viewer {
     /// `select::byte_to_x_local`, as a selection's are, so the rect hugs the
     /// search TERM, not the whole word — the find standard. (Comment rects stay
     /// whole-item.)
+    ///
+    /// The matches come in the order of the page: its header, its text (endnotes
+    /// are text here), the text boxes floating on it, its footnotes, its footer.
     fn collect_search_rects(&self, page_idx: usize, page: &PageLayout, needle: &str, opts: SearchOpts) -> Vec<SearchMatch> {
         let mut matches: Vec<SearchMatch> = Vec::new();
         if needle.is_empty() {
@@ -7445,8 +7448,8 @@ impl Viewer {
         let search_lines = |lines: &[&PagedLine], out: &mut Vec<SearchMatch>| {
             search_lines_in(self, lines, needle, opts, out);
         };
-        // Header and footer (§17.10) table rows — their cells' lines, searched
-        // the same way as body table cells.
+        // The table rows of a header or footer (§17.10) or of the notes — their
+        // cells' lines, searched the same way as body table cells.
         let search_rows = |rows: &[PagedTableRow], out: &mut Vec<SearchMatch>| {
             for row in rows {
                 for cell in &row.cells {
@@ -7510,6 +7513,12 @@ impl Viewer {
 
         // The body's floating text boxes.
         search_boxes(&page.positioned_text_boxes, [PaintLayer::Body, PaintLayer::Front], &mut matches);
+
+        // The notes at the foot of the page: their paragraphs, then their
+        // tables. The part of a note on another page is searched there, as a
+        // paragraph over two pages is.
+        search_lines(&page.notes.lines.iter().collect::<Vec<_>>(), &mut matches);
+        search_rows(&page.notes.rows, &mut matches);
 
         // FOOTER last (bottom of the page).
         let footer_lines: Vec<&PagedLine> = page.footer_lines.iter().collect();
