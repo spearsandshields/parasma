@@ -268,7 +268,7 @@ impl Style {
         self.sup().cramped()
     }
 
-    /// The style of the parts of a fraction.
+    /// The style of the parts of a fraction that are as large as it is.
     fn part(self) -> Self {
         Style {
             display: false,
@@ -289,10 +289,12 @@ pub(crate) struct MathContext<'a> {
     base: RunStyle,
     consts: MathConstants,
     face: Option<MathFace<'a>>,
+    /// Whether a fraction at the full size has its parts one size down.
+    small_fractions: bool,
 }
 
 impl<'a> MathContext<'a> {
-    fn new(fc: &'a FontCache, base: &RunStyle) -> Self {
+    fn new(fc: &'a FontCache, base: &RunStyle, small_fractions: bool) -> Self {
         // A face with no MATH table (a subset that stripped it) is no math
         // face: the zone degrades and nothing blanks.
         let loaded = fc.math_face().map(MathFace::from_loaded);
@@ -318,6 +320,15 @@ impl<'a> MathContext<'a> {
             base,
             consts,
             face,
+            small_fractions,
+        }
+    }
+
+    /// The style of what a fraction in `style` holds over and under its bar.
+    fn stacked_part(&self, style: Style) -> Style {
+        match style.size {
+            Size::Text if self.small_fractions => style.sup(),
+            _ => style.part(),
         }
     }
 
@@ -496,6 +507,8 @@ math_constants! {
     fraction_denominator_gap_min: 0.066,
     fraction_denom_display_style_gap_min: 0.198,
     fraction_rule_thickness: 0.066,
+    skewed_fraction_horizontal_gap: 0.3,
+    skewed_fraction_vertical_gap: 0.066,
     overbar_vertical_gap: 0.198,
     overbar_rule_thickness: 0.066,
     overbar_extra_ascender: 0.066,
@@ -821,20 +834,29 @@ pub(crate) struct MathSettings {
     /// settings off (§22.1.2.30 `m:dispDef`): then its paragraph's `w:jc` is
     /// how.
     display_align: Option<LineAlign>,
+    /// Whether the fractions of a display equation have their parts at the size
+    /// of a script (§22.1.2.98 `m:smallFrac`).
+    small_fractions: bool,
 }
 
 impl MathSettings {
     /// The settings of a document that names none.
     pub(crate) const DEFAULT: Self = Self {
         display_align: Some(LineAlign::Center),
+        small_fractions: false,
     };
 
     pub(crate) fn from_settings(settings_xml: &str) -> Self {
-        let on = settings_value(settings_xml, "dispDef")
-            .is_none_or(|v| v.as_deref().is_none_or(crate::on_off));
+        let on = |name| {
+            let value = settings_value(settings_xml, name);
+            value.map(|v| v.as_deref().is_none_or(crate::on_off))
+        };
         let jc = settings_value(settings_xml, "defJc").flatten();
         Self {
-            display_align: on.then(|| justification(jc.as_deref())),
+            display_align: on("dispDef")
+                .unwrap_or(true)
+                .then(|| justification(jc.as_deref())),
+            small_fractions: on("smallFrac").unwrap_or(false),
         }
     }
 }
@@ -871,10 +893,14 @@ fn layout_math_zone(
     zone: &MathZone,
     base: &RunStyle,
     fc: &FontCache,
+    settings: MathSettings,
     display: bool,
     align: Option<LineAlign>,
 ) -> MathBox {
-    let ctx = MathContext::new(fc, base);
+    // Declared: the fractions of a line of text are the small ones, as the
+    // examples of §22.1.2.38 and §22.1.2.118 are printed. ECMA-376 names no
+    // size for them.
+    let ctx = MathContext::new(fc, base, settings.small_fractions || !display);
     let style = Style::zone(display);
     let drawn = layout_zone(zone, style, &ctx);
     let (ascent, descent) = text_line(base, fc);
@@ -900,17 +926,16 @@ pub(crate) fn collect_paragraph_math(
     base: &RunStyle,
     fc: &FontCache,
 ) -> Vec<(usize, Box<MathBox>)> {
-    let default = crate::MATH_SETTINGS.with(|m| m.get()).display_align;
+    let settings = crate::MATH_SETTINGS.with(|m| m.get());
     let lone = is_lone(paragraph);
     let mut out: Vec<(usize, Box<MathBox>)> = Vec::new();
     for child in &paragraph.extra_children {
         if let ooxml_wml::RawXmlNode::Element(elem) = &child.node {
+            let default = settings.display_align;
             collect_from_elem(elem, default, lone, &mut |zone, display, align| {
                 let zone = parse_zone(zone);
-                out.push((
-                    child.position,
-                    Box::new(layout_math_zone(&zone, base, fc, display, align)),
-                ));
+                let atom = layout_math_zone(&zone, base, fc, settings, display, align);
+                out.push((child.position, Box::new(atom)));
             });
         }
     }
@@ -1320,16 +1345,44 @@ fn with_limits(
 
 // ─── fractions ───────────────────────────────────────────────────────────────
 
+/// Lay out the four fractions of §22.1.3.4 `ST_FType`.
 fn layout_fraction(f: &Fraction, style: Style, ctx: &MathContext) -> MathBox {
-    let num = layout_zone(&f.numerator, style.part(), ctx);
-    let den = layout_zone(&f.denominator, style.part().cramped(), ctx);
+    let kind = f.fraction_type.unwrap_or(FractionType::Bar);
+    let part = match kind {
+        FractionType::Bar | FractionType::NoBar => ctx.stacked_part(style),
+        FractionType::Skewed => style.part(),
+        FractionType::Linear => style,
+    };
+    let num = layout_zone(&f.numerator, part, ctx);
+    let den = layout_zone(&f.denominator, part.cramped(), ctx);
+    match kind {
+        FractionType::Bar => stacked_fraction(num, den, true, style, ctx),
+        FractionType::NoBar => stacked_fraction(num, den, false, style, ctx),
+        FractionType::Skewed => skewed_fraction(num, den, style, ctx),
+        FractionType::Linear => {
+            let slash = glyph_box(FRACTION_SLASH, &ctx.run(style), ctx);
+            row([num, slash.centred(ctx.axis(style)), den])
+        }
+    }
+}
+
+const FRACTION_SLASH: &str = "\u{2044}";
+
+/// `num` over `den`, with the fraction's bar between them on the axis or none.
+fn stacked_fraction(
+    num: MathBox,
+    den: MathBox,
+    bar: bool,
+    style: Style,
+    ctx: &MathContext,
+) -> MathBox {
     let (c, em, axis) = (&ctx.consts, ctx.em(style), ctx.axis(style));
+    let display = style.display && !ctx.small_fractions;
     let thickness = (c.fraction_rule_thickness * em).max(1.0);
-    let bar = !matches!(f.fraction_type, Some(FractionType::NoBar));
 
     // How far the baselines of the two parts are from the fraction's own.
     let (up, down) = if bar {
-        let (up, down, above, below) = if style.display {
+        let (up, down, above, below) = if display {
             (
                 c.fraction_numerator_display_style_shift_up,
                 c.fraction_denominator_display_style_shift_down,
@@ -1350,7 +1403,7 @@ fn layout_fraction(f: &Fraction, style: Style, ctx: &MathContext) -> MathBox {
             (down * em).max(den.ascent + below * em + half - axis),
         )
     } else {
-        let (up, down, gap) = if style.display {
+        let (up, down, gap) = if display {
             (
                 c.stack_top_display_style_shift_up,
                 c.stack_bottom_display_style_shift_down,
@@ -1380,6 +1433,30 @@ fn layout_fraction(f: &Fraction, style: Style, ctx: &MathContext) -> MathBox {
         out.rule(0.0, -axis, width, thickness);
     }
     out.width = width;
+    out
+}
+
+/// `num` over the axis and `den` under it to its right, with a slash in the gap
+/// between them. Declared: it is at least two thirds as tall as both together.
+/// The sizes a font has of it are far apart, and one that has to be as tall
+/// would often reach well past them.
+fn skewed_fraction(num: MathBox, den: MathBox, style: Style, ctx: &MathContext) -> MathBox {
+    let (c, em, axis) = (&ctx.consts, ctx.em(style), ctx.axis(style));
+    let (across, half) = (
+        c.skewed_fraction_horizontal_gap * em,
+        c.skewed_fraction_vertical_gap * em / 2.0,
+    );
+    let (up, down) = (axis + half + num.descent, den.ascent + half - axis);
+    let (above, below) = (up + num.ascent, down + den.descent);
+    let slash = ctx.stretch(FRACTION_SLASH, (above + below) / 1.5, true, style);
+    let slash = slash.centred((above - below) / 2.0);
+    let middle = num.width + across / 2.0;
+    let slash_at = (middle - slash.width / 2.0).max(0.0);
+    let den_at = num.width + across;
+    let mut out = MathBox::empty();
+    out.absorb(num, 0.0, -up);
+    out.absorb(slash, slash_at, 0.0);
+    out.absorb(den, den_at, down);
     out
 }
 

@@ -33,6 +33,12 @@ are held stable regardless.
   sign, and an accent is just over its letter. A line with an equation is as
   high as that needs, and no lower than a line of text. It was too high for
   most, and parts of some ran into each other.
+- Documents: a fraction is of the kind and the size its file asks for. A linear
+  one is on one line, with a slash, and a skewed one leans over a slash; both
+  were stacked, with a bar. In a line of text the parts of a stacked fraction
+  are as small as a superscript, as the format's own examples print them; they
+  were at the full size. A document can ask for that in the equations on lines
+  of their own too.
 - Documents: a bracket, separator or accent that an equation gives as no
   character is not drawn; the usual one was. Where the file names no
   separator, a vertical line stands between the parts of a bracket, as the

@@ -8462,6 +8462,152 @@ fn math_fraction_stands_off_its_bar() {
     );
 }
 
+/// The first math atom of a paragraph that holds text and the zone `math`.
+fn inline_math_snap(math: &str) -> MathSnap {
+    let body = p("", &format!("{}<m:oMath>{math}</m:oMath>", r("", "y")));
+    let viewer = layout(math_docx(&body));
+    item_snaps(&viewer)
+        .into_iter()
+        .find_map(|i| i.math)
+        .expect("a math atom")
+}
+
+/// In a line of text the parts of a fraction are at ScriptPercentScaleDown, and
+/// off the baseline by FractionNumeratorShiftUp and FractionDenominatorShiftDown.
+/// One in a script or in such a part is no smaller. In a display equation they
+/// are at the full size, and those of a fraction in a part too, which stand by
+/// the constants of a line of text (all as §22.1.2.38, §22.1.2.118 and
+/// §22.1.2.36 print their examples).
+#[test]
+fn math_fraction_in_a_line_is_smaller() {
+    let up = math_px(|c| c.fraction_numerator_shift_up().value);
+    let down = math_px(|c| c.fraction_denominator_shift_down().value);
+    let one = mfrac("", &mr("a"), &mr("c"));
+    let m = inline_math_snap(&one);
+    assert_px(m.glyph("a").font_pt, 8.25, "a numerator");
+    assert_px(m.glyph("a").dy, -up, "a numerator");
+    assert_px(m.glyph("c").dy, down, "a denominator");
+
+    let nested = mfrac("", &one, &mr("b"));
+    let script = format!(
+        "<m:sSup><m:e>{}</m:e><m:sup>{one}</m:sup></m:sSup>",
+        mr("x")
+    );
+    for math in [&nested, &script] {
+        assert_px(inline_math_snap(math).glyph("a").font_pt, 8.25, "in a line");
+    }
+    assert_px(math_snap(&script).glyph("a").font_pt, 8.25, "in a script");
+
+    let m = math_snap(&nested);
+    let sizes = ["a", "b", "c"].map(|t| m.glyph(t).font_pt);
+    assert_eq!(sizes, [11.0; 3]);
+    assert_px(
+        m.glyph("c").dy - m.glyph("a").dy,
+        up + down,
+        "the inner one",
+    );
+}
+
+/// The document can set the fractions of its display equations at the smaller
+/// size too (§22.1.2.98). It does not by default.
+#[test]
+fn math_settings_reduce_fractions() {
+    let body = format!(
+        "<w:p><m:oMath>{}</m:oMath></w:p>",
+        mfrac("", &mr("a"), &mr("b"))
+    );
+    for (setting, pt) in [
+        ("", 11.0),
+        ("<m:smallFrac/>", 8.25),
+        (r#"<m:smallFrac m:val="1"/>"#, 8.25),
+        (r#"<m:smallFrac m:val="0"/>"#, 11.0),
+    ] {
+        let settings = format!("<m:mathPr>{setting}</m:mathPr>");
+        let viewer = layout(math_docx_with(&body, &settings));
+        let m = item_snaps(&viewer)
+            .into_iter()
+            .find_map(|i| i.math)
+            .unwrap();
+        assert_px(m.glyph("a").font_pt, pt, setting);
+    }
+}
+
+/// A linear fraction takes "no additional vertical space" (§22.1.3.4): its
+/// parts are one line of text, with a fraction slash between them and no bar.
+#[test]
+fn math_linear_fraction_is_one_line() {
+    let lin = mfrac(r#"<m:type m:val="lin"/>"#, &mr("a"), &mr("b"));
+    for m in [math_snap(&lin), inline_math_snap(&lin)] {
+        let drawn: String = m.glyphs.iter().map(|g| g.text.as_str()).collect();
+        assert_eq!(drawn, "a\u{2044}b");
+        assert!(m.rules.is_empty(), "no bar");
+        for part in ["a", "b"] {
+            assert_px(m.glyph(part).dy, 0.0, part);
+            assert_px(m.glyph(part).font_pt, 11.0, part);
+        }
+        let text = math_snap(&mr("ab"));
+        assert_px(m.ascent, text.ascent, "its height");
+        assert_px(m.descent, text.descent, "its depth");
+    }
+}
+
+/// The parts of a skewed fraction are at the full size, the first over the math
+/// axis and the second under it, SkewedFractionVerticalGap apart, and
+/// SkewedFractionHorizontalGap from left to right with a slash there, which
+/// reaches no further up or down than they do.
+#[test]
+fn math_skewed_fraction_leans() {
+    let skw = mfrac(r#"<m:type m:val="skw"/>"#, &mr("b"), &mr("d"));
+    let axis = -math_px(|c| c.axis_height().value);
+    let half = math_px(|c| c.skewed_fraction_vertical_gap().value) / 2.0;
+    let across = math_px(|c| c.skewed_fraction_horizontal_gap().value);
+    let widths = math_snap(&mr("b")).width + math_snap(&mr("d")).width;
+    for m in [math_snap(&skw), inline_math_snap(&skw)] {
+        assert!(m.rules.is_empty(), "no bar");
+        let (b, slash, d) = (m.glyph("b"), m.glyph("\u{2044}"), m.glyph("d"));
+        assert_px(b.font_pt, 11.0, "its size");
+        assert_px(b.ink.1, axis - half, "over the axis");
+        assert_px(d.ink.0, axis + half, "under the axis");
+        assert_px(m.width, widths + across, "its width");
+        assert!(b.dx < slash.dx && slash.dx < d.dx, "the slash between");
+        let middle = (b.ink.0 + d.ink.1) / 2.0;
+        assert_px((slash.ink.0 + slash.ink.1) / 2.0, middle, "the slash");
+        assert!(b.ink.0 < slash.ink.0, "no taller than its parts");
+    }
+}
+
+/// The parts of a fraction with no bar stand by the constants of a stack, and
+/// StackGapMin or StackDisplayStyleGapMin apart at least.
+#[test]
+fn math_stack_has_no_bar() {
+    let stack = |a: &str, b: &str| mfrac(r#"<m:type m:val="noBar"/>"#, a, b);
+    let plain = stack(&mr("a"), &mr("b"));
+    let m = math_snap(&plain);
+    assert!(m.rules.is_empty(), "no bar");
+    let up = math_px(|c| c.stack_top_display_style_shift_up().value);
+    let down = math_px(|c| c.stack_bottom_display_style_shift_down().value);
+    assert_px(m.glyph("a").dy, -up, "the upper part in a display equation");
+    assert_px(
+        m.glyph("b").dy,
+        down,
+        "the lower part in a display equation",
+    );
+    let m = inline_math_snap(&plain);
+    let up = math_px(|c| c.stack_top_shift_up().value);
+    let down = math_px(|c| c.stack_bottom_shift_down().value);
+    assert_px(m.glyph("a").dy, -up, "the upper part");
+    assert_px(m.glyph("b").dy, down, "the lower part");
+
+    let fraction = mfrac("", &mr("x"), &mr("y"));
+    let m = math_snap(&stack(&mr("a"), &mfrac("", &fraction, &mr("c"))));
+    let gap = math_px(|c| c.stack_display_style_gap_min().value);
+    assert_px(
+        m.glyph("x").ink.0 - m.glyph("a").ink.1,
+        gap,
+        "over a tall part",
+    );
+}
+
 /// Scripts stand off the baseline by SuperscriptShiftUp and SubscriptShiftDown,
 /// and off a tall base by SuperscriptBaselineDropMax and
 /// SubscriptBaselineDropMin. A pair keeps SubSuperscriptGapMin between them.
@@ -8674,7 +8820,7 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
             r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>"#,
             r#"<w:r><w:t xml:space="preserve">+1</w:t></w:r></w:p>"#,
-        )), 0x95136ac3427cd401),
+        )), 0x077db3bd90b580cd),
         // Bare `<w:p><m:oMath>…` = a DISPLAY equation, CENTERED per Office's
         // centerGroup default.
         ("math-superscript", math_docx(concat!(
@@ -8695,13 +8841,13 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:e><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
             r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:e>"#,
             r#"</m:d></m:oMath></w:p>"#,
-        )), 0x907fcb2b0b1d46d4),
+        )), 0xac542574eda0532b),
         ("radical-sqrt", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">r=</w:t></w:r><m:oMath><m:rad><m:deg/>"#,
             r#"<m:e><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
             r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:e>"#,
             r#"</m:rad></m:oMath></w:p>"#,
-        )), 0x7d6336316ba8c422),
+        )), 0x56195d314560285d),
         ("matrix-2x2", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">m=</w:t></w:r><m:oMath><m:m>"#,
             r#"<m:mr><m:e><m:r><m:t>a</m:t></m:r></m:e><m:e><m:r><m:t>b</m:t></m:r></m:e></m:mr>"#,
