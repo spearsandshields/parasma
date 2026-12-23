@@ -489,9 +489,9 @@ pub(crate) fn math_alpha_pure(ch: char, plane: MathPlane) -> char {
         Bold => (0x1D400, 0x1D41A, Some(0x1D7CE)),
         BoldItalic => (0x1D468, 0x1D482, None),
         Script => (0x1D49C, 0x1D4B6, None),
-        BoldScript => (0x1D4D0, 0x1D4EA, None),
+        BoldScript => (0x1D4D0, 0x1D4EA, Some(0x1D7CE)),
         Fraktur => (0x1D504, 0x1D51E, None),
-        BoldFraktur => (0x1D56C, 0x1D586, None),
+        BoldFraktur => (0x1D56C, 0x1D586, Some(0x1D7CE)),
         DoubleStruck => (0x1D538, 0x1D552, Some(0x1D7D8)),
         SansSerif => (0x1D5A0, 0x1D5BA, Some(0x1D7E2)),
         SansBold => (0x1D5D4, 0x1D5EE, Some(0x1D7EC)),
@@ -519,21 +519,22 @@ pub(crate) fn math_alpha_pure(ch: char, plane: MathPlane) -> char {
     char::from_u32(mapped).unwrap_or(ch)
 }
 
-/// The Letterlike-Symbols overrides for the reserved 1D4xx slots.
+/// The Letterlike-Symbols overrides for the reserved 1D4xx slots. The bold and
+/// the sans-serif alphabets have none.
 fn alpha_hole(ch: char, plane: MathPlane) -> Option<u32> {
     use MathPlane::*;
     match plane {
-        Italic | SansItalic | BoldItalic | SansBoldItalic => match ch {
+        Italic => match ch {
             'h' => Some(0x210E), // Planck constant (reserved math-italic h)
             _ => None,
         },
-        Script | BoldScript => match ch {
+        Script => match ch {
             'B' => Some(0x212C), 'E' => Some(0x2130), 'F' => Some(0x2131), 'H' => Some(0x210B),
             'I' => Some(0x2110), 'L' => Some(0x2112), 'M' => Some(0x2133), 'R' => Some(0x211B),
             'e' => Some(0x212F), 'g' => Some(0x210A), 'o' => Some(0x2134),
             _ => None,
         },
-        Fraktur | BoldFraktur => match ch {
+        Fraktur => match ch {
             'C' => Some(0x212D), 'H' => Some(0x210C), 'I' => Some(0x2111), 'R' => Some(0x211C),
             'Z' => Some(0x2128),
             _ => None,
@@ -898,7 +899,7 @@ fn is_math_variable(c: char) -> bool {
 }
 
 fn layout_run(r: &MathRun, base: &RunStyle, ctx: &MathContext) -> MathBox {
-    layout_run_with(r, base, ctx, None)
+    layout_run_with(r, base, ctx, MathStyle::Italic)
 }
 
 /// Resolve the alphabet plane from the run's `m:scr` script, its bold flag, and
@@ -927,45 +928,32 @@ fn resolve_plane(script: Option<MathScript>, bold: bool, slant: bool) -> MathPla
     }
 }
 
-/// Lay out a math run, optionally forcing the italic decision for every
-/// sub-run. `upright_override` is the FORCED italic flag: `Some(false)` renders
-/// every character UPRIGHT (used for function names like `sin`/`log`, which are
-/// operators not variables), `Some(true)` forces italic, and `None` falls back
-/// to the run's `m:nor`/`m:sty` properties and then the per-char
-/// [`is_math_variable`] classing.
+/// Lay out a math run in the alphabet and style its `m:rPr` gives it, `default`
+/// where it names no style. Only its letters slant ([`is_math_variable`]).
+///
+/// Normal text has neither (CT_RPR, §A.6.1) and is upright (§22.1.2.74).
+/// Declared: it is set in the math font like the runs around it. Its `w:rPr`
+/// can name another, which the parser does not keep.
 fn layout_run_with(
     r: &MathRun,
     base: &RunStyle,
     ctx: &MathContext,
-    upright_override: Option<bool>,
+    default: MathStyle,
 ) -> MathBox {
-    let props = r.properties.as_ref();
-    // Explicit override wins; else m:nor (normal text) or m:sty=Plain forces
-    // upright; Italic/BoldItalic force italic; otherwise per-char classing
-    // decides. m:sty Bold/BoldItalic => bold.
-    let force_italic: Option<bool> = if let Some(ital) = upright_override {
-        Some(ital)
-    } else if props.map(|p| p.normal).unwrap_or(false) {
-        Some(false)
-    } else {
-        match props.and_then(|p| p.style) {
-            Some(MathStyle::Plain) => Some(false),
-            Some(MathStyle::Italic) | Some(MathStyle::BoldItalic) => Some(true),
-            _ => None,
-        }
+    let (script, sty) = match &r.properties {
+        Some(p) if p.normal => (None, MathStyle::Plain),
+        Some(p) => (p.script, p.style.unwrap_or(default)),
+        None => (None, default),
     };
-    let bold = matches!(
-        props.and_then(|p| p.style),
-        Some(MathStyle::Bold) | Some(MathStyle::BoldItalic)
-    );
-    let script = props.and_then(|p| p.script);
+    let bold = matches!(sty, MathStyle::Bold | MathStyle::BoldItalic);
+    let italic = matches!(sty, MathStyle::Italic | MathStyle::BoldItalic);
     let math = ctx.family.is_some();
 
     // Group contiguous same-slant characters into sub-runs (so per-letter
     // introspection / snapshot lookups still resolve a single variable).
     let mut groups: Vec<(bool, String)> = Vec::new();
     for ch in r.text.chars() {
-        let slant = force_italic.unwrap_or_else(|| is_math_variable(ch));
+        let slant = italic && is_math_variable(ch);
         match groups.last_mut() {
             Some(last) if last.0 == slant => last.1.push(ch),
             _ => groups.push((slant, ch.to_string())),
@@ -1630,16 +1618,15 @@ fn layout_array_row(zone: &MathZone, style: &RunStyle, ctx: &MathContext) -> Mat
     }))
 }
 
-/// Function application (`m:func`): the function NAME (rendered upright — sin/
-/// log/tan are operators, not variables), a thin space, then the argument laid
-/// out with normal italic classing, all on a shared baseline.
+/// Function application (`m:func`): the function's name, a thin space, then the
+/// argument, all on a shared baseline.
 fn layout_function(f: &Function, style: &RunStyle, ctx: &MathContext) -> MathBox {
     let thin = 0.17 * pt_to_px(style.font_pt); // advance-only thin space
 
-    // Name: force every run upright; keep 2D for any non-run child (a fraction in
-    // a function name still stacks).
+    // A name's run that names no style is upright, as in the examples of
+    // §22.1.2.37 and §22.1.2.39. Any other child keeps its own layout.
     let name = row(f.name.elements.iter().map(|el| match el {
-        MathElement::Run(r) => layout_run_with(r, style, ctx, Some(false)),
+        MathElement::Run(r) => layout_run_with(r, style, ctx, MathStyle::Plain),
         other => layout_element(other, style, ctx),
     }));
     let arg = layout_zone(&f.argument, style, ctx);

@@ -8080,6 +8080,74 @@ fn math_properties_reach_the_layout() {
     assert!(sum(r#"<m:limLoc m:val="subSup"/>"#), "the limit is beside the sum");
 }
 
+/// The letters a run draws, one string per run of them, as painted.
+fn math_letters(run_properties: &str, text: &str) -> String {
+    let run = format!("<m:r><m:rPr>{run_properties}</m:rPr><m:t>{text}</m:t></m:r>");
+    math_snap(&run).glyphs.into_iter().map(|g| g.raw).collect()
+}
+
+/// §22.1.2.111: `m:sty` is italic unless it says otherwise, `b` is bold and
+/// upright, and `bi` bold and italic. Only letters slant. There is no slanted
+/// digit, so a bold one is upright under both.
+#[test]
+fn math_style_sets_the_letters() {
+    let sty = |v: &str| math_letters(&format!(r#"<m:sty m:val="{v}"/>"#), "hx=1");
+    assert_eq!(math_letters("", "hx=1"), "\u{210E}\u{1D465}=1");
+    assert_eq!(sty("i"), "\u{210E}\u{1D465}=1");
+    assert_eq!(sty("p"), "hx=1");
+    assert_eq!(sty("b"), "\u{1D421}\u{1D431}=\u{1D7CF}");
+    assert_eq!(sty("bi"), "\u{1D489}\u{1D499}=\u{1D7CF}");
+}
+
+/// §22.1.2.94: `m:scr` picks the alphabet and `m:sty` its weight and slant,
+/// where the alphabet has them.
+#[test]
+fn math_script_sets_the_alphabet() {
+    let scr = |v: &str, sty: &str| {
+        math_letters(&format!(r#"<m:scr m:val="{v}"/><m:sty m:val="{sty}"/>"#), "Bh1")
+    };
+    assert_eq!(scr("roman", "p"), "Bh1");
+    assert_eq!(scr("script", "p"), "\u{212C}\u{1D4BD}1");
+    assert_eq!(scr("script", "b"), "\u{1D4D1}\u{1D4F1}\u{1D7CF}");
+    assert_eq!(scr("fraktur", "p"), "\u{1D505}\u{1D525}1");
+    assert_eq!(scr("fraktur", "bi"), "\u{1D56D}\u{1D58D}\u{1D7CF}");
+    assert_eq!(scr("double-struck", "bi"), "\u{1D539}\u{1D559}\u{1D7D9}");
+    assert_eq!(scr("sans-serif", "p"), "\u{1D5A1}\u{1D5C1}\u{1D7E3}");
+    assert_eq!(scr("sans-serif", "i"), "\u{1D609}\u{1D629}\u{1D7E3}");
+    assert_eq!(scr("sans-serif", "b"), "\u{1D5D5}\u{1D5F5}\u{1D7ED}");
+    assert_eq!(scr("sans-serif", "bi"), "\u{1D63D}\u{1D65D}\u{1D7ED}");
+    assert_eq!(scr("monospace", "p"), "\u{1D671}\u{1D691}\u{1D7F7}");
+}
+
+/// §22.1.2.74: normal text is upright, and the format gives it no script or
+/// style (CT_RPR, §A.6.1).
+#[test]
+fn math_normal_text_is_upright() {
+    assert_eq!(math_letters("<m:nor/>", "Rate 1"), "Rate 1");
+    assert_eq!(
+        math_letters(r#"<m:nor/><m:scr m:val="fraktur"/><m:sty m:val="bi"/>"#, "Rate 1"),
+        "Rate 1"
+    );
+    assert_eq!(math_letters(r#"<m:nor m:val="0"/>"#, "x"), "\u{1D465}");
+}
+
+/// A function's name is upright unless its run has a style (the examples of
+/// §22.1.2.39 and §22.1.2.40).
+#[test]
+fn math_function_name_takes_the_style_it_names() {
+    let name = |pr: &str| {
+        let f = format!(
+            "<m:func><m:fName><m:r>{pr}<m:t>f1</m:t></m:r></m:fName><m:e/></m:func>"
+        );
+        math_snap(&f).glyphs.into_iter().map(|g| g.raw).collect::<String>()
+    };
+    let sty = |v: &str| name(&format!(r#"<m:rPr><m:sty m:val="{v}"/></m:rPr>"#));
+    assert_eq!(name(""), "f1");
+    assert_eq!(sty("p"), "f1");
+    assert_eq!(sty("i"), "\u{1D453}1");
+    assert_eq!(sty("bi"), "\u{1D487}\u{1D7CF}");
+}
+
 /// A `w:br` in a math run draws nothing itself, and neither does an object
 /// that holds nothing.
 #[test]
