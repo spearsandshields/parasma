@@ -37,7 +37,7 @@
 //!   story shows it, and one that continues a story draws its frame.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use ooxml_wml::ext::StyleContext;
@@ -106,9 +106,10 @@ pub(crate) struct Link {
 const LINK_ATTR: &str = "\0link";
 
 thread_local! {
-    /// The chains of the documents that are loaded, by number. No two have had
-    /// the same one, so a box never finds a chain of another document.
-    static CHAINS: RefCell<HashMap<u64, Weak<Chain>>> = RefCell::default();
+    /// The chains of the documents that are loaded, by number, lowest first. No
+    /// two have had the same one, so a box never finds a chain of another
+    /// document.
+    static CHAINS: RefCell<Vec<(u64, Weak<Chain>)>> = const { RefCell::new(Vec::new()) };
     static NEXT_CHAIN: Cell<u64> = const { Cell::new(1) };
     static PASS: Cell<u64> = const { Cell::new(1) };
 }
@@ -146,7 +147,11 @@ impl Link {
     }
 
     fn chain(self) -> Option<Rc<Chain>> {
-        CHAINS.with(|c| c.borrow().get(&self.chain).and_then(Weak::upgrade))
+        CHAINS.with(|c| {
+            let chains = c.borrow();
+            let at = chains.binary_search_by_key(&self.chain, |(number, _)| *number);
+            chains[at.ok()?].1.upgrade()
+        })
     }
 
     /// The chain's whole story, for the first of its boxes that is drawn.
@@ -336,25 +341,34 @@ fn has_text(story: &RawXmlElement) -> bool {
 ///   or has no text box, and a box with text of its own.
 fn chains(says: &[Says]) -> Vec<Vec<usize>> {
     let mut found = Vec::new();
-    let mut continued: HashMap<i64, Vec<(i64, usize)>> = HashMap::new();
+    // The boxes that continue a story, by its id and their number in it.
+    let mut continued: Vec<(i64, i64, usize)> = Vec::new();
     let mut by_id: HashMap<&str, usize> = HashMap::new();
     for (i, say) in says.iter().enumerate() {
         match say {
-            Says::Continues { id, seq } => continued.entry(*id).or_default().push((*seq, i)),
+            Says::Continues { id, seq } => {
+                let at = continued.partition_point(|&(i, s, _)| (i, s) <= (*id, *seq));
+                continued.insert(at, (*id, *seq, i));
+            }
             Says::Legacy { id: Some(id), .. } => {
                 by_id.entry(id).or_insert(i);
             }
             _ => {}
         }
     }
-    let mut taken = HashSet::new();
+    let mut taken = vec![false; says.len()];
     for (i, say) in says.iter().enumerate() {
         let mut chain = vec![i];
         match say {
             Says::Holds { id } => {
-                let mut rest = continued.remove(id).unwrap_or_default();
-                rest.sort_unstable();
-                chain.extend(rest.into_iter().map(|(_, i)| i));
+                let from = continued.partition_point(|(story, ..)| story < id);
+                let rest = continued[from..]
+                    .iter()
+                    .take_while(|(story, ..)| story == id);
+                chain.extend(
+                    rest.map(|&(.., i)| i)
+                        .filter(|&i| !std::mem::replace(&mut taken[i], true)),
+                );
             }
             Says::Legacy {
                 next,
@@ -371,7 +385,7 @@ fn chains(says: &[Says]) -> Vec<Vec<usize>> {
                     else {
                         break;
                     };
-                    if !taken.insert(i) {
+                    if std::mem::replace(&mut taken[i], true) {
                         break;
                     }
                     chain.push(i);
@@ -432,7 +446,7 @@ pub(crate) fn link(
     theme: &ThemeFonts,
     styles: &StyleContext,
 ) -> Vec<Rc<Chain>> {
-    let mut drafts = HashMap::new();
+    let mut drafts = Vec::new();
     link_text(
         sections
             .iter_mut()
@@ -456,51 +470,56 @@ pub(crate) fn link(
     }
     CHAINS.with(|c| {
         let mut chains = c.borrow_mut();
-        chains.retain(|_, chain| chain.strong_count() > 0);
-        let finished = drafts.into_iter().map(|(id, chain)| {
+        chains.retain(|(_, chain)| chain.strong_count() > 0);
+        let finished = drafts.into_iter().map(|(number, chain)| {
             let chain = Rc::new(chain);
-            chains.insert(id, Rc::downgrade(&chain));
+            chains.push((number, Rc::downgrade(&chain)));
             chain
         });
         finished.collect()
     })
 }
 
-/// Link the boxes of one text, which stands in `parts`, into `drafts`: chains
-/// by number, with none of their boxes measured.
-fn link_text(mut parts: Vec<&mut [BlockContent]>, drafts: &mut HashMap<u64, Chain>) {
+/// Chains that are being put together, by number, lowest first.
+type Drafts = Vec<(u64, Chain)>;
+
+/// The chain among `drafts` that `link` is of.
+fn draft(drafts: &mut Drafts, link: Link) -> Option<&mut Chain> {
+    let at = drafts.binary_search_by_key(&link.chain, |(number, _)| *number);
+    Some(&mut drafts[at.ok()?].1)
+}
+
+/// Link the boxes of one text, which stands in `parts`, into `drafts`, with
+/// none of them measured.
+fn link_text(mut parts: Vec<&mut [BlockContent]>, drafts: &mut Drafts) {
     let mut says = Vec::new();
     for blocks in &mut parts {
         for_each_shape(blocks, &mut |shape| says.push(Says::read(shape)));
     }
-    let mut links = HashMap::new();
-    for chain in chains(&says) {
-        let id = NEXT_CHAIN.with(|n| n.replace(n.get() + 1));
-        drafts.insert(
-            id,
-            Chain {
-                story: CTTxbxContent::default(),
-                boxes: vec![None; chain.len()],
-                laid: RefCell::default(),
-            },
-        );
-        links.extend(
-            chain
-                .into_iter()
-                .enumerate()
-                .map(|(part, i)| (i, Link { chain: id, part })),
-        );
-    }
-    if links.is_empty() {
+    let found = chains(&says);
+    if found.is_empty() {
         return;
+    }
+    let mut links = vec![None; says.len()];
+    for boxes in found {
+        let chain = NEXT_CHAIN.with(|n| n.replace(n.get() + 1));
+        let draft = Chain {
+            story: CTTxbxContent::default(),
+            boxes: vec![None; boxes.len()],
+            laid: RefCell::default(),
+        };
+        drafts.push((chain, draft));
+        for (part, i) in boxes.into_iter().enumerate() {
+            links[i] = Some(Link { chain, part });
+        }
     }
     let mut i = 0;
     for blocks in &mut parts {
         for_each_shape(blocks, &mut |shape| {
-            if let Some(&link) = links.get(&i) {
+            if let Some(link) = links[i] {
                 if link.part == 0 {
                     if let (Some(draft), Some(story)) =
-                        (drafts.get_mut(&link.chain), find_txbx_content_in(shape))
+                        (draft(drafts, link), find_txbx_content_in(shape))
                     {
                         draft.story = story;
                     }
@@ -535,14 +554,11 @@ fn fill_slots(
     blocks: &[BlockContent],
     theme: &ThemeFonts,
     styles: &StyleContext,
-    drafts: &mut HashMap<u64, Chain>,
+    drafts: &mut Drafts,
 ) {
     let mut fill = |content: &Option<BoxContent>, size: (f64, f64), insets: Insets| {
         if let Some(BoxContent::Linked(link)) = content {
-            if let Some(slot) = drafts
-                .get_mut(&link.chain)
-                .and_then(|c| c.boxes.get_mut(link.part))
-            {
+            if let Some(slot) = draft(drafts, *link).and_then(|c| c.boxes.get_mut(link.part)) {
                 *slot = Some(Slot { size, insets });
             }
         }
