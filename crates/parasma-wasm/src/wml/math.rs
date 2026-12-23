@@ -37,6 +37,10 @@
 //! by the pair of constants their [`Style`] calls for. An argument reaches from
 //! the baseline at least.
 //!
+//! Spacing: what a zone or an argument holds is a [`row`] of atoms, each a
+//! character or an object of a class ([`AtomClass`]), and the classes of two
+//! neighbours decide the space between them ([`glue`]).
+//!
 //! Font handling: with the math face (`XITS Math`, fetched on demand) loaded,
 //! every math glyph routes through it, letters map onto the Unicode Mathematical
 //! Alphanumeric planes, and stretchy glyphs snap to MATH size variants painted
@@ -687,6 +691,9 @@ pub(crate) struct MathBox {
     /// How far the foot of an operator is left of its head: the MATH italic
     /// correction. 0 for anything else.
     pub(crate) slant: f64,
+    /// What it is to the box before it and to the one after it ([`row`]).
+    pub(crate) first: AtomClass,
+    pub(crate) last: AtomClass,
     /// Whether it is a display equation, and not one in a line of text.
     pub(crate) display: bool,
     /// How a display equation is aligned on a line of its own, where that is not
@@ -783,6 +790,8 @@ impl MathBox {
             descent: 0.0,
             nodes: Vec::new(),
             slant: 0.0,
+            first: AtomClass::Ord,
+            last: AtomClass::Ord,
             display: false,
             align: None,
         }
@@ -790,6 +799,24 @@ impl MathBox {
 
     fn is_empty(&self) -> bool {
         self.nodes.is_empty() && self.width == 0.0 && self.ascent + self.descent == 0.0
+    }
+
+    /// An empty box that is to those beside it what this one is.
+    fn ends(&self) -> Self {
+        MathBox {
+            first: self.first,
+            last: self.last,
+            ..MathBox::empty()
+        }
+    }
+
+    /// This box as one atom of `class`.
+    fn of(self, class: AtomClass) -> Self {
+        MathBox {
+            first: class,
+            last: class,
+            ..self
+        }
     }
 
     /// Is this a line of letters, with nothing raised, lowered or drawn?
@@ -832,7 +859,7 @@ impl MathBox {
         let dy = (self.ascent - self.descent) / 2.0 - axis;
         let mut out = MathBox {
             slant: self.slant,
-            ..MathBox::empty()
+            ..self.ends()
         };
         out.absorb(self, 0.0, dy);
         out
@@ -1070,12 +1097,33 @@ fn is_lone(paragraph: &ooxml_wml::types::Paragraph) -> bool {
 // ─── layout ──────────────────────────────────────────────────────────────────
 
 fn layout_zone(zone: &MathZone, style: Style, ctx: &MathContext) -> MathBox {
-    row(zone.elements.iter().map(|e| layout_element(e, style, ctx)))
+    layout_elements(zone, MathStyle::Italic, style, ctx)
 }
 
-fn layout_element(el: &MathElement, style: Style, ctx: &MathContext) -> MathBox {
-    match el {
-        MathElement::Run(r) => layout_run(r, style, ctx, MathStyle::Italic),
+/// Lay out what `zone` holds in a row. Its own runs that name no style are set in
+/// `default`.
+fn layout_elements(
+    zone: &MathZone,
+    default: MathStyle,
+    style: Style,
+    ctx: &MathContext,
+) -> MathBox {
+    let atoms = zone
+        .elements
+        .iter()
+        .flat_map(|e| layout_element(e, default, style, ctx));
+    row(atoms, style, ctx)
+}
+
+/// The atoms of `el`: those of a run, or the one an object is.
+fn layout_element(
+    el: &MathElement,
+    default: MathStyle,
+    style: Style,
+    ctx: &MathContext,
+) -> Vec<MathBox> {
+    vec![match el {
+        MathElement::Run(r) => return layout_run(r, style, ctx, default),
         MathElement::Fraction(f) => layout_fraction(f, style, ctx),
         MathElement::Superscript(s) => {
             layout_scripts(&s.base, None, Some(&s.script), style, ctx)
@@ -1101,15 +1149,109 @@ fn layout_element(el: &MathElement, style: Style, ctx: &MathContext) -> MathBox 
         MathElement::BorderBox(b) => layout_border_box(b, style, ctx),
         MathElement::Phantom(p) => layout_phantom(p, style, ctx),
         MathElement::Break => MathBox::empty(),
+    }]
+}
+
+// ─── spacing ─────────────────────────────────────────────────────────────────
+
+/// What an atom of an equation is to those beside it, which decides the space
+/// between them ([`glue`]).
+///
+/// Declared: the classes and their spaces are TeX's. ECMA-376 only says that an
+/// operator gets "proper binary spacing" (§22.1.2.58) and normal text no "math
+/// spacing" (§22.1.2.74), but its own equations are printed so.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AtomClass {
+    /// A letter, a number or anything else that is a term.
+    Ord,
+    /// A large operator or a function.
+    Op,
+    Bin,
+    Rel,
+    Open,
+    Close,
+    Punct,
+    /// A factorial sign, which closes the term before it.
+    Factorial,
+    /// A term that stands off the ones beside it: a fraction, a tall bracket.
+    Inner,
+    /// A blank the file holds. What it stands between is spaced as without it.
+    Blank,
+}
+
+/// The class of a character of a run. Declared: one outside this table is a
+/// term. A comma within a `number` is part of it.
+fn char_class(ch: char, number: bool) -> AtomClass {
+    use AtomClass::*;
+    match ch as u32 {
+        _ if ch.is_whitespace() => Blank,
+        0x28 | 0x5B | 0x7B | 0x2308 | 0x230A | 0x27E6 | 0x27E8 | 0x27EA => Open,
+        0x29 | 0x5D | 0x7D | 0x2309 | 0x230B | 0x27E7 | 0x27E9 | 0x27EB => Close,
+        0x2C if number => Ord,
+        0x2C | 0x3A | 0x3B => Punct,
+        0x21 => Factorial,
+        0x2026 | 0x22EE..=0x22F1 => Inner,
+        0x220F..=0x2211 | 0x222B..=0x2233 | 0x22C0..=0x22C3 | 0x2A00..=0x2A1C => Op,
+        0x2A | 0x2B | 0x2D | 0xB1 | 0xB7 | 0xD7 | 0xF7 | 0x2020..=0x2022 => Bin,
+        0x2212..=0x2214 | 0x2216..=0x2219 | 0x2227..=0x222A | 0x2238 | 0x2240 => Bin,
+        0x228C..=0x228E | 0x2293..=0x22A1 | 0x22BA..=0x22BD | 0x22C4..=0x22C7 => Bin,
+        0x22C9..=0x22CC | 0x22CE | 0x22CF | 0x22D2 | 0x22D3 | 0x2A1D..=0x2A65 => Bin,
+        0x3C..=0x3E | 0x2190..=0x21FF | 0x2208..=0x220D | 0x221D | 0x2223..=0x2226 => Rel,
+        0x2234..=0x22A3 | 0x22A5..=0x22B8 | 0x22C8..=0x22FF | 0x27F0..=0x27FF => Rel,
+        0x2900..=0x297F | 0x2A66..=0x2AFF => Rel,
+        _ => Ord,
     }
 }
 
-/// Horizontally concatenate boxes on a shared baseline (dy = 0).
-fn row<I: IntoIterator<Item = MathBox>>(boxes: I) -> MathBox {
-    let mut out = MathBox::empty();
-    for b in boxes {
-        let at = out.width;
-        out.absorb(b, at, 0.0);
+/// The space between two atoms, in eighteenths of the em: a thin one of 3, a
+/// medium one of 4 or a thick one of 5. A script has only the thin one beside a
+/// large operator or a function (measured in Word: a relation has none there).
+fn glue(before: AtomClass, after: AtomClass, style: Style) -> f64 {
+    use AtomClass::*;
+    let not_in_script = |space| match style.size {
+        Size::Text => space,
+        Size::Script | Size::ScriptScript => 0.0,
+    };
+    match (before, after) {
+        (Open, _) => 0.0,
+        (Punct, _) | (Inner, Punct) => not_in_script(3.0),
+        (_, Close | Punct | Factorial) | (Rel, Rel) | (Op, Open) => 0.0,
+        (Rel, _) | (_, Rel) => not_in_script(5.0),
+        (Bin, _) | (_, Bin) => not_in_script(4.0),
+        (Op, _) | (_, Op) => 3.0,
+        (Inner | Factorial, _) | (_, Inner) => not_in_script(3.0),
+        _ => 0.0,
+    }
+}
+
+/// `atoms` side by side on one baseline, with the space each pair calls for.
+///
+/// A binary operator that lacks a term on one side is a sign, and stands close
+/// to the other. One that is all there is keeps its class, for what it is part
+/// of.
+fn row<I: IntoIterator<Item = MathBox>>(atoms: I, style: Style, ctx: &MathContext) -> MathBox {
+    use AtomClass::*;
+    let atoms: Vec<MathBox> = atoms.into_iter().filter(|b| !b.is_empty()).collect();
+    let firsts: Vec<AtomClass> = atoms.iter().map(|b| b.first).collect();
+    let mut out = MathBox::empty().of(Blank);
+    for (i, mut atom) in atoms.into_iter().enumerate() {
+        let mut at = out.width;
+        if atom.first != Blank {
+            let before = Some(out.last).filter(|c| *c != Blank);
+            let after = firsts[i + 1..].iter().copied().find(|c| *c != Blank);
+            let sign = matches!(before, None | Some(Bin | Rel | Op | Open | Punct))
+                || matches!(after, None | Some(Rel | Close | Punct));
+            let alone = before.is_none() && after.is_none();
+            if (atom.first, atom.last) == (Bin, Bin) && sign && !alone {
+                atom = atom.of(Ord);
+            }
+            match before {
+                Some(before) => at += glue(before, atom.first, style) / 18.0 * ctx.em(style),
+                None => out.first = atom.first,
+            }
+            out.last = atom.last;
+        }
+        out.absorb(atom, at, 0.0);
     }
     out
 }
@@ -1154,16 +1296,20 @@ fn resolve_plane(script: Option<MathScript>, bold: bool, slant: bool) -> MathPla
     }
 }
 
-/// Lay out a math run in the alphabet and style its `m:rPr` gives it, `default`
-/// where it names no style. Only its letters slant ([`is_math_variable`]). Its
-/// hyphen-minus is drawn as the minus sign: ECMA-376 names no such rule, but
-/// prints its example of §22.1.2.34 so, and Word writes the one and draws the
-/// other.
+/// The atoms of a math run, in the alphabet and style its `m:rPr` gives it,
+/// `default` where it names no style. Only its letters slant
+/// ([`is_math_variable`]). Its hyphen-minus is drawn as the minus sign: ECMA-376
+/// names no such rule, but prints its example of §22.1.2.34 so, and Word writes
+/// the one and draws the other.
 ///
-/// Normal text has neither (CT_RPR, §A.6.1) and is upright (§22.1.2.74).
+/// Declared: the operators of a literal run are spaced as any other, as measured
+/// in Word. The example of §22.1.2.58 gives them no space.
+///
+/// Normal text has neither alphabet nor style (CT_RPR, §A.6.1). It is upright,
+/// and one term however it reads (§22.1.2.74).
 /// Declared: it is set in the math font like the runs around it. Its `w:rPr`
 /// can name another, which the parser does not keep.
-fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) -> MathBox {
+fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) -> Vec<MathBox> {
     let normal = r.properties.as_ref().is_some_and(|p| p.normal);
     let (script, sty) = match &r.properties {
         _ if normal => (None, MathStyle::Plain),
@@ -1174,19 +1320,28 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
     let italic = matches!(sty, MathStyle::Italic | MathStyle::BoldItalic);
     let math = ctx.face.is_some();
 
-    // Group contiguous same-slant characters into sub-runs (so per-letter
-    // introspection / snapshot lookups still resolve a single variable).
-    let mut groups: Vec<(bool, String)> = Vec::new();
-    for ch in r.text.chars() {
+    // Every operator is an atom, and so are the terms or the blanks between two
+    // that slant alike.
+    let mut groups: Vec<(AtomClass, bool, String)> = Vec::new();
+    let mut digit = false;
+    let mut chars = r.text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let number = digit && chars.peek().is_some_and(char::is_ascii_digit);
+        digit = ch.is_ascii_digit();
+        let class = if normal {
+            AtomClass::Ord
+        } else {
+            char_class(ch, number)
+        };
         let slant = italic && is_math_variable(ch);
+        let joins = matches!(class, AtomClass::Ord | AtomClass::Blank);
         match groups.last_mut() {
-            Some(last) if last.0 == slant => last.1.push(ch),
-            _ => groups.push((slant, ch.to_string())),
+            Some((c, s, text)) if joins && (*c, *s) == (class, slant) => text.push(ch),
+            _ => groups.push((class, slant, ch.to_string())),
         }
     }
 
-    let mut out = MathBox::empty();
-    for (slant, text) in groups {
+    let set = |(class, slant, text): (AtomClass, bool, String)| {
         let plane = resolve_plane(script, bold, slant);
         // Per-character alphabet mapping — ONLY when a math face is routed (a
         // body-font miss leaves the ASCII char unchanged, as on the proxy path),
@@ -1216,10 +1371,9 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
         // would double-slant); without one, keep the synthetic emphasis.
         run.italic = !math && slant;
         run.bold = !math && bold;
-        let at = out.width;
-        out.absorb(glyph_box(&text, &run, ctx), at, 0.0);
-    }
-    out
+        glyph_box(&text, &run, ctx).of(class)
+    };
+    groups.into_iter().map(set).collect()
 }
 
 /// Shape `text` in `run`'s font (or estimate). Returns the shaped run, its
@@ -1367,7 +1521,7 @@ fn layout_pre_script(p: &PreScript, style: Style, ctx: &MathContext) -> MathBox 
     let (down, up) = script_shifts(&base, !base.is_text(), &sub, &sup, style, ctx);
     let column = sub.width.max(sup.width);
     let (sub_at, sup_at) = (column - sub.width, column - sup.width);
-    let mut out = MathBox::empty();
+    let mut out = base.ends();
     out.absorb(sup, sup_at, -up);
     out.absorb(sub, sub_at, down);
     out.absorb(base, column, 0.0);
@@ -1392,7 +1546,7 @@ fn with_limits(
     let over_at = middle + lean - over.width / 2.0;
     let under_at = middle - lean - under.width / 2.0;
     let left = over_at.min(under_at).min(0.0);
-    let mut out = MathBox::empty();
+    let mut out = base.ends();
     out.absorb(base, -left, 0.0);
     out.absorb(over, over_at - left, -up);
     out.absorb(under, under_at - left, down);
@@ -1417,7 +1571,7 @@ fn layout_fraction(f: &Fraction, style: Style, ctx: &MathContext) -> MathBox {
         FractionType::Skewed => skewed_fraction(num, den, style, ctx),
         FractionType::Linear => {
             let slash = glyph_box(FRACTION_SLASH, &ctx.run(style), ctx);
-            row([num, slash.centred(ctx.axis(style)), den])
+            row([num, slash.centred(ctx.axis(style)), den], style, ctx)
         }
     }
 }
@@ -1477,12 +1631,9 @@ fn stacked_fraction(
         (up * em + more, down * em + more)
     };
 
-    // Declared: the bar reaches a little past the wider part. The table has no
-    // constant for the space around a fraction.
-    let pad = 0.1 * em;
-    let width = num.width.max(den.width) + 2.0 * pad;
+    let width = num.width.max(den.width);
     let (num_at, den_at) = ((width - num.width) / 2.0, (width - den.width) / 2.0);
-    let mut out = MathBox::empty();
+    let mut out = MathBox::empty().of(AtomClass::Inner);
     out.absorb(num, num_at, -up);
     out.absorb(den, den_at, down);
     if bar {
@@ -1509,7 +1660,7 @@ fn skewed_fraction(num: MathBox, den: MathBox, style: Style, ctx: &MathContext) 
     let middle = num.width + across / 2.0;
     let slash_at = (middle - slash.width / 2.0).max(0.0);
     let den_at = num.width + across;
-    let mut out = MathBox::empty();
+    let mut out = MathBox::empty().of(AtomClass::Inner);
     out.absorb(num, 0.0, -up);
     out.absorb(slash, slash_at, 0.0);
     out.absorb(den, den_at, down);
@@ -1552,34 +1703,49 @@ fn layout_nary(n: &Nary, style: Style, ctx: &MathContext) -> MathBox {
         None if is_integral(op_char) => ctx.settings.integral_limits_over,
         None => ctx.settings.nary_limits_over,
     };
-    if style.display && over {
-        let op = with_limits(op, sub, sup, style, ctx);
-        row([op, spacer(0.12 * em), operand])
+    let op = if style.display && over {
+        with_limits(op, sub, sup, style, ctx)
     } else {
-        row([with_scripts(op, true, sub, sup, style, ctx), operand])
-    }
+        with_scripts(op, true, sub, sup, style, ctx)
+    };
+    row([op.of(AtomClass::Op), operand], style, ctx)
 }
 
 // ─── delimiters (stretchy brackets) ──────────────────────────────────────────
 
+/// Lay out a bracket object (§22.1.2.24): what it holds, in brackets that reach
+/// over it. One with brackets larger than the letters of the font is spaced as a
+/// term of its own, which is how the standard's equations are printed.
 fn layout_delimiter(d: &Delimiter, style: Style, ctx: &MathContext) -> MathBox {
+    use AtomClass::{Close, Inner, Open, Ord};
+    let lay_out = |part| layout_zone(part, style, ctx);
+    let parts: Vec<MathBox> = d.elements.iter().map(lay_out).collect();
+    let cover = |part| ctx.cover(part, style);
+    let height = parts.iter().map(cover).fold(0.0, f64::max);
+    let mut tall = false;
+    let mut bracket = |ch: Option<&str>, usual, class| {
+        let set = |height| ctx.vstretch(ch.unwrap_or(usual), height, style);
+        let (letter, bracket) = (set(0.0), set(height));
+        tall |= bracket.ascent > letter.ascent + 0.01;
+        bracket.of(class)
+    };
+    let begin = bracket(d.begin_char.as_deref(), "(", Open);
+    let end = bracket(d.end_char.as_deref(), ")", Close);
     // §22.1.2.95: with no `m:sepChr` the separator is U+2502. Declared: it
     // stays as it is, however tall the parts are.
     let sep = d.separator_char.as_deref().unwrap_or("\u{2502}");
-    let mut content = Vec::new();
-    let mut height = 0.0f64;
-    for (i, part) in d.elements.iter().enumerate() {
+    let class = sep.chars().next().map_or(Ord, |ch| char_class(ch, false));
+    let mut atoms = vec![begin];
+    for (i, part) in parts.into_iter().enumerate() {
         if i > 0 {
-            content.push(glyph_box(sep, &ctx.run(style), ctx));
+            atoms.push(glyph_box(sep, &ctx.run(style), ctx).of(class));
         }
-        let part = layout_zone(part, style, ctx);
-        height = height.max(ctx.cover(&part, style));
-        content.push(part);
+        atoms.push(part);
     }
-    let bracket = |ch: Option<&str>, usual| ctx.vstretch(ch.unwrap_or(usual), height, style);
-    let begin = bracket(d.begin_char.as_deref(), "(");
-    let end = bracket(d.end_char.as_deref(), ")");
-    row([begin, row(content), end])
+    atoms.push(end);
+    let out = row(atoms, style, ctx);
+    let (first, last) = if tall { (Inner, Inner) } else { (Open, Close) };
+    MathBox { first, last, ..out }
 }
 
 // ─── radicals (√ + vinculum) ─────────────────────────────────────────────────
@@ -1694,39 +1860,26 @@ fn stack_rows(rows: Vec<MathBox>, gap: f64, style: Style, ctx: &MathContext) -> 
 /// run no character has a meaning beyond itself (§22.1.2.58, §22.1.2.74).
 fn layout_array_row(zone: &MathZone, style: Style, ctx: &MathContext) -> MathBox {
     let plain = |r: &MathRun| r.properties.as_ref().is_some_and(|p| p.literal || p.normal);
-    row(zone.elements.iter().map(|el| match el {
+    let atoms = zone.elements.iter().flat_map(|el| match el {
         MathElement::Run(r) if r.text.contains('&') && !plain(r) => {
             let unmarked = MathRun { text: r.text.replace('&', ""), properties: r.properties.clone() };
             layout_run(&unmarked, style, ctx, MathStyle::Italic)
         }
-        other => layout_element(other, style, ctx),
-    }))
+        other => layout_element(other, MathStyle::Italic, style, ctx),
+    });
+    row(atoms, style, ctx)
 }
 
 // ─── functions, marks, boxes ─────────────────────────────────────────────────
 
-/// An advance-only space.
-fn spacer(width: f64) -> MathBox {
-    MathBox {
-        width,
-        ..MathBox::empty()
-    }
-}
-
-/// Function application (`m:func`): the function's name, a thin space, then the
-/// argument, all on a shared baseline.
+/// Function application (`m:func`): the function's name and its argument, spaced
+/// as an operator and its operand.
 fn layout_function(f: &Function, style: Style, ctx: &MathContext) -> MathBox {
     // A name's run that names no style is upright, as in the examples of
     // §22.1.2.37 and §22.1.2.39. Any other child keeps its own layout.
-    let name = row(f.name.elements.iter().map(|el| match el {
-        MathElement::Run(r) => layout_run(r, style, ctx, MathStyle::Plain),
-        other => layout_element(other, style, ctx),
-    }));
-    row([
-        name,
-        spacer(0.17 * ctx.em(style)),
-        layout_zone(&f.argument, style, ctx),
-    ])
+    let name = layout_elements(&f.name, MathStyle::Plain, style, ctx);
+    let argument = layout_zone(&f.argument, style, ctx);
+    row([name.of(AtomClass::Op), argument], style, ctx)
 }
 
 /// Map an OMML accent codepoint to a SPACING display glyph the snapped-rect /
@@ -1850,11 +2003,13 @@ fn layout_border_box(b: &BorderBox, style: Style, ctx: &MathContext) -> MathBox 
 /// Phantom (`m:phant`): lay the inner content for DIMENSIONS only, then DROP all
 /// its primitives — an invisible spacer that reserves width/ascent/descent while
 /// painting nothing. The `phantPr` zeroWid/zeroAsc/zeroDesc flags await fork
-/// parsing; until then a phantom is always a full invisible box.
+/// parsing; until then a phantom is always a full invisible box. So does
+/// `transp`, without which what it hides is not spaced as what it is
+/// (§22.1.2.117).
 fn layout_phantom(p: &Phantom, style: Style, ctx: &MathContext) -> MathBox {
     MathBox {
         nodes: Vec::new(),
-        ..layout_zone(&p.content, style, ctx)
+        ..layout_zone(&p.content, style, ctx).of(AtomClass::Ord)
     }
 }
 

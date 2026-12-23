@@ -21,6 +21,11 @@ are held stable regardless.
   always upright. A fraction set without a bar has none.
 - Documents: a minus in an equation is drawn as a minus sign, as long as a plus.
   Files hold a hyphen for it, and a hyphen is what was drawn.
+- Documents: an equation has space around its operators: around "+" and "=",
+  after a comma, and beside a fraction, a tall bracket and the name of a
+  function. There was none unless the file held blanks. A sign stands close to
+  its number, and operators in a superscript or subscript stand close, as in
+  Word.
 - Documents: an equation on a line of its own stands where the equation says,
   or else where the document's equation settings do, which center it unless
   they say otherwise. The alignment of its paragraph, such as left or
@@ -33,9 +38,10 @@ are held stable regardless.
   ink of their letters: fractions, scripts and limits are closer, an operator
   and its brackets are centred on the bar of a fraction beside them, the limits
   of an integral stand at its top and its foot, the bar of a root meets its
-  sign, and an accent is just over its letter. A line with an equation is as
-  high as that needs, and no lower than a line of text. It was too high for
-  most, and parts of some ran into each other.
+  sign, the bar of a fraction is as wide as the wider part, and an accent is
+  just over its letter. A line with an equation is as high as that needs, and
+  no lower than a line of text. It was too high for most, and parts of some ran
+  into each other.
 - Documents: a fraction is of the kind and the size its file asks for. A linear
   one is on one line, with a slash, and a skewed one leans over a slash; both
   were stacked, with a bar. In a line of text the parts of a stacked fraction

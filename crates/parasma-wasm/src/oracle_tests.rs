@@ -604,9 +604,11 @@ fn geometry_dump(viewer: &Viewer) -> String {
                         // which its segment's `s` token holds.
                         display: _,
                         align: _,
-                        // `slant` places an operator's limits while the atom is
-                        // built. Nothing reads it after that.
+                        // `slant`, `first` and `last` place what is beside a box
+                        // while the atom is built. Nothing reads them after that.
                         slant: _,
+                        first: _,
+                        last: _,
                     } = &**m;
                     out.push_str(&format!(" M{{w{width:.2}a{ascent:.2}d{descent:.2}}}"));
                 }
@@ -9027,6 +9029,204 @@ fn math_hidden_limits_are_not_drawn() {
     assert_eq!(drawn(r#"<m:subHide m:val="0"/>"#).0, "\u{2211}nix");
 }
 
+/// The advance of `text` set in the math face at `pt`.
+fn math_advance(text: &str, pt: f64) -> f64 {
+    let em = crate::engine::units::pt_to_px(pt) / 1000.0;
+    with_math_face(|f| {
+        let units = |c| f.glyph_hor_advance(f.glyph_index(c).unwrap()).unwrap();
+        text.chars().map(|c| f64::from(units(c)) * em).sum()
+    })
+}
+
+/// The space between the glyphs a zone draws in one line, after each but the
+/// last, in eighteenths of the em of their size.
+fn math_gaps(math: &str) -> Vec<f64> {
+    gaps_of(&math_snap(math))
+}
+
+fn gaps_of(m: &MathSnap) -> Vec<f64> {
+    let of = |g: &[GlyphSnap]| {
+        let gap = g[1].dx - g[0].dx - math_advance(&g[0].raw, g[0].font_pt);
+        let em = crate::engine::units::pt_to_px(g[0].font_pt);
+        (gap / em * 1800.0).round() / 100.0 + 0.0
+    };
+    m.glyphs.windows(2).map(of).collect()
+}
+
+/// The space around an operator is TeX's: a thick one, 5/18 of the em, around a
+/// relation, a medium one, 4/18, around a binary operator, and a thin one, 3/18,
+/// after a punctuation mark. A `+` or `-` with nothing on one side to add to is a
+/// sign and stands at its number. So the standard's own equations are printed.
+#[test]
+fn math_operators_are_spaced() {
+    let gaps = |t: &str| math_gaps(&mr(t));
+    for relation in "=\u{2264}\u{2260}\u{2208}\u{2192}\u{2261}\u{2282}\u{221D}".chars() {
+        assert_eq!(gaps(&format!("a{relation}b")), [5.0, 5.0], "{relation}");
+    }
+    for operator in "+-\u{2212}\u{D7}\u{B1}\u{22C5}\u{2217}\u{2229}\u{2295}".chars() {
+        assert_eq!(gaps(&format!("a{operator}b")), [4.0, 4.0], "{operator}");
+    }
+    assert_eq!(gaps("a&lt;b"), [5.0, 5.0]);
+    for term in "/|.\u{22A4}\u{221E}\u{2205}".chars() {
+        assert_eq!(gaps(&format!("a{term}b")), [0.0, 0.0], "{term}");
+    }
+    assert_eq!(gaps("a=&lt;b"), [5.0, 0.0, 5.0], "two relations are one");
+
+    assert_eq!(gaps("-a"), [0.0], "at the start");
+    assert_eq!(gaps("a=-b"), [5.0, 5.0, 0.0], "after a relation");
+    assert_eq!(gaps("a+-b"), [4.0, 4.0, 0.0], "after an operator");
+    assert_eq!(gaps("(-a)"), [0.0, 0.0, 0.0], "after a bracket");
+    assert_eq!(gaps("a,-b"), [0.0, 3.0, 0.0], "after a comma");
+    assert_eq!(gaps("(a+)"), [0.0, 0.0, 0.0], "before a bracket");
+    assert_eq!(gaps("a)-b"), [0.0, 4.0, 4.0], "between two terms");
+
+    assert_eq!(gaps("a;b"), [0.0, 3.0]);
+    assert_eq!(gaps("a!b"), [0.0, 3.0]);
+    assert_eq!(gaps("a!!=b"), [0.0, 0.0, 5.0, 5.0]);
+    assert_eq!(gaps("a!,b"), [0.0, 0.0, 3.0]);
+    assert_eq!(gaps("a,\u{2026},b"), [0.0, 3.0, 3.0, 3.0]);
+    // A comma in a number is part of it.
+    assert_eq!(math_snap(&mr("1,250.5")).glyphs.len(), 1);
+    assert_eq!(math_snap(&mr("1, 2")).glyphs.len(), 4);
+}
+
+/// How an equation is cut into runs does not change its spaces, and a space the
+/// file holds is one more.
+#[test]
+fn math_spaces_do_not_depend_on_the_runs() {
+    let whole = math_snap(&mr("a=-b+c"));
+    assert_eq!(gaps_of(&whole), [5.0, 5.0, 0.0, 4.0, 4.0]);
+    let runs: String = ["a", "=", "-", "b", "+c"].map(mr).concat();
+    assert_px(math_snap(&runs).width, whole.width, "in five runs");
+    let blank = math_advance(" ", 11.0);
+    let typed = math_snap(&mr("a = -b + c"));
+    assert_px(typed.width, whole.width + 4.0 * blank, "with spaces typed");
+}
+
+/// In a script an operator stands close, as measured in Word, and only a
+/// function keeps its thin space. So it is in the small parts of a fraction in a
+/// line of text.
+#[test]
+fn math_operators_in_a_script_are_not_spaced() {
+    let sup = |s: &str| format!("<m:sSup><m:e>{}</m:e><m:sup>{s}</m:sup></m:sSup>", mr("e"));
+    let script = |s: &str| math_gaps(&sup(s))[1..].to_vec();
+    assert_eq!(script(&mr("a=b")), [0.0, 0.0]);
+    assert_eq!(script(&mr("n-k")), [0.0, 0.0]);
+    assert_eq!(script(&mr("i,j")), [0.0, 0.0]);
+    assert_eq!(script(&mfunc("f", &mr("x"))), [3.0]);
+    let relation = [mr("="), mfunc("f", &mr("x"))].concat();
+    assert_eq!(script(&relation), [0.0, 3.0]);
+    let inline = |math: &str| gaps_of(&inline_math_snap(math));
+    assert_eq!(inline(&mr("a=b+c")), [5.0, 5.0, 4.0, 4.0]);
+    assert_eq!(inline(&mfrac("", &mr("a+b"), ""))[..], [0.0, 0.0]);
+    assert_eq!(math_gaps(&mfrac("", &mr("a+b"), "")), [4.0, 4.0]);
+}
+
+/// Normal text has no math spacing (§22.1.2.74), and what is beside it has. The
+/// example of §22.1.2.58 gives none to an operator of a literal run either. Word
+/// gives it the usual one (measured), which is what its author saw.
+#[test]
+fn math_normal_text_is_not_spaced() {
+    let run = |pr: &str, t: &str| format!("<m:r><m:rPr>{pr}</m:rPr><m:t>{t}</m:t></m:r>");
+    let between = |pr: &str, t: &str| format!("{}{}{}", mr("a"), run(pr, t), mr("b"));
+    assert_eq!(math_gaps(&between("<m:nor/>", "=")), [0.0, 0.0]);
+    assert_eq!(math_gaps(&between("<m:lit/>", "=")), [5.0, 5.0]);
+    let rate = format!("{}{}", run("<m:nor/>", "r"), mr("=b"));
+    assert_eq!(math_gaps(&rate), [5.0, 5.0]);
+}
+
+/// The function `name` of the argument `e`.
+fn mfunc(name: &str, e: &str) -> String {
+    let name = format!(r#"<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>{name}</m:t></m:r>"#);
+    format!("<m:func><m:fName>{name}</m:fName><m:e>{e}</m:e></m:func>")
+}
+
+/// An object is spaced as what it stands for: a function or an n-ary operator as
+/// an operator, with a thin space to a term beside it but none to a bracket, a
+/// bracket of the usual size as its characters, and a script or a mark as its
+/// base.
+#[test]
+fn math_objects_are_spaced_as_what_they_are() {
+    let d = |pr: &str, e: &str| format!("<m:d><m:dPr>{pr}</m:dPr><m:e>{e}</m:e></m:d>");
+    let x = mr("x");
+    let terms = |parts: &[&str]| math_gaps(&parts.concat());
+    assert_eq!(
+        terms(&[&mr("a"), &mfunc("m", &x), &mr("+b")]),
+        [3.0, 3.0, 4.0, 4.0]
+    );
+    assert_eq!(
+        terms(&[&mr("="), &mfunc("m", &d("", &x))]),
+        [5.0, 0.0, 0.0, 0.0]
+    );
+    assert_eq!(terms(&[&mr("a"), &d("", &x), &mr("b=")])[..4], [0.0; 4]);
+    assert_eq!(terms(&[&mr("a"), &d("", &mr("-x"))]), [0.0; 4]);
+    let bars = d(r#"<m:begChr m:val="|"/><m:endChr m:val="|"/>"#, &x);
+    assert_eq!(terms(&[&bars, &mr("=b")]), [0.0, 0.0, 5.0, 5.0]);
+    let sup = |base: &str| format!("<m:sSup><m:e>{base}</m:e><m:sup/></m:sSup>");
+    assert_eq!(terms(&[&mr("a"), &sup(&mr("+")), &mr("b")]), [4.0, 4.0]);
+    let boxed = format!("<m:box><m:e>{}</m:e></m:box>", mr("=="));
+    assert_eq!(terms(&[&mr("a"), &boxed, &mr("b")]), [5.0, 0.0, 5.0]);
+
+    let e = format!("<m:e>{}</m:e>", mr("="));
+    let pre = format!("<m:sPre><m:sub/><m:sup/>{e}</m:sPre>");
+    assert_eq!(terms(&[&mr("a"), &pre, &mr("b")]), [5.0, 5.0]);
+
+    let two = |sep: &str| {
+        let pr = format!(r#"<m:dPr><m:sepChr m:val="{sep}"/></m:dPr>"#);
+        math_gaps(&format!(
+            "<m:d>{pr}<m:e>{x}</m:e><m:e>{}</m:e></m:d>",
+            mr("-y")
+        ))
+    };
+    assert_eq!(two(";"), [0.0, 0.0, 3.0, 0.0, 0.0]);
+    assert_eq!(two("|"), [0.0; 5]);
+
+    let sum = |e: &str| {
+        let pr = "<m:naryPr><m:chr m:val=\"\u{2211}\"/></m:naryPr>";
+        let sum = format!("<m:nary>{pr}<m:sub/><m:sup/><m:e>{e}</m:e></m:nary>");
+        let m = inline_math_snap(&format!("{}{sum}{}", mr("a"), mr("+b")));
+        gaps_of(&m)
+    };
+    assert_eq!(sum(&x), [3.0, 3.0, 4.0, 4.0]);
+    assert_eq!(sum(&d("", &x))[..2], [3.0, 0.0]);
+
+    // What a phantom hides is no operator (§22.1.2.117: unless it says so).
+    let phantom = format!("<m:phant><m:e>{}</m:e></m:phant>", mr("="));
+    let m = math_snap(&format!("{}{phantom}{}", mr("a"), mr("b")));
+    let hidden = m.glyph("b").dx - math_advance("\u{1D44E}=", 11.0);
+    assert_px(hidden, 0.0, "beside a phantom");
+}
+
+/// The bar of a fraction is as wide as the wider part. The fraction is spaced as
+/// a term of its own: a thin space to a letter and to another fraction, an
+/// operator's own to an operator. A bracket that grows to reach over what it
+/// holds is spaced so too.
+#[test]
+fn math_fractions_and_tall_brackets_stand_apart() {
+    let em = crate::engine::units::pt_to_px(11.0);
+    let fraction = mfrac("", &mr("m"), &mr("i"));
+    let m = math_snap(&[&mr("a"), &fraction[..], &fraction, &mr("=b")].concat());
+    let (one, two) = (&m.rules[0], &m.rules[1]);
+    assert_px(one.w, math_advance("\u{1D45A}", 11.0), "the bar");
+    assert_px(m.glyph("m").dx, one.x, "the wider part");
+    let a = math_advance("\u{1D44E}", 11.0);
+    assert_px(one.x - a, em * 3.0 / 18.0, "after a letter");
+    assert_px(two.x - one.x - one.w, em * 3.0 / 18.0, "after a fraction");
+    let relation = m.glyph("=").dx - two.x - two.w;
+    assert_px(relation, em * 5.0 / 18.0, "before a relation");
+
+    let tall = format!("<m:d><m:e>{fraction}</m:e></m:d>");
+    let m = math_snap(&[&mr("a"), &tall[..], &mr("b")].concat());
+    assert_px(
+        m.glyph("(").dx - a,
+        em * 3.0 / 18.0,
+        "before a tall bracket",
+    );
+    let alone = math_snap(&tall).width;
+    let after = m.glyph("b").dx - m.glyph("(").dx - alone;
+    assert_px(after, em * 3.0 / 18.0, "after a tall bracket");
+}
+
 /// Brackets and operators are centred on the math axis, whatever their glyph's
 /// own baseline is, and brackets reach over what they hold.
 #[test]
@@ -9129,7 +9329,7 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
             r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>"#,
             r#"<w:r><w:t xml:space="preserve">+1</w:t></w:r></w:p>"#,
-        )), 0x077db3bd90b580cd),
+        )), 0x905c1d01c74d8339),
         // Bare `<w:p><m:oMath>…` = a DISPLAY equation, CENTERED per Office's
         // centerGroup default.
         ("math-superscript", math_docx(concat!(
@@ -9144,19 +9344,19 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:sup><m:r><m:t>n</m:t></m:r></m:sup>"#,
             r#"<m:e><m:r><m:t>x</m:t></m:r></m:e>"#,
             r#"</m:nary></m:oMath></w:p>"#,
-        )), 0x5c88694c71997297),
+        )), 0x5d2a4b9908fb25dc),
         ("delimiter-grow", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">d=</w:t></w:r><m:oMath><m:d>"#,
             r#"<m:e><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
             r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:e>"#,
             r#"</m:d></m:oMath></w:p>"#,
-        )), 0xac542574eda0532b),
+        )), 0xebeb4397f8afe2b1),
         ("radical-sqrt", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">r=</w:t></w:r><m:oMath><m:rad><m:deg/>"#,
             r#"<m:e><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
             r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:e>"#,
             r#"</m:rad></m:oMath></w:p>"#,
-        )), 0x56195d314560285d),
+        )), 0xc75c4bd3efe96b96),
         ("matrix-2x2", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">m=</w:t></w:r><m:oMath><m:m>"#,
             r#"<m:mr><m:e><m:r><m:t>a</m:t></m:r></m:e><m:e><m:r><m:t>b</m:t></m:r></m:e></m:mr>"#,
@@ -9169,7 +9369,7 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
             r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>"#,
             r#"</m:oMath></m:oMathPara></w:p>"#,
-        )), 0x9b9ac11982d293c2),
+        )), 0x4e01523ad3c8dda8),
         // Binomial, m:d(m:eqArr(n; k)): the array stacks its two rows and the
         // delimiter grows the parens to the full stacked height. See
         // math_binomial_display_stacks_and_centers.
@@ -9191,7 +9391,7 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:fName><m:r><m:t>sin</m:t></m:r></m:fName>"#,
             r#"<m:e><m:r><m:t>x</m:t></m:r></m:e>"#,
             r#"</m:func></m:oMath></w:p>"#,
-        )), 0x83cb57f008223839),
+        )), 0xe407218b632afc72),
         ("accent-hat", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">a=</w:t></w:r>"#,
             r#"<m:oMath><m:acc><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc></m:oMath></w:p>"#,
