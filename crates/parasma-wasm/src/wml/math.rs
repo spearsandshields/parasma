@@ -42,13 +42,11 @@
 //! (top/ext/bottom pieces) is not implemented. Caladea is metric-compatible with
 //! Cambria but is NOT Cambria Math and must not be substituted for the math face.
 //!
-//! Display math centering: a paragraph whose only significant content is a bare
-//! `<m:oMath>` (or an `<m:oMathPara>`) is a DISPLAY equation — Word centers it
-//! via the built-in `centerGroup` default math justification even with no
-//! settings.xml mathPr. [`is_display_math_paragraph`] detects that case and
-//! `ParagraphLayout::from_resolved` centers the line (honoring an explicit `w:jc`);
-//! the centering rides `LineAlign::Center` because the display atom owns its
-//! line. Inline `<m:oMath>` seated among real runs stays inline (left).
+//! Display equations: an `<m:oMathPara>`, and a bare `<m:oMath>` that is all its
+//! paragraph holds ([`is_lone`]). A line that holds only such equations is
+//! aligned as they say and not as its paragraph is ([`display_align`]): each
+//! `m:oMathPara` by its own `m:jc`, else by the document's [`MathSettings`]. Any
+//! other equation is an atom of its line of text.
 
 use ooxml_omml::{
     Accent, Bar, BorderBox, Delimiter, EquationArray, Fraction, Function, GroupChar, Limit,
@@ -61,7 +59,11 @@ use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::{font_metrics, FaceCache, FontCache, LoadedFont, ShapedRun, MATH_FAMILY};
 use crate::engine::paint::{Painter, RunStyle};
+use crate::engine::raw_xml::{raw_attr, raw_children};
 use crate::engine::units::pt_to_px;
+use crate::wml::linebreak::Item;
+use crate::wml::loader::settings_value;
+use crate::wml::paragraph::LineAlign;
 use crate::wml::render::{paint_run_text, TextOrder};
 
 // ─── Real OpenType math font + MATH table ─────────────────────────────────────
@@ -334,7 +336,7 @@ impl<'a> MathContext<'a> {
                                 color: routed.color.clone(),
                                 segs,
                             }],
-                            is_display: false,
+                            align: None,
                         };
                     }
                 }
@@ -589,8 +591,9 @@ pub(crate) struct MathBox {
     /// Flattened primitives, positioned relative to the box origin
     /// (left edge, baseline).
     pub(crate) nodes: Vec<MathNode>,
-    /// `true` for `<m:oMathPara>` display math (reserves full stacked height).
-    pub(crate) is_display: bool,
+    /// How a display equation is aligned on a line of its own. `None` in a line
+    /// of text, and where the paragraph's alignment is to stand.
+    pub(crate) align: Option<LineAlign>,
 }
 
 /// A single flattened math primitive.
@@ -676,7 +679,13 @@ impl MathNode {
 
 impl MathBox {
     fn empty() -> Self {
-        MathBox { width: 0.0, ascent: 0.0, descent: 0.0, nodes: Vec::new(), is_display: false }
+        MathBox {
+            width: 0.0,
+            ascent: 0.0,
+            descent: 0.0,
+            nodes: Vec::new(),
+            align: None,
+        }
     }
 
     /// Absorb `child`'s nodes at `(dx, dy)`, extending our extents to cover it.
@@ -687,15 +696,64 @@ impl MathBox {
     }
 }
 
+// ─── settings and justification ──────────────────────────────────────────────
+
+/// What the document's `m:mathPr` (§22.1.2.62) sets for all its equations.
+#[derive(Clone, Copy)]
+pub(crate) struct MathSettings {
+    /// How a display equation is justified that does not say itself
+    /// (§22.1.2.25 `m:defJc`). `None` where the document turns its math
+    /// settings off (§22.1.2.30 `m:dispDef`): then its paragraph's `w:jc` is
+    /// how.
+    display_align: Option<LineAlign>,
+}
+
+impl MathSettings {
+    /// The settings of a document that names none.
+    pub(crate) const DEFAULT: Self = Self {
+        display_align: Some(LineAlign::Center),
+    };
+
+    pub(crate) fn from_settings(settings_xml: &str) -> Self {
+        let on = settings_value(settings_xml, "dispDef")
+            .is_none_or(|v| v.as_deref().is_none_or(crate::on_off));
+        let jc = settings_value(settings_xml, "defJc").flatten();
+        Self {
+            display_align: on.then(|| justification(jc.as_deref())),
+        }
+    }
+}
+
+/// A math justification (§22.1.3.7 `ST_Jc`), its edges physical. With no value
+/// it is `centerGroup`, which sets the one line an equation has as `center`
+/// does.
+fn justification(jc: Option<&str>) -> LineAlign {
+    match jc {
+        Some("left") => LineAlign::Left,
+        Some("right") => LineAlign::Right,
+        _ => LineAlign::Center,
+    }
+}
+
+/// How the display equation a line holds is aligned, where the line holds
+/// nothing else: text beside an equation is its paragraph's to align, and a tab
+/// places what follows it at a stop.
+pub(crate) fn display_align(items: &[Item]) -> Option<LineAlign> {
+    let blank = |it: &Item| it.is_only_whitespace() && it.tab.is_none();
+    let alone = items.iter().all(|it| it.math.is_some() || blank(it));
+    let mut equations = items.iter().filter_map(|it| it.math.as_ref());
+    alone.then(|| equations.find_map(|m| m.align)).flatten()
+}
+
 // ─── entry points ────────────────────────────────────────────────────────────
 
 /// Lay out one math zone into a flat atom. `base` carries the body font family +
-/// size + color; `is_display` marks `<m:oMathPara>`.
-pub(crate) fn layout_math_zone(
+/// size + color; `align` is [`MathBox::align`].
+fn layout_math_zone(
     zone: &MathZone,
     base: &RunStyle,
     fc: &FontCache,
-    is_display: bool,
+    align: Option<LineAlign>,
 ) -> MathBox {
     let ctx = MathContext::new(fc);
     // Math measures with the math font's full features (see `glyph_box`), so
@@ -707,9 +765,10 @@ pub(crate) fn layout_math_zone(
         ),
         ..base.clone()
     };
-    let mut b = layout_zone(zone, base, &ctx);
-    b.is_display = is_display;
-    b
+    MathBox {
+        align,
+        ..layout_zone(zone, base, &ctx)
+    }
 }
 
 /// Walk a paragraph's `extra_children`, parse every `<m:oMath>` /
@@ -726,10 +785,18 @@ pub(crate) fn collect_paragraph_math(
     base: &RunStyle,
     fc: &FontCache,
 ) -> Vec<(usize, Box<MathBox>)> {
+    let default = crate::MATH_SETTINGS.with(|m| m.get()).display_align;
+    let bare = if is_lone(paragraph) { default } else { None };
     let mut out: Vec<(usize, Box<MathBox>)> = Vec::new();
     for child in &paragraph.extra_children {
         if let ooxml_wml::RawXmlNode::Element(elem) = &child.node {
-            collect_from_elem(elem, child.position, base, fc, &mut out);
+            collect_from_elem(elem, default, bare, &mut |zone, align| {
+                let zone = parse_zone(zone);
+                out.push((
+                    child.position,
+                    Box::new(layout_math_zone(&zone, base, fc, align)),
+                ));
+            });
         }
     }
     // Stable sort by position so same-position atoms keep document order.
@@ -737,34 +804,30 @@ pub(crate) fn collect_paragraph_math(
     out
 }
 
+/// Give `out` every `m:oMath` in `elem` with its alignment: `default` is that of
+/// a math paragraph that names none (§22.1.2.51), and `bare` that of an
+/// `m:oMath` outside one.
 fn collect_from_elem(
     elem: &ooxml_wml::RawXmlElement,
-    position: usize,
-    base: &RunStyle,
-    fc: &FontCache,
-    out: &mut Vec<(usize, Box<MathBox>)>,
+    default: Option<LineAlign>,
+    bare: Option<LineAlign>,
+    out: &mut dyn FnMut(&ooxml_wml::RawXmlElement, Option<LineAlign>),
 ) {
     match math_local_name(&elem.name) {
         "oMathPara" => {
-            // Display math: lay out each inner oMath child.
-            for c in &elem.children {
-                if let ooxml_wml::RawXmlNode::Element(e) = c {
-                    if math_local_name(&e.name) == "oMath" {
-                        let zone = parse_zone(e);
-                        out.push((position, Box::new(layout_math_zone(&zone, base, fc, true))));
-                    }
-                }
-            }
+            let mut own = raw_children(elem, "oMathParaPr").flat_map(|pr| raw_children(pr, "jc"));
+            let align = own
+                .next()
+                .map(|jc| justification(raw_attr(jc, "val")))
+                .or(default);
+            raw_children(elem, "oMath").for_each(|zone| out(zone, align));
         }
-        "oMath" => {
-            let zone = parse_zone(elem);
-            out.push((position, Box::new(layout_math_zone(&zone, base, fc, false))));
-        }
+        "oMath" => out(elem, bare),
         _ => {
             // Unknown wrapper — recurse so nested math is still found.
             for c in &elem.children {
                 if let ooxml_wml::RawXmlNode::Element(e) = c {
-                    collect_from_elem(e, position, base, fc, out);
+                    collect_from_elem(e, default, bare, out);
                 }
             }
         }
@@ -783,76 +846,38 @@ fn math_local_name(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
-/// Does this paragraph carry any OMML zone (`<m:oMath>` / `<m:oMathPara>`,
-/// possibly under unknown wrappers)? Drives the [`MATH_FAMILY`] font-plan seed
-/// in `lib.rs::families_used_native` — only a doc that actually contains math
-/// pays the ~548 KB XITS Math fetch.
+/// How many OMML zones `paragraph` holds, an `<m:oMathPara>` as one, at any
+/// depth of unknown wrappers.
+fn zone_count(paragraph: &ooxml_wml::types::Paragraph) -> usize {
+    fn of(node: &ooxml_wml::RawXmlNode) -> usize {
+        match node {
+            ooxml_wml::RawXmlNode::Element(e) => match math_local_name(&e.name) {
+                "oMath" | "oMathPara" => 1,
+                _ => e.children.iter().map(of).sum(),
+            },
+            _ => 0,
+        }
+    }
+    paragraph.extra_children.iter().map(|c| of(&c.node)).sum()
+}
+
+/// Does this paragraph carry any OMML zone? Drives the [`MATH_FAMILY`] font-plan
+/// seed in `lib.rs::families_used_native` — only a doc that actually contains
+/// math pays the ~548 KB XITS Math fetch.
 pub(crate) fn paragraph_has_math(paragraph: &ooxml_wml::types::Paragraph) -> bool {
-    fn scan(elem: &ooxml_wml::RawXmlElement) -> bool {
-        match math_local_name(&elem.name) {
-            "oMath" | "oMathPara" => true,
-            _ => elem.children.iter().any(|c| match c {
-                ooxml_wml::RawXmlNode::Element(e) => scan(e),
-                _ => false,
-            }),
-        }
-    }
-    paragraph.extra_children.iter().any(|child| match &child.node {
-        ooxml_wml::RawXmlNode::Element(elem) => scan(elem),
-        _ => false,
-    })
+    zone_count(paragraph) > 0
 }
 
-/// Is `paragraph` a DISPLAY equation whose own line is just one equation?
-///
-/// TRUE when any `extra_children` node is an `<m:oMathPara>` (always display),
-/// OR the paragraph carries exactly ONE bare `<m:oMath>` (walking unknown
-/// wrappers like [`collect_from_elem`]) AND has no significant run text AND no
-/// inline drawing/picture — the "bare oMath owns its line" case that Word
-/// centers via its built-in `centerGroup` default math justification.
-///
-/// FALSE when the `<m:oMath>` is seated among real runs (`text().trim()` is
-/// non-empty) — inline math stays inline. `Paragraph::text()` walks only
-/// `paragraph_content`, never `extra_children`, so math glyph text never leaks
-/// into this gate.
-pub(crate) fn is_display_math_paragraph(paragraph: &ooxml_wml::types::Paragraph) -> bool {
-    let mut has_math_para = false;
-    let mut bare_omath = 0usize;
-    for child in &paragraph.extra_children {
-        if let ooxml_wml::RawXmlNode::Element(elem) = &child.node {
-            count_display_math(elem, &mut has_math_para, &mut bare_omath);
-        }
-    }
-    if has_math_para {
-        return true;
-    }
-    if bare_omath != 1 {
-        return false;
-    }
-    // A lone bare oMath is display only when it OWNS the line: no run text and
-    // no inline image.
-    if !paragraph.text().trim().is_empty() {
-        return false;
-    }
-    !crate::wml::content_walk::paragraph_runs(paragraph).iter().any(|r| r.has_images())
-}
-
-fn count_display_math(
-    elem: &ooxml_wml::RawXmlElement,
-    has_math_para: &mut bool,
-    bare_omath: &mut usize,
-) {
-    match math_local_name(&elem.name) {
-        "oMathPara" => *has_math_para = true,
-        "oMath" => *bare_omath += 1,
-        _ => {
-            for c in &elem.children {
-                if let ooxml_wml::RawXmlNode::Element(e) = c {
-                    count_display_math(e, has_math_para, bare_omath);
-                }
-            }
-        }
-    }
+/// Is `paragraph`'s one zone all it holds, no text and no picture beside it? A
+/// bare `<m:oMath>` is a display equation then (measured in Word), and an inline
+/// one among other content (§22.1.2.77). `Paragraph::text()` does not walk
+/// `extra_children`, so the equation's own text is not counted.
+fn is_lone(paragraph: &ooxml_wml::types::Paragraph) -> bool {
+    zone_count(paragraph) == 1
+        && paragraph.text().trim().is_empty()
+        && !crate::wml::content_walk::paragraph_runs(paragraph)
+            .iter()
+            .any(|r| r.has_images())
 }
 
 // ─── layout ──────────────────────────────────────────────────────────────────
@@ -1062,7 +1087,7 @@ fn glyph_box(text: &str, style: &RunStyle, ctx: &MathContext<'_>) -> MathBox {
         ascent: a,
         descent: d,
         nodes: vec![MathNode::Glyph { dx: 0.0, dy: 0.0, style: style.clone(), text: text.to_string(), shaped }],
-        is_display: false,
+        align: None,
     }
 }
 
@@ -1539,7 +1564,13 @@ fn layout_matrix(m: &Matrix, style: &RunStyle, ctx: &MathContext) -> MathBox {
 /// An advance-only spacer (no glyph, no vertical extent) used to seat a thin
 /// space between a function name and its argument.
 fn spacer(width: f64) -> MathBox {
-    MathBox { width, ascent: 0.0, descent: 0.0, nodes: Vec::new(), is_display: false }
+    MathBox {
+        width,
+        ascent: 0.0,
+        descent: 0.0,
+        nodes: Vec::new(),
+        align: None,
+    }
 }
 
 /// A single glyph grown so its natural WIDTH ≈ `target_w`, by scaling the font
@@ -1901,7 +1932,7 @@ fn layout_phantom(p: &Phantom, style: &RunStyle, ctx: &MathContext) -> MathBox {
         ascent: inner.ascent,
         descent: inner.descent,
         nodes: Vec::new(), // render nothing
-        is_display: false,
+        align: None,
     }
 }
 

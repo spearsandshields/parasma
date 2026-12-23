@@ -782,6 +782,8 @@ pub(crate) struct WmlRenderer {
     /// (`wml::paragraph::Space`), and the spaces of two neighbouring
     /// paragraphs add up.
     no_html_spacing: bool,
+    /// The document's math settings (§22.1.2.62 `m:mathPr`).
+    math_settings: wml::math::MathSettings,
     /// The `suppressTopSpacing` compatibility setting (Part 4 §14.8.3.43): the
     /// paragraph that starts a page has no space before it.
     ///
@@ -2274,6 +2276,7 @@ impl Viewer {
         // Word reads it in legacy layout only (measured).
         let grow_autofit = compat_mode < 15 && setting("growAutofit");
         let no_html_spacing = setting("doNotUseHTMLParagraphAutoSpacing");
+        let math_settings = wml::math::MathSettings::from_settings(&settings);
         let suppress_top_spacing = setting("suppressTopSpacing");
         let no_column_balance = setting("noColumnBalance");
         self.pages.borrow_mut().clear();
@@ -2534,6 +2537,7 @@ impl Viewer {
             compat_mode,
             grow_autofit,
             no_html_spacing,
+            math_settings,
             suppress_top_spacing,
             no_column_balance,
             numbering_levels,
@@ -2980,6 +2984,7 @@ impl Viewer {
         COMPAT_MODE.with(|c| c.set(w.compat_mode));
         GROW_AUTOFIT.with(|c| c.set(w.grow_autofit));
         NO_HTML_SPACING.with(|c| c.set(w.no_html_spacing));
+        MATH_SETTINGS.with(|c| c.set(w.math_settings));
         // Reset the cross-paragraph open-comment-range carrier so this layout
         // (a fresh document, or a re-layout after a switch) starts with none open.
         OPEN_COMMENT_IDS.with(|c| c.borrow_mut().clear());
@@ -8708,6 +8713,11 @@ thread_local! {
     /// `WmlRenderer::no_html_spacing`, published with COMPAT_MODE and read
     /// where a paragraph's spaces are resolved and where two of them meet.
     pub(crate) static NO_HTML_SPACING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// `WmlRenderer::math_settings`, published with COMPAT_MODE and read where
+    /// a paragraph's equations are laid out.
+    pub(crate) static MATH_SETTINGS: std::cell::Cell<wml::math::MathSettings> =
+        const { std::cell::Cell::new(wml::math::MathSettings::DEFAULT) };
 }
 
 /// Whether the document is laid out as Word 2007 and 2010 lay one out

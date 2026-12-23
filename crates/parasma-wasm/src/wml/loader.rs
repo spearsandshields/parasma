@@ -441,17 +441,21 @@ fn unwrap_section_breaks(blocks: Vec<BlockContent>) -> Vec<BlockContent> {
 /// on: present with no `w:val`, or `w:val` of `true`, `on` or `1`
 /// (§17.17.4 `ST_OnOff`). Absent is off.
 pub(crate) fn settings_on_off(settings_xml: &str, name: &str) -> bool {
+    settings_value(settings_xml, name).is_some_and(|v| v.as_deref().is_none_or(crate::on_off))
+}
+
+/// The `val` of the setting `name`, `Some(None)` where it is there without one.
+pub(crate) fn settings_value(settings_xml: &str, name: &str) -> Option<Option<String>> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(settings_xml);
     loop {
         match reader.read_event() {
             Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == name.as_bytes() => {
-                let val = e.attributes().flatten()
+                return Some(e.attributes().flatten()
                     .find(|a| a.key.local_name().as_ref() == b"val")
-                    .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()));
-                return val.as_deref().is_none_or(crate::on_off);
+                    .and_then(|a| a.unescape_value().ok().map(|v| v.into_owned())));
             }
-            Ok(Event::Eof) | Err(_) => return false,
+            Ok(Event::Eof) | Err(_) => return None,
             _ => {}
         }
     }

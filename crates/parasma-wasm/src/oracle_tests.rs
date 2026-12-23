@@ -600,10 +600,9 @@ fn geometry_dump(viewer: &Viewer) -> String {
                         // `dump_body`), so re-dumping it here would duplicate a
                         // pin, not add one.
                         nodes: _,
-                        // `is_display` changes geometry only via width/ascent/
-                        // descent, which are dumped above; it has no independent
-                        // rendered effect to observe.
-                        is_display: _,
+                        // `align` is where the line starts, which its
+                        // segment's `s` token holds.
+                        align: _,
                     } = &**m;
                     out.push_str(&format!(" M{{w{width:.2}a{ascent:.2}d{descent:.2}}}"));
                 }
@@ -6694,6 +6693,11 @@ const M_NS: &str =
 /// Minimal single-section docx (Arimo body, styles-only) whose body is `body`.
 /// The document root carries the WML, relationship AND math namespaces.
 fn math_docx(body: &str) -> Vec<u8> {
+    math_docx_with(body, "")
+}
+
+/// [`math_docx`] whose settings hold `settings`.
+fn math_docx_with(body: &str, settings: &str) -> Vec<u8> {
     let styles = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr>
@@ -6736,6 +6740,10 @@ fn math_docx(body: &str) -> Vec<u8> {
         ("word/document.xml", document),
         ("word/_rels/document.xml.rels", doc_rels),
         ("word/styles.xml", styles),
+        (
+            "word/settings.xml",
+            format!("<w:settings {W_NS} {M_NS}>{settings}</w:settings>"),
+        ),
     ])
 }
 
@@ -6765,7 +6773,11 @@ fn demath_char(c: char) -> char {
     if (c as u32) < 0x80 {
         return c; // fast path: plain ASCII is never a mapped code point
     }
-    for base in ('A'..='Z').chain('a'..='z').chain('0'..='9').chain('\u{391}'..='\u{3F5}') {
+    for base in ('A'..='Z')
+        .chain('a'..='z')
+        .chain('0'..='9')
+        .chain('\u{391}'..='\u{3F5}')
+    {
         for plane in [
             Italic, Bold, BoldItalic, Script, BoldScript, Fraktur, BoldFraktur,
             DoubleStruck, SansSerif, SansBold, SansItalic, SansBoldItalic, Monospace,
@@ -7538,6 +7550,143 @@ fn math_display_equation_centers_but_inline_stays_left() {
     );
 }
 
+/// Which edge of its line the first equation of `paragraph` meets, in a
+/// document with the math settings `math_pr` (the children of `m:mathPr`).
+fn equation_side(math_pr: &str, paragraph: &str) -> &'static str {
+    let settings = format!("<m:mathPr>{math_pr}</m:mathPr>");
+    let viewer = layout(math_docx_with(paragraph, &settings));
+    let line = item_snaps(&viewer)
+        .into_iter()
+        .find(|i| i.is_math)
+        .expect("an equation");
+    let before = line.seg_x_start - line.content_left;
+    let after = line.content_right - line.seg_x_start - line.math.unwrap().width;
+    match (before.abs() < 0.5, after.abs() < 0.5) {
+        (true, false) => "left",
+        (false, true) => "right",
+        _ if (before - after).abs() < 0.5 => "center",
+        _ => panic!("{before} before the equation and {after} after it"),
+    }
+}
+
+/// A paragraph with the justification `jc` that holds only `equation`.
+fn justified(jc: &str, equation: &str) -> String {
+    p(&format!(r#"<w:jc w:val="{jc}"/>"#), equation)
+}
+
+const EQUATION: &str = "<m:oMath><m:r><m:t>a=b</m:t></m:r></m:oMath>";
+
+/// An `m:oMathPara` with the `m:oMathParaPr` children `pr`.
+fn math_para(pr: &str) -> String {
+    format!("<m:oMathPara><m:oMathParaPr>{pr}</m:oMathParaPr>{EQUATION}</m:oMathPara>")
+}
+
+/// §22.1.2.30: the document's math settings justify a display equation over
+/// its paragraph, unless they are turned off. Then the paragraph does.
+#[test]
+fn math_settings_justify_a_display_equation() {
+    // What Word writes into a new document.
+    let word = r#"<m:mathFont m:val="Cambria Math"/><m:smallFrac m:val="0"/><m:dispDef/>
+                  <m:lMargin m:val="0"/><m:rMargin m:val="0"/><m:defJc m:val="centerGroup"/>"#;
+    let off = r#"<m:dispDef m:val="0"/><m:defJc m:val="right"/>"#;
+    for equation in [EQUATION, &math_para("")] {
+        for jc in ["left", "both", "right"] {
+            let paragraph = justified(jc, equation);
+            for settings in ["", word, r#"<m:dispDef m:val="1"/>"#] {
+                assert_eq!(
+                    equation_side(settings, &paragraph),
+                    "center",
+                    "{jc} {settings}"
+                );
+            }
+            assert_eq!(
+                equation_side(r#"<m:defJc m:val="left"/>"#, &paragraph),
+                "left",
+                "{jc}"
+            );
+            assert_eq!(
+                equation_side(r#"<m:defJc m:val="right"/>"#, &paragraph),
+                "right",
+                "{jc}"
+            );
+            assert_eq!(equation_side("<m:defJc/>", &paragraph), "center", "{jc}");
+        }
+        assert_eq!(equation_side(off, &justified("right", equation)), "right");
+        assert_eq!(equation_side(off, &justified("center", equation)), "center");
+        assert_eq!(equation_side(off, &justified("both", equation)), "left");
+        assert_eq!(equation_side(off, &p("", equation)), "left");
+    }
+}
+
+/// §22.1.2.51: an `m:oMathPara` can say how it is justified itself, which the
+/// document's default gives way to (§22.1.2.25). A `m:jc` without a value is
+/// `centerGroup`.
+#[test]
+fn math_paragraph_justifies_itself() {
+    let side =
+        |settings: &str, jc: &str| equation_side(settings, &justified("both", &math_para(jc)));
+    for settings in [
+        "",
+        r#"<m:defJc m:val="left"/>"#,
+        r#"<m:dispDef m:val="off"/>"#,
+    ] {
+        assert_eq!(
+            side(settings, r#"<m:jc m:val="right"/>"#),
+            "right",
+            "{settings}"
+        );
+        assert_eq!(
+            side(settings, r#"<m:jc m:val="center"/>"#),
+            "center",
+            "{settings}"
+        );
+        assert_eq!(side(settings, "<m:jc/>"), "center", "{settings}");
+    }
+    assert_eq!(
+        side(r#"<m:defJc m:val="right"/>"#, r#"<m:jc m:val="left"/>"#),
+        "left"
+    );
+}
+
+/// The math justification is the equation's, not its paragraph's: a line that
+/// holds text is aligned as the paragraph is, and one the equation has to
+/// itself as the equation is.
+#[test]
+fn math_justification_leaves_text_alone() {
+    let text = r("", "text");
+    let br = "<w:r><w:br/></w:r>";
+    let para = math_para("");
+    let starts = |paragraph: &str| -> Vec<(String, bool, f64)> {
+        item_snaps(&layout(math_docx(paragraph)))
+            .into_iter()
+            .map(|i| (i.text, i.is_math, i.seg_x_start - i.content_left))
+            .collect()
+    };
+    // Beside text.
+    assert_eq!(equation_side("", &p("", EQUATION)), "center");
+    for line in [
+        format!("{text}{EQUATION}"),
+        format!("{text}{para}"),
+        format!("{para}{text}"),
+    ] {
+        for (item, _, x) in starts(&p("", &line)) {
+            assert!(x.abs() < 0.01, "{item:?} starts {x} from the edge");
+        }
+    }
+    // After a tab, which sets it at a stop.
+    let tabbed = starts(&p("", &format!("<w:r><w:tab/></w:r>{para}")));
+    assert!(tabbed.iter().all(|(_, _, x)| x.abs() < 0.01), "{tabbed:?}");
+    // On its own line between two of text.
+    let items = starts(&p("", &format!("{text}{br}{para}{br}{text}")));
+    assert!(
+        items.iter().any(|(_, math, x)| *math && *x > 100.0),
+        "{items:?}"
+    );
+    for (_, _, x) in items.iter().filter(|(t, ..)| t == "text") {
+        assert!(x.abs() < 0.01, "{items:?}");
+    }
+}
+
 #[test]
 fn math_binomial_display_stacks_and_centers() {
     // The authentic binomial (n over k): a delimiter (parens) wrapping an m:eqArr
@@ -7902,16 +8051,31 @@ fn math_alphabet_maps_planes_and_letterlike_holes() {
 
     use MathPlane::*;
     let latin = ('A'..='Z').chain('a'..='z').chain('0'..='9');
-    let greek = ('\u{391}'..='\u{3A1}').chain('Σ'..='Ω').chain('α'..='ω').chain("ϴϵϑϰϕϱϖ".chars());
+    let greek = ('\u{391}'..='\u{3A1}')
+        .chain('Σ'..='Ω')
+        .chain('α'..='ω')
+        .chain("ϴϵϑϰϕϱϖ".chars());
     for ch in latin.chain(greek) {
         for plane in [
-            Italic, Bold, BoldItalic, Script, BoldScript, Fraktur, BoldFraktur,
-            DoubleStruck, SansSerif, SansBold, SansItalic, SansBoldItalic, Monospace,
+            Italic,
+            Bold,
+            BoldItalic,
+            Script,
+            BoldScript,
+            Fraktur,
+            BoldFraktur,
+            DoubleStruck,
+            SansSerif,
+            SansBold,
+            SansItalic,
+            SansBoldItalic,
+            Monospace,
         ] {
             let mapped = math_alpha_pure(ch, plane);
             assert!(
                 face.glyph_index(mapped).is_some(),
-                "XITS must cover the mapped glyph U+{:04X} for {ch:?}", mapped as u32
+                "XITS must cover the mapped glyph U+{:04X} for {ch:?}",
+                mapped as u32
             );
         }
     }
@@ -8110,7 +8274,10 @@ fn math_style_sets_the_letters() {
 #[test]
 fn math_script_sets_the_alphabet() {
     let scr = |v: &str, sty: &str| {
-        math_letters(&format!(r#"<m:scr m:val="{v}"/><m:sty m:val="{sty}"/>"#), "Bh1")
+        math_letters(
+            &format!(r#"<m:scr m:val="{v}"/><m:sty m:val="{sty}"/>"#),
+            "Bh1",
+        )
     };
     assert_eq!(scr("roman", "p"), "Bh1");
     assert_eq!(scr("script", "p"), "\u{212C}\u{1D4BD}1");
@@ -8131,9 +8298,15 @@ fn math_script_sets_the_alphabet() {
 #[test]
 fn math_style_sets_greek_letters() {
     let greek = "\u{391}Ωαω\u{3F5}\u{3D6}";
-    assert_eq!(math_letters("", greek), "\u{1D6E2}\u{1D6FA}\u{1D6FC}\u{1D714}\u{1D716}\u{1D71B}");
+    assert_eq!(
+        math_letters("", greek),
+        "\u{1D6E2}\u{1D6FA}\u{1D6FC}\u{1D714}\u{1D716}\u{1D71B}"
+    );
     let pr = |scr: &str, sty: &str| {
-        math_letters(&format!(r#"<m:scr m:val="{scr}"/><m:sty m:val="{sty}"/>"#), "Σπ")
+        math_letters(
+            &format!(r#"<m:scr m:val="{scr}"/><m:sty m:val="{sty}"/>"#),
+            "Σπ",
+        )
     };
     assert_eq!(pr("roman", "p"), "Σπ");
     assert_eq!(pr("roman", "b"), "\u{1D6BA}\u{1D6D1}");
@@ -8149,7 +8322,10 @@ fn math_style_sets_greek_letters() {
 fn math_normal_text_is_upright() {
     assert_eq!(math_letters("<m:nor/>", "Rate 1"), "Rate 1");
     assert_eq!(
-        math_letters(r#"<m:nor/><m:scr m:val="fraktur"/><m:sty m:val="bi"/>"#, "Rate 1"),
+        math_letters(
+            r#"<m:nor/><m:scr m:val="fraktur"/><m:sty m:val="bi"/>"#,
+            "Rate 1"
+        ),
         "Rate 1"
     );
     assert_eq!(math_letters(r#"<m:nor m:val="0"/>"#, "x"), "\u{1D465}");
@@ -8160,10 +8336,12 @@ fn math_normal_text_is_upright() {
 #[test]
 fn math_function_name_takes_the_style_it_names() {
     let name = |pr: &str| {
-        let f = format!(
-            "<m:func><m:fName><m:r>{pr}<m:t>f1</m:t></m:r></m:fName><m:e/></m:func>"
-        );
-        math_snap(&f).glyphs.into_iter().map(|g| g.raw).collect::<String>()
+        let f = format!("<m:func><m:fName><m:r>{pr}<m:t>f1</m:t></m:r></m:fName><m:e/></m:func>");
+        math_snap(&f)
+            .glyphs
+            .into_iter()
+            .map(|g| g.raw)
+            .collect::<String>()
     };
     let sty = |v: &str| name(&format!(r#"<m:rPr><m:sty m:val="{v}"/></m:rPr>"#));
     assert_eq!(name(""), "f1");

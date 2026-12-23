@@ -19,6 +19,13 @@ are held stable regardless.
   italic, and such names upright. Greek letters take the same styles, the usual
   italic included; they were always upright. A fraction set without a bar has
   none, and the limits of a sum or an integral stand where the file puts them.
+- Documents: an equation on a line of its own stands where the equation says,
+  or else where the document's equation settings do, which center it unless
+  they say otherwise. The alignment of its paragraph, such as left or
+  justified, moved it to the side, and left and right set on the equation were
+  not read. A document can turn these settings off, and then the paragraph's
+  alignment counts. Text that shares a paragraph with such an equation keeps
+  the paragraph's alignment; it was centered too.
 - Documents: a bracket, separator or accent that an equation gives as no
   character is not drawn; the usual one was. Where the file names no
   separator, a vertical line stands between the parts of a bracket, as the

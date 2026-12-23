@@ -46,6 +46,7 @@ use crate::wml::linebreak::{
     pack_lines, part_east_asian, AnchoredImageInfo, AnchoredTextBoxInfo, BreakAfter, EaToggles,
     Fill, ImageItem, LayoutLine, LineEnd, Measure, Unaligned,
 };
+use crate::wml::math;
 use crate::wml::drawing::{Insets, Room};
 use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
 use crate::wml::render::fitted_height;
@@ -1065,7 +1066,8 @@ impl LineAlign {
     /// space it wraps at hangs past the edge too ([`hang_ending_blank`]), and
     /// spaces typed at a paragraph's end or before a break keep their room.
     /// What sets the line again is kept where its page can still change its
-    /// text ([`Unaligned`]).
+    /// text ([`Unaligned`]). A display equation alone on the line is aligned as
+    /// it says instead ([`math::display_align`]).
     ///
     /// Declared: a line a text-wrapping break ends is stretched even where the
     /// document asks for it not to be (`doNotExpandShiftReturn`, §17.15.3.5),
@@ -1077,7 +1079,8 @@ impl LineAlign {
         right: f64,
         end: LineEnd,
     ) -> LineSegment {
-        let fill = match self {
+        let align = math::display_align(&items).unwrap_or(self);
+        let fill = match align {
             Self::Justify { fill, .. } if !end.as_last || fill == Fill::Distribute => Some(fill),
             _ => None,
         };
@@ -1090,12 +1093,12 @@ impl LineAlign {
                 let hung = end.wraps.then(|| hang_ending_blank(&mut items)).flatten();
                 let as_typed = || (items.iter().map(|it| it.width).sum(), 0.0);
                 let (width, past_left) = hung.unwrap_or_else(as_typed);
-                self.x(left, right, width) - past_left
+                align.x(left, right, width) - past_left
             }
         };
         let unaligned = measures.map(|measures| {
             Box::new(Unaligned {
-                align: self,
+                align,
                 end,
                 left: left - x_start,
                 right: right - x_start,
@@ -1444,22 +1447,7 @@ impl ParagraphLayout {
                 ppr.justification.as_deref().map(|j| j.value)
             }));
         let kashida = explicit_jc.and_then(kashida::tatweels);
-        // OMML display-equation centering: a paragraph whose only significant
-        // content is a bare `<m:oMath>` / `<m:oMathPara>` is a display equation.
-        // Word centers it via the built-in `centerGroup` default math
-        // justification even with NO settings.xml mathPr, so an ABSENT jc ⇒
-        // center. An explicit w:jc is honored (left/right/center) instead. The
-        // centering rides `LineAlign::Center`: the display atom owns its line,
-        // so line_width == mathbox.width and the equation box centers on the
-        // content width. Gated on `is_display_math_paragraph`, so every
-        // non-math paragraph resolves alignment exactly as before.
-        let alignment = if explicit_jc.is_none()
-            && crate::wml::math::is_display_math_paragraph(paragraph)
-        {
-            LineAlign::Center
-        } else {
-            LineAlign::resolve(explicit_jc.unwrap_or(STJc::Start), base_rtl)
-        };
+        let alignment = LineAlign::resolve(explicit_jc.unwrap_or(STJc::Start), base_rtl);
 
         let start_of = |ind: &ooxml_wml::types::CTInd| -> Option<i64> {
             ind.start.as_deref().or(ind.left.as_deref()).and_then(|s| s.parse().ok())

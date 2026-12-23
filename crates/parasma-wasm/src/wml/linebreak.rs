@@ -2569,7 +2569,7 @@ impl Item {
                 }
             }
             let _ = write!(out, " math w{:.2} a{:.2} d{:.2} n{} disp{} {chars:?}",
-                m.width, m.ascent, m.descent, m.nodes.len(), m.is_display as u8);
+                m.width, m.ascent, m.descent, m.nodes.len(), m.align.is_some() as u8);
         }
         if let Some(l) = link {
             let _ = write!(out, " link{l:?}");
