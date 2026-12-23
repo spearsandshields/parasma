@@ -613,8 +613,10 @@ fn geometry_dump(viewer: &Viewer) -> String {
                         // breaks at them.
                         again: _,
                         plus: _,
-                        // `slant`, `first` and `last` place what is beside a box
-                        // while the atom is built. Nothing reads them after that.
+                        // `letters` is in the ascent and the descent, and `slant`,
+                        // `first` and `last` place what is beside a box while the
+                        // atom is built. Nothing reads them after that.
+                        letters: _,
                         slant: _,
                         first: _,
                         last: _,
@@ -11173,7 +11175,8 @@ fn math_normal_text_is_in_its_own_font() {
 }
 
 /// A line that holds an equation is as tall as a line of its paragraph's text
-/// at least. Ink that reaches over it has MathLeading above it.
+/// at least, in the size of its largest letters if they are larger (measured in
+/// Word). Ink that reaches over it has MathLeading above it.
 #[test]
 fn math_line_is_no_lower_than_text() {
     let height = |content: &str| {
@@ -11199,6 +11202,34 @@ fn math_line_is_no_lower_than_text() {
         ink + math_px(|c| c.math_leading().value),
         "a fraction",
     );
+
+    let (large, x) = (height(&r(DOUBLE, "text")), mword(DOUBLE, "x"));
+    assert!(large > 1.5 * text);
+    let scripts = |base: &str, sup: &str| {
+        format!("<m:sSup><m:e>{base}</m:e><m:sup>{sup}</m:sup></m:sSup>")
+    };
+    for on_the_line in [
+        x.clone(),
+        format!("{}{x}{}", mr("a+"), mr("=b")),
+        mtext(DOUBLE, "x"),
+        format!("<m:d><m:e>{x}</m:e></m:d>"),
+        scripts(&x, &mr("a")),
+    ] {
+        assert_px(height(&zone(&on_the_line)), large, &on_the_line);
+    }
+    // Letters over or under the line count by their ink, and those that are to have
+    // no height not at all.
+    let small = math_snap(&mr("x"));
+    let raised = scripts(&mr("a"), &x);
+    for math in [&raised, &fraction.replace("<m:r>", &format!("<m:r><w:rPr>{DOUBLE}</w:rPr>"))] {
+        let m = math_snap(math);
+        let ink = m.glyphs.iter().map(|g| g.ink);
+        let (top, bottom) = ink.fold((0.0f64, 0.0f64), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let above = small.ascent.max(math_px(|c| c.math_leading().value) - top);
+        assert_px(height(&zone(math)), above + small.descent.max(bottom), math);
+    }
+    let flat = mobject("phant", "<m:zeroAsc/><m:zeroDesc/>", &x);
+    assert_px(height(&zone(&flat)), text, "no height");
 }
 
 #[test]

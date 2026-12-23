@@ -817,6 +817,9 @@ pub(crate) struct MathBox {
     /// How much of the width its last character leans over: the MATH italic
     /// correction. 0 for one that stands upright.
     pub(crate) slant: f64,
+    /// The size of the largest letters that stand on its baseline, in points, and of
+    /// a line of an equation at least that of its paragraph's text.
+    pub(crate) letters: f64,
     /// What it is to the box before it and to the one after it ([`row`]).
     pub(crate) first: AtomClass,
     pub(crate) last: AtomClass,
@@ -944,6 +947,7 @@ impl MathBox {
             descent: 0.0,
             nodes: Vec::new(),
             slant: 0.0,
+            letters: 0.0,
             first: AtomClass::Ord,
             last: AtomClass::Ord,
             display: None,
@@ -992,6 +996,9 @@ impl MathBox {
         self.width = self.width.max(dx + child.width);
         self.ascent = self.ascent.max(child.ascent - dy);
         self.descent = self.descent.max(child.descent + dy);
+        if dy == 0.0 {
+            self.letters = self.letters.max(child.letters);
+        }
         self.nodes
             .extend(child.nodes.into_iter().map(|n| n.shifted(dx, dy)));
     }
@@ -1447,11 +1454,14 @@ fn leads(lines: &[Line]) -> Vec<f64> {
 /// Lay out one math zone onto `lines`, the lines of its equation: it goes on on the
 /// last one, and a `w:br` in a run ends a line, as in the example of §22.1.2.78.
 ///
-/// A line is as high as one of the text of its paragraph at least. Declared: ink
-/// that reaches over that has the font's MathLeading above it, and a break inside
-/// an object ends nothing, where Word ends the line at one inside brackets
-/// (measured). What follows a break at the zone's end is on the next line, and
-/// [`line_after`] is about one that nothing follows.
+/// A line is as high as one of the text of its paragraph at least, and as one of
+/// that text in the size of its largest letters where they are larger (measured in
+/// Word of letters that are in no object). Declared: those in an object count if
+/// they stand on the line, as in brackets or under a superscript, and others by
+/// their ink. Ink that reaches over that has the font's MathLeading above it, and a
+/// break inside an object ends nothing, where Word ends the line at one inside
+/// brackets (measured). What follows a break at the zone's end is on the next line,
+/// and [`line_after`] is about one that nothing follows.
 fn layout_math_zone(
     zone: &MathZone,
     formatting: &Formatting,
@@ -1505,8 +1515,10 @@ fn layout_math_zone(
         let ctx = &ctx.formatted(first(elements).flatten());
         let mut own = layout_lines(zone_atoms(elements, style, ctx), style, ctx);
         for part in own.iter_mut().flat_map(|line| &mut line.parts) {
-            part.ascent = ascent.max(part.ascent + leading);
-            part.descent = descent.max(part.descent);
+            part.letters = part.letters.max(formatting.text.font_pt);
+            let larger = part.letters / formatting.text.font_pt;
+            part.ascent = (ascent * larger).max(part.ascent + leading);
+            part.descent = (descent * larger).max(part.descent);
         }
         if let Some(last) = own.last_mut() {
             last.ended = ended;
@@ -1531,6 +1543,7 @@ pub(crate) fn line_after(last: &Item, formatting: &Formatting) -> Option<Item> {
     let line = MathBox {
         ascent,
         descent,
+        letters: formatting.text.font_pt,
         display: ended.display,
         ..MathBox::empty()
     };
@@ -2224,8 +2237,12 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
     }
 
     let set = |(class, slant, slot, text): (AtomClass, bool, Option<FontSlot>, String)| {
+        let letters = ctx.pt(style);
         if let Some(slot) = slot {
-            return glyph_box(&text, &ctx.text_run(slot, &text, style), ctx).of(class);
+            return MathBox {
+                letters,
+                ..glyph_box(&text, &ctx.text_run(slot, &text, style), ctx).of(class)
+            };
         }
         let plane = resolve_plane(script, bold, slant);
         // Per-character alphabet mapping — ONLY when a math face is routed (a
@@ -2262,7 +2279,7 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
             Some(face.slant_px(gid, run.font_pt))
         });
         let mut out = glyph_box(&text, &run, ctx).of(class);
-        out.slant = lean.unwrap_or(0.0);
+        (out.slant, out.letters) = (lean.unwrap_or(0.0), letters);
         out.width += out.slant;
         out
     };
@@ -3221,10 +3238,10 @@ fn layout_phantom(p: &Phantom, style: Style, ctx: &MathContext) -> MathBox {
         (out.width, out.slant) = (0.0, 0.0);
     }
     if p.zero_ascent {
-        out.ascent = 0.0;
+        (out.ascent, out.letters) = (0.0, 0.0);
     }
     if p.zero_descent {
-        out.descent = 0.0;
+        (out.descent, out.letters) = (0.0, 0.0);
     }
     out
 }

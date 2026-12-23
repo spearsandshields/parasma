@@ -76,8 +76,8 @@ are held stable regardless.
   of an integral stand at its top and its foot, the bar of a root meets its
   sign, the bar of a fraction is as wide as the wider part, and an accent is
   just over its letter. A line with an equation is as high as that needs, and
-  no lower than a line of text. It was too high for most, and parts of some ran
-  into each other.
+  no lower than a line of text in the size of its largest letters, as in Word.
+  It was too high for most, and parts of some ran into each other.
 - Documents: a fraction is of the kind and the size its file asks for. A linear
   one is on one line, with a slash, and a skewed one leans over a slash; both
   were stacked, with a bar. In a line of text the parts of a stacked fraction

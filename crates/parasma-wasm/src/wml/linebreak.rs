@@ -3305,9 +3305,11 @@ impl Item {
 
     /// The item of a part of an equation that no line ends in, or of a line of it,
     /// with a break after it or not as `break_after` says. It is no paragraph
-    /// text, so its `text` is empty and its `char_start` the sentinel.
+    /// text, so its `text` is empty and its `char_start` the sentinel. Its line is
+    /// one of text in the size of its letters.
     pub(crate) fn equation(math: MathBox, break_after: BreakAfter) -> Self {
         Item {
+            style: RunStyle { font_pt: math.letters, ..Default::default() },
             width: math.width + math.gap(),
             content_width: math.width_at_end(),
             break_after,
