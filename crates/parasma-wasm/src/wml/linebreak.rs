@@ -37,7 +37,7 @@ use crate::wml::drawing::{
 };
 use crate::wml::float_resolve::Anchor;
 use crate::wml::kashida::{self, Join};
-use crate::wml::math::MathBox;
+use crate::wml::math::{Display, MathBox};
 use crate::wml::content_walk::{self, Revision, Visit};
 use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
 use crate::wml::render::FitToText;
@@ -1811,10 +1811,16 @@ impl LineFit {
 }
 
 /// Where a line that has consumed `used` px ends with `item` last on it: past
-/// the item's content, and past `trail_reserve` of the blank after it.
+/// the item's content, and past `trail_reserve` of the blank after it. Declared:
+/// the space before an operator that an equation breaks at is not charged, as the
+/// reserve was measured for a blank between words only.
 #[inline]
 pub(crate) fn line_end(used: f64, item: &Item, trail_reserve: f64) -> f64 {
-    used + item.content_width + (item.width - item.content_width) * trail_reserve
+    let blank = match item.math {
+        Some(_) => 0.0,
+        None => item.width - item.content_width,
+    };
+    used + item.content_width + blank * trail_reserve
 }
 
 /// Hold together the items of a paragraph, in logical order, that no line may
@@ -1878,11 +1884,17 @@ const FIT_SLACK: f64 = 1e-6;
 /// the break opportunities upstream in `collect_items`.
 pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_indent: f64, font_cache: &FontCache, tab_stops: &ResolvedTabStops, base_rtl: bool) -> Vec<LayoutLine> {
     let looks = tab_lookaheads(&items);
+    let first_line_indent = crate::wml::paragraph::first_line_indent(first_line_indent, &items);
 
     let mut lines: Vec<LayoutLine> = Vec::new();
     let mut current = LayoutLine::new();
     let line_width = |idx: usize| -> f64 {
         available_width - if idx == 0 { first_line_indent } else { 0.0 }
+    };
+    // The same for one that holds what sets it as a display equation.
+    let line_room = |idx: usize, line: &LayoutLine, item: &Item| -> f64 {
+        let display = line.display.or(item.display());
+        display.map_or(line_width(idx), |d| d.room(line_width(idx)))
     };
     // Where a line starts in the paragraph's logical advance space (x = 0 at
     // the leading indent): only the FIRST line carries the first-line offset
@@ -1933,7 +1945,7 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
             current.width(),
             i,
             &item,
-            line_width(lines.len()),
+            line_room(lines.len(), &current, &item),
             available_width,
         ) {
             current.push(item, font_cache);
@@ -3291,18 +3303,22 @@ impl Item {
         Item { style, width: em, content_width: em, check_box: Some(check_box.checked), ..Default::default() }
     }
 
-    /// The item of an equation, or of one line of it, whose line goes on after
-    /// it or not as `break_after` says. Nothing else breaks it, and it is no
-    /// paragraph text, so its `text` is empty and its `char_start` the sentinel.
+    /// The item of a part of an equation that no line ends in, or of a line of it,
+    /// with a break after it or not as `break_after` says. It is no paragraph
+    /// text, so its `text` is empty and its `char_start` the sentinel.
     pub(crate) fn equation(math: MathBox, break_after: BreakAfter) -> Self {
-        let width = math.width;
         Item {
-            width,
-            content_width: width,
+            width: math.width + math.gap(),
+            content_width: math.width,
             break_after,
             math: Some(Box::new(math)),
             ..Default::default()
         }
+    }
+
+    /// How a line that starts with the item is set, if it is a display equation.
+    pub(crate) fn display(&self) -> Option<Display> {
+        self.math.as_ref()?.display
     }
 
     /// The item of a text box, shape or group set in a line, taking `room`
@@ -3461,6 +3477,8 @@ pub(crate) struct LayoutLine {
     /// takes no room and is not drawn, but stands between the words again
     /// when the lines are broken at another width ([`LayoutLine::unbroken`]).
     pub(crate) dropped_space: Option<Box<Item>>,
+    /// What sets the line as one of a display equation: its first one's.
+    display: Option<Display>,
     /// How many more items the line holds than it was broken into: the bidi
     /// pass splits an item whose characters take two levels
     /// (`bidi_reorder_line`).
@@ -3478,6 +3496,7 @@ impl LayoutLine {
             drawing_extra: 0.0,
             ends_with: BreakAfter::Allowed,
             dropped_space: None,
+            display: None,
             splits: 0,
         }
     }
@@ -3497,6 +3516,7 @@ impl LayoutLine {
     }
     fn push(&mut self, item: Item, font_cache: &FontCache) {
         self.width += item.width;
+        self.display = self.display.or(item.display());
         accumulate_item_metrics(&item, &mut self.max_ascent, &mut self.max_descent, &mut self.max_font_pt, font_cache);
         self.items.push(item);
     }

@@ -606,6 +606,9 @@ fn geometry_dump(viewer: &Viewer) -> String {
                         // `spread` moves the nodes and widens the box while
                         // its line is placed.
                         spread: _,
+                        // `gap` is in the width where its line goes on past it,
+                        // and gone where that ends.
+                        gap: _,
                         // `slant`, `first` and `last` place what is beside a box
                         // while the atom is built. Nothing reads them after that.
                         slant: _,
@@ -8113,24 +8116,363 @@ fn math_lines_are_justified_together() {
     }
 }
 
-/// Declared: an equation wider than its line starts at the line's left edge,
-/// where its start can be read, and runs off at the right. Word breaks it
-/// (measured), which is not done yet. The other lines of its block are set each
-/// by itself.
+/// Declared: what is wider than its line with no operator to break it at starts
+/// at the line's left edge, where its start can be read, and runs off at the
+/// right. The other lines of its block start there too.
 #[test]
 fn math_wider_than_its_line_starts_at_its_edge() {
-    let wide = format!("<m:oMath>{}</m:oMath>", mr(&"a=".repeat(60)));
+    let wide = mr(&"a".repeat(100));
     for jc in ["left", "center", "right", "centerGroup"] {
         let pr = format!(r#"<m:oMathParaPr><m:jc m:val="{jc}"/></m:oMathParaPr>"#);
-        let body = p("", &format!("<m:oMathPara>{pr}{wide}</m:oMathPara>"));
-        let (x, width, _) = equation_lines(&layout(math_docx(&body))).remove(0);
-        assert!(width > 6.5 * 96.0);
-        assert_px(x, 96.0, jc);
+        let zone = format!("<m:oMath>{wide}</m:oMath>");
+        let body = p("", &format!("<m:oMathPara>{pr}{zone}</m:oMathPara>"));
+        let lines = equation_lines(&layout(math_docx(&body)));
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].1 > MATH_ROOM);
+        assert_px(lines[0].0, MATH_LEFT, jc);
     }
-    let lines = [mr(&"a=".repeat(60)), MATH_BREAK.to_string(), mr("a=b")].concat();
+    let lines = [&*wide, MATH_BREAK, &*mr("a=b")].concat();
     let body = p("", &format!("<m:oMath>{lines}</m:oMath>"));
-    let (x, width, _) = equation_lines(&layout(math_docx(&body))).remove(1);
-    assert_px(x + width / 2.0, 4.25 * 96.0, "the short line");
+    let (x, ..) = equation_lines(&layout(math_docx(&body))).remove(1);
+    assert_px(x, MATH_LEFT, "the short line");
+}
+
+/// The left edge of the text of a [`math_docx`] page, and how wide it is.
+const MATH_LEFT: f64 = 96.0;
+const MATH_ROOM: f64 = 6.5 * 96.0;
+
+/// A run of `f=a` and `n` times `more`, wider than a line for a large `n`.
+fn long_sum(n: usize, more: &str) -> String {
+    mr(&format!("f=a{}", more.repeat(n)))
+}
+
+/// The lines of an equation of a paragraph `ppr` that holds the runs `math` in an
+/// `m:oMathPara`, in a document with the math settings `math_pr`.
+fn display_lines(math_pr: &str, ppr: &str, math: &str) -> Vec<(f64, f64, String)> {
+    let settings = format!("<m:mathPr>{math_pr}</m:mathPr>");
+    let body = p(
+        ppr,
+        &format!("<m:oMathPara><m:oMath>{math}</m:oMath></m:oMathPara>"),
+    );
+    equation_lines(&layout(math_docx_with(&body, &settings)))
+}
+
+/// A display equation wider than its line breaks before an operator, as in Word
+/// (measured, but not at which one) and as §22.1.2.16 has it by default. Its
+/// first line fills the room, and the lines after it are indented by an inch
+/// (§22.1.2.120).
+#[test]
+fn math_wider_than_its_line_breaks_before_an_operator() {
+    let sum = long_sum(60, "+a");
+    let whole = format!("f=a{}", "+a".repeat(60));
+    for jc in ["left", "center", "right", "centerGroup"] {
+        let lines = display_lines(&format!(r#"<m:defJc m:val="{jc}"/>"#), "", &sum);
+        assert_eq!(lines.len(), 3, "{jc}");
+        let text: String = lines.iter().map(|(_, _, text)| &**text).collect();
+        assert_eq!(text, whole, "{jc}");
+        for (x, width, text) in &lines[1..] {
+            assert!(text.starts_with("+a"), "{jc}: {text}");
+            assert_px(*x, MATH_LEFT + 96.0, jc);
+            assert!(*width <= MATH_ROOM - 96.0, "{jc}: {width}");
+        }
+        // As many terms as fit, and the space before the operator at the cut is
+        // on neither line.
+        let term = math_advance("+\u{1D44E}", 11.0) + 8.0 / 18.0 * 11.0 * 4.0 / 3.0;
+        let (x, width, _) = &lines[0];
+        assert!(*width <= MATH_ROOM && width + term > MATH_ROOM, "{width}");
+        let slack = MATH_ROOM - width;
+        let start = match jc {
+            "center" => slack / 2.0,
+            "right" => slack,
+            _ => 0.0,
+        };
+        assert_px(*x, MATH_LEFT + start, jc);
+    }
+    // One that fits is not broken.
+    assert_eq!(display_lines("", "", &long_sum(20, "+a")).len(), 1);
+}
+
+/// Where an equation can break: at the binary operators and the relations of its
+/// own row. Not at a sign, between two relations, in a script, a bracket or an
+/// array, nor at normal text.
+#[test]
+fn math_breaks_at_the_operators_of_its_row() {
+    let starts = |math: &str| -> Vec<char> {
+        let lines = display_lines("", "", math);
+        let first = |(_, _, text): &(f64, f64, String)| text.chars().next().unwrap();
+        lines[1..].iter().map(first).collect()
+    };
+    for operator in "+-\u{D7}\u{22C5}\u{2212}=\u{2264}\u{2192}\u{2208}".chars() {
+        let got = starts(&mr(&format!("x{operator}aaa").repeat(24)));
+        assert!(!got.is_empty(), "{operator}");
+        let drawn = if operator == '-' {
+            '\u{2212}'
+        } else {
+            operator
+        };
+        assert!(got.iter().all(|c| *c == drawn), "{operator}: {got:?}");
+    }
+    assert!(starts(&mr(&"x+-aaa".repeat(24))).iter().all(|c| *c == '+'));
+    let wide = "a+".repeat(40);
+    let text = |t: &str| format!("<m:r><m:rPr><m:nor/></m:rPr><m:t>{t}</m:t></m:r>");
+    let row = mr(&format!("{wide}a"));
+    for whole in [
+        text(&wide),
+        mr(&"a, ".repeat(60)),
+        format!("<m:d><m:e>{row}</m:e></m:d>"),
+        mfrac("", &row, &mr("b")),
+        format!("<m:eqArr><m:e>{row}</m:e></m:eqArr>"),
+        format!(
+            "<m:sSup><m:e>{}</m:e><m:sup>{row}{row}</m:sup></m:sSup>",
+            mr("e")
+        ),
+        format!("{}{row}", MATH_BREAK).replace("a+", "="),
+    ] {
+        assert_eq!(
+            starts(&whole).len(),
+            usize::from(whole.contains("w:br")),
+            "{whole}"
+        );
+    }
+}
+
+/// §22.1.2.120, §22.1.2.121: the lines after the first are indented as far as the
+/// document says, or stand at the right. They are as their paragraph is where the
+/// document turns its settings for display equations off (§22.1.2.30).
+#[test]
+fn math_settings_place_the_lines_after_a_break() {
+    let sum = long_sum(60, "+a");
+    let lines = |settings: &str, ppr: &str| {
+        let lines = display_lines(settings, ppr, &sum);
+        assert!(lines.len() > 1, "{settings}");
+        lines[1..]
+            .iter()
+            .map(|(x, w, _)| (*x, *w))
+            .collect::<Vec<_>>()
+    };
+    for (settings, indent) in [
+        ("", 96.0),
+        ("<m:wrapIndent/>", 96.0),
+        (r#"<m:wrapIndent m:val="720"/>"#, 48.0),
+        (r#"<m:wrapIndent m:val="0"/>"#, 0.0),
+        (r#"<m:wrapRight m:val="0"/>"#, 96.0),
+    ] {
+        for (x, width) in lines(settings, "") {
+            assert_px(x, MATH_LEFT + indent, settings);
+            assert!(width <= MATH_ROOM - indent);
+        }
+    }
+    for (x, width) in lines("<m:wrapRight/>", "") {
+        assert_px(x + width, MATH_LEFT + MATH_ROOM, "at the right");
+    }
+    // From the indents of the paragraph.
+    let ppr = r#"<w:ind w:left="720" w:right="720" w:firstLine="720"/>"#;
+    for (x, _) in lines("", ppr) {
+        assert_px(x, MATH_LEFT + 48.0 + 96.0, "from the indent");
+    }
+    let off = r#"<m:dispDef m:val="0"/>"#;
+    for (x, _) in lines(off, "") {
+        assert_px(x, MATH_LEFT, "with the settings off");
+    }
+    for (x, width) in lines(off, r#"<w:jc w:val="right"/>"#) {
+        assert_px(
+            x + width,
+            MATH_LEFT + MATH_ROOM,
+            "with the settings off, right",
+        );
+    }
+}
+
+/// An equation in a line of text breaks where the line ends and goes on at the
+/// start of the next one, as the text does. Its last letter meets the edge of a
+/// line that is set right: the space at the cut is on neither line.
+#[test]
+fn math_in_a_line_of_text_breaks_with_it() {
+    let sum = format!("<m:oMath>{}</m:oMath>", long_sum(40, "+a"));
+    let body = |ppr: &str| {
+        p(
+            ppr,
+            &format!("{}{sum}{}", r("", "Some text "), r("", " and more")),
+        )
+    };
+    for (jc, right) in [("left", false), ("both", false), ("right", true)] {
+        let viewer = layout(math_docx(&body(&format!(r#"<w:jc w:val="{jc}"/>"#))));
+        let lines = equation_lines(&viewer);
+        assert_eq!(lines.len(), 2, "{jc}");
+        assert!(lines[0].2.starts_with("f=a+a"), "on the line of the text");
+        assert!(lines[1].2.starts_with("+a"), "{jc}");
+        if right {
+            assert_px(lines[0].0 + lines[0].1, MATH_LEFT + MATH_ROOM, "the end");
+        } else {
+            assert_px(lines[0].0, MATH_LEFT, "the start");
+            assert_px(lines[1].0, MATH_LEFT, "goes on at the start");
+        }
+        let text = viewer.para_meta.borrow()[0].logical_text.clone();
+        assert_eq!(text, "Some text  and more", "the text is what it was");
+    }
+    // A math paragraph with text beside it is such an equation too, and one with a
+    // number after a tab.
+    let para = format!("<m:oMathPara>{sum}</m:oMathPara>");
+    let tabs = r#"<w:tabs><w:tab w:val="right" w:pos="9360"/></w:tabs>"#;
+    let numbered = numbered_equation(&para);
+    for (ppr, content) in [("", format!("{}{para}", r("", "Text "))), (tabs, numbered)] {
+        let viewer = layout(math_docx(&p(ppr, &content)));
+        for (x, ..) in equation_lines(&viewer) {
+            assert_px(x, MATH_LEFT, "at the start of the line");
+        }
+    }
+    let viewer = layout(math_docx(&p(tabs, &numbered_equation(&sum))));
+    let pages = viewer.pages.borrow();
+    let line = pages[0].elements.iter().rev().find_map(|e| match e {
+        PageElement::Line(line) => Some(line),
+        _ => None,
+    });
+    let segment = &line.unwrap().segments[0];
+    let width: f64 = segment.items.iter().map(|i| i.width).sum();
+    assert_eq!(segment.items.last().unwrap().text, "(1)");
+    assert_px(segment.x_start + width, MATH_LEFT + MATH_ROOM, "the number");
+}
+
+/// `zone` and its number, after a tab.
+fn numbered_equation(zone: &str) -> String {
+    format!("{zone}<w:r><w:tab/></w:r>{}", r("", "(1)"))
+}
+
+/// An equation reads left to right in a right-to-left paragraph too, and each of
+/// its lines does.
+#[test]
+fn math_breaks_in_a_right_to_left_paragraph() {
+    let sum = long_sum(60, "+a");
+    let lines = display_lines("", "<w:bidi/>", &sum);
+    assert_eq!(lines, display_lines("", "", &sum), "a display equation");
+    let zone = format!("<m:oMath>{sum}</m:oMath>");
+    let hebrew = r("<w:rtl/>", "\u{5D0}\u{5D1} ");
+    let body = p("<w:bidi/>", &format!("{hebrew}{zone}{hebrew}"));
+    let viewer = layout(math_docx(&body));
+    let got = equation_lines(&viewer);
+    let text: String = got.iter().map(|(_, _, text)| &**text).collect();
+    assert_eq!(text, format!("f=a{}", "+a".repeat(60)));
+    // Its first line is at the left of the word before it.
+    let pages = viewer.pages.borrow();
+    let PageElement::Line(line) = &pages[0].elements[0] else {
+        panic!("no line");
+    };
+    let items = &line.segments[0].items;
+    assert!(items[0].math.is_some() && items[1].math.is_none());
+    assert_px(
+        got[0].0 + got[0].1,
+        MATH_LEFT + MATH_ROOM,
+        "the leading edge",
+    );
+}
+
+/// A line of a broken equation is as high as what is on it.
+#[test]
+fn math_lines_are_as_high_as_what_they_hold() {
+    let tall = mfrac("", &mr("a"), &mr("b"));
+    let math = format!("{}{}{tall}", long_sum(20, "+a"), mr("+"));
+    let body = |math: &str| {
+        let zone = format!("<m:oMathPara><m:oMath>{math}</m:oMath></m:oMathPara>");
+        let viewer = layout(math_docx(&p("", &zone)));
+        let heights: Vec<f64> = item_snaps(&viewer).iter().map(|i| i.line_height).collect();
+        heights
+    };
+    let plain = body(&mr("a+a"))[0];
+    let with_tall = body(&format!("{}{tall}", mr("a+")))[0];
+    assert!(with_tall > plain + 5.0);
+    let padded = math.replace("f=a", &format!("f=a{}", "+a".repeat(20)));
+    let got = body(&padded);
+    assert_eq!(got.len(), 2);
+    assert_px(got[0], plain, "the first");
+    assert_px(got[1], with_tall, "the one with the fraction");
+}
+
+/// The lines of an equation go on on the next page, and in a table cell and in
+/// the room beside a float they end where that does.
+#[test]
+fn math_breaks_wherever_text_does() {
+    let sum = long_sum(60, "+a");
+    let whole = format!("f=a{}", "+a".repeat(60));
+    let zone = format!("<m:oMathPara><m:oMath>{sum}</m:oMath></m:oMathPara>");
+    let texts = |lines: &[(f64, f64, String)]| -> String {
+        lines.iter().map(|(_, _, text)| &**text).collect()
+    };
+    // Over a page.
+    let line = p("", &r("", "x"));
+    let pages = (45..56).find_map(|n| {
+        let equation = p(r#"<w:widowControl w:val="0"/>"#, &zone);
+        let viewer = layout(math_docx(&[line.repeat(n), equation].concat()));
+        let first = equation_lines(&viewer);
+        let pages = viewer.pages.borrow();
+        let on_second = pages.get(1).map(|page| {
+            let lines = page.elements.iter().filter_map(|e| match e {
+                PageElement::Line(line) => Some(line),
+                _ => None,
+            });
+            lines.count()
+        });
+        (first.len() == 1).then_some((texts(&first), on_second))
+    });
+    let (first, on_second) = pages.expect("a page that ends after the first line");
+    assert!(whole.starts_with(&first) && first.len() < whole.len());
+    assert_eq!(on_second, Some(2), "the other two are on the next page");
+
+    // Beside a float, 2 in at the left.
+    let anchor = wrap_square_textbox_anchor(TWO_INCH_EMU);
+    let viewer = layout(math_float_docx(&p("", &format!("{anchor}{zone}"))));
+    let lines = equation_lines(&viewer);
+    assert_eq!(texts(&lines), whole);
+    let left = MATH_LEFT + 192.0;
+    assert_px(lines[0].0, left, "beside the float");
+    assert_px(lines[1].0, left + 96.0, "and indented there");
+    assert!(lines.iter().all(|(x, w, _)| x + w <= MATH_LEFT + MATH_ROOM));
+
+    // In a cell 3 in wide, and in one with less room than the indent takes.
+    for (width, least) in [(4320, 5), (1500, 40)] {
+        let table = format!(
+            r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="{width}"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+            p("", &zone)
+        );
+        let viewer = layout(math_docx(&[table, p("", "")].concat()));
+        let pages = viewer.pages.borrow();
+        let row = pages[0].elements.iter().find_map(|e| match e {
+            PageElement::TableRow(row) => Some(row),
+            _ => None,
+        });
+        let cell = &row.unwrap().cells[0];
+        assert!(cell.lines.len() >= least, "{width}: {}", cell.lines.len());
+        for line in &cell.lines {
+            let segment = &line.segments[0];
+            let right = segment.x_start + segment.items.iter().map(|i| i.width).sum::<f64>();
+            assert!(segment.x_start >= cell.x - 0.01, "{width}");
+            assert!(right <= cell.x + f64::from(width) / 15.0 + 0.01, "{width}");
+        }
+    }
+}
+
+/// An equation of very many terms lays out in time, in every place that breaks
+/// it, and so does one in boxes in boxes.
+#[test]
+fn math_of_many_terms_lays_out_in_time() {
+    let sum = mr(&"+a".repeat(20_000));
+    let zone = |math: &str| format!("<m:oMath>{math}</m:oMath>");
+    let boxed = (0..50).fold(mr(&"+a".repeat(1_000)), |held, _| {
+        format!("<m:box><m:boxPr><m:noBreak m:val=\"0\"/></m:boxPr><m:e>{held}</m:e></m:box>")
+    });
+    let anchor = wrap_square_textbox_anchor(TWO_INCH_EMU);
+    let settings = r#"<m:mathPr><m:brkBin m:val="repeat"/></m:mathPr>"#;
+    let rtl = r("<w:rtl/>", "\u{5D0} ");
+    for body in [
+        p("", &zone(&sum)),
+        p("", &format!("{}{}", r("", "text "), zone(&sum))),
+        p("<w:bidi/>", &format!("{rtl}{}", zone(&sum))),
+        p("", &format!("{anchor}{}", zone(&sum))),
+        p("", &zone(&boxed)),
+    ] {
+        let viewer = laid_out_in_time(|| layout(math_float_docx(&body)));
+        assert!(!viewer.pages.borrow().is_empty());
+    }
+    laid_out_in_time(|| layout(math_docx_with(&p("", &zone(&sum)), settings)));
 }
 
 /// An equation of very many lines lays out in time, beside a float too.

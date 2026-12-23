@@ -746,6 +746,8 @@ pub(crate) fn layout_paragraph(
         }
     }
 
+    math::join_text(&mut items);
+
     // `pack_lines` reorders each finished line into UAX#9 VISUAL order, which
     // the re-pack sites cannot start from (`ParagraphCache::logical`). Keep the
     // pristine logical items for them, but only for paragraphs L2 can actually
@@ -1079,6 +1081,7 @@ impl LineAlign {
         right: f64,
         end: LineEnd,
     ) -> LineSegment {
+        math::join_parts(&mut items);
         let display = math::lone_display(&items);
         if display.is_some() {
             math::spread_over(&mut items, right - left);
@@ -1171,9 +1174,11 @@ pub(crate) struct ParagraphLayout {
 /// How far a line of `items` starts from its paragraph's start indent, where
 /// text would start `indent` from it (§17.3.1.12): not at all if a display
 /// equation has the line to itself, whether it is indented further or hangs
-/// (measured in Word).
+/// (measured in Word). Of `items` the line has those up to a break at most.
 pub(crate) fn first_line_indent(indent: f64, items: &[Item]) -> f64 {
-    math::lone_display(items).map_or(indent, |_| 0.0)
+    let forced = items.iter().position(|it| it.break_after.ends_line());
+    let line = forced.map_or(items, |at| &items[..=at]);
+    math::lone_display(line).map_or(indent, |_| 0.0)
 }
 
 /// A list paragraph's level pPr (§17.9.22), and whether the paragraph names

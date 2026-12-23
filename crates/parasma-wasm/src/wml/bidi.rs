@@ -367,6 +367,12 @@ pub(crate) fn bidi_reorder_line(items: &mut Vec<Item>, base_rtl: bool) -> usize 
             .into_iter()
             .filter_map(|i| placed[i].take()),
     );
+    // The parts of an equation are read left to right, whatever is beside it.
+    let goes_on = |after: &Item, before: &Item| {
+        before.math.as_ref().is_some_and(|m| m.goes_on())
+            && before.line_order + 1 == after.line_order
+    };
+    items.chunk_by_mut(goes_on).for_each(<[Item]>::reverse);
     items.len() - n
 }
 

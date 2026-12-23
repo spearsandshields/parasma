@@ -40,9 +40,13 @@ are held stable regardless.
 - Documents: a line break in an equation starts a new line; the equation went
   on beside it. One at the end of a paragraph leaves an empty line, as in Word.
   The lines are set as the file asks: centered as one block with their starts
-  below one another, or each at the left, at the right or in the middle. An
-  equation wider than its line starts at the line's left edge; a centered one
-  had its start cut off as well as its end.
+  below one another, or each at the left, at the right or in the middle.
+- Documents: an equation wider than its line goes on on the next one, which
+  starts at an operator, as in Word. It ran off the edge of the page, and a
+  centered one at both sides. The further lines of an equation that has its
+  lines to itself are indented by an inch, or as the document asks, and one in
+  a line of text begins on that line. What holds no operator to break at starts
+  at the line's left edge.
 - Documents: the rows of a matrix and of equations set one over another are as
   far apart as in Word, one line where the file asks for no more, and one and a
   half, two or any other number where it does. They were too far apart, and
@@ -368,8 +372,9 @@ are held stable regardless.
   on most shapes in documents made with Word 2007 or 2010; a theme gradient
   drew as one colour, and a theme shadow not at all.
 - Documents: a text box, shape or equation set in a line of text, too wide
-  for what is left of that line, starts the next line, as a picture does. It
-  was left off the page, with everything in it.
+  for what is left of that line, starts the next line, as a picture does, or
+  breaks at an operator, as an equation can. It was left off the page, with
+  everything in it.
 - Documents: a table that fits its contents, as Word's tables do unless set
   to fixed widths, sizes its columns as Word does: from the widths its cells
   ask for and what is in them, not from the column widths saved with the

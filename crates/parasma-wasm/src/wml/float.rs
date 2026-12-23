@@ -16,6 +16,7 @@ use crate::wml::linebreak::{
     accumulate_item_metrics, fit_drawings, resolve_tab, tab_lookaheads, BreakAfter, LineEnd,
     LineFit,
 };
+use crate::wml::math::Display;
 use crate::wml::paragraph::{
     first_line_indent, LineAlign, LineHeight, ParagraphLayout, ResolvedTabStops, Side,
 };
@@ -635,15 +636,13 @@ pub(crate) fn pack_lines_around_floats(
     // itself uses. (Caught by the regression test below, which asserts the walk
     // actually clears the float rather than merely terminating.)
     let band_pitch = if line_height > 2.0 * WRAP_EPS { line_height } else { 2.0 * WRAP_EPS };
-    let forced = items.iter().position(|it| it.break_after.ends_line());
-    let first_line = forced.map_or(&items[..], |at| &items[..=at]);
     let bands = Bands {
         floats,
         top: y_first_top,
         pitch: band_pitch,
         left: dom_left,
         right: dom_right,
-        first_line_indent: first_line_indent(indent, first_line),
+        first_line_indent: first_line_indent(indent, &items),
         lead,
     };
     // Set when a blocked-band RUN is collapsed into one line — see WrappedLine::walk_height.
@@ -662,6 +661,7 @@ pub(crate) fn pack_lines_around_floats(
     let mut intervals = bands.gaps(line_idx);
     let mut seg_idx = 0usize;
     let mut seg_w = 0.0_f64;
+    let mut seg_display: Option<Display> = None;
     let mut seg_items: Vec<Item> = Vec::new();
     let mut line_segs: Vec<LineSegment> = Vec::new();
     // The gap each segment is set in, where it takes its alignment: of the
@@ -681,6 +681,7 @@ pub(crate) fn pack_lines_around_floats(
             });
         }
         seg_w = 0.0;
+        seg_display = None;
     }}; }
 
     macro_rules! finish_line { ($ends_with:expr, $items_end:expr) => {{
@@ -725,7 +726,9 @@ pub(crate) fn pack_lines_around_floats(
                     finish_line!(BreakAfter::Allowed, i)
                 }
                 Some((s, e)) => {
-                    let avail = e - s;
+                    let display = seg_display.or(item.display());
+                    let room = |(a, b): (f64, f64)| display.map_or(b - a, |d| d.room(b - a));
+                    let avail = room((s, e));
                     item.fit_rule(avail);
                     if item.tab.is_some() {
                         // §17.3.1.37 measures the stop from the LINE's leading
@@ -752,7 +755,7 @@ pub(crate) fn pack_lines_around_floats(
                         // that holds it, else to the next line when this one
                         // holds text already, not over the float (§20.4.2.17).
                         if !fit.item_fits(0.0, i, &item, avail) && !item.is_only_whitespace() {
-                            let holds = |&(a, b): &(f64, f64)| fit.item_fits(0.0, i, &item, b - a);
+                            let holds = |&gap: &(f64, f64)| fit.item_fits(0.0, i, &item, room(gap));
                             if intervals[seg_idx + 1..].iter().any(holds) {
                                 seg_idx += 1;
                                 continue;
@@ -766,6 +769,7 @@ pub(crate) fn pack_lines_around_floats(
                         // placed (guarantees progress).
                         accumulate_item_metrics(&item, &mut asc, &mut desc, &mut fpt, font_cache);
                         seg_w += item.width;
+                        seg_display = display;
                         seg_items.push(item);
                         break;
                     } else if fit.takes(

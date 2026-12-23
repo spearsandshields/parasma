@@ -1,12 +1,12 @@
 //! OMML (Office Math Markup Language) — box-and-glue layout.
 //!
-//! A `<m:oMath>` / `<m:oMathPara>` subtree is laid out into ONE flat inline
-//! atom: a [`MathBox`] carrying its own width/ascent/descent plus a flat
-//! `Vec<MathNode>` of absolutely-positioned glyph and rule primitives (offsets
-//! measured from the box origin = its left edge on the text baseline). Nested
-//! constructs are flattened at build time — a child box's nodes are re-emitted
-//! into the parent with `(dx, dy)` added — so the renderer is a simple two-node
-//! walk and hit-test treats the whole equation as a single unbreakable Item.
+//! What a line holds of an equation is ONE flat inline atom, an Item that
+//! hit-test treats as a whole: a [`MathBox`] carrying its own
+//! width/ascent/descent plus a flat `Vec<MathNode>` of absolutely-positioned
+//! glyph and rule primitives (offsets measured from the box origin = its left
+//! edge on the text baseline). Nested constructs are flattened at build time — a
+//! child box's nodes are re-emitted into the parent with `(dx, dy)` added — so
+//! the renderer is a simple two-node walk.
 //!
 //! The layout covers ALL 20 OMML constructs with real 2D geometry:
 //! styled text runs (with the OMML italic-variable convention), super/sub/
@@ -25,12 +25,14 @@
 //! every variant. An argument that holds nothing draws nothing, but for a cell of
 //! a matrix (§22.1.2.83).
 //!
-//! Lines: a zone is one atom, or one for each line where a run of it holds a
-//! `w:br` ([`layout_math_zone`]). Two zones with none between them share a line
-//! (measured in Word), though §22.1.2.77 has each `m:oMath` of a math paragraph
-//! start one. An atom wider than its line is not broken yet: Word breaks one,
-//! at an operator (§22.1.2.16 `m:brkBin`). Nor does a run with `m:brk`
-//! (§22.1.2.15) start a line, or `m:aln` (§22.1.2.3) line one up.
+//! Lines: a `w:br` in a run of a zone ends one ([`layout_math_zone`]). Two zones
+//! with none between them share a line (measured in Word), though §22.1.2.77 has
+//! each `m:oMath` of a math paragraph start one. A zone wider than its line breaks
+//! at an operator, as Word breaks one (measured): it is laid out in the parts that
+//! a line can end between ([`layout_parts`]), each an Item for the packers, and
+//! those that share a line are made one again when that is placed
+//! ([`join_parts`]). Declared: a run or a box with `m:brk` (§22.1.2.15) does not
+//! start a line yet, nor does `m:aln` (§22.1.2.3) line one up.
 //!
 //! Placement: parts are measured by the ink of their glyphs and placed by the
 //! constants of the OpenType `MATH` table ([`MathConstants`]), in the size and
@@ -57,8 +59,8 @@
 //! paragraph holds ([`is_lone`]). A line that holds only such equations is
 //! set as they say and not as its paragraph is ([`Display`]): each
 //! `m:oMathPara` by its own `m:jc`, else by the document's [`MathSettings`]. A
-//! first line's indent does not move it. Any other equation is an atom of its
-//! line of text.
+//! first line's indent does not move it. Any other equation is part of its line of
+//! text ([`join_text`]).
 
 use std::cell::{LazyCell, RefCell};
 use std::rc::Rc;
@@ -82,7 +84,7 @@ use crate::engine::fonts::{
 };
 use crate::engine::paint::{Painter, RunStyle};
 use crate::engine::raw_xml::{raw_attr, raw_children};
-use crate::engine::units::{pt_to_px, twips_to_px};
+use crate::engine::units::{parse_twips, pt_to_px, twips_to_px};
 use crate::wml::linebreak::{text_line, BreakAfter, Item};
 use crate::wml::loader::settings_value;
 use crate::wml::paragraph::LineAlign;
@@ -799,7 +801,7 @@ fn alpha_hole(ch: char, plane: MathPlane) -> Option<u32> {
     }
 }
 
-/// One laid-out inline math atom (see module docs). All offsets in CSS px.
+/// One laid-out piece of an equation (see module docs). All offsets in CSS px.
 #[derive(Clone)]
 pub(crate) struct MathBox {
     /// Total advance width of the atom.
@@ -817,13 +819,16 @@ pub(crate) struct MathBox {
     /// What it is to the box before it and to the one after it ([`row`]).
     pub(crate) first: AtomClass,
     pub(crate) last: AtomClass,
-    /// How it is set on a line of its own, if it is a display equation and not
-    /// one in a line of text.
+    /// How a line of its own is set that starts with it, if it is a part of a
+    /// display equation and not of one in a line of text.
     pub(crate) display: Option<Display>,
     /// How an array spreads that is to be as wide as its line (`m:maxDist`,
     /// §22.1.2.63): of the room to spare, what part the nodes from one on, up to
     /// the next here, move by.
     pub(crate) spread: Vec<(usize, f64)>,
+    /// The space between it and the next part of its equation, where a line can
+    /// end between the two ([`may_break`]). `None` where nothing follows it there.
+    pub(crate) gap: Option<f64>,
 }
 
 /// A single flattened math primitive.
@@ -936,6 +941,7 @@ impl MathBox {
             last: AtomClass::Ord,
             display: None,
             spread: Vec::new(),
+            gap: None,
         }
     }
 
@@ -979,6 +985,24 @@ impl MathBox {
         self.descent = self.descent.max(child.descent + dy);
         self.nodes
             .extend(child.nodes.into_iter().map(|n| n.shifted(dx, dy)));
+    }
+
+    /// The space after it where another part of its equation follows, px.
+    pub(crate) fn gap(&self) -> f64 {
+        self.gap.unwrap_or(0.0)
+    }
+
+    /// Whether another part of its equation follows.
+    pub(crate) fn goes_on(&self) -> bool {
+        self.gap.is_some()
+    }
+
+    /// Take in `part`, the next one of its equation.
+    fn append(&mut self, part: MathBox) {
+        (self.last, self.slant) = (part.last, part.slant);
+        let at = self.width + self.gap();
+        self.gap = part.gap;
+        self.absorb(part, at, 0.0);
     }
 
     /// Move the nodes from one on, up to the next in `by`, by so many times
@@ -1071,6 +1095,10 @@ pub(crate) struct MathSettings {
     /// those of any other operator (§22.1.2.71 `m:naryLim`).
     integral_limits_over: bool,
     nary_limits_over: bool,
+    /// How far from the left edge a line of a display equation starts that is
+    /// broken off the one before it, px (§22.1.2.120 `m:wrapIndent`). `None`
+    /// where it stands at the right edge (§22.1.2.121 `m:wrapRight`).
+    wrap_indent: Option<f64>,
 }
 
 impl MathSettings {
@@ -1080,7 +1108,11 @@ impl MathSettings {
         small_fractions: false,
         integral_limits_over: false,
         nary_limits_over: true,
+        wrap_indent: Some(Self::INCH),
     };
+
+    /// What an `m:wrapIndent` with no value is, px.
+    const INCH: f64 = 96.0;
 
     pub(crate) fn from_settings(settings_xml: &str) -> Self {
         let on = |name| {
@@ -1091,6 +1123,10 @@ impl MathSettings {
             settings_value(settings_xml, name).flatten().as_deref() == Some(other)
         };
         let jc = settings_value(settings_xml, "defJc").flatten();
+        let twips = |name| {
+            let value = settings_value(settings_xml, name).flatten()?;
+            Some(twips_to_px(parse_twips(&value)?))
+        };
         Self {
             display_jc: on("dispDef")
                 .unwrap_or(true)
@@ -1098,7 +1134,24 @@ impl MathSettings {
             small_fractions: on("smallFrac").unwrap_or(false),
             integral_limits_over: is("intLim", "undOvr"),
             nary_limits_over: !is("naryLim", "subSup"),
+            wrap_indent: (!on("wrapRight").unwrap_or(false))
+                .then(|| twips("wrapIndent").unwrap_or(Self::INCH)),
         }
+    }
+
+    /// How a line of a display equation is set that is broken off the one before
+    /// it. `None` where the document turns its math settings off: then it is set
+    /// as the first one is.
+    fn broken_off(&self) -> Option<Display> {
+        self.display_jc?;
+        Some(Display {
+            align: Some(match self.wrap_indent {
+                Some(_) => LineAlign::Left,
+                None => LineAlign::Right,
+            }),
+            block: 0.0,
+            lead: self.wrap_indent.unwrap_or(0.0),
+        })
     }
 }
 
@@ -1141,22 +1194,26 @@ pub(crate) struct Display {
     /// How wide the block is that it starts with, px: its math paragraph's widest
     /// line, or 0 where each line is set by itself.
     block: f64,
+    /// How far from the start of that block it starts, px.
+    lead: f64,
 }
 
 impl Display {
+    /// How wide its line can be between edges `width` apart.
+    pub(crate) fn room(self, width: f64) -> f64 {
+        width - self.lead
+    }
+
     /// Where a line `width` wide starts between the edges `left` and `right`,
     /// aligned by `align`.
     ///
-    /// Declared: one too wide for them starts at `left`, where its start can be
-    /// read, and a block too wide for them sets none of its lines.
+    /// A block too wide for them has lines that break, and fills the room.
+    /// Declared: a line too wide for them starts at `left`, where its start can be
+    /// read, and one that would fit but for its indent is indented less.
     pub(crate) fn x(self, align: LineAlign, left: f64, right: f64, width: f64) -> f64 {
         let room = right - left;
-        let block = if self.block > room { 0.0 } else { self.block };
-        if width > room {
-            left
-        } else {
-            align.x(left, right, width.max(block))
-        }
+        let block = width.max(self.block).min(room);
+        align.x(left, right, block) + self.lead.min(room - width).max(0.0)
     }
 }
 
@@ -1169,6 +1226,44 @@ pub(crate) fn lone_display(items: &[Item]) -> Option<Display> {
     let first = equations.find_map(|m| m.display)?;
     let alone = items.iter().all(|it| it.math.is_some() || blank(it));
     alone.then_some(first)
+}
+
+/// Make each display equation among `items`, a paragraph's, part of the text that
+/// it shares a line with ([`lone_display`]), counting only the breaks the file
+/// holds: how wide its line is does not decide what an equation is.
+pub(crate) fn join_text(items: &mut [Item]) {
+    for line in items.split_inclusive_mut(|it| it.break_after.ends_line()) {
+        if lone_display(line).is_none() {
+            let equations = line.iter_mut().filter_map(|it| it.math.as_mut());
+            equations.for_each(|math| math.display = None);
+        }
+    }
+}
+
+/// Make the parts of an equation that share a line one again. The space after the
+/// last one is not on the line, if the next part is on another. `items` are the
+/// line's, as they are drawn, the parts in their order (`bidi_reorder_line`).
+pub(crate) fn join_parts(items: &mut Vec<Item>) {
+    if items.iter().all(|it| it.math.is_none()) {
+        return;
+    }
+    for mut item in std::mem::take(items) {
+        let before = items.last_mut().filter(|b| b.line_order <= item.line_order);
+        let goes_on = before.and_then(|b| b.math.as_mut()).filter(|m| m.goes_on());
+        match (goes_on, item.math.take()) {
+            (Some(before), Some(part)) => before.append(*part),
+            (_, math) => {
+                item.math = math;
+                items.push(item);
+            }
+        }
+    }
+    for item in items {
+        if let Some(math) = &mut item.math {
+            math.gap = None;
+            (item.width, item.content_width) = (math.width, math.width);
+        }
+    }
 }
 
 /// Make the equation of a line that is `room` wide as wide as that, if it is an
@@ -1194,9 +1289,22 @@ pub(crate) fn spread_over(items: &mut [Item], room: f64) {
 
 // ─── entry points ────────────────────────────────────────────────────────────
 
-/// Lay out one math zone, each line of it as an atom of its own, onto `out`: a
-/// `w:br` in a run ends one, as in the example of §22.1.2.78. `display` is
-/// [`MathBox::display`].
+/// One line of an equation, up to a break the file holds.
+struct Line {
+    /// The parts it ends between if it is too wide for the page: one at least.
+    parts: Vec<MathBox>,
+    /// Whether a break ends it.
+    ended: bool,
+}
+
+impl Line {
+    fn width(&self) -> f64 {
+        self.parts.iter().map(|part| part.width + part.gap()).sum()
+    }
+}
+
+/// Lay out one math zone onto `lines`, the lines of its equation: it goes on on the
+/// last one, and a `w:br` in a run ends a line, as in the example of §22.1.2.78.
 ///
 /// A line is as high as one of the text of its paragraph at least. Declared: ink
 /// that reaches over that has the font's MathLeading above it, and a break inside
@@ -1207,14 +1315,14 @@ fn layout_math_zone(
     zone: &MathZone,
     formatting: &Formatting,
     settings: MathSettings,
-    display: Option<Display>,
-    out: &mut Vec<Item>,
+    display: bool,
+    lines: &mut Vec<Line>,
 ) {
     // Declared: the fractions of a line of text are the small ones, as the
     // examples of §22.1.2.38 and §22.1.2.118 are printed. ECMA-376 names no
     // size for them.
     let settings = MathSettings {
-        small_fractions: settings.small_fractions || display.is_none(),
+        small_fractions: settings.small_fractions || !display,
         ..settings
     };
     let fc = formatting.fc;
@@ -1241,30 +1349,32 @@ fn layout_math_zone(
         formatting,
         own: formatting.text.clone(),
     };
-    let style = Style::zone(display.is_some());
+    let style = Style::zone(display);
     let (ascent, descent) = text_line(&formatting.text, fc);
-    let mut lines = zone
+    let leading = ctx.consts.math_leading * ctx.em(style);
+    let mut held = zone
         .elements
         .split(|el| matches!(el, MathElement::Break))
         .peekable();
-    while let Some(line) = lines.next() {
-        let last = lines.peek().is_none();
-        if last && line.is_empty() && !zone.elements.is_empty() {
+    while let Some(elements) = held.next() {
+        let ended = held.peek().is_some();
+        if !ended && elements.is_empty() && !zone.elements.is_empty() {
             break;
         }
-        let drawn = layout_elements(line, MathStyle::Italic, style, &ctx);
-        let line = MathBox {
-            ascent: ascent.max(drawn.ascent + ctx.consts.math_leading * ctx.em(style)),
-            descent: descent.max(drawn.descent),
-            display,
-            ..drawn
-        };
-        let ends = if last {
-            BreakAfter::Allowed
-        } else {
-            BreakAfter::Mandatory
-        };
-        out.push(Item::equation(line, ends));
+        let ctx = &ctx.formatted(first(elements).flatten());
+        let atoms = element_atoms(elements, MathStyle::Italic, style, ctx);
+        let mut parts = layout_parts(atoms, style, ctx);
+        for part in &mut parts {
+            part.ascent = ascent.max(part.ascent + leading);
+            part.descent = descent.max(part.descent);
+        }
+        match lines.last_mut().filter(|line| !line.ended) {
+            Some(line) => {
+                line.parts.append(&mut parts);
+                line.ended = ended;
+            }
+            None => lines.push(Line { parts, ended }),
+        }
     }
 }
 
@@ -1296,18 +1406,33 @@ fn layout_equation(
     formatting: &Formatting,
     settings: MathSettings,
 ) -> Vec<Item> {
-    let align = equation.jc.map(Jc::align);
-    let own = equation.display.then_some(Display { align, block: 0.0 });
-    let mut items = Vec::new();
+    let mut lines = Vec::new();
     for zone in &equation.zones {
-        layout_math_zone(&parse_zone(zone), formatting, settings, own, &mut items);
+        let zone = parse_zone(zone);
+        layout_math_zone(&zone, formatting, settings, equation.display, &mut lines);
     }
-    if equation.jc == Some(Jc::CenterGroup) {
-        let width = |line: &[Item]| line.iter().map(|it| it.width).sum();
-        let lines = items.split_inclusive(|it| it.break_after.ends_line());
-        let block = lines.map(width).fold(0.0, f64::max);
-        for math in items.iter_mut().filter_map(|it| it.math.as_mut()) {
-            math.display = Some(Display { align, block });
+    let block = match equation.jc {
+        Some(Jc::CenterGroup) => lines.iter().map(Line::width).fold(0.0, f64::max),
+        _ => 0.0,
+    };
+    let own = Display {
+        align: equation.jc.map(Jc::align),
+        block,
+        lead: 0.0,
+    };
+    let broken_off = settings.broken_off().unwrap_or(own);
+    let mut items = Vec::new();
+    for line in lines {
+        let last = line.parts.len() - 1;
+        let mut display = own;
+        for (i, mut part) in line.parts.into_iter().enumerate() {
+            part.display = equation.display.then_some(display);
+            display = if part.goes_on() { broken_off } else { own };
+            let ends = match line.ended && i == last {
+                true => BreakAfter::Mandatory,
+                false => BreakAfter::Allowed,
+            };
+            items.push(Item::equation(part, ends));
         }
     }
     items
@@ -1320,9 +1445,9 @@ fn layout_equation(
 /// (descends `oMathPara` to its inner `oMath`, recurses through unknown
 /// wrappers) but PRESERVES the position that `math_expressions()` drops.
 ///
-/// One extra-child node can yield zero or several atoms (an unknown wrapper, an
-/// `oMathPara` with multiple inner `oMath`s, or one of several lines); all share
-/// that node's position.
+/// One extra-child node can yield zero or several items (an unknown wrapper, an
+/// `oMathPara` with multiple inner `oMath`s, or one of several lines or parts);
+/// all share that node's position.
 pub(crate) fn collect_paragraph_math(
     paragraph: &ooxml_wml::types::Paragraph,
     formatting: &Formatting,
@@ -1336,7 +1461,7 @@ pub(crate) fn collect_paragraph_math(
             out.extend(items.into_iter().map(|item| (child.position, item)));
         }
     }
-    // Stable sort by position so same-position atoms keep document order.
+    // Stable sort by position so same-position items keep document order.
     out.sort_by_key(|(pos, _)| *pos);
     out
 }
@@ -1462,10 +1587,18 @@ fn layout_elements(
     ctx: &MathContext,
 ) -> MathBox {
     let ctx = &ctx.formatted(first(elements).flatten());
-    let atoms = elements
-        .iter()
-        .flat_map(|e| layout_element(e, default, style, ctx));
-    row(atoms, style, ctx)
+    row(element_atoms(elements, default, style, ctx), style, ctx)
+}
+
+/// The atoms of `elements`.
+fn element_atoms(
+    elements: &[MathElement],
+    default: MathStyle,
+    style: Style,
+    ctx: &MathContext,
+) -> Vec<MathBox> {
+    let atoms = |e| layout_element(e, default, style, ctx);
+    elements.iter().flat_map(atoms).collect()
 }
 
 /// The atoms of `el`: those of a run, or the one an object is.
@@ -1582,22 +1715,111 @@ fn glue(before: AtomClass, after: AtomClass, style: Style) -> f64 {
     }
 }
 
-/// `atoms` side by side on one baseline, with the space each pair calls for.
+/// Whether an equation too wide for its line can break between two atoms: before a
+/// relation or a binary operator, as §22.1.2.16 has it by default, but not between
+/// two relations, which are one.
+///
+/// Declared: ECMA-376 leaves it to the layout where an equation breaks of itself
+/// (§22.1.2.15), and Word was measured to break one, not where. So the last
+/// operator that fits ends the line, be it a relation or not.
+fn may_break(before: AtomClass, after: AtomClass) -> bool {
+    use AtomClass::{Bin, Rel};
+    matches!(after, Bin | Rel) && before != Rel
+}
+
+/// The class of an atom that is a term or an operator, not what stands between two.
+fn is_term(class: AtomClass) -> bool {
+    !matches!(class, AtomClass::Blank | AtomClass::Mark)
+}
+
+/// `atoms`, each as what it is in its row and with the space before it.
 ///
 /// A binary operator that lacks a term on one side is a sign, and stands close
 /// to the other. One that is all there is keeps its class, for what it is part
 /// of. A letter or a digit stands under the lean of a slanted letter, and
 /// anything else clear of it.
+fn spaced(
+    atoms: Vec<MathBox>,
+    style: Style,
+    ctx: &MathContext,
+) -> impl Iterator<Item = (f64, MathBox)> {
+    use AtomClass::*;
+    let em = ctx.em(style);
+    let firsts: Vec<AtomClass> = atoms.iter().map(|b| b.first).collect();
+    // The last of the term before, and how much of it leans over.
+    let mut term: Option<(AtomClass, f64)> = None;
+    let atoms = atoms.into_iter().enumerate();
+    atoms.map(move |(i, mut atom)| {
+        if !is_term(atom.first) {
+            return (0.0, atom);
+        }
+        let before = term.map(|(class, _)| class);
+        let after = firsts[i + 1..].iter().copied().find(|c| is_term(*c));
+        let sign = matches!(before, None | Some(Bin | Rel | Op | Open | Punct))
+            || matches!(after, None | Some(Rel | Close | Punct));
+        let alone = before.is_none() && after.is_none();
+        if (atom.first, atom.last) == (Bin, Bin) && sign && !alone {
+            atom = atom.of(Ord);
+        }
+        let space = match term {
+            Some((Letter, slant)) if atom.first == Letter => -slant,
+            Some((before, _)) => glue(before, atom.first, style) / 18.0 * em,
+            None => 0.0,
+        };
+        term = Some((atom.last, atom.slant));
+        (space, atom)
+    })
+}
+
+/// `atoms` side by side on one baseline ([`spaced`]).
 fn row<I: IntoIterator<Item = MathBox>>(atoms: I, style: Style, ctx: &MathContext) -> MathBox {
-    let mut atoms: Vec<MathBox> = atoms.into_iter().filter(|b| !b.is_empty()).collect();
-    let spread = match &mut atoms[..] {
-        [alone] => std::mem::take(&mut alone.spread),
-        _ => Vec::new(),
-    };
+    let atoms = atoms.into_iter().filter(|b| !b.is_empty()).collect();
+    let (spread, atoms) = spread_alone(atoms);
     MathBox {
         spread,
         ..marked_row(atoms, style, ctx).0
     }
+}
+
+/// `atoms`, and how the array spreads that is all there is of them.
+fn spread_alone(mut atoms: Vec<MathBox>) -> (Vec<(usize, f64)>, Vec<MathBox>) {
+    let spread = match &mut atoms[..] {
+        [alone] => std::mem::take(&mut alone.spread),
+        _ => Vec::new(),
+    };
+    (spread, atoms)
+}
+
+/// The [`row`] of `atoms`, in the parts that a line can end between: one at least.
+/// The blanks before a break are in the space there.
+fn layout_parts(atoms: Vec<MathBox>, style: Style, ctx: &MathContext) -> Vec<MathBox> {
+    let atoms = atoms.into_iter().filter(|b| !b.is_empty()).collect();
+    let (spread, atoms) = spread_alone(atoms);
+    let mut parts = Vec::new();
+    let mut part = MathBox::empty().of(AtomClass::Blank);
+    // How wide it is up to its last term.
+    let mut end = 0.0;
+    for (space, atom) in spaced(atoms, style, ctx) {
+        part.width += space;
+        let term = is_term(atom.first);
+        if term && is_term(part.last) && may_break(part.last, atom.first) {
+            part.gap = Some(part.width - end);
+            part.width = end;
+            parts.push(std::mem::replace(&mut part, MathBox::empty()));
+        }
+        let at = part.width;
+        if term {
+            if part.nodes.is_empty() {
+                part.first = atom.first;
+            }
+            (part.last, part.slant) = (atom.last, atom.slant);
+            end = at + atom.width;
+        }
+        part.absorb(atom, at, 0.0);
+    }
+    part.spread = spread;
+    parts.push(part);
+    parts
 }
 
 /// Where a mark of an equation array stands in its row: the first node after it,
@@ -1608,40 +1830,24 @@ type MarkAt = (usize, f64);
 /// and where those stand. The space between two atoms with a mark between them is
 /// before the mark.
 fn marked_row(atoms: Vec<MathBox>, style: Style, ctx: &MathContext) -> (MathBox, Vec<MarkAt>) {
-    use AtomClass::*;
-    let firsts: Vec<AtomClass> = atoms.iter().map(|b| b.first).collect();
-    let is_term = |c: &AtomClass| !matches!(c, Blank | Mark);
-    let mut out = MathBox::empty().of(Blank);
+    let mut out = MathBox::empty().of(AtomClass::Blank);
     let mut marks: Vec<MarkAt> = Vec::new();
     // How many of them stand before the last term.
     let mut passed = 0;
-    for (i, mut atom) in atoms.into_iter().enumerate() {
-        if atom.first == Mark {
+    for (space, atom) in spaced(atoms, style, ctx) {
+        if atom.first == AtomClass::Mark {
             marks.push((out.nodes.len(), out.width));
             continue;
         }
-        if atom.first != Blank {
-            let before = Some(out.last).filter(is_term);
-            let after = firsts[i + 1..].iter().copied().find(is_term);
-            let sign = matches!(before, None | Some(Bin | Rel | Op | Open | Punct))
-                || matches!(after, None | Some(Rel | Close | Punct));
-            let alone = before.is_none() && after.is_none();
-            if (atom.first, atom.last) == (Bin, Bin) && sign && !alone {
-                atom = atom.of(Ord);
-            }
-            let space = match before {
-                Some(Letter) if atom.first == Letter => -out.slant,
-                Some(before) => glue(before, atom.first, style) / 18.0 * ctx.em(style),
-                None => {
-                    out.first = atom.first;
-                    0.0
-                }
-            };
+        if is_term(atom.first) {
             out.width += space;
             for (_, x) in &mut marks[passed..] {
                 *x += space;
             }
             passed = marks.len();
+            if !is_term(out.last) {
+                out.first = atom.first;
+            }
             (out.last, out.slant) = (atom.last, atom.slant);
         }
         let at = out.width;
