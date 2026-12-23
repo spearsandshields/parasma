@@ -18,9 +18,9 @@
 //! accents (overlay glyph centred above the base, no advance), bars
 //! (over/under-line rule), group characters (a width-stretched brace above/
 //! below), lower/upper limits (a shared over/under stacker), pre-scripts (a
-//! script column hugging the LEFT of the base), boxes (one atom), border
-//! boxes (a line for each edge and strike) and phantoms (hidden, or without some
-//! of their sizes).
+//! script column hugging the LEFT of the base), boxes (one atom, or the parts of
+//! it that a line can end between), border boxes (a line for each edge and strike)
+//! and phantoms (hidden, or without some of their sizes).
 //! [`layout_element`] matches `MathElement` exhaustively with a real 2D arm for
 //! every variant. An argument that holds nothing draws nothing, but for a cell of
 //! a matrix (§22.1.2.83).

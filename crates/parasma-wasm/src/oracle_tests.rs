@@ -8529,6 +8529,12 @@ fn math_breaks_wherever_text_does() {
     assert_px(lines[0].0, left, "beside the float");
     assert_px(lines[1].0, left + 96.0, "and indented there");
     assert!(lines.iter().all(|(x, w, _)| x + w <= MATH_LEFT + MATH_ROOM));
+    // Its first line has all the room there after a blank too.
+    let blank = r("", " ");
+    let viewer = layout(math_float_docx(&p("", &format!("{anchor}{blank}{zone}"))));
+    let (first, second) = (&lines[0], &equation_lines(&viewer)[0]);
+    assert_px(second.0, left, "the blank");
+    assert!((first.2.len() - second.2.len()) <= "+a".len(), "{second:?}");
 
     // In a cell 3 in wide, and in one with less room than the indent takes.
     for (width, least) in [(4320, 5), (1500, 40)] {

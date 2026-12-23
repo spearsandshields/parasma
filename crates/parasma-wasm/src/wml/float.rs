@@ -782,6 +782,7 @@ pub(crate) fn pack_lines_around_floats(
                     ) {
                         accumulate_item_metrics(&item, &mut asc, &mut desc, &mut fpt, font_cache);
                         seg_w += item.width;
+                        seg_display = display;
                         seg_items.push(item);
                         break;
                     } else {
