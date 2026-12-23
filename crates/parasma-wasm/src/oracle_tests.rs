@@ -18100,6 +18100,26 @@ fn box_table(after: &str) -> String {
     )
 }
 
+/// A table wider than its box is drawn past the box's sides, its outer borders
+/// too; text is still cut there.
+#[test]
+fn a_table_shows_past_the_sides_of_its_text_box() {
+    use crate::engine::displaylist::DrawCmd;
+    let sides = |content: &str| {
+        let run = floating_text_box_run("box", "<wp:wrapNone/>", 0).replace("<w:p><w:r><w:t>box</w:t></w:r></w:p>", content);
+        let v = layout(drawing_body_docx(&p("", &run)));
+        page_ops(&v, 0, None).iter().find_map(|c| match c {
+            DrawCmd::Rect { x, w, h, .. } if *h == 48.0 => Some((*x, x + w)),
+            _ => None,
+        }).expect("the box's clip")
+    };
+    let (left, right) = sides(&p("", &r("", "words ".repeat(20).trim())));
+    assert_px(right - left, 192.0, "text is cut at the box's sides");
+    // 240 px of columns in a box of 192, its borders 1.33 px.
+    let (_, table_right) = sides(&box_table("<w:p/>").replace("800", "1200").replace("2400", "3600"));
+    assert!(table_right > right + 30.0, "the table's right side: {table_right}, the box's {right}");
+}
+
 /// A table in a box is laid out at the box's inner width and placed below
 /// the paragraph before it, as rows of cells with their borders and shading
 /// (§17.4), which the box paints inside itself.

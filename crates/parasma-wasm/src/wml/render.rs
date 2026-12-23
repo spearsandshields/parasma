@@ -584,10 +584,15 @@ pub(crate) fn render_text_box(
     let has_content = !(tb.lines.is_empty() && tb.rows.is_empty() && tb.floats.images.is_empty() && tb.floats.text_boxes.is_empty());
     if has_content {
         tb.frame.text_transform.paint(p, frame, || {
-            // Clip content to box bounds
+            // Clip content to box bounds, but for the sides of a table that
+            // hangs over them, which Word shows.
+            let (left, right) = tb.rows.iter().flat_map(|row| &row.cells).fold((0.0, tb.width_px), |(left, right), cell| {
+                let reach = |edge: &Option<crate::engine::border::Edge>| edge.as_ref().map_or(0.0, |e| e.band_width() / 2.0);
+                (f64::min(left, cell.x - reach(&cell.border_left)), f64::max(right, cell.x + cell.width_px + reach(&cell.border_right)))
+            });
             p.save();
             p.begin_path();
-            p.rect(tb.x, tb.y, tb.width_px, tb.height_px);
+            p.rect(tb.x + left, tb.y, right - left, tb.height_px);
             p.clip();
 
             // Content, its lines then its tables, as a header paints its band,
