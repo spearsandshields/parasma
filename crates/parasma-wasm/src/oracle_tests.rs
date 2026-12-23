@@ -6761,6 +6761,9 @@ struct GlyphSnap {
     dy: f64,
     font_pt: f64,
     italic: bool,
+    /// The top and the bottom of its ink, downwards from the equation's
+    /// baseline.
+    ink: (f64, f64),
 }
 
 /// Reverse the math-alphabet map: a Mathematical Alphanumeric Symbols
@@ -6794,11 +6797,51 @@ fn demath_str(s: &str) -> String {
     s.chars().map(demath_char).collect()
 }
 
+/// The math face of the suite.
+fn with_math_face<T>(read: impl FnOnce(&ttf_parser::Face) -> T) -> T {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts");
+    let bytes = std::fs::read(format!("{dir}/XITSMath-Regular.otf")).expect("XITS test font");
+    read(&ttf_parser::Face::parse(&bytes, 0).expect("parse XITS"))
+}
+
+/// A constant of its `MATH` table, in px at the 11 pt the fixtures are set in.
+fn math_px(constant: impl FnOnce(&ttf_parser::math::Constants) -> i16) -> f64 {
+    let units = with_math_face(|f| constant(&f.tables().math.unwrap().constants.unwrap()));
+    f64::from(units) / 1000.0 * crate::engine::units::pt_to_px(11.0)
+}
+
+/// The top and the bottom of the ink of `text`, set in the math face with its
+/// baseline at `dy`, downwards.
+fn math_ink(text: &str, pt: f64, dy: f64) -> (f64, f64) {
+    let em = crate::engine::units::pt_to_px(pt) / 1000.0;
+    with_math_face(|f| {
+        text.chars()
+            .filter_map(|c| f.glyph_bounding_box(f.glyph_index(c)?))
+            .map(|b| (dy - f64::from(b.y_max) * em, dy - f64::from(b.y_min) * em))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+            .unwrap_or((dy, dy))
+    })
+}
+
+/// The top and the bottom of a glyph painted by its outline, likewise.
+fn outline_ink(segs: &[crate::wml::math::PathSeg], dy: f64) -> (f64, f64) {
+    use crate::wml::math::PathSeg::*;
+    let ys = segs.iter().filter_map(|s| match *s {
+        Move(_, y) | Line(_, y) | Quad(.., y) | Cubic(.., y) => Some(dy + y),
+        Close => None,
+    });
+    ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(top, bottom), y| {
+        (top.min(y), bottom.max(y))
+    })
+}
+
 /// One laid-out fraction/vinculum Rule node.
 struct RuleSnap {
     x: f64,
+    /// The middle of its stroke.
     y: f64,
     w: f64,
+    thickness: f64,
 }
 
 /// One laid-out border-box VRule (vertical edge) node.
@@ -6818,6 +6861,13 @@ struct MathSnap {
 }
 
 impl MathSnap {
+    /// The first glyph run whose text equals `t`.
+    fn glyph(&self, t: &str) -> &GlyphSnap {
+        self.glyphs
+            .iter()
+            .find(|g| g.text == t)
+            .unwrap_or_else(|| panic!("no {t:?}"))
+    }
     /// dy of the first glyph whose text equals `t`.
     fn dy(&self, t: &str) -> Option<f64> {
         self.glyphs.iter().find(|g| g.text == t).map(|g| g.dy)
@@ -6879,10 +6929,16 @@ fn item_snaps(viewer: &Viewer) -> Vec<ItemSnap> {
                                             dy: *dy,
                                             font_pt: style.font_pt,
                                             italic: style.italic,
+                                            ink: math_ink(text, style.font_pt, *dy),
                                         });
                                     }
-                                    MathNode::Rule { x, y, w, .. } => {
-                                        rules.push(RuleSnap { x: *x, y: *y, w: *w });
+                                    MathNode::Rule { x, y, w, thickness } => {
+                                        rules.push(RuleSnap {
+                                            x: *x,
+                                            y: *y,
+                                            w: *w,
+                                            thickness: *thickness,
+                                        });
                                     }
                                     MathNode::VRule { x, .. } => {
                                         vrules.push(VRuleSnap { x: *x });
@@ -6891,7 +6947,14 @@ fn item_snaps(viewer: &Viewer) -> Vec<ItemSnap> {
                                     // (math face). Surface it as a glyph so the
                                     // stretchy-construct sanity lookups (a grown
                                     // '(' / '√' / '∑' by dx / font_pt) still work.
-                                    MathNode::GlyphOutline { dx, dy, ch, pt_equiv, .. } => {
+                                    MathNode::GlyphOutline {
+                                        dx,
+                                        dy,
+                                        ch,
+                                        pt_equiv,
+                                        segs,
+                                        ..
+                                    } => {
                                         glyphs.push(GlyphSnap {
                                             text: demath_str(ch),
                                             raw: ch.clone(),
@@ -6899,6 +6962,7 @@ fn item_snaps(viewer: &Viewer) -> Vec<ItemSnap> {
                                             dy: *dy,
                                             font_pt: *pt_equiv,
                                             italic: false,
+                                            ink: outline_ink(segs, *dy),
                                         });
                                     }
                                 }
@@ -7401,9 +7465,7 @@ fn math_nary_sum_stacks_limits() {
     let items = item_snaps(&viewer);
     let m = items.iter().find(|i| i.is_math).expect("nary atom").math.as_ref().unwrap();
 
-    // Enlarged operator: ∑ point size is above the base operand 'x'. (With the
-    // math face, the real MATH display_operator_min_height enlarges to ~1.45em, less than the
-    // old 1.8× proxy — still clearly enlarged.)
+    // Enlarged operator: ∑ point size is above the base operand 'x'.
     let sigma_pt = m.font_pt("\u{2211}").expect("∑ operator glyph");
     let x_pt = m.font_pt("x").expect("operand 'x'");
     assert!(
@@ -7445,7 +7507,7 @@ fn math_delimiter_grows_to_content() {
     // The fraction content 'a'/'b' sits BETWEEN the brackets.
     let a_dx = m.dx("a").expect("num 'a'");
     assert!(lparen.dx < a_dx && a_dx < rparen.dx, "content must sit between the brackets");
-    // Brackets grown taller than the base run (proxy = enlarged point size).
+    // Brackets grown taller than the base run.
     let base_pt = m.font_pt("a").expect("base 'a'");
     assert!(
         lparen.font_pt > base_pt && rparen.font_pt > base_pt,
@@ -7932,44 +7994,6 @@ fn math_phantom_reserves_but_hides() {
 // ─── OMML math-face coverage: real MATH constants, size variants, alphabets, ──
 //     and the no-math-face fallback. Each is a synthesized in-tree fixture.
 
-/// Read the loaded XITS Math `MATH` axis_height, in px at `font_pt`.
-fn xits_axis_height_px(font_pt: f64) -> f64 {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts");
-    let bytes = std::fs::read(format!("{dir}/XITSMath-Regular.otf")).expect("XITS test font");
-    let face = ttf_parser::Face::parse(&bytes, 0).expect("parse XITS");
-    let upem = face.units_per_em() as f64;
-    let axis = face.tables().math.unwrap().constants.unwrap().axis_height().value as f64;
-    axis / upem * crate::engine::units::pt_to_px(font_pt)
-}
-
-#[test]
-fn math_fraction_bar_sits_at_real_math_axis_height() {
-    // With the real math face the fraction rule sits at the MATH-table
-    // axis_height, which is DISTINCT from the old 0.26em proxy.
-    let body = concat!(
-        r#"<w:p><m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
-        r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath></w:p>"#,
-    );
-    let viewer = layout(math_docx(body));
-    let items = item_snaps(&viewer);
-    let m = items.iter().find(|i| i.is_math).expect("fraction atom").math.as_ref().unwrap();
-    assert!(!m.rules.is_empty(), "fraction must have a bar");
-    let rule_y = m.rules[0].y; // negative = above baseline
-
-    let font_pt = 11.0; // math_docx sets sz=22 half-points
-    let real_axis = xits_axis_height_px(font_pt);
-    let proxy_axis = 0.26 * crate::engine::units::pt_to_px(font_pt);
-    assert!(
-        (rule_y + real_axis).abs() < 0.05,
-        "bar y ({rule_y:.3}) must sit at the real MATH axis_height (-{real_axis:.3})"
-    );
-    assert!(
-        (real_axis - proxy_axis).abs() > 0.05,
-        "the real axis ({real_axis:.3}) must differ from the 0.26em proxy ({proxy_axis:.3}) — \
-         proving MATH constants drive the geometry, not the em-fraction"
-    );
-}
-
 /// The first math atom's outline (size-variant) glyph nodes, as (source-char)
 /// strings — walks the pub(crate) MathNode list directly.
 fn outline_chars(viewer: &Viewer) -> Vec<String> {
@@ -8138,6 +8162,7 @@ fn math_without_math_face_falls_back_to_proxies() {
     assert!(x.italic, "without a math face the synthetic italic flag drives the slant");
     // Brackets present as ordinary (point-scaled) glyphs.
     assert!(m.glyphs.iter().any(|g| g.text == "("), "proxy brackets still render as glyphs");
+    assert_px(m.rules[0].y, -math_px(|c| c.axis_height().value), "the bar where the math face has it");
 }
 
 /// The first math atom of a paragraph that holds only the zone `math`.
@@ -8388,6 +8413,255 @@ fn math_nested_without_end_is_refused() {
     assert!(crate::repair::load_docx_tolerant(endless).is_err());
 }
 
+/// A run of math text.
+fn mr(text: &str) -> String {
+    format!("<m:r><m:t>{text}</m:t></m:r>")
+}
+
+/// A fraction, with the children `pr` of its `m:fPr`.
+fn mfrac(pr: &str, num: &str, den: &str) -> String {
+    format!("<m:f><m:fPr>{pr}</m:fPr><m:num>{num}</m:num><m:den>{den}</m:den></m:f>")
+}
+
+/// The bar of a fraction is on the math axis. Its parts stand off the baseline
+/// by the font's FractionNumeratorDisplayStyleShiftUp and
+/// FractionDenominatorDisplayStyleShiftDown, and further where their ink would
+/// come nearer the bar than FractionNumDisplayStyleGapMin.
+#[test]
+fn math_fraction_stands_off_its_bar() {
+    let up = math_px(|c| c.fraction_numerator_display_style_shift_up().value);
+    let down = math_px(|c| c.fraction_denominator_display_style_shift_down().value);
+    let gap = math_px(|c| c.fraction_num_display_style_gap_min().value);
+    let m = math_snap(&mfrac("", &mr("a"), &mr("b")));
+    assert_px(m.rules[0].y, -math_px(|c| c.axis_height().value), "the bar");
+    assert_px(m.glyph("a").dy, -up, "the numerator");
+    assert_px(m.glyph("b").dy, down, "the denominator");
+
+    // A deep numerator and a tall denominator.
+    let sub = format!(
+        "<m:sSub><m:e>{}</m:e><m:sub>{}</m:sub></m:sSub>",
+        mr("x"),
+        mr("y")
+    );
+    let sup = format!(
+        "<m:sSup><m:e>{}</m:e><m:sup>{}</m:sup></m:sSup>",
+        mr("b"),
+        mr("2")
+    );
+    let m = math_snap(&mfrac("", &sub, &sup));
+    let bar = &m.rules[0];
+    assert_px(
+        bar.y - bar.thickness / 2.0 - m.glyph("y").ink.1,
+        gap,
+        "above the bar",
+    );
+    assert_px(
+        m.glyph("2").ink.0 - bar.y - bar.thickness / 2.0,
+        gap,
+        "below the bar",
+    );
+}
+
+/// Scripts stand off the baseline by SuperscriptShiftUp and SubscriptShiftDown,
+/// and off a tall base by SuperscriptBaselineDropMax and
+/// SubscriptBaselineDropMin. A pair keeps SubSuperscriptGapMin between them.
+#[test]
+fn math_scripts_follow_their_base() {
+    let up = math_px(|c| c.superscript_shift_up().value);
+    let down = math_px(|c| c.subscript_shift_down().value);
+    let pair = |base: &str| {
+        format!(
+            "<m:sSubSup><m:e>{base}</m:e><m:sub>{}</m:sub><m:sup>{}</m:sup></m:sSubSup>",
+            mr("i"),
+            mr("2")
+        )
+    };
+    let one = |base: &str| {
+        format!(
+            "<m:sSup><m:e>{base}</m:e><m:sup>{}</m:sup></m:sSup>",
+            mr("2")
+        )
+    };
+    assert_px(
+        math_snap(&one(&mr("x"))).glyph("2").dy,
+        -up,
+        "a superscript",
+    );
+    let low = format!(
+        "<m:sSub><m:e>{}</m:e><m:sub>{}</m:sub></m:sSub>",
+        mr("x"),
+        mr("i")
+    );
+    assert_px(math_snap(&low).glyph("i").dy, down, "a subscript");
+
+    let m = math_snap(&pair(&mr("x")));
+    let gap = m.glyph("i").ink.0 - m.glyph("2").ink.1;
+    assert_px(
+        gap,
+        math_px(|c| c.sub_superscript_gap_min().value),
+        "between the pair",
+    );
+
+    let tall = mfrac("", &mr("a"), &mr("b"));
+    let m = math_snap(&pair(&tall));
+    let above = math_px(|c| c.superscript_baseline_drop_max().value);
+    let below = math_px(|c| c.subscript_baseline_drop_min().value);
+    assert_px(
+        m.glyph("2").dy,
+        m.glyph("a").ink.0 + above,
+        "above a tall base",
+    );
+    assert_px(
+        m.glyph("i").dy,
+        m.glyph("b").ink.1 + below,
+        "below a tall base",
+    );
+}
+
+/// A script is at ScriptPercentScaleDown of the equation's size, and a script
+/// of a script, however deep, at ScriptScriptPercentScaleDown of it. So is the
+/// degree of a root (§22.1.2.7: two sizes down). A superscript under a bar is
+/// raised by SuperscriptShiftUpCramped.
+#[test]
+fn math_scripts_have_two_sizes() {
+    let sup = |e: &str, s: &str| format!("<m:sSup><m:e>{e}</m:e><m:sup>{s}</m:sup></m:sSup>");
+    let m = math_snap(&sup(&mr("a"), &sup(&mr("b"), &sup(&mr("c"), &mr("d")))));
+    let sizes = ["a", "b", "c", "d"].map(|c| m.glyph(c).font_pt);
+    assert_eq!(sizes, [11.0, 8.25, 6.6, 6.6]);
+    let root = |deg: &str| format!("<m:rad><m:deg>{deg}</m:deg><m:e>{}</m:e></m:rad>", mr("x"));
+    assert_px(
+        math_snap(&root(&mr("3"))).glyph("3").font_pt,
+        6.6,
+        "a degree",
+    );
+
+    let squared = sup(&mr("x"), &mr("2"));
+    let under = math_snap(&format!("<m:rad><m:deg/><m:e>{squared}</m:e></m:rad>"));
+    let up = math_px(|c| c.superscript_shift_up_cramped().value);
+    assert_px(under.glyph("2").dy, -up, "under a root");
+}
+
+/// A limit stands off its base by LowerLimitBaselineDropMin or
+/// UpperLimitBaselineRiseMin, and a tall or deep one by LowerLimitGapMin or
+/// UpperLimitGapMin from its ink.
+#[test]
+fn math_limits_stand_off_their_base() {
+    let object = |kind: &str, lim: &str| {
+        math_snap(&format!(
+            "<m:{kind}><m:e>{}</m:e><m:lim>{lim}</m:lim></m:{kind}>",
+            mr("X")
+        ))
+    };
+    let m = object("limLow", &mr("n"));
+    let drop = math_px(|c| c.lower_limit_baseline_drop_min().value);
+    assert_px(
+        m.glyph("n").dy - m.glyph("X").ink.1,
+        drop,
+        "the lower limit",
+    );
+    let m = object("limUpp", &mr("n"));
+    let rise = math_px(|c| c.upper_limit_baseline_rise_min().value);
+    assert_px(
+        m.glyph("X").ink.0 - m.glyph("n").dy,
+        rise,
+        "the upper limit",
+    );
+
+    let m = object("limLow", &mfrac("", &mr("a"), &mr("b")));
+    let gap = math_px(|c| c.lower_limit_gap_min().value);
+    assert_px(m.glyph("a").ink.0 - m.glyph("X").ink.1, gap, "a tall limit");
+}
+
+/// Brackets and operators are centred on the math axis, whatever their glyph's
+/// own baseline is, and brackets reach over what they hold.
+#[test]
+fn math_stretched_glyphs_stand_on_the_axis() {
+    let axis = -math_px(|c| c.axis_height().value);
+    let middle = |g: &GlyphSnap| (g.ink.0 + g.ink.1) / 2.0;
+    let held = mfrac("", &mr("a"), &mr("b"));
+    let m = math_snap(&format!("<m:d><m:e>{held}</m:e></m:d>"));
+    for bracket in ["(", ")"] {
+        assert_px(middle(m.glyph(bracket)), axis, bracket);
+    }
+    assert!(
+        m.glyph("(").ink.0 < m.glyph("a").ink.0,
+        "the bracket is as tall as the fraction"
+    );
+    let sum =
+        "<m:nary><m:naryPr><m:chr m:val=\"\u{2211}\"/></m:naryPr><m:sub/><m:sup/><m:e/></m:nary>";
+    assert_px(middle(math_snap(sum).glyph("\u{2211}")), axis, "the sum");
+
+    // A bracket that holds a letter is the font's own, as in text.
+    let m = math_snap(&format!("<m:d><m:e>{}</m:e></m:d>", mr("x")));
+    assert_px(m.glyph("(").font_pt, 11.0, "its size");
+}
+
+/// The bar of a radical meets the top of its sign, and clears what is under it
+/// by RadicalDisplayStyleVerticalGap at least.
+#[test]
+fn math_radical_joins_its_bar() {
+    for held in [mr("x"), mfrac("", &mr("x"), &mr("b"))] {
+        let m = math_snap(&format!("<m:rad><m:deg/><m:e>{held}</m:e></m:rad>"));
+        let bar = m.rules.iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        assert_px(
+            bar.y - bar.thickness / 2.0,
+            m.glyph("\u{221A}").ink.0,
+            "the bar",
+        );
+        let gap = math_px(|c| c.radical_display_style_vertical_gap().value);
+        assert!(m.glyph("x").ink.0 - bar.y - bar.thickness / 2.0 > gap - 0.01);
+    }
+}
+
+/// An accent, a brace and a bar stand on the ink of the letter they mark.
+#[test]
+fn math_marks_stand_on_the_letter() {
+    let e = format!("<m:e>{}</m:e>", mr("x"));
+    let clear = |m: &MathSnap, mark: &str| m.glyph("x").ink.0 - m.glyph(mark).ink.1;
+    let hat = clear(&math_snap(&format!("<m:acc>{e}</m:acc>")), "^");
+    assert!((0.0..1.5).contains(&hat), "{hat:.2} px under the hat");
+    let brace = "<m:groupChrPr><m:chr m:val=\"\u{23DE}\"/></m:groupChrPr>";
+    let m = math_snap(&format!("<m:groupChr>{brace}{e}</m:groupChr>"));
+    let gap = clear(&m, "\u{23DE}");
+    assert!((0.0..1.5).contains(&gap), "{gap:.2} px under the brace");
+    let m = math_snap(&format!("<m:bar>{e}</m:bar>"));
+    let gap = m.glyph("x").ink.0 - m.rules[0].y - m.rules[0].thickness / 2.0;
+    assert_px(
+        gap,
+        math_px(|c| c.overbar_vertical_gap().value),
+        "under the bar",
+    );
+}
+
+/// A line that holds an equation is as tall as a line of its paragraph's text
+/// at least. Ink that reaches over it has MathLeading above it.
+#[test]
+fn math_line_is_no_lower_than_text() {
+    let height = |content: &str| {
+        let viewer = layout(math_docx(&p(r#"<w:spacing w:after="0"/>"#, content)));
+        let height = item_snaps(&viewer)[0].line_height;
+        height
+    };
+    let zone = |math: &str| format!("<m:oMath>{math}</m:oMath>");
+    let text = height(&r("", "text"));
+    assert_px(height(&zone(&mr("x"))), text, "an equation");
+    assert_px(
+        height(&format!("{}{}", r("", "y"), zone(&mr("x")))),
+        text,
+        "one in text",
+    );
+    assert_px(height(&zone("<m:r/>")), text, "one of nothing");
+
+    let fraction = mfrac("", &mr("a"), &mr("b"));
+    let m = math_snap(&fraction);
+    let ink = m.glyph("b").ink.1 - m.glyph("a").ink.0;
+    assert_px(
+        height(&zone(&fraction)),
+        ink + math_px(|c| c.math_leading().value),
+        "a fraction",
+    );
+}
+
 #[test]
 fn math_fixtures_geometry_pinned() {
     // Additive geometry pins for the new math fixtures (the M{w,a,d} token is
@@ -8400,15 +8674,13 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
             r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>"#,
             r#"<w:r><w:t xml:space="preserve">+1</w:t></w:r></w:p>"#,
-        )), 0x0619b1b9379c4aee),
-        // Bare `<w:p><m:oMath>…` = a DISPLAY equation ⇒ now CENTERED per Office's
-        // centerGroup default (originally left-aligned). The M{w,a,d} token is
-        // unchanged; only the segment s{x_start} shifts to the centered position
-        // (verified by math_display_equation_centers_but_inline_stays_left).
+        )), 0x95136ac3427cd401),
+        // Bare `<w:p><m:oMath>…` = a DISPLAY equation, CENTERED per Office's
+        // centerGroup default.
         ("math-superscript", math_docx(concat!(
             r#"<w:p><m:oMath><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e>"#,
             r#"<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></w:p>"#,
-        )), 0x24557c091f2118ba),
+        )), 0x6ffeb7151e70b003),
         // N-ary/delimiter/radical/matrix pins (self-contained; math-guarded dump tokens).
         ("nary-sum", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">s=</w:t></w:r><m:oMath><m:nary>"#,
@@ -8417,95 +8689,92 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:sup><m:r><m:t>n</m:t></m:r></m:sup>"#,
             r#"<m:e><m:r><m:t>x</m:t></m:r></m:e>"#,
             r#"</m:nary></m:oMath></w:p>"#,
-        )), 0x888ef183f5bbb985),
+        )), 0x2b51d93eac61214e),
         ("delimiter-grow", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">d=</w:t></w:r><m:oMath><m:d>"#,
             r#"<m:e><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
             r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:e>"#,
             r#"</m:d></m:oMath></w:p>"#,
-        )), 0x78acb019523bbbc8),
+        )), 0x907fcb2b0b1d46d4),
         ("radical-sqrt", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">r=</w:t></w:r><m:oMath><m:rad><m:deg/>"#,
             r#"<m:e><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
             r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:e>"#,
             r#"</m:rad></m:oMath></w:p>"#,
-        )), 0x5ea97cf183ee716d),
+        )), 0x7d6336316ba8c422),
         ("matrix-2x2", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">m=</w:t></w:r><m:oMath><m:m>"#,
             r#"<m:mr><m:e><m:r><m:t>a</m:t></m:r></m:e><m:e><m:r><m:t>b</m:t></m:r></m:e></m:mr>"#,
             r#"<m:mr><m:e><m:r><m:t>c</m:t></m:r></m:e><m:e><m:r><m:t>d</m:t></m:r></m:e></m:mr>"#,
             r#"</m:m></m:oMath></w:p>"#,
-        )), 0x6705de3d83f26de0),
-        // Display fixture (oMathPara) — now centered (guards display centering).
+        )), 0x1cbd1c2b9249fb24),
+        // Display fixture (oMathPara), centered (guards display centering).
         ("display-centered", math_docx(concat!(
             r#"<w:p><m:oMathPara><m:oMath>"#,
             r#"<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
             r#"<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>"#,
             r#"</m:oMath></m:oMathPara></w:p>"#,
-        )), 0x6835a7cc357d7ffe),
-        // Binomial — REWRITTEN from an earlier noBar-fraction stand-in to the
-        // authentic m:d(m:eqArr(n; k)). The eqArr now STACKS the two rows (real
-        // 2D) and the already-working delimiter grows the parens to the full
-        // stacked height, so this pin MOVES from 0x81358b70e5f831c1 (justified:
-        // the eqArr path is now exercised and the binomial finally stacks n/k in
-        // grown parens). See math_binomial_display_stacks_and_centers.
+        )), 0x9b9ac11982d293c2),
+        // Binomial, m:d(m:eqArr(n; k)): the array stacks its two rows and the
+        // delimiter grows the parens to the full stacked height. See
+        // math_binomial_display_stacks_and_centers.
         ("binomial", math_docx(concat!(
             r#"<w:p><m:oMath><m:d><m:e><m:eqArr>"#,
             r#"<m:e><m:r><m:t>n</m:t></m:r></m:e>"#,
             r#"<m:e><m:r><m:t>k</m:t></m:r></m:e>"#,
             r#"</m:eqArr></m:e></m:d></m:oMath></w:p>"#,
-        )), 0x2cc64febc114c576),
+        )), 0x0aba858616671e7e),
         // ─── eqArr/func/acc/bar/limits/etc. pins (self-contained; math-guarded) ───
         ("eqarr-stack", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">e=</w:t></w:r><m:oMath><m:eqArr>"#,
             r#"<m:e><m:r><m:t>a</m:t></m:r></m:e>"#,
             r#"<m:e><m:r><m:t>b</m:t></m:r></m:e>"#,
             r#"</m:eqArr></m:oMath></w:p>"#,
-        )), 0xd5ea0bbd2b223879),
+        )), 0x58426f568f4fbc9e),
         ("function-upright", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">f=</w:t></w:r><m:oMath><m:func>"#,
             r#"<m:fName><m:r><m:t>sin</m:t></m:r></m:fName>"#,
             r#"<m:e><m:r><m:t>x</m:t></m:r></m:e>"#,
             r#"</m:func></m:oMath></w:p>"#,
-        )), 0xab85ead9320a27c8),
+        )), 0x83cb57f008223839),
         ("accent-hat", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">a=</w:t></w:r>"#,
             r#"<m:oMath><m:acc><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc></m:oMath></w:p>"#,
-        )), 0x34b28a54e537b80b),
+        )), 0xefc471fcd1cd7954),
         ("bar-overline", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">b=</w:t></w:r>"#,
             r#"<m:oMath><m:bar><m:e><m:r><m:t>AB</m:t></m:r></m:e></m:bar></m:oMath></w:p>"#,
-        )), 0xa554006e526ef900),
+        )), 0x263ccbf3ebd08252),
         ("groupchr-brace", math_docx(
             &("<w:p><w:r><w:t xml:space=\"preserve\">g=</w:t></w:r>\
               <m:oMath><m:groupChr><m:groupChrPr><m:chr m:val=\"\u{23DE}\"/></m:groupChrPr>\
               <m:e><m:r><m:t>AB</m:t></m:r></m:e></m:groupChr></m:oMath></w:p>".to_string()),
-        ), 0x4e4abe7dd18be0e9),
+        ), 0x5ff41b1922607873),
         ("limlow", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">l=</w:t></w:r><m:oMath><m:limLow>"#,
             r#"<m:e><m:r><m:t>L</m:t></m:r></m:e><m:lim><m:r><m:t>n</m:t></m:r></m:lim>"#,
             r#"</m:limLow></m:oMath></w:p>"#,
-        )), 0x0a58681b76f29be7),
+        )), 0xef69bb4e4625a0d0),
         ("limupp", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">u=</w:t></w:r><m:oMath><m:limUpp>"#,
             r#"<m:e><m:r><m:t>L</m:t></m:r></m:e><m:lim><m:r><m:t>m</m:t></m:r></m:lim>"#,
             r#"</m:limUpp></m:oMath></w:p>"#,
-        )), 0x161926aee0b53ce0),
+        )), 0xe008b6015ab5d50e),
         ("prescript", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">p=</w:t></w:r><m:oMath><m:sPre>"#,
             r#"<m:sub><m:r><m:t>2</m:t></m:r></m:sub>"#,
             r#"<m:sup><m:r><m:t>3</m:t></m:r></m:sup>"#,
             r#"<m:e><m:r><m:t>X</m:t></m:r></m:e>"#,
             r#"</m:sPre></m:oMath></w:p>"#,
-        )), 0x2641b6f08c710787),
+        )), 0xeb7e07cde08a0baa),
         ("borderbox", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">x=</w:t></w:r>"#,
             r#"<m:oMath><m:borderBox><m:e><m:r><m:t>x</m:t></m:r></m:e></m:borderBox></m:oMath></w:p>"#,
-        )), 0x4b3f033c9e03e647),
+        )), 0x4e2ceb0dbc531516),
         ("phantom", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">h=</w:t></w:r>"#,
             r#"<m:oMath><m:phant><m:e><m:r><m:t>xyz</m:t></m:r></m:e></m:phant></m:oMath></w:p>"#,
-        )), 0x9d6569511484e081),
+        )), 0x076221619ae99efc),
     ];
     let dump_all = std::env::var("ORACLE_DUMP").is_ok();
     let mut drift = Vec::new();

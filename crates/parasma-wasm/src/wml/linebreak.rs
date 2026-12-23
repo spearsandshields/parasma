@@ -2005,15 +2005,15 @@ pub(crate) fn accumulate_item_metrics(
     if item.inline_drawing().is_some() {
         return;
     }
-    // A math atom reserves its OWN stacked height so a fraction/script
-    // grows the line box (ascent above + descent below the text baseline).
+    // A math atom's own height holds a line of its paragraph's text, and more
+    // where a fraction or a script needs it.
     let (a, d) = item.math.as_ref().map_or_else(|| text_line(&item.style, font_cache), |m| (m.ascent, m.descent));
     *asc = asc.max(a);
     *desc = desc.max(d);
 }
 
 /// The ascent and the descent of a line of text in `style`.
-fn text_line(style: &RunStyle, font_cache: &FontCache) -> (f64, f64) {
+pub(crate) fn text_line(style: &RunStyle, font_cache: &FontCache) -> (f64, f64) {
     let family = style.line_metrics_family.as_deref().unwrap_or(&style.family);
     let Some(font) = font_cache.resolve(family, if style.bold { 700 } else { 400 }, style.italic) else {
         let approx = pt_to_px(style.font_pt);

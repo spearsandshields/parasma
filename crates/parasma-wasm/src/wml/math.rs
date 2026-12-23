@@ -32,13 +32,17 @@
 //! phantoms are always a full invisible spacer. The layout already HONORS those
 //! fields when present, so honoring them is a pure parser extension.
 //!
+//! Placement: parts are measured by the ink of their glyphs and placed by the
+//! constants of the OpenType `MATH` table ([`MathConstants`]), in the size and
+//! by the pair of constants their [`Style`] calls for. An argument reaches from
+//! the baseline at least.
+//!
 //! Font handling: with the math face (`XITS Math`, fetched on demand) loaded,
-//! every math glyph routes through it, the OpenType MATH constants table drives
-//! gaps, shifts and rule thicknesses, letters map onto the Unicode Mathematical
+//! every math glyph routes through it, letters map onto the Unicode Mathematical
 //! Alphanumeric planes, and stretchy glyphs snap to MATH size variants painted
-//! from their outlines. Without a math face, math renders in the run/body font
-//! and stretchy glyphs are PROXIED by enlarging the point size (large operator
-//! ≈ 1.8×), which distorts width with height. Multi-part glyph assembly
+//! from their outlines. Without a math face, math renders in the run/body font,
+//! placed by the same constants, and stretchy glyphs are PROXIED by enlarging
+//! the point size, which distorts width with height. Multi-part glyph assembly
 //! (top/ext/bottom pieces) is not implemented. Caladea is metric-compatible with
 //! Cambria but is NOT Cambria Math and must not be substituted for the math face.
 //!
@@ -49,11 +53,12 @@
 //! other equation is an atom of its line of text.
 
 use ooxml_omml::{
-    Accent, Bar, BorderBox, Delimiter, EquationArray, Fraction, Function, GroupChar, Limit,
-    LimitLocation, MathBox as MathBoxElem, MathElement, MathRun, MathScript, MathStyle, MathZone,
-    Matrix, Nary, Phantom, PreScript, Radical, Script, SubSuperscript, VerticalPosition,
+    Accent, Bar, BorderBox, Delimiter, EquationArray, Fraction, FractionType, Function, GroupChar,
+    LimitLocation, MathElement, MathRun, MathScript, MathStyle, MathZone, Matrix, Nary, Phantom,
+    PreScript, Radical, VerticalPosition,
 };
 use ooxml_wml::ext::{ParagraphExt, RunExt};
+use ttf_parser::math::GlyphVariant;
 use ttf_parser::GlyphId;
 use wasm_bindgen::JsValue;
 
@@ -61,7 +66,7 @@ use crate::engine::fonts::{font_metrics, FaceCache, FontCache, LoadedFont, Shape
 use crate::engine::paint::{Painter, RunStyle};
 use crate::engine::raw_xml::{raw_attr, raw_children};
 use crate::engine::units::pt_to_px;
-use crate::wml::linebreak::Item;
+use crate::wml::linebreak::{text_line, Item};
 use crate::wml::loader::settings_value;
 use crate::wml::paragraph::LineAlign;
 use crate::wml::render::{paint_run_text, TextOrder};
@@ -89,20 +94,20 @@ impl<'a> MathFace<'a> {
         ttf_parser::Face::parse(self.data, self.index).ok()
     }
 
-    /// Does this face carry a usable `MATH` constants table?
-    fn has_constants(&self) -> bool {
-        self.face().and_then(|f| f.tables().math.and_then(|m| m.constants)).is_some()
+    /// Its MATH constants, where it has them.
+    fn constants(&self) -> Option<MathConstants> {
+        let constants = self.face()?.tables().math?.constants?;
+        Some(MathConstants::read(&constants, self.upem))
     }
 
-    /// Is `ch` present in the face's cmap? Gates the alphabet map's tofu guard.
-    fn has_glyph(&self, ch: char) -> bool {
-        self.face().and_then(|f| f.glyph_index(ch)).is_some()
+    /// The glyph its cmap gives `ch`.
+    fn glyph(&self, ch: char) -> Option<GlyphId> {
+        self.face()?.glyph_index(ch)
     }
 
-    /// Select the smallest MATH size-variant of `ch` whose advance ≥ `target_px`
-    /// (else the largest available), in the given axis. Returns the variant glyph
-    /// id and its TRUE advance in px (the box extent — no aspect distortion). The
-    /// multi-part assembly for glyphs taller than the largest variant is a
+    /// The smallest MATH size variant of `ch` whose advance ≥ `target_px` (else
+    /// the largest available), in the given axis. `ch` itself is one of them.
+    /// The multi-part assembly for glyphs taller than the largest variant is a
     /// documented follow-on (not implemented); the largest variant is the floor.
     fn size_variant(
         &self,
@@ -110,28 +115,21 @@ impl<'a> MathFace<'a> {
         target_px: f64,
         vertical: bool,
         font_pt: f64,
-    ) -> Option<(GlyphId, f64)> {
+    ) -> Option<GlyphId> {
         let face = self.face()?;
         let base = face.glyph_index(ch)?;
         let variants = face.tables().math?.variants?;
         let constructions =
             if vertical { variants.vertical_constructions } else { variants.horizontal_constructions };
-        let cons = constructions.get(base)?;
         let scale = pt_to_px(font_pt) / self.upem;
-        let mut best: Option<(GlyphId, f64)> = None;
-        let mut largest: Option<(GlyphId, f64)> = None;
-        for v in cons.variants {
-            let adv = v.advance_measurement as f64 * scale;
-            // Track the largest as the fallback floor.
-            if largest.map(|(_, a)| adv > a).unwrap_or(true) {
-                largest = Some((v.variant_glyph, adv));
-            }
-            // Smallest variant that reaches the target.
-            if adv + 0.01 >= target_px && best.map(|(_, a)| adv < a).unwrap_or(true) {
-                best = Some((v.variant_glyph, adv));
-            }
-        }
-        best.or(largest)
+        let reaches =
+            |v: &GlyphVariant| f64::from(v.advance_measurement) * scale + 0.01 >= target_px;
+        let sizes = || constructions.get(base).into_iter().flat_map(|c| c.variants);
+        let best = sizes()
+            .filter(reaches)
+            .min_by_key(|v| v.advance_measurement);
+        let best = best.or_else(|| sizes().max_by_key(|v| v.advance_measurement));
+        best.map(|v| v.variant_glyph)
     }
 
     /// Horizontal advance of a glyph id, in px.
@@ -144,18 +142,19 @@ impl<'a> MathFace<'a> {
 
     /// Outline `gid` into device-px path segments relative to the glyph pen
     /// origin on the baseline (font y-up flipped to screen y-down). Returns the
-    /// segments plus the vertical extents (ascent above baseline, descent below).
+    /// segments plus how far they reach above the baseline and below it.
     fn glyph_outline_px(&self, gid: GlyphId, font_pt: f64) -> Option<(Vec<PathSeg>, f64, f64)> {
-        let face = self.face()?;
         let scale = pt_to_px(font_pt) / self.upem;
-        let mut b = OutlineToSegs { segs: Vec::new(), scale, min_y: 0.0, max_y: 0.0 };
-        face.outline_glyph(gid, &mut b)?;
-        if b.segs.is_empty() {
-            return None;
-        }
-        let ascent = (-b.min_y).max(0.0);
-        let descent = b.max_y.max(0.0);
-        Some((b.segs, ascent, descent))
+        let mut b = OutlineToSegs {
+            segs: Vec::new(),
+            scale,
+        };
+        let ink = self.face()?.outline_glyph(gid, &mut b)?;
+        Some((
+            b.segs,
+            f64::from(ink.y_max) * scale,
+            -f64::from(ink.y_min) * scale,
+        ))
     }
 }
 
@@ -175,288 +174,346 @@ pub(crate) enum PathSeg {
     Close,
 }
 
-/// `ttf_parser::OutlineBuilder` that records scaled + Y-flipped path segments and
-/// tracks the vertical bounding box (in screen coords, so `min_y` is the top).
+/// `ttf_parser::OutlineBuilder` that records scaled + Y-flipped path segments.
 struct OutlineToSegs {
     segs: Vec<PathSeg>,
     scale: f64,
-    min_y: f64,
-    max_y: f64,
 }
 
 impl OutlineToSegs {
-    #[inline]
-    fn track(&mut self, y: f64) {
-        if y < self.min_y {
-            self.min_y = y;
-        }
-        if y > self.max_y {
-            self.max_y = y;
-        }
+    fn at(&self, x: f32, y: f32) -> (f64, f64) {
+        (f64::from(x) * self.scale, -f64::from(y) * self.scale)
     }
 }
 
 impl ttf_parser::OutlineBuilder for OutlineToSegs {
     fn move_to(&mut self, x: f32, y: f32) {
-        let (px, py) = (x as f64 * self.scale, -(y as f64) * self.scale);
-        self.track(py);
-        self.segs.push(PathSeg::Move(px, py));
+        let (x, y) = self.at(x, y);
+        self.segs.push(PathSeg::Move(x, y));
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        let (px, py) = (x as f64 * self.scale, -(y as f64) * self.scale);
-        self.track(py);
-        self.segs.push(PathSeg::Line(px, py));
+        let (x, y) = self.at(x, y);
+        self.segs.push(PathSeg::Line(x, y));
     }
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let (cx, cy) = (x1 as f64 * self.scale, -(y1 as f64) * self.scale);
-        let (px, py) = (x as f64 * self.scale, -(y as f64) * self.scale);
-        self.track(cy);
-        self.track(py);
-        self.segs.push(PathSeg::Quad(cx, cy, px, py));
+        let ((cx, cy), (x, y)) = (self.at(x1, y1), self.at(x, y));
+        self.segs.push(PathSeg::Quad(cx, cy, x, y));
     }
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let s = self.scale;
-        let p = (
-            x1 as f64 * s, -(y1 as f64) * s,
-            x2 as f64 * s, -(y2 as f64) * s,
-            x as f64 * s, -(y as f64) * s,
-        );
-        self.track(p.1);
-        self.track(p.3);
-        self.track(p.5);
-        self.segs.push(PathSeg::Cubic(p.0, p.1, p.2, p.3, p.4, p.5));
+        let ((ax, ay), (bx, by), (x, y)) = (self.at(x1, y1), self.at(x2, y2), self.at(x, y));
+        self.segs.push(PathSeg::Cubic(ax, ay, bx, by, x, y));
     }
     fn close(&mut self) {
         self.segs.push(PathSeg::Close);
     }
 }
 
-/// The threaded math layout context: the font cache, the resolved math family
-/// (Some iff the math face is loaded), the pre-read MATH constants (real values
-/// with the math face, em-fraction proxies without), and the math face handle
-/// for variant / outline / cmap reads. Built once per zone.
+/// How an argument is set: in which of its zone's three sizes, and by which of
+/// the paired constants of the font's `MATH` table.
+///
+/// The three sizes are ECMA-376's (§22.1.2.7 `m:argSz`, which says what each
+/// argument's default is). Declared: the rest it leaves open, and it is the
+/// OpenType MATH table's model, TeX's.
+#[derive(Clone, Copy)]
+struct Style {
+    size: Size,
+    /// By the constants for a display equation. Only an argument at the full
+    /// size can be.
+    display: bool,
+    /// With a superscript raised less, under a bar or in a subscript.
+    cramped: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Size {
+    Text,
+    Script,
+    ScriptScript,
+}
+
+impl Style {
+    /// The style of a zone: a display equation or one in a line of text.
+    fn zone(display: bool) -> Self {
+        Style {
+            size: Size::Text,
+            display,
+            cramped: false,
+        }
+    }
+
+    /// The style of what is under a bar.
+    fn cramped(self) -> Self {
+        Style {
+            cramped: true,
+            ..self
+        }
+    }
+
+    /// The style of a superscript or an upper limit. The smallest size has no
+    /// smaller one.
+    fn sup(self) -> Self {
+        let size = match self.size {
+            Size::Text => Size::Script,
+            Size::Script | Size::ScriptScript => Size::ScriptScript,
+        };
+        Style {
+            size,
+            display: false,
+            ..self
+        }
+    }
+
+    /// The style of a subscript or a lower limit.
+    fn sub(self) -> Self {
+        self.sup().cramped()
+    }
+
+    /// The style of the parts of a fraction.
+    fn part(self) -> Self {
+        Style {
+            display: false,
+            ..self
+        }
+    }
+}
+
+/// What the layout of one zone reads: the font its letters are set in, the
+/// constants of the math face, and that face's variants, outlines and cmap.
 pub(crate) struct MathContext<'a> {
     fc: &'a FontCache,
     /// The zone's shaping scope. Math measures glyph-at-a-time, so
     /// without this every single math glyph re-parsed a whole OpenType face.
     faces: FaceCache<'a>,
-    /// The family every math glyph shapes+paints through, or `None` to keep the
-    /// run/body font (the proxy degrade when no math face is loaded).
-    family: Option<String>,
-    consts: MathConstantsPx,
+    /// The zone's letters at the full size: in the math face, or in the body
+    /// font where none is loaded.
+    base: RunStyle,
+    consts: MathConstants,
     face: Option<MathFace<'a>>,
 }
 
 impl<'a> MathContext<'a> {
-    fn new(fc: &'a FontCache) -> Self {
-        match fc.math_face() {
-            Some(font) => {
-                let face = MathFace::from_loaded(font);
-                if face.has_constants() {
-                    MathContext {
-                        fc,
-                        faces: FaceCache::new(),
-                        family: Some(MATH_FAMILY.to_string()),
-                        consts: MathConstantsPx::from_face(&face),
-                        face: Some(face),
-                    }
-                } else {
-                    // Loaded but MATH-table-less (a subset that stripped it) —
-                    // degrade to proxies so nothing blanks. Logged once at load.
-                    MathContext { fc, faces: FaceCache::new(), family: None, consts: MathConstantsPx::proxy(), face: None }
-                }
-            }
-            None => MathContext { fc, faces: FaceCache::new(), family: None, consts: MathConstantsPx::proxy(), face: None },
-        }
-    }
-
-    /// Route `style` onto the math family when one is loaded (else leave the
-    /// body font). Math glyphs shape + paint through this.
-    fn route(&self, style: &RunStyle) -> RunStyle {
-        let mut s = style.clone();
-        if let Some(fam) = &self.family {
-            s.family = fam.clone();
-        }
-        s
-    }
-
-    /// A vertically-stretched glyph (delimiter, radical sign, n-ary operator)
-    /// sized to `target_px`. With a math face, snaps to the smallest MATH size
-    /// variant ≥ target and paints its real outline (true metrics, no aspect
-    /// distortion). Without one, degrades to the point-scale proxy
-    /// ([`grown_glyph`]) — byte-identical to before.
-    fn vstretch(&self, ch: &str, target_px: f64, style: &RunStyle) -> MathBox {
-        self.stretch(ch, target_px, true, style)
-    }
-
-    /// The horizontal companion (group-char brace stretched to a width).
-    fn hstretch(&self, ch: &str, target_px: f64, style: &RunStyle) -> MathBox {
-        self.stretch(ch, target_px, false, style)
-    }
-
-    fn stretch(&self, ch: &str, target_px: f64, vertical: bool, style: &RunStyle) -> MathBox {
-        let routed = self.route(style);
-        if let Some(face) = &self.face {
-            if let Some(c) = ch.chars().next() {
-                if let Some((gid, adv_px)) = face.size_variant(c, target_px, vertical, routed.font_pt)
-                {
-                    if let Some((segs, out_asc, out_desc)) =
-                        face.glyph_outline_px(gid, routed.font_pt)
-                    {
-                        // Box extents: horizontal advance for width; the outline
-                        // bbox (vertical) or the variant advance (horizontal) for
-                        // the growth axis.
-                        let (width, ascent, descent) = if vertical {
-                            (face.advance_px(gid, routed.font_pt), out_asc, out_desc)
-                        } else {
-                            // Horizontal brace: advance is the WIDTH; keep the
-                            // outline's own vertical extents.
-                            (adv_px, out_asc, out_desc)
-                        };
-                        // Synthetic "grown point size" so the geometry snapshot /
-                        // per-construct sanity tests still see an enlarged glyph —
-                        // the growth ratio along the STRETCH axis (height for a
-                        // vertical variant, width for a horizontal brace).
-                        let (_, base_w, base_a, base_d) = measure(ch, &routed, self);
-                        let ratio = if vertical {
-                            (ascent + descent) / (base_a + base_d).max(1.0)
-                        } else {
-                            width / base_w.max(1.0)
-                        };
-                        let pt_equiv = routed.font_pt * ratio.max(1.0);
-                        return MathBox {
-                            width,
-                            ascent,
-                            descent,
-                            nodes: vec![MathNode::GlyphOutline {
-                                dx: 0.0,
-                                dy: 0.0,
-                                ch: ch.to_string(),
-                                pt_equiv,
-                                color: routed.color.clone(),
-                                segs,
-                            }],
-                            align: None,
-                        };
-                    }
-                }
-            }
-        }
-        // Fallback: the point-scale proxy.
-        if vertical {
-            grown_glyph(ch, target_px, style, self)
-        } else {
-            grown_glyph_w(ch, target_px, style, self)
-        }
-    }
-}
-
-/// The MATH `Constants` table, pre-scaled to em-fractions (lengths) and ratios
-/// (percents), so every accessor is a single multiply by `pt_to_px(font_pt)` and
-/// the per-construct scaling lives in exactly one place. When no math face is
-/// loaded [`proxy`] returns the literal em-fraction proxies, making the
-/// no-math-face path byte-identical.
-struct MathConstantsPx {
-    axis_height: f64,
-    fraction_rule_thickness: f64,
-    fraction_numerator_gap: f64,
-    fraction_denominator_gap: f64,
-    superscript_shift_up: f64,
-    subscript_shift_down: f64,
-    sub_superscript_gap: f64,
-    script_percent: f64,
-    upper_limit_gap: f64,
-    lower_limit_gap: f64,
-    stack_gap: f64,
-    radical_vertical_gap: f64,
-    radical_rule_thickness: f64,
-    radical_extra_ascender: f64,
-    overbar_gap: f64,
-    overbar_thickness: f64,
-    overbar_extra_ascender: f64,
-    underbar_gap: f64,
-    underbar_thickness: f64,
-    display_operator_min_height: f64,
-    accent_gap: f64,
-}
-
-impl MathConstantsPx {
-    /// The proxy em-fraction / ratio literals — the guard-default so a
-    /// missing math face reproduces prior geometry exactly.
-    fn proxy() -> Self {
-        MathConstantsPx {
-            axis_height: 0.26,
-            fraction_rule_thickness: 0.06,
-            fraction_numerator_gap: 0.15,
-            fraction_denominator_gap: 0.15,
-            superscript_shift_up: 0.45,
-            subscript_shift_down: 0.20,
-            sub_superscript_gap: 0.0,
-            script_percent: 0.70,
-            upper_limit_gap: 0.12,
-            lower_limit_gap: 0.12,
-            stack_gap: 0.35,
-            radical_vertical_gap: 0.12,
-            radical_rule_thickness: 0.06,
-            radical_extra_ascender: 0.0,
-            overbar_gap: 0.08,
-            overbar_thickness: 0.06,
-            overbar_extra_ascender: 0.0,
-            underbar_gap: 0.08,
-            underbar_thickness: 0.06,
-            display_operator_min_height: 1.8, // proxy: NARY_OP_SCALE natural-height target
-            accent_gap: 0.05,
-        }
-    }
-
-    fn from_face(face: &MathFace) -> Self {
-        let Some(c) = face.face().and_then(|f| f.tables().math.and_then(|m| m.constants)) else {
-            return Self::proxy();
+    fn new(fc: &'a FontCache, base: &RunStyle) -> Self {
+        // A face with no MATH table (a subset that stripped it) is no math
+        // face: the zone degrades and nothing blanks.
+        let loaded = fc.math_face().map(MathFace::from_loaded);
+        let (face, consts) = match loaded.and_then(|f| Some((f, f.constants()?))) {
+            Some((face, consts)) => (Some(face), consts),
+            None => (None, MathConstants::PROXY),
         };
-        let upem = face.upem;
-        // MathValue records carry design units → em-fraction.
-        let em = |v: ttf_parser::math::MathValue| v.value as f64 / upem;
-        // Bare u16 design-unit heights → em-fraction (NOT percents).
-        let em_u16 = |v: u16| v as f64 / upem;
-        // Bare i16 percents → ratio.
-        let pct = |v: i16| v as f64 / 100.0;
-        MathConstantsPx {
-            axis_height: em(c.axis_height()),
-            fraction_rule_thickness: em(c.fraction_rule_thickness()),
-            fraction_numerator_gap: em(c.fraction_numerator_gap_min()),
-            fraction_denominator_gap: em(c.fraction_denominator_gap_min()),
-            superscript_shift_up: em(c.superscript_shift_up()),
-            subscript_shift_down: em(c.subscript_shift_down()),
-            sub_superscript_gap: em(c.sub_superscript_gap_min()),
-            script_percent: pct(c.script_percent_scale_down()),
-            upper_limit_gap: em(c.upper_limit_gap_min()),
-            lower_limit_gap: em(c.lower_limit_gap_min()),
-            stack_gap: em(c.stack_gap_min()),
-            radical_vertical_gap: em(c.radical_vertical_gap()),
-            radical_rule_thickness: em(c.radical_rule_thickness()),
-            radical_extra_ascender: em(c.radical_extra_ascender()),
-            overbar_gap: em(c.overbar_vertical_gap()),
-            overbar_thickness: em(c.overbar_rule_thickness()),
-            overbar_extra_ascender: em(c.overbar_extra_ascender()),
-            underbar_gap: em(c.underbar_vertical_gap()),
-            underbar_thickness: em(c.underbar_rule_thickness()),
-            display_operator_min_height: em_u16(c.display_operator_min_height()),
-            // No direct MATH "accent gap" constant (accent_base_height is a
-            // placement GATE, not a clearance) — keep the 0.05em proxy.
-            accent_gap: 0.05,
+        // Math measures with the math font's full features (see `measure`), so
+        // it is drawn with them too, not with the body text's Word defaults.
+        let mut base = RunStyle {
+            glyph_features: crate::engine::paint::GlyphFeatures::new(
+                crate::engine::paint::Kerning::On,
+                true,
+            ),
+            ..base.clone()
+        };
+        if face.is_some() {
+            base.family = MATH_FAMILY.to_string();
+        }
+        MathContext {
+            fc,
+            faces: FaceCache::new(),
+            base,
+            consts,
+            face,
         }
     }
 
-    #[inline]
-    fn axis(&self, pt: f64) -> f64 {
-        self.axis_height * pt_to_px(pt)
+    /// The font size of `style`, in points.
+    fn pt(&self, style: Style) -> f64 {
+        self.base.font_pt
+            * match style.size {
+                Size::Text => 1.0,
+                Size::Script => self.consts.script_percent,
+                Size::ScriptScript => self.consts.script_script_percent,
+            }
     }
+
+    /// The same in px. The constants count in it.
+    fn em(&self, style: Style) -> f64 {
+        pt_to_px(self.pt(style))
+    }
+
+    /// How far the math axis is above the baseline: the line a fraction's bar
+    /// is on and what stretches is centred on.
+    fn axis(&self, style: Style) -> f64 {
+        self.consts.axis_height * self.em(style)
+    }
+
+    /// The letters of `style`.
+    fn run(&self, style: Style) -> RunStyle {
+        RunStyle {
+            font_pt: self.pt(style),
+            ..self.base.clone()
+        }
+    }
+
+    /// The ascent and the descent of the font's own line.
+    fn strut(&self, style: Style) -> (f64, f64) {
+        let em = self.em(style);
+        self.fc
+            .resolve(&self.base.family, 400, false)
+            .map_or((em * 0.8, em * 0.2), |font| {
+                let m = font_metrics(font, self.pt(style));
+                (m.ascent, m.descent)
+            })
+    }
+
+    /// `ch` as tall as `target`, or taller where the font has no such size, and
+    /// centred on the axis.
+    fn vstretch(&self, ch: &str, target: f64, style: Style) -> MathBox {
+        self.stretch(ch, target, true, style)
+            .centred(self.axis(style))
+    }
+
+    /// `ch` as wide as `target`, likewise.
+    fn hstretch(&self, ch: &str, target: f64, style: Style) -> MathBox {
+        self.stretch(ch, target, false, style)
+    }
+
+    /// `ch` in the smallest size its font has that reaches `target`, else in the
+    /// largest. A character the font has one size of is set in larger type,
+    /// which makes it wider as it makes it taller.
+    fn stretch(&self, ch: &str, target: f64, vertical: bool, style: Style) -> MathBox {
+        let run = self.run(style);
+        let plain = glyph_box(ch, &run, self);
+        let size = |b: &MathBox| {
+            if vertical {
+                b.ascent + b.descent
+            } else {
+                b.width
+            }
+        };
+        let natural = size(&plain).max(1.0);
+        let variant = self.face.zip(ch.chars().next()).and_then(|(face, c)| {
+            Some((
+                face,
+                c,
+                face.size_variant(c, target, vertical, run.font_pt)?,
+            ))
+        });
+        let Some((face, c, gid)) = variant else {
+            let most = if vertical { 3.0 } else { 4.0 };
+            let font_pt = run.font_pt * (target / natural).clamp(1.0, most);
+            return glyph_box(ch, &RunStyle { font_pt, ..run }, self);
+        };
+        if face.glyph(c) == Some(gid) {
+            return plain;
+        }
+        let Some((segs, ascent, descent)) = face.glyph_outline_px(gid, run.font_pt) else {
+            return plain;
+        };
+        let mut out = MathBox {
+            width: face.advance_px(gid, run.font_pt),
+            ascent,
+            descent,
+            nodes: Vec::new(),
+            align: None,
+        };
+        let pt_equiv = run.font_pt * (size(&out) / natural).max(1.0);
+        out.nodes.push(MathNode::GlyphOutline {
+            dx: 0.0,
+            dy: 0.0,
+            ch: ch.to_string(),
+            pt_equiv,
+            color: run.color,
+            segs,
+        });
+        out
+    }
+}
+
+/// The constants of the OpenType `MATH` table that the layout reads, each under
+/// the name it has there, in ems.
+macro_rules! math_constants {
+    ($($name:ident: $proxy:literal,)*) => {
+        #[derive(Clone, Copy)]
+        struct MathConstants {
+            $($name: f64,)*
+            display_operator_min_height: f64,
+            /// The two smaller sizes, as parts of the full one.
+            script_percent: f64,
+            script_script_percent: f64,
+            /// A part of the height of the radical sign.
+            radical_degree_bottom_raise: f64,
+        }
+
+        impl MathConstants {
+            /// For a zone set in the body font. They are those of the math
+            /// face, so an equation keeps its shape without it.
+            const PROXY: Self = MathConstants {
+                $($name: $proxy,)*
+                display_operator_min_height: 1.45,
+                script_percent: 0.75,
+                script_script_percent: 0.60,
+                radical_degree_bottom_raise: 0.70,
+            };
+
+            fn read(c: &ttf_parser::math::Constants, upem: f64) -> Self {
+                let percent = |v: i16| f64::from(v) / 100.0;
+                MathConstants {
+                    $($name: f64::from(c.$name().value) / upem,)*
+                    display_operator_min_height: f64::from(c.display_operator_min_height()) / upem,
+                    script_percent: percent(c.script_percent_scale_down()),
+                    script_script_percent: percent(c.script_script_percent_scale_down()),
+                    radical_degree_bottom_raise: percent(c.radical_degree_bottom_raise_percent()),
+                }
+            }
+        }
+    };
+}
+
+math_constants! {
+    axis_height: 0.25,
+    math_leading: 0.15,
+    superscript_shift_up: 0.4,
+    superscript_shift_up_cramped: 0.275,
+    superscript_bottom_min: 0.125,
+    superscript_baseline_drop_max: 0.375,
+    superscript_bottom_max_with_subscript: 0.4,
+    subscript_shift_down: 0.25,
+    subscript_top_max: 0.4,
+    subscript_baseline_drop_min: 0.05,
+    sub_superscript_gap_min: 0.264,
+    upper_limit_gap_min: 0.15,
+    upper_limit_baseline_rise_min: 0.3,
+    lower_limit_gap_min: 0.15,
+    lower_limit_baseline_drop_min: 0.6,
+    stack_top_shift_up: 0.48,
+    stack_top_display_style_shift_up: 0.58,
+    stack_bottom_shift_down: 0.8,
+    stack_bottom_display_style_shift_down: 0.9,
+    stack_gap_min: 0.198,
+    stack_display_style_gap_min: 0.462,
+    fraction_numerator_shift_up: 0.48,
+    fraction_numerator_display_style_shift_up: 0.58,
+    fraction_denominator_shift_down: 0.48,
+    fraction_denominator_display_style_shift_down: 0.7,
+    fraction_numerator_gap_min: 0.066,
+    fraction_num_display_style_gap_min: 0.198,
+    fraction_denominator_gap_min: 0.066,
+    fraction_denom_display_style_gap_min: 0.198,
+    fraction_rule_thickness: 0.066,
+    overbar_vertical_gap: 0.198,
+    overbar_rule_thickness: 0.066,
+    overbar_extra_ascender: 0.066,
+    underbar_vertical_gap: 0.198,
+    underbar_rule_thickness: 0.066,
+    underbar_extra_descender: 0.066,
+    radical_vertical_gap: 0.082,
+    radical_display_style_vertical_gap: 0.186,
+    radical_rule_thickness: 0.066,
+    radical_extra_ascender: 0.066,
+    radical_kern_before_degree: 0.277,
+    radical_kern_after_degree: -0.555,
 }
 
 // ─── math alphabets (Unicode Mathematical Alphanumeric Symbols) ───────────────
 
 /// The alphabet plane a run selects (m:scr × m:sty). Resolved per group in
-/// [`layout_run_with`] and applied per character by [`math_alpha_pure`].
+/// [`layout_run`] and applied per character by [`math_alpha_pure`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MathPlane {
     /// Serif upright — identity for letters (the ASCII glyph).
@@ -688,11 +745,69 @@ impl MathBox {
         }
     }
 
-    /// Absorb `child`'s nodes at `(dx, dy)`, extending our extents to cover it.
+    fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.width == 0.0 && self.ascent + self.descent == 0.0
+    }
+
+    /// Is this a line of letters, with nothing raised, lowered or drawn?
+    fn is_text(&self) -> bool {
+        self.nodes
+            .iter()
+            .all(|n| matches!(n, MathNode::Glyph { dy, .. } if *dy == 0.0))
+    }
+
+    /// Take `child` in at `(dx, dy)`, and reach as far as it does. An empty one
+    /// is nowhere.
     fn absorb(&mut self, child: MathBox, dx: f64, dy: f64) {
-        for n in child.nodes {
-            self.nodes.push(n.shifted(dx, dy));
+        if child.is_empty() {
+            return;
         }
+        self.width = self.width.max(dx + child.width);
+        self.ascent = self.ascent.max(child.ascent - dy);
+        self.descent = self.descent.max(child.descent + dy);
+        self.nodes
+            .extend(child.nodes.into_iter().map(|n| n.shifted(dx, dy)));
+    }
+
+    /// Draw a horizontal rule with the middle of its stroke at `y`, likewise.
+    fn rule(&mut self, x: f64, y: f64, w: f64, thickness: f64) {
+        let half = thickness / 2.0;
+        let nodes = vec![MathNode::Rule { x, y, w, thickness }];
+        let (ascent, descent) = (half - y, y + half);
+        self.absorb(
+            MathBox {
+                width: x + w,
+                ascent,
+                descent,
+                nodes,
+                align: None,
+            },
+            0.0,
+            0.0,
+        );
+    }
+
+    /// This box moved up or down until its middle is `axis` above the baseline.
+    fn centred(self, axis: f64) -> MathBox {
+        let dy = (self.ascent - self.descent) / 2.0 - axis;
+        let mut out = MathBox::empty();
+        out.absorb(self, 0.0, dy);
+        out
+    }
+
+    /// This box with `mark` centred above it or below, `gap` away. The mark
+    /// takes no width of its own.
+    fn marked(mut self, mark: MathBox, above: bool, gap: f64) -> MathBox {
+        let width = self.width;
+        let dy = if above {
+            -(self.ascent + gap + mark.descent)
+        } else {
+            self.descent + gap + mark.ascent
+        };
+        let dx = (width - mark.width) / 2.0;
+        self.absorb(mark, dx, dy);
+        self.width = width;
+        self
     }
 }
 
@@ -749,25 +864,25 @@ pub(crate) fn display_align(items: &[Item]) -> Option<LineAlign> {
 
 /// Lay out one math zone into a flat atom. `base` carries the body font family +
 /// size + color; `align` is [`MathBox::align`].
+///
+/// It is as high as a line of the text of its paragraph at least. Declared:
+/// ink that reaches over that line has the font's MathLeading above it.
 fn layout_math_zone(
     zone: &MathZone,
     base: &RunStyle,
     fc: &FontCache,
+    display: bool,
     align: Option<LineAlign>,
 ) -> MathBox {
-    let ctx = MathContext::new(fc);
-    // Math measures with the math font's full features (see `glyph_box`), so
-    // it is drawn with them too, not with the body text's Word defaults.
-    let base = &RunStyle {
-        glyph_features: crate::engine::paint::GlyphFeatures::new(
-            crate::engine::paint::Kerning::On,
-            true,
-        ),
-        ..base.clone()
-    };
+    let ctx = MathContext::new(fc, base);
+    let style = Style::zone(display);
+    let drawn = layout_zone(zone, style, &ctx);
+    let (ascent, descent) = text_line(base, fc);
     MathBox {
+        ascent: ascent.max(drawn.ascent + ctx.consts.math_leading * ctx.em(style)),
+        descent: descent.max(drawn.descent),
         align,
-        ..layout_zone(zone, base, &ctx)
+        ..drawn
     }
 }
 
@@ -786,15 +901,15 @@ pub(crate) fn collect_paragraph_math(
     fc: &FontCache,
 ) -> Vec<(usize, Box<MathBox>)> {
     let default = crate::MATH_SETTINGS.with(|m| m.get()).display_align;
-    let bare = if is_lone(paragraph) { default } else { None };
+    let lone = is_lone(paragraph);
     let mut out: Vec<(usize, Box<MathBox>)> = Vec::new();
     for child in &paragraph.extra_children {
         if let ooxml_wml::RawXmlNode::Element(elem) = &child.node {
-            collect_from_elem(elem, default, bare, &mut |zone, align| {
+            collect_from_elem(elem, default, lone, &mut |zone, display, align| {
                 let zone = parse_zone(zone);
                 out.push((
                     child.position,
-                    Box::new(layout_math_zone(&zone, base, fc, align)),
+                    Box::new(layout_math_zone(&zone, base, fc, display, align)),
                 ));
             });
         }
@@ -804,14 +919,14 @@ pub(crate) fn collect_paragraph_math(
     out
 }
 
-/// Give `out` every `m:oMath` in `elem` with its alignment: `default` is that of
-/// a math paragraph that names none (§22.1.2.51), and `bare` that of an
-/// `m:oMath` outside one.
+/// Give `out` every `m:oMath` in `elem`, whether it is a display equation, and
+/// how it is aligned then: `default` is how where its math paragraph names no
+/// justification (§22.1.2.51). One outside a math paragraph is `lone` or not.
 fn collect_from_elem(
     elem: &ooxml_wml::RawXmlElement,
     default: Option<LineAlign>,
-    bare: Option<LineAlign>,
-    out: &mut dyn FnMut(&ooxml_wml::RawXmlElement, Option<LineAlign>),
+    lone: bool,
+    out: &mut dyn FnMut(&ooxml_wml::RawXmlElement, bool, Option<LineAlign>),
 ) {
     match math_local_name(&elem.name) {
         "oMathPara" => {
@@ -820,14 +935,14 @@ fn collect_from_elem(
                 .next()
                 .map(|jc| justification(raw_attr(jc, "val")))
                 .or(default);
-            raw_children(elem, "oMath").for_each(|zone| out(zone, align));
+            raw_children(elem, "oMath").for_each(|zone| out(zone, true, align));
         }
-        "oMath" => out(elem, bare),
+        "oMath" => out(elem, lone, default.filter(|_| lone)),
         _ => {
             // Unknown wrapper — recurse so nested math is still found.
             for c in &elem.children {
                 if let ooxml_wml::RawXmlNode::Element(e) = c {
-                    collect_from_elem(e, default, bare, out);
+                    collect_from_elem(e, default, lone, out);
                 }
             }
         }
@@ -882,17 +997,39 @@ fn is_lone(paragraph: &ooxml_wml::types::Paragraph) -> bool {
 
 // ─── layout ──────────────────────────────────────────────────────────────────
 
-fn layout_zone(zone: &MathZone, style: &RunStyle, ctx: &MathContext) -> MathBox {
+fn layout_zone(zone: &MathZone, style: Style, ctx: &MathContext) -> MathBox {
     row(zone.elements.iter().map(|e| layout_element(e, style, ctx)))
 }
 
-fn layout_element(el: &MathElement, style: &RunStyle, ctx: &MathContext) -> MathBox {
+fn layout_element(el: &MathElement, style: Style, ctx: &MathContext) -> MathBox {
     match el {
-        MathElement::Run(r) => layout_run(r, style, ctx),
+        MathElement::Run(r) => layout_run(r, style, ctx, MathStyle::Italic),
         MathElement::Fraction(f) => layout_fraction(f, style, ctx),
-        MathElement::Superscript(s) => layout_script(s, style, ctx, ScriptKind::Super),
-        MathElement::Subscript(s) => layout_script(s, style, ctx, ScriptKind::Sub),
-        MathElement::SubSuperscript(s) => layout_subsup(s, style, ctx),
+        MathElement::Superscript(s) => {
+            let sup = layout_zone(&s.script, style.sup(), ctx);
+            with_scripts(
+                layout_zone(&s.base, style, ctx),
+                MathBox::empty(),
+                sup,
+                style,
+                ctx,
+            )
+        }
+        MathElement::Subscript(s) => {
+            let sub = layout_zone(&s.script, style.sub(), ctx);
+            with_scripts(
+                layout_zone(&s.base, style, ctx),
+                sub,
+                MathBox::empty(),
+                style,
+                ctx,
+            )
+        }
+        MathElement::SubSuperscript(s) => {
+            let sub = layout_zone(&s.subscript, style.sub(), ctx);
+            let sup = layout_zone(&s.superscript, style.sup(), ctx);
+            with_scripts(layout_zone(&s.base, style, ctx), sub, sup, style, ctx)
+        }
         MathElement::Nary(n) => layout_nary(n, style, ctx),
         MathElement::Radical(r) => layout_radical(r, style, ctx),
         MathElement::Delimiter(d) => layout_delimiter(d, style, ctx),
@@ -902,10 +1039,29 @@ fn layout_element(el: &MathElement, style: &RunStyle, ctx: &MathContext) -> Math
         MathElement::Accent(a) => layout_accent(a, style, ctx),
         MathElement::Bar(b) => layout_bar(b, style, ctx),
         MathElement::GroupChar(g) => layout_group_char(g, style, ctx),
-        MathElement::LowerLimit(l) => layout_lower_limit(l, style, ctx),
-        MathElement::UpperLimit(l) => layout_upper_limit(l, style, ctx),
+        MathElement::LowerLimit(l) => {
+            let under = layout_zone(&l.limit, style.sub(), ctx);
+            with_limits(
+                layout_zone(&l.base, style, ctx),
+                under,
+                MathBox::empty(),
+                style,
+                ctx,
+            )
+        }
+        MathElement::UpperLimit(l) => {
+            let over = layout_zone(&l.limit, style.sup(), ctx);
+            with_limits(
+                layout_zone(&l.base, style, ctx),
+                MathBox::empty(),
+                over,
+                style,
+                ctx,
+            )
+        }
         MathElement::PreScript(p) => layout_pre_script(p, style, ctx),
-        MathElement::Box(b) => layout_box(b, style, ctx),
+        // A box only groups (§22.1.2.13). Its breaks and marks are not read.
+        MathElement::Box(b) => layout_zone(&b.content, style, ctx),
         MathElement::BorderBox(b) => layout_border_box(b, style, ctx),
         MathElement::Phantom(p) => layout_phantom(p, style, ctx),
         MathElement::Break => MathBox::empty(),
@@ -915,29 +1071,12 @@ fn layout_element(el: &MathElement, style: &RunStyle, ctx: &MathContext) -> Math
 /// Horizontally concatenate boxes on a shared baseline (dy = 0).
 fn row<I: IntoIterator<Item = MathBox>>(boxes: I) -> MathBox {
     let mut out = MathBox::empty();
-    let mut dx = 0.0;
     for b in boxes {
-        out.ascent = out.ascent.max(b.ascent);
-        out.descent = out.descent.max(b.descent);
-        let w = b.width;
-        out.absorb(b, dx, 0.0);
-        dx += w;
+        let at = out.width;
+        out.absorb(b, at, 0.0);
     }
-    out.width = dx;
     out
 }
-
-/// A style clone scaled to `factor` of the current size (scripts, limits).
-fn scaled(style: &RunStyle, factor: f64) -> RunStyle {
-    let mut s = style.clone();
-    s.font_pt *= factor;
-    s
-}
-
-// Script down-scale (script_percent_scale_down), super/sub baseline shifts
-// (superscript_shift_up / subscript_shift_down) now come from
-// [`MathConstantsPx`] — real MATH-table values with a math face, the
-// em-fraction proxies (0.70 / 0.45 / 0.20) without one.
 
 // ─── text runs (leaf) ────────────────────────────────────────────────────────
 
@@ -950,10 +1089,6 @@ fn is_math_variable(c: char) -> bool {
             c as u32,
             0x0391..=0x03A9 | 0x03B1..=0x03C9 | 0x03D1..=0x03D6 | 0x03F0..=0x03F6
         )
-}
-
-fn layout_run(r: &MathRun, base: &RunStyle, ctx: &MathContext) -> MathBox {
-    layout_run_with(r, base, ctx, MathStyle::Italic)
 }
 
 /// Resolve the alphabet plane from the run's `m:scr` script, its bold flag, and
@@ -988,12 +1123,7 @@ fn resolve_plane(script: Option<MathScript>, bold: bool, slant: bool) -> MathPla
 /// Normal text has neither (CT_RPR, §A.6.1) and is upright (§22.1.2.74).
 /// Declared: it is set in the math font like the runs around it. Its `w:rPr`
 /// can name another, which the parser does not keep.
-fn layout_run_with(
-    r: &MathRun,
-    base: &RunStyle,
-    ctx: &MathContext,
-    default: MathStyle,
-) -> MathBox {
+fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) -> MathBox {
     let (script, sty) = match &r.properties {
         Some(p) if p.normal => (None, MathStyle::Plain),
         Some(p) => (p.script, p.style.unwrap_or(default)),
@@ -1001,7 +1131,7 @@ fn layout_run_with(
     };
     let bold = matches!(sty, MathStyle::Bold | MathStyle::BoldItalic);
     let italic = matches!(sty, MathStyle::Italic | MathStyle::BoldItalic);
-    let math = ctx.family.is_some();
+    let math = ctx.face.is_some();
 
     // Group contiguous same-slant characters into sub-runs (so per-letter
     // introspection / snapshot lookups still resolve a single variable).
@@ -1015,7 +1145,6 @@ fn layout_run_with(
     }
 
     let mut out = MathBox::empty();
-    let mut dx = 0.0;
     for (slant, text) in groups {
         let plane = resolve_plane(script, bold, slant);
         // Per-character alphabet mapping — ONLY when a math face is routed (a
@@ -1027,7 +1156,7 @@ fn layout_run_with(
                     let m = math_alpha_pure(c, plane);
                     if m == c {
                         c
-                    } else if ctx.face.map(|f| f.has_glyph(m)).unwrap_or(false) {
+                    } else if ctx.face.is_some_and(|f| f.glyph(m).is_some()) {
                         m
                     } else {
                         c
@@ -1037,202 +1166,224 @@ fn layout_run_with(
         } else {
             text
         };
-        let mut style = ctx.route(base);
+        let mut run = ctx.run(style);
         // With a math face the slant/weight is baked into the code point (the
         // single Regular master carries no italic/bold cut, so a synthetic flag
         // would double-slant); without one, keep the synthetic emphasis.
-        style.italic = if math { false } else { slant };
-        style.bold = if math { false } else { bold };
-        let (shaped, w, a, d) = measure(&text, &style, ctx);
-        out.ascent = out.ascent.max(a);
-        out.descent = out.descent.max(d);
-        out.nodes.push(MathNode::Glyph { dx, dy: 0.0, style, text, shaped });
-        dx += w;
+        run.italic = !math && slant;
+        run.bold = !math && bold;
+        let at = out.width;
+        out.absorb(glyph_box(&text, &run, ctx), at, 0.0);
     }
-    out.width = dx;
     out
 }
 
-/// Shape `text` in `style`'s font (or estimate). Returns
-/// `(shaped, width, ascent, descent)` in px.
-fn measure(text: &str, style: &RunStyle, ctx: &MathContext<'_>) -> (Option<ShapedRun>, f64, f64, f64) {
-    let weight = if style.bold { 700 } else { 400 };
-    if let Some(font) = ctx.fc.resolve(&style.family, weight, style.italic) {
-        let shaped = ctx.faces.shape(text, font, style.font_pt);
-        let m = font_metrics(font, style.font_pt);
-        let width = shaped
-            .as_ref()
-            .map(|s| s.total_advance)
-            .unwrap_or_else(|| estimate_width(text, style));
-        (shaped, width, m.ascent, m.descent)
-    } else {
-        let em = pt_to_px(style.font_pt);
-        (None, estimate_width(text, style), em * 0.8, em * 0.2)
-    }
+/// Shape `text` in `run`'s font (or estimate). Returns the shaped run, its
+/// width, and how far its ink reaches above and below the baseline, in px:
+/// every rule of the `MATH` table counts from the ink. Text with none, such as
+/// a space, reaches nowhere.
+fn measure(
+    text: &str,
+    run: &RunStyle,
+    ctx: &MathContext<'_>,
+) -> (Option<ShapedRun>, f64, f64, f64) {
+    let em = pt_to_px(run.font_pt);
+    let estimate = text.chars().count() as f64 * em * 0.5;
+    let weight = if run.bold { 700 } else { 400 };
+    let Some(font) = ctx.fc.resolve(&run.family, weight, run.italic) else {
+        return (None, estimate, em * 0.8, em * 0.2);
+    };
+    let Some(shaped) = ctx.faces.shape(text, font, run.font_pt) else {
+        let m = font_metrics(font, run.font_pt);
+        return (None, estimate, m.ascent, m.descent);
+    };
+    let (ascent, descent) = ctx
+        .faces
+        .ink(&shaped, font, run.font_pt)
+        .unwrap_or_default();
+    let width = shaped.total_advance;
+    (Some(shaped), width, ascent, descent)
 }
 
-fn estimate_width(text: &str, style: &RunStyle) -> f64 {
-    text.chars().count() as f64 * pt_to_px(style.font_pt) * 0.5
-}
-
-/// A single-run box carrying `text` in `style`. No text, as in a character
+/// A single-run box carrying `text` in `run`'s font. No text, as in a character
 /// property without a value, is no box.
-fn glyph_box(text: &str, style: &RunStyle, ctx: &MathContext<'_>) -> MathBox {
+fn glyph_box(text: &str, run: &RunStyle, ctx: &MathContext<'_>) -> MathBox {
     if text.is_empty() {
         return MathBox::empty();
     }
-    let (shaped, w, a, d) = measure(text, style, ctx);
+    let (shaped, width, ascent, descent) = measure(text, run, ctx);
+    let (style, text) = (run.clone(), text.to_string());
+    let nodes = vec![MathNode::Glyph {
+        dx: 0.0,
+        dy: 0.0,
+        style,
+        text,
+        shaped,
+    }];
     MathBox {
-        width: w,
-        ascent: a,
-        descent: d,
-        nodes: vec![MathNode::Glyph { dx: 0.0, dy: 0.0, style: style.clone(), text: text.to_string(), shaped }],
+        width,
+        ascent,
+        descent,
+        nodes,
         align: None,
     }
 }
 
-// ─── scripts ─────────────────────────────────────────────────────────────────
+// ─── scripts and limits ──────────────────────────────────────────────────────
 
-enum ScriptKind {
-    Super,
-    Sub,
+/// How far below the baseline a subscript of `base` stands, and how far above
+/// it a superscript. An empty one is none.
+fn script_shifts(
+    base: &MathBox,
+    sub: &MathBox,
+    sup: &MathBox,
+    style: Style,
+    ctx: &MathContext,
+) -> (f64, f64) {
+    let (c, em) = (&ctx.consts, ctx.em(style));
+    let raise = if style.cramped {
+        c.superscript_shift_up_cramped
+    } else {
+        c.superscript_shift_up
+    };
+    let mut up = (raise * em).max(c.superscript_bottom_min * em + sup.descent);
+    let mut down = (c.subscript_shift_down * em).max(sub.ascent - c.subscript_top_max * em);
+    // The scripts of a word stand on one line, those of an object follow it.
+    if !base.is_text() {
+        up = up.max(base.ascent - c.superscript_baseline_drop_max * em);
+        down = down.max(base.descent + c.subscript_baseline_drop_min * em);
+    }
+    let above = up - sup.descent;
+    let short = c.sub_superscript_gap_min * em - (above + down - sub.ascent);
+    if short > 0.0 && !sub.is_empty() && !sup.is_empty() {
+        let most = c.superscript_bottom_max_with_subscript * em;
+        let lift = (most - above).clamp(0.0, short);
+        up += lift;
+        down += short - lift;
+    }
+    (down, up)
 }
 
-fn layout_script(s: &Script, style: &RunStyle, ctx: &MathContext, kind: ScriptKind) -> MathBox {
-    let base = layout_zone(&s.base, style, ctx);
-    let script = layout_zone(&s.script, &scaled(style, ctx.consts.script_percent), ctx);
-    let em = pt_to_px(style.font_pt);
-    let mut out = MathBox::empty();
-    let base_w = base.width;
-    let script_w = script.width;
-    let base_asc = base.ascent;
-    let base_desc = base.descent;
-    let script_asc = script.ascent;
-    let script_desc = script.descent;
-
-    out.absorb(base, 0.0, 0.0);
-    match kind {
-        ScriptKind::Super => {
-            let shift = ctx.consts.superscript_shift_up * em; // raise
-            out.absorb(script, base_w, -shift);
-            out.ascent = base_asc.max(shift + script_asc);
-            out.descent = base_desc;
-        }
-        ScriptKind::Sub => {
-            let shift = ctx.consts.subscript_shift_down * em; // lower
-            out.absorb(script, base_w, shift);
-            out.ascent = base_asc;
-            out.descent = base_desc.max(shift + script_desc);
-        }
-    }
-    out.width = base_w + script_w;
+/// `base` with its scripts at its right.
+fn with_scripts(
+    base: MathBox,
+    sub: MathBox,
+    sup: MathBox,
+    style: Style,
+    ctx: &MathContext,
+) -> MathBox {
+    let (down, up) = script_shifts(&base, &sub, &sup, style, ctx);
+    let mut out = base;
+    let at = out.width;
+    out.absorb(sup, at, -up);
+    out.absorb(sub, at, down);
     out
 }
 
-fn layout_subsup(s: &SubSuperscript, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let base = layout_zone(&s.base, style, ctx);
-    let sub = layout_zone(&s.subscript, &scaled(style, ctx.consts.script_percent), ctx);
-    let sup = layout_zone(&s.superscript, &scaled(style, ctx.consts.script_percent), ctx);
-    let em = pt_to_px(style.font_pt);
-    let mut sup_shift = ctx.consts.superscript_shift_up * em;
-    let mut sub_shift = ctx.consts.subscript_shift_down * em;
-
-    let base_w = base.width;
-    let scripts_w = sub.width.max(sup.width);
-    let base_asc = base.ascent;
-    let base_desc = base.descent;
-    let sup_asc = sup.ascent;
-    let sup_desc = sup.descent;
-    let sub_asc = sub.ascent;
-    let sub_desc = sub.descent;
-
-    // Enforce the MATH sub_superscript_gap_min clearance between the sup's bottom
-    // and the sub's top (0 in the proxy → no effect, byte-identical).
-    let clearance = sub_shift + sup_shift - sub_asc - sup_desc;
-    let deficit = ctx.consts.sub_superscript_gap * em - clearance;
-    if deficit > 0.0 {
-        sup_shift += deficit / 2.0;
-        sub_shift += deficit / 2.0;
-    }
-
+/// Pre-script (`m:sPre`): a sub/super-script column seated to the LEFT of the
+/// base, right-aligned so it hugs the base (the isotope ⁿₖX shape).
+fn layout_pre_script(p: &PreScript, style: Style, ctx: &MathContext) -> MathBox {
+    let sub = layout_zone(&p.subscript, style.sub(), ctx);
+    let sup = layout_zone(&p.superscript, style.sup(), ctx);
+    let base = layout_zone(&p.base, style, ctx);
+    let (down, up) = script_shifts(&base, &sub, &sup, style, ctx);
+    let column = sub.width.max(sup.width);
+    let (sub_at, sup_at) = (column - sub.width, column - sup.width);
     let mut out = MathBox::empty();
-    out.absorb(base, 0.0, 0.0);
-    out.absorb(sup, base_w, -sup_shift);
-    out.absorb(sub, base_w, sub_shift);
-    out.width = base_w + scripts_w;
-    out.ascent = base_asc.max(sup_shift + sup_asc);
-    out.descent = base_desc.max(sub_shift + sub_desc);
+    out.absorb(sup, sup_at, -up);
+    out.absorb(sub, sub_at, down);
+    out.absorb(base, column, 0.0);
+    out
+}
+
+/// `base` with one limit centred below it and one above. An empty one is none.
+fn with_limits(
+    base: MathBox,
+    under: MathBox,
+    over: MathBox,
+    style: Style,
+    ctx: &MathContext,
+) -> MathBox {
+    let (c, em) = (&ctx.consts, ctx.em(style));
+    let width = base.width.max(under.width).max(over.width);
+    let up = base.ascent
+        + (c.upper_limit_baseline_rise_min * em).max(c.upper_limit_gap_min * em + over.descent);
+    let down = base.descent
+        + (c.lower_limit_baseline_drop_min * em).max(c.lower_limit_gap_min * em + under.ascent);
+    let mut out = MathBox::empty();
+    for (part, dy) in [(base, 0.0), (over, -up), (under, down)] {
+        let dx = (width - part.width) / 2.0;
+        out.absorb(part, dx, dy);
+    }
     out
 }
 
 // ─── fractions ───────────────────────────────────────────────────────────────
 
-fn layout_fraction(f: &Fraction, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    use ooxml_omml::FractionType;
+fn layout_fraction(f: &Fraction, style: Style, ctx: &MathContext) -> MathBox {
+    let num = layout_zone(&f.numerator, style.part(), ctx);
+    let den = layout_zone(&f.denominator, style.part().cramped(), ctx);
+    let (c, em, axis) = (&ctx.consts, ctx.em(style), ctx.axis(style));
+    let thickness = (c.fraction_rule_thickness * em).max(1.0);
+    let bar = !matches!(f.fraction_type, Some(FractionType::NoBar));
 
-    let num = layout_zone(&f.numerator, style, ctx);
-    let den = layout_zone(&f.denominator, style, ctx);
-    let em = pt_to_px(style.font_pt);
-    let axis = ctx.consts.axis(style.font_pt); // real MATH axis_height (else proxy)
-    let pad = 0.1 * em; // numerator/denominator horizontal inset (no MATH equivalent)
-    // Numerator gap above the bar / denominator gap below it, from the MATH table
-    // (fraction_numerator_gap_min); the proxy is 0.15em → byte-identical without
-    // a math face.
-    let gap = ctx.consts.fraction_numerator_gap * em;
-    let den_gap = ctx.consts.fraction_denominator_gap * em;
-    let thickness = (ctx.consts.fraction_rule_thickness * em).max(1.0);
-    let no_bar = matches!(f.fraction_type, Some(FractionType::NoBar));
+    // How far the baselines of the two parts are from the fraction's own.
+    let (up, down) = if bar {
+        let (up, down, above, below) = if style.display {
+            (
+                c.fraction_numerator_display_style_shift_up,
+                c.fraction_denominator_display_style_shift_down,
+                c.fraction_num_display_style_gap_min,
+                c.fraction_denom_display_style_gap_min,
+            )
+        } else {
+            (
+                c.fraction_numerator_shift_up,
+                c.fraction_denominator_shift_down,
+                c.fraction_numerator_gap_min,
+                c.fraction_denominator_gap_min,
+            )
+        };
+        let half = thickness / 2.0;
+        (
+            (up * em).max(axis + half + above * em + num.descent),
+            (down * em).max(den.ascent + below * em + half - axis),
+        )
+    } else {
+        let (up, down, gap) = if style.display {
+            (
+                c.stack_top_display_style_shift_up,
+                c.stack_bottom_display_style_shift_down,
+                c.stack_display_style_gap_min,
+            )
+        } else {
+            (
+                c.stack_top_shift_up,
+                c.stack_bottom_shift_down,
+                c.stack_gap_min,
+            )
+        };
+        let clear = (up + down) * em - num.descent - den.ascent;
+        let more = (gap * em - clear).max(0.0) / 2.0;
+        (up * em + more, down * em + more)
+    };
 
-    let w = num.width.max(den.width) + 2.0 * pad;
-    let num_w = num.width;
-    let den_w = den.width;
-    let num_asc = num.ascent;
-    let num_desc = num.descent;
-    let den_asc = den.ascent;
-    let den_desc = den.descent;
-
+    // Declared: the bar reaches a little past the wider part. The table has no
+    // constant for the space around a fraction.
+    let pad = 0.1 * em;
+    let width = num.width.max(den.width) + 2.0 * pad;
+    let (num_at, den_at) = ((width - num.width) / 2.0, (width - den.width) / 2.0);
     let mut out = MathBox::empty();
-    // Numerator: centered, sitting `gap` above the bar (which is `axis` above
-    // the baseline). Its baseline is placed so its descent-bottom clears the gap.
-    out.absorb(num, (w - num_w) / 2.0, -(axis + gap + num_desc));
-    // Denominator: centered, hanging below the bar by `thickness + den_gap`.
-    out.absorb(den, (w - den_w) / 2.0, -axis + thickness + den_gap + den_asc);
-    // The fraction rule, which a `noBar` fraction does not have.
-    if !no_bar {
-        out.nodes.push(MathNode::Rule { x: 0.0, y: -axis, w, thickness });
+    out.absorb(num, num_at, -up);
+    out.absorb(den, den_at, down);
+    if bar {
+        out.rule(0.0, -axis, width, thickness);
     }
-    out.width = w;
-    out.ascent = axis + gap + num_asc + num_desc;
-    out.descent = -axis + thickness + den_gap + den_asc + den_desc;
+    out.width = width;
     out
 }
 
 // ─── n-ary operators (∑ ∫ ∏) ─────────────────────────────────────────────────
-
-/// Large-operator enlargement factor (Word renders ∑/∫ well above run size).
-const NARY_OP_SCALE: f64 = 1.8;
-
-/// Natural (ascent+descent) height of `text` rendered at `style`'s size.
-fn natural_height(text: &str, style: &RunStyle, ctx: &MathContext<'_>) -> f64 {
-    let (_, _, a, d) = measure(text, style, ctx);
-    a + d
-}
-
-/// A single glyph grown so its natural height ≈ `target_h`, by scaling the font
-/// point size (clamped 1.0–3.0×). Aspect distortion (width grows with height) is
-/// the accepted proxy for true stretchy glyph assembly. The natural
-/// height is guarded to `>= 1.0` so the ratio can never divide by zero.
-fn grown_glyph(ch: &str, target_h: f64, style: &RunStyle, ctx: &MathContext<'_>) -> MathBox {
-    let natural = natural_height(ch, style, ctx).max(1.0);
-    let scale = (target_h / natural).clamp(1.0, 3.0);
-    glyph_box(ch, &scaled(style, scale), ctx)
-}
-
-/// The dy (down-positive baseline offset) that seats box `b`'s vertical centre on
-/// the math axis `center_y` above the baseline (positive = up).
-fn center_on(b: &MathBox, center_y: f64) -> f64 {
-    -center_y + (b.ascent - b.descent) / 2.0
-}
 
 /// N-ary operators whose limits STACK over/under (∑ ∏ ∐ ⋃ ⋂ ⋁ ⋀) vs. integrals
 /// (∫ …) whose limits sit as right-hand scripts. Drives the undOvr-vs-subSup
@@ -1244,24 +1395,12 @@ fn is_big_operator(op: &str) -> bool {
     )
 }
 
-fn layout_nary(n: &Nary, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let em = pt_to_px(style.font_pt);
-    let axis = ctx.consts.axis(style.font_pt);
-    let gap = 0.12 * em; // limit clearance (upper/lower_limit_gap folded below)
-
+fn layout_nary(n: &Nary, style: Style, ctx: &MathContext) -> MathBox {
+    let em = ctx.em(style);
     let op_char = n.operator.as_deref().unwrap_or("\u{222B}"); // default ∫ (ECMA)
-    // The large operator: a MATH vertical size variant sized to
-    // display_operator_min_height with a math face; the 1.8× point-scale
-    // proxy without one (byte-identical).
-    let op = if ctx.face.is_some() {
-        let target = ctx.consts.display_operator_min_height * em;
-        ctx.vstretch(op_char, target, style)
-    } else {
-        glyph_box(op_char, &scaled(style, NARY_OP_SCALE), ctx)
-    };
-    let small = scaled(style, ctx.consts.script_percent);
-    let sub = layout_zone(&n.subscript, &small, ctx);
-    let sup = layout_zone(&n.superscript, &small, ctx);
+    let op = ctx.vstretch(op_char, ctx.consts.display_operator_min_height * em, style);
+    let sub = layout_zone(&n.subscript, style.sub(), ctx);
+    let sup = layout_zone(&n.superscript, style.sup(), ctx);
     let operand = layout_zone(&n.base, style, ctx);
 
     // Honor an explicit m:limLoc; otherwise heuristic on the operator class.
@@ -1270,429 +1409,186 @@ fn layout_nary(n: &Nary, style: &RunStyle, ctx: &MathContext) -> MathBox {
         Some(LimitLocation::SubSup) => false,
         None => is_big_operator(op_char),
     };
-
     if stacked {
-        layout_nary_undovr(op, sub, sup, operand, gap, axis)
+        let op = with_limits(op, sub, sup, style, ctx);
+        row([op, spacer(0.12 * em), operand])
     } else {
-        layout_nary_subsup(op, sub, sup, operand, style, ctx)
+        row([with_scripts(op, sub, sup, style, ctx), operand])
     }
-}
-
-/// Stacked (under/over) limits — the ∑ case. Sup centred above the operator,
-/// sub centred below, operand to the right on the baseline.
-fn layout_nary_undovr(
-    op: MathBox,
-    sub: MathBox,
-    sup: MathBox,
-    operand: MathBox,
-    gap: f64,
-    axis: f64,
-) -> MathBox {
-    let op_w = op.width;
-    let op_asc = op.ascent;
-    let op_desc = op.descent;
-    let sub_w = sub.width;
-    let sup_w = sup.width;
-    let sub_asc = sub.ascent;
-    let sub_desc = sub.descent;
-    let sup_asc = sup.ascent;
-    let sup_desc = sup.descent;
-    let has_sub = !sub.nodes.is_empty();
-    let has_sup = !sup.nodes.is_empty();
-    let operand_w = operand.width;
-    let operand_asc = operand.ascent;
-    let operand_desc = operand.descent;
-
-    let center_w = op_w.max(sub_w).max(sup_w);
-
-    let mut out = MathBox::empty();
-    // Operator lifted onto the math axis; its visual extents follow the lift.
-    out.absorb(op, (center_w - op_w) / 2.0, -axis);
-    let op_top = op_asc + axis; // above baseline
-    let op_bottom = op_desc - axis; // below baseline
-
-    let mut ascent = op_top;
-    let mut descent = op_bottom.max(0.0);
-
-    if has_sup {
-        let dy = -(op_top + gap + sup_desc);
-        out.absorb(sup, (center_w - sup_w) / 2.0, dy);
-        ascent = ascent.max(op_top + gap + sup_desc + sup_asc);
-    }
-    if has_sub {
-        // Hug the operator's visual bottom (the axis lift is folded into op_bottom).
-        let dy = op_bottom + gap + sub_asc;
-        out.absorb(sub, (center_w - sub_w) / 2.0, dy);
-        descent = descent.max(op_bottom + gap + sub_asc + sub_desc);
-    }
-
-    out.absorb(operand, center_w + gap, 0.0);
-    ascent = ascent.max(operand_asc);
-    descent = descent.max(operand_desc);
-
-    out.width = center_w + gap + operand_w;
-    out.ascent = ascent;
-    out.descent = descent;
-    out
-}
-
-/// Script-placed limits — the ∫ case. Sup/sub sit as right-hand scripts on the
-/// enlarged operator (the layout_subsup shift math, replicated against the
-/// pre-laid operator box), operand to the right.
-fn layout_nary_subsup(
-    op: MathBox,
-    sub: MathBox,
-    sup: MathBox,
-    operand: MathBox,
-    style: &RunStyle,
-    ctx: &MathContext,
-) -> MathBox {
-    let em = pt_to_px(style.font_pt);
-    let sup_shift = ctx.consts.superscript_shift_up * em;
-    let sub_shift = ctx.consts.subscript_shift_down * em;
-
-    let op_w = op.width;
-    let op_asc = op.ascent;
-    let op_desc = op.descent;
-    let scripts_w = sub.width.max(sup.width);
-    let sup_asc = sup.ascent;
-    let sub_desc = sub.descent;
-    let has_sub = !sub.nodes.is_empty();
-    let has_sup = !sup.nodes.is_empty();
-    let operand_w = operand.width;
-    let operand_asc = operand.ascent;
-    let operand_desc = operand.descent;
-
-    let mut out = MathBox::empty();
-    out.absorb(op, 0.0, 0.0);
-    if has_sup {
-        out.absorb(sup, op_w, -sup_shift);
-    }
-    if has_sub {
-        out.absorb(sub, op_w, sub_shift);
-    }
-    let script_col = op_w + scripts_w;
-    out.absorb(operand, script_col, 0.0);
-
-    out.width = script_col + operand_w;
-    out.ascent = op_asc.max(sup_shift + sup_asc).max(operand_asc);
-    out.descent = op_desc.max(sub_shift + sub_desc).max(operand_desc);
-    out
 }
 
 // ─── delimiters (stretchy brackets) ──────────────────────────────────────────
 
-fn layout_delimiter(d: &Delimiter, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    // §22.1.2.95: with no `m:sepChr` the separator is U+2502.
+fn layout_delimiter(d: &Delimiter, style: Style, ctx: &MathContext) -> MathBox {
+    let axis = ctx.axis(style);
+    // §22.1.2.95: with no `m:sepChr` the separator is U+2502. Declared: it
+    // stays as it is, however tall the parts are.
     let sep = d.separator_char.as_deref().unwrap_or("\u{2502}");
-    let mut inner: Vec<MathBox> = Vec::new();
-    for (i, child) in d.elements.iter().enumerate() {
+    let mut content = Vec::new();
+    let mut reach = 0.0f64;
+    for (i, part) in d.elements.iter().enumerate() {
         if i > 0 {
-            inner.push(glyph_box(sep, &ctx.route(style), ctx));
+            content.push(glyph_box(sep, &ctx.run(style), ctx));
         }
-        inner.push(layout_zone(child, style, ctx));
+        let part = layout_zone(part, style, ctx);
+        reach = reach.max(part.ascent - axis).max(part.descent + axis);
+        content.push(part);
     }
-    let content = row(inner);
-    let content_asc = content.ascent;
-    let content_desc = content.descent;
-    let content_w = content.width;
-    let content_h = content_asc + content_desc;
-    let center_y = (content_asc - content_desc) / 2.0; // math axis of the content
-
-    let beg = d.begin_char.as_deref().unwrap_or("(");
-    let end = d.end_char.as_deref().unwrap_or(")");
-    // Stretchy brackets: MATH vertical size variants (true metrics) with a math
-    // face; the point-scale proxy without one.
-    let left = ctx.vstretch(beg, content_h, style);
-    let right = ctx.vstretch(end, content_h, style);
-    let left_w = left.width;
-    let right_w = right.width;
-    let left_asc = left.ascent;
-    let left_desc = left.descent;
-    let right_asc = right.ascent;
-    let right_desc = right.descent;
-    let ldy = center_on(&left, center_y);
-    let rdy = center_on(&right, center_y);
-    // Visual extents of each bracket after the centring shift.
-    let l_top = left_asc - ldy;
-    let l_bot = left_desc + ldy;
-    let r_top = right_asc - rdy;
-    let r_bot = right_desc + rdy;
-
-    let mut out = MathBox::empty();
-    out.absorb(left, 0.0, ldy);
-    out.absorb(content, left_w, 0.0);
-    out.absorb(right, left_w + content_w, rdy);
-    out.width = left_w + content_w + right_w;
-    out.ascent = content_asc.max(l_top).max(r_top);
-    out.descent = content_desc.max(l_bot).max(r_bot);
-    out
+    // A bracket covers nine tenths of what it would to reach past its content
+    // both ways from the axis, as in TeX, so that a letter's descender does not
+    // call for a larger one.
+    let bracket =
+        |ch: Option<&str>, usual| ctx.vstretch(ch.unwrap_or(usual), 0.901 * 2.0 * reach, style);
+    let begin = bracket(d.begin_char.as_deref(), "(");
+    let end = bracket(d.end_char.as_deref(), ")");
+    row([begin, row(content), end])
 }
 
 // ─── radicals (√ + vinculum) ─────────────────────────────────────────────────
 
-fn layout_radical(r: &Radical, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let em = pt_to_px(style.font_pt);
-    let gap = ctx.consts.radical_vertical_gap * em;
-    let thickness = (ctx.consts.radical_rule_thickness * em).max(1.0);
-    let extra = ctx.consts.radical_extra_ascender * em;
-
-    let radicand = layout_zone(&r.base, style, ctx);
-    let rad_asc = radicand.ascent;
-    let rad_desc = radicand.descent;
-    let rad_w = radicand.width;
-    let rad_h = rad_asc + rad_desc;
-
-    // √ sign: a MATH vertical size variant sized to the radicand height with a
-    // math face; the point-scale proxy without one.
-    let sign = ctx.vstretch("\u{221A}", rad_h + gap, style);
-    let sign_w = sign.width;
-    let sign_asc = sign.ascent;
-
-    // Degree (nth root) at ~0.5 scale, upper-left. The parser leaves an empty
-    // degree zone for a plain √, so empty-zone == no degree.
-    let has_degree = !r.degree.elements.is_empty() && !r.hide_degree;
-    let degree = if has_degree {
-        Some(layout_zone(&r.degree, &scaled(style, 0.5), ctx))
+fn layout_radical(r: &Radical, style: Style, ctx: &MathContext) -> MathBox {
+    let (c, em) = (&ctx.consts, ctx.em(style));
+    let least = if style.display {
+        c.radical_display_style_vertical_gap
     } else {
-        None
+        c.radical_vertical_gap
     };
-    let deg_w = degree.as_ref().map(|d| d.width).unwrap_or(0.0);
+    let thickness = (c.radical_rule_thickness * em).max(1.0);
+    let radicand = layout_zone(&r.base, style.cramped(), ctx);
 
+    // The sign's ink holds the bar at its top. One taller than needed leaves
+    // half of the difference over the radicand and the rest under it.
+    let needed = radicand.ascent + radicand.descent + least * em + thickness;
+    let sign = ctx.stretch("\u{221A}", needed, true, style);
+    let height = sign.ascent + sign.descent;
+    let gap = least * em + (height - needed).max(0.0) / 2.0;
+    let top = radicand.ascent + gap + thickness;
+    let bottom = height - top;
+
+    // §22.1.2.88: the parser leaves the degree of a plain √ empty.
     let mut out = MathBox::empty();
-    // radical_extra_ascender adds clearance above the vinculum (0 in the proxy).
-    let mut ascent = (rad_asc + gap + thickness + extra).max(sign_asc);
-    let descent = rad_desc;
-
-    // Radical sign, baseline-aligned, to the right of any degree.
-    out.absorb(sign, deg_w, 0.0);
-
-    if let Some(deg) = degree {
-        let deg_asc = deg.ascent;
-        let deg_desc = deg.descent;
-        // Raise the degree so it hugs the vinculum's upper-left.
-        let dy = -(rad_asc + gap - deg_desc);
-        out.absorb(deg, 0.0, dy);
-        ascent = ascent.max(deg_asc - dy);
+    let mut at = 0.0;
+    if !r.hide_degree && !r.degree.elements.is_empty() {
+        let smallest = Style {
+            size: Size::ScriptScript,
+            ..style.sup()
+        };
+        let degree = layout_zone(&r.degree, smallest, ctx);
+        let before = c.radical_kern_before_degree * em;
+        at = (before + degree.width + c.radical_kern_after_degree * em).max(0.0);
+        let dy = bottom - c.radical_degree_bottom_raise * height - degree.descent;
+        out.absorb(degree, before, dy);
     }
-
-    // Radicand, to the right of the sign.
-    out.absorb(radicand, deg_w + sign_w, 0.0);
-    // Vinculum (overbar): spans the radicand width, `rad_asc + gap` above the
-    // baseline (negative y = up), matching the fraction Rule convention.
-    out.nodes.push(MathNode::Rule {
-        x: deg_w + sign_w,
-        y: -(rad_asc + gap),
-        w: rad_w,
-        thickness,
-    });
-
-    out.width = deg_w + sign_w + rad_w;
-    out.ascent = ascent;
-    out.descent = descent;
+    let dy = sign.ascent - top;
+    let (sign_width, width) = (sign.width, radicand.width);
+    out.absorb(sign, at, dy);
+    out.absorb(radicand, at + sign_width, 0.0);
+    out.rule(at + sign_width, thickness / 2.0 - top, width, thickness);
+    out.ascent = out.ascent.max(top + c.radical_extra_ascender * em);
     out
 }
 
-// ─── matrices (grid) ─────────────────────────────────────────────────────────
+// ─── matrices and equation arrays ────────────────────────────────────────────
 
-fn layout_matrix(m: &Matrix, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let em = pt_to_px(style.font_pt);
-    let axis = ctx.consts.axis(style.font_pt);
-    let col_gap = 0.6 * em;
-    let row_gap = 0.35 * em;
-
+fn layout_matrix(m: &Matrix, style: Style, ctx: &MathContext) -> MathBox {
+    let em = ctx.em(style);
     let grid: Vec<Vec<MathBox>> = m
         .rows
         .iter()
         .map(|row| row.iter().map(|c| layout_zone(c, style, ctx)).collect())
         .collect();
-    let nrows = grid.len();
-    let ncols = grid.iter().map(|r| r.len()).max().unwrap_or(0);
-    if nrows == 0 || ncols == 0 {
-        return MathBox::empty();
-    }
-
-    // Per-column max width; per-row max ascent/descent.
-    let mut col_w = vec![0.0f64; ncols];
+    let mut widths: Vec<f64> = Vec::new();
     for row in &grid {
-        for (ci, cell) in row.iter().enumerate() {
-            col_w[ci] = col_w[ci].max(cell.width);
+        widths.resize(widths.len().max(row.len()), 0.0);
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = width.max(cell.width);
         }
     }
-    let row_asc: Vec<f64> = grid
-        .iter()
-        .map(|r| r.iter().map(|c| c.ascent).fold(0.0, f64::max))
-        .collect();
-    let row_desc: Vec<f64> = grid
-        .iter()
-        .map(|r| r.iter().map(|c| c.descent).fold(0.0, f64::max))
-        .collect();
-
-    let total_h: f64 = row_asc.iter().sum::<f64>()
-        + row_desc.iter().sum::<f64>()
-        + row_gap * nrows.saturating_sub(1) as f64;
-    let total_w: f64 =
-        col_w.iter().sum::<f64>() + col_gap * ncols.saturating_sub(1) as f64;
-
-    // Centre the whole grid on the math axis (`axis` above the baseline).
-    let ascent = total_h / 2.0 + axis;
-    let descent = total_h / 2.0 - axis;
-
-    let mut out = MathBox::empty();
-    let mut y_top = -ascent; // dy of the top edge (down-positive)
-    for (ri, row) in grid.into_iter().enumerate() {
-        let baseline_dy = y_top + row_asc[ri];
+    let rows = grid.into_iter().map(|row| {
+        let mut out = MathBox::empty();
         let mut x = 0.0;
-        for (ci, cell) in row.into_iter().enumerate() {
-            let cw = col_w[ci];
-            let dx = x + (cw - cell.width) / 2.0; // centre in the column (mcJc default)
-            out.absorb(cell, dx, baseline_dy);
-            x += cw + col_gap;
+        for (cell, width) in row.into_iter().zip(&widths) {
+            let dx = x + (width - cell.width) / 2.0; // centre in the column (mcJc default)
+            out.absorb(cell, dx, 0.0);
+            x += width + 0.6 * em;
         }
-        y_top += row_asc[ri] + row_desc[ri] + row_gap;
-    }
-
-    out.width = total_w;
-    out.ascent = ascent;
-    out.descent = descent;
-    out
+        // Every row is as wide as the grid, so that its columns line up.
+        out.width = widths.iter().sum::<f64>() + 0.6 * em * widths.len().saturating_sub(1) as f64;
+        out
+    });
+    stack_rows(rows.collect(), 0.35 * em, style, ctx)
 }
 
-// ─── equation arrays, functions, accents, bars, groups, limits, ──────────────
-//     pre-scripts, boxes, border boxes, phantoms
-
-/// An advance-only spacer (no glyph, no vertical extent) used to seat a thin
-/// space between a function name and its argument.
-fn spacer(width: f64) -> MathBox {
-    MathBox {
-        width,
-        ascent: 0.0,
-        descent: 0.0,
-        nodes: Vec::new(),
-        align: None,
-    }
+/// Equation array (`m:eqArr`): a single centred column of rows. In a
+/// [`layout_delimiter`] it is the binomial. Rows do not align at their `&`
+/// marks yet; each is centred, which is exact for the 2-row binomial.
+fn layout_equation_array(e: &EquationArray, style: Style, ctx: &MathContext) -> MathBox {
+    let rows = e
+        .equations
+        .iter()
+        .map(|z| layout_array_row(z, style, ctx))
+        .collect();
+    stack_rows(rows, ctx.consts.stack_gap_min * ctx.em(style), style, ctx)
 }
 
-/// A single glyph grown so its natural WIDTH ≈ `target_w`, by scaling the font
-/// point size (clamped 1.0–4.0×). The width-driven companion to [`grown_glyph`]
-/// — used to stretch a group-char brace across the group it spans. Aspect
-/// distortion (height grows with width) is the accepted proxy for true
-/// stretchy glyph-part assembly. Natural width is guarded `>= 1.0`.
-fn grown_glyph_w(ch: &str, target_w: f64, style: &RunStyle, ctx: &MathContext<'_>) -> MathBox {
-    let (_, natural_w, _, _) = measure(ch, style, ctx);
-    let scale = (target_w / natural_w.max(1.0)).clamp(1.0, 4.0);
-    glyph_box(ch, &scaled(style, scale), ctx)
-}
-
-/// Which side a limit/label stacks on relative to its base.
-enum StackSide {
-    /// Above the base (upper limit).
-    Over,
-    /// Below the base (lower limit).
-    Under,
-}
-
-/// Stack `lim` centred over or under `base` with `gap` between them, reserving
-/// the extra ascent/descent. Shared by the `m:limUpp`/`m:limLow` paths (the same
-/// centred over/under geometry the ∑ limits use).
-fn stack_over_under(base: MathBox, lim: MathBox, side: StackSide, gap: f64) -> MathBox {
-    let col_w = base.width.max(lim.width);
-    let base_w = base.width;
-    let base_asc = base.ascent;
-    let base_desc = base.descent;
-    let lim_w = lim.width;
-    let lim_asc = lim.ascent;
-    let lim_desc = lim.descent;
-
-    let mut out = MathBox::empty();
-    out.absorb(base, (col_w - base_w) / 2.0, 0.0);
-    match side {
-        StackSide::Over => {
-            out.absorb(lim, (col_w - lim_w) / 2.0, -(base_asc + gap + lim_desc));
-            out.ascent = base_asc + gap + lim_desc + lim_asc;
-            out.descent = base_desc;
-        }
-        StackSide::Under => {
-            out.absorb(lim, (col_w - lim_w) / 2.0, base_desc + gap + lim_asc);
-            out.ascent = base_asc;
-            out.descent = base_desc + gap + lim_asc + lim_desc;
-        }
-    }
-    out.width = col_w;
-    out
-}
-
-/// Equation array (`m:eqArr`): a single centred column of full-size rows. Mirrors
-/// the single-column matrix path — every row at BASE size, centred on the math
-/// axis — so wrapping the result in the already-working [`layout_delimiter`]
-/// grows the brackets to the full stacked height (that is the binomial). Rows do
-/// not align at their `&` marks yet; each is centred, which is exact for the
-/// 2-row binomial.
-fn layout_equation_array(e: &EquationArray, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let em = pt_to_px(style.font_pt);
-    let axis = ctx.consts.axis(style.font_pt); // real MATH axis_height (else proxy)
-    // stack_gap_min from the MATH table (proxy 0.35em) — the inter-row spacing.
-    let row_gap = ctx.consts.stack_gap * em;
-
-    let rows: Vec<MathBox> = e.equations.iter().map(|z| layout_array_row(z, style, ctx)).collect();
-    let n = rows.len();
-    if n == 0 {
+/// `rows` one below another, `gap` apart and each at least as high as a line of
+/// the font, the whole centred on the math axis.
+fn stack_rows(rows: Vec<MathBox>, gap: f64, style: Style, ctx: &MathContext) -> MathBox {
+    if rows.is_empty() {
         return MathBox::empty();
     }
-    let max_w = rows.iter().map(|r| r.width).fold(0.0, f64::max);
-    let total_h: f64 = rows.iter().map(|r| r.ascent + r.descent).sum::<f64>()
-        + row_gap * n.saturating_sub(1) as f64;
-
-    // Centre the stack on the math axis (mirrors layout_matrix).
-    let ascent = total_h / 2.0 + axis;
-    let descent = total_h / 2.0 - axis;
-
+    let (ascent, descent) = ctx.strut(style);
+    let width = rows.iter().map(|r| r.width).fold(0.0, f64::max);
     let mut out = MathBox::empty();
-    let mut y_top = -ascent;
-    for r in rows {
-        let asc_i = r.ascent;
-        let desc_i = r.descent;
-        let w_i = r.width;
-        let baseline_dy = y_top + asc_i;
-        out.absorb(r, (max_w - w_i) / 2.0, baseline_dy);
-        y_top += asc_i + desc_i + row_gap;
+    let mut y = -gap;
+    for row in rows {
+        y += gap + row.ascent.max(ascent);
+        let (dx, below) = ((width - row.width) / 2.0, row.descent.max(descent));
+        out.absorb(row, dx, y);
+        y += below;
     }
-
-    out.width = max_w;
-    out.ascent = ascent;
-    out.descent = descent;
-    out
+    out.descent = y;
+    out.centred(ctx.axis(style))
 }
 
 /// One argument of an equation array. An `&` in its own text is an align or a
 /// spacer mark, never a character (§22.1.2.34). In a literal or a normal text
 /// run no character has a meaning beyond itself (§22.1.2.58, §22.1.2.74).
-fn layout_array_row(zone: &MathZone, style: &RunStyle, ctx: &MathContext) -> MathBox {
+fn layout_array_row(zone: &MathZone, style: Style, ctx: &MathContext) -> MathBox {
     let plain = |r: &MathRun| r.properties.as_ref().is_some_and(|p| p.literal || p.normal);
     row(zone.elements.iter().map(|el| match el {
         MathElement::Run(r) if r.text.contains('&') && !plain(r) => {
             let unmarked = MathRun { text: r.text.replace('&', ""), properties: r.properties.clone() };
-            layout_run(&unmarked, style, ctx)
+            layout_run(&unmarked, style, ctx, MathStyle::Italic)
         }
         other => layout_element(other, style, ctx),
     }))
 }
 
+// ─── functions, marks, boxes ─────────────────────────────────────────────────
+
+/// An advance-only space.
+fn spacer(width: f64) -> MathBox {
+    MathBox {
+        width,
+        ..MathBox::empty()
+    }
+}
+
 /// Function application (`m:func`): the function's name, a thin space, then the
 /// argument, all on a shared baseline.
-fn layout_function(f: &Function, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let thin = 0.17 * pt_to_px(style.font_pt); // advance-only thin space
-
+fn layout_function(f: &Function, style: Style, ctx: &MathContext) -> MathBox {
     // A name's run that names no style is upright, as in the examples of
     // §22.1.2.37 and §22.1.2.39. Any other child keeps its own layout.
     let name = row(f.name.elements.iter().map(|el| match el {
-        MathElement::Run(r) => layout_run_with(r, style, ctx, MathStyle::Plain),
+        MathElement::Run(r) => layout_run(r, style, ctx, MathStyle::Plain),
         other => layout_element(other, style, ctx),
     }));
-    let arg = layout_zone(&f.argument, style, ctx);
-
-    // `row` seats the three boxes on one baseline and takes the max asc/desc.
-    row(vec![name, spacer(thin), arg])
+    row([
+        name,
+        spacer(0.17 * ctx.em(style)),
+        layout_zone(&f.argument, style, ctx),
+    ])
 }
 
 /// Map an OMML accent codepoint to a SPACING display glyph the snapped-rect /
@@ -1714,63 +1610,35 @@ fn accent_glyph(chr: Option<&str>) -> Option<&'static str> {
     })
 }
 
-/// Accent (`m:acc`): an overlay glyph centred horizontally ABOVE the base, a
-/// small gap above the base ascent. Overlay ⇒ adds NO advance width (box width =
-/// base width); ascent grows by the accent height. Nested bases keep 2D.
-fn layout_accent(a: &Accent, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let gap = ctx.consts.accent_gap * pt_to_px(style.font_pt);
-    let base = layout_zone(&a.base, style, ctx);
+/// Accent (`m:acc`): a glyph centred just above the ink of the base. It is laid
+/// over it and takes no width of its own.
+fn layout_accent(a: &Accent, style: Style, ctx: &MathContext) -> MathBox {
+    let base = layout_zone(&a.base, style.cramped(), ctx);
     let Some(accent) = accent_glyph(a.character.as_deref()) else {
         return base;
     };
-    let accent = glyph_box(accent, &ctx.route(style), ctx);
-
-    let base_w = base.width;
-    let base_asc = base.ascent;
-    let base_desc = base.descent;
-    let acc_w = accent.width;
-    let acc_asc = accent.ascent;
-    let acc_desc = accent.descent;
-
-    let mut out = MathBox::empty();
-    out.absorb(base, 0.0, 0.0);
-    out.absorb(accent, (base_w - acc_w) / 2.0, -(base_asc + gap + acc_desc));
-    out.width = base_w; // overlay: no advance
-    out.ascent = base_asc + gap + acc_asc + acc_desc;
-    out.descent = base_desc;
-    out
+    let accent = glyph_box(accent, &ctx.run(style), ctx);
+    base.marked(accent, true, 0.05 * ctx.em(style))
 }
 
 /// Bar (`m:bar`): a horizontal rule spanning the base width, above (overline,
-/// default) or below (underline) the base with a small gap. Uses the existing
-/// [`MathNode::Rule`] (fraction/vinculum convention). The parser does not yet
-/// read `barPr/m:pos`, so `position` is `None` (overline) until the fork adds it.
-fn layout_bar(b: &Bar, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let em = pt_to_px(style.font_pt);
-    let base = layout_zone(&b.base, style, ctx);
-    let base_w = base.width;
-    let base_asc = base.ascent;
-    let base_desc = base.descent;
-
-    let mut out = MathBox::empty();
-    out.absorb(base, 0.0, 0.0);
+/// default) or below (underline) the base with a small gap. The parser does not
+/// yet read `barPr/m:pos`, so `position` is `None` (overline) until it does.
+fn layout_bar(b: &Bar, style: Style, ctx: &MathContext) -> MathBox {
+    let (c, em) = (&ctx.consts, ctx.em(style));
+    let mut out = layout_zone(&b.base, style.cramped(), ctx);
+    let width = out.width;
     if matches!(b.position, Some(VerticalPosition::Bottom)) {
-        // underbar_* from the MATH table (proxy 0.06/0.08em).
-        let thickness = (ctx.consts.underbar_thickness * em).max(1.0);
-        let gap = ctx.consts.underbar_gap * em;
-        out.nodes.push(MathNode::Rule { x: 0.0, y: base_desc + gap, w: base_w, thickness });
-        out.ascent = base_asc;
-        out.descent = base_desc + gap + thickness;
+        let thickness = (c.underbar_rule_thickness * em).max(1.0);
+        let y = out.descent + c.underbar_vertical_gap * em + thickness / 2.0;
+        out.rule(0.0, y, width, thickness);
+        out.descent += c.underbar_extra_descender * em;
     } else {
-        // overbar_* from the MATH table (proxy 0.06/0.08em).
-        let thickness = (ctx.consts.overbar_thickness * em).max(1.0);
-        let gap = ctx.consts.overbar_gap * em;
-        let extra = ctx.consts.overbar_extra_ascender * em;
-        out.nodes.push(MathNode::Rule { x: 0.0, y: -(base_asc + gap), w: base_w, thickness });
-        out.ascent = base_asc + gap + thickness + extra;
-        out.descent = base_desc;
+        let thickness = (c.overbar_rule_thickness * em).max(1.0);
+        let y = out.ascent + c.overbar_vertical_gap * em + thickness / 2.0;
+        out.rule(0.0, -y, width, thickness);
+        out.ascent += c.overbar_extra_ascender * em;
     }
-    out.width = base_w;
     out
 }
 
@@ -1787,13 +1655,8 @@ fn group_char_default_top(ch: &str) -> bool {
 /// Group character (`m:groupChr`): a brace (default underbrace U+23DF) stretched
 /// to the group WIDTH and placed above or below it (overlay, no advance). The
 /// parser reads `chr` but not pos/vertJc, so the side defaults by glyph class.
-fn layout_group_char(g: &GroupChar, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let gap = 0.06 * pt_to_px(style.font_pt);
+fn layout_group_char(g: &GroupChar, style: Style, ctx: &MathContext) -> MathBox {
     let base = layout_zone(&g.base, style, ctx);
-    let base_w = base.width;
-    let base_asc = base.ascent;
-    let base_desc = base.descent;
-
     let ch = g.character.as_deref().unwrap_or("\u{23DF}"); // ⏟ underbrace
     if ch.is_empty() {
         return base; // `m:chr` without a value: no character (§22.1.2.20)
@@ -1803,83 +1666,8 @@ fn layout_group_char(g: &GroupChar, style: &RunStyle, ctx: &MathContext) -> Math
         Some(VerticalPosition::Bottom) => false,
         None => group_char_default_top(ch),
     };
-    // Stretchy brace: MATH horizontal size variant sized to the group width with
-    // a math face; the point-scale proxy without one.
-    let brace = ctx.hstretch(ch, base_w, style);
-    let ch_w = brace.width;
-    let ch_asc = brace.ascent;
-    let ch_desc = brace.descent;
-
-    let mut out = MathBox::empty();
-    out.absorb(base, 0.0, 0.0);
-    if top {
-        out.absorb(brace, (base_w - ch_w) / 2.0, -(base_asc + gap + ch_desc));
-        out.ascent = base_asc + gap + ch_asc + ch_desc;
-        out.descent = base_desc;
-    } else {
-        out.absorb(brace, (base_w - ch_w) / 2.0, base_desc + gap + ch_asc);
-        out.ascent = base_asc;
-        out.descent = base_desc + gap + ch_asc + ch_desc;
-    }
-    out.width = base_w; // overlay
-    out
-}
-
-/// Lower limit (`m:limLow`): a smaller limit expression stacked centred BELOW the
-/// base (e.g. `lim` with `x→0` under it). Reuses [`stack_over_under`].
-fn layout_lower_limit(l: &Limit, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let gap = ctx.consts.lower_limit_gap * pt_to_px(style.font_pt);
-    let base = layout_zone(&l.base, style, ctx);
-    let lim = layout_zone(&l.limit, &scaled(style, ctx.consts.script_percent), ctx);
-    stack_over_under(base, lim, StackSide::Under, gap)
-}
-
-/// Upper limit (`m:limUpp`): a smaller limit expression stacked centred ABOVE the
-/// base. Reuses [`stack_over_under`].
-fn layout_upper_limit(l: &Limit, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let gap = ctx.consts.upper_limit_gap * pt_to_px(style.font_pt);
-    let base = layout_zone(&l.base, style, ctx);
-    let lim = layout_zone(&l.limit, &scaled(style, ctx.consts.script_percent), ctx);
-    stack_over_under(base, lim, StackSide::Over, gap)
-}
-
-/// Pre-script (`m:sPre`): a sub/super-script column seated to the LEFT of the
-/// base, right-aligned so it hugs the base (the isotope ⁿₖX shape). Shares the
-/// superscript/subscript baseline shifts (from [`MathConstantsPx`]) with the
-/// trailing scripts.
-fn layout_pre_script(p: &PreScript, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let em = pt_to_px(style.font_pt);
-    let sup_shift = ctx.consts.superscript_shift_up * em;
-    let sub_shift = ctx.consts.subscript_shift_down * em;
-    let small = scaled(style, ctx.consts.script_percent);
-    let sub = layout_zone(&p.subscript, &small, ctx);
-    let sup = layout_zone(&p.superscript, &small, ctx);
-    let body = layout_zone(&p.base, style, ctx);
-
-    let col_w = sub.width.max(sup.width);
-    let sub_w = sub.width;
-    let sub_desc = sub.descent;
-    let sup_w = sup.width;
-    let sup_asc = sup.ascent;
-    let body_w = body.width;
-    let body_asc = body.ascent;
-    let body_desc = body.descent;
-
-    let mut out = MathBox::empty();
-    // Right-align the column against the base (hug it), scripts shifted up/down.
-    out.absorb(sup, col_w - sup_w, -sup_shift);
-    out.absorb(sub, col_w - sub_w, sub_shift);
-    out.absorb(body, col_w, 0.0);
-    out.width = col_w + body_w;
-    out.ascent = body_asc.max(sup_shift + sup_asc);
-    out.descent = body_desc.max(sub_shift + sub_desc);
-    out
-}
-
-/// Box (`m:box`): a transparent grouping wrapper — pure pass-through (break/align
-/// hints are ignored for layout).
-fn layout_box(b: &MathBoxElem, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    layout_zone(&b.content, style, ctx)
+    let brace = ctx.hstretch(ch, base.width, style);
+    base.marked(brace, top, 0.06 * ctx.em(style))
 }
 
 /// Border box (`m:borderBox`): the inner content plus a rectangle drawn from the
@@ -1887,52 +1675,48 @@ fn layout_box(b: &MathBoxElem, style: &RunStyle, ctx: &MathContext) -> MathBox {
 /// (left/right), each suppressible via the `hide_*` flags (default: all shown).
 /// Diagonal strikes are a documented floor (the snapped-rect painter can't draw
 /// crisp rotated lines); through-strikes await `borderBoxPr` parsing in the fork.
-fn layout_border_box(b: &BorderBox, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let em = pt_to_px(style.font_pt);
+fn layout_border_box(b: &BorderBox, style: Style, ctx: &MathContext) -> MathBox {
+    let em = ctx.em(style);
     let pad = 0.15 * em;
-    let thickness = (ctx.consts.overbar_thickness * em).max(1.0);
+    let thickness = (ctx.consts.overbar_rule_thickness * em).max(1.0);
     let inner = layout_zone(&b.content, style, ctx);
-    let inner_w = inner.width;
-    let inner_asc = inner.ascent;
-    let inner_desc = inner.descent;
-
-    let full_w = inner_w + 2.0 * (pad + thickness);
-    let asc = inner_asc + pad + thickness;
-    let desc = inner_desc + pad + thickness;
-    let full_h = asc + desc;
-
+    let (above, below) = (inner.ascent + pad, inner.descent + pad);
+    let width = inner.width + 2.0 * (pad + thickness);
     let mut out = MathBox::empty();
     out.absorb(inner, pad + thickness, 0.0);
-    if !b.hide_top {
-        out.nodes.push(MathNode::Rule { x: 0.0, y: -(inner_asc + pad), w: full_w, thickness });
+    let (ascent, descent) = (above + thickness, below + thickness);
+    for (hidden, y) in [(b.hide_top, -above), (b.hide_bottom, below)] {
+        if !hidden {
+            out.rule(0.0, y, width, thickness);
+        }
     }
-    if !b.hide_bottom {
-        out.nodes.push(MathNode::Rule { x: 0.0, y: inner_desc + pad, w: full_w, thickness });
+    for (hidden, x) in [(b.hide_left, 0.0), (b.hide_right, width)] {
+        if !hidden {
+            let height = ascent + descent;
+            out.nodes.push(MathNode::VRule {
+                x,
+                y: -ascent,
+                thickness,
+                height,
+            });
+        }
     }
-    if !b.hide_left {
-        out.nodes.push(MathNode::VRule { x: 0.0, y: -asc, thickness, height: full_h });
+    MathBox {
+        width,
+        ascent,
+        descent,
+        ..out
     }
-    if !b.hide_right {
-        out.nodes.push(MathNode::VRule { x: full_w, y: -asc, thickness, height: full_h });
-    }
-    out.width = full_w;
-    out.ascent = asc;
-    out.descent = desc;
-    out
 }
 
 /// Phantom (`m:phant`): lay the inner content for DIMENSIONS only, then DROP all
 /// its primitives — an invisible spacer that reserves width/ascent/descent while
 /// painting nothing. The `phantPr` zeroWid/zeroAsc/zeroDesc flags await fork
 /// parsing; until then a phantom is always a full invisible box.
-fn layout_phantom(p: &Phantom, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let inner = layout_zone(&p.content, style, ctx);
+fn layout_phantom(p: &Phantom, style: Style, ctx: &MathContext) -> MathBox {
     MathBox {
-        width: inner.width,
-        ascent: inner.ascent,
-        descent: inner.descent,
-        nodes: Vec::new(), // render nothing
-        align: None,
+        nodes: Vec::new(),
+        ..layout_zone(&p.content, style, ctx)
     }
 }
 

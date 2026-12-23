@@ -26,6 +26,13 @@ are held stable regardless.
   not read. A document can turn these settings off, and then the paragraph's
   alignment counts. Text that shares a paragraph with such an equation keeps
   the paragraph's alignment; it was centered too.
+- Documents: the parts of an equation stand where its font says they do, by the
+  ink of their letters: fractions, scripts and limits are closer, an operator
+  and its brackets are centred on the bar of a fraction beside them, the limits
+  of an integral stand at its top and its foot, the bar of a root meets its
+  sign, and an accent is just over its letter. A line with an equation is as
+  high as that needs, and no lower than a line of text. It was too high for
+  most, and parts of some ran into each other.
 - Documents: a bracket, separator or accent that an equation gives as no
   character is not drawn; the usual one was. Where the file names no
   separator, a vertical line stands between the parts of a bracket, as the

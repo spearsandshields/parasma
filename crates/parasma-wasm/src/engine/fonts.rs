@@ -760,10 +760,10 @@ pub(crate) struct ShapedGlyph {
     pub(crate) x_advance: f64,
     pub(crate) x_offset: f64,
     pub(crate) y_offset: f64,
-    /// The face-relative glyph index rustybuzz selected. RETAINED FOR THE ORACLE
-    /// ONLY — nothing paints from it, because paint is `fill_text` on the
-    /// run's *text*, not a gid run. It is here because glyph identity is the one
-    /// axis no other pin can express: the GLYPH stream can then red on "same
+    /// The face-relative glyph index rustybuzz selected. An equation is measured
+    /// by it ([`FaceCache::ink`]); nothing paints from it, because paint is
+    /// `fill_text` on the run's *text*, not a gid run. It is also the one axis
+    /// no other pin can express: the GLYPH stream can then red on "same
     /// advance, wrong glyph", the failure `FaceCache` reuse could produce.
     ///
     /// Measured cost of carrying it: ZERO bytes — `{u32,f64,f64,f64}` was already
@@ -1094,11 +1094,7 @@ impl<'f> FaceCache<'f> {
 
     /// Whether `font` has a glyph for `c`, through this scope's face for it.
     pub(crate) fn has_glyph(&self, font: &'f LoadedFont, c: char) -> bool {
-        let mut faces = self.faces.borrow_mut();
-        let face = faces
-            .entry(font as *const LoadedFont as usize)
-            .or_insert_with(|| build_face(font));
-        face.glyph_index(c).is_some()
+        self.with_face(font, |face| face.glyph_index(c).is_some())
     }
 
     /// `shape` with explicit kerning and ligature features. The canvas draws
@@ -1110,11 +1106,37 @@ impl<'f> FaceCache<'f> {
         font_pt: f64,
         features: crate::engine::paint::GlyphFeatures,
     ) -> Option<ShapedRun> {
+        self.with_face(font, |face| shape_with_face(face, text, font_pt, features))
+    }
+
+    /// How far the ink of `run`, shaped with `font` at `font_pt`, reaches above
+    /// the baseline and below it, in px. Either is negative where all the ink is
+    /// on the other side. `None` where the run has none.
+    pub(crate) fn ink(
+        &self,
+        run: &ShapedRun,
+        font: &'f LoadedFont,
+        font_pt: f64,
+    ) -> Option<(f64, f64)> {
+        let scale = pt_to_px(font_pt) / f64::from(font.units_per_em);
+        self.with_face(font, |face| {
+            let glyphs = run.glyphs.iter().filter_map(|g| {
+                let ink = face.glyph_bounding_box(ttf_parser::GlyphId(g.gid as u16))?;
+                let (top, bottom) = (f64::from(ink.y_max), f64::from(ink.y_min));
+                Some((top * scale + g.y_offset, -(bottom * scale + g.y_offset)))
+            });
+            glyphs.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+        })
+    }
+
+    fn with_face<T>(
+        &self,
+        font: &'f LoadedFont,
+        read: impl FnOnce(&rustybuzz::Face<'f>) -> T,
+    ) -> T {
         let mut faces = self.faces.borrow_mut();
-        let face = faces
-            .entry(font as *const LoadedFont as usize)
-            .or_insert_with(|| build_face(font));
-        shape_with_face(face, text, font_pt, features)
+        let key = font as *const LoadedFont as usize;
+        read(faces.entry(key).or_insert_with(|| build_face(font)))
     }
 }
 

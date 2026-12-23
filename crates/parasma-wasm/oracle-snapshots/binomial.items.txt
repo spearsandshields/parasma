@@ -2,4 +2,4 @@ y0 b0 i0 pt11.00 fam"" ea"" cs"" rcx0 col"#000000" u=none st0 ds0 va=base hl- rs
 == page 0 num1 sect0
 L0 p0 f1 l1 segs1
   S0 n1
-    i0 y0 w29.95 cw29.95 c- "" math w29.95 a21.71 d14.37 n4 disp1 "(𝑛𝑘)"
+    i0 y0 w29.95 cw29.95 c- "" math w29.95 a23.91 d14.37 n4 disp1 "(𝑛𝑘)"
