@@ -328,7 +328,7 @@ pub(crate) fn position_part(
                 }
                 let n = pc.lines.len();
                 for (li, line) in pc.lines.iter().enumerate().skip(first) {
-                    let ascent = pc.layout.ascent(line.max_ascent, line.drawing_extra);
+                    let ascent = pc.layout.ascent(line.max_ascent, line.max_descent, line.drawing_extra);
                     let baseline_y = y + ascent;
                     let height = pc.height(li..li + 1);
                     if end.is_some_and(|end| {

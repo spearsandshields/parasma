@@ -431,7 +431,7 @@ pub(crate) fn place(
                     };
                     let end = LineEnd::of(line.ends_with, li + 1 == lines.len());
                     let items = line.items.clone();
-                    let ascent = layout.ascent(line.max_ascent, line.drawing_extra);
+                    let ascent = layout.ascent(line.max_ascent, line.max_descent, line.drawing_extra);
                     let placed = PagedLine {
                         segments: vec![layout.place_line(items, page_width, ml, mr, indent, end)],
                         para: cache.para_id.unwrap_or(PARA_SENTINEL),

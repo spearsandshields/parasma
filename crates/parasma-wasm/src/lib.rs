@@ -3933,7 +3933,7 @@ impl Viewer {
                             }
                             let lh = height.advance;
                             placed = wl.items_end;
-                            let ascent = $cache.layout.ascent(wl.max_ascent, wl.drawing_extra);
+                            let ascent = $cache.layout.ascent(wl.max_ascent, wl.max_descent, wl.drawing_extra);
                             let baseline_y = margin_top + y_in_page + ascent;
                             let hard = wl.ends_with;
                             let pb = matches!(hard, BreakAfter::PageBreak | BreakAfter::ColumnBreak);
@@ -4060,7 +4060,7 @@ impl Viewer {
                         let cur_col = &geo.columns[col_idx];
                         let col_ml = cur_col.x_offset_px;
                         let col_mr = page_w - cur_col.x_offset_px - cur_col.width_px;
-                        let ascent = $cache.layout.ascent(line.max_ascent, line.drawing_extra);
+                        let ascent = $cache.layout.ascent(line.max_ascent, line.max_descent, line.drawing_extra);
                         let baseline_y = margin_top + y_in_page + ascent;
                         let (content_left, content_right) = $cache.layout.box_sides(col_ml, page_w - col_mr);
                         current.push(PageElement::Line(PagedLine {
@@ -4885,7 +4885,7 @@ impl Viewer {
                                         .then_some(line.ends_with);
                                     let end = LineEnd::of(line.ends_with, pidx + 1 == packed.len());
                                     let segment = cache.layout.place_line(line.items.clone(), page_w, cml, cmr, lie, end);
-                                    let ascent = cache.layout.ascent(line.max_ascent, line.drawing_extra);
+                                    let ascent = cache.layout.ascent(line.max_ascent, line.max_descent, line.drawing_extra);
                                     let baseline_y = margin_top + y_in_page + ascent;
                                     let (content_left, content_right) = cache.layout.box_sides(cml, page_w - cmr);
                                     current.push(PageElement::Line(PagedLine {
@@ -4985,7 +4985,7 @@ impl Viewer {
                             let col_mr = page_w - col.x_offset_px - col.width_px;
                             let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                             let is_last_line = cache.line_end(line_idx).as_last;
-                            let ascent = cache.layout.ascent(line.max_ascent, line.drawing_extra);
+                            let ascent = cache.layout.ascent(line.max_ascent, line.max_descent, line.drawing_extra);
                             let baseline_y = margin_top + y_in_page + ascent;
                             let is_first = line_idx == 0;
                             let (content_left, content_right) = cache.layout.box_sides(col_ml, page_w - col_mr);

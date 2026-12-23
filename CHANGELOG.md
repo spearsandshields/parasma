@@ -10,6 +10,8 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: on lines of a least height, the room that adds is above the text,
+  as in Word. It was below.
 - Documents: lighter and darker shades of a theme colour, in fills, text and
   borders, are the colours Word shows. They came out greyer.
 - Documents: text on lines of an exact height stands four fifths of the way

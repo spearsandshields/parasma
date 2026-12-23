@@ -1793,21 +1793,25 @@ impl ParagraphLayout {
         right - left
     }
 
-    /// How far below the top of a line its text stands, for text that reaches
-    /// `max_ascent` over it; `drawing_extra` as for [`Self::line_height`].
+    /// How far below the top of a line its text stands, for content that reaches
+    /// `max_ascent` over it and `max_descent` under it; `drawing_extra` as for
+    /// [`Self::line_height`].
     ///
-    /// A line of an exact height (§17.3.1.33) has its text at 80 % of that,
-    /// whatever its size: small text has more of the room above it, and large
-    /// text reaches over the top. Inferred, not seen: Word lowers the letters it
-    /// sets in drop caps (`w:position`) by what brings them from there to the
-    /// text beside them, at 2, 3 and 4 lines.
+    /// SEEN IN WORD at 30 pt, where the standard says nothing (§17.3.1.33):
+    /// - A line of an exact height has its text at 80 % of that, whatever its
+    ///   size: small text has more of the room above it, and large text reaches
+    ///   over the top.
+    /// - What a least height adds to a line is above its text.
     ///
-    /// Deviations, declared: what reaches over such a line is not cut off
-    /// (§17.18.48), and a drawing taller than the line's text hangs from the
-    /// top of the line.
-    pub(crate) fn ascent(&self, max_ascent: f64, drawing_extra: f64) -> f64 {
-        match (self.line_spacing_rule, self.line_spacing_twips) {
-            (STLineSpacingRule::Exact, Some(height)) if drawing_extra == 0.0 => twips_to_px(height) * 0.8,
+    /// Deviations, declared: what reaches over a line of an exact height is not
+    /// cut off (§17.18.48); a drawing taller than its text hangs from its top;
+    /// and the shading and borders of a paragraph take in what a least height
+    /// adds above its first line, where Word leaves that outside.
+    pub(crate) fn ascent(&self, max_ascent: f64, max_descent: f64, drawing_extra: f64) -> f64 {
+        let Some(height) = self.line_spacing_twips.map(twips_to_px) else { return max_ascent };
+        match self.line_spacing_rule {
+            STLineSpacingRule::Exact if drawing_extra == 0.0 => height * 0.8,
+            STLineSpacingRule::AtLeast => max_ascent.max(height - max_descent),
             _ => max_ascent,
         }
     }
@@ -1948,15 +1952,19 @@ mod line_height_tests {
     }
 
     /// The text of a line of an exact height stands at 80 % of it, whatever its
-    /// size; a tall drawing hangs from its top, and other lines go by their font.
+    /// size, but a tall drawing hangs from its top. A least height adds its room
+    /// above the text, and other lines go by their font.
     #[test]
-    fn exact_spacing_sets_the_text_at_four_fifths_of_the_line() {
+    fn a_lines_text_stands_where_its_height_puts_it() {
         let exact = para(Some(600), STLineSpacingRule::Exact); // 30pt = 40px
-        assert_eq!(exact.ascent(10.0, 0.0), 32.0);
-        assert_eq!(exact.ascent(90.0, 0.0), 32.0);
-        assert_eq!(exact.ascent(90.0, 50.0), 90.0);
-        assert_eq!(para(Some(600), STLineSpacingRule::AtLeast).ascent(10.0, 0.0), 10.0);
-        assert_eq!(para(None, STLineSpacingRule::Exact).ascent(10.0, 0.0), 10.0);
+        assert_eq!(exact.ascent(10.0, 3.0, 0.0), 32.0);
+        assert_eq!(exact.ascent(90.0, 20.0, 0.0), 32.0);
+        assert_eq!(exact.ascent(90.0, 3.0, 50.0), 90.0);
+        let least = para(Some(600), STLineSpacingRule::AtLeast);
+        assert_eq!(least.ascent(10.0, 3.0, 0.0), 37.0);
+        assert_eq!(least.ascent(90.0, 20.0, 0.0), 90.0);
+        assert_eq!(para(Some(600), STLineSpacingRule::Auto).ascent(10.0, 3.0, 0.0), 10.0);
+        assert_eq!(para(None, STLineSpacingRule::Exact).ascent(10.0, 3.0, 0.0), 10.0);
     }
 
     /// 1.15 spacing (line=276) adds 0.15 of a line's text, never of its

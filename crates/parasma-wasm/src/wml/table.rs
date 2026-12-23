@@ -1167,7 +1167,7 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                 let (box_left, box_right) = (cell_x + cell.mar_left, cell_x + cell.width_px - cell.mar_right);
                 for (li, line) in pc.lines.iter().enumerate() {
                     let lh = pc.height(li..li + 1).advance;
-                    let ascent = pc.layout.ascent(line.max_ascent, line.drawing_extra);
+                    let ascent = pc.layout.ascent(line.max_ascent, line.max_descent, line.drawing_extra);
                     content.lines.push(CellLineProto {
                         rel_top: cur,
                         height: lh,
@@ -1569,7 +1569,7 @@ fn build_cell_float_layout(
         );
         for wl in wrapped {
             let lh = pc.layout.line_height(wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.drawing_extra).advance;
-            let ascent = pc.layout.ascent(wl.max_ascent, wl.drawing_extra);
+            let ascent = pc.layout.ascent(wl.max_ascent, wl.max_descent, wl.drawing_extra);
             lines.push(PagedLine {
                 segments: wl.segments,
                 para: pc.para_id.unwrap_or(PARA_SENTINEL),
