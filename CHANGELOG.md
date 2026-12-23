@@ -40,6 +40,9 @@ are held stable regardless.
   their starts below one another, or each at the left, at the right or in the
   middle. An equation wider than its line starts at the line's left edge; a
   centered one had its start cut off as well as its end.
+- Documents: a tab to a centered or right stop lines up what follows it on its
+  own line. What came after a line break counted too, and moved the text or the
+  equation at the stop to the left.
 - Documents: the parts of an equation stand where its font says they do, by the
   ink of their letters: fractions, scripts and limits are closer, an operator
   and its brackets are centred on the bar of a fraction beside them, the limits

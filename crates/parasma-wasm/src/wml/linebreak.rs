@@ -1584,8 +1584,8 @@ fn widen_characters(items: &mut [Item], ending: &[bool], extra: f64) -> bool {
 }
 
 /// The lookahead a tab's alignment needs: the total advance of the run of items
-/// that FOLLOW it up to the next tab, and the part of that run preceding the
-/// first decimal separator.
+/// that FOLLOW it up to the next tab or the end of the line, and the part of
+/// that run preceding the first decimal separator.
 ///
 /// Neither depends on where the tab lands, so both are computed once, before
 /// packing — which is precisely what lets the resolution itself move INSIDE the
@@ -1601,6 +1601,7 @@ pub(crate) struct TabLookahead {
 /// so the overwhelmingly common case allocates nothing.
 pub(crate) fn tab_lookaheads<I: Borrow<Item>>(items: &[I]) -> Vec<TabLookahead> {
     let is_tab = |it: &I| <I as Borrow<Item>>::borrow(it).tab.is_some();
+    let ends_line = |it: &I| <I as Borrow<Item>>::borrow(it).break_after.ends_line();
     if !items.iter().any(is_tab) {
         return Vec::new();
     }
@@ -1608,9 +1609,11 @@ pub(crate) fn tab_lookaheads<I: Borrow<Item>>(items: &[I]) -> Vec<TabLookahead> 
         if !is_tab(it) {
             return TabLookahead::default();
         }
-        let following = &items[i + 1..];
-        let span_end = following.iter().take_while(|f| !is_tab(f)).count();
-        let span = &following[..span_end];
+        let mut end = i + 1;
+        while !ends_line(&items[end - 1]) && items.get(end).is_some_and(|f| !is_tab(f)) {
+            end += 1;
+        }
+        let span = &items[i + 1..end];
         TabLookahead {
             following_width: span.iter().map(|f| <I as Borrow<Item>>::borrow(f).width).sum(),
             pre_sep: decimal_pre_separator_width(span),

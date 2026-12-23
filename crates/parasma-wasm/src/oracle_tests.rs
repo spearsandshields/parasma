@@ -7930,6 +7930,34 @@ fn math_break_ends_a_line() {
     assert_eq!(count.count(), 3);
 }
 
+/// A tab moves what follows it on its own line (§17.3.1.37): text or an
+/// equation after a line break takes no part in where a centre or right stop
+/// sets the line before the break.
+#[test]
+fn tab_does_not_reach_past_a_line_break() {
+    let tabs = r#"<w:tabs><w:tab w:val="center" w:pos="4680"/></w:tabs>"#;
+    let tab = "<w:r><w:tab/></w:r>";
+    let (a, long) = (mr("a"), mr("a=b+c+d+e+f"));
+    let after = |content: &str| {
+        let viewer = layout(math_docx(&p(tabs, &[tab, content].concat())));
+        let pages = viewer.pages.borrow();
+        let first = pages[0].elements.iter().find_map(|e| match e {
+            PageElement::Line(line) => Some(line),
+            _ => None,
+        });
+        let items = &first.unwrap().segments[0].items;
+        items[0].width
+    };
+    let text = |more: &str| after(&format!("{}<w:r><w:br/></w:r>{more}", r("", "Ab")));
+    let equation = |more: &str| {
+        after(&format!(
+            "<m:oMath>{a}{MATH_BREAK}</m:oMath><m:oMath>{more}</m:oMath>"
+        ))
+    };
+    assert_px(text(&r("", "A much longer line")), text(""), "text");
+    assert_px(equation(&long), equation(&a), "an equation");
+}
+
 /// §22.1.2.51, §22.1.3.7: the lines of a math paragraph are centred as one
 /// block with their starts below one another (`centerGroup`, the default), or
 /// each on its own (`center`), or set at an edge.
