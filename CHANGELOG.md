@@ -45,6 +45,10 @@ are held stable regardless.
   half, two or any other number where it does. They were too far apart, and
   asking changed nothing. The first or the last row stands on the line of the
   text beside it where the file says so.
+- Documents: equations set one over another line up where the file marks them,
+  such as at their equals signs, in one column or several; each was centered by
+  itself. Those set to fill the line are spread over it, as far as the page,
+  column or table cell goes.
 - Documents: a tab to a centered or right stop lines up what follows it on its
   own line. What came after a line break counted too, and moved the text or the
   equation at the stop to the left.

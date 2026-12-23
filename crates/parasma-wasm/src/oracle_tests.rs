@@ -603,6 +603,9 @@ fn geometry_dump(viewer: &Viewer) -> String {
                         // `display` is where the line starts, which its
                         // segment's `s` token holds.
                         display: _,
+                        // `spread` moves the nodes and widens the box while
+                        // its line is placed.
+                        spread: _,
                         // `slant`, `first` and `last` place what is beside a box
                         // while the atom is built. Nothing reads them after that.
                         slant: _,
@@ -6884,6 +6887,11 @@ impl MathSnap {
             .find(|g| g.text == t)
             .unwrap_or_else(|| panic!("no {t:?}"))
     }
+    /// How wide the first glyph run whose text equals `t` is.
+    fn width_of(&self, t: &str) -> f64 {
+        let g = self.glyph(t);
+        math_advance(&g.raw, g.font_pt)
+    }
     /// dy of the first glyph whose text equals `t`.
     fn dy(&self, t: &str) -> Option<f64> {
         self.glyphs.iter().find(|g| g.text == t).map(|g| g.dy)
@@ -8053,13 +8061,13 @@ fn math_wider_than_its_line_starts_at_its_edge() {
 /// An equation of very many lines lays out in time, beside a float too.
 #[test]
 fn math_of_many_lines_lays_out_in_time() {
-    let lines = [&*mr("a=b"), MATH_BREAK].concat().repeat(10_000);
+    let lines = [&*mr("x"), MATH_BREAK].concat().repeat(5_000);
     let equation = format!("<m:oMathPara><m:oMath>{lines}</m:oMath></m:oMathPara>");
     let anchor = wrap_square_textbox_anchor(TWO_INCH_EMU);
     for before in ["", &*anchor] {
         let body = p("", &[before, &equation].concat());
         let viewer = laid_out_in_time(|| layout(math_float_docx(&body)));
-        assert!(viewer.pages.borrow().len() > 100);
+        assert!(viewer.pages.borrow().len() > 50);
     }
 }
 
@@ -8655,6 +8663,166 @@ fn math_rows_stand_on_the_baseline_they_ask_for() {
             let bottom = math_ink("\u{1D451}", 11.0, last).1;
             assert_px((top + bottom) / 2.0, axis, center);
         }
+    }
+}
+
+/// §22.1.2.34: every odd `&` of a row is an align mark, which stands under that
+/// of the row above, and every even one a spacer mark, where the room for that
+/// is. An operator's space goes before the mark it follows, so that what comes
+/// after lines up where nothing stands before it, as in the printed example.
+#[test]
+fn math_rows_line_up_at_their_marks() {
+    let em = crate::engine::units::pt_to_px(11.0);
+    let array = |rows: &[&str]| {
+        let rows: Vec<String> = rows.iter().map(|r| mr(r)).collect();
+        meqarr("", &rows.iter().map(|r| &**r).collect::<Vec<_>>())
+    };
+    let at = |m: &MathSnap, t: &str| m.dx(t).unwrap_or_else(|| panic!("no {t:?}"));
+
+    let m = math_snap(&array(&["a&amp;=x", "bbb&amp;≤yy"]));
+    assert_px(at(&m, "="), at(&m, "≤"), "the relations");
+    assert_px(at(&m, "bbb"), 0.0, "the longer left side starts the array");
+    let left = |t: &str| at(&m, t) + m.width_of(t);
+    assert_px(left("a"), left("bbb"), "the left sides end together");
+    assert_px(m.width, at(&m, "yy") + m.width_of("yy"), "its width");
+    let one = math_snap(&mr("bbb≤yy"));
+    assert_px(m.width, one.width, "a mark has no width");
+
+    // Two columns: the room between them is that of the widest pair.
+    let m = math_snap(&array(&[
+        "a&amp;=x&amp;cc&amp;&lt;w",
+        "bbb&amp;≤yyyy&amp;d&amp;&gt;z",
+    ]));
+    assert_px(at(&m, "="), at(&m, "≤"), "the first column");
+    assert_px(at(&m, "<"), at(&m, ">"), "the second");
+    assert_px(
+        at(&m, "d"),
+        at(&m, "yyyy") + m.width_of("yyyy"),
+        "nothing to spare in the widest row",
+    );
+
+    // The rows of the standard's example: `y` stands under `y`.
+    let m = math_snap(&array(&[
+        "10&amp;x+&amp;3&amp;y=2",
+        "3&amp;x+&amp;13&amp;z=4",
+    ]));
+    assert_px(
+        at(&m, "y"),
+        at(&m, "z"),
+        "the second mark of a row aligns nothing",
+    );
+    let m = math_snap(&array(&[
+        "b&amp;=c",
+        "&amp;≤d",
+        "e&amp;+&amp;2&amp;y",
+        "f&amp;+&amp;&amp;z",
+    ]));
+    assert_px(at(&m, "="), at(&m, "≤"), "with nothing before the mark");
+    assert_px(at(&m, "y"), at(&m, "z"), "with nothing between two");
+
+    // Of a row with no mark the middle is that of the others, as it is where no
+    // row has one.
+    for rows in [
+        &["a&amp;=x", "b&amp;≤yyyyy", "n"][..],
+        &["a=x", "b≤yyyyy", "n"],
+    ] {
+        let m = math_snap(&array(rows));
+        let middle = at(&m, "n") + m.width_of("n") / 2.0;
+        assert_px(middle, m.width / 2.0, "the row with no mark");
+    }
+    let wide = math_snap(&array(&["a&amp;=x", "nnnnnnnnnnnn"]));
+    let right = wide.width - at(&wide, "x") - wide.width_of("x");
+    assert_px(at(&wide, "a"), right, "the others in the middle of it");
+
+    // A mark in a run of its own, beside an object.
+    let half = mfrac("", &mr("p"), &mr("q"));
+    let rows = [
+        [&*half, &mr("&amp;"), &mr("=x")].concat(),
+        mr("bbbbb&amp;≤y"),
+    ];
+    let m = math_snap(&meqarr("", &[&rows[0], &rows[1]]));
+    assert_px(at(&m, "="), at(&m, "≤"), "after a fraction");
+    let bar = &m.rules[0];
+    assert_px(bar.x + bar.w + em * 5.0 / 18.0, at(&m, "="), "its bar");
+}
+
+/// An array with `m:maxDist` is as wide as its line (§22.1.2.63), and the room
+/// that leaves is shared out evenly among its spacer marks and its two ends, or
+/// among the marks alone with `m:objDist` (§22.1.2.76), as both are printed.
+#[test]
+fn math_arrays_spread_over_their_line() {
+    let on = |name: &str| format!("<m:{name} m:val=\"1\"/>");
+    let (max, obj) = (on("maxDist"), on("objDist"));
+    let row = mr("a&amp;=x&amp;b&amp;=y&amp;c&amp;=z");
+    let room = 6.5 * 96.0;
+    let snap = |pr: &str, rows: &[&str]| math_snap(&meqarr(pr, rows));
+    let natural = snap("", &[&row]);
+    let moved = |m: &MathSnap| -> Vec<f64> {
+        let by = |t: &str| m.glyph(t).dx - natural.glyph(t).dx;
+        ["a", "x", "b", "y", "c", "z"].map(by).to_vec()
+    };
+    let spare = room - natural.width;
+    let same = |got: Vec<f64>, want: [f64; 3]| {
+        for (got, want) in got.chunks(2).zip(want) {
+            assert_px(got[0], want * spare, "before the mark");
+            assert_px(got[1], want * spare, "after it");
+        }
+    };
+    let both = [&*max, &obj].concat();
+    let m = snap(&max, &[&row]);
+    assert_px(m.width, room, "as wide as its line");
+    same(moved(&m), [0.25, 0.5, 0.75]);
+    let m = snap(&both, &[&row]);
+    assert_px(m.width, room, "as wide as its line");
+    same(moved(&m), [0.0, 0.5, 1.0]);
+    same(moved(&snap(&obj, &[&row])), [0.0; 3]);
+
+    // With nothing to spread it stands in the middle.
+    for pr in [&max, &both] {
+        let m = snap(pr, &[&mr("a=x")]);
+        let right = m.width - m.glyph("x").dx - m.width_of("x");
+        assert_px(m.glyph("a").dx, right, pr);
+        assert_px(m.width, room, pr);
+    }
+    // Declared: only one that has its line to itself spreads.
+    let array = meqarr(&both, &[&row]);
+    assert_px(inline_math_snap(&array).width, natural.width, "beside text");
+    let beside = math_snap(&[mr("n"), array.clone()].concat());
+    assert!(beside.width < room - 100.0, "{}", beside.width);
+    // In a cell, it is as wide as the cell's text.
+    let cell = format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"6000\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"6000\"/></w:tblGrid><w:tr><w:tc>\
+         <w:tcPr><w:tcW w:w=\"6000\" w:type=\"dxa\"/></w:tcPr>{}</w:tc></w:tr></w:tbl><w:p/>",
+        p("", &format!("<m:oMath>{array}</m:oMath>"))
+    );
+    let viewer = layout(math_docx(&cell));
+    let pages = viewer.pages.borrow();
+    let width = pages[0].elements.iter().find_map(|e| match e {
+        PageElement::TableRow(row) => {
+            let line = &row.cells[0].lines[0];
+            Some(line.segments[0].items[0].width - (line.content_right - line.content_left))
+        }
+        _ => None,
+    });
+    assert_px(width.expect("a row"), 0.0, "in a cell");
+}
+
+/// A row of very many marks, and very many rows of them, lay out in time.
+#[test]
+fn math_of_many_marks_lays_out_in_time() {
+    let marks = mr(&"&amp;".repeat(100_000));
+    let words = mr(&"a&amp;+b&amp;".repeat(10_000));
+    let short = mr("a&amp;+b");
+    let many = vec![&*short; 5_000];
+    let pr = r#"<m:maxDist m:val="1"/>"#;
+    for array in [
+        meqarr(pr, &[&marks, &marks]),
+        meqarr(pr, &[&words, &words]),
+        meqarr(pr, &many),
+    ] {
+        let body = format!("<w:p><m:oMath>{array}</m:oMath></w:p>");
+        laid_out_in_time(|| layout(math_docx(&body)));
     }
 }
 

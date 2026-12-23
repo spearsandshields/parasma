@@ -12,9 +12,9 @@
 //! styled text runs (with the OMML italic-variable convention), super/sub/
 //! sub-super scripts, fractions, n-ary operators (∑/∫ with stacked or
 //! script-placed limits), stretchy delimiters, radicals (sign + vinculum +
-//! degree), matrices (a real grid), equation arrays
-//! (a stacked column, so a delimiter around one grows its brackets to the full
-//! stack = the binomial), functions (upright name + thin space + argument),
+//! degree), matrices (a real grid), equation arrays (rows that line up at their
+//! marks; a delimiter around one grows its brackets to the full stack = the
+//! binomial), functions (upright name + thin space + argument),
 //! accents (overlay glyph centred above the base, no advance), bars
 //! (over/under-line rule), group characters (a width-stretched brace above/
 //! below), lower/upper limits (a shared over/under stacker), pre-scripts (a
@@ -694,6 +694,10 @@ pub(crate) struct MathBox {
     /// How it is set on a line of its own, if it is a display equation and not
     /// one in a line of text.
     pub(crate) display: Option<Display>,
+    /// How an array spreads that is to be as wide as its line (`m:maxDist`,
+    /// §22.1.2.63): of the room to spare, what part the nodes from one on, up to
+    /// the next here, move by.
+    pub(crate) spread: Vec<(usize, f64)>,
 }
 
 /// A single flattened math primitive.
@@ -788,6 +792,7 @@ impl MathBox {
             first: AtomClass::Ord,
             last: AtomClass::Ord,
             display: None,
+            spread: Vec::new(),
         }
     }
 
@@ -831,6 +836,21 @@ impl MathBox {
         self.descent = self.descent.max(child.descent + dy);
         self.nodes
             .extend(child.nodes.into_iter().map(|n| n.shifted(dx, dy)));
+    }
+
+    /// Move the nodes from one on, up to the next in `by`, by so many times
+    /// `unit` to the right.
+    fn shift(&mut self, by: &[(usize, f64)], unit: f64) {
+        let mut by = by.iter().peekable();
+        let mut dx = 0.0;
+        let nodes = std::mem::take(&mut self.nodes).into_iter().enumerate();
+        let shifted = nodes.map(|(i, node)| {
+            while let Some((_, times)) = by.next_if(|(first, _)| *first <= i) {
+                dx = times * unit;
+            }
+            node.shifted(dx, 0.0)
+        });
+        self.nodes = shifted.collect();
     }
 
     /// Draw a horizontal rule with the middle of its stroke at `y`, likewise.
@@ -996,6 +1016,27 @@ pub(crate) fn lone_display(items: &[Item]) -> Option<Display> {
     let first = equations.find_map(|m| m.display)?;
     let alone = items.iter().all(|it| it.math.is_some() || blank(it));
     alone.then_some(first)
+}
+
+/// Make the equation of a line that is `room` wide as wide as that, if it is an
+/// array that spreads. `items` are the line's, which [`lone_display`] is about.
+/// Declared: one that shares its line with another equation does not, nor does
+/// one that is in another object.
+pub(crate) fn spread_over(items: &mut [Item], room: f64) {
+    let spare = room - items.iter().map(|it| it.width).sum::<f64>();
+    let mut equations = items.iter_mut().filter(|it| it.math.is_some());
+    let (Some(item), None) = (equations.next(), equations.next()) else {
+        return;
+    };
+    let Some(math) = item.math.as_mut().filter(|m| !m.spread.is_empty()) else {
+        return;
+    };
+    if spare > 0.0 {
+        let by = std::mem::take(&mut math.spread);
+        math.shift(&by, spare);
+        (math.spread, math.width) = (by, math.width + spare);
+        (item.width, item.content_width) = (math.width, math.width);
+    }
 }
 
 // ─── entry points ────────────────────────────────────────────────────────────
@@ -1284,6 +1325,8 @@ pub(crate) enum AtomClass {
     Inner,
     /// A blank the file holds. What it stands between is spaced as without it.
     Blank,
+    /// A mark of an equation array, likewise ([`marked_row`]).
+    Mark,
 }
 
 /// The class of a character of a run. Declared: one outside this table is a
@@ -1339,31 +1382,65 @@ fn glue(before: AtomClass, after: AtomClass, style: Style) -> f64 {
 /// of. A letter or a digit stands under the lean of a slanted letter, and
 /// anything else clear of it.
 fn row<I: IntoIterator<Item = MathBox>>(atoms: I, style: Style, ctx: &MathContext) -> MathBox {
+    let mut atoms: Vec<MathBox> = atoms.into_iter().filter(|b| !b.is_empty()).collect();
+    let spread = match &mut atoms[..] {
+        [alone] => std::mem::take(&mut alone.spread),
+        _ => Vec::new(),
+    };
+    MathBox {
+        spread,
+        ..marked_row(atoms, style, ctx).0
+    }
+}
+
+/// Where a mark of an equation array stands in its row: the first node after it,
+/// and its place from the row's start, px.
+type MarkAt = (usize, f64);
+
+/// The [`row`] of `atoms`, none of them empty but the marks of an equation array,
+/// and where those stand. The space between two atoms with a mark between them is
+/// before the mark.
+fn marked_row(atoms: Vec<MathBox>, style: Style, ctx: &MathContext) -> (MathBox, Vec<MarkAt>) {
     use AtomClass::*;
-    let atoms: Vec<MathBox> = atoms.into_iter().filter(|b| !b.is_empty()).collect();
     let firsts: Vec<AtomClass> = atoms.iter().map(|b| b.first).collect();
+    let is_term = |c: &AtomClass| !matches!(c, Blank | Mark);
     let mut out = MathBox::empty().of(Blank);
+    let mut marks: Vec<MarkAt> = Vec::new();
+    // How many of them stand before the last term.
+    let mut passed = 0;
     for (i, mut atom) in atoms.into_iter().enumerate() {
+        if atom.first == Mark {
+            marks.push((out.nodes.len(), out.width));
+            continue;
+        }
         if atom.first != Blank {
-            let before = Some(out.last).filter(|c| *c != Blank);
-            let after = firsts[i + 1..].iter().copied().find(|c| *c != Blank);
+            let before = Some(out.last).filter(is_term);
+            let after = firsts[i + 1..].iter().copied().find(is_term);
             let sign = matches!(before, None | Some(Bin | Rel | Op | Open | Punct))
                 || matches!(after, None | Some(Rel | Close | Punct));
             let alone = before.is_none() && after.is_none();
             if (atom.first, atom.last) == (Bin, Bin) && sign && !alone {
                 atom = atom.of(Ord);
             }
-            match before {
-                Some(Letter) if atom.first == Letter => out.width -= out.slant,
-                Some(before) => out.width += glue(before, atom.first, style) / 18.0 * ctx.em(style),
-                None => out.first = atom.first,
+            let space = match before {
+                Some(Letter) if atom.first == Letter => -out.slant,
+                Some(before) => glue(before, atom.first, style) / 18.0 * ctx.em(style),
+                None => {
+                    out.first = atom.first;
+                    0.0
+                }
+            };
+            out.width += space;
+            for (_, x) in &mut marks[passed..] {
+                *x += space;
             }
+            passed = marks.len();
             (out.last, out.slant) = (atom.last, atom.slant);
         }
         let at = out.width;
         out.absorb(atom, at, 0.0);
     }
-    out
+    (out, marks)
 }
 
 // ─── text runs (leaf) ────────────────────────────────────────────────────────
@@ -1956,17 +2033,94 @@ fn layout_matrix(m: &Matrix, style: Style, ctx: &MathContext) -> MathBox {
     stack_rows(rows.collect(), pr.row_spacing, pr.base_align, style, ctx)
 }
 
-/// Equation array (`m:eqArr`): a single centred column of rows. In a
-/// [`layout_delimiter`] it is the binomial. Rows do not align at their `&`
-/// marks yet; each is centred, which is exact for the 2-row binomial.
+/// Equation array (`m:eqArr`): rows that line up at their marks (§22.1.2.34). In
+/// a [`layout_delimiter`] it is the binomial.
+///
+/// The first mark of a row and every other one after it are align marks, each
+/// under the same one of the rows above. The marks between are spacers: what a
+/// row holds from one on stands as far from what is before it as its next align
+/// mark needs. Declared: what has no align mark after it stays beside that.
+///
+/// A row with no mark is centred, as the examples of §22.1.2.34 and §22.1.2.92
+/// are printed. Declared: so are the others, as one block, where it is wider.
 fn layout_equation_array(e: &EquationArray, style: Style, ctx: &MathContext) -> MathBox {
-    let rows = e
-        .equations
-        .iter()
-        .map(|z| layout_array_row(z, style, ctx))
-        .collect();
+    let rows = e.equations.iter().map(|z| layout_array_row(z, style, ctx));
+    let mut rows: Vec<(MathBox, Vec<MarkAt>)> = rows.collect();
+    // Where each align mark stands: as far from the one before it as in the row
+    // that takes most there.
+    let mut stops: Vec<f64> = Vec::new();
+    for (_, marks) in &rows {
+        let mut last = 0.0;
+        for (i, (_, x)) in marks.iter().step_by(2).enumerate() {
+            stops.resize(stops.len().max(i + 1), 0.0);
+            stops[i] = stops[i].max(x - last);
+            last = *x;
+        }
+    }
+    stops.iter_mut().fold(0.0, |last, stop| {
+        *stop += last;
+        *stop
+    });
+    let mut block: f64 = 0.0;
+    for (row, marks) in &mut rows {
+        let mut by = 0.0;
+        let shifts = parts(marks).enumerate().map(|(i, first)| {
+            by = marks.get(2 * i).map_or(by, |(_, x)| stops[i] - x);
+            (first, by)
+        });
+        let shifts: Vec<_> = shifts.collect();
+        row.shift(&shifts, 1.0);
+        row.width += by;
+        if !marks.is_empty() {
+            block = block.max(row.width);
+        }
+    }
+    for (row, marks) in &mut rows {
+        if !marks.is_empty() {
+            row.width = block;
+        }
+    }
+
     let pr = &e.properties;
-    stack_rows(rows, pr.row_spacing, pr.base_align, style, ctx)
+    let spread = if pr.max_distribution {
+        spread_of(&rows, pr.object_distribution)
+    } else {
+        Vec::new()
+    };
+    let rows = rows.into_iter().map(|(row, _)| row).collect();
+    MathBox {
+        spread,
+        ..stack_rows(rows, pr.row_spacing, pr.base_align, style, ctx)
+    }
+}
+
+/// The first node of each part of a row that its spacer marks divide it into.
+fn parts(marks: &[MarkAt]) -> impl Iterator<Item = usize> + '_ {
+    let spacers = marks.iter().skip(1).step_by(2);
+    std::iter::once(0).chain(spacers.map(|(first, _)| *first))
+}
+
+/// How an array of `rows` spreads over its line ([`MathBox::spread`]): evenly at
+/// its spacers and its two ends, or at the spacers alone where its contents are
+/// to reach both ends (`m:objDist`, §22.1.2.76), as the examples of §22.1.2.63
+/// are printed. Declared: with no spacer it stays in the middle.
+fn spread_of(rows: &[(MathBox, Vec<MarkAt>)], to_ends: bool) -> Vec<(usize, f64)> {
+    let spacers = rows.iter().map(|(_, marks)| marks.len() / 2).max();
+    let spacers = spacers.unwrap_or(0);
+    let end = if to_ends && spacers > 0 { 0.0 } else { 1.0 };
+    let mut spread = Vec::new();
+    let mut nodes = 0;
+    for (row, marks) in rows {
+        spread.extend(parts(marks).enumerate().map(|(i, first)| {
+            let part = match marks.is_empty() {
+                true => 0.5,
+                false => (end + i as f64) / (2.0 * end + spacers as f64),
+            };
+            (nodes + first, part)
+        }));
+        nodes += row.nodes.len();
+    }
+    spread
 }
 
 /// How far apart the rows of an array stand that is single spaced, from baseline
@@ -2020,19 +2174,29 @@ fn stack_rows(
     }
 }
 
-/// One argument of an equation array. An `&` in its own text is an align or a
-/// spacer mark, never a character (§22.1.2.34). In a literal or a normal text
-/// run no character has a meaning beyond itself (§22.1.2.58, §22.1.2.74).
-fn layout_array_row(zone: &MathZone, style: Style, ctx: &MathContext) -> MathBox {
+/// One argument of an equation array, and its marks. An `&` in its own text is
+/// one, never a character (§22.1.2.34). In a literal or a normal text run no
+/// character has a meaning beyond itself (§22.1.2.58, §22.1.2.74).
+fn layout_array_row(zone: &MathZone, style: Style, ctx: &MathContext) -> (MathBox, Vec<MarkAt>) {
     let plain = |r: &MathRun| r.properties.as_ref().is_some_and(|p| p.literal || p.normal);
-    let atoms = zone.elements.iter().flat_map(|el| match el {
-        MathElement::Run(r) if r.text.contains('&') && !plain(r) => {
-            let unmarked = MathRun { text: r.text.replace('&', ""), properties: r.properties.clone() };
-            layout_run(&unmarked, style, ctx, MathStyle::Italic)
+    let mut atoms = Vec::new();
+    for el in &zone.elements {
+        match el {
+            MathElement::Run(r) if r.text.contains('&') && !plain(r) => {
+                for (i, text) in r.text.split('&').enumerate() {
+                    if i > 0 {
+                        atoms.push(MathBox::empty().of(AtomClass::Mark));
+                    }
+                    let (text, properties) = (text.to_string(), r.properties.clone());
+                    let run = MathRun { text, properties };
+                    atoms.extend(layout_run(&run, style, ctx, MathStyle::Italic));
+                }
+            }
+            other => atoms.extend(layout_element(other, MathStyle::Italic, style, ctx)),
         }
-        other => layout_element(other, MathStyle::Italic, style, ctx),
-    });
-    row(atoms, style, ctx)
+    }
+    atoms.retain(|b| !b.is_empty() || b.first == AtomClass::Mark);
+    marked_row(atoms, style, ctx)
 }
 
 // ─── functions, marks, boxes ─────────────────────────────────────────────────
