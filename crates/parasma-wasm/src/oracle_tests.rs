@@ -8557,6 +8557,107 @@ fn math_character_without_a_value_draws_nothing() {
     assert_eq!(math_text(&format!("{nary}{e}</m:nary>")), "x");
 }
 
+/// An equation array with the properties `pr` and one row for each of `rows`.
+fn meqarr(pr: &str, rows: &[&str]) -> String {
+    let rows: String = rows.iter().map(|r| format!("<m:e>{r}</m:e>")).collect();
+    format!("<m:eqArr><m:eqArrPr>{pr}</m:eqArrPr>{rows}</m:eqArr>")
+}
+
+/// A matrix of one column, likewise.
+fn mcolumn(pr: &str, rows: &[&str]) -> String {
+    let rows: String = rows
+        .iter()
+        .map(|r| format!("<m:mr><m:e>{r}</m:e></m:mr>"))
+        .collect();
+    format!("<m:m><m:mPr>{pr}</m:mPr>{rows}</m:m>")
+}
+
+/// The rows of an array and of a matrix are as far apart as `m:rSpRule` asks
+/// (§22.1.2.93): one line, one and a half or two, or so many half lines. The
+/// line is Cambria Math's, as the standard's own arrays are printed. The rule
+/// "exactly" counts twips, not points (measured in Word).
+#[test]
+fn math_rows_are_as_far_apart_as_their_rule_asks() {
+    let em = crate::engine::units::pt_to_px(11.0);
+    let line = 1.1724 * em;
+    let pt = crate::engine::units::pt_to_px;
+    for (rule, want) in [
+        ("", line),
+        (r#"<m:rSpRule m:val="0"/><m:rSp m:val="9"/>"#, line),
+        (r#"<m:rSpRule m:val="1"/>"#, 1.5 * line),
+        (r#"<m:rSpRule m:val="2"/>"#, 2.0 * line),
+        (r#"<m:rSpRule m:val="3"/><m:rSp m:val="720"/>"#, pt(36.0)),
+        (r#"<m:rSpRule m:val="4"/><m:rSp m:val="2"/>"#, line),
+        (r#"<m:rSpRule m:val="4"/><m:rSp m:val="3"/>"#, 1.5 * line),
+    ] {
+        for make in [meqarr, mcolumn] {
+            let rows = make(rule, &[&mr("a"), &mr("n"), &mr("c")]);
+            for m in [math_snap(&rows), inline_math_snap(&rows)] {
+                let at = |t| m.glyph(t).dy;
+                assert_px(at("n") - at("a"), want, rule);
+                assert_px(at("c") - at("n"), want, rule);
+            }
+        }
+    }
+}
+
+/// Rows too tall for their pitch stand StackDisplayStyleGapMin apart, ink to
+/// ink, and StackGapMin in a line of text. Declared: so do those that ask for
+/// less room than they need, which would run into each other.
+#[test]
+fn math_tall_rows_do_not_meet() {
+    let (half, letter) = (mfrac("", &mr("a"), &mr("y")), mr("x"));
+    let display = math_px(|c| c.stack_display_style_gap_min().value);
+    let text = math_px(|c| c.stack_gap_min().value);
+    for pr in ["", r#"<m:rSpRule m:val="3"/><m:rSp m:val="1"/>"#] {
+        for make in [meqarr, mcolumn] {
+            let rows = make(pr, &[&half, &letter]);
+            for (m, gap) in [(math_snap(&rows), display), (inline_math_snap(&rows), text)] {
+                let ink = |t: &str| {
+                    let g = m.glyph(t);
+                    math_ink(&g.raw, g.font_pt, g.dy)
+                };
+                assert_px(ink("x").0 - ink("y").1, gap, pr);
+            }
+        }
+    }
+    let close = meqarr(
+        r#"<m:rSpRule m:val="4"/><m:rSp m:val="0"/>"#,
+        &[&letter, &letter],
+    );
+    let m = math_snap(&close);
+    let ink = |i: usize| math_ink(&m.glyphs[i].raw, 11.0, m.glyphs[i].dy);
+    assert_px(ink(1).0 - ink(0).1, display, "no distance asked for");
+}
+
+/// `m:baseJc` (§22.1.2.9, §22.1.2.35) puts the first or the last row on the
+/// baseline of the text beside it, or the middle of the rows' ink on the math
+/// axis, the default.
+#[test]
+fn math_rows_stand_on_the_baseline_they_ask_for() {
+    let axis = -math_px(|c| c.axis_height().value);
+    for make in [meqarr, mcolumn] {
+        let dys = |jc: &str| {
+            let pr = format!(r#"<m:baseJc m:val="{jc}"/>"#);
+            let rows = make(if jc.is_empty() { "" } else { &pr }, &[&mr("a"), &mr("d")]);
+            let m = math_snap(&[mr("x"), rows].concat());
+            (m.glyph("a").dy, m.glyph("d").dy)
+        };
+        assert_eq!(dys("top").0, 0.0);
+        assert!(dys("top").1 > 10.0);
+        for bottom in ["bot", "bottom"] {
+            assert!(dys(bottom).0 < -10.0);
+            assert_px(dys(bottom).1, 0.0, bottom);
+        }
+        for center in ["", "center"] {
+            let (first, last) = dys(center);
+            let top = math_ink("\u{1D44E}", 11.0, first).0;
+            let bottom = math_ink("\u{1D451}", 11.0, last).1;
+            assert_px((top + bottom) / 2.0, axis, center);
+        }
+    }
+}
+
 /// §22.1.2.34: an `&` in an argument of an equation array is a mark. In a
 /// literal or a normal text run, and outside an array, it is a character.
 #[test]
@@ -9691,7 +9792,7 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:mr><m:e><m:r><m:t>a</m:t></m:r></m:e><m:e><m:r><m:t>b</m:t></m:r></m:e></m:mr>"#,
             r#"<m:mr><m:e><m:r><m:t>c</m:t></m:r></m:e><m:e><m:r><m:t>d</m:t></m:r></m:e></m:mr>"#,
             r#"</m:m></m:oMath></w:p>"#,
-        )), 0xe1e0049763ec8e7c),
+        )), 0xbd370f162791ae12),
         // Display fixture (oMathPara), centered (guards display centering).
         ("display-centered", math_docx(concat!(
             r#"<w:p><m:oMathPara><m:oMath>"#,
@@ -9707,14 +9808,14 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:e><m:r><m:t>n</m:t></m:r></m:e>"#,
             r#"<m:e><m:r><m:t>k</m:t></m:r></m:e>"#,
             r#"</m:eqArr></m:e></m:d></m:oMath></w:p>"#,
-        )), 0x0aba858616671e7e),
+        )), 0x5f9d876dea7bf693),
         // ─── eqArr/func/acc/bar/limits/etc. pins (self-contained; math-guarded) ───
         ("eqarr-stack", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">e=</w:t></w:r><m:oMath><m:eqArr>"#,
             r#"<m:e><m:r><m:t>a</m:t></m:r></m:e>"#,
             r#"<m:e><m:r><m:t>b</m:t></m:r></m:e>"#,
             r#"</m:eqArr></m:oMath></w:p>"#,
-        )), 0x58426f568f4fbc9e),
+        )), 0x90427bbc34a4f953),
         ("function-upright", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">f=</w:t></w:r><m:oMath><m:func>"#,
             r#"<m:fName><m:r><m:t>sin</m:t></m:r></m:fName>"#,

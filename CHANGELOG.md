@@ -40,6 +40,11 @@ are held stable regardless.
   their starts below one another, or each at the left, at the right or in the
   middle. An equation wider than its line starts at the line's left edge; a
   centered one had its start cut off as well as its end.
+- Documents: the rows of a matrix and of equations set one over another are as
+  far apart as in Word, one line where the file asks for no more, and one and a
+  half, two or any other number where it does. They were too far apart, and
+  asking changed nothing. The first or the last row stands on the line of the
+  text beside it where the file says so.
 - Documents: a tab to a centered or right stop lines up what follows it on its
   own line. What came after a line break counted too, and moved the text or the
   equation at the stop to the left.

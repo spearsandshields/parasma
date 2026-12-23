@@ -65,9 +65,9 @@
 //! line of text.
 
 use ooxml_omml::{
-    Accent, Bar, BorderBox, Delimiter, EquationArray, Fraction, FractionType, Function, GroupChar,
-    LimitLocation, MathElement, MathRun, MathScript, MathStyle, MathZone, Matrix, Nary, Phantom,
-    PreScript, Radical, VerticalPosition,
+    Accent, Bar, BaseAlign, BorderBox, Delimiter, EquationArray, Fraction, FractionType, Function,
+    GroupChar, LimitLocation, MathElement, MathRun, MathScript, MathStyle, MathZone, Matrix, Nary,
+    Phantom, PreScript, Radical, Spacing, SpacingRule, VerticalPosition,
 };
 use ooxml_wml::ext::{ParagraphExt, RunExt};
 use ttf_parser::math::GlyphVariant;
@@ -77,7 +77,7 @@ use wasm_bindgen::JsValue;
 use crate::engine::fonts::{font_metrics, FaceCache, FontCache, LoadedFont, ShapedRun, MATH_FAMILY};
 use crate::engine::paint::{Painter, RunStyle};
 use crate::engine::raw_xml::{raw_attr, raw_children};
-use crate::engine::units::pt_to_px;
+use crate::engine::units::{pt_to_px, twips_to_px};
 use crate::wml::linebreak::{text_line, BreakAfter, Item};
 use crate::wml::loader::settings_value;
 use crate::wml::paragraph::LineAlign;
@@ -376,17 +376,6 @@ impl<'a> MathContext<'a> {
             font_pt: self.pt(style),
             ..self.base.clone()
         }
-    }
-
-    /// The ascent and the descent of the font's own line.
-    fn strut(&self, style: Style) -> (f64, f64) {
-        let em = self.em(style);
-        self.fc
-            .resolve(&self.base.family, 400, false)
-            .map_or((em * 0.8, em * 0.2), |font| {
-                let m = font_metrics(font, self.pt(style));
-                (m.ascent, m.descent)
-            })
     }
 
     /// How tall a glyph centred on the axis has to be for `content`: nine tenths
@@ -862,6 +851,11 @@ impl MathBox {
     /// This box moved up or down until its middle is `axis` above the baseline.
     fn centred(self, axis: f64) -> MathBox {
         let dy = (self.ascent - self.descent) / 2.0 - axis;
+        self.moved(dy)
+    }
+
+    /// This box moved down by `dy`.
+    fn moved(self, dy: f64) -> MathBox {
         let mut out = MathBox {
             slant: self.slant,
             ..self.ends()
@@ -1958,7 +1952,8 @@ fn layout_matrix(m: &Matrix, style: Style, ctx: &MathContext) -> MathBox {
         out.width = widths.iter().sum::<f64>() + 0.6 * em * widths.len().saturating_sub(1) as f64;
         out
     });
-    stack_rows(rows.collect(), 0.35 * em, style, ctx)
+    let pr = &m.properties;
+    stack_rows(rows.collect(), pr.row_spacing, pr.base_align, style, ctx)
 }
 
 /// Equation array (`m:eqArr`): a single centred column of rows. In a
@@ -1970,27 +1965,59 @@ fn layout_equation_array(e: &EquationArray, style: Style, ctx: &MathContext) -> 
         .iter()
         .map(|z| layout_array_row(z, style, ctx))
         .collect();
-    stack_rows(rows, ctx.consts.stack_gap_min * ctx.em(style), style, ctx)
+    let pr = &e.properties;
+    stack_rows(rows, pr.row_spacing, pr.base_align, style, ctx)
 }
 
-/// `rows` one below another, `gap` apart and each at least as high as a line of
-/// the font, the whole centred on the math axis.
-fn stack_rows(rows: Vec<MathBox>, gap: f64, style: Style, ctx: &MathContext) -> MathBox {
-    if rows.is_empty() {
-        return MathBox::empty();
-    }
-    let (ascent, descent) = ctx.strut(style);
+/// How far apart the rows of an array stand that is single spaced, from baseline
+/// to baseline, in ems. It is the line of Cambria Math, by which the examples of
+/// §22.1.2.92 and §22.1.2.93 are printed. That of the face drawn is 1 em.
+const ROW_LINE: f64 = 1.1724;
+
+/// `rows` one below another, each centred, their baselines as far apart as
+/// `spacing` says (§22.1.2.93) and at `base` in line with what is beside them
+/// (§22.1.2.9). The middle of their ink is on the math axis if that is `Center`.
+///
+/// "Exactly" counts twips, where §22.1.2.92 says points, and "multiple" half
+/// lines, where §22.1.2.93 says lines (both measured in Word). Declared: they are
+/// the least a row can be from the next, too, and rows too tall for that stand
+/// as far apart, ink to ink, as the font has the parts of a stack.
+fn stack_rows(
+    rows: Vec<MathBox>,
+    spacing: Spacing,
+    base: BaseAlign,
+    style: Style,
+    ctx: &MathContext,
+) -> MathBox {
+    let em = ctx.em(style);
+    let lines = |count: f64| count * ROW_LINE * em;
+    let pitch = match spacing.rule {
+        SpacingRule::Single => lines(1.0),
+        SpacingRule::OneAndHalf => lines(1.5),
+        SpacingRule::Double => lines(2.0),
+        SpacingRule::Exactly => twips_to_px(spacing.value.into()),
+        SpacingRule::Multiple => lines(f64::from(spacing.value) / 2.0),
+    };
+    let gap = if style.display {
+        ctx.consts.stack_display_style_gap_min
+    } else {
+        ctx.consts.stack_gap_min
+    };
     let width = rows.iter().map(|r| r.width).fold(0.0, f64::max);
     let mut out = MathBox::empty();
-    let mut y = -gap;
+    let (mut y, mut above) = (0.0, None);
     for row in rows {
-        y += gap + row.ascent.max(ascent);
-        let (dx, below) = ((width - row.width) / 2.0, row.descent.max(descent));
+        if let Some(descent) = above.replace(row.descent) {
+            y += pitch.max(descent + gap * em + row.ascent);
+        }
+        let dx = (width - row.width) / 2.0;
         out.absorb(row, dx, y);
-        y += below;
     }
-    out.descent = y;
-    out.centred(ctx.axis(style))
+    match base {
+        BaseAlign::Top => out,
+        BaseAlign::Center => out.centred(ctx.axis(style)),
+        BaseAlign::Bottom => out.moved(-y),
+    }
 }
 
 /// One argument of an equation array. An `&` in its own text is an align or a
