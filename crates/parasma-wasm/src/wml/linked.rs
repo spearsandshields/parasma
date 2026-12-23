@@ -30,7 +30,9 @@
 //!   follows it, else all the text would stay in it; the last takes the height
 //!   of what is left (`wml::render::fitted_height`), when anything is.
 //! - A box that is not drawn, one that is hidden or in hidden text, holds none
-//!   of the story, which goes on in the next.
+//!   of the story, which goes on in the next. One in a table cell that is
+//!   merged into the cell above it (§17.4.84) is not drawn either, but the
+//!   merges are not known here: it takes its part, and that text is not seen.
 //! - The comments a story's text is marked with are those open in it, not
 //!   those open where one of its boxes stands.
 //! - Boxes in notes and in other text boxes are not linked: one that holds a
