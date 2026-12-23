@@ -8620,6 +8620,111 @@ fn mcolumn(pr: &str, rows: &[&str]) -> String {
     format!("<m:m><m:mPr>{pr}</m:mPr>{rows}</m:m>")
 }
 
+/// A matrix with the cells `rows`, likewise.
+fn mgrid(pr: &str, rows: &[&[&str]]) -> String {
+    let rows: String = rows
+        .iter()
+        .map(|cells| {
+            let cells: String = cells.iter().map(|c| format!("<m:e>{c}</m:e>")).collect();
+            format!("<m:mr>{cells}</m:mr>")
+        })
+        .collect();
+    format!("<m:m><m:mPr>{pr}</m:mPr>{rows}</m:m>")
+}
+
+/// The columns of a matrix are as far apart as `m:cGpRule` asks (§22.1.2.19):
+/// 1, 1.5 or 2 em, `m:cGp` twips, or so many half ems. They are `m:cSp` twips
+/// wide at least, the gap not counted (§22.1.2.22).
+#[test]
+fn math_columns_are_as_far_apart_as_their_rule_asks() {
+    let pt = crate::engine::units::pt_to_px;
+    let em = pt(11.0);
+    let digit = math_snap(&mr("1")).width;
+    for (rule, want) in [
+        ("", em),
+        (r#"<m:cGpRule m:val="0"/><m:cGp m:val="9"/>"#, em),
+        (r#"<m:cGpRule m:val="1"/>"#, 1.5 * em),
+        (r#"<m:cGpRule m:val="2"/>"#, 2.0 * em),
+        (r#"<m:cGpRule m:val="3"/><m:cGp m:val="720"/>"#, pt(36.0)),
+        (r#"<m:cGpRule m:val="4"/><m:cGp m:val="6"/>"#, 3.0 * em),
+        (r#"<m:cGpRule m:val="4"/>"#, 0.0),
+        (r#"<m:cSp m:val="60"/>"#, em),
+        (r#"<m:cSp m:val="720"/>"#, em + pt(36.0) - digit),
+        (
+            r#"<m:cSp m:val="720"/><m:cGpRule m:val="3"/><m:cGp m:val="20"/>"#,
+            pt(37.0) - digit,
+        ),
+    ] {
+        let one = mr("1");
+        let m = math_snap(&mgrid(rule, &[&[&one, &mr("2")], &[&one, &mr("3")]]));
+        assert_px(m.glyph("2").dx - m.glyph("1").dx - digit, want, rule);
+        assert_px(m.glyph("3").dx, m.glyph("2").dx, rule);
+        // The middle of the matrix is that of the two columns.
+        let middle = (m.glyph("2").dx + m.glyph("1").dx + digit) / 2.0;
+        assert_px(m.width / 2.0, middle, rule);
+    }
+    // An em is one of the text's size, in a script too.
+    let sup = format!(
+        "<m:sSup><m:e/><m:sup>{}</m:sup></m:sSup>",
+        mgrid("", &[&[&mr("1"), &mr("2")]])
+    );
+    let m = math_snap(&sup);
+    let (one, two) = (m.glyph("1"), m.glyph("2"));
+    assert_px(two.dx - one.dx - m.width_of("1"), pt(one.font_pt), "in a script");
+}
+
+/// Each `m:mc` aligns as many columns as its `m:count` says (§22.1.2.21,
+/// §22.1.2.65), as in the example of §22.1.2.66. One that none is about, and one
+/// that names no side, is centred.
+#[test]
+fn math_columns_align_as_their_properties_say() {
+    let mc = |count: &str, jc: &str| format!("<m:mc><m:mcPr>{count}{jc}</m:mcPr></m:mc>");
+    let (left, right) = (r#"<m:mcJc m:val="left"/>"#, r#"<m:mcJc m:val="right"/>"#);
+    let columns = [
+        mc(r#"<m:count m:val="2"/>"#, left),
+        mc("", ""),
+        mc(r#"<m:count m:val="1"/>"#, right),
+    ];
+    let pr = format!("<m:mcs>{}</m:mcs>", columns.concat());
+    let wide = mr("888");
+    let narrow = ["1", "2", "3", "4", "5"].map(mr);
+    let narrow: Vec<&str> = narrow.iter().map(String::as_str).collect();
+    let m = math_snap(&mgrid(&pr, &[&[wide.as_str(); 5], &narrow]));
+    let digit = math_snap(&narrow[0]).width;
+    let wide: Vec<_> = m.glyphs.iter().filter(|g| g.text == "888").collect();
+    let inset = |i: usize| m.glyph(&(i + 1).to_string()).dx - wide[i].dx;
+    for (i, want) in [0.0, 0.0, digit, 2.0 * digit, digit].into_iter().enumerate() {
+        assert_px(inset(i), want, &format!("column {}", i + 1));
+    }
+    // A row that is short of cells starts at the first column.
+    let short = math_snap(&mgrid("", &[&[&mr("888"), &mr("888")], &[&mr("1")]]));
+    assert_px(short.glyph("1").dx - short.glyph("888").dx, digit, "a short row");
+}
+
+/// An empty cell of a matrix has a placeholder, which `m:plcHide` hides
+/// (§22.1.2.83). It takes its room all the same: the two matrices printed there
+/// are as wide as each other. No other empty argument has one.
+#[test]
+fn math_empty_cells_show_a_placeholder() {
+    let e = "";
+    let one = mr("1");
+    let cells = |pr: &str| math_snap(&mgrid(pr, &[&[&one, e], &[e, &one]]));
+    let count = |m: &MathSnap| m.glyphs.iter().filter(|g| g.text == "\u{2B1A}").count();
+    let shown = cells("");
+    assert_eq!(count(&shown), 2);
+    assert_eq!(count(&cells(r#"<m:plcHide m:val="0"/>"#)), 2);
+    let hidden = cells("<m:plcHide/>");
+    assert_eq!(hidden.glyphs.len(), 2);
+    assert_px(hidden.width, shown.width, "as wide");
+    assert_px(hidden.ascent, shown.ascent, "as high");
+    let digit = math_snap(&one).width;
+    let column = math_advance("\u{2B1A}", 11.0);
+    let em = crate::engine::units::pt_to_px(11.0);
+    assert!(column > digit);
+    assert_px(shown.width, 2.0 * column + em, "the columns");
+    assert_eq!(math_text(&meqarr("", &[&one, e])), "1");
+}
+
 /// The rows of an array and of a matrix are as far apart as `m:rSpRule` asks
 /// (§22.1.2.93): one line, one and a half or two, or so many half lines. The
 /// line is Cambria Math's, as the standard's own arrays are printed. The rule
@@ -9061,7 +9166,8 @@ fn math_that_holds_nothing_draws_nothing() {
         "<m:func><m:fName/><m:e/></m:func>",
         "<m:limLow><m:e/><m:lim/></m:limLow>",
         "<m:nary><m:naryPr><m:chr/></m:naryPr><m:sub/><m:sup/><m:e/></m:nary>",
-        "<m:m><m:mr><m:e/><m:e/></m:mr></m:m>",
+        "<m:m><m:mPr><m:plcHide/></m:mPr><m:mr><m:e/><m:e/></m:mr></m:m>",
+        "<m:m/>",
     ] {
         assert_eq!(math_text(empty), "", "{empty}");
     }
@@ -10000,7 +10106,7 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:mr><m:e><m:r><m:t>a</m:t></m:r></m:e><m:e><m:r><m:t>b</m:t></m:r></m:e></m:mr>"#,
             r#"<m:mr><m:e><m:r><m:t>c</m:t></m:r></m:e><m:e><m:r><m:t>d</m:t></m:r></m:e></m:mr>"#,
             r#"</m:m></m:oMath></w:p>"#,
-        )), 0xbd370f162791ae12),
+        )), 0xd9d1b459e5c0583a),
         // Display fixture (oMathPara), centered (guards display centering).
         ("display-centered", math_docx(concat!(
             r#"<w:p><m:oMathPara><m:oMath>"#,

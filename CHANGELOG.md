@@ -45,6 +45,10 @@ are held stable regardless.
   half, two or any other number where it does. They were too far apart, and
   asking changed nothing. The first or the last row stands on the line of the
   text beside it where the file says so.
+- Documents: the columns of a matrix are as far apart as in Word, or as the file
+  asks, and at least as wide as it asks; they were too close. Each is aligned at
+  its left, at its right or in the middle. A cell with nothing in it shows a
+  dotted square, as in Word, unless the matrix hides them.
 - Documents: equations set one over another line up where the file marks them,
   such as at their equals signs, in one column or several; each was centered by
   itself. Those set to fill the line are spread over it, as far as the page,

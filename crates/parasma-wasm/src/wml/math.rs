@@ -22,7 +22,8 @@
 //! boxes (per-edge rules via the horizontal [`MathNode::Rule`] + vertical
 //! [`MathNode::VRule`]) and phantoms (dimensions reserved, nothing painted).
 //! [`layout_element`] matches `MathElement` exhaustively with a real 2D arm for
-//! every variant. An object that holds nothing draws nothing.
+//! every variant. An argument that holds nothing draws nothing, but for a cell of
+//! a matrix (§22.1.2.83).
 //!
 //! Lines: a zone is one atom, or one for each line where a run of it holds a
 //! `w:br` ([`layout_math_zone`]). Two zones with none between them share a line
@@ -64,10 +65,12 @@
 //! first line's indent does not move it. Any other equation is an atom of its
 //! line of text.
 
+use std::cell::LazyCell;
+
 use ooxml_omml::{
-    Accent, Bar, BaseAlign, BorderBox, Delimiter, EquationArray, Fraction, FractionType, Function,
-    GroupChar, LimitLocation, MathElement, MathRun, MathScript, MathStyle, MathZone, Matrix, Nary,
-    Phantom, PreScript, Radical, Spacing, SpacingRule, VerticalPosition,
+    Accent, Bar, BaseAlign, BorderBox, ColumnAlign, Delimiter, EquationArray, Fraction,
+    FractionType, Function, GroupChar, LimitLocation, MathElement, MathRun, MathScript, MathStyle,
+    MathZone, Matrix, Nary, Phantom, PreScript, Radical, Spacing, SpacingRule, VerticalPosition,
 };
 use ooxml_wml::ext::{ParagraphExt, RunExt};
 use ttf_parser::math::GlyphVariant;
@@ -2019,33 +2022,76 @@ fn layout_radical(r: &Radical, style: Style, ctx: &MathContext) -> MathBox {
 
 // ─── matrices and equation arrays ────────────────────────────────────────────
 
+/// What stands in an empty cell of a matrix, as the matrices of §22.1.2.83 are
+/// printed, which leaves how it looks open. Declared: in the colour of the text.
+const PLACEHOLDER: &str = "\u{2B1A}";
+
+/// A matrix (`m:m`): its cells on a grid whose columns are as wide as their
+/// widest cell, or as `m:cSp` where that is more (§22.1.2.22), and each aligned
+/// as its `m:mc` says (§22.1.2.65).
+///
+/// An empty cell has the room of its placeholder where that is hidden too: the
+/// two matrices of §22.1.2.83 are printed with their columns as far apart.
 fn layout_matrix(m: &Matrix, style: Style, ctx: &MathContext) -> MathBox {
+    let pr = &m.properties;
     let em = ctx.em(style);
+    let gap = match pr.column_gap.rule {
+        SpacingRule::Single => em,
+        SpacingRule::OneAndHalf => 1.5 * em,
+        SpacingRule::Double => 2.0 * em,
+        SpacingRule::Exactly => twips_to_px(pr.column_gap.value.into()),
+        // Half ems, as the example of §22.1.2.18 counts them.
+        SpacingRule::Multiple => f64::from(pr.column_gap.value) / 2.0 * em,
+    };
+    let placeholder = LazyCell::new(|| {
+        let mut shown = glyph_box(PLACEHOLDER, &ctx.run(style), ctx);
+        if pr.hide_placeholders {
+            shown.nodes.clear();
+        }
+        shown
+    });
+    let cell = |zone| match layout_zone(zone, style, ctx) {
+        cell if cell.is_empty() => placeholder.clone(),
+        cell => cell,
+    };
     let grid: Vec<Vec<MathBox>> = m
         .rows
         .iter()
-        .map(|row| row.iter().map(|c| layout_zone(c, style, ctx)).collect())
+        .map(|row| row.iter().map(cell).collect())
         .collect();
     let mut widths: Vec<f64> = Vec::new();
     for row in &grid {
-        widths.resize(widths.len().max(row.len()), 0.0);
+        let least = twips_to_px(pr.min_column_width.into());
+        widths.resize(widths.len().max(row.len()), least);
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = width.max(cell.width);
         }
     }
+    let aligns = pr
+        .columns
+        .iter()
+        .flat_map(|c| std::iter::repeat_n(c.align, c.count.into()))
+        .chain(std::iter::repeat(ColumnAlign::Center));
+    let columns: Vec<(f64, ColumnAlign)> = widths.into_iter().zip(aligns).collect();
+    let total = columns.iter().map(|(width, _)| width + gap).sum::<f64>();
+    let total = (total - gap).max(0.0);
     let rows = grid.into_iter().map(|row| {
         let mut out = MathBox::empty();
         let mut x = 0.0;
-        for (cell, width) in row.into_iter().zip(&widths) {
-            let dx = x + (width - cell.width) / 2.0; // centre in the column (mcJc default)
-            out.absorb(cell, dx, 0.0);
-            x += width + 0.6 * em;
+        for (cell, (width, align)) in row.into_iter().zip(&columns) {
+            let spare = width - cell.width;
+            let dx = match align {
+                ColumnAlign::Left => 0.0,
+                ColumnAlign::Center => spare / 2.0,
+                ColumnAlign::Right => spare,
+            };
+            out.absorb(cell, x + dx, 0.0);
+            x += width + gap;
         }
         // Every row is as wide as the grid, so that its columns line up.
-        out.width = widths.iter().sum::<f64>() + 0.6 * em * widths.len().saturating_sub(1) as f64;
+        out.width = total;
         out
     });
-    let pr = &m.properties;
     stack_rows(rows.collect(), pr.row_spacing, pr.base_align, style, ctx)
 }
 
