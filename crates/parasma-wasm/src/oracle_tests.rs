@@ -8298,8 +8298,9 @@ fn math_settings_place_the_operator_at_a_break() {
 }
 
 /// §22.1.2.120, §22.1.2.121: the lines after the first are indented as far as the
-/// document says, or stand at the right. They are as their paragraph is where the
-/// document turns its settings for display equations off (§22.1.2.30).
+/// document says, if they have the room, or stand at the right. They are as their
+/// paragraph is where the document turns its settings for display equations off
+/// (§22.1.2.30).
 #[test]
 fn math_settings_place_the_lines_after_a_break() {
     let sum = long_sum(60, "+a");
@@ -8325,6 +8326,12 @@ fn math_settings_place_the_lines_after_a_break() {
     }
     for (x, width) in lines("<m:wrapRight/>", "") {
         assert_px(x + width, MATH_LEFT + MATH_ROOM, "at the right");
+    }
+    // By none that would take more than half of the line.
+    for (twips, indent) in [(4600, 4600.0 / 15.0), (4700, 0.0)] {
+        for (x, _) in lines(&format!(r#"<m:wrapIndent m:val="{twips}"/>"#), "") {
+            assert_px(x, MATH_LEFT + indent, "a wide indent");
+        }
     }
     // From the indents of the paragraph.
     let ppr = r#"<w:ind w:left="720" w:right="720" w:firstLine="720"/>"#;
@@ -8538,8 +8545,9 @@ fn math_breaks_wherever_text_does() {
     assert_px(second.0, left, "the blank");
     assert!((first.2.len() - second.2.len()) <= "+a".len(), "{second:?}");
 
-    // In a cell 3 in wide, and in one with less room than the indent takes.
-    for (width, least) in [(4320, 5), (1500, 40)] {
+    // In a cell 3 in wide, and in one that has no room for the indent, where the
+    // lines start at the edge.
+    for (width, least, indent) in [(4320, 5, 96.0), (1500, 13, 0.0)] {
         let table = format!(
             r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="{width}"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
             p("", &zone)
@@ -8552,6 +8560,8 @@ fn math_breaks_wherever_text_does() {
         });
         let cell = &row.unwrap().cells[0];
         assert!(cell.lines.len() >= least, "{width}: {}", cell.lines.len());
+        assert!(cell.lines.len() < 2 * least, "{width}: {}", cell.lines.len());
+        assert_px(cell.lines[1].segments[0].x_start, cell.x + indent, "the second line");
         for line in &cell.lines {
             let segment = &line.segments[0];
             let right = segment.x_start + segment.items.iter().map(|i| i.width).sum::<f64>();

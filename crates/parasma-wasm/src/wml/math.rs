@@ -1141,8 +1141,9 @@ pub(crate) struct MathSettings {
     /// Where the operator is that an equation breaks at.
     break_at: BreakAt,
     /// How far from the left edge a line of a display equation starts that is
-    /// broken off the one before it, px (§22.1.2.120 `m:wrapIndent`). `None`
-    /// where it stands at the right edge (§22.1.2.121 `m:wrapRight`).
+    /// broken off the one before it, px (§22.1.2.120 `m:wrapIndent`), where it has
+    /// the room for that ([`MOST_INDENTED`]). `None` where it stands at the right
+    /// edge (§22.1.2.121 `m:wrapRight`).
     wrap_indent: Option<f64>,
     /// How far in from the edges of its paragraph a display equation has its own, at
     /// the left (§22.1.2.59 `m:lMargin`) and at the right (§22.1.2.90 `m:rMargin`),
@@ -1203,7 +1204,7 @@ impl MathSettings {
     /// How a line of a display equation is set that is broken off one set as
     /// `first`: likewise where the document turns its math settings off.
     fn broken_off(&self, first: Display) -> Display {
-        let (align, block, lead) = match (self.display_jc, self.wrap_indent) {
+        let (align, block, indent) = match (self.display_jc, self.wrap_indent) {
             (None, _) => (first.align, first.block, 0.0),
             (_, Some(indent)) => (Some(LineAlign::Left), 0.0, indent),
             (_, None) => (Some(LineAlign::Right), 0.0, 0.0),
@@ -1211,7 +1212,8 @@ impl MathSettings {
         Display {
             align,
             block,
-            lead,
+            lead: 0.0,
+            indent,
             ..first
         }
     }
@@ -1273,9 +1275,19 @@ pub(crate) struct Display {
     block: f64,
     /// How far from the start of that block it starts, px.
     lead: f64,
+    /// How far it is indented as one that is broken off another, px.
+    indent: f64,
     /// [`MathSettings::margins`].
     margins: (f64, f64),
 }
+
+/// The most of the room between its margins that the indent of a line takes. One
+/// that asks for more has none.
+///
+/// Declared: it is chosen between two lines measured in Word. One in 468 pt is
+/// indented by the 144 pt it asks for, and one in 95 pt, which asks for 72, by 20
+/// at most.
+const MOST_INDENTED: f64 = 0.5;
 
 impl Display {
     /// Its margins between edges `width` apart. The left one does not count where
@@ -1291,7 +1303,16 @@ impl Display {
     /// How wide its line can be between edges `width` apart.
     pub(crate) fn room(self, width: f64) -> f64 {
         let (left, right) = self.margins(width);
-        width - left - right - self.lead
+        let room = width - left - right;
+        room - self.start(room)
+    }
+
+    /// How far from the start of its block it starts where that has `room`.
+    fn start(self, room: f64) -> f64 {
+        match self.indent <= room * MOST_INDENTED {
+            true => self.lead + self.indent,
+            false => self.lead,
+        }
     }
 
     /// Where a line `width` wide starts between the edges `left` and `right`,
@@ -1305,7 +1326,7 @@ impl Display {
         let (left, right) = (left + margins.0, right - margins.1);
         let room = right - left;
         let block = width.max(self.block).min(room);
-        align.x(left, right, block) + self.lead.min(room - width).max(0.0)
+        align.x(left, right, block) + self.start(room).min(room - width).max(0.0)
     }
 }
 
@@ -1585,6 +1606,7 @@ fn layout_equation(
             align: equation.jc.map(Jc::align),
             block,
             lead,
+            indent: 0.0,
             margins: settings.margins,
         };
         let broken_off = settings.broken_off(own);
