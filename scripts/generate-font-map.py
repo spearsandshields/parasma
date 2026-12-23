@@ -85,7 +85,7 @@ EXPLICIT_MAPPINGS = {
     "omega":            ("Arimo",    "same-class", "Sans-serif; Arimo is functional substitute"),
     "antiqueolive":     ("Arimo",    "same-class", "Sans-serif; Arimo is functional substitute"),
     "arialnarrow":      ("Arimo",    "same-class", "Condensed sans; no condensed variant on Google Fonts, Arimo is width-incompatible but functional"),
-    "arialblack":       ("Arimo",    "same-class", "Heavy sans; Arimo 700 is lighter than Arial Black but same class"),
+    "arialblack":       ("Arimo Bold", "same-class", "Heavy sans; Arimo 700 is lighter than Arial Black but same class"),
 
     # === Same-class: serif fonts → Tinos ===
     "times":            ("Tinos",    "same-class", "Times is the original; Times New Roman is the digitization; Tinos matches TNR"),

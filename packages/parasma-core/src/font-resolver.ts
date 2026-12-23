@@ -260,6 +260,14 @@ const FONT_URLS: Record<string, FontVariantUrls> = {
     italic: gh("googlefonts/arimo", "fonts/ttf/Arimo-Italic.ttf"),
     boldItalic: gh("googlefonts/arimo", "fonts/ttf/Arimo-BoldItalic.ttf"),
   },
+  // The stand-in of a family whose regular cut is a heavy one (Arial Black): a
+  // document asks for that cut without asking for bold.
+  "Arimo Bold": {
+    regular: gh("googlefonts/arimo", "fonts/ttf/Arimo-Bold.ttf"),
+    bold: gh("googlefonts/arimo", "fonts/ttf/Arimo-Bold.ttf"),
+    italic: gh("googlefonts/arimo", "fonts/ttf/Arimo-BoldItalic.ttf"),
+    boldItalic: gh("googlefonts/arimo", "fonts/ttf/Arimo-BoldItalic.ttf"),
+  },
   Tinos: {
     regular: gh("googlefonts/tinos", "fonts/ttf/Tinos-Regular.ttf"),
     bold: gh("googlefonts/tinos", "fonts/ttf/Tinos-Bold.ttf"),

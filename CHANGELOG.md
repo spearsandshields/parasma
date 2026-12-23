@@ -14,6 +14,8 @@ are held stable regardless.
   is as large and bold as the heading. It was small and light.
 - Documents: a table that is wider than its text box shows its outer borders,
   as in Word. They were cut off at the sides of the box.
+- Text in Arial Black is bold where that font is not at hand. It was shown in
+  a regular weight.
 - Documents: text that is taller than the shape it is centred in starts at the
   top of the shape, as in Word. Its first line was cut off.
 - Documents: on lines of a least height, the room that adds is above the text,

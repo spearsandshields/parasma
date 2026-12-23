@@ -181,7 +181,7 @@
       "reason": "Arimo is Google's metric-compatible clone of Arial"
     },
     "arialblack": {
-      "substitute": "Arimo",
+      "substitute": "Arimo Bold",
       "quality": "same-class",
       "reason": "Heavy sans; Arimo 700 is lighter than Arial Black but same class"
     },

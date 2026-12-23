@@ -164,6 +164,16 @@ describe("buildFontPlan", () => {
     expect(courier.urls!.regular).toContain("Cousine-Regular.ttf");
   });
 
+  // Arial Black is heavy without being asked for bold, and Arial beside it must
+  // keep its own regular face.
+  it("gives Arial Black a bold face for its regular cut", () => {
+    const plans = buildFontPlan(["Arial Black", "Arial"]);
+    const black = plans.get("Arial Black")!;
+    expect(black.urls!.regular).toContain("Arimo-Bold.ttf");
+    expect(black.urls!.italic).toContain("Arimo-BoldItalic.ttf");
+    expect(black.family).not.toBe(plans.get("Arial")!.family);
+  });
+
   // Caladea lives in its own upstream repo with its own pin — it used to be the
   // one family reached via `@master` rather than `@main`, and that difference is
   // what this test guarded. Both are gone (every family is now pinned to a
