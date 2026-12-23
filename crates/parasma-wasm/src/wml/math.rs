@@ -27,11 +27,11 @@
 //!
 //! Lines: a `w:br` in a run of a zone ends one ([`layout_math_zone`]). Two zones
 //! with none between them share a line (measured in Word), though §22.1.2.77 has
-//! each `m:oMath` of a math paragraph start one. A zone wider than its line breaks
-//! at an operator, as Word breaks one (measured): it is laid out in the parts that
-//! a line can end between ([`layout_lines`]), each an Item for the packers, and
-//! those that share a line are made one again when that is placed
-//! ([`join_parts`]). The document says which of the two lines has the operator
+//! each `m:oMath` of a math paragraph start one. A zone wider than its line breaks,
+//! as in Word (measured), and does so at an operator ([`may_break`]): it is laid
+//! out in the parts that a line can end between ([`layout_lines`]), each an Item
+//! for the packers, and those that share a line are made one again when that is
+//! placed ([`join_parts`]). The document says which of the two lines has the operator
 //! ([`BreakAt`]). An author can break a zone too, at a run or a box, and have its
 //! lines stand below one another at an operator ([`leads`]).
 //!
@@ -1210,8 +1210,9 @@ impl MathSettings {
     }
 }
 
-/// Where the operator is that an equation breaks at (§22.1.2.16 `m:brkBin`). It is
-/// for relations too, which the clause does not name.
+/// Where the operator is that an equation breaks at (§22.1.2.16 `m:brkBin`).
+/// Declared: a relation is treated as a binary operator is, which alone the clause
+/// names. It says nothing else of where a relation goes.
 #[derive(Clone, Copy, PartialEq)]
 enum BreakAt {
     /// At the start of the next line.

@@ -42,9 +42,9 @@ are held stable regardless.
   on beside it. One at the end of a paragraph leaves an empty line, as in Word.
   The lines are set as the file asks: centered as one block with their starts
   below one another, or each at the left, at the right or in the middle.
-- Documents: an equation wider than its line breaks at an operator, as in
-  Word. The operator starts the next line, or ends this one or is on both where
-  the document asks for that. The equation ran off the edge of the page, and a
+- Documents: an equation wider than its line goes on on the next one, as in
+  Word. It breaks at an operator, which starts the next line, or ends this one
+  or is on both where the document asks for that. The equation ran off the edge of the page, and a
   centered one at both sides. The further lines of an equation that has its
   lines to itself are indented by an inch, or as the document asks, and one in
   a line of text begins on that line. What holds no operator to break at starts
