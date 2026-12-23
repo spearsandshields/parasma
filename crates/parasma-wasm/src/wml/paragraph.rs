@@ -42,9 +42,9 @@ use crate::wml::border::{resolve_border_edge, BorderEdge};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::kashida;
 use crate::wml::linebreak::{
-    apply_east_asian_refinements, collect_items, hold_words, justify, pack_lines, part_east_asian,
-    AnchoredImageInfo, AnchoredTextBoxInfo, BreakAfter, EaToggles, Fill, ImageItem, LayoutLine,
-    Measure, Unstretched,
+    apply_east_asian_refinements, collect_items, hang_ending_blank, hold_words, justify,
+    pack_lines, part_east_asian, AnchoredImageInfo, AnchoredTextBoxInfo, BreakAfter, EaToggles,
+    Fill, ImageItem, LayoutLine, LineEnd, Measure, Unaligned,
 };
 use crate::wml::drawing::{Insets, Room};
 use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
@@ -329,10 +329,9 @@ impl ParagraphCache {
         self.lines.iter().all(|l| l.items.is_empty()) && self.anchors().next().is_none()
     }
 
-    /// Whether line `li` is set as the paragraph's last: it is, or a page or
-    /// column break ends it.
-    pub(crate) fn sets_as_last(&self, li: usize) -> bool {
-        li + 1 == self.lines.len() || self.lines[li].ends_with.sets_as_last()
+    /// How line `li` ends.
+    pub(crate) fn line_end(&self, li: usize) -> LineEnd {
+        LineEnd::of(self.lines[li].ends_with, li + 1 == self.lines.len())
     }
 
     /// Line `li` set between the margins of a page, a cell or a box as the
@@ -355,7 +354,7 @@ impl ParagraphCache {
             margin_left_px,
             margin_right_px,
             indent,
-            self.sets_as_last(li),
+            self.line_end(li),
         )]
     }
 
@@ -1060,11 +1059,13 @@ impl LineAlign {
 
     /// Set a line's `items` between the text edges `left` and `right`,
     /// stretched as the alignment says: its text from one edge to the other,
-    /// the blank that ends it past them ([`justify`]). `last` is the
-    /// paragraph's last line or one a page or column break ends: only
-    /// `distribute` stretches it (seen in Word for the last; the spec does not
-    /// say). What sets the line again is kept where its page can still change
-    /// its text ([`Unstretched`]).
+    /// the blank that ends it past them ([`justify`]). One set as the
+    /// paragraph's last (`end`) only `distribute` stretches (seen in Word for
+    /// the last; the spec does not say). In a line that is not stretched the
+    /// space it wraps at hangs past the edge too ([`hang_ending_blank`]), and
+    /// spaces typed at a paragraph's end or before a break keep their room.
+    /// What sets the line again is kept where its page can still change its
+    /// text ([`Unaligned`]).
     ///
     /// Declared: a line a text-wrapping break ends is stretched even where the
     /// document asks for it not to be (`doNotExpandShiftReturn`, §17.15.3.5),
@@ -1074,22 +1075,28 @@ impl LineAlign {
         mut items: Vec<Item>,
         left: f64,
         right: f64,
-        last: bool,
+        end: LineEnd,
     ) -> LineSegment {
         let fill = match self {
-            Self::Justify { fill, .. } if !last || fill == Fill::Distribute => Some(fill),
+            Self::Justify { fill, .. } if !end.as_last || fill == Fill::Distribute => Some(fill),
             _ => None,
         };
-        let measures: Option<Vec<Measure>> = fill
-            .filter(|_| items.iter().any(Item::text_depends_on_page))
-            .map(|_| items.iter().map(Measure::of).collect());
+        let on_page = items.iter().any(Item::text_depends_on_page);
+        let measures: Option<Vec<Measure>> = (on_page && (fill.is_some() || end.wraps))
+            .then(|| items.iter().map(Measure::of).collect());
         let x_start = match fill.and_then(|fill| justify(&mut items, right - left, fill)) {
             Some(past_left) => left - past_left,
-            None => self.x(left, right, items.iter().map(|it| it.width).sum()),
+            None => {
+                let hung = end.wraps.then(|| hang_ending_blank(&mut items)).flatten();
+                let as_typed = || (items.iter().map(|it| it.width).sum(), 0.0);
+                let (width, past_left) = hung.unwrap_or_else(as_typed);
+                self.x(left, right, width) - past_left
+            }
         };
-        let unstretched = measures.map(|measures| {
-            Box::new(Unstretched {
+        let unaligned = measures.map(|measures| {
+            Box::new(Unaligned {
                 align: self,
+                end,
                 left: left - x_start,
                 right: right - x_start,
                 measures,
@@ -1098,7 +1105,7 @@ impl LineAlign {
         LineSegment {
             x_start,
             items,
-            unstretched,
+            unaligned,
         }
     }
 }
@@ -1658,14 +1665,14 @@ impl ParagraphLayout {
         margin_left_px: f64,
         margin_right_px: f64,
         line_indent_extra: f64,
-        last: bool,
+        end: LineEnd,
     ) -> LineSegment {
         let (left, right) = self.text_edges(
             margin_left_px,
             page_width_px - margin_right_px,
             line_indent_extra,
         );
-        self.alignment.place(items, left, right, last)
+        self.alignment.place(items, left, right, end)
     }
 
     pub(crate) fn available_width(

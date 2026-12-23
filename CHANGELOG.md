@@ -103,6 +103,10 @@ are held stable regardless.
   inside the edge and was widened with the others, so each line, in any
   script, ended short of the edge by another distance. It now hangs past the
   edge. Lines break where they did.
+- Documents: a right-aligned or centred line that wraps is aligned by its
+  letters too, in either direction. It counted the space it wraps at, so its
+  text ended a space short of the edge, or sat half a space off the middle.
+  Spaces typed at a paragraph's end or before a break still count.
 - Documents: a justified line that a page or column break ends is not
   stretched beside a floating picture, shape or text box, nor in columns
   that are balanced or of unequal width; it was there, and nowhere else.

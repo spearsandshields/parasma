@@ -1324,9 +1324,7 @@ pub(crate) enum Fill {
 /// letter meets the edge as its first one does.
 pub(crate) fn justify(items: &mut [Item], available_width: f64, fill: Fill) -> Option<f64> {
     let ending = ending_blank(items);
-    let of_text = items.iter().zip(&ending);
-    let text_width = of_text.map(|(it, ends)| if *ends { it.content_width } else { it.width });
-    let extra = available_width - text_width.sum::<f64>();
+    let extra = available_width - text_width(items, &ending);
     let stretched = extra > 0.0
         && match fill {
             Fill::Words | Fill::Distribute => widen_words(items, &ending, extra, fill),
@@ -1335,6 +1333,28 @@ pub(crate) fn justify(items: &mut [Item], available_width: f64, fill: Fill) -> O
     let centred = !stretched && extra > 0.0 && fill == Fill::Distribute && is_one_word(items);
     let before = if centred { extra / 2.0 } else { 0.0 };
     (stretched || centred).then(|| hang(items, &ending) - before)
+}
+
+/// Let the space a line wraps at hang past its edge, in place, where the line
+/// is not stretched, as in one that is ([`justify`]). Returns how wide the
+/// line is without that blank and how much of it is past the left edge, or
+/// `None` for a line of nothing but spaces, which keeps them.
+///
+/// Declared, not seen in Word, where it was seen to hang on justified lines.
+pub(crate) fn hang_ending_blank(items: &mut [Item]) -> Option<(f64, f64)> {
+    let has_text = items.iter().any(|it| !it.is_only_whitespace());
+    has_text.then(|| {
+        let ending = ending_blank(items);
+        (text_width(items, &ending), hang(items, &ending))
+    })
+}
+
+/// How wide a line is without the blank its `ending` items hold.
+fn text_width(items: &[Item], ending: &[bool]) -> f64 {
+    let of_text = items.iter().zip(ending);
+    of_text
+        .map(|(it, ends)| if *ends { it.content_width } else { it.width })
+        .sum()
 }
 
 /// Whether a line in which no gap can widen is one word: not the empty line,
@@ -1370,7 +1390,7 @@ fn ending_blank(items: &[Item]) -> Vec<bool> {
     ending
 }
 
-/// Let the blank that ends a stretched line hang past the edge it stands at,
+/// Let the blank that ends a line hang past the edge it stands at,
 /// and return how much of it is past the left one. Where the direction of the
 /// last word puts it between two words, there is no edge to hang past, and it
 /// takes no room.
@@ -1945,7 +1965,7 @@ pub(crate) fn pack_lines(items: Vec<Item>, available_width: f64, first_line_inde
     // The lines are known now, and so are those that keep no kashida.
     let n = lines.len();
     for (idx, line) in lines.iter_mut().enumerate() {
-        if idx + 1 == n || line.ends_with.sets_as_last() {
+        if LineEnd::of(line.ends_with, idx + 1 == n).as_last {
             kashida::set_as_last(&mut line.items, leading(idx), f64::INFINITY, tab_stops);
         }
     }
@@ -2052,21 +2072,23 @@ pub(crate) fn fit_drawings<'a>(
 pub(crate) struct LineSegment {
     pub(crate) x_start: f64,
     pub(crate) items: Vec<Item>,
-    /// What aligns it again once the page has put its own text in it, where
-    /// its alignment stretches it ([`Unstretched`]).
-    pub(crate) unstretched: Option<Box<Unstretched>>,
+    /// What aligns it again once the page has put its own text in it
+    /// ([`Unaligned`]).
+    pub(crate) unaligned: Option<Box<Unaligned>>,
 }
 
-/// A segment as it was before its alignment stretched it, kept when an item's
-/// text depends on the page it lands on ([`Item::text_depends_on_page`]).
+/// A segment as it was before its alignment stretched it or hung its ending
+/// blank, kept when an item's text depends on the page it lands on
+/// ([`Item::text_depends_on_page`]).
 ///
-/// Stretching writes over the items' measures: it widens spaces or deals a
-/// pitch into the glyphs, and what each was given cannot be told from the
+/// Both write over the items' measures: spaces widen or close, a pitch is
+/// dealt into the glyphs, and what each was given cannot be told from the
 /// result. So the measures are kept, and only they: the rest of an item, such
 /// as its colour, can change until its page is done.
 #[derive(Clone)]
-pub(crate) struct Unstretched {
+pub(crate) struct Unaligned {
     pub(crate) align: LineAlign,
+    pub(crate) end: LineEnd,
     /// The edges it is aligned between, from its start, so that they move
     /// with it.
     pub(crate) left: f64,
@@ -2074,7 +2096,7 @@ pub(crate) struct Unstretched {
     pub(crate) measures: Vec<Measure>,
 }
 
-/// What stretching a line changes of an item.
+/// What aligning a line changes of an item.
 #[derive(Clone)]
 pub(crate) struct Measure {
     width: f64,
@@ -2126,12 +2148,28 @@ impl BreakAfter {
     pub(crate) fn goes_on(self) -> bool {
         matches!(self, Self::Never | Self::Held)
     }
+}
 
-    /// Whether the line it ends is aligned as its paragraph's last is, which
-    /// `both` does not stretch (`LineAlign::place`) and which has no kashida
-    /// (`kashida::set_as_last`).
-    pub(crate) fn sets_as_last(self) -> bool {
-        matches!(self, Self::PageBreak | Self::ColumnBreak)
+/// How a line ends, or the part of one in the room beside a float.
+#[derive(Clone, Copy)]
+pub(crate) struct LineEnd {
+    /// It is set as its paragraph's last line, which it is or a page or column
+    /// break ends it: `both` does not stretch it (`LineAlign::place`), and it
+    /// has no kashida (`kashida::set_as_last`).
+    pub(crate) as_last: bool,
+    /// The text goes on in the next line or room, so a space at its end is one
+    /// it wraps at.
+    pub(crate) wraps: bool,
+}
+
+impl LineEnd {
+    /// How a line that ends with `break_after` does, the paragraph's `last` or
+    /// not.
+    pub(crate) fn of(break_after: BreakAfter, last: bool) -> Self {
+        Self {
+            as_last: last || matches!(break_after, BreakAfter::PageBreak | BreakAfter::ColumnBreak),
+            wraps: !last && !break_after.ends_line(),
+        }
     }
 }
 

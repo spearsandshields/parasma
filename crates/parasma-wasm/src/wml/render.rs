@@ -153,10 +153,10 @@ pub(crate) fn for_each_story_line(
 }
 
 /// Give each item of `line` the text `text_of` returns for it, re-measured,
-/// and align the segments that changes: one its alignment stretches is
-/// stretched again between the same edges, from the measures it had before
-/// ([`LineAlign::place`]); a right-aligned or centred one keeps its edge or
-/// its middle.
+/// and align the segments that changes: one that is stretched or wraps is
+/// aligned again between the same edges, from the measures it had before
+/// ([`LineAlign::place`]); any other keeps its right edge or its middle where
+/// that is the line's.
 ///
 /// [`LineAlign::place`]: crate::wml::paragraph::LineAlign::place
 fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: impl Fn(&Item) -> Option<String>) {
@@ -171,12 +171,12 @@ fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: i
             continue;
         }
         let old_total: f64 = seg.items.iter().map(|i| i.width).sum();
-        let unstretched = seg.unstretched.take().map(|kept| {
+        let unaligned = seg.unaligned.take().map(|kept| {
             for (item, measure) in seg.items.iter_mut().zip(kept.measures) {
                 measure.put_back(item);
             }
             let (left, right) = (seg.x_start + kept.left, seg.x_start + kept.right);
-            (kept.align, left, right)
+            (kept.align, left, right, kept.end)
         });
         for (item, text) in seg.items.iter_mut().zip(texts) {
             let Some(text) = text else { continue };
@@ -189,8 +189,8 @@ fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: i
             // Declared: an Arabic word a field sets here has no kashida.
             item.join = None;
         }
-        if let Some((align, left, right)) = unstretched {
-            *seg = align.place(std::mem::take(&mut seg.items), left, right, false);
+        if let Some((align, left, right, end)) = unaligned {
+            *seg = align.place(std::mem::take(&mut seg.items), left, right, end);
             continue;
         }
         // Re-align the segment for the width delta so a right-aligned (or

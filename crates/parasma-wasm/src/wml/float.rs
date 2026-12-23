@@ -13,7 +13,8 @@ use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::kashida;
 use crate::wml::linebreak::{
-    accumulate_item_metrics, fit_drawings, resolve_tab, tab_lookaheads, BreakAfter, LineFit,
+    accumulate_item_metrics, fit_drawings, resolve_tab, tab_lookaheads, BreakAfter, LineEnd,
+    LineFit,
 };
 use crate::wml::paragraph::{LineAlign, LineHeight, ParagraphLayout, ResolvedTabStops, Side};
 use crate::{Item, LineSegment};
@@ -823,14 +824,19 @@ pub(crate) fn pack_lines_around_floats(
     // alignment inside its own gap.
     let n = out.len();
     for (i, (wl, line_gaps)) in out.iter_mut().zip(&gaps).enumerate() {
-        let last = i + 1 == n || wl.ends_with.sets_as_last();
-        for (seg, &(start, end)) in wl.segments.iter_mut().zip(line_gaps) {
-            if last {
+        let line_end = LineEnd::of(wl.ends_with, i + 1 == n);
+        let last_seg = wl.segments.len().saturating_sub(1);
+        for (s, (seg, &(start, end))) in wl.segments.iter_mut().zip(line_gaps).enumerate() {
+            let seg_end = LineEnd {
+                wraps: line_end.wraps || s < last_seg,
+                ..line_end
+            };
+            if seg_end.as_last {
                 let room = end - start;
                 kashida::set_as_last(&mut seg.items, bands.before((start, end)), room, tab_stops);
             }
             bidi_reorder_line(&mut seg.items, base_rtl);
-            *seg = align.place(std::mem::take(&mut seg.items), start, end, last);
+            *seg = align.place(std::mem::take(&mut seg.items), start, end, seg_end);
         }
     }
 

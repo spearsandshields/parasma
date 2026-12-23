@@ -167,7 +167,7 @@ fn widen_letter(item: &mut Item, at: usize, wider: f64) {
 /// paragraph's leading edge; no tab reaches past `room` from there.
 ///
 /// Declared, not measured in Word: a line that a page or column break ends is
-/// set as the last (`BreakAfter::sets_as_last`) and has none either; and the
+/// set as the last (`LineEnd::as_last`) and has none either; and the
 /// lines are broken with the lengths, so a last word that has room only
 /// without them still stands on a line of its own.
 pub(crate) fn set_as_last(items: &mut [Item], x: f64, room: f64, tab_stops: &ResolvedTabStops) {

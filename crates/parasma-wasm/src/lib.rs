@@ -126,7 +126,7 @@ use wml::content_walk::{flatten_blocks, FlatBlock};
 use wml::hdr_ftr::{layout_section_hdr_ftr, HdrFtrSlot, LaidOutHdrFtr};
 use wml::story::position_story;
 use wml::linebreak::{
-    author_color, comment_anchor_name, pack_lines, BreakAfter, LayoutLine, LineSegment,
+    author_color, comment_anchor_name, pack_lines, BreakAfter, LayoutLine, LineEnd, LineSegment,
     OPEN_COMMENT_IDS,
 };
 use wml::loader::{
@@ -4827,8 +4827,8 @@ impl Viewer {
                                     let lie = if is_first_batch && pidx == 0 { cache.layout.indent_first_line_px } else { 0.0 };
                                     hard = matches!(line.ends_with, BreakAfter::PageBreak | BreakAfter::ColumnBreak)
                                         .then_some(line.ends_with);
-                                    let is_last_line = pidx == packed.len() - 1 || hard.is_some();
-                                    let segment = cache.layout.place_line(line.items.clone(), page_w, cml, cmr, lie, is_last_line);
+                                    let end = LineEnd::of(line.ends_with, pidx + 1 == packed.len());
+                                    let segment = cache.layout.place_line(line.items.clone(), page_w, cml, cmr, lie, end);
                                     let baseline_y = margin_top + y_in_page + line.max_ascent;
                                     let (content_left, content_right) = cache.layout.box_sides(cml, page_w - cmr);
                                     current.push(PageElement::Line(PagedLine {
@@ -4849,7 +4849,7 @@ impl Viewer {
                                             page_w - cmr - cache.layout.indent_right_px,
                                             cache.layout.base_rtl),
                                         is_first_line: is_first_batch && pidx == 0,
-                                        is_last_line,
+                                        is_last_line: end.as_last,
                                     }));
                                     y_in_page += lh;
                                     placed += 1;
@@ -4927,7 +4927,7 @@ impl Viewer {
                             let col_ml = col.x_offset_px;
                             let col_mr = page_w - col.x_offset_px - col.width_px;
                             let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                            let is_last_line = cache.sets_as_last(line_idx);
+                            let is_last_line = cache.line_end(line_idx).as_last;
                             let baseline_y = margin_top + y_in_page + line.max_ascent;
                             let is_first = line_idx == 0;
                             let (content_left, content_right) = cache.layout.box_sides(col_ml, page_w - col_mr);
