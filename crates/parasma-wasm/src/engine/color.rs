@@ -2,46 +2,25 @@
 //! transforms (one resolver for every host), WML theme tint/shade, Excel tint,
 //! theme-XML hex extraction, VML colour names, and WML highlight colours.
 
-/// Apply OOXML `themeTint` / `themeShade` to a resolved theme color hex
-/// (§17.3.2.6). Both are a single byte 0–255 (already hex-decoded by the
-/// parser). Tint lightens toward white; shade darkens toward black. Word
-/// applies these in RGB space:
-///   tint:  c' = c·t + 255·(1−t)        where t = byte/255
-///   shade: c' = c·s                    where s = byte/255
-/// `tint` takes precedence if both are somehow present (tint is the common one).
+/// Apply a WordprocessingML `themeTint` or `themeShade`, one byte `n` out of 255
+/// each, to a theme colour. Both scale the luminance of the colour in HLS and
+/// keep its hue and saturation (§17.3.5 of a fill, §17.3.2.6 of text): a tint to
+/// `L * n + (1 - n)`, towards white, a shade to `L * n`, towards black. `tint`
+/// counts where both are given ("If the themeTint is supplied, the value of this
+/// attribute shall be ignored").
+///
+/// The files Word writes agree: beside the theme colour they carry the colour it
+/// worked out, and wherever that tells HLS from a mix of the RGB values, it is
+/// the HLS one or neither.
 pub(crate) fn apply_tint_shade(hex: &str, tint: Option<&[u8]>, shade: Option<&[u8]>) -> String {
-    let parse_rgb = |h: &str| -> Option<(f64, f64, f64)> {
-        let h = h.trim_start_matches('#');
-        // `len()` is BYTES, but the slices below are byte ranges into a `str`:
-        // a 6-BYTE value that is not 6 ASCII chars (e.g. the document-controlled
-        // theme1.xml `<a:srgbClr val="aé字"/>`, 6 bytes / 3 chars) would split a
-        // UTF-8 sequence and panic. `ST_HexColor` (§17.18.38 / §20.1.10.19) is
-        // exactly six ASCII hex digits, so requiring `is_ascii_hexdigit` rejects
-        // nothing a conformant document can carry — and every value it rejects
-        // would already have failed `from_str_radix` and returned `None` here.
-        if h.len() != 6 || !h.as_bytes().iter().all(|b| b.is_ascii_hexdigit()) { return None; }
-        let r = u8::from_str_radix(&h[0..2], 16).ok()? as f64;
-        let g = u8::from_str_radix(&h[2..4], 16).ok()? as f64;
-        let b = u8::from_str_radix(&h[4..6], 16).ok()? as f64;
-        Some((r, g, b))
+    let share = |byte: Option<&[u8]>| byte.and_then(|v| v.first()).map(|&n| n as f64 / 255.0);
+    let (Some(rgb), tint, shade) = (hex_to_rgb(hex), share(tint), share(shade)) else { return hex.to_string() };
+    let (r, g, b) = match (tint, shade) {
+        (Some(t), _) => with_luminance(rgb, |l| l * t + (1.0 - t)),
+        (None, Some(s)) => with_luminance(rgb, |l| l * s),
+        (None, None) => return hex.to_string(),
     };
-    let (r, g, b) = match parse_rgb(hex) {
-        Some(v) => v,
-        None => return hex.to_string(),
-    };
-    let (nr, ng, nb) = if let Some(t) = tint.and_then(|v| v.first()).copied() {
-        let t = t as f64 / 255.0;
-        (r * t + 255.0 * (1.0 - t), g * t + 255.0 * (1.0 - t), b * t + 255.0 * (1.0 - t))
-    } else if let Some(s) = shade.and_then(|v| v.first()).copied() {
-        let s = s as f64 / 255.0;
-        (r * s, g * s, b * s)
-    } else {
-        return hex.to_string();
-    };
-    format!("{:02X}{:02X}{:02X}",
-        nr.round().clamp(0.0, 255.0) as u8,
-        ng.round().clamp(0.0, 255.0) as u8,
-        nb.round().clamp(0.0, 255.0) as u8)
+    rgb_hex(r, g, b).split_off(1)
 }
 
 pub(crate) fn extract_theme_color_hex(xml_fragment: &str) -> Option<String> {
@@ -292,6 +271,12 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
     };
     let m = l - c / 2.0;
     ((r1 + m) * 255.0, (g1 + m) * 255.0, (b1 + m) * 255.0)
+}
+
+/// A colour, RGB 0–255, with its HLS luminance (0–1) changed by `change`.
+fn with_luminance((r, g, b): (f64, f64, f64), change: impl Fn(f64) -> f64) -> (f64, f64, f64) {
+    let (h, s, l) = rgb_to_hsl(r, g, b);
+    hsl_to_rgb(h, s, change(l).clamp(0.0, 1.0))
 }
 
 /// Apply DrawingML colour transforms (§20.1.2.3) to a base `#rrggbb` (or
@@ -797,20 +782,11 @@ pub(crate) fn shade_hex(hex: &str, shade: f64) -> String {
     let Some((r, g, b)) = hex_to_rgb(hex) else {
         return hex.to_string();
     };
-    let fmt = |r: f64, g: f64, b: f64| {
-        format!(
-            "#{:02X}{:02X}{:02X}",
-            r.round().clamp(0.0, 255.0) as u8,
-            g.round().clamp(0.0, 255.0) as u8,
-            b.round().clamp(0.0, 255.0) as u8
-        )
-    };
     if shade == 1.0 || !shade.is_finite() {
-        return fmt(r, g, b);
+        return rgb_hex(r, g, b);
     }
-    let (h, s, l) = rgb_to_hsl(r, g, b);
-    let (r, g, b) = hsl_to_rgb(h, s, (l * shade).clamp(0.0, 1.0));
-    fmt(r, g, b)
+    let (r, g, b) = with_luminance((r, g, b), |l| l * shade);
+    rgb_hex(r, g, b)
 }
 
 /// Apply an Excel `@tint` to a hex colour per §18.8.19 (SpreadsheetML tint —
@@ -828,22 +804,12 @@ pub(crate) fn apply_excel_tint(hex: &str, tint: f64) -> String {
     let Some((r, g, b)) = hex_to_rgb(hex) else {
         return hex.to_string();
     };
-    let fmt = |r: f64, g: f64, b: f64| {
-        format!(
-            "#{:02X}{:02X}{:02X}",
-            r.round().clamp(0.0, 255.0) as u8,
-            g.round().clamp(0.0, 255.0) as u8,
-            b.round().clamp(0.0, 255.0) as u8
-        )
-    };
     if tint == 0.0 || !tint.is_finite() {
-        return fmt(r, g, b);
+        return rgb_hex(r, g, b);
     }
-    let (h, s, l) = rgb_to_hsl(r, g, b);
     let t = tint.clamp(-1.0, 1.0);
-    let l = if t < 0.0 { l * (1.0 + t) } else { l * (1.0 - t) + t };
-    let (r, g, b) = hsl_to_rgb(h, s, l.clamp(0.0, 1.0));
-    fmt(r, g, b)
+    let (r, g, b) = with_luminance((r, g, b), |l| if t < 0.0 { l * (1.0 + t) } else { l * (1.0 - t) + t });
+    rgb_hex(r, g, b)
 }
 
 pub(crate) fn highlight_color_to_css(color: ooxml_wml::types::STHighlightColor) -> Option<String> {
@@ -901,12 +867,18 @@ mod tint_shade_tests {
         assert_eq!(apply_tint_shade("FFFFFF", None, Some(&[0])), "000000");
     }
 
+    /// The colours Word writes beside the theme's: `text2` of the 2007 theme,
+    /// tinted, and `accent1`, shaded, but for its rounding. A mix of the RGB
+    /// values gives `D2DBE5` and `3B618E`.
     #[test]
-    fn tint_applied_per_channel() {
-        // accent blue 4472C4, tint 153 (0x99 ≈ 0.6): lightened blue
-        let out = apply_tint_shade("4472C4", Some(&[153]), None);
-        // R: 68·0.6+255·0.4=142.8→143(8F); G:114·0.6+102=170.4→170(AA); B:196·0.6+102=219.6→220(DC)
-        assert_eq!(out, "8FAADC");
+    fn tint_and_shade_work_on_the_luminance() {
+        let near = |got: String, word: &str| {
+            let (a, b) = (super::hex_to_rgb(&got).unwrap(), super::hex_to_rgb(word).unwrap());
+            let off = (a.0 - b.0).abs().max((a.1 - b.1).abs()).max((a.2 - b.2).abs());
+            assert!(off <= 1.0, "{got}, and Word has {word}");
+        };
+        near(apply_tint_shade("1F497D", Some(&[0x33]), None), "C6D9F1");
+        near(apply_tint_shade("4F81BD", None, Some(&[0xBF])), "365F91");
     }
 
     #[test]

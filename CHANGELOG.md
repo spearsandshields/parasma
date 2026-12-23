@@ -10,6 +10,8 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: lighter and darker shades of a theme colour, in fills, text and
+  borders, are the colours Word shows. They came out greyer.
 - Documents: text on lines of an exact height stands four fifths of the way
   down its line, as Word sets it. It stood by its size alone, so small text was
   too high on a tall line, and large text, a drop cap's letter too, ran into the
