@@ -20478,6 +20478,38 @@ fn a_header_or_footer_link_goes_to_its_own_parts_target() {
     assert_eq!(link_of(&body, "Bodyeight").as_deref(), Some("url:https://body-eight.example/"));
 }
 
+/// So do a note's links and pictures: each note part has relationships of its own,
+/// and one that it does not define is not the main document's.
+#[test]
+fn a_notes_links_and_pictures_are_its_own_parts() {
+    use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+    let image = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+    let body = p("", &(link_run("rId9", "Bodylink") + &note_ref("footnote", 1, false) + &note_ref("endnote", 1, false)));
+    let mut docx = unzip_replace(paged_docx(&body), "word/_rels/document.xml.rels", "</Relationships>", &format!(
+        r#"<Relationship Id="rId9" Type="{HYPERLINK_REL}" Target="https://body.example/" TargetMode="External"/><Relationship Id="rId8" Type="{HYPERLINK_REL}" Target="https://body-eight.example/" TargetMode="External"/></Relationships>"#));
+    for (kind, id) in [("footnote", "rId30"), ("endnote", "rId31")] {
+        let picture = picture_drawing(false, "").replacen(r#"r:embed="rId40""#, &format!(r#"{R_NS} r:embed="rId5""#), 1);
+        let note = p("", &format!("{}{}{picture}", link_run("rId9", kind), link_run("rId8", &format!("{kind}eight"))));
+        docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>", &format!(
+            r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}s" Target="/word/{kind}s.xml"/></Relationships>"#));
+        docx = unzip_add(docx, &format!("word/{kind}s.xml"), format!(r#"<w:{kind}s {W_NS}><w:{kind} w:id="1">{note}</w:{kind}></w:{kind}s>"#));
+        docx = unzip_add(docx, &format!("word/_rels/{kind}s.xml.rels"), format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="{HYPERLINK_REL}" Target="https://{kind}.example/" TargetMode="External"/><Relationship Id="rId5" Type="{image}" Target="media/{kind}.png"/></Relationships>"#));
+        docx = unzip_add(docx, &format!("word/media/{kind}.png"), kind);
+    }
+    let v = layout(docx);
+    let mut links: Vec<String> = v.pages.borrow()[0].link_rects().into_iter().map(|r| r.target).collect();
+    links.sort();
+    assert_eq!(links, ["url:https://body.example/", "url:https://endnote.example/", "url:https://footnote.example/"]);
+    let rec = RecordingPainter::new();
+    v.paint_wml_page(0, &rec, None).expect("paint");
+    let drawn: Vec<String> = rec.cmds().iter().filter_map(|c| match c {
+        DrawCmd::DrawImage { key, .. } => Some(key.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(drawn, ["word/footnotes.xml::rId5", "word/endnotes.xml::rId5"]);
+}
+
 /// A header's and a footer's links can be clicked where they are drawn: in
 /// the header band above the top margin and in the footer band below the
 /// bottom one, beside the body's link.

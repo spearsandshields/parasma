@@ -129,8 +129,8 @@ use wml::linebreak::{
     OPEN_COMMENT_IDS,
 };
 use wml::loader::{
-    build_numbering_lookup, build_sections, extract_core_date, extract_hdr_ftr_rels,
-    inject_builtin_hdr_ftr_styles, register_default_styles, Section,
+    build_numbering_lookup, build_sections, extract_core_date, extract_hdr_ftr_rels, extract_note_rels,
+    inject_builtin_hdr_ftr_styles, register_default_styles, RelTargets, Section,
 };
 // Re-export so `crate::Item` keeps resolving for `wml::bidi` and `wml::float`
 // (a canary: bidi.rs's `use crate::Item;` must compile unedited) and for
@@ -2483,8 +2483,8 @@ impl Viewer {
         let numbering_levels = build_numbering_lookup(&mut doc, &style_ctx, &theme_fonts, &mut self.images.borrow_mut());
 
         let (listed_foot, listed_end) = wml::notes::listed_special_notes(settings.as_deref().map(str::as_bytes));
-        let footnotes_map = doc.get_footnotes().map_or_else(|_| HashMap::new(), |part| wml::notes::by_id(part.footnote, &listed_foot));
-        let endnotes_map = doc.get_endnotes().map_or_else(|_| HashMap::new(), |part| wml::notes::by_id(part.endnote, &listed_end));
+        let mut footnotes_map = doc.get_footnotes().map_or_else(|_| HashMap::new(), |part| wml::notes::by_id(part.footnote, &listed_foot));
+        let mut endnotes_map = doc.get_endnotes().map_or_else(|_| HashMap::new(), |part| wml::notes::by_id(part.endnote, &listed_end));
         // Comments (word/comments.xml). Display metadata only — positions are
         // resolved post-layout by the `comments()` accessor. `get_comments`
         // needs `&mut doc`, so we extract here (the &mut-self load path) into an
@@ -2527,7 +2527,7 @@ impl Viewer {
 
         // Map hyperlink relationship ids → external URL targets for the
         // clickable-link layer (read in collect_items via HYPERLINK_RELS):
-        // the main document's here, each header's and footer's below.
+        // the main document's here, those of its other parts below.
         let mut links = HashMap::new();
         for rel in doc.doc_relationships().iter() {
             if let Some(url) = wml::loader::external_link(&rel.relationship_type, rel.is_external(), &rel.target) {
@@ -2544,14 +2544,17 @@ impl Viewer {
         }
         comment_ranges.publish();
 
-        // Resolve the images, charts and links of header/footer parts. Each
-        // header/footer has its own .rels namespace, so rIds are prefixed with
-        // the part path to avoid collisions with document-level rIds.
-        for section in &mut sections {
-            extract_hdr_ftr_rels(
-                &mut doc, &mut section.hdr_ftr, &mut self.images.borrow_mut(), &mut self.chart_xml.borrow_mut(),
-                &mut links,
-            );
+        // Resolve the images, charts and links of header, footer and note parts.
+        // Each has its own .rels namespace, so rIds are prefixed with the part
+        // path to avoid collisions with document-level rIds.
+        {
+            let (mut images, mut charts) = (self.images.borrow_mut(), self.chart_xml.borrow_mut());
+            let mut targets = RelTargets { images: &mut images, charts: &mut charts, links: &mut links };
+            for section in &mut sections {
+                extract_hdr_ftr_rels(&mut doc, &mut section.hdr_ftr, &mut targets);
+            }
+            extract_note_rels(&mut doc, "/footnotes", &mut footnotes_map, &mut targets);
+            extract_note_rels(&mut doc, "/endnotes", &mut endnotes_map, &mut targets);
         }
         HYPERLINK_RELS.with(|h| *h.borrow_mut() = links);
 
@@ -8765,11 +8768,11 @@ thread_local! {
 
     /// Maps a hyperlink relationship id → external URL target, populated at
     /// load time from the main document's relationships and, under their
-    /// part-unique ids (`wml::loader::part_rel_id`), each header's and
-    /// footer's. Read in `collect_items` to resolve `<w:hyperlink r:id="...">`
-    /// external links. Same rationale as FIELD_DATES (avoids threading the doc
-    /// through layout). Declared: a link in a footnote, endnote or comment is
-    /// still resolved against the main document's relationships, not its own
+    /// part-unique ids (`wml::loader::part_rel_id`), those of each header,
+    /// footer and note part. Read in `collect_items` to resolve
+    /// `<w:hyperlink r:id="...">` external links. Same rationale as FIELD_DATES
+    /// (avoids threading the doc through layout). Declared: a link in a comment
+    /// is still resolved against the main document's relationships, not its own
     /// part's.
     pub(crate) static HYPERLINK_RELS: std::cell::RefCell<HashMap<String, String>> =
         std::cell::RefCell::new(HashMap::new());

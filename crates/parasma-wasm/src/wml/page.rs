@@ -406,8 +406,8 @@ pub(crate) struct LinkRect {
 impl PageLayout {
     /// The page's clickable links (§17.16.22): one rectangle per run of
     /// neighbouring items sharing a target, wherever the page draws text: its
-    /// header and footer, its body lines and table cells, and the text boxes
-    /// set in any of them or floating on the page or in its header or
+    /// header and footer, its body lines and table cells, its notes, and the text
+    /// boxes set in any of them or floating on the page or in its header or
     /// footer. A click takes the first rectangle that holds it, so they come
     /// last drawn first: the body's before the header's and the footer's,
     /// which are drawn under it, and in each layer the boxes floating in
@@ -430,6 +430,7 @@ impl PageLayout {
                 }
             }
         }
+        link_rects_in(&self.notes.lines, &self.notes.rows, &mut out);
         floating(&body, true, &mut out);
         let band = self.band_floats().map(|(_, boxes)| boxes);
         floating(&band, false, &mut out);

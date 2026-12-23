@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use ooxml_wml::ext::{BodyExt, SectionPropertiesExt};
-use ooxml_wml::types::{BlockContent, HeaderFooterRef, RunContent, STHdrFtr, STNumberFormat};
+use ooxml_wml::types::{BlockContent, FootnoteEndnote, HeaderFooterRef, RunContent, STHdrFtr, STNumberFormat};
 
 use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::ImageBytes;
@@ -553,13 +553,7 @@ pub(crate) fn load_section_hdr_ftr<R: std::io::Read + std::io::Seek>(
             HeaderFooterRef::HeaderReference(h) => &h.id,
             HeaderFooterRef::FooterReference(f) => &f.id,
         };
-        let part = doc.doc_relationships().get(hf_rel_id).map(|rel| {
-            if rel.target.starts_with('/') {
-                rel.target.trim_start_matches('/').to_string()
-            } else {
-                format!("word/{}", rel.target.trim_start_matches("word/").trim_start_matches('/'))
-            }
-        });
+        let part = doc.doc_relationships().get(hf_rel_id).map(|rel| document_target(&rel.target));
         if let Some(path) = &part {
             if !hf.part_paths.contains(path) {
                 hf.part_paths.push(path.clone());
@@ -596,6 +590,15 @@ pub(crate) fn load_section_hdr_ftr<R: std::io::Read + std::io::Seek>(
     }
 
     hf
+}
+
+/// The package path of the main document's relationship target `target`.
+fn document_target(target: &str) -> String {
+    if target.starts_with('/') {
+        target.trim_start_matches('/').to_string()
+    } else {
+        format!("word/{}", target.trim_start_matches("word/").trim_start_matches('/'))
+    }
 }
 
 /// Fill each of the 6 hdr/ftr slots this section did NOT define from the
@@ -679,55 +682,53 @@ pub(crate) fn external_link<'r>(rel_type: &str, external: bool, target: &'r str)
     (rel_type.contains("/hyperlink") && external).then_some(target)
 }
 
+/// Where a document keeps what the relationships of its parts name: the pictures
+/// and the charts by the ids drawings use, and the URLs of links.
+pub(crate) struct RelTargets<'a> {
+    pub(crate) images: &'a mut HashMap<String, ImageBytes>,
+    pub(crate) charts: &'a mut HashMap<String, Vec<u8>>,
+    pub(crate) links: &'a mut HashMap<String, String>,
+}
+
+impl RelTargets<'_> {
+    /// Load what the `.rels` of the part at `part` names, each under its
+    /// part-unique id ([`part_rel_id`]); a chart part's XML under
+    /// `chart::<part>::<rId>`, the key its drawing resolves to once rewritten.
+    /// Returns the image and chart relationships' part-unique ids by their own, or
+    /// nothing if the part has no relationships.
+    fn load_part<R: std::io::Read + std::io::Seek>(&mut self, doc: &mut ooxml_wml::Document<R>, part: &str) -> HashMap<String, String> {
+        let mut remap: HashMap<String, String> = HashMap::new();
+        let Ok(part_rels) = doc.package_mut().read_part_relationships(part) else { return remap };
+        for rel in part_rels.iter() {
+            let namespaced_id = part_rel_id(part, &rel.id);
+            if let Some(url) = external_link(&rel.relationship_type, rel.is_external(), &rel.target) {
+                self.links.insert(namespaced_id, url.to_owned());
+            } else if rel.relationship_type.ends_with("/chart") {
+                remap.insert(rel.id.clone(), namespaced_id.clone());
+                if let Ok(xml) = doc.package_mut().read_part(&part_target(part, &rel.target)) {
+                    self.charts.insert(format!("chart::{namespaced_id}"), xml);
+                }
+            } else if rel.relationship_type.contains("/image") {
+                remap.insert(rel.id.clone(), namespaced_id.clone());
+                load_image(doc, &part_target(part, &rel.target), namespaced_id, self.images);
+            }
+        }
+        remap
+    }
+}
+
 /// Resolve a section's header and footer parts' relationships against each
-/// part's own `.rels`: load each part's images into `images` and its charts
-/// into `charts`, add its external links to `links` (the map links resolve
-/// through), and rewrite every reference in the slots' blocks to its
-/// part-unique id ([`part_rel_id`]).
+/// part's own `.rels`: load what they name into `targets`, and rewrite every
+/// reference in the slots' blocks to its part-unique id.
 pub(crate) fn extract_hdr_ftr_rels<R: std::io::Read + std::io::Seek>(
     doc: &mut ooxml_wml::Document<R>,
     hdr_ftr: &mut SectionHdrFtr,
-    images: &mut HashMap<String, ImageBytes>,
-    charts: &mut HashMap<String, Vec<u8>>,
-    links: &mut HashMap<String, String>,
+    targets: &mut RelTargets,
 ) {
-    // Each part's image and chart relationships, by their part-unique ids.
-    // A chart part's XML is stored under `chart::<part>::<rId>`, the key its
-    // drawing resolves to once rewritten.
-    let mut remaps: HashMap<String, HashMap<String, String>> = HashMap::new();
-    for part_path in hdr_ftr.part_paths.clone() {
-        let part_rels = match doc.package_mut().read_part_relationships(&part_path) {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
+    let remaps: HashMap<String, HashMap<String, String>> =
+        hdr_ftr.part_paths.iter().map(|part| (part.clone(), targets.load_part(doc, part))).collect();
 
-        let mut remap: HashMap<String, String> = HashMap::new();
-
-        for rel in part_rels.iter() {
-            if let Some(url) = external_link(&rel.relationship_type, rel.is_external(), &rel.target) {
-                links.insert(part_rel_id(&part_path, &rel.id), url.to_owned());
-                continue;
-            }
-            if rel.relationship_type.ends_with("/chart") {
-                let namespaced_id = part_rel_id(&part_path, &rel.id);
-                remap.insert(rel.id.clone(), namespaced_id.clone());
-                if let Ok(xml) = doc.package_mut().read_part(&part_target(&part_path, &rel.target)) {
-                    charts.insert(format!("chart::{namespaced_id}"), xml);
-                }
-                continue;
-            }
-            if !rel.relationship_type.contains("/image") { continue; }
-
-            let namespaced_id = part_rel_id(&part_path, &rel.id);
-            remap.insert(rel.id.clone(), namespaced_id.clone());
-            load_image(doc, &part_target(&part_path, &rel.target), namespaced_id, images);
-        }
-        remaps.insert(part_path, remap);
-    }
-
-    // Rewrite each slot with its own part's ids, at any depth (tables,
-    // content controls, hyperlinks, text boxes), not every slot with every
-    // part's.
+    // Each slot with its own part's ids, not every slot with every part's.
     let slots = [
         (&mut hdr_ftr.default_header, HdrFtrSlot::Default, true),
         (&mut hdr_ftr.first_header, HdrFtrSlot::First, true),
@@ -740,30 +741,53 @@ pub(crate) fn extract_hdr_ftr_rels<R: std::io::Read + std::io::Seek>(
     for (blocks, slot, header) in slots {
         let part = hdr_ftr.slot_parts[slot.part_index(header)].as_ref();
         let (Some(blocks), Some(part)) = (blocks.as_mut(), part) else { continue };
-        let remap = remaps.get(part).unwrap_or(&no_remap);
-        crate::wml::content_walk::for_each_content_mut(blocks, &mut |content| match content {
-            ContentMut::Hyperlink(h) => {
-                if let Some(id) = h.id.as_mut() {
-                    *id = part_rel_id(part, id);
-                }
+        rewrite_blocks(blocks, part, remaps.get(part).unwrap_or(&no_remap));
+    }
+}
+
+/// The same for the footnotes or endnotes `notes`, whose part the main document
+/// has a relationship of the type `/footnotes` or `/endnotes`, `rel_type`, to.
+pub(crate) fn extract_note_rels<R: std::io::Read + std::io::Seek>(
+    doc: &mut ooxml_wml::Document<R>,
+    rel_type: &str,
+    notes: &mut HashMap<i64, FootnoteEndnote>,
+    targets: &mut RelTargets,
+) {
+    if notes.is_empty() {
+        return;
+    }
+    let part = doc.doc_relationships().iter().find(|rel| rel.relationship_type.ends_with(rel_type)).map(|rel| document_target(&rel.target));
+    let Some(part) = part else { return };
+    let remap = targets.load_part(doc, &part);
+    notes.values_mut().for_each(|note| rewrite_blocks(&mut note.block_content, &part, &remap));
+}
+
+/// Rewrite the relationship references in `blocks`, which are of the part
+/// `part`, at any depth (tables, content controls, hyperlinks, text boxes), as
+/// [`rewrite_rel_ids`] does.
+fn rewrite_blocks(blocks: &mut [BlockContent], part: &str, remap: &HashMap<String, String>) {
+    crate::wml::content_walk::for_each_content_mut(blocks, &mut |content| match content {
+        ContentMut::Hyperlink(h) => {
+            if let Some(id) = h.id.as_mut() {
+                *id = part_rel_id(part, id);
             }
-            ContentMut::Run(run) => {
-                for rc in &mut run.run_content {
-                    let children = match rc {
-                        RunContent::Drawing(d) => &mut d.extra_children,
-                        RunContent::Pict(p) => &mut p.extra_children,
-                        RunContent::Object(o) => &mut o.extra_children,
-                        _ => continue,
-                    };
-                    for child in children {
-                        if let ooxml_xml::RawXmlNode::Element(ref mut elem) = child.node {
-                            rewrite_rel_ids(elem, part, remap);
-                        }
+        }
+        ContentMut::Run(run) => {
+            for rc in &mut run.run_content {
+                let children = match rc {
+                    RunContent::Drawing(d) => &mut d.extra_children,
+                    RunContent::Pict(p) => &mut p.extra_children,
+                    RunContent::Object(o) => &mut o.extra_children,
+                    _ => continue,
+                };
+                for child in children {
+                    if let ooxml_xml::RawXmlNode::Element(ref mut elem) = child.node {
+                        rewrite_rel_ids(elem, part, remap);
                     }
                 }
             }
-        });
-    }
+        }
+    });
 }
 
 /// Rewrite the relationship references in a drawing's or a legacy

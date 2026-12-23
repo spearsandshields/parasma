@@ -15,6 +15,10 @@ are held stable regardless.
   lines of each column. In a file from before Word 2013 each stands in the column
   that refers to it, and a continuous section break below a footnote starts a new
   page, as in Word.
+- Documents: a picture, a chart or a link in a footnote or endnote is the one its
+  own part of the file names. Such a picture showed as an empty frame, or as one
+  of the text's pictures, and a link could go where one of the text's links goes.
+  A link in a footnote can be clicked.
 - Documents: a footnote that has too little room on its page goes on at the foot
   of the next one, as in Word. It ran up over the text, or off the page.
 - Documents: the text of a page ends above its footnotes, as in Word, and a line

@@ -61,8 +61,7 @@
 //! - a floating object is not moved for the notes;
 //! - a reference in a text box, a header or a footer brings no note;
 //! - each note counts its lists afresh ([`layout_story`]), and a picture or text
-//!   box floating in one is not drawn, nor is any picture (a note part's
-//!   pictures are not read).
+//!   box floating in one is not drawn.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
