@@ -30,7 +30,9 @@
 //! zeroWid/zeroAsc/zeroDesc are not yet parsed, so bar is overline-only, brace
 //! position is glyph-class-driven, border boxes draw all four edges, and
 //! phantoms are always a full invisible spacer. The layout already HONORS those
-//! fields when present, so honoring them is a pure parser extension.
+//! fields when present, so honoring them is a pure parser extension. `boxPr`
+//! and `phantPr/m:transp` are not parsed either, and the layout has no use of
+//! them yet.
 //!
 //! Placement: parts are measured by the ink of their glyphs and placed by the
 //! constants of the OpenType `MATH` table ([`MathConstants`]), in the size and
@@ -1145,7 +1147,10 @@ fn layout_element(
         MathElement::LowerLimit(l) => layout_limits(&l.base, Some(&l.limit), None, style, ctx),
         MathElement::UpperLimit(l) => layout_limits(&l.base, None, Some(&l.limit), style, ctx),
         MathElement::PreScript(p) => layout_pre_script(p, style, ctx),
-        // A box only groups (§22.1.2.13). Its breaks and marks are not read.
+        // A box only groups (§22.1.2.13), and what it holds is spaced as without
+        // it. Declared: its properties are not read, so one that is to act as an
+        // operator (§22.1.2.80) does if it starts and ends in one, and none is a
+        // differential (§22.1.2.29).
         MathElement::Box(b) => layout_zone(&b.content, style, ctx),
         MathElement::BorderBox(b) => layout_border_box(b, style, ctx),
         MathElement::Phantom(p) => layout_phantom(p, style, ctx),
