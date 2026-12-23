@@ -16,8 +16,9 @@ are held stable regardless.
 - Documents: letters in an equation take the alphabet set for them, such as
   double-struck, script or Fraktur, and are upright, bold or bold italic where
   the file says so, those of a function's name too; all were drawn in the usual
-  italic, and such names upright. A fraction set without a bar has none, and
-  the limits of a sum or an integral stand where the file puts them.
+  italic, and such names upright. Greek letters take the same styles, the usual
+  italic included; they were always upright. A fraction set without a bar has
+  none, and the limits of a sum or an integral stand where the file puts them.
 - Documents: a bracket, separator or accent that an equation gives as no
   character is not drawn; the usual one was. Where the file names no
   separator, a vertical line stands between the parts of a bracket, as the

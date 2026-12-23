@@ -6756,7 +6756,8 @@ struct GlyphSnap {
 }
 
 /// Reverse the math-alphabet map: a Mathematical Alphanumeric Symbols
-/// code point (or a letterlike-symbol hole) back to its base ASCII letter/digit.
+/// code point (or a letterlike-symbol hole) back to its Latin or Greek letter
+/// or its digit.
 /// Built by inverting [`math_alpha_pure`] over every plane it emits, so it can
 /// never drift from the forward map.
 fn demath_char(c: char) -> char {
@@ -6764,7 +6765,7 @@ fn demath_char(c: char) -> char {
     if (c as u32) < 0x80 {
         return c; // fast path: plain ASCII is never a mapped code point
     }
-    for base in ('A'..='Z').chain('a'..='z').chain('0'..='9') {
+    for base in ('A'..='Z').chain('a'..='z').chain('0'..='9').chain('\u{391}'..='\u{3F5}') {
         for plane in [
             Italic, Bold, BoldItalic, Script, BoldScript, Fraktur, BoldFraktur,
             DoubleStruck, SansSerif, SansBold, SansItalic, SansBoldItalic, Monospace,
@@ -7899,15 +7900,20 @@ fn math_alphabet_maps_planes_and_letterlike_holes() {
     // Digits stay upright in a serif/italic plane.
     assert_eq!(math_alpha_pure('5', MathPlane::Italic), '5');
 
-    for (ch, plane) in [
-        ('R', MathPlane::DoubleStruck), ('F', MathPlane::Script), ('C', MathPlane::Fraktur),
-        ('x', MathPlane::Italic), ('A', MathPlane::Bold), ('0', MathPlane::DoubleStruck),
-    ] {
-        let mapped = math_alpha_pure(ch, plane);
-        assert!(
-            face.glyph_index(mapped).is_some(),
-            "XITS must cover the mapped glyph U+{:04X} for {ch:?}", mapped as u32
-        );
+    use MathPlane::*;
+    let latin = ('A'..='Z').chain('a'..='z').chain('0'..='9');
+    let greek = ('\u{391}'..='\u{3A1}').chain('Σ'..='Ω').chain('α'..='ω').chain("ϴϵϑϰϕϱϖ".chars());
+    for ch in latin.chain(greek) {
+        for plane in [
+            Italic, Bold, BoldItalic, Script, BoldScript, Fraktur, BoldFraktur,
+            DoubleStruck, SansSerif, SansBold, SansItalic, SansBoldItalic, Monospace,
+        ] {
+            let mapped = math_alpha_pure(ch, plane);
+            assert!(
+                face.glyph_index(mapped).is_some(),
+                "XITS must cover the mapped glyph U+{:04X} for {ch:?}", mapped as u32
+            );
+        }
     }
 }
 
@@ -8117,6 +8123,24 @@ fn math_script_sets_the_alphabet() {
     assert_eq!(scr("sans-serif", "b"), "\u{1D5D5}\u{1D5F5}\u{1D7ED}");
     assert_eq!(scr("sans-serif", "bi"), "\u{1D63D}\u{1D65D}\u{1D7ED}");
     assert_eq!(scr("monospace", "p"), "\u{1D671}\u{1D691}\u{1D7F7}");
+}
+
+/// Greek letters take the styles Latin ones do, their variant forms (as in
+/// U+03F5 and U+03D5) with them. Of the other alphabets only the bold
+/// sans-serif has any.
+#[test]
+fn math_style_sets_greek_letters() {
+    let greek = "\u{391}Ωαω\u{3F5}\u{3D6}";
+    assert_eq!(math_letters("", greek), "\u{1D6E2}\u{1D6FA}\u{1D6FC}\u{1D714}\u{1D716}\u{1D71B}");
+    let pr = |scr: &str, sty: &str| {
+        math_letters(&format!(r#"<m:scr m:val="{scr}"/><m:sty m:val="{sty}"/>"#), "Σπ")
+    };
+    assert_eq!(pr("roman", "p"), "Σπ");
+    assert_eq!(pr("roman", "b"), "\u{1D6BA}\u{1D6D1}");
+    assert_eq!(pr("roman", "bi"), "\u{1D72E}\u{1D745}");
+    assert_eq!(pr("sans-serif", "b"), "\u{1D768}\u{1D77F}");
+    assert_eq!(pr("sans-serif", "bi"), "\u{1D7A2}\u{1D7B9}");
+    assert_eq!(pr("fraktur", "p"), "Σπ");
 }
 
 /// §22.1.2.74: normal text is upright, and the format gives it no script or

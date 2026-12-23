@@ -475,11 +475,10 @@ pub(crate) enum MathPlane {
     Monospace,
 }
 
-/// Map an ASCII letter / digit (and, as a documented floor, leave Greek and
-/// everything else unchanged) to its Unicode Mathematical Alphanumeric Symbols
-/// code point for `plane`, honoring the reserved letterlike-symbol holes. PURE:
-/// no cmap guard (the caller applies the tofu guard). Non-letter/digit input is
-/// returned unchanged.
+/// Map a Latin or Greek letter or a digit to its Unicode Mathematical
+/// Alphanumeric Symbols code point for `plane`, honoring the reserved
+/// letterlike-symbol holes. PURE: no cmap guard (the caller applies the tofu
+/// guard). A character the plane does not have is returned unchanged.
 pub(crate) fn math_alpha_pure(ch: char, plane: MathPlane) -> char {
     use MathPlane::*;
     // Uppercase / lowercase / digit plane bases.
@@ -499,6 +498,17 @@ pub(crate) fn math_alpha_pure(ch: char, plane: MathPlane) -> char {
         SansBoldItalic => (0x1D63C, 0x1D656, None),
         Monospace => (0x1D670, 0x1D68A, Some(0x1D7F6)),
     };
+    if let Some(at) = greek_place(ch) {
+        let first = match plane {
+            Bold => 0x1D6A8,
+            Italic => 0x1D6E2,
+            BoldItalic => 0x1D71C,
+            SansBold => 0x1D756,
+            SansBoldItalic => 0x1D790,
+            _ => return ch,
+        };
+        return char::from_u32(first + at).unwrap_or(ch);
+    }
     // Reserved letterlike-symbol holes (a slot in the 1D4xx block is RESERVED and
     // the real glyph lives in the Letterlike Symbols block).
     if let Some(h) = alpha_hole(ch, plane) {
@@ -514,9 +524,28 @@ pub(crate) fn math_alpha_pure(ch: char, plane: MathPlane) -> char {
             None => return ch, // digits stay upright unless a digit-plane is set
         }
     } else {
-        return ch; // Greek / operators / punctuation: identity (documented floor)
+        return ch; // operators, punctuation, letters of other scripts
     };
     char::from_u32(mapped).unwrap_or(ch)
+}
+
+/// The place of a Greek letter in each of the styled Greek alphabets, which all
+/// run in one order: the capitals, the small letters, the variant forms.
+/// Declared: the nabla and the partial differential, which stand between them,
+/// are read as operators and take no style.
+fn greek_place(ch: char) -> Option<u32> {
+    Some(match ch as u32 {
+        c @ (0x0391..=0x03A1 | 0x03A3..=0x03A9) => c - 0x0391,
+        0x03F4 => 17,
+        c @ 0x03B1..=0x03C9 => c - 0x03B1 + 26,
+        0x03F5 => 52,
+        0x03D1 => 53,
+        0x03F0 => 54,
+        0x03D5 => 55,
+        0x03F1 => 56,
+        0x03D6 => 57,
+        _ => return None,
+    })
 }
 
 /// The Letterlike-Symbols overrides for the reserved 1D4xx slots. The bold and
