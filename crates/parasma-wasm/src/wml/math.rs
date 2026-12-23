@@ -3018,6 +3018,8 @@ fn layout_accent(a: &Accent, style: Style, ctx: &MathContext) -> MathBox {
 }
 
 /// Bar (`m:bar`): a rule as wide as its base, over it or under it (§22.1.2.84).
+/// Declared: the parser puts it under where there is no `m:barPr` too, as that
+/// clause says and Word does (measured). §22.1.2.8 says over.
 fn layout_bar(b: &Bar, style: Style, ctx: &MathContext) -> MathBox {
     let (c, em) = (&ctx.consts, ctx.em(style));
     let mut out = layout_zone(&b.base, style.cramped(), ctx);

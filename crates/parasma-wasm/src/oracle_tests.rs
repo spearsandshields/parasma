@@ -8995,7 +8995,8 @@ fn math_bar_overline_spans_width() {
     // An overline over 'AB': a Rule above the baseline (y<0) spanning the base
     // width, and the atom ascent grows to reserve it.
     let body = concat!(
-        r#"<w:p><m:oMath><m:bar><m:e><m:r><m:t>AB</m:t></m:r></m:e></m:bar></m:oMath></w:p>"#,
+        r#"<w:p><m:oMath><m:bar><m:barPr><m:pos m:val="top"/></m:barPr>"#,
+        r#"<m:e><m:r><m:t>AB</m:t></m:r></m:e></m:bar></m:oMath></w:p>"#,
     );
     let viewer = layout(math_docx(body));
     let items = item_snaps(&viewer);
@@ -10794,7 +10795,7 @@ fn math_marks_stand_on_the_letter() {
     let clear = |m: &MathSnap, mark: &str| m.glyph("x").ink.0 - m.glyph(mark).ink.1;
     let hat = clear(&math_snap(&format!("<m:acc>{e}</m:acc>")), "^");
     assert!((0.0..1.5).contains(&hat), "{hat:.2} px under the hat");
-    let m = math_snap(&format!("<m:bar>{e}</m:bar>"));
+    let m = math_snap(&mobject("bar", r#"<m:pos m:val="top"/>"#, &mr("x")));
     let gap = m.glyph("x").ink.0 - m.rules[0].y - m.rules[0].thickness / 2.0;
     assert_px(
         gap,
@@ -10808,8 +10809,8 @@ fn mobject(name: &str, pr: &str, e: &str) -> String {
     format!("<m:{name}><m:{name}Pr>{pr}</m:{name}Pr><m:e>{e}</m:e></m:{name}>")
 }
 
-/// A bar is over its base with no `m:barPr` (§22.1.2.8), and where that says, or
-/// under it, with one (§22.1.2.84).
+/// A bar is under its base (§22.1.2.84), with no `m:barPr` too, as in Word
+/// (measured) and against §22.1.2.8, or over it where the file says so.
 #[test]
 fn math_bar_stands_where_it_is_asked() {
     let bar = |pr: &str| math_snap(&mobject("bar", pr, &mr("y")));
@@ -10817,11 +10818,10 @@ fn math_bar_stands_where_it_is_asked() {
     let over = math_px(|c| c.overbar_vertical_gap().value);
     let under = math_px(|c| c.underbar_vertical_gap().value);
     let plain = math_snap(&format!("<m:bar><m:e>{}</m:e></m:bar>", mr("y")));
-    for m in [plain, bar(r#"<m:pos m:val="top"/>"#)] {
-        assert_px(y.0 - m.rules[0].y - half(&m.rules[0]), over, "over the letter");
-    }
-    for pr in [r#"<m:pos m:val="bot"/>"#, "<m:pos/>", ""] {
-        let m = bar(pr);
+    let m = bar(r#"<m:pos m:val="top"/>"#);
+    assert_px(y.0 - m.rules[0].y - half(&m.rules[0]), over, "over the letter");
+    let bot = r#"<m:pos m:val="bot"/>"#;
+    for m in [plain, bar(bot), bar("<m:pos/>"), bar("")] {
         assert_px(m.rules[0].y - half(&m.rules[0]) - y.1, under, "under the letter");
         assert_px(m.rules[0].w, m.width, "its width");
     }
@@ -11280,7 +11280,8 @@ fn math_fixtures_geometry_pinned() {
         )), 0xefc471fcd1cd7954),
         ("bar-overline", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">b=</w:t></w:r>"#,
-            r#"<m:oMath><m:bar><m:e><m:r><m:t>AB</m:t></m:r></m:e></m:bar></m:oMath></w:p>"#,
+            r#"<m:oMath><m:bar><m:barPr><m:pos m:val="top"/></m:barPr>"#,
+            r#"<m:e><m:r><m:t>AB</m:t></m:r></m:e></m:bar></m:oMath></w:p>"#,
         )), 0x365348b52579f2e2),
         ("groupchr-brace", math_docx(
             &("<w:p><w:r><w:t xml:space=\"preserve\">g=</w:t></w:r>\

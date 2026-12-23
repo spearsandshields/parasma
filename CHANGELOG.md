@@ -97,12 +97,13 @@ are held stable regardless.
   format defines, not a comma, and an empty part counts. A part of an
   equation that holds nothing draws nothing; some drew marks such as "^".
 - Documents: the objects of an equation look as the file asks. A bar is over or
-  under its base, and so is a brace or an arrow, which can also stand on the
-  line itself with a small base over or under it. A box around an equation has
-  the edges the file names, not always all four, and the strikes through it.
-  Brackets that are not to grow stay small, the degree of a root that is to be
-  hidden is, and a phantom is drawn unless the file hides it, with the height
-  and the width the file leaves it.
+  under its base, and under it where the file does not say, as in Word. So is a
+  brace or an arrow, which can also stand on the line itself with a small base
+  over or under it. A box around an equation has the edges the file names, not
+  always all four, and the strikes through it. Brackets that are not to grow
+  stay small, the degree of a root that is to be hidden is, and a phantom is
+  drawn unless the file hides it, with the height and the width the file leaves
+  it.
 - Documents: the parts of an equation have the colour and the size the file gives
   them, and so do the brackets, bars and signs around them; all were drawn as
   the text of the paragraph, and bars and lines in black. Normal text in an
