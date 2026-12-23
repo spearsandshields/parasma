@@ -22,7 +22,7 @@ use std::io::Cursor;
 use ooxml_wml::Document;
 
 use super::xml_scan::{attr_present, find_tag_end, utf8_len};
-use super::zip_rewrite::rebuild_zip_replacing_part;
+use crate::engine::repack::replace_parts;
 
 /// The seven `CT_PageMar` required attributes (§17.6.11), namespace-prefixed as
 /// Word writes them. Any of these missing on a `<w:pgMar>` is injected as `="0"`.
@@ -120,14 +120,14 @@ fn repair_package(bytes: &[u8]) -> Option<Vec<u8>> {
     if repaired_xml == doc_xml {
         return Some(bytes.to_vec()); // signals "nothing deficient found"
     }
-    rebuild_zip_replacing_part(bytes, &[(doc_path, repaired_xml)])
+    replace_parts(bytes, &[(doc_path, repaired_xml)])
 }
 
 /// Read a named entry's bytes from an open archive. `None` if absent/unreadable.
 fn read_entry(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Option<Vec<u8>> {
     let mut entry = archive.by_name(name).ok()?;
     let declared = entry.size();
-    super::zip_rewrite::read_entry_bytes(&mut entry, declared)
+    super::zip_read::read_entry_bytes(&mut entry, declared)
 }
 
 /// Resolve the office-document part path from `_rels/.rels` by a byte scan for the

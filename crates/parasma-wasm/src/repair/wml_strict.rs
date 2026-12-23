@@ -96,7 +96,7 @@ pub(crate) fn downgrade_strict_package(bytes: &[u8]) -> Option<Vec<u8>> {
         }
         let mut entry = archive.by_name(&name).ok()?;
         let declared = entry.size();
-        let data = super::zip_rewrite::read_entry_bytes(&mut entry, declared)?;
+        let data = super::zip_read::read_entry_bytes(&mut entry, declared)?;
         drop(entry);
         let Ok(text) = std::str::from_utf8(&data) else {
             continue; // non-UTF8 "xml" — leave untouched
@@ -115,7 +115,7 @@ pub(crate) fn downgrade_strict_package(bytes: &[u8]) -> Option<Vec<u8>> {
     if replacements.is_empty() {
         return None; // nothing was rewritten — keep the original error
     }
-    super::zip_rewrite::rebuild_zip_replacing_part(bytes, &replacements)
+    crate::engine::repack::replace_parts(bytes, &replacements)
 }
 
 #[cfg(test)]

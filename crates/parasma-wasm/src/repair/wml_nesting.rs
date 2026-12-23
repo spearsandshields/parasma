@@ -54,7 +54,7 @@ pub(crate) fn cap_package_nesting(bytes: Vec<u8>) -> Vec<u8> {
         return bytes;
     }
     let doc_path = document_path(&bytes).unwrap_or_else(|| "word/document.xml".to_string());
-    match super::zip_rewrite::rebuild_zip_replacing_part(
+    match crate::engine::repack::replace_parts(
         &bytes,
         &[(doc_path, capped.into_bytes())],
     ) {
@@ -151,7 +151,7 @@ fn read_document_xml(bytes: &[u8]) -> Option<Vec<u8>> {
     let path = document_path_in(&mut archive).unwrap_or_else(|| "word/document.xml".to_string());
     let mut entry = archive.by_name(&path).ok()?;
     let declared = entry.size();
-    super::zip_rewrite::read_entry_bytes(&mut entry, declared)
+    super::zip_read::read_entry_bytes(&mut entry, declared)
 }
 
 fn document_path(bytes: &[u8]) -> Option<String> {

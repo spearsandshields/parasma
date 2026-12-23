@@ -34,7 +34,7 @@ use std::io::Cursor;
 
 use wasm_bindgen::JsValue;
 
-use super::zip_rewrite::rebuild_zip_replacing_part;
+use crate::engine::repack::replace_parts;
 
 /// Placeholder geometry substituted for each stripped `<a:custGeom>`: an
 /// attribute-less rectangle preset, which every fork `prstGeom` parser accepts.
@@ -71,7 +71,7 @@ pub(crate) fn load_pptx_tolerant(bytes: &[u8]) -> Option<Vec<u8>> {
     if replacements.is_empty() {
         return None; // no custGeom present → not our failure to repair
     }
-    rebuild_zip_replacing_part(bytes, &replacements)
+    replace_parts(bytes, &replacements)
 }
 
 /// Build the JsValue error a PML loader surfaces when even the repaired bytes
@@ -93,7 +93,7 @@ fn is_slide_part(name: &str) -> bool {
 fn read_entry(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Option<Vec<u8>> {
     let mut entry = archive.by_name(name).ok()?;
     let declared = entry.size();
-    super::zip_rewrite::read_entry_bytes(&mut entry, declared)
+    super::zip_read::read_entry_bytes(&mut entry, declared)
 }
 
 /// Replace every `<a:custGeom>…</a:custGeom>` element span with the rectangle

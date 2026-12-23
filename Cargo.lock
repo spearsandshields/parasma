@@ -302,6 +302,7 @@ dependencies = [
 name = "parasma-wasm"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "js-sys",
  "ooxml-dml",
  "ooxml-omml",

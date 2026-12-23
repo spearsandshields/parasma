@@ -23,29 +23,13 @@ fn build_zip(parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
     zw.finish().expect("finish").into_inner()
 }
 
-fn read_zip_part(bytes: &[u8], name: &str) -> Vec<u8> {
-    use std::io::Read;
-    let mut a = zip::ZipArchive::new(Cursor::new(bytes)).expect("open");
-    let mut e = a.by_name(name).expect("by_name");
-    let mut buf = Vec::new();
-    e.read_to_end(&mut buf).expect("read");
-    buf
-}
-
-fn zip_part_names(bytes: &[u8]) -> Vec<String> {
-    let mut a = zip::ZipArchive::new(Cursor::new(bytes)).expect("open");
-    (0..a.len())
-        .map(|i| a.by_index(i).unwrap().name().unwrap().into_owned())
-        .collect()
-}
-
-// ─── zip_rewrite ─────────────────────────────────────────────────────────────
+// ─── zip_read ────────────────────────────────────────────────────────────────
 
 /// A zip entry's declared size is author-controlled. Reserving it up front
 /// turned a 200-byte package claiming a 2^62-byte entry into a process abort.
 #[test]
 fn a_lying_declared_size_does_not_drive_the_allocation() {
-    let got = super::zip_rewrite::read_entry_bytes(&b"abc"[..], u64::MAX).expect("reads");
+    let got = super::zip_read::read_entry_bytes(&b"abc"[..], u64::MAX).expect("reads");
     assert_eq!(got, b"abc");
 }
 
@@ -94,37 +78,6 @@ fn a_good_tag_before_an_unterminated_one_is_still_repaired() {
     let out = String::from_utf8(super::wml_pgmar::repair_pgmar_attrs(xml)).unwrap();
     assert!(out.contains("w:gutter="), "first tag repaired: {out}");
     assert!(out.ends_with("<w:pgMar w:top=\""), "tail untouched: {out}");
-}
-
-#[test]
-fn rebuild_zip_replaces_only_named_part_keeps_rest() {
-    let original = build_zip(&[
-        ("[Content_Types].xml", b"<types/>".to_vec()),
-        ("word/document.xml", b"<old/>".to_vec()),
-        ("word/media/image1.png", vec![0x89, b'P', b'N', b'G']),
-    ]);
-    let rebuilt = super::rebuild_zip_replacing_part(
-        &original,
-        &[("word/document.xml".to_string(), b"<new/>".to_vec())],
-    )
-    .expect("rebuild");
-
-    // The named part is replaced; every other part is byte-preserved; entry set
-    // (and order) is preserved.
-    assert_eq!(read_zip_part(&rebuilt, "word/document.xml"), b"<new/>");
-    assert_eq!(read_zip_part(&rebuilt, "[Content_Types].xml"), b"<types/>");
-    assert_eq!(
-        read_zip_part(&rebuilt, "word/media/image1.png"),
-        vec![0x89, b'P', b'N', b'G']
-    );
-    assert_eq!(
-        zip_part_names(&rebuilt),
-        vec![
-            "[Content_Types].xml",
-            "word/document.xml",
-            "word/media/image1.png"
-        ]
-    );
 }
 
 // ─── RULE 1: sml col ─────────────────────────────────────────────────────────

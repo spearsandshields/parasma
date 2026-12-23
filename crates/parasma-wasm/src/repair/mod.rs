@@ -51,13 +51,9 @@
 /// its quote-aware sheetData/row scanning (the same discipline).
 pub(crate) mod xml_scan;
 
-/// In-memory zip rebuild: replace ONE part's bytes, copy every other entry
-/// unchanged. Used by the WML/PML rules whose repair target is an interior
-/// package part (`word/document.xml` / `ppt/slides/slideN.xml`).
-mod zip_rewrite;
-// Re-exported only for the repair test battery (unused by the lib itself).
-#[cfg(test)]
-pub(crate) use zip_rewrite::rebuild_zip_replacing_part;
+/// Reading a part out of the package, for the rules whose repair target is an
+/// interior one (`word/document.xml` / `ppt/slides/slideN.xml`).
+mod zip_read;
 
 // RULE 1 — SML `<col>` @min/@max (feature `sml`; migrated from sml/shim.rs).
 #[cfg(feature = "sml")]

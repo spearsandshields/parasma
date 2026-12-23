@@ -30,7 +30,7 @@
 //! those in scope at the element. Word declares them all on the root element.
 
 use std::collections::HashMap;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read};
 use std::ops::Range;
 
 use quick_xml::events::{BytesStart, Event};
@@ -93,7 +93,7 @@ pub(crate) fn resolve_package(bytes: Vec<u8>) -> Vec<u8> {
     if replacements.is_empty() {
         return bytes;
     }
-    rewrite_parts(&bytes, &replacements).unwrap_or(bytes)
+    crate::engine::repack::replace_parts(&bytes, &replacements).unwrap_or(bytes)
 }
 
 /// One part with every `AlternateContent` resolved against the `understood`
@@ -251,32 +251,6 @@ fn local_name<'a>(e: &'a BytesStart) -> &'a [u8] {
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
-}
-
-/// Rebuild a zip package with the named parts' bytes replaced. Every other
-/// entry is copied as it is, still compressed, so images are not inflated; the
-/// replaced parts are stored uncompressed, since the package is parsed in
-/// memory and discarded (compressing a 12 MB part cost 120 ms for nothing).
-/// `None` on any read or write error.
-///
-/// The `repair/` module has its own rebuild, which inflates every entry; it is
-/// deliberately not shared, because that module is temporary (see its header).
-fn rewrite_parts(original: &[u8], replacements: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(original)).ok()?;
-    let mut out = zip::ZipWriter::new(Cursor::new(Vec::with_capacity(original.len())));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored);
-    for i in 0..archive.len() {
-        let name = archive.by_index_raw(i).ok()?.name().ok()?.into_owned();
-        match replacements.iter().find(|(part, _)| *part == name) {
-            Some((_, bytes)) => {
-                out.start_file(name, options).ok()?;
-                out.write_all(bytes).ok()?;
-            }
-            None => out.raw_copy_file(archive.by_index_raw(i).ok()?).ok()?,
-        }
-    }
-    Some(out.finish().ok()?.into_inner())
 }
 
 #[cfg(test)]

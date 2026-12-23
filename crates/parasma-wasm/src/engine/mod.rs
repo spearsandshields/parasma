@@ -46,6 +46,9 @@ pub(crate) mod images;
 #[cfg(any(feature = "sml", feature = "pml"))]
 pub(crate) mod opc;
 pub(crate) mod paint;
+/// Rebuilding a package with some parts replaced, for the loaders that rewrite
+/// one before it is parsed.
+pub(crate) mod repack;
 /// Line-dash + pattern-fill style helpers (`<a:ln>` dash + `pattFill`) — pure, web_sys-free,
 /// natively testable (the painter rasterises the returned tile specs / dash
 /// arrays).

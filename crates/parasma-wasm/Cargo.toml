@@ -102,9 +102,13 @@ wasm-bindgen = { workspace = true }
 # original package bytes, byte-rewrites ONLY the failing part (pgMar gutter /
 # custGeom), and re-zips every other entry UNCHANGED before re-parsing. zip 7 is
 # already in the build tree via ooxml-opc, and the workspace patch narrows it to
-# the wasm-safe `deflate` feature, so this adds no new compiled code beyond the
-# writer surface. Removing the repair module would not remove this dep.
+# the wasm-safe `deflate` feature, so this adds no new compiled code. Only its
+# reader is used: its writer would link two compressors, so packages are rebuilt
+# by `src/engine/repack.rs`. Removing the repair module would not remove this dep.
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+# The checksum of a part that `src/engine/repack.rs` writes. `zip` brings it in
+# already.
+crc32fast = { version = "1.5", default-features = false }
 
 # Stack-inline small vectors. Used for `Item.comment_ids` (the per-item comment
 # highlight carrier — allocation-free in the common 0/1-comment case, spilling
