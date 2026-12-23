@@ -961,6 +961,8 @@ pub(crate) fn collect_items(
     // carries the first bookmark; extras (and the empty-paragraph case) get
     // zero-width marker items prepended at the paragraph start, so every anchor
     // name still resolves to a scroll position on the paragraph's first line.
+    // They have the style of the text after them, as the first item gives a
+    // list number its own.
     for (i, name) in para_bookmarks.into_iter().enumerate() {
         if i == 0 {
             if let Some(first) = items.first_mut() {
@@ -968,8 +970,10 @@ pub(crate) fn collect_items(
                 continue;
             }
         }
+        let style = items.first().map(|first| first.style.clone()).unwrap_or_default();
         items.insert(0, Item {
             bookmark: Some(name),
+            style,
             // Bookmark anchor marker — sentinel.
             ..Default::default()
         });

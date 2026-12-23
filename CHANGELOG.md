@@ -10,6 +10,8 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: the number of a heading that carries several bookmarks or comments
+  is as large and bold as the heading. It was small and light.
 - Documents: on lines of a least height, the room that adds is above the text,
   as in Word. It was below.
 - Documents: lighter and darker shades of a theme colour, in fills, text and

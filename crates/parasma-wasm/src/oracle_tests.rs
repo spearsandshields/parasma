@@ -5783,6 +5783,18 @@ fn marker_strips_run_decorations() {
     );
 }
 
+/// A number is as large and bold as its paragraph's text, however many
+/// bookmarks stand before that.
+#[test]
+fn a_list_number_has_the_size_of_its_text_behind_bookmarks() {
+    let bookmarks: String = (1..=3).map(|i| format!(r#"<w:bookmarkStart w:id="{i}" w:name="b{i}"/><w:bookmarkEnd w:id="{i}"/>"#)).collect();
+    let list = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+    let heading = p(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#, &(bookmarks + &r(r#"<w:b/><w:sz w:val="48"/>"#, "Title")));
+    let lines = body_lines(&layout(numbering_docx("", list, &heading)));
+    let number = lines[0].segments[0].items.iter().find(|item| item.text.starts_with("1.")).expect("the number");
+    assert_eq!((number.style.font_pt, number.style.bold), (24.0, true));
+}
+
 /// T9 (level rPr) — a DECORATED marker (content_width < width after the §17.9.24
 /// clamp) must NOT become a justification gap-carrier: `justify` treats
 /// `width > content_width` as "has a stretchable trailing gap", and without
