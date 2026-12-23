@@ -8411,6 +8411,7 @@ fn math_in_a_line_of_text_breaks_with_it() {
         }
         let text = viewer.para_meta.borrow()[0].logical_text.clone();
         assert_eq!(text, "Some text  and more", "the text is what it was");
+        assert_found_where_selected(&viewer, "and more");
     }
     // A math paragraph with text beside it is such an equation too, and one with a
     // number after a tab.
@@ -8767,6 +8768,36 @@ fn math_breaks_in_a_box() {
     let held = boxed("", &mr(&format!("a{}", "-a".repeat(60))));
     let lines = display_lines(settings, "", &held);
     assert!(lines[0].2.ends_with('\u{2212}') && lines[1].2.starts_with("+a"));
+}
+
+/// An equation that goes on in a column of another width breaks again there, with
+/// nothing lost or drawn twice.
+#[test]
+fn math_goes_on_in_a_wider_column() {
+    let cols = r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#;
+    let sum = long_sum(90, "+a");
+    let whole = format!("f=a{}", "+a".repeat(90));
+    let zone = format!("<m:oMath>{sum}</m:oMath>");
+    let (first, second) = (2800.0 / 15.0, 5840.0 / 15.0);
+    for content in [
+        format!("<m:oMathPara>{zone}</m:oMathPara>"),
+        format!("{}{zone}", r("", "Text ")),
+    ] {
+        let split = (30..56).find_map(|n| {
+            let last = ends_section(&p(r#"<w:ind w:left="0"/>"#, &content), cols);
+            let body = [p("", &r("", "x")).repeat(n), last].concat();
+            let lines = equation_lines(&layout(math_docx(&body)));
+            let on_first = |l: &&(f64, f64, String)| l.0 < MATH_LEFT + first;
+            let held = lines.iter().filter(on_first).count();
+            (held > 1 && held + 1 < lines.len()).then_some((held, lines))
+        });
+        let (held, lines) = split.expect("an equation on both columns");
+        let text: String = lines.iter().map(|(_, _, text)| &**text).collect();
+        assert_eq!(text, whole);
+        assert!(lines[..held].iter().all(|(_, width, _)| *width <= first));
+        let wide = lines[held].1;
+        assert!(wide > first && wide <= second, "{wide}");
+    }
 }
 
 /// An equation of very many terms lays out in time, in every place that breaks

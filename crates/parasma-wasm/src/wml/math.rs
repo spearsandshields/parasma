@@ -1114,6 +1114,8 @@ impl MathBox {
 // ─── settings and justification ──────────────────────────────────────────────
 
 /// What the document's `m:mathPr` (§22.1.2.62) sets for all its equations.
+/// Declared: the space it asks for around math paragraphs and between their
+/// equations is not read (§22.1.2.48, §22.1.2.50, §22.1.2.85, §22.1.2.86).
 #[derive(Clone, Copy)]
 pub(crate) struct MathSettings {
     /// How a display equation is justified that does not say itself
@@ -1214,7 +1216,8 @@ impl MathSettings {
 enum BreakAt {
     /// At the start of the next line.
     Before,
-    /// At the end of the line.
+    /// At the end of the line. Declared: one that an author broke an equation
+    /// before starts the next line all the same, where the file has the break.
     After,
     /// At both. There a minus is a plus at the end of the line, or at the start of
     /// the next, where the document says so (§22.1.2.17 `m:brkBinSub`).
