@@ -31,6 +31,10 @@
 //! [`Anchor::resolve_held`] has it.
 //!
 //! Declared, not measured:
+//! - a text frame (`wml::text_frame`) goes as such an object does, on its
+//!   paragraph's first line, so it takes the whole paragraph along. But it stays
+//!   where only that line has no room, and the paragraph starts the next page
+//!   without it (inferred from page counts, `wml::text_frame`);
 //! - widow control (§17.3.1.44) and keepLines (§17.3.1.14) count for this break
 //!   as for any other and can take more lines along (the measured paragraphs had
 //!   neither), but not from the top of a page;
@@ -52,6 +56,8 @@ use crate::wml::float::{build_active_float, clear_below_floats, first_word_room,
 use crate::wml::float_resolve::{Anchor, FrameCtx};
 use crate::wml::linebreak::{BreakAfter, Item};
 use crate::wml::paragraph::ParagraphCache;
+use crate::wml::section::ColumnDef;
+use crate::wml::text_frame::exclusion;
 use crate::{AnchorKind, FloatId};
 
 /// One of a paragraph's floating objects, as it stands while the paragraph does.
@@ -63,8 +69,10 @@ pub(crate) struct Standing<'a> {
     /// What it keeps text out of, if text wraps around it and it is not on the
     /// page already.
     pub(crate) exclusion: Option<ActiveFloat>,
-    /// Whether it was lifted to the edge of the paper (`Anchor::resolve_held`).
-    lifted: bool,
+    /// Whether it has one place on the page though its paragraph gives it that:
+    /// it was lifted to the edge of the paper (`Anchor::resolve_held`), or it is
+    /// a text frame that reaches into another column, which it keeps clear too.
+    held: bool,
     /// Whether it was lifted over text above its paragraph. That text wraps
     /// around it too (measured in Word), so the page has to be laid out again
     /// with the object on it from the start.
@@ -73,10 +81,10 @@ pub(crate) struct Standing<'a> {
 
 impl Standing<'_> {
     /// Whether text wraps around it in one place on the page, wherever its
-    /// paragraph stands there: it is placed from the page, or lifted to the
-    /// edge of the paper. Text above its paragraph then wraps around it too.
+    /// paragraph stands there: it is placed from the page, or held in its place.
+    /// Text above its paragraph then wraps around it too.
     pub(crate) fn page_fixed(&self) -> bool {
-        self.anchor.page_fixed() || self.lifted
+        self.anchor.page_fixed() || self.held
     }
 }
 
@@ -123,6 +131,8 @@ pub(crate) struct Arrival<'a, 'p> {
     /// paragraphs above it went below an object and it goes on under them.
     pub(crate) text_top: f64,
     pub(crate) page_w: f64,
+    /// The page's columns.
+    pub(crate) columns: &'p [ColumnDef],
     /// The height of the page's body now, which lines packed around floats
     /// have for their room; the paragraph's own lines have `frame`'s.
     pub(crate) room: f64,
@@ -215,7 +225,8 @@ impl<'a> Arrival<'a, '_> {
             let lines = |n: usize| self.lines(&floats(n));
             let stand = |n: usize| {
                 let here = lines(n);
-                order[held.min(n)..n].iter().all(|&(item, i)| !no_room(&objects[i]) && here.holding(item).is_some())
+                order[held.min(n)..n].iter().all(|&(item, i)| !no_room(&objects[i])
+                    && (objects[i].anchor.is_frame() || here.holding(item).is_some()))
             };
             // Each try breaks the text anew, so they are doubled and then halved,
             // not counted up. The fewer objects stand, the more room the text has.
@@ -281,8 +292,13 @@ impl<'a> Arrival<'a, '_> {
     }
 
     fn id(&self, i: usize) -> FloatId {
-        let pictures = self.cache.anchored_images.len();
-        let (kind, within_idx) = if i < pictures { (AnchorKind::Image, i) } else { (AnchorKind::TextBox, i - pictures) };
+        let frames = self.cache.anchored_images.len() + self.cache.anchored_text_boxes.len();
+        let (kind, first) = match self.cache.anchored_images.len() {
+            pictures if i < pictures => (AnchorKind::Image, 0),
+            pictures if i < frames => (AnchorKind::TextBox, pictures),
+            _ => (AnchorKind::Frame, frames),
+        };
+        let within_idx = i - first;
         FloatId { section_idx: self.section_idx, block_idx: self.block_idx, kind, within_idx }
     }
 
@@ -294,11 +310,18 @@ impl<'a> Arrival<'a, '_> {
         let paper = self.frame.page.map_or(f64::INFINITY, |p| p.height);
         let id = self.id(i);
         let (x, y, w, h) = anchor.wrap_box(at.0, at.1);
-        let exclusion = build_active_float(&anchor.wrap, x, y, w, h, left, right).filter(|_| !self.drawn.contains(&id));
+        let exclusion = if anchor.is_frame() {
+            exclusion(anchor, at, self.columns)
+        } else {
+            build_active_float(&anchor.wrap, x, y, w, h, left, right)
+        };
+        let across = anchor.is_frame() && self.columns.iter().any(|c| c.x_offset_px != self.frame.col_x_offset
+            && exclusion.as_ref().is_some_and(|af| af.reaches(c.x_offset_px, c.x_offset_px + c.width_px)));
+        let exclusion = exclusion.filter(|_| !self.drawn.contains(&id));
         let lifted = anchor.follows_line() && y + h > paper - WRAP_EPS;
         let over_text = lifted && self.above > 0.0
             && exclusion.as_ref().is_some_and(|af| af.top() < self.frame.story_top + self.above);
-        Standing { id, anchor, at, exclusion, lifted, over_text }
+        Standing { id, anchor, at, exclusion, held: lifted || across, over_text }
     }
 
     /// How far below the body's top the paragraph's first line stands around

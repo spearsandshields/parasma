@@ -31830,3 +31830,297 @@ fn a_headers_frame_on_the_page_keeps_the_body_out() {
     let lefts: Vec<f64> = body_lines(&v).iter().map(|l| line_reading(std::slice::from_ref(l), &line_text(l)).0).collect();
     assert_eq!(lefts, [148.0, 148.0, 148.0, 148.0, 48.0, 48.0], "beside it, then below it");
 }
+
+/// Page `idx`'s lines of body text: each one's text, and where its text starts
+/// and its top is from the top left of the text area.
+fn body_places(v: &Viewer, idx: usize) -> Vec<(String, f64, f64)> {
+    v.pages.borrow()[idx].elements.iter().filter_map(|el| match el {
+        PageElement::Line(l) => {
+            let left = line_item_positions(l).first().map_or(l.content_left, |(_, x, _)| *x);
+            Some((line_text(l), left - COLUMN_X, l.top() - COLUMN_Y))
+        }
+        PageElement::TableRow(_) => None,
+    }).collect()
+}
+
+/// Check the places of page `idx`'s body lines, to a tenth of a pixel: a frame
+/// at the top of its paragraph stands a twip below it.
+fn assert_places(v: &Viewer, idx: usize, want: &[(&str, f64, f64)]) {
+    let got = body_places(v, idx);
+    let same = got.len() == want.len()
+        && got.iter().zip(want).all(|(g, w)| g.0 == w.0 && (g.1 - w.1).abs() < 0.1 && (g.2 - w.2).abs() < 0.1);
+    assert!(same, "got {got:?}\nwant {want:?}");
+}
+
+/// A frame placed from the text, 200 px wide and 60 high.
+const BODY_FRAME: &str = r#"w:w="3000" w:h="900" w:hRule="exact" w:vAnchor="text" w:hAnchor="text" w:y="1""#;
+
+/// The paragraph after a frame, and those after that, go around it, or start
+/// below it where text does not stand beside it (`notBeside`).
+#[test]
+fn text_goes_around_a_frame_in_the_body() {
+    let body = |wrap: &str| exact_p(&r("", "Above"))
+        + &framed_p(&format!(r#"{BODY_FRAME} w:wrap="{wrap}""#), &r("", "Frame")) + &story_of_lines(0..6);
+    assert_places(&layout(numbering_docx("", "", &body("around"))), 0, &[
+        ("Above", 0.0, 0.0), ("Frame", 0.0, 16.0),
+        ("T0", 200.0, 16.0), ("T1", 200.0, 32.0), ("T2", 200.0, 48.0), ("T3", 200.0, 64.0),
+        ("T4", 0.0, 80.0), ("T5", 0.0, 96.0),
+    ]);
+    let below: Vec<_> = (0..6).map(|i| (format!("T{i}"), 0.0, 76.0 + 16.0 * i as f64)).collect();
+    let mut want = vec![("Above", 0.0, 0.0), ("Frame", 0.0, 16.0)];
+    want.extend(below.iter().map(|(t, x, y)| (t.as_str(), *x, *y)));
+    assert_places(&layout(numbering_docx("", "", &body("notBeside"))), 0, &want);
+}
+
+/// Text needs some 120 pt (160 px) beside a frame, and goes below one that
+/// leaves it less, on either side.
+#[test]
+fn text_with_too_little_room_beside_a_frame_goes_below_it() {
+    let start = |room: i64, x_align: &str| {
+        let frame = format!(r#"w:w="{}" w:h="900" w:hRule="exact" w:vAnchor="text" w:hAnchor="margin" w:xAlign="{x_align}" w:y="1""#, 9360 - room * 20);
+        let v = layout(numbering_docx("", "", &(framed_p(&frame, &r("", "Frame")) + &story_of_lines(0..1))));
+        body_places(&v, 0)[1].2
+    };
+    for x_align in ["left", "right"] {
+        assert_px(start(130, x_align), 0.0, "beside it");
+        assert!((start(110, x_align) - 60.0).abs() < 0.1, "below it: {}", start(110, x_align));
+    }
+}
+
+/// Framed text is text of the document: it is found once, where it stands, a
+/// click there reads it and not the text that goes around it, it is selected
+/// there and copied in its place in the text, its list counts on, and its link
+/// and its bookmark work.
+#[test]
+fn framed_text_is_found_selected_and_copied_like_the_text_around_it() {
+    use crate::wml::select::{extract_range_impl, hit_test_impl, selection_rects_impl, TextPos};
+    use crate::engine::fragment::Block;
+    let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
+    let item = |paragraph: String| paragraph.replace("<w:spacing", r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing"#);
+    let marked = format!(r#"<w:bookmarkStart w:id="1" w:name="here"/>{}<w:bookmarkEnd w:id="1"/>"#, r("", "Needle"));
+    // Once from the text, and once on the page, over lines that come before it.
+    for (place, at) in [(r#"w:vAnchor="text" w:hAnchor="text""#, 48.0), (r#"w:vAnchor="margin" w:hAnchor="margin""#, 0.0)] {
+        let frame = format!(r#"w:w="3000" w:h="600" {place} w:y="1""#);
+        let body = item(exact_p(&r("", "One"))) + &story_of_lines(0..2)
+            + &item(framed_p(&frame, &marked))
+            + &framed_p(&frame, r#"<w:hyperlink w:anchor="there"><w:r><w:t>Link</w:t></w:r></w:hyperlink>"#)
+            + &item(exact_p(&r("", "Three")));
+        let v = layout(numbering_docx("", numbering, &body));
+        let pages = v.pages.borrow();
+        let lines = body_lines(&v);
+        let mut texts: Vec<String> = lines.iter().map(line_text).collect();
+        texts.sort();
+        assert_eq!(texts, ["1.One", "2.Needle", "3.Three", "Link", "T0", "T1"], "each once, and counted on");
+
+        let found = v.collect_search_rects(0, &pages[0], "needle", crate::SearchOpts::default());
+        let [hit] = &found[..] else { panic!("found {} times", found.len()) };
+        let rect = hit.rects[0];
+        assert!(rect.x > COLUMN_X && rect.x < COLUMN_X + 200.0 && (rect.y - COLUMN_Y - at).abs() < 0.1, "in the frame: {:?}", (rect.x, rect.y));
+        let pos = hit_test_impl(&pages[0], rect.x + 1.0, rect.y + rect.h / 2.0).expect("text there");
+        assert_eq!(v.para_meta.borrow()[pos.para as usize].logical_text, "Needle", "a click reads it");
+        let selected = selection_rects_impl(&pages[0], TextPos::new(pos.para, 0), TextPos::new(pos.para, 6));
+        let [selected] = &selected[..] else { panic!("selected in {} pieces", selected.len()) };
+        assert_px(selected.x + selected.w, rect.x + rect.w, "it is selected, with its number, where it stands");
+        assert_px(selected.y, rect.y, "on its line");
+        let last = v.para_meta.borrow().len() as u32 - 1;
+        let copied = extract_range_impl(&v.para_meta.borrow(), &v.table_meta.borrow(), TextPos::new(0, 0), TextPos::new(last, 5));
+        let copied: Vec<String> = copied.blocks.iter().map(|b| match b {
+            Block::Para(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+            _ => panic!("a paragraph"),
+        }).collect();
+        assert_eq!(copied, ["One", "T0", "T1", "Needle", "Link", "Three"], "in the order of the document");
+
+        let links = pages[0].link_rects();
+        let [link] = &links[..] else { panic!("one link: {}", links.len()) };
+        assert!((link.y - rect.y - 16.0).abs() < 0.1, "the link is on the frame's second line");
+        let bookmark = super::bookmark_page_y(&pages[0], "here").expect("the bookmark is on the page");
+        assert!((bookmark - rect.y).abs() < 0.1, "at its line: {bookmark}, {}", rect.y);
+    }
+}
+
+/// A comment on framed text shades it where it stands, and a note it refers to
+/// is on its page, before those of the text after it.
+#[test]
+fn framed_text_keeps_its_comments_and_notes() {
+    let commented = format!(r#"<w:commentRangeStart w:id="5"/>{}<w:commentRangeEnd w:id="5"/><w:r><w:commentReference w:id="5"/></w:r>"#, r("", "Frame"));
+    let v = layout(comment_docx(&(exact_p(&r("", "Above")) + &framed_p(BODY_FRAME, &commented) + &exact_p(&r("", "Text"))), &comment(5, "<w:p/>")));
+    let shaded = v.collect_comment_rects(&v.pages.borrow()[0]);
+    let [shaded] = &shaded[..] else { panic!("{} pieces", shaded.len()) };
+    let (left, _, baseline) = line_reading(&body_lines(&v), "Frame");
+    assert_px(shaded.x, left, "over the framed text");
+    assert!(shaded.y < baseline && baseline < shaded.y + shaded.h, "on its line");
+
+    let refers = |text: &str, id: u32| format!(r#"{}<w:r><w:footnoteReference w:id="{id}"/></w:r>"#, r("", text));
+    let note = |id: u32| format!(r#"<w:footnote w:id="{id}"><w:p>{}</w:p></w:footnote>"#, r("", "note"));
+    let body = framed_p(BODY_FRAME, &refers("Frame", 2)) + &exact_p(&refers("Text", 3)) + SECT_1COL;
+    let v = layout(unzip_add(wps_docx(&body), "word/footnotes.xml", format!("<w:footnotes {W_NS}>{}{}</w:footnotes>", note(2), note(3))));
+    assert_eq!(v.pages.borrow()[0].footnote_ids, [2, 3]);
+    let texts: Vec<String> = body_lines(&v).iter().map(line_text).collect();
+    assert_eq!(texts, ["Frame1", "Text2"]);
+}
+
+/// Text above a frame's paragraph goes around the frame too where the frame is
+/// placed on the page.
+#[test]
+fn text_before_a_frame_placed_on_the_page_goes_around_it() {
+    let frame = r#"w:w="3000" w:h="600" w:hRule="exact" w:vAnchor="page" w:hAnchor="page" w:xAlign="right" w:y="1920""#;
+    let body = story_of_lines(0..4) + &framed_p(frame, &r("", "Frame")) + &exact_p(&r("", &"word ".repeat(40)));
+    let v = layout(numbering_docx("", "", &body));
+    // The frame is 616 to 816 across and 128 to 168 down the page, over T2 and
+    // T3, which are short, and over nothing of the long paragraph.
+    let places = body_places(&v, 0);
+    assert_eq!(places.iter().map(|p| p.0.as_str()).filter(|t| !t.starts_with("word")).collect::<Vec<_>>(), ["T0", "T1", "T2", "T3", "Frame"]);
+    assert_px(places[4].1, 616.0 - COLUMN_X, "at the page's right edge");
+    assert_px(places[4].2, 128.0 - COLUMN_Y, "where it says");
+    let body = exact_p(&r("", &"word ".repeat(120))) + &framed_p(frame, &r("", "Frame")) + &exact_p(&r("", "After"));
+    let v = layout(numbering_docx("", "", &body));
+    let lines = body_lines(&v);
+    let right = |l: &PagedLine| line_item_positions(l).iter().filter(|(t, ..)| !t.trim().is_empty()).map(|(_, x, w)| x + w).fold(0.0, f64::max);
+    for l in lines.iter().filter(|l| line_text(l).starts_with("word")) {
+        let beside = l.top() < 168.0 - 0.01 && l.top() + l.line_height > 128.0 + 0.01;
+        assert!(right(l) < if beside { 616.0 } else { 720.0 }, "at {}: ends at {}", l.top(), right(l));
+        assert!(beside || right(l) > 616.0 || l.is_last_line, "control: a line clear of it is longer");
+    }
+    assert_eq!(lines.iter().filter(|l| line_text(l) == "Frame").count(), 1);
+}
+
+/// The document's last section, in two columns 288 px wide and 48 apart.
+fn sect_2col() -> String {
+    SECT_1COL.replace(r#"<w:cols w:num="1"/>"#, TWO_COLUMNS)
+}
+
+/// The title of a paper stands in a frame over both of its columns, and the
+/// authors in a second below it: the text of each column starts below them.
+#[test]
+fn both_columns_start_below_a_title_frame() {
+    let title = r#"w:w="9360" w:h="600" w:hRule="exact" w:wrap="notBeside" w:vAnchor="text" w:hAnchor="margin" w:xAlign="center" w:y="1""#;
+    let authors = title.replace("9360", "8000");
+    let body = framed_p(title, &r("", "Title")) + &framed_p(&authors, &r("", "Authors")) + &story_of_lines(0..60) + &sect_2col();
+    let v = layout(wps_docx(&body));
+    let places = body_places(&v, 0);
+    let at = |text: &str| places.iter().find(|p| p.0 == text).map(|p| (p.1, p.2)).unwrap_or_else(|| panic!("{text} is on page one"));
+    assert!((at("Title").1 - 0.0).abs() < 0.1 && (at("Authors").1 - 40.0).abs() < 0.2, "one below the other: {:?}", (at("Title"), at("Authors")));
+    assert!((at("T0").1 - 80.0).abs() < 0.2, "the first column: {:?}", at("T0"));
+    let second = places.iter().find(|p| p.0.starts_with('T') && p.0 != "Title" && p.1 > 300.0).expect("text in the second column");
+    assert!((second.2 - 80.0).abs() < 16.0 && second.2 > 79.9, "the second column: {second:?}");
+    assert_eq!(v.pages.borrow().iter().flat_map(|pg| &pg.elements).count(), 62, "every line once");
+}
+
+/// A frame that has no room left on its page goes on to the next one with the
+/// paragraph that places it, in every compatibility mode.
+#[test]
+fn a_frame_without_room_goes_to_the_next_page() {
+    let body = story_of_lines(0..52) + &framed_p(BODY_FRAME, &r("", "Frame")) + &exact_p(&r("", "After"));
+    for mode in [None, Some(12), Some(15)] {
+        let v = layout(in_compat_mode(mode, numbering_docx("", "", &body)));
+        assert_eq!(body_places(&v, 0).len(), 52);
+        assert_places(&v, 1, &[("Frame", 0.0, 0.0), ("After", 200.0, 0.0)]);
+    }
+}
+
+/// A frame that stands down its paragraph where the page ends is moved up, to
+/// end at the bottom margin, and the text goes around it there. One that has its
+/// text below it stays at the end of a page with no line of that text.
+#[test]
+fn a_frame_at_the_end_of_a_page_stays_on_it() {
+    // 80 px down a paragraph that has 128 px of the page: up by 12.
+    let lower = BODY_FRAME.replace(r#"w:y="1""#, r#"w:y="1200""#);
+    let body = story_of_lines(0..46) + &framed_p(&lower, &r("", "Frame")) + &exact_p(&r("", &"word ".repeat(200)));
+    let v = layout(numbering_docx("", "", &body));
+    let places = body_places(&v, 0);
+    let frame = places.iter().find(|p| p.0 == "Frame").expect("on the first page");
+    assert_px(frame.2, 864.0 - 60.0, "it ends at the bottom margin");
+    let lefts: Vec<f64> = places[47..].iter().map(|p| p.1).collect();
+    assert_eq!(lefts, [0.0, 0.0, 0.0, 0.0, 200.0, 200.0, 200.0, 200.0], "the text beside it");
+
+    // 64 px are left: room for the frame, and none for a line below it.
+    let body = story_of_lines(0..50) + &framed_p(&format!(r#"{BODY_FRAME} w:wrap="notBeside""#), &r("", "Frame")) + &exact_p(&r("", "After"));
+    let v = layout(numbering_docx("", "", &body));
+    assert_eq!(body_places(&v, 0).last().map(|p| p.0.clone()).as_deref(), Some("Frame"));
+    assert_places(&v, 1, &[("After", 0.0, 0.0)]);
+}
+
+/// Paragraphs whose frame goes on in a table between them stay in the text with
+/// it, and do not cover each other.
+#[test]
+fn a_frame_that_goes_on_in_a_table_stays_with_it() {
+    let on_page = r#"w:w="3000" w:h="900" w:hRule="exact" w:vAnchor="margin" w:hAnchor="margin" w:xAlign="right" w:yAlign="bottom""#;
+    let framed = |text| framed_p(on_page, &r("", text));
+    let body = framed("Before") + &tbl(&format!("<w:tr>{}</w:tr>", tc(&framed("Cell")))) + &framed("Behind") + &exact_p(&r("", "Text"));
+    let places = body_places(&layout(numbering_docx("", "", &body)), 0);
+    let top = |text: &str| places.iter().find(|p| p.0 == text).unwrap_or_else(|| panic!("{text}: {places:?}")).2;
+    assert_px(top("Before"), 0.0, "first in the text");
+    assert!(top("Behind") >= 32.0 - 0.2, "below the table: {places:?}");
+    assert_px(top("Text"), top("Behind") + 16.0, "and the text goes on below");
+}
+
+/// A frame that no paragraph follows, at the end of the document or before a
+/// table, is shown, and takes its room in the text there.
+#[test]
+fn a_frame_with_no_paragraph_after_it_is_shown() {
+    let text = exact_p(&r("", "Text"));
+    let frame = framed_p(BODY_FRAME, &r("", "Frame"));
+    let v = layout(numbering_docx("", "", &(text.clone() + &frame)));
+    assert_places(&v, 0, &[("Text", 0.0, 0.0), ("Frame", 0.0, 16.0), ("", 0.0, 16.0)]);
+
+    let v = layout(numbering_docx("", "", &(text.clone() + &frame + &tbl(&format!("<w:tr>{}</w:tr>", tc(&text))) + &text)));
+    let row_top = v.pages.borrow()[0].elements.iter().find_map(|el| match el {
+        PageElement::TableRow(row) => Some(row.y_top - COLUMN_Y),
+        PageElement::Line(_) => None,
+    }).expect("the table");
+    assert!((row_top - 76.0).abs() < 0.2, "the table is below the frame: {row_top}");
+    assert_eq!(body_places(&v, 0).iter().filter(|p| p.0 == "Frame").count(), 1);
+
+    // It has no room on the first page.
+    let v = layout(numbering_docx("", "", &(story_of_lines(0..52) + &frame)));
+    assert_eq!(v.pages.borrow().len(), 2);
+    assert_places(&v, 1, &[("Frame", 0.0, 0.0), ("", 0.0, 0.0)]);
+
+    // Placed on the page, it takes no room.
+    let on_page = r#"w:w="3000" w:h="900" w:hRule="exact" w:vAnchor="margin" w:hAnchor="margin" w:xAlign="right" w:yAlign="bottom""#;
+    let v = layout(numbering_docx("", "", &(story_of_lines(0..54) + &framed_p(on_page, &r("", "Frame")))));
+    assert_eq!(v.pages.borrow().len(), 1);
+    let places = body_places(&v, 0);
+    let frame = places.iter().find(|p| p.0 == "Frame").expect("it is shown");
+    assert_px(frame.1, 424.0, "at the right margin");
+    assert_px(frame.2, 864.0 - 60.0, "at the bottom margin");
+
+    // The last paragraph of a section in columns that are balanced.
+    let body = ends_section(&exact_p(&r("", "Title")), "") + &story_of_lines(0..6)
+        + &ends_section(&framed_p(BODY_FRAME, &r("", "Frame")), TWO_COLUMNS) + &exact_p(&r("", "After"));
+    let v = layout(last_section_continuous(numbering_docx("", "", &body)));
+    assert_eq!(body_lines(&v).iter().filter(|l| line_text(l) == "Frame").count(), 1, "{:?}", body_places(&v, 0));
+}
+
+/// A frame stands on the shading of the paragraph beside it, not under it.
+#[test]
+fn a_frame_is_not_hidden_by_the_shading_beside_it() {
+    use crate::engine::displaylist::DrawCmd;
+    let shaded = exact_p(&r("", "Beside")).replace("<w:pPr>", r#"<w:pPr><w:shd w:val="clear" w:color="auto" w:fill="FFCC00"/>"#);
+    let v = layout(numbering_docx("", "", &(framed_p(BODY_FRAME, &r("", "Frame")) + &shaded)));
+    let ops = page_ops(&v, 0, None);
+    let fill = ops.iter().position(|c| matches!(c, DrawCmd::SetFillStyle(s) if s.eq_ignore_ascii_case("#ffcc00"))).expect("the shading");
+    let text = ops.iter().position(|c| matches!(c, DrawCmd::FillText { text, .. } if text.replace('\u{200c}', "").contains("Frame"))).expect("the text");
+    assert!(fill < text, "the shading is filled first");
+}
+
+/// Laying out from the middle of a document with frames gives the same pages.
+#[test]
+fn a_document_with_frames_lays_out_the_same_from_any_page() {
+    let on_page = r#"w:w="4000" w:h="1200" w:vAnchor="margin" w:hAnchor="margin" w:xAlign="right" w:y="1500""#;
+    let body: String = (0..6).map(|i| {
+        p("", &r("", &filler(i, 12)))
+            + &framed_p(on_page, &r("", "On the page"))
+            + &p("", &r("", &filler(i + 1, 12)))
+            + &framed_p(BODY_FRAME, &r("", "In the text"))
+            + &p("", &r("", &filler(i + 2, 12)))
+    }).collect();
+    for (name, body) in [("frames", body.clone()), ("frames in columns", body + &sect_2col())] {
+        let docx = if name == "frames" { numbering_docx("", "", &body) } else { wps_docx(&body) };
+        let v = layout(docx.clone());
+        for text in ["On the page", "In the text"] {
+            assert_eq!(body_lines(&v).iter().filter(|l| line_text(l) == text).count(), 6, "{name}: {text}");
+        }
+        assert_restartable(name, docx);
+    }
+}

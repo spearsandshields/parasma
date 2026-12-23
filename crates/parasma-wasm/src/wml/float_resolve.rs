@@ -293,6 +293,11 @@ impl Anchor {
         !matches!(self.wrap.mode, WrapMode::None)
     }
 
+    /// Whether the object is a text frame (`wml::text_frame`).
+    pub(crate) fn is_frame(&self) -> bool {
+        matches!(self.wrap.mode, WrapMode::Frame { .. })
+    }
+
     /// Whether text wraps around the object in a place that the page gives it,
     /// wherever its paragraph is.
     pub(crate) fn page_fixed(&self) -> bool {
@@ -360,12 +365,18 @@ impl Anchor {
     /// covered box or its `distT` can still reach above the line (not measured).
     /// Text laid out above the anchor before its floats resolve does not wrap
     /// around a float held at the top; in Word it does.
+    ///
+    /// A text frame is held above the bottom margin, as far as it may be lifted
+    /// for that (`wml::text_frame`).
     pub(crate) fn resolve_held(&self, ctx: &FrameCtx) -> (f64, f64) {
         let (x, y) = self.resolve(ctx);
         if !self.follows_line() {
             return (x, y);
         }
-        let lowest = ctx.page.map_or(f64::INFINITY, |p| p.height - self.reach());
+        let lowest = match self.wrap.mode {
+            WrapMode::Frame { lift, .. } => (ctx.story_top + ctx.content_height - self.reach()).max(y - lift),
+            _ => ctx.page.map_or(f64::INFINITY, |p| p.height - self.reach()),
+        };
         (x, y.min(lowest).max(ctx.story_top))
     }
 
@@ -385,16 +396,21 @@ impl Anchor {
     /// margins, or one that no text wraps around, stays.
     ///
     /// Declared, not measured: its wrap distances need no room; `line` counts
-    /// as the paragraph's top; and an object aligned in a box as tall as the page
-    /// (`FrameCtx::v_span`) counts as standing at its paragraph's top.
+    /// as the paragraph's top; an object aligned in a box as tall as the page
+    /// (`FrameCtx::v_span`) counts as standing at its paragraph's top; and a text
+    /// frame goes as an object does in mode 15 in every mode.
     pub(crate) fn depth(&self) -> Option<f64> {
-        if crate::legacy_layout() || !self.follows_line() {
+        if crate::legacy_layout() && !self.is_frame() || !self.follows_line() {
             return None;
         }
         let offset = match self.pos_v {
             AnchorPos::Offset(offset) => offset,
             AnchorPos::Align(_) | AnchorPos::FromEnd(_) => 0.0,
         };
-        Some(offset + self.reach())
+        let lift = match self.wrap.mode {
+            WrapMode::Frame { lift, .. } => lift,
+            _ => 0.0,
+        };
+        Some(offset - lift + self.reach())
     }
 }

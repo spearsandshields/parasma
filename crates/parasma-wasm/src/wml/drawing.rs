@@ -47,8 +47,9 @@ pub(crate) enum WrapMode {
     TopAndBottom,
     /// A text frame (§17.3.1.11), no drawing: text avoids its rectangle, and
     /// what is left beside it where text does not stand `beside` it, or has too
-    /// little room there (`wml::text_frame::exclusion`).
-    Frame { beside: bool },
+    /// little room there (`wml::text_frame::exclusion`). It can stand `lift` px
+    /// higher than it says, for the page to hold it.
+    Frame { beside: bool, lift: f64 },
 }
 
 /// §20.4.3.7 ST_WrapText — side(s) of a float text may flow on.

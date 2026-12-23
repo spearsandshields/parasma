@@ -306,6 +306,10 @@ impl ActiveFloat {
     pub(crate) fn overlaps_band(&self, y_top: f64, y_bottom: f64) -> bool {
         y_bottom > self.y0 + WRAP_EPS && y_top < self.y1 - WRAP_EPS
     }
+    /// Whether it keeps text out of some of the width from `left` to `right`.
+    pub(crate) fn reaches(&self, left: f64, right: f64) -> bool {
+        self.x0 < right && self.x1 > left
+    }
     /// The float's exclusion top edge (page px).
     pub(crate) fn top(&self) -> f64 {
         self.y0

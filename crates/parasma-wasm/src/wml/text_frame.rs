@@ -25,6 +25,11 @@
 //! - A frame in a footer does not make the footer taller, but for one that has
 //!   its text below it.
 //!
+//! Inferred from the counts of two of those documents, not seen: of the rules
+//! tried for a frame at the end of a page, the only ones that give both counts
+//! - move a frame that stands down its paragraph up, to end at the bottom margin;
+//! - leave a frame on its page where its paragraph's first line has no room there.
+//!
 //! Deviations, declared:
 //! - `wrap="none"` has text below the frame, as the standard says. Word runs
 //!   the text through it (measured), and neither could be read.
@@ -32,6 +37,9 @@
 //! - The least room beside a frame is 120 pt, chosen between the two measured.
 //!
 //! Declared, not measured:
+//! - A frame at the end of a page is moved up as far as its paragraph's top edge
+//!   and its `vSpace`, and goes to the next page with the paragraph where that is
+//!   not enough.
 //! - Attributes that say the same make one frame of two adjacent paragraphs,
 //!   where the standard compares what is written.
 //! - Two frames of one paragraph that text stands beside may cover each other;
@@ -39,9 +47,12 @@
 //!   its text below it, the second stands below the first.
 //! - Where no paragraph follows in the story, or a table does, a frame placed
 //!   from the text takes its room in the text there.
-//! - Paragraphs stay in the text, as if in no frame, in the body, a table
-//!   cell, a note and a text box, where one of them anchors a floating object,
-//!   and where the frame would be taller than its page has room for.
+//! - Paragraphs stay in the text, as if in no frame, in a table cell, a note
+//!   and a text box, where one of them anchors a floating object, where the
+//!   frame would be taller than its page has room for, and where the frame goes
+//!   on in a table next to them, which stays in the text ([`goes_on_in`]).
+//! - Empty paragraphs above a frame stay there; a drawing as wide as the text
+//!   has them go below it.
 //! - What does not fit in a frame of an exact height hangs over its edge.
 //! - A page break in a frame does nothing.
 //! - A drop cap (`w:dropCap`) stands in the text, a paragraph of its own.
@@ -53,9 +64,9 @@ use crate::engine::units::{parse_twips_signed, pt_to_px, twips_to_px};
 use crate::wml::drawing::{Room, WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::float::{build_active_float, ActiveFloat, AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom, WRAP_EPS};
 use crate::wml::float_resolve::{Anchor, FrameCtx, PageFrame};
-use crate::wml::page::{BlockCache, PagedLine};
+use crate::wml::page::{BlockCache, CellBlock, PagedLine};
 use crate::wml::paragraph::ParagraphCache;
-use crate::wml::section::PageGeometry;
+use crate::wml::section::{ColumnDef, PageGeometry};
 use crate::wml::story::{position_story, StoryCache};
 
 /// The least room text has beside a frame; with less it goes below.
@@ -187,7 +198,7 @@ impl TextFrame {
     /// where it takes its room in the text ([`stand_in`]).
     fn text_beside(&self) -> Option<bool> {
         match self.anchor.wrap.mode {
-            WrapMode::Frame { beside } => Some(beside),
+            WrapMode::Frame { beside, .. } => Some(beside),
             _ => None,
         }
     }
@@ -196,9 +207,10 @@ impl TextFrame {
     /// overlap and one of them has its text below it.
     fn go_below(&mut self, other: &Self) {
         let (Some((top, bottom)), Some((from, to))) = (self.span(), other.span()) else { return };
-        let apart = self.text_beside() == Some(false) || other.text_beside() == Some(false);
-        if apart && top < to && bottom > from {
+        let beside = self.text_beside() != Some(false);
+        if !(beside && other.text_beside() != Some(false)) && top < to && bottom > from {
             self.anchor.pos_v = AnchorPos::Offset(to + self.anchor.wrap.dist_t);
+            self.anchor.wrap.mode = WrapMode::Frame { beside, lift: 0.0 };
         }
     }
 
@@ -233,6 +245,15 @@ fn frame_of(block: &BlockCache) -> Option<&FrameProps> {
     }
 }
 
+/// Whether the frame of `props` goes on in `next`, a table: its paragraphs ask
+/// for that frame too. Without the table the paragraphs before and after it
+/// would be two frames in one place, one over the other.
+fn goes_on_in(next: Option<&BlockCache>, props: &FrameProps) -> bool {
+    let Some(BlockCache::Table(table)) = next else { return false };
+    table.rows.iter().flat_map(|row| &row.cells).flat_map(|cell| &cell.blocks)
+        .any(|block| matches!(block, CellBlock::Paragraph(pc) if pc.layout.frame.as_deref() == Some(props)))
+}
+
 /// Take the framed paragraphs of a story's `blocks`, laid out `width` wide, out
 /// of its text, and give each frame to the paragraph that places it. A frame
 /// taller than `tallest` stays in the text.
@@ -250,9 +271,11 @@ pub(crate) fn lift(blocks: &mut Vec<BlockCache>, width: f64, tallest: f64, fonts
             while let Some(same) = story.next_if(|next| frame_of(next) == Some(&props)) {
                 run.push(same);
             }
-            if let Some((width, height)) = size(&props, &mut run, width, tallest, fonts) {
-                add(&mut waiting, &props, (width, height), run);
-                continue;
+            if !goes_on_in(blocks.last(), &props) && !goes_on_in(story.peek(), &props) {
+                if let Some(size) = size(&props, &mut run, width, tallest, fonts) {
+                    add(&mut waiting, &props, size, run);
+                    continue;
+                }
             }
         }
         if !waiting.frames.is_empty() {
@@ -308,20 +331,21 @@ fn add(host: &mut ParagraphCache, props: &FrameProps, (width_px, height): (f64, 
         }
     }
     let story = StoryCache::of(paragraphs);
+    let (pos_v, lift) = match props.y {
+        AnchorPos::Offset(y) if !props.v_from.is_page_fixed() => (AnchorPos::Offset(y + props.v_space), y.max(0.0)),
+        ref y => (y.clone(), 0.0),
+    };
     let mut frame = TextFrame {
         anchor: Anchor {
             width_px,
             height_px: height.unwrap_or(story.total_height),
             pos_h: props.x.clone(),
-            pos_v: match props.y {
-                AnchorPos::Offset(y) if !props.v_from.is_page_fixed() => AnchorPos::Offset(y + props.v_space),
-                ref y => y.clone(),
-            },
+            pos_v,
             h_relative_from: props.h_from,
             v_relative_from: props.v_from,
             behind_text: false,
             wrap: WrapInfo {
-                mode: WrapMode::Frame { beside: props.beside },
+                mode: WrapMode::Frame { beside: props.beside, lift },
                 wrap_text: WrapTextSide::BothSides,
                 room: Room::default(),
                 dist_t: props.v_space,
@@ -359,30 +383,35 @@ fn stand_in(mut host: ParagraphCache) -> BlockCache {
         }
     }
     host.layout.set_exact_height(reach);
+    // It goes to the next page before its frames are placed.
+    host.layout.keep_lines = true;
     BlockCache::Paragraph(host)
 }
 
 /// What the frame of `anchor`, its top-left at `(x, y)`, keeps text out of that
-/// stands between the edges of `areas`: its box with its spaces, and what is
-/// left beside it where that is too narrow for text.
+/// stands in `columns`: its box with its spaces, and what is left of a column
+/// beside it where that is too narrow for text.
 ///
-/// Declared, not measured: a frame that stands clear of an area to its side
+/// Declared, not measured: a frame that stands clear of a column to its side
 /// keeps nothing out of it, one with its text below it too.
-pub(crate) fn exclusion(anchor: &Anchor, (x, y): (f64, f64), areas: impl IntoIterator<Item = (f64, f64)>) -> Option<ActiveFloat> {
+pub(crate) fn exclusion(anchor: &Anchor, (x, y): (f64, f64), columns: &[ColumnDef]) -> Option<ActiveFloat> {
     let wrap = &anchor.wrap;
     let least = match wrap.mode {
-        WrapMode::Frame { beside: true } => pt_to_px(LEAST_ROOM_PT),
-        WrapMode::Frame { beside: false } => f64::INFINITY,
+        WrapMode::Frame { beside: true, .. } => pt_to_px(LEAST_ROOM_PT),
+        WrapMode::Frame { beside: false, .. } => f64::INFINITY,
         _ => return None,
     };
     let (left, right) = (x - wrap.dist_l, x + anchor.width_px + wrap.dist_r);
     let (mut from, mut to) = (left, right);
-    for (start, end) in areas.into_iter().filter(|&(start, end)| left < end && right > start) {
-        if left - start < least {
-            from = from.min(start - 1.0);
-        }
-        if end - right < least {
-            to = to.max(end + 1.0);
+    for column in columns {
+        let (start, end) = (column.x_offset_px, column.x_offset_px + column.width_px);
+        if left < end && right > start {
+            if left - start < least {
+                from = from.min(start - 1.0);
+            }
+            if end - right < least {
+                to = to.max(end + 1.0);
+            }
         }
     }
     build_active_float(wrap, from + wrap.dist_l, y, to - from - wrap.dist_l - wrap.dist_r, anchor.height_px, from, to)

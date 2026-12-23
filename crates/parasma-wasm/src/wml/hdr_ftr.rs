@@ -32,7 +32,6 @@ use ooxml_wml::ext::StyleContext;
 use ooxml_wml::types::{BlockContent, STHdrFtr};
 
 use crate::engine::fonts::{FontCache, ThemeFonts};
-use crate::wml::drawing::WrapMode;
 use crate::wml::float::{build_active_float, ActiveFloat};
 use crate::wml::float_resolve::{Anchor, FrameCtx, PageFrame};
 use crate::wml::linebreak::{with_page_fields, PageFields};
@@ -436,9 +435,8 @@ impl Band {
 ///
 /// A text frame (§17.3.1.11) is one of these floats (declared, not measured).
 fn body_exclusion(anchor: &Anchor, at: (f64, f64), geo: &PageGeometry, page: &PageFrame) -> Option<ActiveFloat> {
-    if let WrapMode::Frame { .. } = anchor.wrap.mode {
-        let columns = geo.columns.iter().map(|c| (c.x_offset_px, c.x_offset_px + c.width_px));
-        return exclusion(anchor, at, columns)
+    if anchor.is_frame() {
+        return exclusion(anchor, at, &geo.columns)
             .filter(|af| af.overlaps_band(page.body_top + AT_TOP_PX, page.body_top + page.body_height));
     }
     let (wrap, (x, y, w, h)) = (&anchor.wrap, anchor.wrap_box(at.0, at.1));

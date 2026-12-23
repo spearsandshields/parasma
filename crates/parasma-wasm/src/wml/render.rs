@@ -768,13 +768,27 @@ pub(crate) fn render_line(
     charts: &HashMap<String, Vec<u8>>,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
-    let bdr_top = line.top();
-    let bdr_width = line.content_right - line.content_left;
+    shade_line(p, line);
+    draw_line(p, line, bitmaps, charts, ul_trail_space)
+}
 
+/// Fill a line with its paragraph's shading (§17.3.1.31).
+pub(crate) fn shade_line(p: &dyn Painter, line: &PagedLine) {
     if let Some(ref shading) = line.para_shading {
         p.set_fill_style_str(shading);
-        p.fill_rect(line.content_left, bdr_top, bdr_width, line.line_height);
+        p.fill_rect(line.content_left, line.top(), line.content_right - line.content_left, line.line_height);
     }
+}
+
+/// Draw a line on its paragraph's shading ([`shade_line`]).
+pub(crate) fn draw_line(
+    p: &dyn Painter,
+    line: &PagedLine,
+    bitmaps: &HashMap<String, ImageBitmap>,
+    charts: &HashMap<String, Vec<u8>>,
+    ul_trail_space: bool,
+) -> Result<(), JsValue> {
+    let bdr_top = line.top();
 
     {
         let (left, right) = (line.content_left, line.content_right);

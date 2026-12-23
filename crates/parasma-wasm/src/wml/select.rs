@@ -553,16 +553,18 @@ fn is_selectable(line: &PagedLine) -> bool {
 }
 
 /// The area `(x, y)` is in, or else the nearest: least far up or down, then
-/// least far to the side, then first. Below the end of a short column, that is
-/// text level with the point in another column, so the text straight above the
-/// point is nearer, unless the two overlap across the page: then they are in
-/// one column, and the point is beside an indented paragraph or a narrow table.
+/// least far to the side, then the narrowest, which is a text frame's where the
+/// text beside it goes around it, then first. Below the end of a short column,
+/// that is text level with the point in another column, so the text straight
+/// above the point is nearer, unless the two overlap across the page: then they
+/// are in one column, and the point is beside an indented paragraph or a narrow
+/// table.
 fn nearest_area<T: Copy>(areas: &[(Xywh, T)], x: f64, y: f64) -> Option<T> {
     let gap = |start: f64, size: f64, at: f64| (start - at).max(at - start - size).max(0.0);
     let across = |(left, _, w, _): Xywh| gap(left, w, x);
     let down = |(_, top, _, h): Xywh| gap(top, h, y);
     let &(best, found) = areas.iter().min_by(|(a, _), (b, _)| {
-        down(*a).total_cmp(&down(*b)).then(across(*a).total_cmp(&across(*b)))
+        down(*a).total_cmp(&down(*b)).then(across(*a).total_cmp(&across(*b))).then(a.2.total_cmp(&b.2))
     })?;
     let above = areas
         .iter()

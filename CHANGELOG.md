@@ -10,6 +10,10 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: text that a file sets in a frame, such as the title of a paper, a
+  note in the margin or an address on a letter, stands where the file puts it,
+  with the text beside it or below it. It stood at the left, on lines of its
+  own among the rest. It is found, selected and copied as before.
 - Documents: a page number that Word sets at the right or in the middle of a
   header or footer stands there, on the same line as the text beside it. It is
   in a text frame, and so is other text that a file gives a place of its own

@@ -156,7 +156,7 @@ pub(crate) use wml::paragraph::{
     collect_paragraph_style_rprs, layout_paragraph, paragraph_gap, PageStart, LineHeight, ParaPlace,
     ParagraphCache, ParagraphGap, ParagraphLayout, ResolvedTabStops, TabAlignment, TabLeader,
 };
-use wml::render::{for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, substitute_page_text};
+use wml::render::{draw_line, for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, shade_line, substitute_page_text};
 use wml::section::{ColumnDef, PageGeometry, SectionBreakType};
 use wml::table::{layout_table, CellAt, CellMerge, CellVAlign, CutCell, MergedBox, OpenMerges, RowCut};
 use engine::paint::{GlyphFeatures, Kerning, RunStyle, Underline, VertAlign};
@@ -849,19 +849,27 @@ pub(crate) struct LayoutStats {
 
 /// Which per-paragraph anchored-float Vec an id addresses.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-enum AnchorKind { Image, TextBox }
+enum AnchorKind { Image, TextBox, Frame }
 
 /// Doc-unique identity of ONE anchored float instance.
 /// `block_idx` is SECTION-RELATIVE (`block_caches` is rebuilt per section
 /// in `run_layout_impl`), so `section_idx` is load-bearing for global uniqueness;
 /// `within_idx` is the enumerate index inside the paragraph's per-kind Vec
-/// (`anchored_images` / `anchored_text_boxes`), so a `rel_id` reused across
-/// anchors (non-unique; textboxes have none) still yields distinct ids.
+/// (`anchored_images` / `anchored_text_boxes` / `frames`), so a `rel_id` reused
+/// across anchors (non-unique; textboxes have none) still yields distinct ids.
 /// Stamped where the paragraph's objects are placed (`wml::float_break`) and
 /// read by the LIVE demotion ledger (per-page fixpoint) to decide whether an
 /// over-tall float demotes once per page.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 struct FloatId { section_idx: usize, block_idx: usize, kind: AnchorKind, within_idx: usize }
+
+/// What an object puts on its page where it stands: a drawing, or the text of a
+/// text frame, which is text of the body.
+// One per object a page is laid out again for, so its size is moot, as
+// `PlacedDrawing`'s is.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone)]
+enum Placed { Drawing(PlacedDrawing), Text(Vec<PagedLine>) }
 
 /// One frozen page-fixed float: its identity, exclusion band, and
 /// draw, kept from its first resolution and re-emitted verbatim on every
@@ -869,7 +877,7 @@ struct FloatId { section_idx: usize, block_idx: usize, kind: AnchorKind, within_
 /// Carried in `page_preset` (pre-registered floats for the page under fixpoint)
 /// and `demoted_floats` (force-registered on the anchor's page).
 #[derive(Clone)]
-struct FrozenFloat { id: FloatId, af: ActiveFloat, draw: PlacedDrawing }
+struct FrozenFloat { id: FloatId, af: ActiveFloat, draw: Placed }
 
 /// Fixpoint seal verdict: the batched set of page-fixed floats
 /// to PRE-REGISTER on a page re-lay (their band overlaps content emitted above
@@ -3198,6 +3206,9 @@ impl Viewer {
             }
             drop(page_sizes);
 
+            // Text frames stand apart from the text (§17.3.1.11).
+            wml::text_frame::lift(&mut block_caches, content_width, effective_content_height(&laid_out_hf, geo, 0), &self.font_cache);
+
             // §17.3.1.24: paragraphs with the same borders share one box.
             wml::paragraph::join_border_boxes(block_caches.iter_mut().map(|b| match b {
                 BlockCache::Paragraph(c) => Some(&mut c.layout),
@@ -3366,10 +3377,11 @@ impl Viewer {
 
             // How many of the section's floats may stand on their page whatever
             // their paragraph does there (`Standing::page_fixed`): the wrapping
-            // ones placed from a margin of the page, and, in a compatibility mode
+            // ones placed from a margin of the page; in a compatibility mode
             // before 15, every other wrapping one, which the paper's edge may
-            // lift (`Anchor::resolve_held`). Only these can keep text out that is
-            // above their paragraph.
+            // lift (`Anchor::resolve_held`); and a text frame that may reach into
+            // another column. Only these can keep text out that is above their
+            // paragraph.
             //
             // None is the fast path (float-free docs AND, from mode 15 on, the
             // common paragraph/line-relative case): no page start is captured and
@@ -3385,7 +3397,8 @@ impl Viewer {
             let page_fixed_floats = block_caches.iter().filter_map(|b| match b {
                 BlockCache::Paragraph(c) => Some(c),
                 BlockCache::Table(_) => None,
-            }).flat_map(ParagraphCache::anchors).filter(|a| a.page_fixed() || a.wraps() && legacy_layout()).count();
+            }).flat_map(ParagraphCache::anchors).filter(|a| a.page_fixed()
+                || a.wraps() && (legacy_layout() || a.is_frame() && geo.columns.len() > 1)).count();
             // Running heads (STYLEREF, §17.16.5.59) lay a page out again when
             // the heights its header and footer take with the page's own heads
             // move its body band. After the first, every such re-lay raises a
@@ -3433,7 +3446,7 @@ impl Viewer {
             //   demoted_floats:     id → frozen carrier, force-registered at the
             //                       anchor when the block loop reaches it.
             let mut page_preset: Vec<FrozenFloat> = Vec::new();
-            let mut resolved_this_page: HashMap<FloatId, (ActiveFloat, PlacedDrawing)> = HashMap::new();
+            let mut resolved_this_page: HashMap<FloatId, (ActiveFloat, Placed)> = HashMap::new();
             let mut demoted_floats: HashMap<FloatId, FrozenFloat> = HashMap::new();
             let mut relay_iters: u32 = 0;
             let mut preset_injected: bool = false;
@@ -3520,6 +3533,7 @@ impl Viewer {
                         },
                         text_top: $text_top,
                         page_w,
+                        columns: &geo.columns,
                         room: effective_content_height(&laid_out_hf, geo, section_page_idx),
                         floats: $floats,
                         drawn: $drawn,
@@ -4359,7 +4373,10 @@ impl Viewer {
                     for fr in &page_preset {
                         scope.page_floats.push(fr.af.clone());
                         scope.page_ids.push(fr.id);
-                        current.place(fr.draw.clone());
+                        // A frame's text comes with its paragraph, below.
+                        if let Placed::Drawing(drawing) = &fr.draw {
+                            current.place(drawing.clone());
+                        }
                     }
                 }
                 // Set even when page_preset is empty: a page with no preset has
@@ -4562,6 +4579,11 @@ impl Viewer {
                         text_top_page = eff_margin_top + y_in_page;
                         let floats_before = scope.column_floats.len();
                         let mut over_text = false;
+                        // The text frames of the paragraph: their text, and what
+                        // those placed from it keep other text out of. They stand
+                        // after what is above them, which does not move for them.
+                        let mut framed: Vec<PagedLine> = Vec::new();
+                        let mut frame_floats: Vec<ActiveFloat> = Vec::new();
                         // Draw the objects now, and register the ones that WRAP as
                         // active exclusions, so body text flows around — never under —
                         // them (§20.4.2.17). A wrapNone one is drawn over or under
@@ -4578,15 +4600,24 @@ impl Viewer {
                             if let Some(fr) = demoted_floats.get(&id).filter(|_| anchor.page_fixed()) {
                                 scope.page_floats.push(fr.af.clone());
                                 scope.page_ids.push(id);
-                                current.place(fr.draw.clone());
+                                match fr.draw.clone() {
+                                    Placed::Drawing(drawing) => current.place(drawing),
+                                    Placed::Text(lines) => framed.extend(lines),
+                                }
                                 resolved_this_page.insert(id, (fr.af.clone(), fr.draw.clone()));
                                 continue;
                             }
                             // Already pre-injected at page start (this
-                            // float is in page_preset) — skip register AND draw.
-                            if scope.page_ids.contains(&id) { continue; }
+                            // float is in page_preset) — skip register AND draw,
+                            // but for a frame's text, which was not.
+                            if scope.page_ids.contains(&id) {
+                                if let Some((_, Placed::Text(lines))) = resolved_this_page.get(&id) {
+                                    framed.extend_from_slice(lines);
+                                }
+                                continue;
+                            }
                             let draw = match id.kind {
-                                AnchorKind::Image => PlacedDrawing::Image(cache.anchored_images[id.within_idx].placed(x, y, cache.para_id)),
+                                AnchorKind::Image => Placed::Drawing(PlacedDrawing::Image(cache.anchored_images[id.within_idx].placed(x, y, cache.para_id))),
                                 AnchorKind::TextBox => {
                                     let tb = &cache.anchored_text_boxes[id.within_idx];
                                     // Its story's shapes take their shares of
@@ -4599,8 +4630,9 @@ impl Viewer {
                                         w.default_tab_stop_px, &w.theme_fonts,
                                         &w.numbering_levels,
                                     )?;
-                                    PlacedDrawing::TextBox(tb.placed(content, x, y))
+                                    Placed::Drawing(PlacedDrawing::TextBox(tb.placed(content, x, y)))
                                 }
+                                AnchorKind::Frame => Placed::Text(cache.frames[id.within_idx].lines((x, y))),
                             };
                             // First discovery — tier-select, and
                             // (for the page tier) FREEZE the band + draw so
@@ -4620,10 +4652,14 @@ impl Viewer {
                                     scope.page_floats.push(af);
                                     scope.page_ids.push(id);
                                 }
+                                Some(af) if anchor.is_frame() => frame_floats.push(af),
                                 Some(af) => scope.column_floats.push(af),
                                 None => {}
                             }
-                            current.place(draw);
+                            match draw {
+                                Placed::Drawing(drawing) => current.place(drawing),
+                                Placed::Text(lines) => framed.extend(lines),
+                            }
                         }
                         if over_text {
                             roll_back!('relay);
@@ -4740,6 +4776,11 @@ impl Viewer {
                                     current.push(PageElement::Line(PagedLine { baseline_y, ..pl }));
                                 }
                             }
+                        }
+
+                        scope.column_floats.append(&mut frame_floats);
+                        for line in framed {
+                            current.push(PageElement::Line(line));
                         }
 
                         // ── Bounded inset reflow — DELETED (subsumed by the per-page fixpoint).
@@ -5300,6 +5341,10 @@ impl Viewer {
                                 w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels,
                             )?;
                             page.positioned_text_boxes.push(tb.placed(content, x, y));
+                        }
+                        for frame in &cache.frames {
+                            let lines = frame.lines(frame.anchor.resolve(&fctx));
+                            page.elements.extend(lines.into_iter().map(PageElement::Line));
                         }
                         Ok(())
                     };
@@ -6611,11 +6656,19 @@ impl Viewer {
         // The body: its floats behind its text, then its content.
         let body_floats = [page.body_floats()];
         paint_floats(&body_floats, true)?;
+        // The shading of its paragraphs is under all of their text: a text frame
+        // stands on that of the paragraph beside it (§17.3.1.11).
+        for element in &page.elements {
+            match element {
+                PageElement::Line(line) if keep_line(line) => shade_line(p, line),
+                _ => {}
+            }
+        }
         for element in &page.elements {
             match element {
                 PageElement::Line(line) => {
                     if keep_line(line) {
-                        render_line(p, line, &bitmaps, &charts, ul_trail_space)?;
+                        draw_line(p, line, &bitmaps, &charts, ul_trail_space)?;
                     }
                 }
                 PageElement::TableRow(row) => {

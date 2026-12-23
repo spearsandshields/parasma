@@ -352,7 +352,8 @@ pub(crate) fn position_part(
                     placed.lines.push(
                         PagedLine {
                             segments,
-                            para: PARA_SENTINEL,
+                            // None but in a text frame of the body.
+                            para: pc.para_id.unwrap_or(PARA_SENTINEL),
                             baseline_y,
                             ascent: line.max_ascent,
                             para_shading: None,
