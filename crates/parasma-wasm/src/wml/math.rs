@@ -19,8 +19,8 @@
 //! (over/under-line rule), group characters (a width-stretched brace above/
 //! below), lower/upper limits (a shared over/under stacker), pre-scripts (a
 //! script column hugging the LEFT of the base), boxes (pass-through), border
-//! boxes (per-edge rules via the horizontal [`MathNode::Rule`] + vertical
-//! [`MathNode::VRule`]) and phantoms (dimensions reserved, nothing painted).
+//! boxes (a line for each edge and strike) and phantoms (hidden, or without some
+//! of their sizes).
 //! [`layout_element`] matches `MathElement` exhaustively with a real 2D arm for
 //! every variant. An argument that holds nothing draws nothing, but for a cell of
 //! a matrix (§22.1.2.83).
@@ -31,14 +31,9 @@
 //! start one. An atom wider than its line is not broken yet: Word breaks one,
 //! at an operator (§22.1.2.16 `m:brkBin`).
 //!
-//! Parser follow-ons (deferred to the fork): `barPr/m:pos`, `groupChrPr` pos/
-//! vertJc, `borderBoxPr` per-edge hide + strikes, and `phantPr`
-//! zeroWid/zeroAsc/zeroDesc are not yet parsed, so bar is overline-only, brace
-//! position is glyph-class-driven, border boxes draw all four edges, and
-//! phantoms are always a full invisible spacer. The layout already HONORS those
-//! fields when present, so honoring them is a pure parser extension. `boxPr`
-//! and `phantPr/m:transp` are not parsed either, and the layout has no use of
-//! them yet.
+//! What the file asks for and the layout does not do yet: `boxPr` and
+//! `phantPr/m:transp`, and the formatting of a run or a control character
+//! (§22.1.2.23) by its `w:rPr`.
 //!
 //! Placement: parts are measured by the ink of their glyphs and placed by the
 //! constants of the OpenType `MATH` table ([`MathConstants`]), in the size and
@@ -68,9 +63,10 @@
 use std::cell::LazyCell;
 
 use ooxml_omml::{
-    Accent, Bar, BaseAlign, BorderBox, ColumnAlign, Delimiter, EquationArray, Fraction,
-    FractionType, Function, GroupChar, LimitLocation, MathElement, MathRun, MathScript, MathStyle,
-    MathZone, Matrix, Nary, Phantom, PreScript, Radical, Spacing, SpacingRule, VerticalPosition,
+    Accent, Bar, BaseAlign, BorderBox, ColumnAlign, Delimiter, DelimiterShape, EquationArray,
+    Fraction, FractionType, Function, GroupChar, LimitLocation, MathElement, MathRun, MathScript,
+    MathStyle, MathZone, Matrix, Nary, Phantom, PreScript, Radical, Spacing, SpacingRule,
+    VerticalPosition,
 };
 use ooxml_wml::ext::{ParagraphExt, RunExt};
 use ttf_parser::math::GlyphVariant;
@@ -518,6 +514,10 @@ math_constants! {
     upper_limit_baseline_rise_min: 0.3,
     lower_limit_gap_min: 0.15,
     lower_limit_baseline_drop_min: 0.6,
+    stretch_stack_top_shift_up: 0.3,
+    stretch_stack_bottom_shift_down: 0.6,
+    stretch_stack_gap_above_min: 0.15,
+    stretch_stack_gap_below_min: 0.15,
     stack_top_shift_up: 0.48,
     stack_top_display_style_shift_up: 0.58,
     stack_bottom_shift_down: 0.8,
@@ -887,15 +887,19 @@ impl MathBox {
         out
     }
 
-    /// This box with `mark` centred above it or below, `gap` away. The mark
-    /// takes no width of its own.
-    fn marked(mut self, mark: MathBox, above: bool, gap: f64) -> MathBox {
+    /// This box in the middle of `width`.
+    fn widened(self, width: f64) -> MathBox {
+        let mut out = MathBox::empty();
+        let dx = (width - self.width) / 2.0;
+        out.absorb(self, dx, 0.0);
+        out.width = width;
+        out
+    }
+
+    /// This box with `mark` centred over it or under it, `dy` lower than it is
+    /// by itself. The mark takes no width of its own.
+    fn marked(mut self, mark: MathBox, dy: f64) -> MathBox {
         let width = self.width;
-        let dy = if above {
-            -(self.ascent + gap + mark.descent)
-        } else {
-            self.descent + gap + mark.ascent
-        };
         let dx = (width - mark.width) / 2.0;
         self.absorb(mark, dx, dy);
         self.width = width;
@@ -1942,20 +1946,29 @@ fn layout_nary(n: &Nary, style: Style, ctx: &MathContext) -> MathBox {
 // ─── delimiters (stretchy brackets) ──────────────────────────────────────────
 
 /// Lay out a bracket object (§22.1.2.24): what it holds, in brackets that reach
-/// over it. One with brackets larger than the letters of the font is spaced as a
-/// term of its own, which is how the standard's equations are printed.
+/// over it, centred on the axis, or from its top to its bottom if they are to
+/// match it (§22.1.2.97). Those that are not to grow (§22.1.2.43) are letters.
+/// One with brackets larger than that is spaced as a term of its own, which is
+/// how the standard's equations are printed.
 fn layout_delimiter(d: &Delimiter, style: Style, ctx: &MathContext) -> MathBox {
     use AtomClass::{Close, Inner, Open, Ord};
     let lay_out = |part| layout_zone(part, style, ctx);
     let parts: Vec<MathBox> = d.elements.iter().map(lay_out).collect();
-    let cover = |part| ctx.cover(part, style);
-    let height = parts.iter().map(cover).fold(0.0, f64::max);
+    let most = |of: &dyn Fn(&MathBox) -> f64| parts.iter().map(of).fold(0.0, f64::max);
+    let (ascent, descent) = (most(&|part| part.ascent), most(&|part| part.descent));
+    let (height, middle) = match d.shape {
+        _ if !d.grow => (0.0, 0.0),
+        DelimiterShape::Centered => (most(&|part| ctx.cover(part, style)), ctx.axis(style)),
+        DelimiterShape::Match => (ascent + descent, (ascent - descent) / 2.0),
+    };
     let mut tall = false;
     let mut bracket = |ch: Option<&str>, usual, class| {
-        let set = |height| ctx.vstretch(ch.unwrap_or(usual), height, style);
-        let (letter, bracket) = (set(0.0), set(height));
-        tall |= bracket.ascent > letter.ascent + 0.01;
-        bracket.of(class)
+        let ch = ch.unwrap_or(usual);
+        let letter = ctx.vstretch(ch, 0.0, style);
+        let grown = ctx.stretch(ch, height, true, style).centred(middle);
+        let taller = grown.ascent + grown.descent > letter.ascent + letter.descent + 0.01;
+        tall |= taller;
+        if taller { grown } else { letter }.of(class)
     };
     let begin = bracket(d.begin_char.as_deref(), "(", Open);
     let end = bracket(d.end_char.as_deref(), ")", Close);
@@ -2249,8 +2262,10 @@ fn layout_array_row(zone: &MathZone, style: Style, ctx: &MathContext) -> (MathBo
                     if i > 0 {
                         atoms.push(MathBox::empty().of(AtomClass::Mark));
                     }
-                    let (text, properties) = (text.to_string(), r.properties.clone());
-                    let run = MathRun { text, properties };
+                    let run = MathRun {
+                        text: text.to_string(),
+                        ..r.clone()
+                    };
                     atoms.extend(layout_run(&run, style, ctx, MathStyle::Italic));
                 }
             }
@@ -2300,86 +2315,141 @@ fn layout_accent(a: &Accent, style: Style, ctx: &MathContext) -> MathBox {
         return base;
     };
     let accent = glyph_box(accent, &ctx.run(style), ctx);
-    base.marked(accent, true, 0.05 * ctx.em(style))
+    let up = base.ascent + 0.05 * ctx.em(style) + accent.descent;
+    base.marked(accent, -up)
 }
 
-/// Bar (`m:bar`): a horizontal rule spanning the base width, above (overline,
-/// default) or below (underline) the base with a small gap. The parser does not
-/// yet read `barPr/m:pos`, so `position` is `None` (overline) until it does.
+/// Bar (`m:bar`): a rule as wide as its base, over it or under it (§22.1.2.84).
 fn layout_bar(b: &Bar, style: Style, ctx: &MathContext) -> MathBox {
     let (c, em) = (&ctx.consts, ctx.em(style));
     let mut out = layout_zone(&b.base, style.cramped(), ctx);
     let width = out.width;
-    if matches!(b.position, Some(VerticalPosition::Bottom)) {
-        let thickness = (c.underbar_rule_thickness * em).max(1.0);
-        let y = out.descent + c.underbar_vertical_gap * em + thickness / 2.0;
-        out.rule(0.0, y, width, thickness);
-        out.descent += c.underbar_extra_descender * em;
-    } else {
-        let thickness = (c.overbar_rule_thickness * em).max(1.0);
-        let y = out.ascent + c.overbar_vertical_gap * em + thickness / 2.0;
-        out.rule(0.0, -y, width, thickness);
-        out.ascent += c.overbar_extra_ascender * em;
+    match b.position {
+        VerticalPosition::Top => {
+            let thickness = (c.overbar_rule_thickness * em).max(1.0);
+            let y = out.ascent + c.overbar_vertical_gap * em + thickness / 2.0;
+            out.rule(0.0, -y, width, thickness);
+            out.ascent += c.overbar_extra_ascender * em;
+        }
+        VerticalPosition::Bottom => {
+            let thickness = (c.underbar_rule_thickness * em).max(1.0);
+            let y = out.descent + c.underbar_vertical_gap * em + thickness / 2.0;
+            out.rule(0.0, y, width, thickness);
+            out.descent += c.underbar_extra_descender * em;
+        }
     }
     out
 }
 
-/// Default group-char side by glyph class when `groupChrPr` has no pos (the
-/// current parser): overbraces/overbrackets/over-arrows sit ABOVE, everything
-/// else (underbrace default, underbracket) BELOW.
-fn group_char_default_top(ch: &str) -> bool {
-    matches!(
-        ch.chars().next().map(|c| c as u32),
-        Some(0x23DE | 0x23B4 | 0x0305 | 0x203E | 0x2190 | 0x2192 | 0x2194 | 0x20D7 | 0x00AF)
-    )
-}
-
-/// Group character (`m:groupChr`): a brace (default underbrace U+23DF) stretched
-/// to the group WIDTH and placed above or below it (overlay, no advance). The
-/// parser reads `chr` but not pos/vertJc, so the side defaults by glyph class.
+/// Group character (`m:groupChr`): a brace, an arrow or another character as wide
+/// as its base, over it or under it (§22.1.2.84). By `m:vertJc` (§22.1.2.119)
+/// either the base is on the baseline, or the character is.
+///
+/// The base is then at the size of a script, as the examples there are printed,
+/// though §22.1.2.6 has it at its full size. The character is one of an operator
+/// then, if it is one.
 fn layout_group_char(g: &GroupChar, style: Style, ctx: &MathContext) -> MathBox {
-    let base = layout_zone(&g.base, style, ctx);
     let ch = g.character.as_deref().unwrap_or("\u{23DF}"); // ⏟ underbrace
-    if ch.is_empty() {
-        return base; // `m:chr` without a value: no character (§22.1.2.20)
-    }
-    let top = match g.position {
-        Some(VerticalPosition::Top) => true,
-        Some(VerticalPosition::Bottom) => false,
-        None => group_char_default_top(ch),
+    let Some(first) = ch.chars().next() else {
+        return layout_zone(&g.base, style, ctx); // §22.1.2.20: no character
     };
-    let brace = ctx.hstretch(ch, base.width, style);
-    base.marked(brace, top, 0.06 * ctx.em(style))
+    let (c, em) = (&ctx.consts, ctx.em(style));
+    let above = g.position == VerticalPosition::Top;
+    if g.position != g.baseline {
+        let base = layout_zone(&g.base, style, ctx);
+        let mark = ctx.hstretch(ch, base.width, style);
+        // As far from the base as in the font at least.
+        let dy = if above {
+            -(base.ascent + c.stretch_stack_gap_above_min * em + mark.descent).max(0.0)
+        } else {
+            (base.descent + c.stretch_stack_gap_below_min * em + mark.ascent).max(0.0)
+        };
+        return base.marked(mark, dy);
+    }
+    let part = if above { style.sub() } else { style.sup() };
+    let base = layout_zone(&g.base, part, ctx);
+    let mark = ctx.hstretch(ch, base.width, style);
+    let dy = if above {
+        let least = c.stretch_stack_bottom_shift_down * em;
+        least.max(mark.descent + c.stretch_stack_gap_below_min * em + base.ascent)
+    } else {
+        let least = c.stretch_stack_top_shift_up * em;
+        -least.max(mark.ascent + c.stretch_stack_gap_above_min * em + base.descent)
+    };
+    let width = mark.width.max(base.width);
+    let mark = mark.widened(width).marked(base, dy);
+    mark.of(char_class(first, false))
 }
 
-/// Border box (`m:borderBox`): the inner content plus a rectangle drawn from the
-/// horizontal [`MathNode::Rule`] (top/bottom) and vertical [`MathNode::VRule`]
-/// (left/right), each suppressible via the `hide_*` flags (default: all shown).
-/// Diagonal strikes are a documented floor (the snapped-rect painter can't draw
-/// crisp rotated lines); through-strikes await `borderBoxPr` parsing in the fork.
+/// The name of a diagonal line in a [`MathNode::GlyphOutline`]: the character of
+/// one.
+const RISING: &str = "\u{2571}";
+const FALLING: &str = "\u{2572}";
+
+/// Border box (`m:borderBox`): what it holds, with a line at each edge that is
+/// not hidden and each strike through it that is asked for (§22.1.2.12). As the
+/// examples of §22.1.2.44 and §22.1.2.107 are printed, there is no room at a
+/// hidden edge, and a diagonal strike ends in the corners.
 fn layout_border_box(b: &BorderBox, style: Style, ctx: &MathContext) -> MathBox {
     let em = ctx.em(style);
     let pad = 0.15 * em;
     let thickness = (ctx.consts.overbar_rule_thickness * em).max(1.0);
+    let half = thickness / 2.0;
+    let room = |hidden: bool| if hidden { 0.0 } else { pad + thickness };
     let inner = layout_zone(&b.content, style, ctx);
-    let (above, below) = (inner.ascent + pad, inner.descent + pad);
-    let width = inner.width + 2.0 * (pad + thickness);
+    let left = room(b.hide_left);
+    let width = left + inner.width + room(b.hide_right);
+    let ascent = inner.ascent + room(b.hide_top);
+    let descent = inner.descent + room(b.hide_bottom);
+    let height = ascent + descent;
     let mut out = MathBox::empty();
-    out.absorb(inner, pad + thickness, 0.0);
-    let (ascent, descent) = (above + thickness, below + thickness);
-    for (hidden, y) in [(b.hide_top, -above), (b.hide_bottom, below)] {
-        if !hidden {
+    out.absorb(inner, left, 0.0);
+    let middle = descent - height / 2.0;
+    for (drawn, y) in [
+        (!b.hide_top, half - ascent),
+        (!b.hide_bottom, descent - half),
+        (b.strike_horizontal, middle),
+    ] {
+        if drawn {
             out.rule(0.0, y, width, thickness);
         }
     }
-    for (hidden, x) in [(b.hide_left, 0.0), (b.hide_right, width)] {
-        if !hidden {
-            let height = ascent + descent;
+    for (drawn, x) in [
+        (!b.hide_left, half),
+        (!b.hide_right, width - half),
+        (b.strike_vertical, width / 2.0),
+    ] {
+        if drawn {
             out.nodes.push(MathNode::VRule {
                 x,
                 y: -ascent,
                 thickness,
                 height,
+            });
+        }
+    }
+    for (drawn, ch, from, to) in [
+        (b.strike_rising, RISING, descent, -ascent),
+        (b.strike_falling, FALLING, -ascent, descent),
+    ] {
+        if drawn {
+            // Half of the stroke's thickness, across it.
+            let length = width.hypot(height).max(f64::MIN_POSITIVE);
+            let (dx, dy) = ((to - from) / length * half, width / length * half);
+            let segs = vec![
+                PathSeg::Move(dx, from - dy),
+                PathSeg::Line(width + dx, to - dy),
+                PathSeg::Line(width - dx, to + dy),
+                PathSeg::Line(-dx, from + dy),
+                PathSeg::Close,
+            ];
+            out.nodes.push(MathNode::GlyphOutline {
+                dx: 0.0,
+                dy: 0.0,
+                ch: ch.to_string(),
+                pt_equiv: ctx.pt(style),
+                color: ctx.run(style).color,
+                segs,
             });
         }
     }
@@ -2391,17 +2461,25 @@ fn layout_border_box(b: &BorderBox, style: Style, ctx: &MathContext) -> MathBox 
     }
 }
 
-/// Phantom (`m:phant`): lay the inner content for DIMENSIONS only, then DROP all
-/// its primitives — an invisible spacer that reserves width/ascent/descent while
-/// painting nothing. The `phantPr` zeroWid/zeroAsc/zeroDesc flags await fork
-/// parsing; until then a phantom is always a full invisible box. So does
-/// `transp`, without which what it hides is not spaced as what it is
-/// (§22.1.2.117).
+/// Phantom (`m:phant`): what it holds, not drawn if `m:show` says so (§22.1.2.96),
+/// and with none of the sizes that are to be zero (§22.1.2.82). It is a term.
+/// Declared: `m:transp` (§22.1.2.117), by which it is spaced as what it holds, is
+/// not used yet.
 fn layout_phantom(p: &Phantom, style: Style, ctx: &MathContext) -> MathBox {
-    MathBox {
-        nodes: Vec::new(),
-        ..layout_zone(&p.content, style, ctx).of(AtomClass::Ord)
+    let mut out = layout_zone(&p.content, style, ctx).of(AtomClass::Ord);
+    if !p.show {
+        out.nodes.clear();
     }
+    if p.zero_width {
+        (out.width, out.slant) = (0.0, 0.0);
+    }
+    if p.zero_ascent {
+        out.ascent = 0.0;
+    }
+    if p.zero_descent {
+        out.descent = 0.0;
+    }
+    out
 }
 
 // ─── rendering ───────────────────────────────────────────────────────────────

@@ -38,8 +38,9 @@ are held stable regardless.
 - Documents: a line break in an equation starts a new line; the equation went
   on beside it. One at the end of a paragraph leaves an empty line, as in Word.
   The lines are set as the file asks: centered as one block with their starts
-  below one another, or each at the left, at the right or in the middle. An equation wider than its line starts at the line's left edge; a
-  centered one had its start cut off as well as its end.
+  below one another, or each at the left, at the right or in the middle. An
+  equation wider than its line starts at the line's left edge; a centered one
+  had its start cut off as well as its end.
 - Documents: the rows of a matrix and of equations set one over another are as
   far apart as in Word, one line where the file asks for no more, and one and a
   half, two or any other number where it does. They were too far apart, and
@@ -83,6 +84,13 @@ are held stable regardless.
   separator, a vertical line stands between the parts of a bracket, as the
   format defines, not a comma, and an empty part counts. A part of an
   equation that holds nothing draws nothing; some drew marks such as "^".
+- Documents: the objects of an equation look as the file asks. A bar is over or
+  under its base, and so is a brace or an arrow, which can also stand on the
+  line itself with a small base over or under it. A box around an equation has
+  the edges the file names, not always all four, and the strikes through it.
+  Brackets that are not to grow stay small, the degree of a root that is to be
+  hidden is, and a phantom is drawn unless the file hides it, with the height
+  and the width the file leaves it.
 - Documents: a file whose equations or shapes nest without end no longer
   crashes the page. An equation nested more than 64 deep is left out, and a
   file with markup of that kind nested past 256 levels is refused.

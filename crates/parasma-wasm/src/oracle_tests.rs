@@ -6772,6 +6772,8 @@ struct GlyphSnap {
     /// The top and the bottom of its ink, downwards from the equation's
     /// baseline.
     ink: (f64, f64),
+    /// The points of the path it is painted by, where it is painted by one.
+    outline: Vec<(f64, f64)>,
 }
 
 /// Reverse the math-alphabet map: a Mathematical Alphanumeric Symbols
@@ -6842,13 +6844,20 @@ fn math_ink(text: &str, pt: f64, dy: f64) -> (f64, f64) {
     })
 }
 
-/// The top and the bottom of a glyph painted by its outline, likewise.
-fn outline_ink(segs: &[crate::wml::math::PathSeg], dy: f64) -> (f64, f64) {
+/// Where the segments of a path at `(dx, dy)` end.
+fn outline_points(segs: &[crate::wml::math::PathSeg], dx: f64, dy: f64) -> Vec<(f64, f64)> {
     use crate::wml::math::PathSeg::*;
-    let ys = segs.iter().filter_map(|s| match *s {
-        Move(_, y) | Line(_, y) | Quad(.., y) | Cubic(.., y) => Some(dy + y),
+    let ends = segs.iter().filter_map(|s| match *s {
+        Move(x, y) | Line(x, y) | Quad(.., x, y) | Cubic(.., x, y) => Some((dx + x, dy + y)),
         Close => None,
     });
+    ends.collect()
+}
+
+/// The top and the bottom of a glyph painted by its outline, likewise.
+fn outline_ink(segs: &[crate::wml::math::PathSeg], dy: f64) -> (f64, f64) {
+    let points = outline_points(segs, 0.0, dy);
+    let ys = points.into_iter().map(|(_, y)| y);
     ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(top, bottom), y| {
         (top.min(y), bottom.max(y))
     })
@@ -6865,7 +6874,11 @@ struct RuleSnap {
 
 /// One laid-out border-box VRule (vertical edge) node.
 struct VRuleSnap {
+    /// The middle of its stroke.
     x: f64,
+    y: f64,
+    thickness: f64,
+    height: f64,
 }
 
 /// A math atom snapshot lifted from a laid-out page (in-crate access to the
@@ -6954,6 +6967,7 @@ fn item_snaps(viewer: &Viewer) -> Vec<ItemSnap> {
                                             font_pt: style.font_pt,
                                             italic: style.italic,
                                             ink: math_ink(text, style.font_pt, *dy),
+                                            outline: Vec::new(),
                                         });
                                     }
                                     MathNode::Rule { x, y, w, thickness } => {
@@ -6964,8 +6978,13 @@ fn item_snaps(viewer: &Viewer) -> Vec<ItemSnap> {
                                             thickness: *thickness,
                                         });
                                     }
-                                    MathNode::VRule { x, .. } => {
-                                        vrules.push(VRuleSnap { x: *x });
+                                    MathNode::VRule { x, y, thickness, height } => {
+                                        vrules.push(VRuleSnap {
+                                            x: *x,
+                                            y: *y,
+                                            thickness: *thickness,
+                                            height: *height,
+                                        });
                                     }
                                     // A MATH size-variant glyph painted by outline
                                     // (math face). Surface it as a glyph so the
@@ -6987,6 +7006,7 @@ fn item_snaps(viewer: &Viewer) -> Vec<ItemSnap> {
                                             font_pt: *pt_equiv,
                                             italic: false,
                                             ink: outline_ink(segs, *dy),
+                                            outline: outline_points(segs, *dx, *dy),
                                         });
                                     }
                                 }
@@ -8270,7 +8290,8 @@ fn math_bar_overline_spans_width() {
 fn math_group_char_stretched_above() {
     // An overbrace (U+23DE) over 'AB': the brace is grown (point size above base)
     // and placed ABOVE the group.
-    let body = "<w:p><m:oMath><m:groupChr><m:groupChrPr><m:chr m:val=\"\u{23DE}\"/></m:groupChrPr>\
+    let body = "<w:p><m:oMath><m:groupChr><m:groupChrPr><m:chr m:val=\"\u{23DE}\"/>\
+        <m:pos m:val=\"top\"/><m:vertJc m:val=\"bot\"/></m:groupChrPr>\
         <m:e><m:r><m:t>AB</m:t></m:r></m:e></m:groupChr></m:oMath></w:p>";
     let viewer = layout(math_docx(body));
     let items = item_snaps(&viewer);
@@ -8354,10 +8375,11 @@ fn math_border_box_draws_rectangle() {
 
 #[test]
 fn math_phantom_reserves_but_hides() {
-    // A phantom reserves the inner box dimensions but paints NOTHING: width > 0,
-    // yet zero glyph/rule/vrule nodes.
+    // A phantom that is not shown reserves the inner box dimensions but paints
+    // NOTHING: width > 0, yet zero glyph/rule/vrule nodes.
     let body = concat!(
-        r#"<w:p><m:oMath><m:phant><m:e><m:r><m:t>xyz</m:t></m:r></m:e></m:phant></m:oMath></w:p>"#,
+        r#"<w:p><m:oMath><m:phant><m:phantPr><m:show m:val="0"/></m:phantPr>"#,
+        r#"<m:e><m:r><m:t>xyz</m:t></m:r></m:e></m:phant></m:oMath></w:p>"#,
     );
     let viewer = layout(math_docx(body));
     let items = item_snaps(&viewer);
@@ -9171,8 +9193,8 @@ fn math_that_holds_nothing_draws_nothing() {
     ] {
         assert_eq!(math_text(empty), "", "{empty}");
     }
-    // A phantom stays hidden inside an object that shows nothing else.
-    let phantom = "<m:phant><m:e><m:r><m:t>x</m:t></m:r></m:e></m:phant>";
+    // A hidden phantom stays hidden inside an object that shows nothing else.
+    let phantom = mobject("phant", r#"<m:show m:val="0"/>"#, &mr("x"));
     let script = format!("<m:sSup><m:e>{phantom}</m:e><m:sup/></m:sSup>{e}");
     assert_eq!(math_text(&script), "");
     assert!(math_snap(&script).width > 0.0);
@@ -10012,17 +10034,13 @@ fn math_radical_joins_its_bar() {
     }
 }
 
-/// An accent, a brace and a bar stand on the ink of the letter they mark.
+/// An accent and a bar stand on the ink of the letter they mark.
 #[test]
 fn math_marks_stand_on_the_letter() {
     let e = format!("<m:e>{}</m:e>", mr("x"));
     let clear = |m: &MathSnap, mark: &str| m.glyph("x").ink.0 - m.glyph(mark).ink.1;
     let hat = clear(&math_snap(&format!("<m:acc>{e}</m:acc>")), "^");
     assert!((0.0..1.5).contains(&hat), "{hat:.2} px under the hat");
-    let brace = "<m:groupChrPr><m:chr m:val=\"\u{23DE}\"/></m:groupChrPr>";
-    let m = math_snap(&format!("<m:groupChr>{brace}{e}</m:groupChr>"));
-    let gap = clear(&m, "\u{23DE}");
-    assert!((0.0..1.5).contains(&gap), "{gap:.2} px under the brace");
     let m = math_snap(&format!("<m:bar>{e}</m:bar>"));
     let gap = m.glyph("x").ink.0 - m.rules[0].y - m.rules[0].thickness / 2.0;
     assert_px(
@@ -10030,6 +10048,200 @@ fn math_marks_stand_on_the_letter() {
         math_px(|c| c.overbar_vertical_gap().value),
         "under the bar",
     );
+}
+
+/// An object `m:name` with the properties `pr`, which holds `e`.
+fn mobject(name: &str, pr: &str, e: &str) -> String {
+    format!("<m:{name}><m:{name}Pr>{pr}</m:{name}Pr><m:e>{e}</m:e></m:{name}>")
+}
+
+/// A bar is over its base with no `m:barPr` (§22.1.2.8), and where that says, or
+/// under it, with one (§22.1.2.84).
+#[test]
+fn math_bar_stands_where_it_is_asked() {
+    let bar = |pr: &str| math_snap(&mobject("bar", pr, &mr("y")));
+    let (y, half) = (math_ink("\u{1D466}", 11.0, 0.0), |r: &RuleSnap| r.thickness / 2.0);
+    let over = math_px(|c| c.overbar_vertical_gap().value);
+    let under = math_px(|c| c.underbar_vertical_gap().value);
+    let plain = math_snap(&format!("<m:bar><m:e>{}</m:e></m:bar>", mr("y")));
+    for m in [plain, bar(r#"<m:pos m:val="top"/>"#)] {
+        assert_px(y.0 - m.rules[0].y - half(&m.rules[0]), over, "over the letter");
+    }
+    for pr in [r#"<m:pos m:val="bot"/>"#, "<m:pos/>", ""] {
+        let m = bar(pr);
+        assert_px(m.rules[0].y - half(&m.rules[0]) - y.1, under, "under the letter");
+        assert_px(m.rules[0].w, m.width, "its width");
+    }
+}
+
+/// The four layouts of §22.1.2.119. Where `m:pos` and `m:vertJc` name one side,
+/// the character is on the baseline and the base over or under it, at the size of
+/// a script, as the table there is printed. Otherwise the base is on the
+/// baseline, and the character as far from it as in its font, or as
+/// StretchStackGapAboveMin asks where that is more.
+#[test]
+fn math_group_character_stands_where_it_is_asked() {
+    let group = |ch: &str, pos: &str, jc: &str| {
+        let chr = format!(r#"<m:chr m:val="{ch}"/>"#);
+        let val = |name: &str, v: &str| match v {
+            "" => String::new(),
+            v => format!(r#"<m:{name} m:val="{v}"/>"#),
+        };
+        let pr = [chr, val("pos", pos), val("vertJc", jc)].concat();
+        math_snap(&mobject("groupChr", &pr, &mr("yd")))
+    };
+    let (over, under, arrow) = ("\u{23DE}", "\u{23DF}", "\u{2192}");
+    let above = math_px(|c| c.stretch_stack_gap_above_min().value);
+    let below = math_px(|c| c.stretch_stack_gap_below_min().value);
+
+    let m = group(over, "top", "bot");
+    assert_eq!((m.glyph("yd").dy, m.glyph("yd").font_pt), (0.0, 11.0));
+    assert_px(m.glyph("yd").ink.0 - m.glyph(over).ink.1, above, "over the base");
+    for (pos, jc) in [("bot", "top"), ("", ""), ("bot", "")] {
+        let m = group(arrow, pos, jc);
+        assert_eq!((m.glyph("yd").dy, m.glyph("yd").font_pt), (0.0, 11.0));
+        assert_px(m.glyph(arrow).ink.0 - m.glyph("yd").ink.1, below, "under the base");
+    }
+    // The brace hangs under its own baseline far enough for a letter without a
+    // descender.
+    let shallow = math_snap(&mobject("groupChr", "", &mr("a")));
+    assert_eq!(shallow.glyph(under).dy, 0.0);
+
+    let up = math_px(|c| c.stretch_stack_top_shift_up().value);
+    let down = math_px(|c| c.stretch_stack_bottom_shift_down().value);
+    for pos in ["bot", ""] {
+        let m = group(arrow, pos, "bot");
+        assert_eq!(m.glyph(arrow).dy, 0.0, "{pos}");
+        assert!(m.glyph("yd").font_pt < 11.0);
+        let gap = m.glyph(arrow).ink.0 - m.glyph("yd").ink.1;
+        assert!(gap > above - 0.01 && m.glyph("yd").dy < -up + 0.01, "{gap}");
+    }
+    let m = group(arrow, "top", "");
+    assert_eq!(m.glyph(arrow).dy, 0.0);
+    let gap = m.glyph("yd").ink.0 - m.glyph(arrow).ink.1;
+    assert!(gap > below - 0.01 && m.glyph("yd").dy > down - 0.01, "{gap}");
+    assert!(m.width > math_advance("\u{1D466}\u{1D451}", m.glyph("yd").font_pt) - 0.01);
+}
+
+/// §22.1.2.27: a hidden degree is not drawn and takes no room.
+#[test]
+fn math_hidden_degree_is_not_drawn() {
+    let root = |pr: &str| {
+        let deg = format!("<m:deg>{}</m:deg>", mr("3"));
+        math_snap(&format!("<m:rad><m:radPr>{pr}</m:radPr>{deg}<m:e>{}</m:e></m:rad>", mr("x")))
+    };
+    let plain = math_snap(&format!("<m:rad><m:deg/><m:e>{}</m:e></m:rad>", mr("x")));
+    let hidden = root("<m:degHide/>");
+    assert_eq!(hidden.glyphs.len(), 2);
+    assert_px(hidden.width, plain.width, "hidden");
+    let shown = root("");
+    assert_eq!(shown.glyphs.len(), 3);
+    assert!(shown.glyph("x").dx > plain.glyph("x").dx);
+}
+
+/// A border box draws the edges that are not hidden (§22.1.2.44) and stands off
+/// what it holds at those only. Its strikes go through the middle (§22.1.2.108)
+/// and from corner to corner (§22.1.2.107), as the examples there are printed.
+#[test]
+fn math_border_box_draws_the_lines_it_is_asked_for() {
+    let boxed = |pr: &str| math_snap(&mobject("borderBox", pr, &mr("yd")));
+    let hide = |names: &[&str]| names.iter().map(|n| format!("<m:hide{n}/>")).collect::<String>();
+    let all = hide(&["Top", "Bot", "Left", "Right"]);
+    let bare = math_snap(&mr("yd"));
+    let (top, bottom) = bare.glyph("yd").ink;
+
+    let m = boxed("");
+    assert_eq!((m.rules.len(), m.vrules.len()), (2, 2));
+    let (first, last) = (&m.vrules[0], &m.vrules[1]);
+    assert_px(first.x - first.thickness / 2.0, 0.0, "the left edge");
+    assert_px(last.x + last.thickness / 2.0, m.width, "the right edge");
+    assert_px(m.rules[0].y - m.rules[0].thickness / 2.0, first.y, "the top edge");
+    assert_px(m.rules[1].y + m.rules[1].thickness / 2.0, first.y + first.height, "the bottom edge");
+    let pad = m.glyph("yd").dx;
+    assert!(pad > first.thickness);
+
+    let m = boxed(&hide(&["Top", "Left"]));
+    assert_eq!((m.rules.len(), m.vrules.len()), (1, 1));
+    assert!(m.rules[0].y > bottom && m.vrules[0].x > bare.width);
+    assert_eq!(m.glyph("yd").dx, 0.0);
+    assert_px(m.vrules[0].y, top, "the edge starts at the ink");
+    assert_px(m.width - bare.width, pad, "room at the one edge");
+
+    let m = boxed(&all);
+    assert_eq!((m.rules.len(), m.vrules.len(), m.glyphs.len()), (0, 0, 1));
+    assert_px(m.width, bare.width, "no edge, no room");
+
+    let m = boxed(&format!("{all}<m:strikeH/><m:strikeV/>"));
+    assert_px(m.rules[0].y, (top + bottom) / 2.0, "through the middle");
+    assert_px(m.rules[0].w, bare.width, "from side to side");
+    assert_px(m.vrules[0].x, bare.width / 2.0, "down the middle");
+    assert_px(m.vrules[0].y, top, "from the top");
+    assert_px(m.vrules[0].height, bottom - top, "to the bottom");
+
+    let corners = |strike: &str| {
+        let m = boxed(&format!("{all}<m:strike{strike}/>"));
+        let near = |x: f64, y: f64| {
+            let close = |p: &(f64, f64)| (p.0 - x).hypot(p.1 - y) < 1.0;
+            m.glyphs[1].outline.iter().any(close)
+        };
+        let w = bare.width;
+        [near(0.0, top), near(w, top), near(0.0, bottom), near(w, bottom)]
+    };
+    assert_eq!(corners("BLTR"), [false, true, true, false]);
+    assert_eq!(corners("TLBR"), [true, false, false, true]);
+}
+
+/// Brackets that are not to grow (§22.1.2.43) are the font's own letters. Those
+/// to match what they hold (§22.1.2.97) reach from its top to its bottom, where
+/// others are centred on the axis.
+#[test]
+fn math_brackets_take_the_shape_they_are_asked_for() {
+    let held = mfrac("", &mr("a"), &mfrac("", &mr("b"), &mfrac("", &mr("c"), &mr("d"))));
+    let d = |pr: &str| math_snap(&mobject("d", pr, &held));
+    let middle = |g: &GlyphSnap| (g.ink.0 + g.ink.1) / 2.0;
+    let axis = -math_px(|c| c.axis_height().value);
+
+    let letters = d(r#"<m:grow m:val="0"/>"#);
+    assert_px(letters.glyph("(").font_pt, 11.0, "its size");
+    assert_px(middle(letters.glyph("(")), axis, "its middle");
+    assert!(d("<m:grow/>").glyph("(").font_pt > 20.0);
+
+    let (top, bottom) = (letters.glyph("a").ink.0, letters.glyph("d").ink.1);
+    let matched = d(r#"<m:shp m:val="match"/>"#);
+    let bracket = matched.glyph("(");
+    assert_px(middle(bracket), (top + bottom) / 2.0, "the middle of what it holds");
+    assert!(bracket.ink.0 < top + 0.01 && bracket.ink.1 > bottom - 0.01);
+    let centred = d("<m:shp/>");
+    assert_px(middle(centred.glyph("(")), axis, "centred");
+    assert!((middle(bracket) - axis).abs() > 1.0);
+}
+
+/// A phantom shows what it holds unless `m:show` says no (§22.1.2.96), and has
+/// each of its sizes unless that is zero (§22.1.2.122 to §22.1.2.124).
+#[test]
+fn math_phantom_has_the_sizes_it_is_asked_for() {
+    let phantom = |pr: &str| math_snap(&mobject("phant", pr, &mr("yd")));
+    let bare = math_snap(&mr("yd"));
+    let size = |m: &MathSnap| (m.width, m.ascent, m.descent);
+    assert_eq!(phantom("").glyphs.len(), 1);
+    assert_eq!(size(&phantom("")), size(&bare));
+    let hide = r#"<m:show m:val="0"/>"#;
+    assert_eq!(phantom(hide).glyphs.len(), 0);
+    assert_eq!(size(&phantom(hide)), size(&bare));
+
+    // As the example of §22.1.2.81: with no descender the root has a smaller sign.
+    let root = |e: &str| math_snap(&format!("<m:rad><m:deg/><m:e>{e}</m:e></m:rad>"));
+    let flat = root(&mobject("phant", "<m:zeroDesc/>", &mr("y")));
+    let sign = |m: &MathSnap| m.glyph("\u{221A}").ink.1;
+    assert!(sign(&flat) < sign(&root(&mr("y"))) - 1.0);
+    let low = root(&mobject("phant", "<m:zeroAsc/>", &mr("d")));
+    assert!(low.rules[0].y > root(&mr("d")).rules[0].y + 3.0);
+    let beside = |pr: &str| {
+        let m = math_snap(&[mobject("phant", pr, &mr("yd")), mr("x")].concat());
+        m.glyph("x").dx
+    };
+    assert_px(beside("<m:zeroWid/>"), 0.0, "no width");
+    assert_px(beside(""), bare.width, "its width");
 }
 
 /// A line that holds an equation is as tall as a line of its paragraph's text
@@ -10146,9 +10358,10 @@ fn math_fixtures_geometry_pinned() {
         )), 0x365348b52579f2e2),
         ("groupchr-brace", math_docx(
             &("<w:p><w:r><w:t xml:space=\"preserve\">g=</w:t></w:r>\
-              <m:oMath><m:groupChr><m:groupChrPr><m:chr m:val=\"\u{23DE}\"/></m:groupChrPr>\
+              <m:oMath><m:groupChr><m:groupChrPr><m:chr m:val=\"\u{23DE}\"/>\
+              <m:pos m:val=\"top\"/><m:vertJc m:val=\"bot\"/></m:groupChrPr>\
               <m:e><m:r><m:t>AB</m:t></m:r></m:e></m:groupChr></m:oMath></w:p>".to_string()),
-        ), 0x54eceb65c5a279df),
+        ), 0x7d0223199535c397),
         ("limlow", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">l=</w:t></w:r><m:oMath><m:limLow>"#,
             r#"<m:e><m:r><m:t>L</m:t></m:r></m:e><m:lim><m:r><m:t>n</m:t></m:r></m:lim>"#,
@@ -10172,7 +10385,8 @@ fn math_fixtures_geometry_pinned() {
         )), 0x4e2ceb0dbc531516),
         ("phantom", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">h=</w:t></w:r>"#,
-            r#"<m:oMath><m:phant><m:e><m:r><m:t>xyz</m:t></m:r></m:e></m:phant></m:oMath></w:p>"#,
+            r#"<m:oMath><m:phant><m:phantPr><m:show m:val="0"/></m:phantPr>"#,
+            r#"<m:e><m:r><m:t>xyz</m:t></m:r></m:e></m:phant></m:oMath></w:p>"#,
         )), 0x076221619ae99efc),
     ];
     let dump_all = std::env::var("ORACLE_DUMP").is_ok();
