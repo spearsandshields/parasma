@@ -3162,12 +3162,11 @@ fn layout_border_box(b: &BorderBox, style: Style, ctx: &MathContext) -> MathBox 
     }
 }
 
-/// Whether a line can end in a box. Of one that does not say, §22.1.2.73 has both
-/// that "breaks can occur inside box" and that it is as if `m:noBreak` were there.
-/// The first is about the box, the other about a value that is not there, so the
-/// first counts. Word was not measured.
+/// Whether a line can end in a box: only where `m:noBreak` is there and off. Of a
+/// box without it §22.1.2.73 says both that "breaks can occur inside box" and that
+/// it is as if the element were on. Word keeps one whole (measured).
 fn breaks_inside(pr: &BoxProperties) -> bool {
-    !pr.no_break.unwrap_or(false)
+    pr.no_break == Some(false)
 }
 
 /// Box (`m:box`): what it holds, as one atom (§22.1.2.13), or as the parts that a

@@ -8734,8 +8734,8 @@ fn math_alignment_points_line_up() {
     assert!(places[1][0] < places[0][0] - 1.0);
 }
 
-/// §22.1.2.73: an equation breaks at the operators in a box too, unless the box
-/// says not.
+/// §22.1.2.73: an equation breaks at the operators in a box that has breaks
+/// allowed. One that does not say is whole, as in Word (measured).
 #[test]
 fn math_breaks_in_a_box() {
     let row = mr(&"a+".repeat(60)) + &mr("a");
@@ -8745,12 +8745,11 @@ fn math_breaks_in_a_box() {
     assert!(plain.len() > 2);
     let zero = r#"<m:noBreak m:val="0"/>"#;
     for held in [
-        boxed("", &row),
         boxed(zero, &row),
-        boxed("", &boxed(zero, &row)),
+        boxed(zero, &boxed(zero, &row)),
         boxed(
-            "",
-            &format!("{}{}", boxed("", &mr("a+a")), mr(&"+a".repeat(59))),
+            zero,
+            &format!("{}{}", boxed(zero, &mr("a+a")), mr(&"+a".repeat(59))),
         ),
     ] {
         let lines = display_lines("", "", &format!("{}{held}", mr("f=")));
@@ -8761,17 +8760,20 @@ fn math_breaks_in_a_box() {
             assert_px(got.1, want.1, "the width");
         }
     }
-    for pr in [
-        "<m:noBreak/>",
-        r#"<m:noBreak m:val="1"/>"#,
-        "<m:opEmu/><m:noBreak/>",
+    let bare = format!("<m:box><m:e>{row}</m:e></m:box>");
+    for whole in [
+        boxed("<m:noBreak/>", &row),
+        boxed(r#"<m:noBreak m:val="1"/>"#, &row),
+        boxed("<m:opEmu/><m:noBreak/>", &row),
+        boxed("", &row),
+        boxed(zero, &bare),
+        bare,
     ] {
-        let lines = display_lines("", "", &boxed(pr, &row));
-        assert_eq!(lines.len(), 1, "{pr}");
+        assert_eq!(display_lines("", "", &whole).len(), 1, "{whole}");
     }
     // The operator at a break is on both lines there too.
     let settings = r#"<m:brkBin m:val="repeat"/><m:brkBinSub m:val="-+"/>"#;
-    let held = boxed("", &mr(&format!("a{}", "-a".repeat(60))));
+    let held = boxed(zero, &mr(&format!("a{}", "-a".repeat(60))));
     let lines = display_lines(settings, "", &held);
     assert!(lines[0].2.ends_with('\u{2212}') && lines[1].2.starts_with("+a"));
 }
