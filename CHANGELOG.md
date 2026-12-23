@@ -25,7 +25,8 @@ are held stable regardless.
   after a comma, and beside a fraction, a tall bracket and the name of a
   function. There was none unless the file held blanks. A sign stands close to
   its number, and operators in a superscript or subscript stand close, as in
-  Word.
+  Word. What follows a slanted letter, such as a bracket or a superscript, is
+  clear of it, and there is a little space after a superscript or subscript.
 - Documents: an equation on a line of its own stands where the equation says,
   or else where the document's equation settings do, which center it unless
   they say otherwise. The alignment of its paragraph, such as left or

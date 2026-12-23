@@ -6817,6 +6817,16 @@ fn math_px(constant: impl FnOnce(&ttf_parser::math::Constants) -> i16) -> f64 {
     f64::from(units) / 1000.0 * crate::engine::units::pt_to_px(11.0)
 }
 
+/// The MATH italic correction of the math face's `glyph` at 11 pt, in px.
+fn math_slant(glyph: &str) -> f64 {
+    let units = with_math_face(|f| {
+        let info = f.tables().math.unwrap().glyph_info.unwrap();
+        let gid = f.glyph_index_by_name(glyph).unwrap();
+        info.italic_corrections.unwrap().get(gid).unwrap().value
+    });
+    f64::from(units) / 1000.0 * crate::engine::units::pt_to_px(11.0)
+}
+
 /// The top and the bottom of the ink of `text`, set in the math face with its
 /// baseline at `dy`, downwards.
 fn math_ink(text: &str, pt: f64, dy: f64) -> (f64, f64) {
@@ -8959,15 +8969,7 @@ fn math_integral_limits_follow_its_slant() {
         let at = format!(r#"<m:limLoc m:val="{at}"/>"#);
         math_snap(&mnary("\u{222B}", &at, &mr("x")))
     };
-    let slant = |glyph: &str| {
-        with_math_face(|f| {
-            let gid = f.glyph_index_by_name(glyph).unwrap();
-            let info = f.tables().math.unwrap().glyph_info.unwrap();
-            let units = info.italic_corrections.unwrap().get(gid).unwrap().value;
-            f64::from(units) / 1000.0 * crate::engine::units::pt_to_px(11.0)
-        })
-    };
-    let slant = slant("uni222B.display");
+    let slant = math_slant("uni222B.display");
     let m = integral("subSup");
     assert_px(m.glyph("n").dx - m.glyph("i").dx, slant, "at its right");
     let m = integral("undOvr");
@@ -9133,6 +9135,94 @@ fn math_normal_text_is_not_spaced() {
     assert_eq!(math_gaps(&between("<m:lit/>", "=")), [5.0, 5.0]);
     let rate = format!("{}{}", run("<m:nor/>", "r"), mr("=b"));
     assert_eq!(math_gaps(&rate), [5.0, 5.0]);
+}
+
+/// A slanted letter leans out of its width. What follows stands clear of it, by
+/// the italic correction of the font, unless that is a letter or a digit too: the
+/// standard's equations are printed so.
+#[test]
+fn math_slanted_letters_stand_clear_of_what_follows() {
+    let em = crate::engine::units::pt_to_px(11.0);
+    let lean = math_slant("u1D449") / em * 18.0; // 𝑉
+    assert!(lean > 4.0, "{lean}");
+    let first = |t: &str| {
+        let m = math_snap(t);
+        gaps_of(&m).first().copied().unwrap_or_else(|| {
+            // One glyph run: how much more it takes than its letters.
+            (m.width - math_advance(&m.glyphs[0].raw, 11.0)) / em * 18.0
+        })
+    };
+    let close = |t: &str, want: f64| assert!((first(t) - want).abs() < 0.01, "{t}: {}", first(t));
+    for (after, space) in [
+        ("=b", 5.0),
+        ("+b", 4.0),
+        (",b", 0.0),
+        (")", 0.0),
+        ("(b", 0.0),
+    ] {
+        close(&mr(&format!("V{after}")), space + lean);
+    }
+    close(&mr("V/b"), lean);
+    close(
+        &[&mr("V")[..], &mfrac("", &mr("a"), &mr("b"))].concat(),
+        lean + 3.0,
+    );
+    close(&mr("V"), lean); // at the end
+    close(&mr("Va"), 0.0);
+    close(&mr("V1"), 0.0);
+    close(&[mr("V"), mr("a")].concat(), 0.0);
+    // Normal text is a letter, and a blank the file holds changes nothing.
+    let text = "<m:r><m:rPr><m:nor/></m:rPr><m:t>if</m:t></m:r>";
+    close(&[&mr("V"), text].concat(), 0.0);
+    let blank = math_snap(&mr("V a")).width - math_snap(&mr("Va")).width;
+    assert_px(blank, math_advance(" ", 11.0), "a blank");
+    // An upright letter leans nowhere, though the font says so of its `f`.
+    let upright = r#"<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>f=b</m:t></m:r>"#;
+    close(upright, 5.0);
+}
+
+/// A superscript stands clear of the letter it follows, and a subscript under
+/// its lean. After either comes the space the font asks for after a script, and
+/// the bar over a fraction or a root reaches past both.
+#[test]
+fn math_scripts_follow_the_slant_of_their_base() {
+    let percent = with_math_face(|f| {
+        let constants = f.tables().math.unwrap().constants.unwrap();
+        f64::from(constants.script_percent_scale_down())
+    });
+    let lean = math_slant("u1D449");
+    let after = math_px(|c| c.space_after_script().value);
+    let v = math_advance("\u{1D449}", 11.0);
+    let two = math_advance("2", 11.0 * percent / 100.0);
+    let (e, sub) = (
+        format!("<m:e>{}</m:e>", mr("V")),
+        format!("<m:sub>{}</m:sub>", mr("2")),
+    );
+    let sup = format!("<m:sup>{}</m:sup>", mr("3"));
+
+    let power = math_snap(&format!("<m:sSup>{e}{sup}</m:sSup>"));
+    assert_px(power.glyph("3").dx, v + lean, "a superscript");
+    assert_px(power.width, v + lean + two + after, "the space after it");
+    let index = math_snap(&format!("<m:sSub>{e}{sub}</m:sSub>"));
+    assert_px(index.glyph("2").dx, v, "a subscript");
+    assert_px(
+        index.width,
+        (v + lean).max(v + two) + after,
+        "the space after it",
+    );
+    let both = math_snap(&format!("<m:sSubSup>{e}{sub}{sup}</m:sSubSup>"));
+    assert_px(both.glyph("3").dx - both.glyph("2").dx, lean, "both");
+    let pre = math_snap(&format!("<m:sPre>{sub}{sup}{e}</m:sPre>"));
+    assert_px(pre.glyph("V").dx, two + after, "before a letter");
+    // With no script there is no space after one.
+    let bare = math_snap(&format!("<m:sSup>{e}<m:sup/></m:sSup>"));
+    assert_px(bare.width, v + lean, "no script");
+
+    let square = format!("<m:sSup>{e}{sup}</m:sSup>");
+    let fraction = math_snap(&mfrac("", &square, &mr("1")));
+    assert_px(fraction.rules[0].w, power.width, "the bar of a fraction");
+    let root = math_snap(&format!("<m:rad><m:deg/>{e}</m:rad>"));
+    assert_px(root.rules[0].w, v + lean, "the bar of a root");
 }
 
 /// The function `name` of the argument `e`.
@@ -9335,7 +9425,7 @@ fn math_fixtures_geometry_pinned() {
         ("math-superscript", math_docx(concat!(
             r#"<w:p><m:oMath><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e>"#,
             r#"<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></w:p>"#,
-        )), 0x6ffeb7151e70b003),
+        )), 0xa45f2800b07035e8),
         // N-ary/delimiter/radical/matrix pins (self-contained; math-guarded dump tokens).
         ("nary-sum", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">s=</w:t></w:r><m:oMath><m:nary>"#,
@@ -9344,7 +9434,7 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:sup><m:r><m:t>n</m:t></m:r></m:sup>"#,
             r#"<m:e><m:r><m:t>x</m:t></m:r></m:e>"#,
             r#"</m:nary></m:oMath></w:p>"#,
-        )), 0x5d2a4b9908fb25dc),
+        )), 0x763d74577f559853),
         ("delimiter-grow", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">d=</w:t></w:r><m:oMath><m:d>"#,
             r#"<m:e><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>"#,
@@ -9362,7 +9452,7 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:mr><m:e><m:r><m:t>a</m:t></m:r></m:e><m:e><m:r><m:t>b</m:t></m:r></m:e></m:mr>"#,
             r#"<m:mr><m:e><m:r><m:t>c</m:t></m:r></m:e><m:e><m:r><m:t>d</m:t></m:r></m:e></m:mr>"#,
             r#"</m:m></m:oMath></w:p>"#,
-        )), 0x1cbd1c2b9249fb24),
+        )), 0xe1e0049763ec8e7c),
         // Display fixture (oMathPara), centered (guards display centering).
         ("display-centered", math_docx(concat!(
             r#"<w:p><m:oMathPara><m:oMath>"#,
@@ -9399,12 +9489,12 @@ fn math_fixtures_geometry_pinned() {
         ("bar-overline", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">b=</w:t></w:r>"#,
             r#"<m:oMath><m:bar><m:e><m:r><m:t>AB</m:t></m:r></m:e></m:bar></m:oMath></w:p>"#,
-        )), 0x263ccbf3ebd08252),
+        )), 0x365348b52579f2e2),
         ("groupchr-brace", math_docx(
             &("<w:p><w:r><w:t xml:space=\"preserve\">g=</w:t></w:r>\
               <m:oMath><m:groupChr><m:groupChrPr><m:chr m:val=\"\u{23DE}\"/></m:groupChrPr>\
               <m:e><m:r><m:t>AB</m:t></m:r></m:e></m:groupChr></m:oMath></w:p>".to_string()),
-        ), 0x5ff41b1922607873),
+        ), 0x54eceb65c5a279df),
         ("limlow", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">l=</w:t></w:r><m:oMath><m:limLow>"#,
             r#"<m:e><m:r><m:t>L</m:t></m:r></m:e><m:lim><m:r><m:t>n</m:t></m:r></m:lim>"#,
@@ -9421,7 +9511,7 @@ fn math_fixtures_geometry_pinned() {
             r#"<m:sup><m:r><m:t>3</m:t></m:r></m:sup>"#,
             r#"<m:e><m:r><m:t>X</m:t></m:r></m:e>"#,
             r#"</m:sPre></m:oMath></w:p>"#,
-        )), 0xeb7e07cde08a0baa),
+        )), 0x6ccf98c24aff7f6e),
         ("borderbox", math_docx(concat!(
             r#"<w:p><w:r><w:t xml:space="preserve">x=</w:t></w:r>"#,
             r#"<m:oMath><m:borderBox><m:e><m:r><m:t>x</m:t></m:r></m:e></m:borderBox></m:oMath></w:p>"#,

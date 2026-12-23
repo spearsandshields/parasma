@@ -505,6 +505,7 @@ macro_rules! math_constants {
 math_constants! {
     axis_height: 0.25,
     math_leading: 0.15,
+    space_after_script: 0.041,
     superscript_shift_up: 0.4,
     superscript_shift_up_cramped: 0.275,
     superscript_bottom_min: 0.125,
@@ -688,8 +689,8 @@ pub(crate) struct MathBox {
     /// Flattened primitives, positioned relative to the box origin
     /// (left edge, baseline).
     pub(crate) nodes: Vec<MathNode>,
-    /// How far the foot of an operator is left of its head: the MATH italic
-    /// correction. 0 for anything else.
+    /// How much of the width its last character leans over: the MATH italic
+    /// correction. 0 for one that stands upright.
     pub(crate) slant: f64,
     /// What it is to the box before it and to the one after it ([`row`]).
     pub(crate) first: AtomClass,
@@ -1162,7 +1163,9 @@ fn layout_element(
 /// spacing" (§22.1.2.74), but its own equations are printed so.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AtomClass {
-    /// A letter, a number or anything else that is a term.
+    /// A letter or a digit. A slanted one leans over the next.
+    Letter,
+    /// Anything else that is a term.
     Ord,
     /// A large operator or a function.
     Op,
@@ -1180,14 +1183,14 @@ pub(crate) enum AtomClass {
 }
 
 /// The class of a character of a run. Declared: one outside this table is a
-/// term. A comma within a `number` is part of it.
+/// term. A comma or a point within a `number` is part of it.
 fn char_class(ch: char, number: bool) -> AtomClass {
     use AtomClass::*;
     match ch as u32 {
         _ if ch.is_whitespace() => Blank,
         0x28 | 0x5B | 0x7B | 0x2308 | 0x230A | 0x27E6 | 0x27E8 | 0x27EA => Open,
         0x29 | 0x5D | 0x7D | 0x2309 | 0x230B | 0x27E7 | 0x27E9 | 0x27EB => Close,
-        0x2C if number => Ord,
+        0x2C | 0x2E if number => Letter,
         0x2C | 0x3A | 0x3B => Punct,
         0x21 => Factorial,
         0x2026 | 0x22EE..=0x22F1 => Inner,
@@ -1199,6 +1202,7 @@ fn char_class(ch: char, number: bool) -> AtomClass {
         0x3C..=0x3E | 0x2190..=0x21FF | 0x2208..=0x220D | 0x221D | 0x2223..=0x2226 => Rel,
         0x2234..=0x22A3 | 0x22A5..=0x22B8 | 0x22C8..=0x22FF | 0x27F0..=0x27FF => Rel,
         0x2900..=0x297F | 0x2A66..=0x2AFF => Rel,
+        _ if ch.is_alphanumeric() => Letter,
         _ => Ord,
     }
 }
@@ -1228,14 +1232,14 @@ fn glue(before: AtomClass, after: AtomClass, style: Style) -> f64 {
 ///
 /// A binary operator that lacks a term on one side is a sign, and stands close
 /// to the other. One that is all there is keeps its class, for what it is part
-/// of.
+/// of. A letter or a digit stands under the lean of a slanted letter, and
+/// anything else clear of it.
 fn row<I: IntoIterator<Item = MathBox>>(atoms: I, style: Style, ctx: &MathContext) -> MathBox {
     use AtomClass::*;
     let atoms: Vec<MathBox> = atoms.into_iter().filter(|b| !b.is_empty()).collect();
     let firsts: Vec<AtomClass> = atoms.iter().map(|b| b.first).collect();
     let mut out = MathBox::empty().of(Blank);
     for (i, mut atom) in atoms.into_iter().enumerate() {
-        let mut at = out.width;
         if atom.first != Blank {
             let before = Some(out.last).filter(|c| *c != Blank);
             let after = firsts[i + 1..].iter().copied().find(|c| *c != Blank);
@@ -1246,11 +1250,13 @@ fn row<I: IntoIterator<Item = MathBox>>(atoms: I, style: Style, ctx: &MathContex
                 atom = atom.of(Ord);
             }
             match before {
-                Some(before) => at += glue(before, atom.first, style) / 18.0 * ctx.em(style),
+                Some(Letter) if atom.first == Letter => out.width -= out.slant,
+                Some(before) => out.width += glue(before, atom.first, style) / 18.0 * ctx.em(style),
                 None => out.first = atom.first,
             }
-            out.last = atom.last;
+            (out.last, out.slant) = (atom.last, atom.slant);
         }
+        let at = out.width;
         out.absorb(atom, at, 0.0);
     }
     out
@@ -1320,8 +1326,8 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
     let italic = matches!(sty, MathStyle::Italic | MathStyle::BoldItalic);
     let math = ctx.face.is_some();
 
-    // Every operator is an atom, and so are the terms or the blanks between two
-    // that slant alike.
+    // Every operator is an atom, and so are the letters, the blanks or the other
+    // terms between two, of one slant.
     let mut groups: Vec<(AtomClass, bool, String)> = Vec::new();
     let mut digit = false;
     let mut chars = r.text.chars().peekable();
@@ -1329,12 +1335,12 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
         let number = digit && chars.peek().is_some_and(char::is_ascii_digit);
         digit = ch.is_ascii_digit();
         let class = if normal {
-            AtomClass::Ord
+            AtomClass::Letter
         } else {
             char_class(ch, number)
         };
         let slant = italic && is_math_variable(ch);
-        let joins = matches!(class, AtomClass::Ord | AtomClass::Blank);
+        let joins = matches!(class, AtomClass::Letter | AtomClass::Ord | AtomClass::Blank);
         match groups.last_mut() {
             Some((c, s, text)) if joins && (*c, *s) == (class, slant) => text.push(ch),
             _ => groups.push((class, slant, ch.to_string())),
@@ -1371,7 +1377,15 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
         // would double-slant); without one, keep the synthetic emphasis.
         run.italic = !math && slant;
         run.bold = !math && bold;
-        glyph_box(&text, &run, ctx).of(class)
+        let last = text.chars().last().filter(|_| slant);
+        let lean = ctx.face.zip(last).and_then(|(face, ch)| {
+            let gid = face.glyph(ch)?;
+            Some(face.slant_px(gid, run.font_pt))
+        });
+        let mut out = glyph_box(&text, &run, ctx).of(class);
+        out.slant = lean.unwrap_or(0.0);
+        out.width += out.slant;
+        out
     };
     groups.into_iter().map(set).collect()
 }
@@ -1495,7 +1509,8 @@ fn script_shifts(
     (down, up)
 }
 
-/// `base` with its scripts at its right, as [`script_shifts`] places them.
+/// `base` with its scripts at its right, as [`script_shifts`] places them, and
+/// the font's space after them. One at its foot stands under its slant.
 fn with_scripts(
     base: MathBox,
     object: bool,
@@ -1504,27 +1519,40 @@ fn with_scripts(
     style: Style,
     ctx: &MathContext,
 ) -> MathBox {
+    if sub.is_empty() && sup.is_empty() {
+        return base;
+    }
     let (down, up) = script_shifts(&base, object, &sub, &sup, style, ctx);
     let mut out = base;
     let (at, foot) = (out.width, out.width - out.slant);
     out.absorb(sup, at, -up);
     out.absorb(sub, foot, down);
+    out.width += ctx.consts.space_after_script * ctx.em(style);
+    out.slant = 0.0;
     out
 }
 
 /// Pre-script (`m:sPre`): a sub/super-script column seated to the LEFT of the
-/// base, right-aligned so it hugs the base (the isotope ⁿₖX shape).
+/// base, right-aligned so it hugs the base (the isotope ⁿₖX shape), with the
+/// font's space after a script between them.
 fn layout_pre_script(p: &PreScript, style: Style, ctx: &MathContext) -> MathBox {
     let sub = layout_zone(&p.subscript, style.sub(), ctx);
     let sup = layout_zone(&p.superscript, style.sup(), ctx);
     let base = layout_zone(&p.base, style, ctx);
+    if sub.is_empty() && sup.is_empty() {
+        return base;
+    }
     let (down, up) = script_shifts(&base, !base.is_text(), &sub, &sup, style, ctx);
     let column = sub.width.max(sup.width);
     let (sub_at, sup_at) = (column - sub.width, column - sup.width);
-    let mut out = base.ends();
+    let base_at = column + ctx.consts.space_after_script * ctx.em(style);
+    let mut out = MathBox {
+        slant: base.slant,
+        ..base.ends()
+    };
     out.absorb(sup, sup_at, -up);
     out.absorb(sub, sub_at, down);
-    out.absorb(base, column, 0.0);
+    out.absorb(base, base_at, 0.0);
     out
 }
 

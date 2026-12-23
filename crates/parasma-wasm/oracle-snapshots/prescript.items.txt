@@ -4,4 +4,4 @@ y1 b0 i0 pt11.00 fam"" ea"" cs"" rcx0 col"#000000" u=none st0 ds0 va=base hl- rs
 L0 p0 f1 l1 segs1
   S0 n2
     i0 y0 w16.72 cw16.72 c0+2 "p=" sh2g adv16.72 r0 s1
-    i1 y1 w17.09 cw17.09 c- "" math w17.09 a15.66 d5.44 n3 disp0 "32𝑋"
+    i1 y1 w18.57 cw18.57 c- "" math w18.57 a15.66 d5.44 n3 disp0 "32𝑋"
