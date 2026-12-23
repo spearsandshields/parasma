@@ -47,6 +47,7 @@ use crate::wml::linebreak::{
     Fill, ImageItem, LayoutLine, LineEnd, Measure, Unaligned,
 };
 use crate::wml::math;
+use crate::wml::note_area::Foot;
 use crate::wml::drawing::{BoxContent, Insets, Room};
 use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
 use crate::wml::render::fitted_height;
@@ -258,13 +259,7 @@ impl LineHeight {
 
     /// Whether the lines, set at `y`, run over the bottom of a page, a column
     /// or a linked text box that ends at `room`. The one test of a line against
-    /// that bottom.
-    ///
-    /// Deviation, declared: above footnotes a page of a document in
-    /// compatibility mode 15 needs its last line whole in Word (measured at
-    /// 1.15 and 2 lines; in modes 12 and 14 it hangs over into the notes).
-    /// That is not done, because the body makes no room for its notes yet
-    /// (`paint_wml_page_body` in `lib.rs` declares it).
+    /// that bottom; where notes stand on the page, `wml::note_area` puts it.
     pub(crate) fn overflows(self, y: f64, room: f64) -> bool {
         y + self.needs > room
     }
@@ -283,12 +278,16 @@ impl ParagraphCache {
     }
 
     /// Whether line `line`, with `y` as its top, starts the next page or column
-    /// rather than this one, which ends at `room`: it has no room here; or,
-    /// under widow control (§17.3.1.44), a line of the paragraph would be alone
-    /// on a page, its first (an orphan) or its last (a widow).
-    pub(crate) fn breaks_before(&self, line: usize, y: f64, room: f64) -> bool {
+    /// rather than this one, which ends at `foot`: it has no room here, or a
+    /// note it refers to has none; or, under widow control (§17.3.1.44), a line
+    /// of the paragraph would be alone on a page, its first (an orphan) or its
+    /// last (a widow).
+    pub(crate) fn breaks_before(&self, line: usize, y: f64, foot: Foot) -> bool {
         let n = self.lines.len();
-        let overflows = |last: usize| last < n && self.height(line..last + 1).overflows(y, room);
+        let overflows = |last: usize| {
+            let lines = line..last + 1;
+            last < n && foot.is_overrun(self.height(lines.clone()), y, &self.refs_of(lines))
+        };
         overflows(line) || self.layout.widow_control && if line == 0 {
             // Only the first line would fit here; or, in a three-line
             // paragraph, moving the last line would strand the first: the whole

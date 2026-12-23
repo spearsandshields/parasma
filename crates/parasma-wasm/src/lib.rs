@@ -137,6 +137,7 @@ use wml::loader::{
 // lib.rs's own page-assembly/render references.
 pub(crate) use wml::linebreak::Item;
 use wml::note_area::{NoteArea, NoteBook};
+use wml::notes::NoteRef;
 use wml::numbering::{resolve_numbering_marker, NumberingLevelDef};
 // Re-export the page-model leaf types whose `crate::X` imports live in sibling
 // modules (canaries): `wml::table` → `CellBlock`; `wml::linebreak` →
@@ -1339,15 +1340,17 @@ fn shift_page_body(page: &mut PageLayout, dy: f64) {
 /// paragraph that starts on a new page (pageBreakBefore) ends the chain
 /// without joining it: Word cannot keep with it, and does not try.
 ///
-/// With it, where the chain's other paragraphs that have floating objects stand
+/// With it the notes that each of those lines refers to, which need room too;
+/// and where the chain's other paragraphs that have floating objects stand
 /// below `first`'s first line: they must not break off for an object either.
 ///
 /// DEVIATION, accepted: a splittable multi-line first table row is reserved
 /// whole, not its first line, which errs toward keeping a heading with its
 /// table; a table's own keepNext rows are not read.
-fn keep_next_chain<'a>(first: &'a ParagraphCache, after: &'a [BlockCache]) -> (LineHeight, Vec<ChainLink<'a>>) {
+fn keep_next_chain<'a>(first: &'a ParagraphCache, after: &'a [BlockCache]) -> (LineHeight, Vec<Vec<NoteRef>>, Vec<ChainLink<'a>>) {
     let mut prev = first;
     let mut chain = first.height(0..first.lines.len());
+    let mut refs = first.refs_of(0..first.lines.len());
     let mut links = Vec::new();
     for (i, next) in after.iter().enumerate() {
         let above = chain.advance + prev.layout.border_reserve_bottom();
@@ -1363,19 +1366,22 @@ fn keep_next_chain<'a>(first: &'a ParagraphCache, after: &'a [BlockCache]) -> (L
                         para_top: above + space.above_edge, first_line_top: chain.advance + gap,
                     });
                 }
+                let kept = if nc.layout.keep_next { nc.lines.len() } else { 1 };
+                refs.extend(nc.refs_of(0..kept));
+                chain = chain.then(gap, nc.height(0..kept));
                 if !nc.layout.keep_next {
-                    return (chain.then(gap, nc.height(0..1)), links);
+                    return (chain, refs, links);
                 }
-                chain = chain.then(gap, nc.height(0..nc.lines.len()));
                 prev = nc;
             }
             BlockCache::Table(tc) => {
                 let row = tc.rows.first().map_or(0.0, |r| r.height_px + tc.border_below(0));
-                return (chain.then(gap, LineHeight::whole(row)), links);
+                refs.extend((!tc.rows.is_empty()).then(|| tc.refs_in_row(0, false)));
+                return (chain.then(gap, LineHeight::whole(row)), refs, links);
             }
         }
     }
-    (chain, links)
+    (chain, refs, links)
 }
 
 /// A paragraph with floating objects that a keepNext chain runs on to
@@ -3224,7 +3230,7 @@ impl Viewer {
             }
             let resuming_here = resume_from.as_ref().is_some_and(|c| sec_idx == c.sec_idx);
 
-            notes.enter(geo);
+            notes.enter(&note_book, section);
             // Seed from a carried continuous break, or start fresh.
             let carried = carry.is_some();
             let (mut current, mut y_in_page, mut section_page_idx, first_space, floats) = match carry.take() {
@@ -3317,7 +3323,8 @@ impl Viewer {
                         shift_page_body(current, free * geo.v_align);
                     }
                 }
-                notes.finish(&note_book, current, geo.height_px - effective_margin_bottom(laid_out_hf, geo, *section_page_idx));
+                notes.finish(&note_book, current, effective_margin_top(laid_out_hf, geo, *section_page_idx) + *y_in_page,
+                    geo.height_px - effective_margin_bottom(laid_out_hf, geo, *section_page_idx));
                 // Stamp the header and footer onto the page, their floats
                 // placed against it. Page-dependent fields keep their cached
                 // text until the page count is known (the post-loop field
@@ -3490,7 +3497,7 @@ impl Viewer {
             // page's body band and column stand in for its own.
             macro_rules! part_of {
                 (on_fresh, $cache:expr, $block_idx:expr, $above:expr, $para_top:expr, $line_top:expr) => {
-                    part_of!(@on &[], &[], |o: &Standing| demotion_ledger.contains(&o.id),
+                    part_of!(@on &[], &[], notes.fresh(), |o: &Standing| demotion_ledger.contains(&o.id),
                         $cache, $block_idx, None, $above, $para_top, $line_top, $line_top)
                 };
                 ($cache:expr, $block_idx:expr, $rest:expr, $above:expr, $para_top:expr, $line_top:expr, $text_top:expr) => {
@@ -3499,13 +3506,13 @@ impl Viewer {
                     // as the ledger has it; over the text of a section before; or
                     // without a usable checkpoint. Declared, not measured: it goes on
                     // with its line then, as in mode 15.
-                    part_of!(@on scope.floats().as_ref(), &scope.page_ids, |o: &Standing| !can_relay!()
+                    part_of!(@on scope.floats().as_ref(), &scope.page_ids, notes, |o: &Standing| !can_relay!()
                         || demotion_ledger.contains(&o.id)
                         || band_on(section_page_idx).zip(o.exclusion.as_ref()).is_some_and(|(b, af)|
                             af.top() < effective_margin_top(&laid_out_hf, geo, section_page_idx) + b.height),
                         $cache, $block_idx, $rest, $above, $para_top, $line_top, $text_top)
                 };
-                (@on $floats:expr, $drawn:expr, $in_vain:expr, $cache:expr, $block_idx:expr, $rest:expr,
+                (@on $floats:expr, $drawn:expr, $notes:expr, $in_vain:expr, $cache:expr, $block_idx:expr, $rest:expr,
                  $above:expr, $para_top:expr, $line_top:expr, $text_top:expr) => {{
                     let body_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                     // The height of the body band is the block-entry one, stale on
@@ -3531,7 +3538,7 @@ impl Viewer {
                         text_top: $text_top,
                         page_w,
                         columns: &geo.columns,
-                        room: effective_content_height(&laid_out_hf, geo, section_page_idx),
+                        foot: $notes.foot(&note_book, effective_content_height(&laid_out_hf, geo, section_page_idx)),
                         floats: $floats,
                         drawn: $drawn,
                         repack: cols_unequal,
@@ -3825,7 +3832,7 @@ impl Viewer {
                     // line in the last column, over the margin, unless the band
                     // itself hangs over.
                     let room_below = band_on(section_page_idx).is_none_or(|band| {
-                        current.mark() != band.mark && band.height < effective_content_height(&laid_out_hf, geo, section_page_idx)
+                        current.mark() != band.mark && band.height < notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx))
                     });
                     if col_idx + 1 < geo.columns.len() && room_below {
                         col_idx += 1;
@@ -3909,7 +3916,7 @@ impl Viewer {
                         // left to the packer to wrap around.
                         scope.clear_below(
                             &mut y_in_page, margin_top, nominal,
-                            dleft, dright, first_word_room(&remaining), content_height, !current.is_empty());
+                            dleft, dright, first_word_room(&remaining), notes.room(content_height), !current.is_empty());
                         let y_first_top = margin_top + y_in_page;
                         let wrapped = pack_lines_around_floats(
                             remaining.clone(), scope.floats().as_ref(), dleft, dright,
@@ -3925,7 +3932,9 @@ impl Viewer {
                         let mut to_page = false;
                         for (i, wl) in wrapped.into_iter().enumerate() {
                             let height = wl.height(&$cache.layout);
-                            if $cache.layout.over_border(height, i + 1 == n).overflows(y_in_page, content_height) && !current.is_empty() {
+                            let refs = $cache.refs_on(wl.segments.iter().flat_map(|s| &s.items), is_first_batch && i == 0);
+                            let foot = notes.foot(&note_book, content_height);
+                            if foot.is_overrun($cache.layout.over_border(height, i + 1 == n), y_in_page, std::slice::from_ref(&refs)) && !current.is_empty() {
                                 break;
                             }
                             let lh = height.advance;
@@ -3934,7 +3943,6 @@ impl Viewer {
                             let baseline_y = margin_top + y_in_page + ascent;
                             let hard = wl.ends_with;
                             let pb = matches!(hard, BreakAfter::PageBreak | BreakAfter::ColumnBreak);
-                            let refs = $cache.refs_on(wl.segments.iter().flat_map(|s| &s.items), is_first_batch && i == 0);
                             let (content_left, content_right) = $cache.layout.box_sides(col_ml, page_w - col_mr);
                             current.push(PageElement::Line(PagedLine {
                                 segments: wl.segments,
@@ -4030,6 +4038,7 @@ impl Viewer {
                     for (i, line) in $cache.lines.iter().enumerate().skip($start) {
                         let height = $cache.height(i..i + 1);
                         let lh = height.advance;
+                        let refs = $cache.refs_of(i..i + 1);
                         if !std::mem::replace(&mut skip_check, false) {
                         {
                             // margin_top / dleft / dright are loop-invariant within a
@@ -4043,9 +4052,9 @@ impl Viewer {
                                 - $cache.layout.indent_right_px;
                             scope.clear_below(
                                 &mut y_in_page, margin_top, height,
-                                dleft, dright, 2.0 * WRAP_EPS, content_height, !current.is_empty());
+                                dleft, dright, 2.0 * WRAP_EPS, notes.room(content_height), !current.is_empty());
                         }
-                        if height.overflows(y_in_page, content_height) && !current.is_empty() {
+                        if notes.foot(&note_book, content_height).is_overrun(height, y_in_page, &refs) && !current.is_empty() {
                             // Mark line `i` did not fit; it opens the new page.
                             // EmptyPara carries the MACRO-ENTRY content_height
                             // (this macro's own hoist) — a second stale value,
@@ -4082,7 +4091,7 @@ impl Viewer {
                             is_first_line: i == 0,
                             is_last_line: i + 1 == n,
                         }));
-                        notes.take(&note_book, &$cache.refs_on(line.items.iter(), i == 0));
+                        notes.take(&note_book, &refs.concat());
                         y_in_page += lh;
                     }
                 }};
@@ -4095,7 +4104,7 @@ impl Viewer {
             macro_rules! repeat_header_rows {
                 ($table:expr, $row_idx:expr, $band_x:expr, $avail:expr) => {{
                     let table = $table;
-                    let room = effective_content_height(&laid_out_hf, geo, section_page_idx) - y_in_page;
+                    let room = notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx)) - y_in_page;
                     if table.repeats_header($row_idx, room) {
                         let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                         for (header, row) in table.repeated_header_rows($band_x, $avail, margin_top + y_in_page).into_iter().zip(&table.rows) {
@@ -4166,9 +4175,10 @@ impl Viewer {
                         }
                         let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                         let content_height_now = effective_content_height(&laid_out_hf, geo, section_page_idx);
-                        // What the borders above and below the fragment leave.
+                        // What the borders above and below the fragment leave,
+                        // and the notes on the page.
                         let border_above = table.border_above($row_idx);
-                        let avail = content_height_now - y_in_page - border_above - table.border_below($row_idx);
+                        let avail = |notes: &NoteArea| notes.room(content_height_now) - y_in_page - border_above - table.border_below($row_idx);
                         // First fragment carries the top margin; the lines have
                         // `rel_top` from the cell content top, so the usable line
                         // window is `avail - mar_top`. Use the max cell mar_top as a
@@ -4181,9 +4191,13 @@ impl Viewer {
                         // Fragment content top in page space (after the border
                         // above, and the top margin on the first fragment).
                         let content_top_page = frag_top_page + border_above + mar_top_inset;
-                        let cut = RowCut::new(&cut_cells, is_first, content_top_page, (avail - mar_top_inset).max(0.0));
+                        let foot = notes.foot(&note_book, content_height_now);
+                        let borders = border_above + table.border_below($row_idx);
+                        let cut = RowCut::above_notes(&cut_cells, is_first, content_top_page, (avail(&notes) - mar_top_inset).max(0.0), |height, refs|
+                            refs.is_empty() || !foot.is_overrun(LineHeight::whole(borders + mar_top_inset + height), y_in_page, &[refs.to_vec()]));
+                        notes.take(&note_book, &cut.refs(&cut_cells));
                         is_first = false;
-                        let frag_height = border_above + (mar_top_inset + cut.height).max(row.min_height_px.min(avail));
+                        let frag_height = border_above + (mar_top_inset + cut.height).max(row.min_height_px.min(avail(&notes)));
 
                         let mut paged_cells = Vec::with_capacity(row.cells.len());
                         let frag_bottom_page = frag_top_page + frag_height;
@@ -4213,7 +4227,6 @@ impl Viewer {
                             }
                             // A merged cell draws its part of the cut in the box
                             // it has beside the rows above.
-                            notes.take_lines(&note_book, &paged.lines);
                             if let Some(over) = cut_cells[ci].over() {
                                 put_merged_boxes(&mut current, vec![MergedBox {
                                     at: over.at,
@@ -4502,7 +4515,8 @@ impl Viewer {
 
                         if !skip_spacing_and_break {
                             let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
-                            let need_break = if cache.layout.keep_lines && whole.overflows(y_in_page, room) {
+                            let foot = notes.foot(&note_book, room);
+                            let need_break = if cache.layout.keep_lines && foot.is_overrun(whole, y_in_page, &cache.refs_of(0..cache.lines.len())) {
                                 true
                             } else if cache.layout.keep_next {
                                 // The paragraph and the rest of its chain must
@@ -4511,14 +4525,14 @@ impl Viewer {
                                 // it that goes on for its floating object takes the
                                 // chain along (measured in Word in compatibility
                                 // mode 15, with one heading above it).
-                                let (together, links) = keep_next_chain(cache, &block_caches[block_idx + 1..]);
+                                let (together, refs, links) = keep_next_chain(cache, &block_caches[block_idx + 1..]);
                                 let parted = |link: &ChainLink, part: Part|
                                     part.cut.is_some_and(|cut| cut.lines == 0 || link.cache.layout.keep_next);
                                 let y = y_in_page;
-                                (together.overflows(y, room) || links.iter().any(|l| parted(l, part_of!(
+                                (foot.is_overrun(together, y, &refs) || links.iter().any(|l| parted(l, part_of!(
                                     l.cache, block_idx + 1 + l.after, None,
                                     y + l.above, y + l.para_top, y + l.first_line_top, y + l.first_line_top))))
-                                    && !together.overflows(0.0, room)
+                                    && !notes.fresh().foot(&note_book, room).is_overrun(together, 0.0, &refs)
                                     && !links.iter().any(|l| parted(l, part_of!(on_fresh,
                                         l.cache, block_idx + 1 + l.after, l.above, l.para_top, l.first_line_top)))
                             } else {
@@ -4760,7 +4774,7 @@ impl Viewer {
                                     y_in_page = y_in_page.max(reflow_top - margin_top);
                                     scope.clear_below(
                                         &mut y_in_page, margin_top, LineHeight::whole(lh),
-                                        dom_left, dom_right, 2.0 * WRAP_EPS, content_height,
+                                        dom_left, dom_right, 2.0 * WRAP_EPS, notes.room(content_height),
                                         !current.is_empty());
                                     baselines.push(margin_top + y_in_page + ascent);
                                     y_in_page += lh + gap;
@@ -4872,7 +4886,9 @@ impl Viewer {
                                     let height = cache.layout.line_height(
                                         line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
                                     let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
-                                    if cache.layout.over_border(height, pidx + 1 == packed.len()).overflows(y_in_page, room)
+                                    let refs = cache.refs_on(line.items.iter(), is_first_batch && pidx == 0);
+                                    let height_here = cache.layout.over_border(height, pidx + 1 == packed.len());
+                                    if notes.foot(&note_book, room).is_overrun(height_here, y_in_page, std::slice::from_ref(&refs))
                                         && !current.is_empty()
                                     {
                                         break;
@@ -4910,7 +4926,7 @@ impl Viewer {
                                         is_first_line: is_first_batch && pidx == 0,
                                         is_last_line: end.as_last,
                                     }));
-                                    notes.take(&note_book, &cache.refs_on(line.items.iter(), is_first_batch && pidx == 0));
+                                    notes.take(&note_book, &refs);
                                     y_in_page += lh;
                                     placed += 1;
                                     if hard.is_some() { break; }
@@ -4944,7 +4960,7 @@ impl Viewer {
                                 true
                             } else {
                             let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
-                            let should_break = cache.breaks_before(line_idx, y_in_page, room) && !current.is_empty();
+                            let should_break = cache.breaks_before(line_idx, y_in_page, notes.foot(&note_book, room)) && !current.is_empty();
 
                             if should_break && cut_line.is_some() {
                                 broken_off = Some(placed_items(line_idx));
@@ -5012,7 +5028,7 @@ impl Viewer {
                                 is_first_line: is_first,
                                 is_last_line,
                             }));
-                            notes.take(&note_book, &cache.refs_on(line.items.iter(), is_first));
+                            notes.take(&note_book, &cache.refs_of(line_idx..line_idx + 1).concat());
                             y_in_page += line_height;
 
                             if matches!(line.ends_with, BreakAfter::PageBreak | BreakAfter::ColumnBreak) {
@@ -5155,6 +5171,9 @@ impl Viewer {
                                 effective_margin_top(&laid_out_hf, geo, section_page_idx) + y_in_page
                             };
                             let mut height_px = merges.height(table, row_idx, page_y(section_page_idx, y_in_page));
+                            let border_below = table.border_below(row_idx);
+                            // The notes it refers to need room under it.
+                            let refs = if note_book.is_empty() { Vec::new() } else { table.refs_in_row(row_idx, false) };
                             if !resume_whole {
                             // ── Row-split trigger (§17.4.6, line granularity).
                             // The default whole-row path is taken UNLESS all
@@ -5165,12 +5184,18 @@ impl Viewer {
                             // (a row that opens its page is judged below).
                             // The border below the row has to fit as well,
                             // which closes the table where the page ends here.
-                            let border_below = table.border_below(row_idx);
-                            let room = page_room(content_height, &laid_out_hf, geo, section_page_idx) - border_below;
+                            let page_end = page_room(content_height, &laid_out_hf, geo, section_page_idx);
+                            let room = notes.room(page_end) - border_below;
                             let remaining = room - y_in_page;
-                            let want_split = height_px > remaining
+                            let foot = notes.foot(&note_book, page_end);
+                            let notes_lack_room = !refs.is_empty()
+                                && foot.is_overrun(LineHeight::whole(height_px + border_below), y_in_page, std::slice::from_ref(&refs));
+                            let starts = || table.starts_in(row_idx, if refs.is_empty() { remaining } else {
+                                remaining - notes.height_of(&note_book, &[table.refs_in_row(row_idx, true)])
+                            });
+                            let want_split = (height_px > remaining || notes_lack_room)
                                 && splittable
-                                && table.starts_in(row_idx, remaining)
+                                && starts()
                                 && !current.is_empty();
 
                             if want_split {
@@ -5178,7 +5203,7 @@ impl Viewer {
                                 continue 'row_loop;
                             }
 
-                            if y_in_page + height_px > room && !current.is_empty() {
+                            if (y_in_page + height_px > room || notes_lack_room) && !current.is_empty() {
                                 // Whole-row push: row `row_idx` opens the new
                                 // page, and the row above ends this one.
                                 if let Some(above) = row_idx.checked_sub(1) {
@@ -5202,12 +5227,16 @@ impl Viewer {
                             // cantSplit row too: the push above is all the
                             // setting can do for it. Judged from the row and the
                             // page alone, so a RowWhole re-entry decides the same.
+                            let page_end = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                            let row_here = LineHeight::whole(height_px + border_below);
                             if splittable
-                                && height_px > effective_content_height(&laid_out_hf, geo, section_page_idx) - table.border_below(row_idx) - y_in_page
+                                && (height_px > notes.room(page_end) - border_below - y_in_page
+                                    || !refs.is_empty() && notes.foot(&note_book, page_end).is_overrun(row_here, y_in_page, std::slice::from_ref(&refs)))
                             {
                                 place_split_row!('relay, table, row, row_idx, block_idx, merges);
                                 continue 'row_loop;
                             }
+                            notes.take(&note_book, &refs);
 
                             let col = &geo.columns[col_idx];
                             let col_ml = col.x_offset_px;
@@ -5259,13 +5288,11 @@ impl Viewer {
                                             &mut current.positioned_text_boxes);
                                     }
                                 }
-                                let paged = cell.placed(cell_x, cell_y_origin);
-                                notes.take_lines(&note_book, &paged.lines);
-                                paged_cells.push(paged);
+                                paged_cells.push(cell.placed(cell_x, cell_y_origin));
                             }
 
                             current.push(PageElement::TableRow(table.paged_row(row_idx, paged_cells, row_y_top, height_px)));
-                            put_merged_boxes(&mut current, notes.take_boxes(&note_book, merges.end(table, row_idx, row_y_top + height_px)));
+                            put_merged_boxes(&mut current, merges.end(table, row_idx, row_y_top + height_px));
                             y_in_page += height_px;
                         }
                         y_in_page += table.closing_border();
@@ -5306,7 +5333,7 @@ impl Viewer {
                 let (mark, band_height) = band.map_or_else(Default::default, |b| (b.mark, b.height));
                 let top = PageTop {
                     below_band: band.map(|b| b.space),
-                    room: effective_content_height(&laid_out_hf, geo, section_page_idx) - band_height,
+                    room: notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx)) - band_height,
                     suppress_spacing: w.suppress_top_spacing,
                 };
                 let balanced = balance::held(&block_caches, &page_opens_at, &top, content_width, &self.font_cache)
@@ -6414,8 +6441,8 @@ impl Viewer {
         clip: Option<&cull::Rect>,
     ) -> Result<(), JsValue> {
         // Per-format dispatch: the paint walk reads only the shared
-        // page model; the WML-specific bits (page colour, footnote re-layout,
-        // ulTrailSpace) read the Wml arm, defaulting safely when absent.
+        // page model; the WML-specific bits (page colour, ulTrailSpace) read the
+        // Wml arm, defaulting safely when absent.
         let wml = self.wml();
         let ul_trail_space = wml.is_some_and(|w| w.ul_trail_space);
         let pages = self.pages.borrow();

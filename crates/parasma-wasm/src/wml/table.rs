@@ -22,6 +22,8 @@ use ooxml_wml::types::{STJcTable, STTblLayoutType};
 
 use crate::engine::fonts::{FontCache, ThemeFonts};
 use crate::engine::units::twips_to_px;
+use crate::wml::note_area::refs_on;
+use crate::wml::notes::NoteRef;
 use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLevelDef};
 use crate::{
     layout_paragraph, CellBlock, Item, DEFAULT_CELL_MARGIN_H_TWIPS, DEFAULT_CELL_MARGIN_V_TWIPS,
@@ -373,6 +375,16 @@ impl TableCache {
     /// the row's own.
     pub(crate) fn header_gap(&self, row_idx: usize) -> f64 {
         (self.borders_px[self.header_rows] - self.border_above(row_idx)).max(0.0)
+    }
+
+    /// The notes that the text ending in row `row_idx` refers to; or, to `start`
+    /// the row on a page, that of the lines which have to fit there (as
+    /// [`starts_in`](Self::starts_in) has it).
+    pub(crate) fn refs_in_row(&self, row_idx: usize, start: bool) -> Vec<NoteRef> {
+        let row = &self.rows[row_idx];
+        let lines = if start && !row.cant_split { 1 } else { usize::MAX };
+        let texts = row.cells.iter().filter_map(|c| self.text_ending_in(row_idx, c));
+        texts.flat_map(|c| refs_on(flatten_cell(c, 0.0).lines.iter().take(lines).map(|p| &p.line))).collect()
     }
 
     /// Whether row `row_idx` can start in `room` px of a page, the border below
@@ -836,6 +848,44 @@ impl RowCut {
             height: cells.iter().zip(&parts).map(|(c, part)| part.height - above(c)).fold(0.0, f64::max),
             parts,
         }
+    }
+
+    /// The next fragment of the row of `cells`, as [`new`](Self::new) with `room`
+    /// px, but that ends above a line whose notes have no room: `has_room` says
+    /// whether they do, given a fragment's height and what it refers to.
+    pub(crate) fn above_notes(
+        cells: &[CutCell], first: bool, content_top: f64, room: f64, has_room: impl Fn(f64, &[NoteRef]) -> bool,
+    ) -> Self {
+        let mut cut = Self::new(cells, first, content_top, room);
+        while !has_room(cut.height, &cut.refs(cells)) {
+            let less = Self::new(cells, first, content_top, (cut.lowest(cells) - 2.0 * CUT_EPS).max(0.0));
+            if less.lines() == cut.lines() {
+                break;
+            }
+            cut = less;
+        }
+        cut
+    }
+
+    /// The notes that the fragment's text refers to.
+    pub(crate) fn refs(&self, cells: &[CutCell]) -> Vec<NoteRef> {
+        cells.iter().zip(&self.parts).flat_map(|(c, part)| {
+            let mut picked: Vec<usize> = c.by_bottom[c.at.lines..part.next.lines].iter().map(|(_, i)| *i).collect();
+            picked.sort_unstable();
+            refs_on(picked.into_iter().map(|i| &c.content.lines[i].line))
+        }).collect()
+    }
+
+    fn lines(&self) -> usize {
+        self.parts.iter().map(|part| part.next.lines).sum()
+    }
+
+    /// The least room in which the fragment has its lowest line.
+    fn lowest(&self, cells: &[CutCell]) -> f64 {
+        cells.iter().zip(&self.parts).filter(|(c, part)| part.next.lines > c.at.lines).map(|(c, part)| {
+            let above = self.content_top - c.content_top(self.content_top);
+            c.needs[part.next.lines - 1] - c.at.from + c.reopening() - above
+        }).fold(0.0, f64::max)
     }
 
     /// Whether the fragment draws a float that stands at `y` in the content of

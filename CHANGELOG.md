@@ -10,6 +10,11 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: the text of a page ends above its footnotes, as in Word, and a line
+  whose note has no room goes on to the next page with it. The last lines of a
+  page ran on under the notes.
+- Documents: footnotes that a file sets right under the text stand there. They
+  stood at the foot of the page.
 - Documents: a footnote or endnote stands on the page of the line that refers to
   it. It stood on the page its paragraph ended on.
 - Documents: footnotes and endnotes that a table refers to are shown. They were

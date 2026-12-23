@@ -16,7 +16,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use ooxml_wml::types::{BlockContent, CTEdnDocProps, CTFtnDocProps, FootnoteEndnote, RunContent, STFtnEdn, STRestartNumber};
+use ooxml_wml::types::{BlockContent, CTEdnDocProps, CTFtnDocProps, CTFtnPos, FootnoteEndnote, RunContent, STFtnEdn, STFtnPos, STRestartNumber};
 
 use crate::engine::counter::{self, CounterStyle};
 use crate::wml::content_walk::{self, Visit};
@@ -76,6 +76,11 @@ pub(crate) fn by_id(entries: Vec<FootnoteEndnote>, listed: &[i64]) -> HashMap<i6
     entries.into_iter().filter(|n| is_normal(n) || listed.contains(&n.id)).map(|n| (n.id, n)).collect()
 }
 
+/// Whether `pos` sets footnotes under the text; `None` where it is not given.
+fn is_beneath_text(pos: Option<&CTFtnPos>) -> Option<bool> {
+    pos.map(|pos| pos.value == STFtnPos::BeneathText)
+}
+
 /// How a section numbers one kind of note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NoteProps {
@@ -118,6 +123,9 @@ impl NoteProps {
 pub(crate) struct SectionNotes {
     pub(crate) foot: NoteProps,
     pub(crate) end: NoteProps,
+    /// Whether its footnotes stand right under its text, and not at the foot of
+    /// the page (§17.11.21, §17.18.34 `beneathText`).
+    pub(crate) beneath_text: bool,
 }
 
 impl SectionNotes {
@@ -143,6 +151,7 @@ impl SectionNotes {
                 end.and_then(|p| p.num_start.as_deref()),
                 end.and_then(|p| p.num_restart.as_deref()),
             ),
+            beneath_text: is_beneath_text(foot.and_then(|p| p.pos.as_deref())).unwrap_or(false),
         }
     }
 
@@ -161,6 +170,7 @@ impl SectionNotes {
                 end.and_then(|p| p.num_start.as_deref()),
                 end.and_then(|p| p.num_restart.as_deref()),
             ),
+            beneath_text: is_beneath_text(foot.and_then(|p| p.pos.as_deref())).unwrap_or(self.beneath_text),
         }
     }
 

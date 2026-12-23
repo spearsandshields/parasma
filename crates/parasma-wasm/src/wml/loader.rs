@@ -67,7 +67,7 @@ pub(crate) struct Section {
     pub(crate) hdr_ftr: SectionHdrFtr,
     pub(crate) break_type: SectionBreakType,
     pub(crate) page_numbering: PageNumbering,
-    /// How the section numbers its footnotes and endnotes (§17.11).
+    /// How the section numbers and places its footnotes and endnotes (§17.11).
     pub(crate) notes: crate::wml::notes::SectionNotes,
 }
 

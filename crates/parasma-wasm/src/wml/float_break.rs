@@ -55,6 +55,7 @@ use crate::engine::fonts::FontCache;
 use crate::wml::float::{build_active_float, clear_below_floats, first_word_room, pack_lines_around_floats, ActiveFloat, AnchorVRelFrom, WRAP_EPS};
 use crate::wml::float_resolve::{Anchor, FrameCtx};
 use crate::wml::linebreak::{BreakAfter, Item};
+use crate::wml::note_area::Foot;
 use crate::wml::paragraph::ParagraphCache;
 use crate::wml::section::ColumnDef;
 use crate::wml::text_frame::exclusion;
@@ -133,9 +134,11 @@ pub(crate) struct Arrival<'a, 'p> {
     pub(crate) page_w: f64,
     /// The page's columns.
     pub(crate) columns: &'p [ColumnDef],
-    /// The height of the page's body now, which lines packed around floats
-    /// have for their room; the paragraph's own lines have `frame`'s.
-    pub(crate) room: f64,
+    /// The height of the page's body now, which the objects have for their room,
+    /// and with the notes on the page the lines packed around floats; the
+    /// paragraph's own lines have `frame`'s. Declared, not measured: an object
+    /// can stand over the notes.
+    pub(crate) foot: Foot<'p>,
     pub(crate) floats: &'p [ActiveFloat],
     /// The objects that are on the page from its start.
     pub(crate) drawn: &'p [FloatId],
@@ -213,7 +216,7 @@ impl<'a> Arrival<'a, '_> {
             // A drop cap stands on the first line.
             let on_line = o.anchor.is_frame() && o.anchor.v_relative_from == AnchorVRelFrom::Line;
             let from = if on_line { self.frame.first_line_top } else { self.frame.para_top };
-            o.over_text && in_vain(o) || o.anchor.depth().is_some_and(|depth| from + depth > self.room)
+            o.over_text && in_vain(o) || o.anchor.depth().is_some_and(|depth| from + depth > self.foot.room)
         };
         // How many of them stay whatever room there is: those of a line that has
         // nowhere to go.
@@ -262,8 +265,8 @@ impl<'a> Arrival<'a, '_> {
             // object, which keeps text out of the lines below it only.
             let i = order[standing].1;
             let Standing { anchor, at: (x, y), .. } = objects[i];
-            if no_room(&objects[i]) && anchor.reach() <= self.room {
-                let mut lifted = self.standing(i, anchor, (x, y.min(self.frame.story_top + self.room - anchor.reach())));
+            if no_room(&objects[i]) && anchor.reach() <= self.foot.room {
+                let mut lifted = self.standing(i, anchor, (x, y.min(self.frame.story_top + self.foot.room - anchor.reach())));
                 let mut around = floats(standing);
                 let top = self.first_top(&around, f64::INFINITY);
                 around.extend(lifted.exclusion.clone());
@@ -352,9 +355,13 @@ impl<'a> Arrival<'a, '_> {
         let height = cache.height(0..cache.lines.len()).advance + layout.border_reserve_bottom();
         let packed = self.rest.is_some() || self.repack || floats.iter().any(|f| f.overlaps_band(top + y, top + y + height));
         let mut lines = Lines { starts: vec![from], of: cache.lines.len(), ends_with: BreakAfter::Allowed, packed };
+        // The notes the lines above bring are on the page for the lines below.
+        let mut notes = self.foot.notes.clone();
+        let book = self.foot.book;
         if !packed {
             for (i, line) in cache.lines.iter().enumerate() {
-                if cache.breaks_before(i, y, self.frame.content_height) { break; }
+                if cache.breaks_before(i, y, notes.foot(book, self.frame.content_height)) { break; }
+                notes.take(book, &cache.refs_of(i..i + 1).concat());
                 y += cache.height(i..i + 1).advance;
                 lines.starts.push(lines.starts[i] + line.consumed());
                 lines.ends_with = line.ends_with;
@@ -365,9 +372,9 @@ impl<'a> Arrival<'a, '_> {
         let items: Vec<Item> = cache.logical().skip(from).cloned().collect();
         let first = cache.height(0..1);
         let (left, right) = self.edges();
-        y = self.first_top(floats, self.room);
+        y = self.first_top(floats, notes.room(self.foot.room));
         if items.is_empty() {
-            if !first.overflows(y, self.room) { lines.starts.push(from); }
+            if !self.foot.is_overrun(first, y, &cache.refs_of(0..1)) { lines.starts.push(from); }
             return lines;
         }
         let indent = if from == 0 { layout.indent_first_line_px } else { 0.0 };
@@ -377,7 +384,9 @@ impl<'a> Arrival<'a, '_> {
         lines.of = wrapped.len();
         for (i, line) in wrapped.iter().enumerate() {
             let height = line.height(layout);
-            if layout.over_border(height, i + 1 == wrapped.len()).overflows(y, self.room) { break; }
+            let refs = cache.refs_on(line.segments.iter().flat_map(|s| &s.items), from == 0 && i == 0);
+            if notes.foot(book, self.foot.room).is_overrun(layout.over_border(height, i + 1 == wrapped.len()), y, std::slice::from_ref(&refs)) { break; }
+            notes.take(book, &refs);
             y += height.advance;
             lines.starts.push(from + line.items_end);
             lines.ends_with = line.ends_with;

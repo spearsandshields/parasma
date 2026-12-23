@@ -1503,7 +1503,11 @@ fn oracle_objects_layout_snapshot() {
     // The items are the same. Page count held at 5.
     // Re-recorded for the notes the pages now hold: three pages gain the lines of
     // a separator and a note, and without them the hash is the one before.
-    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0xc0eba4a7f3adb671);
+    // Re-recorded for text that ends above them: the first and the fourth page
+    // are shorter by the lines that ran into theirs, and the pages after take
+    // those. The separator, which no settings list, is a single line. The text's
+    // lines are the same 323. Page count held at 5.
+    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0xb42164301c926d0f);
 }
 
 // ─── oracle document: "hdr-ftr-inherit" ─────────────────────────────────────
@@ -20987,7 +20991,9 @@ fn balanced_columns_lose_and_repeat_nothing() {
     for (mode, columns, cols, n, wide) in [12, 15].iter().flat_map(|&mode| [
         (mode, "two columns", TWO_COLUMNS, 2, 900), (mode, "three columns", THREE, 3, 900), (mode, "unequal columns", UNEQUAL, 2, 900),
     ]) {
-        for (above, before, room) in [("", "", 54 * n), (" below a title", title.as_str(), 53 * n)] {
+        // The title's line, and its note with the separator, take four lines of
+        // each column.
+        for (above, before, room) in [("", "", 54 * n), (" below a title", title.as_str(), 50 * n)] {
             for (what, balanced, blocks) in [
                 ("nothing", true, String::new()),
                 ("a paragraph that starts a page", true, lines("a", 3) + &line("<w:pageBreakBefore/>", &r("", "b"))),
@@ -21495,6 +21501,88 @@ fn a_documents_own_separator_is_drawn() {
     let rule = v.pages.borrow()[0].notes.lines[0].segments[0].items[0].clone();
     assert_eq!(rule.drawn_mark, Some(DrawnMark::NoteRule { whole_line: false }));
     assert_eq!(rule.width, 192.0, "2 inches");
+}
+
+/// How many lines of text each page has, its table rows' too.
+fn lines_per_page(v: &Viewer) -> Vec<usize> {
+    v.pages.borrow().iter().map(|page| page.elements.iter().map(|e| match e {
+        PageElement::Line(_) => 1,
+        PageElement::TableRow(row) => row.cells.iter().map(|c| c.lines.len()).max().unwrap_or(0),
+    }).sum()).collect()
+}
+
+/// Text ends above the notes of its page, and a line goes on to the next page
+/// where its note has no room, with what widow control, a heading above or a
+/// table's row keeps with it (measured in Word). A page holds 54 lines, and the
+/// separator and the note take four.
+#[test]
+fn text_ends_above_the_notes_of_its_page() {
+    let note = fillers(3);
+    let row = |content: &str| format!("<w:tr>{}</w:tr>", tc(content));
+    let table = |rows: &[String]| tbl(&rows.concat()) + "<w:p/>";
+    let broken = |lines: usize, noted: usize| (1..=lines).map(|n| {
+        r("", "x") + &(if n == noted { note_ref("footnote", 1, false) } else { String::new() }) + if n < lines { "<w:r><w:br/></w:r>" } else { "" }
+    }).collect::<String>();
+    let text = noted("text", 1);
+    let cases = [
+        ("the note has room", fillers(49) + &text + &fillers(5), vec![50, 5]),
+        ("the note has none", fillers(50) + &text + &fillers(5), vec![50, 6]),
+        ("text below the reference", text.clone() + &fillers(60), vec![50, 11]),
+        ("the note's line would leave one alone", fillers(49) + &p("", &broken(4, 2)), vec![49, 4]),
+        ("lines kept together", fillers(47) + &p("<w:keepLines/>", &broken(4, 1)), vec![47, 4]),
+        ("a heading above the note's line", fillers(49) + &p("<w:keepNext/>", &r("", "heading")) + &text, vec![49, 2]),
+        ("a heading above a table", fillers(49) + &p("<w:keepNext/>", &r("", "heading")) + &table(&[row(&text)]), vec![49, 3]),
+        ("a row whose note has room", fillers(49) + &table(&[row(&text), row(&fillers(1))]), vec![50, 2]),
+        ("a row whose note has none", fillers(50) + &table(&[row(&text), row(&fillers(1))]), vec![50, 3]),
+        ("a row cut above the note's line", fillers(48) + &table(&[row(&(fillers(3) + &text + &fillers(2)))]), vec![51, 4]),
+        ("a row whose first line has the note", fillers(50) + &table(&[row(&(text.clone() + &fillers(2)))]), vec![50, 4]),
+    ];
+    for (what, body, want) in cases {
+        let v = layout(noted_docx(15, "", &[&note], &body));
+        assert_eq!(lines_per_page(&v), want, "{what}");
+        let pages = v.pages.borrow();
+        let page = pages.iter().find(|p| !p.notes.lines.is_empty()).unwrap();
+        let bottom = |page: &PageLayout| page.elements.iter().map(|e| match e {
+            PageElement::Line(l) => l.baseline_y - l.ascent + l.line_height,
+            PageElement::TableRow(row) => row.y_top + row.height_px,
+        }).fold(0.0, f64::max);
+        let rule = &page.notes.lines[0];
+        assert!(bottom(page) <= rule.baseline_y - rule.ascent + 0.01, "{what}: text over the notes");
+    }
+}
+
+/// The last line above notes needs its whole height, line spacing included, in
+/// compatibility mode 15; before that the spacing hangs over into the notes, as
+/// it does into the bottom margin (measured in Word).
+#[test]
+fn line_spacing_hangs_over_into_the_notes_before_mode_15() {
+    let doubled = p(r#"<w:spacing w:line="480" w:lineRule="auto"/>"#, &r("", "x")).repeat(40);
+    for (mode, first) in [(12, 25), (14, 25), (15, 24)] {
+        let v = layout(noted_docx(mode, "", &[&fillers(2)], &(noted("text", 1) + &doubled)));
+        // The page's 864 px less 48 for the notes and 16 for the first line hold
+        // 23.7 lines of 33.7 px, half of which is spacing.
+        assert_eq!(lines_per_page(&v)[0], first, "mode {mode}");
+    }
+}
+
+/// Notes set right under the text (§17.18.34) stand there on a page that the
+/// text does not fill, and take the same room on one it does (measured in
+/// Word). A section can set them back to the foot of the page (§17.11.21).
+#[test]
+fn notes_can_stand_right_under_the_text() {
+    let beneath = r#"<w:pos w:val="beneathText"/>"#;
+    let top_of_notes = |foot_pr: &str, body: &str| {
+        let v = layout(noted_docx(15, foot_pr, &[&fillers(3)], body));
+        let page = &v.pages.borrow()[0];
+        let rule = &page.notes.lines[0];
+        (page.elements.len(), rule.baseline_y - rule.ascent)
+    };
+    let short = noted("text", 1) + &fillers(9);
+    assert_eq!(top_of_notes("", &short), (10, 96.0 + 50.0 * 16.0));
+    assert_eq!(top_of_notes(beneath, &short), (10, 96.0 + 10.0 * 16.0));
+    assert_eq!(top_of_notes(beneath, &(noted("text", 1) + &fillers(60))), (50, 96.0 + 50.0 * 16.0));
+    let back = short + r#"<w:p><w:pPr><w:sectPr><w:footnotePr><w:pos w:val="pageBottom"/></w:footnotePr>"# + PG + "</w:sectPr></w:pPr></w:p>";
+    assert_eq!(top_of_notes(beneath, &back), (11, 96.0 + 50.0 * 16.0));
 }
 
 /// A note with a mark of its own stands on the page of the text that writes
