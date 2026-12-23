@@ -19,6 +19,8 @@ are held stable regardless.
   italic, and such names upright. Greek letters take the same styles, the usual
   italic included, and so do the partial differential and the nabla; they were
   always upright. A fraction set without a bar has none.
+- Documents: a minus in an equation is drawn as a minus sign, as long as a plus.
+  Files hold a hyphen for it, and a hyphen is what was drawn.
 - Documents: an equation on a line of its own stands where the equation says,
   or else where the document's equation settings do, which center it unless
   they say otherwise. The alignment of its paragraph, such as left or

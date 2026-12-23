@@ -1155,14 +1155,18 @@ fn resolve_plane(script: Option<MathScript>, bold: bool, slant: bool) -> MathPla
 }
 
 /// Lay out a math run in the alphabet and style its `m:rPr` gives it, `default`
-/// where it names no style. Only its letters slant ([`is_math_variable`]).
+/// where it names no style. Only its letters slant ([`is_math_variable`]). Its
+/// hyphen-minus is drawn as the minus sign: ECMA-376 names no such rule, but
+/// prints its example of §22.1.2.34 so, and Word writes the one and draws the
+/// other.
 ///
 /// Normal text has neither (CT_RPR, §A.6.1) and is upright (§22.1.2.74).
 /// Declared: it is set in the math font like the runs around it. Its `w:rPr`
 /// can name another, which the parser does not keep.
 fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) -> MathBox {
+    let normal = r.properties.as_ref().is_some_and(|p| p.normal);
     let (script, sty) = match &r.properties {
-        Some(p) if p.normal => (None, MathStyle::Plain),
+        _ if normal => (None, MathStyle::Plain),
         Some(p) => (p.script, p.style.unwrap_or(default)),
         None => (None, default),
     };
@@ -1190,7 +1194,10 @@ fn layout_run(r: &MathRun, style: Style, ctx: &MathContext, default: MathStyle) 
         let text: String = if math {
             text.chars()
                 .map(|c| {
-                    let m = math_alpha_pure(c, plane);
+                    let m = match c {
+                        '-' if !normal => '\u{2212}',
+                        _ => math_alpha_pure(c, plane),
+                    };
                     if m == c {
                         c
                     } else if ctx.face.is_some_and(|f| f.glyph(m).is_some()) {

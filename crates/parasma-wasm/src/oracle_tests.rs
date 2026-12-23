@@ -8430,6 +8430,30 @@ fn math_style_sets_the_partial_and_the_nabla() {
     assert_eq!(math_letters("<m:nor/>", "∂∇"), "∂∇");
 }
 
+/// A hyphen-minus is drawn as the minus sign, as the example of §22.1.2.34 is
+/// printed, at its size in a script too. In normal text it is a hyphen
+/// (§22.1.2.74).
+#[test]
+fn math_hyphen_is_a_minus_sign() {
+    assert_eq!(math_letters("", "-k"), "\u{2212}\u{1D458}");
+    assert_eq!(math_letters(r#"<m:sty m:val="p"/>"#, "n-1"), "n\u{2212}1");
+    assert_eq!(math_letters("<m:nor/>", "non-zero"), "non-zero");
+    let sup = |script: &str| {
+        let e = format!("<m:e>{}</m:e>", mr("e"));
+        math_snap(&format!(
+            "<m:sSup>{e}<m:sup>{}</m:sup></m:sSup>",
+            mr(script)
+        ))
+    };
+    let (hyphen, minus) = (sup("-"), sup("\u{2212}"));
+    assert_eq!(hyphen.glyphs[1].raw, "\u{2212}");
+    assert_px(hyphen.width, minus.width, "its width");
+    // The body font of a page without the math face may have no minus sign.
+    let zone = format!("<w:p><m:oMath>{}</m:oMath></w:p>", mr("-"));
+    let bare = item_snaps(&layout_no_math_face(math_docx(&zone)));
+    assert_eq!(bare[0].math.as_ref().unwrap().glyphs[0].raw, "-");
+}
+
 /// §22.1.2.74: normal text is upright, and the format gives it no script or
 /// style (CT_RPR, §A.6.1).
 #[test]
