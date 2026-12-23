@@ -1923,9 +1923,9 @@ const FIT_SLACK: f64 = 1e-6;
 const LEAST_BEFORE_BREAK: f64 = 1.0 / 6.0;
 
 /// Greedily pack shaped [`Item`]s into lines that fit the content width: fill
-/// the current line until the next item would overflow, then start a new one
-/// (honoring mandatory/page breaks and resolving tab advances against the line
-/// each tab lands on — `resolve_tab`). Returns the
+/// the current line until it does not take the next item ([`LineFit::takes`]),
+/// then start a new one (honoring mandatory/page breaks and resolving tab
+/// advances against the line each tab lands on — `resolve_tab`). Returns the
 /// per-line item groups the caller turns into `PagedLine`s. Carries the legacy
 /// trailing-space half-reserve (compatMode 12) so a line's final blank does not
 /// force an early break. Governing spec: §17.3 line breaking; UAX #14 supplies
