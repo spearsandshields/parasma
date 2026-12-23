@@ -37,6 +37,7 @@ use crate::wml::drawing::{
 };
 use crate::wml::float_resolve::Anchor;
 use crate::wml::kashida::{self, Join};
+use crate::wml::math::MathBox;
 use crate::wml::content_walk::{self, Revision, Visit};
 use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
 use crate::wml::render::FitToText;
@@ -134,12 +135,12 @@ struct RunEntry<'a> {
 }
 
 /// A queued paragraph-content atom, in document order: either a text run
-/// (`RunEntry`) or an OMML math atom seated between runs by its parser child
+/// (`RunEntry`) or the item of an OMML atom seated between runs by its parser child
 /// position (see the interleave in `collect_items`). Math-free paragraphs
 /// produce only `Run` variants, so the emit stream is byte-identical.
 enum Pending<'a> {
     Run(RunEntry<'a>),
-    Math(Box<crate::wml::math::MathBox>),
+    Math(Box<Item>),
 }
 
 impl<'a> RunEntry<'a> {
@@ -247,7 +248,7 @@ pub(crate) fn collect_items(
     // every extra-child slot) — NOT the naive content-only ordinal, which
     // mis-seats by +1 whenever a pPr is present (the common case). Math-free
     // paragraphs have empty `extra_children` → zero atoms → byte-identical stream.
-    let mut math_boxes: std::collections::VecDeque<(usize, Box<crate::wml::math::MathBox>)> =
+    let mut math_items: std::collections::VecDeque<(usize, Item)> =
         std::collections::VecDeque::new();
     let mut content_child_idx: Vec<usize> = Vec::new();
     if !paragraph.extra_children.is_empty() {
@@ -258,7 +259,7 @@ pub(crate) fn collect_items(
         let collected =
             crate::wml::math::collect_paragraph_math(paragraph, &base_math_style, font_cache);
         if !collected.is_empty() {
-            math_boxes = collected.into_iter().collect();
+            math_items = collected.into();
             let extra_positions: std::collections::BTreeSet<usize> =
                 paragraph.extra_children.iter().map(|c| c.position).collect();
             let has_ppr = paragraph.p_pr.is_some();
@@ -287,11 +288,11 @@ pub(crate) fn collect_items(
         // position precedes this content's reconstructed child index). Runs of a
         // multi-run content (hyperlink) share one child_idx, so the drain before
         // the first is idempotent for the rest.
-        if !math_boxes.is_empty() {
+        if !math_items.is_empty() {
             let limit = content_child_idx[pc_ord];
-            while math_boxes.front().is_some_and(|(pos, _)| *pos < limit) {
-                let (_, mb) = math_boxes.pop_front().unwrap();
-                runs_to_process.push(Pending::Math(mb));
+            while math_items.front().is_some_and(|(pos, _)| *pos < limit) {
+                let (_, item) = math_items.pop_front().unwrap();
+                runs_to_process.push(Pending::Math(Box::new(item)));
             }
         }
         // Every run and marker at any depth inside this item, with the
@@ -477,8 +478,8 @@ pub(crate) fn collect_items(
 
     // Trailing math atoms (position at/after the last content child, or a
     // math-only paragraph) — emit in document order after every run.
-    while let Some((_, mb)) = math_boxes.pop_front() {
-        runs_to_process.push(Pending::Math(mb));
+    while let Some((_, item)) = math_items.pop_front() {
+        runs_to_process.push(Pending::Math(Box::new(item)));
     }
 
     // Carry any still-open comment ranges to the next paragraph (a range whose
@@ -491,20 +492,10 @@ pub(crate) fn collect_items(
     });
 
     for pending in &runs_to_process {
-        // Math atom: one unbreakable inline Item mirroring the image/text_box
-        // payload path. `text` empty; width = the atom's advance; break allowed
-        // both sides; `char_start` stays the Default sentinel (not born of
-        // paragraph text), so select/justify skip it cleanly.
         let entry = match pending {
             Pending::Run(e) => e,
-            Pending::Math(mbox) => {
-                items.push(Item {
-                    math: Some(mbox.clone()),
-                    width: mbox.width,
-                    content_width: mbox.width,
-                    break_after: BreakAfter::Allowed,
-                    ..Default::default()
-                });
+            Pending::Math(item) => {
+                items.push((**item).clone());
                 continue;
             }
         };
@@ -2200,14 +2191,11 @@ pub(crate) struct Item {
     pub(crate) text_box: Option<TextBoxContent>,
     pub(crate) footnote_id: Option<i64>,
     pub(crate) endnote_id: Option<i64>,
-    /// `Some` when this item is a laid-out OMML math atom (`<m:oMath>` /
-    /// `<m:oMathPara>`). Boxed to keep `Item` small (the payload is a whole
-    /// flattened box-and-glue tree). Mirrors `image`/`text_box`: `text` is empty,
-    /// `width`/`content_width` = the atom's advance, `break_after` Allowed on both
-    /// sides (unbreakable), `char_start` a sentinel (born of `extra_children`, not
-    /// paragraph text). Every math-free doc leaves this `None`, so all
-    /// cloning/packing stays byte-identical.
-    pub(crate) math: Option<Box<crate::wml::math::MathBox>>,
+    /// `Some` when this item is a laid-out OMML math atom ([`Item::equation`]).
+    /// Boxed to keep `Item` small (the payload is a whole flattened box-and-glue
+    /// tree). Every math-free doc leaves this `None`, so all cloning/packing stays
+    /// byte-identical.
+    pub(crate) math: Option<Box<MathBox>>,
     /// `Some` when this item is a check box (FORMCHECKBOX), `true` when it
     /// is crossed. It is set as a character of its style's size: `text` is
     /// empty, its line takes that size's ascent and descent, and
@@ -2569,7 +2557,8 @@ impl Item {
                 }
             }
             let _ = write!(out, " math w{:.2} a{:.2} d{:.2} n{} disp{} {chars:?}",
-                m.width, m.ascent, m.descent, m.nodes.len(), m.align.is_some() as u8);
+                m.width, m.ascent, m.descent, m.nodes.len(),
+                m.display.is_some_and(|d| d.align.is_some()) as u8);
         }
         if let Some(l) = link {
             let _ = write!(out, " link{l:?}");
@@ -3293,6 +3282,20 @@ impl Item {
         let style = RunStyle { font_pt: check_box.size_pt.unwrap_or(style.font_pt), ..style.clone() };
         let em = pt_to_px(style.font_pt);
         Item { style, width: em, content_width: em, check_box: Some(check_box.checked), ..Default::default() }
+    }
+
+    /// The item of an equation, or of one line of it, whose line goes on after
+    /// it or not as `break_after` says. Nothing else breaks it, and it is no
+    /// paragraph text, so its `text` is empty and its `char_start` the sentinel.
+    pub(crate) fn equation(math: MathBox, break_after: BreakAfter) -> Self {
+        let width = math.width;
+        Item {
+            width,
+            content_width: width,
+            break_after,
+            math: Some(Box::new(math)),
+            ..Default::default()
+        }
     }
 
     /// The item of a text box, shape or group set in a line, taking `room`

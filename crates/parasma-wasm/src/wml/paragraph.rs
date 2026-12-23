@@ -1079,9 +1079,8 @@ impl LineAlign {
         right: f64,
         end: LineEnd,
     ) -> LineSegment {
-        let align = math::lone_display(&items)
-            .and_then(|m| m.align)
-            .unwrap_or(self);
+        let display = math::lone_display(&items);
+        let align = display.and_then(|d| d.align).unwrap_or(self);
         let fill = match align {
             Self::Justify { fill, .. } if !end.as_last || fill == Fill::Distribute => Some(fill),
             _ => None,
@@ -1095,7 +1094,11 @@ impl LineAlign {
                 let hung = end.wraps.then(|| hang_ending_blank(&mut items)).flatten();
                 let as_typed = || (items.iter().map(|it| it.width).sum(), 0.0);
                 let (width, past_left) = hung.unwrap_or_else(as_typed);
-                align.x(left, right, width) - past_left
+                let x = match display {
+                    Some(display) => display.x(align, left, right, width),
+                    None => align.x(left, right, width),
+                };
+                x - past_left
             }
         };
         let unaligned = measures.map(|measures| {
@@ -1164,8 +1167,8 @@ pub(crate) struct ParagraphLayout {
 
 /// How far a line of `items` starts from its paragraph's start indent, where
 /// text would start `indent` from it (§17.3.1.12): not at all if a display
-/// equation has the line to itself. Seen in Word for a first line indented
-/// further. Declared: one that hangs is taken to be the same.
+/// equation has the line to itself, whether it is indented further or hangs
+/// (measured in Word).
 pub(crate) fn first_line_indent(indent: f64, items: &[Item]) -> f64 {
     math::lone_display(items).map_or(indent, |_| 0.0)
 }

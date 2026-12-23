@@ -22,8 +22,13 @@
 //! boxes (per-edge rules via the horizontal [`MathNode::Rule`] + vertical
 //! [`MathNode::VRule`]) and phantoms (dimensions reserved, nothing painted).
 //! [`layout_element`] matches `MathElement` exhaustively with a real 2D arm for
-//! every variant. An object that holds nothing draws nothing. A line break in a
-//! run (`w:br`) is not laid out yet: a zone is one line.
+//! every variant. An object that holds nothing draws nothing.
+//!
+//! Lines: a zone is one atom, or one for each line where a run of it holds a
+//! `w:br` ([`layout_math_zone`]). Two zones with none between them share a line
+//! (measured in Word), though §22.1.2.77 has each `m:oMath` of a math paragraph
+//! start one. An atom wider than its line is not broken yet: Word breaks one,
+//! at an operator (§22.1.2.16 `m:brkBin`).
 //!
 //! Parser follow-ons (deferred to the fork): `barPr/m:pos`, `groupChrPr` pos/
 //! vertJc, `borderBoxPr` per-edge hide + strikes, and `phantPr`
@@ -54,7 +59,7 @@
 //!
 //! Display equations: an `<m:oMathPara>`, and a bare `<m:oMath>` that is all its
 //! paragraph holds ([`is_lone`]). A line that holds only such equations is
-//! aligned as they say and not as its paragraph is ([`lone_display`]): each
+//! set as they say and not as its paragraph is ([`Display`]): each
 //! `m:oMathPara` by its own `m:jc`, else by the document's [`MathSettings`]. A
 //! first line's indent does not move it. Any other equation is an atom of its
 //! line of text.
@@ -73,7 +78,7 @@ use crate::engine::fonts::{font_metrics, FaceCache, FontCache, LoadedFont, Shape
 use crate::engine::paint::{Painter, RunStyle};
 use crate::engine::raw_xml::{raw_attr, raw_children};
 use crate::engine::units::pt_to_px;
-use crate::wml::linebreak::{text_line, Item};
+use crate::wml::linebreak::{text_line, BreakAfter, Item};
 use crate::wml::loader::settings_value;
 use crate::wml::paragraph::LineAlign;
 use crate::wml::render::{paint_run_text, TextOrder};
@@ -697,11 +702,9 @@ pub(crate) struct MathBox {
     /// What it is to the box before it and to the one after it ([`row`]).
     pub(crate) first: AtomClass,
     pub(crate) last: AtomClass,
-    /// Whether it is a display equation, and not one in a line of text.
-    pub(crate) display: bool,
-    /// How a display equation is aligned on a line of its own, where that is not
-    /// as its paragraph is.
-    pub(crate) align: Option<LineAlign>,
+    /// How it is set on a line of its own, if it is a display equation and not
+    /// one in a line of text.
+    pub(crate) display: Option<Display>,
 }
 
 /// A single flattened math primitive.
@@ -795,8 +798,7 @@ impl MathBox {
             slant: 0.0,
             first: AtomClass::Ord,
             last: AtomClass::Ord,
-            display: false,
-            align: None,
+            display: None,
         }
     }
 
@@ -893,7 +895,7 @@ pub(crate) struct MathSettings {
     /// (§22.1.2.25 `m:defJc`). `None` where the document turns its math
     /// settings off (§22.1.2.30 `m:dispDef`): then its paragraph's `w:jc` is
     /// how.
-    display_align: Option<LineAlign>,
+    display_jc: Option<Jc>,
     /// Whether the fractions of a display equation have their parts at the size
     /// of a script (§22.1.2.98 `m:smallFrac`).
     small_fractions: bool,
@@ -907,7 +909,7 @@ pub(crate) struct MathSettings {
 impl MathSettings {
     /// The settings of a document that names none.
     pub(crate) const DEFAULT: Self = Self {
-        display_align: Some(LineAlign::Center),
+        display_jc: Some(Jc::CenterGroup),
         small_fractions: false,
         integral_limits_over: false,
         nary_limits_over: true,
@@ -923,9 +925,9 @@ impl MathSettings {
         };
         let jc = settings_value(settings_xml, "defJc").flatten();
         Self {
-            display_align: on("dispDef")
+            display_jc: on("dispDef")
                 .unwrap_or(true)
-                .then(|| justification(jc.as_deref())),
+                .then(|| Jc::parse(jc.as_deref())),
             small_fractions: on("smallFrac").unwrap_or(false),
             integral_limits_over: is("intLim", "undOvr"),
             nary_limits_over: !is("naryLim", "subSup"),
@@ -933,60 +935,158 @@ impl MathSettings {
     }
 }
 
-/// A math justification (§22.1.3.7 `ST_Jc`), its edges physical. With no value
-/// it is `centerGroup`, which sets the one line an equation has as `center`
-/// does.
-fn justification(jc: Option<&str>) -> LineAlign {
-    match jc {
-        Some("left") => LineAlign::Left,
-        Some("right") => LineAlign::Right,
-        _ => LineAlign::Center,
+/// How a math paragraph is justified (§22.1.3.7 `ST_Jc`), its edges physical.
+#[derive(Clone, Copy, PartialEq)]
+enum Jc {
+    Left,
+    Right,
+    /// Each of its lines is centred.
+    Center,
+    /// Its lines start below one another, centred as one block.
+    CenterGroup,
+}
+
+impl Jc {
+    /// With no value it is `centerGroup` (§22.1.2.51).
+    fn parse(jc: Option<&str>) -> Self {
+        match jc {
+            Some("left") => Self::Left,
+            Some("right") => Self::Right,
+            Some("center") => Self::Center,
+            _ => Self::CenterGroup,
+        }
+    }
+
+    fn align(self) -> LineAlign {
+        match self {
+            Self::Left => LineAlign::Left,
+            Self::Right => LineAlign::Right,
+            Self::Center | Self::CenterGroup => LineAlign::Center,
+        }
     }
 }
 
-/// The display equation that has the line of `items` to itself. Beside text an
-/// equation is part of that line, and a tab places what follows it at a stop.
-pub(crate) fn lone_display(items: &[Item]) -> Option<&MathBox> {
+/// How a line that holds only display equations is set.
+#[derive(Clone, Copy)]
+pub(crate) struct Display {
+    /// `None` where it is aligned as its paragraph is.
+    pub(crate) align: Option<LineAlign>,
+    /// How wide the block is that it starts with, px: its math paragraph's widest
+    /// line, or 0 where each line is set by itself.
+    block: f64,
+}
+
+impl Display {
+    /// Where a line `width` wide starts between the edges `left` and `right`,
+    /// aligned by `align`.
+    ///
+    /// Declared: one too wide for them starts at `left`, where its start can be
+    /// read, and a block too wide for them sets none of its lines.
+    pub(crate) fn x(self, align: LineAlign, left: f64, right: f64, width: f64) -> f64 {
+        let room = right - left;
+        let block = if self.block > room { 0.0 } else { self.block };
+        if width > room {
+            left
+        } else {
+            align.x(left, right, width.max(block))
+        }
+    }
+}
+
+/// How the line of `items` is set if display equations have it to themselves.
+/// Beside text an equation is part of that line, and a tab places what follows
+/// it at a stop.
+pub(crate) fn lone_display(items: &[Item]) -> Option<Display> {
     let blank = |it: &Item| it.is_only_whitespace() && it.tab.is_none();
     let mut equations = items.iter().filter_map(|it| it.math.as_deref());
-    let first = equations.find(|m| m.display)?;
+    let first = equations.find_map(|m| m.display)?;
     let alone = items.iter().all(|it| it.math.is_some() || blank(it));
     alone.then_some(first)
 }
 
 // ─── entry points ────────────────────────────────────────────────────────────
 
-/// Lay out one math zone into a flat atom. `base` carries the body font family +
-/// size + color; `align` is [`MathBox::align`].
+/// Lay out one math zone, each line of it as an atom of its own, onto `out`: a
+/// `w:br` in a run ends one, as in the example of §22.1.2.78. `base` carries the
+/// body font family + size + color, `display` is [`MathBox::display`].
 ///
-/// It is as high as a line of the text of its paragraph at least. Declared:
-/// ink that reaches over that line has the font's MathLeading above it.
+/// A line is as high as one of the text of its paragraph at least. Declared: ink
+/// that reaches over that has the font's MathLeading above it, a break inside an
+/// object ends nothing, and one at the zone's end has no empty line after it.
 fn layout_math_zone(
     zone: &MathZone,
     base: &RunStyle,
     fc: &FontCache,
     settings: MathSettings,
-    display: bool,
-    align: Option<LineAlign>,
-) -> MathBox {
+    display: Option<Display>,
+    out: &mut Vec<Item>,
+) {
     // Declared: the fractions of a line of text are the small ones, as the
     // examples of §22.1.2.38 and §22.1.2.118 are printed. ECMA-376 names no
     // size for them.
     let settings = MathSettings {
-        small_fractions: settings.small_fractions || !display,
+        small_fractions: settings.small_fractions || display.is_none(),
         ..settings
     };
     let ctx = MathContext::new(fc, base, settings);
-    let style = Style::zone(display);
-    let drawn = layout_zone(zone, style, &ctx);
+    let style = Style::zone(display.is_some());
     let (ascent, descent) = text_line(base, fc);
-    MathBox {
-        ascent: ascent.max(drawn.ascent + ctx.consts.math_leading * ctx.em(style)),
-        descent: descent.max(drawn.descent),
-        display,
-        align,
-        ..drawn
+    let mut lines = zone
+        .elements
+        .split(|el| matches!(el, MathElement::Break))
+        .peekable();
+    while let Some(line) = lines.next() {
+        let last = lines.peek().is_none();
+        if last && line.is_empty() && !zone.elements.is_empty() {
+            break;
+        }
+        let drawn = layout_elements(line, MathStyle::Italic, style, &ctx);
+        let line = MathBox {
+            ascent: ascent.max(drawn.ascent + ctx.consts.math_leading * ctx.em(style)),
+            descent: descent.max(drawn.descent),
+            display,
+            ..drawn
+        };
+        let ends = if last {
+            BreakAfter::Allowed
+        } else {
+            BreakAfter::Mandatory
+        };
+        out.push(Item::equation(line, ends));
     }
+}
+
+/// The zones of one math paragraph, or a bare one.
+struct Equation<'a> {
+    zones: Vec<&'a ooxml_wml::RawXmlElement>,
+    display: bool,
+    /// How a display equation is justified; `None` where that is as its
+    /// paragraph is.
+    jc: Option<Jc>,
+}
+
+/// Lay out `equation` in a paragraph's text styled `base`.
+fn layout_equation(
+    equation: &Equation,
+    base: &RunStyle,
+    fc: &FontCache,
+    settings: MathSettings,
+) -> Vec<Item> {
+    let align = equation.jc.map(Jc::align);
+    let own = equation.display.then_some(Display { align, block: 0.0 });
+    let mut items = Vec::new();
+    for zone in &equation.zones {
+        layout_math_zone(&parse_zone(zone), base, fc, settings, own, &mut items);
+    }
+    if equation.jc == Some(Jc::CenterGroup) {
+        let width = |line: &[Item]| line.iter().map(|it| it.width).sum();
+        let lines = items.split_inclusive(|it| it.break_after.ends_line());
+        let block = lines.map(width).fold(0.0, f64::max);
+        for math in items.iter_mut().filter_map(|it| it.math.as_mut()) {
+            math.display = Some(Display { align, block });
+        }
+    }
+    items
 }
 
 /// Walk a paragraph's `extra_children`, parse every `<m:oMath>` /
@@ -996,24 +1096,25 @@ fn layout_math_zone(
 /// (descends `oMathPara` to its inner `oMath`, recurses through unknown
 /// wrappers) but PRESERVES the position that `math_expressions()` drops.
 ///
-/// One extra-child node can yield zero or several atoms (an unknown wrapper, or
-/// an `oMathPara` with multiple inner `oMath`s); all share that node's position.
+/// One extra-child node can yield zero or several atoms (an unknown wrapper, an
+/// `oMathPara` with multiple inner `oMath`s, or one of several lines); all share
+/// that node's position.
 pub(crate) fn collect_paragraph_math(
     paragraph: &ooxml_wml::types::Paragraph,
     base: &RunStyle,
     fc: &FontCache,
-) -> Vec<(usize, Box<MathBox>)> {
+) -> Vec<(usize, Item)> {
     let settings = crate::MATH_SETTINGS.with(|m| m.get());
     let lone = is_lone(paragraph);
-    let mut out: Vec<(usize, Box<MathBox>)> = Vec::new();
+    let mut out: Vec<(usize, Item)> = Vec::new();
     for child in &paragraph.extra_children {
         if let ooxml_wml::RawXmlNode::Element(elem) = &child.node {
-            let default = settings.display_align;
-            collect_from_elem(elem, default, lone, &mut |zone, display, align| {
-                let zone = parse_zone(zone);
-                let atom = layout_math_zone(&zone, base, fc, settings, display, align);
-                out.push((child.position, Box::new(atom)));
-            });
+            let mut equations = Vec::new();
+            collect_from_elem(elem, settings.display_jc, lone, &mut equations);
+            for equation in &equations {
+                let items = layout_equation(equation, base, fc, settings);
+                out.extend(items.into_iter().map(|item| (child.position, item)));
+            }
         }
     }
     // Stable sort by position so same-position atoms keep document order.
@@ -1021,25 +1122,30 @@ pub(crate) fn collect_paragraph_math(
     out
 }
 
-/// Give `out` every `m:oMath` in `elem`, whether it is a display equation, and
-/// how it is aligned then: `default` is how where its math paragraph names no
-/// justification (§22.1.2.51). One outside a math paragraph is `lone` or not.
-fn collect_from_elem(
-    elem: &ooxml_wml::RawXmlElement,
-    default: Option<LineAlign>,
+/// Add every math paragraph in `elem`, and every bare zone, to `out`. `default`
+/// is how a display equation is justified where its math paragraph does not say
+/// (§22.1.2.51). A zone outside one is `lone` or not.
+fn collect_from_elem<'a>(
+    elem: &'a ooxml_wml::RawXmlElement,
+    default: Option<Jc>,
     lone: bool,
-    out: &mut dyn FnMut(&ooxml_wml::RawXmlElement, bool, Option<LineAlign>),
+    out: &mut Vec<Equation<'a>>,
 ) {
     match math_local_name(&elem.name) {
         "oMathPara" => {
             let mut own = raw_children(elem, "oMathParaPr").flat_map(|pr| raw_children(pr, "jc"));
-            let align = own
-                .next()
-                .map(|jc| justification(raw_attr(jc, "val")))
-                .or(default);
-            raw_children(elem, "oMath").for_each(|zone| out(zone, true, align));
+            let jc = own.next().map(|jc| Jc::parse(raw_attr(jc, "val")));
+            out.push(Equation {
+                zones: raw_children(elem, "oMath").collect(),
+                display: true,
+                jc: jc.or(default),
+            });
         }
-        "oMath" => out(elem, lone, default.filter(|_| lone)),
+        "oMath" => out.push(Equation {
+            zones: vec![elem],
+            display: lone,
+            jc: default.filter(|_| lone),
+        }),
         _ => {
             // Unknown wrapper — recurse so nested math is still found.
             for c in &elem.children {
@@ -1100,19 +1206,18 @@ fn is_lone(paragraph: &ooxml_wml::types::Paragraph) -> bool {
 // ─── layout ──────────────────────────────────────────────────────────────────
 
 fn layout_zone(zone: &MathZone, style: Style, ctx: &MathContext) -> MathBox {
-    layout_elements(zone, MathStyle::Italic, style, ctx)
+    layout_elements(&zone.elements, MathStyle::Italic, style, ctx)
 }
 
-/// Lay out what `zone` holds in a row. Its own runs that name no style are set in
+/// Lay out `elements` in a row. The runs among them that name no style are set in
 /// `default`.
 fn layout_elements(
-    zone: &MathZone,
+    elements: &[MathElement],
     default: MathStyle,
     style: Style,
     ctx: &MathContext,
 ) -> MathBox {
-    let atoms = zone
-        .elements
+    let atoms = elements
         .iter()
         .flat_map(|e| layout_element(e, default, style, ctx));
     row(atoms, style, ctx)
@@ -1154,7 +1259,7 @@ fn layout_element(
         MathElement::Box(b) => layout_zone(&b.content, style, ctx),
         MathElement::BorderBox(b) => layout_border_box(b, style, ctx),
         MathElement::Phantom(p) => layout_phantom(p, style, ctx),
-        MathElement::Break => MathBox::empty(),
+        MathElement::Break => return Vec::new(),
     }]
 }
 
@@ -1910,7 +2015,7 @@ fn layout_array_row(zone: &MathZone, style: Style, ctx: &MathContext) -> MathBox
 fn layout_function(f: &Function, style: Style, ctx: &MathContext) -> MathBox {
     // A name's run that names no style is upright, as in the examples of
     // §22.1.2.37 and §22.1.2.39. Any other child keeps its own layout.
-    let name = layout_elements(&f.name, MathStyle::Plain, style, ctx);
+    let name = layout_elements(&f.name.elements, MathStyle::Plain, style, ctx);
     let argument = layout_zone(&f.argument, style, ctx);
     row([name.of(AtomClass::Op), argument], style, ctx)
 }

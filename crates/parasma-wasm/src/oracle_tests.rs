@@ -600,10 +600,9 @@ fn geometry_dump(viewer: &Viewer) -> String {
                         // `dump_body`), so re-dumping it here would duplicate a
                         // pin, not add one.
                         nodes: _,
-                        // `display` and `align` are where the line starts,
-                        // which its segment's `s` token holds.
+                        // `display` is where the line starts, which its
+                        // segment's `s` token holds.
                         display: _,
-                        align: _,
                         // `slant`, `first` and `last` place what is beside a box
                         // while the atom is built. Nothing reads them after that.
                         slant: _,
@@ -7838,6 +7837,219 @@ fn math_first_line_indent_leaves_a_display_equation() {
     );
 }
 
+/// The lines of the first page that hold an equation: where each starts, how
+/// wide it is, and what its equations draw.
+fn equation_lines(viewer: &Viewer) -> Vec<(f64, f64, String)> {
+    use crate::wml::math::MathNode;
+    let pages = viewer.pages.borrow();
+    let mut lines = Vec::new();
+    for element in &pages[0].elements {
+        let PageElement::Line(line) = element else {
+            continue;
+        };
+        for segment in &line.segments {
+            let equations: Vec<_> = segment
+                .items
+                .iter()
+                .filter_map(|i| i.math.as_ref())
+                .collect();
+            let text = equations.iter().flat_map(|m| &m.nodes).map(|n| match n {
+                MathNode::Glyph { text, .. } => demath_str(text),
+                _ => String::new(),
+            });
+            if !equations.is_empty() {
+                let width = segment.items.iter().map(|i| i.width).sum();
+                lines.push((segment.x_start, width, text.collect()));
+            }
+        }
+    }
+    lines
+}
+
+const MATH_BREAK: &str = "<m:r><w:br/></m:r>";
+
+/// A `w:br` in an equation ends its line, as in the example of §22.1.2.78 and
+/// as measured in Word. Two equations of one math paragraph with none between
+/// them share a line: measured in Word too, though §22.1.2.77 has each start
+/// one.
+#[test]
+fn math_break_ends_a_line() {
+    let lines = |content: &str| -> Vec<String> {
+        let viewer = layout(math_docx(&p("", content)));
+        let lines = equation_lines(&viewer);
+        lines.into_iter().map(|(_, _, text)| text).collect()
+    };
+    let zone = |math: &[&str]| format!("<m:oMath>{}</m:oMath>", math.concat());
+    let para = |zones: &str| format!("<m:oMathPara>{zones}</m:oMathPara>");
+    let (x, y, br) = (&*mr("x"), &*mr("y"), MATH_BREAK);
+    assert_eq!(lines(&para(&zone(&[x, br, y]))), ["x", "y"]);
+    assert_eq!(
+        lines(&zone(&[x, br, y])),
+        ["x", "y"],
+        "with no math paragraph"
+    );
+    assert_eq!(
+        lines(&para(&[zone(&[x, br]), zone(&[y])].concat())),
+        ["x", "y"],
+        "the example"
+    );
+    assert_eq!(lines(&para(&[zone(&[x]), zone(&[y])].concat())), ["xy"]);
+    assert_eq!(
+        lines(&para(&zone(&[
+            "<m:r><m:t>x</m:t><w:br/><m:t>y</m:t></m:r>"
+        ]))),
+        ["x", "y"],
+        "inside a run"
+    );
+    assert_eq!(lines(&zone(&[x, br, br, y])), ["x", "", "y"], "two breaks");
+    assert_eq!(lines(&zone(&[br, x])), ["", "x"], "at the start");
+    assert_eq!(lines(&zone(&[x, br])), ["x"], "at the end");
+    // Declared: one inside an object ends nothing.
+    let fraction = mfrac("", &[x, br, y].concat(), &mr("z"));
+    assert_eq!(lines(&zone(&[&fraction])), ["xyz"]);
+
+    // Beside text, and with text after it.
+    let text = r("", "text");
+    let content = format!("{text}{}{text}", zone(&[x, br, y, br]));
+    let viewer = layout(math_docx(&p("", &content)));
+    let read: Vec<String> = item_snaps(&viewer)
+        .into_iter()
+        .map(|i| {
+            i.math
+                .map_or(i.text, |m| m.glyphs.into_iter().map(|g| g.text).collect())
+        })
+        .collect();
+    assert_eq!(read, ["text", "x", "y", "text"]);
+    let starts: Vec<f64> = equation_lines(&viewer).iter().map(|l| l.0).collect();
+    assert_eq!(starts[1], 96.0, "a line of text goes on at its start");
+    let pages = viewer.pages.borrow();
+    let count = pages[0]
+        .elements
+        .iter()
+        .filter(|e| matches!(e, PageElement::Line(_)));
+    assert_eq!(count.count(), 3);
+}
+
+/// §22.1.2.51, §22.1.3.7: the lines of a math paragraph are centred as one
+/// block with their starts below one another (`centerGroup`, the default), or
+/// each on its own (`center`), or set at an edge.
+#[test]
+fn math_lines_are_justified_together() {
+    let (long, short) = (mr("a=b+c+d+e"), mr("a=b"));
+    let zone = |math: &str| format!("<m:oMath>{math}</m:oMath>");
+    let para = |jc: &str, zones: &str| {
+        format!("<m:oMathPara><m:oMathParaPr>{jc}</m:oMathParaPr>{zones}</m:oMathPara>")
+    };
+    let lines = |settings: &str, content: &str| -> Vec<(f64, f64)> {
+        let settings = format!("<m:mathPr>{settings}</m:mathPr>");
+        let viewer = layout(math_docx_with(&p("", content), &settings));
+        let lines = equation_lines(&viewer);
+        lines.into_iter().map(|(x, width, _)| (x, width)).collect()
+    };
+    let (left, right) = (96.0, 7.5 * 96.0);
+    let middle = (left + right) / 2.0;
+    let one = zone(&[&*short, MATH_BREAK, &long, MATH_BREAK, &short].concat());
+    let three = [
+        zone(&[&*short, MATH_BREAK].concat()),
+        zone(&[&*long, MATH_BREAK].concat()),
+        zone(&short),
+    ]
+    .concat();
+    for equations in [&one, &three] {
+        for (jc, settings) in [
+            ("", ""),
+            (
+                r#"<m:jc m:val="centerGroup"/>"#,
+                r#"<m:defJc m:val="left"/>"#,
+            ),
+        ] {
+            let got = lines(settings, &para(jc, equations));
+            let (start, widest) = got[1];
+            assert_px(start + widest / 2.0, middle, "the block is centred");
+            assert_px(got[0].0, start, "the first line starts with it");
+            assert_px(got[2].0, start, "and so does the last");
+            assert!(got[0].1 < widest - 20.0, "{got:?}");
+        }
+        for (x, width) in lines("", &para(r#"<m:jc m:val="center"/>"#, equations)) {
+            assert_px(x + width / 2.0, middle, "each line is centred");
+        }
+        for (x, _) in lines("", &para(r#"<m:jc m:val="left"/>"#, equations)) {
+            assert_px(x, left, "at the left");
+        }
+        for (x, width) in lines(r#"<m:defJc m:val="right"/>"#, &para("", equations)) {
+            assert_px(x + width, right, "at the right");
+        }
+        // As its paragraph is, where the document turns its settings off.
+        for (x, _) in lines(r#"<m:dispDef m:val="0"/>"#, &para("", equations)) {
+            assert_px(x, left, "as the paragraph is");
+        }
+    }
+    // Two equations that share a line are as wide as both.
+    let shared = [
+        zone(&long),
+        zone(&[&*long, MATH_BREAK].concat()),
+        zone(&short),
+    ]
+    .concat();
+    let got = lines("", &para("", &shared));
+    assert_px(got[0].0 + got[0].1 / 2.0, middle, "the shared line");
+    assert_px(got[1].0, got[0].0, "and the one under it");
+    // Two math paragraphs are two blocks.
+    let br = "<w:r><w:br/></w:r>";
+    let two = format!("{}{br}{}", para("", &zone(&long)), para("", &zone(&short)));
+    for (x, width) in lines("", &two) {
+        assert_px(x + width / 2.0, middle, "a block of its own");
+    }
+}
+
+/// Declared: an equation wider than its line starts at the line's left edge,
+/// where its start can be read, and runs off at the right. Word breaks it
+/// (measured), which is not done yet. The other lines of its block are set each
+/// by itself.
+#[test]
+fn math_wider_than_its_line_starts_at_its_edge() {
+    let wide = format!("<m:oMath>{}</m:oMath>", mr(&"a=".repeat(60)));
+    for jc in ["left", "center", "right", "centerGroup"] {
+        let pr = format!(r#"<m:oMathParaPr><m:jc m:val="{jc}"/></m:oMathParaPr>"#);
+        let body = p("", &format!("<m:oMathPara>{pr}{wide}</m:oMathPara>"));
+        let (x, width, _) = equation_lines(&layout(math_docx(&body))).remove(0);
+        assert!(width > 6.5 * 96.0);
+        assert_px(x, 96.0, jc);
+    }
+    let lines = [mr(&"a=".repeat(60)), MATH_BREAK.to_string(), mr("a=b")].concat();
+    let body = p("", &format!("<m:oMath>{lines}</m:oMath>"));
+    let (x, width, _) = equation_lines(&layout(math_docx(&body))).remove(1);
+    assert_px(x + width / 2.0, 4.25 * 96.0, "the short line");
+}
+
+/// An equation of very many lines lays out in time, beside a float too.
+#[test]
+fn math_of_many_lines_lays_out_in_time() {
+    let lines = [&*mr("a=b"), MATH_BREAK].concat().repeat(10_000);
+    let equation = format!("<m:oMathPara><m:oMath>{lines}</m:oMath></m:oMathPara>");
+    let anchor = wrap_square_textbox_anchor(TWO_INCH_EMU);
+    for before in ["", &*anchor] {
+        let body = p("", &[before, &equation].concat());
+        let viewer = laid_out_in_time(|| layout(math_float_docx(&body)));
+        assert!(viewer.pages.borrow().len() > 100);
+    }
+}
+
+/// The lines of an equation beside a float end where they do elsewhere, and are
+/// justified in the room it leaves.
+#[test]
+fn math_breaks_beside_a_float() {
+    let anchor = wrap_square_textbox_anchor(TWO_INCH_EMU);
+    let lines = [mr("a=b+c"), MATH_BREAK.to_string(), mr("a=b")].concat();
+    let equation = format!("<m:oMathPara><m:oMath>{lines}</m:oMath></m:oMathPara>");
+    let body = p("", &[&*anchor, &equation].concat());
+    let got = equation_lines(&layout(math_float_docx(&body)));
+    assert_eq!(got.len(), 2);
+    let middle = (96.0 + 192.0 + 7.5 * 96.0) / 2.0;
+    assert_px(got[0].0 + got[0].1 / 2.0, middle, "the longer line");
+    assert_px(got[1].0, got[0].0, "the shorter one starts with it");
+}
+
 #[test]
 fn math_binomial_display_stacks_and_centers() {
     // The authentic binomial (n over k): a delimiter (parens) wrapping an m:eqArr
@@ -8504,7 +8716,6 @@ fn math_function_name_takes_the_style_it_names() {
 /// that holds nothing.
 #[test]
 fn math_that_holds_nothing_draws_nothing() {
-    assert_eq!(math_text("<m:r><m:t>a</m:t><w:br/><m:t>b</m:t></m:r>"), "ab");
     let e = "<m:e/>";
     for empty in [
         "<m:r><w:br/></m:r>",

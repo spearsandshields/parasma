@@ -35,6 +35,11 @@ are held stable regardless.
   alignment counts. Text that shares a paragraph with such an equation keeps
   the paragraph's alignment; it was centered too. The indent of a paragraph's
   first line does not move an equation that has the line to itself.
+- Documents: a line break in an equation starts a new line; the equation went
+  on beside it. Its lines are set as the file asks: centered as one block with
+  their starts below one another, or each at the left, at the right or in the
+  middle. An equation wider than its line starts at the line's left edge; a
+  centered one had its start cut off as well as its end.
 - Documents: the parts of an equation stand where its font says they do, by the
   ink of their letters: fractions, scripts and limits are closer, an operator
   and its brackets are centred on the bar of a fraction beside them, the limits
