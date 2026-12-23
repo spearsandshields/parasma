@@ -251,13 +251,12 @@ pub(crate) fn collect_items(
     let mut math_items: std::collections::VecDeque<(usize, Item)> =
         std::collections::VecDeque::new();
     let mut content_child_idx: Vec<usize> = Vec::new();
-    if !paragraph.extra_children.is_empty() {
+    let math_style = (!paragraph.extra_children.is_empty()).then(|| {
         let empty_run = ooxml_wml::types::Run::default();
-        let base_math_style = RunStyle::from_resolved(
-            &empty_run, style_ctx, &para_style_rprs, table_style_rprs, font_cache, theme_fonts,
-        );
-        let collected =
-            crate::wml::math::collect_paragraph_math(paragraph, &base_math_style, font_cache);
+        RunStyle::from_resolved(&empty_run, style_ctx, &para_style_rprs, table_style_rprs, font_cache, theme_fonts)
+    });
+    if let Some(style) = &math_style {
+        let collected = crate::wml::math::collect_paragraph_math(paragraph, style, font_cache);
         if !collected.is_empty() {
             math_items = collected.into();
             let extra_positions: std::collections::BTreeSet<usize> =
@@ -945,6 +944,10 @@ pub(crate) fn collect_items(
             it.explicit = *explicit;
             it.rtl_run = rtl_run;
         }
+    }
+
+    if let Some(style) = &math_style {
+        items.extend(items.last().and_then(|last| crate::wml::math::line_after(last, style, font_cache)));
     }
 
     // What came before each floating object is known; what comes after it is now.

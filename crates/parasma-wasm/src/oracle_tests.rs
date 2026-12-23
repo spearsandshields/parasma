@@ -7911,8 +7911,12 @@ fn math_break_ends_a_line() {
     );
     assert_eq!(lines(&zone(&[x, br, br, y])), ["x", "", "y"], "two breaks");
     assert_eq!(lines(&zone(&[br, x])), ["", "x"], "at the start");
-    assert_eq!(lines(&zone(&[x, br])), ["x"], "at the end");
-    // Declared: one inside an object ends nothing.
+    assert_eq!(lines(&zone(&[x, br])), ["x", ""], "at the end");
+    assert_eq!(lines(&zone(&[x, br, br])), ["x", "", ""], "two at the end");
+    let centred = para(&["<m:oMathParaPr/>", &*zone(&[x, br])].concat());
+    assert_eq!(lines(&centred), ["x", ""], "in a math paragraph");
+    assert_eq!(lines(&zone(&[x])), ["x"], "none");
+    // Declared: one inside an object ends nothing, where Word breaks the line.
     let fraction = mfrac("", &[x, br, y].concat(), &mr("z"));
     assert_eq!(lines(&zone(&[&fraction])), ["xyz"]);
 
@@ -7936,6 +7940,42 @@ fn math_break_ends_a_line() {
         .iter()
         .filter(|e| matches!(e, PageElement::Line(_)));
     assert_eq!(count.count(), 3);
+}
+
+/// An equation that ends its paragraph in a `w:br` has an empty line after it, as
+/// high as one of text: thirty of them take 59 lines in Word.
+#[test]
+fn math_break_at_the_end_leaves_a_line() {
+    let tops = |content: &str| {
+        let after = p("", &r("", "after"));
+        let viewer = layout(math_docx(&[p("", content), after].concat()));
+        let pages = viewer.pages.borrow();
+        let baselines: Vec<f64> = pages[0]
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                PageElement::Line(line) => Some(line.baseline_y),
+                _ => None,
+            })
+            .collect();
+        baselines
+    };
+    let zone = |math: &[&str]| format!("<m:oMath>{}</m:oMath>", math.concat());
+    let x = &*mr("x");
+    let ended = tops(&zone(&[x, MATH_BREAK]));
+    let text = tops(&format!("{}{}{}", r("", "x"), "<w:r><w:br/></w:r>", r("", "y")));
+    assert_eq!(ended.len(), 3);
+    assert_px(ended[2] - ended[0], text[2] - text[0], "a line of text");
+    // After a tall line, it is still one of text.
+    let tall = tops(&zone(&[&mfrac("", x, x), MATH_BREAK]));
+    assert_px(tall[2] - tall[1], ended[2] - ended[1], "after a fraction");
+    // Beside a float.
+    let anchor = wrap_square_textbox_anchor(TWO_INCH_EMU);
+    let lines = |content: &str| {
+        let viewer = layout(math_float_docx(&p("", &format!("{anchor}{content}"))));
+        equation_lines(&viewer).len()
+    };
+    assert_eq!(lines(&zone(&[x, MATH_BREAK])), 2);
 }
 
 /// A tab moves what follows it on its own line (§17.3.1.37): text or an

@@ -1046,8 +1046,10 @@ pub(crate) fn spread_over(items: &mut [Item], room: f64) {
 /// body font family + size + color, `display` is [`MathBox::display`].
 ///
 /// A line is as high as one of the text of its paragraph at least. Declared: ink
-/// that reaches over that has the font's MathLeading above it, a break inside an
-/// object ends nothing, and one at the zone's end has no empty line after it.
+/// that reaches over that has the font's MathLeading above it, and a break inside
+/// an object ends nothing, where Word ends the line at one inside brackets
+/// (measured). What follows a break at the zone's end is on the next line, and
+/// [`line_after`] is about one that nothing follows.
 fn layout_math_zone(
     zone: &MathZone,
     base: &RunStyle,
@@ -1089,6 +1091,20 @@ fn layout_math_zone(
         };
         out.push(Item::equation(line, ends));
     }
+}
+
+/// The empty line after `last`, the last item of a paragraph whose text is styled
+/// `base`, if that is an equation that ends in a break (measured in Word).
+pub(crate) fn line_after(last: &Item, base: &RunStyle, fc: &FontCache) -> Option<Item> {
+    let ended = last.math.as_ref().filter(|_| last.break_after.ends_line())?;
+    let (ascent, descent) = text_line(base, fc);
+    let line = MathBox {
+        ascent,
+        descent,
+        display: ended.display,
+        ..MathBox::empty()
+    };
+    Some(Item::equation(line, BreakAfter::Allowed))
 }
 
 /// The zones of one math paragraph, or a bare one.

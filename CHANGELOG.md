@@ -36,9 +36,9 @@ are held stable regardless.
   the paragraph's alignment; it was centered too. The indent of a paragraph's
   first line does not move an equation that has the line to itself.
 - Documents: a line break in an equation starts a new line; the equation went
-  on beside it. Its lines are set as the file asks: centered as one block with
-  their starts below one another, or each at the left, at the right or in the
-  middle. An equation wider than its line starts at the line's left edge; a
+  on beside it. One at the end of a paragraph leaves an empty line, as in Word.
+  The lines are set as the file asks: centered as one block with their starts
+  below one another, or each at the left, at the right or in the middle. An equation wider than its line starts at the line's left edge; a
   centered one had its start cut off as well as its end.
 - Documents: the rows of a matrix and of equations set one over another are as
   far apart as in Word, one line where the file asks for no more, and one and a
