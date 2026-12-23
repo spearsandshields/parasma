@@ -17,8 +17,8 @@ are held stable regardless.
   double-struck, script or Fraktur, and are upright, bold or bold italic where
   the file says so, those of a function's name too; all were drawn in the usual
   italic, and such names upright. Greek letters take the same styles, the usual
-  italic included; they were always upright. A fraction set without a bar has
-  none.
+  italic included, and so do the partial differential and the nabla; they were
+  always upright. A fraction set without a bar has none.
 - Documents: an equation on a line of its own stands where the equation says,
   or else where the document's equation settings do, which center it unless
   they say otherwise. The alignment of its paragraph, such as left or

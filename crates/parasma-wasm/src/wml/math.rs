@@ -622,15 +622,16 @@ pub(crate) fn math_alpha_pure(ch: char, plane: MathPlane) -> char {
     char::from_u32(mapped).unwrap_or(ch)
 }
 
-/// The place of a Greek letter in each of the styled Greek alphabets, which all
-/// run in one order: the capitals, the small letters, the variant forms.
-/// Declared: the nabla and the partial differential, which stand between them,
-/// are read as operators and take no style.
+/// The place of a Greek letter, the nabla or the partial differential in each
+/// of the styled Greek alphabets, which all run in one order: the capitals, the
+/// nabla, the small letters, the partial differential, the variant forms.
 fn greek_place(ch: char) -> Option<u32> {
     Some(match ch as u32 {
         c @ (0x0391..=0x03A1 | 0x03A3..=0x03A9) => c - 0x0391,
         0x03F4 => 17,
+        0x2207 => 25,
         c @ 0x03B1..=0x03C9 => c - 0x03B1 + 26,
+        0x2202 => 51,
         0x03F5 => 52,
         0x03D1 => 53,
         0x03F0 => 54,
@@ -1111,13 +1112,14 @@ fn row<I: IntoIterator<Item = MathBox>>(boxes: I) -> MathBox {
 // ─── text runs (leaf) ────────────────────────────────────────────────────────
 
 /// Is `c` a math *variable* letter (rendered italic by the OMML convention)?
-/// ASCII letters and the Greek letter blocks; digits/operators/space stay
-/// upright even inside one run (Word splits letters↔digits).
+/// ASCII letters, the Greek letter blocks, and the partial differential and
+/// the nabla (seen in Word); digits/operators/space stay upright even inside
+/// one run (Word splits letters↔digits).
 fn is_math_variable(c: char) -> bool {
     c.is_ascii_alphabetic()
         || matches!(
             c as u32,
-            0x0391..=0x03A9 | 0x03B1..=0x03C9 | 0x03D1..=0x03D6 | 0x03F0..=0x03F6
+            0x0391..=0x03A9 | 0x03B1..=0x03C9 | 0x03D1..=0x03D6 | 0x03F0..=0x03F6 | 0x2202 | 0x2207
         )
 }
 

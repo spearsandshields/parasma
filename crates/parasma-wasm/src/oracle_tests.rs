@@ -6783,6 +6783,7 @@ fn demath_char(c: char) -> char {
         .chain('a'..='z')
         .chain('0'..='9')
         .chain('\u{391}'..='\u{3F5}')
+        .chain(['∂', '∇'])
     {
         for plane in [
             Italic, Bold, BoldItalic, Script, BoldScript, Fraktur, BoldFraktur,
@@ -8081,7 +8082,7 @@ fn math_alphabet_maps_planes_and_letterlike_holes() {
     let greek = ('\u{391}'..='\u{3A1}')
         .chain('Σ'..='Ω')
         .chain('α'..='ω')
-        .chain("ϴϵϑϰϕϱϖ".chars());
+        .chain("ϴϵϑϰϕϱϖ∂∇".chars());
     for ch in latin.chain(greek) {
         for plane in [
             Italic,
@@ -8342,6 +8343,18 @@ fn math_style_sets_greek_letters() {
     assert_eq!(pr("sans-serif", "b"), "\u{1D768}\u{1D77F}");
     assert_eq!(pr("sans-serif", "bi"), "\u{1D7A2}\u{1D7B9}");
     assert_eq!(pr("fraktur", "p"), "Σπ");
+}
+
+/// The partial differential and the nabla take the same styles: Unicode has
+/// both in each of its Greek math alphabets. Seen in Word.
+#[test]
+fn math_style_sets_the_partial_and_the_nabla() {
+    let sty = |v: &str| math_letters(&format!(r#"<m:sty m:val="{v}"/>"#), "∂∇");
+    assert_eq!(math_letters("", "∂∇"), "\u{1D715}\u{1D6FB}");
+    assert_eq!(sty("p"), "∂∇");
+    assert_eq!(sty("b"), "\u{1D6DB}\u{1D6C1}");
+    assert_eq!(sty("bi"), "\u{1D74F}\u{1D735}");
+    assert_eq!(math_letters("<m:nor/>", "∂∇"), "∂∇");
 }
 
 /// §22.1.2.74: normal text is upright, and the format gives it no script or
