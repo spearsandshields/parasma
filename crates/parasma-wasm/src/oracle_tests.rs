@@ -8509,8 +8509,226 @@ fn math_breaks_wherever_text_does() {
     }
 }
 
+/// A run `text` with the children `pr` of its `m:rPr`.
+fn mrp(pr: &str, text: &str) -> String {
+    format!("<m:r><m:rPr>{pr}</m:rPr><m:t>{text}</m:t></m:r>")
+}
+
+/// Where the operators of each line of [`equation_lines`] start.
+fn operator_places(viewer: &Viewer) -> Vec<Vec<f64>> {
+    use crate::wml::math::MathNode;
+    let pages = viewer.pages.borrow();
+    let lines = pages[0].elements.iter().filter_map(|e| match e {
+        PageElement::Line(line) => line.segments.first(),
+        _ => None,
+    });
+    let held =
+        lines.filter_map(|s| Some((s.x_start, s.items.iter().find_map(|i| i.math.as_ref())?)));
+    let places = held.map(|(x, math)| {
+        let operators = math.nodes.iter().filter_map(|n| match n {
+            MathNode::Glyph { dx, text, .. } if "+=\u{2212}".contains(&**text) => Some(x + dx),
+            _ => None,
+        });
+        operators.collect()
+    });
+    places.collect()
+}
+
+/// §22.1.2.15: a break before a run or a box starts a line, below the start of the
+/// one before it, or below the operator of that one that `m:alnAt` counts to. The
+/// examples of the clause.
+#[test]
+fn math_manual_break_starts_a_line() {
+    let emulator = |pr: &str, held: &str| {
+        let pr = format!("<m:boxPr><m:opEmu/>{pr}</m:boxPr>");
+        format!("<m:box>{pr}<m:e>{}</m:e></m:box>", mr(held))
+    };
+    let set = |jc: &str, math: &str| {
+        let pr = format!(r#"<m:oMathParaPr><m:jc m:val="{jc}"/></m:oMathParaPr>"#);
+        let zone = format!("<m:oMathPara>{pr}<m:oMath>{math}</m:oMath></m:oMathPara>");
+        layout(math_docx(&p("", &zone)))
+    };
+    for jc in ["left", "center", "right", "centerGroup"] {
+        let math = [mr("a"), emulator("<m:brk/>", "=="), mr("b")].concat();
+        let lines = equation_lines(&set(jc, &math));
+        assert_eq!((&*lines[0].2, &*lines[1].2), ("a", "==b"), "{jc}");
+        assert_px(lines[1].0, lines[0].0, jc);
+
+        let sum = mr("a+b+c+d+e");
+        for at in 1..=6 {
+            let brk = format!(r#"<m:brk m:alnAt="{at}"/>"#);
+            let viewer = set(jc, &format!("{sum}{}", mrp(&brk, "+f+g")));
+            let places = operator_places(&viewer);
+            let first = equation_lines(&viewer)[0].0;
+            // The start of the line where it has no such operator.
+            let want = places[0].get(at - 1).copied().unwrap_or(first);
+            assert_px(places[1][0], want, "below the operator");
+        }
+        // The lines are one block.
+        let viewer = set(
+            jc,
+            &format!("{sum}{}", mrp(r#"<m:brk m:alnAt="4"/>"#, "+f+g")),
+        );
+        let lines = equation_lines(&viewer);
+        let end = lines[1].0 + lines[1].1;
+        assert!(end > lines[0].0 + lines[0].1);
+        match jc {
+            "left" => assert_px(lines[0].0, MATH_LEFT, jc),
+            "right" => assert_px(end, MATH_LEFT + MATH_ROOM, jc),
+            _ => assert_px(lines[0].0 + end, 2.0 * MATH_LEFT + MATH_ROOM, jc),
+        }
+    }
+    let lines = |math: &str| equation_lines(&set("left", math));
+    let brk = |text: &str| mrp("<m:brk/>", text);
+    // The operator is one between two terms, as in the printed example.
+    let within = lines(&mr("a+f"))[0].1 - lines(&mr("a"))[0].1;
+    let space = 4.0 / 18.0 * 11.0 * 4.0 / 3.0;
+    assert_px(
+        lines(&format!("{}{}", mr("a"), brk("+f")))[1].1,
+        within - space,
+        "the second",
+    );
+    // Each line starts where the one before it does, or its operator is.
+    let at = r#"<m:brk m:alnAt="1"/>"#;
+    let three = [mr("a+b"), mrp(at, "+c+d"), mrp(at, "+e"), brk("+f")].concat();
+    let places = operator_places(&set("left", &three));
+    assert_px(places[1][0], places[0][0], "the second line");
+    assert_px(places[2][0], places[1][0], "the third line");
+    assert_px(places[3][0], places[2][0], "the fourth line");
+    // One where a line starts already adds none.
+    assert_eq!(lines(&brk("a+b")).len(), 1);
+    let twice = [&*mr("a+b"), MATH_BREAK, &*mrp(at, "+c")].concat();
+    let places = operator_places(&set("left", &twice));
+    assert_eq!(places.len(), 2);
+    assert_px(places[1][0], places[0][0], "after a break of the text");
+    // In a line of text the rest starts the next line.
+    let zone = format!("<m:oMath>{}{}</m:oMath>", mr("a+b"), mrp(at, "+c"));
+    let body = p("", &[r("", "Text "), zone, r("", " more")].concat());
+    let lines = equation_lines(&layout(math_docx(&body)));
+    assert_eq!(lines.len(), 2);
+    assert_px(lines[1].0, MATH_LEFT, "in a line of text");
+    // The operator is on both lines where the document says so.
+    let settings = r#"<m:mathPr><m:brkBin m:val="repeat"/><m:brkBinSub m:val="-+"/></m:mathPr>"#;
+    let zone = format!("<m:oMath>{}{}</m:oMath>", mr("a"), brk("-b"));
+    let lines = equation_lines(&layout(math_docx_with(&p("", &zone), settings)));
+    assert_eq!((&*lines[0].2, &*lines[1].2), ("a\u{2212}", "+b"));
+}
+
+/// §22.1.2.3: the lines of a math paragraph stand with their alignment points
+/// below one another, a run's first operator and a box that is an operator. The
+/// example of the clause.
+#[test]
+fn math_alignment_points_line_up() {
+    let aln = |text: &str| mrp("<m:aln/>", text);
+    let para = |zones: &[&str]| {
+        let zones: String = zones
+            .iter()
+            .map(|z| format!("<m:oMath>{z}</m:oMath>"))
+            .collect();
+        layout(math_docx(&p(
+            "",
+            &format!("<m:oMathPara>{zones}</m:oMathPara>"),
+        )))
+    };
+    let first = [mr("a+b"), aln("-c"), mr("=2")].concat();
+    let second = [mr("x"), aln("-y+z"), mr("=3")].concat();
+    for zones in [
+        vec![format!("{first}{MATH_BREAK}{second}")],
+        vec![format!("{first}{MATH_BREAK}"), second.clone()],
+    ] {
+        let viewer = para(&zones.iter().map(|z| &**z).collect::<Vec<_>>());
+        let places = operator_places(&viewer);
+        assert_px(places[1][0], places[0][1], "the minus signs");
+        let lines = equation_lines(&viewer);
+        let end = lines.iter().map(|(x, w, _)| x + w).fold(0.0, f64::max);
+        assert_px(
+            lines[0].0 + end,
+            2.0 * MATH_LEFT + MATH_ROOM,
+            "centred as one",
+        );
+    }
+    // A line with none starts where the block does, and one that an author broke
+    // off goes with the line before it.
+    let brk = mrp(r#"<m:brk m:alnAt="1"/>"#, "+w");
+    let viewer = para(&[&[
+        &*first,
+        MATH_BREAK,
+        &*second,
+        &*brk,
+        MATH_BREAK,
+        &*mr("k=l"),
+    ]
+    .concat()]);
+    let places = operator_places(&viewer);
+    let lines = equation_lines(&viewer);
+    assert_px(places[1][0], places[0][1], "the minus signs");
+    assert_px(places[2][0], places[1][0], "below the second line's");
+    assert_px(lines[3].0, lines[0].0, "the last line");
+    // A box is one only if it is an operator.
+    let boxed = |pr: &str| {
+        let pr = format!("<m:boxPr>{pr}<m:aln/></m:boxPr>");
+        let line = |before: &str| {
+            let held = mr("=");
+            format!(
+                "{}<m:box>{pr}<m:e>{held}</m:e></m:box>{}",
+                mr(before),
+                mr("b")
+            )
+        };
+        let zone = [&*line("aaa"), MATH_BREAK, &*line("a")].concat();
+        operator_places(&para(&[&zone]))
+    };
+    let places = boxed("<m:opEmu/>");
+    assert_px(places[1][0], places[0][0], "the emulators");
+    let places = boxed("");
+    assert!(places[1][0] < places[0][0] - 1.0);
+}
+
+/// §22.1.2.73: an equation breaks at the operators in a box too, unless the box
+/// says not.
+#[test]
+fn math_breaks_in_a_box() {
+    let row = mr(&"a+".repeat(60)) + &mr("a");
+    let boxed =
+        |pr: &str, held: &str| format!("<m:box><m:boxPr>{pr}</m:boxPr><m:e>{held}</m:e></m:box>");
+    let plain = display_lines("", "", &format!("{}{row}", mr("f=")));
+    assert!(plain.len() > 2);
+    let zero = r#"<m:noBreak m:val="0"/>"#;
+    for held in [
+        boxed("", &row),
+        boxed(zero, &row),
+        boxed("", &boxed(zero, &row)),
+        boxed(
+            "",
+            &format!("{}{}", boxed("", &mr("a+a")), mr(&"+a".repeat(59))),
+        ),
+    ] {
+        let lines = display_lines("", "", &format!("{}{held}", mr("f=")));
+        assert_eq!(lines.len(), plain.len());
+        for (got, want) in lines.iter().zip(&plain) {
+            assert_eq!(got.2, want.2);
+            assert_px(got.0, want.0, "the start");
+            assert_px(got.1, want.1, "the width");
+        }
+    }
+    for pr in [
+        "<m:noBreak/>",
+        r#"<m:noBreak m:val="1"/>"#,
+        "<m:opEmu/><m:noBreak/>",
+    ] {
+        let lines = display_lines("", "", &boxed(pr, &row));
+        assert_eq!(lines.len(), 1, "{pr}");
+    }
+    // The operator at a break is on both lines there too.
+    let settings = r#"<m:brkBin m:val="repeat"/><m:brkBinSub m:val="-+"/>"#;
+    let held = boxed("", &mr(&format!("a{}", "-a".repeat(60))));
+    let lines = display_lines(settings, "", &held);
+    assert!(lines[0].2.ends_with('\u{2212}') && lines[1].2.starts_with("+a"));
+}
+
 /// An equation of very many terms lays out in time, in every place that breaks
-/// it, and so does one in boxes in boxes.
+/// it, and so does one in boxes in boxes, one of very many lines that an author
+/// broke off, and very many on one line.
 #[test]
 fn math_of_many_terms_lays_out_in_time() {
     let sum = mr(&"+a".repeat(20_000));
@@ -8518,6 +8736,11 @@ fn math_of_many_terms_lays_out_in_time() {
     let boxed = (0..50).fold(mr(&"+a".repeat(1_000)), |held, _| {
         format!("<m:box><m:boxPr><m:noBreak m:val=\"0\"/></m:boxPr><m:e>{held}</m:e></m:box>")
     });
+    let broken_off = mrp(r#"<m:brk m:alnAt="2"/><m:aln/>"#, "+a+a").repeat(3_000);
+    let zones = format!(
+        "<m:oMathPara>{}</m:oMathPara>",
+        zone(&mr("+a")).repeat(5_000)
+    );
     let anchor = wrap_square_textbox_anchor(TWO_INCH_EMU);
     let settings = r#"<m:mathPr><m:brkBin m:val="repeat"/></m:mathPr>"#;
     let rtl = r("<w:rtl/>", "\u{5D0} ");
@@ -8527,6 +8750,8 @@ fn math_of_many_terms_lays_out_in_time() {
         p("<w:bidi/>", &format!("{rtl}{}", zone(&sum))),
         p("", &format!("{anchor}{}", zone(&sum))),
         p("", &zone(&boxed)),
+        p("", &zone(&broken_off)),
+        p("", &zones),
     ] {
         let viewer = laid_out_in_time(|| layout(math_float_docx(&body)));
         assert!(!viewer.pages.borrow().is_empty());

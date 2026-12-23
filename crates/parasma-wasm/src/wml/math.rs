@@ -29,11 +29,11 @@
 //! with none between them share a line (measured in Word), though §22.1.2.77 has
 //! each `m:oMath` of a math paragraph start one. A zone wider than its line breaks
 //! at an operator, as Word breaks one (measured): it is laid out in the parts that
-//! a line can end between ([`layout_parts`]), each an Item for the packers, and
+//! a line can end between ([`layout_lines`]), each an Item for the packers, and
 //! those that share a line are made one again when that is placed
 //! ([`join_parts`]). The document says which of the two lines has the operator
-//! ([`BreakAt`]). Declared: a run or a box with `m:brk` (§22.1.2.15) does not
-//! start a line yet, nor does `m:aln` (§22.1.2.3) line one up.
+//! ([`BreakAt`]). An author can break a zone too, at a run or a box, and have its
+//! lines stand below one another at an operator ([`leads`]).
 //!
 //! Placement: parts are measured by the ink of their glyphs and placed by the
 //! constants of the OpenType `MATH` table ([`MathConstants`]), in the size and
@@ -68,10 +68,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ooxml_omml::{
-    Accent, Bar, BaseAlign, BorderBox, ColumnAlign, Delimiter, DelimiterShape, EquationArray,
-    Fraction, FractionType, Function, GroupChar, LimitLocation, MathElement, MathRun, MathScript,
-    MathStyle, MathZone, Matrix, Nary, Phantom, PreScript, Radical, Spacing, SpacingRule,
-    VerticalPosition, WordProperties,
+    Accent, Bar, BaseAlign, BorderBox, BoxProperties, ColumnAlign, Delimiter, DelimiterShape,
+    EquationArray, Fraction, FractionType, Function, GroupChar, LimitLocation, ManualBreak,
+    MathElement, MathRun, MathScript, MathStyle, MathZone, Matrix, Nary, Phantom, PreScript,
+    Radical, Spacing, SpacingRule, VerticalPosition, WordProperties,
 };
 use ooxml_wml::ext::{ParagraphExt, RunExt};
 use ooxml_wml::types::{Run, RunContent, RunProperties, Text};
@@ -1023,12 +1023,17 @@ impl MathBox {
         self.absorb(part, at, 0.0);
     }
 
-    /// Make it all that its line holds of its equation.
-    fn end_line(&mut self) {
+    /// End its line after it: what the gap there is for is on the next one.
+    fn close(&mut self) {
         let gap = self.gap.take().unwrap_or(0.0);
         if let Some(operator) = self.again.take() {
             self.absorb(*operator, self.width + gap, 0.0);
         }
+    }
+
+    /// Make it all that its line holds of its equation.
+    fn end_line(&mut self) {
+        self.close();
         if let Some(plus) = self.plus.take() {
             self.nodes.splice(..1, plus.nodes);
         }
@@ -1339,17 +1344,72 @@ pub(crate) fn spread_over(items: &mut [Item], room: f64) {
 // ─── entry points ────────────────────────────────────────────────────────────
 
 /// One line of an equation, up to a break the file holds.
+#[derive(Default)]
 struct Line {
     /// The parts it ends between if it is too wide for the page: one at least.
     parts: Vec<MathBox>,
+    /// How wide they are together, px.
+    width: f64,
+    /// The break of an author's that it starts at (§22.1.2.15 `m:brk`).
+    brk: Option<ManualBreak>,
+    /// Where its operators start, and the first of its alignment points
+    /// (§22.1.2.3 `m:aln`), px from its own start.
+    operators: Vec<f64>,
+    point: Option<f64>,
     /// Whether a break ends it.
     ended: bool,
 }
 
 impl Line {
-    fn width(&self) -> f64 {
-        self.parts.iter().map(|part| part.width + part.gap()).sum()
+    fn push(&mut self, part: MathBox) {
+        self.width += part.width + part.gap();
+        self.parts.push(part);
     }
+
+    /// Take in `next`, which goes on where it ends.
+    fn append(&mut self, next: Line) {
+        let by = self.width;
+        self.width += next.width;
+        self.operators.extend(next.operators.iter().map(|x| x + by));
+        self.point = self.point.or(next.point.map(|x| x + by));
+        self.parts.extend(next.parts);
+        self.ended = next.ended;
+    }
+}
+
+/// How far each of `lines` starts from the start of the block they are, px.
+///
+/// One that an author broke off starts below the start of the line before it, or
+/// below the operator of that one that `m:alnAt` counts to (§22.1.2.15). Then the
+/// lines with an alignment point go to the right until those are below one another
+/// (§22.1.2.3), and with each the ones broken off it.
+///
+/// Declared: one that counts further than the line before it has operators starts
+/// below its start, and where the page breaks that line again, the operators are
+/// counted and stand as if it did not.
+fn leads(lines: &[Line]) -> Vec<f64> {
+    let mut leads: Vec<f64> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let below = i.checked_sub(1).zip(line.brk).map(|(before, brk)| {
+            let nth = usize::from(brk.align_at.unwrap_or(0)).checked_sub(1);
+            let operator = nth.and_then(|n| lines[before].operators.get(n));
+            leads[before] + operator.unwrap_or(&0.0)
+        });
+        leads.push(below.unwrap_or(0.0));
+    }
+    let place = |(line, lead): (&Line, &f64)| Some(line.point? + lead);
+    let points = lines.iter().zip(&leads).filter_map(place);
+    let far = points.fold(0.0, f64::max);
+    let mut by = 0.0;
+    for (line, lead) in lines.iter().zip(&mut leads) {
+        by = match line.point {
+            Some(point) => far - (point + *lead),
+            None if line.brk.is_some() => by,
+            None => 0.0,
+        };
+        *lead += by;
+    }
+    leads
 }
 
 /// Lay out one math zone onto `lines`, the lines of its equation: it goes on on the
@@ -1411,18 +1471,22 @@ fn layout_math_zone(
             break;
         }
         let ctx = &ctx.formatted(first(elements).flatten());
-        let atoms = element_atoms(elements, MathStyle::Italic, style, ctx);
-        let mut parts = layout_parts(atoms, style, ctx);
-        for part in &mut parts {
+        let mut own = layout_lines(zone_atoms(elements, style, ctx), style, ctx);
+        for part in own.iter_mut().flat_map(|line| &mut line.parts) {
             part.ascent = ascent.max(part.ascent + leading);
             part.descent = descent.max(part.descent);
         }
-        match lines.last_mut().filter(|line| !line.ended) {
-            Some(line) => {
-                line.parts.append(&mut parts);
-                line.ended = ended;
+        if let Some(last) = own.last_mut() {
+            last.ended = ended;
+        }
+        for line in own {
+            match lines.last_mut().filter(|before| !before.ended) {
+                Some(before) if line.brk.is_none() => before.append(line),
+                before => {
+                    before.into_iter().for_each(|before| before.ended = true);
+                    lines.push(line);
+                }
             }
-            None => lines.push(Line { parts, ended }),
         }
     }
 }
@@ -1460,19 +1524,25 @@ fn layout_equation(
         let zone = parse_zone(zone);
         layout_math_zone(&zone, formatting, settings, equation.display, &mut lines);
     }
+    let leads = leads(&lines);
+    let related = |line: &Line| line.brk.is_some() || line.point.is_some();
     let block = match equation.jc {
-        Some(Jc::CenterGroup) => lines.iter().map(Line::width).fold(0.0, f64::max),
-        _ => 0.0,
+        Some(Jc::CenterGroup) => true,
+        _ => lines.iter().any(related),
     };
-    let own = Display {
-        align: equation.jc.map(Jc::align),
-        block,
-        lead: 0.0,
-    };
-    let broken_off = settings.broken_off().unwrap_or(own);
+    let ends = lines.iter().zip(&leads).filter(|_| block);
+    let block = ends.map(|(line, lead)| lead + line.width);
+    let block = block.fold(0.0, f64::max);
     let mut items = Vec::new();
-    for line in lines {
+    for (line, lead) in lines.into_iter().zip(leads) {
         let last = line.parts.len() - 1;
+        let own = Display {
+            align: equation.jc.map(Jc::align),
+            block,
+            lead,
+        };
+        let after = Display { lead: 0.0, ..own };
+        let broken_off = settings.broken_off().unwrap_or(after);
         let mut display = own;
         for (i, mut part) in line.parts.into_iter().enumerate() {
             part.display = equation.display.then_some(display);
@@ -1650,7 +1720,8 @@ fn element_atoms(
     elements.iter().flat_map(atoms).collect()
 }
 
-/// The atoms of `el`: those of a run, or the one an object is.
+/// The atoms of `el`: those of a run, the parts of a box, or the one that any other
+/// object is.
 fn layout_element(
     el: &MathElement,
     default: MathStyle,
@@ -1680,7 +1751,7 @@ fn layout_element(
         MathElement::LowerLimit(l) => layout_limits(&l.base, Some(&l.limit), None, style, ctx),
         MathElement::UpperLimit(l) => layout_limits(&l.base, None, Some(&l.limit), style, ctx),
         MathElement::PreScript(p) => layout_pre_script(p, style, ctx),
-        MathElement::Box(b) => layout_box(b, style, ctx),
+        MathElement::Box(b) => return layout_box(b, style, ctx),
         MathElement::BorderBox(b) => layout_border_box(b, style, ctx),
         MathElement::Phantom(p) => layout_phantom(p, style, ctx),
         MathElement::Break => return Vec::new(),
@@ -1772,12 +1843,16 @@ fn glue(before: AtomClass, after: AtomClass, style: Style) -> f64 {
 /// (§22.1.2.15), and Word was measured to break one, not where. So a line has as
 /// many terms as fit, and a relation is no better a break than another operator.
 fn may_break(before: AtomClass, after: AtomClass, at: BreakAt) -> bool {
-    use AtomClass::{Bin, Rel};
     let operator = match at {
         BreakAt::After => before,
         BreakAt::Before | BreakAt::Repeat { .. } => after,
     };
-    matches!(operator, Bin | Rel) && (before, after) != (Rel, Rel)
+    is_operator(operator) && (before, after) != (AtomClass::Rel, AtomClass::Rel)
+}
+
+/// The class of an operator that an equation can break at.
+fn is_operator(class: AtomClass) -> bool {
+    matches!(class, AtomClass::Bin | AtomClass::Rel)
 }
 
 /// The class of an atom that is a term or an operator, not what stands between two.
@@ -1785,7 +1860,8 @@ fn is_term(class: AtomClass) -> bool {
     !matches!(class, AtomClass::Blank | AtomClass::Mark)
 }
 
-/// `atoms`, each as what it is in its row and with the space before it.
+/// `atoms`, each as what it is in its row and with the space before it. The parts of
+/// a box ([`layout_box`]) are as far apart as in it.
 ///
 /// A binary operator that lacks a term on one side is a sign, and stands close
 /// to the other. One that is all there is keeps its class, for what it is part
@@ -1799,14 +1875,15 @@ fn spaced(
     use AtomClass::*;
     let em = ctx.em(style);
     let firsts: Vec<AtomClass> = atoms.iter().map(|b| b.first).collect();
-    // The last of the term before, and how much of it leans over.
-    let mut term: Option<(AtomClass, f64)> = None;
+    // The last of the term before, how much of it leans over, and the space after it
+    // if that is known.
+    let mut term: Option<(AtomClass, f64, Option<f64>)> = None;
     let atoms = atoms.into_iter().enumerate();
     atoms.map(move |(i, mut atom)| {
         if !is_term(atom.first) {
             return (0.0, atom);
         }
-        let before = term.map(|(class, _)| class);
+        let before = term.map(|(class, ..)| class);
         let after = firsts[i + 1..].iter().copied().find(|c| is_term(*c));
         let sign = matches!(before, None | Some(Bin | Rel | Op | Open | Punct))
             || matches!(after, None | Some(Rel | Close | Punct));
@@ -1815,11 +1892,12 @@ fn spaced(
             atom = atom.of(Ord);
         }
         let space = match term {
-            Some((Letter, slant)) if atom.first == Letter => -slant,
-            Some((before, _)) => glue(before, atom.first, style) / 18.0 * em,
+            Some((.., Some(gap))) => gap,
+            Some((Letter, slant, _)) if atom.first == Letter => -slant,
+            Some((before, ..)) => glue(before, atom.first, style) / 18.0 * em,
             None => 0.0,
         };
-        term = Some((atom.last, atom.slant));
+        term = Some((atom.last, atom.slant, atom.gap));
         (space, atom)
     })
 }
@@ -1843,47 +1921,146 @@ fn spread_alone(mut atoms: Vec<MathBox>) -> (Vec<(usize, f64)>, Vec<MathBox>) {
     (spread, atoms)
 }
 
-/// The [`row`] of `atoms`, in the parts that a line can end between: one at least.
-/// The blanks before a break are in the space there.
-fn layout_parts(atoms: Vec<MathBox>, style: Style, ctx: &MathContext) -> Vec<MathBox> {
-    let atoms = atoms.into_iter().filter(|b| !b.is_empty()).collect();
-    let (spread, atoms) = spread_alone(atoms);
-    let mut parts = Vec::new();
-    let mut part = MathBox::empty().of(AtomClass::Blank);
-    // How wide it is up to its last term.
-    let mut end = 0.0;
+/// An atom of a zone, and what the file says of the lines there.
+struct Atom {
+    held: MathBox,
+    /// The break that an author put before it (§22.1.2.15 `m:brk`).
+    brk: Option<ManualBreak>,
+    /// Whether it is an alignment point (§22.1.2.3 `m:aln`).
+    point: bool,
+}
+
+impl From<MathBox> for Atom {
+    fn from(held: MathBox) -> Self {
+        let (brk, point) = (None, false);
+        Atom { held, brk, point }
+    }
+}
+
+/// The atoms of `elements`, a zone's or those of it up to a `w:br`, none of them
+/// empty. The alignment point of a run is its first operator, and a box is one if
+/// it is an operator (§22.1.2.3). Declared: a run that a `w:br` cuts has one on
+/// each of its lines.
+fn zone_atoms(elements: &[MathElement], style: Style, ctx: &MathContext) -> Vec<Atom> {
+    let mut out: Vec<Atom> = Vec::new();
+    let mut brk = None;
+    for el in elements {
+        let atoms = layout_element(el, MathStyle::Italic, style, ctx).into_iter();
+        let mut atoms: Vec<Atom> = atoms
+            .filter(|held| !held.is_empty())
+            .map(Atom::from)
+            .collect();
+        let (own, point, any) = match el {
+            MathElement::Run(MathRun {
+                properties: Some(pr),
+                ..
+            }) => (pr.manual_break, pr.align_point, false),
+            MathElement::Box(b) => {
+                let pr = &b.properties;
+                (pr.manual_break, pr.align_point && pr.operator, true)
+            }
+            _ => (None, false, false),
+        };
+        let operator = |a: &&mut Atom| any || is_operator(a.held.first);
+        if let Some(atom) = atoms.iter_mut().find(operator) {
+            atom.point = point;
+        }
+        brk = own.or(brk);
+        if let Some(first) = atoms.first_mut() {
+            first.brk = brk.take();
+        }
+        out.append(&mut atoms);
+    }
+    out
+}
+
+/// What the line has at its end and the next one at its start, of an operator that
+/// an equation breaks before: `plus` is the sign that a minus can be there.
+fn at_break(
+    operator: &MathBox,
+    plus: Option<Box<MathBox>>,
+    at: BreakAt,
+) -> (Option<Box<MathBox>>, Option<Box<MathBox>>) {
+    let BreakAt::Repeat { plus_ends, .. } = at else {
+        return (None, None);
+    };
+    if !is_operator(operator.first) {
+        return (None, None);
+    }
+    let (ends, starts) = match plus_ends {
+        true => (plus, None),
+        false => (None, plus),
+    };
+    let ends = ends.unwrap_or_else(|| Box::new(operator.clone()));
+    (Some(ends), starts)
+}
+
+/// The [`row`] of `atoms`, none of them empty: its lines, one at least, that a
+/// break of an author's is between, each in the parts that the line can end
+/// between. The blanks before a break are in the space there.
+fn layout_lines(atoms: Vec<Atom>, style: Style, ctx: &MathContext) -> Vec<Line> {
+    let said: Vec<_> = atoms.iter().map(|a| (a.brk, a.point)).collect();
+    let (spread, atoms) = spread_alone(atoms.into_iter().map(|a| a.held).collect());
     let break_at = ctx.settings.break_at;
-    for (space, mut atom) in spaced(atoms, style, ctx) {
-        part.width += space;
+    let begun = || MathBox::empty().of(AtomClass::Blank);
+    let mut lines = Vec::new();
+    let mut line = Line::default();
+    let mut part = begun();
+    // How wide the part is up to its last term.
+    let mut end = 0.0;
+    // What the line has at its end after the last atom, if that is the part of a box
+    // that another one follows.
+    let mut seam: Option<Option<Box<MathBox>>> = None;
+    for ((space, mut atom), (brk, point)) in spaced(atoms, style, ctx).zip(said) {
         let term = is_term(atom.first);
         let plus = atom.plus.take();
-        if term && is_term(part.last) && may_break(part.last, atom.first, break_at) {
-            part.gap = Some(part.width - end);
+        let seam_before = seam.take();
+        let forced = brk.is_some() && !(line.parts.is_empty() && part.is_empty());
+        let can_break = term
+            && is_term(part.last)
+            && (seam_before.is_some() || may_break(part.last, atom.first, break_at));
+        part.width += space;
+        if forced || can_break {
+            let (again, starts) = match seam_before {
+                Some(again) => (again, plus),
+                None => at_break(&atom, plus, break_at),
+            };
+            let gap = part.width - end;
             part.width = end;
-            let mut next = MathBox::empty();
-            if let BreakAt::Repeat { plus_ends, .. } = break_at {
-                let (ends, starts) = match plus_ends {
-                    true => (plus, None),
-                    false => (None, plus),
-                };
-                part.again = Some(ends.unwrap_or_else(|| Box::new(atom.clone())));
-                next.plus = starts;
+            (part.gap, part.again) = (Some(gap), again);
+            if forced {
+                part.close();
             }
-            parts.push(std::mem::replace(&mut part, next));
+            line.push(std::mem::replace(&mut part, begun()));
+            part.plus = starts;
+            end = 0.0;
         }
+        if forced {
+            line.ended = true;
+            lines.push(std::mem::take(&mut line));
+        }
+        line.brk = line.brk.or(brk);
         let at = part.width;
         if term {
-            if part.nodes.is_empty() {
+            if !is_term(part.last) {
                 part.first = atom.first;
             }
             (part.last, part.slant) = (atom.last, atom.slant);
             end = at + atom.width;
         }
+        if is_operator(atom.first) {
+            line.operators.push(line.width + at);
+        }
+        if point {
+            line.point.get_or_insert(line.width + at);
+        }
+        seam = atom.gap.map(|_| atom.again.take());
         part.absorb(atom, at, 0.0);
     }
     part.spread = spread;
-    parts.push(part);
-    parts
+    line.push(part);
+    lines.push(line);
+    lines
 }
 
 /// Where a mark of an equation array stands in its row: the first node after it,
@@ -2951,31 +3128,49 @@ fn layout_border_box(b: &BorderBox, style: Style, ctx: &MathContext) -> MathBox 
     }
 }
 
-/// Box (`m:box`): what it holds, as one atom (§22.1.2.13). It is a term, or an
-/// operator (§22.1.2.80) of the kind at its ends, binary where that is no
-/// operator, or a differential (§22.1.2.29), which has a thin space before it
-/// (measured in Word).
+/// Whether a line can end in a box. Of one that does not say, §22.1.2.73 has both
+/// that "breaks can occur inside box" and that it is as if `m:noBreak` were there.
+/// The first is about the box, the other about a value that is not there, so the
+/// first counts. Word was not measured.
+fn breaks_inside(pr: &BoxProperties) -> bool {
+    !pr.no_break.unwrap_or(false)
+}
+
+/// Box (`m:box`): what it holds, as one atom (§22.1.2.13), or as the parts that a
+/// line can end between. It is a term, or an operator (§22.1.2.80) of the kind at
+/// its ends, binary where that is no operator, or a differential (§22.1.2.29),
+/// which has a thin space before it (measured in Word).
 ///
-/// Declared: `m:brk` (§22.1.2.15), by which a line starts at the box, is not used
-/// yet, and neither are `m:aln` and `m:noBreak`, which are about the lines of an
-/// equation too long for one.
-fn layout_box(b: &ooxml_omml::MathBox, style: Style, ctx: &MathContext) -> MathBox {
+/// Declared: `m:brk` and `m:aln` are for the objects of a zone, and do nothing in
+/// a box or another object.
+fn layout_box(b: &ooxml_omml::MathBox, style: Style, ctx: &MathContext) -> Vec<MathBox> {
     use AtomClass::{Bin, Inner, Op, Ord, Rel};
-    let held = layout_zone(&b.content, style, ctx);
+    let pr = &b.properties;
+    let mut parts = if breaks_inside(pr) {
+        let held = &b.content.elements;
+        let ctx = &ctx.formatted(first(held).flatten());
+        let atoms = element_atoms(held, MathStyle::Italic, style, ctx).into_iter();
+        let atoms = atoms.filter(|held| !held.is_empty()).map(Atom::from);
+        layout_lines(atoms.collect(), style, ctx).remove(0).parts
+    } else {
+        vec![layout_zone(&b.content, style, ctx)]
+    };
     let operator = |class| match class {
         Op | Rel => class,
         _ => Bin,
     };
-    let (first, last) = match &b.properties {
-        pr if pr.operator => (operator(held.first), operator(held.last)),
-        pr if pr.differential => (Inner, Ord),
+    let last = parts.len() - 1;
+    let (start, end) = match pr {
+        _ if pr.operator => (operator(parts[0].first), operator(parts[last].last)),
+        _ if pr.differential => (Inner, Ord),
         _ => (Ord, Ord),
     };
-    MathBox {
-        first,
-        last,
-        ..held
+    for part in &mut parts {
+        (part.first, part.last) = (Ord, Ord);
     }
+    parts[0].first = start;
+    parts[last].last = end;
+    parts
 }
 
 /// Phantom (`m:phant`): what it holds, not drawn if `m:show` says so (§22.1.2.96),

@@ -48,6 +48,10 @@ are held stable regardless.
   lines to itself are indented by an inch, or as the document asks, and one in
   a line of text begins on that line. What holds no operator to break at starts
   at the line's left edge.
+- Documents: a line that the author broke off an equation starts below the start
+  of the one before it, or below the operator the file names, and lines with an
+  alignment mark stand with those marks below one another. The first went on
+  beside the line before it, and the marks did nothing.
 - Documents: the rows of a matrix and of equations set one over another are as
   far apart as in Word, one line where the file asks for no more, and one and a
   half, two or any other number where it does. They were too far apart, and
