@@ -45,13 +45,15 @@ are held stable regardless.
 - Documents: an equation wider than its line goes on on the next one, as in
   Word. It breaks at an operator, inside brackets and after a sum too. The
   operator starts the next line, or ends this one or is on both where the
-  document asks for that. The equation ran off the edge of the page, and a
-  centered one at both sides. The further lines of an equation that has its
-  lines to itself are indented by an inch, or as the document asks, but not in
-  a cell or a column too narrow for that; and one in a line of text begins on
-  that line. What the file sets in a box stays on one line unless the box
-  allows breaks. What holds no operator to break at starts at the line's left
-  edge.
+  document asks for that. An equals sign or an arrow is preferred to a plus, a
+  plus to a times sign or a slash, and any of them outside brackets to one
+  inside, if it is not near the start of the line. The equation ran off the
+  edge of the page, and a centered one at both sides. The further lines of an
+  equation that has its lines to itself are indented by an inch, or as the
+  document asks, but not in a cell or a column too narrow for that; and one in
+  a line of text begins on that line. What the file sets in a box stays on one
+  line unless the box allows breaks. What holds no operator to break at starts
+  at the line's left edge.
 - Documents: a line that the author broke off an equation starts below the start
   of the one before it, or below the operator the file names, and lines with an
   alignment mark stand with those marks below one another. The first went on

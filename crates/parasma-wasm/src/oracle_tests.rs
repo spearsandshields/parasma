@@ -606,12 +606,10 @@ fn geometry_dump(viewer: &Viewer) -> String {
                         // `spread` moves the nodes and widens the box while
                         // its line is placed.
                         spread: _,
-                        // `gap` is in the width where its line goes on past it,
-                        // and gone where that ends.
-                        gap: _,
-                        // `again` and `plus` are among the nodes where the line
-                        // breaks at them.
-                        again: _,
+                        // `seam` is in the width where its line goes on past it.
+                        // Where that ends the operator there is among the nodes,
+                        // and so is `plus`.
+                        seam: _,
                         plus: _,
                         // `letters` is in the ascent and the descent, and `slant`,
                         // `first` and `last` place what is beside a box while the
@@ -8164,8 +8162,8 @@ fn display_lines(math_pr: &str, ppr: &str, math: &str) -> Vec<(f64, f64, String)
 }
 
 /// A display equation wider than its line breaks before an operator, as in Word
-/// (measured, but not at which one) and as §22.1.2.16 has it by default. Its
-/// first line fills the room, and the lines after it are indented by an inch
+/// (measured) and as §22.1.2.16 has it by default. Its first line fills the room
+/// where all operators are as good, and the lines after it are indented by an inch
 /// (§22.1.2.120).
 #[test]
 fn math_wider_than_its_line_breaks_before_an_operator() {
@@ -8218,10 +8216,12 @@ fn math_breaks_at_the_operators_of_its_row() {
         };
         assert!(got.iter().all(|c| *c == drawn), "{operator}: {got:?}");
     }
-    for (term, start) in [("x+-aaa", '+'), ("x=/aaa", '='), ("x/=aaa", '='), ("x(=aaa=)", 'x')] {
-        let got = starts(&mr(&format!("x{}", format!("+{term}").repeat(24))));
-        assert!(got.iter().all(|c| *c == '+' || *c == start), "{term}: {got:?}");
+    for (term, start) in [("+x+-aaa", '+'), ("+x=/aaa", '='), ("+x/=aaa", '=')] {
+        let got = starts(&mr(&format!("x{}", term.repeat(24))));
+        assert!(!got.is_empty() && got.iter().all(|c| *c == start), "{term}: {got:?}");
     }
+    let brackets = mr(&format!("x{}", "+x(=aaa)".repeat(24)));
+    assert!(starts(&brackets).iter().all(|c| *c == '+'));
     let wide = "a+".repeat(40);
     let text = |t: &str| format!("<m:r><m:rPr><m:nor/></m:rPr><m:t>{t}</m:t></m:r>");
     let row = mr(&format!("{wide}a"));
@@ -8316,6 +8316,83 @@ fn math_breaks_in_brackets_and_after_a_sum() {
     for math in [brackets(&row("-a")), sum(&row("-a")), brackets(&sum(&row("-a")))] {
         let lines = display_lines(settings, "", &math);
         assert!(lines[0].2.ends_with('\u{2212}') && lines[1].2.starts_with("+a"), "{lines:?}");
+    }
+}
+
+/// An equation too wide for its line ends it at the best operator, and not at the
+/// last that fits, unless that is near the start of the line: beside a float, and
+/// after text on its line, too. A relation is better than a sum, that than a product
+/// or a slash, and one outside `m:d` than one in it (measured in Word). An operator
+/// that is as good as a later one is not taken.
+#[test]
+fn math_ends_a_line_at_the_best_operator() {
+    let anchor = wrap_square_textbox_anchor(TWO_INCH_EMU);
+    let lines = |before: &str, math: &str, room: f64| -> Vec<String> {
+        let (float, room) = match room {
+            MATH_ROOM => ("", room),
+            _ => (&*anchor, room),
+        };
+        let zone = format!("<m:oMath>{math}</m:oMath>");
+        let zone = match before {
+            "" => format!("<m:oMathPara>{zone}</m:oMathPara>"),
+            _ => zone,
+        };
+        let body = p("", &[float, before, &zone].concat());
+        let got = equation_lines(&layout(math_float_docx(&body)));
+        assert!(got.iter().all(|(_, width, _)| *width <= room), "{math}");
+        got.into_iter().map(|(_, _, text)| text).collect()
+    };
+    let letter = math_advance("\u{1D44E}", 11.0);
+    // The room of a line of the page, and of one beside the float.
+    for room in [MATH_ROOM, MATH_ROOM - 192.0] {
+        let term = |share: f64| "a".repeat((room * share / letter) as usize);
+        let brackets = |held: &str| format!("<m:d><m:e>{}</m:e></m:d>", mr(held));
+        let sum = |held: &str| {
+            format!("<m:nary><m:sub/><m:sup/><m:e>{}</m:e></m:nary>", mr(held))
+        };
+        // A term, an operator, a term, a second operator and a term.
+        let row = |first: f64, better: char, worse: char, last: f64| {
+            let (a, b, c) = (term(first), term(0.35), term(last));
+            mr(&format!("{a}{better}{b}{worse}{c}"))
+        };
+        for (better, worse) in [
+            ('=', '+'),
+            ('\u{2192}', '+'),
+            ('+', '\u{D7}'),
+            ('+', '/'),
+            ('=', '/'),
+        ] {
+            let ends = |math: &str, at: char| {
+                let got = lines("", math, room);
+                assert!(got[1].starts_with(at), "{better}{worse} {at}: {got:?}");
+            };
+            ends(&row(0.4, better, worse, 0.35), better);
+            ends(&row(0.197, better, worse, 0.55), better);
+            ends(&row(0.145, better, worse, 0.55), worse);
+            // The later one is taken where it is the better one, or as good.
+            ends(&row(0.4, worse, better, 0.35), better);
+            let as_good = lines("", &row(0.4, better, better, 0.35), room);
+            assert_eq!(as_good[1].chars().filter(|c| *c == better).count(), 1);
+            // All of it is on one line where it fits.
+            assert_eq!(lines("", &row(0.4, better, worse, 0.1), room).len(), 1);
+        }
+        // One outside is better, whichever they are, and typed brackets do not count.
+        for (inner, outer) in [('+', '+'), ('=', '+'), ('+', '/')] {
+            for held in [brackets, sum] {
+                let inside = held(&format!("{}{inner}{}", term(0.35), term(0.27)));
+                let math = format!("{}{inside}", mr(&format!("{}{outer}", term(0.4))));
+                let got = lines("", &math, room);
+                assert!(got.len() == 2 && got[1].starts_with(outer), "{got:?}");
+                assert_eq!(got[1].matches(inner).count(), 1 + usize::from(inner == outer));
+            }
+        }
+        let typed = format!("{}+({}+{})", term(0.4), term(0.35), term(0.27));
+        let got = lines("", &mr(&typed), room);
+        assert_eq!(got[1].matches('+').count(), 1, "{got:?}");
+        // After text the line is as full as it is, whatever is on it.
+        let math = row(0.05, '=', '+', 0.55);
+        let got = lines(&r("", &"text ".repeat(8)), &math, room);
+        assert!(got[1].starts_with('='), "{got:?}");
     }
 }
 
@@ -8919,8 +8996,12 @@ fn math_of_many_terms_lays_out_in_time() {
     let anchor = wrap_square_textbox_anchor(TWO_INCH_EMU);
     let settings = r#"<m:mathPr><m:brkBin m:val="repeat"/></m:mathPr>"#;
     let rtl = r("<w:rtl/>", "\u{5D0} ");
+    // Every operator is better than the one before it, or worse.
+    let ranks = [mr("\u{D7}a+a=a"), mr("=a+a\u{D7}a")].concat().repeat(4_000);
     for body in [
         p("", &zone(&sum)),
+        p("", &zone(&ranks)),
+        p("", &format!("{anchor}{}", zone(&ranks))),
         p("", &format!("{}{}", r("", "text "), zone(&sum))),
         p("<w:bidi/>", &format!("{rtl}{}", zone(&sum))),
         p("", &format!("{anchor}{}", zone(&sum))),

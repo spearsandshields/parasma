@@ -37,7 +37,7 @@ use crate::wml::drawing::{
 };
 use crate::wml::float_resolve::Anchor;
 use crate::wml::kashida::{self, Join};
-use crate::wml::math::{Display, MathBox};
+use crate::wml::math::{Display, MathBox, Rank};
 use crate::wml::content_walk::{self, Revision, Visit};
 use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
 use crate::wml::render::FitToText;
@@ -1730,6 +1730,10 @@ pub(crate) struct LineFit {
     /// The same with the rest of the word's run alone: where a word is too wide
     /// for its line, the line can end between two of its runs.
     rest_of_run: Vec<Option<f64>>,
+    /// For each item that a line of an equation can end before, how much further one
+    /// goes that ends at the next place as good as that or better ([`Rank`]), or with
+    /// the equation.
+    to_next_break: Vec<Option<f64>>,
 }
 
 impl LineFit {
@@ -1752,15 +1756,46 @@ impl LineFit {
             trail_reserve,
             rest_of_word: rest(BreakAfter::goes_on),
             rest_of_run: rest(|b| b == BreakAfter::Never),
+            to_next_break: Self::to_next_break(items),
         }
+    }
+
+    fn to_next_break(items: &[Item]) -> Vec<Option<f64>> {
+        let mut to_next = vec![None; items.len()];
+        // The places passed that none as good follows yet, each better than the one
+        // after it: the item it is before, its rank, and where that item starts.
+        let mut open: Vec<(usize, Rank, f64)> = Vec::new();
+        let mut x = 0.0;
+        for (i, item) in items.iter().enumerate() {
+            let Some(math) = &item.math else { continue };
+            let next = math.seam.as_ref().map(|seam| seam.rank);
+            while let Some((from, _, start)) =
+                open.pop_if(|(_, rank, _)| next.is_none_or(|next| next <= *rank))
+            {
+                to_next[from] = Some(x + item.content_width - start);
+            }
+            x += item.width;
+            open.extend(next.map(|rank| (i + 1, rank, x)));
+        }
+        to_next
+    }
+
+    /// Whether a line that has consumed `used` px of `avail` ends before item `i`,
+    /// at an operator of an equation that has more on the line than fits. An equation
+    /// ends its line at the best operator, and at the last of those as good, and not
+    /// always at the last that fits (measured in Word).
+    fn breaks_better(&self, used: f64, i: usize, avail: f64) -> bool {
+        let past = |to_next: f64| used + to_next > avail + FIT_SLACK;
+        used >= avail * LEAST_BEFORE_BREAK && self.to_next_break[i].is_some_and(past)
     }
 
     /// Does `item`, the `i`th, go on a line (or float segment) that has
     /// consumed `used` px of `avail` and ends with `before`? The first item
-    /// does always, and so does the rest of a word of one run. A word of
-    /// several runs that is too wide for its line is broken between them, each
-    /// line taking the runs that fit, and one that not even a line `whole` px
-    /// wide holds starts beside its list number, not below it.
+    /// does always, and so does the rest of a word of one run. An equation goes
+    /// on no further than the best place to break it. A word of several runs that
+    /// is too wide for its line is broken between them, each line taking the runs
+    /// that fit, and one that not even a line `whole` px wide holds starts beside
+    /// its list number, not below it.
     pub(crate) fn takes(
         &self,
         before: Option<&Item>,
@@ -1771,6 +1806,9 @@ impl LineFit {
         whole: f64,
     ) -> bool {
         let Some(before) = before else { return true };
+        if self.breaks_better(used, i, avail) {
+            return false;
+        }
         let after_number = before.list_number.is_some() && !self.item_fits(0.0, i, item, whole);
         let broken = before.break_after == BreakAfter::Held || after_number;
         before.break_after == BreakAfter::Never
@@ -1873,6 +1911,16 @@ pub(crate) fn hold_words(items: &mut [Item], ea: EaToggles) {
 /// own. A millionth of a pixel is many orders above that rounding and far
 /// below any calibrated slack (the smallest measured is 0.69 px, C5 above).
 const FIT_SLACK: f64 = 1e-6;
+
+/// How much of a line is full at the least where an equation ends it at a better
+/// operator than the last that fits. Nearer to its start such an operator does not
+/// count.
+///
+/// Declared: it is chosen between two places measured in Word. An equals sign after
+/// .145 of the line does not count against a later plus, and one after .197 does.
+/// Whether it is a share of the line was not measured, nor any other pair, nor a line
+/// with text before the equation. It holds for all of them here.
+const LEAST_BEFORE_BREAK: f64 = 1.0 / 6.0;
 
 /// Greedily pack shaped [`Item`]s into lines that fit the content width: fill
 /// the current line until the next item would overflow, then start a new one
