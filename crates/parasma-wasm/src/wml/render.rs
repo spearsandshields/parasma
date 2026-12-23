@@ -5,8 +5,8 @@
 //! `PaintCtx` (`render_line` calls `p.paint_glyph_run` directly for each glyph
 //! run). The
 //! `render_page` `#[wasm_bindgen]` method stays in `lib.rs`: its body has heavy
-//! inline canvas drawing (page borders, table cell fill/border,
-//! footnote/endnote layout+draw, column separators) that reads `self` fields and
+//! inline canvas drawing (page borders, table cell fill/border, column
+//! separators) that reads `self` fields and
 //! is not a clean free-fn lift. `substitute_page_text` rewrites a `PagedLine`'s
 //! page-dependent fields and note marks once the pages are known (the layout's
 //! post-loop pass). `layout_text_box` is a layout helper (it places a text
@@ -31,7 +31,7 @@ use crate::engine::paint::{GlyphFeatures, Kerning, Painter, RunStyle, Underline,
 use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{is_layout_control, BoxContent, GroupMember, Insets, TextBoxAnchor, TextBoxFrame};
 use crate::wml::linked::Part;
-use crate::wml::linebreak::{measure_item_text, Item, PageFields, CHAR_START_SENTINEL, OPEN_COMMENT_IDS};
+use crate::wml::linebreak::{measure_item_text, DrawnMark, Item, PageFields, CHAR_START_SENTINEL, OPEN_COMMENT_IDS};
 use crate::wml::numbering::NumberingLevelDef;
 use crate::engine::vml::VmlTextPath;
 use crate::wml::page::{
@@ -883,8 +883,11 @@ pub(crate) fn draw_line(
             x += item.width;
             continue;
         }
-        if let Some(checked) = item.check_box {
-            paint_check_box(p, checked, x, line.baseline_y, &item.style);
+        if let Some(mark) = item.drawn_mark {
+            match mark {
+                DrawnMark::CheckBox { checked } => paint_check_box(p, checked, x, line.baseline_y, &item.style),
+                DrawnMark::NoteRule { .. } => paint_note_rule(p, x, item.width, line.baseline_y, &item.style),
+            }
             x += item.width;
             continue;
         }
@@ -1050,6 +1053,21 @@ fn paint_check_box(p: &dyn Painter, checked: bool, x: f64, baseline_y: f64, styl
         ..Default::default()
     };
     paint.paint_outline(p, (x + (em - side) / 2.0, baseline_y - side, side, side), false);
+}
+
+/// Draw the rule of a separator note (§17.11.23, §17.11.1) from `x`, `width`
+/// long, on a line whose baseline is at `baseline_y`, in the text's colour.
+///
+/// Declared, not measured in Word: it is half a pixel thick, and as high over
+/// the baseline as a line that strikes the text out.
+fn paint_note_rule(p: &dyn Painter, x: f64, width: f64, baseline_y: f64, style: &RunStyle) {
+    let y = baseline_y - pt_to_px(style.font_pt) * 0.3;
+    p.set_stroke_style_str(&style.color);
+    p.set_line_width(0.5);
+    p.begin_path();
+    p.move_to(x, y);
+    p.line_to(x + width, y);
+    p.stroke();
 }
 
 /// The order the canvas is to set a string's characters in. The canvas lays

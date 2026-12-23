@@ -34,6 +34,7 @@ pub(crate) mod linked;
 pub(crate) mod loader;
 pub(crate) mod markup_compat;
 pub(crate) mod math;
+pub(crate) mod note_area;
 pub(crate) mod notes;
 pub(crate) mod numbering;
 pub(crate) mod page;

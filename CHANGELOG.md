@@ -10,6 +10,13 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: a footnote or endnote stands on the page of the line that refers to
+  it. It stood on the page its paragraph ended on.
+- Documents: footnotes and endnotes that a table refers to are shown. They were
+  missing.
+- Documents: the line above the footnotes is the one the file sets, with its
+  alignment, its spacing and any text it has, as in Word. It was always the
+  same line at the left.
 - Documents: the number of a heading that carries several bookmarks or comments
   is as large and bold as the heading. It was small and light.
 - Documents: a table that is wider than its text box shows its outer borders,

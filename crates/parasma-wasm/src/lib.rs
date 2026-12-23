@@ -124,7 +124,6 @@ use wml::float_break::{Arrival, Part, Rest, Standing};
 use wml::float_resolve::{Anchor, FrameCtx, PageFrame};
 use wml::content_walk::{flatten_blocks, FlatBlock};
 use wml::hdr_ftr::{layout_section_hdr_ftr, HdrFtrSlot, LaidOutHdrFtr};
-use wml::story::position_story;
 use wml::linebreak::{
     author_color, comment_anchor_name, pack_lines, BreakAfter, LayoutLine, LineEnd, LineSegment,
     OPEN_COMMENT_IDS,
@@ -137,6 +136,7 @@ use wml::loader::{
 // (a canary: bidi.rs's `use crate::Item;` must compile unedited) and for
 // lib.rs's own page-assembly/render references.
 pub(crate) use wml::linebreak::Item;
+use wml::note_area::{NoteArea, NoteBook};
 use wml::numbering::{resolve_numbering_marker, NumberingLevelDef};
 // Re-export the page-model leaf types whose `crate::X` imports live in sibling
 // modules (canaries): `wml::table` → `CellBlock`; `wml::linebreak` →
@@ -803,9 +803,10 @@ pub(crate) struct WmlRenderer {
     default_ppr: Option<ooxml_wml::types::CTPPrGeneral>,
     /// Theme font mappings (major/minor → actual font family name).
     theme_fonts: ThemeFonts,
-    /// Footnotes keyed by id. Loaded from word/footnotes.xml during load_docx.
+    /// Footnotes keyed by id, their separators with them (`wml::notes::by_id`).
+    /// Loaded from word/footnotes.xml during load_docx.
     footnotes: HashMap<i64, FootnoteEndnote>,
-    /// Endnotes keyed by id. Loaded from word/endnotes.xml during load_docx.
+    /// The same of the endnotes, from word/endnotes.xml.
     endnotes: HashMap<i64, FootnoteEndnote>,
     /// Every note's mark, numbered in document order at load (§17.11).
     note_marks: wml::notes::NoteMarks,
@@ -1304,8 +1305,7 @@ fn resolve_band_auto_colours(page: &mut PageLayout, header: bool, page_color: Op
 
 /// [`resolve_auto_text_colour`] for every line on a finished page: body,
 /// table cells, text boxes (floating, and set in a line at any depth),
-/// header and footer. Declared: footnote text is
-/// laid out when painted and keeps the default colour.
+/// notes, header and footer.
 fn resolve_page_auto_colours(page: &mut PageLayout, page_color: Option<&str>) {
     for element in &mut page.elements {
         match element {
@@ -1313,6 +1313,8 @@ fn resolve_page_auto_colours(page: &mut PageLayout, page_color: Option<&str>) {
             PageElement::TableRow(r) => resolve_row_auto_colours(r, page_color),
         }
     }
+    page.notes.lines.iter_mut().for_each(|line| resolve_auto_text_colour(line, page_color));
+    page.notes.rows.iter_mut().for_each(|row| resolve_row_auto_colours(row, page_color));
     resolve_band_auto_colours(page, true, page_color);
     resolve_band_auto_colours(page, false, page_color);
     for tb in &mut page.positioned_text_boxes {
@@ -1466,8 +1468,8 @@ enum ResumeAt {
     // full block preamble (inter-block spacing, at_page_top test,
     // float registration) on the new page. NEVER written for a page
     // created mid-arm: a block whose advance precedes its own
-    // epilogue (spacing/style carry, footnote ids — both of
-    // which execute on the NEW page) must record a cursor
+    // epilogue (its bottom border, which is added on the
+    // NEW page) must record a cursor
     // that re-enters its arm (see the trailing-page-break sites,
     // which record ParaItems{items_remaining: 0} / ParaLines{len}).
     BlockBoundary { next_block: usize },
@@ -1646,6 +1648,8 @@ struct PageCheckpoint {
     /// Whole-struct clone; empty except carry-seeded site (c).
     current: PageLayout,
     carried_in: Option<CarriedBand>,
+    /// The notes of what `current` holds.
+    notes: NoteArea,
     /// The section's `LaidOutHdrFtr::page_base`: derived from the pages
     /// earlier sections pushed, which a resumed run does not have.
     page_base: i64,
@@ -1736,8 +1740,8 @@ struct CarriedBand {
 ///
 /// All borrows are SHARED and live only for the call expression, so a capture
 /// never conflicts with the `&mut` uses that surround its call sites.
-/// Nothing here is cloned by construction: of 12 fields, **8 are `Copy`** and
-/// **4 are shared borrows** — counted, not estimated; re-count when adding a
+/// Nothing here is cloned by construction: of 13 fields, **8 are `Copy`** and
+/// **5 are shared borrows** — counted, not estimated; re-count when adding a
 /// field. The borrowed ones are
 /// cloned inside the body under the caller's gate exactly as
 /// they were when this was an inline macro body.
@@ -1752,6 +1756,7 @@ struct CheckpointInputs<'a> {
     resume_at: &'a ResumeAt,
     current: &'a PageLayout,
     carried_in: &'a Option<CarriedBand>,
+    notes: &'a NoteArea,
     sec_idx: usize,
     global_page_idx: usize,
     section_page_idx: usize,
@@ -1798,7 +1803,7 @@ impl Viewer {
     /// happens on a column advance or in an ungated document.
     fn build_checkpoint(&self, i: CheckpointInputs<'_>, rem: Option<&Vec<Item>>) -> PageCheckpoint {
         let CheckpointInputs {
-            scope, resume_at, current, carried_in,
+            scope, resume_at, current, carried_in, notes,
             sec_idx, global_page_idx, section_page_idx, y_in_page, col_idx,
             page_base, block_entry_content_height, heads_seen,
         } = i;
@@ -1843,6 +1848,7 @@ impl Viewer {
             col_idx,
             current: current.clone(),
             carried_in: carried_in.clone(),
+            notes: notes.clone(),
             page_base,
             block_entry_content_height,
             open_comment_ids: OPEN_COMMENT_IDS.with(|c| c.borrow().clone()),
@@ -2428,22 +2434,9 @@ impl Viewer {
         inject_builtin_hdr_ftr_styles(&mut style_ctx);
         let numbering_levels = build_numbering_lookup(&mut doc, &style_ctx, &theme_fonts, &mut self.images.borrow_mut());
 
-        let mut footnotes_map: HashMap<i64, FootnoteEndnote> = HashMap::new();
-        let mut endnotes_map: HashMap<i64, FootnoteEndnote> = HashMap::new();
-        if let Ok(footnotes) = doc.get_footnotes() {
-            for fn_entry in footnotes.footnote {
-                if fn_entry.id >= 0 {
-                    footnotes_map.insert(fn_entry.id, fn_entry);
-                }
-            }
-        }
-        if let Ok(endnotes) = doc.get_endnotes() {
-            for en_entry in endnotes.endnote {
-                if en_entry.id >= 0 {
-                    endnotes_map.insert(en_entry.id, en_entry);
-                }
-            }
-        }
+        let (listed_foot, listed_end) = wml::notes::listed_special_notes(settings.as_deref().map(str::as_bytes));
+        let footnotes_map = doc.get_footnotes().map_or_else(|_| HashMap::new(), |part| wml::notes::by_id(part.footnote, &listed_foot));
+        let endnotes_map = doc.get_endnotes().map_or_else(|_| HashMap::new(), |part| wml::notes::by_id(part.endnote, &listed_end));
         // Comments (word/comments.xml). Display metadata only — positions are
         // resolved post-layout by the `comments()` accessor. `get_comments`
         // needs `&mut doc`, so we extract here (the &mut-self load path) into an
@@ -3116,6 +3109,10 @@ impl Viewer {
         // page and where its text ends, so the next section continues on the
         // same page. `None` means the next section starts fresh (NextPage).
         let mut carry: Option<Handover> = None;
+        // The notes of the page being filled, which go with it into a section
+        // that continues on it.
+        let note_book = NoteBook::new(w, &self.font_cache);
+        let mut notes = NoteArea::default();
         // Demotion ledger. Doc-scoped HashSet keyed by
         // the doc-unique FloatId; a float may demote at most once EVER (the
         // lifetime cap — an over-tall page-relative float re-materializes at the
@@ -3227,6 +3224,7 @@ impl Viewer {
             }
             let resuming_here = resume_from.as_ref().is_some_and(|c| sec_idx == c.sec_idx);
 
+            notes.enter(geo);
             // Seed from a carried continuous break, or start fresh.
             let carried = carry.is_some();
             let (mut current, mut y_in_page, mut section_page_idx, first_space, floats) = match carry.take() {
@@ -3306,21 +3304,20 @@ impl Viewer {
             let band_on = |section_page_idx: usize| carried_in.as_ref().filter(|b| b.page == section_page_idx);
             let column_top = |section_page_idx: usize| band_on(section_page_idx).map_or(0.0, |b| b.height);
             let finish_page = |current: &mut PageLayout, section_page_idx: &mut usize,
-                               global_page_idx: &mut usize, y_in_page: &mut f64,
+                               global_page_idx: &mut usize, y_in_page: &mut f64, notes: &mut NoteArea,
                                laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry|
                                -> Result<(), JsValue> {
                 // §17.6.23 vertical alignment: move the page's text down by the
                 // given share of the space left below it. Declared: only on
                 // one-column pages without notes, and floating objects keep
                 // their positions.
-                if geo.v_align > 0.0 && geo.columns.len() == 1
-                    && current.footnote_ids.is_empty() && current.endnote_ids.is_empty()
-                {
+                if geo.v_align > 0.0 && geo.columns.len() == 1 && notes.is_empty() {
                     let free = effective_content_height(laid_out_hf, geo, *section_page_idx) - *y_in_page;
                     if free > 0.0 {
                         shift_page_body(current, free * geo.v_align);
                     }
                 }
+                notes.finish(&note_book, current, geo.height_px - effective_margin_bottom(laid_out_hf, geo, *section_page_idx));
                 // Stamp the header and footer onto the page, their floats
                 // placed against it. Page-dependent fields keep their cached
                 // text until the page count is known (the post-loop field
@@ -3794,7 +3791,7 @@ impl Viewer {
                     if page_fixed_floats > 0 || section_running_heads || self.capture_forced() {
                         page_ckpt = Some(self.build_checkpoint(CheckpointInputs {
                             scope: &scope, resume_at: &resume_at, current: &current,
-                            carried_in: &carried_in, sec_idx, global_page_idx, section_page_idx, y_in_page,
+                            carried_in: &carried_in, notes: &notes, sec_idx, global_page_idx, section_page_idx, y_in_page,
                             col_idx, page_base: laid_out_hf.page_base,
                             block_entry_content_height, heads_seen,
                         }, $rem));
@@ -3840,7 +3837,7 @@ impl Viewer {
                         scope.clear_column();
                     } else {
                         seal_or_rollback!($relay);
-                        finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &laid_out_hf, geo)?;
+                        finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &mut notes, &laid_out_hf, geo)?;
                         let finished = std::mem::replace(&mut current, PageLayout::new());
                         push_page(finished, section_page_idx, sec_idx)?;
                         yield_to_browser().await;
@@ -3937,6 +3934,7 @@ impl Viewer {
                             let baseline_y = margin_top + y_in_page + ascent;
                             let hard = wl.ends_with;
                             let pb = matches!(hard, BreakAfter::PageBreak | BreakAfter::ColumnBreak);
+                            let refs = $cache.refs_on(wl.segments.iter().flat_map(|s| &s.items), is_first_batch && i == 0);
                             let (content_left, content_right) = $cache.layout.box_sides(col_ml, page_w - col_mr);
                             current.push(PageElement::Line(PagedLine {
                                 segments: wl.segments,
@@ -3955,6 +3953,7 @@ impl Viewer {
                                 is_first_line: is_first_batch && i == 0,
                                 is_last_line: i + 1 == n,
                             }));
+                            notes.take(&note_book, &refs);
                             y_in_page += lh;
                             if pb {
                                 to_page = hard == BreakAfter::PageBreak;
@@ -3972,8 +3971,8 @@ impl Viewer {
                         }
                         if remaining.is_empty() {
                             // Trailing page break on the block's last line: content
-                            // is fully placed, but the arm's epilogue (spacing/style
-                            // carry, footnote ids) runs AFTER this
+                            // is fully placed, but the arm's epilogue (its bottom
+                            // border) runs AFTER this
                             // advance, on the NEW page — so record an empty remainder
                             // that re-enters the arm, not BlockBoundary{+1} (which
                             // would skip the epilogue on replay).
@@ -4083,6 +4082,7 @@ impl Viewer {
                             is_first_line: i == 0,
                             is_last_line: i + 1 == n,
                         }));
+                        notes.take(&note_book, &$cache.refs_on(line.items.iter(), i == 0));
                         y_in_page += lh;
                     }
                 }};
@@ -4213,6 +4213,7 @@ impl Viewer {
                             }
                             // A merged cell draws its part of the cut in the box
                             // it has beside the rows above.
+                            notes.take_lines(&note_book, &paged.lines);
                             if let Some(over) = cut_cells[ci].over() {
                                 put_merged_boxes(&mut current, vec![MergedBox {
                                     at: over.at,
@@ -4233,7 +4234,7 @@ impl Viewer {
                             y_in_page += frag_height;
                         } else {
                             // The fragment consumed the rest of the page; advance.
-                            put_merged_boxes(&mut current, $merges.break_at(table, $row_idx, frag_bottom_page));
+                            put_merged_boxes(&mut current, notes.take_boxes(&note_book, $merges.break_at(table, $row_idx, frag_bottom_page)));
                             y_in_page = content_height_now;
                             overflow_col!($relay, $block_idx, ResumeAt::RowSplit {
                                 block: $block_idx,
@@ -4267,10 +4268,10 @@ impl Viewer {
             // re-derived from scratch.
             //
             // It is escape-free, so `ControlFlow` is not the obstacle. The
-            // obstacle is that it WRITES ELEVEN enclosing locals, two of which
+            // obstacle is that it WRITES TWELVE enclosing locals, two of which
             // are `block_idx` and `entry` — the block loop's own induction
             // variable and its entry plan. A function cannot assign a caller's
-            // locals, so the function form must return all eleven and every
+            // locals, so the function form must return all twelve and every
             // call site must destructure them. That call site reads worse than
             // the macro, and worse in the specific way that matters here: a
             // returned tuple that is bound and silently dropped would mean the
@@ -4278,8 +4279,8 @@ impl Viewer {
             // The macro's implicit assignment is the safer spelling.
             //
             // Revisit only as part of the `PageCursor` migration, where those
-            // eleven become fields of one owned struct and the assignment
-            // becomes `*cursor = restored` — one value, not eleven.
+            // twelve become fields of one owned struct and the assignment
+            // becomes `*cursor = restored` — one value, not twelve.
             macro_rules! restore_checkpoint {
                 ($ck:expr) => {{
                     let ck: &PageCheckpoint = $ck;
@@ -4288,6 +4289,7 @@ impl Viewer {
                     section_page_idx = ck.section_page_idx;
                     global_page_idx = ck.global_page_idx;
                     col_idx = ck.col_idx;
+                    notes = ck.notes.clone();
                     heads_seen = ck.heads_seen;
                     scope.start_page(page_exclusions(&laid_out_hf, geo, section_page_idx, &carried_in));
                     // Loop-phase carrier seed: the prologues re-ran from empty
@@ -4446,7 +4448,7 @@ impl Viewer {
                             // it gets its own cursor.
                             resume_at = ResumeAt::PageBreakBeforeTop { block: block_idx };
                             seal_or_rollback!('relay);
-                            finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &laid_out_hf, geo)?;
+                            finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &mut notes, &laid_out_hf, geo)?;
                             let finished = std::mem::replace(&mut current, PageLayout::new());
                             push_page(finished, section_page_idx, sec_idx)?;
                             yield_to_browser().await;
@@ -4908,6 +4910,7 @@ impl Viewer {
                                         is_first_line: is_first_batch && pidx == 0,
                                         is_last_line: end.as_last,
                                     }));
+                                    notes.take(&note_book, &cache.refs_on(line.items.iter(), is_first_batch && pidx == 0));
                                     y_in_page += lh;
                                     placed += 1;
                                     if hard.is_some() { break; }
@@ -5009,6 +5012,7 @@ impl Viewer {
                                 is_first_line: is_first,
                                 is_last_line,
                             }));
+                            notes.take(&note_book, &cache.refs_on(line.items.iter(), is_first));
                             y_in_page += line_height;
 
                             if matches!(line.ends_with, BreakAfter::PageBreak | BreakAfter::ColumnBreak) {
@@ -5080,16 +5084,6 @@ impl Viewer {
                         }
                         // A bottom border's space and width sit below the text.
                         y_in_page += cache.layout.border_reserve_bottom();
-                        for &fn_id in &cache.footnote_ids {
-                            if !current.footnote_ids.contains(&fn_id) {
-                                current.footnote_ids.push(fn_id);
-                            }
-                        }
-                        for &en_id in &cache.endnote_ids {
-                            if !current.endnote_ids.contains(&en_id) {
-                                current.endnote_ids.push(en_id);
-                            }
-                        }
                     }
                     BlockCache::Table(table) => {
                         debug_assert!(
@@ -5188,7 +5182,7 @@ impl Viewer {
                                 // Whole-row push: row `row_idx` opens the new
                                 // page, and the row above ends this one.
                                 if let Some(above) = row_idx.checked_sub(1) {
-                                    put_merged_boxes(&mut current, merges.break_at(table, above, page_y(section_page_idx, y_in_page)));
+                                    put_merged_boxes(&mut current, notes.take_boxes(&note_book, merges.break_at(table, above, page_y(section_page_idx, y_in_page))));
                                     y_in_page += table.border_below(above);
                                 }
                                 overflow_col!('relay, block_idx,
@@ -5265,11 +5259,13 @@ impl Viewer {
                                             &mut current.positioned_text_boxes);
                                     }
                                 }
-                                paged_cells.push(cell.placed(cell_x, cell_y_origin));
+                                let paged = cell.placed(cell_x, cell_y_origin);
+                                notes.take_lines(&note_book, &paged.lines);
+                                paged_cells.push(paged);
                             }
 
                             current.push(PageElement::TableRow(table.paged_row(row_idx, paged_cells, row_y_top, height_px)));
-                            put_merged_boxes(&mut current, merges.end(table, row_idx, row_y_top + height_px));
+                            put_merged_boxes(&mut current, notes.take_boxes(&note_book, merges.end(table, row_idx, row_y_top + height_px)));
                             y_in_page += height_px;
                         }
                         y_in_page += table.closing_border();
@@ -5414,7 +5410,7 @@ impl Viewer {
                     resume_at = ResumeAt::BlockBoundary { next_block: block_caches.len() };
                 }
                 seal_or_rollback!('relay);
-                finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &laid_out_hf, geo)?;
+                finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &mut notes, &laid_out_hf, geo)?;
                 let finished = std::mem::replace(&mut current, PageLayout::new());
                 push_page(finished, section_page_idx, sec_idx)?;
                 yield_to_browser().await;
@@ -5454,8 +5450,8 @@ impl Viewer {
         // page's values and placed again in the frame it was placed in, so
         // its tabs and alignment place the real text, and its automatic text
         // colour is resolved again over the page colour; page fields in body
-        // lines and cells, and in the text boxes set in them or floating on
-        // the page, are substituted in place. A running head leaves no mark in
+        // lines and cells, in the text boxes set in them or floating on
+        // the page, and in its notes, are substituted in place. A running head leaves no mark in
         // the laid lines (its stored result is plain text), so the slots
         // holding one are marked at load instead, from the band's own
         // paragraphs and table cells. The frame keeps the room the page gave
@@ -5512,6 +5508,7 @@ impl Viewer {
                 for tb in &mut page.positioned_text_boxes {
                     for_each_story_line(&mut tb.lines, &mut tb.rows, &mut tb.floats, &mut sub);
                 }
+                for_each_story_line(&mut page.notes.lines, &mut page.notes.rows, &mut none, &mut sub);
             }
         }
 
@@ -6721,89 +6718,8 @@ impl Viewer {
         // covered paras (each page re-invokes this).
         crate::wml::select::paint_selection_pass(p, page, self.selection.get(), clip);
 
-        // Render footnotes and endnotes at page bottom
-        let has_notes = !page.footnote_ids.is_empty() || !page.endnote_ids.is_empty();
-        // Windowed paint: the footnote/endnote band RE-LAYS-OUT every call (a real cost),
-        // so cull it BEFORE the layout loop when the window can't see it. The
-        // band is anchored at the page bottom and grows upward, bounded above by
-        // the top content margin — so its possible y-range is
-        // [margin_top, content_bottom]. If the window misses that band, skip the
-        // whole re-layout. (`clip == None` keeps it, unchanged.)
-        let band_bottom = geo.height_px - geo.margin_bottom_px;
-        let band_visible = cull::keep(
-            clip,
-            geo.margin_left_px,
-            geo.margin_top_px,
-            geo.width_px - geo.margin_right_px,
-            band_bottom,
-        );
-        if let (true, true, Some(w)) = (has_notes, band_visible, wml) {
-            use crate::wml::notes::{self, NoteKind};
-            // Each note is laid out as a story, like a header
-            // (`wml::story`): its paragraphs keep their indents,
-            // alignment and spacing, and tables stay. Its own mark
-            // (`footnoteRef`) writes the number its reference shows on this
-            // page. Separators and continuation notices are not notes
-            // (§17.11.10 `w:type`). Declared: each note counts its lists
-            // afresh (`wml::story::layout_story`), endnotes sit with the
-            // footnotes of the page that references them, the body does not
-            // make room for the band (once it does, the last line above it
-            // needs what `LineHeight::overflows` declares), and a picture or
-            // text box floating in a note, in its paragraphs or its table
-            // cells, is not drawn (a note part's pictures are not read either).
-            let content_width = geo.content_width_px();
-            let mut bands = Vec::new();
-            for (kind, ids, entries) in [
-                (NoteKind::Foot, &page.footnote_ids, &w.footnotes),
-                (NoteKind::End, &page.endnote_ids, &w.endnotes),
-            ] {
-                for &id in ids.iter() {
-                    let Some(note) = entries.get(&id) else { continue };
-                    if note.r#type.is_some_and(|t| t != ooxml_wml::types::STFtnEdn::Normal) {
-                        continue;
-                    }
-                    let mark = notes::mark_on_page(kind, id, ids);
-                    let band = notes::within_note(kind, mark, || {
-                        crate::wml::story::layout_story(
-                            &note.block_content, &self.font_cache, content_width,
-                            &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts,
-                            &w.numbering_levels, None,
-                        )
-                    })?;
-                    bands.push(band);
-                }
-            }
-
-            if !bands.is_empty() {
-                let total: f64 = bands.iter().map(|b| b.total_height).sum();
-                let separator_gap = 6.0;
-                let start_y = band_bottom - total - separator_gap;
-
-                // The separator: a 144pt rule in the automatic (black) colour,
-                // as Word's default separator note draws. Declared: a custom
-                // separator note's own content is not drawn.
-                p.set_stroke_style_str("#000000");
-                p.set_line_width(0.5);
-                p.begin_path();
-                p.move_to(geo.margin_left_px, start_y);
-                p.line_to(geo.margin_left_px + pt_to_px(144.0).min(content_width), start_y);
-                p.stroke();
-
-                let mut y = start_y + separator_gap;
-                for band in &bands {
-                    let wml::page::PlacedStory { lines, rows, .. } = position_story(
-                        band, y, geo.width_px, geo.margin_left_px, geo.margin_right_px, None,
-                    );
-                    for line in &lines {
-                        render_line(p, line, &bitmaps, &charts, ul_trail_space)?;
-                    }
-                    for row in &rows {
-                        render_table_row(p, row, &bitmaps, &charts, ul_trail_space)?;
-                    }
-                    y += band.total_height;
-                }
-            }
-        }
+        // The notes (§17.11) under the text, their separator with them.
+        band_lines(&page.notes.lines, &page.notes.rows)?;
 
         // Column separator lines (§17.6.4 w:sep) — O(1) per page (one short
         // vertical rule per column gap), so paint unconditionally (windowed

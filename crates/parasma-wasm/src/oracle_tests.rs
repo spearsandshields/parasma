@@ -706,6 +706,7 @@ fn geometry_dump(viewer: &Viewer) -> String {
             positioned_text_boxes,
             footnote_ids,
             endnote_ids,
+            notes,
             page_number: _,
             number: _,
             number_style: _,
@@ -764,9 +765,7 @@ fn geometry_dump(viewer: &Viewer) -> String {
         for &(x, y_start, y_end) in col_separator_lines {
             out.push_str(&format!("S x{:.2} y0{:.2} y1{:.2}\n", x, y_start, y_end));
         }
-        // Footnote/endnote ids resolved onto this page — serialized only when
-        // present (footnote line geometry itself is a render-only path the
-        // native harness does not run, but the per-page id set IS layout state).
+        // The notes the page's text refers to — serialized only when present.
         if !footnote_ids.is_empty() {
             out.push_str(&format!("FN {footnote_ids:?}\n"));
         }
@@ -849,6 +848,19 @@ fn geometry_dump(viewer: &Viewer) -> String {
             }
         }
         band_floats(&mut out, "F", footer_floats);
+        // The page's notes and their separator, likewise only when present.
+        for l in &notes.lines {
+            line(&mut out, "N", l);
+        }
+        for row in &notes.rows {
+            out.push_str(&format!("NT y{:.2} h{:.2}\n", row.y_top, row.height_px));
+            for cell in &row.cells {
+                out.push_str(&format!("NC x{:.2} w{:.2}\n", cell.x, cell.width_px));
+                for l in &cell.lines {
+                    line(&mut out, "  NCL", l);
+                }
+            }
+        }
     }
     out
 }
@@ -988,6 +1000,17 @@ fn content_dumps(viewer: &Viewer) -> (String, String) {
             }
         }
         band_float_items(&mut out, "F", &page.footer_floats, &mut styles, &mut glyphs);
+        for (i, l) in page.notes.lines.iter().enumerate() {
+            l.dump_into(&mut out, &format!("N{i}"), "", &mut styles, &mut glyphs);
+        }
+        for (ri, row) in page.notes.rows.iter().enumerate() {
+            let _ = writeln!(out, "NT{ri} cells{}", row.cells.len());
+            for (ci, cell) in row.cells.iter().enumerate() {
+                for (li, l) in cell.lines.iter().enumerate() {
+                    l.dump_into(&mut out, &format!("NC{ci}L{li}"), "  ", &mut styles, &mut glyphs);
+                }
+            }
+        }
         // Positioned (anchored) text boxes — a whole content stream that
         // `geometry_dump` drops ENTIRELY, interior lines and all.
         for (bi, tb) in page.positioned_text_boxes.iter().enumerate() {
@@ -1478,7 +1501,9 @@ fn oracle_objects_layout_snapshot() {
     // Re-baselined for lines that name no spacing, which are as tall as their font
     // has them, no longer 13.2 pt at least: text moves up, some of it a page.
     // The items are the same. Page count held at 5.
-    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0x63860001b45df848);
+    // Re-recorded for the notes the pages now hold: three pages gain the lines of
+    // a separator and a note, and without them the hash is the one before.
+    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0xc0eba4a7f3adb671);
 }
 
 // ─── oracle document: "hdr-ftr-inherit" ─────────────────────────────────────
@@ -3778,6 +3803,28 @@ fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usiz
         }
         out.push('\n');
     }
+    fn row(out: &mut String, tag: &str, row: &PagedTableRow) {
+        out.push_str(&format!("{tag} y{:?} h{:?}\n", row.y_top, row.height_px));
+        for cell in &row.cells {
+            // Border presence pins split-fragment identity
+            // (whether it is the first or last derives from the cells).
+            out.push_str(&format!(
+                "C x{:?} w{:?} bt{} bb{}\n",
+                cell.x, cell.width_px,
+                cell.border_top.is_some(), cell.border_bottom.is_some()
+            ));
+            for n in &cell.nested {
+                out.push_str(&format!("  N y{:?} h{:?}", n.y_top, n.height_px));
+                for c in &n.cells {
+                    out.push_str(&format!(" x{:?} w{:?} bt{} bb{}", c.x, c.width_px, c.border_top.is_some(), c.border_bottom.is_some()));
+                }
+                out.push('\n');
+            }
+            for l in &cell.lines {
+                line(out, "  CL", l);
+            }
+        }
+    }
     let mut out = String::new();
     // `spi`: section_page_idx at push time — the header/footer variant
     // selector (first/even/odd bands can share heights and differ only in
@@ -3817,29 +3864,14 @@ fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usiz
     for el in &page.elements {
         match el {
             PageElement::Line(l) => line(&mut out, "L", l),
-            PageElement::TableRow(row) => {
-                out.push_str(&format!("T y{:?} h{:?}\n", row.y_top, row.height_px));
-                for cell in &row.cells {
-                    // Border presence pins split-fragment identity
-                    // (whether it is the first or last derives from the cells).
-                    out.push_str(&format!(
-                        "C x{:?} w{:?} bt{} bb{}\n",
-                        cell.x, cell.width_px,
-                        cell.border_top.is_some(), cell.border_bottom.is_some()
-                    ));
-                    for n in &cell.nested {
-                        out.push_str(&format!("  N y{:?} h{:?}", n.y_top, n.height_px));
-                        for c in &n.cells {
-                            out.push_str(&format!(" x{:?} w{:?} bt{} bb{}", c.x, c.width_px, c.border_top.is_some(), c.border_bottom.is_some()));
-                        }
-                        out.push('\n');
-                    }
-                    for l in &cell.lines {
-                        line(&mut out, "  CL", l);
-                    }
-                }
-            }
+            PageElement::TableRow(r) => row(&mut out, "T", r),
         }
+    }
+    for l in &page.notes.lines {
+        line(&mut out, "N", l);
+    }
+    for r in &page.notes.rows {
+        row(&mut out, "NT", r);
     }
     out
 }
@@ -13066,7 +13098,7 @@ fn page_bytes(p: &PageLayout) -> ItemBytes {
             }
         }
     }
-    for l in p.header_lines.iter().chain(p.footer_lines.iter()) {
+    for l in p.header_lines.iter().chain(&p.footer_lines).chain(&p.notes.lines) {
         add(line_bytes(l), &mut b);
     }
     for tb in &p.positioned_text_boxes {
@@ -21381,6 +21413,101 @@ fn the_note_band_draws_the_note_below_a_black_separator() {
     }).collect();
     assert!(texts.iter().any(|t| t.contains("Footnote")), "note text drawn: {texts:?}");
     assert!(cmds.iter().any(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s == "#000000")), "black separator");
+}
+
+// ── Where notes stand (§17.11) ──────────────────────────────────────────────
+
+/// The separator and the continuation separator of footnotes, as Word writes
+/// them.
+const FOOTNOTE_RULES: &str = r#"<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>"#;
+
+/// A document of [`paged_docx`] in compatibilityMode `mode`, whose settings
+/// list the separators of [`FOOTNOTE_RULES`] after `foot_pr`. Its footnotes
+/// hold `notes`, numbered from 1.
+fn noted_docx(mode: u32, foot_pr: &str, notes: &[&str], body: &str) -> Vec<u8> {
+    let settings = format!(
+        r#"<w:settings {W_NS}><w:footnotePr>{foot_pr}<w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr><w:compat>{}</w:compat></w:settings>"#,
+        compat_mode(mode),
+    );
+    let notes: String = notes.iter().zip(1..).map(|(note, id)| format!(r#"<w:footnote w:id="{id}">{note}</w:footnote>"#)).collect();
+    let docx = unzip_add(paged_docx(body), "word/settings.xml", settings);
+    let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>",
+        r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>"#);
+    unzip_add(docx, "word/footnotes.xml", format!("<w:footnotes {W_NS}>{FOOTNOTE_RULES}{notes}</w:footnotes>"))
+}
+
+/// What stands between each page's text and its foot, a line's text each, a
+/// rule as `-`.
+fn page_notes(v: &Viewer) -> Vec<Vec<String>> {
+    let text = |line: &PagedLine| {
+        let items = line.segments.iter().flat_map(|s| &s.items);
+        items.map(|i| if i.drawn_mark.is_some() { "-" } else { i.text.as_str() }).collect()
+    };
+    v.pages.borrow().iter().map(|page| page.notes.lines.iter().map(text).collect()).collect()
+}
+
+/// A line that refers to footnote `id`.
+fn noted(text: &str, id: i64) -> String {
+    p("", &(r("", text) + &note_ref("footnote", id, false)))
+}
+
+/// A note stands on the page of the line that refers to it, not on the one its
+/// paragraph or its table ends on, and a row that is repeated brings it once.
+#[test]
+fn a_note_stands_on_the_page_of_its_line() {
+    let one = |text: &str| p("", &r("", text));
+    let notes = [&*one("first"), &one("second")];
+    let line = |n: usize| r("", &format!("l{n}")) + "<w:r><w:br/></w:r>";
+    let broken: String = (0..70).map(|n| match n {
+        10 => note_ref("footnote", 1, false) + &line(n),
+        65 => note_ref("footnote", 2, false) + &line(n),
+        _ => line(n),
+    }).collect();
+    let v = layout(noted_docx(15, "", &notes, &p("", &broken)));
+    assert_eq!(page_notes(&v), [["-", "first"], ["-", "second"]], "a paragraph over two pages");
+
+    let row = |tr_pr: &str, content: &str| format!("<w:tr><w:trPr>{tr_pr}</w:trPr>{}</w:tr>", tc(content));
+    let rows: String = (0..70).map(|n| match n {
+        0 => row("<w:tblHeader/>", &noted("head", 1)),
+        65 => row("", &noted("row", 2)),
+        _ => row("", &one("row")),
+    }).collect();
+    let v = layout(noted_docx(15, "", &notes, &(tbl(&rows) + "<w:p/>")));
+    assert_eq!(page_notes(&v), [["-", "first"], ["-", "second"]], "a table over two pages");
+}
+
+/// The document's own separator stands above the notes, all of it, if the
+/// settings list it (§17.11.9): else the rule alone.
+#[test]
+fn a_documents_own_separator_is_drawn() {
+    use crate::wml::linebreak::DrawnMark;
+    let own = |docx: Vec<u8>| unzip_replace(docx, "word/footnotes.xml", "<w:separator/></w:r></w:p>", &format!("<w:separator/></w:r></w:p>{}", p("", &r("", "Notes"))));
+    let docx = || noted_docx(15, "", &[&p("", &r("", "note"))], &noted("text", 1));
+    let v = layout(own(docx()));
+    assert_eq!(page_notes(&v), [["-", "Notes", "note"]]);
+    let baselines: Vec<f64> = v.pages.borrow()[0].notes.lines.iter().map(|l| l.baseline_y).collect();
+    assert_eq!([baselines[1] - baselines[0], baselines[2] - baselines[1]], [16.0; 2], "each line has its height");
+    assert!(baselines[2] < 960.0 && baselines[2] > 944.0, "the last stands on the foot of the page: {baselines:?}");
+
+    let unlisted = unzip_replace(own(docx()), "word/settings.xml", r#"<w:footnote w:id="-1"/>"#, "");
+    let v = layout(unlisted);
+    assert_eq!(page_notes(&v), [["-", "note"]]);
+    let rule = v.pages.borrow()[0].notes.lines[0].segments[0].items[0].clone();
+    assert_eq!(rule.drawn_mark, Some(DrawnMark::NoteRule { whole_line: false }));
+    assert_eq!(rule.width, 192.0, "2 inches");
+}
+
+/// A note with a mark of its own stands on the page of the text that writes
+/// the mark, or on the first of its paragraph where no text does.
+#[test]
+fn a_note_with_a_mark_of_its_own_stands_with_the_mark() {
+    let own_mark = |id: i64, text: &str| format!(r#"<w:r><w:footnoteReference w:customMarkFollows="1" w:id="{id}"/>{text}</w:r>"#);
+    let line = "<w:r><w:br/></w:r>";
+    let body = p("", &(line.repeat(60) + &own_mark(1, "<w:t>*</w:t>") + &own_mark(2, "")));
+    let note = |text: &str| p("", &r("", text));
+    let v = layout(noted_docx(15, "", &[&note("starred"), &note("unmarked")], &body));
+    assert_eq!(page_notes(&v), [["-", "unmarked"], ["-", "starred"]]);
+    assert!(note_marks(&v).contains(&"*".into()), "the mark stays as the document has it");
 }
 
 // ── Comment anchoring and card text (§17.13.4) ──────────────────────────────

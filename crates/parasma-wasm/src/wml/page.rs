@@ -95,8 +95,13 @@ pub(crate) struct PageLayout {
     pub(crate) band_frame: Option<crate::wml::float_resolve::PageFrame>,
     pub(crate) anchored_images: Vec<AnchoredImageLayout>,
     pub(crate) positioned_text_boxes: Vec<PositionedTextBox>,
+    /// The notes the page's text refers to, in its order: what a mark that
+    /// counts afresh on each page depends on (`wml::notes::mark_on_page`).
     pub(crate) footnote_ids: Vec<i64>,
     pub(crate) endnote_ids: Vec<i64>,
+    /// The notes on the page, under their separator (`wml::note_area`). Its
+    /// floats are not drawn.
+    pub(crate) notes: PlacedStory,
     /// The page's position in the document, 1-based.
     pub(crate) page_number: usize,
     /// The number the page shows (§17.6.12: its section's restart and
@@ -188,6 +193,12 @@ impl PlacedStory {
     /// Whether no line and no row of it is placed.
     pub(crate) fn is_empty(&self) -> bool {
         self.lines.is_empty() && self.rows.is_empty()
+    }
+
+    /// Move its lines and rows down by `dy`.
+    pub(crate) fn shift_down(&mut self, dy: f64) {
+        self.lines.iter_mut().for_each(|line| line.baseline_y += dy);
+        self.rows.iter_mut().for_each(|row| row.shift_down(dy));
     }
 }
 
@@ -295,6 +306,7 @@ impl PageLayout {
             positioned_text_boxes: Vec::new(),
             footnote_ids: Vec::new(),
             endnote_ids: Vec::new(),
+            notes: PlacedStory::default(),
             page_number: 0,
             number: 0,
             number_style: crate::engine::counter::CounterStyle::Decimal,
@@ -326,8 +338,8 @@ impl PageLayout {
         }
     }
 
-    /// Take off the page the text and the floats put on it since `mark`. It
-    /// keeps its notes.
+    /// Take off the page the text and the floats put on it since `mark`. The
+    /// notes the text refers to are kept apart (`wml::note_area`), and stay.
     pub(crate) fn rewind(&mut self, mark: PageMark) {
         self.elements.truncate(mark.elements);
         self.anchored_images.truncate(mark.images);

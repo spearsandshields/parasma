@@ -645,6 +645,20 @@ L61 p11 f0 l0 segs1
     i4 y1 w42.40 cw38.32 c145+7 "single " sh7g adv42.40 r0 s1
     i5 y1 w36.70 cw32.63 c152+5 "page " sh5g adv36.70 r0 s1
     i6 y1 w45.64 cw41.57 c157+8 "exists. " sh8g adv45.64 r0 s1
+N0 p4294967295 f1 l1 segs1
+  S0 n1
+    i0 y1 w192.00 cw192.00 c- "" noterule0
+N1 p4294967295 f1 l1 segs1
+  S0 n9
+    i0 y1 w32.58 cw28.51 c0+6 "First " sh6g adv32.58 r0 s1
+    i1 y1 w36.70 cw32.62 c6+6 "note: " sh6g adv36.70 r0 s1
+    i2 y1 w39.14 cw35.06 c12+6 "glyph " sh6g adv39.14 r0 s1
+    i3 y1 w51.33 cw47.26 c18+8 "metrics " sh8g adv51.33 r0 s1
+    i4 y1 w25.27 cw21.20 c26+4 "are " sh4g adv25.27 r0 s1
+    i5 y1 w69.29 cw65.22 c30+9 "measured " sh9g adv69.29 r0 s1
+    i6 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
+    i7 y1 w71.76 cw67.69 c46+11 "pagination " sh11g adv71.76 r0 s1
+    i8 y1 w47.29 cw47.29 c57+7 "begins." sh7g adv47.29 r0 s1
 == page 1 num2 sect1
 FN [2]
 L0 p11 f0 l0 segs1
@@ -1456,6 +1470,22 @@ L94 p24 f0 l0 segs1
     i4 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
     i5 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
     i6 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
+N0 p4294967295 f1 l1 segs1
+  S0 n1
+    i0 y1 w192.00 cw192.00 c- "" noterule0
+N1 p4294967295 f1 l1 segs1
+  S0 n11
+    i0 y1 w53.82 cw49.74 c0+7 "Second " sh7g adv53.82 r0 s1
+    i1 y1 w36.70 cw32.62 c7+6 "note: " sh6g adv36.70 r0 s1
+    i2 y1 w24.46 cw20.39 c13+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w51.35 cw47.28 c17+7 "column " sh7g adv51.35 r0 s1
+    i4 y1 w66.04 cw61.96 c24+10 "separator " sh10g adv66.04 r0 s1
+    i5 y1 w14.67 cw10.59 c34+3 "is " sh3g adv14.67 r0 s1
+    i6 y1 w44.02 cw39.95 c37+6 "drawn " sh6g adv44.02 r0 s1
+    i7 y1 w16.31 cw12.23 c43+3 "at " sh3g adv16.31 r0 s1
+    i8 y1 w24.46 cw20.39 c46+4 "the " sh4g adv24.46 r0 s1
+    i9 y1 w41.58 cw37.50 c50+7 "gutter " sh7g adv41.58 r0 s1
+    i10 y1 w59.51 cw59.51 c57+9 "midpoint." sh9g adv59.51 r0 s1
 == page 2 num3 sect1
 L0 p24 f0 l0 segs1
   S0 n5
@@ -2943,6 +2973,23 @@ L58 p50 f0 l1 segs1
     i12 y1 w12.23 cw8.16 c253+2 "a " sh2g adv12.23 r0 s1
     i13 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
     i14 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
+N0 p4294967295 f1 l1 segs1
+  S0 n1
+    i0 y1 w192.00 cw192.00 c- "" noterule0
+N1 p4294967295 f1 l1 segs1
+  S0 n12
+    i0 y1 w37.49 cw33.42 c0+6 "Third " sh6g adv37.49 r0 s1
+    i1 y1 w36.70 cw32.62 c6+6 "note: " sh6g adv36.70 r0 s1
+    i2 y1 w12.23 cw8.16 c12+2 "a " sh2g adv12.23 r0 s1
+    i3 y1 w51.37 cw47.29 c14+9 "floating " sh9g adv51.37 r0 s1
+    i4 y1 w44.02 cw39.95 c23+6 "image " sh6g adv44.02 r0 s1
+    i5 y1 w61.96 cw57.89 c29+9 "excludes " sh9g adv61.96 r0 s1
+    i6 y1 w12.23 cw8.16 c38+2 "a " sh2g adv12.23 r0 s1
+    i7 y1 w64.41 cw60.34 c40+10 "rectangle " sh10g adv64.41 r0 s1
+    i8 y1 w24.46 cw20.39 c50+4 "the " sh4g adv24.46 r0 s1
+    i9 y1 w27.71 cw23.64 c54+5 "text " sh5g adv27.71 r0 s1
+    i10 y1 w37.49 cw33.42 c59+6 "flows " sh6g adv37.49 r0 s1
+    i11 y1 w49.74 cw49.74 c65+7 "around." sh7g adv49.74 r0 s1
 == page 4 num5 sect2
 L0 p51 f1 l0 segs1
   S0 n14

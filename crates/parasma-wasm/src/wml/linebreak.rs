@@ -20,6 +20,7 @@ use smallvec::SmallVec;
 use wasm_bindgen::JsValue;
 
 use ooxml_wml::ext::{DrawingExt, RunExt, StyleContext};
+use ooxml_wml::types::RunContent;
 
 use crate::engine::fonts::{
     font_metrics, font_slot_class, parts_between, resolve_font_slot, script_face, text_has_complex,
@@ -38,6 +39,7 @@ use crate::wml::drawing::{
 use crate::wml::float_resolve::Anchor;
 use crate::wml::kashida::{self, Join};
 use crate::wml::math::{Display, MathBox, Rank};
+use crate::wml::notes::{NoteKind, NoteRef};
 use crate::wml::content_walk::{self, Revision, Visit};
 use crate::wml::page::{AnchoredImageLayout, PagedTableRow, PlacedStory, PositionedTextBox, StoryFloats};
 use crate::wml::render::FitToText;
@@ -197,6 +199,8 @@ pub(crate) fn collect_items(
     let mut anchored_text_boxes: Vec<AnchoredTextBoxInfo> = Vec::new();
     let mut footnote_ids: Vec<i64> = Vec::new();
     let mut endnote_ids: Vec<i64> = Vec::new();
+    // The references that bring their own mark, and the item that writes it.
+    let mut custom_marks: Vec<(NoteRef, usize)> = Vec::new();
     // Shaping scope — one built `rustybuzz::Face` per (font, paragraph) instead of one
     // per shaped segment. Scoped to this call, so it cannot outlive the
     // `font_cache` borrow its keys are addresses into (see `FaceCache`).
@@ -332,7 +336,7 @@ pub(crate) fn collect_items(
                 // A comment with no range at all is anchored at its reference
                 // mark (a point comment).
                 for rc in &r.run_content {
-                    if let ooxml_wml::types::RunContent::CommentReference(c) = rc {
+                    if let RunContent::CommentReference(c) = rc {
                         if !comment_range_has(c.id, false) && !comment_range_has(c.id, true) {
                             para_bookmarks.push(comment_anchor_name(c.id));
                         }
@@ -404,7 +408,7 @@ pub(crate) fn collect_items(
                 // number recipe) put begin, the instruction and end in one run.
                 // Declared: ordinary text sharing a run with field characters
                 // is dropped, as is instruction text outside any field.
-                use ooxml_wml::types::{RunContent, STFldCharType};
+                use ooxml_wml::types::STFldCharType;
                 if r.run_content.iter().any(|rc| matches!(rc, RunContent::FldChar(_) | RunContent::InstrText(_))) {
                     for rc in &r.run_content {
                         match rc {
@@ -519,10 +523,11 @@ pub(crate) fn collect_items(
         };
         let drawings = run.drawings();
 
-        let has_legacy = run.run_content.iter().any(|rc| matches!(rc, ooxml_wml::types::RunContent::Pict(_) | ooxml_wml::types::RunContent::Object(_)));
+        let has_legacy = run.run_content.iter().any(|rc| matches!(rc, RunContent::Pict(_) | RunContent::Object(_)));
         let has_note_mark = run.run_content.iter().any(|rc| matches!(rc,
-            ooxml_wml::types::RunContent::FootnoteReference(_) | ooxml_wml::types::RunContent::EndnoteReference(_)
-            | ooxml_wml::types::RunContent::FootnoteRef(_) | ooxml_wml::types::RunContent::EndnoteRef(_)));
+            RunContent::FootnoteReference(_) | RunContent::EndnoteReference(_)
+            | RunContent::FootnoteRef(_) | RunContent::EndnoteRef(_)
+            | RunContent::Separator(_) | RunContent::ContinuationSeparator(_)));
         let has_content = has_text || !drawings.is_empty() || has_legacy || has_note_mark || check_box.is_some();
         if !has_content {
             continue;
@@ -797,7 +802,7 @@ pub(crate) fn collect_items(
         // Declared: of a run that mixes the two, the drawings come after the
         // text, unless it begins with one.
         let before = match run.run_content.first() {
-            Some(ooxml_wml::types::RunContent::Drawing(_) | ooxml_wml::types::RunContent::Pict(_) | ooxml_wml::types::RunContent::Object(_)) => link_start,
+            Some(RunContent::Drawing(_) | RunContent::Pict(_) | RunContent::Object(_)) => link_start,
             _ => items.len(),
         };
         let text_before = items[..before].iter().map(Item::span).sum();
@@ -878,23 +883,35 @@ pub(crate) fn collect_items(
         // the note's number from the document-wide numbering (`wml::notes`),
         // in the run's own formatting. The built-in reference style is
         // superscript, so a run that sets no vertical alignment is raised.
-        // A custom-mark reference writes nothing: the document supplies it.
+        // A custom-mark reference writes nothing: the document supplies it, and
+        // the text that does carries the note. What a separator note holds
+        // beside its text is a rule.
         for rc in &run.run_content {
-            use crate::wml::notes::{self, NoteKind};
+            use crate::wml::notes;
             let (kind, id, text) = match rc {
-                ooxml_wml::types::RunContent::FootnoteReference(r) => {
+                RunContent::FootnoteReference(r) => {
                     footnote_ids.push(r.id);
                     (NoteKind::Foot, Some(r.id), notes::mark(NoteKind::Foot, r.id))
                 }
-                ooxml_wml::types::RunContent::EndnoteReference(r) => {
+                RunContent::EndnoteReference(r) => {
                     endnote_ids.push(r.id);
                     (NoteKind::End, Some(r.id), notes::mark(NoteKind::End, r.id))
                 }
-                ooxml_wml::types::RunContent::FootnoteRef(_) => (NoteKind::Foot, None, notes::own_mark(NoteKind::Foot)),
-                ooxml_wml::types::RunContent::EndnoteRef(_) => (NoteKind::End, None, notes::own_mark(NoteKind::End)),
+                RunContent::FootnoteRef(_) => (NoteKind::Foot, None, notes::own_mark(NoteKind::Foot)),
+                RunContent::EndnoteRef(_) => (NoteKind::End, None, notes::own_mark(NoteKind::End)),
+                RunContent::Separator(_) | RunContent::ContinuationSeparator(_) => {
+                    items.push(Item::note_rule(&style, matches!(rc, RunContent::ContinuationSeparator(_))));
+                    continue;
+                }
                 _ => continue,
             };
-            let Some(text) = text else { continue };
+            let Some(text) = text else {
+                if let Some(id) = id {
+                    // Its own run's text, or the item after it.
+                    custom_marks.push(((kind, id), items.len() - usize::from(items.len() > link_start)));
+                }
+                continue;
+            };
             let mut mark_style = style.clone();
             if mark_style.vert_align == VertAlign::Baseline {
                 mark_style.vert_align = VertAlign::Superscript;
@@ -908,11 +925,12 @@ pub(crate) fn collect_items(
                 width,
                 content_width,
                 shaped,
-                footnote_id: id.filter(|_| kind == NoteKind::Foot),
-                endnote_id: id.filter(|_| kind == NoteKind::End),
                 // Not born of paragraph text — sentinel.
                 ..Default::default()
             });
+            if let (Some(id), Some(item)) = (id, items.last_mut()) {
+                item.set_note((kind, id));
+            }
         }
 
         // Stamp the hyperlink target onto every item produced for this run.
@@ -944,6 +962,13 @@ pub(crate) fn collect_items(
         for it in &mut items[link_start..] {
             it.explicit = *explicit;
             it.rtl_run = rtl_run;
+        }
+    }
+
+    for (note, at) in custom_marks {
+        let at = at.min(items.len().saturating_sub(1));
+        if let Some(item) = items.get_mut(at).filter(|item| item.char_start != CHAR_START_SENTINEL && item.note().is_none()) {
+            item.set_note(note);
         }
     }
 
@@ -2241,6 +2266,17 @@ impl LineEnd {
 pub(crate) const PAGE_BREAK_CHAR: char = '\u{000C}';
 pub(crate) const COLUMN_BREAK_CHAR: char = '\u{000B}';
 
+/// What an [`Item`] draws in the place of a character, with no text for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum DrawnMark {
+    /// A check box (FORMCHECKBOX, §17.16.5.20).
+    CheckBox { checked: bool },
+    /// The rule between a page's text and its notes: part of the line for a
+    /// separator (§17.11.23), all of it for a continuation separator
+    /// (§17.11.1).
+    NoteRule { whole_line: bool },
+}
+
 #[derive(Clone)]
 pub(crate) struct Item {
     pub(crate) text: String,
@@ -2267,11 +2303,10 @@ pub(crate) struct Item {
     /// tree). Every math-free doc leaves this `None`, so all cloning/packing stays
     /// byte-identical.
     pub(crate) math: Option<Box<MathBox>>,
-    /// `Some` when this item is a check box (FORMCHECKBOX), `true` when it
-    /// is crossed. It is set as a character of its style's size: `text` is
-    /// empty, its line takes that size's ascent and descent, and
-    /// `wml::render` draws the box.
-    pub(crate) check_box: Option<bool>,
+    /// `Some` when this item is a mark that `wml::render` draws. It is set as a
+    /// character of its style's size: `text` is empty, and its line takes that
+    /// size's ascent and descent.
+    pub(crate) drawn_mark: Option<DrawnMark>,
     /// Hyperlink target for this item, if it sits inside a `<w:hyperlink>`.
     /// `"url:<href>"` for external links, `"anchor:<bookmark>"` for internal.
     /// Used to build clickable link rectangles for the JS hit-test layer.
@@ -2363,7 +2398,7 @@ impl Default for Item {
             footnote_id: None,
             endnote_id: None,
             math: None,
-            check_box: None,
+            drawn_mark: None,
             link: None,
             bookmark: None,
             comment_ids: CommentIds::new(),
@@ -2407,7 +2442,7 @@ impl Item {
         use std::fmt::Write;
         let Item {
             text, style, width, content_width, break_after, shaped, image, field,
-            tab, text_box, footnote_id, endnote_id, math, check_box, link, bookmark,
+            tab, text_box, footnote_id, endnote_id, math, drawn_mark, link, bookmark,
             comment_ids, char_start, char_len, rtl, explicit, rtl_run, list_number, join,
             // The order the text reads in, which the spans give already.
             line_order: _,
@@ -2574,8 +2609,10 @@ impl Item {
                 let _ = write!(out, " rule{:.2},{:.2}", rule.share, rule.lead);
             }
         }
-        if let Some(checked) = check_box {
-            let _ = write!(out, " cbx{}", u8::from(*checked));
+        match drawn_mark {
+            Some(DrawnMark::CheckBox { checked }) => { let _ = write!(out, " cbx{}", u8::from(*checked)); }
+            Some(DrawnMark::NoteRule { whole_line }) => { let _ = write!(out, " noterule{}", u8::from(*whole_line)); }
+            None => {}
         }
         if let Some(id) = footnote_id {
             let _ = write!(out, " fn{id}");
@@ -2990,7 +3027,6 @@ impl RunText {
     /// Whether `of` would produce any text — the cheap test run before the
     /// style chain is resolved.
     fn any_in(run: &ooxml_wml::types::Run, deleted: bool) -> bool {
-        use ooxml_wml::types::RunContent;
         run.run_content.iter().any(|rc| match rc {
             RunContent::T(t) => t.text.as_ref().is_some_and(|s| !s.is_empty()),
             RunContent::DelText(t) => deleted && t.text.as_ref().is_some_and(|s| !s.is_empty()),
@@ -3011,7 +3047,7 @@ impl RunText {
         caps: bool,
         font_cache: &FontCache,
     ) -> Self {
-        use ooxml_wml::types::{RunContent, STBrType};
+        use ooxml_wml::types::STBrType;
         let mut out = RunText { text: String::new(), faces: Vec::new(), no_break: Vec::new(), ptabs: Vec::new() };
         let push_text = |out: &mut RunText, s: &str| {
             let chars: Box<dyn Iterator<Item = char>> =
@@ -3352,7 +3388,28 @@ impl Item {
     fn check_box(style: &RunStyle, check_box: field::CheckBox) -> Self {
         let style = RunStyle { font_pt: check_box.size_pt.unwrap_or(style.font_pt), ..style.clone() };
         let em = pt_to_px(style.font_pt);
-        Item { style, width: em, content_width: em, check_box: Some(check_box.checked), ..Default::default() }
+        let mark = DrawnMark::CheckBox { checked: check_box.checked };
+        Item { style, width: em, content_width: em, drawn_mark: Some(mark), ..Default::default() }
+    }
+
+    /// The item of the rule a separator note draws in a run styled `style`,
+    /// as wide as nothing until it is laid in a line
+    /// ([`fit_rule`](Self::fit_rule)).
+    fn note_rule(style: &RunStyle, whole_line: bool) -> Self {
+        Item { style: style.clone(), drawn_mark: Some(DrawnMark::NoteRule { whole_line }), ..Default::default() }
+    }
+
+    /// The note the item refers to.
+    pub(crate) fn note(&self) -> Option<NoteRef> {
+        let foot = self.footnote_id.map(|id| (NoteKind::Foot, id));
+        foot.or(self.endnote_id.map(|id| (NoteKind::End, id)))
+    }
+
+    fn set_note(&mut self, (kind, id): NoteRef) {
+        match kind {
+            NoteKind::Foot => self.footnote_id = Some(id),
+            NoteKind::End => self.endnote_id = Some(id),
+        }
     }
 
     /// The item of a part of an equation that no line ends in, or of a line of it,
@@ -3406,9 +3463,14 @@ impl Item {
 
     /// Lay a horizontal rule in a line `width` px wide: the item takes all of
     /// it, so the rule stands on a line of its own; the rule takes its share
-    /// of it, and stands where its alignment puts it in the rest. Any other
-    /// item is left as it is.
+    /// of it, and stands where its alignment puts it in the rest. The rule of a
+    /// separator note takes all of the line or 2 inches of it, as Word draws
+    /// one. Any other item is left as it is.
     pub(crate) fn fit_rule(&mut self, width: f64) {
+        if let Some(DrawnMark::NoteRule { whole_line }) = self.drawn_mark {
+            self.width = if whole_line { width.max(0.0) } else { pt_to_px(144.0).min(width.max(0.0)) };
+            self.content_width = self.width;
+        }
         let Some(content) = self.text_box.as_mut() else { return };
         let Some(rule) = content.rule else { return };
         let width = width.max(0.0);
@@ -3505,7 +3567,7 @@ impl Item {
     /// A picture, a text box or shape, an equation or a check box set in the
     /// line.
     fn is_inline_object(&self) -> bool {
-        self.inline_drawing().is_some() || self.math.is_some() || self.check_box.is_some()
+        self.inline_drawing().is_some() || self.math.is_some() || self.drawn_mark.is_some()
     }
 
     /// Whether no word runs through the item: a tab, an inline object, or a

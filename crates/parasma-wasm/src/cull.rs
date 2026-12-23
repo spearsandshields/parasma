@@ -241,25 +241,4 @@ mod tests {
         let corner = Rect { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 };
         assert!(!keep(Some(&corner), x, y, x + w, y + h));
     }
-
-    #[test]
-    fn footnote_band_culled_above_keeps_at_bottom() {
-        // The footnote band's cull box is [margin_left, margin_top] ..
-        // [page_w - margin_right, content_bottom] (anchored at the page bottom,
-        // bounded above by the top margin). A window in the bottom margin keeps
-        // it; a window confined to the top header strip... still keeps it,
-        // because the band's possible range starts at the top margin — the
-        // genuine off-screen case is a window ENTIRELY below content_bottom.
-        let (pw, ph, ml, mt, mr, mb) = (816.0, 1056.0, 72.0, 72.0, 72.0, 72.0);
-        let band = (ml, mt, pw - mr, ph - mb); // (72,72,744,984)
-
-        // Window over the page bottom (where footnotes paint) — KEEP.
-        let bottom = Rect { x0: 72.0, y0: 900.0, x1: 744.0, y1: 984.0 };
-        assert!(keep(Some(&bottom), band.0, band.1, band.2, band.3));
-
-        // Window entirely BELOW the content bottom (in the bottom margin gutter
-        // under the band) — DROP (the band can't extend past content_bottom).
-        let below = Rect { x0: 72.0, y0: 1000.0, x1: 744.0, y1: 1050.0 };
-        assert!(!keep(Some(&below), band.0, band.1, band.2, band.3));
-    }
 }

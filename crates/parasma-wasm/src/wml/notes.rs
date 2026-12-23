@@ -1,4 +1,5 @@
-//! Footnote and endnote numbering (§17.11).
+//! Footnotes and endnotes: which of them a document loads, and how they are
+//! numbered (§17.11). Where they stand on a page is `wml::note_area`'s.
 //!
 //! A note's number is its reference's place in the document (§17.11.19
 //! `numRestart`: continuous by default, or restarting in each section or on
@@ -15,7 +16,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use ooxml_wml::types::{BlockContent, RunContent, STRestartNumber};
+use ooxml_wml::types::{BlockContent, CTEdnDocProps, CTFtnDocProps, FootnoteEndnote, RunContent, STFtnEdn, STRestartNumber};
 
 use crate::engine::counter::{self, CounterStyle};
 use crate::wml::content_walk::{self, Visit};
@@ -24,6 +25,55 @@ use crate::wml::content_walk::{self, Visit};
 pub(crate) enum NoteKind {
     Foot,
     End,
+}
+
+/// A note, as a reference in the text names it.
+pub(crate) type NoteRef = (NoteKind, i64);
+
+/// The `footnotePr` and `endnotePr` of `settings.xml` (§17.11.12, §17.11.4).
+/// Read element by element: the part holds much the generated parser need not
+/// accept.
+fn settings_props(settings_xml: Option<&[u8]>) -> (Option<CTFtnDocProps>, Option<CTEdnDocProps>) {
+    use ooxml_xml::FromXml;
+    use quick_xml::events::Event;
+    let (mut foot, mut end) = (None, None);
+    let Some(xml) = settings_xml else { return (foot, end) };
+    let mut reader = quick_xml::Reader::from_reader(std::io::Cursor::new(xml));
+    let mut buf = Vec::new();
+    loop {
+        let (e, empty) = match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => (e.into_owned(), false),
+            Ok(Event::Empty(e)) => (e.into_owned(), true),
+            Ok(Event::Eof) | Err(_) => return (foot, end),
+            _ => continue,
+        };
+        match e.local_name().as_ref() {
+            b"footnotePr" => foot = CTFtnDocProps::from_xml(&mut reader, &e, empty).ok(),
+            b"endnotePr" => end = CTEdnDocProps::from_xml(&mut reader, &e, empty).ok(),
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+/// The special footnotes and endnotes that `settings.xml` lists, such as the
+/// separators: no other one "shall be loaded" (§17.11.9, §17.11.3).
+pub(crate) fn listed_special_notes(settings_xml: Option<&[u8]>) -> (Vec<i64>, Vec<i64>) {
+    let (foot, end) = settings_props(settings_xml);
+    (
+        foot.map_or_else(Vec::new, |p| p.footnote.iter().map(|n| n.id).collect()),
+        end.map_or_else(Vec::new, |p| p.endnote.iter().map(|n| n.id).collect()),
+    )
+}
+
+/// The notes of a part, `entries`, by id: the ones a reference names, and with
+/// them the special ones that are `listed`.
+pub(crate) fn by_id(entries: Vec<FootnoteEndnote>, listed: &[i64]) -> HashMap<i64, FootnoteEndnote> {
+    let is_normal = |n: &FootnoteEndnote| n.r#type.is_none_or(|t| t == STFtnEdn::Normal);
+    if !entries.iter().any(is_normal) {
+        return HashMap::new();
+    }
+    entries.into_iter().filter(|n| is_normal(n) || listed.contains(&n.id)).map(|n| (n.id, n)).collect()
 }
 
 /// How a section numbers one kind of note.
@@ -72,36 +122,15 @@ pub(crate) struct SectionNotes {
 
 impl SectionNotes {
     /// The document's note numbering, from the `footnotePr` and `endnotePr`
-    /// of `settings.xml` (§17.11.12, §17.11.4). Read element by element:
-    /// the settings part holds much the generated parser need not accept.
+    /// of `settings.xml`.
     pub(crate) fn from_settings(settings_xml: Option<&[u8]>) -> Self {
-        use ooxml_xml::FromXml;
-        use quick_xml::events::Event;
-        let (mut foot, mut end) = (None, None);
-        if let Some(xml) = settings_xml {
-            let mut reader = quick_xml::Reader::from_reader(std::io::Cursor::new(xml));
-            let mut buf = Vec::new();
-            loop {
-                let (e, empty) = match reader.read_event_into(&mut buf) {
-                    Ok(Event::Start(e)) => (e.into_owned(), false),
-                    Ok(Event::Empty(e)) => (e.into_owned(), true),
-                    Ok(Event::Eof) | Err(_) => break,
-                    _ => continue,
-                };
-                match e.local_name().as_ref() {
-                    b"footnotePr" => foot = ooxml_wml::types::CTFtnDocProps::from_xml(&mut reader, &e, empty).ok(),
-                    b"endnotePr" => end = ooxml_wml::types::CTEdnDocProps::from_xml(&mut reader, &e, empty).ok(),
-                    _ => {}
-                }
-                buf.clear();
-            }
-        }
+        let (foot, end) = settings_props(settings_xml);
         Self::document(foot.as_ref(), end.as_ref())
     }
 
     fn document(
-        foot: Option<&ooxml_wml::types::CTFtnDocProps>,
-        end: Option<&ooxml_wml::types::CTEdnDocProps>,
+        foot: Option<&CTFtnDocProps>,
+        end: Option<&CTEdnDocProps>,
     ) -> Self {
         Self {
             foot: NoteProps::spec_default(NoteKind::Foot).overlay(
