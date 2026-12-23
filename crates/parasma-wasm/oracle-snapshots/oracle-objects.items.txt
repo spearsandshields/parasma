@@ -1,7 +1,7 @@
 y0 b1 i0 pt16.00 fam"Arimo" ea"arimo" cs"Arimo" rcx0 col"#000000" u=none st0 ds0 va=base hl- rs- csp0.00 caps0 smcaps0 vanish0 outline0 shadow0 emboss0 imprint0 bshift0.00 kern=off liga0
 y1 b0 i0 pt11.00 fam"Arimo" ea"arimo" cs"Arimo" rcx0 col"#000000" u=none st0 ds0 va=base hl- rs- csp0.00 caps0 smcaps0 vanish0 outline0 shadow0 emboss0 imprint0 bshift0.00 kern=off liga0
 y2 b0 i0 pt6.41 fam"Arimo" ea"arimo" cs"Arimo" rcx0 col"#000000" u=none st0 ds0 va=sup hl- rs- csp0.00 caps0 smcaps0 vanish0 outline0 shadow0 emboss0 imprint0 bshift0.00 kern=off liga0
-== page 0 num1 sect1
+== page 0 num1 sect0
 A rel"rId10" behind0 anchorSome(1)
 FN [1]
 L0 p0 f1 l1 segs1
@@ -349,284 +349,6 @@ L25 p4 f0 l1 segs1
     i1 y1 w39.94 cw35.86 c363+7 "early. " sh7g adv39.94 r0 s1
 L26 p5 f1 l1 segs1
   S0 n0
-L27 p6 f1 l1 segs1
-  S0 n3
-    i0 y0 w49.76 cw49.76 c0+4 "Two-" sh4g adv49.76 r0 s1
-    i1 y0 w85.32 cw79.40 c4+7 "Column " sh7g adv85.32 r0 s1
-    i2 y0 w77.05 cw77.05 c11+7 "Section" sh7g adv77.05 r0 s1
-L28 p7 f1 l0 segs1
-  S0 n6
-    i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
-    i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
-    i2 y1 w48.12 cw44.04 c11+7 "engine " sh7g adv48.12 r0 s1
-    i3 y1 w68.47 cw64.40 c18+9 "measures " sh9g adv68.47 r0 s1
-    i4 y1 w39.94 cw35.86 c27+6 "every " sh6g adv39.94 r0 s1
-    i5 y1 w39.14 cw35.06 c33+6 "glyph " sh6g adv39.14 r0 s1
-L29 p7 f0 l0 segs1
-  S0 n6
-    i0 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
-    i1 y1 w12.23 cw8.16 c46+2 "a " sh2g adv12.23 r0 s1
-    i2 y1 w42.40 cw38.32 c48+7 "single " sh7g adv42.40 r0 s1
-    i3 y1 w36.70 cw32.63 c55+5 "page " sh5g adv36.70 r0 s1
-    i4 y1 w45.64 cw41.57 c60+8 "exists. " sh8g adv45.64 r0 s1
-    i5 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
-L30 p7 f0 l0 segs1
-  S0 n7
-    i0 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
-    i1 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
-    i2 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w51.35 cw47.28 c95+7 "column " sh7g adv51.35 r0 s1
-    i4 y1 w28.55 cw24.47 c102+4 "and " sh4g adv28.55 r0 s1
-    i5 y1 w40.76 cw36.69 c106+6 "break " sh6g adv40.76 r0 s1
-    i6 y1 w44.02 cw39.95 c112+6 "where " sh6g adv44.02 r0 s1
-L31 p7 f0 l0 segs1
-  S0 n7
-    i0 y1 w24.46 cw20.39 c118+4 "the " sh4g adv24.46 r0 s1
-    i1 y1 w101.08 cw97.00 c122+13 "measurements " sh13g adv101.08 r0 s1
-    i2 y1 w26.90 cw22.82 c135+4 "say " sh4g adv26.90 r0 s1
-    i3 y1 w31.80 cw27.72 c139+5 "they " sh5g adv31.80 r0 s1
-    i4 y1 w39.93 cw35.86 c144+6 "must, " sh6g adv39.93 r0 s1
-    i5 y1 w40.76 cw36.69 c150+6 "never " sh6g adv40.76 r0 s1
-    i6 y1 w12.23 cw8.16 c156+2 "a " sh2g adv12.23 r0 s1
-L32 p7 f0 l0 segs1
-  S0 n8
-    i0 y1 w34.24 cw30.16 c158+6 "pixel " sh6g adv34.24 r0 s1
-    i1 y1 w39.94 cw35.86 c164+7 "early. " sh7g adv39.94 r0 s1
-    i2 y1 w13.86 cw9.78 c171+2 "A " sh2g adv13.86 r0 s1
-    i3 y1 w35.88 cw31.80 c173+6 "table " sh6g adv35.88 r0 s1
-    i4 y1 w28.54 cw24.46 c179+5 "that " sh5g adv28.54 r0 s1
-    i5 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
-    i6 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
-    i7 y1 w36.70 cw32.63 c196+5 "page " sh5g adv36.70 r0 s1
-L33 p7 f0 l0 segs1
-  S0 n7
-    i0 y1 w65.23 cw61.16 c201+9 "boundary " sh9g adv65.23 r0 s1
-    i1 y1 w43.21 cw39.14 c210+6 "keeps " sh6g adv43.21 r0 s1
-    i2 y1 w18.74 cw14.67 c216+4 "its " sh4g adv18.74 r0 s1
-    i3 y1 w35.04 cw30.97 c220+5 "rows " sh5g adv35.04 r0 s1
-    i4 y1 w42.40 cw38.32 c225+6 "whole " sh6g adv42.40 r0 s1
-    i5 y1 w37.50 cw33.42 c231+6 "while " sh6g adv37.50 r0 s1
-    i6 y1 w24.46 cw20.39 c237+4 "the " sh4g adv24.46 r0 s1
-L34 p7 f0 l1 segs1
-  S0 n6
-    i0 y1 w70.10 cw66.03 c241+10 "remainder " sh10g adv70.10 r0 s1
-    i1 y1 w48.08 cw44.01 c251+8 "carries " sh8g adv48.08 r0 s1
-    i2 y1 w16.31 cw12.23 c259+3 "to " sh3g adv16.31 r0 s1
-    i3 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
-    i4 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
-    i5 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
-L35 p8 f1 l0 segs1
-  S0 n6
-    i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
-    i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
-    i2 y1 w47.27 cw43.20 c16+7 "across " sh7g adv47.27 r0 s1
-    i3 y1 w24.46 cw20.39 c23+4 "the " sh4g adv24.46 r0 s1
-    i4 y1 w51.35 cw47.28 c27+7 "column " sh7g adv51.35 r0 s1
-    i5 y1 w28.55 cw24.47 c34+4 "and " sh4g adv28.55 r0 s1
-L36 p8 f0 l0 segs1
-  S0 n6
-    i0 y1 w40.76 cw36.69 c38+6 "break " sh6g adv40.76 r0 s1
-    i1 y1 w44.02 cw39.95 c44+6 "where " sh6g adv44.02 r0 s1
-    i2 y1 w24.46 cw20.39 c50+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w101.08 cw97.00 c54+13 "measurements " sh13g adv101.08 r0 s1
-    i4 y1 w26.90 cw22.82 c67+4 "say " sh4g adv26.90 r0 s1
-    i5 y1 w31.80 cw27.72 c71+5 "they " sh5g adv31.80 r0 s1
-L37 p8 f0 l0 segs1
-  S0 n8
-    i0 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
-    i1 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
-    i2 y1 w12.23 cw8.16 c88+2 "a " sh2g adv12.23 r0 s1
-    i3 y1 w34.24 cw30.16 c90+6 "pixel " sh6g adv34.24 r0 s1
-    i4 y1 w39.94 cw35.86 c96+7 "early. " sh7g adv39.94 r0 s1
-    i5 y1 w13.86 cw9.78 c103+2 "A " sh2g adv13.86 r0 s1
-    i6 y1 w35.88 cw31.80 c105+6 "table " sh6g adv35.88 r0 s1
-    i7 y1 w28.54 cw24.46 c111+5 "that " sh5g adv28.54 r0 s1
-L38 p8 f0 l0 segs1
-  S0 n7
-    i0 y1 w63.59 cw59.51 c116+10 "straddles " sh10g adv63.59 r0 s1
-    i1 y1 w12.23 cw8.16 c126+2 "a " sh2g adv12.23 r0 s1
-    i2 y1 w36.70 cw32.63 c128+5 "page " sh5g adv36.70 r0 s1
-    i3 y1 w65.23 cw61.16 c133+9 "boundary " sh9g adv65.23 r0 s1
-    i4 y1 w43.21 cw39.14 c142+6 "keeps " sh6g adv43.21 r0 s1
-    i5 y1 w18.74 cw14.67 c148+4 "its " sh4g adv18.74 r0 s1
-    i6 y1 w35.04 cw30.97 c152+5 "rows " sh5g adv35.04 r0 s1
-L39 p8 f0 l0 segs1
-  S0 n7
-    i0 y1 w42.40 cw38.32 c157+6 "whole " sh6g adv42.40 r0 s1
-    i1 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
-    i2 y1 w24.46 cw20.39 c169+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w70.10 cw66.03 c173+10 "remainder " sh10g adv70.10 r0 s1
-    i4 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
-    i5 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
-    i6 y1 w24.46 cw20.39 c194+4 "the " sh4g adv24.46 r0 s1
-L40 p8 f0 l0 segs1
-  S0 n6
-    i0 y1 w31.80 cw27.72 c198+5 "next " sh5g adv31.80 r0 s1
-    i1 y1 w40.78 cw36.70 c203+6 "page. " sh6g adv40.78 r0 s1
-    i2 y1 w72.55 cw68.48 c209+9 "Numbered " sh9g adv72.55 r0 s1
-    i3 y1 w39.12 cw35.04 c218+6 "items " sh6g adv39.12 r0 s1
-    i4 y1 w59.53 cw55.45 c224+8 "advance " sh8g adv59.53 r0 s1
-    i5 y1 w32.61 cw28.53 c232+6 "their " sh6g adv32.61 r0 s1
-L41 p8 f0 l0 segs1
-  S0 n6
-    i0 y1 w60.33 cw56.25 c238+9 "counters " sh9g adv60.33 r0 s1
-    i1 y1 w35.88 cw31.80 c247+5 "even " sh5g adv35.88 r0 s1
-    i2 y1 w39.14 cw35.06 c252+5 "when " sh5g adv39.14 r0 s1
-    i3 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
-    i4 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
-    i5 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
-L42 p8 f0 l1 segs1
-  S0 n7
-    i0 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
-    i1 y1 w59.53 cw55.45 c283+8 "between " sh8g adv59.53 r0 s1
-    i2 y1 w24.46 cw20.39 c291+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w32.61 cw28.53 c295+5 "runs " sh5g adv32.61 r0 s1
-    i4 y1 w16.31 cw12.23 c300+3 "of " sh3g adv16.31 r0 s1
-    i5 y1 w12.23 cw8.16 c303+2 "a " sh2g adv12.23 r0 s1
-    i6 y1 w26.07 cw22.00 c305+6 "list. " sh6g adv26.07 r0 s1
-L43 p9 f1 l0 segs1
-  S0 n7
-    i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
-    i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
-    i2 y1 w28.54 cw24.46 c8+5 "that " sh5g adv28.54 r0 s1
-    i3 y1 w63.59 cw59.51 c13+10 "straddles " sh10g adv63.59 r0 s1
-    i4 y1 w12.23 cw8.16 c23+2 "a " sh2g adv12.23 r0 s1
-    i5 y1 w36.70 cw32.63 c25+5 "page " sh5g adv36.70 r0 s1
-    i6 y1 w65.23 cw61.16 c30+9 "boundary " sh9g adv65.23 r0 s1
-L44 p9 f0 l0 segs1
-  S0 n7
-    i0 y1 w43.21 cw39.14 c39+6 "keeps " sh6g adv43.21 r0 s1
-    i1 y1 w18.74 cw14.67 c45+4 "its " sh4g adv18.74 r0 s1
-    i2 y1 w35.04 cw30.97 c49+5 "rows " sh5g adv35.04 r0 s1
-    i3 y1 w42.40 cw38.32 c54+6 "whole " sh6g adv42.40 r0 s1
-    i4 y1 w37.50 cw33.42 c60+6 "while " sh6g adv37.50 r0 s1
-    i5 y1 w24.46 cw20.39 c66+4 "the " sh4g adv24.46 r0 s1
-    i6 y1 w70.10 cw66.03 c70+10 "remainder " sh10g adv70.10 r0 s1
-L45 p9 f0 l0 segs1
-  S0 n7
-    i0 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
-    i1 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
-    i2 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w31.80 cw27.72 c95+5 "next " sh5g adv31.80 r0 s1
-    i4 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
-    i5 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
-    i6 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
-L46 p9 f0 l0 segs1
-  S0 n5
-    i0 y1 w59.53 cw55.45 c121+8 "advance " sh8g adv59.53 r0 s1
-    i1 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
-    i2 y1 w60.33 cw56.25 c135+9 "counters " sh9g adv60.33 r0 s1
-    i3 y1 w35.88 cw31.80 c144+5 "even " sh5g adv35.88 r0 s1
-    i4 y1 w39.14 cw35.06 c149+5 "when " sh5g adv39.14 r0 s1
-L47 p9 f0 l0 segs1
-  S0 n8
-    i0 y1 w74.19 cw70.12 c154+12 "interrupted " sh12g adv74.19 r0 s1
-    i1 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
-    i2 y1 w35.06 cw30.99 c169+6 "plain " sh6g adv35.06 r0 s1
-    i3 y1 w27.71 cw23.64 c175+5 "text " sh5g adv27.71 r0 s1
-    i4 y1 w59.53 cw55.45 c180+8 "between " sh8g adv59.53 r0 s1
-    i5 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
-    i6 y1 w32.61 cw28.53 c192+5 "runs " sh5g adv32.61 r0 s1
-    i7 y1 w16.31 cw12.23 c197+3 "of " sh3g adv16.31 r0 s1
-L48 p9 f0 l0 segs1
-  S0 n7
-    i0 y1 w12.23 cw8.16 c200+2 "a " sh2g adv12.23 r0 s1
-    i1 y1 w26.07 cw22.00 c202+6 "list. " sh6g adv26.07 r0 s1
-    i2 y1 w59.51 cw55.44 c208+8 "Headers " sh8g adv59.51 r0 s1
-    i3 y1 w28.55 cw24.47 c216+4 "and " sh4g adv28.55 r0 s1
-    i4 y1 w48.91 cw44.84 c220+8 "footers " sh8g adv48.91 r0 s1
-    i5 y1 w50.55 cw46.47 c228+7 "occupy " sh7g adv50.55 r0 s1
-    i6 y1 w32.61 cw28.53 c235+6 "their " sh6g adv32.61 r0 s1
-L49 p9 f0 l0 segs1
-  S0 n6
-    i0 y1 w61.14 cw57.06 c241+9 "reserved " sh9g adv61.14 r0 s1
-    i1 y1 w44.04 cw39.96 c250+6 "bands " sh6g adv44.04 r0 s1
-    i2 y1 w28.55 cw24.47 c256+4 "and " sh4g adv28.55 r0 s1
-    i3 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
-    i4 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
-    i5 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
-L50 p9 f0 l1 segs1
-  S0 n5
-    i0 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
-    i1 y1 w27.72 cw23.65 c284+5 "into " sh5g adv27.72 r0 s1
-    i2 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
-    i3 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
-    i4 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
-L51 p10 f1 l0 segs1
-  S0 n5
-    i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
-    i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
-    i2 y1 w59.53 cw55.45 c15+8 "advance " sh8g adv59.53 r0 s1
-    i3 y1 w32.61 cw28.53 c23+6 "their " sh6g adv32.61 r0 s1
-    i4 y1 w60.33 cw56.25 c29+9 "counters " sh9g adv60.33 r0 s1
-L52 p10 f0 l0 segs1
-  S0 n6
-    i0 y1 w35.88 cw31.80 c38+5 "even " sh5g adv35.88 r0 s1
-    i1 y1 w39.14 cw35.06 c43+5 "when " sh5g adv39.14 r0 s1
-    i2 y1 w74.19 cw70.12 c48+12 "interrupted " sh12g adv74.19 r0 s1
-    i3 y1 w19.57 cw15.49 c60+3 "by " sh3g adv19.57 r0 s1
-    i4 y1 w35.06 cw30.99 c63+6 "plain " sh6g adv35.06 r0 s1
-    i5 y1 w27.71 cw23.64 c69+5 "text " sh5g adv27.71 r0 s1
-L53 p10 f0 l0 segs1
-  S0 n8
-    i0 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
-    i1 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
-    i2 y1 w32.61 cw28.53 c86+5 "runs " sh5g adv32.61 r0 s1
-    i3 y1 w16.31 cw12.23 c91+3 "of " sh3g adv16.31 r0 s1
-    i4 y1 w12.23 cw8.16 c94+2 "a " sh2g adv12.23 r0 s1
-    i5 y1 w26.07 cw22.00 c96+6 "list. " sh6g adv26.07 r0 s1
-    i6 y1 w59.51 cw55.44 c102+8 "Headers " sh8g adv59.51 r0 s1
-    i7 y1 w28.55 cw24.47 c110+4 "and " sh4g adv28.55 r0 s1
-L54 p10 f0 l0 segs1
-  S0 n6
-    i0 y1 w48.91 cw44.84 c114+8 "footers " sh8g adv48.91 r0 s1
-    i1 y1 w50.55 cw46.47 c122+7 "occupy " sh7g adv50.55 r0 s1
-    i2 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
-    i3 y1 w61.14 cw57.06 c135+9 "reserved " sh9g adv61.14 r0 s1
-    i4 y1 w44.04 cw39.96 c144+6 "bands " sh6g adv44.04 r0 s1
-    i5 y1 w28.55 cw24.47 c150+4 "and " sh4g adv28.55 r0 s1
-L55 p10 f0 l0 segs1
-  S0 n8
-    i0 y1 w24.46 cw20.39 c154+4 "the " sh4g adv24.46 r0 s1
-    i1 y1 w35.88 cw31.80 c158+5 "body " sh5g adv35.88 r0 s1
-    i2 y1 w40.76 cw36.69 c163+6 "never " sh6g adv40.76 r0 s1
-    i3 y1 w56.25 cw52.18 c169+9 "intrudes " sh9g adv56.25 r0 s1
-    i4 y1 w27.72 cw23.65 c178+5 "into " sh5g adv27.72 r0 s1
-    i5 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
-    i6 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
-    i7 y1 w40.76 cw36.68 c193+6 "them. " sh6g adv40.76 r0 s1
-L56 p10 f0 l0 segs1
-  S0 n6
-    i0 y1 w29.35 cw25.27 c199+4 "The " sh4g adv29.35 r0 s1
-    i1 y1 w43.21 cw39.14 c203+7 "layout " sh7g adv43.21 r0 s1
-    i2 y1 w48.12 cw44.04 c210+7 "engine " sh7g adv48.12 r0 s1
-    i3 y1 w68.47 cw64.40 c217+9 "measures " sh9g adv68.47 r0 s1
-    i4 y1 w39.94 cw35.86 c226+6 "every " sh6g adv39.94 r0 s1
-    i5 y1 w39.14 cw35.06 c232+6 "glyph " sh6g adv39.14 r0 s1
-L57 p10 f0 l1 segs1
-  S0 n5
-    i0 y1 w45.66 cw41.59 c238+7 "before " sh7g adv45.66 r0 s1
-    i1 y1 w12.23 cw8.16 c245+2 "a " sh2g adv12.23 r0 s1
-    i2 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
-    i3 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
-    i4 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1
-L58 p11 f1 l0 segs1
-  S0 n6
-    i0 y1 w59.51 cw55.44 c0+8 "Headers " sh8g adv59.51 r0 s1
-    i1 y1 w28.55 cw24.47 c8+4 "and " sh4g adv28.55 r0 s1
-    i2 y1 w48.91 cw44.84 c12+8 "footers " sh8g adv48.91 r0 s1
-    i3 y1 w50.55 cw46.47 c20+7 "occupy " sh7g adv50.55 r0 s1
-    i4 y1 w32.61 cw28.53 c27+6 "their " sh6g adv32.61 r0 s1
-    i5 y1 w61.14 cw57.06 c33+9 "reserved " sh9g adv61.14 r0 s1
-L59 p11 f0 l0 segs1
-  S0 n7
-    i0 y1 w44.04 cw39.96 c42+6 "bands " sh6g adv44.04 r0 s1
-    i1 y1 w28.55 cw24.47 c48+4 "and " sh4g adv28.55 r0 s1
-    i2 y1 w24.46 cw20.39 c52+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w35.88 cw31.80 c56+5 "body " sh5g adv35.88 r0 s1
-    i4 y1 w40.76 cw36.69 c61+6 "never " sh6g adv40.76 r0 s1
-    i5 y1 w56.25 cw52.18 c67+9 "intrudes " sh9g adv56.25 r0 s1
-    i6 y1 w27.72 cw23.65 c76+5 "into " sh5g adv27.72 r0 s1
 N0 p4294967295 f1 l1 segs1
   S0 n1
     i0 y1 w192.00 cw192.00 c- "" noterule0
@@ -643,7 +365,285 @@ N1 p4294967295 f1 l1 segs1
     i8 y1 w47.29 cw47.29 c57+7 "begins." sh7g adv47.29 r0 s1
 == page 1 num2 sect1
 FN [2]
-L0 p11 f0 l0 segs1
+L0 p6 f1 l1 segs1
+  S0 n3
+    i0 y0 w49.76 cw49.76 c0+4 "Two-" sh4g adv49.76 r0 s1
+    i1 y0 w85.32 cw79.40 c4+7 "Column " sh7g adv85.32 r0 s1
+    i2 y0 w77.05 cw77.05 c11+7 "Section" sh7g adv77.05 r0 s1
+L1 p7 f1 l0 segs1
+  S0 n6
+    i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
+    i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
+    i2 y1 w48.12 cw44.04 c11+7 "engine " sh7g adv48.12 r0 s1
+    i3 y1 w68.47 cw64.40 c18+9 "measures " sh9g adv68.47 r0 s1
+    i4 y1 w39.94 cw35.86 c27+6 "every " sh6g adv39.94 r0 s1
+    i5 y1 w39.14 cw35.06 c33+6 "glyph " sh6g adv39.14 r0 s1
+L2 p7 f0 l0 segs1
+  S0 n6
+    i0 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
+    i1 y1 w12.23 cw8.16 c46+2 "a " sh2g adv12.23 r0 s1
+    i2 y1 w42.40 cw38.32 c48+7 "single " sh7g adv42.40 r0 s1
+    i3 y1 w36.70 cw32.63 c55+5 "page " sh5g adv36.70 r0 s1
+    i4 y1 w45.64 cw41.57 c60+8 "exists. " sh8g adv45.64 r0 s1
+    i5 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
+L3 p7 f0 l0 segs1
+  S0 n7
+    i0 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
+    i1 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
+    i2 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w51.35 cw47.28 c95+7 "column " sh7g adv51.35 r0 s1
+    i4 y1 w28.55 cw24.47 c102+4 "and " sh4g adv28.55 r0 s1
+    i5 y1 w40.76 cw36.69 c106+6 "break " sh6g adv40.76 r0 s1
+    i6 y1 w44.02 cw39.95 c112+6 "where " sh6g adv44.02 r0 s1
+L4 p7 f0 l0 segs1
+  S0 n7
+    i0 y1 w24.46 cw20.39 c118+4 "the " sh4g adv24.46 r0 s1
+    i1 y1 w101.08 cw97.00 c122+13 "measurements " sh13g adv101.08 r0 s1
+    i2 y1 w26.90 cw22.82 c135+4 "say " sh4g adv26.90 r0 s1
+    i3 y1 w31.80 cw27.72 c139+5 "they " sh5g adv31.80 r0 s1
+    i4 y1 w39.93 cw35.86 c144+6 "must, " sh6g adv39.93 r0 s1
+    i5 y1 w40.76 cw36.69 c150+6 "never " sh6g adv40.76 r0 s1
+    i6 y1 w12.23 cw8.16 c156+2 "a " sh2g adv12.23 r0 s1
+L5 p7 f0 l0 segs1
+  S0 n8
+    i0 y1 w34.24 cw30.16 c158+6 "pixel " sh6g adv34.24 r0 s1
+    i1 y1 w39.94 cw35.86 c164+7 "early. " sh7g adv39.94 r0 s1
+    i2 y1 w13.86 cw9.78 c171+2 "A " sh2g adv13.86 r0 s1
+    i3 y1 w35.88 cw31.80 c173+6 "table " sh6g adv35.88 r0 s1
+    i4 y1 w28.54 cw24.46 c179+5 "that " sh5g adv28.54 r0 s1
+    i5 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
+    i6 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
+    i7 y1 w36.70 cw32.63 c196+5 "page " sh5g adv36.70 r0 s1
+L6 p7 f0 l0 segs1
+  S0 n7
+    i0 y1 w65.23 cw61.16 c201+9 "boundary " sh9g adv65.23 r0 s1
+    i1 y1 w43.21 cw39.14 c210+6 "keeps " sh6g adv43.21 r0 s1
+    i2 y1 w18.74 cw14.67 c216+4 "its " sh4g adv18.74 r0 s1
+    i3 y1 w35.04 cw30.97 c220+5 "rows " sh5g adv35.04 r0 s1
+    i4 y1 w42.40 cw38.32 c225+6 "whole " sh6g adv42.40 r0 s1
+    i5 y1 w37.50 cw33.42 c231+6 "while " sh6g adv37.50 r0 s1
+    i6 y1 w24.46 cw20.39 c237+4 "the " sh4g adv24.46 r0 s1
+L7 p7 f0 l1 segs1
+  S0 n6
+    i0 y1 w70.10 cw66.03 c241+10 "remainder " sh10g adv70.10 r0 s1
+    i1 y1 w48.08 cw44.01 c251+8 "carries " sh8g adv48.08 r0 s1
+    i2 y1 w16.31 cw12.23 c259+3 "to " sh3g adv16.31 r0 s1
+    i3 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
+    i4 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
+    i5 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
+L8 p8 f1 l0 segs1
+  S0 n6
+    i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
+    i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
+    i2 y1 w47.27 cw43.20 c16+7 "across " sh7g adv47.27 r0 s1
+    i3 y1 w24.46 cw20.39 c23+4 "the " sh4g adv24.46 r0 s1
+    i4 y1 w51.35 cw47.28 c27+7 "column " sh7g adv51.35 r0 s1
+    i5 y1 w28.55 cw24.47 c34+4 "and " sh4g adv28.55 r0 s1
+L9 p8 f0 l0 segs1
+  S0 n6
+    i0 y1 w40.76 cw36.69 c38+6 "break " sh6g adv40.76 r0 s1
+    i1 y1 w44.02 cw39.95 c44+6 "where " sh6g adv44.02 r0 s1
+    i2 y1 w24.46 cw20.39 c50+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w101.08 cw97.00 c54+13 "measurements " sh13g adv101.08 r0 s1
+    i4 y1 w26.90 cw22.82 c67+4 "say " sh4g adv26.90 r0 s1
+    i5 y1 w31.80 cw27.72 c71+5 "they " sh5g adv31.80 r0 s1
+L10 p8 f0 l0 segs1
+  S0 n8
+    i0 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
+    i1 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
+    i2 y1 w12.23 cw8.16 c88+2 "a " sh2g adv12.23 r0 s1
+    i3 y1 w34.24 cw30.16 c90+6 "pixel " sh6g adv34.24 r0 s1
+    i4 y1 w39.94 cw35.86 c96+7 "early. " sh7g adv39.94 r0 s1
+    i5 y1 w13.86 cw9.78 c103+2 "A " sh2g adv13.86 r0 s1
+    i6 y1 w35.88 cw31.80 c105+6 "table " sh6g adv35.88 r0 s1
+    i7 y1 w28.54 cw24.46 c111+5 "that " sh5g adv28.54 r0 s1
+L11 p8 f0 l0 segs1
+  S0 n7
+    i0 y1 w63.59 cw59.51 c116+10 "straddles " sh10g adv63.59 r0 s1
+    i1 y1 w12.23 cw8.16 c126+2 "a " sh2g adv12.23 r0 s1
+    i2 y1 w36.70 cw32.63 c128+5 "page " sh5g adv36.70 r0 s1
+    i3 y1 w65.23 cw61.16 c133+9 "boundary " sh9g adv65.23 r0 s1
+    i4 y1 w43.21 cw39.14 c142+6 "keeps " sh6g adv43.21 r0 s1
+    i5 y1 w18.74 cw14.67 c148+4 "its " sh4g adv18.74 r0 s1
+    i6 y1 w35.04 cw30.97 c152+5 "rows " sh5g adv35.04 r0 s1
+L12 p8 f0 l0 segs1
+  S0 n7
+    i0 y1 w42.40 cw38.32 c157+6 "whole " sh6g adv42.40 r0 s1
+    i1 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
+    i2 y1 w24.46 cw20.39 c169+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w70.10 cw66.03 c173+10 "remainder " sh10g adv70.10 r0 s1
+    i4 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
+    i5 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
+    i6 y1 w24.46 cw20.39 c194+4 "the " sh4g adv24.46 r0 s1
+L13 p8 f0 l0 segs1
+  S0 n6
+    i0 y1 w31.80 cw27.72 c198+5 "next " sh5g adv31.80 r0 s1
+    i1 y1 w40.78 cw36.70 c203+6 "page. " sh6g adv40.78 r0 s1
+    i2 y1 w72.55 cw68.48 c209+9 "Numbered " sh9g adv72.55 r0 s1
+    i3 y1 w39.12 cw35.04 c218+6 "items " sh6g adv39.12 r0 s1
+    i4 y1 w59.53 cw55.45 c224+8 "advance " sh8g adv59.53 r0 s1
+    i5 y1 w32.61 cw28.53 c232+6 "their " sh6g adv32.61 r0 s1
+L14 p8 f0 l0 segs1
+  S0 n6
+    i0 y1 w60.33 cw56.25 c238+9 "counters " sh9g adv60.33 r0 s1
+    i1 y1 w35.88 cw31.80 c247+5 "even " sh5g adv35.88 r0 s1
+    i2 y1 w39.14 cw35.06 c252+5 "when " sh5g adv39.14 r0 s1
+    i3 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
+    i4 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
+    i5 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
+L15 p8 f0 l1 segs1
+  S0 n7
+    i0 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
+    i1 y1 w59.53 cw55.45 c283+8 "between " sh8g adv59.53 r0 s1
+    i2 y1 w24.46 cw20.39 c291+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w32.61 cw28.53 c295+5 "runs " sh5g adv32.61 r0 s1
+    i4 y1 w16.31 cw12.23 c300+3 "of " sh3g adv16.31 r0 s1
+    i5 y1 w12.23 cw8.16 c303+2 "a " sh2g adv12.23 r0 s1
+    i6 y1 w26.07 cw22.00 c305+6 "list. " sh6g adv26.07 r0 s1
+L16 p9 f1 l0 segs1
+  S0 n7
+    i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
+    i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
+    i2 y1 w28.54 cw24.46 c8+5 "that " sh5g adv28.54 r0 s1
+    i3 y1 w63.59 cw59.51 c13+10 "straddles " sh10g adv63.59 r0 s1
+    i4 y1 w12.23 cw8.16 c23+2 "a " sh2g adv12.23 r0 s1
+    i5 y1 w36.70 cw32.63 c25+5 "page " sh5g adv36.70 r0 s1
+    i6 y1 w65.23 cw61.16 c30+9 "boundary " sh9g adv65.23 r0 s1
+L17 p9 f0 l0 segs1
+  S0 n7
+    i0 y1 w43.21 cw39.14 c39+6 "keeps " sh6g adv43.21 r0 s1
+    i1 y1 w18.74 cw14.67 c45+4 "its " sh4g adv18.74 r0 s1
+    i2 y1 w35.04 cw30.97 c49+5 "rows " sh5g adv35.04 r0 s1
+    i3 y1 w42.40 cw38.32 c54+6 "whole " sh6g adv42.40 r0 s1
+    i4 y1 w37.50 cw33.42 c60+6 "while " sh6g adv37.50 r0 s1
+    i5 y1 w24.46 cw20.39 c66+4 "the " sh4g adv24.46 r0 s1
+    i6 y1 w70.10 cw66.03 c70+10 "remainder " sh10g adv70.10 r0 s1
+L18 p9 f0 l0 segs1
+  S0 n7
+    i0 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
+    i1 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
+    i2 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w31.80 cw27.72 c95+5 "next " sh5g adv31.80 r0 s1
+    i4 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
+    i5 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
+    i6 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
+L19 p9 f0 l0 segs1
+  S0 n5
+    i0 y1 w59.53 cw55.45 c121+8 "advance " sh8g adv59.53 r0 s1
+    i1 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
+    i2 y1 w60.33 cw56.25 c135+9 "counters " sh9g adv60.33 r0 s1
+    i3 y1 w35.88 cw31.80 c144+5 "even " sh5g adv35.88 r0 s1
+    i4 y1 w39.14 cw35.06 c149+5 "when " sh5g adv39.14 r0 s1
+L20 p9 f0 l0 segs1
+  S0 n8
+    i0 y1 w74.19 cw70.12 c154+12 "interrupted " sh12g adv74.19 r0 s1
+    i1 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
+    i2 y1 w35.06 cw30.99 c169+6 "plain " sh6g adv35.06 r0 s1
+    i3 y1 w27.71 cw23.64 c175+5 "text " sh5g adv27.71 r0 s1
+    i4 y1 w59.53 cw55.45 c180+8 "between " sh8g adv59.53 r0 s1
+    i5 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
+    i6 y1 w32.61 cw28.53 c192+5 "runs " sh5g adv32.61 r0 s1
+    i7 y1 w16.31 cw12.23 c197+3 "of " sh3g adv16.31 r0 s1
+L21 p9 f0 l0 segs1
+  S0 n7
+    i0 y1 w12.23 cw8.16 c200+2 "a " sh2g adv12.23 r0 s1
+    i1 y1 w26.07 cw22.00 c202+6 "list. " sh6g adv26.07 r0 s1
+    i2 y1 w59.51 cw55.44 c208+8 "Headers " sh8g adv59.51 r0 s1
+    i3 y1 w28.55 cw24.47 c216+4 "and " sh4g adv28.55 r0 s1
+    i4 y1 w48.91 cw44.84 c220+8 "footers " sh8g adv48.91 r0 s1
+    i5 y1 w50.55 cw46.47 c228+7 "occupy " sh7g adv50.55 r0 s1
+    i6 y1 w32.61 cw28.53 c235+6 "their " sh6g adv32.61 r0 s1
+L22 p9 f0 l0 segs1
+  S0 n6
+    i0 y1 w61.14 cw57.06 c241+9 "reserved " sh9g adv61.14 r0 s1
+    i1 y1 w44.04 cw39.96 c250+6 "bands " sh6g adv44.04 r0 s1
+    i2 y1 w28.55 cw24.47 c256+4 "and " sh4g adv28.55 r0 s1
+    i3 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
+    i4 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
+    i5 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
+L23 p9 f0 l1 segs1
+  S0 n5
+    i0 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
+    i1 y1 w27.72 cw23.65 c284+5 "into " sh5g adv27.72 r0 s1
+    i2 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
+    i3 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
+    i4 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
+L24 p10 f1 l0 segs1
+  S0 n5
+    i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
+    i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
+    i2 y1 w59.53 cw55.45 c15+8 "advance " sh8g adv59.53 r0 s1
+    i3 y1 w32.61 cw28.53 c23+6 "their " sh6g adv32.61 r0 s1
+    i4 y1 w60.33 cw56.25 c29+9 "counters " sh9g adv60.33 r0 s1
+L25 p10 f0 l0 segs1
+  S0 n6
+    i0 y1 w35.88 cw31.80 c38+5 "even " sh5g adv35.88 r0 s1
+    i1 y1 w39.14 cw35.06 c43+5 "when " sh5g adv39.14 r0 s1
+    i2 y1 w74.19 cw70.12 c48+12 "interrupted " sh12g adv74.19 r0 s1
+    i3 y1 w19.57 cw15.49 c60+3 "by " sh3g adv19.57 r0 s1
+    i4 y1 w35.06 cw30.99 c63+6 "plain " sh6g adv35.06 r0 s1
+    i5 y1 w27.71 cw23.64 c69+5 "text " sh5g adv27.71 r0 s1
+L26 p10 f0 l0 segs1
+  S0 n8
+    i0 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
+    i1 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
+    i2 y1 w32.61 cw28.53 c86+5 "runs " sh5g adv32.61 r0 s1
+    i3 y1 w16.31 cw12.23 c91+3 "of " sh3g adv16.31 r0 s1
+    i4 y1 w12.23 cw8.16 c94+2 "a " sh2g adv12.23 r0 s1
+    i5 y1 w26.07 cw22.00 c96+6 "list. " sh6g adv26.07 r0 s1
+    i6 y1 w59.51 cw55.44 c102+8 "Headers " sh8g adv59.51 r0 s1
+    i7 y1 w28.55 cw24.47 c110+4 "and " sh4g adv28.55 r0 s1
+L27 p10 f0 l0 segs1
+  S0 n6
+    i0 y1 w48.91 cw44.84 c114+8 "footers " sh8g adv48.91 r0 s1
+    i1 y1 w50.55 cw46.47 c122+7 "occupy " sh7g adv50.55 r0 s1
+    i2 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
+    i3 y1 w61.14 cw57.06 c135+9 "reserved " sh9g adv61.14 r0 s1
+    i4 y1 w44.04 cw39.96 c144+6 "bands " sh6g adv44.04 r0 s1
+    i5 y1 w28.55 cw24.47 c150+4 "and " sh4g adv28.55 r0 s1
+L28 p10 f0 l0 segs1
+  S0 n8
+    i0 y1 w24.46 cw20.39 c154+4 "the " sh4g adv24.46 r0 s1
+    i1 y1 w35.88 cw31.80 c158+5 "body " sh5g adv35.88 r0 s1
+    i2 y1 w40.76 cw36.69 c163+6 "never " sh6g adv40.76 r0 s1
+    i3 y1 w56.25 cw52.18 c169+9 "intrudes " sh9g adv56.25 r0 s1
+    i4 y1 w27.72 cw23.65 c178+5 "into " sh5g adv27.72 r0 s1
+    i5 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
+    i6 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
+    i7 y1 w40.76 cw36.68 c193+6 "them. " sh6g adv40.76 r0 s1
+L29 p10 f0 l0 segs1
+  S0 n6
+    i0 y1 w29.35 cw25.27 c199+4 "The " sh4g adv29.35 r0 s1
+    i1 y1 w43.21 cw39.14 c203+7 "layout " sh7g adv43.21 r0 s1
+    i2 y1 w48.12 cw44.04 c210+7 "engine " sh7g adv48.12 r0 s1
+    i3 y1 w68.47 cw64.40 c217+9 "measures " sh9g adv68.47 r0 s1
+    i4 y1 w39.94 cw35.86 c226+6 "every " sh6g adv39.94 r0 s1
+    i5 y1 w39.14 cw35.06 c232+6 "glyph " sh6g adv39.14 r0 s1
+L30 p10 f0 l1 segs1
+  S0 n5
+    i0 y1 w45.66 cw41.59 c238+7 "before " sh7g adv45.66 r0 s1
+    i1 y1 w12.23 cw8.16 c245+2 "a " sh2g adv12.23 r0 s1
+    i2 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
+    i3 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
+    i4 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1
+L31 p11 f1 l0 segs1
+  S0 n6
+    i0 y1 w59.51 cw55.44 c0+8 "Headers " sh8g adv59.51 r0 s1
+    i1 y1 w28.55 cw24.47 c8+4 "and " sh4g adv28.55 r0 s1
+    i2 y1 w48.91 cw44.84 c12+8 "footers " sh8g adv48.91 r0 s1
+    i3 y1 w50.55 cw46.47 c20+7 "occupy " sh7g adv50.55 r0 s1
+    i4 y1 w32.61 cw28.53 c27+6 "their " sh6g adv32.61 r0 s1
+    i5 y1 w61.14 cw57.06 c33+9 "reserved " sh9g adv61.14 r0 s1
+L32 p11 f0 l0 segs1
+  S0 n7
+    i0 y1 w44.04 cw39.96 c42+6 "bands " sh6g adv44.04 r0 s1
+    i1 y1 w28.55 cw24.47 c48+4 "and " sh4g adv28.55 r0 s1
+    i2 y1 w24.46 cw20.39 c52+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w35.88 cw31.80 c56+5 "body " sh5g adv35.88 r0 s1
+    i4 y1 w40.76 cw36.69 c61+6 "never " sh6g adv40.76 r0 s1
+    i5 y1 w56.25 cw52.18 c67+9 "intrudes " sh9g adv56.25 r0 s1
+    i6 y1 w27.72 cw23.65 c76+5 "into " sh5g adv27.72 r0 s1
+L33 p11 f0 l0 segs1
   S0 n7
     i0 y1 w40.76 cw36.69 c81+7 "either " sh7g adv40.76 r0 s1
     i1 y1 w16.31 cw12.23 c88+3 "of " sh3g adv16.31 r0 s1
@@ -652,7 +652,7 @@ L0 p11 f0 l0 segs1
     i4 y1 w43.21 cw39.14 c101+7 "layout " sh7g adv43.21 r0 s1
     i5 y1 w48.12 cw44.04 c108+7 "engine " sh7g adv48.12 r0 s1
     i6 y1 w68.47 cw64.40 c115+9 "measures " sh9g adv68.47 r0 s1
-L1 p11 f0 l0 segs1
+L34 p11 f0 l0 segs1
   S0 n7
     i0 y1 w39.94 cw35.86 c124+6 "every " sh6g adv39.94 r0 s1
     i1 y1 w39.14 cw35.06 c130+6 "glyph " sh6g adv39.14 r0 s1
@@ -661,7 +661,7 @@ L1 p11 f0 l0 segs1
     i4 y1 w42.40 cw38.32 c145+7 "single " sh7g adv42.40 r0 s1
     i5 y1 w36.70 cw32.63 c152+5 "page " sh5g adv36.70 r0 s1
     i6 y1 w45.64 cw41.57 c157+8 "exists. " sh8g adv45.64 r0 s1
-L2 p11 f0 l0 segs1
+L35 p11 f0 l0 segs1
   S0 n6
     i0 y1 w79.90 cw75.83 c165+11 "Paragraphs " sh11g adv79.90 r0 s1
     i1 y1 w30.16 cw26.08 c176+5 "flow " sh5g adv30.16 r0 s1
@@ -669,7 +669,7 @@ L2 p11 f0 l0 segs1
     i3 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w51.35 cw47.28 c192+7 "column " sh7g adv51.35 r0 s1
     i5 y1 w28.55 cw24.47 c199+4 "and " sh4g adv28.55 r0 s1
-L3 p11 f0 l0 segs1
+L36 p11 f0 l0 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c203+6 "break " sh6g adv40.76 r0 s1
     i1 y1 w44.02 cw39.95 c209+6 "where " sh6g adv44.02 r0 s1
@@ -677,7 +677,7 @@ L3 p11 f0 l0 segs1
     i3 y1 w101.08 cw97.00 c219+13 "measurements " sh13g adv101.08 r0 s1
     i4 y1 w26.90 cw22.82 c232+4 "say " sh4g adv26.90 r0 s1
     i5 y1 w31.80 cw27.72 c236+5 "they " sh5g adv31.80 r0 s1
-L4 p11 f0 l1 segs1
+L37 p11 f0 l1 segs1
   S0 n6
     i0 y1 w39.93 cw35.86 c241+6 "must, " sh6g adv39.93 r0 s1
     i1 y1 w40.76 cw36.69 c247+6 "never " sh6g adv40.76 r0 s1
@@ -685,7 +685,7 @@ L4 p11 f0 l1 segs1
     i3 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
     i4 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
     i5 y2 w4.76 cw4.76 c- "2" sh1g adv4.76 r0 s1 fn2
-L5 p12 f1 l0 segs1
+L38 p12 f1 l0 segs1
   S0 n6
     i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
     i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
@@ -693,7 +693,7 @@ L5 p12 f1 l0 segs1
     i3 y1 w68.47 cw64.40 c18+9 "measures " sh9g adv68.47 r0 s1
     i4 y1 w39.94 cw35.86 c27+6 "every " sh6g adv39.94 r0 s1
     i5 y1 w39.14 cw35.06 c33+6 "glyph " sh6g adv39.14 r0 s1
-L6 p12 f0 l0 segs1
+L39 p12 f0 l0 segs1
   S0 n6
     i0 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
     i1 y1 w12.23 cw8.16 c46+2 "a " sh2g adv12.23 r0 s1
@@ -701,7 +701,7 @@ L6 p12 f0 l0 segs1
     i3 y1 w36.70 cw32.63 c55+5 "page " sh5g adv36.70 r0 s1
     i4 y1 w45.64 cw41.57 c60+8 "exists. " sh8g adv45.64 r0 s1
     i5 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
-L7 p12 f0 l0 segs1
+L40 p12 f0 l0 segs1
   S0 n7
     i0 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
     i1 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
@@ -710,7 +710,7 @@ L7 p12 f0 l0 segs1
     i4 y1 w28.55 cw24.47 c102+4 "and " sh4g adv28.55 r0 s1
     i5 y1 w40.76 cw36.69 c106+6 "break " sh6g adv40.76 r0 s1
     i6 y1 w44.02 cw39.95 c112+6 "where " sh6g adv44.02 r0 s1
-L8 p12 f0 l0 segs1
+L41 p12 f0 l0 segs1
   S0 n7
     i0 y1 w24.46 cw20.39 c118+4 "the " sh4g adv24.46 r0 s1
     i1 y1 w101.08 cw97.00 c122+13 "measurements " sh13g adv101.08 r0 s1
@@ -719,7 +719,7 @@ L8 p12 f0 l0 segs1
     i4 y1 w39.93 cw35.86 c144+6 "must, " sh6g adv39.93 r0 s1
     i5 y1 w40.76 cw36.69 c150+6 "never " sh6g adv40.76 r0 s1
     i6 y1 w12.23 cw8.16 c156+2 "a " sh2g adv12.23 r0 s1
-L9 p12 f0 l0 segs1
+L42 p12 f0 l0 segs1
   S0 n8
     i0 y1 w34.24 cw30.16 c158+6 "pixel " sh6g adv34.24 r0 s1
     i1 y1 w39.94 cw35.86 c164+7 "early. " sh7g adv39.94 r0 s1
@@ -729,7 +729,7 @@ L9 p12 f0 l0 segs1
     i5 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
     i6 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
     i7 y1 w36.70 cw32.63 c196+5 "page " sh5g adv36.70 r0 s1
-L10 p12 f0 l0 segs1
+L43 p12 f0 l0 segs1
   S0 n7
     i0 y1 w65.23 cw61.16 c201+9 "boundary " sh9g adv65.23 r0 s1
     i1 y1 w43.21 cw39.14 c210+6 "keeps " sh6g adv43.21 r0 s1
@@ -738,7 +738,7 @@ L10 p12 f0 l0 segs1
     i4 y1 w42.40 cw38.32 c225+6 "whole " sh6g adv42.40 r0 s1
     i5 y1 w37.50 cw33.42 c231+6 "while " sh6g adv37.50 r0 s1
     i6 y1 w24.46 cw20.39 c237+4 "the " sh4g adv24.46 r0 s1
-L11 p12 f0 l1 segs1
+L44 p12 f0 l1 segs1
   S0 n6
     i0 y1 w70.10 cw66.03 c241+10 "remainder " sh10g adv70.10 r0 s1
     i1 y1 w48.08 cw44.01 c251+8 "carries " sh8g adv48.08 r0 s1
@@ -746,7 +746,7 @@ L11 p12 f0 l1 segs1
     i3 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
     i5 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
-L12 p13 f1 l0 segs1
+L45 p13 f1 l0 segs1
   S0 n6
     i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
     i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
@@ -754,7 +754,7 @@ L12 p13 f1 l0 segs1
     i3 y1 w24.46 cw20.39 c23+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w51.35 cw47.28 c27+7 "column " sh7g adv51.35 r0 s1
     i5 y1 w28.55 cw24.47 c34+4 "and " sh4g adv28.55 r0 s1
-L13 p13 f0 l0 segs1
+L46 p13 f0 l0 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c38+6 "break " sh6g adv40.76 r0 s1
     i1 y1 w44.02 cw39.95 c44+6 "where " sh6g adv44.02 r0 s1
@@ -762,7 +762,7 @@ L13 p13 f0 l0 segs1
     i3 y1 w101.08 cw97.00 c54+13 "measurements " sh13g adv101.08 r0 s1
     i4 y1 w26.90 cw22.82 c67+4 "say " sh4g adv26.90 r0 s1
     i5 y1 w31.80 cw27.72 c71+5 "they " sh5g adv31.80 r0 s1
-L14 p13 f0 l0 segs1
+L47 p13 f0 l0 segs1
   S0 n8
     i0 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
     i1 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
@@ -772,7 +772,7 @@ L14 p13 f0 l0 segs1
     i5 y1 w13.86 cw9.78 c103+2 "A " sh2g adv13.86 r0 s1
     i6 y1 w35.88 cw31.80 c105+6 "table " sh6g adv35.88 r0 s1
     i7 y1 w28.54 cw24.46 c111+5 "that " sh5g adv28.54 r0 s1
-L15 p13 f0 l0 segs1
+L48 p13 f0 l0 segs1
   S0 n7
     i0 y1 w63.59 cw59.51 c116+10 "straddles " sh10g adv63.59 r0 s1
     i1 y1 w12.23 cw8.16 c126+2 "a " sh2g adv12.23 r0 s1
@@ -781,7 +781,7 @@ L15 p13 f0 l0 segs1
     i4 y1 w43.21 cw39.14 c142+6 "keeps " sh6g adv43.21 r0 s1
     i5 y1 w18.74 cw14.67 c148+4 "its " sh4g adv18.74 r0 s1
     i6 y1 w35.04 cw30.97 c152+5 "rows " sh5g adv35.04 r0 s1
-L16 p13 f0 l0 segs1
+L49 p13 f0 l0 segs1
   S0 n7
     i0 y1 w42.40 cw38.32 c157+6 "whole " sh6g adv42.40 r0 s1
     i1 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
@@ -790,7 +790,7 @@ L16 p13 f0 l0 segs1
     i4 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
     i5 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
     i6 y1 w24.46 cw20.39 c194+4 "the " sh4g adv24.46 r0 s1
-L17 p13 f0 l0 segs1
+L50 p13 f0 l0 segs1
   S0 n6
     i0 y1 w31.80 cw27.72 c198+5 "next " sh5g adv31.80 r0 s1
     i1 y1 w40.78 cw36.70 c203+6 "page. " sh6g adv40.78 r0 s1
@@ -798,7 +798,7 @@ L17 p13 f0 l0 segs1
     i3 y1 w39.12 cw35.04 c218+6 "items " sh6g adv39.12 r0 s1
     i4 y1 w59.53 cw55.45 c224+8 "advance " sh8g adv59.53 r0 s1
     i5 y1 w32.61 cw28.53 c232+6 "their " sh6g adv32.61 r0 s1
-L18 p13 f0 l0 segs1
+L51 p13 f0 l0 segs1
   S0 n6
     i0 y1 w60.33 cw56.25 c238+9 "counters " sh9g adv60.33 r0 s1
     i1 y1 w35.88 cw31.80 c247+5 "even " sh5g adv35.88 r0 s1
@@ -806,7 +806,7 @@ L18 p13 f0 l0 segs1
     i3 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
     i4 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
     i5 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
-L19 p13 f0 l1 segs1
+L52 p13 f0 l1 segs1
   S0 n7
     i0 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
     i1 y1 w59.53 cw55.45 c283+8 "between " sh8g adv59.53 r0 s1
@@ -815,7 +815,7 @@ L19 p13 f0 l1 segs1
     i4 y1 w16.31 cw12.23 c300+3 "of " sh3g adv16.31 r0 s1
     i5 y1 w12.23 cw8.16 c303+2 "a " sh2g adv12.23 r0 s1
     i6 y1 w26.07 cw22.00 c305+6 "list. " sh6g adv26.07 r0 s1
-L20 p14 f1 l0 segs1
+L53 p14 f1 l0 segs1
   S0 n7
     i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
     i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
@@ -824,7 +824,7 @@ L20 p14 f1 l0 segs1
     i4 y1 w12.23 cw8.16 c23+2 "a " sh2g adv12.23 r0 s1
     i5 y1 w36.70 cw32.63 c25+5 "page " sh5g adv36.70 r0 s1
     i6 y1 w65.23 cw61.16 c30+9 "boundary " sh9g adv65.23 r0 s1
-L21 p14 f0 l0 segs1
+L54 p14 f0 l0 segs1
   S0 n7
     i0 y1 w43.21 cw39.14 c39+6 "keeps " sh6g adv43.21 r0 s1
     i1 y1 w18.74 cw14.67 c45+4 "its " sh4g adv18.74 r0 s1
@@ -833,7 +833,7 @@ L21 p14 f0 l0 segs1
     i4 y1 w37.50 cw33.42 c60+6 "while " sh6g adv37.50 r0 s1
     i5 y1 w24.46 cw20.39 c66+4 "the " sh4g adv24.46 r0 s1
     i6 y1 w70.10 cw66.03 c70+10 "remainder " sh10g adv70.10 r0 s1
-L22 p14 f0 l0 segs1
+L55 p14 f0 l0 segs1
   S0 n7
     i0 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
     i1 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
@@ -842,14 +842,14 @@ L22 p14 f0 l0 segs1
     i4 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
     i5 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
     i6 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
-L23 p14 f0 l0 segs1
+L56 p14 f0 l0 segs1
   S0 n5
     i0 y1 w59.53 cw55.45 c121+8 "advance " sh8g adv59.53 r0 s1
     i1 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
     i2 y1 w60.33 cw56.25 c135+9 "counters " sh9g adv60.33 r0 s1
     i3 y1 w35.88 cw31.80 c144+5 "even " sh5g adv35.88 r0 s1
     i4 y1 w39.14 cw35.06 c149+5 "when " sh5g adv39.14 r0 s1
-L24 p14 f0 l0 segs1
+L57 p14 f0 l0 segs1
   S0 n8
     i0 y1 w74.19 cw70.12 c154+12 "interrupted " sh12g adv74.19 r0 s1
     i1 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
@@ -859,7 +859,7 @@ L24 p14 f0 l0 segs1
     i5 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
     i6 y1 w32.61 cw28.53 c192+5 "runs " sh5g adv32.61 r0 s1
     i7 y1 w16.31 cw12.23 c197+3 "of " sh3g adv16.31 r0 s1
-L25 p14 f0 l0 segs1
+L58 p14 f0 l0 segs1
   S0 n7
     i0 y1 w12.23 cw8.16 c200+2 "a " sh2g adv12.23 r0 s1
     i1 y1 w26.07 cw22.00 c202+6 "list. " sh6g adv26.07 r0 s1
@@ -868,7 +868,7 @@ L25 p14 f0 l0 segs1
     i4 y1 w48.91 cw44.84 c220+8 "footers " sh8g adv48.91 r0 s1
     i5 y1 w50.55 cw46.47 c228+7 "occupy " sh7g adv50.55 r0 s1
     i6 y1 w32.61 cw28.53 c235+6 "their " sh6g adv32.61 r0 s1
-L26 p14 f0 l0 segs1
+L59 p14 f0 l0 segs1
   S0 n6
     i0 y1 w61.14 cw57.06 c241+9 "reserved " sh9g adv61.14 r0 s1
     i1 y1 w44.04 cw39.96 c250+6 "bands " sh6g adv44.04 r0 s1
@@ -876,21 +876,21 @@ L26 p14 f0 l0 segs1
     i3 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
     i5 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
-L27 p14 f0 l1 segs1
+L60 p14 f0 l1 segs1
   S0 n5
     i0 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
     i1 y1 w27.72 cw23.65 c284+5 "into " sh5g adv27.72 r0 s1
     i2 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
     i3 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
     i4 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
-L28 p15 f1 l0 segs1
+L61 p15 f1 l0 segs1
   S0 n5
     i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
     i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
     i2 y1 w59.53 cw55.45 c15+8 "advance " sh8g adv59.53 r0 s1
     i3 y1 w32.61 cw28.53 c23+6 "their " sh6g adv32.61 r0 s1
     i4 y1 w60.33 cw56.25 c29+9 "counters " sh9g adv60.33 r0 s1
-L29 p15 f0 l0 segs1
+L62 p15 f0 l0 segs1
   S0 n6
     i0 y1 w35.88 cw31.80 c38+5 "even " sh5g adv35.88 r0 s1
     i1 y1 w39.14 cw35.06 c43+5 "when " sh5g adv39.14 r0 s1
@@ -898,7 +898,7 @@ L29 p15 f0 l0 segs1
     i3 y1 w19.57 cw15.49 c60+3 "by " sh3g adv19.57 r0 s1
     i4 y1 w35.06 cw30.99 c63+6 "plain " sh6g adv35.06 r0 s1
     i5 y1 w27.71 cw23.64 c69+5 "text " sh5g adv27.71 r0 s1
-L30 p15 f0 l0 segs1
+L63 p15 f0 l0 segs1
   S0 n8
     i0 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
     i1 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
@@ -908,7 +908,7 @@ L30 p15 f0 l0 segs1
     i5 y1 w26.07 cw22.00 c96+6 "list. " sh6g adv26.07 r0 s1
     i6 y1 w59.51 cw55.44 c102+8 "Headers " sh8g adv59.51 r0 s1
     i7 y1 w28.55 cw24.47 c110+4 "and " sh4g adv28.55 r0 s1
-L31 p15 f0 l0 segs1
+L64 p15 f0 l0 segs1
   S0 n6
     i0 y1 w48.91 cw44.84 c114+8 "footers " sh8g adv48.91 r0 s1
     i1 y1 w50.55 cw46.47 c122+7 "occupy " sh7g adv50.55 r0 s1
@@ -916,7 +916,7 @@ L31 p15 f0 l0 segs1
     i3 y1 w61.14 cw57.06 c135+9 "reserved " sh9g adv61.14 r0 s1
     i4 y1 w44.04 cw39.96 c144+6 "bands " sh6g adv44.04 r0 s1
     i5 y1 w28.55 cw24.47 c150+4 "and " sh4g adv28.55 r0 s1
-L32 p15 f0 l0 segs1
+L65 p15 f0 l0 segs1
   S0 n8
     i0 y1 w24.46 cw20.39 c154+4 "the " sh4g adv24.46 r0 s1
     i1 y1 w35.88 cw31.80 c158+5 "body " sh5g adv35.88 r0 s1
@@ -926,7 +926,7 @@ L32 p15 f0 l0 segs1
     i5 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
     i6 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
     i7 y1 w40.76 cw36.68 c193+6 "them. " sh6g adv40.76 r0 s1
-L33 p15 f0 l0 segs1
+L66 p15 f0 l0 segs1
   S0 n6
     i0 y1 w29.35 cw25.27 c199+4 "The " sh4g adv29.35 r0 s1
     i1 y1 w43.21 cw39.14 c203+7 "layout " sh7g adv43.21 r0 s1
@@ -934,14 +934,14 @@ L33 p15 f0 l0 segs1
     i3 y1 w68.47 cw64.40 c217+9 "measures " sh9g adv68.47 r0 s1
     i4 y1 w39.94 cw35.86 c226+6 "every " sh6g adv39.94 r0 s1
     i5 y1 w39.14 cw35.06 c232+6 "glyph " sh6g adv39.14 r0 s1
-L34 p15 f0 l1 segs1
+L67 p15 f0 l1 segs1
   S0 n5
     i0 y1 w45.66 cw41.59 c238+7 "before " sh7g adv45.66 r0 s1
     i1 y1 w12.23 cw8.16 c245+2 "a " sh2g adv12.23 r0 s1
     i2 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
     i3 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
     i4 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1
-L35 p16 f1 l0 segs1
+L68 p16 f1 l0 segs1
   S0 n6
     i0 y1 w59.51 cw55.44 c0+8 "Headers " sh8g adv59.51 r0 s1
     i1 y1 w28.55 cw24.47 c8+4 "and " sh4g adv28.55 r0 s1
@@ -949,7 +949,7 @@ L35 p16 f1 l0 segs1
     i3 y1 w50.55 cw46.47 c20+7 "occupy " sh7g adv50.55 r0 s1
     i4 y1 w32.61 cw28.53 c27+6 "their " sh6g adv32.61 r0 s1
     i5 y1 w61.14 cw57.06 c33+9 "reserved " sh9g adv61.14 r0 s1
-L36 p16 f0 l0 segs1
+L69 p16 f0 l0 segs1
   S0 n7
     i0 y1 w44.04 cw39.96 c42+6 "bands " sh6g adv44.04 r0 s1
     i1 y1 w28.55 cw24.47 c48+4 "and " sh4g adv28.55 r0 s1
@@ -958,7 +958,7 @@ L36 p16 f0 l0 segs1
     i4 y1 w40.76 cw36.69 c61+6 "never " sh6g adv40.76 r0 s1
     i5 y1 w56.25 cw52.18 c67+9 "intrudes " sh9g adv56.25 r0 s1
     i6 y1 w27.72 cw23.65 c76+5 "into " sh5g adv27.72 r0 s1
-L37 p16 f0 l0 segs1
+L70 p16 f0 l0 segs1
   S0 n7
     i0 y1 w40.76 cw36.69 c81+7 "either " sh7g adv40.76 r0 s1
     i1 y1 w16.31 cw12.23 c88+3 "of " sh3g adv16.31 r0 s1
@@ -967,7 +967,7 @@ L37 p16 f0 l0 segs1
     i4 y1 w43.21 cw39.14 c101+7 "layout " sh7g adv43.21 r0 s1
     i5 y1 w48.12 cw44.04 c108+7 "engine " sh7g adv48.12 r0 s1
     i6 y1 w68.47 cw64.40 c115+9 "measures " sh9g adv68.47 r0 s1
-L38 p16 f0 l0 segs1
+L71 p16 f0 l0 segs1
   S0 n7
     i0 y1 w39.94 cw35.86 c124+6 "every " sh6g adv39.94 r0 s1
     i1 y1 w39.14 cw35.06 c130+6 "glyph " sh6g adv39.14 r0 s1
@@ -976,7 +976,7 @@ L38 p16 f0 l0 segs1
     i4 y1 w42.40 cw38.32 c145+7 "single " sh7g adv42.40 r0 s1
     i5 y1 w36.70 cw32.63 c152+5 "page " sh5g adv36.70 r0 s1
     i6 y1 w45.64 cw41.57 c157+8 "exists. " sh8g adv45.64 r0 s1
-L39 p16 f0 l0 segs1
+L72 p16 f0 l0 segs1
   S0 n6
     i0 y1 w79.90 cw75.83 c165+11 "Paragraphs " sh11g adv79.90 r0 s1
     i1 y1 w30.16 cw26.08 c176+5 "flow " sh5g adv30.16 r0 s1
@@ -984,7 +984,7 @@ L39 p16 f0 l0 segs1
     i3 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w51.35 cw47.28 c192+7 "column " sh7g adv51.35 r0 s1
     i5 y1 w28.55 cw24.47 c199+4 "and " sh4g adv28.55 r0 s1
-L40 p16 f0 l0 segs1
+L73 p16 f0 l0 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c203+6 "break " sh6g adv40.76 r0 s1
     i1 y1 w44.02 cw39.95 c209+6 "where " sh6g adv44.02 r0 s1
@@ -992,14 +992,14 @@ L40 p16 f0 l0 segs1
     i3 y1 w101.08 cw97.00 c219+13 "measurements " sh13g adv101.08 r0 s1
     i4 y1 w26.90 cw22.82 c232+4 "say " sh4g adv26.90 r0 s1
     i5 y1 w31.80 cw27.72 c236+5 "they " sh5g adv31.80 r0 s1
-L41 p16 f0 l1 segs1
+L74 p16 f0 l1 segs1
   S0 n5
     i0 y1 w39.93 cw35.86 c241+6 "must, " sh6g adv39.93 r0 s1
     i1 y1 w40.76 cw36.69 c247+6 "never " sh6g adv40.76 r0 s1
     i2 y1 w12.23 cw8.16 c253+2 "a " sh2g adv12.23 r0 s1
     i3 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
     i4 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
-L42 p17 f1 l0 segs1
+L75 p17 f1 l0 segs1
   S0 n6
     i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
     i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
@@ -1007,7 +1007,7 @@ L42 p17 f1 l0 segs1
     i3 y1 w68.47 cw64.40 c18+9 "measures " sh9g adv68.47 r0 s1
     i4 y1 w39.94 cw35.86 c27+6 "every " sh6g adv39.94 r0 s1
     i5 y1 w39.14 cw35.06 c33+6 "glyph " sh6g adv39.14 r0 s1
-L43 p17 f0 l0 segs1
+L76 p17 f0 l0 segs1
   S0 n6
     i0 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
     i1 y1 w12.23 cw8.16 c46+2 "a " sh2g adv12.23 r0 s1
@@ -1015,7 +1015,7 @@ L43 p17 f0 l0 segs1
     i3 y1 w36.70 cw32.63 c55+5 "page " sh5g adv36.70 r0 s1
     i4 y1 w45.64 cw41.57 c60+8 "exists. " sh8g adv45.64 r0 s1
     i5 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
-L44 p17 f0 l0 segs1
+L77 p17 f0 l0 segs1
   S0 n7
     i0 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
     i1 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
@@ -1024,7 +1024,7 @@ L44 p17 f0 l0 segs1
     i4 y1 w28.55 cw24.47 c102+4 "and " sh4g adv28.55 r0 s1
     i5 y1 w40.76 cw36.69 c106+6 "break " sh6g adv40.76 r0 s1
     i6 y1 w44.02 cw39.95 c112+6 "where " sh6g adv44.02 r0 s1
-L45 p17 f0 l0 segs1
+L78 p17 f0 l0 segs1
   S0 n7
     i0 y1 w24.46 cw20.39 c118+4 "the " sh4g adv24.46 r0 s1
     i1 y1 w101.08 cw97.00 c122+13 "measurements " sh13g adv101.08 r0 s1
@@ -1033,7 +1033,7 @@ L45 p17 f0 l0 segs1
     i4 y1 w39.93 cw35.86 c144+6 "must, " sh6g adv39.93 r0 s1
     i5 y1 w40.76 cw36.69 c150+6 "never " sh6g adv40.76 r0 s1
     i6 y1 w12.23 cw8.16 c156+2 "a " sh2g adv12.23 r0 s1
-L46 p17 f0 l0 segs1
+L79 p17 f0 l0 segs1
   S0 n8
     i0 y1 w34.24 cw30.16 c158+6 "pixel " sh6g adv34.24 r0 s1
     i1 y1 w39.94 cw35.86 c164+7 "early. " sh7g adv39.94 r0 s1
@@ -1043,7 +1043,7 @@ L46 p17 f0 l0 segs1
     i5 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
     i6 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
     i7 y1 w36.70 cw32.63 c196+5 "page " sh5g adv36.70 r0 s1
-L47 p17 f0 l0 segs1
+L80 p17 f0 l0 segs1
   S0 n7
     i0 y1 w65.23 cw61.16 c201+9 "boundary " sh9g adv65.23 r0 s1
     i1 y1 w43.21 cw39.14 c210+6 "keeps " sh6g adv43.21 r0 s1
@@ -1052,7 +1052,7 @@ L47 p17 f0 l0 segs1
     i4 y1 w42.40 cw38.32 c225+6 "whole " sh6g adv42.40 r0 s1
     i5 y1 w37.50 cw33.42 c231+6 "while " sh6g adv37.50 r0 s1
     i6 y1 w24.46 cw20.39 c237+4 "the " sh4g adv24.46 r0 s1
-L48 p17 f0 l1 segs1
+L81 p17 f0 l1 segs1
   S0 n6
     i0 y1 w70.10 cw66.03 c241+10 "remainder " sh10g adv70.10 r0 s1
     i1 y1 w48.08 cw44.01 c251+8 "carries " sh8g adv48.08 r0 s1
@@ -1060,7 +1060,7 @@ L48 p17 f0 l1 segs1
     i3 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
     i5 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
-L49 p18 f1 l0 segs1
+L82 p18 f1 l0 segs1
   S0 n6
     i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
     i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
@@ -1068,7 +1068,7 @@ L49 p18 f1 l0 segs1
     i3 y1 w24.46 cw20.39 c23+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w51.35 cw47.28 c27+7 "column " sh7g adv51.35 r0 s1
     i5 y1 w28.55 cw24.47 c34+4 "and " sh4g adv28.55 r0 s1
-L50 p18 f0 l0 segs1
+L83 p18 f0 l0 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c38+6 "break " sh6g adv40.76 r0 s1
     i1 y1 w44.02 cw39.95 c44+6 "where " sh6g adv44.02 r0 s1
@@ -1076,7 +1076,7 @@ L50 p18 f0 l0 segs1
     i3 y1 w101.08 cw97.00 c54+13 "measurements " sh13g adv101.08 r0 s1
     i4 y1 w26.90 cw22.82 c67+4 "say " sh4g adv26.90 r0 s1
     i5 y1 w31.80 cw27.72 c71+5 "they " sh5g adv31.80 r0 s1
-L51 p18 f0 l0 segs1
+L84 p18 f0 l0 segs1
   S0 n8
     i0 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
     i1 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
@@ -1086,7 +1086,7 @@ L51 p18 f0 l0 segs1
     i5 y1 w13.86 cw9.78 c103+2 "A " sh2g adv13.86 r0 s1
     i6 y1 w35.88 cw31.80 c105+6 "table " sh6g adv35.88 r0 s1
     i7 y1 w28.54 cw24.46 c111+5 "that " sh5g adv28.54 r0 s1
-L52 p18 f0 l0 segs1
+L85 p18 f0 l0 segs1
   S0 n7
     i0 y1 w63.59 cw59.51 c116+10 "straddles " sh10g adv63.59 r0 s1
     i1 y1 w12.23 cw8.16 c126+2 "a " sh2g adv12.23 r0 s1
@@ -1095,7 +1095,7 @@ L52 p18 f0 l0 segs1
     i4 y1 w43.21 cw39.14 c142+6 "keeps " sh6g adv43.21 r0 s1
     i5 y1 w18.74 cw14.67 c148+4 "its " sh4g adv18.74 r0 s1
     i6 y1 w35.04 cw30.97 c152+5 "rows " sh5g adv35.04 r0 s1
-L53 p18 f0 l0 segs1
+L86 p18 f0 l0 segs1
   S0 n7
     i0 y1 w42.40 cw38.32 c157+6 "whole " sh6g adv42.40 r0 s1
     i1 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
@@ -1104,7 +1104,7 @@ L53 p18 f0 l0 segs1
     i4 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
     i5 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
     i6 y1 w24.46 cw20.39 c194+4 "the " sh4g adv24.46 r0 s1
-L54 p18 f0 l0 segs1
+L87 p18 f0 l0 segs1
   S0 n6
     i0 y1 w31.80 cw27.72 c198+5 "next " sh5g adv31.80 r0 s1
     i1 y1 w40.78 cw36.70 c203+6 "page. " sh6g adv40.78 r0 s1
@@ -1112,7 +1112,7 @@ L54 p18 f0 l0 segs1
     i3 y1 w39.12 cw35.04 c218+6 "items " sh6g adv39.12 r0 s1
     i4 y1 w59.53 cw55.45 c224+8 "advance " sh8g adv59.53 r0 s1
     i5 y1 w32.61 cw28.53 c232+6 "their " sh6g adv32.61 r0 s1
-L55 p18 f0 l0 segs1
+L88 p18 f0 l0 segs1
   S0 n6
     i0 y1 w60.33 cw56.25 c238+9 "counters " sh9g adv60.33 r0 s1
     i1 y1 w35.88 cw31.80 c247+5 "even " sh5g adv35.88 r0 s1
@@ -1120,321 +1120,7 @@ L55 p18 f0 l0 segs1
     i3 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
     i4 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
     i5 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
-L56 p18 f0 l1 segs1
-  S0 n7
-    i0 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
-    i1 y1 w59.53 cw55.45 c283+8 "between " sh8g adv59.53 r0 s1
-    i2 y1 w24.46 cw20.39 c291+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w32.61 cw28.53 c295+5 "runs " sh5g adv32.61 r0 s1
-    i4 y1 w16.31 cw12.23 c300+3 "of " sh3g adv16.31 r0 s1
-    i5 y1 w12.23 cw8.16 c303+2 "a " sh2g adv12.23 r0 s1
-    i6 y1 w26.07 cw22.00 c305+6 "list. " sh6g adv26.07 r0 s1
-L57 p19 f1 l0 segs1
-  S0 n7
-    i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
-    i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
-    i2 y1 w28.54 cw24.46 c8+5 "that " sh5g adv28.54 r0 s1
-    i3 y1 w63.59 cw59.51 c13+10 "straddles " sh10g adv63.59 r0 s1
-    i4 y1 w12.23 cw8.16 c23+2 "a " sh2g adv12.23 r0 s1
-    i5 y1 w36.70 cw32.63 c25+5 "page " sh5g adv36.70 r0 s1
-    i6 y1 w65.23 cw61.16 c30+9 "boundary " sh9g adv65.23 r0 s1
-L58 p19 f0 l0 segs1
-  S0 n7
-    i0 y1 w43.21 cw39.14 c39+6 "keeps " sh6g adv43.21 r0 s1
-    i1 y1 w18.74 cw14.67 c45+4 "its " sh4g adv18.74 r0 s1
-    i2 y1 w35.04 cw30.97 c49+5 "rows " sh5g adv35.04 r0 s1
-    i3 y1 w42.40 cw38.32 c54+6 "whole " sh6g adv42.40 r0 s1
-    i4 y1 w37.50 cw33.42 c60+6 "while " sh6g adv37.50 r0 s1
-    i5 y1 w24.46 cw20.39 c66+4 "the " sh4g adv24.46 r0 s1
-    i6 y1 w70.10 cw66.03 c70+10 "remainder " sh10g adv70.10 r0 s1
-L59 p19 f0 l0 segs1
-  S0 n7
-    i0 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
-    i1 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
-    i2 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w31.80 cw27.72 c95+5 "next " sh5g adv31.80 r0 s1
-    i4 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
-    i5 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
-    i6 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
-L60 p19 f0 l0 segs1
-  S0 n5
-    i0 y1 w59.53 cw55.45 c121+8 "advance " sh8g adv59.53 r0 s1
-    i1 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
-    i2 y1 w60.33 cw56.25 c135+9 "counters " sh9g adv60.33 r0 s1
-    i3 y1 w35.88 cw31.80 c144+5 "even " sh5g adv35.88 r0 s1
-    i4 y1 w39.14 cw35.06 c149+5 "when " sh5g adv39.14 r0 s1
-L61 p19 f0 l0 segs1
-  S0 n8
-    i0 y1 w74.19 cw70.12 c154+12 "interrupted " sh12g adv74.19 r0 s1
-    i1 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
-    i2 y1 w35.06 cw30.99 c169+6 "plain " sh6g adv35.06 r0 s1
-    i3 y1 w27.71 cw23.64 c175+5 "text " sh5g adv27.71 r0 s1
-    i4 y1 w59.53 cw55.45 c180+8 "between " sh8g adv59.53 r0 s1
-    i5 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
-    i6 y1 w32.61 cw28.53 c192+5 "runs " sh5g adv32.61 r0 s1
-    i7 y1 w16.31 cw12.23 c197+3 "of " sh3g adv16.31 r0 s1
-L62 p19 f0 l0 segs1
-  S0 n7
-    i0 y1 w12.23 cw8.16 c200+2 "a " sh2g adv12.23 r0 s1
-    i1 y1 w26.07 cw22.00 c202+6 "list. " sh6g adv26.07 r0 s1
-    i2 y1 w59.51 cw55.44 c208+8 "Headers " sh8g adv59.51 r0 s1
-    i3 y1 w28.55 cw24.47 c216+4 "and " sh4g adv28.55 r0 s1
-    i4 y1 w48.91 cw44.84 c220+8 "footers " sh8g adv48.91 r0 s1
-    i5 y1 w50.55 cw46.47 c228+7 "occupy " sh7g adv50.55 r0 s1
-    i6 y1 w32.61 cw28.53 c235+6 "their " sh6g adv32.61 r0 s1
-L63 p19 f0 l0 segs1
-  S0 n6
-    i0 y1 w61.14 cw57.06 c241+9 "reserved " sh9g adv61.14 r0 s1
-    i1 y1 w44.04 cw39.96 c250+6 "bands " sh6g adv44.04 r0 s1
-    i2 y1 w28.55 cw24.47 c256+4 "and " sh4g adv28.55 r0 s1
-    i3 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
-    i4 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
-    i5 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
-L64 p19 f0 l1 segs1
-  S0 n5
-    i0 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
-    i1 y1 w27.72 cw23.65 c284+5 "into " sh5g adv27.72 r0 s1
-    i2 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
-    i3 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
-    i4 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
-L65 p20 f1 l0 segs1
-  S0 n5
-    i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
-    i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
-    i2 y1 w59.53 cw55.45 c15+8 "advance " sh8g adv59.53 r0 s1
-    i3 y1 w32.61 cw28.53 c23+6 "their " sh6g adv32.61 r0 s1
-    i4 y1 w60.33 cw56.25 c29+9 "counters " sh9g adv60.33 r0 s1
-L66 p20 f0 l0 segs1
-  S0 n6
-    i0 y1 w35.88 cw31.80 c38+5 "even " sh5g adv35.88 r0 s1
-    i1 y1 w39.14 cw35.06 c43+5 "when " sh5g adv39.14 r0 s1
-    i2 y1 w74.19 cw70.12 c48+12 "interrupted " sh12g adv74.19 r0 s1
-    i3 y1 w19.57 cw15.49 c60+3 "by " sh3g adv19.57 r0 s1
-    i4 y1 w35.06 cw30.99 c63+6 "plain " sh6g adv35.06 r0 s1
-    i5 y1 w27.71 cw23.64 c69+5 "text " sh5g adv27.71 r0 s1
-L67 p20 f0 l0 segs1
-  S0 n8
-    i0 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
-    i1 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
-    i2 y1 w32.61 cw28.53 c86+5 "runs " sh5g adv32.61 r0 s1
-    i3 y1 w16.31 cw12.23 c91+3 "of " sh3g adv16.31 r0 s1
-    i4 y1 w12.23 cw8.16 c94+2 "a " sh2g adv12.23 r0 s1
-    i5 y1 w26.07 cw22.00 c96+6 "list. " sh6g adv26.07 r0 s1
-    i6 y1 w59.51 cw55.44 c102+8 "Headers " sh8g adv59.51 r0 s1
-    i7 y1 w28.55 cw24.47 c110+4 "and " sh4g adv28.55 r0 s1
-L68 p20 f0 l0 segs1
-  S0 n6
-    i0 y1 w48.91 cw44.84 c114+8 "footers " sh8g adv48.91 r0 s1
-    i1 y1 w50.55 cw46.47 c122+7 "occupy " sh7g adv50.55 r0 s1
-    i2 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
-    i3 y1 w61.14 cw57.06 c135+9 "reserved " sh9g adv61.14 r0 s1
-    i4 y1 w44.04 cw39.96 c144+6 "bands " sh6g adv44.04 r0 s1
-    i5 y1 w28.55 cw24.47 c150+4 "and " sh4g adv28.55 r0 s1
-L69 p20 f0 l0 segs1
-  S0 n8
-    i0 y1 w24.46 cw20.39 c154+4 "the " sh4g adv24.46 r0 s1
-    i1 y1 w35.88 cw31.80 c158+5 "body " sh5g adv35.88 r0 s1
-    i2 y1 w40.76 cw36.69 c163+6 "never " sh6g adv40.76 r0 s1
-    i3 y1 w56.25 cw52.18 c169+9 "intrudes " sh9g adv56.25 r0 s1
-    i4 y1 w27.72 cw23.65 c178+5 "into " sh5g adv27.72 r0 s1
-    i5 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
-    i6 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
-    i7 y1 w40.76 cw36.68 c193+6 "them. " sh6g adv40.76 r0 s1
-L70 p20 f0 l0 segs1
-  S0 n6
-    i0 y1 w29.35 cw25.27 c199+4 "The " sh4g adv29.35 r0 s1
-    i1 y1 w43.21 cw39.14 c203+7 "layout " sh7g adv43.21 r0 s1
-    i2 y1 w48.12 cw44.04 c210+7 "engine " sh7g adv48.12 r0 s1
-    i3 y1 w68.47 cw64.40 c217+9 "measures " sh9g adv68.47 r0 s1
-    i4 y1 w39.94 cw35.86 c226+6 "every " sh6g adv39.94 r0 s1
-    i5 y1 w39.14 cw35.06 c232+6 "glyph " sh6g adv39.14 r0 s1
-L71 p20 f0 l1 segs1
-  S0 n5
-    i0 y1 w45.66 cw41.59 c238+7 "before " sh7g adv45.66 r0 s1
-    i1 y1 w12.23 cw8.16 c245+2 "a " sh2g adv12.23 r0 s1
-    i2 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
-    i3 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
-    i4 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1
-L72 p21 f1 l0 segs1
-  S0 n6
-    i0 y1 w59.51 cw55.44 c0+8 "Headers " sh8g adv59.51 r0 s1
-    i1 y1 w28.55 cw24.47 c8+4 "and " sh4g adv28.55 r0 s1
-    i2 y1 w48.91 cw44.84 c12+8 "footers " sh8g adv48.91 r0 s1
-    i3 y1 w50.55 cw46.47 c20+7 "occupy " sh7g adv50.55 r0 s1
-    i4 y1 w32.61 cw28.53 c27+6 "their " sh6g adv32.61 r0 s1
-    i5 y1 w61.14 cw57.06 c33+9 "reserved " sh9g adv61.14 r0 s1
-L73 p21 f0 l0 segs1
-  S0 n7
-    i0 y1 w44.04 cw39.96 c42+6 "bands " sh6g adv44.04 r0 s1
-    i1 y1 w28.55 cw24.47 c48+4 "and " sh4g adv28.55 r0 s1
-    i2 y1 w24.46 cw20.39 c52+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w35.88 cw31.80 c56+5 "body " sh5g adv35.88 r0 s1
-    i4 y1 w40.76 cw36.69 c61+6 "never " sh6g adv40.76 r0 s1
-    i5 y1 w56.25 cw52.18 c67+9 "intrudes " sh9g adv56.25 r0 s1
-    i6 y1 w27.72 cw23.65 c76+5 "into " sh5g adv27.72 r0 s1
-L74 p21 f0 l0 segs1
-  S0 n7
-    i0 y1 w40.76 cw36.69 c81+7 "either " sh7g adv40.76 r0 s1
-    i1 y1 w16.31 cw12.23 c88+3 "of " sh3g adv16.31 r0 s1
-    i2 y1 w40.76 cw36.68 c91+6 "them. " sh6g adv40.76 r0 s1
-    i3 y1 w29.35 cw25.27 c97+4 "The " sh4g adv29.35 r0 s1
-    i4 y1 w43.21 cw39.14 c101+7 "layout " sh7g adv43.21 r0 s1
-    i5 y1 w48.12 cw44.04 c108+7 "engine " sh7g adv48.12 r0 s1
-    i6 y1 w68.47 cw64.40 c115+9 "measures " sh9g adv68.47 r0 s1
-L75 p21 f0 l0 segs1
-  S0 n7
-    i0 y1 w39.94 cw35.86 c124+6 "every " sh6g adv39.94 r0 s1
-    i1 y1 w39.14 cw35.06 c130+6 "glyph " sh6g adv39.14 r0 s1
-    i2 y1 w45.66 cw41.59 c136+7 "before " sh7g adv45.66 r0 s1
-    i3 y1 w12.23 cw8.16 c143+2 "a " sh2g adv12.23 r0 s1
-    i4 y1 w42.40 cw38.32 c145+7 "single " sh7g adv42.40 r0 s1
-    i5 y1 w36.70 cw32.63 c152+5 "page " sh5g adv36.70 r0 s1
-    i6 y1 w45.64 cw41.57 c157+8 "exists. " sh8g adv45.64 r0 s1
-L76 p21 f0 l0 segs1
-  S0 n6
-    i0 y1 w79.90 cw75.83 c165+11 "Paragraphs " sh11g adv79.90 r0 s1
-    i1 y1 w30.16 cw26.08 c176+5 "flow " sh5g adv30.16 r0 s1
-    i2 y1 w47.27 cw43.20 c181+7 "across " sh7g adv47.27 r0 s1
-    i3 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
-    i4 y1 w51.35 cw47.28 c192+7 "column " sh7g adv51.35 r0 s1
-    i5 y1 w28.55 cw24.47 c199+4 "and " sh4g adv28.55 r0 s1
-L77 p21 f0 l0 segs1
-  S0 n6
-    i0 y1 w40.76 cw36.69 c203+6 "break " sh6g adv40.76 r0 s1
-    i1 y1 w44.02 cw39.95 c209+6 "where " sh6g adv44.02 r0 s1
-    i2 y1 w24.46 cw20.39 c215+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w101.08 cw97.00 c219+13 "measurements " sh13g adv101.08 r0 s1
-    i4 y1 w26.90 cw22.82 c232+4 "say " sh4g adv26.90 r0 s1
-    i5 y1 w31.80 cw27.72 c236+5 "they " sh5g adv31.80 r0 s1
-L78 p21 f0 l1 segs1
-  S0 n5
-    i0 y1 w39.93 cw35.86 c241+6 "must, " sh6g adv39.93 r0 s1
-    i1 y1 w40.76 cw36.69 c247+6 "never " sh6g adv40.76 r0 s1
-    i2 y1 w12.23 cw8.16 c253+2 "a " sh2g adv12.23 r0 s1
-    i3 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
-    i4 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
-L79 p22 f1 l0 segs1
-  S0 n6
-    i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
-    i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
-    i2 y1 w48.12 cw44.04 c11+7 "engine " sh7g adv48.12 r0 s1
-    i3 y1 w68.47 cw64.40 c18+9 "measures " sh9g adv68.47 r0 s1
-    i4 y1 w39.94 cw35.86 c27+6 "every " sh6g adv39.94 r0 s1
-    i5 y1 w39.14 cw35.06 c33+6 "glyph " sh6g adv39.14 r0 s1
-L80 p22 f0 l0 segs1
-  S0 n6
-    i0 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
-    i1 y1 w12.23 cw8.16 c46+2 "a " sh2g adv12.23 r0 s1
-    i2 y1 w42.40 cw38.32 c48+7 "single " sh7g adv42.40 r0 s1
-    i3 y1 w36.70 cw32.63 c55+5 "page " sh5g adv36.70 r0 s1
-    i4 y1 w45.64 cw41.57 c60+8 "exists. " sh8g adv45.64 r0 s1
-    i5 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
-L81 p22 f0 l0 segs1
-  S0 n7
-    i0 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
-    i1 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
-    i2 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w51.35 cw47.28 c95+7 "column " sh7g adv51.35 r0 s1
-    i4 y1 w28.55 cw24.47 c102+4 "and " sh4g adv28.55 r0 s1
-    i5 y1 w40.76 cw36.69 c106+6 "break " sh6g adv40.76 r0 s1
-    i6 y1 w44.02 cw39.95 c112+6 "where " sh6g adv44.02 r0 s1
-L82 p22 f0 l0 segs1
-  S0 n7
-    i0 y1 w24.46 cw20.39 c118+4 "the " sh4g adv24.46 r0 s1
-    i1 y1 w101.08 cw97.00 c122+13 "measurements " sh13g adv101.08 r0 s1
-    i2 y1 w26.90 cw22.82 c135+4 "say " sh4g adv26.90 r0 s1
-    i3 y1 w31.80 cw27.72 c139+5 "they " sh5g adv31.80 r0 s1
-    i4 y1 w39.93 cw35.86 c144+6 "must, " sh6g adv39.93 r0 s1
-    i5 y1 w40.76 cw36.69 c150+6 "never " sh6g adv40.76 r0 s1
-    i6 y1 w12.23 cw8.16 c156+2 "a " sh2g adv12.23 r0 s1
-L83 p22 f0 l0 segs1
-  S0 n8
-    i0 y1 w34.24 cw30.16 c158+6 "pixel " sh6g adv34.24 r0 s1
-    i1 y1 w39.94 cw35.86 c164+7 "early. " sh7g adv39.94 r0 s1
-    i2 y1 w13.86 cw9.78 c171+2 "A " sh2g adv13.86 r0 s1
-    i3 y1 w35.88 cw31.80 c173+6 "table " sh6g adv35.88 r0 s1
-    i4 y1 w28.54 cw24.46 c179+5 "that " sh5g adv28.54 r0 s1
-    i5 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
-    i6 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
-    i7 y1 w36.70 cw32.63 c196+5 "page " sh5g adv36.70 r0 s1
-L84 p22 f0 l0 segs1
-  S0 n7
-    i0 y1 w65.23 cw61.16 c201+9 "boundary " sh9g adv65.23 r0 s1
-    i1 y1 w43.21 cw39.14 c210+6 "keeps " sh6g adv43.21 r0 s1
-    i2 y1 w18.74 cw14.67 c216+4 "its " sh4g adv18.74 r0 s1
-    i3 y1 w35.04 cw30.97 c220+5 "rows " sh5g adv35.04 r0 s1
-    i4 y1 w42.40 cw38.32 c225+6 "whole " sh6g adv42.40 r0 s1
-    i5 y1 w37.50 cw33.42 c231+6 "while " sh6g adv37.50 r0 s1
-    i6 y1 w24.46 cw20.39 c237+4 "the " sh4g adv24.46 r0 s1
-L85 p22 f0 l1 segs1
-  S0 n6
-    i0 y1 w70.10 cw66.03 c241+10 "remainder " sh10g adv70.10 r0 s1
-    i1 y1 w48.08 cw44.01 c251+8 "carries " sh8g adv48.08 r0 s1
-    i2 y1 w16.31 cw12.23 c259+3 "to " sh3g adv16.31 r0 s1
-    i3 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
-    i4 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
-    i5 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
-L86 p23 f1 l0 segs1
-  S0 n6
-    i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
-    i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
-    i2 y1 w47.27 cw43.20 c16+7 "across " sh7g adv47.27 r0 s1
-    i3 y1 w24.46 cw20.39 c23+4 "the " sh4g adv24.46 r0 s1
-    i4 y1 w51.35 cw47.28 c27+7 "column " sh7g adv51.35 r0 s1
-    i5 y1 w28.55 cw24.47 c34+4 "and " sh4g adv28.55 r0 s1
-L87 p23 f0 l0 segs1
-  S0 n6
-    i0 y1 w40.76 cw36.69 c38+6 "break " sh6g adv40.76 r0 s1
-    i1 y1 w44.02 cw39.95 c44+6 "where " sh6g adv44.02 r0 s1
-    i2 y1 w24.46 cw20.39 c50+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w101.08 cw97.00 c54+13 "measurements " sh13g adv101.08 r0 s1
-    i4 y1 w26.90 cw22.82 c67+4 "say " sh4g adv26.90 r0 s1
-    i5 y1 w31.80 cw27.72 c71+5 "they " sh5g adv31.80 r0 s1
-L88 p23 f0 l0 segs1
-  S0 n8
-    i0 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
-    i1 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
-    i2 y1 w12.23 cw8.16 c88+2 "a " sh2g adv12.23 r0 s1
-    i3 y1 w34.24 cw30.16 c90+6 "pixel " sh6g adv34.24 r0 s1
-    i4 y1 w39.94 cw35.86 c96+7 "early. " sh7g adv39.94 r0 s1
-    i5 y1 w13.86 cw9.78 c103+2 "A " sh2g adv13.86 r0 s1
-    i6 y1 w35.88 cw31.80 c105+6 "table " sh6g adv35.88 r0 s1
-    i7 y1 w28.54 cw24.46 c111+5 "that " sh5g adv28.54 r0 s1
-L89 p23 f0 l0 segs1
-  S0 n7
-    i0 y1 w63.59 cw59.51 c116+10 "straddles " sh10g adv63.59 r0 s1
-    i1 y1 w12.23 cw8.16 c126+2 "a " sh2g adv12.23 r0 s1
-    i2 y1 w36.70 cw32.63 c128+5 "page " sh5g adv36.70 r0 s1
-    i3 y1 w65.23 cw61.16 c133+9 "boundary " sh9g adv65.23 r0 s1
-    i4 y1 w43.21 cw39.14 c142+6 "keeps " sh6g adv43.21 r0 s1
-    i5 y1 w18.74 cw14.67 c148+4 "its " sh4g adv18.74 r0 s1
-    i6 y1 w35.04 cw30.97 c152+5 "rows " sh5g adv35.04 r0 s1
-L90 p23 f0 l0 segs1
-  S0 n7
-    i0 y1 w42.40 cw38.32 c157+6 "whole " sh6g adv42.40 r0 s1
-    i1 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
-    i2 y1 w24.46 cw20.39 c169+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w70.10 cw66.03 c173+10 "remainder " sh10g adv70.10 r0 s1
-    i4 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
-    i5 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
-    i6 y1 w24.46 cw20.39 c194+4 "the " sh4g adv24.46 r0 s1
-L91 p23 f0 l0 segs1
-  S0 n6
-    i0 y1 w31.80 cw27.72 c198+5 "next " sh5g adv31.80 r0 s1
-    i1 y1 w40.78 cw36.70 c203+6 "page. " sh6g adv40.78 r0 s1
-    i2 y1 w72.55 cw68.48 c209+9 "Numbered " sh9g adv72.55 r0 s1
-    i3 y1 w39.12 cw35.04 c218+6 "items " sh6g adv39.12 r0 s1
-    i4 y1 w59.53 cw55.45 c224+8 "advance " sh8g adv59.53 r0 s1
-    i5 y1 w32.61 cw28.53 c232+6 "their " sh6g adv32.61 r0 s1
-L92 p23 f0 l0 segs1
-  S0 n6
-    i0 y1 w60.33 cw56.25 c238+9 "counters " sh9g adv60.33 r0 s1
-    i1 y1 w35.88 cw31.80 c247+5 "even " sh5g adv35.88 r0 s1
-    i2 y1 w39.14 cw35.06 c252+5 "when " sh5g adv39.14 r0 s1
-    i3 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
-    i4 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
-    i5 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
-L93 p23 f0 l1 segs1
+L89 p18 f0 l1 segs1
   S0 n7
     i0 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
     i1 y1 w59.53 cw55.45 c283+8 "between " sh8g adv59.53 r0 s1
@@ -1446,21 +1132,23 @@ L93 p23 f0 l1 segs1
 N0 p4294967295 f1 l1 segs1
   S0 n1
     i0 y1 w192.00 cw192.00 c- "" noterule0
-N1 p4294967295 f1 l1 segs1
-  S0 n11
+N1 p4294967295 f1 l0 segs1
+  S0 n6
     i0 y1 w53.82 cw49.74 c0+7 "Second " sh7g adv53.82 r0 s1
     i1 y1 w36.70 cw32.62 c7+6 "note: " sh6g adv36.70 r0 s1
     i2 y1 w24.46 cw20.39 c13+4 "the " sh4g adv24.46 r0 s1
     i3 y1 w51.35 cw47.28 c17+7 "column " sh7g adv51.35 r0 s1
     i4 y1 w66.04 cw61.96 c24+10 "separator " sh10g adv66.04 r0 s1
     i5 y1 w14.67 cw10.59 c34+3 "is " sh3g adv14.67 r0 s1
-    i6 y1 w44.02 cw39.95 c37+6 "drawn " sh6g adv44.02 r0 s1
-    i7 y1 w16.31 cw12.23 c43+3 "at " sh3g adv16.31 r0 s1
-    i8 y1 w24.46 cw20.39 c46+4 "the " sh4g adv24.46 r0 s1
-    i9 y1 w41.58 cw37.50 c50+7 "gutter " sh7g adv41.58 r0 s1
-    i10 y1 w59.51 cw59.51 c57+9 "midpoint." sh9g adv59.51 r0 s1
+N2 p4294967295 f0 l1 segs1
+  S0 n5
+    i0 y1 w44.02 cw39.95 c37+6 "drawn " sh6g adv44.02 r0 s1
+    i1 y1 w16.31 cw12.23 c43+3 "at " sh3g adv16.31 r0 s1
+    i2 y1 w24.46 cw20.39 c46+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w41.58 cw37.50 c50+7 "gutter " sh7g adv41.58 r0 s1
+    i4 y1 w59.51 cw59.51 c57+9 "midpoint." sh9g adv59.51 r0 s1
 == page 2 num3 sect1
-L0 p24 f1 l0 segs1
+L0 p19 f1 l0 segs1
   S0 n7
     i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
     i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
@@ -1469,7 +1157,7 @@ L0 p24 f1 l0 segs1
     i4 y1 w12.23 cw8.16 c23+2 "a " sh2g adv12.23 r0 s1
     i5 y1 w36.70 cw32.63 c25+5 "page " sh5g adv36.70 r0 s1
     i6 y1 w65.23 cw61.16 c30+9 "boundary " sh9g adv65.23 r0 s1
-L1 p24 f0 l0 segs1
+L1 p19 f0 l0 segs1
   S0 n7
     i0 y1 w43.21 cw39.14 c39+6 "keeps " sh6g adv43.21 r0 s1
     i1 y1 w18.74 cw14.67 c45+4 "its " sh4g adv18.74 r0 s1
@@ -1478,7 +1166,7 @@ L1 p24 f0 l0 segs1
     i4 y1 w37.50 cw33.42 c60+6 "while " sh6g adv37.50 r0 s1
     i5 y1 w24.46 cw20.39 c66+4 "the " sh4g adv24.46 r0 s1
     i6 y1 w70.10 cw66.03 c70+10 "remainder " sh10g adv70.10 r0 s1
-L2 p24 f0 l0 segs1
+L2 p19 f0 l0 segs1
   S0 n7
     i0 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
     i1 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
@@ -1487,14 +1175,14 @@ L2 p24 f0 l0 segs1
     i4 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
     i5 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
     i6 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
-L3 p24 f0 l0 segs1
+L3 p19 f0 l0 segs1
   S0 n5
     i0 y1 w59.53 cw55.45 c121+8 "advance " sh8g adv59.53 r0 s1
     i1 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
     i2 y1 w60.33 cw56.25 c135+9 "counters " sh9g adv60.33 r0 s1
     i3 y1 w35.88 cw31.80 c144+5 "even " sh5g adv35.88 r0 s1
     i4 y1 w39.14 cw35.06 c149+5 "when " sh5g adv39.14 r0 s1
-L4 p24 f0 l0 segs1
+L4 p19 f0 l0 segs1
   S0 n8
     i0 y1 w74.19 cw70.12 c154+12 "interrupted " sh12g adv74.19 r0 s1
     i1 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
@@ -1504,7 +1192,7 @@ L4 p24 f0 l0 segs1
     i5 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
     i6 y1 w32.61 cw28.53 c192+5 "runs " sh5g adv32.61 r0 s1
     i7 y1 w16.31 cw12.23 c197+3 "of " sh3g adv16.31 r0 s1
-L5 p24 f0 l0 segs1
+L5 p19 f0 l0 segs1
   S0 n7
     i0 y1 w12.23 cw8.16 c200+2 "a " sh2g adv12.23 r0 s1
     i1 y1 w26.07 cw22.00 c202+6 "list. " sh6g adv26.07 r0 s1
@@ -1513,7 +1201,7 @@ L5 p24 f0 l0 segs1
     i4 y1 w48.91 cw44.84 c220+8 "footers " sh8g adv48.91 r0 s1
     i5 y1 w50.55 cw46.47 c228+7 "occupy " sh7g adv50.55 r0 s1
     i6 y1 w32.61 cw28.53 c235+6 "their " sh6g adv32.61 r0 s1
-L6 p24 f0 l0 segs1
+L6 p19 f0 l0 segs1
   S0 n6
     i0 y1 w61.14 cw57.06 c241+9 "reserved " sh9g adv61.14 r0 s1
     i1 y1 w44.04 cw39.96 c250+6 "bands " sh6g adv44.04 r0 s1
@@ -1521,21 +1209,21 @@ L6 p24 f0 l0 segs1
     i3 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
     i5 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
-L7 p24 f0 l1 segs1
+L7 p19 f0 l1 segs1
   S0 n5
     i0 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
     i1 y1 w27.72 cw23.65 c284+5 "into " sh5g adv27.72 r0 s1
     i2 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
     i3 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
     i4 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
-L8 p25 f1 l0 segs1
+L8 p20 f1 l0 segs1
   S0 n5
     i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
     i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
     i2 y1 w59.53 cw55.45 c15+8 "advance " sh8g adv59.53 r0 s1
     i3 y1 w32.61 cw28.53 c23+6 "their " sh6g adv32.61 r0 s1
     i4 y1 w60.33 cw56.25 c29+9 "counters " sh9g adv60.33 r0 s1
-L9 p25 f0 l0 segs1
+L9 p20 f0 l0 segs1
   S0 n6
     i0 y1 w35.88 cw31.80 c38+5 "even " sh5g adv35.88 r0 s1
     i1 y1 w39.14 cw35.06 c43+5 "when " sh5g adv39.14 r0 s1
@@ -1543,7 +1231,7 @@ L9 p25 f0 l0 segs1
     i3 y1 w19.57 cw15.49 c60+3 "by " sh3g adv19.57 r0 s1
     i4 y1 w35.06 cw30.99 c63+6 "plain " sh6g adv35.06 r0 s1
     i5 y1 w27.71 cw23.64 c69+5 "text " sh5g adv27.71 r0 s1
-L10 p25 f0 l0 segs1
+L10 p20 f0 l0 segs1
   S0 n8
     i0 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
     i1 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
@@ -1553,7 +1241,7 @@ L10 p25 f0 l0 segs1
     i5 y1 w26.07 cw22.00 c96+6 "list. " sh6g adv26.07 r0 s1
     i6 y1 w59.51 cw55.44 c102+8 "Headers " sh8g adv59.51 r0 s1
     i7 y1 w28.55 cw24.47 c110+4 "and " sh4g adv28.55 r0 s1
-L11 p25 f0 l0 segs1
+L11 p20 f0 l0 segs1
   S0 n6
     i0 y1 w48.91 cw44.84 c114+8 "footers " sh8g adv48.91 r0 s1
     i1 y1 w50.55 cw46.47 c122+7 "occupy " sh7g adv50.55 r0 s1
@@ -1561,7 +1249,7 @@ L11 p25 f0 l0 segs1
     i3 y1 w61.14 cw57.06 c135+9 "reserved " sh9g adv61.14 r0 s1
     i4 y1 w44.04 cw39.96 c144+6 "bands " sh6g adv44.04 r0 s1
     i5 y1 w28.55 cw24.47 c150+4 "and " sh4g adv28.55 r0 s1
-L12 p25 f0 l0 segs1
+L12 p20 f0 l0 segs1
   S0 n8
     i0 y1 w24.46 cw20.39 c154+4 "the " sh4g adv24.46 r0 s1
     i1 y1 w35.88 cw31.80 c158+5 "body " sh5g adv35.88 r0 s1
@@ -1571,7 +1259,7 @@ L12 p25 f0 l0 segs1
     i5 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
     i6 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
     i7 y1 w40.76 cw36.68 c193+6 "them. " sh6g adv40.76 r0 s1
-L13 p25 f0 l0 segs1
+L13 p20 f0 l0 segs1
   S0 n6
     i0 y1 w29.35 cw25.27 c199+4 "The " sh4g adv29.35 r0 s1
     i1 y1 w43.21 cw39.14 c203+7 "layout " sh7g adv43.21 r0 s1
@@ -1579,14 +1267,14 @@ L13 p25 f0 l0 segs1
     i3 y1 w68.47 cw64.40 c217+9 "measures " sh9g adv68.47 r0 s1
     i4 y1 w39.94 cw35.86 c226+6 "every " sh6g adv39.94 r0 s1
     i5 y1 w39.14 cw35.06 c232+6 "glyph " sh6g adv39.14 r0 s1
-L14 p25 f0 l1 segs1
+L14 p20 f0 l1 segs1
   S0 n5
     i0 y1 w45.66 cw41.59 c238+7 "before " sh7g adv45.66 r0 s1
     i1 y1 w12.23 cw8.16 c245+2 "a " sh2g adv12.23 r0 s1
     i2 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
     i3 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
     i4 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1
-L15 p26 f1 l0 segs1
+L15 p21 f1 l0 segs1
   S0 n6
     i0 y1 w59.51 cw55.44 c0+8 "Headers " sh8g adv59.51 r0 s1
     i1 y1 w28.55 cw24.47 c8+4 "and " sh4g adv28.55 r0 s1
@@ -1594,7 +1282,7 @@ L15 p26 f1 l0 segs1
     i3 y1 w50.55 cw46.47 c20+7 "occupy " sh7g adv50.55 r0 s1
     i4 y1 w32.61 cw28.53 c27+6 "their " sh6g adv32.61 r0 s1
     i5 y1 w61.14 cw57.06 c33+9 "reserved " sh9g adv61.14 r0 s1
-L16 p26 f0 l0 segs1
+L16 p21 f0 l0 segs1
   S0 n7
     i0 y1 w44.04 cw39.96 c42+6 "bands " sh6g adv44.04 r0 s1
     i1 y1 w28.55 cw24.47 c48+4 "and " sh4g adv28.55 r0 s1
@@ -1603,7 +1291,7 @@ L16 p26 f0 l0 segs1
     i4 y1 w40.76 cw36.69 c61+6 "never " sh6g adv40.76 r0 s1
     i5 y1 w56.25 cw52.18 c67+9 "intrudes " sh9g adv56.25 r0 s1
     i6 y1 w27.72 cw23.65 c76+5 "into " sh5g adv27.72 r0 s1
-L17 p26 f0 l0 segs1
+L17 p21 f0 l0 segs1
   S0 n7
     i0 y1 w40.76 cw36.69 c81+7 "either " sh7g adv40.76 r0 s1
     i1 y1 w16.31 cw12.23 c88+3 "of " sh3g adv16.31 r0 s1
@@ -1612,7 +1300,7 @@ L17 p26 f0 l0 segs1
     i4 y1 w43.21 cw39.14 c101+7 "layout " sh7g adv43.21 r0 s1
     i5 y1 w48.12 cw44.04 c108+7 "engine " sh7g adv48.12 r0 s1
     i6 y1 w68.47 cw64.40 c115+9 "measures " sh9g adv68.47 r0 s1
-L18 p26 f0 l0 segs1
+L18 p21 f0 l0 segs1
   S0 n7
     i0 y1 w39.94 cw35.86 c124+6 "every " sh6g adv39.94 r0 s1
     i1 y1 w39.14 cw35.06 c130+6 "glyph " sh6g adv39.14 r0 s1
@@ -1621,7 +1309,7 @@ L18 p26 f0 l0 segs1
     i4 y1 w42.40 cw38.32 c145+7 "single " sh7g adv42.40 r0 s1
     i5 y1 w36.70 cw32.63 c152+5 "page " sh5g adv36.70 r0 s1
     i6 y1 w45.64 cw41.57 c157+8 "exists. " sh8g adv45.64 r0 s1
-L19 p26 f0 l0 segs1
+L19 p21 f0 l0 segs1
   S0 n6
     i0 y1 w79.90 cw75.83 c165+11 "Paragraphs " sh11g adv79.90 r0 s1
     i1 y1 w30.16 cw26.08 c176+5 "flow " sh5g adv30.16 r0 s1
@@ -1629,7 +1317,7 @@ L19 p26 f0 l0 segs1
     i3 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w51.35 cw47.28 c192+7 "column " sh7g adv51.35 r0 s1
     i5 y1 w28.55 cw24.47 c199+4 "and " sh4g adv28.55 r0 s1
-L20 p26 f0 l0 segs1
+L20 p21 f0 l0 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c203+6 "break " sh6g adv40.76 r0 s1
     i1 y1 w44.02 cw39.95 c209+6 "where " sh6g adv44.02 r0 s1
@@ -1637,14 +1325,14 @@ L20 p26 f0 l0 segs1
     i3 y1 w101.08 cw97.00 c219+13 "measurements " sh13g adv101.08 r0 s1
     i4 y1 w26.90 cw22.82 c232+4 "say " sh4g adv26.90 r0 s1
     i5 y1 w31.80 cw27.72 c236+5 "they " sh5g adv31.80 r0 s1
-L21 p26 f0 l1 segs1
+L21 p21 f0 l1 segs1
   S0 n5
     i0 y1 w39.93 cw35.86 c241+6 "must, " sh6g adv39.93 r0 s1
     i1 y1 w40.76 cw36.69 c247+6 "never " sh6g adv40.76 r0 s1
     i2 y1 w12.23 cw8.16 c253+2 "a " sh2g adv12.23 r0 s1
     i3 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
     i4 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
-L22 p27 f1 l0 segs1
+L22 p22 f1 l0 segs1
   S0 n6
     i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
     i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
@@ -1652,7 +1340,7 @@ L22 p27 f1 l0 segs1
     i3 y1 w68.47 cw64.40 c18+9 "measures " sh9g adv68.47 r0 s1
     i4 y1 w39.94 cw35.86 c27+6 "every " sh6g adv39.94 r0 s1
     i5 y1 w39.14 cw35.06 c33+6 "glyph " sh6g adv39.14 r0 s1
-L23 p27 f0 l0 segs1
+L23 p22 f0 l0 segs1
   S0 n6
     i0 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
     i1 y1 w12.23 cw8.16 c46+2 "a " sh2g adv12.23 r0 s1
@@ -1660,7 +1348,7 @@ L23 p27 f0 l0 segs1
     i3 y1 w36.70 cw32.63 c55+5 "page " sh5g adv36.70 r0 s1
     i4 y1 w45.64 cw41.57 c60+8 "exists. " sh8g adv45.64 r0 s1
     i5 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
-L24 p27 f0 l0 segs1
+L24 p22 f0 l0 segs1
   S0 n7
     i0 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
     i1 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
@@ -1669,7 +1357,7 @@ L24 p27 f0 l0 segs1
     i4 y1 w28.55 cw24.47 c102+4 "and " sh4g adv28.55 r0 s1
     i5 y1 w40.76 cw36.69 c106+6 "break " sh6g adv40.76 r0 s1
     i6 y1 w44.02 cw39.95 c112+6 "where " sh6g adv44.02 r0 s1
-L25 p27 f0 l0 segs1
+L25 p22 f0 l0 segs1
   S0 n7
     i0 y1 w24.46 cw20.39 c118+4 "the " sh4g adv24.46 r0 s1
     i1 y1 w101.08 cw97.00 c122+13 "measurements " sh13g adv101.08 r0 s1
@@ -1678,7 +1366,7 @@ L25 p27 f0 l0 segs1
     i4 y1 w39.93 cw35.86 c144+6 "must, " sh6g adv39.93 r0 s1
     i5 y1 w40.76 cw36.69 c150+6 "never " sh6g adv40.76 r0 s1
     i6 y1 w12.23 cw8.16 c156+2 "a " sh2g adv12.23 r0 s1
-L26 p27 f0 l0 segs1
+L26 p22 f0 l0 segs1
   S0 n8
     i0 y1 w34.24 cw30.16 c158+6 "pixel " sh6g adv34.24 r0 s1
     i1 y1 w39.94 cw35.86 c164+7 "early. " sh7g adv39.94 r0 s1
@@ -1688,7 +1376,7 @@ L26 p27 f0 l0 segs1
     i5 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
     i6 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
     i7 y1 w36.70 cw32.63 c196+5 "page " sh5g adv36.70 r0 s1
-L27 p27 f0 l0 segs1
+L27 p22 f0 l0 segs1
   S0 n7
     i0 y1 w65.23 cw61.16 c201+9 "boundary " sh9g adv65.23 r0 s1
     i1 y1 w43.21 cw39.14 c210+6 "keeps " sh6g adv43.21 r0 s1
@@ -1697,7 +1385,7 @@ L27 p27 f0 l0 segs1
     i4 y1 w42.40 cw38.32 c225+6 "whole " sh6g adv42.40 r0 s1
     i5 y1 w37.50 cw33.42 c231+6 "while " sh6g adv37.50 r0 s1
     i6 y1 w24.46 cw20.39 c237+4 "the " sh4g adv24.46 r0 s1
-L28 p27 f0 l1 segs1
+L28 p22 f0 l1 segs1
   S0 n6
     i0 y1 w70.10 cw66.03 c241+10 "remainder " sh10g adv70.10 r0 s1
     i1 y1 w48.08 cw44.01 c251+8 "carries " sh8g adv48.08 r0 s1
@@ -1705,7 +1393,7 @@ L28 p27 f0 l1 segs1
     i3 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
     i5 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
-L29 p28 f1 l0 segs1
+L29 p23 f1 l0 segs1
   S0 n6
     i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
     i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
@@ -1713,7 +1401,7 @@ L29 p28 f1 l0 segs1
     i3 y1 w24.46 cw20.39 c23+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w51.35 cw47.28 c27+7 "column " sh7g adv51.35 r0 s1
     i5 y1 w28.55 cw24.47 c34+4 "and " sh4g adv28.55 r0 s1
-L30 p28 f0 l0 segs1
+L30 p23 f0 l0 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c38+6 "break " sh6g adv40.76 r0 s1
     i1 y1 w44.02 cw39.95 c44+6 "where " sh6g adv44.02 r0 s1
@@ -1721,7 +1409,7 @@ L30 p28 f0 l0 segs1
     i3 y1 w101.08 cw97.00 c54+13 "measurements " sh13g adv101.08 r0 s1
     i4 y1 w26.90 cw22.82 c67+4 "say " sh4g adv26.90 r0 s1
     i5 y1 w31.80 cw27.72 c71+5 "they " sh5g adv31.80 r0 s1
-L31 p28 f0 l0 segs1
+L31 p23 f0 l0 segs1
   S0 n8
     i0 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
     i1 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
@@ -1731,7 +1419,7 @@ L31 p28 f0 l0 segs1
     i5 y1 w13.86 cw9.78 c103+2 "A " sh2g adv13.86 r0 s1
     i6 y1 w35.88 cw31.80 c105+6 "table " sh6g adv35.88 r0 s1
     i7 y1 w28.54 cw24.46 c111+5 "that " sh5g adv28.54 r0 s1
-L32 p28 f0 l0 segs1
+L32 p23 f0 l0 segs1
   S0 n7
     i0 y1 w63.59 cw59.51 c116+10 "straddles " sh10g adv63.59 r0 s1
     i1 y1 w12.23 cw8.16 c126+2 "a " sh2g adv12.23 r0 s1
@@ -1740,7 +1428,7 @@ L32 p28 f0 l0 segs1
     i4 y1 w43.21 cw39.14 c142+6 "keeps " sh6g adv43.21 r0 s1
     i5 y1 w18.74 cw14.67 c148+4 "its " sh4g adv18.74 r0 s1
     i6 y1 w35.04 cw30.97 c152+5 "rows " sh5g adv35.04 r0 s1
-L33 p28 f0 l0 segs1
+L33 p23 f0 l0 segs1
   S0 n7
     i0 y1 w42.40 cw38.32 c157+6 "whole " sh6g adv42.40 r0 s1
     i1 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
@@ -1749,7 +1437,7 @@ L33 p28 f0 l0 segs1
     i4 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
     i5 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
     i6 y1 w24.46 cw20.39 c194+4 "the " sh4g adv24.46 r0 s1
-L34 p28 f0 l0 segs1
+L34 p23 f0 l0 segs1
   S0 n6
     i0 y1 w31.80 cw27.72 c198+5 "next " sh5g adv31.80 r0 s1
     i1 y1 w40.78 cw36.70 c203+6 "page. " sh6g adv40.78 r0 s1
@@ -1757,7 +1445,7 @@ L34 p28 f0 l0 segs1
     i3 y1 w39.12 cw35.04 c218+6 "items " sh6g adv39.12 r0 s1
     i4 y1 w59.53 cw55.45 c224+8 "advance " sh8g adv59.53 r0 s1
     i5 y1 w32.61 cw28.53 c232+6 "their " sh6g adv32.61 r0 s1
-L35 p28 f0 l0 segs1
+L35 p23 f0 l0 segs1
   S0 n6
     i0 y1 w60.33 cw56.25 c238+9 "counters " sh9g adv60.33 r0 s1
     i1 y1 w35.88 cw31.80 c247+5 "even " sh5g adv35.88 r0 s1
@@ -1765,7 +1453,7 @@ L35 p28 f0 l0 segs1
     i3 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
     i4 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
     i5 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
-L36 p28 f0 l1 segs1
+L36 p23 f0 l1 segs1
   S0 n7
     i0 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
     i1 y1 w59.53 cw55.45 c283+8 "between " sh8g adv59.53 r0 s1
@@ -1774,7 +1462,7 @@ L36 p28 f0 l1 segs1
     i4 y1 w16.31 cw12.23 c300+3 "of " sh3g adv16.31 r0 s1
     i5 y1 w12.23 cw8.16 c303+2 "a " sh2g adv12.23 r0 s1
     i6 y1 w26.07 cw22.00 c305+6 "list. " sh6g adv26.07 r0 s1
-L37 p29 f1 l0 segs1
+L37 p24 f1 l0 segs1
   S0 n7
     i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
     i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
@@ -1783,7 +1471,7 @@ L37 p29 f1 l0 segs1
     i4 y1 w12.23 cw8.16 c23+2 "a " sh2g adv12.23 r0 s1
     i5 y1 w36.70 cw32.63 c25+5 "page " sh5g adv36.70 r0 s1
     i6 y1 w65.23 cw61.16 c30+9 "boundary " sh9g adv65.23 r0 s1
-L38 p29 f0 l0 segs1
+L38 p24 f0 l0 segs1
   S0 n7
     i0 y1 w43.21 cw39.14 c39+6 "keeps " sh6g adv43.21 r0 s1
     i1 y1 w18.74 cw14.67 c45+4 "its " sh4g adv18.74 r0 s1
@@ -1792,7 +1480,7 @@ L38 p29 f0 l0 segs1
     i4 y1 w37.50 cw33.42 c60+6 "while " sh6g adv37.50 r0 s1
     i5 y1 w24.46 cw20.39 c66+4 "the " sh4g adv24.46 r0 s1
     i6 y1 w70.10 cw66.03 c70+10 "remainder " sh10g adv70.10 r0 s1
-L39 p29 f0 l0 segs1
+L39 p24 f0 l0 segs1
   S0 n7
     i0 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
     i1 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
@@ -1801,14 +1489,14 @@ L39 p29 f0 l0 segs1
     i4 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
     i5 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
     i6 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
-L40 p29 f0 l0 segs1
+L40 p24 f0 l0 segs1
   S0 n5
     i0 y1 w59.53 cw55.45 c121+8 "advance " sh8g adv59.53 r0 s1
     i1 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
     i2 y1 w60.33 cw56.25 c135+9 "counters " sh9g adv60.33 r0 s1
     i3 y1 w35.88 cw31.80 c144+5 "even " sh5g adv35.88 r0 s1
     i4 y1 w39.14 cw35.06 c149+5 "when " sh5g adv39.14 r0 s1
-L41 p29 f0 l0 segs1
+L41 p24 f0 l0 segs1
   S0 n8
     i0 y1 w74.19 cw70.12 c154+12 "interrupted " sh12g adv74.19 r0 s1
     i1 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
@@ -1818,7 +1506,7 @@ L41 p29 f0 l0 segs1
     i5 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
     i6 y1 w32.61 cw28.53 c192+5 "runs " sh5g adv32.61 r0 s1
     i7 y1 w16.31 cw12.23 c197+3 "of " sh3g adv16.31 r0 s1
-L42 p29 f0 l0 segs1
+L42 p24 f0 l0 segs1
   S0 n7
     i0 y1 w12.23 cw8.16 c200+2 "a " sh2g adv12.23 r0 s1
     i1 y1 w26.07 cw22.00 c202+6 "list. " sh6g adv26.07 r0 s1
@@ -1827,7 +1515,7 @@ L42 p29 f0 l0 segs1
     i4 y1 w48.91 cw44.84 c220+8 "footers " sh8g adv48.91 r0 s1
     i5 y1 w50.55 cw46.47 c228+7 "occupy " sh7g adv50.55 r0 s1
     i6 y1 w32.61 cw28.53 c235+6 "their " sh6g adv32.61 r0 s1
-L43 p29 f0 l0 segs1
+L43 p24 f0 l0 segs1
   S0 n6
     i0 y1 w61.14 cw57.06 c241+9 "reserved " sh9g adv61.14 r0 s1
     i1 y1 w44.04 cw39.96 c250+6 "bands " sh6g adv44.04 r0 s1
@@ -1835,21 +1523,21 @@ L43 p29 f0 l0 segs1
     i3 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
     i5 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
-L44 p29 f0 l1 segs1
+L44 p24 f0 l1 segs1
   S0 n5
     i0 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
     i1 y1 w27.72 cw23.65 c284+5 "into " sh5g adv27.72 r0 s1
     i2 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
     i3 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
     i4 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
-L45 p30 f1 l0 segs1
+L45 p25 f1 l0 segs1
   S0 n5
     i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
     i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
     i2 y1 w59.53 cw55.45 c15+8 "advance " sh8g adv59.53 r0 s1
     i3 y1 w32.61 cw28.53 c23+6 "their " sh6g adv32.61 r0 s1
     i4 y1 w60.33 cw56.25 c29+9 "counters " sh9g adv60.33 r0 s1
-L46 p30 f0 l0 segs1
+L46 p25 f0 l0 segs1
   S0 n6
     i0 y1 w35.88 cw31.80 c38+5 "even " sh5g adv35.88 r0 s1
     i1 y1 w39.14 cw35.06 c43+5 "when " sh5g adv39.14 r0 s1
@@ -1857,7 +1545,7 @@ L46 p30 f0 l0 segs1
     i3 y1 w19.57 cw15.49 c60+3 "by " sh3g adv19.57 r0 s1
     i4 y1 w35.06 cw30.99 c63+6 "plain " sh6g adv35.06 r0 s1
     i5 y1 w27.71 cw23.64 c69+5 "text " sh5g adv27.71 r0 s1
-L47 p30 f0 l0 segs1
+L47 p25 f0 l0 segs1
   S0 n8
     i0 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
     i1 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
@@ -1867,7 +1555,7 @@ L47 p30 f0 l0 segs1
     i5 y1 w26.07 cw22.00 c96+6 "list. " sh6g adv26.07 r0 s1
     i6 y1 w59.51 cw55.44 c102+8 "Headers " sh8g adv59.51 r0 s1
     i7 y1 w28.55 cw24.47 c110+4 "and " sh4g adv28.55 r0 s1
-L48 p30 f0 l0 segs1
+L48 p25 f0 l0 segs1
   S0 n6
     i0 y1 w48.91 cw44.84 c114+8 "footers " sh8g adv48.91 r0 s1
     i1 y1 w50.55 cw46.47 c122+7 "occupy " sh7g adv50.55 r0 s1
@@ -1875,7 +1563,7 @@ L48 p30 f0 l0 segs1
     i3 y1 w61.14 cw57.06 c135+9 "reserved " sh9g adv61.14 r0 s1
     i4 y1 w44.04 cw39.96 c144+6 "bands " sh6g adv44.04 r0 s1
     i5 y1 w28.55 cw24.47 c150+4 "and " sh4g adv28.55 r0 s1
-L49 p30 f0 l0 segs1
+L49 p25 f0 l0 segs1
   S0 n8
     i0 y1 w24.46 cw20.39 c154+4 "the " sh4g adv24.46 r0 s1
     i1 y1 w35.88 cw31.80 c158+5 "body " sh5g adv35.88 r0 s1
@@ -1885,7 +1573,7 @@ L49 p30 f0 l0 segs1
     i5 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
     i6 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
     i7 y1 w40.76 cw36.68 c193+6 "them. " sh6g adv40.76 r0 s1
-L50 p30 f0 l0 segs1
+L50 p25 f0 l0 segs1
   S0 n6
     i0 y1 w29.35 cw25.27 c199+4 "The " sh4g adv29.35 r0 s1
     i1 y1 w43.21 cw39.14 c203+7 "layout " sh7g adv43.21 r0 s1
@@ -1893,14 +1581,14 @@ L50 p30 f0 l0 segs1
     i3 y1 w68.47 cw64.40 c217+9 "measures " sh9g adv68.47 r0 s1
     i4 y1 w39.94 cw35.86 c226+6 "every " sh6g adv39.94 r0 s1
     i5 y1 w39.14 cw35.06 c232+6 "glyph " sh6g adv39.14 r0 s1
-L51 p30 f0 l1 segs1
+L51 p25 f0 l1 segs1
   S0 n5
     i0 y1 w45.66 cw41.59 c238+7 "before " sh7g adv45.66 r0 s1
     i1 y1 w12.23 cw8.16 c245+2 "a " sh2g adv12.23 r0 s1
     i2 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
     i3 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
     i4 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1
-L52 p31 f1 l0 segs1
+L52 p26 f1 l0 segs1
   S0 n6
     i0 y1 w59.51 cw55.44 c0+8 "Headers " sh8g adv59.51 r0 s1
     i1 y1 w28.55 cw24.47 c8+4 "and " sh4g adv28.55 r0 s1
@@ -1908,7 +1596,7 @@ L52 p31 f1 l0 segs1
     i3 y1 w50.55 cw46.47 c20+7 "occupy " sh7g adv50.55 r0 s1
     i4 y1 w32.61 cw28.53 c27+6 "their " sh6g adv32.61 r0 s1
     i5 y1 w61.14 cw57.06 c33+9 "reserved " sh9g adv61.14 r0 s1
-L53 p31 f0 l0 segs1
+L53 p26 f0 l0 segs1
   S0 n7
     i0 y1 w44.04 cw39.96 c42+6 "bands " sh6g adv44.04 r0 s1
     i1 y1 w28.55 cw24.47 c48+4 "and " sh4g adv28.55 r0 s1
@@ -1917,7 +1605,7 @@ L53 p31 f0 l0 segs1
     i4 y1 w40.76 cw36.69 c61+6 "never " sh6g adv40.76 r0 s1
     i5 y1 w56.25 cw52.18 c67+9 "intrudes " sh9g adv56.25 r0 s1
     i6 y1 w27.72 cw23.65 c76+5 "into " sh5g adv27.72 r0 s1
-L54 p31 f0 l0 segs1
+L54 p26 f0 l0 segs1
   S0 n7
     i0 y1 w40.76 cw36.69 c81+7 "either " sh7g adv40.76 r0 s1
     i1 y1 w16.31 cw12.23 c88+3 "of " sh3g adv16.31 r0 s1
@@ -1926,7 +1614,7 @@ L54 p31 f0 l0 segs1
     i4 y1 w43.21 cw39.14 c101+7 "layout " sh7g adv43.21 r0 s1
     i5 y1 w48.12 cw44.04 c108+7 "engine " sh7g adv48.12 r0 s1
     i6 y1 w68.47 cw64.40 c115+9 "measures " sh9g adv68.47 r0 s1
-L55 p31 f0 l0 segs1
+L55 p26 f0 l0 segs1
   S0 n7
     i0 y1 w39.94 cw35.86 c124+6 "every " sh6g adv39.94 r0 s1
     i1 y1 w39.14 cw35.06 c130+6 "glyph " sh6g adv39.14 r0 s1
@@ -1935,7 +1623,7 @@ L55 p31 f0 l0 segs1
     i4 y1 w42.40 cw38.32 c145+7 "single " sh7g adv42.40 r0 s1
     i5 y1 w36.70 cw32.63 c152+5 "page " sh5g adv36.70 r0 s1
     i6 y1 w45.64 cw41.57 c157+8 "exists. " sh8g adv45.64 r0 s1
-L56 p31 f0 l0 segs1
+L56 p26 f0 l0 segs1
   S0 n6
     i0 y1 w79.90 cw75.83 c165+11 "Paragraphs " sh11g adv79.90 r0 s1
     i1 y1 w30.16 cw26.08 c176+5 "flow " sh5g adv30.16 r0 s1
@@ -1943,7 +1631,7 @@ L56 p31 f0 l0 segs1
     i3 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w51.35 cw47.28 c192+7 "column " sh7g adv51.35 r0 s1
     i5 y1 w28.55 cw24.47 c199+4 "and " sh4g adv28.55 r0 s1
-L57 p31 f0 l0 segs1
+L57 p26 f0 l0 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c203+6 "break " sh6g adv40.76 r0 s1
     i1 y1 w44.02 cw39.95 c209+6 "where " sh6g adv44.02 r0 s1
@@ -1951,14 +1639,14 @@ L57 p31 f0 l0 segs1
     i3 y1 w101.08 cw97.00 c219+13 "measurements " sh13g adv101.08 r0 s1
     i4 y1 w26.90 cw22.82 c232+4 "say " sh4g adv26.90 r0 s1
     i5 y1 w31.80 cw27.72 c236+5 "they " sh5g adv31.80 r0 s1
-L58 p31 f0 l1 segs1
+L58 p26 f0 l1 segs1
   S0 n5
     i0 y1 w39.93 cw35.86 c241+6 "must, " sh6g adv39.93 r0 s1
     i1 y1 w40.76 cw36.69 c247+6 "never " sh6g adv40.76 r0 s1
     i2 y1 w12.23 cw8.16 c253+2 "a " sh2g adv12.23 r0 s1
     i3 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
     i4 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
-L59 p32 f1 l0 segs1
+L59 p27 f1 l0 segs1
   S0 n6
     i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
     i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
@@ -1966,7 +1654,7 @@ L59 p32 f1 l0 segs1
     i3 y1 w68.47 cw64.40 c18+9 "measures " sh9g adv68.47 r0 s1
     i4 y1 w39.94 cw35.86 c27+6 "every " sh6g adv39.94 r0 s1
     i5 y1 w39.14 cw35.06 c33+6 "glyph " sh6g adv39.14 r0 s1
-L60 p32 f0 l0 segs1
+L60 p27 f0 l0 segs1
   S0 n6
     i0 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
     i1 y1 w12.23 cw8.16 c46+2 "a " sh2g adv12.23 r0 s1
@@ -1974,7 +1662,7 @@ L60 p32 f0 l0 segs1
     i3 y1 w36.70 cw32.63 c55+5 "page " sh5g adv36.70 r0 s1
     i4 y1 w45.64 cw41.57 c60+8 "exists. " sh8g adv45.64 r0 s1
     i5 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
-L61 p32 f0 l0 segs1
+L61 p27 f0 l0 segs1
   S0 n7
     i0 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
     i1 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
@@ -1983,7 +1671,7 @@ L61 p32 f0 l0 segs1
     i4 y1 w28.55 cw24.47 c102+4 "and " sh4g adv28.55 r0 s1
     i5 y1 w40.76 cw36.69 c106+6 "break " sh6g adv40.76 r0 s1
     i6 y1 w44.02 cw39.95 c112+6 "where " sh6g adv44.02 r0 s1
-L62 p32 f0 l0 segs1
+L62 p27 f0 l0 segs1
   S0 n7
     i0 y1 w24.46 cw20.39 c118+4 "the " sh4g adv24.46 r0 s1
     i1 y1 w101.08 cw97.00 c122+13 "measurements " sh13g adv101.08 r0 s1
@@ -1992,7 +1680,7 @@ L62 p32 f0 l0 segs1
     i4 y1 w39.93 cw35.86 c144+6 "must, " sh6g adv39.93 r0 s1
     i5 y1 w40.76 cw36.69 c150+6 "never " sh6g adv40.76 r0 s1
     i6 y1 w12.23 cw8.16 c156+2 "a " sh2g adv12.23 r0 s1
-L63 p32 f0 l0 segs1
+L63 p27 f0 l0 segs1
   S0 n8
     i0 y1 w34.24 cw30.16 c158+6 "pixel " sh6g adv34.24 r0 s1
     i1 y1 w39.94 cw35.86 c164+7 "early. " sh7g adv39.94 r0 s1
@@ -2002,7 +1690,7 @@ L63 p32 f0 l0 segs1
     i5 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
     i6 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
     i7 y1 w36.70 cw32.63 c196+5 "page " sh5g adv36.70 r0 s1
-L64 p32 f0 l0 segs1
+L64 p27 f0 l0 segs1
   S0 n7
     i0 y1 w65.23 cw61.16 c201+9 "boundary " sh9g adv65.23 r0 s1
     i1 y1 w43.21 cw39.14 c210+6 "keeps " sh6g adv43.21 r0 s1
@@ -2011,7 +1699,7 @@ L64 p32 f0 l0 segs1
     i4 y1 w42.40 cw38.32 c225+6 "whole " sh6g adv42.40 r0 s1
     i5 y1 w37.50 cw33.42 c231+6 "while " sh6g adv37.50 r0 s1
     i6 y1 w24.46 cw20.39 c237+4 "the " sh4g adv24.46 r0 s1
-L65 p32 f0 l1 segs1
+L65 p27 f0 l1 segs1
   S0 n6
     i0 y1 w70.10 cw66.03 c241+10 "remainder " sh10g adv70.10 r0 s1
     i1 y1 w48.08 cw44.01 c251+8 "carries " sh8g adv48.08 r0 s1
@@ -2019,7 +1707,7 @@ L65 p32 f0 l1 segs1
     i3 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
     i5 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
-L66 p33 f1 l0 segs1
+L66 p28 f1 l0 segs1
   S0 n6
     i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
     i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
@@ -2027,7 +1715,7 @@ L66 p33 f1 l0 segs1
     i3 y1 w24.46 cw20.39 c23+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w51.35 cw47.28 c27+7 "column " sh7g adv51.35 r0 s1
     i5 y1 w28.55 cw24.47 c34+4 "and " sh4g adv28.55 r0 s1
-L67 p33 f0 l0 segs1
+L67 p28 f0 l0 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c38+6 "break " sh6g adv40.76 r0 s1
     i1 y1 w44.02 cw39.95 c44+6 "where " sh6g adv44.02 r0 s1
@@ -2035,7 +1723,7 @@ L67 p33 f0 l0 segs1
     i3 y1 w101.08 cw97.00 c54+13 "measurements " sh13g adv101.08 r0 s1
     i4 y1 w26.90 cw22.82 c67+4 "say " sh4g adv26.90 r0 s1
     i5 y1 w31.80 cw27.72 c71+5 "they " sh5g adv31.80 r0 s1
-L68 p33 f0 l0 segs1
+L68 p28 f0 l0 segs1
   S0 n8
     i0 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
     i1 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
@@ -2045,7 +1733,7 @@ L68 p33 f0 l0 segs1
     i5 y1 w13.86 cw9.78 c103+2 "A " sh2g adv13.86 r0 s1
     i6 y1 w35.88 cw31.80 c105+6 "table " sh6g adv35.88 r0 s1
     i7 y1 w28.54 cw24.46 c111+5 "that " sh5g adv28.54 r0 s1
-L69 p33 f0 l0 segs1
+L69 p28 f0 l0 segs1
   S0 n7
     i0 y1 w63.59 cw59.51 c116+10 "straddles " sh10g adv63.59 r0 s1
     i1 y1 w12.23 cw8.16 c126+2 "a " sh2g adv12.23 r0 s1
@@ -2054,7 +1742,7 @@ L69 p33 f0 l0 segs1
     i4 y1 w43.21 cw39.14 c142+6 "keeps " sh6g adv43.21 r0 s1
     i5 y1 w18.74 cw14.67 c148+4 "its " sh4g adv18.74 r0 s1
     i6 y1 w35.04 cw30.97 c152+5 "rows " sh5g adv35.04 r0 s1
-L70 p33 f0 l0 segs1
+L70 p28 f0 l0 segs1
   S0 n7
     i0 y1 w42.40 cw38.32 c157+6 "whole " sh6g adv42.40 r0 s1
     i1 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
@@ -2063,7 +1751,7 @@ L70 p33 f0 l0 segs1
     i4 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
     i5 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
     i6 y1 w24.46 cw20.39 c194+4 "the " sh4g adv24.46 r0 s1
-L71 p33 f0 l0 segs1
+L71 p28 f0 l0 segs1
   S0 n6
     i0 y1 w31.80 cw27.72 c198+5 "next " sh5g adv31.80 r0 s1
     i1 y1 w40.78 cw36.70 c203+6 "page. " sh6g adv40.78 r0 s1
@@ -2071,7 +1759,7 @@ L71 p33 f0 l0 segs1
     i3 y1 w39.12 cw35.04 c218+6 "items " sh6g adv39.12 r0 s1
     i4 y1 w59.53 cw55.45 c224+8 "advance " sh8g adv59.53 r0 s1
     i5 y1 w32.61 cw28.53 c232+6 "their " sh6g adv32.61 r0 s1
-L72 p33 f0 l0 segs1
+L72 p28 f0 l0 segs1
   S0 n6
     i0 y1 w60.33 cw56.25 c238+9 "counters " sh9g adv60.33 r0 s1
     i1 y1 w35.88 cw31.80 c247+5 "even " sh5g adv35.88 r0 s1
@@ -2079,7 +1767,7 @@ L72 p33 f0 l0 segs1
     i3 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
     i4 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
     i5 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
-L73 p33 f0 l1 segs1
+L73 p28 f0 l1 segs1
   S0 n7
     i0 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
     i1 y1 w59.53 cw55.45 c283+8 "between " sh8g adv59.53 r0 s1
@@ -2088,7 +1776,7 @@ L73 p33 f0 l1 segs1
     i4 y1 w16.31 cw12.23 c300+3 "of " sh3g adv16.31 r0 s1
     i5 y1 w12.23 cw8.16 c303+2 "a " sh2g adv12.23 r0 s1
     i6 y1 w26.07 cw22.00 c305+6 "list. " sh6g adv26.07 r0 s1
-L74 p34 f1 l0 segs1
+L74 p29 f1 l0 segs1
   S0 n7
     i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
     i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
@@ -2097,7 +1785,7 @@ L74 p34 f1 l0 segs1
     i4 y1 w12.23 cw8.16 c23+2 "a " sh2g adv12.23 r0 s1
     i5 y1 w36.70 cw32.63 c25+5 "page " sh5g adv36.70 r0 s1
     i6 y1 w65.23 cw61.16 c30+9 "boundary " sh9g adv65.23 r0 s1
-L75 p34 f0 l0 segs1
+L75 p29 f0 l0 segs1
   S0 n7
     i0 y1 w43.21 cw39.14 c39+6 "keeps " sh6g adv43.21 r0 s1
     i1 y1 w18.74 cw14.67 c45+4 "its " sh4g adv18.74 r0 s1
@@ -2106,7 +1794,7 @@ L75 p34 f0 l0 segs1
     i4 y1 w37.50 cw33.42 c60+6 "while " sh6g adv37.50 r0 s1
     i5 y1 w24.46 cw20.39 c66+4 "the " sh4g adv24.46 r0 s1
     i6 y1 w70.10 cw66.03 c70+10 "remainder " sh10g adv70.10 r0 s1
-L76 p34 f0 l0 segs1
+L76 p29 f0 l0 segs1
   S0 n7
     i0 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
     i1 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
@@ -2115,14 +1803,14 @@ L76 p34 f0 l0 segs1
     i4 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
     i5 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
     i6 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
-L77 p34 f0 l0 segs1
+L77 p29 f0 l0 segs1
   S0 n5
     i0 y1 w59.53 cw55.45 c121+8 "advance " sh8g adv59.53 r0 s1
     i1 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
     i2 y1 w60.33 cw56.25 c135+9 "counters " sh9g adv60.33 r0 s1
     i3 y1 w35.88 cw31.80 c144+5 "even " sh5g adv35.88 r0 s1
     i4 y1 w39.14 cw35.06 c149+5 "when " sh5g adv39.14 r0 s1
-L78 p34 f0 l0 segs1
+L78 p29 f0 l0 segs1
   S0 n8
     i0 y1 w74.19 cw70.12 c154+12 "interrupted " sh12g adv74.19 r0 s1
     i1 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
@@ -2132,7 +1820,7 @@ L78 p34 f0 l0 segs1
     i5 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
     i6 y1 w32.61 cw28.53 c192+5 "runs " sh5g adv32.61 r0 s1
     i7 y1 w16.31 cw12.23 c197+3 "of " sh3g adv16.31 r0 s1
-L79 p34 f0 l0 segs1
+L79 p29 f0 l0 segs1
   S0 n7
     i0 y1 w12.23 cw8.16 c200+2 "a " sh2g adv12.23 r0 s1
     i1 y1 w26.07 cw22.00 c202+6 "list. " sh6g adv26.07 r0 s1
@@ -2141,7 +1829,7 @@ L79 p34 f0 l0 segs1
     i4 y1 w48.91 cw44.84 c220+8 "footers " sh8g adv48.91 r0 s1
     i5 y1 w50.55 cw46.47 c228+7 "occupy " sh7g adv50.55 r0 s1
     i6 y1 w32.61 cw28.53 c235+6 "their " sh6g adv32.61 r0 s1
-L80 p34 f0 l0 segs1
+L80 p29 f0 l0 segs1
   S0 n6
     i0 y1 w61.14 cw57.06 c241+9 "reserved " sh9g adv61.14 r0 s1
     i1 y1 w44.04 cw39.96 c250+6 "bands " sh6g adv44.04 r0 s1
@@ -2149,21 +1837,21 @@ L80 p34 f0 l0 segs1
     i3 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
     i5 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
-L81 p34 f0 l1 segs1
+L81 p29 f0 l1 segs1
   S0 n5
     i0 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
     i1 y1 w27.72 cw23.65 c284+5 "into " sh5g adv27.72 r0 s1
     i2 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
     i3 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
     i4 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
-L82 p35 f1 l0 segs1
+L82 p30 f1 l0 segs1
   S0 n5
     i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
     i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
     i2 y1 w59.53 cw55.45 c15+8 "advance " sh8g adv59.53 r0 s1
     i3 y1 w32.61 cw28.53 c23+6 "their " sh6g adv32.61 r0 s1
     i4 y1 w60.33 cw56.25 c29+9 "counters " sh9g adv60.33 r0 s1
-L83 p35 f0 l0 segs1
+L83 p30 f0 l0 segs1
   S0 n6
     i0 y1 w35.88 cw31.80 c38+5 "even " sh5g adv35.88 r0 s1
     i1 y1 w39.14 cw35.06 c43+5 "when " sh5g adv39.14 r0 s1
@@ -2171,7 +1859,7 @@ L83 p35 f0 l0 segs1
     i3 y1 w19.57 cw15.49 c60+3 "by " sh3g adv19.57 r0 s1
     i4 y1 w35.06 cw30.99 c63+6 "plain " sh6g adv35.06 r0 s1
     i5 y1 w27.71 cw23.64 c69+5 "text " sh5g adv27.71 r0 s1
-L84 p35 f0 l0 segs1
+L84 p30 f0 l0 segs1
   S0 n8
     i0 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
     i1 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
@@ -2181,7 +1869,7 @@ L84 p35 f0 l0 segs1
     i5 y1 w26.07 cw22.00 c96+6 "list. " sh6g adv26.07 r0 s1
     i6 y1 w59.51 cw55.44 c102+8 "Headers " sh8g adv59.51 r0 s1
     i7 y1 w28.55 cw24.47 c110+4 "and " sh4g adv28.55 r0 s1
-L85 p35 f0 l0 segs1
+L85 p30 f0 l0 segs1
   S0 n6
     i0 y1 w48.91 cw44.84 c114+8 "footers " sh8g adv48.91 r0 s1
     i1 y1 w50.55 cw46.47 c122+7 "occupy " sh7g adv50.55 r0 s1
@@ -2189,7 +1877,7 @@ L85 p35 f0 l0 segs1
     i3 y1 w61.14 cw57.06 c135+9 "reserved " sh9g adv61.14 r0 s1
     i4 y1 w44.04 cw39.96 c144+6 "bands " sh6g adv44.04 r0 s1
     i5 y1 w28.55 cw24.47 c150+4 "and " sh4g adv28.55 r0 s1
-L86 p35 f0 l0 segs1
+L86 p30 f0 l0 segs1
   S0 n8
     i0 y1 w24.46 cw20.39 c154+4 "the " sh4g adv24.46 r0 s1
     i1 y1 w35.88 cw31.80 c158+5 "body " sh5g adv35.88 r0 s1
@@ -2199,7 +1887,7 @@ L86 p35 f0 l0 segs1
     i5 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
     i6 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
     i7 y1 w40.76 cw36.68 c193+6 "them. " sh6g adv40.76 r0 s1
-L87 p35 f0 l0 segs1
+L87 p30 f0 l0 segs1
   S0 n6
     i0 y1 w29.35 cw25.27 c199+4 "The " sh4g adv29.35 r0 s1
     i1 y1 w43.21 cw39.14 c203+7 "layout " sh7g adv43.21 r0 s1
@@ -2207,14 +1895,14 @@ L87 p35 f0 l0 segs1
     i3 y1 w68.47 cw64.40 c217+9 "measures " sh9g adv68.47 r0 s1
     i4 y1 w39.94 cw35.86 c226+6 "every " sh6g adv39.94 r0 s1
     i5 y1 w39.14 cw35.06 c232+6 "glyph " sh6g adv39.14 r0 s1
-L88 p35 f0 l1 segs1
+L88 p30 f0 l1 segs1
   S0 n5
     i0 y1 w45.66 cw41.59 c238+7 "before " sh7g adv45.66 r0 s1
     i1 y1 w12.23 cw8.16 c245+2 "a " sh2g adv12.23 r0 s1
     i2 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
     i3 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
     i4 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1
-L89 p36 f1 l0 segs1
+L89 p31 f1 l0 segs1
   S0 n6
     i0 y1 w59.51 cw55.44 c0+8 "Headers " sh8g adv59.51 r0 s1
     i1 y1 w28.55 cw24.47 c8+4 "and " sh4g adv28.55 r0 s1
@@ -2222,7 +1910,7 @@ L89 p36 f1 l0 segs1
     i3 y1 w50.55 cw46.47 c20+7 "occupy " sh7g adv50.55 r0 s1
     i4 y1 w32.61 cw28.53 c27+6 "their " sh6g adv32.61 r0 s1
     i5 y1 w61.14 cw57.06 c33+9 "reserved " sh9g adv61.14 r0 s1
-L90 p36 f0 l0 segs1
+L90 p31 f0 l0 segs1
   S0 n7
     i0 y1 w44.04 cw39.96 c42+6 "bands " sh6g adv44.04 r0 s1
     i1 y1 w28.55 cw24.47 c48+4 "and " sh4g adv28.55 r0 s1
@@ -2231,7 +1919,7 @@ L90 p36 f0 l0 segs1
     i4 y1 w40.76 cw36.69 c61+6 "never " sh6g adv40.76 r0 s1
     i5 y1 w56.25 cw52.18 c67+9 "intrudes " sh9g adv56.25 r0 s1
     i6 y1 w27.72 cw23.65 c76+5 "into " sh5g adv27.72 r0 s1
-L91 p36 f0 l0 segs1
+L91 p31 f0 l0 segs1
   S0 n7
     i0 y1 w40.76 cw36.69 c81+7 "either " sh7g adv40.76 r0 s1
     i1 y1 w16.31 cw12.23 c88+3 "of " sh3g adv16.31 r0 s1
@@ -2240,7 +1928,7 @@ L91 p36 f0 l0 segs1
     i4 y1 w43.21 cw39.14 c101+7 "layout " sh7g adv43.21 r0 s1
     i5 y1 w48.12 cw44.04 c108+7 "engine " sh7g adv48.12 r0 s1
     i6 y1 w68.47 cw64.40 c115+9 "measures " sh9g adv68.47 r0 s1
-L92 p36 f0 l0 segs1
+L92 p31 f0 l0 segs1
   S0 n7
     i0 y1 w39.94 cw35.86 c124+6 "every " sh6g adv39.94 r0 s1
     i1 y1 w39.14 cw35.06 c130+6 "glyph " sh6g adv39.14 r0 s1
@@ -2249,7 +1937,7 @@ L92 p36 f0 l0 segs1
     i4 y1 w42.40 cw38.32 c145+7 "single " sh7g adv42.40 r0 s1
     i5 y1 w36.70 cw32.63 c152+5 "page " sh5g adv36.70 r0 s1
     i6 y1 w45.64 cw41.57 c157+8 "exists. " sh8g adv45.64 r0 s1
-L93 p36 f0 l0 segs1
+L93 p31 f0 l0 segs1
   S0 n6
     i0 y1 w79.90 cw75.83 c165+11 "Paragraphs " sh11g adv79.90 r0 s1
     i1 y1 w30.16 cw26.08 c176+5 "flow " sh5g adv30.16 r0 s1
@@ -2257,7 +1945,7 @@ L93 p36 f0 l0 segs1
     i3 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w51.35 cw47.28 c192+7 "column " sh7g adv51.35 r0 s1
     i5 y1 w28.55 cw24.47 c199+4 "and " sh4g adv28.55 r0 s1
-L94 p36 f0 l0 segs1
+L94 p31 f0 l0 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c203+6 "break " sh6g adv40.76 r0 s1
     i1 y1 w44.02 cw39.95 c209+6 "where " sh6g adv44.02 r0 s1
@@ -2265,7 +1953,7 @@ L94 p36 f0 l0 segs1
     i3 y1 w101.08 cw97.00 c219+13 "measurements " sh13g adv101.08 r0 s1
     i4 y1 w26.90 cw22.82 c232+4 "say " sh4g adv26.90 r0 s1
     i5 y1 w31.80 cw27.72 c236+5 "they " sh5g adv31.80 r0 s1
-L95 p36 f0 l1 segs1
+L95 p31 f0 l1 segs1
   S0 n5
     i0 y1 w39.93 cw35.86 c241+6 "must, " sh6g adv39.93 r0 s1
     i1 y1 w40.76 cw36.69 c247+6 "never " sh6g adv40.76 r0 s1
@@ -2273,8 +1961,7 @@ L95 p36 f0 l1 segs1
     i3 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
     i4 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
 == page 3 num4 sect2
-FN [3]
-L0 p37 f1 l0 segs1
+L0 p32 f1 l0 segs1
   S0 n6
     i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
     i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
@@ -2282,7 +1969,7 @@ L0 p37 f1 l0 segs1
     i3 y1 w68.47 cw64.40 c18+9 "measures " sh9g adv68.47 r0 s1
     i4 y1 w39.94 cw35.86 c27+6 "every " sh6g adv39.94 r0 s1
     i5 y1 w39.14 cw35.06 c33+6 "glyph " sh6g adv39.14 r0 s1
-L1 p37 f0 l0 segs1
+L1 p32 f0 l0 segs1
   S0 n6
     i0 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
     i1 y1 w12.23 cw8.16 c46+2 "a " sh2g adv12.23 r0 s1
@@ -2290,7 +1977,7 @@ L1 p37 f0 l0 segs1
     i3 y1 w36.70 cw32.63 c55+5 "page " sh5g adv36.70 r0 s1
     i4 y1 w45.64 cw41.57 c60+8 "exists. " sh8g adv45.64 r0 s1
     i5 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
-L2 p37 f0 l0 segs1
+L2 p32 f0 l0 segs1
   S0 n7
     i0 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
     i1 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
@@ -2299,7 +1986,7 @@ L2 p37 f0 l0 segs1
     i4 y1 w28.55 cw24.47 c102+4 "and " sh4g adv28.55 r0 s1
     i5 y1 w40.76 cw36.69 c106+6 "break " sh6g adv40.76 r0 s1
     i6 y1 w44.02 cw39.95 c112+6 "where " sh6g adv44.02 r0 s1
-L3 p37 f0 l0 segs1
+L3 p32 f0 l0 segs1
   S0 n7
     i0 y1 w24.46 cw20.39 c118+4 "the " sh4g adv24.46 r0 s1
     i1 y1 w101.08 cw97.00 c122+13 "measurements " sh13g adv101.08 r0 s1
@@ -2308,7 +1995,7 @@ L3 p37 f0 l0 segs1
     i4 y1 w39.93 cw35.86 c144+6 "must, " sh6g adv39.93 r0 s1
     i5 y1 w40.76 cw36.69 c150+6 "never " sh6g adv40.76 r0 s1
     i6 y1 w12.23 cw8.16 c156+2 "a " sh2g adv12.23 r0 s1
-L4 p37 f0 l0 segs1
+L4 p32 f0 l0 segs1
   S0 n8
     i0 y1 w34.24 cw30.16 c158+6 "pixel " sh6g adv34.24 r0 s1
     i1 y1 w39.94 cw35.86 c164+7 "early. " sh7g adv39.94 r0 s1
@@ -2318,7 +2005,7 @@ L4 p37 f0 l0 segs1
     i5 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
     i6 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
     i7 y1 w36.70 cw32.63 c196+5 "page " sh5g adv36.70 r0 s1
-L5 p37 f0 l0 segs1
+L5 p32 f0 l0 segs1
   S0 n7
     i0 y1 w65.23 cw61.16 c201+9 "boundary " sh9g adv65.23 r0 s1
     i1 y1 w43.21 cw39.14 c210+6 "keeps " sh6g adv43.21 r0 s1
@@ -2327,7 +2014,7 @@ L5 p37 f0 l0 segs1
     i4 y1 w42.40 cw38.32 c225+6 "whole " sh6g adv42.40 r0 s1
     i5 y1 w37.50 cw33.42 c231+6 "while " sh6g adv37.50 r0 s1
     i6 y1 w24.46 cw20.39 c237+4 "the " sh4g adv24.46 r0 s1
-L6 p37 f0 l1 segs1
+L6 p32 f0 l1 segs1
   S0 n6
     i0 y1 w70.10 cw66.03 c241+10 "remainder " sh10g adv70.10 r0 s1
     i1 y1 w48.08 cw44.01 c251+8 "carries " sh8g adv48.08 r0 s1
@@ -2335,7 +2022,7 @@ L6 p37 f0 l1 segs1
     i3 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
     i5 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
-L7 p38 f1 l0 segs1
+L7 p33 f1 l0 segs1
   S0 n6
     i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
     i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
@@ -2343,7 +2030,7 @@ L7 p38 f1 l0 segs1
     i3 y1 w24.46 cw20.39 c23+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w51.35 cw47.28 c27+7 "column " sh7g adv51.35 r0 s1
     i5 y1 w28.55 cw24.47 c34+4 "and " sh4g adv28.55 r0 s1
-L8 p38 f0 l0 segs1
+L8 p33 f0 l0 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c38+6 "break " sh6g adv40.76 r0 s1
     i1 y1 w44.02 cw39.95 c44+6 "where " sh6g adv44.02 r0 s1
@@ -2351,7 +2038,7 @@ L8 p38 f0 l0 segs1
     i3 y1 w101.08 cw97.00 c54+13 "measurements " sh13g adv101.08 r0 s1
     i4 y1 w26.90 cw22.82 c67+4 "say " sh4g adv26.90 r0 s1
     i5 y1 w31.80 cw27.72 c71+5 "they " sh5g adv31.80 r0 s1
-L9 p38 f0 l0 segs1
+L9 p33 f0 l0 segs1
   S0 n8
     i0 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
     i1 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
@@ -2361,7 +2048,7 @@ L9 p38 f0 l0 segs1
     i5 y1 w13.86 cw9.78 c103+2 "A " sh2g adv13.86 r0 s1
     i6 y1 w35.88 cw31.80 c105+6 "table " sh6g adv35.88 r0 s1
     i7 y1 w28.54 cw24.46 c111+5 "that " sh5g adv28.54 r0 s1
-L10 p38 f0 l0 segs1
+L10 p33 f0 l0 segs1
   S0 n7
     i0 y1 w63.59 cw59.51 c116+10 "straddles " sh10g adv63.59 r0 s1
     i1 y1 w12.23 cw8.16 c126+2 "a " sh2g adv12.23 r0 s1
@@ -2370,7 +2057,7 @@ L10 p38 f0 l0 segs1
     i4 y1 w43.21 cw39.14 c142+6 "keeps " sh6g adv43.21 r0 s1
     i5 y1 w18.74 cw14.67 c148+4 "its " sh4g adv18.74 r0 s1
     i6 y1 w35.04 cw30.97 c152+5 "rows " sh5g adv35.04 r0 s1
-L11 p38 f0 l0 segs1
+L11 p33 f0 l0 segs1
   S0 n7
     i0 y1 w42.40 cw38.32 c157+6 "whole " sh6g adv42.40 r0 s1
     i1 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
@@ -2379,7 +2066,7 @@ L11 p38 f0 l0 segs1
     i4 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
     i5 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
     i6 y1 w24.46 cw20.39 c194+4 "the " sh4g adv24.46 r0 s1
-L12 p38 f0 l0 segs1
+L12 p33 f0 l0 segs1
   S0 n6
     i0 y1 w31.80 cw27.72 c198+5 "next " sh5g adv31.80 r0 s1
     i1 y1 w40.78 cw36.70 c203+6 "page. " sh6g adv40.78 r0 s1
@@ -2387,7 +2074,7 @@ L12 p38 f0 l0 segs1
     i3 y1 w39.12 cw35.04 c218+6 "items " sh6g adv39.12 r0 s1
     i4 y1 w59.53 cw55.45 c224+8 "advance " sh8g adv59.53 r0 s1
     i5 y1 w32.61 cw28.53 c232+6 "their " sh6g adv32.61 r0 s1
-L13 p38 f0 l0 segs1
+L13 p33 f0 l0 segs1
   S0 n6
     i0 y1 w60.33 cw56.25 c238+9 "counters " sh9g adv60.33 r0 s1
     i1 y1 w35.88 cw31.80 c247+5 "even " sh5g adv35.88 r0 s1
@@ -2395,7 +2082,7 @@ L13 p38 f0 l0 segs1
     i3 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
     i4 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
     i5 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
-L14 p38 f0 l1 segs1
+L14 p33 f0 l1 segs1
   S0 n7
     i0 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
     i1 y1 w59.53 cw55.45 c283+8 "between " sh8g adv59.53 r0 s1
@@ -2404,7 +2091,7 @@ L14 p38 f0 l1 segs1
     i4 y1 w16.31 cw12.23 c300+3 "of " sh3g adv16.31 r0 s1
     i5 y1 w12.23 cw8.16 c303+2 "a " sh2g adv12.23 r0 s1
     i6 y1 w26.07 cw22.00 c305+6 "list. " sh6g adv26.07 r0 s1
-L15 p39 f1 l0 segs1
+L15 p34 f1 l0 segs1
   S0 n7
     i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
     i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
@@ -2413,7 +2100,7 @@ L15 p39 f1 l0 segs1
     i4 y1 w12.23 cw8.16 c23+2 "a " sh2g adv12.23 r0 s1
     i5 y1 w36.70 cw32.63 c25+5 "page " sh5g adv36.70 r0 s1
     i6 y1 w65.23 cw61.16 c30+9 "boundary " sh9g adv65.23 r0 s1
-L16 p39 f0 l0 segs1
+L16 p34 f0 l0 segs1
   S0 n7
     i0 y1 w43.21 cw39.14 c39+6 "keeps " sh6g adv43.21 r0 s1
     i1 y1 w18.74 cw14.67 c45+4 "its " sh4g adv18.74 r0 s1
@@ -2422,7 +2109,7 @@ L16 p39 f0 l0 segs1
     i4 y1 w37.50 cw33.42 c60+6 "while " sh6g adv37.50 r0 s1
     i5 y1 w24.46 cw20.39 c66+4 "the " sh4g adv24.46 r0 s1
     i6 y1 w70.10 cw66.03 c70+10 "remainder " sh10g adv70.10 r0 s1
-L17 p39 f0 l0 segs1
+L17 p34 f0 l0 segs1
   S0 n7
     i0 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
     i1 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
@@ -2431,14 +2118,14 @@ L17 p39 f0 l0 segs1
     i4 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
     i5 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
     i6 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
-L18 p39 f0 l0 segs1
+L18 p34 f0 l0 segs1
   S0 n5
     i0 y1 w59.53 cw55.45 c121+8 "advance " sh8g adv59.53 r0 s1
     i1 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
     i2 y1 w60.33 cw56.25 c135+9 "counters " sh9g adv60.33 r0 s1
     i3 y1 w35.88 cw31.80 c144+5 "even " sh5g adv35.88 r0 s1
     i4 y1 w39.14 cw35.06 c149+5 "when " sh5g adv39.14 r0 s1
-L19 p39 f0 l0 segs1
+L19 p34 f0 l0 segs1
   S0 n8
     i0 y1 w74.19 cw70.12 c154+12 "interrupted " sh12g adv74.19 r0 s1
     i1 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
@@ -2448,7 +2135,7 @@ L19 p39 f0 l0 segs1
     i5 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
     i6 y1 w32.61 cw28.53 c192+5 "runs " sh5g adv32.61 r0 s1
     i7 y1 w16.31 cw12.23 c197+3 "of " sh3g adv16.31 r0 s1
-L20 p39 f0 l0 segs1
+L20 p34 f0 l0 segs1
   S0 n7
     i0 y1 w12.23 cw8.16 c200+2 "a " sh2g adv12.23 r0 s1
     i1 y1 w26.07 cw22.00 c202+6 "list. " sh6g adv26.07 r0 s1
@@ -2457,7 +2144,7 @@ L20 p39 f0 l0 segs1
     i4 y1 w48.91 cw44.84 c220+8 "footers " sh8g adv48.91 r0 s1
     i5 y1 w50.55 cw46.47 c228+7 "occupy " sh7g adv50.55 r0 s1
     i6 y1 w32.61 cw28.53 c235+6 "their " sh6g adv32.61 r0 s1
-L21 p39 f0 l0 segs1
+L21 p34 f0 l0 segs1
   S0 n6
     i0 y1 w61.14 cw57.06 c241+9 "reserved " sh9g adv61.14 r0 s1
     i1 y1 w44.04 cw39.96 c250+6 "bands " sh6g adv44.04 r0 s1
@@ -2465,21 +2152,21 @@ L21 p39 f0 l0 segs1
     i3 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
     i4 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
     i5 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
-L22 p39 f0 l1 segs1
+L22 p34 f0 l1 segs1
   S0 n5
     i0 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
     i1 y1 w27.72 cw23.65 c284+5 "into " sh5g adv27.72 r0 s1
     i2 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
     i3 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
     i4 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
-L23 p40 f1 l0 segs1
+L23 p35 f1 l0 segs1
   S0 n5
     i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
     i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
     i2 y1 w59.53 cw55.45 c15+8 "advance " sh8g adv59.53 r0 s1
     i3 y1 w32.61 cw28.53 c23+6 "their " sh6g adv32.61 r0 s1
     i4 y1 w60.33 cw56.25 c29+9 "counters " sh9g adv60.33 r0 s1
-L24 p40 f0 l0 segs1
+L24 p35 f0 l0 segs1
   S0 n6
     i0 y1 w35.88 cw31.80 c38+5 "even " sh5g adv35.88 r0 s1
     i1 y1 w39.14 cw35.06 c43+5 "when " sh5g adv39.14 r0 s1
@@ -2487,7 +2174,7 @@ L24 p40 f0 l0 segs1
     i3 y1 w19.57 cw15.49 c60+3 "by " sh3g adv19.57 r0 s1
     i4 y1 w35.06 cw30.99 c63+6 "plain " sh6g adv35.06 r0 s1
     i5 y1 w27.71 cw23.64 c69+5 "text " sh5g adv27.71 r0 s1
-L25 p40 f0 l0 segs1
+L25 p35 f0 l0 segs1
   S0 n8
     i0 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
     i1 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
@@ -2497,7 +2184,7 @@ L25 p40 f0 l0 segs1
     i5 y1 w26.07 cw22.00 c96+6 "list. " sh6g adv26.07 r0 s1
     i6 y1 w59.51 cw55.44 c102+8 "Headers " sh8g adv59.51 r0 s1
     i7 y1 w28.55 cw24.47 c110+4 "and " sh4g adv28.55 r0 s1
-L26 p40 f0 l0 segs1
+L26 p35 f0 l0 segs1
   S0 n6
     i0 y1 w48.91 cw44.84 c114+8 "footers " sh8g adv48.91 r0 s1
     i1 y1 w50.55 cw46.47 c122+7 "occupy " sh7g adv50.55 r0 s1
@@ -2505,7 +2192,7 @@ L26 p40 f0 l0 segs1
     i3 y1 w61.14 cw57.06 c135+9 "reserved " sh9g adv61.14 r0 s1
     i4 y1 w44.04 cw39.96 c144+6 "bands " sh6g adv44.04 r0 s1
     i5 y1 w28.55 cw24.47 c150+4 "and " sh4g adv28.55 r0 s1
-L27 p40 f0 l0 segs1
+L27 p35 f0 l0 segs1
   S0 n8
     i0 y1 w24.46 cw20.39 c154+4 "the " sh4g adv24.46 r0 s1
     i1 y1 w35.88 cw31.80 c158+5 "body " sh5g adv35.88 r0 s1
@@ -2515,7 +2202,7 @@ L27 p40 f0 l0 segs1
     i5 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
     i6 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
     i7 y1 w40.76 cw36.68 c193+6 "them. " sh6g adv40.76 r0 s1
-L28 p40 f0 l0 segs1
+L28 p35 f0 l0 segs1
   S0 n6
     i0 y1 w29.35 cw25.27 c199+4 "The " sh4g adv29.35 r0 s1
     i1 y1 w43.21 cw39.14 c203+7 "layout " sh7g adv43.21 r0 s1
@@ -2523,22 +2210,338 @@ L28 p40 f0 l0 segs1
     i3 y1 w68.47 cw64.40 c217+9 "measures " sh9g adv68.47 r0 s1
     i4 y1 w39.94 cw35.86 c226+6 "every " sh6g adv39.94 r0 s1
     i5 y1 w39.14 cw35.06 c232+6 "glyph " sh6g adv39.14 r0 s1
-L29 p40 f0 l1 segs1
+L29 p35 f0 l1 segs1
   S0 n5
     i0 y1 w45.66 cw41.59 c238+7 "before " sh7g adv45.66 r0 s1
     i1 y1 w12.23 cw8.16 c245+2 "a " sh2g adv12.23 r0 s1
     i2 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
     i3 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
     i4 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1
-L30 p41 f1 l1 segs1
+L30 p36 f1 l0 segs1
+  S0 n6
+    i0 y1 w59.51 cw55.44 c0+8 "Headers " sh8g adv59.51 r0 s1
+    i1 y1 w28.55 cw24.47 c8+4 "and " sh4g adv28.55 r0 s1
+    i2 y1 w48.91 cw44.84 c12+8 "footers " sh8g adv48.91 r0 s1
+    i3 y1 w50.55 cw46.47 c20+7 "occupy " sh7g adv50.55 r0 s1
+    i4 y1 w32.61 cw28.53 c27+6 "their " sh6g adv32.61 r0 s1
+    i5 y1 w61.14 cw57.06 c33+9 "reserved " sh9g adv61.14 r0 s1
+L31 p36 f0 l0 segs1
+  S0 n7
+    i0 y1 w44.04 cw39.96 c42+6 "bands " sh6g adv44.04 r0 s1
+    i1 y1 w28.55 cw24.47 c48+4 "and " sh4g adv28.55 r0 s1
+    i2 y1 w24.46 cw20.39 c52+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w35.88 cw31.80 c56+5 "body " sh5g adv35.88 r0 s1
+    i4 y1 w40.76 cw36.69 c61+6 "never " sh6g adv40.76 r0 s1
+    i5 y1 w56.25 cw52.18 c67+9 "intrudes " sh9g adv56.25 r0 s1
+    i6 y1 w27.72 cw23.65 c76+5 "into " sh5g adv27.72 r0 s1
+L32 p36 f0 l0 segs1
+  S0 n7
+    i0 y1 w40.76 cw36.69 c81+7 "either " sh7g adv40.76 r0 s1
+    i1 y1 w16.31 cw12.23 c88+3 "of " sh3g adv16.31 r0 s1
+    i2 y1 w40.76 cw36.68 c91+6 "them. " sh6g adv40.76 r0 s1
+    i3 y1 w29.35 cw25.27 c97+4 "The " sh4g adv29.35 r0 s1
+    i4 y1 w43.21 cw39.14 c101+7 "layout " sh7g adv43.21 r0 s1
+    i5 y1 w48.12 cw44.04 c108+7 "engine " sh7g adv48.12 r0 s1
+    i6 y1 w68.47 cw64.40 c115+9 "measures " sh9g adv68.47 r0 s1
+L33 p36 f0 l0 segs1
+  S0 n7
+    i0 y1 w39.94 cw35.86 c124+6 "every " sh6g adv39.94 r0 s1
+    i1 y1 w39.14 cw35.06 c130+6 "glyph " sh6g adv39.14 r0 s1
+    i2 y1 w45.66 cw41.59 c136+7 "before " sh7g adv45.66 r0 s1
+    i3 y1 w12.23 cw8.16 c143+2 "a " sh2g adv12.23 r0 s1
+    i4 y1 w42.40 cw38.32 c145+7 "single " sh7g adv42.40 r0 s1
+    i5 y1 w36.70 cw32.63 c152+5 "page " sh5g adv36.70 r0 s1
+    i6 y1 w45.64 cw41.57 c157+8 "exists. " sh8g adv45.64 r0 s1
+L34 p36 f0 l0 segs1
+  S0 n6
+    i0 y1 w79.90 cw75.83 c165+11 "Paragraphs " sh11g adv79.90 r0 s1
+    i1 y1 w30.16 cw26.08 c176+5 "flow " sh5g adv30.16 r0 s1
+    i2 y1 w47.27 cw43.20 c181+7 "across " sh7g adv47.27 r0 s1
+    i3 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
+    i4 y1 w51.35 cw47.28 c192+7 "column " sh7g adv51.35 r0 s1
+    i5 y1 w28.55 cw24.47 c199+4 "and " sh4g adv28.55 r0 s1
+L35 p36 f0 l0 segs1
+  S0 n6
+    i0 y1 w40.76 cw36.69 c203+6 "break " sh6g adv40.76 r0 s1
+    i1 y1 w44.02 cw39.95 c209+6 "where " sh6g adv44.02 r0 s1
+    i2 y1 w24.46 cw20.39 c215+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w101.08 cw97.00 c219+13 "measurements " sh13g adv101.08 r0 s1
+    i4 y1 w26.90 cw22.82 c232+4 "say " sh4g adv26.90 r0 s1
+    i5 y1 w31.80 cw27.72 c236+5 "they " sh5g adv31.80 r0 s1
+L36 p36 f0 l1 segs1
+  S0 n5
+    i0 y1 w39.93 cw35.86 c241+6 "must, " sh6g adv39.93 r0 s1
+    i1 y1 w40.76 cw36.69 c247+6 "never " sh6g adv40.76 r0 s1
+    i2 y1 w12.23 cw8.16 c253+2 "a " sh2g adv12.23 r0 s1
+    i3 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
+    i4 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
+L37 p37 f1 l0 segs1
+  S0 n6
+    i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
+    i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
+    i2 y1 w48.12 cw44.04 c11+7 "engine " sh7g adv48.12 r0 s1
+    i3 y1 w68.47 cw64.40 c18+9 "measures " sh9g adv68.47 r0 s1
+    i4 y1 w39.94 cw35.86 c27+6 "every " sh6g adv39.94 r0 s1
+    i5 y1 w39.14 cw35.06 c33+6 "glyph " sh6g adv39.14 r0 s1
+L38 p37 f0 l0 segs1
+  S0 n6
+    i0 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
+    i1 y1 w12.23 cw8.16 c46+2 "a " sh2g adv12.23 r0 s1
+    i2 y1 w42.40 cw38.32 c48+7 "single " sh7g adv42.40 r0 s1
+    i3 y1 w36.70 cw32.63 c55+5 "page " sh5g adv36.70 r0 s1
+    i4 y1 w45.64 cw41.57 c60+8 "exists. " sh8g adv45.64 r0 s1
+    i5 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
+L39 p37 f0 l0 segs1
+  S0 n7
+    i0 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
+    i1 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
+    i2 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w51.35 cw47.28 c95+7 "column " sh7g adv51.35 r0 s1
+    i4 y1 w28.55 cw24.47 c102+4 "and " sh4g adv28.55 r0 s1
+    i5 y1 w40.76 cw36.69 c106+6 "break " sh6g adv40.76 r0 s1
+    i6 y1 w44.02 cw39.95 c112+6 "where " sh6g adv44.02 r0 s1
+L40 p37 f0 l0 segs1
+  S0 n7
+    i0 y1 w24.46 cw20.39 c118+4 "the " sh4g adv24.46 r0 s1
+    i1 y1 w101.08 cw97.00 c122+13 "measurements " sh13g adv101.08 r0 s1
+    i2 y1 w26.90 cw22.82 c135+4 "say " sh4g adv26.90 r0 s1
+    i3 y1 w31.80 cw27.72 c139+5 "they " sh5g adv31.80 r0 s1
+    i4 y1 w39.93 cw35.86 c144+6 "must, " sh6g adv39.93 r0 s1
+    i5 y1 w40.76 cw36.69 c150+6 "never " sh6g adv40.76 r0 s1
+    i6 y1 w12.23 cw8.16 c156+2 "a " sh2g adv12.23 r0 s1
+L41 p37 f0 l0 segs1
+  S0 n8
+    i0 y1 w34.24 cw30.16 c158+6 "pixel " sh6g adv34.24 r0 s1
+    i1 y1 w39.94 cw35.86 c164+7 "early. " sh7g adv39.94 r0 s1
+    i2 y1 w13.86 cw9.78 c171+2 "A " sh2g adv13.86 r0 s1
+    i3 y1 w35.88 cw31.80 c173+6 "table " sh6g adv35.88 r0 s1
+    i4 y1 w28.54 cw24.46 c179+5 "that " sh5g adv28.54 r0 s1
+    i5 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
+    i6 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
+    i7 y1 w36.70 cw32.63 c196+5 "page " sh5g adv36.70 r0 s1
+L42 p37 f0 l0 segs1
+  S0 n7
+    i0 y1 w65.23 cw61.16 c201+9 "boundary " sh9g adv65.23 r0 s1
+    i1 y1 w43.21 cw39.14 c210+6 "keeps " sh6g adv43.21 r0 s1
+    i2 y1 w18.74 cw14.67 c216+4 "its " sh4g adv18.74 r0 s1
+    i3 y1 w35.04 cw30.97 c220+5 "rows " sh5g adv35.04 r0 s1
+    i4 y1 w42.40 cw38.32 c225+6 "whole " sh6g adv42.40 r0 s1
+    i5 y1 w37.50 cw33.42 c231+6 "while " sh6g adv37.50 r0 s1
+    i6 y1 w24.46 cw20.39 c237+4 "the " sh4g adv24.46 r0 s1
+L43 p37 f0 l1 segs1
+  S0 n6
+    i0 y1 w70.10 cw66.03 c241+10 "remainder " sh10g adv70.10 r0 s1
+    i1 y1 w48.08 cw44.01 c251+8 "carries " sh8g adv48.08 r0 s1
+    i2 y1 w16.31 cw12.23 c259+3 "to " sh3g adv16.31 r0 s1
+    i3 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
+    i4 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
+    i5 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
+L44 p38 f1 l0 segs1
+  S0 n6
+    i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
+    i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
+    i2 y1 w47.27 cw43.20 c16+7 "across " sh7g adv47.27 r0 s1
+    i3 y1 w24.46 cw20.39 c23+4 "the " sh4g adv24.46 r0 s1
+    i4 y1 w51.35 cw47.28 c27+7 "column " sh7g adv51.35 r0 s1
+    i5 y1 w28.55 cw24.47 c34+4 "and " sh4g adv28.55 r0 s1
+L45 p38 f0 l0 segs1
+  S0 n6
+    i0 y1 w40.76 cw36.69 c38+6 "break " sh6g adv40.76 r0 s1
+    i1 y1 w44.02 cw39.95 c44+6 "where " sh6g adv44.02 r0 s1
+    i2 y1 w24.46 cw20.39 c50+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w101.08 cw97.00 c54+13 "measurements " sh13g adv101.08 r0 s1
+    i4 y1 w26.90 cw22.82 c67+4 "say " sh4g adv26.90 r0 s1
+    i5 y1 w31.80 cw27.72 c71+5 "they " sh5g adv31.80 r0 s1
+L46 p38 f0 l0 segs1
+  S0 n8
+    i0 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
+    i1 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
+    i2 y1 w12.23 cw8.16 c88+2 "a " sh2g adv12.23 r0 s1
+    i3 y1 w34.24 cw30.16 c90+6 "pixel " sh6g adv34.24 r0 s1
+    i4 y1 w39.94 cw35.86 c96+7 "early. " sh7g adv39.94 r0 s1
+    i5 y1 w13.86 cw9.78 c103+2 "A " sh2g adv13.86 r0 s1
+    i6 y1 w35.88 cw31.80 c105+6 "table " sh6g adv35.88 r0 s1
+    i7 y1 w28.54 cw24.46 c111+5 "that " sh5g adv28.54 r0 s1
+L47 p38 f0 l0 segs1
+  S0 n7
+    i0 y1 w63.59 cw59.51 c116+10 "straddles " sh10g adv63.59 r0 s1
+    i1 y1 w12.23 cw8.16 c126+2 "a " sh2g adv12.23 r0 s1
+    i2 y1 w36.70 cw32.63 c128+5 "page " sh5g adv36.70 r0 s1
+    i3 y1 w65.23 cw61.16 c133+9 "boundary " sh9g adv65.23 r0 s1
+    i4 y1 w43.21 cw39.14 c142+6 "keeps " sh6g adv43.21 r0 s1
+    i5 y1 w18.74 cw14.67 c148+4 "its " sh4g adv18.74 r0 s1
+    i6 y1 w35.04 cw30.97 c152+5 "rows " sh5g adv35.04 r0 s1
+L48 p38 f0 l0 segs1
+  S0 n7
+    i0 y1 w42.40 cw38.32 c157+6 "whole " sh6g adv42.40 r0 s1
+    i1 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
+    i2 y1 w24.46 cw20.39 c169+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w70.10 cw66.03 c173+10 "remainder " sh10g adv70.10 r0 s1
+    i4 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
+    i5 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
+    i6 y1 w24.46 cw20.39 c194+4 "the " sh4g adv24.46 r0 s1
+L49 p38 f0 l0 segs1
+  S0 n6
+    i0 y1 w31.80 cw27.72 c198+5 "next " sh5g adv31.80 r0 s1
+    i1 y1 w40.78 cw36.70 c203+6 "page. " sh6g adv40.78 r0 s1
+    i2 y1 w72.55 cw68.48 c209+9 "Numbered " sh9g adv72.55 r0 s1
+    i3 y1 w39.12 cw35.04 c218+6 "items " sh6g adv39.12 r0 s1
+    i4 y1 w59.53 cw55.45 c224+8 "advance " sh8g adv59.53 r0 s1
+    i5 y1 w32.61 cw28.53 c232+6 "their " sh6g adv32.61 r0 s1
+L50 p38 f0 l0 segs1
+  S0 n6
+    i0 y1 w60.33 cw56.25 c238+9 "counters " sh9g adv60.33 r0 s1
+    i1 y1 w35.88 cw31.80 c247+5 "even " sh5g adv35.88 r0 s1
+    i2 y1 w39.14 cw35.06 c252+5 "when " sh5g adv39.14 r0 s1
+    i3 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
+    i4 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
+    i5 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
+L51 p38 f0 l1 segs1
+  S0 n7
+    i0 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
+    i1 y1 w59.53 cw55.45 c283+8 "between " sh8g adv59.53 r0 s1
+    i2 y1 w24.46 cw20.39 c291+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w32.61 cw28.53 c295+5 "runs " sh5g adv32.61 r0 s1
+    i4 y1 w16.31 cw12.23 c300+3 "of " sh3g adv16.31 r0 s1
+    i5 y1 w12.23 cw8.16 c303+2 "a " sh2g adv12.23 r0 s1
+    i6 y1 w26.07 cw22.00 c305+6 "list. " sh6g adv26.07 r0 s1
+L52 p39 f1 l0 segs1
+  S0 n7
+    i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
+    i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
+    i2 y1 w28.54 cw24.46 c8+5 "that " sh5g adv28.54 r0 s1
+    i3 y1 w63.59 cw59.51 c13+10 "straddles " sh10g adv63.59 r0 s1
+    i4 y1 w12.23 cw8.16 c23+2 "a " sh2g adv12.23 r0 s1
+    i5 y1 w36.70 cw32.63 c25+5 "page " sh5g adv36.70 r0 s1
+    i6 y1 w65.23 cw61.16 c30+9 "boundary " sh9g adv65.23 r0 s1
+L53 p39 f0 l0 segs1
+  S0 n7
+    i0 y1 w43.21 cw39.14 c39+6 "keeps " sh6g adv43.21 r0 s1
+    i1 y1 w18.74 cw14.67 c45+4 "its " sh4g adv18.74 r0 s1
+    i2 y1 w35.04 cw30.97 c49+5 "rows " sh5g adv35.04 r0 s1
+    i3 y1 w42.40 cw38.32 c54+6 "whole " sh6g adv42.40 r0 s1
+    i4 y1 w37.50 cw33.42 c60+6 "while " sh6g adv37.50 r0 s1
+    i5 y1 w24.46 cw20.39 c66+4 "the " sh4g adv24.46 r0 s1
+    i6 y1 w70.10 cw66.03 c70+10 "remainder " sh10g adv70.10 r0 s1
+L54 p39 f0 l0 segs1
+  S0 n7
+    i0 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
+    i1 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
+    i2 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w31.80 cw27.72 c95+5 "next " sh5g adv31.80 r0 s1
+    i4 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
+    i5 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
+    i6 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
+L55 p39 f0 l0 segs1
+  S0 n5
+    i0 y1 w59.53 cw55.45 c121+8 "advance " sh8g adv59.53 r0 s1
+    i1 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
+    i2 y1 w60.33 cw56.25 c135+9 "counters " sh9g adv60.33 r0 s1
+    i3 y1 w35.88 cw31.80 c144+5 "even " sh5g adv35.88 r0 s1
+    i4 y1 w39.14 cw35.06 c149+5 "when " sh5g adv39.14 r0 s1
+L56 p39 f0 l0 segs1
+  S0 n8
+    i0 y1 w74.19 cw70.12 c154+12 "interrupted " sh12g adv74.19 r0 s1
+    i1 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
+    i2 y1 w35.06 cw30.99 c169+6 "plain " sh6g adv35.06 r0 s1
+    i3 y1 w27.71 cw23.64 c175+5 "text " sh5g adv27.71 r0 s1
+    i4 y1 w59.53 cw55.45 c180+8 "between " sh8g adv59.53 r0 s1
+    i5 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
+    i6 y1 w32.61 cw28.53 c192+5 "runs " sh5g adv32.61 r0 s1
+    i7 y1 w16.31 cw12.23 c197+3 "of " sh3g adv16.31 r0 s1
+L57 p39 f0 l0 segs1
+  S0 n7
+    i0 y1 w12.23 cw8.16 c200+2 "a " sh2g adv12.23 r0 s1
+    i1 y1 w26.07 cw22.00 c202+6 "list. " sh6g adv26.07 r0 s1
+    i2 y1 w59.51 cw55.44 c208+8 "Headers " sh8g adv59.51 r0 s1
+    i3 y1 w28.55 cw24.47 c216+4 "and " sh4g adv28.55 r0 s1
+    i4 y1 w48.91 cw44.84 c220+8 "footers " sh8g adv48.91 r0 s1
+    i5 y1 w50.55 cw46.47 c228+7 "occupy " sh7g adv50.55 r0 s1
+    i6 y1 w32.61 cw28.53 c235+6 "their " sh6g adv32.61 r0 s1
+L58 p39 f0 l0 segs1
+  S0 n6
+    i0 y1 w61.14 cw57.06 c241+9 "reserved " sh9g adv61.14 r0 s1
+    i1 y1 w44.04 cw39.96 c250+6 "bands " sh6g adv44.04 r0 s1
+    i2 y1 w28.55 cw24.47 c256+4 "and " sh4g adv28.55 r0 s1
+    i3 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
+    i4 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
+    i5 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
+L59 p39 f0 l1 segs1
+  S0 n5
+    i0 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
+    i1 y1 w27.72 cw23.65 c284+5 "into " sh5g adv27.72 r0 s1
+    i2 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
+    i3 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
+    i4 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
+L60 p40 f1 l0 segs1
+  S0 n5
+    i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
+    i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
+    i2 y1 w59.53 cw55.45 c15+8 "advance " sh8g adv59.53 r0 s1
+    i3 y1 w32.61 cw28.53 c23+6 "their " sh6g adv32.61 r0 s1
+    i4 y1 w60.33 cw56.25 c29+9 "counters " sh9g adv60.33 r0 s1
+L61 p40 f0 l0 segs1
+  S0 n6
+    i0 y1 w35.88 cw31.80 c38+5 "even " sh5g adv35.88 r0 s1
+    i1 y1 w39.14 cw35.06 c43+5 "when " sh5g adv39.14 r0 s1
+    i2 y1 w74.19 cw70.12 c48+12 "interrupted " sh12g adv74.19 r0 s1
+    i3 y1 w19.57 cw15.49 c60+3 "by " sh3g adv19.57 r0 s1
+    i4 y1 w35.06 cw30.99 c63+6 "plain " sh6g adv35.06 r0 s1
+    i5 y1 w27.71 cw23.64 c69+5 "text " sh5g adv27.71 r0 s1
+L62 p40 f0 l0 segs1
+  S0 n8
+    i0 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
+    i1 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
+    i2 y1 w32.61 cw28.53 c86+5 "runs " sh5g adv32.61 r0 s1
+    i3 y1 w16.31 cw12.23 c91+3 "of " sh3g adv16.31 r0 s1
+    i4 y1 w12.23 cw8.16 c94+2 "a " sh2g adv12.23 r0 s1
+    i5 y1 w26.07 cw22.00 c96+6 "list. " sh6g adv26.07 r0 s1
+    i6 y1 w59.51 cw55.44 c102+8 "Headers " sh8g adv59.51 r0 s1
+    i7 y1 w28.55 cw24.47 c110+4 "and " sh4g adv28.55 r0 s1
+L63 p40 f0 l0 segs1
+  S0 n6
+    i0 y1 w48.91 cw44.84 c114+8 "footers " sh8g adv48.91 r0 s1
+    i1 y1 w50.55 cw46.47 c122+7 "occupy " sh7g adv50.55 r0 s1
+    i2 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
+    i3 y1 w61.14 cw57.06 c135+9 "reserved " sh9g adv61.14 r0 s1
+    i4 y1 w44.04 cw39.96 c144+6 "bands " sh6g adv44.04 r0 s1
+    i5 y1 w28.55 cw24.47 c150+4 "and " sh4g adv28.55 r0 s1
+L64 p40 f0 l0 segs1
+  S0 n8
+    i0 y1 w24.46 cw20.39 c154+4 "the " sh4g adv24.46 r0 s1
+    i1 y1 w35.88 cw31.80 c158+5 "body " sh5g adv35.88 r0 s1
+    i2 y1 w40.76 cw36.69 c163+6 "never " sh6g adv40.76 r0 s1
+    i3 y1 w56.25 cw52.18 c169+9 "intrudes " sh9g adv56.25 r0 s1
+    i4 y1 w27.72 cw23.65 c178+5 "into " sh5g adv27.72 r0 s1
+    i5 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
+    i6 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
+    i7 y1 w40.76 cw36.68 c193+6 "them. " sh6g adv40.76 r0 s1
+L65 p40 f0 l0 segs1
+  S0 n6
+    i0 y1 w29.35 cw25.27 c199+4 "The " sh4g adv29.35 r0 s1
+    i1 y1 w43.21 cw39.14 c203+7 "layout " sh7g adv43.21 r0 s1
+    i2 y1 w48.12 cw44.04 c210+7 "engine " sh7g adv48.12 r0 s1
+    i3 y1 w68.47 cw64.40 c217+9 "measures " sh9g adv68.47 r0 s1
+    i4 y1 w39.94 cw35.86 c226+6 "every " sh6g adv39.94 r0 s1
+    i5 y1 w39.14 cw35.06 c232+6 "glyph " sh6g adv39.14 r0 s1
+L66 p40 f0 l1 segs1
+  S0 n5
+    i0 y1 w45.66 cw41.59 c238+7 "before " sh7g adv45.66 r0 s1
+    i1 y1 w12.23 cw8.16 c245+2 "a " sh2g adv12.23 r0 s1
+    i2 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
+    i3 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
+    i4 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1
+L67 p41 f1 l1 segs1
   S0 n0
-L31 p42 f1 l1 segs1
+== page 4 num5 sect2
+FN [3]
+L0 p42 f1 l1 segs1
   S0 n4
     i0 y0 w56.93 cw51.00 c0+5 "Back " sh5g adv56.93 r0 s1
     i1 y0 w26.06 cw20.14 c5+3 "to " sh3g adv26.06 r0 s1
     i2 y0 w47.42 cw41.49 c8+4 "One " sh4g adv47.42 r0 s1
     i3 y0 w79.40 cw79.40 c12+6 "Column" sh6g adv79.40 r0 s1
-L32 p43 f1 l0 segs1
+L1 p43 f1 l0 segs1
   S0 n17
     i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
     i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
@@ -2557,7 +2560,7 @@ L32 p43 f1 l0 segs1
     i14 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
     i15 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
     i16 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
-L33 p43 f0 l0 segs1
+L2 p43 f0 l0 segs1
   S0 n13
     i0 y1 w31.80 cw27.72 c95+5 "next " sh5g adv31.80 r0 s1
     i1 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
@@ -2572,7 +2575,7 @@ L33 p43 f0 l0 segs1
     i10 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
     i11 y1 w35.06 cw30.99 c169+6 "plain " sh6g adv35.06 r0 s1
     i12 y1 w27.71 cw23.64 c175+5 "text " sh5g adv27.71 r0 s1
-L34 p43 f0 l0 segs1
+L3 p43 f0 l0 segs1
   S0 n16
     i0 y1 w59.53 cw55.45 c180+8 "between " sh8g adv59.53 r0 s1
     i1 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
@@ -2590,7 +2593,7 @@ L34 p43 f0 l0 segs1
     i13 y1 w28.55 cw24.47 c256+4 "and " sh4g adv28.55 r0 s1
     i14 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
     i15 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
-L35 p43 f0 l1 segs1
+L4 p43 f0 l1 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
     i1 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
@@ -2598,7 +2601,7 @@ L35 p43 f0 l1 segs1
     i3 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
     i4 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
     i5 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
-L36 p44 f1 l0 segs1
+L5 p44 f1 l0 segs1
   S0 n14
     i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
     i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
@@ -2614,7 +2617,7 @@ L36 p44 f1 l0 segs1
     i11 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
     i12 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
     i13 y1 w32.61 cw28.53 c86+5 "runs " sh5g adv32.61 r0 s1
-L37 p44 f0 l0 segs1
+L6 p44 f0 l0 segs1
   S0 n16
     i0 y1 w16.31 cw12.23 c91+3 "of " sh3g adv16.31 r0 s1
     i1 y1 w12.23 cw8.16 c94+2 "a " sh2g adv12.23 r0 s1
@@ -2632,7 +2635,7 @@ L37 p44 f0 l0 segs1
     i13 y1 w40.76 cw36.69 c163+6 "never " sh6g adv40.76 r0 s1
     i14 y1 w56.25 cw52.18 c169+9 "intrudes " sh9g adv56.25 r0 s1
     i15 y1 w27.72 cw23.65 c178+5 "into " sh5g adv27.72 r0 s1
-L38 p44 f0 l1 segs1
+L7 p44 f0 l1 segs1
   S0 n14
     i0 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
     i1 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
@@ -2648,7 +2651,7 @@ L38 p44 f0 l1 segs1
     i11 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
     i12 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
     i13 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1
-L39 p45 f1 l0 segs1
+L8 p45 f1 l0 segs1
   S0 n15
     i0 y1 w59.51 cw55.44 c0+8 "Headers " sh8g adv59.51 r0 s1
     i1 y1 w28.55 cw24.47 c8+4 "and " sh4g adv28.55 r0 s1
@@ -2665,7 +2668,7 @@ L39 p45 f1 l0 segs1
     i12 y1 w27.72 cw23.65 c76+5 "into " sh5g adv27.72 r0 s1
     i13 y1 w40.76 cw36.69 c81+7 "either " sh7g adv40.76 r0 s1
     i14 y1 w16.31 cw12.23 c88+3 "of " sh3g adv16.31 r0 s1
-L40 p45 f0 l0 segs1
+L9 p45 f0 l0 segs1
   S0 n14
     i0 y1 w40.76 cw36.68 c91+6 "them. " sh6g adv40.76 r0 s1
     i1 y1 w29.35 cw25.27 c97+4 "The " sh4g adv29.35 r0 s1
@@ -2681,7 +2684,7 @@ L40 p45 f0 l0 segs1
     i11 y1 w45.64 cw41.57 c157+8 "exists. " sh8g adv45.64 r0 s1
     i12 y1 w79.90 cw75.83 c165+11 "Paragraphs " sh11g adv79.90 r0 s1
     i13 y1 w30.16 cw26.08 c176+5 "flow " sh5g adv30.16 r0 s1
-L41 p45 f0 l1 segs1
+L10 p45 f0 l1 segs1
   S0 n16
     i0 y1 w47.27 cw43.20 c181+7 "across " sh7g adv47.27 r0 s1
     i1 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
@@ -2699,7 +2702,7 @@ L41 p45 f0 l1 segs1
     i13 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
     i14 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
     i15 y2 w4.76 cw4.76 c- "3" sh1g adv4.76 r0 s1 fn3
-L42 p46 f1 l0 segs1
+L11 p46 f1 l0 segs1
   S0 n14
     i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
     i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
@@ -2715,7 +2718,7 @@ L42 p46 f1 l0 segs1
     i11 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
     i12 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
     i13 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
-L43 p46 f0 l0 segs1
+L12 p46 f0 l0 segs1
   S0 n17
     i0 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
     i1 y1 w51.35 cw47.28 c95+7 "column " sh7g adv51.35 r0 s1
@@ -2734,7 +2737,7 @@ L43 p46 f0 l0 segs1
     i14 y1 w13.86 cw9.78 c171+2 "A " sh2g adv13.86 r0 s1
     i15 y1 w35.88 cw31.80 c173+6 "table " sh6g adv35.88 r0 s1
     i16 y1 w28.54 cw24.46 c179+5 "that " sh5g adv28.54 r0 s1
-L44 p46 f0 l1 segs1
+L13 p46 f0 l1 segs1
   S0 n16
     i0 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
     i1 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
@@ -2752,7 +2755,7 @@ L44 p46 f0 l1 segs1
     i13 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
     i14 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
     i15 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
-L45 p47 f1 l0 segs1
+L14 p47 f1 l0 segs1
   S0 n15
     i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
     i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
@@ -2769,7 +2772,7 @@ L45 p47 f1 l0 segs1
     i12 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
     i13 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
     i14 y1 w12.23 cw8.16 c88+2 "a " sh2g adv12.23 r0 s1
-L46 p47 f0 l0 segs1
+L15 p47 f0 l0 segs1
   S0 n16
     i0 y1 w34.24 cw30.16 c90+6 "pixel " sh6g adv34.24 r0 s1
     i1 y1 w39.94 cw35.86 c96+7 "early. " sh7g adv39.94 r0 s1
@@ -2787,7 +2790,7 @@ L46 p47 f0 l0 segs1
     i13 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
     i14 y1 w24.46 cw20.39 c169+4 "the " sh4g adv24.46 r0 s1
     i15 y1 w70.10 cw66.03 c173+10 "remainder " sh10g adv70.10 r0 s1
-L47 p47 f0 l0 segs1
+L16 p47 f0 l0 segs1
   S0 n14
     i0 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
     i1 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
@@ -2803,7 +2806,7 @@ L47 p47 f0 l0 segs1
     i11 y1 w39.14 cw35.06 c252+5 "when " sh5g adv39.14 r0 s1
     i12 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
     i13 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
-L48 p47 f0 l1 segs1
+L17 p47 f0 l1 segs1
   S0 n8
     i0 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
     i1 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
@@ -2813,7 +2816,7 @@ L48 p47 f0 l1 segs1
     i5 y1 w16.31 cw12.23 c300+3 "of " sh3g adv16.31 r0 s1
     i6 y1 w12.23 cw8.16 c303+2 "a " sh2g adv12.23 r0 s1
     i7 y1 w26.07 cw22.00 c305+6 "list. " sh6g adv26.07 r0 s1
-L49 p48 f1 l0 segs1
+L18 p48 f1 l0 segs1
   S0 n17
     i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
     i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
@@ -2832,7 +2835,7 @@ L49 p48 f1 l0 segs1
     i14 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
     i15 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
     i16 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
-L50 p48 f0 l0 segs1
+L19 p48 f0 l0 segs1
   S0 n13
     i0 y1 w31.80 cw27.72 c95+5 "next " sh5g adv31.80 r0 s1
     i1 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
@@ -2847,7 +2850,7 @@ L50 p48 f0 l0 segs1
     i10 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
     i11 y1 w35.06 cw30.99 c169+6 "plain " sh6g adv35.06 r0 s1
     i12 y1 w27.71 cw23.64 c175+5 "text " sh5g adv27.71 r0 s1
-L51 p48 f0 l0 segs1
+L20 p48 f0 l0 segs1
   S0 n16
     i0 y1 w59.53 cw55.45 c180+8 "between " sh8g adv59.53 r0 s1
     i1 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
@@ -2865,7 +2868,7 @@ L51 p48 f0 l0 segs1
     i13 y1 w28.55 cw24.47 c256+4 "and " sh4g adv28.55 r0 s1
     i14 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
     i15 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
-L52 p48 f0 l1 segs1
+L21 p48 f0 l1 segs1
   S0 n6
     i0 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
     i1 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
@@ -2873,7 +2876,7 @@ L52 p48 f0 l1 segs1
     i3 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
     i4 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
     i5 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
-L53 p49 f1 l0 segs1
+L22 p49 f1 l0 segs1
   S0 n14
     i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
     i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
@@ -2889,7 +2892,7 @@ L53 p49 f1 l0 segs1
     i11 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
     i12 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
     i13 y1 w32.61 cw28.53 c86+5 "runs " sh5g adv32.61 r0 s1
-L54 p49 f0 l0 segs1
+L23 p49 f0 l0 segs1
   S0 n16
     i0 y1 w16.31 cw12.23 c91+3 "of " sh3g adv16.31 r0 s1
     i1 y1 w12.23 cw8.16 c94+2 "a " sh2g adv12.23 r0 s1
@@ -2907,7 +2910,281 @@ L54 p49 f0 l0 segs1
     i13 y1 w40.76 cw36.69 c163+6 "never " sh6g adv40.76 r0 s1
     i14 y1 w56.25 cw52.18 c169+9 "intrudes " sh9g adv56.25 r0 s1
     i15 y1 w27.72 cw23.65 c178+5 "into " sh5g adv27.72 r0 s1
-L55 p49 f0 l1 segs1
+L24 p49 f0 l1 segs1
+  S0 n14
+    i0 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
+    i1 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
+    i2 y1 w40.76 cw36.68 c193+6 "them. " sh6g adv40.76 r0 s1
+    i3 y1 w29.35 cw25.27 c199+4 "The " sh4g adv29.35 r0 s1
+    i4 y1 w43.21 cw39.14 c203+7 "layout " sh7g adv43.21 r0 s1
+    i5 y1 w48.12 cw44.04 c210+7 "engine " sh7g adv48.12 r0 s1
+    i6 y1 w68.47 cw64.40 c217+9 "measures " sh9g adv68.47 r0 s1
+    i7 y1 w39.94 cw35.86 c226+6 "every " sh6g adv39.94 r0 s1
+    i8 y1 w39.14 cw35.06 c232+6 "glyph " sh6g adv39.14 r0 s1
+    i9 y1 w45.66 cw41.59 c238+7 "before " sh7g adv45.66 r0 s1
+    i10 y1 w12.23 cw8.16 c245+2 "a " sh2g adv12.23 r0 s1
+    i11 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
+    i12 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
+    i13 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1
+L25 p50 f1 l0 segs1
+  S0 n15
+    i0 y1 w59.51 cw55.44 c0+8 "Headers " sh8g adv59.51 r0 s1
+    i1 y1 w28.55 cw24.47 c8+4 "and " sh4g adv28.55 r0 s1
+    i2 y1 w48.91 cw44.84 c12+8 "footers " sh8g adv48.91 r0 s1
+    i3 y1 w50.55 cw46.47 c20+7 "occupy " sh7g adv50.55 r0 s1
+    i4 y1 w32.61 cw28.53 c27+6 "their " sh6g adv32.61 r0 s1
+    i5 y1 w61.14 cw57.06 c33+9 "reserved " sh9g adv61.14 r0 s1
+    i6 y1 w44.04 cw39.96 c42+6 "bands " sh6g adv44.04 r0 s1
+    i7 y1 w28.55 cw24.47 c48+4 "and " sh4g adv28.55 r0 s1
+    i8 y1 w24.46 cw20.39 c52+4 "the " sh4g adv24.46 r0 s1
+    i9 y1 w35.88 cw31.80 c56+5 "body " sh5g adv35.88 r0 s1
+    i10 y1 w40.76 cw36.69 c61+6 "never " sh6g adv40.76 r0 s1
+    i11 y1 w56.25 cw52.18 c67+9 "intrudes " sh9g adv56.25 r0 s1
+    i12 y1 w27.72 cw23.65 c76+5 "into " sh5g adv27.72 r0 s1
+    i13 y1 w40.76 cw36.69 c81+7 "either " sh7g adv40.76 r0 s1
+    i14 y1 w16.31 cw12.23 c88+3 "of " sh3g adv16.31 r0 s1
+L26 p50 f0 l0 segs1
+  S0 n14
+    i0 y1 w40.76 cw36.68 c91+6 "them. " sh6g adv40.76 r0 s1
+    i1 y1 w29.35 cw25.27 c97+4 "The " sh4g adv29.35 r0 s1
+    i2 y1 w43.21 cw39.14 c101+7 "layout " sh7g adv43.21 r0 s1
+    i3 y1 w48.12 cw44.04 c108+7 "engine " sh7g adv48.12 r0 s1
+    i4 y1 w68.47 cw64.40 c115+9 "measures " sh9g adv68.47 r0 s1
+    i5 y1 w39.94 cw35.86 c124+6 "every " sh6g adv39.94 r0 s1
+    i6 y1 w39.14 cw35.06 c130+6 "glyph " sh6g adv39.14 r0 s1
+    i7 y1 w45.66 cw41.59 c136+7 "before " sh7g adv45.66 r0 s1
+    i8 y1 w12.23 cw8.16 c143+2 "a " sh2g adv12.23 r0 s1
+    i9 y1 w42.40 cw38.32 c145+7 "single " sh7g adv42.40 r0 s1
+    i10 y1 w36.70 cw32.63 c152+5 "page " sh5g adv36.70 r0 s1
+    i11 y1 w45.64 cw41.57 c157+8 "exists. " sh8g adv45.64 r0 s1
+    i12 y1 w79.90 cw75.83 c165+11 "Paragraphs " sh11g adv79.90 r0 s1
+    i13 y1 w30.16 cw26.08 c176+5 "flow " sh5g adv30.16 r0 s1
+L27 p50 f0 l1 segs1
+  S0 n15
+    i0 y1 w47.27 cw43.20 c181+7 "across " sh7g adv47.27 r0 s1
+    i1 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
+    i2 y1 w51.35 cw47.28 c192+7 "column " sh7g adv51.35 r0 s1
+    i3 y1 w28.55 cw24.47 c199+4 "and " sh4g adv28.55 r0 s1
+    i4 y1 w40.76 cw36.69 c203+6 "break " sh6g adv40.76 r0 s1
+    i5 y1 w44.02 cw39.95 c209+6 "where " sh6g adv44.02 r0 s1
+    i6 y1 w24.46 cw20.39 c215+4 "the " sh4g adv24.46 r0 s1
+    i7 y1 w101.08 cw97.00 c219+13 "measurements " sh13g adv101.08 r0 s1
+    i8 y1 w26.90 cw22.82 c232+4 "say " sh4g adv26.90 r0 s1
+    i9 y1 w31.80 cw27.72 c236+5 "they " sh5g adv31.80 r0 s1
+    i10 y1 w39.93 cw35.86 c241+6 "must, " sh6g adv39.93 r0 s1
+    i11 y1 w40.76 cw36.69 c247+6 "never " sh6g adv40.76 r0 s1
+    i12 y1 w12.23 cw8.16 c253+2 "a " sh2g adv12.23 r0 s1
+    i13 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
+    i14 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
+L28 p51 f1 l0 segs1
+  S0 n14
+    i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
+    i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
+    i2 y1 w48.12 cw44.04 c11+7 "engine " sh7g adv48.12 r0 s1
+    i3 y1 w68.47 cw64.40 c18+9 "measures " sh9g adv68.47 r0 s1
+    i4 y1 w39.94 cw35.86 c27+6 "every " sh6g adv39.94 r0 s1
+    i5 y1 w39.14 cw35.06 c33+6 "glyph " sh6g adv39.14 r0 s1
+    i6 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
+    i7 y1 w12.23 cw8.16 c46+2 "a " sh2g adv12.23 r0 s1
+    i8 y1 w42.40 cw38.32 c48+7 "single " sh7g adv42.40 r0 s1
+    i9 y1 w36.70 cw32.63 c55+5 "page " sh5g adv36.70 r0 s1
+    i10 y1 w45.64 cw41.57 c60+8 "exists. " sh8g adv45.64 r0 s1
+    i11 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
+    i12 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
+    i13 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
+L29 p51 f0 l0 segs1
+  S0 n17
+    i0 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
+    i1 y1 w51.35 cw47.28 c95+7 "column " sh7g adv51.35 r0 s1
+    i2 y1 w28.55 cw24.47 c102+4 "and " sh4g adv28.55 r0 s1
+    i3 y1 w40.76 cw36.69 c106+6 "break " sh6g adv40.76 r0 s1
+    i4 y1 w44.02 cw39.95 c112+6 "where " sh6g adv44.02 r0 s1
+    i5 y1 w24.46 cw20.39 c118+4 "the " sh4g adv24.46 r0 s1
+    i6 y1 w101.08 cw97.00 c122+13 "measurements " sh13g adv101.08 r0 s1
+    i7 y1 w26.90 cw22.82 c135+4 "say " sh4g adv26.90 r0 s1
+    i8 y1 w31.80 cw27.72 c139+5 "they " sh5g adv31.80 r0 s1
+    i9 y1 w39.93 cw35.86 c144+6 "must, " sh6g adv39.93 r0 s1
+    i10 y1 w40.76 cw36.69 c150+6 "never " sh6g adv40.76 r0 s1
+    i11 y1 w12.23 cw8.16 c156+2 "a " sh2g adv12.23 r0 s1
+    i12 y1 w34.24 cw30.16 c158+6 "pixel " sh6g adv34.24 r0 s1
+    i13 y1 w39.94 cw35.86 c164+7 "early. " sh7g adv39.94 r0 s1
+    i14 y1 w13.86 cw9.78 c171+2 "A " sh2g adv13.86 r0 s1
+    i15 y1 w35.88 cw31.80 c173+6 "table " sh6g adv35.88 r0 s1
+    i16 y1 w28.54 cw24.46 c179+5 "that " sh5g adv28.54 r0 s1
+L30 p51 f0 l1 segs1
+  S0 n16
+    i0 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
+    i1 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
+    i2 y1 w36.70 cw32.63 c196+5 "page " sh5g adv36.70 r0 s1
+    i3 y1 w65.23 cw61.16 c201+9 "boundary " sh9g adv65.23 r0 s1
+    i4 y1 w43.21 cw39.14 c210+6 "keeps " sh6g adv43.21 r0 s1
+    i5 y1 w18.74 cw14.67 c216+4 "its " sh4g adv18.74 r0 s1
+    i6 y1 w35.04 cw30.97 c220+5 "rows " sh5g adv35.04 r0 s1
+    i7 y1 w42.40 cw38.32 c225+6 "whole " sh6g adv42.40 r0 s1
+    i8 y1 w37.50 cw33.42 c231+6 "while " sh6g adv37.50 r0 s1
+    i9 y1 w24.46 cw20.39 c237+4 "the " sh4g adv24.46 r0 s1
+    i10 y1 w70.10 cw66.03 c241+10 "remainder " sh10g adv70.10 r0 s1
+    i11 y1 w48.08 cw44.01 c251+8 "carries " sh8g adv48.08 r0 s1
+    i12 y1 w16.31 cw12.23 c259+3 "to " sh3g adv16.31 r0 s1
+    i13 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
+    i14 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
+    i15 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
+L31 p52 f1 l0 segs1
+  S0 n15
+    i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
+    i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
+    i2 y1 w47.27 cw43.20 c16+7 "across " sh7g adv47.27 r0 s1
+    i3 y1 w24.46 cw20.39 c23+4 "the " sh4g adv24.46 r0 s1
+    i4 y1 w51.35 cw47.28 c27+7 "column " sh7g adv51.35 r0 s1
+    i5 y1 w28.55 cw24.47 c34+4 "and " sh4g adv28.55 r0 s1
+    i6 y1 w40.76 cw36.69 c38+6 "break " sh6g adv40.76 r0 s1
+    i7 y1 w44.02 cw39.95 c44+6 "where " sh6g adv44.02 r0 s1
+    i8 y1 w24.46 cw20.39 c50+4 "the " sh4g adv24.46 r0 s1
+    i9 y1 w101.08 cw97.00 c54+13 "measurements " sh13g adv101.08 r0 s1
+    i10 y1 w26.90 cw22.82 c67+4 "say " sh4g adv26.90 r0 s1
+    i11 y1 w31.80 cw27.72 c71+5 "they " sh5g adv31.80 r0 s1
+    i12 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
+    i13 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
+    i14 y1 w12.23 cw8.16 c88+2 "a " sh2g adv12.23 r0 s1
+L32 p52 f0 l0 segs1
+  S0 n16
+    i0 y1 w34.24 cw30.16 c90+6 "pixel " sh6g adv34.24 r0 s1
+    i1 y1 w39.94 cw35.86 c96+7 "early. " sh7g adv39.94 r0 s1
+    i2 y1 w13.86 cw9.78 c103+2 "A " sh2g adv13.86 r0 s1
+    i3 y1 w35.88 cw31.80 c105+6 "table " sh6g adv35.88 r0 s1
+    i4 y1 w28.54 cw24.46 c111+5 "that " sh5g adv28.54 r0 s1
+    i5 y1 w63.59 cw59.51 c116+10 "straddles " sh10g adv63.59 r0 s1
+    i6 y1 w12.23 cw8.16 c126+2 "a " sh2g adv12.23 r0 s1
+    i7 y1 w36.70 cw32.63 c128+5 "page " sh5g adv36.70 r0 s1
+    i8 y1 w65.23 cw61.16 c133+9 "boundary " sh9g adv65.23 r0 s1
+    i9 y1 w43.21 cw39.14 c142+6 "keeps " sh6g adv43.21 r0 s1
+    i10 y1 w18.74 cw14.67 c148+4 "its " sh4g adv18.74 r0 s1
+    i11 y1 w35.04 cw30.97 c152+5 "rows " sh5g adv35.04 r0 s1
+    i12 y1 w42.40 cw38.32 c157+6 "whole " sh6g adv42.40 r0 s1
+    i13 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
+    i14 y1 w24.46 cw20.39 c169+4 "the " sh4g adv24.46 r0 s1
+    i15 y1 w70.10 cw66.03 c173+10 "remainder " sh10g adv70.10 r0 s1
+L33 p52 f0 l0 segs1
+  S0 n14
+    i0 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
+    i1 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
+    i2 y1 w24.46 cw20.39 c194+4 "the " sh4g adv24.46 r0 s1
+    i3 y1 w31.80 cw27.72 c198+5 "next " sh5g adv31.80 r0 s1
+    i4 y1 w40.78 cw36.70 c203+6 "page. " sh6g adv40.78 r0 s1
+    i5 y1 w72.55 cw68.48 c209+9 "Numbered " sh9g adv72.55 r0 s1
+    i6 y1 w39.12 cw35.04 c218+6 "items " sh6g adv39.12 r0 s1
+    i7 y1 w59.53 cw55.45 c224+8 "advance " sh8g adv59.53 r0 s1
+    i8 y1 w32.61 cw28.53 c232+6 "their " sh6g adv32.61 r0 s1
+    i9 y1 w60.33 cw56.25 c238+9 "counters " sh9g adv60.33 r0 s1
+    i10 y1 w35.88 cw31.80 c247+5 "even " sh5g adv35.88 r0 s1
+    i11 y1 w39.14 cw35.06 c252+5 "when " sh5g adv39.14 r0 s1
+    i12 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
+    i13 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
+L34 p52 f0 l1 segs1
+  S0 n8
+    i0 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
+    i1 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
+    i2 y1 w59.53 cw55.45 c283+8 "between " sh8g adv59.53 r0 s1
+    i3 y1 w24.46 cw20.39 c291+4 "the " sh4g adv24.46 r0 s1
+    i4 y1 w32.61 cw28.53 c295+5 "runs " sh5g adv32.61 r0 s1
+    i5 y1 w16.31 cw12.23 c300+3 "of " sh3g adv16.31 r0 s1
+    i6 y1 w12.23 cw8.16 c303+2 "a " sh2g adv12.23 r0 s1
+    i7 y1 w26.07 cw22.00 c305+6 "list. " sh6g adv26.07 r0 s1
+L35 p53 f1 l0 segs1
+  S0 n17
+    i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
+    i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
+    i2 y1 w28.54 cw24.46 c8+5 "that " sh5g adv28.54 r0 s1
+    i3 y1 w63.59 cw59.51 c13+10 "straddles " sh10g adv63.59 r0 s1
+    i4 y1 w12.23 cw8.16 c23+2 "a " sh2g adv12.23 r0 s1
+    i5 y1 w36.70 cw32.63 c25+5 "page " sh5g adv36.70 r0 s1
+    i6 y1 w65.23 cw61.16 c30+9 "boundary " sh9g adv65.23 r0 s1
+    i7 y1 w43.21 cw39.14 c39+6 "keeps " sh6g adv43.21 r0 s1
+    i8 y1 w18.74 cw14.67 c45+4 "its " sh4g adv18.74 r0 s1
+    i9 y1 w35.04 cw30.97 c49+5 "rows " sh5g adv35.04 r0 s1
+    i10 y1 w42.40 cw38.32 c54+6 "whole " sh6g adv42.40 r0 s1
+    i11 y1 w37.50 cw33.42 c60+6 "while " sh6g adv37.50 r0 s1
+    i12 y1 w24.46 cw20.39 c66+4 "the " sh4g adv24.46 r0 s1
+    i13 y1 w70.10 cw66.03 c70+10 "remainder " sh10g adv70.10 r0 s1
+    i14 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
+    i15 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
+    i16 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
+L36 p53 f0 l0 segs1
+  S0 n13
+    i0 y1 w31.80 cw27.72 c95+5 "next " sh5g adv31.80 r0 s1
+    i1 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
+    i2 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
+    i3 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
+    i4 y1 w59.53 cw55.45 c121+8 "advance " sh8g adv59.53 r0 s1
+    i5 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
+    i6 y1 w60.33 cw56.25 c135+9 "counters " sh9g adv60.33 r0 s1
+    i7 y1 w35.88 cw31.80 c144+5 "even " sh5g adv35.88 r0 s1
+    i8 y1 w39.14 cw35.06 c149+5 "when " sh5g adv39.14 r0 s1
+    i9 y1 w74.19 cw70.12 c154+12 "interrupted " sh12g adv74.19 r0 s1
+    i10 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
+    i11 y1 w35.06 cw30.99 c169+6 "plain " sh6g adv35.06 r0 s1
+    i12 y1 w27.71 cw23.64 c175+5 "text " sh5g adv27.71 r0 s1
+L37 p53 f0 l0 segs1
+  S0 n16
+    i0 y1 w59.53 cw55.45 c180+8 "between " sh8g adv59.53 r0 s1
+    i1 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
+    i2 y1 w32.61 cw28.53 c192+5 "runs " sh5g adv32.61 r0 s1
+    i3 y1 w16.31 cw12.23 c197+3 "of " sh3g adv16.31 r0 s1
+    i4 y1 w12.23 cw8.16 c200+2 "a " sh2g adv12.23 r0 s1
+    i5 y1 w26.07 cw22.00 c202+6 "list. " sh6g adv26.07 r0 s1
+    i6 y1 w59.51 cw55.44 c208+8 "Headers " sh8g adv59.51 r0 s1
+    i7 y1 w28.55 cw24.47 c216+4 "and " sh4g adv28.55 r0 s1
+    i8 y1 w48.91 cw44.84 c220+8 "footers " sh8g adv48.91 r0 s1
+    i9 y1 w50.55 cw46.47 c228+7 "occupy " sh7g adv50.55 r0 s1
+    i10 y1 w32.61 cw28.53 c235+6 "their " sh6g adv32.61 r0 s1
+    i11 y1 w61.14 cw57.06 c241+9 "reserved " sh9g adv61.14 r0 s1
+    i12 y1 w44.04 cw39.96 c250+6 "bands " sh6g adv44.04 r0 s1
+    i13 y1 w28.55 cw24.47 c256+4 "and " sh4g adv28.55 r0 s1
+    i14 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
+    i15 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
+L38 p53 f0 l1 segs1
+  S0 n6
+    i0 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
+    i1 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
+    i2 y1 w27.72 cw23.65 c284+5 "into " sh5g adv27.72 r0 s1
+    i3 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
+    i4 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
+    i5 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
+L39 p54 f1 l0 segs1
+  S0 n14
+    i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
+    i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
+    i2 y1 w59.53 cw55.45 c15+8 "advance " sh8g adv59.53 r0 s1
+    i3 y1 w32.61 cw28.53 c23+6 "their " sh6g adv32.61 r0 s1
+    i4 y1 w60.33 cw56.25 c29+9 "counters " sh9g adv60.33 r0 s1
+    i5 y1 w35.88 cw31.80 c38+5 "even " sh5g adv35.88 r0 s1
+    i6 y1 w39.14 cw35.06 c43+5 "when " sh5g adv39.14 r0 s1
+    i7 y1 w74.19 cw70.12 c48+12 "interrupted " sh12g adv74.19 r0 s1
+    i8 y1 w19.57 cw15.49 c60+3 "by " sh3g adv19.57 r0 s1
+    i9 y1 w35.06 cw30.99 c63+6 "plain " sh6g adv35.06 r0 s1
+    i10 y1 w27.71 cw23.64 c69+5 "text " sh5g adv27.71 r0 s1
+    i11 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
+    i12 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
+    i13 y1 w32.61 cw28.53 c86+5 "runs " sh5g adv32.61 r0 s1
+L40 p54 f0 l0 segs1
+  S0 n16
+    i0 y1 w16.31 cw12.23 c91+3 "of " sh3g adv16.31 r0 s1
+    i1 y1 w12.23 cw8.16 c94+2 "a " sh2g adv12.23 r0 s1
+    i2 y1 w26.07 cw22.00 c96+6 "list. " sh6g adv26.07 r0 s1
+    i3 y1 w59.51 cw55.44 c102+8 "Headers " sh8g adv59.51 r0 s1
+    i4 y1 w28.55 cw24.47 c110+4 "and " sh4g adv28.55 r0 s1
+    i5 y1 w48.91 cw44.84 c114+8 "footers " sh8g adv48.91 r0 s1
+    i6 y1 w50.55 cw46.47 c122+7 "occupy " sh7g adv50.55 r0 s1
+    i7 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
+    i8 y1 w61.14 cw57.06 c135+9 "reserved " sh9g adv61.14 r0 s1
+    i9 y1 w44.04 cw39.96 c144+6 "bands " sh6g adv44.04 r0 s1
+    i10 y1 w28.55 cw24.47 c150+4 "and " sh4g adv28.55 r0 s1
+    i11 y1 w24.46 cw20.39 c154+4 "the " sh4g adv24.46 r0 s1
+    i12 y1 w35.88 cw31.80 c158+5 "body " sh5g adv35.88 r0 s1
+    i13 y1 w40.76 cw36.69 c163+6 "never " sh6g adv40.76 r0 s1
+    i14 y1 w56.25 cw52.18 c169+9 "intrudes " sh9g adv56.25 r0 s1
+    i15 y1 w27.72 cw23.65 c178+5 "into " sh5g adv27.72 r0 s1
+L41 p54 f0 l1 segs1
   S0 n14
     i0 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
     i1 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
@@ -2940,278 +3217,3 @@ N1 p4294967295 f1 l1 segs1
     i9 y1 w27.71 cw23.64 c54+5 "text " sh5g adv27.71 r0 s1
     i10 y1 w37.49 cw33.42 c59+6 "flows " sh6g adv37.49 r0 s1
     i11 y1 w49.74 cw49.74 c65+7 "around." sh7g adv49.74 r0 s1
-== page 4 num5 sect2
-L0 p50 f1 l0 segs1
-  S0 n15
-    i0 y1 w59.51 cw55.44 c0+8 "Headers " sh8g adv59.51 r0 s1
-    i1 y1 w28.55 cw24.47 c8+4 "and " sh4g adv28.55 r0 s1
-    i2 y1 w48.91 cw44.84 c12+8 "footers " sh8g adv48.91 r0 s1
-    i3 y1 w50.55 cw46.47 c20+7 "occupy " sh7g adv50.55 r0 s1
-    i4 y1 w32.61 cw28.53 c27+6 "their " sh6g adv32.61 r0 s1
-    i5 y1 w61.14 cw57.06 c33+9 "reserved " sh9g adv61.14 r0 s1
-    i6 y1 w44.04 cw39.96 c42+6 "bands " sh6g adv44.04 r0 s1
-    i7 y1 w28.55 cw24.47 c48+4 "and " sh4g adv28.55 r0 s1
-    i8 y1 w24.46 cw20.39 c52+4 "the " sh4g adv24.46 r0 s1
-    i9 y1 w35.88 cw31.80 c56+5 "body " sh5g adv35.88 r0 s1
-    i10 y1 w40.76 cw36.69 c61+6 "never " sh6g adv40.76 r0 s1
-    i11 y1 w56.25 cw52.18 c67+9 "intrudes " sh9g adv56.25 r0 s1
-    i12 y1 w27.72 cw23.65 c76+5 "into " sh5g adv27.72 r0 s1
-    i13 y1 w40.76 cw36.69 c81+7 "either " sh7g adv40.76 r0 s1
-    i14 y1 w16.31 cw12.23 c88+3 "of " sh3g adv16.31 r0 s1
-L1 p50 f0 l0 segs1
-  S0 n14
-    i0 y1 w40.76 cw36.68 c91+6 "them. " sh6g adv40.76 r0 s1
-    i1 y1 w29.35 cw25.27 c97+4 "The " sh4g adv29.35 r0 s1
-    i2 y1 w43.21 cw39.14 c101+7 "layout " sh7g adv43.21 r0 s1
-    i3 y1 w48.12 cw44.04 c108+7 "engine " sh7g adv48.12 r0 s1
-    i4 y1 w68.47 cw64.40 c115+9 "measures " sh9g adv68.47 r0 s1
-    i5 y1 w39.94 cw35.86 c124+6 "every " sh6g adv39.94 r0 s1
-    i6 y1 w39.14 cw35.06 c130+6 "glyph " sh6g adv39.14 r0 s1
-    i7 y1 w45.66 cw41.59 c136+7 "before " sh7g adv45.66 r0 s1
-    i8 y1 w12.23 cw8.16 c143+2 "a " sh2g adv12.23 r0 s1
-    i9 y1 w42.40 cw38.32 c145+7 "single " sh7g adv42.40 r0 s1
-    i10 y1 w36.70 cw32.63 c152+5 "page " sh5g adv36.70 r0 s1
-    i11 y1 w45.64 cw41.57 c157+8 "exists. " sh8g adv45.64 r0 s1
-    i12 y1 w79.90 cw75.83 c165+11 "Paragraphs " sh11g adv79.90 r0 s1
-    i13 y1 w30.16 cw26.08 c176+5 "flow " sh5g adv30.16 r0 s1
-L2 p50 f0 l1 segs1
-  S0 n15
-    i0 y1 w47.27 cw43.20 c181+7 "across " sh7g adv47.27 r0 s1
-    i1 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
-    i2 y1 w51.35 cw47.28 c192+7 "column " sh7g adv51.35 r0 s1
-    i3 y1 w28.55 cw24.47 c199+4 "and " sh4g adv28.55 r0 s1
-    i4 y1 w40.76 cw36.69 c203+6 "break " sh6g adv40.76 r0 s1
-    i5 y1 w44.02 cw39.95 c209+6 "where " sh6g adv44.02 r0 s1
-    i6 y1 w24.46 cw20.39 c215+4 "the " sh4g adv24.46 r0 s1
-    i7 y1 w101.08 cw97.00 c219+13 "measurements " sh13g adv101.08 r0 s1
-    i8 y1 w26.90 cw22.82 c232+4 "say " sh4g adv26.90 r0 s1
-    i9 y1 w31.80 cw27.72 c236+5 "they " sh5g adv31.80 r0 s1
-    i10 y1 w39.93 cw35.86 c241+6 "must, " sh6g adv39.93 r0 s1
-    i11 y1 w40.76 cw36.69 c247+6 "never " sh6g adv40.76 r0 s1
-    i12 y1 w12.23 cw8.16 c253+2 "a " sh2g adv12.23 r0 s1
-    i13 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
-    i14 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
-L3 p51 f1 l0 segs1
-  S0 n14
-    i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1
-    i1 y1 w43.21 cw39.14 c4+7 "layout " sh7g adv43.21 r0 s1
-    i2 y1 w48.12 cw44.04 c11+7 "engine " sh7g adv48.12 r0 s1
-    i3 y1 w68.47 cw64.40 c18+9 "measures " sh9g adv68.47 r0 s1
-    i4 y1 w39.94 cw35.86 c27+6 "every " sh6g adv39.94 r0 s1
-    i5 y1 w39.14 cw35.06 c33+6 "glyph " sh6g adv39.14 r0 s1
-    i6 y1 w45.66 cw41.59 c39+7 "before " sh7g adv45.66 r0 s1
-    i7 y1 w12.23 cw8.16 c46+2 "a " sh2g adv12.23 r0 s1
-    i8 y1 w42.40 cw38.32 c48+7 "single " sh7g adv42.40 r0 s1
-    i9 y1 w36.70 cw32.63 c55+5 "page " sh5g adv36.70 r0 s1
-    i10 y1 w45.64 cw41.57 c60+8 "exists. " sh8g adv45.64 r0 s1
-    i11 y1 w79.90 cw75.83 c68+11 "Paragraphs " sh11g adv79.90 r0 s1
-    i12 y1 w30.16 cw26.08 c79+5 "flow " sh5g adv30.16 r0 s1
-    i13 y1 w47.27 cw43.20 c84+7 "across " sh7g adv47.27 r0 s1
-L4 p51 f0 l0 segs1
-  S0 n17
-    i0 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
-    i1 y1 w51.35 cw47.28 c95+7 "column " sh7g adv51.35 r0 s1
-    i2 y1 w28.55 cw24.47 c102+4 "and " sh4g adv28.55 r0 s1
-    i3 y1 w40.76 cw36.69 c106+6 "break " sh6g adv40.76 r0 s1
-    i4 y1 w44.02 cw39.95 c112+6 "where " sh6g adv44.02 r0 s1
-    i5 y1 w24.46 cw20.39 c118+4 "the " sh4g adv24.46 r0 s1
-    i6 y1 w101.08 cw97.00 c122+13 "measurements " sh13g adv101.08 r0 s1
-    i7 y1 w26.90 cw22.82 c135+4 "say " sh4g adv26.90 r0 s1
-    i8 y1 w31.80 cw27.72 c139+5 "they " sh5g adv31.80 r0 s1
-    i9 y1 w39.93 cw35.86 c144+6 "must, " sh6g adv39.93 r0 s1
-    i10 y1 w40.76 cw36.69 c150+6 "never " sh6g adv40.76 r0 s1
-    i11 y1 w12.23 cw8.16 c156+2 "a " sh2g adv12.23 r0 s1
-    i12 y1 w34.24 cw30.16 c158+6 "pixel " sh6g adv34.24 r0 s1
-    i13 y1 w39.94 cw35.86 c164+7 "early. " sh7g adv39.94 r0 s1
-    i14 y1 w13.86 cw9.78 c171+2 "A " sh2g adv13.86 r0 s1
-    i15 y1 w35.88 cw31.80 c173+6 "table " sh6g adv35.88 r0 s1
-    i16 y1 w28.54 cw24.46 c179+5 "that " sh5g adv28.54 r0 s1
-L5 p51 f0 l1 segs1
-  S0 n16
-    i0 y1 w63.59 cw59.51 c184+10 "straddles " sh10g adv63.59 r0 s1
-    i1 y1 w12.23 cw8.16 c194+2 "a " sh2g adv12.23 r0 s1
-    i2 y1 w36.70 cw32.63 c196+5 "page " sh5g adv36.70 r0 s1
-    i3 y1 w65.23 cw61.16 c201+9 "boundary " sh9g adv65.23 r0 s1
-    i4 y1 w43.21 cw39.14 c210+6 "keeps " sh6g adv43.21 r0 s1
-    i5 y1 w18.74 cw14.67 c216+4 "its " sh4g adv18.74 r0 s1
-    i6 y1 w35.04 cw30.97 c220+5 "rows " sh5g adv35.04 r0 s1
-    i7 y1 w42.40 cw38.32 c225+6 "whole " sh6g adv42.40 r0 s1
-    i8 y1 w37.50 cw33.42 c231+6 "while " sh6g adv37.50 r0 s1
-    i9 y1 w24.46 cw20.39 c237+4 "the " sh4g adv24.46 r0 s1
-    i10 y1 w70.10 cw66.03 c241+10 "remainder " sh10g adv70.10 r0 s1
-    i11 y1 w48.08 cw44.01 c251+8 "carries " sh8g adv48.08 r0 s1
-    i12 y1 w16.31 cw12.23 c259+3 "to " sh3g adv16.31 r0 s1
-    i13 y1 w24.46 cw20.39 c262+4 "the " sh4g adv24.46 r0 s1
-    i14 y1 w31.80 cw27.72 c266+5 "next " sh5g adv31.80 r0 s1
-    i15 y1 w40.78 cw36.70 c271+6 "page. " sh6g adv40.78 r0 s1
-L6 p52 f1 l0 segs1
-  S0 n15
-    i0 y1 w79.90 cw75.83 c0+11 "Paragraphs " sh11g adv79.90 r0 s1
-    i1 y1 w30.16 cw26.08 c11+5 "flow " sh5g adv30.16 r0 s1
-    i2 y1 w47.27 cw43.20 c16+7 "across " sh7g adv47.27 r0 s1
-    i3 y1 w24.46 cw20.39 c23+4 "the " sh4g adv24.46 r0 s1
-    i4 y1 w51.35 cw47.28 c27+7 "column " sh7g adv51.35 r0 s1
-    i5 y1 w28.55 cw24.47 c34+4 "and " sh4g adv28.55 r0 s1
-    i6 y1 w40.76 cw36.69 c38+6 "break " sh6g adv40.76 r0 s1
-    i7 y1 w44.02 cw39.95 c44+6 "where " sh6g adv44.02 r0 s1
-    i8 y1 w24.46 cw20.39 c50+4 "the " sh4g adv24.46 r0 s1
-    i9 y1 w101.08 cw97.00 c54+13 "measurements " sh13g adv101.08 r0 s1
-    i10 y1 w26.90 cw22.82 c67+4 "say " sh4g adv26.90 r0 s1
-    i11 y1 w31.80 cw27.72 c71+5 "they " sh5g adv31.80 r0 s1
-    i12 y1 w39.93 cw35.86 c76+6 "must, " sh6g adv39.93 r0 s1
-    i13 y1 w40.76 cw36.69 c82+6 "never " sh6g adv40.76 r0 s1
-    i14 y1 w12.23 cw8.16 c88+2 "a " sh2g adv12.23 r0 s1
-L7 p52 f0 l0 segs1
-  S0 n16
-    i0 y1 w34.24 cw30.16 c90+6 "pixel " sh6g adv34.24 r0 s1
-    i1 y1 w39.94 cw35.86 c96+7 "early. " sh7g adv39.94 r0 s1
-    i2 y1 w13.86 cw9.78 c103+2 "A " sh2g adv13.86 r0 s1
-    i3 y1 w35.88 cw31.80 c105+6 "table " sh6g adv35.88 r0 s1
-    i4 y1 w28.54 cw24.46 c111+5 "that " sh5g adv28.54 r0 s1
-    i5 y1 w63.59 cw59.51 c116+10 "straddles " sh10g adv63.59 r0 s1
-    i6 y1 w12.23 cw8.16 c126+2 "a " sh2g adv12.23 r0 s1
-    i7 y1 w36.70 cw32.63 c128+5 "page " sh5g adv36.70 r0 s1
-    i8 y1 w65.23 cw61.16 c133+9 "boundary " sh9g adv65.23 r0 s1
-    i9 y1 w43.21 cw39.14 c142+6 "keeps " sh6g adv43.21 r0 s1
-    i10 y1 w18.74 cw14.67 c148+4 "its " sh4g adv18.74 r0 s1
-    i11 y1 w35.04 cw30.97 c152+5 "rows " sh5g adv35.04 r0 s1
-    i12 y1 w42.40 cw38.32 c157+6 "whole " sh6g adv42.40 r0 s1
-    i13 y1 w37.50 cw33.42 c163+6 "while " sh6g adv37.50 r0 s1
-    i14 y1 w24.46 cw20.39 c169+4 "the " sh4g adv24.46 r0 s1
-    i15 y1 w70.10 cw66.03 c173+10 "remainder " sh10g adv70.10 r0 s1
-L8 p52 f0 l0 segs1
-  S0 n14
-    i0 y1 w48.08 cw44.01 c183+8 "carries " sh8g adv48.08 r0 s1
-    i1 y1 w16.31 cw12.23 c191+3 "to " sh3g adv16.31 r0 s1
-    i2 y1 w24.46 cw20.39 c194+4 "the " sh4g adv24.46 r0 s1
-    i3 y1 w31.80 cw27.72 c198+5 "next " sh5g adv31.80 r0 s1
-    i4 y1 w40.78 cw36.70 c203+6 "page. " sh6g adv40.78 r0 s1
-    i5 y1 w72.55 cw68.48 c209+9 "Numbered " sh9g adv72.55 r0 s1
-    i6 y1 w39.12 cw35.04 c218+6 "items " sh6g adv39.12 r0 s1
-    i7 y1 w59.53 cw55.45 c224+8 "advance " sh8g adv59.53 r0 s1
-    i8 y1 w32.61 cw28.53 c232+6 "their " sh6g adv32.61 r0 s1
-    i9 y1 w60.33 cw56.25 c238+9 "counters " sh9g adv60.33 r0 s1
-    i10 y1 w35.88 cw31.80 c247+5 "even " sh5g adv35.88 r0 s1
-    i11 y1 w39.14 cw35.06 c252+5 "when " sh5g adv39.14 r0 s1
-    i12 y1 w74.19 cw70.12 c257+12 "interrupted " sh12g adv74.19 r0 s1
-    i13 y1 w19.57 cw15.49 c269+3 "by " sh3g adv19.57 r0 s1
-L9 p52 f0 l1 segs1
-  S0 n8
-    i0 y1 w35.06 cw30.99 c272+6 "plain " sh6g adv35.06 r0 s1
-    i1 y1 w27.71 cw23.64 c278+5 "text " sh5g adv27.71 r0 s1
-    i2 y1 w59.53 cw55.45 c283+8 "between " sh8g adv59.53 r0 s1
-    i3 y1 w24.46 cw20.39 c291+4 "the " sh4g adv24.46 r0 s1
-    i4 y1 w32.61 cw28.53 c295+5 "runs " sh5g adv32.61 r0 s1
-    i5 y1 w16.31 cw12.23 c300+3 "of " sh3g adv16.31 r0 s1
-    i6 y1 w12.23 cw8.16 c303+2 "a " sh2g adv12.23 r0 s1
-    i7 y1 w26.07 cw22.00 c305+6 "list. " sh6g adv26.07 r0 s1
-L10 p53 f1 l0 segs1
-  S0 n17
-    i0 y1 w13.86 cw9.78 c0+2 "A " sh2g adv13.86 r0 s1
-    i1 y1 w35.88 cw31.80 c2+6 "table " sh6g adv35.88 r0 s1
-    i2 y1 w28.54 cw24.46 c8+5 "that " sh5g adv28.54 r0 s1
-    i3 y1 w63.59 cw59.51 c13+10 "straddles " sh10g adv63.59 r0 s1
-    i4 y1 w12.23 cw8.16 c23+2 "a " sh2g adv12.23 r0 s1
-    i5 y1 w36.70 cw32.63 c25+5 "page " sh5g adv36.70 r0 s1
-    i6 y1 w65.23 cw61.16 c30+9 "boundary " sh9g adv65.23 r0 s1
-    i7 y1 w43.21 cw39.14 c39+6 "keeps " sh6g adv43.21 r0 s1
-    i8 y1 w18.74 cw14.67 c45+4 "its " sh4g adv18.74 r0 s1
-    i9 y1 w35.04 cw30.97 c49+5 "rows " sh5g adv35.04 r0 s1
-    i10 y1 w42.40 cw38.32 c54+6 "whole " sh6g adv42.40 r0 s1
-    i11 y1 w37.50 cw33.42 c60+6 "while " sh6g adv37.50 r0 s1
-    i12 y1 w24.46 cw20.39 c66+4 "the " sh4g adv24.46 r0 s1
-    i13 y1 w70.10 cw66.03 c70+10 "remainder " sh10g adv70.10 r0 s1
-    i14 y1 w48.08 cw44.01 c80+8 "carries " sh8g adv48.08 r0 s1
-    i15 y1 w16.31 cw12.23 c88+3 "to " sh3g adv16.31 r0 s1
-    i16 y1 w24.46 cw20.39 c91+4 "the " sh4g adv24.46 r0 s1
-L11 p53 f0 l0 segs1
-  S0 n13
-    i0 y1 w31.80 cw27.72 c95+5 "next " sh5g adv31.80 r0 s1
-    i1 y1 w40.78 cw36.70 c100+6 "page. " sh6g adv40.78 r0 s1
-    i2 y1 w72.55 cw68.48 c106+9 "Numbered " sh9g adv72.55 r0 s1
-    i3 y1 w39.12 cw35.04 c115+6 "items " sh6g adv39.12 r0 s1
-    i4 y1 w59.53 cw55.45 c121+8 "advance " sh8g adv59.53 r0 s1
-    i5 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
-    i6 y1 w60.33 cw56.25 c135+9 "counters " sh9g adv60.33 r0 s1
-    i7 y1 w35.88 cw31.80 c144+5 "even " sh5g adv35.88 r0 s1
-    i8 y1 w39.14 cw35.06 c149+5 "when " sh5g adv39.14 r0 s1
-    i9 y1 w74.19 cw70.12 c154+12 "interrupted " sh12g adv74.19 r0 s1
-    i10 y1 w19.57 cw15.49 c166+3 "by " sh3g adv19.57 r0 s1
-    i11 y1 w35.06 cw30.99 c169+6 "plain " sh6g adv35.06 r0 s1
-    i12 y1 w27.71 cw23.64 c175+5 "text " sh5g adv27.71 r0 s1
-L12 p53 f0 l0 segs1
-  S0 n16
-    i0 y1 w59.53 cw55.45 c180+8 "between " sh8g adv59.53 r0 s1
-    i1 y1 w24.46 cw20.39 c188+4 "the " sh4g adv24.46 r0 s1
-    i2 y1 w32.61 cw28.53 c192+5 "runs " sh5g adv32.61 r0 s1
-    i3 y1 w16.31 cw12.23 c197+3 "of " sh3g adv16.31 r0 s1
-    i4 y1 w12.23 cw8.16 c200+2 "a " sh2g adv12.23 r0 s1
-    i5 y1 w26.07 cw22.00 c202+6 "list. " sh6g adv26.07 r0 s1
-    i6 y1 w59.51 cw55.44 c208+8 "Headers " sh8g adv59.51 r0 s1
-    i7 y1 w28.55 cw24.47 c216+4 "and " sh4g adv28.55 r0 s1
-    i8 y1 w48.91 cw44.84 c220+8 "footers " sh8g adv48.91 r0 s1
-    i9 y1 w50.55 cw46.47 c228+7 "occupy " sh7g adv50.55 r0 s1
-    i10 y1 w32.61 cw28.53 c235+6 "their " sh6g adv32.61 r0 s1
-    i11 y1 w61.14 cw57.06 c241+9 "reserved " sh9g adv61.14 r0 s1
-    i12 y1 w44.04 cw39.96 c250+6 "bands " sh6g adv44.04 r0 s1
-    i13 y1 w28.55 cw24.47 c256+4 "and " sh4g adv28.55 r0 s1
-    i14 y1 w24.46 cw20.39 c260+4 "the " sh4g adv24.46 r0 s1
-    i15 y1 w35.88 cw31.80 c264+5 "body " sh5g adv35.88 r0 s1
-L13 p53 f0 l1 segs1
-  S0 n6
-    i0 y1 w40.76 cw36.69 c269+6 "never " sh6g adv40.76 r0 s1
-    i1 y1 w56.25 cw52.18 c275+9 "intrudes " sh9g adv56.25 r0 s1
-    i2 y1 w27.72 cw23.65 c284+5 "into " sh5g adv27.72 r0 s1
-    i3 y1 w40.76 cw36.69 c289+7 "either " sh7g adv40.76 r0 s1
-    i4 y1 w16.31 cw12.23 c296+3 "of " sh3g adv16.31 r0 s1
-    i5 y1 w40.76 cw36.68 c299+6 "them. " sh6g adv40.76 r0 s1
-L14 p54 f1 l0 segs1
-  S0 n14
-    i0 y1 w72.55 cw68.48 c0+9 "Numbered " sh9g adv72.55 r0 s1
-    i1 y1 w39.12 cw35.04 c9+6 "items " sh6g adv39.12 r0 s1
-    i2 y1 w59.53 cw55.45 c15+8 "advance " sh8g adv59.53 r0 s1
-    i3 y1 w32.61 cw28.53 c23+6 "their " sh6g adv32.61 r0 s1
-    i4 y1 w60.33 cw56.25 c29+9 "counters " sh9g adv60.33 r0 s1
-    i5 y1 w35.88 cw31.80 c38+5 "even " sh5g adv35.88 r0 s1
-    i6 y1 w39.14 cw35.06 c43+5 "when " sh5g adv39.14 r0 s1
-    i7 y1 w74.19 cw70.12 c48+12 "interrupted " sh12g adv74.19 r0 s1
-    i8 y1 w19.57 cw15.49 c60+3 "by " sh3g adv19.57 r0 s1
-    i9 y1 w35.06 cw30.99 c63+6 "plain " sh6g adv35.06 r0 s1
-    i10 y1 w27.71 cw23.64 c69+5 "text " sh5g adv27.71 r0 s1
-    i11 y1 w59.53 cw55.45 c74+8 "between " sh8g adv59.53 r0 s1
-    i12 y1 w24.46 cw20.39 c82+4 "the " sh4g adv24.46 r0 s1
-    i13 y1 w32.61 cw28.53 c86+5 "runs " sh5g adv32.61 r0 s1
-L15 p54 f0 l0 segs1
-  S0 n16
-    i0 y1 w16.31 cw12.23 c91+3 "of " sh3g adv16.31 r0 s1
-    i1 y1 w12.23 cw8.16 c94+2 "a " sh2g adv12.23 r0 s1
-    i2 y1 w26.07 cw22.00 c96+6 "list. " sh6g adv26.07 r0 s1
-    i3 y1 w59.51 cw55.44 c102+8 "Headers " sh8g adv59.51 r0 s1
-    i4 y1 w28.55 cw24.47 c110+4 "and " sh4g adv28.55 r0 s1
-    i5 y1 w48.91 cw44.84 c114+8 "footers " sh8g adv48.91 r0 s1
-    i6 y1 w50.55 cw46.47 c122+7 "occupy " sh7g adv50.55 r0 s1
-    i7 y1 w32.61 cw28.53 c129+6 "their " sh6g adv32.61 r0 s1
-    i8 y1 w61.14 cw57.06 c135+9 "reserved " sh9g adv61.14 r0 s1
-    i9 y1 w44.04 cw39.96 c144+6 "bands " sh6g adv44.04 r0 s1
-    i10 y1 w28.55 cw24.47 c150+4 "and " sh4g adv28.55 r0 s1
-    i11 y1 w24.46 cw20.39 c154+4 "the " sh4g adv24.46 r0 s1
-    i12 y1 w35.88 cw31.80 c158+5 "body " sh5g adv35.88 r0 s1
-    i13 y1 w40.76 cw36.69 c163+6 "never " sh6g adv40.76 r0 s1
-    i14 y1 w56.25 cw52.18 c169+9 "intrudes " sh9g adv56.25 r0 s1
-    i15 y1 w27.72 cw23.65 c178+5 "into " sh5g adv27.72 r0 s1
-L16 p54 f0 l1 segs1
-  S0 n14
-    i0 y1 w40.76 cw36.69 c183+7 "either " sh7g adv40.76 r0 s1
-    i1 y1 w16.31 cw12.23 c190+3 "of " sh3g adv16.31 r0 s1
-    i2 y1 w40.76 cw36.68 c193+6 "them. " sh6g adv40.76 r0 s1
-    i3 y1 w29.35 cw25.27 c199+4 "The " sh4g adv29.35 r0 s1
-    i4 y1 w43.21 cw39.14 c203+7 "layout " sh7g adv43.21 r0 s1
-    i5 y1 w48.12 cw44.04 c210+7 "engine " sh7g adv48.12 r0 s1
-    i6 y1 w68.47 cw64.40 c217+9 "measures " sh9g adv68.47 r0 s1
-    i7 y1 w39.94 cw35.86 c226+6 "every " sh6g adv39.94 r0 s1
-    i8 y1 w39.14 cw35.06 c232+6 "glyph " sh6g adv39.14 r0 s1
-    i9 y1 w45.66 cw41.59 c238+7 "before " sh7g adv45.66 r0 s1
-    i10 y1 w12.23 cw8.16 c245+2 "a " sh2g adv12.23 r0 s1
-    i11 y1 w42.40 cw38.32 c247+7 "single " sh7g adv42.40 r0 s1
-    i12 y1 w36.70 cw32.63 c254+5 "page " sh5g adv36.70 r0 s1
-    i13 y1 w45.64 cw41.57 c259+8 "exists. " sh8g adv45.64 r0 s1

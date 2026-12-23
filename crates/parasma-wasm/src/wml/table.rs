@@ -383,6 +383,15 @@ impl TableCache {
         self.start_height(row_idx) <= room
     }
 
+    /// The notes that the next lines of row `row_idx` refer to, whose cells are
+    /// drawn as far as `at`.
+    pub(crate) fn refs_after(&self, row_idx: usize, at: &[CellAt]) -> Vec<Vec<NoteRef>> {
+        self.rows[row_idx].cells.iter().zip(at).filter_map(|(here, at)| {
+            let cut = CutCell::new(flatten_cell(self.text_ending_in(row_idx, here)?, 0.0), *at);
+            Some(cut.refs(cut.one_more()))
+        }).flatten().collect()
+    }
+
     /// How much of row `row_idx` has to fit on a page for it to start there.
     pub(crate) fn start_height(&self, row_idx: usize) -> f64 {
         let (row, above) = (&self.rows[row_idx], self.border_above(row_idx));

@@ -10,6 +10,11 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: the footnotes of a section in columns stand in columns too, and the
+  text ends above them, as in Word. They stood across the page, over the last
+  lines of each column. In a file from before Word 2013 each stands in the column
+  that refers to it, and a continuous section break below a footnote starts a new
+  page, as in Word.
 - Documents: a footnote that has too little room on its page goes on at the foot
   of the next one, as in Word. It ran up over the text, or off the page.
 - Documents: the text of a page ends above its footnotes, as in Word, and a line

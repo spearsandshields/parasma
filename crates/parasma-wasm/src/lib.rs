@@ -829,9 +829,9 @@ pub(crate) struct WmlRenderer {
 
 /// Per-layout fixpoint counters. `checkpoints_captured` counts
 /// PageCheckpoint captures (gated — 0 for sections with no float that may be
-/// page-fixed (`page_fixed_floats`) and no running head), `pages_relaid` counts
-/// fixpoint rollback+re-lays
-/// (a float's or a running head's), `floats_demoted`
+/// page-fixed (`page_fixed_floats`), no running head and no notes across several
+/// columns), `pages_relaid` counts fixpoint rollback+re-lays
+/// (a float's, a running head's or a note's), `floats_demoted`
 /// counts ledger demotions, `violations_detected` counts sealed pages with ≥1
 /// page-fixed-float violation (PER-PAGE; the dark shadow of
 /// `pages_relaid` — the fixpoint re-lays each violating page once for the batched
@@ -1604,14 +1604,13 @@ fn opening(blocks: &[BlockCache], at: &ResumeAt, suppress_top_spacing: bool) -> 
         BlockCache::Table(table) => {
             // The rest of a cut row stands for its lines too; one that is not to
             // be cut fits on no page, and any room will do.
-            let none = OpenMerges::default();
-            let (row, merges) = match at {
-                ResumeAt::RowWhole { next_row, merges, .. } => (*next_row, Some(merges)),
-                ResumeAt::RowSplit { row, .. } => (*row, None),
-                _ => (0, Some(&none)),
+            let (row, refs) = match at {
+                ResumeAt::RowWhole { next_row, merges, .. } => (*next_row, merges.refs_in_row(table, *next_row, true)),
+                ResumeAt::RowSplit { row, cells, .. } => (*row, table.refs_after(*row, cells)),
+                _ => (0, OpenMerges::default().refs_in_row(table, 0, true)),
             };
-            let height = if merges.is_none() && table.rows.get(row)?.cant_split { 0.0 } else { table.start_height(row) };
-            let refs = merges.map_or_else(Vec::new, |merges| merges.refs_in_row(table, row, true));
+            let is_cut = matches!(at, ResumeAt::RowSplit { .. });
+            let height = if is_cut && table.rows.get(row)?.cant_split { 0.0 } else { table.start_height(row) };
             Opening { lines: LineHeight::whole(height + table.border_below(row)), y: 0.0, refs }
         }
     })
@@ -3273,7 +3272,7 @@ impl Viewer {
             }
             let resuming_here = resume_from.as_ref().is_some_and(|c| sec_idx == c.sec_idx);
 
-            notes.enter(&note_book, section, carry.is_some());
+            notes.enter(section, carry.is_some());
             // Seed from a carried continuous break, or start fresh.
             let carried = carry.is_some();
             let (mut current, mut y_in_page, mut section_page_idx, first_space, floats) = match carry.take() {
@@ -3436,7 +3435,7 @@ impl Viewer {
             // loop stays byte-identical. Computed once, O(n).
             //
             // It is f_P of the belt-and-braces per-page iteration cap too
-            // (2·f_P + 1, and the running heads' share below),
+            // (2·f_P + 1, and the shares of the running heads and the notes below),
             // over-approximated per SECTION — cheap and
             // sound (the monotone lattice is the real termination proof; the hard
             // cap only guards against a design bug, aborting to the inert
@@ -3460,7 +3459,13 @@ impl Viewer {
             } else {
                 0
             };
-            let hard_cap: u32 = (2 * page_fixed_floats + 1 + running_head_relays) as u32;
+            // Notes that stand across the columns of a page lay it out again too
+            // (`NoteArea::lesson`).
+            let note_relays = match note_book.count.checked_ilog2() {
+                Some(halvings) if geo.columns.len() > 1 && !legacy_layout() => halvings as usize + 3,
+                _ => 0,
+            };
+            let hard_cap: u32 = (2 * page_fixed_floats + 1 + running_head_relays + note_relays) as u32;
 
             // ResumeCursor state (see the module-scope `ResumeAt` doc — the
             // variant contracts and replay recipes live there and are binding).
@@ -3781,8 +3786,9 @@ impl Viewer {
                 // page's seal/injection, but are dead on the section's FINAL
                 // accepted page (section ends, locals re-declared) — allow it, like
                 // the resume_at invariant stores.
+                let lesson = notes.lesson();
                 #[allow(unused_assignments)]
-                if (newly.is_empty() && verdict.demote.is_empty() && resized.is_none())
+                if (newly.is_empty() && verdict.demote.is_empty() && resized.is_none() && lesson.is_none())
                     || !can_relay!()
                 {
                     // ACCEPT: this page's fixpoint is stable (or ineligible/abort-
@@ -3805,6 +3811,9 @@ impl Viewer {
                     // top drain re-injects; continue unwinds to the 'relay top.
                     if let Some(heights) = resized {
                         laid_out_hf.set_heights(section_page_idx, heights);
+                    }
+                    if let (Some(lesson), Some(start)) = (lesson, page_ckpt.as_mut()) {
+                        start.notes.learn(lesson);
                     }
                     roll_back!($relay);
                 }
@@ -3834,7 +3843,7 @@ impl Viewer {
             // `CheckpointInputs` field list, spelled once here.
             macro_rules! capture_checkpoint {
                 ($rem:expr) => {{
-                    if page_fixed_floats > 0 || section_running_heads || self.capture_forced() {
+                    if page_fixed_floats > 0 || section_running_heads || note_relays > 0 || self.capture_forced() {
                         page_ckpt = Some(self.build_checkpoint(CheckpointInputs {
                             scope: &scope, resume_at: &resume_at, current: &current,
                             carried_in: &carried_in, notes: &notes, sec_idx, global_page_idx, section_page_idx, y_in_page,
@@ -3849,53 +3858,68 @@ impl Viewer {
             let ends_page = |hard: BreakAfter, col_idx: usize| hard == BreakAfter::PageBreak
                 || hard == BreakAfter::ColumnBreak && col_idx + 1 == geo.columns.len();
 
-            // Take the rest of the notes of the page before off the one that opens at
-            // `resume_at`. Does nothing on a page that is open.
-            macro_rules! open_page { () => {
-                notes.open(&note_book, effective_content_height(&laid_out_hf, geo, section_page_idx),
+            // Take the rest of the notes before it off the page or column that opens at
+            // `resume_at`. Does nothing on one that is open.
+            macro_rules! open_column { () => {
+                notes.open(&note_book, col_idx, y_in_page, effective_content_height(&laid_out_hf, geo, section_page_idx), note_relays == 0 || !can_relay!(),
                     &|| opening(&block_caches, &resume_at, w.suppress_top_spacing))
             };}
 
-            // End the page and start the next, which goes on at `resume_at`: the
-            // one way from page to page. Pages that are all note, as
-            // `wml::note_area` has it, follow at once. Where the text of the
-            // section ends (`$goes_on` is false) there are no others.
-            macro_rules! turn_page { ($relay:lifetime, $goes_on:expr, $rem:expr) => {{
+            // End the column, or the page after its last one and where the text goes
+            // on in no other (`$in_page` is false), and start the next, which goes on
+            // at `resume_at`: the one way from column to column and from page to
+            // page. Those that are all note, as `wml::note_area` has it, follow at
+            // once. Where the text of the section ends (`$goes_on` is false) there
+            // are no others.
+            macro_rules! turn_page { ($relay:lifetime, $in_page:expr, $goes_on:expr, $rem:expr) => {{
                 let goes_on: bool = $goes_on;
+                let mut in_page: bool = $in_page;
                 loop {
-                    seal_or_rollback!($relay);
-                    finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &mut notes, &laid_out_hf, geo)?;
-                    let finished = std::mem::replace(&mut current, PageLayout::new());
-                    push_page(finished, section_page_idx, sec_idx)?;
-                    yield_to_browser().await;
-                    if self.layout_gen.get() != my_gen { return Ok(self.pages.borrow().len() as u32); }
-                    // Stop BEFORE the memory wall, at the same page
-                    // boundary the doc-switch abort uses. Pages so far stay
-                    // valid and visible; the post-loop field pass
-                    // (PAGE/NUMPAGES) is skipped exactly as on abort, so a
-                    // NUMPAGES field in a truncated view shows its cached
-                    // value — declared, not silent.
-                    if self.should_truncate_layout() {
-                        let n = self.pages.borrow().len() as u32;
-                        self.layout_truncated_at.set(Some(n));
-                        return Ok(n);
+                    if in_page && col_idx + 1 < geo.columns.len() {
+                        notes.leave_column(&note_book, &mut current, geo.height_px - effective_margin_bottom(&laid_out_hf, geo, section_page_idx));
+                        col_idx += 1;
+                        columns_end = columns_end.max(y_in_page);
+                        // A column starts where the section's columns do on
+                        // this page: below a band carried in from a preceding
+                        // continuous section, else the page top.
+                        y_in_page = column_top(section_page_idx);
+                        scope.clear_column();
+                    } else {
+                        seal_or_rollback!($relay);
+                        finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &mut notes, &laid_out_hf, geo)?;
+                        let finished = std::mem::replace(&mut current, PageLayout::new());
+                        push_page(finished, section_page_idx, sec_idx)?;
+                        yield_to_browser().await;
+                        if self.layout_gen.get() != my_gen { return Ok(self.pages.borrow().len() as u32); }
+                        // Stop BEFORE the memory wall, at the same page
+                        // boundary the doc-switch abort uses. Pages so far stay
+                        // valid and visible; the post-loop field pass
+                        // (PAGE/NUMPAGES) is skipped exactly as on abort, so a
+                        // NUMPAGES field in a truncated view shows its cached
+                        // value — declared, not silent.
+                        if self.should_truncate_layout() {
+                            let n = self.pages.borrow().len() as u32;
+                            self.layout_truncated_at.set(Some(n));
+                            return Ok(n);
+                        }
+                        global_page_idx += 1;
+                        if !goes_on && !notes.has_pages_left() { break; }
+                        section_page_idx += 1;
+                        y_in_page = 0.0;
+                        col_idx = 0;
+                        columns_end = 0.0;
+                        scope.start_page(page_exclusions(&laid_out_hf, geo, section_page_idx, &carried_in));
+                        // Unread past the section's text, where only notes follow.
+                        #[allow(unused_assignments)]
+                        { page_opens_at = resume_at.clone(); }
+                        // Site (a): capture the new page's checkpoint AFTER the
+                        // resets, and before the notes take their room: a page laid
+                        // out again may have another height.
+                        capture_checkpoint!($rem);
                     }
-                    global_page_idx += 1;
-                    if !goes_on && !notes.has_pages_left() { break; }
-                    section_page_idx += 1;
-                    y_in_page = 0.0;
-                    col_idx = 0;
-                    columns_end = 0.0;
-                    scope.start_page(page_exclusions(&laid_out_hf, geo, section_page_idx, &carried_in));
-                    // Unread past the section's text, where only notes follow.
-                    #[allow(unused_assignments)]
-                    { page_opens_at = resume_at.clone(); }
-                    // Site (a): capture the new page's checkpoint AFTER the
-                    // resets, and before the notes take their room: a page laid
-                    // out again may have another height.
-                    capture_checkpoint!($rem);
-                    open_page!();
-                    if !notes.is_all_note() { break; }
+                    open_column!();
+                    if goes_on && !notes.is_full() { break; }
+                    in_page = goes_on || notes.has_pages_left();
                 }
             }};}
 
@@ -3927,17 +3951,7 @@ impl Viewer {
                     let room_below = band_on(section_page_idx).is_none_or(|band| {
                         current.mark() != band.mark && band.height < notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx))
                     });
-                    if col_idx + 1 < geo.columns.len() && room_below {
-                        col_idx += 1;
-                        columns_end = columns_end.max(y_in_page);
-                        // A column starts where the section's columns do on
-                        // this page: below a band carried in from a preceding
-                        // continuous section, else the page top.
-                        y_in_page = column_top(section_page_idx);
-                        scope.clear_column();
-                    } else {
-                        turn_page!($relay, true, $rem);
-                    }
+                    turn_page!($relay, room_below, true, $rem);
                 }};
             }
 
@@ -4433,9 +4447,9 @@ impl Viewer {
             // rollback's restore_checkpoint! (which sets them) survives the
             // `continue 'relay`.
             'relay: loop {
-            open_page!();
-            if notes.is_all_note() {
-                turn_page!('relay, block_idx < block_caches.len(), entry.as_ref().and_then(|e| e.para_remainder.as_ref()));
+            open_column!();
+            if notes.is_full() {
+                turn_page!('relay, true, block_idx < block_caches.len(), entry.as_ref().and_then(|e| e.para_remainder.as_ref()));
             }
             while block_idx < block_caches.len() {
                 let entry_now = entry.take();
@@ -4538,7 +4552,7 @@ impl Viewer {
                             // it gets its own cursor.
                             resume_at = ResumeAt::PageBreakBeforeTop { block: block_idx };
                             notes.break_page(false);
-                            turn_page!('relay, true, None);
+                            turn_page!('relay, false, true, None);
                         }
                         let at_page_top = current.elements.is_empty() && y_in_page == 0.0;
                         // The paragraph's own top edge, which its `paragraph`-based
@@ -5231,7 +5245,7 @@ impl Viewer {
                             let border_below = table.border_below(row_idx);
                             // The notes it refers to need room under it, and those
                             // of a merged cell depend on that as well.
-                            let refs_here = |merges: &OpenMerges| if note_book.is_empty() { Vec::new() } else { merges.refs_in_row(table, row_idx, false) };
+                            let refs_here = |merges: &OpenMerges| if note_book.count == 0 { Vec::new() } else { merges.refs_in_row(table, row_idx, false) };
                             let mut refs = refs_here(&merges);
                             if !resume_whole {
                             // ── Row-split trigger (§17.4.6, line granularity).
@@ -5371,6 +5385,15 @@ impl Viewer {
                 block_idx += 1;
             }
 
+            // What a note in a later column asks of the others comes before what
+            // follows here has to be placed below them.
+            if can_relay!() {
+                if let (Some(lesson), Some(start)) = (notes.lesson(), page_ckpt.as_mut()) {
+                    start.notes.learn(lesson);
+                    roll_back!('relay);
+                }
+            }
+
             // Word balances a section's columns only where the next section
             // starts on the same page (a continuous break, §17.6.22); before a
             // page break or at the end of the document the columns fill one
@@ -5384,9 +5407,10 @@ impl Viewer {
             // keeps its columns as they filled; and the floats of the page's
             // header and footer keep nothing out of balanced columns.
             let num_cols = geo.columns.len();
+            let parted = notes.parts_sections(&current);
             let balance = w.sections.get(sec_idx + 1)
                 .is_some_and(|n| matches!(n.break_type, SectionBreakType::Continuous))
-                && !w.no_column_balance;
+                && !w.no_column_balance && !parted;
             if balance && num_cols > 1 && col_idx < num_cols - 1
                 && !scope.wraps_body() && band_on(section_page_idx).is_none_or(|b| b.floats.is_empty())
             {
@@ -5447,9 +5471,10 @@ impl Viewer {
             // describes how it starts relative to this one. A continuous start
             // means it shares this page — but only if the page *size* matches
             // (margins may differ; page dimensions physically cannot change
-            // mid-sheet, so a size change is promoted to NextPage).
+            // mid-sheet, so a size change is promoted to NextPage), and only if no
+            // note parts them.
             let next = w.sections.get(sec_idx + 1);
-            let next_is_continuous = next.is_some_and(|n| {
+            let next_is_continuous = !parted && next.is_some_and(|n| {
                 matches!(n.break_type, SectionBreakType::Continuous)
                     && (n.geometry.width_px - geo.width_px).abs() < 0.5
                     && (n.geometry.height_px - geo.height_px).abs() < 0.5
@@ -5492,7 +5517,7 @@ impl Viewer {
                 // Past this section's blocks: what is left of its notes has the
                 // next pages, and then the section after it.
                 resume_at = ResumeAt::BlockBoundary { next_block: block_caches.len() };
-                turn_page!('relay, false, None);
+                turn_page!('relay, notes.has_pages_left(), false, None);
             }
 
             // The section's page fixpoint reached its terminal

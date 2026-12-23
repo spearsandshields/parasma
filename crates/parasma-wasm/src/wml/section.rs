@@ -12,6 +12,7 @@
 
 use ooxml_wml::ext::{BodyExt, SectionPropertiesExt};
 
+use crate::engine::raw_xml::{raw_attr, xml_local_name};
 use crate::engine::units::{parse_twips, parse_twips_signed, twips_to_px};
 use crate::wml::border::{page_border_edge, PageBorders};
 use crate::{
@@ -87,6 +88,9 @@ pub(crate) struct PageGeometry {
     /// Resolved column layout. Always ≥ 1. Single-column docs have one
     /// element spanning the full content width — behavior-preserving fallback.
     pub(crate) columns: Vec<ColumnDef>,
+    /// The columns its footnotes stand in where they stand across the page
+    /// (`wml::note_area`): the text's own, or those that [`note_columns`] reads.
+    pub(crate) note_columns: Vec<ColumnDef>,
     /// Draw a vertical separator line between columns (§17.6.4 `w:sep`).
     pub(crate) col_sep: bool,
     /// Document line-grid pitch in px (§17.6.5 `w:docGrid/@w:linePitch`) when the
@@ -135,6 +139,7 @@ impl PageGeometry {
     pub(crate) fn us_letter() -> Self {
         let margin_px = twips_to_px(DEFAULT_MARGIN_TWIPS);
         let content_w = twips_to_px(DEFAULT_PAGE_WIDTH_TWIPS - 2 * DEFAULT_MARGIN_TWIPS);
+        let columns = vec![ColumnDef { x_offset_px: margin_px, width_px: content_w }];
         Self {
             width_px: twips_to_px(DEFAULT_PAGE_WIDTH_TWIPS),
             height_px: twips_to_px(DEFAULT_PAGE_HEIGHT_TWIPS),
@@ -144,7 +149,8 @@ impl PageGeometry {
             margin_left_px: margin_px,
             header_margin_px: twips_to_px(DEFAULT_HEADER_MARGIN_TWIPS),
             footer_margin_px: twips_to_px(DEFAULT_FOOTER_MARGIN_TWIPS),
-            columns: vec![ColumnDef { x_offset_px: margin_px, width_px: content_w }],
+            note_columns: columns.clone(),
+            columns,
             col_sep: false,
             grid_pitch_px: None,
             page_borders: None,
@@ -202,6 +208,7 @@ impl PageGeometry {
         let margin_left_px = twips_to_px(left);
         let content_w = twips_to_px(width_twips) - margin_left_px - twips_to_px(right);
         let (columns, col_sep) = columns_from_sect_pr(sect_pr, margin_left_px, content_w);
+        let note_columns = note_columns(sect_pr, margin_left_px, content_w).unwrap_or_else(|| columns.clone());
         // §17.6.5 / §17.18.14: only the line-snapping grid types (`lines`,
         // `linesAndChars`) constrain the line pitch. `default` (type omitted —
         // common in documents in the wild) and `snapToChars` do NOT snap line
@@ -269,6 +276,7 @@ impl PageGeometry {
             header_margin_px: twips_to_px(header),
             footer_margin_px: twips_to_px(footer),
             columns,
+            note_columns,
             col_sep,
             grid_pitch_px,
             page_borders,
@@ -428,6 +436,29 @@ pub(crate) fn columns_from_sect_pr(
         })
         .collect();
     (result, sep)
+}
+
+/// The columns that `w15:footnoteColumns`, an extension of Word's, asks for the
+/// section's footnotes: so many of one width, as far apart as the text's.
+/// `None` where it asks for none, or for as many as the text has.
+fn note_columns(
+    sect_pr: &ooxml_wml::types::SectionProperties,
+    margin_left_px: f64,
+    content_width_px: f64,
+) -> Option<Vec<ColumnDef>> {
+    let asked = sect_pr.extra_children.iter().find_map(|child| match &child.node {
+        ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == "footnoteColumns" => {
+            raw_attr(e, "val")?.parse::<i64>().ok()
+        }
+        _ => None,
+    })?;
+    let text = sect_pr.cols.as_deref().cloned().unwrap_or_default();
+    if asked < 1 || Some(asked) == text.num {
+        return None;
+    }
+    let cols = ooxml_wml::types::Columns { num: Some(asked), equal_width: None, ..text };
+    let sect_pr = ooxml_wml::types::SectionProperties { cols: Some(Box::new(cols)), ..Default::default() };
+    Some(columns_from_sect_pr(&sect_pr, margin_left_px, content_width_px).0)
 }
 
 #[cfg(test)]

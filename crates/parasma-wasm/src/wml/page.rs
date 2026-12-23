@@ -195,6 +195,12 @@ impl PlacedStory {
         self.lines.is_empty() && self.rows.is_empty()
     }
 
+    /// Put the lines and rows of `more` after its own, without its floats.
+    pub(crate) fn append_text(&mut self, mut more: Self) {
+        self.lines.append(&mut more.lines);
+        self.rows.append(&mut more.rows);
+    }
+
     /// Move its lines and rows down by `dy`.
     pub(crate) fn shift_down(&mut self, dy: f64) {
         self.lines.iter_mut().for_each(|line| line.baseline_y += dy);

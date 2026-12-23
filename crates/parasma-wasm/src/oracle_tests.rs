@@ -1507,7 +1507,11 @@ fn oracle_objects_layout_snapshot() {
     // are shorter by the lines that ran into theirs, and the pages after take
     // those. The separator, which no settings list, is a single line. The text's
     // lines are the same 323. Page count held at 5.
-    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0xb42164301c926d0f);
+    // Re-recorded for §17.18.77: the first page has a note, so the section in two
+    // columns below it starts the second page. The note on that one stands in the
+    // second column, which ends above it, and wraps there. The text's lines are
+    // the same 323. Page count held at 5.
+    assert_oracle("oracle-objects", oracle_objects_docx(), 5, 0x1abeda0a3eab43b6);
 }
 
 // ─── oracle document: "hdr-ftr-inherit" ─────────────────────────────────────
@@ -20825,6 +20829,7 @@ const TWO_COLUMNS: &str = r#"<w:cols w:num="2" w:space="720"/>"#;
 /// `para`, a paragraph with properties, as the last of a section that
 /// [`continuous_section`] describes.
 fn ends_section(para: &str, cols: &str) -> String {
+    assert!(para.contains("</w:pPr>"), "no properties to put the section in: {para}");
     para.replacen("</w:pPr>", &format!("{}</w:pPr>", continuous_section(cols)), 1)
 }
 
@@ -20952,7 +20957,8 @@ fn floats_go_with_their_paragraphs_to_a_balanced_column() {
 /// Where the columns cannot be laid again with all of it, they stay as they
 /// filled, one after another. Which those are is declared, not measured. A
 /// picture without room goes to the next page in compatibility mode 15 only; in
-/// mode 12 the page before keeps it.
+/// mode 12 the page before keeps it. There a note on the page has the section
+/// after it start the next page (§17.18.77), so nothing balances the columns.
 #[test]
 fn balanced_columns_lose_and_repeat_nothing() {
     use crate::engine::displaylist::DrawCmd;
@@ -20986,14 +20992,14 @@ fn balanced_columns_lose_and_repeat_nothing() {
 
     const THREE: &str = r#"<w:cols w:num="3" w:space="720"/>"#;
     const UNEQUAL: &str = r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="2800" w:space="720"/><w:col w:w="5840"/></w:cols>"#;
-    let title = ends_section(&line("", &[r("", "title"), picture(over, 60.0), boxed("titlebox", over), note(1)].concat()), "");
+    let title = |mode: u32| ends_section(&line("", &[r("", "title"), picture(over, 60.0), boxed("titlebox", over), if mode < 15 { String::new() } else { note(1) }].concat()), "");
     let mut wrong = Vec::new();
     for (mode, columns, cols, n, wide) in [12, 15].iter().flat_map(|&mode| [
         (mode, "two columns", TWO_COLUMNS, 2, 900), (mode, "three columns", THREE, 3, 900), (mode, "unequal columns", UNEQUAL, 2, 900),
     ]) {
-        // The title's line, and its note with the separator, take four lines of
-        // each column.
-        for (above, before, room) in [("", "", 54 * n), (" below a title", title.as_str(), 50 * n)] {
+        // The title's line takes one of each column, and its note with the
+        // separator three.
+        for (above, before, room) in [("", "", 54 * n), (" below a title", &*title(mode), if mode < 15 { 53 } else { 50 } * n)] {
             for (what, balanced, blocks) in [
                 ("nothing", true, String::new()),
                 ("a paragraph that starts a page", true, lines("a", 3) + &line("<w:pageBreakBefore/>", &r("", "b"))),
@@ -21017,8 +21023,8 @@ fn balanced_columns_lose_and_repeat_nothing() {
                 ("a picture with text around it", false, line("", &(r("", "a") + &picture(around, 60.0)))),
                 ("a text box with text around it", false, line("", &(r("", "a") + &boxed("b", around)))),
                 ("a picture the page before had no room for", mode < 15, lines("a", room - 2) + &line("", &(r("", "b") + &picture(around, 90.0)))),
-                ("a note", true, line("", &(r("", "a") + &note(2)))),
-                ("a note in text that runs over", true, line("", &(broken("a", room + 9) + &note(2)))),
+                ("a note", mode == 15, line("", &(r("", "a") + &note(2)))),
+                ("a note in text that runs over", mode == 15, line("", &(broken("a", room + 9) + &note(2)))),
             ] {
                 let body = [before, &blocks, &lines("tail", 5), &ends_section(&line("", &r("", "last")), cols), &lines("after", 1)].concat();
                 let docx = unzip_replace(drawing_body_docx(&body), "word/_rels/document.xml.rels", "</Relationships>",
@@ -21645,6 +21651,155 @@ fn the_rest_of_a_note_stands_under_the_continuation_separator() {
     }
 }
 
+/// `docx` with its last section in the columns `cols`.
+fn in_columns(docx: Vec<u8>, cols: &str) -> Vec<u8> {
+    unzip_replace(docx, "word/document.xml", "\n</w:sectPr></w:body>", &format!("{cols}</w:sectPr></w:body>"))
+}
+
+/// Whether a line of text on `page` runs into one of its notes: where it starts,
+/// and where the note does.
+fn text_over_notes(page: &PageLayout) -> Option<(f64, f64)> {
+    let boxes = page.elements.iter().flat_map(|e| match e {
+        PageElement::Line(l) => vec![(l.content_left, l.content_right, l.baseline_y - l.ascent, l.line_height)],
+        PageElement::TableRow(row) => row.cells.iter().map(|c| (c.x, c.x + c.width_px, row.y_top, row.height_px)).collect(),
+    });
+    boxes.flat_map(|b| page.notes.lines.iter().map(move |n| (b, n))).find_map(|((left, right, top, height), note)| {
+        let top_of_note = note.baseline_y - note.ascent;
+        (left < note.content_right - 0.01 && right > note.content_left + 0.01 && top + height > top_of_note + 0.01).then_some((top, top_of_note))
+    })
+}
+
+/// How many lines of text, and of notes with their separator, stand in each of
+/// two columns of `page`. A line across both counts for the first.
+fn in_two_columns(page: &PageLayout) -> [(usize, usize); 2] {
+    let count = |lines: Vec<&PagedLine>, right: bool| lines.iter().filter(|l| (l.content_left > 400.0) == right).count();
+    [false, true].map(|right| (count(page_lines(page), right), count(page.notes.lines.iter().collect(), right)))
+}
+
+/// In compatibility mode 15 the notes of a section in columns stand in as many
+/// of them under one separator, as evenly as their lines divide, and every column
+/// ends above them. `w15:footnoteColumns` sets another number. In the modes
+/// before, a note stands in the column of its reference and takes room there
+/// alone (all measured in Word, the numbers in mode 15 for 1 only). A column holds
+/// 54 lines.
+#[test]
+fn notes_stand_in_the_columns_of_their_section() {
+    let across = |n: usize| format!(r#"{TWO_COLUMNS}<w15:footnoteColumns xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:val="{n}"/>"#);
+    let both = p("", &[r("", "text"), note_ref("footnote", 1, false), note_ref("footnote", 2, false)].concat());
+    let first = |line: &str| line.to_owned() + &fillers(200);
+    let in_both = noted("text", 1) + &fillers(90) + &noted("text", 2) + &fillers(100);
+    let cases: [(&str, u32, String, [usize; 2], &str, [(usize, usize); 2]); 11] = [
+        ("one line", 15, TWO_COLUMNS.into(), [1, 1], &noted("text", 1), [(52, 2), (52, 0)]),
+        ("one of eight", 15, TWO_COLUMNS.into(), [8, 1], &noted("text", 1), [(49, 5), (49, 4)]),
+        ("one of seven", 15, TWO_COLUMNS.into(), [7, 1], &noted("text", 1), [(49, 5), (49, 3)]),
+        ("two of four", 15, TWO_COLUMNS.into(), [4, 4], &both, [(49, 5), (49, 4)]),
+        ("one from each column", 15, TWO_COLUMNS.into(), [4, 4], &in_both, [(49, 5), (49, 4)]),
+        ("across the page", 15, across(1), [4, 4], &both, [(45, 9), (45, 0)]),
+        ("as many as the text has", 15, across(2), [4, 4], &both, [(49, 5), (49, 4)]),
+        ("as the text, with no number", 15, across(0), [4, 4], &both, [(49, 5), (49, 4)]),
+        ("in the first column", 14, TWO_COLUMNS.into(), [4, 4], &both, [(45, 9), (54, 0)]),
+        ("in the column of each", 12, TWO_COLUMNS.into(), [4, 4], &in_both, [(49, 5), (49, 5)]),
+        ("across the page, before mode 15", 14, across(1), [4, 4], &both, [(45, 9), (54, 0)]),
+    ];
+    for (what, mode, cols, sizes, line, want) in cases {
+        let notes = sizes.map(fillers);
+        let docx = in_columns(noted_docx(mode, "", &[&notes[0], &notes[1]], &first(line)), &cols);
+        let v = layout(docx.clone());
+        let pages = v.pages.borrow();
+        assert_eq!(in_two_columns(&pages[0]), want, "{what}");
+        assert_eq!(text_over_notes(&pages[0]), None, "{what}");
+        // The separator is as long as its line lets it be, over the notes.
+        let rule = &pages[0].notes.lines[0];
+        assert_eq!((rule.content_left, rule.content_right), (96.0, if mode < 15 { 384.0 } else { 720.0 }), "{what}");
+        assert_restartable(what, docx);
+    }
+    // More columns than the text has, under text in one.
+    let docx = in_columns(noted_docx(15, "", &[&fillers(9), ""], &first(&noted("text", 1))), &across(3).replace(TWO_COLUMNS, ""));
+    let v = layout(docx);
+    let lefts: Vec<f64> = v.pages.borrow()[0].notes.lines.iter().map(|l| l.content_left).collect();
+    assert_eq!(lefts, [[96.0; 4].as_slice(), &[320.0; 3], &[544.0; 3]].concat());
+    assert_eq!(lines_per_page(&v)[0], 50);
+}
+
+/// A page whose later column refers to notes is laid out again until all its
+/// columns leave them their room, or the line of one goes on to the next page. For
+/// `n` notes that is no oftener than `log2(n) + 3` times. A section that shares its
+/// first page with another is no different.
+#[test]
+fn a_note_in_a_later_column_lays_the_page_out_again() {
+    let relaid = |notes: &[&str], body: &str, carried: bool| {
+        let docx = in_columns(noted_docx(15, "", notes, body), TWO_COLUMNS);
+        let docx = if carried { last_section_continuous(docx) } else { docx };
+        assert_restartable("a page laid out again for its notes", docx.clone());
+        let v = layout(docx);
+        for (i, page) in v.pages.borrow().iter().enumerate() {
+            assert_eq!(text_over_notes(page), None, "page {i}");
+        }
+        let texts: Vec<Vec<String>> = v.pages.borrow().iter().map(|p| page_lines(p).into_iter().map(line_text).collect()).collect();
+        let columns: Vec<_> = v.pages.borrow().iter().map(in_two_columns).collect();
+        (v.layout_stats().pages_relaid, texts, columns)
+    };
+    let (small, large) = (fillers(4), fillers(30));
+
+    let (times, _, columns) = relaid(&[&small], &(noted("text", 1) + &fillers(60)), false);
+    assert_eq!((times, columns[0]), (0, [(51, 3), (10, 2)]), "a note of the first column needs no other");
+
+    // Notes of two lines, one every third line: `n` of them take `n + 1` lines of
+    // each column, so there is room for 21, and the 64th line, with the next, goes
+    // on. The first time 18 stand in the second column.
+    let every_third: String = (1..=40).map(|id| noted("text", id) + &fillers(2)).collect();
+    let (times, texts, columns) = relaid(&[&*fillers(2); 40], &every_third, false);
+    assert_eq!(columns[0], [(32, 22), (31, 21)]);
+    assert!(texts[1][0].starts_with("text"), "the line opens the next page");
+    let on_every_page = (texts.len() - 1) * (18_f64.log2().ceil() as usize + 2);
+    assert!((1..=on_every_page as u32).contains(&times), "laid out again {times} times on {} pages", texts.len());
+
+    // Ten lines after another with a note of eight each: the page has room for
+    // five, and with room for five it would reach the sixth.
+    let after_another: String = (1..=10).map(|id| noted("text", id)).collect();
+    let (_, texts, columns) = relaid(&[&*fillers(8); 10], &(fillers(54) + &after_another), false);
+    assert_eq!((columns[0], texts[1].len()), ([(33, 21), (26, 20)], 5));
+
+    // The note takes 16 lines of each column. The 30th line of the second one has
+    // room for it, but none once the first ends above the note too; the 40th has
+    // none to begin with. Either goes on, and the page is full.
+    for (line, want) in [(30, 2), (40, 0)] {
+        let (times, texts, columns) = relaid(&[&large], &(fillers(53 + line) + &noted("text", 1) + &fillers(9)), false);
+        assert_eq!((times, columns[0]), (want, [(54, 0), (line - 1, 0)]));
+        assert!(texts[1][0].starts_with("text"), "line {line} opens the next page");
+    }
+
+    // So does the rest of a row that a column ends in.
+    let row = tbl(&format!("<w:tr>{}</w:tr>", tc(&(fillers(54) + &noted("text", 1) + &fillers(9))))) + "<w:p/>";
+    let v = layout(in_columns(noted_docx(15, "", &[&fillers(60)], &row), TWO_COLUMNS));
+    assert_eq!(text_and_notes(&v)[0], (54, 0), "a row");
+
+    // At the top of the second column, longer than a page.
+    let (times, texts, columns) = relaid(&[&fillers(200)], &(fillers(54) + &noted("text", 1) + &fillers(9)), false);
+    assert_eq!((times, columns[0]), (0, [(54, 0), (0, 0)]));
+    assert_eq!((texts[1].len(), columns[1]), (1, [(1, 53), (0, 52)]));
+
+    let title = ends_section(&p("<w:keepLines/>", &r("", "title")), "");
+    let (times, _, columns) = relaid(&[&small], &(title + &fillers(60) + &noted("text", 1) + &fillers(60)), true);
+    assert_eq!((times, columns[0]), (1, [(51, 3), (50, 2)]), "below a title");
+}
+
+/// In the compatibility modes before 15 a continuous section starts a new page
+/// if there is a note on the page that the one before it ends on (§17.18.77); in
+/// mode 15 it goes on there, above the note (both measured in Word).
+#[test]
+fn a_note_parts_continuous_sections_before_mode_15() {
+    let above = |first: &str| first.to_owned() + &ends_section(&p("<w:keepLines/>", &r("", "last")), "");
+    let page_count = |mode: u32, body: &str| layout(last_section_continuous(noted_docx(mode, "", &[&fillers(2)], body))).page_count();
+    for (mode, want) in [(12, 2), (14, 2), (15, 1)] {
+        assert_eq!(page_count(mode, &(above(&noted("text", 1)) + &fillers(3))), want, "a note above the break, mode {mode}");
+        assert_eq!(page_count(mode, &(above(&fillers(1)) + &noted("text", 1))), 1, "a note below it, mode {mode}");
+        assert_eq!(page_count(mode, &(noted("text", 1) + &above(&fillers(60)) + &fillers(3))), 2, "a note on a page before, mode {mode}");
+        let columns = noted("text", 1).replace("</w:p>", r#"<w:r><w:br w:type="column"/></w:r></w:p>"#) + &ends_section(&p("<w:keepLines/>", &r("", "last")), TWO_COLUMNS);
+        assert_eq!(page_count(mode, &(columns + &fillers(3))), want, "a note in the first of two columns, mode {mode}");
+    }
+}
+
 /// Whatever refers to them, however long they are and wherever the pages end,
 /// notes are drawn whole and once, as the text is, and no text runs into them. A
 /// page laid out from a restart holds the same part of them.
@@ -21652,6 +21807,7 @@ fn the_rest_of_a_note_stands_under_the_continuation_separator() {
 fn notes_lose_and_repeat_nothing() {
     use crate::engine::displaylist::DrawCmd;
     let line = |tag: &str, id: i64| p("", &(r("", tag) + &note_ref("footnote", id, false)));
+    let last = |tag: &str, id: i64| p("<w:keepLines/>", &(r("", tag) + &note_ref("footnote", id, false)));
     let broken = |tag: &str, n: usize, at: &[(usize, i64)]| (0..n).map(|i| {
         let noted = at.iter().find(|(line, _)| *line == i).map_or(String::new(), |(_, id)| note_ref("footnote", *id, false));
         r("", &format!("{tag}l{i}")) + &noted + if i + 1 < n { "<w:r><w:br/></w:r>" } else { "" }
@@ -21660,7 +21816,9 @@ fn notes_lose_and_repeat_nothing() {
     let table = |rows: &[String]| tbl(&rows.concat()) + "<w:p/>";
     let rows = |tag: &str, n: usize| (0..n).map(|i| row("", &p("", &r("", &format!("{tag}r{i}"))))).collect::<String>();
     let page_break = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let column_break = r#"<w:r><w:br w:type="column"/></w:r>"#;
     let next_page = format!("<w:p><w:pPr><w:sectPr>{PG}</w:sectPr></w:pPr></w:p>");
+    const WIDE_FIRST: &str = r#"<w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="5840" w:space="720"/><w:col w:w="2800"/></w:cols>"#;
     let square = r#"<wp:wrapSquare wrapText="bothSides"/>"#;
     let page_box = |tag: &str| floating_text_box_run(tag, square, 952_500)
         .replace(r#"<wp:positionV relativeFrom="paragraph">"#, r#"<wp:positionV relativeFrom="page">"#).replace("952500", "2857500");
@@ -21677,11 +21835,24 @@ fn notes_lose_and_repeat_nothing() {
             &[('^', ""), ('-', &*tagged("b", 7))],
             &[('^', ""), ('-', &*(tagged("c", 7) + &line("v", 3)))],
         ]) + "<w:p/>"),
+        ("merged cells over columns", tagged("f", 60) + &merging("", &[
+            &[('v', &*(line("t", 1) + &tagged("m", 24) + &line("u", 2))), ('-', &*tagged("a", 7))],
+            &[('^', ""), ('-', &*tagged("b", 17))],
+            &[('^', ""), ('-', &*(tagged("c", 17) + &line("v", 3)))],
+        ]) + "<w:p/>"),
         ("page breaks", p("", &[r("", "t"), note_ref("footnote", 1, false), page_break.into(), r("", "u"), note_ref("footnote", 2, false)].concat())
             + &p("<w:pageBreakBefore/>", &(r("", "v") + &note_ref("footnote", 3, false) + page_break + &r("", "w")))),
         ("sections on new pages", line("t", 1) + &next_page + &line("u", 2) + &next_page + &line("v", 3)),
-        ("sections on one page", line("t", 1) + &ends_section(&line("u", 2), "") + &tagged("f", 30) + &line("v", 3)),
-        ("sections in columns", line("t", 1) + &ends_section(&line("u", 2), "") + &tagged("f", 70) + &ends_section(&line("v", 3), TWO_COLUMNS) + &tagged("g", 9)),
+        ("sections on one page", line("t", 1) + &ends_section(&last("u", 2), "") + &tagged("f", 30) + &line("v", 3)),
+        ("sections in columns", line("t", 1) + &ends_section(&last("u", 2), "") + &tagged("f", 70) + &ends_section(&last("v", 3), TWO_COLUMNS) + &tagged("g", 9)),
+        ("columns that end a section", tagged("f", 60) + &line("t", 1) + &tagged("g", 40) + &ends_section(&last("u", 2), TWO_COLUMNS) + &line("v", 3)),
+        ("columns under the rest of a wider note", last("t", 1).replacen("</w:pPr>", &format!("<w:sectPr>{PG}</w:sectPr></w:pPr>"), 1) + &tagged("f", 60) + &line("u", 2) + &tagged("g", 60) + &line("v", 3)),
+        ("columns of unlike widths", line("t", 1) + &tagged("f", 60) + &line("u", 2) + &tagged("g", 60) + &line("v", 3)),
+        ("columns", tagged("f", 20) + &line("t", 1) + &tagged("g", 52) + &line("u", 2) + &tagged("h", 60) + &line("v", 3)),
+        ("a paragraph over columns", p("", &broken("t", 150, &[(10, 1), (70, 2), (140, 3)]))),
+        ("breaks in columns", p("", &[r("", "t"), note_ref("footnote", 1, false), column_break.into(), r("", "u"), note_ref("footnote", 2, false), page_break.into(), r("", "v")].concat())
+            + &p("<w:pageBreakBefore/>", &(r("", "w") + &note_ref("footnote", 3, false)))),
+        ("rows over columns", table(&[row("<w:tblHeader/>", &line("head", 1)), rows("t", 80), row("", &line("u", 2)), row("", &(tagged("m", 9) + &line("w", 3) + &tagged("n", 9)))]).replace("8000", "4000")),
         ("a box that text above it wraps around", tagged("f", 20) + &line("t", 1) + &p("", &(broken("u", 9, &[(4, 2)]) + &page_box("box"))) + &tagged("g", 30) + &line("v", 3)),
     ];
     let ns = r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#;
@@ -21695,7 +21866,12 @@ fn notes_lose_and_repeat_nothing() {
                 let notes = [tagged("n1", size), tagged("n2", size), tagged("n3", 2)];
                 let docx = noted_docx(mode, "", &[&notes[0], &notes[1], &notes[2]], body);
                 let docx = unzip_replace(docx, "word/document.xml", "<w:body>", &format!("<w:body {ns}>"));
-                let docx = if what.contains("one page") || what.contains("columns") { last_section_continuous(docx) } else { docx };
+                let docx = match what.as_str() {
+                    _ if what.contains("one page") || what.contains("sections in columns") || what.contains("end a section") => last_section_continuous(docx),
+                    _ if what.contains("unlike") => in_columns(docx, WIDE_FIRST),
+                    _ if what.contains("columns") => in_columns(docx, TWO_COLUMNS),
+                    _ => docx,
+                };
                 let v = layout(docx.clone());
                 let mut shown: Vec<String> = (0..v.page_count()).flat_map(|i| page_ops(&v, i, None)).filter_map(|c| match c {
                     DrawCmd::FillText { text, .. } => Some(text.replace('\u{200c}', "")),
@@ -21710,13 +21886,13 @@ fn notes_lose_and_repeat_nothing() {
                     wrong.push(format!("{what}: {} of {} drawn, lost {lost:?}", shown.len(), held.len()));
                 }
                 for (i, page) in v.pages.borrow().iter().enumerate() {
-                    let Some(first) = page.notes.lines.first() else { continue };
-                    let bottom = page.elements.iter().map(|e| match e {
-                        PageElement::Line(l) => l.baseline_y - l.ascent + l.line_height,
-                        PageElement::TableRow(row) => row.y_top + row.height_px,
-                    }).fold(0.0, f64::max);
-                    if !what.contains("columns") && bottom > first.baseline_y - first.ascent + 0.01 {
-                        wrong.push(format!("{what}: page {i} has text to {bottom} over notes from {}", first.baseline_y - first.ascent));
+                    if let Some(note) = page.notes.lines.iter().find(|l| l.content_left < 95.99 || l.content_right > 720.01) {
+                        wrong.push(format!("{what}: page {i} has a note from {} to {}", note.content_left, note.content_right));
+                    }
+                    // What is left of a row cut in the second column keeps its
+                    // place across the page (`ResumeAt::RowSplit`).
+                    if let Some((text, note)) = text_over_notes(page).filter(|_| mode == 15 || !what.contains("merged cells over columns")) {
+                        wrong.push(format!("{what}: page {i} has text at {text} over a note at {note}"));
                     }
                 }
                 if size == 60 {
@@ -21762,6 +21938,22 @@ fn restart_a_page_that_opens_with_the_rest_of_a_note() {
     assert_eq!(page_notes(&v).concat().iter().filter(|l| l.contains('l')).count(), 150, "every line of the note");
     drop(pages);
     assert_restartable("restart_all_note_under_a_running_head", all_note);
+
+    // A paragraph takes the height that its text has on a page from the one it
+    // starts on (`page_room`), here the second. The page that is all note in the
+    // middle of it hands that on to the next, which is laid out again for the note
+    // of its second column. The first page, under a tall header, has less.
+    let lines = |n: usize| (0..n).map(|i| r("", &format!("t{i}")) + "<w:r><w:br/></w:r>").collect::<String>();
+    let body = p("", r#"<w:r><w:br w:type="page"/></w:r>"#) + &p("", &(note_ref("footnote", 1, false) + &lines(50))) + &noted("later", 2);
+    let docx = in_compat_mode(Some(15), hf_docx(&rh_styles(), &para("head").repeat(20), "<w:p/>", &body));
+    let docx = in_columns(with_footnotes(docx, &[&tagged("n", 200), &tagged("m", 4)]), TWO_COLUMNS);
+    let docx = unzip_replace(docx, "word/document.xml", r#"<w:headerReference w:type="default" r:id="rId2"/>"#, r#"<w:titlePg/><w:headerReference w:type="first" r:id="rId2"/>"#);
+    let v = layout(docx.clone());
+    assert_eq!(*v.rollback_log.borrow(), ["ParaLines"], "the page is laid out again from the middle of the paragraph");
+    let pages = v.pages.borrow();
+    assert!(body_band(&pages[0]).1 < 600.0 && pages[2].is_empty() && page_lines(&pages[3]).len() == 50, "{:?}", text_and_notes(&v));
+    drop(pages);
+    assert_restartable("restart_all_note_in_a_paragraph", docx);
 }
 
 /// Notes set right under the text (§17.18.34) stand there on a page that the

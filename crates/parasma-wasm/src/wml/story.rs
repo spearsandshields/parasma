@@ -294,6 +294,8 @@ pub(crate) struct StoryPart {
     pub(crate) bottom: f64,
     /// Where the next band goes on; `None` where the story ends here.
     pub(crate) cut: Option<StoryCut>,
+    /// How far down the band had to go for what the cut is above to stand in it.
+    pub(crate) needs: f64,
 }
 
 /// Place a story as [`position_story`] does, from the cut `from` on, down to
@@ -354,6 +356,7 @@ pub(crate) fn position_part(
                             placed,
                             bottom,
                             cut: Some(cut),
+                            needs: height.needs_to(y),
                         };
                     }
                     // A header's page-dependent fields already hold the
@@ -407,11 +410,11 @@ pub(crate) fn position_part(
                     from.merges.clone()
                 };
                 let mut rows = Vec::with_capacity(table.rows.len() - first);
-                let mut cut = None;
+                let (mut cut, mut row_end) = (None, 0.0);
                 for (row_idx, row) in table.rows.iter().enumerate().skip(first) {
-                    let needs = merges.height(table, row_idx, y) + table.border_below(row_idx);
+                    row_end = y + (merges.height(table, row_idx, y) + table.border_below(row_idx));
                     if end.is_some_and(|end| {
-                        y + needs > end.bottom
+                        row_end > end.bottom
                             && !(placed.is_empty() && rows.is_empty() && end.keeps(None))
                     }) {
                         if row_idx > first {
@@ -443,6 +446,7 @@ pub(crate) fn position_part(
                         placed,
                         bottom,
                         cut,
+                        needs: row_end,
                     };
                 }
                 bottom = y;
@@ -453,5 +457,6 @@ pub(crate) fn position_part(
         placed,
         bottom,
         cut: None,
+        needs: bottom,
     }
 }
