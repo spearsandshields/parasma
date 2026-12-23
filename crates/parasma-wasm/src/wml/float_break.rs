@@ -361,8 +361,9 @@ impl<'a> Arrival<'a, '_> {
         if !packed {
             for (i, line) in cache.lines.iter().enumerate() {
                 if cache.breaks_before(i, y, notes.foot(book, self.frame.content_height)) { break; }
-                notes.take(book, &cache.refs_of(i..i + 1).concat());
-                y += cache.height(i..i + 1).advance;
+                let height = cache.height(i..i + 1);
+                notes.take(book, &cache.refs_of(i..i + 1), height, y, self.frame.content_height);
+                y += height.advance;
                 lines.starts.push(lines.starts[i] + line.consumed());
                 lines.ends_with = line.ends_with;
                 if lines.end_column() { break; }
@@ -386,7 +387,7 @@ impl<'a> Arrival<'a, '_> {
             let height = line.height(layout);
             let refs = cache.refs_on(line.segments.iter().flat_map(|s| &s.items), from == 0 && i == 0);
             if notes.foot(book, self.foot.room).is_overrun(layout.over_border(height, i + 1 == wrapped.len()), y, std::slice::from_ref(&refs)) { break; }
-            notes.take(book, &refs);
+            notes.take(book, &[refs], height, y, self.foot.room);
             y += height.advance;
             lines.starts.push(from + line.items_end);
             lines.ends_with = line.ends_with;

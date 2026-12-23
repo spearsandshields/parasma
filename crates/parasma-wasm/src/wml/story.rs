@@ -165,6 +165,16 @@ impl BandEnd {
 }
 
 impl StoryCache {
+    /// How much more space than at the top of a band the block after the cut
+    /// `at` has below a paragraph `above`. What goes on in mid-block has none of
+    /// its own, so it is what `above` leaves.
+    pub(crate) fn space_below(&self, above: Option<&ParagraphLayout>, at: &StoryCut) -> f64 {
+        match self.blocks.get(at.block) {
+            Some(block) if at.part == 0 => block.gap_above(above).total - block.gap_above(None).total,
+            _ => space_below(above),
+        }
+    }
+
     /// The story of `blocks`, laid out at one width.
     pub(crate) fn of(mut blocks: Vec<BlockCache>) -> Self {
         // The shared boxes decide the paragraphs' border reserves, so the

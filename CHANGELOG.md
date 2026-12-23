@@ -10,6 +10,8 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: a footnote that has too little room on its page goes on at the foot
+  of the next one, as in Word. It ran up over the text, or off the page.
 - Documents: the text of a page ends above its footnotes, as in Word, and a line
   whose note has no room goes on to the next page with it. The last lines of a
   page ran on under the notes.

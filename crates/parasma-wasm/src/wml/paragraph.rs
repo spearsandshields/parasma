@@ -261,7 +261,12 @@ impl LineHeight {
     /// or a linked text box that ends at `room`. The one test of a line against
     /// that bottom; where notes stand on the page, `wml::note_area` puts it.
     pub(crate) fn overflows(self, y: f64, room: f64) -> bool {
-        y + self.needs > room
+        self.needs_to(y) > room
+    }
+
+    /// How far down the lines, set at `y`, need room.
+    pub(crate) fn needs_to(self, y: f64) -> f64 {
+        y + self.needs
     }
 }
 

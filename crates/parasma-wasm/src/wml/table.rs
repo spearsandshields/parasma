@@ -377,22 +377,17 @@ impl TableCache {
         (self.borders_px[self.header_rows] - self.border_above(row_idx)).max(0.0)
     }
 
-    /// The notes that the text ending in row `row_idx` refers to; or, to `start`
-    /// the row on a page, that of the lines which have to fit there (as
-    /// [`starts_in`](Self::starts_in) has it).
-    pub(crate) fn refs_in_row(&self, row_idx: usize, start: bool) -> Vec<NoteRef> {
-        let row = &self.rows[row_idx];
-        let lines = if start && !row.cant_split { 1 } else { usize::MAX };
-        let texts = row.cells.iter().filter_map(|c| self.text_ending_in(row_idx, c));
-        texts.flat_map(|c| refs_on(flatten_cell(c, 0.0).lines.iter().take(lines).map(|p| &p.line))).collect()
-    }
-
     /// Whether row `row_idx` can start in `room` px of a page, the border below
     /// it aside.
     pub(crate) fn starts_in(&self, row_idx: usize, room: f64) -> bool {
+        self.start_height(row_idx) <= room
+    }
+
+    /// How much of row `row_idx` has to fit on a page for it to start there.
+    pub(crate) fn start_height(&self, row_idx: usize) -> f64 {
         let (row, above) = (&self.rows[row_idx], self.border_above(row_idx));
         let cells = row.cells.iter().filter(|c| c.merge == CellMerge::None);
-        row.start_height(above, cells.map(|c| above + c.mar_top + flatten_cell(c, 0.0).start)) <= room
+        row.start_height(above, cells.map(|c| above + c.mar_top + flatten_cell(c, 0.0).start))
     }
 }
 
@@ -676,6 +671,19 @@ impl CutCell {
         self.by_bottom.get(self.at.lines).map_or(self.at.lines, |(bottom, _)| self.ending_by(*bottom))
     }
 
+    /// The lines still to be drawn once `end` of them are, in the document's
+    /// order.
+    fn lines_to(&self, end: usize) -> impl Iterator<Item = &CellLineProto> {
+        let mut picked: Vec<usize> = self.by_bottom.get(self.at.lines..end).unwrap_or_default().iter().map(|(_, i)| *i).collect();
+        picked.sort_unstable();
+        picked.into_iter().map(|i| &self.content.lines[i])
+    }
+
+    /// The notes that each of those refers to, of those that refer to any.
+    fn refs(&self, end: usize) -> Vec<Vec<NoteRef>> {
+        refs_on(self.lines_to(end).map(|proto| &proto.line))
+    }
+
     /// The bottom of the last line drawn.
     fn drawn_to(&self) -> f64 {
         self.at.lines.checked_sub(1).map_or(f64::NEG_INFINITY, |i| self.by_bottom[i].0)
@@ -757,10 +765,8 @@ impl CutCell {
     fn drawn(&self, part: &CellPart, content_top: f64) -> (Vec<PagedLine>, Vec<PagedTableRow>) {
         let reopening = self.reopening();
         let on_page = |y: f64| content_top + reopening + (y - self.at.from);
-        let mut picked: Vec<usize> = self.by_bottom[self.at.lines..part.next.lines].iter().map(|(_, i)| *i).collect();
-        picked.sort_unstable();
         let mut boxes: Vec<(f64, f64)> = Vec::new();
-        let nested = if picked.is_empty() { Vec::new() } else {
+        let nested = if part.next.lines == self.at.lines { Vec::new() } else {
             self.nested_above(part.text_bottom).map(|n| {
                 // The middles of the borders that open and close it on the page,
                 // where it is cut.
@@ -777,8 +783,8 @@ impl CutCell {
                 row
             }).collect()
         };
-        let lines = picked.into_iter().map(|i| {
-            let mut line = self.content.lines[i].line.clone();
+        let lines = self.lines_to(part.next.lines).map(|proto| {
+            let mut line = proto.line.clone();
             line.baseline_y = on_page(line.baseline_y);
             line
         }).collect();
@@ -854,7 +860,7 @@ impl RowCut {
     /// px, but that ends above a line whose notes have no room: `has_room` says
     /// whether they do, given a fragment's height and what it refers to.
     pub(crate) fn above_notes(
-        cells: &[CutCell], first: bool, content_top: f64, room: f64, has_room: impl Fn(f64, &[NoteRef]) -> bool,
+        cells: &[CutCell], first: bool, content_top: f64, room: f64, has_room: impl Fn(f64, &[Vec<NoteRef>]) -> bool,
     ) -> Self {
         let mut cut = Self::new(cells, first, content_top, room);
         while !has_room(cut.height, &cut.refs(cells)) {
@@ -867,13 +873,10 @@ impl RowCut {
         cut
     }
 
-    /// The notes that the fragment's text refers to.
-    pub(crate) fn refs(&self, cells: &[CutCell]) -> Vec<NoteRef> {
-        cells.iter().zip(&self.parts).flat_map(|(c, part)| {
-            let mut picked: Vec<usize> = c.by_bottom[c.at.lines..part.next.lines].iter().map(|(_, i)| *i).collect();
-            picked.sort_unstable();
-            refs_on(picked.into_iter().map(|i| &c.content.lines[i].line))
-        }).collect()
+    /// The notes that each line of the fragment refers to, of those that refer to
+    /// any.
+    pub(crate) fn refs(&self, cells: &[CutCell]) -> Vec<Vec<NoteRef>> {
+        cells.iter().zip(&self.parts).flat_map(|(c, part)| c.refs(part.next.lines)).collect()
     }
 
     fn lines(&self) -> usize {
@@ -1037,6 +1040,21 @@ impl OpenMerges {
         let over = open.as_ref().and_then(|m| m.here);
         let at = at.or(open.map(|m| m.at)).unwrap_or_default();
         CutCell { over, ..CutCell::new(flatten_cell(text, over.map_or(x, |b| b.x)), at) }
+    }
+
+    /// The notes that each line of the text ending in row `row_idx` refers to, of
+    /// those that refer to any, where no page before has drawn it; or, to
+    /// `start` the row on a page, that of the lines which have to fit there (as
+    /// [`TableCache::start_height`] has it).
+    pub(crate) fn refs_in_row(&self, table: &TableCache, row_idx: usize, start: bool) -> Vec<Vec<NoteRef>> {
+        let row = &table.rows[row_idx];
+        let cells = row.cells.iter().filter(|c| !start || c.merge == CellMerge::None);
+        cells.filter_map(|here| {
+            let text = flatten_cell(table.text_ending_in(row_idx, here)?, 0.0);
+            let open = self.0.iter().find(|m| here.merge == CellMerge::Into { row: m.first.0, cell: m.first.1 });
+            let cut = CutCell::new(text, open.map(|m| m.at).unwrap_or_default());
+            Some(cut.refs(if start && !row.cant_split { cut.one_more() } else { cut.by_bottom.len() }))
+        }).flatten().collect()
     }
 
     /// Whether a page break can cut row `row_idx`. That needs two lines, to

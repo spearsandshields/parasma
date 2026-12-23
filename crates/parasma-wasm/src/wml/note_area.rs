@@ -6,20 +6,40 @@
 //! them out as a story (`wml::story`) and stacks them under the document's own
 //! separator note (§17.18.33), as neighbours in the text would stand: of the
 //! spaces between two of them the larger one counts, and that below the last
-//! one does not. [`Foot`] says whether a line has room above them. The page loop
-//! asks these three and knows no rule about notes itself.
+//! one does not. What of them has no room is cut, and goes on at the top of the
+//! next page's notes. [`Foot`] says whether a line has room above them. The page
+//! loop asks these three and knows no rule about notes itself.
 //!
-//! MEASURED IN WORD, by page counts: a line goes on to the next page where the
-//! notes it refers to have no room under it, and what widow control or a heading
-//! above keeps with it goes too. In compatibility mode 15 the last line above
-//! notes needs its whole height, its line spacing included; in modes 12 and 14
-//! that hangs over into the notes, as it does into the margin (`LineHeight`).
-//! Notes right under the text (§17.18.34 `beneathText`) take the same room as
-//! at the foot of the page.
+//! MEASURED IN WORD, by page counts. A line goes on to the next page where its
+//! notes have too little room under it, and what widow control or a heading above
+//! keeps with it goes too; notes right under the text (§17.18.34 `beneathText`)
+//! take the same room as at the foot of the page (all three measured in
+//! compatibility mode 15 and taken to hold before it). A page can be all note.
+//! The rest is two layouts:
+//!
+//! | | mode 15 | modes 12 and 14 |
+//! |---|---|---|
+//! | A line stays | with room for the whole of its notes | with room for the first line of its first new note |
+//! | A note is cut | only under a line at the top of a page | under any line |
+//! | Line spacing of the last line | needs room above the notes | hangs over into them, as into the margin (`LineHeight`) |
+//! | Over the rest of a note | the separator's room | the continuation separator's room |
+//! | A page break above a rest | the rest is finished first, on pages without text | text goes on beside the rest |
+//!
+//! Inferred from these:
+//! - a page with the rest of a note and no room for what comes next is all note;
+//! - a section on a new page is a page break to a rest, and after the last text of
+//!   the document the rest has pages of its own (measured in mode 15).
 //!
 //! Declared:
-//! - a note taller than what its line leaves of a page is not cut, and stands
-//!   over the text;
+//! - over the rest of a note mode 15 draws the continuation separator, which
+//!   ends where the separator would;
+//! - a note is cut at any line, whatever widow control says, and a row of a
+//!   table in it is not cut;
+//! - a continuation notice (§17.18.33) is not drawn;
+//! - a note that a merged cell of a table refers to counts with the cell's last
+//!   row, or where the page ends above that;
+//! - the rest of a note keeps the width and the margins of the section that
+//!   refers to it;
 //! - an endnote stands with the footnotes of the page that refers to it, below
 //!   them, and not after the text (§17.11.22);
 //! - in a section of several columns the notes stand across the foot of the
@@ -45,8 +65,8 @@ use crate::wml::linebreak::{Item, OPEN_COMMENT_IDS};
 use crate::wml::loader::Section;
 use crate::wml::notes::{mark_on_page, within_note, NoteKind, NoteRef};
 use crate::wml::page::{BlockCache, PageLayout, PagedLine, PlacedStory};
-use crate::wml::paragraph::{LineHeight, ParagraphCache, ParagraphLayout};
-use crate::wml::story::{layout_story, position_story, StoryCache};
+use crate::wml::paragraph::{LineHeight, ParagraphCache};
+use crate::wml::story::{layout_story, position_part, position_story, BandEnd, StoryCache, StoryCut};
 use crate::wml::table::MergedBox;
 use crate::{legacy_layout, WmlRenderer};
 
@@ -68,9 +88,11 @@ impl Band {
 #[derive(Clone)]
 struct Note {
     of: NoteRef,
-    /// The mark its reference has on the page, which its own one repeats.
+    /// The mark its reference has on that one's page, which its own one repeats.
     mark: Option<String>,
     band: Band,
+    /// Where it goes on, if an earlier page refers to it.
+    rest: Option<StoryCut>,
 }
 
 /// The notes on the page that is being filled.
@@ -87,6 +109,22 @@ pub(crate) struct NoteArea {
     notes: Vec<Note>,
     /// The height that text leaves the notes, their separator with them.
     height: f64,
+    /// Where they are cut, if they do not all fit: the page is full then.
+    end: Option<BandEnd>,
+    /// Whether the page has the room of the rest it starts with taken off.
+    opened: bool,
+    /// Whether no text goes beside the rest of a note.
+    rest_alone: bool,
+    /// Whether the page is all note.
+    all_note: bool,
+}
+
+/// What a page has to hold of its text for the text to go on there: the lines
+/// at its top, where they stand, and the notes that each refers to.
+pub(crate) struct Opening {
+    pub(crate) lines: LineHeight,
+    pub(crate) y: f64,
+    pub(crate) refs: Vec<Vec<NoteRef>>,
 }
 
 /// Where the text of a page has to end: at `room`, or above its notes.
@@ -99,23 +137,66 @@ pub(crate) struct Foot<'a> {
 
 impl Foot<'_> {
     /// Whether `lines` set at `y` run over it, or the notes that they refer to
-    /// have no room under them. `refs` has those of each line, or nothing where
-    /// none refers to any.
+    /// have too little room under them. `refs` has those of each line, or
+    /// nothing where none refers to any.
     pub(crate) fn is_overrun(self, lines: LineHeight, y: f64, refs: &[Vec<NoteRef>]) -> bool {
         let new = self.notes.height_of(self.book, refs);
-        let lines = if self.notes.height + new > 0.0 && !legacy_layout() { LineHeight::whole(lines.advance) } else { lines };
-        lines.overflows(y, self.notes.room(self.room) - new)
+        let lines = if self.notes.height + new > 0.0 { above_notes(lines) } else { lines };
+        self.notes.end.is_some() || lines.overflows(y, self.notes.room(self.room) - new)
     }
 }
 
+/// What `lines` need where notes stand under them.
+fn above_notes(lines: LineHeight) -> LineHeight {
+    if legacy_layout() { lines } else { LineHeight::whole(lines.advance) }
+}
+
 impl NoteArea {
-    /// The text from here on is that of `section`.
-    pub(crate) fn enter(&mut self, book: &NoteBook, section: &Section) {
+    /// The text from here on is that of `section`, which starts a page unless it
+    /// is `carried` on on one.
+    pub(crate) fn enter(&mut self, book: &NoteBook, section: &Section, carried: bool) {
         let geo = &section.geometry;
         self.band = Band { page: geo.width_px, left: geo.margin_left_px, right: geo.margin_right_px };
         self.one_column = geo.columns.len() == 1;
         self.beneath_text = self.one_column && section.notes.beneath_text;
-        self.make_room(book);
+        self.opened &= carried;
+        if carried && self.one_column && self.end.is_none() {
+            self.height = book.fill(&self.notes, None).height;
+        }
+    }
+
+    /// Start the page, whose text has the height `room`, with the rest of the
+    /// notes of the one before. `next` is what its text goes on with.
+    pub(crate) fn open(&mut self, book: &NoteBook, room: f64, next: &dyn Fn() -> Option<Opening>) {
+        if std::mem::replace(&mut self.opened, true) {
+            return;
+        }
+        (self.height, self.end, self.all_note) = (0.0, None, false);
+        self.rest_alone &= !self.notes.is_empty();
+        if self.notes.is_empty() {
+            return;
+        }
+        let end = BandEnd { bottom: room, clip: f64::NEG_INFINITY, roomiest: true };
+        let stand = book.fill(&self.notes, Some(end));
+        (self.height, self.end) = if stand.rest.is_empty() { (stand.height, None) } else { (room, Some(end)) };
+        self.all_note = self.end.is_some() || self.rest_alone
+            || next().is_some_and(|next| self.foot(book, room).is_overrun(next.lines, next.y, &next.refs));
+    }
+
+    /// Whether the page that was opened has no room for text.
+    pub(crate) fn is_all_note(&self) -> bool {
+        self.all_note
+    }
+
+    /// The page ends here whatever room it has left: at a break in the text, or
+    /// after the `last` of it.
+    pub(crate) fn break_page(&mut self, last: bool) {
+        self.rest_alone = last || !legacy_layout();
+    }
+
+    /// Whether a rest is left that has pages of its own.
+    pub(crate) fn has_pages_left(&self) -> bool {
+        self.rest_alone && !self.notes.is_empty()
     }
 
     /// Whether no note stands on the page.
@@ -125,7 +206,7 @@ impl NoteArea {
 
     /// The area of a page in the same section with no note on it.
     pub(crate) fn fresh(&self) -> Self {
-        Self { refs: Vec::new(), notes: Vec::new(), height: 0.0, ..self.clone() }
+        Self { band: self.band, one_column: self.one_column, beneath_text: self.beneath_text, ..Self::default() }
     }
 
     /// What the notes leave of `room`, the height of the page's text.
@@ -138,46 +219,68 @@ impl NoteArea {
         Foot { notes: self, book, room }
     }
 
-    /// How much more height the notes need with those of `refs`.
+    /// How much more height the notes need for lines to stay that refer to
+    /// `refs`, each to its own.
     pub(crate) fn height_of(&self, book: &NoteBook, refs: &[Vec<NoteRef>]) -> f64 {
         if !self.one_column || refs.iter().all(Vec::is_empty) {
             return 0.0;
         }
         let mut with = self.clone();
-        with.take(book, &refs.concat());
-        with.height - self.height
-    }
-
-    fn make_room(&mut self, book: &NoteBook) {
-        if self.one_column {
-            self.height = book.stack(&self.notes).1;
+        let mut can_wait = 0.0;
+        match refs.split_last() {
+            Some((last, above)) if legacy_layout() => {
+                with.add(book, above.iter().flatten());
+                if let Some(of) = last.iter().find(|of| with.is_new(book, **of)) {
+                    with.add(book, [of]);
+                    can_wait = with.notes.iter().find(|note| note.of == *of).map_or(0.0, |note| book.below_first_line(note));
+                }
+            }
+            _ => with.add(book, refs.iter().flatten()),
         }
+        book.fill(&with.notes, None).height - can_wait - self.height
     }
 
-    /// Text that refers to `refs` is placed on the page.
-    pub(crate) fn take(&mut self, book: &NoteBook, refs: &[NoteRef]) {
-        let before = self.notes.len();
+    /// Whether `of` names a note that the page's text does not refer to yet.
+    fn is_new(&self, book: &NoteBook, of: NoteRef) -> bool {
+        !self.refs.contains(&of) && book.content(of).is_some()
+    }
+
+    fn add<'r>(&mut self, book: &NoteBook, refs: impl IntoIterator<Item = &'r NoteRef>) {
         for &of in refs {
-            if self.refs.contains(&of) {
-                continue;
+            let is_new = self.is_new(book, of);
+            if !self.refs.contains(&of) {
+                self.refs.push(of);
             }
-            self.refs.push(of);
-            if book.content(of).is_some() {
+            if is_new {
                 let mark = mark_on_page(of.0, of.1, &self.ids(of.0));
-                self.notes.push(Note { of, mark, band: self.band });
+                self.notes.push(Note { of, mark, band: self.band, rest: None });
             }
         }
-        if self.notes.len() > before {
-            self.notes.sort_by_key(|note| note.of.0 == NoteKind::End);
-            self.make_room(book);
+        self.notes.sort_by_key(|note| note.of.0 == NoteKind::End);
+    }
+
+    /// `lines` are placed at `y` on the page, whose text has the height `room`;
+    /// `refs` has the notes that each refers to. Where those do not all fit
+    /// under them they are cut, and the page is full.
+    pub(crate) fn take(&mut self, book: &NoteBook, refs: &[Vec<NoteRef>], lines: LineHeight, y: f64, room: f64) {
+        let before = self.notes.len();
+        self.add(book, refs.iter().flatten());
+        if self.notes.len() == before || !self.one_column || self.end.is_some() {
+            return;
+        }
+        self.height = book.fill(&self.notes, None).height;
+        let lines = above_notes(lines);
+        if lines.overflows(y, room - self.height) {
+            self.height = room - lines.needs_to(y);
+            self.end = Some(BandEnd { bottom: self.height, clip: f64::NEG_INFINITY, roomiest: false });
         }
     }
 
-    /// [`take`](Self::take) what merged cells of a table draw, which `boxes`
-    /// hold, where the page ends between two of its rows.
-    pub(crate) fn take_boxes<'t>(&mut self, book: &NoteBook, boxes: Vec<MergedBox<'t>>) -> Vec<MergedBox<'t>> {
+    /// [`take`](Self::take) what merged cells of a table draw down to `y`, which
+    /// `boxes` hold, where the page ends between two of its rows.
+    pub(crate) fn take_boxes<'t>(&mut self, book: &NoteBook, boxes: Vec<MergedBox<'t>>, y: f64, room: f64) -> Vec<MergedBox<'t>> {
         if !book.is_empty() {
-            self.take(book, &refs_on(boxes.iter().flat_map(|merged| &merged.lines)));
+            self.take(book, &refs_on(boxes.iter().flat_map(|merged| &merged.lines)), LineHeight::whole(0.0), y, room);
         }
         boxes
     }
@@ -188,27 +291,40 @@ impl NoteArea {
     }
 
     /// The text of `page` is all placed and ends at `text_bottom`: put its notes
-    /// there, the last one ending at `foot`, and start the next page.
+    /// there, the last one ending at `foot`, and go on to the next page with
+    /// what is left of them.
     pub(crate) fn finish(&mut self, book: &NoteBook, page: &mut PageLayout, text_bottom: f64, foot: f64) {
         (page.footnote_ids, page.endnote_ids) = (self.ids(NoteKind::Foot), self.ids(NoteKind::End));
-        let (mut placed, height) = book.stack(&self.notes);
-        let top = foot - height;
-        placed.shift_down(if self.beneath_text { top.min(text_bottom) } else { top });
-        page.notes = placed;
-        *self = self.fresh();
+        let mut stand = book.fill(&self.notes, self.end);
+        let top = foot - stand.height;
+        stand.placed.shift_down(if self.beneath_text { top.min(text_bottom) } else { top });
+        page.notes = stand.placed;
+        *self = Self { notes: stand.rest, rest_alone: self.rest_alone, ..self.fresh() };
     }
 }
 
-/// What a story the book has laid out depends on: the note, or `None` for the
-/// separator of a document that has none, the mark it repeats, and its width.
-type StoryKey = (Option<NoteRef>, Option<String>, u64);
+/// Notes as they stand under a separator.
+#[derive(Default)]
+struct Stand {
+    /// From 0 down.
+    placed: PlacedStory,
+    /// How far down they reach.
+    height: f64,
+    /// What has no room.
+    rest: Vec<Note>,
+}
+
+/// What a story the book has laid out depends on: the note, or which of its own
+/// separators, the mark it repeats, and its width.
+type StoryKey = (Result<NoteRef, usize>, Option<String>, u64);
 
 /// The notes of a document, laid out as its pages need them.
 pub(crate) struct NoteBook<'a> {
     doc: &'a WmlRenderer,
     fonts: &'a FontCache,
-    /// The separator of a document whose settings list none.
-    plain_separator: [BlockContent; 1],
+    /// The separator and the continuation separator of a document whose settings
+    /// list none.
+    plain_separators: [[BlockContent; 1]; 2],
     laid_out: RefCell<HashMap<StoryKey, Rc<StoryCache>>>,
 }
 
@@ -224,13 +340,19 @@ impl<'a> NoteBook<'a> {
             line_rule: Some(STLineSpacingRule::Auto),
             ..Default::default()
         };
-        let run = Run { run_content: vec![RunContent::Separator(Box::new(CTEmpty))], ..Default::default() };
-        let paragraph = Paragraph {
-            p_pr: Some(Box::new(ParagraphProperties { spacing: Some(Box::new(single)), ..Default::default() })),
-            paragraph_content: vec![ParagraphContent::R(Box::new(run))],
-            ..Default::default()
+        let plain = |rule: RunContent| {
+            let run = Run { run_content: vec![rule], ..Default::default() };
+            [BlockContent::P(Box::new(Paragraph {
+                p_pr: Some(Box::new(ParagraphProperties { spacing: Some(Box::new(single.clone())), ..Default::default() })),
+                paragraph_content: vec![ParagraphContent::R(Box::new(run))],
+                ..Default::default()
+            }))]
         };
-        Self { doc, fonts, plain_separator: [BlockContent::P(Box::new(paragraph))], laid_out: RefCell::default() }
+        let plain_separators = [
+            plain(RunContent::Separator(Box::new(CTEmpty))),
+            plain(RunContent::ContinuationSeparator(Box::new(CTEmpty))),
+        ];
+        Self { doc, fonts, plain_separators, laid_out: RefCell::default() }
     }
 
     /// Whether the document has no note.
@@ -252,15 +374,30 @@ impl<'a> NoteBook<'a> {
         note.r#type.is_none_or(|t| t == STFtnEdn::Normal).then_some(note.block_content.as_slice())
     }
 
-    /// The story of the notes' separator, for notes like `below`.
-    fn separator(&self, below: &Note) -> Option<Rc<StoryCache>> {
+    /// The story of a separator of the notes, for notes like `below`; of the
+    /// continuation separator where they are `continued`.
+    fn separator(&self, below: &Note, continued: bool) -> Option<Rc<StoryCache>> {
         let kind = below.of.0;
-        let separators = self.entries(kind).values().filter(|n| n.r#type == Some(STFtnEdn::Separator));
+        let which = if continued { STFtnEdn::ContinuationSeparator } else { STFtnEdn::Separator };
+        let separators = self.entries(kind).values().filter(|n| n.r#type == Some(which));
         let (key, content) = match separators.min_by_key(|n| n.id) {
-            Some(note) => (Some((kind, note.id)), note.block_content.as_slice()),
-            None => (None, self.plain_separator.as_slice()),
+            Some(note) => (Ok((kind, note.id)), note.block_content.as_slice()),
+            None => (Err(usize::from(continued)), self.plain_separators[usize::from(continued)].as_slice()),
         };
         self.story((key, None, below.band.width().to_bits()), kind, content)
+    }
+
+    fn story_of(&self, note: &Note) -> Option<Rc<StoryCache>> {
+        let key = (Ok(note.of), note.mark.clone(), note.band.width().to_bits());
+        self.story(key, note.of.0, self.content(note.of)?)
+    }
+
+    /// The height of `note` below its first line, or its first row.
+    fn below_first_line(&self, note: &Note) -> f64 {
+        let Some(story) = self.story_of(note) else { return 0.0 };
+        let end = BandEnd { bottom: f64::NEG_INFINITY, clip: f64::NEG_INFINITY, roomiest: true };
+        let Band { page, left, right } = note.band;
+        story.total_height - position_part(&story, &StoryCut::default(), Some(end), 0.0, page, left, right, None).bottom
     }
 
     /// The story of `content`, laid out the first time `key` asks for it.
@@ -282,27 +419,51 @@ impl<'a> NoteBook<'a> {
         Some(story)
     }
 
-    /// `notes` under their separator, from 0 down, and how far down they reach.
-    fn stack(&self, notes: &[Note]) -> (PlacedStory, f64) {
-        let mut placed = PlacedStory::default();
-        let mut bottom = 0.0;
-        let mut above: Option<Rc<StoryCache>> = None;
-        let separator = notes.first().and_then(|first| Some((self.separator(first)?, first.band)));
-        let stories = notes.iter().filter_map(|note| {
-            let key = (Some(note.of), note.mark.clone(), note.band.width().to_bits());
-            Some((self.story(key, note.of.0, self.content(note.of)?)?, note.band))
+    /// `notes` under their separator, down to where one has no room above `end`.
+    /// The one place that turns notes into what stands on a page.
+    fn fill(&self, notes: &[Note], end: Option<BandEnd>) -> Stand {
+        let mut stand = Stand::default();
+        let Some(first) = notes.first() else { return stand };
+        let continued = first.rest.is_some();
+        let drawn = self.separator(first, continued);
+        // Which one the notes leave room for.
+        let counts = if continued && !legacy_layout() { self.separator(first, false) } else { drawn.clone() };
+        let mut bottom = counts.as_ref().map_or(0.0, |s| s.total_height);
+        let separator = drawn.map(|s| {
+            let Band { page, left, right } = first.band;
+            position_story(&s, bottom - s.total_height, page, left, right, None)
         });
-        for (story, band) in separator.into_iter().chain(stories) {
-            let gap = |prev: Option<&ParagraphLayout>| story.blocks.first().map_or(0.0, |b| b.gap_above(prev).total);
+        let mut above = counts;
+        for (i, note) in notes.iter().enumerate() {
+            let Some(story) = self.story_of(note) else { continue };
+            let from = note.rest.clone().unwrap_or_default();
             let last = above.as_ref().and_then(|above| BlockCache::paragraph_before(&above.blocks, above.blocks.len()));
-            let top = bottom + (gap(last) - gap(None));
-            let mut part = position_story(&story, top, band.page, band.left, band.right, None);
-            placed.lines.append(&mut part.lines);
-            placed.rows.append(&mut part.rows);
-            bottom = top + story.total_height;
+            let top = bottom + story.space_below(last, &from);
+            let end = end.map(|end| BandEnd { roomiest: end.roomiest && i == 0, ..end });
+            let Band { page, left, right } = note.band;
+            let mut part = position_part(&story, &from, end, top, page, left, right, None);
+            if part.cut.is_none() || !part.placed.is_empty() {
+                bottom = part.bottom;
+            }
+            stand.placed.lines.append(&mut part.placed.lines);
+            stand.placed.rows.append(&mut part.placed.rows);
+            if let Some(cut) = part.cut {
+                let waiting = notes[i + 1..].iter().map(|note| Note { rest: note.rest.clone().or(Some(StoryCut::default())), ..note.clone() });
+                stand.rest = std::iter::once(Note { rest: Some(cut), ..note.clone() }).chain(waiting).collect();
+                break;
+            }
             above = Some(story);
         }
-        (placed, bottom)
+        // A separator stands over notes only.
+        if !stand.placed.is_empty() || stand.rest.is_empty() {
+            stand.height = bottom;
+            if let Some(mut separator) = separator {
+                separator.lines.append(&mut stand.placed.lines);
+                separator.rows.append(&mut stand.placed.rows);
+                stand.placed = separator;
+            }
+        }
+        stand
     }
 }
 
@@ -313,10 +474,10 @@ fn refs_in<'i>(items: impl Iterator<Item = &'i Item>) -> Vec<NoteRef> {
     refs.into_iter().map(|(_, note)| note).collect()
 }
 
-/// The notes that `lines` of a table refer to, in the order of their text. A
-/// reference that no item writes a mark for does not count there.
-pub(crate) fn refs_on<'l>(lines: impl Iterator<Item = &'l PagedLine>) -> Vec<NoteRef> {
-    lines.flat_map(|line| refs_in(line.segments.iter().flat_map(|s| &s.items))).collect()
+/// The notes that each of the `lines` of a table refers to, of those that refer
+/// to any. A reference that no item writes a mark for does not count there.
+pub(crate) fn refs_on<'l>(lines: impl Iterator<Item = &'l PagedLine>) -> Vec<Vec<NoteRef>> {
+    lines.map(|line| refs_in(line.segments.iter().flat_map(|s| &s.items))).filter(|refs| !refs.is_empty()).collect()
 }
 
 impl ParagraphCache {

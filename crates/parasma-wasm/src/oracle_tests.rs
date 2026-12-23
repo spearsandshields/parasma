@@ -4400,7 +4400,7 @@ fn restart_empty_para_reflow() {
 
 #[test]
 fn restart_continuous_carry() {
-    // Carry-seeded section-entry checkpoint (capture site c with a NON-empty
+    // Carry-seeded section-entry checkpoint (captured as its section is entered, with a NON-empty
     // `current` + live carried_in) feeding the column-balancing pass. The
     // carry-shared page legitimately holds TWO checkpoints: section 0's
     // never fires a page arm, section 1's entry restores the carried title.
@@ -4909,7 +4909,7 @@ fn checkpoint_capture_fires_when_gated() {
     drop(log);
 
     // FORCED: a float-free doc captures only under the test override — first
-    // capture is the document's page 0 (section entry, site c).
+    // capture is the document's page 0 (section entry).
     let mut viewer = match Viewer::new() {
         Ok(v) => v,
         Err(_) => panic!("Viewer::new failed"),
@@ -21435,8 +21435,12 @@ fn noted_docx(mode: u32, foot_pr: &str, notes: &[&str], body: &str) -> Vec<u8> {
         r#"<w:settings {W_NS}><w:footnotePr>{foot_pr}<w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr><w:compat>{}</w:compat></w:settings>"#,
         compat_mode(mode),
     );
+    with_footnotes(unzip_add(paged_docx(body), "word/settings.xml", settings), notes)
+}
+
+/// `docx` with footnotes that hold `notes`, numbered from 1.
+fn with_footnotes(docx: Vec<u8>, notes: &[&str]) -> Vec<u8> {
     let notes: String = notes.iter().zip(1..).map(|(note, id)| format!(r#"<w:footnote w:id="{id}">{note}</w:footnote>"#)).collect();
-    let docx = unzip_add(paged_docx(body), "word/settings.xml", settings);
     let docx = unzip_replace(docx, "word/_rels/document.xml.rels", "</Relationships>",
         r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>"#);
     unzip_add(docx, "word/footnotes.xml", format!("<w:footnotes {W_NS}>{FOOTNOTE_RULES}{notes}</w:footnotes>"))
@@ -21563,6 +21567,201 @@ fn line_spacing_hangs_over_into_the_notes_before_mode_15() {
         // 23.7 lines of 33.7 px, half of which is spacing.
         assert_eq!(lines_per_page(&v)[0], first, "mode {mode}");
     }
+}
+
+/// The lines of text and of notes on each page, the separator with the notes.
+fn text_and_notes(v: &Viewer) -> Vec<(usize, usize)> {
+    lines_per_page(v).into_iter().zip(page_notes(v).iter().map(Vec::len)).collect()
+}
+
+/// `n` lines that no other of a document has.
+fn tagged(tag: &str, n: usize) -> String {
+    (0..n).map(|i| p("", &r("", &format!("{tag}l{i}")))).collect()
+}
+
+/// What of a note has no room goes on at the foot of the next page, and the
+/// text above it. Compatibility mode 15 cuts a note only under a line at the top
+/// of a page, and finishes it before a page that a break starts; the modes
+/// before it cut it under any line, and go on with the text beside the rest
+/// (measured in Word). Inferred: in the modes before 15, a section on a new page
+/// and the end of the document; and the tall line in all of them.
+#[test]
+fn a_note_without_room_goes_on_on_the_next_page() {
+    let (one, two) = (|n: usize| vec![tagged("a", n)], |n: usize| vec![tagged("a", n), tagged("b", n)]);
+    let text = noted("text", 1);
+    let break_before = p("<w:pageBreakBefore/>", &r("", "after")) + &fillers(3);
+    let break_after = |para: &str| para.replace("</w:p>", r#"<w:r><w:br w:type="page"/></w:r></w:p>"#);
+    let section = p(&format!("<w:sectPr>{PG}</w:sectPr>"), &(r("", "text") + &note_ref("footnote", 1, false)));
+    let both = p("", &[r("", "text"), note_ref("footnote", 1, false), note_ref("footnote", 2, false)].concat());
+    let row = |content: &str| tbl(&format!("<w:tr>{}</w:tr>", tc(content))) + "<w:p/>";
+    let tall = p(r#"<w:spacing w:line="480" w:lineRule="exact"/>"#, &r("", "tall"));
+    let cases = [
+        ("under a line in mid-page", one(60), fillers(10) + &text + &fillers(60),
+            vec![(11, 43), (35, 19), (25, 0)], vec![(10, 0), (1, 53), (45, 9), (15, 0)]),
+        ("above a paragraph that starts a page", one(60), text.clone() + &break_before,
+            vec![(1, 53), (4, 9)], vec![(1, 53), (0, 9), (4, 0)]),
+        ("above a page break", one(60), break_after(&text) + &fillers(4),
+            vec![(1, 53), (4, 9)], vec![(1, 53), (0, 9), (4, 0)]),
+        ("above a section on a new page", one(60), section + &fillers(4),
+            vec![(1, 53), (4, 9)], vec![(1, 53), (0, 9), (4, 0)]),
+        ("at the end", one(120), text.clone(), vec![(1, 53), (0, 54), (0, 16)], vec![(1, 53), (0, 54), (0, 16)]),
+        ("two of one line", two(3), fillers(51) + &both, vec![(52, 2), (0, 6)], vec![(51, 0), (1, 7)]),
+        ("with too little room beside it for a tall line", one(104), text.clone() + &tall + &fillers(3),
+            vec![(1, 53), (0, 53), (4, 0)], vec![(1, 53), (0, 53), (4, 0)]),
+        ("of a table's row", one(60), fillers(10) + &row(&text) + &fillers(3),
+            vec![(11, 43), (4, 19)], vec![(10, 0), (1, 53), (4, 9)]),
+    ];
+    for (what, notes, body, before_15, in_15) in cases {
+        let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
+        for (mode, want) in [(12, &before_15), (14, &before_15), (15, &in_15)] {
+            let v = layout(noted_docx(mode, "", &notes, &body));
+            assert_eq!(&text_and_notes(&v), want, "{what}, mode {mode}");
+        }
+    }
+}
+
+/// Over the rest of a note stands the continuation separator (§17.18.33). In
+/// compatibility mode 15 it has the separator's room, in the modes before its
+/// own (measured in Word).
+#[test]
+fn the_rest_of_a_note_stands_under_the_continuation_separator() {
+    use crate::wml::linebreak::DrawnMark;
+    let note = tagged("a", 60);
+    let body = noted("text", 1) + &fillers(60);
+    for (mode, beside) in [(14, 43), (15, 45)] {
+        let docx = unzip_replace(noted_docx(mode, "", &[&note], &body), "word/footnotes.xml",
+            "<w:continuationSeparator/></w:r></w:p>", &format!("<w:continuationSeparator/></w:r></w:p>{}", tagged("goes on", 2)));
+        let v = layout(docx);
+        let (notes, pages) = (page_notes(&v), v.pages.borrow());
+        assert_eq!(notes[0][..2], ["-", "al0"], "mode {mode}");
+        assert_eq!(notes[1], ["-", "goes onl0", "goes onl1", "al52", "al53", "al54", "al55", "al56", "al57", "al58", "al59"], "mode {mode}");
+        assert_eq!(lines_per_page(&v)[1], beside, "mode {mode}");
+        for (page, whole_line) in [(0, false), (1, true)] {
+            let rule = &pages[page].notes.lines[0].segments[0].items[0];
+            assert_eq!(rule.drawn_mark, Some(DrawnMark::NoteRule { whole_line }), "mode {mode}, page {page}");
+        }
+        let last = pages[1].notes.lines.last().unwrap();
+        assert_px(last.baseline_y - last.ascent + last.line_height, 960.0, "the rest ends at the foot");
+    }
+}
+
+/// Whatever refers to them, however long they are and wherever the pages end,
+/// notes are drawn whole and once, as the text is, and no text runs into them. A
+/// page laid out from a restart holds the same part of them.
+#[test]
+fn notes_lose_and_repeat_nothing() {
+    use crate::engine::displaylist::DrawCmd;
+    let line = |tag: &str, id: i64| p("", &(r("", tag) + &note_ref("footnote", id, false)));
+    let broken = |tag: &str, n: usize, at: &[(usize, i64)]| (0..n).map(|i| {
+        let noted = at.iter().find(|(line, _)| *line == i).map_or(String::new(), |(_, id)| note_ref("footnote", *id, false));
+        r("", &format!("{tag}l{i}")) + &noted + if i + 1 < n { "<w:r><w:br/></w:r>" } else { "" }
+    }).collect::<String>();
+    let row = |tr_pr: &str, content: &str| format!("<w:tr><w:trPr>{tr_pr}</w:trPr>{}</w:tr>", tc(content));
+    let table = |rows: &[String]| tbl(&rows.concat()) + "<w:p/>";
+    let rows = |tag: &str, n: usize| (0..n).map(|i| row("", &p("", &r("", &format!("{tag}r{i}"))))).collect::<String>();
+    let page_break = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let next_page = format!("<w:p><w:pPr><w:sectPr>{PG}</w:sectPr></w:pPr></w:p>");
+    let square = r#"<wp:wrapSquare wrapText="bothSides"/>"#;
+    let page_box = |tag: &str| floating_text_box_run(tag, square, 952_500)
+        .replace(r#"<wp:positionV relativeFrom="paragraph">"#, r#"<wp:positionV relativeFrom="page">"#).replace("952500", "2857500");
+    let bodies = [
+        ("a paragraph over pages", p("", &broken("t", 70, &[(10, 1), (40, 2), (65, 3)]))),
+        ("a paragraph whose lines stay together", tagged("f", 45) + &p("<w:keepLines/>", &broken("t", 8, &[(1, 1), (6, 2)])) + &line("u", 3)),
+        ("headings", tagged("f", 44) + &p("<w:keepNext/>", &(r("", "h") + &note_ref("footnote", 1, false))) + &line("t", 2) + &line("u", 3)),
+        ("rows", table(&[row("<w:tblHeader/>", &line("head", 1)), rows("t", 40), row("", &line("u", 2)), rows("v", 30), row("", &line("w", 3))])),
+        ("a row over pages", table(&[row("", &(line("t", 1) + &tagged("f", 50) + &line("u", 2) + &tagged("g", 20) + &line("v", 3)))])),
+        ("a row that is not cut", tagged("f", 40) + &table(&[row("<w:cantSplit/>", &(line("t", 1) + &tagged("g", 9) + &line("u", 2))), row("", &line("v", 3))])),
+        ("a row that fits on no page", table(&[row("<w:cantSplit/>", &(line("t", 1) + &tagged("g", 70) + &line("u", 2))), row("", &line("v", 3))])),
+        ("merged cells", tagged("f", 40) + &merging("", &[
+            &[('v', &*(line("t", 1) + &tagged("m", 14) + &line("u", 2))), ('-', &*tagged("a", 7))],
+            &[('^', ""), ('-', &*tagged("b", 7))],
+            &[('^', ""), ('-', &*(tagged("c", 7) + &line("v", 3)))],
+        ]) + "<w:p/>"),
+        ("page breaks", p("", &[r("", "t"), note_ref("footnote", 1, false), page_break.into(), r("", "u"), note_ref("footnote", 2, false)].concat())
+            + &p("<w:pageBreakBefore/>", &(r("", "v") + &note_ref("footnote", 3, false) + page_break + &r("", "w")))),
+        ("sections on new pages", line("t", 1) + &next_page + &line("u", 2) + &next_page + &line("v", 3)),
+        ("sections on one page", line("t", 1) + &ends_section(&line("u", 2), "") + &tagged("f", 30) + &line("v", 3)),
+        ("sections in columns", line("t", 1) + &ends_section(&line("u", 2), "") + &tagged("f", 70) + &ends_section(&line("v", 3), TWO_COLUMNS) + &tagged("g", 9)),
+        ("a box that text above it wraps around", tagged("f", 20) + &line("t", 1) + &p("", &(broken("u", 9, &[(4, 2)]) + &page_box("box"))) + &tagged("g", 30) + &line("v", 3)),
+    ];
+    let ns = r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#;
+    let words = |xml: &str| xml.split("<w:t").skip(1).filter(|t| t.starts_with([' ', '>'])).map(|t|
+        t[t.find('>').unwrap() + 1..t.find("</w:t>").unwrap()].to_owned()).collect::<Vec<_>>();
+    let mut wrong = Vec::new();
+    for (what, body) in &bodies {
+        for mode in [12, 15] {
+            for size in [1, 7, 60, 130] {
+                let what = format!("{what}, notes of {size} lines, mode {mode}");
+                let notes = [tagged("n1", size), tagged("n2", size), tagged("n3", 2)];
+                let docx = noted_docx(mode, "", &[&notes[0], &notes[1], &notes[2]], body);
+                let docx = unzip_replace(docx, "word/document.xml", "<w:body>", &format!("<w:body {ns}>"));
+                let docx = if what.contains("one page") || what.contains("columns") { last_section_continuous(docx) } else { docx };
+                let v = layout(docx.clone());
+                let mut shown: Vec<String> = (0..v.page_count()).flat_map(|i| page_ops(&v, i, None)).filter_map(|c| match c {
+                    DrawCmd::FillText { text, .. } => Some(text.replace('\u{200c}', "")),
+                    _ => None,
+                }).filter(|t| t != "head" && t.trim().parse::<u32>().is_err() && !t.trim().is_empty()).collect();
+                let mut held = words(&(body.clone() + &notes.concat()));
+                held.retain(|t| t != "head");
+                shown.sort_unstable();
+                held.sort_unstable();
+                if shown != held {
+                    let lost: Vec<&String> = held.iter().filter(|t| !shown.contains(t)).take(4).collect();
+                    wrong.push(format!("{what}: {} of {} drawn, lost {lost:?}", shown.len(), held.len()));
+                }
+                for (i, page) in v.pages.borrow().iter().enumerate() {
+                    let Some(first) = page.notes.lines.first() else { continue };
+                    let bottom = page.elements.iter().map(|e| match e {
+                        PageElement::Line(l) => l.baseline_y - l.ascent + l.line_height,
+                        PageElement::TableRow(row) => row.y_top + row.height_px,
+                    }).fold(0.0, f64::max);
+                    if !what.contains("columns") && bottom > first.baseline_y - first.ascent + 0.01 {
+                        wrong.push(format!("{what}: page {i} has text to {bottom} over notes from {}", first.baseline_y - first.ascent));
+                    }
+                }
+                if size == 60 {
+                    assert_restartable(&what, docx);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A page that opens with the rest of a note can be laid out again from its
+/// start: for a box that the text above it wraps around (§20.4.2.17), where text
+/// stands beside the rest; and for the height of its running head, where the
+/// page is all note.
+#[test]
+fn restart_a_page_that_opens_with_the_rest_of_a_note() {
+    let square = r#"<wp:wrapSquare wrapText="bothSides"/>"#;
+    let page_box = floating_text_box_run("box", square, 2_857_500)
+        .replace(r#"<wp:positionV relativeFrom="paragraph">"#, r#"<wp:positionV relativeFrom="page">"#);
+    let ns = r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#;
+    let note = tagged("n", 60);
+    let body = noted("text", 1) + &tagged("f", 25) + &p("", &(r("", "anchor") + &page_box)) + &tagged("g", 30);
+    let beside = unzip_replace(noted_docx(15, "", &[&note], &body), "word/document.xml", "<w:body>", &format!("<w:body {ns}>"));
+    let v = layout(beside.clone());
+    assert!(!v.rollback_log.borrow().is_empty(), "the page is laid out again for the box");
+    assert_eq!(page_notes(&v).iter().map(Vec::len).collect::<Vec<_>>(), [53, 9, 0]);
+    assert_eq!(lines_per_page(&v)[..2], [1, 45]);
+    assert_restartable("restart_rest_beside_a_box", beside);
+
+    let head = heading(TALL_HEAD, false).replace("</w:p>", &(note_ref("footnote", 1, false) + "</w:p>"));
+    let header = narrow(&styleref(r#""heading 1""#, "mmm"));
+    let all_note = with_footnotes(hf_docx(&rh_styles(), &header, "<w:p/>", &(head + &para("after"))), &[&tagged("n", 150)]);
+    let v = layout(all_note.clone());
+    let pages = v.pages.borrow();
+    let held: Vec<usize> = (0..pages.len()).filter(|&i| pages[i].is_empty()).collect();
+    assert!(!held.is_empty(), "a page is all note");
+    for i in held {
+        assert!(band_height(&pages[i], true) > 48.0, "page {i} has the tall head");
+        let first = &pages[i].notes.lines[0];
+        assert!(first.baseline_y - first.ascent >= body_band(&pages[i]).0 - 0.01, "page {i}: the notes start under it");
+    }
+    assert_eq!(page_notes(&v).concat().iter().filter(|l| l.contains('l')).count(), 150, "every line of the note");
+    drop(pages);
+    assert_restartable("restart_all_note_under_a_running_head", all_note);
 }
 
 /// Notes set right under the text (§17.18.34) stand there on a page that the
