@@ -33,10 +33,11 @@ are held stable regardless.
   or else where the document's equation settings do, which center it unless
   they say otherwise. The alignment of its paragraph, such as left or
   justified, moved it to the side, and left and right set on the equation were
-  not read. A document can turn these settings off, and then the paragraph's
-  alignment counts. Text that shares a paragraph with such an equation keeps
-  the paragraph's alignment; it was centered too. The indent of a paragraph's
-  first line does not move an equation that has the line to itself.
+  not read, nor were the margins that a document can set for its equations. It
+  can turn these settings off, and then the paragraph's alignment counts. Text
+  that shares a paragraph with such an equation keeps the paragraph's
+  alignment; it was centered too. The indent of a paragraph's first line does
+  not move an equation that has the line to itself.
 - Documents: a line break in an equation starts a new line; the equation went
   on beside it. One at the end of a paragraph leaves an empty line, as in Word.
   The lines are set as the file asks: centered as one block with their starts

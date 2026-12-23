@@ -8342,6 +8342,49 @@ fn math_settings_place_the_lines_after_a_break() {
     }
 }
 
+/// §22.1.2.59, §22.1.2.90: a display equation has margins of its own within those
+/// of its paragraph, unless they leave it no room, and one in a line of text none.
+#[test]
+fn math_settings_set_margins() {
+    let margins = |jc: &str, pr: &str, math: &str| {
+        display_lines(&format!(r#"<m:defJc m:val="{jc}"/>{pr}"#), "", math)
+    };
+    let both = r#"<m:lMargin m:val="720"/><m:rMargin m:val="2880"/>"#;
+    let (left, right) = (MATH_LEFT + 48.0, MATH_LEFT + MATH_ROOM - 192.0);
+    let short = mr("a=b");
+    let (x, ..) = margins("left", both, &short)[0];
+    assert_px(x, left, "the left margin");
+    let (x, width, _) = margins("right", both, &short)[0];
+    assert_px(x + width, right, "the right margin");
+    let (x, width, _) = margins("centerGroup", both, &short)[0];
+    assert_px(x + width / 2.0, (left + right) / 2.0, "between them");
+    // An inch each where they have no value.
+    let (x, ..) = margins("left", "<m:lMargin/>", &short)[0];
+    assert_px(x, MATH_LEFT + 96.0, "no value");
+    let (x, width, _) = margins("right", "<m:rMargin/>", &short)[0];
+    assert_px(x + width, MATH_LEFT + MATH_ROOM - 96.0, "no value, right");
+    // A line ends at the one, and the next is indented from the other.
+    let lines = margins("left", both, &long_sum(60, "+a"));
+    assert!(lines.iter().all(|(x, width, _)| x + width <= right));
+    assert_px(lines[1].0, left + 96.0, "the second line");
+    // The left one does not count where the two leave no room.
+    let wide = r#"<m:lMargin m:val="8000"/><m:rMargin m:val="2880"/>"#;
+    let lines = margins("left", wide, &long_sum(60, "+a"));
+    assert_px(lines[0].0, MATH_LEFT, "no left margin");
+    assert!(lines.iter().all(|(x, width, _)| x + width <= right));
+    // A right one that leaves none itself is an inch.
+    let wide = r#"<m:rMargin m:val="10000"/>"#;
+    let (x, width, _) = margins("right", wide, &short)[0];
+    assert_px(x + width, MATH_LEFT + MATH_ROOM - 96.0, "an inch");
+    // Not where the document turns its settings off, nor in a line of text.
+    let (x, ..) = margins("left", &format!(r#"{both}<m:dispDef m:val="0"/>"#), &short)[0];
+    assert_px(x, MATH_LEFT, "settings off");
+    let settings = format!("<m:mathPr>{both}</m:mathPr>");
+    let body = p("", &format!("<m:oMath>{short}</m:oMath>{}", r("", " text")));
+    let (x, ..) = equation_lines(&layout(math_docx_with(&body, &settings)))[0];
+    assert_px(x, MATH_LEFT, "in a line of text");
+}
+
 /// An equation in a line of text breaks where the line ends and goes on at the
 /// start of the next one, as the text does. Its last letter meets the edge of a
 /// line that is set right: the space at the cut is on neither line.

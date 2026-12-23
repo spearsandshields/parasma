@@ -1083,8 +1083,8 @@ impl LineAlign {
     ) -> LineSegment {
         math::join_parts(&mut items);
         let display = math::lone_display(&items);
-        if display.is_some() {
-            math::spread_over(&mut items, right - left);
+        if let Some(display) = display {
+            math::spread_over(&mut items, display.room(right - left));
         }
         let align = display.and_then(|d| d.align).unwrap_or(self);
         let fill = match align {

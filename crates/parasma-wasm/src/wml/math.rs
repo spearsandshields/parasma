@@ -1135,6 +1135,10 @@ pub(crate) struct MathSettings {
     /// broken off the one before it, px (§22.1.2.120 `m:wrapIndent`). `None`
     /// where it stands at the right edge (§22.1.2.121 `m:wrapRight`).
     wrap_indent: Option<f64>,
+    /// How far in from the edges of its paragraph a display equation has its own, at
+    /// the left (§22.1.2.59 `m:lMargin`) and at the right (§22.1.2.90 `m:rMargin`),
+    /// px.
+    margins: (f64, f64),
 }
 
 impl MathSettings {
@@ -1146,9 +1150,10 @@ impl MathSettings {
         nary_limits_over: true,
         break_at: BreakAt::Before,
         wrap_indent: Some(Self::INCH),
+        margins: (0.0, 0.0),
     };
 
-    /// What an `m:wrapIndent` with no value is, px.
+    /// What a measure with no value is, px.
     const INCH: f64 = 96.0;
 
     pub(crate) fn from_settings(settings_xml: &str) -> Self {
@@ -1158,11 +1163,15 @@ impl MathSettings {
         };
         let value = |name| settings_value(settings_xml, name).flatten();
         let is = |name, other: &str| value(name).as_deref() == Some(other);
-        let twips = |name| Some(twips_to_px(parse_twips(&value(name)?)?));
+        let special = on("dispDef").unwrap_or(true);
+        // With `other` where the document does not name it.
+        let px = |name, other: f64| match settings_value(settings_xml, name) {
+            Some(Some(twips)) => parse_twips(&twips).map_or(other, |t| twips_to_px(t.max(0))),
+            Some(None) => Self::INCH,
+            None => other,
+        };
         Self {
-            display_jc: on("dispDef")
-                .unwrap_or(true)
-                .then(|| Jc::parse(value("defJc").as_deref())),
+            display_jc: special.then(|| Jc::parse(value("defJc").as_deref())),
             small_fractions: on("smallFrac").unwrap_or(false),
             integral_limits_over: is("intLim", "undOvr"),
             nary_limits_over: !is("naryLim", "subSup"),
@@ -1174,24 +1183,28 @@ impl MathSettings {
                 },
                 _ => BreakAt::Before,
             },
-            wrap_indent: (!on("wrapRight").unwrap_or(false))
-                .then(|| twips("wrapIndent").unwrap_or(Self::INCH)),
+            wrap_indent: (!on("wrapRight").unwrap_or(false)).then(|| px("wrapIndent", Self::INCH)),
+            margins: match special {
+                true => (px("lMargin", 0.0), px("rMargin", 0.0)),
+                false => (0.0, 0.0),
+            },
         }
     }
 
-    /// How a line of a display equation is set that is broken off the one before
-    /// it. `None` where the document turns its math settings off: then it is set
-    /// as the first one is.
-    fn broken_off(&self) -> Option<Display> {
-        self.display_jc?;
-        Some(Display {
-            align: Some(match self.wrap_indent {
-                Some(_) => LineAlign::Left,
-                None => LineAlign::Right,
-            }),
-            block: 0.0,
-            lead: self.wrap_indent.unwrap_or(0.0),
-        })
+    /// How a line of a display equation is set that is broken off one set as
+    /// `first`: likewise where the document turns its math settings off.
+    fn broken_off(&self, first: Display) -> Display {
+        let (align, block, lead) = match (self.display_jc, self.wrap_indent) {
+            (None, _) => (first.align, first.block, 0.0),
+            (_, Some(indent)) => (Some(LineAlign::Left), 0.0, indent),
+            (_, None) => (Some(LineAlign::Right), 0.0, 0.0),
+        };
+        Display {
+            align,
+            block,
+            lead,
+            ..first
+        }
     }
 }
 
@@ -1249,12 +1262,25 @@ pub(crate) struct Display {
     block: f64,
     /// How far from the start of that block it starts, px.
     lead: f64,
+    /// [`MathSettings::margins`].
+    margins: (f64, f64),
 }
 
 impl Display {
+    /// Its margins between edges `width` apart. The left one does not count where
+    /// they leave no room, and a right one that leaves none is an inch.
+    fn margins(self, width: f64) -> (f64, f64) {
+        match self.margins {
+            (left, right) if left + right <= width => (left, right),
+            (_, right) if right <= width => (0.0, right),
+            _ => (0.0, MathSettings::INCH.min(width)),
+        }
+    }
+
     /// How wide its line can be between edges `width` apart.
     pub(crate) fn room(self, width: f64) -> f64 {
-        width - self.lead
+        let (left, right) = self.margins(width);
+        width - left - right - self.lead
     }
 
     /// Where a line `width` wide starts between the edges `left` and `right`,
@@ -1264,6 +1290,8 @@ impl Display {
     /// Declared: a line too wide for them starts at `left`, where its start can be
     /// read, and one that would fit but for its indent is indented less.
     pub(crate) fn x(self, align: LineAlign, left: f64, right: f64, width: f64) -> f64 {
+        let margins = self.margins(right - left);
+        let (left, right) = (left + margins.0, right - margins.1);
         let room = right - left;
         let block = width.max(self.block).min(room);
         align.x(left, right, block) + self.lead.min(room - width).max(0.0)
@@ -1540,9 +1568,9 @@ fn layout_equation(
             align: equation.jc.map(Jc::align),
             block,
             lead,
+            margins: settings.margins,
         };
-        let after = Display { lead: 0.0, ..own };
-        let broken_off = settings.broken_off().unwrap_or(after);
+        let broken_off = settings.broken_off(own);
         let mut display = own;
         for (i, mut part) in line.parts.into_iter().enumerate() {
             part.display = equation.display.then_some(display);
