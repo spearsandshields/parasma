@@ -10,6 +10,22 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: an equation draws every character its file holds. A "<", ">" or
+  "&", and any character the file gives by its number, was left out of its
+  text, and read wrong as a bracket or an operator sign.
+- Documents: letters in an equation take the alphabet set for them, such as
+  double-struck, script or Fraktur, and are upright or bold italic where the
+  file says so; all were drawn in the usual italic. A fraction set without a
+  bar has none, and the limits of a sum or an integral stand where the file
+  puts them.
+- Documents: a bracket, separator or accent that an equation gives as no
+  character is not drawn; the usual one was. Where the file names no
+  separator, a vertical line stands between the parts of a bracket, as the
+  format defines, not a comma, and an empty part counts. A part of an
+  equation that holds nothing draws nothing; some drew marks such as "^".
+- Documents: a file whose equations or shapes nest without end no longer
+  crashes the page. An equation nested more than 64 deep is left out, and a
+  file with markup of that kind nested past 256 levels is refused.
 - Documents: search finds Hebrew and Arabic text of more than one word, and
   text in two directions, in the order it reads; it looked for the words in
   the order a line draws them. A match on part of a Hebrew or Arabic word is

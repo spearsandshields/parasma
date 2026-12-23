@@ -22,9 +22,8 @@
 //! boxes (per-edge rules via the horizontal [`MathNode::Rule`] + vertical
 //! [`MathNode::VRule`]) and phantoms (dimensions reserved, nothing painted).
 //! [`layout_element`] matches `MathElement` exhaustively with a real 2D arm for
-//! every variant; [`linearize`] survives only as the ultimate empty-subtree
-//! degrade (a construct that produced zero primitives shows its plain text) —
-//! nothing ever vanishes and nothing panics.
+//! every variant. An object that holds nothing draws nothing. A line break in a
+//! run (`w:br`) is not laid out yet: a zone is one line.
 //!
 //! Parser follow-ons (deferred to the fork): `barPr/m:pos`, `groupChrPr` pos/
 //! vertJc, `borderBoxPr` per-edge hide + strikes, and `phantPr`
@@ -661,8 +660,7 @@ impl MathBox {
 // ─── entry points ────────────────────────────────────────────────────────────
 
 /// Lay out one math zone into a flat atom. `base` carries the body font family +
-/// size + color; `is_display` marks `<m:oMathPara>`. Never panics; an
-/// empty/parse-empty zone degrades to its plain-text glyph run.
+/// size + color; `is_display` marks `<m:oMathPara>`.
 pub(crate) fn layout_math_zone(
     zone: &MathZone,
     base: &RunStyle,
@@ -680,17 +678,6 @@ pub(crate) fn layout_math_zone(
         ..base.clone()
     };
     let mut b = layout_zone(zone, base, &ctx);
-    // Ultimate safety net: a zone that produced NOTHING AT ALL — no primitives
-    // and no reserved extent — still shows its text (e.g. an all-unknown subtree
-    // whose text() is non-empty). A zone that reserved extent but drew nothing is
-    // a deliberate `m:phant` (invisible spacer) and must stay blank, so the net
-    // is gated on zero width as well as zero nodes.
-    if b.nodes.is_empty() && b.width == 0.0 {
-        let text = zone.text();
-        if !text.is_empty() {
-            b = glyph_box(&text, &ctx.route(base), &ctx);
-        }
-    }
     b.is_display = is_display;
     b
 }
@@ -733,14 +720,14 @@ fn collect_from_elem(
             for c in &elem.children {
                 if let ooxml_wml::RawXmlNode::Element(e) = c {
                     if math_local_name(&e.name) == "oMath" {
-                        let zone = e.parse_as::<MathZone>().unwrap_or_default();
+                        let zone = parse_zone(e);
                         out.push((position, Box::new(layout_math_zone(&zone, base, fc, true))));
                     }
                 }
             }
         }
         "oMath" => {
-            let zone = elem.parse_as::<MathZone>().unwrap_or_default();
+            let zone = parse_zone(elem);
             out.push((position, Box::new(layout_math_zone(&zone, base, fc, false))));
         }
         _ => {
@@ -752,6 +739,12 @@ fn collect_from_elem(
             }
         }
     }
+}
+
+/// The zone an `<m:oMath>` holds. One the parser refuses, because it nests
+/// deeper than anything can lay out, is empty.
+fn parse_zone(elem: &ooxml_wml::RawXmlElement) -> MathZone {
+    elem.parse_as().unwrap_or_default()
 }
 
 /// Local name of a possibly-namespaced element name (`m:oMath` -> `oMath`).
@@ -839,7 +832,7 @@ fn layout_zone(zone: &MathZone, style: &RunStyle, ctx: &MathContext) -> MathBox 
 }
 
 fn layout_element(el: &MathElement, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let laid = match el {
+    match el {
         MathElement::Run(r) => layout_run(r, style, ctx),
         MathElement::Fraction(f) => layout_fraction(f, style, ctx),
         MathElement::Superscript(s) => layout_script(s, style, ctx, ScriptKind::Super),
@@ -860,17 +853,8 @@ fn layout_element(el: &MathElement, style: &RunStyle, ctx: &MathContext) -> Math
         MathElement::Box(b) => layout_box(b, style, ctx),
         MathElement::BorderBox(b) => layout_border_box(b, style, ctx),
         MathElement::Phantom(p) => layout_phantom(p, style, ctx),
-    };
-    // Ultimate degrade: a construct whose armed layout produced NO primitives
-    // (an all-empty child subtree) still shows its plain text via `linearize`'s
-    // glyph fallback — nothing ever vanishes. A `Phantom` is EXEMPT: its empty
-    // node list is intentional (it reserves width while painting nothing), so it
-    // must not be re-linearized back into visible glyphs. Every populated
-    // construct (all real fixtures) returns unchanged.
-    if laid.nodes.is_empty() && !matches!(el, MathElement::Phantom(_)) {
-        return linearize(el, style, ctx);
+        MathElement::Break => MathBox::empty(),
     }
-    laid
 }
 
 /// Horizontally concatenate boxes on a shared baseline (dy = 0).
@@ -1049,9 +1033,12 @@ fn estimate_width(text: &str, style: &RunStyle) -> f64 {
     text.chars().count() as f64 * pt_to_px(style.font_pt) * 0.5
 }
 
-/// A single-run box carrying `text` in `style` (used by `linearize` and the
-/// empty-zone safety net).
+/// A single-run box carrying `text` in `style`. No text, as in a character
+/// property without a value, is no box.
 fn glyph_box(text: &str, style: &RunStyle, ctx: &MathContext<'_>) -> MathBox {
+    if text.is_empty() {
+        return MathBox::empty();
+    }
     let (shaped, w, a, d) = measure(text, style, ctx);
     MathBox {
         width: w,
@@ -1168,7 +1155,7 @@ fn layout_fraction(f: &Fraction, style: &RunStyle, ctx: &MathContext) -> MathBox
     out.absorb(num, (w - num_w) / 2.0, -(axis + gap + num_desc));
     // Denominator: centered, hanging below the bar by `thickness + den_gap`.
     out.absorb(den, (w - den_w) / 2.0, -axis + thickness + den_gap + den_asc);
-    // The fraction rule (omitted for NoBar / Linear-degrade with no bar).
+    // The fraction rule, which a `noBar` fraction does not have.
     if !no_bar {
         out.nodes.push(MathNode::Rule { x: 0.0, y: -axis, w, thickness });
     }
@@ -1354,7 +1341,8 @@ fn layout_nary_subsup(
 // ─── delimiters (stretchy brackets) ──────────────────────────────────────────
 
 fn layout_delimiter(d: &Delimiter, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let sep = d.separator_char.as_deref().unwrap_or(",");
+    // §22.1.2.95: with no `m:sepChr` the separator is U+2502.
+    let sep = d.separator_char.as_deref().unwrap_or("\u{2502}");
     let mut inner: Vec<MathBox> = Vec::new();
     for (i, child) in d.elements.iter().enumerate() {
         if i > 0 {
@@ -1589,16 +1577,16 @@ fn stack_over_under(base: MathBox, lim: MathBox, side: StackSide, gap: f64) -> M
 /// Equation array (`m:eqArr`): a single centred column of full-size rows. Mirrors
 /// the single-column matrix path — every row at BASE size, centred on the math
 /// axis — so wrapping the result in the already-working [`layout_delimiter`]
-/// grows the brackets to the full stacked height (that is the binomial). Aligned
-/// systems (the `&` alignment points) are not implemented; each row is
-/// centred for now, which is exact for the 2-row binomial.
+/// grows the brackets to the full stacked height (that is the binomial). Rows do
+/// not align at their `&` marks yet; each is centred, which is exact for the
+/// 2-row binomial.
 fn layout_equation_array(e: &EquationArray, style: &RunStyle, ctx: &MathContext) -> MathBox {
     let em = pt_to_px(style.font_pt);
     let axis = ctx.consts.axis(style.font_pt); // real MATH axis_height (else proxy)
     // stack_gap_min from the MATH table (proxy 0.35em) — the inter-row spacing.
     let row_gap = ctx.consts.stack_gap * em;
 
-    let rows: Vec<MathBox> = e.equations.iter().map(|z| layout_zone(z, style, ctx)).collect();
+    let rows: Vec<MathBox> = e.equations.iter().map(|z| layout_array_row(z, style, ctx)).collect();
     let n = rows.len();
     if n == 0 {
         return MathBox::empty();
@@ -1628,6 +1616,20 @@ fn layout_equation_array(e: &EquationArray, style: &RunStyle, ctx: &MathContext)
     out
 }
 
+/// One argument of an equation array. An `&` in its own text is an align or a
+/// spacer mark, never a character (§22.1.2.34). In a literal or a normal text
+/// run no character has a meaning beyond itself (§22.1.2.58, §22.1.2.74).
+fn layout_array_row(zone: &MathZone, style: &RunStyle, ctx: &MathContext) -> MathBox {
+    let plain = |r: &MathRun| r.properties.as_ref().is_some_and(|p| p.literal || p.normal);
+    row(zone.elements.iter().map(|el| match el {
+        MathElement::Run(r) if r.text.contains('&') && !plain(r) => {
+            let unmarked = MathRun { text: r.text.replace('&', ""), properties: r.properties.clone() };
+            layout_run(&unmarked, style, ctx)
+        }
+        other => layout_element(other, style, ctx),
+    }))
+}
+
 /// Function application (`m:func`): the function NAME (rendered upright — sin/
 /// log/tan are operators, not variables), a thin space, then the argument laid
 /// out with normal italic classing, all on a shared baseline.
@@ -1648,10 +1650,11 @@ fn layout_function(f: &Function, style: &RunStyle, ctx: &MathContext) -> MathBox
 
 /// Map an OMML accent codepoint to a SPACING display glyph the snapped-rect /
 /// glyph paint path can render (combining marks won't stand alone). An unmapped
-/// accent degrades to `^` rather than vanishing.
-fn accent_glyph(chr: Option<&str>) -> &'static str {
-    let c = chr.and_then(|s| s.chars().next()).unwrap_or('\u{0302}');
-    match c as u32 {
+/// accent degrades to `^` rather than vanishing. `None` when `m:chr` is present
+/// without a value, which means no accent (§22.1.2.20).
+fn accent_glyph(chr: Option<&str>) -> Option<&'static str> {
+    let c = chr.map_or(Some('\u{0302}'), |s| s.chars().next())?;
+    Some(match c as u32 {
         0x0302 => "^",
         0x0303 => "~",
         0x0304 | 0x0305 => "\u{203E}", // ‾ overline
@@ -1661,7 +1664,7 @@ fn accent_glyph(chr: Option<&str>) -> &'static str {
         0x0301 => "\u{00B4}",  // ´ acute
         0x20D7 => "\u{2192}",  // → vector-arrow proxy
         _ => "^",
-    }
+    })
 }
 
 /// Accent (`m:acc`): an overlay glyph centred horizontally ABOVE the base, a
@@ -1670,7 +1673,10 @@ fn accent_glyph(chr: Option<&str>) -> &'static str {
 fn layout_accent(a: &Accent, style: &RunStyle, ctx: &MathContext) -> MathBox {
     let gap = ctx.consts.accent_gap * pt_to_px(style.font_pt);
     let base = layout_zone(&a.base, style, ctx);
-    let accent = glyph_box(accent_glyph(a.character.as_deref()), &ctx.route(style), ctx);
+    let Some(accent) = accent_glyph(a.character.as_deref()) else {
+        return base;
+    };
+    let accent = glyph_box(accent, &ctx.route(style), ctx);
 
     let base_w = base.width;
     let base_asc = base.ascent;
@@ -1742,6 +1748,9 @@ fn layout_group_char(g: &GroupChar, style: &RunStyle, ctx: &MathContext) -> Math
     let base_desc = base.descent;
 
     let ch = g.character.as_deref().unwrap_or("\u{23DF}"); // ⏟ underbrace
+    if ch.is_empty() {
+        return base; // `m:chr` without a value: no character (§22.1.2.20)
+    }
     let top = match g.position {
         Some(VerticalPosition::Top) => true,
         Some(VerticalPosition::Bottom) => false,
@@ -1878,102 +1887,6 @@ fn layout_phantom(p: &Phantom, style: &RunStyle, ctx: &MathContext) -> MathBox {
         nodes: Vec::new(), // render nothing
         is_display: false,
     }
-}
-
-// ─── graceful degradation for deferred constructs ────────────────────────────
-
-/// Lay out a deferred construct as a horizontal row at base size, RECURSING
-/// into real layout for its child zones (so nested armed constructs keep their
-/// 2D geometry). Never vanishes: an empty result falls back to the construct's
-/// plain-text glyph run. Never panics: the `MathElement` enum is matched
-/// exhaustively via the catch-all.
-fn linearize(el: &MathElement, style: &RunStyle, ctx: &MathContext) -> MathBox {
-    let small = scaled(style, ctx.consts.script_percent);
-    let routed = ctx.route(style);
-    let gb = |t: &str| glyph_box(t, &routed, ctx);
-    let mut parts: Vec<MathBox> = Vec::new();
-
-    match el {
-        MathElement::Radical(r) => {
-            if !r.degree.elements.is_empty() {
-                parts.push(layout_zone(&r.degree, &small, ctx));
-            }
-            parts.push(gb("\u{221A}")); // √
-            parts.push(layout_zone(&r.base, style, ctx));
-        }
-        MathElement::Nary(n) => {
-            parts.push(gb(n.operator.as_deref().unwrap_or("\u{2211}"))); // ∑
-            parts.push(layout_zone(&n.subscript, &small, ctx));
-            parts.push(layout_zone(&n.superscript, &small, ctx));
-            parts.push(layout_zone(&n.base, style, ctx));
-        }
-        MathElement::Delimiter(d) => {
-            parts.push(gb(d.begin_char.as_deref().unwrap_or("(")));
-            let sep = d.separator_char.as_deref().unwrap_or(",");
-            for (i, inner) in d.elements.iter().enumerate() {
-                if i > 0 {
-                    parts.push(gb(sep));
-                }
-                parts.push(layout_zone(inner, style, ctx));
-            }
-            parts.push(gb(d.end_char.as_deref().unwrap_or(")")));
-        }
-        MathElement::Function(f) => {
-            parts.push(layout_zone(&f.name, style, ctx));
-            parts.push(gb("("));
-            parts.push(layout_zone(&f.argument, style, ctx));
-            parts.push(gb(")"));
-        }
-        MathElement::PreScript(p) => {
-            parts.push(layout_zone(&p.subscript, &small, ctx));
-            parts.push(layout_zone(&p.superscript, &small, ctx));
-            parts.push(layout_zone(&p.base, style, ctx));
-        }
-        MathElement::LowerLimit(l) | MathElement::UpperLimit(l) => {
-            parts.push(layout_zone(&l.base, style, ctx));
-            parts.push(layout_zone(&l.limit, &small, ctx));
-        }
-        MathElement::Accent(a) => parts.push(layout_zone(&a.base, style, ctx)),
-        MathElement::Bar(b) => parts.push(layout_zone(&b.base, style, ctx)),
-        MathElement::GroupChar(g) => parts.push(layout_zone(&g.base, style, ctx)),
-        MathElement::Box(b) => parts.push(layout_zone(&b.content, style, ctx)),
-        MathElement::BorderBox(b) => parts.push(layout_zone(&b.content, style, ctx)),
-        MathElement::Phantom(p) => parts.push(layout_zone(&p.content, style, ctx)),
-        MathElement::Matrix(m) => {
-            for (ri, r) in m.rows.iter().enumerate() {
-                if ri > 0 {
-                    parts.push(gb(" "));
-                }
-                for (ci, cell) in r.iter().enumerate() {
-                    if ci > 0 {
-                        parts.push(gb(" "));
-                    }
-                    parts.push(layout_zone(cell, style, ctx));
-                }
-            }
-        }
-        MathElement::EquationArray(e) => {
-            for (i, eq) in e.equations.iter().enumerate() {
-                if i > 0 {
-                    parts.push(gb(" "));
-                }
-                parts.push(layout_zone(eq, style, ctx));
-            }
-        }
-        // Run / Fraction / scripts never reach here (handled by layout_element),
-        // but the compiler needs the arm — degrade to text.
-        _ => {}
-    }
-
-    let out = row(parts);
-    if out.nodes.is_empty() {
-        // Nothing rendered (e.g. every child zone was empty) — show the text.
-        let text = el.text();
-        if !text.is_empty() {
-            return gb(&text);
-        }
-    }
-    out
 }
 
 // ─── rendering ───────────────────────────────────────────────────────────────

@@ -7879,8 +7879,7 @@ fn math_delimiter_snaps_to_a_math_size_variant() {
 
 #[test]
 fn math_alphabet_maps_planes_and_letterlike_holes() {
-    // Pure map (m:sty/m:scr planes aren't parsed by the fork yet — documented
-    // follow-on — so this exercises the alphabet map directly). Every mapped code
+    // Pure map: this exercises the alphabet map directly. Every mapped code
     // point must exist in the shipped XITS face (the tofu guard's premise).
     use crate::wml::math::{math_alpha_pure, MathPlane};
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts");
@@ -7969,6 +7968,154 @@ fn math_without_math_face_falls_back_to_proxies() {
     assert!(x.italic, "without a math face the synthetic italic flag drives the slant");
     // Brackets present as ordinary (point-scaled) glyphs.
     assert!(m.glyphs.iter().any(|g| g.text == "("), "proxy brackets still render as glyphs");
+}
+
+/// The first math atom of a paragraph that holds only the zone `math`.
+fn math_snap(math: &str) -> MathSnap {
+    let viewer = layout(math_docx(&format!("<w:p><m:oMath>{math}</m:oMath></w:p>")));
+    item_snaps(&viewer).into_iter().find_map(|i| i.math).expect("a math atom")
+}
+
+/// Every character a zone draws, in drawing order, as the file spells it.
+fn math_text(math: &str) -> String {
+    math_snap(math).glyphs.into_iter().map(|g| g.text).collect()
+}
+
+#[test]
+fn math_draws_the_characters_references_name() {
+    assert_eq!(math_text("<m:r><m:t>x&lt;y</m:t></m:r>"), "x<y");
+    assert_eq!(math_text("<m:r><m:t>a&gt;0&amp;b</m:t></m:r>"), "a>0&b");
+    assert_eq!(math_text("<m:r><m:t>&#8707;x</m:t></m:r>"), "\u{2203}x");
+    assert_eq!(
+        math_text(
+            r#"<m:d><m:dPr><m:begChr m:val="&lt;"/><m:endChr m:val="&#93;"/></m:dPr>
+               <m:e><m:r><m:t>x</m:t></m:r></m:e></m:d>"#
+        ),
+        "<x]"
+    );
+}
+
+/// §22.1.2.95: with no `m:sepChr` the arguments are separated by U+2502, and an
+/// argument that holds nothing still counts.
+#[test]
+fn math_delimiter_separates_every_argument() {
+    let arg = |t: &str| format!("<m:e><m:r><m:t>{t}</m:t></m:r></m:e>");
+    let three = format!("{}<m:e/>{}", arg("a"), arg("b"));
+    assert_eq!(math_text(&format!("<m:d>{three}</m:d>")), "(a\u{2502}\u{2502}b)");
+    let d = |sep: &str| math_text(&format!("<m:d><m:dPr>{sep}</m:dPr>{three}</m:d>"));
+    assert_eq!(d(r#"<m:sepChr m:val=";"/>"#), "(a;;b)");
+    assert_eq!(d("<m:sepChr/>"), "(ab)");
+}
+
+/// §22.1.2.10, §22.1.2.33, §22.1.2.20: a character property without a value
+/// means no character, where an absent one means the default.
+#[test]
+fn math_character_without_a_value_draws_nothing() {
+    let e = "<m:e><m:r><m:t>x</m:t></m:r></m:e>";
+    let d = |pr: &str| math_text(&format!("<m:d><m:dPr>{pr}</m:dPr>{e}</m:d>"));
+    assert_eq!(d(""), "(x)");
+    assert_eq!(d("<m:begChr/>"), "x)");
+    assert_eq!(d("<m:endChr></m:endChr>"), "(x");
+    assert_eq!(d("<m:begChr/><m:endChr/>"), "x");
+
+    // The object without its character is as large as what it holds.
+    let bare = math_snap("<m:r><m:t>x</m:t></m:r>");
+    for object in [
+        format!("<m:acc><m:accPr><m:chr/></m:accPr>{e}</m:acc>"),
+        format!("<m:groupChr><m:groupChrPr><m:chr/></m:groupChrPr>{e}</m:groupChr>"),
+        format!("<m:d><m:dPr><m:begChr/><m:endChr/></m:dPr>{e}</m:d>"),
+    ] {
+        let m = math_snap(&object);
+        assert_eq!(m.glyphs.iter().map(|g| g.text.as_str()).collect::<String>(), "x", "{object}");
+        assert_eq!((m.width, m.ascent, m.descent), (bare.width, bare.ascent, bare.descent), "{object}");
+    }
+    let nary = "<m:nary><m:naryPr><m:chr/></m:naryPr><m:sub/><m:sup/>";
+    assert_eq!(math_text(&format!("{nary}{e}</m:nary>")), "x");
+}
+
+/// §22.1.2.34: an `&` in an argument of an equation array is a mark. In a
+/// literal or a normal text run, and outside an array, it is a character.
+#[test]
+fn math_array_marks_are_not_drawn() {
+    let row = |run: &str| format!("<m:eqArr><m:e><m:r>{run}</m:r></m:e></m:eqArr>");
+    assert_eq!(math_text(&row("<m:t>a&amp;=b&amp;&amp;c</m:t>")), "a=bc");
+    assert_eq!(math_text(&row("<m:rPr><m:lit/></m:rPr><m:t>a&amp;b</m:t>")), "a&b");
+    assert_eq!(math_text(&row("<m:rPr><m:nor/></m:rPr><m:t>a&amp;b</m:t>")), "a&b");
+    assert_eq!(math_text(&row("<m:t>&amp;</m:t>")), "");
+    assert_eq!(math_text("<m:r><m:t>a&amp;b</m:t></m:r>"), "a&b");
+}
+
+/// The properties of a run choose its letters (§22.1.2.94, §22.1.2.111,
+/// §22.1.2.74), and those of an object its shape (§22.1.2.118, §22.1.2.53).
+#[test]
+fn math_properties_reach_the_layout() {
+    let raw = |pr: &str| -> String {
+        let run = format!("<m:r><m:rPr>{pr}</m:rPr><m:t>R</m:t></m:r>");
+        math_snap(&run).glyphs.into_iter().map(|g| g.raw).collect()
+    };
+    assert_eq!(raw(""), "\u{1D445}");
+    assert_eq!(raw(r#"<m:sty m:val="p"/>"#), "R");
+    assert_eq!(raw("<m:nor/>"), "R");
+    assert_eq!(raw(r#"<m:sty m:val="bi"/>"#), "\u{1D479}");
+    assert_eq!(raw(r#"<m:scr m:val="double-struck"/>"#), "\u{211D}");
+    assert_eq!(raw(r#"<m:scr m:val="fraktur"/><m:sty m:val="p"/>"#), "\u{211C}");
+
+    let fraction = |pr: &str| {
+        math_snap(&format!(
+            "<m:f><m:fPr>{pr}</m:fPr><m:num><m:r><m:t>a</m:t></m:r></m:num>\
+             <m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>"
+        ))
+    };
+    assert_eq!(fraction("").rules.len(), 1);
+    assert_eq!(fraction(r#"<m:type m:val="noBar"/>"#).rules.len(), 0);
+
+    let sum = |pr: &str| {
+        let m = math_snap(&format!(
+            "<m:nary><m:naryPr><m:chr m:val=\"\u{2211}\"/>{pr}</m:naryPr>\
+             <m:sub><m:r><m:t>k</m:t></m:r></m:sub><m:sup/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary>"
+        ));
+        m.dx("k").unwrap() > m.dx("\u{2211}").unwrap() + m.glyphs[0].font_pt / 2.0
+    };
+    assert!(!sum(r#"<m:limLoc m:val="undOvr"/>"#), "the limit is under the sum");
+    assert!(sum(r#"<m:limLoc m:val="subSup"/>"#), "the limit is beside the sum");
+}
+
+/// A `w:br` in a math run draws nothing itself, and neither does an object
+/// that holds nothing.
+#[test]
+fn math_that_holds_nothing_draws_nothing() {
+    assert_eq!(math_text("<m:r><m:t>a</m:t><w:br/><m:t>b</m:t></m:r>"), "ab");
+    let e = "<m:e/>";
+    for empty in [
+        "<m:r><w:br/></m:r>",
+        r#"<m:f><m:fPr><m:type m:val="noBar"/></m:fPr><m:num/><m:den/></m:f>"#,
+        "<m:sSup><m:e/><m:sup/></m:sSup>",
+        "<m:func><m:fName/><m:e/></m:func>",
+        "<m:limLow><m:e/><m:lim/></m:limLow>",
+        "<m:nary><m:naryPr><m:chr/></m:naryPr><m:sub/><m:sup/><m:e/></m:nary>",
+        "<m:m><m:mr><m:e/><m:e/></m:mr></m:m>",
+    ] {
+        assert_eq!(math_text(empty), "", "{empty}");
+    }
+    // A phantom stays hidden inside an object that shows nothing else.
+    let phantom = "<m:phant><m:e><m:r><m:t>x</m:t></m:r></m:e></m:phant>";
+    let script = format!("<m:sSup><m:e>{phantom}</m:e><m:sup/></m:sSup>{e}");
+    assert_eq!(math_text(&script), "");
+    assert!(math_snap(&script).width > 0.0);
+}
+
+/// Math nested without end must not overflow the stack, which would abort the
+/// whole page. As deep as the parser reads, it lays out. Past that the zone
+/// is empty, and past what any raw element may nest the document is refused.
+#[test]
+fn math_nested_without_end_is_refused() {
+    let nested = |n: usize| {
+        format!("{}<m:r><m:t>x</m:t></m:r>{}", "<m:d><m:e>".repeat(n), "</m:e></m:d>".repeat(n))
+    };
+    assert!(math_text(&nested(64)).contains('x'));
+    assert_eq!(math_text(&nested(65)), "");
+    let endless = math_docx(&format!("<w:p><m:oMath>{}</m:oMath></w:p>", nested(50_000)));
+    assert!(crate::repair::load_docx_tolerant(endless).is_err());
 }
 
 #[test]
