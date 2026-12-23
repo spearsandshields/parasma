@@ -404,9 +404,9 @@ pub(crate) fn layout_inline_text_boxes(
 /// as a header lays out its band (`wml::story`): between the left and right
 /// margins, starting below the top margin, and moved down within the space
 /// the margins leave when the frame anchors it to the centre or bottom
-/// (§20.4.2.22). Content taller than that space starts at the top margin when
-/// top-anchored and overflows evenly or upward otherwise, as anchoring
-/// specifies; the paint clips it to the box. A linked box (§20.4.2.34) does so
+/// (§20.4.2.22). Content taller than that space starts at the top margin, or
+/// overflows upward when bottom-anchored; the paint clips it to the box. Seen in
+/// Word when centred; declared, not measured, at the bottom. A linked box (§20.4.2.34) does so
 /// with its part of the story it shares (`wml::linked`). A group's or a canvas's
 /// members ([`GroupMember`]) stand where they are, each laid out in its own
 /// frame. A text path is fitted to the box ([`fit_text_path`]). A shape that
@@ -472,7 +472,7 @@ pub(crate) fn layout_text_box(
     let room = height_px - ins.top - ins.bottom;
     let shift = ins.top + match frame.anchor {
         TextBoxAnchor::Top => 0.0,
-        TextBoxAnchor::Center => (room - height) / 2.0,
+        TextBoxAnchor::Center => ((room - height) / 2.0).max(0.0),
         TextBoxAnchor::Bottom => room - height,
     };
     for line in &mut lines {

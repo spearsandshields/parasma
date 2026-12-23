@@ -18100,6 +18100,20 @@ fn box_table(after: &str) -> String {
     )
 }
 
+/// Centred text taller than its box starts at the box's top, so its first line
+/// shows.
+#[test]
+fn centred_text_taller_than_its_box_starts_at_the_top() {
+    let first_line = |anchor: &str| {
+        let lines: String = (0..9).map(|i| p("", &r("", &format!("l{i}")))).collect();
+        let run = floating_text_box_run("box", "<wp:wrapNone/>", 0)
+            .replace("<w:p><w:r><w:t>box</w:t></w:r></w:p>", &lines)
+            .replace("<wps:bodyPr/>", &format!(r#"<wps:bodyPr anchor="{anchor}"/>"#));
+        drawn_at(&layout(drawing_body_docx(&p("", &run))), "l0").2
+    };
+    assert_px(first_line("ctr"), first_line("t"), "as with text set at the top");
+}
+
 /// A table wider than its box is drawn past the box's sides, its outer borders
 /// too; text is still cut there.
 #[test]
