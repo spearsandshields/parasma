@@ -126,6 +126,9 @@ are held stable regardless.
   thousands shown as `13K`, digits set in groups as in a phone number, optional
   digits (`#.##`), hidden zeros, and text formats such as `"Bob "@`. Fractions
   and exponents show the plain number for now, no longer a broken one.
+- Spreadsheets: underlined, struck out, raised and lowered text in a cell looks
+  so, a link among it. All four underlines are there: single, double, and the two
+  for accounting, which stand below the letters.
 - Charts: an axis whose number format has quoted text, such as `"$"#,##0`, shows
   it. Its labels read `$&quot`.
 - Spreadsheets: a number that is wider than its cell no longer loses digits or

@@ -916,7 +916,7 @@ pub(crate) fn collect_items(
             let mut mark_style = style.clone();
             if mark_style.vert_align == VertAlign::Baseline {
                 mark_style.vert_align = VertAlign::Superscript;
-                mark_style.font_pt *= crate::SCRIPT_SCALE;
+                mark_style.font_pt *= crate::engine::paint::SCRIPT_SCALE;
             }
             let (width, content_width, shaped) =
                 measure_item_text(&text, &mut mark_style, font_cache, &faces);

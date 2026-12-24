@@ -168,7 +168,7 @@ fn rows_are_measured_anew_with_other_fonts() {
 #[test]
 fn a_text_that_nobody_has_time_for_still_has_lines() {
     let faces = FaceCache::new();
-    let ruler = Ruler { font: None, font_pt: 15.0, faces: &faces };
+    let ruler = Ruler { font: None, font_pt: 15.0, faces: &faces, scale: 1.0, foot: 0.0 };
     let text = "0123456789 ".repeat(100);
     let count = |mut left: usize| (count_lines(&text, 110.0, &ruler, 1000, &mut left), left);
     assert_eq!(count(10_000), (100, 10_000 - 256 - 1024 - 1100));

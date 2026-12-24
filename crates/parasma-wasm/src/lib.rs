@@ -8523,7 +8523,7 @@ impl RunStyle {
         let glyph_features = GlyphFeatures::new(kerning, ligatures);
 
         let font_pt = if vert_align != VertAlign::Baseline {
-            font_pt * SCRIPT_SCALE
+            font_pt * engine::paint::SCRIPT_SCALE
         } else {
             font_pt
         };
@@ -8738,10 +8738,6 @@ pub(crate) fn on_off(v: &str) -> bool {
 pub(crate) fn check_toggle(field: &Option<Box<ooxml_wml::types::OnOffElement>>) -> Option<bool> {
     field.as_ref().map(|ct| ct.value.as_deref().is_none_or(on_off))
 }
-
-/// The size of raised or lowered text (§17.3.2.42 `vertAlign`) as a share of
-/// the run's own size.
-pub(crate) const SCRIPT_SCALE: f64 = 0.583;
 
 /// Resolve a toggle (bold, italic, etc.) through the full OOXML cascade
 /// per §17.7.3.

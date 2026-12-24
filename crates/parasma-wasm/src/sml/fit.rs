@@ -74,7 +74,7 @@ pub(super) fn shown(cell: &PageCell, width: f64, format: &CellFormat, ruler: &Ru
         Some(whole) if shrinks => (whole, within.max(1.0)),
         whole => {
             let digit = wide(&Formatted::plain("0".into()), ruler, None).max(0.01);
-            let scale = format.font.face.known_digit_px().map_or(1.0, |known| known / digit);
+            let scale = format.font.face.known_digit_px().map_or(1.0, |known| known * ruler.scale / digit);
             let has = |shown: &Formatted, room: f64| wide(shown, ruler, Some(scale)) <= room + 0.01;
             let shorter = || {
                 let general = |n: f64| format.num_fmt.as_ref().is_none_or(|f| f.has_general(n));

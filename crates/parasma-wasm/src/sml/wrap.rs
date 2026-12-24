@@ -13,7 +13,10 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
+use ooxml_sml::types::UnderlineStyle;
+
 use crate::engine::fonts::{font_metrics, font_slot_class, text_has_complex, FaceCache, FontCache, FontSlot, LoadedFont};
+use crate::engine::paint::{VertAlign, SCRIPT_SCALE, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP};
 use crate::engine::units::pt_to_px;
 
 use super::format::CellFont;
@@ -22,15 +25,27 @@ use super::model::{CellText, HAlign};
 /// Measures text in the font of a cell.
 pub(super) struct Ruler<'r, 'f> {
     pub(super) font: Option<&'f LoadedFont>,
+    /// The size that the text is drawn in.
     pub(super) font_pt: f64,
     pub(super) faces: &'r FaceCache<'f>,
+    /// `font_pt` as a share of what the font has, less than 1 for raised or lowered
+    /// text (§18.4.14).
+    pub(super) scale: f64,
+    /// The pixels under the font for an accounting underline ([`Self::rules`]).
+    pub(super) foot: f64,
 }
 
 impl<'r, 'f> Ruler<'r, 'f> {
     /// `family` is the one that is loaded for that of `font`.
     pub(super) fn new(font: &CellFont, family: &str, fonts: &'f FontCache, faces: &'r FaceCache<'f>) -> Self {
         let weight = if font.bold { 700 } else { 400 };
-        Ruler { font: fonts.resolve(family, weight, font.italic), font_pt: font.face.size_pt, faces }
+        let scale = if font.vert_align == VertAlign::Baseline { 1.0 } else { SCRIPT_SCALE };
+        let foot = match font.underline {
+            UnderlineStyle::SingleAccounting => 1.0,
+            UnderlineStyle::DoubleAccounting => 1.0 + SECOND_LINE_PX,
+            _ => 0.0,
+        };
+        Ruler { font: fonts.resolve(family, weight, font.italic), font_pt: font.face.size_pt * scale, faces, scale, foot }
     }
 
     /// Tells the font from others, 0 as long as it is not loaded.
@@ -39,12 +54,40 @@ impl<'r, 'f> Ruler<'r, 'f> {
     }
 
     /// The line of the font above and below its baseline, about that of Calibri
-    /// as long as the font is not loaded.
+    /// as long as the font is not loaded. Raised and lowered text has that of the
+    /// size that its font has otherwise.
     pub(super) fn line(&self) -> (f64, f64) {
-        match self.font.map(|font| font_metrics(font, self.font_pt)) {
+        let size = self.font_pt / self.scale;
+        let (above, below) = match self.font.map(|font| font_metrics(font, size)) {
             Some(m) => (m.line_gap + m.ascent, m.descent),
-            None => (0.95 * pt_to_px(self.font_pt), 0.27 * pt_to_px(self.font_pt)),
+            None => (0.95 * pt_to_px(size), 0.27 * pt_to_px(size)),
+        };
+        (above, below + self.foot)
+    }
+
+    /// How far below the baseline of a line its text stands, and the lines under and
+    /// through it that `font` asks for, each a pixel thick.
+    ///
+    /// A single and a double underline are "drawn through the descenders of
+    /// characters such as g and p", the accounting ones "under the descenders"
+    /// (§18.18.85). These stand below all that the font may draw, so the text makes
+    /// room for them at the foot of its cell. Strike goes "through the horizontal
+    /// middle of the text" (§18.4.10).
+    pub(super) fn rules(&self, font: &CellFont) -> (f64, Vec<f64>) {
+        let em = pt_to_px(self.font_pt);
+        let drop = -em * font.vert_align.rise();
+        let under = if self.foot > 0.0 { self.line().1 - self.foot + 0.5 } else { drop + em * UNDERLINE_DROP };
+        let mut rules = Vec::new();
+        if font.underline != UnderlineStyle::None {
+            rules.push(under);
         }
+        if matches!(font.underline, UnderlineStyle::Double | UnderlineStyle::DoubleAccounting) {
+            rules.push(under + SECOND_LINE_PX);
+        }
+        if font.strikethrough {
+            rules.push(drop - em * STRIKE_RISE);
+        }
+        (drop, rules)
     }
 
     /// The advance of each cluster of `text`, at the byte where it begins, and 0

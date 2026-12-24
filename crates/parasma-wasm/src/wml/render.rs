@@ -27,7 +27,9 @@ use crate::engine::border::{stroke_styled, wave_span, EdgeSide};
 use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache, ShapedRun, ThemeFonts, DEFAULT_FONT_FAMILY};
 use crate::engine::images::{draw_picture, PartBytes, PictureStyle};
 use crate::engine::transform::{Transform, Xywh};
-use crate::engine::paint::{GlyphFeatures, Kerning, Painter, RunStyle, Underline, VertAlign};
+use crate::engine::paint::{
+    GlyphFeatures, Kerning, Painter, RunStyle, Underline, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP,
+};
 use crate::engine::units::pt_to_px;
 use crate::wml::drawing::{is_layout_control, BoxContent, GroupMember, Insets, TextBoxAnchor, TextBoxFrame};
 use crate::wml::linked::Part;
@@ -929,11 +931,8 @@ pub(crate) fn draw_line(
             p.set_font(&item.style.font_css());
             p.set_fill_style_str(&item.style.color);
 
-            let text_y = match item.style.vert_align {
-                VertAlign::Superscript => line.baseline_y - pt_to_px(item.style.font_pt) * 0.5,
-                VertAlign::Subscript => line.baseline_y + pt_to_px(item.style.font_pt) * 0.25,
-                VertAlign::Baseline => line.baseline_y,
-            } - item.style.baseline_shift_px;
+            let rise = pt_to_px(item.style.font_pt) * item.style.vert_align.rise();
+            let text_y = line.baseline_y - rise - item.style.baseline_shift_px;
 
             let (run, order) = (item.shaped.as_ref(), TextOrder::of(item));
             let paint = || paint_run_text(p, &item.style, run, text, order, text_x, text_y);
@@ -967,21 +966,21 @@ pub(crate) fn draw_line(
             };
             let colour = item.style.underline_color.as_deref().unwrap_or(&item.style.color);
             let font_px = pt_to_px(item.style.font_pt);
-            paint_underline(p, ul, colour, left, line.baseline_y + font_px * 0.15, width);
+            paint_underline(p, ul, colour, left, line.baseline_y + font_px * UNDERLINE_DROP, width);
         }
 
         // Draw strikethrough
         if (item.style.strikethrough || item.style.double_strike) && item.image.is_none() && item.tab.is_none() {
             p.set_stroke_style_str(&item.style.color);
             let font_px = pt_to_px(item.style.font_pt);
-            let strike_y = line.baseline_y - font_px * 0.3;
+            let strike_y = line.baseline_y - font_px * STRIKE_RISE;
             p.set_line_width(1.0);
             p.begin_path();
             p.move_to(deco_x, strike_y);
             p.line_to(deco_x + deco_w, strike_y);
             p.stroke();
             if item.style.double_strike {
-                let y2 = strike_y + 2.0;
+                let y2 = strike_y + SECOND_LINE_PX;
                 p.begin_path();
                 p.move_to(deco_x, y2);
                 p.line_to(deco_x + deco_w, y2);
@@ -1058,7 +1057,7 @@ fn paint_check_box(p: &dyn Painter, checked: bool, x: f64, baseline_y: f64, styl
 /// Declared, not measured in Word: it is half a pixel thick, and as high over
 /// the baseline as a line that strikes the text out.
 fn paint_note_rule(p: &dyn Painter, x: f64, width: f64, baseline_y: f64, style: &RunStyle) {
-    let y = baseline_y - pt_to_px(style.font_pt) * 0.3;
+    let y = baseline_y - pt_to_px(style.font_pt) * STRIKE_RISE;
     p.set_stroke_style_str(&style.color);
     p.set_line_width(0.5);
     p.begin_path();
@@ -1138,8 +1137,8 @@ pub(crate) fn paint_run_text(
 /// line width; wavy ones are a run of half-wave curves near the page
 /// ([`wave_span`]).
 ///
-/// Declared: position and thickness are fixed fractions of the font size,
-/// not the font's own underline metrics.
+/// Declared: the thickness is the same for each font size, and not the font's
+/// own underline metrics.
 fn paint_underline(p: &dyn Painter, ul: Underline, colour: &str, x: f64, y: f64, width: f64) {
     use Underline as U;
     if width <= 0.0 {
@@ -1192,7 +1191,7 @@ fn paint_underline(p: &dyn Painter, ul: Underline, colour: &str, x: f64, y: f64,
         }
         U::Double => {
             straight(y);
-            straight(y + 2.0);
+            straight(y + SECOND_LINE_PX);
         }
         _ if !dash.is_empty() => {
             let segments: Vec<f64> = dash.iter().map(|d| d * t).collect();

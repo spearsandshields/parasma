@@ -87,12 +87,35 @@ impl Underline {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VertAlign {
     Baseline,
     Superscript,
     Subscript,
 }
+
+impl VertAlign {
+    /// How far the text is over its baseline, as a share of its own size.
+    pub(crate) fn rise(self) -> f64 {
+        match self {
+            VertAlign::Superscript => 0.5,
+            VertAlign::Subscript => -0.25,
+            VertAlign::Baseline => 0.0,
+        }
+    }
+}
+
+/// The size of raised or lowered text (§17.3.2.42, §18.4.14 `vertAlign`) as a
+/// share of the size that its font has otherwise.
+pub(crate) const SCRIPT_SCALE: f64 = 0.583;
+
+/// How far a line under a text is below its baseline, and one through it above, as
+/// shares of its size. Declared: they are not the font's own underline metrics.
+pub(crate) const UNDERLINE_DROP: f64 = 0.15;
+pub(crate) const STRIKE_RISE: f64 = 0.3;
+
+/// How many pixels the second of two such lines is below the first.
+pub(crate) const SECOND_LINE_PX: f64 = 2.0;
 
 /// Kerning for a run, relative to the canvas the run is drawn on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

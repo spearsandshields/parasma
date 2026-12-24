@@ -420,6 +420,9 @@ fn paint_cells(
             for line in text.lines.iter().filter(|line| !line.text.is_empty()) {
                 p.fill_text(&line.text, line.x, line.baseline_y)?;
             }
+            for &(x0, x1, y) in &text.rules {
+                p.fill_on_pixels(x0, y - 0.5, (x1 - 1.0).max(x0), y - 0.5, 1.0);
+            }
             Ok::<_, JsValue>(())
         };
         let (x0, x1) = match text.cut {
@@ -507,6 +510,11 @@ struct PlacedText<'a> {
     /// Those that show, from the first to the last. One where the cell does not
     /// wrap its text, or the [`fit::pieces`] of that one, from left to right.
     lines: Vec<PlacedLine>,
+    /// The lines under and through the text ([`Ruler::rules`]), each from one x to
+    /// another at a y: from the first character of a line to the last. Declared, not
+    /// measured in Excel: also under the blanks between them that fill a cell
+    /// (§18.8.31 `* `), but not under those at both ends of a number (`_x`).
+    rules: Vec<(f64, f64, f64)>,
     cut: Cut,
 }
 
@@ -615,6 +623,7 @@ fn place_texts<'a>(
         let mut pieces = shown.map(|shown| fit::pieces(shown, cell.w - 2.0 * CELL_TEXT_INSET_PX, &mut left, &ruler));
         let whole = if pieces.is_some() { "".into() } else { cell.text.get() };
         let (above, below) = ruler.line();
+        let (drop, under) = ruler.rules(&format.font);
 
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
         let align = format.h_align.unwrap_or(cell.align);
@@ -657,6 +666,7 @@ fn place_texts<'a>(
         let mut cut = if wraps && (top < -0.01 || foot > cell.h + 0.01) { Cut::AtCell } else { Cut::No };
         let (box_x, box_y) = (origin_x + cell.x, origin_y + cell.y);
         let mut placed = Vec::new();
+        let mut rules: Vec<(f64, f64, f64)> = Vec::new();
         for (n, line) in lines.iter().enumerate() {
             let top = top + n as f64 * pitch;
             let shows = |from: f64, to: f64| top < to && top + line_h > from;
@@ -676,14 +686,19 @@ fn place_texts<'a>(
             }
             let baseline_y = box_y + top + above;
             let text = &whole[part.start + line.text.start..part.start + line.text.end];
+            let first = placed.len();
             let mut x = x;
             for (text, advance) in pieces.take().unwrap_or_else(|| vec![(Some(text.to_string()), line.advance)]) {
-                placed.extend(text.map(|text| PlacedLine { text, x, advance, baseline_y }));
+                placed.extend(text.map(|text| PlacedLine { text, x, advance, baseline_y: baseline_y + drop }));
                 x += advance;
+            }
+            if let (Some(first), Some(last)) = (placed.get(first), placed.last()) {
+                let (x0, x1) = (first.x, last.x + last.advance);
+                rules.extend(under.iter().filter(|_| x1 > x0).map(|under| (x0, x1, baseline_y + under)));
             }
         }
         let font = fonts::css_font(format.font.italic, format.font.bold, ruler.font_pt, &family);
-        texts.push(PlacedText { cell, font, color, lines: placed, cut });
+        texts.push(PlacedText { cell, font, color, lines: placed, rules, cut });
     }
     texts
 }

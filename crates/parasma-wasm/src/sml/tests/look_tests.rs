@@ -35,7 +35,7 @@ pub(super) struct Drawn {
     /// The colour of each line that is not a gridline.
     lines: Vec<String>,
     /// The colour and the box of all that is drawn but texts, the last on top.
-    marks: Vec<(String, (f64, f64, f64, f64))>,
+    pub(super) marks: Vec<(String, (f64, f64, f64, f64))>,
 }
 
 impl Drawn {

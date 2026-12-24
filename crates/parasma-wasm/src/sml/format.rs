@@ -13,11 +13,12 @@ use ooxml_sml::ext::{
 };
 use ooxml_sml::types::{
     BooleanProperty, Border, BorderProperties, BorderStyle, CellAlignment, Color, Fill, Font, Format, Stylesheet,
-    VerticalAlignment,
+    UnderlineStyle, VerticalAlignRun, VerticalAlignment,
 };
 
 use crate::engine::border::Edge;
 use crate::engine::numfmt::{self, NumberFormat};
+use crate::engine::paint::VertAlign;
 use crate::engine::raw_xml::decode_char_refs;
 
 use super::model::{section_color, ColorCtx, HAlign, SheetFont};
@@ -35,6 +36,10 @@ pub(crate) struct CellFont {
     pub(crate) bold: bool,
     pub(crate) italic: bool,
     pub(crate) strikethrough: bool,
+    /// §18.4.13. A `<u/>` without `@val` is a single one.
+    pub(crate) underline: UnderlineStyle,
+    /// §18.4.14.
+    pub(crate) vert_align: VertAlign,
     /// `#RRGGBB`.
     pub(crate) color: String,
 }
@@ -53,6 +58,12 @@ impl CellFont {
             bold: on(&font.b),
             italic: on(&font.i),
             strikethrough: on(&font.strike),
+            underline: font.u.as_ref().map_or(UnderlineStyle::None, |u| u.value.unwrap_or(UnderlineStyle::Single)),
+            vert_align: match font.vert_align.as_ref().map(|v| v.value) {
+                Some(VerticalAlignRun::Superscript) => VertAlign::Superscript,
+                Some(VerticalAlignRun::Subscript) => VertAlign::Subscript,
+                _ => VertAlign::Baseline,
+            },
             color: color_or_automatic(font.font_color(), colors),
         }
     }
@@ -134,7 +145,7 @@ impl CellFormat {
         h: &mut u64,
     ) {
         let CellFormat { num_fmt, font, fill, borders, h_align, v_align, wrap, narrow } = self;
-        let CellFont { face: SheetFont { family, size_pt }, bold, italic, strikethrough, color } = &**font;
+        let CellFont { face: SheetFont { family, size_pt }, bold, italic, strikethrough, underline, vert_align, color } = &**font;
         feed_s(h, num_fmt.as_ref().map_or("", |f| f.code()));
         byte(h, *bold as u8);
         byte(h, *italic as u8);
@@ -166,6 +177,12 @@ impl CellFormat {
         }
         if *narrow != Narrow::Pounds {
             byte(h, 2 + *narrow as u8);
+        }
+        if *underline != UnderlineStyle::None {
+            byte(h, 8 + *underline as u8);
+        }
+        if *vert_align != VertAlign::Baseline {
+            byte(h, 16 + *vert_align as u8);
         }
     }
 }

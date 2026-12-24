@@ -19,6 +19,7 @@ mod height_tests;
 mod hidden_tests;
 mod index_tests;
 mod look_tests;
+mod mark_tests;
 mod ops_golden_tests;
 mod origin_tests;
 mod pane_tests;
