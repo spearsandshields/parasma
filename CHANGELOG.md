@@ -86,6 +86,9 @@ are held stable regardless.
   text ran over the cells next to it, or was cut off there. Lines that have no
   room are cut off at the cell: a row that has no height in the file does not
   grow yet.
+- Spreadsheets: a sheet called "R&D" reads so on its tab and in the matches of a
+  search, and shows its pictures and charts. The tab read "R&amp;D", and they
+  were missing. The same went for quotes, "<" and ">" in a name.
 - Spreadsheets: a long text that runs over the empty cells beside it leaves them
   their colour and their borders. It painted them over, in white or in the colour
   of its own cell.

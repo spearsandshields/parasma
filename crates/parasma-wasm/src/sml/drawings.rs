@@ -249,10 +249,7 @@ fn scan_workbook_sheets(xml: &str) -> Vec<(String, String)> {
         let Some(end) = tag_start.find('>') else { break };
         let tag = &tag_start[..end];
         if let (Some(name), Some(rid)) = (attr_value(tag, "name"), attr_value(tag, "r:id")) {
-            out.push((
-                super::model::sheet_name(&crate::engine::raw_xml::decode_xml_entities(name)).to_string(),
-                rid.to_string(),
-            ));
+            out.push((super::model::sheet_name(name), rid.to_string()));
         }
         rest = &tag_start[end..];
     }

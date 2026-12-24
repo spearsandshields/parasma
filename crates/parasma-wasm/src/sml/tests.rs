@@ -2381,6 +2381,11 @@ mod drawing_tests {
 
     /// The same in a sheet of one's own, which names it `<drawing r:id="rId1"/>`.
     pub(super) fn xlsx_with_drawing_in(drawing_xml: &str, sheet: &str) -> Vec<u8> {
+        xlsx_with_drawing_of(drawing_xml, sheet, WORKBOOK)
+    }
+
+    /// The same in a workbook of one's own, of one sheet.
+    fn xlsx_with_drawing_of(drawing_xml: &str, sheet: &str, workbook: &str) -> Vec<u8> {
         let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
@@ -2388,7 +2393,7 @@ mod drawing_tests {
         let str_parts: &[(&str, &str)] = &[
             ("[Content_Types].xml", CONTENT_TYPES_DRAWING),
             ("_rels/.rels", ROOT_RELS),
-            ("xl/workbook.xml", WORKBOOK),
+            ("xl/workbook.xml", workbook),
             ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
             ("xl/styles.xml", STYLES),
             ("xl/sharedStrings.xml", &strings),
@@ -2404,6 +2409,24 @@ mod drawing_tests {
         zw.start_file("xl/media/image1.png", opts).expect("zip start png");
         zw.write_all(TINY_PNG).expect("zip write png");
         zw.finish().expect("zip finish").into_inner()
+    }
+
+    /// A sheet's name is an attribute (§18.2.19), so `&` and quotes stand in it
+    /// as references. A reader sees the characters, and the sheet keeps its
+    /// pictures, which are found by its name.
+    #[test]
+    fn a_sheet_name_reads_as_its_author_wrote_it() {
+        let fc = calibri_font_cache();
+        let workbook = WORKBOOK.replace("Sheet1", "R&amp;D &#8212; &quot;Q1&quot;");
+        let bytes = xlsx_with_drawing_of(DRAWING_TWO_CELL, SHEET_WITH_DRAWING, &workbook);
+        let r = super::SmlRenderer::from_xlsx(bytes).expect("from_xlsx");
+        let name = "R&D \u{2014} \"Q1\"";
+        let pages = r.paginate_all(&fc);
+        assert_eq!(&*pages[0].sheet_name, name, "the tab");
+        assert_eq!(&*r.search_sheet(0, "x", Default::default(), &fc)[0].sheet_name, name, "a match of a search");
+        assert_eq!(pages[0].images.len(), 1, "the picture on paper");
+        let window = r.window_page(0, &fc, 1, 3, 0.0).expect("window");
+        assert_eq!(window.images.len(), 1, "the picture in the grid");
     }
 
     #[test]

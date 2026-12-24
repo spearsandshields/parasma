@@ -51,10 +51,12 @@ pub(super) fn face_name(font: &Font) -> Option<&str> {
     font.font_name().map(str::trim).filter(|name| !name.is_empty() && name.len() <= MAX_NAME)
 }
 
-/// The start of a sheet's name, as much of it as is kept: each page and each
-/// match of a search carries it.
-pub(crate) fn sheet_name(name: &str) -> &str {
-    crate::engine::raw_xml::first_chars(name, MAX_NAME)
+/// The name of a sheet as its author wrote it, from its `<sheet name=…>`
+/// (§18.2.19), which spells `&` as `&amp;`. Its start alone is kept: each page
+/// and each match of a search carries it. Drawings are found by this name.
+pub(crate) fn sheet_name(attribute: &str) -> String {
+    use crate::engine::raw_xml::{decode_char_refs, first_chars};
+    first_chars(&decode_char_refs(attribute), MAX_NAME).to_string()
 }
 
 impl SheetFont {
