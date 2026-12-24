@@ -5,7 +5,8 @@
 //! What several formats name, a font, a set of borders, a number format, is
 //! there once. So a cell costs the same whatever its format holds.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ooxml_sml::ext::{
@@ -203,6 +204,8 @@ pub(crate) struct CellFormats {
     list: Vec<CellFormat>,
     /// [`ColorCtx::indexed`].
     palette: Vec<String>,
+    /// Where the shared strings are in memory whose parts have fonts of their own.
+    mixed: HashSet<usize>,
     /// The size of the Normal style's font.
     normal_pt: f64,
     /// All pages have the formats at hand, and so the lines of texts in them.
@@ -241,7 +244,7 @@ impl CellFormats {
         if list.is_empty() {
             list.push(format(&Format::default()));
         }
-        CellFormats { list, palette: colors.indexed.clone(), normal_pt, broken: BrokenLines::default() }
+        CellFormats { list, palette: colors.indexed.clone(), mixed: HashSet::new(), normal_pt, broken: BrokenLines::default() }
     }
 
     /// The place of the format a cell names with `@s`, which is 0 where it
@@ -260,6 +263,27 @@ impl CellFormats {
     /// Declared, not measured in Excel.
     pub(super) fn section_color(&self, place: u8) -> Option<&str> {
         section_color(place, &self.palette)
+    }
+
+    /// Parts of the shared string `text` have fonts of their own (§18.4.7).
+    pub(super) fn mix(&mut self, text: &Rc<str>) {
+        self.mixed.insert(text.as_ptr() as usize);
+    }
+
+    /// The font for a cell with `format` that holds `text`.
+    ///
+    /// Where parts of a text have fonts of their own, that of the cell is for the
+    /// others, often for the first word alone. Declared: such a text is drawn in one
+    /// font still, that of its cell, but with no line under or through it, and not
+    /// raised or lowered. What is meant for a footnote's number would be on all of
+    /// the note. A string that stands in its cell (`inlineStr`) is not told apart.
+    pub(super) fn font_for<'f>(&self, format: &'f CellFormat, text: &str) -> Cow<'f, CellFont> {
+        let font = &*format.font;
+        if self.mixed.is_empty() || !self.mixed.contains(&(text.as_ptr() as usize)) {
+            return Cow::Borrowed(font);
+        }
+        let (underline, vert_align) = (UnderlineStyle::None, VertAlign::Baseline);
+        Cow::Owned(CellFont { strikethrough: false, underline, vert_align, ..font.clone() })
     }
 
     /// Whether the font of a format is larger than that of the Normal style, for

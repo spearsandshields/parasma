@@ -598,10 +598,11 @@ fn place_texts<'a>(
             continue;
         }
 
+        let cell_font = page.formats.font_for(format, &cell.raw);
         // The face that is loaded for the family of the file (Carlito for Calibri):
         // the canvas knows it by that name, and the text is measured in it.
-        let family = fonts::resolve_font_with_fallbacks(&format.font.face.family, font_cache);
-        let mut ruler = Ruler::new(&format.font, &family, font_cache, &faces);
+        let family = fonts::resolve_font_with_fallbacks(&cell_font.face.family, font_cache);
+        let mut ruler = Ruler::new(&cell_font, &family, font_cache, &faces);
         // A line whose parts have places of their own, if the format asks for that.
         let shown = if !is_text {
             // As wide as the cell, or what has room on both sides of its middle.
@@ -623,7 +624,7 @@ fn place_texts<'a>(
         let mut pieces = shown.map(|shown| fit::pieces(shown, cell.w - 2.0 * CELL_TEXT_INSET_PX, &mut left, &ruler));
         let whole = if pieces.is_some() { "".into() } else { cell.text.get() };
         let (above, below) = ruler.line();
-        let (drop, under) = ruler.rules(&format.font);
+        let (drop, under) = ruler.rules(&cell_font);
 
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
         let align = format.h_align.unwrap_or(cell.align);

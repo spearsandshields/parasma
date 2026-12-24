@@ -3,9 +3,11 @@
 
 use crate::engine::fonts::{font_metrics, FaceCache, FontCache};
 use crate::engine::paint::{SCRIPT_SCALE, STRIKE_RISE, UNDERLINE_DROP};
+use crate::sml::SmlRenderer;
 
 use super::fit_tests::fonts;
-use super::look_tests::{open, views, Text};
+use super::look_tests::{open, views, Text, NS};
+use super::{build_xlsx, CONTENT_TYPES, ROOT_RELS, WORKBOOK, WORKBOOK_RELS};
 
 /// The marks of the fonts 1 to 9, which the formats 1 to 9 name. Font 0 has none.
 const MARKS: [&str; 9] = [
@@ -137,4 +139,42 @@ fn raised_and_lowered_text_is_small_and_off_the_baseline() {
     let width = (wide(digits, 11.0 * SCRIPT_SCALE, &fc) + 6.0).ceil();
     let (texts, _) = drawn(width, r#"numFmtId="1">"#, &format!(r#"ht="30">{}{}"#, cell("A1", 6, digits), cell("B1", 1, digits)), "", &fc);
     assert!(texts[0].text == digits && texts[1].text.starts_with("##"), "{texts:?}");
+}
+
+/// A footnote whose number alone is raised: its cell has the font of the number,
+/// and the words have their own (§18.4.4). They are not raised, nor does a line go
+/// under all for one word. Its row is as high as its lines in full size.
+#[test]
+fn a_mark_of_the_first_word_is_not_on_the_whole_text() {
+    let fc = fonts();
+    let note = "(1) a note that takes some lines in its cell";
+    let rich = |own: &str| format!(r#"<si><r><t xml:space="preserve">(1) </t></r><r>{own}<t>{}</t></r></si>"#, &note[4..]);
+    let strings = format!(r#"<sst xmlns="{NS}">{}{}</sst>"#, rich(r#"<rPr><sz val="11"/><rFont val="Calibri"/></rPr>"#), rich(""));
+    let font = r#"<sz val="11"/><name val="Calibri"/></font>"#;
+    let styles = format!(
+        r#"<styleSheet xmlns="{NS}"><fonts><font>{font}<font><u/><strike/><vertAlign val="superscript"/>{font}</fonts><cellXfs><xf/><xf fontId="1"><alignment wrapText="1"/></xf></cellXfs></styleSheet>"#
+    );
+    let sheet = format!(
+        r#"<worksheet xmlns="{NS}"><cols><col min="1" max="1" width="10" customWidth="1"/></cols><sheetData><row r="1"><c r="A1" s="1" t="s"><v>0</v></c></row><row r="2"><c r="A2" s="1" t="s"><v>1</v></c></row></sheetData></worksheet>"#
+    );
+    let r = SmlRenderer::from_xlsx(build_xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES),
+        ("_rels/.rels", ROOT_RELS),
+        ("xl/workbook.xml", WORKBOOK),
+        ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
+        ("xl/styles.xml", &styles),
+        ("xl/sharedStrings.xml", &strings),
+        ("xl/worksheets/sheet1.xml", &sheet),
+    ]))
+    .expect("from_xlsx");
+    for view in views(&r, &fc) {
+        let (mixed, plain): (Vec<_>, Vec<_>) = view.texts.iter().partition(|t| t.font.contains(" 11pt "));
+        assert!(mixed.len() > plain.len() && !plain.is_empty(), "{:?}", view.texts);
+        let words = mixed.iter().map(|t| t.text.trim_end()).collect::<Vec<_>>().join(" ");
+        assert_eq!(words, note);
+        assert!(mixed[0].y > 12.0, "its row has room for all lines: {mixed:?}");
+        assert_eq!(view.marks.iter().filter(|(color, _)| color == "#000000").count(), 2 * plain.len());
+        let below = mixed.iter().map(|t| t.y).fold(0.0, f64::max);
+        assert!(plain[0].y > below && below - mixed[0].y > 15.0 * (mixed.len() - 1) as f64, "{:?}", view.texts);
+    }
 }

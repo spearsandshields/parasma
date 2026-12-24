@@ -253,12 +253,13 @@ impl SmlRenderer {
         // Workbook colour context — theme palette via the shared OPC
         // self-parse of the theme part, indexed palette from the stylesheet.
         let color_ctx = model::ColorCtx::build(parse_workbook_theme(opc_pkg.as_mut()), wb.styles());
-        let formats = Rc::new(CellFormats::read(wb.styles(), &normal_font, &color_ctx));
+        let mut formats = CellFormats::read(wb.styles(), &normal_font, &color_ctx);
 
         // Grid v2: shared strings via the shared OPC handle + the fork's
         // generated `SharedStrings` parser (the lazy path never calls
         // `resolved_sheet`, which was the only SST conduit).
-        let shared_strings = parse_workbook_sst(opc_pkg.as_mut());
+        let shared_strings = parse_workbook_sst(opc_pkg.as_mut(), &mut formats);
+        let formats = Rc::new(formats);
 
         // Per-sheet lazy index (pre-scan + husk parse). `<col>` containment: a
         // sheet whose husk cannot parse even after the <col> repair is dropped
@@ -1562,8 +1563,9 @@ const REL_SHARED_STRINGS: &str =
 /// package that never opened (`None`) — returns an empty SST (shared-string
 /// cells then render empty — the same failure shape the fork's own loader
 /// has for an unreadable SST part). A string ends where a cell does
-/// ([`cell_text`]).
-fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>) -> Vec<Rc<str>> {
+/// ([`cell_text`]). The `formats` are told which ones have parts with a font of
+/// their own.
+fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, formats: &mut CellFormats) -> Vec<Rc<str>> {
     use ooxml_sml::parsers::FromXml;
     use quick_xml::events::Event;
 
@@ -1610,9 +1612,15 @@ fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>) -> Vec<Rc<str>> {
     // EXACT mirror of the fork's extract_shared_strings (workbook.rs).
     sst.si
         .iter()
-        .map(|si| match &si.cell_type {
-            Some(t) => cell_text(t).into(),
-            None => cell_text(&si.reference.iter().map(|r| r.cell_type.as_str()).collect::<String>()).into(),
+        .map(|si| {
+            let text: Rc<str> = match &si.cell_type {
+                Some(t) => cell_text(t).into(),
+                None => cell_text(&si.reference.iter().map(|r| r.cell_type.as_str()).collect::<String>()).into(),
+            };
+            if si.reference.iter().any(|r| r.r_pr.is_some()) {
+                formats.mix(&text);
+            }
+            text
         })
         .collect()
 }

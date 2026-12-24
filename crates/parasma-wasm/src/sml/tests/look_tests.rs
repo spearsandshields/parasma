@@ -13,7 +13,7 @@ use crate::SearchOpts;
 
 use super::{build_xlsx, calibri_font_cache, sst, CONTENT_TYPES, ROOT_RELS, WORKBOOK, WORKBOOK_RELS};
 
-const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+pub(super) const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
 /// A text in a cell: its baseline and its start, from the corner of the first
 /// cell.
