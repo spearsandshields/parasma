@@ -18,12 +18,12 @@ use std::collections::HashMap;
 use wasm_bindgen::JsValue;
 use web_sys::ImageBitmap;
 
-use crate::engine::fonts::{self, FaceCache, FontCache, DEFAULT_FONT_PT};
+use crate::engine::fonts::{self, FaceCache, FontCache};
 use crate::engine::images::draw_picture;
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 
 use super::grid::{col_letters, gutter_dims, PageCell, SheetPage};
-use super::model::{CellStyle, HAlign, DEFAULT_NORMAL_FONT};
+use super::model::{CellStyle, HAlign, SheetFont};
 
 /// Conventional Excel gridline gray (§18.3.1.88). SIMPLIFICATION: the file
 /// may theme the gridline color (`sheetView@colorId` → palette); we paint the
@@ -104,7 +104,7 @@ pub(crate) struct SearchHighlight<'a> {
 /// SML painter pins the grid to the top-left content origin the caller passes).
 ///
 /// `page_w`/`page_h` is the full print-page box (used only for the background
-/// fill). `normal_font` is the resolved normal-style family for cell text.
+/// fill). `text_font` is the font of cell text whose format sets none.
 /// `bitmaps` is the shared decoded-image map for anchored pictures.
 /// `charts` is the Viewer's shared chart-XML map (embedded charts; keyed by
 /// the sheet-namespaced chart key) — fed to `crate::chart::render_chart`.
@@ -117,7 +117,7 @@ pub(crate) fn paint_sheet_page(
     origin_y: f64,
     page_w: f64,
     page_h: f64,
-    normal_font: &str,
+    text_font: &SheetFont,
     font_cache: &FontCache,
     bitmaps: &HashMap<String, ImageBitmap>,
     charts: &HashMap<String, Vec<u8>>,
@@ -126,7 +126,7 @@ pub(crate) fn paint_sheet_page(
     // Full-page paint = the windowed paint with NO window (`clip = None`): every
     // cell/merge/image is kept, so the draw sequence is byte-identical.
     paint_sheet_page_clipped(
-        p, page, origin_x, origin_y, page_w, page_h, normal_font, font_cache, bitmaps, charts,
+        p, page, origin_x, origin_y, page_w, page_h, text_font, font_cache, bitmaps, charts,
         None, search,
     )
 }
@@ -151,7 +151,7 @@ pub(crate) fn paint_sheet_page_clipped(
     origin_y: f64,
     page_w: f64,
     page_h: f64,
-    normal_font: &str,
+    text_font: &SheetFont,
     font_cache: &FontCache,
     bitmaps: &HashMap<String, ImageBitmap>,
     charts: &HashMap<String, Vec<u8>>,
@@ -266,7 +266,7 @@ pub(crate) fn paint_sheet_page_clipped(
         }
     };
     // Search highlights are painted inside paint_cells (shared print + grid).
-    paint_cells(p, page, origin_x, origin_y, cells, normal_font, font_cache, search)?;
+    paint_cells(p, page, origin_x, origin_y, cells, text_font, font_cache, search)?;
 
     // ── Anchored pictures — Excel's drawing layer floats ABOVE the grid ──────
     // Clipped to the page content rect: a picture spanning a page break keeps
@@ -409,7 +409,7 @@ fn paint_cells(
     origin_x: f64,
     origin_y: f64,
     cells: &[PageCell],
-    normal_font: &str,
+    text_font: &SheetFont,
     font_cache: &FontCache,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
@@ -445,9 +445,9 @@ fn paint_cells(
     // drawing, preserving the horizontal rails above/below).
     //
     // Text is per-cell styled (font/size/bold/italic/colour from the
-    // resolved `CellStyle`). The shared normal-style `RunStyle` is the fallback
+    // resolved `CellStyle`). The shared plain-text `RunStyle` is the fallback
     // for cells with no style.
-    let mut default_style = cell_text_style(normal_font);
+    let mut default_style = cell_text_style(text_font);
     // Resolve to the LOADED family (alias → substitute, e.g. Calibri→Carlito):
     // the canvas FontFace is registered under the substitute name, and shaping
     // measures the same face — using the raw file name here would paint a system
@@ -472,7 +472,7 @@ fn paint_cells(
             continue;
         }
         // Per-cell RunStyle: the resolved CellStyle's font/size/bold/italic/
-        // colour layered onto the normal-style default. A styled cell sets
+        // colour layered onto the plain-text default. A styled cell sets
         // the canvas font from its own metrics; the metrics font resolves the
         // cell's family for shaping (alignment) measurement.
         let mut style = cell_run_style(&default_style, cell.style.as_ref());
@@ -810,19 +810,15 @@ fn measure_cell_text<'f>(
     PlacedText { text_x, advance, baseline_y }
 }
 
-/// The normal-style cell `RunStyle` (§18 general): the normal-style family at
-/// the default 11pt, no bold/italic, default colour — the base that
-/// [`cell_run_style`] layers each cell's resolved style onto.
-fn cell_text_style(family: &str) -> RunStyle {
-    let fam = if family.is_empty() {
-        DEFAULT_NORMAL_FONT.to_string()
-    } else {
-        family.to_string()
-    };
+/// The `RunStyle` of cell text whose format sets no font: `font`, no
+/// bold/italic, default colour — the base that [`cell_run_style`] layers each
+/// cell's resolved style onto.
+fn cell_text_style(font: &SheetFont) -> RunStyle {
+    let fam = font.family.clone();
     RunStyle {
         bold: false,
         italic: false,
-        font_pt: DEFAULT_FONT_PT,
+        font_pt: font.size_pt,
         family: fam.clone(),
         family_east_asia: fam.clone(),
         family_complex: fam,
@@ -851,9 +847,9 @@ fn cell_text_style(family: &str) -> RunStyle {
     }
 }
 
-/// Layer a resolved [`CellStyle`] over the normal-style default to produce
+/// Layer a resolved [`CellStyle`] over the plain-text default to produce
 /// the per-cell paint `RunStyle`: bold/italic/strikethrough, the explicit font
-/// size/family/colour when set, else the normal-style defaults. Cells with no
+/// size/family/colour when set, else the plain-text defaults. Cells with no
 /// style return a clone of `default_style` unchanged.
 fn cell_run_style(default_style: &RunStyle, cell_style: Option<&CellStyle>) -> RunStyle {
     let mut style = default_style.clone();
@@ -948,7 +944,7 @@ pub(crate) fn paint_grid_viewport(
     scroll_y: f64,
     view_w: f64,
     view_h: f64,
-    normal_font: &str,
+    text_font: &SheetFont,
     font_cache: &FontCache,
     _bitmaps: &HashMap<String, ImageBitmap>,
     charts: &HashMap<String, Vec<u8>>,
@@ -978,7 +974,7 @@ pub(crate) fn paint_grid_viewport(
         };
         for sx in &segs_x {
             paint_grid_region(
-                p, qpage, sx, sy, gut_w, gut_h, normal_font, font_cache, charts,
+                p, qpage, sx, sy, gut_w, gut_h, text_font, font_cache, charts,
                 selected_object, search, cell_sel,
             )?;
         }
@@ -1000,7 +996,7 @@ pub(crate) fn paint_grid_viewport(
     p.line_to(gut_w.round() + 0.5, view_h);
     p.stroke();
 
-    let label_style = cell_text_style(normal_font);
+    let label_style = cell_text_style(text_font);
     let label_family = fonts::resolve_font_with_fallbacks(&label_style.family, font_cache);
     p.set_font(&format!("10px {label_family}"));
     p.set_fill_style_str("#444444");
@@ -1162,7 +1158,7 @@ fn paint_grid_region(
     sy: &super::pane::AxisSeg,
     gut_w: f64,
     gut_h: f64,
-    normal_font: &str,
+    text_font: &SheetFont,
     font_cache: &FontCache,
     charts: &HashMap<String, Vec<u8>>,
     selected_object: Option<&str>,
@@ -1232,7 +1228,7 @@ fn paint_grid_region(
     // Fills (§18.8.20), borders (§18.8.4), then overflow-aware cell text —
     // shared with the paged path. Full rows are present in the visible slice,
     // so per-row occupancy (spill/clip) is exact.
-    paint_cells(p, page, ox, oy, cells, normal_font, font_cache, search)?;
+    paint_cells(p, page, ox, oy, cells, text_font, font_cache, search)?;
 
     // ── Anchored pictures — drawn ABOVE the cells, inside the content
     // clip (so they scroll with the grid and never cover the sticky gutters).

@@ -7,36 +7,44 @@ Clip
 SetStrokeStyle "#d4d4d4"
 SetLineWidth 1.00
 BeginPath
-MoveTo 62.50 13.50
-LineTo 62.50 480.50
+MoveTo 40.50 13.50
+LineTo 40.50 480.50
 Stroke
 BeginPath
-MoveTo 175.50 13.50
-LineTo 175.50 480.50
+MoveTo 124.50 13.50
+LineTo 124.50 480.50
 Stroke
 BeginPath
-MoveTo 252.50 13.50
-LineTo 252.50 480.50
+MoveTo 185.50 13.50
+LineTo 185.50 480.50
 Stroke
 BeginPath
-MoveTo 329.50 13.50
-LineTo 329.50 480.50
+MoveTo 246.50 13.50
+LineTo 246.50 480.50
 Stroke
 BeginPath
-MoveTo 406.50 13.50
-LineTo 406.50 480.50
+MoveTo 307.50 13.50
+LineTo 307.50 480.50
 Stroke
 BeginPath
-MoveTo 483.50 13.50
-LineTo 483.50 480.50
+MoveTo 368.50 13.50
+LineTo 368.50 480.50
 Stroke
 BeginPath
-MoveTo 560.50 13.50
-LineTo 560.50 480.50
+MoveTo 429.50 13.50
+LineTo 429.50 480.50
 Stroke
 BeginPath
-MoveTo 637.50 13.50
-LineTo 637.50 480.50
+MoveTo 490.50 13.50
+LineTo 490.50 480.50
+Stroke
+BeginPath
+MoveTo 551.50 13.50
+LineTo 551.50 480.50
+Stroke
+BeginPath
+MoveTo 612.50 13.50
+LineTo 612.50 480.50
 Stroke
 BeginPath
 MoveTo 16.50 4.50
@@ -141,7 +149,7 @@ Stroke
 SetTextBaseline "alphabetic"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
 SetFillStyle "#1f2328"
-FillText 178.00 18.58 "Footer"
+FillText 127.00 18.58 "Footer"
 Restore
 SetFillStyle "#f0f0f0"
 FillRect 0.00 0.00 640.00 13.00
@@ -162,15 +170,17 @@ BeginPath
 Rect 16.00 0.00 624.00 13.00
 Clip
 SetTextAlign "center"
-FillText 20.50 6.50 "A"
-FillText 118.50 6.50 "B"
-FillText 213.50 6.50 "C"
-FillText 290.50 6.50 "D"
-FillText 367.50 6.50 "E"
-FillText 444.50 6.50 "F"
-FillText 521.50 6.50 "G"
-FillText 598.50 6.50 "H"
-FillText 675.50 6.50 "I"
+FillText 9.50 6.50 "A"
+FillText 82.00 6.50 "B"
+FillText 154.50 6.50 "C"
+FillText 215.50 6.50 "D"
+FillText 276.50 6.50 "E"
+FillText 337.50 6.50 "F"
+FillText 398.50 6.50 "G"
+FillText 459.50 6.50 "H"
+FillText 520.50 6.50 "I"
+FillText 581.50 6.50 "J"
+FillText 642.50 6.50 "K"
 Restore
 Save
 BeginPath

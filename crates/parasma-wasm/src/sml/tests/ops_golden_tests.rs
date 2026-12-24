@@ -106,7 +106,7 @@ fn print_page_paint_stream_golden() {
         24.0,
         816.0,
         1056.0,
-        r.normal_font(),
+        r.text_font(),
         &fc,
         &HashMap::new(),
         &HashMap::new(),

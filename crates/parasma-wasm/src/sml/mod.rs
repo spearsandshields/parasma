@@ -49,7 +49,7 @@ use crate::engine::opc;
 
 use grid::{paginate, PageBox, SheetPage};
 use index::{IndexGeom, SheetIndex};
-use model::SheetModel;
+use model::{SheetFont, SheetModel};
 use shim::SheetWarning;
 
 /// The Excel renderer's document-specific state — Grid v2 (the lazy-index
@@ -70,9 +70,10 @@ pub(crate) struct SmlRenderer {
     /// generated `SharedStrings` parser (workbook-global, eager by design:
     /// every window needs it). Window parses hand each slice's `ResolvedSheet` a copy.
     shared_strings: Vec<String>,
-    /// Resolved normal-style font family (`fonts[0].name` or Calibri fallback,
-    /// §18 normal style — a simplification of the full normal-style chain).
-    normal_font: String,
+    /// The Normal style's font, which column widths count digits of.
+    normal_font: SheetFont,
+    /// The font of cell text whose format sets none.
+    text_font: SheetFont,
     /// Owned copy of the workbook stylesheet (§18.8): the per-cell style
     /// resolver walks `cellXfs` → font/fill/border/numFmt from it at
     /// window-materialization time. Cloned because the `Workbook` is dropped.
@@ -108,7 +109,7 @@ pub(crate) struct SmlRenderer {
     /// per-sheet page sizing is not implemented).
     page_box: PageBox,
     /// Per-sheet closed-form geometry (built on first grid use with the
-    /// then-measured MDW — the same build-once semantics the old continuous
+    /// then-known digit width — the same build-once semantics the old continuous
     /// page cache had). Replaces the materialized `continuous` cache.
     geoms: RefCell<HashMap<usize, Rc<GeomState>>>,
     /// The chunk LRU: materialized row slices keyed (sheet, chunk).
@@ -172,7 +173,7 @@ pub(crate) struct GeomState {
 impl SmlRenderer {
     /// Build a renderer from raw `.xlsx` bytes — Grid v2 lazy load. Parses the
     /// workbook envelope (`Workbook::from_reader` over a `Cursor`), resolves
-    /// the normal-style font + stylesheet + theme + shared strings (all
+    /// the workbook's fonts + stylesheet + theme + shared strings (all
     /// workbook-global, eager by design), then builds one O(bytes)
     /// [`SheetIndex`] per sheet from its raw XML (`sheet_xml`, the shim's seam).
     /// NO sheet is fully materialized at load.
@@ -188,8 +189,9 @@ impl SmlRenderer {
         let mut wb = ooxml_sml::workbook::Workbook::from_reader(std::io::Cursor::new(&bytes[..]))
             .map_err(|e| JsValue::from_str(&format!("xlsx parse failed: {e}")))?;
 
-        // Normal-style font name + owned stylesheet copy (per-cell style resolution).
-        let normal_font = model::normal_font_name(wb.styles());
+        // The workbook's two fonts + owned stylesheet copy (per-cell style resolution).
+        let normal_font = SheetFont::normal(wb.styles());
+        let text_font = SheetFont::plain(wb.styles());
         let stylesheet = wb.styles().clone();
 
         // ONE shared OPC open for the whole load — the theme, SST
@@ -250,6 +252,7 @@ impl SmlRenderer {
             images: wd.images,
             chart_parts: wd.chart_parts,
             normal_font,
+            text_font,
             stylesheet,
             color_ctx,
             warnings,
@@ -290,7 +293,6 @@ impl SmlRenderer {
     }
 
 
-    /// Resolved normal-style font family.
     /// Hit-test a page-content coordinate to its cell (formula-bar readout).
     /// `x`/`y` are CONTENT coordinates (caller subtracts the page margins).
     /// Returns (A1 ref, raw value, formatted display text). Static over the
@@ -357,7 +359,7 @@ impl SmlRenderer {
             return Some(g.clone());
         }
         let idx = self.indexes.get(sheet_idx)?;
-        let mdw = model::measure_mdw(&self.normal_font, font_cache);
+        let mdw = self.normal_font.digit_px(font_cache);
         let empty = Vec::new();
         let drawings = self.drawings.get(&idx.name).unwrap_or(&empty);
         let charts = self.charts.get(&idx.name).unwrap_or(&empty);
@@ -559,7 +561,7 @@ impl SmlRenderer {
             scroll_y,
             view_cw,
             view_ch,
-            &self.normal_font,
+            &self.text_font,
             font_cache,
             &HashMap::new(),
             charts,
@@ -932,17 +934,23 @@ impl SmlRenderer {
         Some(CellFragment { rows: rows_out, row_count: emitted, total_rows, truncated, reason })
     }
 
-    pub(crate) fn normal_font(&self) -> &str {
+    pub(crate) fn text_font(&self) -> &SheetFont {
+        &self.text_font
+    }
+
+    #[cfg(test)]
+    pub(crate) fn normal_font(&self) -> &SheetFont {
         &self.normal_font
     }
 
-    /// Every font family the workbook can paint with: the normal-style font
-    /// plus each stylesheet `<font><name>` (per-cell fonts). Feeds the JS
+    /// Every font family the workbook can paint with: the font of plain cell
+    /// text plus each stylesheet `<font><name>` (per-cell fonts), the Normal
+    /// style's among them. Feeds the JS
     /// font plan via `fontFamiliesUsed` so substitutes load BEFORE layout —
     /// without this the xlsx path shaped with estimates and painted a system
     /// fallback.
     pub(crate) fn font_families(&self) -> Vec<String> {
-        let mut out = vec![self.normal_font.clone()];
+        let mut out = vec![self.text_font.family.clone()];
         if let Some(fonts) = self.stylesheet.fonts.as_deref() {
             for f in &fonts.font {
                 if let Some(name) = f.name.as_deref() {
@@ -966,7 +974,7 @@ impl SmlRenderer {
     pub(crate) fn sheet_plan(&self, i: usize, font_cache: &FontCache) -> Option<grid::SheetPlan> {
         let idx = self.indexes.get(i)?;
         let dims = window::print_range(idx);
-        let mdw = model::measure_mdw(&self.normal_font, font_cache);
+        let mdw = self.normal_font.digit_px(font_cache);
         let empty = Vec::new();
         let drawings = self.drawings.get(&idx.name).unwrap_or(&empty);
         let charts = self.charts.get(&idx.name).unwrap_or(&empty);
@@ -983,18 +991,15 @@ impl SmlRenderer {
                 }
             })
             .collect();
-        let col_width_chars = |c: u32| idx.col_width_chars(c);
-        let col_hidden = |c: u32| idx.col_hidden(c);
+        let col_px = |c: u32| idx.col_px(c, mdw);
         Some(grid::plan_pages(
             grid::PlanInput {
                 name: &idx.name,
                 show_grid_lines: idx.show_grid_lines,
                 dims,
                 default_row_height_pt: idx.default_row_height_pt,
-                mdw,
                 row_heights_pt: heights,
-                col_width_chars: &col_width_chars,
-                col_hidden: &col_hidden,
+                col_px: &col_px,
                 drawings,
                 charts,
                 merges: idx.merges.clone(),
@@ -1058,9 +1063,9 @@ impl SmlRenderer {
             rows,
             col_runs: idx.col_runs.clone(),
             default_row_height_pt: idx.default_row_height_pt,
-            default_col_width_chars: idx.default_col_width_chars,
+            default_col_width: idx.default_col_width,
             show_grid_lines: idx.show_grid_lines,
-            mdw: model::measure_mdw(&self.normal_font, font_cache),
+            mdw: self.normal_font.digit_px(font_cache),
             col_widths_degraded: idx.col_widths_degraded,
             merges: idx.merges.clone(),
             drawings: self.drawings.get(&idx.name).cloned().unwrap_or_default(),
@@ -1483,7 +1488,7 @@ impl SmlRenderer {
             origin_y,
             page_w,
             page_h,
-            &self.normal_font,
+            &self.text_font,
             font_cache,
             &bitmaps.borrow(),
             &charts.borrow(),
@@ -1533,7 +1538,7 @@ impl SmlRenderer {
             origin_y,
             page_w,
             page_h,
-            &self.normal_font,
+            &self.text_font,
             font_cache,
             &bitmaps.borrow(),
             &charts.borrow(),

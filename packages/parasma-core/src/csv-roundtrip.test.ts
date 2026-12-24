@@ -40,6 +40,8 @@ describe("CSV round-trip — CSV→grid", () => {
     expect(sheet).toContain(">name</t>");
     expect(sheet).toContain("<v>5</v>"); // numeric cell → right-aligned number
     expect(sheet).toContain("Pie, &quot;special&quot;"); // quote-bearing field, XML-escaped
+    // A column holds its longest field and two characters more, and the padding.
+    expect(sheet).toContain('<col min="1" max="1" width="16.71" customWidth="1"/>');
     // Single sheet named "CSV" (no merges/styles/hidden — the clean baseline).
     expect(strFromU8(wbBytes!)).toContain('name="CSV"');
   });

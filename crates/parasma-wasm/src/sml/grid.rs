@@ -7,9 +7,9 @@
 //! wasm-bindgen / web-sys.
 //!
 //! Spec grounding (ECMA-376 §18):
-//!  - §18.3.1.13  width (character units of MDW) → pixels, via the exact
-//!    Truncate formulas (the 8.7109375→61px worked example is the
-//!    unit-test vector).
+//!  - §18.3.1.13  width (character units of MDW, padding included) → pixels,
+//!    via the exact Truncate formulas (the 8.7109375→61px worked example is
+//!    the unit-test vector).
 //!  - §18.3.1.35  dimension → the used range walked here for pagination.
 //!  - §18.3.1.73  row@ht in POINTS → px via `engine::units::pt_to_px`.
 //!  - §18.3.1.81  sheetFormatPr defaults.
@@ -19,7 +19,7 @@ use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::{emu_to_px, pt_to_px};
 
 use super::drawings::SheetDrawing;
-use super::model::{CellModel, CellStyle, HAlign, MergeRegion, SheetModel};
+use super::model::{col_hidden, CellModel, CellStyle, ColRun, ColWidth, HAlign, MergeRegion, SheetModel};
 
 /// §18.3.1.13: convert a column's CHARACTER-UNIT width to a file `@width`
 /// double, given the Maximum Digit Width in pixels:
@@ -32,18 +32,36 @@ pub(crate) fn chars_to_file_width(chars: f64, mdw: f64) -> f64 {
 
 /// §18.3.1.13: convert a file `@width` double to a runtime PIXEL width:
 ///   `px = Truncate(((256*width + Truncate(128/MDW))/256) * MDW)`
-/// Worked vector: width 8.7109375, MDW 7 → 61 pixels.
+/// Worked vector: width 8.7109375, MDW 7 → 61 pixels. The padding is in the
+/// file's width already. A width below zero, which no column has, is zero.
 pub(crate) fn file_width_to_px(width: f64, mdw: f64) -> f64 {
     let inner = (128.0 / mdw).trunc();
     let raw = ((256.0 * width + inner) / 256.0) * mdw;
-    raw.trunc()
+    raw.trunc().max(0.0)
 }
 
-/// Convenience: character-unit width → runtime pixels, composing the two
-/// §18.3.1.13 formulas (chars → file width → pixels). This is how an Excel
-/// column width round-trips to the on-screen pixel width.
-pub(crate) fn chars_to_px(chars: f64, mdw: f64) -> f64 {
-    file_width_to_px(chars_to_file_width(chars, mdw), mdw)
+impl ColWidth {
+    /// The pixels of this width for a Maximum Digit Width of `mdw`.
+    pub(crate) fn px(self, mdw: f64) -> f64 {
+        match self {
+            ColWidth::Stored(width) => file_width_to_px(width, mdw),
+            ColWidth::Digits(n) => file_width_to_px(chars_to_file_width(f64::from(n), mdw), mdw),
+        }
+    }
+}
+
+/// The pixels the 1-based column `col` takes: none when it is hidden, else the
+/// width of the first `<col>` run that covers it and has one (§18.3.1.13),
+/// else the sheet's default (§18.3.1.81). Every rail is built from this.
+pub(crate) fn col_px(runs: &[ColRun], default: ColWidth, col: u32, mdw: f64) -> f64 {
+    if col_hidden(runs, col) {
+        return 0.0;
+    }
+    runs.iter()
+        .filter(|r| (r.min..=r.max).contains(&col))
+        .find_map(|r| r.width)
+        .map_or(default, ColWidth::Stored)
+        .px(mdw)
 }
 
 /// One painted cell on a page, in page-local pixel coordinates.
@@ -222,7 +240,7 @@ pub(crate) struct ColBand {
 /// row gutter is reserved (gutters consume width); margins are an origin shift
 /// applied at paint time, so — exactly like the height path which uses the bare
 /// `PageBox.height` — they are NOT subtracted here. `col_px` is the §18.3.1.13
-/// pixel width of a 1-based column (`chars_to_px(width_chars, mdw)`).
+/// pixel width of a 1-based column ([`col_px`]).
 fn split_col_bands(col_px: &dyn Fn(u32) -> f64, min_col: u32, max_col: u32, usable_w: f64) -> Vec<ColBand> {
     let mut bands: Vec<ColBand> = Vec::new();
     let mut band_min = min_col;
@@ -285,18 +303,15 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
             }
         })
         .collect();
-    let col_width_chars = |c: u32| model.col_width_chars(c);
-    let col_hidden = |c: u32| model.col_hidden(c);
+    let col_px = |c: u32| col_px(&model.col_runs, model.default_col_width, c, model.mdw);
     let plan = plan_pages(
         PlanInput {
             name: &model.name,
             show_grid_lines: model.show_grid_lines,
             dims: model.dimensions,
             default_row_height_pt: model.default_row_height_pt,
-            mdw: model.mdw,
             row_heights_pt: heights,
-            col_width_chars: &col_width_chars,
-            col_hidden: &col_hidden,
+            col_px: &col_px,
             drawings: &model.drawings,
             charts: &model.charts,
             merges: model.merges.clone(),
@@ -329,16 +344,11 @@ pub(crate) struct PlanInput<'a> {
     /// `None` → the empty-sheet default-grid synthesis.
     pub(crate) dims: Option<(u32, u32, u32, u32)>,
     pub(crate) default_row_height_pt: f64,
-    pub(crate) mdw: f64,
     /// Explicit `@ht` rows (§18.3.1.73, points) in DOCUMENT order — duplicate
     /// row numbers last-wins (the HashMap-insert rule the eager walk applied).
     pub(crate) row_heights_pt: Vec<(u32, f64)>,
-    /// §18.3.1.13 width lookup (character units) for a 1-based column.
-    pub(crate) col_width_chars: &'a dyn Fn(u32) -> f64,
-    /// Whether a 1-based column is HIDDEN (§18.3.1.13 `@hidden` / width-0 +
-    /// customWidth): a hidden column contributes EXACTLY 0px to the rails (the
-    /// chars→px formula must not run — it adds a 5px padding floor).
-    pub(crate) col_hidden: &'a dyn Fn(u32) -> bool,
+    /// The pixels of a 1-based column ([`col_px`]).
+    pub(crate) col_px: &'a dyn Fn(u32) -> f64,
     pub(crate) drawings: &'a [SheetDrawing],
     /// Anchored-chart placements (embedded charts) — same anchor geometry as
     /// `drawings`, kept separate so pages carry them as `SheetPage::charts`.
@@ -449,15 +459,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     // leading edge — columns/rows outside the used range fall back to the sheet
     // defaults, exactly like the band/rail walk below, so an anchor beyond the
     // data range still lands where Excel puts it.
-    // Hidden columns contribute EXACTLY 0px (hidden-gated: hidden-less sheets
-    // run the identical chars→px conversion).
-    let col_px = |c: u32| {
-        if (input.col_hidden)(c) {
-            0.0
-        } else {
-            chars_to_px((input.col_width_chars)(c), input.mdw)
-        }
-    };
+    let col_px = input.col_px;
     let col_left = |c: u32| -> f64 {
         if c >= min_col {
             (min_col..c).map(col_px).sum()
@@ -504,7 +506,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     // page-independent (max_row across the sheet), so it is computed once here.
     let row_gutter_w = row_gutter_width_for_max_row(max_row);
     let usable_w = (page.width - row_gutter_w).max(1.0);
-    let mut bands = split_col_bands(&col_px, min_col, max_col, usable_w);
+    let mut bands = split_col_bands(col_px, min_col, max_col, usable_w);
     for band in &mut bands {
         // The band's absolute left edge (picture re-basing): cumulative
         // width of the columns before the band's first column.

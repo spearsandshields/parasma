@@ -11,32 +11,40 @@ MoveTo 16.50 13.50
 LineTo 16.50 480.50
 Stroke
 BeginPath
-MoveTo 99.50 13.50
-LineTo 99.50 480.50
+MoveTo 77.50 13.50
+LineTo 77.50 480.50
 Stroke
 BeginPath
-MoveTo 212.50 13.50
-LineTo 212.50 480.50
+MoveTo 161.50 13.50
+LineTo 161.50 480.50
 Stroke
 BeginPath
-MoveTo 289.50 13.50
-LineTo 289.50 480.50
+MoveTo 222.50 13.50
+LineTo 222.50 480.50
 Stroke
 BeginPath
-MoveTo 366.50 13.50
-LineTo 366.50 480.50
+MoveTo 283.50 13.50
+LineTo 283.50 480.50
 Stroke
 BeginPath
-MoveTo 443.50 13.50
-LineTo 443.50 480.50
+MoveTo 344.50 13.50
+LineTo 344.50 480.50
 Stroke
 BeginPath
-MoveTo 520.50 13.50
-LineTo 520.50 480.50
+MoveTo 405.50 13.50
+LineTo 405.50 480.50
 Stroke
 BeginPath
-MoveTo 597.50 13.50
-LineTo 597.50 480.50
+MoveTo 466.50 13.50
+LineTo 466.50 480.50
+Stroke
+BeginPath
+MoveTo 527.50 13.50
+LineTo 527.50 480.50
+Stroke
+BeginPath
+MoveTo 588.50 13.50
+LineTo 588.50 480.50
 Stroke
 BeginPath
 MoveTo 16.50 13.50
@@ -140,19 +148,19 @@ SetFillStyle "#1f2328"
 FillText 19.00 28.08 "Header"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
 SetFillStyle "#1f2328"
-FillText 102.00 28.08 "Inline"
+FillText 80.00 28.08 "Inline"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
 SetFillStyle "#1f2328"
-FillText 245.22 28.08 "45292"
+FillText 178.22 28.08 "45292"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
 SetFillStyle "#1f2328"
-FillText 67.45 54.08 "3.14"
+FillText 45.45 54.08 "3.14"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
 SetFillStyle "#1f2328"
-FillText 135.54 54.08 "TRUE"
+FillText 99.04 54.08 "TRUE"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
 SetFillStyle "#1f2328"
-FillText 215.00 80.08 "Footer"
+FillText 164.00 80.08 "Footer"
 Restore
 SetFillStyle "#f0f0f0"
 FillRect 0.00 0.00 640.00 13.00
@@ -173,14 +181,16 @@ BeginPath
 Rect 16.00 0.00 624.00 13.00
 Clip
 SetTextAlign "center"
-FillText 57.50 6.50 "A"
-FillText 155.50 6.50 "B"
-FillText 250.50 6.50 "C"
-FillText 327.50 6.50 "D"
-FillText 404.50 6.50 "E"
-FillText 481.50 6.50 "F"
-FillText 558.50 6.50 "G"
-FillText 635.50 6.50 "H"
+FillText 46.50 6.50 "A"
+FillText 119.00 6.50 "B"
+FillText 191.50 6.50 "C"
+FillText 252.50 6.50 "D"
+FillText 313.50 6.50 "E"
+FillText 374.50 6.50 "F"
+FillText 435.50 6.50 "G"
+FillText 496.50 6.50 "H"
+FillText 557.50 6.50 "I"
+FillText 618.50 6.50 "J"
 Restore
 Save
 BeginPath

@@ -6,7 +6,7 @@
 //! baselines are pinned after confirming determinism across two runs.
 //!
 //! Spec vectors asserted here:
-//!  - §18.3.1.13  the literal 8.7109375 → 61px width vector (Calibri/Arimo MDW=7).
+//!  - §18.3.1.13  the literal 8.7109375 → 61px width vector (Calibri, MDW=7).
 //!  - §18.3.1.35  dimension / used-range walk + sparse iteration.
 //!  - §18.3.1.73  row@ht in points → px.
 //!  - §18.3.1.81  sheetFormatPr defaults.
@@ -18,6 +18,7 @@ mod index_tests;
 mod ops_golden_tests;
 mod pane_tests;
 mod perf;
+mod width_tests;
 mod window_tests;
 
 use std::io::{Cursor, Write};
@@ -25,7 +26,7 @@ use std::io::{Cursor, Write};
 use ooxml_sml::workbook::Workbook;
 
 use super::grid::{self, chars_to_file_width, file_width_to_px, PageBox};
-use super::model::{measure_mdw, HAlign, SheetModel};
+use super::model::{HAlign, SheetModel};
 use super::shim;
 use super::SmlRenderer;
 use crate::engine::fonts::FontCache;
@@ -106,17 +107,13 @@ fn sst(strings: &[&str]) -> String {
     s
 }
 
-/// Arimo's measured Maximum Digit Width at 11pt @96dpi, in whole pixels. Arimo
-/// is the vendored Calibri *layout* substitute, but its DIGIT advance is wider
-/// than Calibri's (which is the spec's MDW=7 reference). We measure whatever the
-/// loaded font actually is — so the geometry tests assert against this measured
-/// value, while the pure §18.3.1.13 formula vector (8.7109375→61px) is asserted
-/// separately with the spec's literal MDW=7 in `width_formula_spec_vector_*`.
-const ARIMO_MDW: f64 = 9.0;
+/// The pixels of a column with no width of its own beside Calibri 11: eight
+/// digits of 7 pixels and 5 of padding (§18.3.1.13's own example).
+const DEFAULT_COL_PX: f64 = 61.0;
 
 /// A FontCache with Arimo loaded under the "Calibri" family name (the normal
-/// style declares Calibri; Arimo is the vendored substitute). MDW is measured
-/// from it — see [`ARIMO_MDW`].
+/// style declares Calibri; Arimo is the vendored substitute, and its digits are
+/// wider, which column widths must not follow).
 fn calibri_font_cache() -> FontCache {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts");
     let bytes = std::fs::read(format!("{dir}/Arimo-Regular.ttf")).unwrap_or_else(|_| {
@@ -130,7 +127,7 @@ fn calibri_font_cache() -> FontCache {
 fn load_model(sheet_xml: &str, strings: &[&str], fc: &FontCache) -> SheetModel {
     let bytes = xlsx_with(sheet_xml, &sst(strings));
     let mut wb = Workbook::from_reader(Cursor::new(bytes)).expect("workbook open");
-    let normal = super::model::normal_font_name(wb.styles());
+    let normal = super::model::SheetFont::normal(wb.styles());
     let stylesheet = wb.styles().clone();
     let (sheets, warnings) = shim::load_sheets_tolerant(&mut wb);
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
@@ -157,26 +154,6 @@ fn width_formula_spec_vector_8_chars_61px() {
     // file width → pixels: Truncate(((256*8.7109375 + Truncate(128/7))/256)*7) = 61.
     let px = file_width_to_px(file_w, mdw);
     assert_eq!(px, 61.0, "pixel width must equal the spec example");
-    // Composed round-trip.
-    assert_eq!(grid::chars_to_px(8.0, mdw), 61.0);
-}
-
-// ─── MDW measurement from the Calibri substitute ─────────────────────────────
-
-#[test]
-fn mdw_measured_from_loaded_font() {
-    let fc = calibri_font_cache();
-    // The measurement shapes digits '0'..'9' and rounds the max advance UP to a
-    // whole pixel (§18.3.1.13). Arimo @11pt measures to ARIMO_MDW; the spec's
-    // Calibri MDW=7 vector is asserted in width_formula_spec_vector_8_chars_61px.
-    let mdw = measure_mdw("Calibri", &fc);
-    assert_eq!(mdw, ARIMO_MDW, "measured MDW of the loaded normal font");
-}
-
-#[test]
-fn mdw_falls_back_to_7_when_font_absent() {
-    let fc = FontCache::new(); // nothing loaded
-    assert_eq!(measure_mdw("Calibri", &fc), super::model::FALLBACK_MDW);
 }
 
 // ─── A1 reference parse + dimensions used-range ──────────────────────────────
@@ -306,7 +283,7 @@ fn row_height_points_to_px_and_defaults() {
 #[test]
 fn explicit_col_width_geometry() {
     let fc = calibri_font_cache();
-    // Column A width=8.7109375 chars → 61px (the spec vector applied end-to-end).
+    // Column A width=8.7109375 → 61px (the spec vector applied end-to-end).
     let sheet = r#"<?xml version="1.0"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <dimension ref="A1:A1"/>
@@ -314,13 +291,9 @@ fn explicit_col_width_geometry() {
   <sheetData><row r="1"><c r="A1" t="n"><v>1</v></c></row></sheetData>
 </worksheet>"#;
     let model = load_model(sheet, &[], &fc);
-    assert_eq!(model.mdw, ARIMO_MDW);
     let pages = grid::paginate(&model, PageBox::default());
-    // col_rails: 0, then chars_to_px(8.7109375, measured-mdw) px. Geometry uses
-    // the MEASURED MDW of the loaded font, not the spec's Calibri-7.
-    let w = grid::chars_to_px(8.7109375, model.mdw);
-    assert_eq!(pages[0].col_rails, vec![0.0, w]);
-    assert_eq!(pages[0].cells[0].w, w);
+    assert_eq!(pages[0].col_rails, vec![0.0, 61.0]);
+    assert_eq!(pages[0].cells[0].w, 61.0);
 }
 
 // ─── sparse iteration: a gap row contributes an empty rail, not a collapse ───
@@ -561,7 +534,7 @@ fn cell_at_round_trips_through_gutter_shifted_grid() {
 // geometry. A re-pin that moves a rail or a cell box is a geometry change and
 // needs its own justification.
 //
-const ORACLE_GEOMETRY_HASH: u64 = 0x5dba3a8136ccce88;
+const ORACLE_GEOMETRY_HASH: u64 = 0xec4b245aed03c5f3;
 
 // ─── `<col>` shim: malformed <col> tolerance ────────────────────────────────
 
@@ -593,7 +566,7 @@ fn malformed_col_missing_min_max_is_tolerated() {
         shim::SheetWarning::ColWidthsRepaired { sheet: 0 }
     ));
 
-    let normal = super::model::normal_font_name(wb.styles());
+    let normal = super::model::SheetFont::normal(wb.styles());
     let stylesheet = wb.styles().clone();
     let model = SheetModel::from_resolved(&sheets[0].sheet, &normal, &fc, sheets[0].col_widths_degraded, &stylesheet, &super::model::ColorCtx::default());
     assert!(model.col_widths_degraded);
@@ -782,7 +755,7 @@ fn renderer_from_xlsx_paginates_single_sheet() {
     let bytes = xlsx_with(sheet, &sst(&["Hello"]));
     let r = SmlRenderer::from_xlsx(bytes).expect("from_xlsx");
     assert!(r.warnings().is_empty(), "clean workbook → no warnings");
-    assert_eq!(r.normal_font(), "Calibri");
+    assert_eq!(r.text_font().family, "Calibri");
 
     let pages = r.paginate_all(&fc);
     assert_eq!(pages.len(), 1, "two short rows fit one page");
@@ -912,7 +885,7 @@ fn renderer_geometry_hash_pinned() {
 // page geometry. Each fold was introduced with a re-pin during which the
 // rails and cell boxes stayed byte-identical (only the hash format changed).
 //
-const RENDERER_GEOMETRY_HASH: u64 = 0xcf4880dcd43c59e9;
+const RENDERER_GEOMETRY_HASH: u64 = 0xabc4964bcb102a8a;
 
 // ─── numfmt interpreter (§18.8.30) ──────────────────────────────────────────
 //
@@ -1139,7 +1112,7 @@ mod style_tests {
             ("xl/worksheets/sheet1.xml", sheet_xml),
         ]);
         let mut wb = Workbook::from_reader(Cursor::new(bytes)).expect("workbook open");
-        let normal = super::super::model::normal_font_name(wb.styles());
+        let normal = super::super::model::SheetFont::normal(wb.styles());
         let stylesheet = wb.styles().clone();
         let (sheets, _w) = shim::load_sheets_tolerant(&mut wb);
         let ls = sheets.into_iter().next().expect("one sheet");
@@ -1606,11 +1579,10 @@ mod tiling_tests {
         grid::col_letters(n)
     }
 
-    /// A 24-column × 3-row sheet of default-width columns. At the loaded font's
-    /// MDW (Arimo, 9px → 77px per 8-char column) the usable page width (816 minus
-    /// the ~26px row gutter = 790px) holds 10 columns per band, so 24 columns tile
-    /// into 3 bands (10 + 10 + 4). Each cell carries its column number as its
-    /// value so the band membership is checkable.
+    /// A 24-column × 3-row sheet of default-width columns, 61px each. The usable
+    /// page width (816 minus the 16px row gutter) holds 13 of them, so 24 columns
+    /// tile into 2 bands. Each cell carries its column number as its value
+    /// so the band membership is checkable.
     fn twenty_four_col_model(fc: &FontCache) -> SheetModel {
         let mut body = String::new();
         for r in 1..=3u32 {
@@ -1642,9 +1614,8 @@ mod tiling_tests {
             );
         }
 
-        // 3 short rows fit one page vertically, so #pages == #bands. With the
-        // loaded Arimo MDW (9 → 77px/col, 10 cols/band) → 3 bands for 24 columns.
-        assert_eq!(pages.len(), 3, "24 cols at 77px/col → 3 bands (10+10+4)");
+        // 3 short rows fit one page vertically, so #pages == #bands.
+        assert_eq!(pages.len(), 2, "24 cols at 61px/col → 2 bands (13+11)");
 
         // The union of every band's columns is exactly 1..=24, contiguous and
         // non-overlapping (no column dropped, none duplicated).
@@ -1656,13 +1627,11 @@ mod tiling_tests {
         }
         assert_eq!(next_expected_first, 25, "bands cover columns 1..=24 exactly");
 
-        // Band 1 = cols 1..=10, band 2 = 11..=20, band 3 = 21..=24.
+        // Band 1 = cols 1..=13, band 2 = 14..=24.
         assert_eq!(pages[0].first_col, 1);
-        assert_eq!(pages[0].col_rails.len() - 1, 10);
-        assert_eq!(pages[1].first_col, 11);
-        assert_eq!(pages[1].col_rails.len() - 1, 10);
-        assert_eq!(pages[2].first_col, 21);
-        assert_eq!(pages[2].col_rails.len() - 1, 4);
+        assert_eq!(pages[0].col_rails.len() - 1, 13);
+        assert_eq!(pages[1].first_col, 14);
+        assert_eq!(pages[1].col_rails.len() - 1, 11);
     }
 
     #[test]
@@ -1710,13 +1679,12 @@ mod tiling_tests {
         let model = wide_model("A1:X60", "", &body, &fc);
         let pages = grid::paginate(&model, PageBox::default());
 
-        // 3 bands × 2 row-chunks = 6 pages.
-        assert_eq!(pages.len(), 6, "3 bands × 2 row-chunks = 6 pages");
+        assert_eq!(pages.len(), 4, "2 bands × 2 row-chunks = 4 pages");
 
         // first_col must be non-decreasing across the page stream (downThenOver:
         // a band's pages are contiguous, bands ascend left-to-right).
         let firsts: Vec<u32> = pages.iter().map(|p| p.first_col).collect();
-        assert_eq!(firsts, vec![1, 1, 11, 11, 21, 21], "band-1 pages precede band-2");
+        assert_eq!(firsts, vec![1, 1, 14, 14], "band-1 pages precede band-2");
 
         // Within each band the two pages are the top then bottom row-chunk.
         assert_eq!(pages[0].row_numbers.first(), Some(&1), "band1 page1 starts row 1");
@@ -1757,12 +1725,12 @@ mod tiling_tests {
 
     #[test]
     fn cross_band_merge_clamps_to_band_right_edge() {
-        // A merge A1:X1 spans all 24 columns — across every band boundary.
+        // A merge A1:X1 spans all 24 columns — across the band boundary.
         // Behaviour: the anchor's WIDTH is clamped to band 1's right edge;
-        // the continuation in bands 2/3 stays BLANK (the covered cells are
+        // the continuation in band 2 stays BLANK (the covered cells are
         // suppressed globally). So band 1's anchor width == band 1's content_w,
-        // and bands 2/3 have NO cell on row 1 (all their row-1 columns are
-        // covered by the merge).
+        // and band 2 has NO cell on row 1 (all its row-1 columns are covered by
+        // the merge).
         let fc = calibri_font_cache();
         let mut body = String::new();
         for r in 1..=2u32 {
@@ -1779,7 +1747,7 @@ mod tiling_tests {
         );
         let model = load_model(&sheet, &[], &fc);
         let pages = grid::paginate(&model, PageBox::default());
-        assert_eq!(pages.len(), 3, "3 bands");
+        assert_eq!(pages.len(), 2, "2 bands");
 
         // Band 1: the A1 anchor is present, clamped to band 1's right edge.
         let b1 = &pages[0];
@@ -1791,22 +1759,18 @@ mod tiling_tests {
             anchor.w,
             b1.content_w
         );
-        // Exactly one merge box on band 1, none on bands 2/3 (the continuation is
+        // Exactly one merge box on band 1, none on band 2 (the continuation is
         // blank, not re-anchored).
         assert_eq!(b1.merges.len(), 1, "band 1 carries the clamped merge box");
         assert_eq!(pages[1].merges.len(), 0, "band 2 shows blank continuation");
-        assert_eq!(pages[2].merges.len(), 0, "band 3 shows blank continuation");
 
-        // Bands 2/3 have NO row-1 cells (every row-1 column is covered & dropped).
-        for (i, p) in pages.iter().enumerate().skip(1) {
-            let row1: Vec<&PageCell> = p.cells.iter().filter(|c| c.y == 0.0).collect();
-            assert!(row1.is_empty(), "band {i} row-1 is blank under the cross-band merge");
-        }
+        // Band 2 has NO row-1 cells (every row-1 column is covered & dropped).
+        let mut row1 = pages[1].cells.iter().filter(|c| c.y == 0.0);
+        assert!(row1.next().is_none(), "band 2 row-1 is blank under the cross-band merge");
 
         // Row 2 (unmerged) still renders normally in every band.
         assert!(page_cell(&pages[0].cells, "A2").is_some(), "band 1 row 2 renders");
-        assert!(page_cell(&pages[1].cells, "K2").is_some(), "band 2 row 2 renders");
-        assert!(page_cell(&pages[2].cells, "U2").is_some(), "band 3 row 2 renders");
+        assert!(page_cell(&pages[1].cells, "N2").is_some(), "band 2 row 2 renders");
     }
 }
 
@@ -2154,7 +2118,7 @@ mod drawing_tests {
     use std::io::{Cursor, Write};
 
     use super::super::{grid, render};
-    use super::{calibri_font_cache, sst, ARIMO_MDW, ROOT_RELS, STYLES, WORKBOOK, WORKBOOK_RELS};
+    use super::{calibri_font_cache, sst, DEFAULT_COL_PX, ROOT_RELS, STYLES, WORKBOOK, WORKBOOK_RELS};
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     use crate::engine::units::pt_to_px;
 
@@ -2235,6 +2199,12 @@ mod drawing_tests {
     /// (`pub(super)`: the Grid-v2 index equivalence tests reuse it so the
     /// closed-form extent is checked against the picture extension.)
     pub(super) fn xlsx_with_drawing(drawing_xml: &str) -> Vec<u8> {
+        xlsx_with_drawing_on(drawing_xml, "")
+    }
+
+    /// The same with `before_data`, such as `<cols>`, ahead of the sheet's data.
+    pub(super) fn xlsx_with_drawing_on(drawing_xml: &str, before_data: &str) -> Vec<u8> {
+        let sheet = SHEET_WITH_DRAWING.replace("<sheetData>", &format!("{before_data}<sheetData>"));
         let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
@@ -2246,7 +2216,7 @@ mod drawing_tests {
             ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
             ("xl/styles.xml", STYLES),
             ("xl/sharedStrings.xml", &strings),
-            ("xl/worksheets/sheet1.xml", SHEET_WITH_DRAWING),
+            ("xl/worksheets/sheet1.xml", &sheet),
             ("xl/worksheets/_rels/sheet1.xml.rels", SHEET_RELS),
             ("xl/drawings/drawing1.xml", drawing_xml),
             ("xl/drawings/_rels/drawing1.xml.rels", DRAWING_RELS),
@@ -2275,14 +2245,14 @@ mod drawing_tests {
         assert_eq!(img.data, TINY_PNG, "the exact media part bytes");
         assert!(r.take_images().is_empty(), "images drained after take");
 
-        // Anchor box on the rails: default col width (8 chars at the measured
-        // Arimo MDW) and default row height (15pt → 20px), EMU/9525 offsets.
+        // Anchor box on the rails: default col width and default row height
+        // (15pt → 20px), EMU/9525 offsets.
         let pages = r.paginate_all(&fc);
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].images.len(), 1, "one anchored picture on the page");
         let im = &pages[0].images[0];
         assert_eq!(im.key, "sml::0::rId1");
-        let col_w = grid::chars_to_px(8.0, ARIMO_MDW);
+        let col_w = DEFAULT_COL_PX;
         let row_h = pt_to_px(15.0);
         let (x0, y0) = (col_w + 1.0, row_h + 2.0); // B2 + (9525, 19050) EMU
         assert!((im.x - x0).abs() < 0.01, "x {} ≠ {x0}", im.x);
@@ -2460,7 +2430,7 @@ mod drawing_tests {
             .expect("the grid paints");
         let pages = r.paginate_all(&fc);
         let print = RecordingPainter::new();
-        render::paint_sheet_page(&print, &pages[0], 24.0, 24.0, 816.0, 1056.0, r.normal_font(), &fc, &HashMap::new(), &HashMap::new(), None)
+        render::paint_sheet_page(&print, &pages[0], 24.0, 24.0, 816.0, 1056.0, r.text_font(), &fc, &HashMap::new(), &HashMap::new(), None)
             .expect("the print page paints");
         [grid.take(), print.take()]
     }
@@ -2743,7 +2713,7 @@ mod chart_tests {
     use std::io::{Cursor, Write};
 
     use super::super::{grid, render};
-    use super::{calibri_font_cache, ARIMO_MDW, ROOT_RELS, STYLES, WORKBOOK, WORKBOOK_RELS};
+    use super::{calibri_font_cache, DEFAULT_COL_PX, ROOT_RELS, STYLES, WORKBOOK, WORKBOOK_RELS};
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
     use crate::engine::units::pt_to_px;
 
@@ -2874,10 +2844,9 @@ mod chart_tests {
         r.take_charts().into_iter().collect()
     }
 
-    /// The expected anchor box: B2 → E10 on default rails (8-char cols at the
-    /// measured Arimo MDW, 15pt rows).
+    /// The expected anchor box: B2 → E10 on default rails (15pt rows).
     fn expected_box() -> (f64, f64, f64, f64) {
-        let col_w = grid::chars_to_px(8.0, ARIMO_MDW);
+        let col_w = DEFAULT_COL_PX;
         let row_h = pt_to_px(15.0);
         (col_w, row_h, 3.0 * col_w, 8.0 * row_h)
     }
@@ -2962,7 +2931,7 @@ mod chart_tests {
             scroll_y,
             640.0,
             480.0,
-            r.normal_font(),
+            r.text_font(),
             fc,
             &HashMap::new(),
             charts,
@@ -3186,7 +3155,7 @@ mod chart_tests {
         let gs = r.ensure_geom(0, &fc).expect("geom");
         assert_eq!(gs.geom.charts.len(), 1);
         let ch = &gs.geom.charts[0];
-        let col_w = grid::chars_to_px(8.0, ARIMO_MDW);
+        let col_w = DEFAULT_COL_PX;
         let row_h = pt_to_px(15.0);
         assert!((ch.x - 4.0 * col_w).abs() < 0.01, "x {} ≠ {}", ch.x, 4.0 * col_w);
         // Row 1 carries ht="18" (the header row), so the chart's top is 18pt.
@@ -3205,7 +3174,7 @@ mod chart_tests {
         let pages = r.paginate_all(&fc);
         let rec = RecordingPainter::new();
         render::paint_sheet_page(
-            &rec, &pages[0], 0.0, 0.0, 816.0, 1056.0, r.normal_font(), &fc,
+            &rec, &pages[0], 0.0, 0.0, 816.0, 1056.0, r.text_font(), &fc,
             &HashMap::new(), &charts, None,
         )
         .expect("paint");
@@ -3291,7 +3260,7 @@ fn grid_v2_oracle_continuous_oracle_model_pinned() {
         eprintln!("continuous oracle_model geometry_hash=0x{a:016x}");
     }
     // PINNED baseline (confirmed identical across two runs, 2026-06-10).
-    assert_eq!(a, 0x5dba3a8136ccce88, "continuous oracle geometry drift (0x{a:016x})");
+    assert_eq!(a, 0xec4b245aed03c5f3, "continuous oracle geometry drift (0x{a:016x})");
 }
 
 #[test]
@@ -3306,7 +3275,7 @@ fn grid_v2_oracle_continuous_merged_pinned() {
         eprintln!("continuous merged_model geometry_hash=0x{a:016x}");
     }
     // PINNED baseline (confirmed identical across two runs, 2026-06-10).
-    assert_eq!(a, 0x834f4dd0cebb563c, "continuous merged geometry drift (0x{a:016x})");
+    assert_eq!(a, 0x3457f5ae8113ee1f, "continuous merged geometry drift (0x{a:016x})");
 }
 
 #[test]
@@ -3326,7 +3295,7 @@ fn grid_v2_oracle_continuous_sparse_heights_pinned() {
     assert_eq!(*p.row_numbers.last().expect("bands"), 11, "bands to the derived max row");
     assert!(p.cells.iter().any(|c| c.ref_a1 == "D9"), "implied row 9 cell present");
     // PINNED baseline (confirmed identical across two runs, 2026-06-10).
-    assert_eq!(a, 0xdfda69175e7a0e61, "continuous sparse geometry drift (0x{a:016x})");
+    assert_eq!(a, 0x22aba1f43e7f5003, "continuous sparse geometry drift (0x{a:016x})");
 }
 
 // ─── Full-text search: cell-model match + page resolution ───────────────────

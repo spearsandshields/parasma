@@ -16,7 +16,8 @@
  *    (right-aligned), TRUE/FALSE → booleans. NO date coercion — strings that
  *    look like dates stay text (avoiding Excel's infamous auto-conversion).
  *  - Column widths: content-fit in §18.3.1.13 character units, clamped to
- *    [8.43, 60] — what Excel's import preview effectively shows.
+ *    [8.43, 60] — what Excel's import preview effectively shows. The file
+ *    stores them with the 5 pixels of padding, at Calibri 11's 7 a digit.
  */
 
 import { zipSync, strToU8 } from "fflate";
@@ -142,7 +143,7 @@ export function csvToXlsx(text: string): Uint8Array {
   const cols = widths
     .map((w, i) => {
       const chars = Math.min(Math.max(w + 2, 8.43), 60);
-      return `<col min="${i + 1}" max="${i + 1}" width="${chars.toFixed(2)}" customWidth="1"/>`;
+      return `<col min="${i + 1}" max="${i + 1}" width="${(chars + 5 / 7).toFixed(2)}" customWidth="1"/>`;
     })
     .join("");
 

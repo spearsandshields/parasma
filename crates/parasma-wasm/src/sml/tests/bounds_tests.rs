@@ -224,5 +224,5 @@ fn merged_workbooks_render_identically() {
 /// Geometry hashes measured on the engine without merge clipping and
 /// asserted unchanged with it — the valid-document guard for the
 /// merge clipping, which may only make the bookkeeping cheaper.
-const SELECT_ALL_MERGE_GEOM_HASH: u64 = 3_053_905_167_861_565_682;
-const ORDINARY_MERGE_GEOM_HASH: u64 = 10_284_817_456_822_257_108;
+const SELECT_ALL_MERGE_GEOM_HASH: u64 = 10_383_747_793_350_444_093;
+const ORDINARY_MERGE_GEOM_HASH: u64 = 9_138_659_811_304_438_114;

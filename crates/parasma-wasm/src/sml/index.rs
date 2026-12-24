@@ -54,12 +54,12 @@ use crate::repair::xml_scan::find_tag_end;
 
 use super::drawings::SheetDrawing;
 use super::grid::{
-    chars_to_px, row_gutter_width_for_max_row, PageImage, COL_GUTTER_H, EMPTY_SHEET_DEFAULT_COLS,
+    row_gutter_width_for_max_row, PageImage, COL_GUTTER_H, EMPTY_SHEET_DEFAULT_COLS,
     EMPTY_SHEET_DEFAULT_ROWS,
 };
 use super::model::{
     collect_col_runs, collect_merges, frozen_pane, grid_lines_enabled, parse_merge_ref,
-    sheet_defaults, ColRun, MergeRegion, MAX_ADDRESSABLE_ROW,
+    sheet_defaults, ColRun, ColWidth, MergeRegion, MAX_ADDRESSABLE_ROW,
 };
 
 /// One PRESENT `<row>` in the sheetData span (sparse: absent rows have no
@@ -107,7 +107,7 @@ pub(crate) struct SheetIndex {
     pub(crate) stamped_dimension: Option<(u32, u32, u32, u32)>,
     pub(crate) col_runs: Vec<ColRun>,
     pub(crate) default_row_height_pt: f64,
-    pub(crate) default_col_width_chars: f64,
+    pub(crate) default_col_width: ColWidth,
     pub(crate) show_grid_lines: bool,
     pub(crate) merges: Vec<MergeRegion>,
     /// The sheet's FROZEN pane (§18.3.1.66; grid view only). `None` for the
@@ -173,7 +173,7 @@ impl SheetIndex {
         // ResolvedSheet (no shared strings needed — the husk has no cells).
         let rs = ResolvedSheet::new(name.clone(), worksheet, Vec::new());
         let col_runs = collect_col_runs(&rs);
-        let (default_row_height_pt, default_col_width_chars) = sheet_defaults(&rs);
+        let (default_row_height_pt, default_col_width) = sheet_defaults(&rs);
         let show_grid_lines = grid_lines_enabled(&rs);
         let merges = collect_merges(&rs);
         let pane = frozen_pane(&rs);
@@ -234,7 +234,7 @@ impl SheetIndex {
             stamped_dimension,
             col_runs,
             default_row_height_pt,
-            default_col_width_chars,
+            default_col_width,
             show_grid_lines,
             merges,
             pane,
@@ -244,36 +244,15 @@ impl SheetIndex {
         })
     }
 
-    /// File width (character units) of column `col` — first matching `<col>`
-    /// run with a width wins, else the sheet default. EXACT mirror of
-    /// `SheetModel::col_width_chars` (the v1 geometry's lookup).
-    pub(crate) fn col_width_chars(&self, col: u32) -> f64 {
-        for run in &self.col_runs {
-            if col >= run.min && col <= run.max {
-                if let Some(w) = run.width_chars {
-                    return w;
-                }
-            }
-        }
-        self.default_col_width_chars
-    }
-
     /// Whether column `col` is HIDDEN (§18.3.1.13 `@hidden` / width-0 +
-    /// customWidth). EXACT mirror of `SheetModel::col_hidden`.
+    /// customWidth).
     pub(crate) fn col_hidden(&self, col: u32) -> bool {
-        self.col_runs.iter().any(|r| col >= r.min && col <= r.max && r.hidden)
+        super::model::col_hidden(&self.col_runs, col)
     }
 
-    /// The PIXEL width column `col` contributes to the rails: EXACTLY 0.0 when
-    /// hidden (the §18.3.1.13 formula must not run — it adds a 5px padding
-    /// floor), else the usual chars→px conversion. Every rail-building site
-    /// routes through this so hiding is inherited by all downstream consumers.
+    /// The pixels column `col` contributes to the rails ([`super::grid::col_px`]).
     pub(crate) fn col_px(&self, col: u32, mdw: f64) -> f64 {
-        if self.col_hidden(col) {
-            0.0
-        } else {
-            chars_to_px(self.col_width_chars(col), mdw)
-        }
+        super::grid::col_px(&self.col_runs, self.default_col_width, col, mdw)
     }
 
     /// The v1-equivalent base range with the empty-sheet synthesis applied —
@@ -976,7 +955,7 @@ mod tests {
         );
         let idx = SheetIndex::build("T".into(), xml.into_bytes()).expect("build");
         assert_eq!(idx.default_row_height_pt, 12.0);
-        assert_eq!(idx.default_col_width_chars, 11.0);
+        assert_eq!(idx.default_col_width, ColWidth::Stored(11.0));
         assert!(!idx.show_grid_lines);
         assert_eq!(idx.col_runs.len(), 1);
         assert_eq!((idx.col_runs[0].min, idx.col_runs[0].max), (2, 3));

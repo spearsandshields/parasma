@@ -10,6 +10,13 @@ are held stable regardless.
 
 ### Fixed
 
+- Spreadsheets: columns are as wide as the file says. A stored width was
+  widened once more, by 5 pixels, and counted in digits a pixel too wide, so
+  that a column of 64 pixels took 78. Fewer columns fitted on the screen and on
+  a printed page. Pictures, charts and frozen columns move with them.
+- Spreadsheets: widths are counted in digits of the font that the workbook's
+  Normal style names, at its size, and cells without a font of their own have
+  the size of the workbook's first font. Both were taken to be 11 points.
 - Documents: search finds the text of footnotes and endnotes too. A match there
   is marked and scrolled to like any other.
 - Documents: the text of footnotes and endnotes can be selected and copied, a

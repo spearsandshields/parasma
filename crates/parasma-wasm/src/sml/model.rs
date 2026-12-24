@@ -4,8 +4,8 @@
 //! data + pure functions so it can be natively unit-tested with no
 //! wasm-bindgen / web-sys (as the oracle tests are). The renderer-facing
 //! geometry lives in [`super::grid`]; this file is purely the *content* model:
-//! cell values, default alignment, column/row metadata, and Maximum-Digit-Width
-//! measurement.
+//! cell values, default alignment, column/row metadata, and the Normal font with
+//! its digit width.
 
 use std::collections::HashMap;
 
@@ -18,20 +18,122 @@ use ooxml_sml::ext::{
 use ooxml_sml::types::{Cell, Stylesheet};
 
 use crate::engine::fonts::{self, FontCache};
+use crate::engine::units::pt_to_px;
 
 use crate::engine::numfmt::{self, RawValue};
 
-/// Documented fallback Maximum Digit Width when the normal-style font is not
-/// loaded (§18.3.1.13). Calibri 11pt @96dpi measures 7px; Excel's worked
-/// example uses exactly this value, so it is the safe default when shaping is
-/// unavailable. SIMPLIFICATION: when the font *is* loaded we measure;
-/// otherwise we fall back to 7 rather than failing.
-pub(crate) const FALLBACK_MDW: f64 = 7.0;
-
-/// Default normal-style font when the stylesheet declares none (§18 normal
-/// style). SIMPLIFICATION: we read `fonts[0].name` or fall back to Calibri;
-/// resolving the *actual* normal style via cellStyleXfs/cellXfs fontId is not done.
+/// The face of a workbook whose style sheet names none.
 pub(crate) const DEFAULT_NORMAL_FONT: &str = "Calibri";
+
+/// A font's face and size: a `<font>` record (§18.8.22) with what it leaves out
+/// filled in, Calibri and 11 points.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SheetFont {
+    pub(crate) family: String,
+    pub(crate) size_pt: f64,
+}
+
+impl SheetFont {
+    fn read(font: Option<&ooxml_sml::types::Font>) -> Self {
+        let family = font.and_then(|f| f.font_name()).map(str::trim).filter(|n| !n.is_empty());
+        // Excel takes sizes from 1 to 409; any other is a broken file's.
+        let size = font.and_then(|f| f.font_size()).filter(|s| (1.0..=409.0).contains(s));
+        SheetFont {
+            family: family.unwrap_or(DEFAULT_NORMAL_FONT).to_string(),
+            size_pt: size.unwrap_or(fonts::DEFAULT_FONT_PT),
+        }
+    }
+
+    /// The font of the workbook's Normal style, the measure of every column
+    /// width (§18.3.1.13 "as rendered in the normal style's font"): the style
+    /// with `builtinId="0"` (§18.8.7) names a format of `cellStyleXfs`, and
+    /// that one a font. A file without that style has its first format there,
+    /// or else the first font of the list.
+    pub(crate) fn normal(stylesheet: &Stylesheet) -> Self {
+        let xf = stylesheet
+            .cell_styles
+            .as_ref()
+            .and_then(|s| s.cell_style.iter().find(|s| s.builtin_id == Some(0)))
+            .map_or(0, |s| s.format_id);
+        let font = stylesheet
+            .cell_style_xfs
+            .as_ref()
+            .and_then(|xfs| xfs.xf.get(xf as usize))
+            .and_then(|xf| xf.font_id)
+            .unwrap_or(0);
+        Self::read(font_record(stylesheet, font))
+    }
+
+    /// The font of cell text whose format sets none: the first of the list.
+    pub(crate) fn plain(stylesheet: &Stylesheet) -> Self {
+        Self::read(font_record(stylesheet, 0))
+    }
+
+    /// The Maximum Digit Width (§18.3.1.13): the widest of the ten digits, in
+    /// whole pixels at 96 dots an inch.
+    ///
+    /// Known digits ([`digit_units`]) come before the loaded font. That one may
+    /// be a stand-in with other digits, and it may arrive late, which would
+    /// move the columns. A face that is neither known nor loaded has Calibri's
+    /// digits.
+    ///
+    /// Declared, not measured in Excel: the width is rounded to the nearest
+    /// pixel. The standard has no rule for it, only the example of 7 pixels for
+    /// Calibri 11, whose digits are 7.43 wide. A Normal style in bold is
+    /// measured by its regular digits, which in most faces are as wide.
+    pub(crate) fn digit_px(&self, font_cache: &FontCache) -> f64 {
+        let known = |units: u16| f64::from(units) / 2048.0 * pt_to_px(self.size_pt);
+        digit_units(&self.family)
+            .map(known)
+            .or_else(|| self.loaded_digit_px(font_cache))
+            .unwrap_or_else(|| known(CALIBRI_DIGIT))
+            .round()
+            .max(1.0)
+    }
+
+    fn loaded_digit_px(&self, font_cache: &FontCache) -> Option<f64> {
+        let font = font_cache.resolve(&self.family, 400, false)?;
+        // One built face for the ten digits.
+        let faces = fonts::FaceCache::new();
+        let widest = ('0'..='9')
+            .filter_map(|d| faces.shape(d.encode_utf8(&mut [0; 4]), font, self.size_pt))
+            .map(|run| run.total_advance)
+            .fold(0.0, f64::max);
+        (widest > 0.0).then_some(widest)
+    }
+}
+
+const CALIBRI_DIGIT: u16 = 1038;
+
+/// The advance of the widest digit in 2048ths of the em, read from the font
+/// files, for the faces a Normal style names most, by either of their names.
+fn digit_units(family: &str) -> Option<u16> {
+    Some(match family.to_lowercase().as_str() {
+        "calibri" | "calibri light" | "aptos narrow" => CALIBRI_DIGIT,
+        "arial" | "helvetica" | "liberation sans" | "microsoft sans serif" => 1139,
+        "times new roman" | "liberation serif" | "book antiqua" | "palatino linotype" => 1024,
+        "aptos" => 1094,
+        "arial narrow" => 934,
+        "cambria" => 1134,
+        "century gothic" => 1135,
+        "courier new" => 1229,
+        "georgia" => 1257,
+        "tahoma" => 1118,
+        "trebuchet ms" => 1074,
+        "verdana" => 1302,
+        "simsun" | "宋体" | "ms gothic" | "ｍｓ ゴシック" | "ms pgothic" | "ｍｓ ｐゴシック" => 1024,
+        "dengxian" | "等线" => 1079,
+        "microsoft yahei" | "微软雅黑" => 1201,
+        "microsoft jhenghei" | "微軟正黑體" => 1187,
+        "pmingliu" | "新細明體" => 962,
+        "yu gothic" | "游ゴシック" => 1139,
+        "meiryo" | "メイリオ" => 1272,
+        "malgun gothic" | "맑은 고딕" => 1128,
+        "gulim" | "굴림" => 1176,
+        "dotum" | "돋움" => 1194,
+        _ => return None,
+    })
+}
 
 /// Horizontal alignment a cell gets from Excel's *general* alignment rule
 /// (§18, general horizontal alignment): text is left, numbers right,
@@ -68,9 +170,9 @@ pub(crate) struct CellStyle {
     pub(crate) bold: bool,
     pub(crate) italic: bool,
     pub(crate) strikethrough: bool,
-    /// Explicit font size in points, or `None` → the normal-style default 11pt.
+    /// Explicit font size in points, or `None` → the size of [`SheetFont::plain`].
     pub(crate) font_size_pt: Option<f64>,
-    /// Explicit font family, or `None` → the normal-style family.
+    /// Explicit font family, or `None` → the face of [`SheetFont::plain`].
     pub(crate) font_family: Option<String>,
     /// Font colour `#RRGGBB`, or `None` → the default near-black cell text.
     pub(crate) font_color_hex: Option<String>,
@@ -201,15 +303,24 @@ pub(crate) struct RowData {
     pub(crate) cells: Vec<CellModel>,
 }
 
-/// A `<col>` width run (`@min..=@max` inclusive, 1-based) carrying its file
-/// width in character units (§18.3.1.13). `width` is `None` when the column
-/// declares no explicit width (then the sheet default applies).
+/// A column width in digits of the Normal font. Which of the two it is decides
+/// whether the 5 pixels of padding are in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ColWidth {
+    /// `col@width` (§18.3.1.13) or `sheetFormatPr@defaultColWidth`
+    /// (§18.3.1.81) as the file has it, padding included.
+    Stored(f64),
+    /// `sheetFormatPr@baseColWidth` (§18.3.1.81): the digits alone.
+    Digits(u32),
+}
+
+/// A `<col>` width run (`@min..=@max` inclusive, 1-based, §18.3.1.13).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ColRun {
     pub(crate) min: u32,
     pub(crate) max: u32,
-    /// File `@width` in character units (§18.3.1.13); `None` → sheet default.
-    pub(crate) width_chars: Option<f64>,
+    /// `@width` as stored ([`ColWidth::Stored`]); `None` → sheet default.
+    pub(crate) width: Option<f64>,
     /// `@hidden` (§18.3.1.13) OR the Excel-equivalence `width="0"` +
     /// `customWidth` (how Excel persists a drag-to-zero column). Hidden columns
     /// contribute ZERO width to the shared prefix sums — indices untouched.
@@ -228,13 +339,11 @@ pub(crate) struct SheetModel {
     pub(crate) col_runs: Vec<ColRun>,
     /// `sheetFormatPr@defaultRowHeight` in POINTS (REQUIRED attr, §18.3.1.81).
     pub(crate) default_row_height_pt: f64,
-    /// `sheetFormatPr@defaultColWidth` in character units (§18.3.1.81), or
-    /// derived from `baseColWidth` when absent.
-    pub(crate) default_col_width_chars: f64,
+    /// The width of a column no `<col>` run gives one (§18.3.1.81).
+    pub(crate) default_col_width: ColWidth,
     /// `sheetView@showGridLines` (§18.3.1.88); `true` by default.
     pub(crate) show_grid_lines: bool,
-    /// Maximum Digit Width of the normal-style font, in whole pixels
-    /// (§18.3.1.13). Measured when the font is loaded, else [`FALLBACK_MDW`].
+    /// The Normal font's Maximum Digit Width ([`SheetFont::digit_px`]).
     pub(crate) mdw: f64,
     /// Whether this sheet was recovered via the `<col>` render-only pre-repair (its
     /// `<col>` widths defaulted). Surfaced later via documentInfo.
@@ -266,16 +375,16 @@ const DEFAULT_ROW_HEIGHT_PT: f64 = 15.0;
 
 impl SheetModel {
     /// Build an owned model from a parsed `ResolvedSheet`, measuring the
-    /// Maximum Digit Width from `normal_font` via the shared [`FontCache`].
+    /// digits of `normal_font`, with the shared [`FontCache`] at hand.
     pub(crate) fn from_resolved(
         sheet: &ResolvedSheet,
-        normal_font: &str,
+        normal_font: &SheetFont,
         font_cache: &FontCache,
         col_widths_degraded: bool,
         stylesheet: &Stylesheet,
         colors: &ColorCtx,
     ) -> Self {
-        let mdw = measure_mdw(normal_font, font_cache);
+        let mdw = normal_font.digit_px(font_cache);
         let mut styles = StyleResolver::new(stylesheet, colors);
 
         // Rows + cells (sparse) — the shared row builder, also driven by the
@@ -286,7 +395,7 @@ impl SheetModel {
         let col_runs = collect_col_runs(sheet);
 
         // ── Sheet format defaults (§18.3.1.81) ───────────────────────────────
-        let (default_row_height_pt, default_col_width_chars) = sheet_defaults(sheet);
+        let (default_row_height_pt, default_col_width) = sheet_defaults(sheet);
 
         // ── Gridlines (§18.3.1.88, default true) ─────────────────────────────
         let show_grid_lines = grid_lines_enabled(sheet);
@@ -300,7 +409,7 @@ impl SheetModel {
             rows,
             col_runs,
             default_row_height_pt,
-            default_col_width_chars,
+            default_col_width,
             show_grid_lines,
             mdw,
             col_widths_degraded,
@@ -308,26 +417,6 @@ impl SheetModel {
             drawings: Vec::new(),
             charts: Vec::new(),
         }
-    }
-
-    /// File width (character units) of column `col` (1-based) — its `<col>` run
-    /// `@width` if any, else the sheet default (§18.3.1.13 / §18.3.1.81).
-    pub(crate) fn col_width_chars(&self, col: u32) -> f64 {
-        for run in &self.col_runs {
-            if col >= run.min && col <= run.max {
-                if let Some(w) = run.width_chars {
-                    return w;
-                }
-            }
-        }
-        self.default_col_width_chars
-    }
-
-    /// Whether column `col` is HIDDEN (§18.3.1.13 `@hidden` / width-0 +
-    /// customWidth). Hidden columns contribute ZERO pixels to the rails — the
-    /// §18.3.1.13 formula must NOT run (it adds a 5px padding floor).
-    pub(crate) fn col_hidden(&self, col: u32) -> bool {
-        self.col_runs.iter().any(|r| col >= r.min && col <= r.max && r.hidden)
     }
 }
 
@@ -481,31 +570,6 @@ fn format_number_raw(n: f64) -> String {
     }
 }
 
-/// Measure the Maximum Digit Width of `family` in whole pixels: the max advance
-/// over digits '0'..='9' at the normal 11pt size, rounded UP to a whole pixel
-/// (§18.3.1.13). Falls back to [`FALLBACK_MDW`] when the font is not loaded.
-pub(crate) fn measure_mdw(family: &str, font_cache: &FontCache) -> f64 {
-    let font = match font_cache.resolve(family, 400, false) {
-        Some(f) => f,
-        None => return FALLBACK_MDW,
-    };
-    // Ten digits, one built face (rather than parsing the whole OpenType
-    // face ten times per column-width query).
-    let faces = fonts::FaceCache::new();
-    let mut max_adv: f64 = 0.0;
-    let mut any = false;
-    for d in '0'..='9' {
-        if let Some(run) = faces.shape(&d.to_string(), font, fonts::DEFAULT_FONT_PT) {
-            max_adv = max_adv.max(run.total_advance);
-            any = true;
-        }
-    }
-    if !any || max_adv <= 0.0 {
-        return FALLBACK_MDW;
-    }
-    max_adv.ceil()
-}
-
 /// Explicit row height in points (`@ht`), sml-styling-gated field. The whole
 /// `sml` module compiles only when `sml` (and thus `sml-styling`) is armed, so
 /// the field is always present here.
@@ -541,12 +605,17 @@ pub(crate) fn collect_col_runs(sheet: &ResolvedSheet) -> Vec<ColRun> {
             runs.push(ColRun {
                 min: col.start_column,
                 max: col.end_column,
-                width_chars: col.width,
+                width: col.width,
                 hidden,
             });
         }
     }
     runs
+}
+
+/// Whether a 1-based column is hidden: [`ColRun::hidden`] of any run over it.
+pub(crate) fn col_hidden(runs: &[ColRun], col: u32) -> bool {
+    runs.iter().any(|r| r.hidden && (r.min..=r.max).contains(&col))
 }
 
 /// Parse the `<mergeCells>/<mergeCell>` collection (§18.3.1.55) into owned
@@ -688,41 +757,26 @@ pub(crate) fn parse_a1(reference: &str) -> Option<(u32, u32)> {
     Some((col, row))
 }
 
-/// `sheetFormatPr` defaults: `(defaultRowHeight pt, defaultColWidth chars)`
-/// (§18.3.1.81). `defaultColWidth`, when absent, derives from
-/// `baseColWidth + 5px padding`, expressed back in character units.
+/// `sheetFormatPr` defaults (§18.3.1.81): the row height in points and the
+/// column width, which is `defaultColWidth`, or else `baseColWidth` digits.
+///
+/// Declared, not measured in Excel: such a column of digits is as wide as the
+/// standard's sum, 61 pixels for eight digits of Calibri 11. Excel is thought
+/// to go on to the next multiple of 8 pixels, 64.
 /// `pub(crate)`: reused verbatim by the Grid-v2 husk parse (`sml::index`).
-pub(crate) fn sheet_defaults(sheet: &ResolvedSheet) -> (f64, f64) {
-    if let Some(fmt) = sheet_format(sheet) {
-        let row_h = fmt.default_row_height; // REQUIRED, points.
-        let col_w = match fmt.default_col_width {
-            Some(w) => w,
-            None => derive_default_col_width(fmt.base_col_width.unwrap_or(DEFAULT_BASE_COL_WIDTH)),
-        };
-        (row_h, col_w)
-    } else {
-        (
-            DEFAULT_ROW_HEIGHT_PT,
-            derive_default_col_width(DEFAULT_BASE_COL_WIDTH),
-        )
-    }
+pub(crate) fn sheet_defaults(sheet: &ResolvedSheet) -> (f64, ColWidth) {
+    let fmt = sheet_format(sheet);
+    let base = fmt.and_then(|f| f.base_col_width).unwrap_or(DEFAULT_BASE_COL_WIDTH);
+    (
+        fmt.map_or(DEFAULT_ROW_HEIGHT_PT, |f| f.default_row_height), // REQUIRED, points.
+        fmt.and_then(|f| f.default_col_width).map_or(ColWidth::Digits(base), ColWidth::Stored),
+    )
 }
 
 /// `Worksheet.sheet_format` accessor (sml-styling-gated field; always present
 /// under the `sml` feature).
 fn sheet_format(sheet: &ResolvedSheet) -> Option<&ooxml_sml::types::SheetFormat> {
     sheet.worksheet().sheet_format.as_deref()
-}
-
-/// §18.3.1.81: when `defaultColWidth` is absent it derives from
-/// `baseColWidth + 4px margin + 1px gridline`. We return the default in
-/// CHARACTER units (= `baseColWidth`); the +5px padding is not double-counted
-/// here because the grid layer converts character widths to pixels through the
-/// §18.3.1.13 file-width formula, which itself adds the 5px padding. Keeping the
-/// default in character units lets every column (default or explicit `@width`)
-/// flow through the same single pixel-conversion path.
-fn derive_default_col_width(base_col_width: u32) -> f64 {
-    base_col_width as f64
 }
 
 /// `sheetView@showGridLines` (§18.3.1.88); default true when absent.
@@ -779,20 +833,9 @@ pub(crate) fn frozen_pane(sheet: &ResolvedSheet) -> Option<super::pane::PaneInfo
     Some(super::pane::PaneInfo { x_split, y_split, top_left })
 }
 
-/// Resolve the normal-style font family name from the workbook stylesheet
-/// (`fonts[0].name`), or [`DEFAULT_NORMAL_FONT`] when absent.
-/// SIMPLIFICATION: the *true* normal style is the first cellStyleXfs/cellXfs fontId (not resolved).
-pub(crate) fn normal_font_name(stylesheet: &ooxml_sml::types::Stylesheet) -> String {
-    stylesheet_first_font_name(stylesheet).unwrap_or_else(|| DEFAULT_NORMAL_FONT.to_string())
-}
-
-fn stylesheet_first_font_name(stylesheet: &ooxml_sml::types::Stylesheet) -> Option<String> {
-    stylesheet
-        .fonts
-        .as_ref()
-        .and_then(|fonts| fonts.font.first())
-        .and_then(|font| font.name.as_ref())
-        .map(|n| n.value.clone())
+/// The `<font>` record with this index (§18.8.23).
+fn font_record(stylesheet: &Stylesheet, id: u32) -> Option<&ooxml_sml::types::Font> {
+    stylesheet.fonts.as_ref()?.font.get(id as usize)
 }
 
 // ─── per-cell style resolution (§18.8.45 CT_Xf) ───────────────────────────────
@@ -882,12 +925,7 @@ impl<'a> StyleResolver<'a> {
         // numFmt heuristic above.
         let font_id = xf.font_id();
         if font_id != 0 || xf.apply_font() {
-            if let Some(font) = self
-                .stylesheet
-                .fonts
-                .as_ref()
-                .and_then(|fs| fs.font.get(font_id as usize))
-            {
+            if let Some(font) = font_record(self.stylesheet, font_id) {
                 // §18.8.2/.5: a present boolean property with no `@val` means
                 // `true` (`<b/>` ⇒ bold). The fork's `is_bold()` reads
                 // `val.unwrap_or(false)`, which would mis-read the common

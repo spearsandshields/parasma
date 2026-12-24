@@ -29,7 +29,7 @@ use std::time::Instant;
 use ooxml_sml::ext::CellExt;
 
 use crate::sml::index::SheetIndex;
-use crate::sml::model::{self, SheetModel};
+use crate::sml::model::SheetModel;
 use crate::sml::SmlRenderer;
 
 use super::perf::{stamped_xlsx, STAMPED_1M_ROWS, STAMPED_CI_ROWS};
@@ -60,7 +60,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
     let mut wb = ooxml_sml::workbook::Workbook::from_reader(std::io::Cursor::new(bytes)).expect("tolerant open");
     let names: Vec<String> = wb.sheet_names().iter().map(|s| s.to_string()).collect();
     let (eager_sheets, _warnings) = crate::sml::shim::load_sheets_tolerant(&mut wb);
-    let mdw = model::measure_mdw(r.normal_font(), &fc);
+    let mdw = r.normal_font().digit_px(&fc);
 
     let mut checked = 0usize;
     for (wi, name) in names.iter().enumerate() {
@@ -74,7 +74,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
         // ── husk metadata == eager model metadata ────────────────────────────
         let mut model = SheetModel::from_resolved(
             &ls.sheet,
-            r.normal_font(),
+            r.text_font(),
             &fc,
             ls.col_widths_degraded,
             &r.stylesheet,
@@ -87,7 +87,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
             "{name}: husk defaultRowHeight"
         );
         assert_eq!(
-            idx.default_col_width_chars, model.default_col_width_chars,
+            idx.default_col_width, model.default_col_width,
             "{name}: husk defaultColWidth"
         );
         assert_eq!(idx.show_grid_lines, model.show_grid_lines, "{name}: husk gridlines");
@@ -400,7 +400,7 @@ fn perf_index_stamped_1m() {
     // (all stamped heights are binary-exact px).
     let r = SmlRenderer::from_xlsx(bytes).expect("from_xlsx");
     let t = Instant::now();
-    let geom = idx.geom(model::measure_mdw(r.normal_font(), &fc), &[]);
+    let geom = idx.geom(r.normal_font().digit_px(&fc), &[]);
     let geom_ms = t.elapsed().as_secs_f64() * 1e3;
     let eager = r.grid_extent(0, &fc).expect("grid_extent");
     assert_eq!(geom.extent_px(), eager, "closed-form extent == eager extent at 1M rows");
