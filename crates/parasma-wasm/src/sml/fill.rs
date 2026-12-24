@@ -29,9 +29,14 @@ const TILE: u32 = 8;
 /// The top half of the tile of `pattern`, from its left to its right and from its first
 /// row to its fourth, with ones for the foreground. The lower half is the same.
 ///
-/// They are the pictures of §18.18.55, pixel by pixel. DECLARED, not seen in Excel: that
-/// it draws them as coarse as that, a pixel of them for each at 96 to the inch. The
-/// standard has no picture of `lightVertical`, which is `lightHorizontal` turned here.
+/// They are the pictures of §18.18.55, pixel by pixel. The standard has none of
+/// `lightVertical`, which is `lightHorizontal` turned. Seen in Excel for Mac, by eye:
+/// the same lines, checks and dots, which come again after 4 pixels.
+///
+/// DECLARED: there a pixel of them was one of the screen, on a screen with two to a
+/// point. Here it grows with the screen and the zoom, as the width of a border does, so
+/// on such a screen the patterns are twice as coarse. What zoom does to them in Excel
+/// was not looked at.
 fn pixels(pattern: PatternType) -> Option<u32> {
     use PatternType as P;
     Some(u32::from_be_bytes(match pattern {
