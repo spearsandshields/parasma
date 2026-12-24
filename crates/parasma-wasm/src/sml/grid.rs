@@ -25,7 +25,7 @@ use super::drawings::SheetDrawing;
 use super::format::CellFormats;
 use super::heights::RowHeights;
 use super::merges::{MergeRegion, Merges, Outline, Walk};
-use super::model::{col_run, CellModel, CellText, ColRun, ColWidth, HAlign, RowData, SheetModel};
+use super::model::{col_run, CellModel, CellText, ColRun, ColWidth, HAlign, RowData, SheetModel, ViewFlags};
 
 /// §18.3.1.13: convert a column's CHARACTER-UNIT width to a file `@width`
 /// double, given the Maximum Digit Width in pixels:
@@ -164,7 +164,7 @@ pub(crate) struct SheetPage {
     pub(crate) columns: Rc<[ColRun]>,
     /// The workbook's formats, which the cells name.
     pub(crate) formats: Rc<CellFormats>,
-    pub(crate) show_grid_lines: bool,
+    pub(crate) view: ViewFlags,
     /// Total content width / height used on this page (px).
     pub(crate) content_w: f64,
     pub(crate) content_h: f64,
@@ -288,7 +288,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
         PlanInput {
             name: model.name.as_str().into(),
             formats: model.formats.clone(),
-            show_grid_lines: model.show_grid_lines,
+            view: model.view,
             dims: model.dimensions,
             heights: model.heights.clone(),
             columns: model.col_runs.clone(),
@@ -315,7 +315,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
 pub(crate) struct PlanInput<'a> {
     pub(crate) name: Rc<str>,
     pub(crate) formats: Rc<CellFormats>,
-    pub(crate) show_grid_lines: bool,
+    pub(crate) view: ViewFlags,
     /// The pagination range (§18.3.1.35 used range / lazy print clip);
     /// `None` → the empty-sheet default-grid synthesis.
     pub(crate) dims: Option<(u32, u32, u32, u32)>,
@@ -360,7 +360,7 @@ pub(crate) struct SheetPlan {
     pub(crate) name: Rc<str>,
     pub(crate) formats: Rc<CellFormats>,
     pub(crate) columns: Rc<[ColRun]>,
-    pub(crate) show_grid_lines: bool,
+    pub(crate) view: ViewFlags,
     heights: Rc<RowHeights>,
     pub(crate) bands: Vec<ColBand>,
     /// Absolute (content-space) anchored-picture boxes.
@@ -398,7 +398,7 @@ impl SheetPlan {
             blanks: Vec::new(),
             columns: self.columns.clone(),
             formats: self.formats.clone(),
-            show_grid_lines: self.show_grid_lines,
+            view: self.view,
             content_w: band.content_w,
             content_h: pp.content_h,
             first_col: band.min_col,
@@ -534,7 +534,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
         name: input.name,
         formats: input.formats,
         columns: input.columns,
-        show_grid_lines: input.show_grid_lines,
+        view: input.view,
         heights: input.heights,
         bands,
         abs_images,
@@ -756,7 +756,7 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
     for (pi, p) in pages.iter().enumerate() {
         feed_f(&mut h, pi as f64);
         feed_s(&mut h, &p.sheet_name);
-        byte(&mut h, p.show_grid_lines as u8);
+        byte(&mut h, p.view.grid_lines as u8);
         // Gutter label fields: the page's first column number and its
         // per-band row numbers, so a label-geometry change re-pins the baseline.
         feed_f(&mut h, p.first_col as f64);
@@ -863,8 +863,7 @@ pub(crate) fn gutter_dims(page: &SheetPage) -> (f64, f64) {
 /// Fixed TOP gutter height (column-letter band) in px (Excel-like at 96dpi).
 /// MINIMAL: hugs the 11px label with ~1px each side — no dead vertical space
 /// (it scales with the cells under zoom, so every excess px is amplified).
-/// (`pub(crate)`: the Grid-v2 index's closed-form `extent_px` adds the same
-/// gutter the materialized `grid_extent` adds via `gutter_dims`.)
+/// ([`super::index::IndexGeom::gutters`] has the bands of the grid.)
 pub(crate) const COL_GUTTER_H: f64 = 13.0;
 
 /// LEFT (row-number) gutter width in px for a given largest row number: grows

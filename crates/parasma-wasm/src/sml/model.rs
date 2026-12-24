@@ -345,7 +345,7 @@ pub(crate) struct ColRun {
 }
 
 /// The owned sheet model: used range, per-row data, `<col>` records, sheet
-/// defaults, gridline flag, and the measured Maximum Digit Width.
+/// defaults, view flags, and the measured Maximum Digit Width.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SheetModel {
     pub(crate) name: String,
@@ -359,8 +359,7 @@ pub(crate) struct SheetModel {
     pub(crate) heights: Rc<RowHeights>,
     /// The width of a column no `<col>` run gives one (§18.3.1.81).
     pub(crate) default_col_width: ColWidth,
-    /// `sheetView@showGridLines` (§18.3.1.88); `true` by default.
-    pub(crate) show_grid_lines: bool,
+    pub(crate) view: ViewFlags,
     /// The Normal font's Maximum Digit Width ([`SheetFont::digit_px`]).
     pub(crate) mdw: f64,
     /// Whether this sheet was recovered via the `<col>` render-only pre-repair (its
@@ -413,9 +412,6 @@ impl SheetModel {
         let own = rows.iter().filter_map(|row| Some((row.row, given(row.hidden, row.height_pt)?)));
         let heights = Rc::new(RowHeights::new(default_row_height_pt, own));
 
-        // ── Gridlines (§18.3.1.88, default true) ─────────────────────────────
-        let show_grid_lines = grid_lines_enabled(sheet);
-
         // ── Merged-cell regions (§18.3.1.55) ─────────────────────────────────
         let merges = Rc::new(Merges::of(sheet));
 
@@ -427,7 +423,7 @@ impl SheetModel {
             col_runs,
             heights,
             default_col_width,
-            show_grid_lines,
+            view: ViewFlags::of(sheet),
             mdw,
             col_widths_degraded,
             merges,
@@ -824,25 +820,33 @@ fn sheet_format(sheet: &ResolvedSheet) -> Option<&ooxml_sml::types::SheetFormat>
     sheet.worksheet().sheet_format.as_deref()
 }
 
-/// `sheetView@showGridLines` (§18.3.1.88); default true when absent.
-/// `pub(crate)`: reused verbatim by the Grid-v2 husk parse (`sml::index`).
-pub(crate) fn grid_lines_enabled(sheet: &ResolvedSheet) -> bool {
-    match sheet.sheet_views() {
-        Some(views) => match views.sheet_view.first() {
-            Some(view) => show_grid_lines(view).unwrap_or(true),
-            None => true,
-        },
-        None => true,
+/// What a sheet shows beside its cells' own look (§18.3.1.87). All of it is on
+/// where its first `sheetView` does not say otherwise.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ViewFlags {
+    /// `@showGridLines`.
+    pub(crate) grid_lines: bool,
+    /// `@showZeros`: "When false, cells with zero value appear blank". On the grid
+    /// and on paper. Declared: the formula bar, a copy and a search still have the
+    /// zero, which is what the cell holds.
+    pub(crate) zeros: bool,
+    /// `@showRowColHeaders`. On the grid alone: whether paper has them is for
+    /// `printOptions@headings` (§18.3.1.70) to say, which is not read yet.
+    pub(crate) headings: bool,
+}
+
+impl ViewFlags {
+    pub(crate) fn of(sheet: &ResolvedSheet) -> Self {
+        let view = sheet.sheet_views().and_then(|views| views.sheet_view.first());
+        ViewFlags {
+            grid_lines: view.and_then(|v| v.show_grid_lines).unwrap_or(true),
+            zeros: view.and_then(|v| v.show_zeros).unwrap_or(true),
+            headings: view.and_then(|v| v.show_row_col_headers).unwrap_or(true),
+        }
     }
 }
 
-/// `SheetView.show_grid_lines` accessor (sml-styling-gated field; always
-/// present under the `sml` feature).
-fn show_grid_lines(view: &ooxml_sml::types::SheetView) -> Option<bool> {
-    view.show_grid_lines
-}
-
-/// The sheet's FROZEN pane (§18.3.1.66), if any — mirrors `grid_lines_enabled`'s
+/// The sheet's FROZEN pane (§18.3.1.66), if any — mirrors [`ViewFlags::of`]'s
 /// first-sheetView read (the same husk-parse seam). `state="frozen"` and
 /// `"frozenSplit"` are honored (the frozen part of a frozenSplit behaves the
 /// same); `state="split"` (a draggable non-frozen splitter, 1/20-pt units) and

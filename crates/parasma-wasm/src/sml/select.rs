@@ -11,7 +11,6 @@
 //! content-bounds / extract entry points are pure READS — so a no-selection grid
 //! render is byte-identical and the SML equivalence pins hold unchanged.
 
-use super::grid::{row_gutter_width_for_max_row, COL_GUTTER_H};
 use super::index::IndexGeom;
 use super::merges::{MergeRegion, Merges};
 
@@ -106,8 +105,7 @@ pub(crate) fn grid_hit_test(
     scroll_x: f64,
     scroll_y: f64,
 ) -> GridHit {
-    let gw = row_gutter_width_for_max_row(geom.max_row);
-    let gh = COL_GUTTER_H;
+    let (gw, gh) = geom.gutters();
     let in_left = view_x < gw;
     let in_top = view_y < gh;
     // Frozen panes: zero the scroll along a pinned axis (quadrant mapping).
@@ -241,6 +239,7 @@ pub(crate) struct CellFragment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sml::grid::{row_gutter_width_for_max_row, COL_GUTTER_H};
 
     // A geom over a default 10-col × 25-row empty sheet (empty-sheet synthesis) built
     // through the real index path, so the gutter width + rails match production.

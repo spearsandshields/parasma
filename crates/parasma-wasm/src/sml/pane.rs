@@ -1,7 +1,7 @@
 //! SML frozen panes (§18.3.1.66 `<pane>`) — GRID VIEW ONLY.
 //!
 //! [`PaneInfo`] is the parsed file fact (captured on the `SheetIndex` by the
-//! husk parse, mirroring `grid_lines_enabled`); [`PaneBands`] is its derived
+//! husk parse, mirroring `ViewFlags::of`); [`PaneBands`] is its derived
 //! content-space geometry over an [`IndexGeom`]. Both the windowed grid PAINTER
 //! and the grid HIT-TEST consume the SAME [`PaneBands`] mapping —
 //! [`PaneBands::eff_scroll`] for a point, [`axis_segments`] for the paint

@@ -20,7 +20,7 @@
 //!  - §18.3.1.35  `dimension` — the used range; sparse iteration over it.
 //!  - §18.3.1.73  `row@ht` — points.
 //!  - §18.3.1.81  `sheetFormatPr` — defaultRowHeight / defaultColWidth.
-//!  - §18.3.1.88  `sheetView@showGridLines` — default true.
+//!  - §18.3.1.87  `sheetView`: gridlines, zeros and headings are shown by default.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
@@ -572,10 +572,6 @@ impl SmlRenderer {
         // Viewport dims in CONTENT space: at 50% zoom an 800px canvas shows
         // 1600 content px (more rows/cols), at 150% it shows ~533 (fewer).
         let (view_cw, view_ch) = (view_w / zoom, view_h / zoom);
-        // Gutters from the EFFECTIVE extent's max row (constant across scroll —
-        // matches the extent the adapter sized its spacer with).
-        let gut_w = grid::row_gutter_width_for_max_row(geom.max_row);
-        let gut_h = grid::COL_GUTTER_H;
         let (r0, r1, win_x1) = grid_window(geom, scroll_x, scroll_y, view_cw, view_ch);
         let Some(page) = self.window_page(sheet_idx, font_cache, r0, r1, win_x1) else {
             return Ok(());
@@ -590,7 +586,7 @@ impl SmlRenderer {
         crate::chart::with_scheme(self.chart_scheme(), || render::paint_grid_viewport(
             p,
             &page,
-            (gut_w, gut_h),
+            geom.gutters(),
             scroll_x,
             scroll_y,
             view_cw,
@@ -625,9 +621,9 @@ impl SmlRenderer {
         let gs = self.ensure_geom(sheet_idx, font_cache)?;
         let geom = &gs.geom;
         let band_page = if bands.y_split > 0 {
-            let band_vis_h = (view_ch - grid::COL_GUTTER_H).max(0.0).min(bands.band_h);
-            let (br0, br1, _) =
-                grid_window(geom, scroll_x, 0.0, view_cw, band_vis_h + grid::COL_GUTTER_H);
+            let gut_h = geom.gutters().1;
+            let band_vis_h = (view_ch - gut_h).max(0.0).min(bands.band_h);
+            let (br0, br1, _) = grid_window(geom, scroll_x, 0.0, view_cw, band_vis_h + gut_h);
             let band_r1 = br1.min(bands.y_split.max(geom.min_row));
             self.window_page(sheet_idx, font_cache, br0, band_r1, win_x1)
         } else {
@@ -698,8 +694,7 @@ impl SmlRenderer {
     ) -> Option<(String, String, String)> {
         let gs = self.ensure_geom(sheet_idx, font_cache)?;
         let geom = &gs.geom;
-        let gw = grid::row_gutter_width_for_max_row(geom.max_row);
-        let gh = grid::COL_GUTTER_H;
+        let (gw, gh) = geom.gutters();
         if view_x < gw || view_y < gh {
             return None;
         }
@@ -787,8 +782,7 @@ impl SmlRenderer {
         if geom.charts.is_empty() {
             return None;
         }
-        let gw = grid::row_gutter_width_for_max_row(geom.max_row);
-        let gh = grid::COL_GUTTER_H;
+        let (gw, gh) = geom.gutters();
         if view_x < gw || view_y < gh {
             return None;
         }
@@ -990,7 +984,7 @@ impl SmlRenderer {
             grid::PlanInput {
                 name: idx.name.clone(),
                 formats: self.formats.clone(),
-                show_grid_lines: idx.show_grid_lines,
+                view: idx.view,
                 dims,
                 heights: gs.geom.heights.clone(),
                 columns: idx.col_runs.clone(),
@@ -1061,7 +1055,7 @@ impl SmlRenderer {
             col_runs: idx.col_runs.clone(),
             heights: self.ensure_geom(i, font_cache)?.geom.heights.clone(),
             default_col_width: idx.default_col_width,
-            show_grid_lines: idx.show_grid_lines,
+            view: idx.view,
             mdw: self.normal_font.digit_px(font_cache),
             col_widths_degraded: idx.col_widths_degraded,
             merges: idx.merges.clone(),
@@ -1529,8 +1523,7 @@ pub(crate) fn grid_window(
     view_w: f64,
     view_h: f64,
 ) -> (u32, u32, f64) {
-    let gut_w = grid::row_gutter_width_for_max_row(geom.max_row);
-    let gut_h = grid::COL_GUTTER_H;
+    let (gut_w, gut_h) = geom.gutters();
     let win_y0 = scroll_y.max(0.0);
     let win_y1 = scroll_y + (view_h - gut_h).max(0.0);
     let win_x1 = scroll_x + (view_w - gut_w).max(0.0);

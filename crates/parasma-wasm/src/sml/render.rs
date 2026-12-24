@@ -8,7 +8,7 @@
 //! (geometry + text + alignment) was produced web-sys-free in [`super::grid`].
 //!
 //! Spec grounding (ECMA-376 §18):
-//!  - §18.3.1.88  `showGridLines` — the conventional gridline color is a
+//!  - §18.3.1.87  `showGridLines` — the conventional gridline color is a
 //!    deliberate SIMPLIFICATION (the file may theme it).
 //!  - §18 general alignment — the per-cell `HAlign` already encodes it; the
 //!    painter just honors the horizontal placement + a small inset.
@@ -36,7 +36,7 @@ use super::merges::Outline;
 use super::model::{HAlign, SheetFont};
 use super::wrap::{self, Line, Ruler, SHORT_TEXT};
 
-/// Conventional Excel gridline gray (§18.3.1.88). SIMPLIFICATION: the file
+/// Conventional Excel gridline gray (§18.3.1.87). SIMPLIFICATION: the file
 /// may theme the gridline color (`sheetView@colorId` → palette); we paint the
 /// canonical light gray.
 const GRIDLINE_COLOR: &str = "#d4d4d4";
@@ -199,10 +199,10 @@ pub(crate) fn paint_sheet_page_clipped(
     let view = clip.map_or(whole, |win| Rect { y0: win.y0 - origin_y, y1: win.y1 - origin_y, ..whole });
     let cells = visible_cells(page, view.y0, view.y1);
 
-    // ── Gridlines (§18.3.1.88) ───────────────────────────────────────────────
+    // ── Gridlines (§18.3.1.87) ───────────────────────────────────────────────
     // Drawn first, behind cell text. Only across the content extent (the used
     // range), so a sparse sheet shows its grid without flooding the whole page.
-    if page.show_grid_lines {
+    if page.view.grid_lines {
         let edges = (origin_x, origin_y, origin_x + page.content_w, origin_y + page.content_h);
         let mut xs = page.col_rails.iter().map(|x| origin_x + x);
         let mut ys = page.row_rails.iter().map(|y| origin_y + y);
@@ -350,7 +350,7 @@ fn paint_cells(
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
     let texts = place_texts(page, origin_x, origin_y, cells, view, font_cache);
-    for text in texts.iter().filter(|_| page.show_grid_lines) {
+    for text in texts.iter().filter(|_| page.view.grid_lines) {
         if let (Cut::Spill(x0, x1), Some(first), Some(last)) = (&text.cut, text.lines.first(), text.lines.last()) {
             let (x0, x1) = (x0.max(first.x), x1.min(last.x + last.advance));
             if x1 > x0 {
@@ -573,7 +573,10 @@ fn place_texts<'a>(
     let mut left = FULL_TEXT;
     let mut texts = Vec::new();
     for cell in cells {
-        if cell.text.is_empty() {
+        // A zero that is not shown (§18.3.1.87 `@showZeros`) keeps its cell all the
+        // same: no text beside it runs over it.
+        let hidden_zero = !page.view.zeros && cell.align == HAlign::Right && *cell.raw == *"0";
+        if cell.text.is_empty() || hidden_zero {
             continue;
         }
         let format = page.formats.get(cell.format);
@@ -1015,7 +1018,40 @@ pub(crate) fn paint_grid_viewport(
         }
     }
 
-    // ── Sticky gutters (viewport-fixed) ──────────────────────────────────────
+    if gut_h > 0.0 {
+        paint_sticky_gutters(p, page, gutters, (view_w, view_h), (&segs_x, &segs_y), normal_font, font_cache, cell_sel, pane);
+    }
+
+    // ── Freeze boundary lines (§18.3.1.66) — the Excel-style darker rule at
+    // the freeze edge, drawn LAST so it crosses the header gutters like Excel's.
+    // Pane-gated: a pane-less paint never reaches here (byte-identity).
+    if pane.is_some() {
+        p.set_fill_style_str(FREEZE_LINE_COLOR);
+        if band_w > 0.0 {
+            p.fill_on_pixels(gut_w + band_w, 0.0, gut_w + band_w, view_h, 1.0);
+        }
+        if band_h > 0.0 {
+            p.fill_on_pixels(0.0, gut_h + band_h, view_w, gut_h + band_h, 1.0);
+        }
+    }
+
+    Ok(())
+}
+
+/// Paint the sticky bands of a grid, which do not scroll: the column letters above
+/// it and the row numbers beside it (§18.3.1.87 `@showRowColHeaders`).
+#[allow(clippy::too_many_arguments)]
+fn paint_sticky_gutters(
+    p: &dyn Painter,
+    page: &SheetPage,
+    (gut_w, gut_h): (f64, f64),
+    (view_w, view_h): (f64, f64),
+    (segs_x, segs_y): (&[super::pane::AxisSeg], &[super::pane::AxisSeg]),
+    normal_font: &SheetFont,
+    font_cache: &FontCache,
+    cell_sel: Option<&super::select::CellSelPaint>,
+    pane: Option<&PaneCtx>,
+) {
     // Top band: column letters at the visible rail spans.
     p.set_fill_style_str(GUTTER_FILL);
     fill_box(p, (0.0, 0.0, view_w, gut_h));
@@ -1030,7 +1066,7 @@ pub(crate) fn paint_grid_viewport(
 
     // Column letters (clip to the area right of the corner box), one pass per
     // x segment so frozen-column letters stay pinned with their cells.
-    for sx in &segs_x {
+    for sx in segs_x {
         let ox = gut_w - sx.scroll;
         p.save();
         p.begin_path();
@@ -1067,7 +1103,7 @@ pub(crate) fn paint_grid_viewport(
 
     // Row numbers (clip to below the corner box), one pass per y segment (the
     // pinned segment labels the band page's frozen rows).
-    for sy in &segs_y {
+    for sy in segs_y {
         let qpage = if sy.pinned {
             pane.and_then(|pc| pc.band_page).unwrap_or(page)
         } else {
@@ -1120,7 +1156,7 @@ pub(crate) fn paint_grid_viewport(
         p.set_global_alpha(SEL_HEADER_ALPHA);
         p.set_fill_style_str(SEL_TINT);
         // Column header band.
-        for sx in &segs_x {
+        for sx in segs_x {
             p.save();
             p.begin_path();
             p.rect(sx.view0, 0.0, sx.len, gut_h);
@@ -1129,7 +1165,7 @@ pub(crate) fn paint_grid_viewport(
             p.restore();
         }
         // Row header band.
-        for sy in &segs_y {
+        for sy in segs_y {
             p.save();
             p.begin_path();
             p.rect(0.0, sy.view0, gut_w, sy.len);
@@ -1139,21 +1175,6 @@ pub(crate) fn paint_grid_viewport(
         }
         p.restore();
     }
-
-    // ── Freeze boundary lines (§18.3.1.66) — the Excel-style darker rule at
-    // the freeze edge, drawn LAST so it crosses the header gutters like Excel's.
-    // Pane-gated: a pane-less paint never reaches here (byte-identity).
-    if pane.is_some() {
-        p.set_fill_style_str(FREEZE_LINE_COLOR);
-        if band_w > 0.0 {
-            p.fill_on_pixels(gut_w + band_w, 0.0, gut_w + band_w, view_h, 1.0);
-        }
-        if band_h > 0.0 {
-            p.fill_on_pixels(0.0, gut_h + band_h, view_w, gut_h + band_h, 1.0);
-        }
-    }
-
-    Ok(())
 }
 
 /// Paint ONE grid quadrant: the content window `[sx.content0, sx.content1] ×
@@ -1193,7 +1214,7 @@ fn paint_grid_region(
     let cells = visible_cells(page, win_y0, win_y1);
     let view = Rect { x0: win_x0, y0: win_y0, x1: win_x1, y1: win_y1 };
 
-    if page.show_grid_lines && page.row_rails.len() >= 2 {
+    if page.view.grid_lines && page.row_rails.len() >= 2 {
         let edges = (
             (ox + page.col_rails.first().copied().unwrap_or(0.0)).max(sx.view0),
             (oy + page.row_rails[band0]).max(sy.view0),

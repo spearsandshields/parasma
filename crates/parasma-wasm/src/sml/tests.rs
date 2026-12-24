@@ -10,7 +10,7 @@
 //!  - §18.3.1.35  dimension / used-range walk + sparse iteration.
 //!  - §18.3.1.73  row@ht in points → px.
 //!  - §18.3.1.81  sheetFormatPr defaults.
-//!  - §18.3.1.88  showGridLines default true.
+//!  - §18.3.1.87  showGridLines default true.
 
 mod blank_tests;
 mod bounds_tests;
@@ -30,6 +30,7 @@ mod perf;
 mod seam_tests;
 mod wrap_tests;
 mod size_tests;
+mod view_tests;
 mod width_tests;
 mod window_tests;
 
@@ -39,10 +40,13 @@ use ooxml_sml::workbook::Workbook;
 
 use super::format::CellFormats;
 use super::grid::{self, chars_to_file_width, file_width_to_px, PageBox};
-use super::model::{HAlign, SheetModel};
+use super::model::{HAlign, SheetModel, ViewFlags};
 use super::shim;
 use super::SmlRenderer;
 use crate::engine::fonts::FontCache;
+
+/// The view of a sheet that says nothing of it.
+const ALL_SHOWN: ViewFlags = ViewFlags { grid_lines: true, zeros: true, headings: true };
 
 // ─── xlsx builder ────────────────────────────────────────────────────────────
 
@@ -232,7 +236,7 @@ fn inline_string_rich_runs_concatenate() {
     assert_eq!(model.rows[0].cells[0].text, "FooBar");
 }
 
-// ─── default gridlines (§18.3.1.88) ──────────────────────────────────────────
+// ─── default gridlines (§18.3.1.87) ──────────────────────────────────────────
 
 #[test]
 fn gridlines_default_true_and_suppressed() {
@@ -245,7 +249,7 @@ fn gridlines_default_true_and_suppressed() {
 </worksheet>"#;
     // No sheetView → default true.
     let m1 = load_model(&base.replace("SHEETVIEW", ""), &[], &fc);
-    assert!(m1.show_grid_lines);
+    assert!(m1.view.grid_lines);
     // Explicit showGridLines="0" → false.
     let m2 = load_model(
         &base.replace(
@@ -255,7 +259,7 @@ fn gridlines_default_true_and_suppressed() {
         &[],
         &fc,
     );
-    assert!(!m2.show_grid_lines);
+    assert!(!m2.view.grid_lines);
 }
 
 // ─── row height (§18.3.1.73) + sheetFormatPr defaults (§18.3.1.81) ───────────
@@ -455,7 +459,7 @@ fn gutter_labels_first_col_and_row_numbers_on_sparse_sheet() {
 #[test]
 fn gutter_dims_widen_with_row_digit_count() {
     // The left (row-number) gutter grows with the digit count of the largest
-    // row number on the page; the top (column-letter) gutter is fixed at 20px.
+    // row number on the page; the top (column-letter) gutter is fixed.
     let mk = |max_row: u32| grid::SheetPage {
         sheet_name: "S".into(),
         col_rails: vec![0.0, 10.0],
@@ -464,7 +468,7 @@ fn gutter_dims_widen_with_row_digit_count() {
         blanks: Vec::new(),
         columns: Default::default(),
         formats: Default::default(),
-        show_grid_lines: true,
+        view: ALL_SHOWN,
         content_w: 10.0,
         content_h: 20.0,
         first_col: 1,
@@ -817,7 +821,7 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
         blanks: Vec::new(),
         columns: Default::default(),
         formats: Default::default(),
-        show_grid_lines: true,
+        view: ALL_SHOWN,
         content_w: 0.0,
         content_h: 0.0,
         first_col: 1,

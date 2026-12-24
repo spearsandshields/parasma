@@ -142,6 +142,10 @@ are held stable regardless.
   formula bar shows 15 digits.
 - Spreadsheets: a date before 1900 or after 9999 shows as `####`. It showed as a
   wrong day, or as a number.
+- Spreadsheets: a sheet whose zeros are switched off shows none, on the screen and
+  in print. A copy, a search and the formula bar still have the 0.
+- Spreadsheets: a sheet whose row and column headings are switched off shows none
+  in the grid. Pages still have them.
 - Spreadsheets and charts: 1.005 with two decimals is 1.01, as on paper, not
   1.00, and numbers beyond 19 digits are no longer cut to 9223372036854775807.
 - Documents: search finds the text of footnotes and endnotes too. A match there

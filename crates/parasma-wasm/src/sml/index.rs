@@ -20,7 +20,7 @@
 //!    sibling, with an empty `sheetData` — parses through the EXISTING fork
 //!    `parse_worksheet` (ext.rs seam, the same entry the `<col>` shim trusts).
 //!    NO fork changes. This yields cols/§18.3.1.13, sheetFormatPr/§18.3.1.81,
-//!    sheetViews/§18.3.1.88, mergeCells/§18.3.1.55 and the stamped
+//!    sheetView/§18.3.1.87, mergeCells/§18.3.1.55 and the stamped
 //!    dimension/§18.3.1.35 — everything `SheetModel` reads except rows. A
 //!    `MissingAttribute` husk routes through the same `repair::sml_col_attrs`
 //!    rewrite as the shim's Layer 2.
@@ -62,7 +62,7 @@ use super::grid::{
 };
 use super::merges::{parse_merge_ref, Merges};
 use super::model::{
-    collect_col_runs, frozen_pane, grid_lines_enabled, rows_fit, sheet_defaults, ColRun, ColWidth, MAX_ADDRESSABLE_ROW,
+    collect_col_runs, frozen_pane, rows_fit, sheet_defaults, ColRun, ColWidth, ViewFlags, MAX_ADDRESSABLE_ROW,
 };
 
 /// One PRESENT `<row>` in the sheetData span (sparse: absent rows have no
@@ -115,7 +115,7 @@ pub(crate) struct SheetIndex {
     pub(crate) col_runs: Rc<[ColRun]>,
     pub(crate) default_row_height_pt: f64,
     pub(crate) default_col_width: ColWidth,
-    pub(crate) show_grid_lines: bool,
+    pub(crate) view: ViewFlags,
     pub(crate) merges: Rc<Merges>,
     /// The sheet's FROZEN pane (§18.3.1.66; grid view only). `None` for the
     /// overwhelmingly common pane-less sheet AND for `state="split"` — every
@@ -181,7 +181,7 @@ impl SheetIndex {
         let rs = ResolvedSheet::new(name.to_string(), worksheet, Vec::new());
         let col_runs = collect_col_runs(&rs);
         let (default_row_height_pt, default_col_width) = sheet_defaults(&rs);
-        let show_grid_lines = grid_lines_enabled(&rs);
+        let view = ViewFlags::of(&rs);
         let merges = Rc::new(Merges::of(&rs));
         let pane = frozen_pane(&rs);
 
@@ -246,7 +246,7 @@ impl SheetIndex {
             col_runs,
             default_row_height_pt,
             default_col_width,
-            show_grid_lines,
+            view,
             merges,
             pane,
             col_widths_degraded,
@@ -342,6 +342,7 @@ impl SheetIndex {
             content_h: 0.0,
             images: Vec::new(),
             charts: Vec::new(),
+            headings: self.view.headings,
         };
 
         // Column rails: flat prefix over the (≤16,384-wide) range — a flat
@@ -476,9 +477,17 @@ pub(crate) struct IndexGeom {
     /// Absolute (content-space) anchored-CHART boxes with chart keys (embedded
     /// charts) — same box math as `images`, painted via `crate::chart`.
     pub(crate) charts: Vec<PageImage>,
+    /// [`ViewFlags::headings`].
+    headings: bool,
 }
 
 impl IndexGeom {
+    /// How wide the row numbers beside the grid are and how high the column
+    /// letters above it: nothing for a sheet that hides them.
+    pub(crate) fn gutters(&self) -> (f64, f64) {
+        if self.headings { (row_gutter_width_for_max_row(self.max_row), COL_GUTTER_H) } else { (0.0, 0.0) }
+    }
+
     /// y of row `r`'s TOP edge relative to `min_row`'s top (the rails origin).
     /// Defined for any row (a row below `min_row` maps negative — the same
     /// contract as paginate's `row_top` closure, used by drawing anchors).
@@ -518,13 +527,10 @@ impl IndexGeom {
         self.min_col + (k.saturating_sub(1) as u32).min(self.max_col - self.min_col)
     }
 
-    /// Full grid extent INCLUDING the sticky gutters — the v1 `grid_extent`
-    /// contract (`content + gutter_dims`), closed-form.
+    /// Full grid extent INCLUDING the sticky [`Self::gutters`], closed-form.
     pub(crate) fn extent_px(&self) -> (f64, f64) {
-        (
-            self.content_w + row_gutter_width_for_max_row(self.max_row),
-            self.content_h + COL_GUTTER_H,
-        )
+        let (gut_w, gut_h) = self.gutters();
+        (self.content_w + gut_w, self.content_h + gut_h)
     }
 }
 
@@ -920,7 +926,7 @@ mod tests {
         let idx = SheetIndex::build("T".into(), xml.into_bytes(), &Default::default()).expect("build");
         assert_eq!(idx.default_row_height_pt, 12.0);
         assert_eq!(idx.default_col_width, ColWidth::Stored(11.0));
-        assert!(!idx.show_grid_lines);
+        assert!(!idx.view.grid_lines);
         assert_eq!(idx.col_runs.len(), 1);
         assert_eq!((idx.col_runs[0].min, idx.col_runs[0].max), (2, 3));
         assert_eq!(idx.merges.iter().count(), 1);

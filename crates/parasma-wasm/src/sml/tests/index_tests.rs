@@ -89,7 +89,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
             idx.default_col_width, model.default_col_width,
             "{name}: husk defaultColWidth"
         );
-        assert_eq!(idx.show_grid_lines, model.show_grid_lines, "{name}: husk gridlines");
+        assert_eq!(idx.view, model.view, "{name}: husk view flags");
         assert_eq!(idx.merges, model.merges, "{name}: husk merges");
         assert_eq!(idx.col_widths_degraded, ls.col_widths_degraded, "{name}: degraded flag");
         // The v1-mirror used range IS what paginate consumes as dimensions.

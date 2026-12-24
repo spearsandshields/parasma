@@ -224,7 +224,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         blanks: Vec::new(),
         columns: index.col_runs.clone(),
         formats: w.formats.clone(),
-        show_grid_lines: index.show_grid_lines,
+        view: index.view,
         content_h: geom.content_h,
         first_col: min_col,
         row_numbers: Vec::new(),
