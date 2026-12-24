@@ -21,7 +21,7 @@
 //! droppable-and-reparseable by construction.
 //!
 //! [`build_window_page`] then turns a row window + the closed-form
-//! [`IndexGeom`] into a `SheetPage` whose rails/cells/merges are — over the
+//! [`IndexGeom`] into a `SheetPage` whose rails/cells are — over the
 //! FULL row range — **hash-identical** to v1's `continuous_page` (the pinned
 //! oracles): within-window row heights accumulate SEQUENTIALLY (the exact FP
 //! order `paginate`'s flush used), with only the window's BASE offset coming
@@ -33,9 +33,8 @@
 //!
 //! Merged cells across a window/chunk boundary: a region whose
 //! ANCHOR lies above the window still paints — the merge list is husk metadata,
-//! the anchor row's chunk is fetched explicitly, and the anchor cell is emitted
-//! (expanded to the full region extent) ahead of the window rows so
-//! `visible_cells`' widen-for-anchors finds it.
+//! the anchor row's chunk is fetched explicitly, and the region is emitted as one
+//! cell of its full extent.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -43,16 +42,10 @@ use std::rc::Rc;
 use ooxml_sml::ext::{parse_worksheet, ResolvedSheet};
 use ooxml_sml::parsers::ParseError;
 
-use super::blank::{written, Blanks};
 use super::format::CellFormats;
-use super::grid::{
-    col_letters, MergeBox, PageCell, SheetPage, EMPTY_SHEET_DEFAULT_COLS,
-    EMPTY_SHEET_DEFAULT_ROWS,
-};
+use super::grid::{fill_page, SheetPage, EMPTY_SHEET_DEFAULT_COLS, EMPTY_SHEET_DEFAULT_ROWS};
 use super::index::{IndexGeom, SheetIndex};
-use super::model::{
-    build_rows, covered_columns, MergeRegion, RowData, MAX_ADDRESSABLE_ROW,
-};
+use super::model::{build_rows, RowData, MAX_ADDRESSABLE_ROW};
 
 /// Rows per LRU chunk (the tuning knob — see the module header).
 pub(crate) const CHUNK_ROWS: u32 = 256;
@@ -222,140 +215,32 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         col_x.push(col_x.last().unwrap() + cw);
     }
 
-    // ── Merge bookkeeping (§18.3.1.55), windowed ─────────────────────────────
-    // Only the regions that intersect the window count. The cells a region covers
-    // are looked up row by row below.
-    let mut in_window: Vec<MergeRegion> = Vec::new();
-    let mut anchor_of: HashMap<(u32, u32), MergeRegion> = HashMap::new();
-    // Regions whose anchor lies ABOVE the window but which intersect it — the
-    // merge-across-chunk/window-boundary case. Sorted by anchor
-    // position so the prepended anchor cells stay in row order (visible_cells'
-    // widen-for-anchors walks consecutive anchors backwards).
-    let mut above: Vec<MergeRegion> = Vec::new();
-    for region in index.merges.iter().filter(|m| m.max_row >= w.r0 && m.min_row <= w.r1) {
-        anchor_of.insert((region.min_row, region.min_col), *region);
-        in_window.push(*region);
-        if region.min_row < w.r0 {
-            above.push(*region);
-        }
-    }
-    above.sort_unstable_by_key(|m| (m.min_row, m.min_col));
-
-    // Shared cell emitter — mirrors paginate's flush loop body, whose sums of the
-    // rows of a region differ from the closed form below by rounding alone.
-    let emit = |row: u32,
-                y: f64,
-                h: f64,
-                cm: &super::model::CellModel,
-                anchor_of: &HashMap<(u32, u32), MergeRegion>,
-                cells: &mut Vec<PageCell>,
-                merges: &mut Vec<MergeBox>| {
-        let k = (cm.col - min_col) as usize;
-        let cx = col_x[k];
-        let mut cw = col_x[k + 1] - col_x[k];
-        let mut ch = h;
-        let mut is_merged_anchor = false;
-        if let Some(region) = anchor_of.get(&(row, cm.col)) {
-            is_merged_anchor = true;
-            // Width: span to the merge's right edge.
-            let k_end = (region.max_col - min_col + 1) as usize;
-            cw = col_x[k_end] - col_x[k];
-            // Height: closed-form, for a region can reach down a million rows.
-            ch = geom.heights.between(row, region.max_row + 1);
-        }
-        // Zero box → emit nothing: no degenerate draws, no spill occupancy
-        // (text spills ACROSS hidden columns, like Excel). Zero boxes arise
-        // from HIDDEN members OR an explicit ht="0" exception — Excel displays
-        // both as hidden, so skipping either is faithful.
-        // Mirrors `fill_plan_page`.
-        if cw <= 0.0 || ch <= 0.0 {
-            return;
-        }
-        if is_merged_anchor {
-            merges.push(MergeBox { x: cx, y, w: cw, h: ch });
-        }
-        cells.push(PageCell {
-            x: cx,
-            y,
-            w: cw,
-            h: ch,
-            text: cm.text.clone(),
-            align: cm.align,
-            format: cm.format,
-            ref_a1: format!("{}{}", col_letters(cm.col), row),
-            raw: cm.raw.clone(),
-            is_merged_anchor,
-        });
-    };
-
-    let mut cells: Vec<PageCell> = Vec::new();
-    let mut merges: Vec<MergeBox> = Vec::new();
-    let mut blanks = Blanks::new(&index.col_runs, w.formats, (min_col, ext_max_col));
-
-    // ── Anchors above the window (merge-across-boundary) ────────────────────
-    for region in &above {
-        let row = w.rows.lookup(region.min_row);
-        let first = written(row).iter().find(|c| c.col == region.min_col).cloned();
-        let Some(cm) = first.or_else(|| blanks.cell(row, region.min_col)) else { continue };
-        if cm.col < min_col || cm.col > max_col {
-            continue;
-        }
-        let y = geom.row_top(region.min_row);
-        emit(region.min_row, y, geom.heights.of(region.min_row), &cm, &anchor_of, &mut cells, &mut merges);
-    }
-
-    // ── Window rows: rails + cells ───────────────────────────────────────────
-    // Base offset closed-form (full range: row_top(min_row) == 0, bit-exact);
-    // within-window heights accumulate sequentially (flush's FP order).
-    let mut row_rails = Vec::with_capacity((w.r1 - w.r0 + 2) as usize);
-    let mut row_numbers = Vec::with_capacity((w.r1 - w.r0 + 1) as usize);
-    let mut y = geom.row_top(w.r0);
-    row_rails.push(y);
-    for r in w.r0..=w.r1 {
-        let h = geom.heights.of(r);
-        let row = w.rows.lookup(r);
-        let show_blanks = blanks.show(row);
-        if row.is_some() || show_blanks {
-            let covered = covered_columns(&in_window, r, min_col, ext_max_col);
-            let place = (r, (r - w.r0) as usize);
-            let anchors = if show_blanks { blanks.add(place, row, &covered, &in_window) } else { Vec::new() };
-            for cm in written(row).iter().chain(&anchors) {
-                if cm.col < min_col || cm.col > max_col {
-                    continue;
-                }
-                if covered[(cm.col - min_col) as usize] {
-                    continue;
-                }
-                emit(r, y, h, cm, &anchor_of, &mut cells, &mut merges);
-            }
-        }
-        y += h;
-        row_rails.push(y);
-        row_numbers.push(r);
-    }
-
-    SheetPage {
+    let mut page = SheetPage {
         sheet_name: index.name.clone(),
+        content_w: geom.content_w.max(w.extend_to_x.min(1e15)),
         col_rails: col_x,
-        row_rails,
-        cells,
-        blanks: blanks.found(),
+        row_rails: Vec::new(),
+        cells: Vec::new(),
+        blanks: Vec::new(),
         columns: index.col_runs.clone(),
         formats: w.formats.clone(),
         show_grid_lines: index.show_grid_lines,
-        // Full content extents (incl. any void extension) — the painter's
-        // spill-clip horizon and edge clamps; NOT part of the geometry hash.
-        content_w: geom.content_w.max(w.extend_to_x.min(1e15)),
-        content_h: geom.content_h.max(y),
+        content_h: geom.content_h,
         first_col: min_col,
-        row_numbers,
-        merges,
+        row_numbers: Vec::new(),
         // Pictures: absolute boxes off the closed-form geom (the painter
         // culls to the visible window itself).
         images: geom.images.clone(),
         // Embedded charts: same absolute-box contract as the pictures.
         charts: geom.charts.clone(),
-    }
+    };
+    // Base offset closed-form (full range: row_top(min_row) == 0, bit-exact);
+    // within-window heights accumulate sequentially (flush's FP order).
+    fill_page(&mut page, (w.r0, w.r1), geom.row_top(w.r0), &geom.heights, &index.merges, false, |r| w.rows.lookup(r));
+    // Full content extents (incl. any void extension) — the painter's
+    // spill-clip horizon and edge clamps; NOT part of the geometry hash.
+    page.content_h = page.content_h.max(page.row_rails.last().copied().unwrap_or(0.0));
+    page
 }
 
 // ─── print clip: the value-bearing range ─────────────────────────────────────
@@ -402,7 +287,7 @@ pub(crate) fn print_range(index: &SheetIndex) -> Option<(u32, u32, u32, u32)> {
     for e in index.rows.iter().filter(|e| e.ht_pt.is_some() && e.row <= MAX_ADDRESSABLE_ROW) {
         fold_rows(e.row, e.row);
     }
-    for m in &index.merges {
+    for m in index.merges.iter() {
         fold_rows(m.min_row, m.max_row);
         fold_cols(m.min_col, m.max_col);
     }

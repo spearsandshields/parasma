@@ -231,7 +231,7 @@ fn merge_spanning_a_hidden_col_renders_the_visible_span() {
     let g = &gs.geom;
     let page = r.window_page(0, &fc, g.min_row, g.max_row, 0.0).expect("page");
     let anchor = page.cells.iter().find(|c| c.ref_a1 == "B1").expect("anchor");
-    assert!(anchor.is_merged_anchor);
+    assert!(anchor.merged.is_some());
     // B1:D1 with C hidden → the box spans exactly w(B) + w(D).
     assert_eq!(anchor.w, g.col_left(5) - g.col_left(2));
     let visible_span = (g.col_left(3) - g.col_left(2)) + (g.col_left(5) - g.col_left(4));
@@ -261,7 +261,6 @@ fn hidden_cells_emit_no_zero_size_boxes_on_grid_or_print_pages() {
     let m = r.materialize_model(0, &fc).expect("model");
     for p in grid::paginate(&m, grid::PageBox::default()) {
         assert!(p.cells.iter().all(|c| c.w > 0.0 && c.h > 0.0), "print page degenerate box");
-        assert!(p.merges.iter().all(|m| m.w > 0.0 && m.h > 0.0), "print merge degenerate box");
     }
 }
 

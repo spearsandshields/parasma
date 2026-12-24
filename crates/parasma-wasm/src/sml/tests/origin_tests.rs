@@ -72,7 +72,7 @@ fn what_finds_a_cell_agrees_on_where_it_is() {
     assert_eq!((found.grid_x, found.grid_y), (35.0, 80.0));
     let selection = CellSelection { sheet: 0, range: CellRange::new(5, 3, 5, 3), anchor_row: 5, anchor_col: 3 };
     let geom = &r.ensure_geom(0, &fc).expect("geometry").geom;
-    let box_of = crate::sml::select::cell_sel_paint(geom, &[], &selection);
+    let box_of = crate::sml::select::cell_sel_paint(geom, &Default::default(), &selection);
     assert_eq!([box_of.x0, box_of.y0, box_of.x1, box_of.y1], [35.0, 80.0, 96.0, 100.0]);
 }
 

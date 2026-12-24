@@ -28,6 +28,7 @@ use super::blank::blank_format;
 use super::format::CellFormats;
 use super::heights::{given, RowHeights};
 use super::index::attr_val;
+use super::merges::Merges;
 
 /// The face of a workbook whose style sheet names none.
 pub(crate) const DEFAULT_NORMAL_FONT: &str = "Calibri";
@@ -280,54 +281,6 @@ pub(crate) struct CellModel {
     pub(crate) raw: Rc<str>,
 }
 
-/// A merged-cell region (§18.3.1.55 mergeCell `@ref`, e.g. `"A1:C1"`), parsed
-/// into an inclusive 1-based row/column box. The top-left (`min_row,min_col`) is
-/// the ANCHOR: it holds the merged region's content and formatting; every other
-/// covered cell is suppressed and the region renders as one box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MergeRegion {
-    pub(crate) min_row: u32,
-    pub(crate) min_col: u32,
-    pub(crate) max_row: u32,
-    pub(crate) max_col: u32,
-}
-
-impl MergeRegion {
-    /// True if `(row, col)` is the anchor (top-left) of this region.
-    pub(crate) fn is_anchor(&self, row: u32, col: u32) -> bool {
-        row == self.min_row && col == self.min_col
-    }
-
-    /// True if `(row, col)` falls inside this region (anchor included).
-    pub(crate) fn contains(&self, row: u32, col: u32) -> bool {
-        row >= self.min_row && row <= self.max_row && col >= self.min_col && col <= self.max_col
-    }
-}
-
-/// Puts `merges` in order for a walk down the rows.
-pub(crate) fn sort_from_top(merges: &mut [&MergeRegion]) {
-    merges.sort_by_key(|m| m.min_row);
-}
-
-/// Which of the columns `first..=last` of `row` a region of `merges` covers: all
-/// in it but its anchor. Row by row and no wider than asked, because a merge
-/// over the whole sheet (`A1:XFD1048576`, as Excel writes it for select-all) must
-/// not cost an entry for each of its cells.
-pub(crate) fn covered_columns<'a>(
-    merges: impl IntoIterator<Item = &'a MergeRegion>,
-    row: u32,
-    first: u32,
-    last: u32,
-) -> Vec<bool> {
-    let mut covered = vec![false; (last + 1).saturating_sub(first) as usize];
-    for m in merges.into_iter().filter(|m| (m.min_row..=m.max_row).contains(&row)) {
-        for col in (m.min_col.max(first)..=m.max_col.min(last)).filter(|&col| !m.is_anchor(row, col)) {
-            covered[(col - first) as usize] = true;
-        }
-    }
-    covered
-}
-
 /// One non-empty row: its 1-based row number plus the sparse list of populated
 /// cells (missing cells are simply absent — empty, never zero-width, §18.3.1.35).
 #[derive(Debug, Clone, PartialEq)]
@@ -398,9 +351,7 @@ pub(crate) struct SheetModel {
     /// `<col>` widths defaulted). Surfaced later via documentInfo.
     pub(crate) col_widths_degraded: bool,
     /// Merged-cell regions (§18.3.1.55), parsed from `<mergeCells>/<mergeCell>`.
-    /// Each region renders as one box: its anchor (top-left) spans the full
-    /// extent and every other covered cell is suppressed at pagination time.
-    pub(crate) merges: Vec<MergeRegion>,
+    pub(crate) merges: Rc<Merges>,
     /// Anchored pictures from the sheet's drawing part (§18.3.1.36 +
     /// §20.5). `from_resolved` leaves this EMPTY — the fork's `ResolvedSheet`
     /// carries no drawing data; `SmlRenderer` attaches its OPC-parsed anchors
@@ -450,7 +401,7 @@ impl SheetModel {
         let show_grid_lines = grid_lines_enabled(sheet);
 
         // ── Merged-cell regions (§18.3.1.55) ─────────────────────────────────
-        let merges = collect_merges(sheet);
+        let merges = Rc::new(Merges::of(sheet));
 
         SheetModel {
             name: sheet.name().to_string(),
@@ -726,42 +677,6 @@ pub(crate) fn col_run(runs: &[ColRun], col: u32) -> Option<&ColRun> {
 /// Whether a 1-based column is hidden ([`ColRun::hidden`]).
 pub(crate) fn col_hidden(runs: &[ColRun], col: u32) -> bool {
     col_run(runs, col).is_some_and(|r| r.hidden)
-}
-
-/// Parse the `<mergeCells>/<mergeCell>` collection (§18.3.1.55) into owned
-/// [`MergeRegion`]s. Each `@ref` is an A1 range `"A1:C1"`; a single-cell ref
-/// (no `:`) collapses to a 1×1 region (harmless, it covers only its anchor).
-/// Malformed refs are silently dropped (render-only tolerance).
-/// `pub(crate)`: reused verbatim by the Grid-v2 husk parse (`sml::index`).
-pub(crate) fn collect_merges(sheet: &ResolvedSheet) -> Vec<MergeRegion> {
-    let mut out = Vec::new();
-    if let Some(mc) = sheet.merged_cells() {
-        for m in &mc.merge_cell {
-            if let Some(region) = parse_merge_ref(&m.reference) {
-                out.push(region);
-            }
-        }
-    }
-    out
-}
-
-/// Parse an A1 range reference (`"A1:C1"`, §18.3.1.55) into a normalised
-/// [`MergeRegion`]. A bare single-cell ref (`"B4"`) yields a 1×1 region. Returns
-/// `None` when either endpoint fails to parse (col letters + row digits).
-/// `pub(crate)`: `sml::index` reuses it for the stamped `<dimension>` ref too.
-pub(crate) fn parse_merge_ref(reference: &str) -> Option<MergeRegion> {
-    let (start, end) = match reference.split_once(':') {
-        Some((a, b)) => (a, b),
-        None => (reference, reference),
-    };
-    let (c0, r0) = parse_a1(start)?;
-    let (c1, r1) = parse_a1(end)?;
-    Some(MergeRegion {
-        min_row: r0.min(r1),
-        min_col: c0.min(c1),
-        max_row: r0.max(r1),
-        max_col: c0.max(c1),
-    })
 }
 
 /// The last COLUMN this renderer can address: 16 384 (`XFD`).

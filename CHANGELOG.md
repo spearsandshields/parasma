@@ -96,6 +96,15 @@ are held stable regardless.
 - Spreadsheets: a title merged over empty columns has its whole width in the grid,
   and stands in the middle of it. It was cut off after the last column with a
   cell of its own. The same goes for rows, and one can scroll to the end of both.
+- Spreadsheets: a box around a merged title has all four sides, on the screen and
+  in print. The right and the lower side were missing where the file has them on
+  the last cells of the title, as Excel writes them. No gridline runs through a
+  merged cell that has no format or stands where the file has no cells, and such a
+  one has the colour of its row or its column. A long text next to a merged cell
+  ends there in all of its rows.
+- Spreadsheets: a merged cell that a page break cuts continues on the next page,
+  with its colour and its box. The rest of it was blank. Its text stays on the page
+  where it begins.
 - Spreadsheets: scrolling and searching a sheet with very many merged cells is
   fast. Each step took longer the more of them there were in the whole sheet.
 - Spreadsheets: a sheet called "R&D" reads so on its tab and in the matches of a

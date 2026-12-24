@@ -132,7 +132,7 @@ fn what_stands_on_the_columns_follows_their_width() {
         anchor_row: 1,
         anchor_col: 2,
     };
-    let paint = crate::sml::select::cell_sel_paint(geom, &[], &sel);
+    let paint = crate::sml::select::cell_sel_paint(geom, &Default::default(), &sel);
     assert_eq!((paint.x0, paint.x1), (140.0, 239.0));
     // The rails come from the one §18.3.1.13 rule.
     assert_eq!(file_width_to_px(5.0, 7.0), 35.0);

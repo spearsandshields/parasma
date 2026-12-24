@@ -313,7 +313,7 @@ fn stamped_fixture_parses_with_full_extent_sentinel_and_merges() {
     // The v2 FULL-RANGE window (the v1/v2 equivalence surface).
     let p = r.window_page(0, &fc, 1, STAMPED_CI_ROWS, 0.0).expect("window page");
     assert_eq!(p.row_rails.len() as u32, STAMPED_CI_ROWS + 1, "one band per stamped row");
-    assert_eq!(p.merges.len(), 4, "all four merge regions project onto the page");
+    assert_eq!(p.cells.iter().filter(|c| c.merged.is_some()).count(), 4, "all four merge regions project onto the page");
     let sentinel = p
         .cells
         .iter()
@@ -324,7 +324,7 @@ fn stamped_fixture_parses_with_full_extent_sentinel_and_merges() {
     assert!(p.cells.iter().any(|c| c.ref_a1 == "A1004" && c.text == "implied 1004"));
     // The chunk-boundary merge anchor expanded down across 256|257.
     let anchor = p.cells.iter().find(|c| c.ref_a1 == "A255").expect("A255 anchor");
-    assert!(anchor.is_merged_anchor && anchor.h > 20.0 * 3.0, "A255:A258 spans 4 bands");
+    assert!(anchor.merged.is_some() && anchor.h > 20.0 * 3.0, "A255:A258 spans 4 bands");
     // Wrap-without-ht row: as high as its 20 lines, 19 pixels each.
     let wrap = p.cells.iter().find(|c| c.ref_a1 == "B2000").expect("wrap cell present");
     assert!(wrap.text.get().starts_with("This wrap-text cell"));

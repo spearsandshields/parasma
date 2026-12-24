@@ -13,7 +13,7 @@
 
 use super::grid::{row_gutter_width_for_max_row, COL_GUTTER_H};
 use super::index::IndexGeom;
-use super::model::MergeRegion;
+use super::merges::{MergeRegion, Merges};
 
 /// Copy caps (per-content-type — this SML TEXT budget is DISTINCT from the
 /// image copy budget, never summed). Three knobs guard three failure modes:
@@ -40,11 +40,6 @@ impl CellRange {
     /// Normalize an anchor→focus pair into an inclusive rect.
     pub(crate) fn new(ar: u32, ac: u32, br: u32, bc: u32) -> Self {
         CellRange { r0: ar.min(br), c0: ac.min(bc), r1: ar.max(br), c1: ac.max(bc) }
-    }
-
-    /// True when this rect and a merge region share at least one cell.
-    fn overlaps_merge(&self, m: &MergeRegion) -> bool {
-        !(m.max_row < self.r0 || m.min_row > self.r1 || m.max_col < self.c0 || m.min_col > self.c1)
     }
 }
 
@@ -104,7 +99,7 @@ pub(crate) struct GridHit {
 /// segments derive from — hit and paint cannot diverge. `None` = identity.
 pub(crate) fn grid_hit_test(
     geom: &IndexGeom,
-    merges: &[MergeRegion],
+    merges: &Merges,
     pane: Option<&super::pane::PaneBands>,
     view_x: f64,
     view_y: f64,
@@ -133,7 +128,7 @@ pub(crate) fn grid_hit_test(
         (false, false) => GridZone::Cell,
     };
     let merge_anchor = if zone == GridZone::Cell {
-        merges.iter().find(|m| m.contains(row, col)).map(|m| (m.min_row, m.min_col))
+        merges.at(row, col).map(|m| m.first())
     } else {
         None
     };
@@ -142,33 +137,26 @@ pub(crate) fn grid_hit_test(
 
 /// Expand a range to fully contain every merge it overlaps ("a range
 /// containing a merge expands to include all merged regions it overlaps"). A
-/// bounded fixpoint: each pass can only GROW the rect (monotone, capped at the
-/// sheet limits), and growing may newly overlap another merge, so iterate until
-/// stable. Real sheets have few small merges, so this settles in one or two
-/// passes.
-pub(crate) fn expand_for_merges(range: CellRange, merges: &[MergeRegion]) -> CellRange {
+/// range only grows, and as it does it may newly overlap another merge, above or
+/// below, so look down and up again until it is stable.
+pub(crate) fn expand_for_merges(range: CellRange, merges: &Merges) -> CellRange {
+    let grown = |r: &CellRange, m: &MergeRegion| CellRange {
+        r0: r.r0.min(m.min_row),
+        c0: r.c0.min(m.min_col),
+        r1: r.r1.max(m.max_row),
+        c1: r.c1.max(m.max_col),
+    };
+    let sticks_out = |r: &CellRange, m: &MergeRegion| m.meets((r.r0, r.r1), (r.c0, r.c1)) && grown(r, m) != *r;
     let mut r = range;
     loop {
-        let mut grew = false;
-        for m in merges {
-            if r.overlaps_merge(m) {
-                let nr = CellRange {
-                    r0: r.r0.min(m.min_row),
-                    c0: r.c0.min(m.min_col),
-                    r1: r.r1.max(m.max_row),
-                    c1: r.c1.max(m.max_col),
-                };
-                if nr != r {
-                    r = nr;
-                    grew = true;
-                }
-            }
+        let before = r;
+        for down in [true, false] {
+            merges.visit(down, &mut r, sticks_out, |r, m| *r = grown(r, m));
         }
-        if !grew {
-            break;
+        if r == before {
+            return r;
         }
     }
-    r
 }
 
 /// Content-space paint geometry for a cell selection, built where the `IndexGeom`
@@ -194,7 +182,7 @@ pub(crate) struct CellSelPaint {
 /// area past the extent).
 pub(crate) fn cell_sel_paint(
     geom: &IndexGeom,
-    merges: &[MergeRegion],
+    merges: &Merges,
     sel: &CellSelection,
 ) -> CellSelPaint {
     let rng = expand_for_merges(sel.range, merges);
@@ -205,7 +193,7 @@ pub(crate) fn cell_sel_paint(
     // whole merge as the active box when a merged cell is active).
     let (mut ar0, mut ac0, mut ar1, mut ac1) =
         (sel.anchor_row, sel.anchor_col, sel.anchor_row, sel.anchor_col);
-    if let Some(m) = merges.iter().find(|m| m.contains(sel.anchor_row, sel.anchor_col)) {
+    if let Some(m) = merges.at(sel.anchor_row, sel.anchor_col) {
         ar0 = m.min_row;
         ac0 = m.min_col;
         ar1 = m.max_row;
@@ -231,6 +219,7 @@ pub(crate) fn cell_sel_paint(
 /// string.
 /// `covered` marks a merge's non-anchor cell (TSV emits it as an empty column so
 /// alignment is preserved; the HTML `<table>` skips it under the anchor's span).
+#[derive(Clone)]
 pub(crate) struct CellOut {
     pub(crate) display: std::rc::Rc<str>,
     pub(crate) rowspan: u32,
@@ -266,7 +255,7 @@ mod tests {
     }
 
     // A geom over a small populated sheet with a couple of merges.
-    fn merged_geom() -> (IndexGeom, Vec<MergeRegion>) {
+    fn merged_geom() -> (IndexGeom, std::rc::Rc<Merges>) {
         let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:C7"/><sheetData><row r="1"><c r="A1"/></row><row r="7"><c r="C7"/></row></sheetData><mergeCells count="2"><mergeCell ref="A1:C1"/><mergeCell ref="B3:C4"/></mergeCells></worksheet>"#;
         let idx = crate::sml::index::SheetIndex::build("S".into(), xml.as_bytes().to_vec(), &Default::default())
             .expect("index");
@@ -279,17 +268,17 @@ mod tests {
         let geom = empty_geom();
         let gw = row_gutter_width_for_max_row(geom.max_row);
         // Deep in the content: a cell.
-        let h = grid_hit_test(&geom, &[], None, gw + 100.0, COL_GUTTER_H + 100.0, 0.0, 0.0);
+        let h = grid_hit_test(&geom, &Merges::default(), None, gw + 100.0, COL_GUTTER_H + 100.0, 0.0, 0.0);
         assert_eq!(h.zone, GridZone::Cell);
         assert!(h.row >= 1 && h.col >= 1);
         // Left gutter, below the corner: a row header.
-        let h = grid_hit_test(&geom, &[], None, gw - 2.0, COL_GUTTER_H + 100.0, 0.0, 0.0);
+        let h = grid_hit_test(&geom, &Merges::default(), None, gw - 2.0, COL_GUTTER_H + 100.0, 0.0, 0.0);
         assert_eq!(h.zone, GridZone::RowHeader);
         // Top gutter, right of the corner: a column header.
-        let h = grid_hit_test(&geom, &[], None, gw + 100.0, COL_GUTTER_H - 2.0, 0.0, 0.0);
+        let h = grid_hit_test(&geom, &Merges::default(), None, gw + 100.0, COL_GUTTER_H - 2.0, 0.0, 0.0);
         assert_eq!(h.zone, GridZone::ColHeader);
         // The corner box: a no-op zone.
-        let h = grid_hit_test(&geom, &[], None, gw - 2.0, COL_GUTTER_H - 2.0, 0.0, 0.0);
+        let h = grid_hit_test(&geom, &Merges::default(), None, gw - 2.0, COL_GUTTER_H - 2.0, 0.0, 0.0);
         assert_eq!(h.zone, GridZone::Corner);
     }
 
@@ -298,7 +287,7 @@ mod tests {
         let geom = empty_geom();
         let gw = row_gutter_width_for_max_row(geom.max_row);
         // Exactly at the gutter edge is the FIRST content cell (not a header).
-        let h = grid_hit_test(&geom, &[], None, gw, COL_GUTTER_H, 0.0, 0.0);
+        let h = grid_hit_test(&geom, &Merges::default(), None, gw, COL_GUTTER_H, 0.0, 0.0);
         assert_eq!(h.zone, GridZone::Cell);
         assert_eq!((h.row, h.col), (1, 1), "top-left content cell is A1");
     }
@@ -309,7 +298,7 @@ mod tests {
         // real row/col so a drag anchor never dissolves.
         let geom = empty_geom();
         let gw = row_gutter_width_for_max_row(geom.max_row);
-        let h = grid_hit_test(&geom, &[], None, gw + 200.0, COL_GUTTER_H + 60.0, 0.0, 0.0);
+        let h = grid_hit_test(&geom, &Merges::default(), None, gw + 200.0, COL_GUTTER_H + 60.0, 0.0, 0.0);
         assert_eq!(h.zone, GridZone::Cell);
         assert!(h.row >= 1 && h.col >= 1);
         assert!(h.merge_anchor.is_none());
@@ -319,10 +308,10 @@ mod tests {
     fn scroll_offsets_shift_the_resolved_cell() {
         let geom = empty_geom();
         let gw = row_gutter_width_for_max_row(geom.max_row);
-        let unscrolled = grid_hit_test(&geom, &[], None, gw + 10.0, COL_GUTTER_H + 10.0, 0.0, 0.0);
+        let unscrolled = grid_hit_test(&geom, &Merges::default(), None, gw + 10.0, COL_GUTTER_H + 10.0, 0.0, 0.0);
         // Scroll down by ~4 default rows and the same viewport point resolves lower.
         let scrolled =
-            grid_hit_test(&geom, &[], None, gw + 10.0, COL_GUTTER_H + 10.0, 0.0, geom.heights.default_px * 4.0);
+            grid_hit_test(&geom, &Merges::default(), None, gw + 10.0, COL_GUTTER_H + 10.0, 0.0, geom.heights.default_px * 4.0);
         assert!(scrolled.row > unscrolled.row);
     }
 
@@ -338,12 +327,13 @@ mod tests {
         assert_eq!(h.merge_anchor, Some((1, 1)), "any cell in A1:C1 anchors at A1");
     }
 
+    fn merges(refs: &[&str]) -> Merges {
+        Merges::new(refs.iter().filter_map(|r| crate::sml::merges::parse_merge_ref(r)))
+    }
+
     #[test]
     fn expand_for_merges_grows_to_cover_overlaps() {
-        let merges = vec![
-            MergeRegion { min_row: 1, min_col: 1, max_row: 1, max_col: 3 }, // A1:C1
-            MergeRegion { min_row: 3, min_col: 2, max_row: 4, max_col: 3 }, // B3:C4
-        ];
+        let merges = merges(&["A1:C1", "B3:C4"]);
         // A single cell inside A1:C1 expands to the whole A1:C1.
         let r = expand_for_merges(CellRange::new(1, 2, 1, 2), &merges);
         assert_eq!(r, CellRange { r0: 1, c0: 1, r1: 1, c1: 3 });
@@ -353,8 +343,20 @@ mod tests {
     }
 
     #[test]
+    fn expand_for_merges_follows_merges_that_hang_together() {
+        // A1:A2, B2:B3, A3:A4 and so on: each one shares a row with the next.
+        let refs: Vec<String> = (1..=1000).map(|r| format!("{0}{r}:{0}{1}", ["B", "A"][r % 2], r + 1)).collect();
+        let merges = merges(&refs.iter().map(String::as_str).collect::<Vec<_>>());
+        let all = CellRange { r0: 1, c0: 1, r1: 1001, c1: 2 };
+        for row in [1, 500, 1000] {
+            assert_eq!(expand_for_merges(CellRange::new(row, 1, row, 2), &merges), all);
+        }
+        assert_eq!(expand_for_merges(CellRange::new(500, 3, 500, 3), &merges), CellRange::new(500, 3, 500, 3));
+    }
+
+    #[test]
     fn expand_for_merges_is_a_noop_without_overlap() {
-        let merges = vec![MergeRegion { min_row: 10, min_col: 10, max_row: 12, max_col: 12 }];
+        let merges = merges(&["J10:L12"]);
         let r = expand_for_merges(CellRange::new(1, 1, 2, 2), &merges);
         assert_eq!(r, CellRange { r0: 1, c0: 1, r1: 2, c1: 2 });
     }

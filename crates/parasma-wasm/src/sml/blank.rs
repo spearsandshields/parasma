@@ -6,10 +6,8 @@
 //! drawn as rectangles, so that a view costs no more than the cells written in
 //! it and the `<col>` records over it, however far the format reaches.
 
-use std::rc::Rc;
-
 use super::format::CellFormats;
-use super::model::{CellModel, CellText, ColRun, HAlign, MergeRegion, RowData, MAX_ADDRESSABLE_COL};
+use super::model::{CellModel, ColRun, RowData, MAX_ADDRESSABLE_COL};
 
 /// The format of the cell of a row in column `col` where the sheet does not
 /// write it, as its place in `formats`, and the last column up to which all have
@@ -32,9 +30,23 @@ pub(crate) fn blank_format(row: Option<u16>, columns: &[ColRun], formats: &CellF
     }
 }
 
-/// The cells of `row` that the sheet writes: none if it does not write the row.
+/// The cells of `row` that the sheet writes, from left to right: none if it does
+/// not write the row.
 pub(crate) fn written(row: Option<&RowData>) -> &[CellModel] {
     row.map_or(&[], |row| &row.cells)
+}
+
+/// The format of the cell of `row` in column `col`, written or not, and the last
+/// column up to which all have it for the same reason.
+pub(crate) fn format_at(row: Option<&RowData>, columns: &[ColRun], formats: &CellFormats, col: u32) -> (u16, u32) {
+    let cells = written(row);
+    match cells.get(cells.partition_point(|cell| cell.col < col)) {
+        Some(cell) if cell.col == col => (cell.format, col),
+        next => {
+            let (format, last) = blank_format(row.and_then(|row| row.format), columns, formats, col);
+            (format, next.map_or(last, |cell| last.min(cell.col - 1)))
+        }
+    }
 }
 
 /// Cells next to each other that the sheet does not write, in rows of a page
@@ -51,7 +63,6 @@ pub(crate) struct Blank {
 
 /// Collects the [`Blank`]s of a page row by row, those that have a look.
 pub(crate) struct Blanks<'a> {
-    columns: &'a [ColRun],
     formats: &'a CellFormats,
     cols: (u32, u32),
     /// Whether a cell shows its column's format somewhere in `cols`.
@@ -62,7 +73,7 @@ pub(crate) struct Blanks<'a> {
 }
 
 impl<'a> Blanks<'a> {
-    pub(crate) fn new(columns: &'a [ColRun], formats: &'a CellFormats, cols: (u32, u32)) -> Self {
+    pub(crate) fn new(columns: &[ColRun], formats: &'a CellFormats, cols: (u32, u32)) -> Self {
         let mut next = cols.0;
         let mut columns_show = false;
         while next <= cols.1 && !columns_show {
@@ -70,7 +81,7 @@ impl<'a> Blanks<'a> {
             columns_show = formats.get(format).has_ink();
             next = last + 1;
         }
-        Blanks { columns, formats, cols, columns_show, found: Vec::new(), last_row: Vec::new() }
+        Blanks { formats, cols, columns_show, found: Vec::new(), last_row: Vec::new() }
     }
 
     /// Whether `row` can have a cell to add: `None` is a row the sheet does not write.
@@ -78,43 +89,12 @@ impl<'a> Blanks<'a> {
         row.and_then(|row| row.format).map_or(self.columns_show, |format| self.formats.get(format).has_ink())
     }
 
-    /// A cell for the one of `row` in `col` that the sheet does not write, if it
-    /// has a look.
-    pub(crate) fn cell(&self, row: Option<&RowData>, col: u32) -> Option<CellModel> {
-        let (format, _) = blank_format(row.and_then(|row| row.format), self.columns, self.formats, col);
-        let nothing: Rc<str> = "".into();
-        let cell = CellModel { col, text: CellText::Plain(nothing.clone()), align: HAlign::Left, format, raw: nothing };
-        self.formats.get(format).has_ink().then_some(cell)
-    }
-
-    /// Add the cells of `row`, which is number `row_number` of the sheet and
-    /// `place` of the page, but those that the sheet writes and those of `merges`.
-    /// `covered` says of each column whether one of these covers it. For a region
-    /// that begins in the row at a cell that is not written, it gives that cell,
-    /// if it has a look: it stands for the whole region.
-    pub(crate) fn add(
-        &mut self,
-        (row_number, place): (u32, usize),
-        row: Option<&RowData>,
-        covered: &[bool],
-        merges: &[MergeRegion],
-    ) -> Vec<CellModel> {
-        let (first, last) = self.cols;
-        let mut taken = covered.to_vec();
-        let mut take = |col: u32| (first..=last).contains(&col) && !std::mem::replace(&mut taken[(col - first) as usize], true);
-        for cell in written(row) {
-            take(cell.col);
-        }
-        let mut anchors = Vec::new();
-        for region in merges.iter().filter(|m| m.min_row == row_number) {
-            if take(region.min_col) {
-                anchors.extend(self.cell(row, region.min_col));
-            }
-        }
-
-        let row_format = row.and_then(|row| row.format);
+    /// Add cells of the row that is number `place` of the page and has the format
+    /// `row_format`, if any: all but those `taken`, which the sheet writes or a
+    /// merged region covers.
+    pub(crate) fn add(&mut self, place: usize, row_format: Option<u16>, taken: &[bool]) {
         let above = std::mem::take(&mut self.last_row);
-        let mut next = first;
+        let mut next = self.cols.0;
         for same in taken.chunk_by(|a, b| a == b) {
             let cols = (next, next + same.len() as u32 - 1);
             next = cols.1 + 1;
@@ -134,7 +114,6 @@ impl<'a> Blanks<'a> {
             self.found[blank].rows.1 = place;
             self.last_row.push(blank);
         }
-        anchors
     }
 
     pub(crate) fn found(self) -> Vec<Blank> {

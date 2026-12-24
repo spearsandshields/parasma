@@ -306,16 +306,6 @@ fn a_window_holds_no_more_rows_than_it_has_pixels() {
 }
 
 #[test]
-fn a_merge_covers_all_its_cells_but_the_first() {
-    use crate::sml::model::{covered_columns, MergeRegion};
-    let merge = MergeRegion { min_row: 2, min_col: 3, max_row: 3, max_col: 9 };
-    let row = |row| covered_columns([&merge], row, 2, 5);
-    assert_eq!(row(1), [false; 4]);
-    assert_eq!(row(2), [false, false, true, true], "C2 is the anchor");
-    assert_eq!(row(3), [false, true, true, true]);
-}
-
-#[test]
 fn a_name_is_not_longer_than_a_name() {
     let fc = calibri_font_cache();
     let long = "n".repeat(5000);

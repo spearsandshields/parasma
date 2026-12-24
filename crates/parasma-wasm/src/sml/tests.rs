@@ -21,6 +21,7 @@ mod look_tests;
 mod ops_golden_tests;
 mod origin_tests;
 mod pane_tests;
+mod region_tests;
 mod perf;
 mod seam_tests;
 mod wrap_tests;
@@ -462,7 +463,6 @@ fn gutter_dims_widen_with_row_digit_count() {
         show_grid_lines: true,
         content_w: 10.0,
         content_h: 20.0,
-        merges: Vec::new(),
         first_col: 1,
         row_numbers: vec![max_row],
         images: Vec::new(),
@@ -526,9 +526,8 @@ fn cell_at_round_trips_through_gutter_shifted_grid() {
 // The hash folds, beyond rails and cell boxes:
 //  - each cell's format (numFmt/font/fill/border/alignment); this
 //    oracle's cells name none, so all have the first one;
-//  - each cell's `is_merged_anchor` flag and each page's merged-region boxes
-//    (§18.3.1.55); this oracle has NO merges, so no covered-cell suppression
-//    or anchor expansion is exercised here;
+//  - whether each cell is a merged region, with its box and its border
+//    (§18.3.1.55); this oracle has NO merges;
 //  - each page's gutter label fields: `first_col` (1 here) and `row_numbers`
 //    ([1,2,3] here) for the A/B/C + 1/2/3 header gutters (§18 heading band).
 // The gutter ORIGIN SHIFT lives at paint time (render.rs) and in cellAt, not
@@ -817,7 +816,6 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
         show_grid_lines: true,
         content_w: 0.0,
         content_h: 0.0,
-        merges: Vec::new(),
         first_col: 1,
         row_numbers: Vec::new(),
         images: Vec::new(),
@@ -884,7 +882,7 @@ fn renderer_geometry_hash_pinned() {
 // The hash folds, beyond rails and cell boxes:
 //  - per-cell format; this fixture's cells name none, so all have the first
 //    one;
-//  - is_merged_anchor + per-page merged-region boxes (§18.3.1.55); this
+//  - which cells are merged regions, with box and border (§18.3.1.55); this
 //    fixture has NO merges;
 //  - the gutter label fields `first_col` (1) and `row_numbers` ([1,2,3]) for
 //    the A/B/C + 1/2/3 header gutters.
@@ -1564,16 +1562,14 @@ mod style_tests {
 //
 // Mirrors merged.xlsx (A1:C1 spanning title + A3:A4 / A5:A6 vertical group
 // cells). Asserts the parsed MergeRegion, covered-cell suppression (the merge's
-// non-anchor cells are dropped), anchor box expansion (width = sum of spanned
-// col widths, height = sum of spanned row heights), and interior-rail
-// suppression via the per-page MergeBox list. Geometry re-pinned (merges change
-// covered-cell emission + anchor span) — sml pins only.
+// non-anchor cells are dropped) and anchor box expansion (width = sum of spanned
+// col widths, height = sum of spanned row heights).
 
 #[cfg(test)]
 mod merge_tests {
     use super::*;
     use crate::sml::grid::PageCell;
-    use crate::sml::model::MergeRegion;
+    use crate::sml::merges::MergeRegion;
 
     /// merged.xlsx shape: A1:C1 title, A3:A4 + A5:A6 vertical group cells, with
     /// the surrounding sparse content (so covered-cell suppression is exercised
@@ -1609,7 +1605,7 @@ mod merge_tests {
     fn merge_ref_parses_into_normalised_region() {
         let m = merged_model();
         assert_eq!(
-            m.merges,
+            m.merges.iter().copied().collect::<Vec<_>>(),
             vec![
                 MergeRegion { min_row: 1, min_col: 1, max_row: 1, max_col: 3 }, // A1:C1
                 MergeRegion { min_row: 3, min_col: 1, max_row: 4, max_col: 1 }, // A3:A4
@@ -1634,7 +1630,7 @@ mod merge_tests {
         // The full 3-column width (the sum of col_x spans, = content_w here).
         let full_w = p.col_rails[3] - p.col_rails[0];
         let anchor = page_cell_at(&p.cells, 0.0, 0.0).expect("A1 anchor at top-left");
-        assert!(anchor.is_merged_anchor, "A1 is the merge anchor");
+        assert!(anchor.merged.is_some(), "A1 is the merge anchor");
         assert_eq!(anchor.text, "Invoice");
         assert_eq!(anchor.w, full_w, "anchor width = sum of the 3 column widths");
 
@@ -1642,10 +1638,7 @@ mod merge_tests {
         let row1_cells: Vec<&PageCell> = p.cells.iter().filter(|c| c.y == 0.0).collect();
         assert_eq!(row1_cells.len(), 1, "only the anchor remains on the merged row");
 
-        // The page records exactly the three merge boxes for rail suppression.
-        assert_eq!(p.merges.len(), 3, "A1:C1 + A3:A4 + A5:A6");
-        let title_box = p.merges.iter().find(|mb| mb.y == 0.0).expect("title merge box");
-        assert_eq!(title_box.w, full_w);
+        assert_eq!(p.cells.iter().filter(|c| c.merged.is_some()).count(), 3, "A1:C1 + A3:A4 + A5:A6");
     }
 
     #[test]
@@ -1665,7 +1658,7 @@ mod merge_tests {
         let h_row4 = p.row_rails[4] - p.row_rails[3];
 
         let a3 = page_cell_at(&p.cells, 0.0, y_row3).expect("A3 anchor");
-        assert!(a3.is_merged_anchor);
+        assert!(a3.merged.is_some());
         assert_eq!(a3.text, "Hardware");
         assert!(
             (a3.h - (h_row3 + h_row4)).abs() < 0.01,
@@ -1682,7 +1675,7 @@ mod merge_tests {
 
         // A5:A6 likewise.
         let a5 = page_cell_at(&p.cells, 0.0, y_row5).expect("A5 anchor");
-        assert!(a5.is_merged_anchor);
+        assert!(a5.merged.is_some());
         assert_eq!(a5.text, "Software");
         let h_row5 = p.row_rails[5] - p.row_rails[4];
         let h_row6 = p.row_rails[6] - p.row_rails[5];
@@ -1697,9 +1690,8 @@ mod merge_tests {
     }
 
     #[test]
-    fn single_cell_ref_is_one_by_one_region() {
-        // A bare "B4" ref (no ':') parses to a 1×1 region covering only its
-        // anchor — harmless (no cells suppressed beyond the anchor itself).
+    fn a_merge_of_a_single_cell_merges_nothing() {
+        // A bare "B4" ref (no ':') is a 1×1 region: B4 stays a cell like any other.
         let fc = calibri_font_cache();
         let sheet = r#"<?xml version="1.0"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -1710,14 +1702,10 @@ mod merge_tests {
   <mergeCells count="1"><mergeCell ref="B4"/></mergeCells>
 </worksheet>"#;
         let m = load_model(sheet, &[], &fc);
-        assert_eq!(
-            m.merges,
-            vec![MergeRegion { min_row: 4, min_col: 2, max_row: 4, max_col: 2 }]
-        );
+        assert_eq!(m.merges.iter().count(), 0);
         let pages = grid::paginate(&m, PageBox::default());
-        // The cell still renders (anchor of a 1×1 region) and is flagged anchor.
         let b4 = pages[0].cells.iter().find(|c| c.text == "9").expect("B4");
-        assert!(b4.is_merged_anchor);
+        assert!(b4.merged.is_none());
     }
 }
 
@@ -1727,9 +1715,8 @@ mod merge_tests {
 // into column BANDS, emitted downThenOver (all row-chunks of band 1, then band
 // 2…). Asserts the band-split page count for a 24-column fixture, the
 // downThenOver page ordering, the single-oversized-column guard (a column wider
-// than the whole page still gets its own band), and the cross-band merge clamp
-// (an anchor spanning a band boundary truncates at the band right edge; the
-// continuation in the next band stays blank — a simplification).
+// than the whole page still gets its own band), and a merge over a band boundary
+// (each band has the part of it that lies there).
 
 #[cfg(test)]
 mod tiling_tests {
@@ -1897,13 +1884,10 @@ mod tiling_tests {
     }
 
     #[test]
-    fn cross_band_merge_clamps_to_band_right_edge() {
-        // A merge A1:X1 spans all 24 columns — across the band boundary.
-        // Behaviour: the anchor's WIDTH is clamped to band 1's right edge;
-        // the continuation in band 2 stays BLANK (the covered cells are
-        // suppressed globally). So band 1's anchor width == band 1's content_w,
-        // and band 2 has NO cell on row 1 (all its row-1 columns are covered by
-        // the merge).
+    fn a_merge_over_two_bands_is_one_box_on_each() {
+        // A merge A1:X1 spans all 24 columns — across the band boundary. Each
+        // band has the part of it that lies there, and the first one its text.
+        // The covered cells are on neither.
         let fc = calibri_font_cache();
         let mut body = String::new();
         for r in 1..=2u32 {
@@ -1925,21 +1909,20 @@ mod tiling_tests {
         // Band 1: the A1 anchor is present, clamped to band 1's right edge.
         let b1 = &pages[0];
         let anchor = page_cell(&b1.cells, "A1").expect("A1 anchor on band 1");
-        assert!(anchor.is_merged_anchor);
+        assert!(anchor.merged.is_some());
         assert!(
             (anchor.w - b1.content_w).abs() < 0.01,
             "anchor width clamped to band 1 width ({} vs {})",
             anchor.w,
             b1.content_w
         );
-        // Exactly one merge box on band 1, none on band 2 (the continuation is
-        // blank, not re-anchored).
-        assert_eq!(b1.merges.len(), 1, "band 1 carries the clamped merge box");
-        assert_eq!(pages[1].merges.len(), 0, "band 2 shows blank continuation");
+        assert_eq!(anchor.text, "1");
 
-        // Band 2 has NO row-1 cells (every row-1 column is covered & dropped).
-        let mut row1 = pages[1].cells.iter().filter(|c| c.y == 0.0);
-        assert!(row1.next().is_none(), "band 2 row-1 is blank under the cross-band merge");
+        let row1: Vec<&PageCell> = pages[1].cells.iter().filter(|c| c.y == 0.0).collect();
+        assert_eq!(row1.len(), 1, "band 2 has the rest of the merge, and no covered cell");
+        assert!(row1[0].merged.is_some());
+        assert_eq!((row1[0].x, row1[0].w), (0.0, pages[1].content_w));
+        assert_eq!(row1[0].text, "", "the text stands where the merge begins");
 
         // Row 2 (unmerged) still renders normally in every band.
         assert!(page_cell(&pages[0].cells, "A2").is_some(), "band 1 row 2 renders");

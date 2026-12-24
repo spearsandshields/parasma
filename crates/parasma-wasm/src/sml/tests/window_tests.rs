@@ -144,17 +144,14 @@ fn merge_anchor_above_window_still_paints() {
     let p = r.window_page(0, &fc, 257, 400, 0.0).expect("window page");
 
     let anchor = p.cells.iter().find(|c| c.ref_a1 == "A255").expect("A255 anchor in window");
-    assert!(anchor.is_merged_anchor, "anchor flagged");
+    assert!(anchor.merged.is_some(), "anchor flagged");
     assert_eq!(anchor.text, "Beta", "anchor content materialized from chunk 0");
     assert!(anchor.h >= 4.0 * 20.0 - 0.01, "anchor spans the full 4-row region");
-    assert!(
-        p.merges.iter().any(|m| (m.y - gs.geom.row_top(255)).abs() < 0.01),
-        "the region's MergeBox is present at the anchor's absolute y"
-    );
-    // The widen-for-anchors window query finds it from a y INSIDE the window.
+    assert!((anchor.y - gs.geom.row_top(255)).abs() < 0.01, "at the anchor's absolute y");
+    // It shows from a y INSIDE the window, below its first row.
     let y0 = gs.geom.row_top(257) + 1.0;
     let visible = grid::visible_cells(&p, y0, y0 + 200.0);
-    assert!(visible.iter().any(|c| c.ref_a1 == "A255"), "visible_cells widens to the anchor");
+    assert!(visible.iter().any(|c| c.ref_a1 == "A255"), "the anchor shows further down");
     // Rails start at the window row, NOT the anchor.
     assert_eq!(p.row_numbers.first(), Some(&257));
 }

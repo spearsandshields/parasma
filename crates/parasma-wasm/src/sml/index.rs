@@ -60,9 +60,9 @@ use super::grid::{
     row_gutter_width_for_max_row, PageImage, COL_GUTTER_H, EMPTY_SHEET_DEFAULT_COLS,
     EMPTY_SHEET_DEFAULT_ROWS,
 };
+use super::merges::{parse_merge_ref, Merges};
 use super::model::{
-    collect_col_runs, collect_merges, frozen_pane, grid_lines_enabled, parse_merge_ref,
-    rows_fit, sheet_defaults, ColRun, ColWidth, MergeRegion, MAX_ADDRESSABLE_ROW,
+    collect_col_runs, frozen_pane, grid_lines_enabled, rows_fit, sheet_defaults, ColRun, ColWidth, MAX_ADDRESSABLE_ROW,
 };
 
 /// One PRESENT `<row>` in the sheetData span (sparse: absent rows have no
@@ -116,7 +116,7 @@ pub(crate) struct SheetIndex {
     pub(crate) default_row_height_pt: f64,
     pub(crate) default_col_width: ColWidth,
     pub(crate) show_grid_lines: bool,
-    pub(crate) merges: Vec<MergeRegion>,
+    pub(crate) merges: Rc<Merges>,
     /// The sheet's FROZEN pane (§18.3.1.66; grid view only). `None` for the
     /// overwhelmingly common pane-less sheet AND for `state="split"` — every
     /// pane consumer is gated on this, so pane-less paths are byte-identical.
@@ -182,11 +182,11 @@ impl SheetIndex {
         let col_runs = collect_col_runs(&rs);
         let (default_row_height_pt, default_col_width) = sheet_defaults(&rs);
         let show_grid_lines = grid_lines_enabled(&rs);
-        let merges = collect_merges(&rs);
+        let merges = Rc::new(Merges::of(&rs));
         let pane = frozen_pane(&rs);
 
         let fits = rows_fit(&rs) && formats.any_can_raise();
-        let mut raisers = fits.then(|| Raisers::new(formats, &col_runs, &merges));
+        let mut raisers = fits.then(|| Raisers::new(formats, &col_runs, merges.iter().copied().collect()));
         let rows = scan_rows(&xml, content.clone(), &mut raisers);
         let raisers = raisers.map_or(Box::default(), |raisers| raisers.found.into());
 
@@ -923,7 +923,7 @@ mod tests {
         assert!(!idx.show_grid_lines);
         assert_eq!(idx.col_runs.len(), 1);
         assert_eq!((idx.col_runs[0].min, idx.col_runs[0].max), (2, 3));
-        assert_eq!(idx.merges.len(), 1);
+        assert_eq!(idx.merges.iter().count(), 1);
         assert_eq!(idx.stamped_dimension, Some((2, 2, 9, 4)));
         assert_eq!(idx.rows.len(), 1);
         assert_eq!(idx.rows[0].ht_pt, Some(20.0));

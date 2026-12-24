@@ -30,6 +30,7 @@ pub(crate) mod format;
 pub(crate) mod grid;
 pub(crate) mod heights;
 pub(crate) mod index;
+pub(crate) mod merges;
 pub(crate) mod model;
 pub(crate) mod pane;
 pub(crate) mod render;
@@ -419,12 +420,10 @@ impl SmlRenderer {
     fn rows_view(&self, sheet_idx: usize, r0: u32, r1: u32) -> window::RowsView {
         let mut ids: Vec<u32> = (window::chunk_of(r0)..=window::chunk_of(r1)).collect();
         if let Some(idx) = self.indexes.get(sheet_idx) {
-            for m in &idx.merges {
-                if m.min_row < r0 && m.max_row >= r0 {
-                    let id = window::chunk_of(m.min_row);
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
+            for m in idx.merges.within((r0, r0), (1, model::MAX_ADDRESSABLE_COL)) {
+                let id = window::chunk_of(m.min_row);
+                if !ids.contains(&id) {
+                    ids.push(id);
                 }
             }
         }
@@ -718,9 +717,8 @@ impl SmlRenderer {
         // A covered cell of a merge resolves to the region's anchor (§18.3.1.55
         // — v1's expanded anchor box covered the whole region).
         let idx = self.indexes.get(sheet_idx)?;
-        if let Some(region) = idx.merges.iter().find(|m| m.contains(row, col)) {
-            row = region.min_row;
-            col = region.min_col;
+        if let Some(region) = idx.merges.at(row, col) {
+            (row, col) = region.first();
         }
         // An IN-BOUNDS coordinate always resolves to its ref. "Your selection
         // is A1 and it's empty" and "no meaningful selection" are different
@@ -873,20 +871,7 @@ impl SmlRenderer {
         let rng = select::expand_for_merges(sel, &idx.merges);
         let (r0, c0, r1, c1) = (rng.r0, rng.c0, rng.r1, rng.c1);
 
-        // Merge bookkeeping, row by row down the rect: `open` are the regions
-        // that the current row crosses.
-        let mut merges: Vec<&model::MergeRegion> = idx
-            .merges
-            .iter()
-            .filter(|m| m.max_row >= r0 && m.min_row <= r1 && m.max_col >= c0 && m.min_col <= c1)
-            .collect();
-        model::sort_from_top(&mut merges);
-        let anchor_span: HashMap<(u32, u32), (u32, u32)> = merges
-            .iter()
-            .map(|m| ((m.min_row, m.min_col), (m.max_row - m.min_row + 1, m.max_col - m.min_col + 1)))
-            .collect();
-        let mut merges = merges.into_iter().peekable();
-        let mut open: Vec<&model::MergeRegion> = Vec::new();
+        let mut regions = merges::Walk::new(idx.merges.within((r0, r1), (c0, c1)));
 
         let total_rows = r1 - r0 + 1;
         let width = c1 - c0 + 1;
@@ -910,18 +895,17 @@ impl SmlRenderer {
                 cur_chunk_id = Some(cid);
             }
 
-            open.retain(|m| m.max_row >= r);
-            while let Some(m) = merges.next_if(|m| m.min_row <= r) {
-                open.push(m);
+            let cell = |covered| CellOut { display: blank.clone(), rowspan: 1, colspan: 1, covered };
+            let mut cells_out = vec![cell(false); width as usize];
+            // The rect holds whole regions, so each lies inside its columns.
+            for m in regions.over_row(r) {
+                let place = (m.min_col - c0) as usize..=(m.max_col - c0) as usize;
+                cells_out[place.clone()].fill(cell(true));
+                if r == m.min_row {
+                    let spans = (m.max_row - m.min_row + 1, m.max_col - m.min_col + 1);
+                    cells_out[*place.start()] = CellOut { rowspan: spans.0, colspan: spans.1, ..cell(false) };
+                }
             }
-            let mut cells_out: Vec<CellOut> = (c0..=c1)
-                .zip(model::covered_columns(open.iter().copied(), r, c0, c1))
-                .map(|(c, covered)| {
-                    let span = anchor_span.get(&(r, c)).filter(|_| !covered);
-                    let (rowspan, colspan) = span.copied().unwrap_or((1, 1));
-                    CellOut { display: blank.clone(), rowspan, colspan, covered }
-                })
-                .collect();
 
             let row = cur_chunk.as_ref().and_then(|ch| {
                 let i = ch.partition_point(|x| x.row < r);

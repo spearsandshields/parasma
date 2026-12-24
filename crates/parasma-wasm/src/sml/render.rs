@@ -30,8 +30,9 @@ use crate::engine::transform::Xywh;
 
 use super::blank::blank_format;
 use super::format::{CellFont, CellFormat, VAlign};
-use super::grid::{col_letters, gutter_dims, visible_bands, MergeBox, PageCell, SheetPage};
+use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
 use super::heights::one_line_px;
+use super::merges::Outline;
 use super::model::{HAlign, SheetFont};
 use super::wrap::{self, Ruler, SHORT_TEXT};
 
@@ -141,8 +142,8 @@ pub(crate) fn paint_sheet_page(
 /// Cells are culled by ROW BAND (whole rows whose y-band intersects the window
 /// survive), NOT per-cell — matching the proven `paint_grid_viewport` template:
 /// keeping whole rows preserves the per-row spill/clip occupancy `paint_cells`
-/// computes (a partial row would break Excel overflow semantics). Merges and
-/// anchored images cull by their own boxes. Gridlines/gutters are O(rails over
+/// computes (a partial row would break Excel overflow semantics). A merged
+/// cell and an anchored image cull by their own boxes. Gridlines/gutters are O(rails over
 /// the page's used range) chrome → painted unconditionally (the rail count is
 /// bounded by the print page, not the whole sheet). The window arrives in
 /// PAGE-LOGICAL px (canvas space); it is shifted into grid-content space by the
@@ -197,6 +198,14 @@ pub(crate) fn paint_sheet_page_clipped(
         )
     };
 
+    // Cull by ROW BAND (not per-cell): keep WHOLE rows whose y-band
+    // intersects the window, so `paint_cells`'s per-row spill/clip occupancy
+    // stays exact (a half-row would mis-compute Excel overflow neighbours). The
+    // x-extent is left intact within a kept row — matching `paint_grid_viewport`.
+    let whole = Rect { x0: 0.0, y0: 0.0, x1: page.content_w, y1: page.content_h };
+    let view = clip.map_or(whole, |win| Rect { y0: win.y0 - origin_y, y1: win.y1 - origin_y, ..whole });
+    let cells = visible_cells(page, view.y0, view.y1);
+
     // ── Gridlines (§18.3.1.88) ───────────────────────────────────────────────
     // Drawn first, behind cell text. Only across the content extent (the used
     // range), so a sparse sheet shows its grid without flooding the whole page.
@@ -205,35 +214,13 @@ pub(crate) fn paint_sheet_page_clipped(
         let mut xs = page.col_rails.iter().map(|x| origin_x + x);
         let mut ys = page.row_rails.iter().map(|y| origin_y + y);
         paint_grid_lines(p, &mut xs, &mut ys, edges);
-        paint_merged_ground(p, page.merges.iter().filter(|m| visible(m.x, m.y, m.w, m.h)), origin_x, origin_y);
+        paint_merged_ground(p, &cells, view, origin_x, origin_y);
     }
 
     // Fills (§18.8.20) over gridlines, borders (§18.8.4) over fills, then cell
     // text with §18 overflow semantics — shared with the grid-viewport path.
-    //
-    // Cull by ROW BAND (not per-cell): keep WHOLE rows whose y-band
-    // intersects the window, so `paint_cells`'s per-row spill/clip occupancy
-    // stays exact (a half-row would mis-compute Excel overflow neighbours). The
-    // x-extent is left intact within a kept row — matching `paint_grid_viewport`.
-    // `clip == None` ⇒ `windowed` is `&page.cells` borrowed verbatim (identity).
-    let windowed: Vec<PageCell>;
-    let cells: &[PageCell] = match clip {
-        None => &page.cells,
-        Some(_) => {
-            windowed = page
-                .cells
-                .iter()
-                .filter(|c| visible(0.0, c.y, page.content_w, c.h))
-                .cloned()
-                .collect();
-            &windowed
-        }
-    };
     // Search highlights are painted inside paint_cells (shared print + grid).
-    // The view, like `cells`, is whole rows.
-    let whole = Rect { x0: 0.0, y0: 0.0, x1: page.content_w, y1: page.content_h };
-    let view = clip.map_or(whole, |win| Rect { y0: win.y0 - origin_y, y1: win.y1 - origin_y, ..whole });
-    paint_cells(p, page, origin_x, origin_y, cells, view, font_cache, search)?;
+    paint_cells(p, page, origin_x, origin_y, &cells, view, font_cache, search)?;
 
     // ── Anchored pictures — Excel's drawing layer floats ABOVE the grid ──────
     // Clipped to the page content rect: a picture spanning a page break keeps
@@ -361,11 +348,10 @@ fn paint_page_images_slice(
 /// gridlines, per-edge borders (§18.8.4) over the fills, then per-cell styled
 /// text with Excel overflow/clip semantics (§18 general alignment). Shared by
 /// the paged [`paint_sheet_page`] and the virtualised [`paint_grid_viewport`];
-/// the only per-caller difference is the cell slice (`&page.cells` vs the
-/// `grid::visible_cells` window) and the content origin.
+/// the only per-caller difference is the content origin.
 ///
 /// `origin_x`/`origin_y` is the grid content origin (gutter-shifted for the
-/// paged path, scroll-shifted for the viewport). `cells` is the slice to paint;
+/// paged path, scroll-shifted for the viewport). `cells` are the ones to paint;
 /// `page` still supplies `content_w` (the spill clip extent) and the cells that
 /// the sheet does not write. `view` is the part of the content that shows. Excel
 /// paint order is fills → borders → text, so a filled cell hides the grid
@@ -382,7 +368,7 @@ fn paint_cells(
     page: &SheetPage,
     origin_x: f64,
     origin_y: f64,
-    cells: &[PageCell],
+    cells: &[&PageCell],
     view: Rect,
     font_cache: &FontCache,
     search: Option<&SearchHighlight>,
@@ -439,7 +425,9 @@ fn paint_cells(
         }
     }
     for cell in cells {
-        if let Some(borders) = page.formats.get(cell.format).borders.as_deref() {
+        if let Some(outline) = &cell.merged {
+            paint_outline(p, outline, origin_x, origin_y);
+        } else if let Some(borders) = page.formats.get(cell.format).borders.as_deref() {
             paint_borders(p, (origin_x + cell.x, origin_y + cell.y, cell.w, cell.h), borders.each_ref());
         }
     }
@@ -566,7 +554,7 @@ fn place_texts<'a>(
     page: &SheetPage,
     origin_x: f64,
     origin_y: f64,
-    cells: &'a [PageCell],
+    cells: &[&'a PageCell],
     view: Rect,
     font_cache: &FontCache,
 ) -> Vec<PlacedText<'a>> {
@@ -574,13 +562,15 @@ fn place_texts<'a>(
     // per cell measured.
     let faces = FaceCache::new();
 
-    // Per-row occupancy of NON-empty cells (geometric: cells sharing a y form a
-    // row band) — the spill/clip limits for every cell in that row: where they
-    // begin and where they end, each in order.
+    // Per-row occupancy of NON-empty cells (geometric: by the y of the row, for a
+    // merged one by that of each row under it) — the spill/clip limits for every
+    // cell in that row: where they begin and where they end, each in order.
     let mut rows: HashMap<u64, (Vec<f64>, Vec<f64>)> = HashMap::new();
-    for cell in cells {
-        if !cell.text.is_empty() {
-            let (starts, ends) = rows.entry(cell.y.to_bits()).or_default();
+    for cell in cells.iter().filter(|cell| !cell.text.is_empty()) {
+        let below = page.row_rails.partition_point(|&y| y <= cell.y);
+        let under = page.row_rails[below..].iter().take_while(|&&y| y < cell.y + cell.h - 0.01);
+        for y in once(&cell.y).chain(under) {
+            let (starts, ends) = rows.entry(y.to_bits()).or_default();
             starts.push(cell.x);
             ends.push(cell.x + cell.w);
         }
@@ -820,14 +810,39 @@ fn paint_borders(p: &dyn Painter, (x, y, w, h): Xywh, [left, right, top, bottom]
     }
     for (across, y) in [(top, y), (bottom, y1)] {
         for (down, x) in [(left, x), (right, x1)] {
-            if let (Some(across), Some(down)) = (across, down) {
-                let width = across.width_px.min(down.width_px);
-                if width > 1.0 {
-                    p.set_fill_style_str(&across.color);
-                    p.fill_on_pixels(x, y, x, y, width);
-                }
-            }
+            paint_corner(p, x, y, across, down);
         }
+    }
+}
+
+/// Close the corner of a box at (`x`, `y`), where two edges meet.
+fn paint_corner(p: &dyn Painter, x: f64, y: f64, across: &Option<Edge>, down: &Option<Edge>) {
+    if let (Some(across), Some(down)) = (across, down) {
+        let width = across.width_px.min(down.width_px);
+        if width > 1.0 {
+            p.set_fill_style_str(&across.color);
+            p.fill_on_pixels(x, y, x, y, width);
+        }
+    }
+}
+
+/// Paint the border around a merged region, as [`paint_borders`] does around a cell.
+fn paint_outline(p: &dyn Painter, Outline { down, across }: &Outline, origin_x: f64, origin_y: f64) {
+    let (Some(top), Some(foot), Some(left), Some(right)) = (down.first(), down.last(), across.first(), across.last()) else {
+        return;
+    };
+    let (x0, x1, y0, y1) = (origin_x + left.from, origin_x + right.to, origin_y + top.from, origin_y + foot.to);
+    for part in down {
+        let place = (x0, origin_y + part.from, x1 - x0, part.to - part.from);
+        paint_borders(p, place, [part.edge(0), part.edge(1), &None, &None]);
+    }
+    for part in across {
+        let place = (origin_x + part.from, y0, part.to - part.from, y1 - y0);
+        paint_borders(p, place, [&None, &None, part.edge(2), part.edge(3)]);
+    }
+    for (y, end, side) in [(y0, top, 2), (y1, foot, 3)] {
+        paint_corner(p, x0, y, left.edge(side), end.edge(0));
+        paint_corner(p, x1, y, right.edge(side), end.edge(1));
     }
 }
 
@@ -856,8 +871,8 @@ fn paint_grid_lines(
 
 /// A merged region is one cell (§18.3.1.55): the gridlines go from inside it. The
 /// ones at its right and its foot are those of the cells after it.
-fn paint_merged_ground<'a>(p: &dyn Painter, merges: impl Iterator<Item = &'a MergeBox>, origin_x: f64, origin_y: f64) {
-    for m in merges {
+fn paint_merged_ground(p: &dyn Painter, cells: &[&PageCell], view: Rect, origin_x: f64, origin_y: f64) {
+    for m in cells.iter().filter(|m| m.merged.is_some() && m.x < view.x1 && m.x + m.w > view.x0) {
         let (x, y) = (origin_x + m.x, origin_y + m.y);
         p.set_fill_style_str(PAGE_BG);
         fill_box(p, (x, y, m.w, m.h));
@@ -1179,6 +1194,8 @@ fn paint_grid_region(
     p.clip();
 
     let (band0, band1) = visible_bands(&page.row_rails, win_y0, win_y1);
+    let cells = visible_cells(page, win_y0, win_y1);
+    let view = Rect { x0: win_x0, y0: win_y0, x1: win_x1, y1: win_y1 };
 
     if page.show_grid_lines && page.row_rails.len() >= 2 {
         let edges = (
@@ -1190,15 +1207,13 @@ fn paint_grid_region(
         let mut xs = page.col_rails.iter().filter(|x| (win_x0 - 1.0..=win_x1 + 1.0).contains(*x)).map(|x| ox + x);
         let mut ys = page.row_rails[band0..=band1].iter().map(|y| oy + y);
         paint_grid_lines(p, &mut xs, &mut ys, edges);
-        paint_merged_ground(p, page.merges.iter().filter(|m| m.y + m.h >= win_y0 && m.y <= win_y1), ox, oy);
+        paint_merged_ground(p, &cells, view, ox, oy);
     }
-
-    let cells = super::grid::visible_cells(page, win_y0, win_y1);
 
     // Fills (§18.8.20), borders (§18.8.4), then overflow-aware cell text —
     // shared with the paged path. Full rows are present in the visible slice,
     // so per-row occupancy (spill/clip) is exact.
-    paint_cells(p, page, ox, oy, cells, Rect { x0: win_x0, y0: win_y0, x1: win_x1, y1: win_y1 }, font_cache, search)?;
+    paint_cells(p, page, ox, oy, &cells, view, font_cache, search)?;
 
     // ── Anchored pictures — drawn ABOVE the cells, inside the content
     // clip (so they scroll with the grid and never cover the sticky gutters).

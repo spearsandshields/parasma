@@ -20,13 +20,12 @@ use crate::engine::images::PictureStyle;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::emu_to_px;
 
-use super::blank::{blank_format, written, Blank, Blanks};
+use super::blank::{blank_format, format_at, written, Blank, Blanks};
 use super::drawings::SheetDrawing;
 use super::format::CellFormats;
 use super::heights::RowHeights;
-use super::model::{
-    col_run, covered_columns, CellText, ColRun, ColWidth, HAlign, MergeRegion, RowData, SheetModel,
-};
+use super::merges::{MergeRegion, Merges, Outline, Walk};
+use super::model::{col_run, CellModel, CellText, ColRun, ColWidth, HAlign, RowData, SheetModel};
 
 /// §18.3.1.13: convert a column's CHARACTER-UNIT width to a file `@width`
 /// double, given the Maximum Digit Width in pixels:
@@ -83,21 +82,10 @@ pub(crate) struct PageCell {
     pub(crate) ref_a1: String,
     /// The raw (pre-numFmt) value (formula-bar readout).
     pub(crate) raw: Rc<str>,
-    /// `true` when this cell is the anchor of a merged region (§18.3.1.55) and
-    /// its `w`/`h` have been expanded to span the full merged extent. Covered
-    /// (non-anchor) cells are dropped entirely, so a page never carries them.
-    pub(crate) is_merged_anchor: bool,
-}
-
-/// A merged region projected onto one page in page-local pixels (§18.3.1.55).
-/// The renderer uses these to white-out the interior gridline rails so the
-/// region reads as a single box (Excel suppresses the rails inside a merge).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct MergeBox {
-    pub(crate) x: f64,
-    pub(crate) y: f64,
-    pub(crate) w: f64,
-    pub(crate) h: f64,
+    /// The border of a merged region (§18.3.1.55), which this is as a whole: its
+    /// box spans the region, and the cells under it are on no page. `None` for a
+    /// cell alone, whose format has its borders.
+    pub(crate) merged: Option<Box<Outline>>,
 }
 
 /// One anchored picture projected onto a page, in page-local pixels.
@@ -190,10 +178,6 @@ pub(crate) struct SheetPage {
     /// to the gaps between `row_rails` (one entry per band, so `row_numbers.len()
     /// == row_rails.len() - 1`). The painter draws these in the left gutter.
     pub(crate) row_numbers: Vec<u32>,
-    /// Merged regions on this page in page-local px (§18.3.1.55) — the renderer
-    /// suppresses interior gridline rails inside each so the region reads as one
-    /// box. Empty when the sheet has no merges that intersect this page.
-    pub(crate) merges: Vec<MergeBox>,
     /// Anchored pictures intersecting this page, in page-local px. The
     /// painter draws them LAST (Excel's drawing layer floats above the grid).
     pub(crate) images: Vec<PageImage>,
@@ -344,7 +328,7 @@ pub(crate) struct PlanInput<'a> {
     /// Anchored-chart placements (embedded charts) — same anchor geometry as
     /// `drawings`, kept separate so pages carry them as `SheetPage::charts`.
     pub(crate) charts: &'a [SheetDrawing],
-    pub(crate) merges: Vec<MergeRegion>,
+    pub(crate) merges: Rc<Merges>,
 }
 
 /// The most pages a workbook is laid out into. Two cells in opposite corners of
@@ -383,7 +367,7 @@ pub(crate) struct SheetPlan {
     pub(crate) abs_images: Vec<PageImage>,
     /// Absolute (content-space) anchored-CHART boxes (embedded charts).
     pub(crate) abs_charts: Vec<PageImage>,
-    pub(crate) merges: Vec<MergeRegion>,
+    pub(crate) merges: Rc<Merges>,
     /// Band after band, each with the same [`Self::pages_per_band`] row ranges,
     /// and none after [`MAX_PAGES`].
     pub(crate) pages: Vec<PlanPage>,
@@ -402,7 +386,7 @@ impl SheetPlan {
 
     /// A SKELETON `SheetPage` for streaming at load: correct identity
     /// (sheet name → `sheet_spans`), band geometry extents and flags, but NO
-    /// rails/cells/merges — those fill on first paint via `fill_plan_page`.
+    /// rails/cells — those fill on first paint via `fill_plan_page`.
     pub(crate) fn skeleton_page(&self, page_no: usize) -> SheetPage {
         let pp = &self.pages[page_no];
         let band = &self.bands[pp.band];
@@ -417,7 +401,6 @@ impl SheetPlan {
             show_grid_lines: self.show_grid_lines,
             content_w: band.content_w,
             content_h: pp.content_h,
-            merges: Vec::new(),
             first_col: band.min_col,
             row_numbers: Vec::new(),
             images: Vec::new(),
@@ -574,106 +557,9 @@ pub(crate) fn fill_plan_page<'a>(
 ) -> SheetPage {
     let pp = &plan.pages[page_no];
     let band = &plan.bands[pp.band];
-    let col_x = &band.col_x;
-
-    // ── Merge bookkeeping (§18.3.1.55), clipped to THIS page's rows ─────────
-    // Every cell of a region but its anchor is suppressed (the region renders as
-    // one box). `anchor_of` maps a region's top-left to its region so the anchor
-    // cell can expand to span the full extent. Only regions intersecting the
-    // page contribute.
-    let mut on_page: Vec<MergeRegion> = Vec::new();
-    let mut anchor_of: std::collections::HashMap<(u32, u32), MergeRegion> =
-        std::collections::HashMap::new();
-    for region in &plan.merges {
-        if region.max_row < pp.r0 || region.min_row > pp.r1 {
-            continue;
-        }
-        anchor_of.insert((region.min_row, region.min_col), *region);
-        on_page.push(*region);
-    }
-
-    // A merge crossing a page break truncates at the page bottom (§18.3.1.55
-    // page-boundary DECISION: clamp to the start page, overflow rows are not
-    // re-emitted; full cross-page spanning is DEFERRED).
-    let last_row_on_page = pp.r1;
-    let mut row_rails = Vec::with_capacity((pp.r1 - pp.r0 + 2) as usize);
-    let mut cells = Vec::new();
-    let mut blanks = Blanks::new(&plan.columns, &plan.formats, (band.min_col, band.max_col));
-    let mut merges: Vec<MergeBox> = Vec::new();
-    let mut y = 0.0;
-    row_rails.push(0.0);
-    for row_num in pp.r0..=pp.r1 {
-        let h = plan.heights.of(row_num);
-        let row = row_at(row_num);
-        let show_blanks = blanks.show(row);
-        if row.is_some() || show_blanks {
-            let covered = covered_columns(&on_page, row_num, band.min_col, band.max_col);
-            let place = (row_num, (row_num - pp.r0) as usize);
-            let anchors = if show_blanks { blanks.add(place, row, &covered, &on_page) } else { Vec::new() };
-            for cm in written(row).iter().chain(&anchors) {
-                // Only cells whose column falls in THIS band paint on its pages.
-                if cm.col < band.min_col || cm.col > band.max_col {
-                    continue;
-                }
-                // Covered (non-anchor) cells of a merge are suppressed entirely.
-                if covered[(cm.col - band.min_col) as usize] {
-                    continue;
-                }
-                let k = (cm.col - band.min_col) as usize;
-                let cx = col_x[k];
-                let mut cw = col_x[k + 1] - col_x[k];
-                let mut ch = h;
-                let mut is_merged_anchor = false;
-
-                if let Some(region) = anchor_of.get(&(row_num, cm.col)) {
-                    is_merged_anchor = true;
-                    // Width: span columns up to the merge's right edge, clamped to
-                    // THIS band's right edge: a merge crossing a band
-                    // boundary truncates here; its continuation in the next band
-                    // stays blank (cross-band spanning DEFERRED — a simplification).
-                    let span_max_col = region.max_col.min(band.max_col);
-                    let k_end = (span_max_col - band.min_col + 1) as usize;
-                    cw = col_x[k_end] - col_x[k];
-                    // Height: span rows up to the last row on THIS page (the
-                    // page-boundary clamp). Sum each spanned row's height.
-                    let span_max_row = region.max_row.min(last_row_on_page);
-                    let mut summed = 0.0;
-                    for rr in row_num..=span_max_row {
-                        // A spanned row's height: its explicit @ht, else default.
-                        summed += plan.heights.of(rr);
-                    }
-                    ch = summed;
-                }
-                // A cell whose box collapsed to zero (its row/col is HIDDEN and
-                // no merge spans a visible member) emits NOTHING — no degenerate
-                // draw calls, no spill occupancy (text spills ACROSS hidden
-                // columns, like Excel). Zero boxes arise from HIDDEN members
-                // OR an explicit ht="0" exception — Excel displays both as
-                // hidden, so skipping either is faithful.
-                if cw <= 0.0 || ch <= 0.0 {
-                    continue;
-                }
-                if is_merged_anchor {
-                    merges.push(MergeBox { x: cx, y, w: cw, h: ch });
-                }
-
-                cells.push(PageCell {
-                    x: cx,
-                    y,
-                    w: cw,
-                    h: ch,
-                    text: cm.text.clone(),
-                    align: cm.align,
-                    format: cm.format,
-                    ref_a1: format!("{}{}", col_letters(cm.col), row_num),
-                    raw: cm.raw.clone(),
-                    is_merged_anchor,
-                });
-            }
-        }
-        y += h;
-        row_rails.push(y);
-    }
+    let mut page = plan.skeleton_page(page_no);
+    page.col_rails = band.col_x.clone();
+    fill_page(&mut page, (pp.r0, pp.r1), 0.0, &plan.heights, &plan.merges, true, row_at);
 
     // Anchored pictures intersecting THIS page: the page's absolute
     // window is [band.x0, band.x0+content_w) × [page_y0, page_y0+height);
@@ -681,7 +567,7 @@ pub(crate) fn fill_plan_page<'a>(
     // coordinates (the painter clips at the page content rect, so a
     // picture spanning a page break shows its correct slice on each page).
     let page_y0 = pp.y0;
-    let page_y1 = page_y0 + y;
+    let page_y1 = page_y0 + pp.content_h;
     let band_x1 = band.x0 + band.content_w;
     let clip_to_page = |abs: &[PageImage]| -> Vec<PageImage> {
         let mut out: Vec<PageImage> = Vec::new();
@@ -700,30 +586,113 @@ pub(crate) fn fill_plan_page<'a>(
         }
         out
     };
-    let images = clip_to_page(&plan.abs_images);
+    page.images = clip_to_page(&plan.abs_images);
     // Anchored charts intersecting THIS page — the same re-basing as pictures.
-    let charts = clip_to_page(&plan.abs_charts);
-    // Gutter labels: the page's first column number (= min_col for
-    // the rows-only pagination; the band start under tiling) plus one row
-    // number per row band, parallel to the `row_rails` gaps.
-    let row_numbers: Vec<u32> = (pp.r0..=pp.r1).collect();
-    SheetPage {
-        sheet_name: plan.name.clone(),
-        col_rails: col_x.clone(),
-        row_rails,
-        cells,
-        blanks: blanks.found(),
-        columns: plan.columns.clone(),
-        formats: plan.formats.clone(),
-        show_grid_lines: plan.show_grid_lines,
-        content_w: band.content_w,
-        content_h: y,
-        merges,
-        first_col: band.min_col,
-        row_numbers,
-        images,
-        charts,
+    page.charts = clip_to_page(&plan.abs_charts);
+    page
+}
+
+/// Put the rows `r0..=r1` of a sheet on `page`, which has its columns already:
+/// their rails, the first of them at `y`, and their cells. The grid and paper
+/// both take this way, so a sheet looks alike on them.
+///
+/// A merged region is one cell, with the text and the fill of its first one
+/// (§18.3.1.55). On the grid it has its whole size, so that its text stands still
+/// while a part of it is scrolled away. On `paper` a page has the part of it that
+/// lies there, with the fill and the borders of that part. Declared, not measured in
+/// Excel: the text is only on the page with the first cell, set as if the part there
+/// were all. The standard does not say what becomes of a region over two pages.
+pub(crate) fn fill_page<'a>(
+    page: &mut SheetPage,
+    (r0, r1): (u32, u32),
+    y: f64,
+    heights: &RowHeights,
+    merges: &Merges,
+    paper: bool,
+    row_at: impl Fn(u32) -> Option<&'a RowData>,
+) {
+    page.row_numbers = (r0..=r1).collect();
+    page.row_rails = vec![y];
+    // Row by row: the pinned geometry has the rounding of these sums.
+    let mut y = y;
+    page.row_rails.extend((r0..=r1).map(|row| {
+        y += heights.of(row);
+        y
+    }));
+    let shown = &*page;
+    let (c0, c1) = (shown.first_col, shown.first_col + shown.col_rails.len() as u32 - 2);
+    let x = |col: u32| shown.col_rails[(col - c0) as usize];
+    let across = |first: u32, last: u32| (x(first), x(last + 1));
+
+    let nothing: Rc<str> = "".into();
+    // What is hidden, by a flag or by a height of 0, is not on the page: it draws
+    // nothing and is in the way of no text.
+    let cell = |(row, col): (u32, u32), cell: Option<&CellModel>, format: u16, (x0, x1): (f64, f64), y: f64, h: f64| {
+        (x1 > x0 && h > 0.0).then(|| PageCell {
+            x: x0,
+            y,
+            w: x1 - x0,
+            h,
+            text: cell.map_or_else(|| CellText::Plain(nothing.clone()), |cell| cell.text.clone()),
+            align: cell.map_or(HAlign::Left, |cell| cell.align),
+            format,
+            ref_a1: format!("{}{row}", col_letters(col)),
+            raw: cell.map_or(&nothing, |cell| &cell.raw).clone(),
+            merged: None,
+        })
+    };
+    let region_cell = |region: &MergeRegion| {
+        let (row, col) = region.first();
+        let (format, _) = format_at(row_at(row), &shown.columns, &shown.formats, col);
+        let (top, last) = if paper { (row.max(r0), region.max_row.min(r1)) } else { (row, region.max_row) };
+        let y = match top.checked_sub(r0) {
+            Some(place) => shown.row_rails[place as usize],
+            None => shown.row_rails[0] - heights.between(top, r0),
+        };
+        let cells = written(row_at(row));
+        let first = cells.get(cells.partition_point(|cell| cell.col < col)).filter(|cell| cell.col == col);
+        let place = across(col.max(c0), region.max_col.min(c1));
+        let mut whole = cell((row, col), first, format, place, y, heights.between(top, last + 1))?;
+        if paper && (row < r0 || col < c0) {
+            whole.text = CellText::Plain(nothing.clone());
+        }
+        whole.merged = Some(Box::new(Outline::of(region, shown, &row_at)));
+        Some(whole)
+    };
+
+    let regions = merges.within((r0, r1), (c0, c1));
+    let mut walk = Walk::new(regions.clone());
+    let mut starts = regions.iter().peekable();
+    let mut blanks = Blanks::new(&shown.columns, &shown.formats, (c0, c1));
+    let mut cells: Vec<PageCell> = Vec::new();
+    let mut taken = vec![false; (c1 + 1 - c0) as usize];
+    for (place, &number) in shown.row_numbers.iter().enumerate() {
+        taken.fill(false);
+        for region in walk.over_row(number) {
+            taken[(region.min_col.max(c0) - c0) as usize..=(region.max_col.min(c1) - c0) as usize].fill(true);
+        }
+        let row = row_at(number);
+        let (y, h) = (shown.row_rails[place], heights.of(number));
+        for model in written(row).iter().filter(|cell| (c0..=c1).contains(&cell.col)) {
+            while let Some(region) = starts.next_if(|region| region.first() <= (number, model.col)) {
+                cells.extend(region_cell(region));
+            }
+            if !taken[(model.col - c0) as usize] {
+                cells.extend(cell((number, model.col), Some(model), model.format, across(model.col, model.col), y, h));
+            }
+        }
+        while let Some(region) = starts.next_if(|region| region.min_row <= number) {
+            cells.extend(region_cell(region));
+        }
+        if blanks.show(row) {
+            for model in written(row).iter().filter(|cell| (c0..=c1).contains(&cell.col)) {
+                taken[(model.col - c0) as usize] = true;
+            }
+            blanks.add(place, row.and_then(|row| row.format), &taken);
+        }
     }
+    let blanks = blanks.found();
+    (page.cells, page.blanks) = (cells, blanks);
 }
 
 /// One sheet's contiguous run of pages in the flat streamed page vec.
@@ -810,20 +779,29 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
             feed_f(&mut h, c.w);
             feed_f(&mut h, c.h);
             byte(&mut h, c.align as u8);
-            byte(&mut h, c.is_merged_anchor as u8);
+            byte(&mut h, c.merged.is_some() as u8);
             feed_s(&mut h, &c.text.get());
             // Fold the cell's format so a change of it is caught by the pinned
             // geometry hash (fill/border/font/numfmt drift).
             p.formats.get(c.format).hash_into(&byte, &feed_f, &feed_s, &mut h);
         }
-        // Fold merged-region boxes (§18.3.1.55) so a merge geometry change is
-        // caught by the pinned baseline (covered-cell emission + anchor span).
+        // Fold merged regions (§18.3.1.55) once more, with the edges around them.
         byte(&mut h, b'M');
-        for m in &p.merges {
+        for (m, outline) in p.cells.iter().filter_map(|c| Some((c, c.merged.as_ref()?))) {
             feed_f(&mut h, m.x);
             feed_f(&mut h, m.y);
             feed_f(&mut h, m.w);
             feed_f(&mut h, m.h);
+            for side in 0..4 {
+                for stretch in if side < 2 { &outline.down } else { &outline.across } {
+                    let Some(edge) = stretch.edge(side) else { continue };
+                    byte(&mut h, side as u8);
+                    feed_f(&mut h, stretch.from);
+                    feed_f(&mut h, stretch.to);
+                    feed_f(&mut h, edge.width_px);
+                    feed_s(&mut h, &edge.color);
+                }
+            }
         }
         // Fold anchored-picture boxes so image-anchor drift is caught.
         // GUARDED on non-empty: pages without drawings hash as if pictures did
@@ -914,7 +892,7 @@ pub(crate) fn col_letters(mut n: u32) -> String {
 
 /// Build ONE unbounded page spanning the whole sheet — the continuous
 /// (virtual-scroll) grid view's geometry. Same code path as print pagination
-/// with an effectively-infinite page box, so rails/cells/merges/gutter data
+/// with an effectively-infinite page box, so rails/cells/gutter data
 /// are identical to the paged view's first band, just never split.
 pub(crate) fn continuous_page(model: &super::model::SheetModel) -> Option<SheetPage> {
     paginate(model, PageBox { width: 1.0e12, height: 1.0e12 }).into_iter().next()
@@ -932,22 +910,8 @@ pub(crate) fn visible_bands(rails: &[f64], y0: f64, y1: f64) -> (usize, usize) {
     (start.min(end), end)
 }
 
-/// Cells intersecting the row-band window — cells are pushed in row order, so a
-/// y-window maps to a contiguous slice found by binary search on `cell.y`.
-pub(crate) fn visible_cells(page: &SheetPage, y0: f64, y1: f64) -> &[PageCell] {
-    let cells = &page.cells;
-    // First cell whose bottom edge is past y0 may start earlier than its y due
-    // to merged anchors spanning down — widen the start by scanning back over
-    // anchors. Start from the binary-search lower bound on y.
-    let mut start = cells.partition_point(|c| c.y + c.h <= y0);
-    while start > 0 {
-        let p = &cells[start - 1];
-        if p.is_merged_anchor && p.y + p.h > y0 {
-            start -= 1;
-        } else {
-            break;
-        }
-    }
-    let end = cells.partition_point(|c| c.y < y1);
-    &cells[start.min(end)..end]
+/// The cells that show between the heights `y0` and `y1` of the page. A merged
+/// region can begin far above them, so they have no place of their own in the list.
+pub(crate) fn visible_cells(page: &SheetPage, y0: f64, y1: f64) -> Vec<&PageCell> {
+    page.cells.iter().filter(|c| c.y < y1 && c.y + c.h > y0).collect()
 }

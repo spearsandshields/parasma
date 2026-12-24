@@ -60,7 +60,7 @@ fn unaddressable_cell_columns_are_dropped_not_wrapped() {
 /// fix for it cannot be to drop it — it has to cost the visible window, not the
 /// merge. The row axis was already clipped; the column axis was not, so one
 /// window build inserted `window_rows x 16 384` coverage entries per repaint
-/// (and `fill_plan_page` the same per page).
+/// (and the print side the same per page).
 ///
 /// Cost is the only observable here (nothing is dropped, so the output is
 /// byte-identical either way) — hence a wall-clock bound, in the style of
@@ -76,7 +76,7 @@ fn a_select_all_merge_costs_the_window_not_the_merge() {
     let fc = calibri_font_cache();
 
     // The merge itself is kept intact — it is a valid region.
-    let m = &r.indexes[0].merges[0];
+    let m = r.indexes[0].merges.iter().next().expect("the merge");
     assert_eq!(
         (m.min_row, m.min_col, m.max_row, m.max_col),
         (1, 1, MAX_ADDRESSABLE_ROW, MAX_ADDRESSABLE_COL),
@@ -157,8 +157,8 @@ fn the_addressable_corner_is_admitted_unchanged() {
     let idx = index_of(&sheet);
     let full = (1, 1, MAX_ADDRESSABLE_ROW, MAX_ADDRESSABLE_COL);
     assert_eq!(idx.stamped_dimension, Some(full));
-    assert_eq!(idx.merges.len(), 1);
-    let m = idx.merges[0];
+    assert_eq!(idx.merges.iter().count(), 1);
+    let m = idx.merges.iter().next().unwrap();
     assert_eq!((m.min_row, m.min_col, m.max_row, m.max_col), full);
     assert_eq!((idx.rows[0].min_col, idx.rows[0].max_col), (MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_COL));
     assert_eq!(idx.rows[1].row, MAX_ADDRESSABLE_ROW);
@@ -190,12 +190,11 @@ fn a_merge_hides_the_cells_it_covers() {
         let r = SmlRenderer::from_xlsx(xlsx_with(&sheet, &sst(&[]))).expect("from_xlsx");
         let p = r.window_page(0, &calibri_font_cache(), 1, 3, 0.0).expect("window page");
         let cells: Vec<(String, String, bool)> =
-            p.cells.iter().map(|c| (c.ref_a1.clone(), c.text.get().into_owned(), c.is_merged_anchor)).collect();
-        (cells, p.merges.len(), grid::geometry_hash(std::slice::from_ref(&p)))
+            p.cells.iter().map(|c| (c.ref_a1.clone(), c.text.get().into_owned(), c.merged.is_some())).collect();
+        (cells, grid::geometry_hash(std::slice::from_ref(&p)))
     };
 
-    let (cells, boxes, _) = render("A1:XFD1048576");
-    assert_eq!((cells, boxes), (vec![("A1".to_string(), "1".to_string(), true)], 1));
+    assert_eq!(render("A1:XFD1048576").0, [("A1".to_string(), "1".to_string(), true)]);
     // An ordinary A1:C2 merge: B1/C1/A2 suppressed, A3 still painted.
     assert_eq!(
         render("A1:C2"),
@@ -204,7 +203,6 @@ fn a_merge_hides_the_cells_it_covers() {
                 ("A1".to_string(), "1".to_string(), true),
                 ("A3".to_string(), "5".to_string(), false),
             ],
-            1,
             ORDINARY_MERGE_GEOM_HASH
         )
     );

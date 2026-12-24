@@ -1,7 +1,6 @@
 //! How high each row of a sheet is: as the file says, or as its text needs. The
 //! grid and paper share the list, so that they agree.
 
-use std::iter::Peekable;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
@@ -10,9 +9,8 @@ use crate::engine::units::pt_to_px;
 
 use super::format::CellFormats;
 use super::index::{attr_bool_on, attr_val, SheetIndex};
-use super::model::{
-    col_hidden, sort_from_top, wrapped_text, CellText, ColRun, MergeRegion, MAX_ADDRESSABLE_ROW,
-};
+use super::merges::{MergeRegion, Walk};
+use super::model::{col_hidden, wrapped_text, CellText, ColRun, MAX_ADDRESSABLE_ROW};
 use super::wrap::{count_lines, room, Ruler};
 
 /// The height in points that the file gives a row (§18.3.1.73): none at all where
@@ -133,14 +131,14 @@ pub(super) struct Raisers<'a> {
     pub(super) found: Vec<Raiser>,
     formats: &'a CellFormats,
     columns: &'a [ColRun],
-    regions: Regions<'a>,
+    regions: Walk,
     /// The row, and whether it asks for its height.
     row: (u32, bool),
 }
 
 impl<'a> Raisers<'a> {
-    pub(super) fn new(formats: &'a CellFormats, columns: &'a [ColRun], merges: &'a [MergeRegion]) -> Self {
-        Raisers { found: Vec::new(), formats, columns, regions: Regions::new(merges), row: (0, false) }
+    pub(super) fn new(formats: &'a CellFormats, columns: &'a [ColRun], regions: Vec<MergeRegion>) -> Self {
+        Raisers { found: Vec::new(), formats, columns, regions: Walk::new(regions), row: (0, false) }
     }
 
     /// The row number `row` begins with the tag `tag`.
@@ -189,40 +187,6 @@ impl<'a> Raisers<'a> {
             }
         }
         self.found.push(raiser);
-    }
-}
-
-/// Finds the merged region over a cell, for one row after the other from the top.
-struct Regions<'a> {
-    /// Those that begin further down.
-    below: Peekable<std::vec::IntoIter<&'a MergeRegion>>,
-    /// The others from left to right, one for a first column, but those that are
-    /// known to have ended.
-    open: Vec<&'a MergeRegion>,
-}
-
-impl<'a> Regions<'a> {
-    fn new(merges: &'a [MergeRegion]) -> Self {
-        // One cell alone is not merged with any.
-        let mut below: Vec<_> = merges.iter().filter(|m| (m.min_row, m.min_col) != (m.max_row, m.max_col)).collect();
-        sort_from_top(&mut below);
-        Regions { below: below.into_iter().peekable(), open: Vec::new() }
-    }
-
-    fn over(&mut self, row: u32, col: u32) -> Option<&'a MergeRegion> {
-        while let Some(region) = self.below.next_if(|m| m.min_row <= row) {
-            match self.open.binary_search_by_key(&region.min_col, |m| m.min_col) {
-                Ok(at) => self.open[at] = region,
-                Err(at) => self.open.insert(at, region),
-            }
-        }
-        loop {
-            let at = self.open.partition_point(|m| m.min_col <= col).checked_sub(1)?;
-            if self.open[at].max_row >= row {
-                return Some(self.open[at]).filter(|m| m.contains(row, col));
-            }
-            self.open.remove(at);
-        }
     }
 }
 
