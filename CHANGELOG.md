@@ -105,6 +105,8 @@ are held stable regardless.
 - Spreadsheets: a merged cell that a page break cuts continues on the next page,
   with its colour and its box. The rest of it was blank. Its text stays on the page
   where it begins.
+- Spreadsheets: the Pages view shows the pages. It was blank with the default
+  settings, where a worker lays the workbook out.
 - Spreadsheets: scrolling and searching a sheet with very many merged cells is
   fast. Each step took longer the more of them there were in the whole sheet.
 - Spreadsheets: a sheet called "R&D" reads so on its tab and in the matches of a

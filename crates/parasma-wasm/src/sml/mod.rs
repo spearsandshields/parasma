@@ -1442,95 +1442,31 @@ impl SmlRenderer {
         self.chunks.borrow().len()
     }
 
-    /// Paint page `idx` of the streamed `sml_pages` onto `ctx`, at the given
-    /// page-local content origin. Delegates to [`render::paint_sheet_page`].
-    /// `bitmaps` is the Viewer's shared decoded-image map (pictures).
-    /// First paint of a lazy skeleton page materializes its cells here
-    /// (`ensure_page` — the chunk LRU shared with the grid view).
+    /// Paint page `idx` of the streamed `sml_pages`, which is `page_size` large and
+    /// has its content at `origin`: all of it, or the rows and the drawings that
+    /// show in `clip` ([`render::paint_sheet_page_clipped`]). A page without cells
+    /// yet gets them here, from the blocks of rows that the grid reads too.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_page(
+    pub(crate) fn paint_page(
         &self,
+        p: &dyn crate::engine::paint::Painter,
         idx: usize,
         sml_pages: &RefCell<Vec<SheetPage>>,
-        origin_x: f64,
-        origin_y: f64,
-        page_w: f64,
-        page_h: f64,
+        (origin_x, origin_y): (f64, f64),
+        (page_w, page_h): (f64, f64),
         font_cache: &FontCache,
-        bitmaps: &RefCell<std::collections::HashMap<String, web_sys::ImageBitmap>>,
-        charts: &RefCell<std::collections::HashMap<String, PartBytes>>,
-        ctx: &web_sys::CanvasRenderingContext2d,
+        charts: &HashMap<String, PartBytes>,
+        clip: Option<&crate::cull::Rect>,
         search: Option<&render::SearchHighlight>,
     ) -> Result<(), JsValue> {
         self.ensure_page(idx, sml_pages);
         let pages = sml_pages.borrow();
-        let page = pages
-            .get(idx)
-            .ok_or_else(|| JsValue::from_str("page index out of range"))?;
-        let images = bitmaps.borrow();
-        let painter = crate::engine::paint::CanvasPainter::new(ctx, &images);
-        crate::chart::with_scheme(self.chart_scheme(), || render::paint_sheet_page(
-            &painter,
-            page,
-            origin_x,
-            origin_y,
-            page_w,
-            page_h,
-            font_cache,
-            &bitmaps.borrow(),
-            &charts.borrow(),
-            search,
-        ))
-    }
-
-    /// Windowed variant of [`Self::render_page`] for the SML PRINT page:
-    /// paints only the cells/merges/images intersecting `clip` (page-logical
-    /// px), so the item walk is O(visible). Mirrors `paint_sheet_page` exactly
-    /// except for the clip (cells cull by ROW BAND, preserving spill occupancy;
-    /// gridlines/gutters are bounded-page chrome painted in full). The
-    /// continuous GRID view already had its own windowed painter
-    /// (`paint_grid_viewport`); this is the print-page analogue.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_page_window(
-        &self,
-        idx: usize,
-        sml_pages: &RefCell<Vec<SheetPage>>,
-        origin_x: f64,
-        origin_y: f64,
-        page_w: f64,
-        page_h: f64,
-        font_cache: &FontCache,
-        bitmaps: &RefCell<std::collections::HashMap<String, web_sys::ImageBitmap>>,
-        charts: &RefCell<std::collections::HashMap<String, PartBytes>>,
-        ctx: &web_sys::CanvasRenderingContext2d,
-        clip: &crate::cull::Rect,
-        search: Option<&render::SearchHighlight>,
-    ) -> Result<(), JsValue> {
-        self.ensure_page(idx, sml_pages);
-        let pages = sml_pages.borrow();
-        let page = pages
-            .get(idx)
-            .ok_or_else(|| JsValue::from_str("page index out of range"))?;
-        let images = bitmaps.borrow();
-        let painter = crate::engine::paint::CanvasPainter::new(ctx, &images);
-        // Window-local via the offset decorator (offset = window origin). SML draws
-        // every cell/gridline/gutter/sticky-header at ABSOLUTE page-logical coords
-        // through the painter (no direct ctx, no translate), so leaf subtraction in
-        // the decorator makes them all window-local automatically.
-        let off = crate::engine::paint::OffsetPainter::new(&painter, clip.x0, clip.y0);
-        crate::chart::with_scheme(self.chart_scheme(), || render::paint_sheet_page_clipped(
-            &off,
-            page,
-            origin_x,
-            origin_y,
-            page_w,
-            page_h,
-            font_cache,
-            &bitmaps.borrow(),
-            &charts.borrow(),
-            Some(clip),
-            search,
-        ))
+        let page = pages.get(idx).ok_or_else(|| JsValue::from_str("page index out of range"))?;
+        crate::chart::with_scheme(self.chart_scheme(), || {
+            render::paint_sheet_page_clipped(
+                p, page, origin_x, origin_y, page_w, page_h, font_cache, &HashMap::new(), charts, clip, search,
+            )
+        })
     }
 }
 

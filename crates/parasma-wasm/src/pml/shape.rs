@@ -10,7 +10,7 @@
 //! Everything here is web-sys-free so the layout is natively unit-testable: the
 //! renderer ([`super::PmlRenderer`]) feeds parsed slides + the layout placeholder
 //! geometry through [`build_slide_page`], which produces a [`SlidePage`] draw
-//! list; `mod.rs::render_page` paints that list through `engine::paint`.
+//! list; `mod.rs::render_page_clipped` paints that list through `engine::paint`.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
@@ -152,7 +152,7 @@ pub(crate) struct SlidePage {
     /// Slide background fill (solid or linear gradient), resolved from the
     /// slide → layout → master `cSld/bg/bgPr` inheritance chain (solid +
     /// gradient, §19.3.1.2). `None` = no resolvable background (e.g. a blip
-    /// bg, or no `p:bg` at all) → `render_page` paints the white default.
+    /// bg, or no `p:bg` at all) → `render_page_clipped` paints the white default.
     pub bg: Option<SlideBg>,
     /// The pictures to paint (§19.3.1.x `p:pic`), drawn first (behind shapes).
     pub pictures: Vec<SlidePicture>,
@@ -179,7 +179,7 @@ pub(crate) struct SlidePage {
 
 /// One positioned chart on a slide: the frame box (px) plus the slide-namespaced
 /// chart-XML key (`chart::pml::{slideIdx}::{relId}`) the renderer stored the raw
-/// chart part bytes under. `mod.rs::render_page` looks the bytes up and calls
+/// chart part bytes under. `mod.rs::render_page_clipped` looks the bytes up and calls
 /// `crate::chart::render_chart` at this box (the chart part is the standard DML
 /// `c:chartSpace`, format-agnostic — §21.2). A chart whose frame omits a box
 /// draws at (0,0)-origin sized 0 → render_chart no-ops on a zero rect.

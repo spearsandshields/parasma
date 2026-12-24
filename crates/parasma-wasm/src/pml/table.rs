@@ -2,7 +2,7 @@
 //! Web-sys-free so the geometry is natively unit-testable: the renderer
 //! ([`super::PmlRenderer`]) captures each table's DML [`CTTable`] paired with its
 //! containing graphicFrame `a:xfrm` box at load, and [`build_slide_table`] turns
-//! that into a fixed-position [`SlideTable`] draw list; `mod.rs::render_page`
+//! that into a fixed-position [`SlideTable`] draw list; `mod.rs::render_page_clipped`
 //! paints it through `engine::paint`.
 //!
 //! Spec grounding (ECMA-376 Part 1, DrawingML):

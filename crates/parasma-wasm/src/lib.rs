@@ -1990,7 +1990,7 @@ pub struct Viewer {
 
     /// Active full-text-search highlight state, set by
     /// `set_search_highlight` from the TS `plugin-search` layer and read by the
-    /// `render_wml_page` search paint pass. `query` empty / `None` → no
+    /// `paint_wml_page` search paint pass. `query` empty / `None` → no
     /// highlights. `active_page`/`active_index` identify the single focused match
     /// (the one next/prev lands on) so it can paint with the hotter emphasis
     /// colour. Interior mutability (like `pages`) so the per-keystroke setter
@@ -6269,172 +6269,82 @@ impl Viewer {
     /// before calling.
     #[wasm_bindgen(js_name = renderPage)]
     pub fn render_page(&self, idx: u32, canvas: HtmlCanvasElement) -> Result<(), JsValue> {
-        // Per-format dispatch: SML paints its own grid page (gridlines + cell
-        // text via engine::paint/engine::fonts) and returns early; the WML
-        // painting prologue/tail below is byte-identical for the docx path.
-        #[cfg(feature = "sml")]
-        if let LoadedDoc::Sml(s) = &self.loaded {
-            let ctx = canvas
-                .get_context("2d")?
-                .ok_or_else(|| JsValue::from_str("no 2d context"))?
-                .dyn_into::<CanvasRenderingContext2d>()?;
-            // Pin the grid below the page margins (the SML print-page reuses the
-            // shared us-letter geometry for its size; margins give breathing room).
-            let sq = self.search_query.borrow();
-            let active = self.sml_active_cell_for(idx as usize);
-            let sh = self.sml_search_highlight(&sq, active.as_deref());
-            return s.render_page(
-                idx as usize,
-                &self.sml_pages,
-                self.page_size.margin_left_px,
-                self.page_size.margin_top_px,
-                self.page_size.width_px,
-                self.page_size.height_px,
-                &self.font_cache, &self.image_bitmaps,
-                &self.chart_xml,
-                &ctx,
-                sh.as_ref(),
-            );
-        }
-        // PML: paints its own slide page (background, then the positioned
-        // shape/text list) and returns early.
-        #[cfg(feature = "pml")]
-        if let LoadedDoc::Pml(p) = &self.loaded {
-            let ctx = canvas
-                .get_context("2d")?
-                .ok_or_else(|| JsValue::from_str("no 2d context"))?
-                .dyn_into::<CanvasRenderingContext2d>()?;
-            let sq = self.search_query.borrow();
-            let sh = self.pml_search_highlight(&sq, idx as usize);
-            let sel = self.pml_selection.get();
-            let obj = self.pml_selected_object.borrow();
-            // Build the real-canvas backend (owns the bitmap cache for `draw_image`
-            // key resolution + the pattFill tile cache); the slide body is
-            // backend-agnostic (`&dyn Painter`), mirroring `render_wml_page`.
-            let images = self.image_bitmaps.borrow();
-            let painter = crate::engine::paint::CanvasPainter::new(&ctx, &images);
-            return p.render_page(
-                idx as usize,
-                &self.pml_pages,
-                &self.font_cache,
-                &self.chart_xml,
-                &painter,
-                sh.as_ref(),
-                sel.as_ref(),
-                obj.as_ref(),
-            );
-        }
-
-        // WML (docx) path: the full-page paint is the windowed paint with NO
-        // window (`clip = None`) — every `cull::keep` returns `true`, so the
-        // draw sequence is byte-identical to the pre-windowing code. The shared body
-        // lives in `render_wml_page`; `render_page` (this) and
-        // `render_page_window` (appended at the end of the impl) are its two
-        // callers, differing ONLY in the `clip` argument.
         let ctx = canvas
             .get_context("2d")?
             .ok_or_else(|| JsValue::from_str("no 2d context"))?
             .dyn_into::<CanvasRenderingContext2d>()?;
-        self.render_wml_page(idx, &ctx, None)
+        self.paint_on_canvas(idx, &ctx, None)
     }
 
-    /// Thin canvas wrapper over `paint_wml_page`: builds the real-canvas backend
-    /// (`CanvasPainter`, which owns the bitmap cache for `draw_image` key
-    /// resolution) and runs the shared page paint through it. This is the ONLY
-    /// site that touches the concrete `ctx` / `image_bitmaps`; the page body
-    /// itself is backend-agnostic (`&dyn Painter`). `render_page` and
-    /// `render_page_window` are its two callers, differing only in `clip`.
-    fn render_wml_page(
+    /// [`Self::paint_page`] onto a canvas. Only this knows the canvas and the
+    /// decoded images, which its painter looks up by their keys.
+    fn paint_on_canvas(
         &self,
         idx: u32,
         ctx: &CanvasRenderingContext2d,
         clip: Option<&cull::Rect>,
     ) -> Result<(), JsValue> {
         let images = self.image_bitmaps.borrow();
-        let painter = crate::engine::paint::CanvasPainter::new(ctx, &images);
-        // Windowed paints render in WINDOW-LOCAL coordinates (offset = window
-        // origin) so `device = s·(logical − off)` is bounded by the slice — the
-        // decorator wraps the canvas painter ONLY when `clip = Some(win)`. The
-        // full-page (`clip == None`) path passes the bare `CanvasPainter` → the
-        // draw stream is byte-identical to the pre-window code.
-        match clip {
-            Some(win) => {
-                let off = crate::engine::paint::OffsetPainter::new(&painter, win.x0, win.y0);
-                self.paint_wml_page(idx, &off, clip)
-            }
-            None => self.paint_wml_page(idx, &painter, clip),
+        self.paint_page(idx, &crate::engine::paint::CanvasPainter::new(ctx, &images), clip)
+    }
+
+    /// Paint page `idx` of any document onto `p`, with the search matches and the
+    /// selection of the moment: all of it, or what shows in `clip`. A canvas and a
+    /// display list are both painted by this, so a page drawn off the main thread
+    /// is the one drawn on it.
+    ///
+    /// With a `clip` the coordinates count from its corner: `device = s·(logical −
+    /// off)` then stays within the slice at any zoom.
+    fn paint_page(&self, idx: u32, p: &dyn Painter, clip: Option<&cull::Rect>) -> Result<(), JsValue> {
+        let slice = clip.map(|win| crate::engine::paint::OffsetPainter::new(p, win.x0, win.y0));
+        let p = slice.as_ref().map_or(p, |slice| slice as &dyn Painter);
+        #[cfg(feature = "sml")]
+        if let LoadedDoc::Sml(s) = &self.loaded {
+            let query = self.search_query.borrow();
+            let active = self.sml_active_cell_for(idx as usize);
+            return s.paint_page(
+                p,
+                idx as usize,
+                &self.sml_pages,
+                (self.page_size.margin_left_px, self.page_size.margin_top_px),
+                (self.page_size.width_px, self.page_size.height_px),
+                &self.font_cache,
+                &self.chart_xml.borrow(),
+                clip,
+                self.sml_search_highlight(&query, active.as_deref()).as_ref(),
+            );
         }
+        #[cfg(feature = "pml")]
+        if let LoadedDoc::Pml(s) = &self.loaded {
+            return s.render_page_clipped(
+                idx as usize,
+                &self.pml_pages,
+                &self.font_cache,
+                &self.chart_xml,
+                p,
+                clip,
+                self.pml_search_highlight(&self.search_query.borrow(), idx as usize).as_ref(),
+                self.pml_selection.get().as_ref(),
+                self.pml_selected_object.borrow().as_ref(),
+            );
+        }
+        self.paint_wml_page(idx, p, clip)
     }
 
-
-    /// PML record arm, shared by the full-page and windowed display-list
-    /// exports: resolves the LIVE search/selection/object state and paints slide
-    /// `idx` through `render_page_clipped` onto `painter`. ONE spelling of the
-    /// state-threading rule — the previous two inline copies both passed `None`
-    /// for all three, which shipped as "PML search: right counts, no visible
-    /// highlights" in worker mode. Native-testable (no JsValue construction on
-    /// the success path).
-    #[cfg(feature = "pml")]
-    fn record_pml_page(
-        &self,
-        idx: u32,
-        painter: &dyn crate::engine::paint::Painter,
-        win: Option<&cull::Rect>,
-    ) -> Result<bool, JsValue> {
-        let LoadedDoc::Pml(p) = &self.loaded else { return Ok(false) };
-        let sq = self.search_query.borrow();
-        let sh = self.pml_search_highlight(&sq, idx as usize);
-        let sel = self.pml_selection.get();
-        let obj = self.pml_selected_object.borrow();
-        p.render_page_clipped(
-            idx as usize,
-            &self.pml_pages,
-            &self.font_cache,
-            &self.chart_xml,
-            painter,
-            win,
-            sh.as_ref(),
-            sel.as_ref(),
-            obj.as_ref(),
-        )?;
-        Ok(true)
-    }
-
-    /// Record WML page `idx` as a serialized display list for off-thread replay:
-    /// build a `RecordingPainter`, run the SAME page paint as `render_page`, and
-    /// return the flat wire form `{ opcodes: Float64Array, strings: Array<string>
-    /// }`. The main thread (or worker→main replay) reconstructs the page from
-    /// this. WML-only for now — SML/PML display-list export is a follow-on.
+    /// Record page `idx` as a serialized display list for off-thread replay: what
+    /// `renderPage` draws, as the flat wire form `{ opcodes: Float64Array,
+    /// strings: Array<string> }`. The main thread draws the page from it, and has
+    /// the images.
     #[wasm_bindgen(js_name = renderPageDisplayList)]
     pub fn render_page_display_list(&self, idx: u32) -> Result<JsValue, JsValue> {
-        // SML print-page display-list export is a follow-on (grid: `record_grid`).
-        #[cfg(feature = "sml")]
-        if matches!(self.loaded, LoadedDoc::Sml(_)) {
-            return Err(JsValue::from_str("display-list export is WML/PML-only"));
-        }
+        Self::pack_display_list(self.record_page(idx, None)?)
+    }
+
+    /// The draw commands of [`Self::paint_page`].
+    fn record_page(&self, idx: u32, clip: Option<&cull::Rect>) -> Result<crate::engine::displaylist::DisplayList, JsValue> {
         let rec = crate::engine::displaylist::RecordingPainter::new();
-        // PML: record the slide through the SAME `render_page_clipped` the
-        // live canvas path uses — clip = None — so the off-thread render is the
-        // real slide (gradients/patterns/dashes recorded for real via the PML
-        // style opcodes, not solid approximations). Search/selection/object state
-        // is threaded EXACTLY as the in-process arm does: an earlier "no
-        // search/selection/object" floor here became a bug once
-        // PML search landed — worker-recorded slides returned correct match
-        // counts with NO visible highlight rects, while docx (whose shared WML
-        // body reads this state internally) painted fine through the identical
-        // consumer pipeline. The worker holds `pml_pages` + `chart_xml`; the
-        // main thread owns the bitmap cache at replay time. WML uses the shared
-        // page body. Both drive the SAME RecordingPainter; the pack below is
-        // format-neutral.
-        #[cfg(feature = "pml")]
-        {
-            if !self.record_pml_page(idx, &rec, None)? {
-                self.paint_wml_page(idx, &rec, None)?;
-            }
-        }
-        #[cfg(not(feature = "pml"))]
-        self.paint_wml_page(idx, &rec, None)?;
-        Self::pack_display_list(rec.take())
+        self.paint_page(idx, &rec, clip)?;
+        Ok(rec.take())
     }
 
     /// Pack a recorded display list into the JS wire object `{ opcodes:
@@ -6456,20 +6366,9 @@ impl Viewer {
         Ok(out.into())
     }
 
-    /// WINDOWED display-list record (worker-mode `renderPageWindow`): run the SAME
-    /// windowed page paint the in-process canvas path runs — `paint_wml_page` /
-    /// `render_page_clipped` with `clip = Some(win)` — through an
-    /// [`crate::engine::paint::OffsetPainter`] wrapping a `RecordingPainter`, so
-    /// the recorded ops are culled + WINDOW-LOCAL + background-reduced, IDENTICAL
-    /// to the in-process `render_page_window`. The main thread replays SCALE-ONLY
-    /// (no giant CTM translate). This is the second half of the window-local fix:
-    /// in worker mode `#localPaint` is null, so the in-process arm never runs and
-    /// this record path is the ONLY thing that renders a docx/pptx slice.
-    ///
-    /// WML+PML only (they draw through a `&dyn Painter`); SML's windowed grid has
-    /// its own recorder (`record_grid`), and the SML print-page display-list export
-    /// remains a follow-on.
-    #[allow(clippy::too_many_arguments)]
+    /// The slice of page `idx` that `renderPageWindow` draws, as a display list. The
+    /// commands are culled, and count from the corner of the slice, so the main
+    /// thread draws them with a scale alone.
     #[wasm_bindgen(js_name = renderPageWindowDisplayList)]
     pub fn render_page_window_display_list(
         &self,
@@ -6480,41 +6379,9 @@ impl Viewer {
         view_h: f64,
         zoom: f64,
     ) -> Result<JsValue, JsValue> {
-        self.record_page_window(idx, clip_x, clip_y, view_w, view_h, zoom)
-    }
-
-    /// Native core of `renderPageWindowDisplayList` (the `#[wasm_bindgen]` export
-    /// returns `JsValue`, so the record logic is factored here for native
-    /// testability + to share the WML/PML dispatch under one cfg).
-    fn record_page_window(
-        &self,
-        idx: u32,
-        clip_x: f64,
-        clip_y: f64,
-        view_w: f64,
-        view_h: f64,
-        zoom: f64,
-    ) -> Result<JsValue, JsValue> {
-        #[cfg(feature = "sml")]
-        if matches!(self.loaded, LoadedDoc::Sml(_)) {
-            return Err(JsValue::from_str("windowed display-list export is WML/PML-only"));
-        }
         let z = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
         let win = cull::Rect::from_viewport(clip_x, clip_y, view_w, view_h, z);
-        let rec = crate::engine::displaylist::RecordingPainter::new();
-        // Scope the decorator so its borrow of `rec` ends before `rec.take()`.
-        {
-            let off = crate::engine::paint::OffsetPainter::new(&rec, win.x0, win.y0);
-            #[cfg(feature = "pml")]
-            {
-                if !self.record_pml_page(idx, &off, Some(&win))? {
-                    self.paint_wml_page(idx, &off, Some(&win))?;
-                }
-            }
-            #[cfg(not(feature = "pml"))]
-            self.paint_wml_page(idx, &off, Some(&win))?;
-        }
-        Self::pack_display_list(rec.take())
+        Self::pack_display_list(self.record_page(idx, Some(&win))?)
     }
 
     /// The whole WML page body, painted through an injected `p: &dyn Painter`
@@ -6568,7 +6435,7 @@ impl Viewer {
         // The render free fns draw through `p: &dyn Painter` and resolve images
         // via `p.draw_image(key, …)` — they no longer read the bitmap cache, so
         // an empty map satisfies their (now-dead) `&bitmaps` argument. The real
-        // bitmap cache lives only in the `render_wml_page` wrapper's painter.
+        // bitmap cache lives only in the painter of `paint_on_canvas`.
         let bitmaps: HashMap<String, ImageBitmap> = HashMap::new();
 
         // §17.6 — draw this page at ITS section's geometry (page size + margins),
@@ -7092,7 +6959,7 @@ impl Viewer {
     }
 
     /// Set / clear the active full-text-search highlight state read by the
-    /// `render_wml_page` search paint pass (full-text search). The TS
+    /// `paint_wml_page` search paint pass (full-text search). The TS
     /// `plugin-search` layer calls this whenever the query, options, or active
     /// match changes, then re-renders the visible pages — highlights repaint
     /// WITHOUT a re-layout (the query never touches geometry). An empty `query`
@@ -7237,7 +7104,7 @@ impl Viewer {
     /// `idx` is the slide being painted; `active` is its slide-global focused-match
     /// index resolved from `search_active` (the SAME `(page, index)` state WML
     /// reads), `None` unless the active match is on THIS slide — mirroring WML's
-    /// `p == idx` page narrowing at the `render_wml_page` search pass.
+    /// `p == idx` page narrowing at the `paint_wml_page` search pass.
     #[cfg(feature = "pml")]
     fn pml_search_highlight<'a>(
         &self,
@@ -7397,7 +7264,7 @@ impl Viewer {
         rects
     }
 
-    /// Native core of the WML `search_page` accessor (and the `render_wml_page`
+    /// Native core of the WML `search_page` accessor (and the `paint_wml_page`
     /// search paint pass): the post-layout substring match over one page, with NO
     /// geometry mutation — the read-only sibling of `collect_comment_rects`.
     ///
@@ -7898,56 +7765,7 @@ impl Viewer {
         ctx.rect(0.0, 0.0, win.x1 - win.x0, win.y1 - win.y0);
         ctx.clip();
 
-        // Per-format dispatch, mirroring `render_page` — all three arms windowed.
-        let res = (|| -> Result<(), JsValue> {
-            #[cfg(feature = "sml")]
-            if let LoadedDoc::Sml(s) = &self.loaded {
-                let sq = self.search_query.borrow();
-                let active = self.sml_active_cell_for(idx as usize);
-                let sh = self.sml_search_highlight(&sq, active.as_deref());
-                return s.render_page_window(
-                    idx as usize,
-                    &self.sml_pages,
-                    self.page_size.margin_left_px,
-                    self.page_size.margin_top_px,
-                    self.page_size.width_px,
-                    self.page_size.height_px,
-                    &self.font_cache,
-                    &self.image_bitmaps,
-                    &self.chart_xml,
-                    &ctx,
-                    &win,
-                    sh.as_ref(),
-                );
-            }
-            #[cfg(feature = "pml")]
-            if let LoadedDoc::Pml(p) = &self.loaded {
-                let sq = self.search_query.borrow();
-                let sh = self.pml_search_highlight(&sq, idx as usize);
-                let sel = self.pml_selection.get();
-                let obj = self.pml_selected_object.borrow();
-                let images = self.image_bitmaps.borrow();
-                let painter = crate::engine::paint::CanvasPainter::new(&ctx, &images);
-                // Window-local via the offset decorator (offset = window origin);
-                // the per-shape `save;translate(sh.x,sh.y);…` transition rule keeps
-                // shape-local geometry un-offset (see `OffsetPainter`).
-                let off = crate::engine::paint::OffsetPainter::new(&painter, win.x0, win.y0);
-                return p.render_page_clipped(
-                    idx as usize,
-                    &self.pml_pages,
-                    &self.font_cache,
-                    &self.chart_xml,
-                    &off,
-                    Some(&win),
-                    sh.as_ref(),
-                    sel.as_ref(),
-                    obj.as_ref(),
-                );
-            }
-            // WML inline arm: the shared body, windowed.
-            self.render_wml_page(idx, &ctx, Some(&win))
-        })();
-
+        let res = self.paint_on_canvas(idx, &ctx, Some(&win));
         ctx.restore();
         res
     }
@@ -8026,18 +7844,7 @@ impl Viewer {
         view_h: f64,
         zoom: f64,
     ) -> Result<JsValue, JsValue> {
-        let list = self.record_grid(sheet, scroll_x, scroll_y, view_w, view_h, zoom)?;
-        let (opcodes, strings) = crate::engine::displaylist::encode_display_list(&list);
-        let f = js_sys::Float64Array::new_with_length(opcodes.len() as u32);
-        f.copy_from(&opcodes);
-        let arr = js_sys::Array::new();
-        for s in &strings {
-            arr.push(&JsValue::from_str(s));
-        }
-        let out = js_sys::Object::new();
-        js_sys::Reflect::set(&out, &JsValue::from_str("opcodes"), &f)?;
-        js_sys::Reflect::set(&out, &JsValue::from_str("strings"), &arr)?;
-        Ok(out.into())
+        Self::pack_display_list(self.record_grid(sheet, scroll_x, scroll_y, view_w, view_h, zoom)?)
     }
 }
 

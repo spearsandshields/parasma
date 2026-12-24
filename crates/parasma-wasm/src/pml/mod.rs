@@ -175,7 +175,7 @@ pub(crate) struct PmlRenderer {
     images: Vec<(String, ImageBytes)>,
     /// Raw chart part XML collected from the slide rels at load, keyed by the
     /// slide-namespaced chart key (`chart::pml::{slideIdx}::{relId}`). The Viewer
-    /// drains these into its shared `chart_xml` map; `render_page` feeds the
+    /// drains these into its shared `chart_xml` map; `render_page_clipped` feeds the
     /// bytes to the SHARED `crate::chart::render_chart` (the pptx chart part is
     /// the same `c:chartSpace` schema WML/SML render — §21.2, format-agnostic).
     chart_xml: Vec<(String, PartBytes)>,
@@ -401,7 +401,7 @@ impl PmlRenderer {
 
     /// The raw chart part XML collected at load, keyed by slide-namespaced chart
     /// key (`chart::pml::{slideIdx}::{relId}`). The Viewer drains these into its
-    /// shared `chart_xml` map so `render_page` can feed the bytes to the shared
+    /// shared `chart_xml` map so `render_page_clipped` can feed the bytes to the shared
     /// `crate::chart::render_chart`. Returns owned pairs (the renderer keeps none).
     pub(crate) fn take_charts(&mut self) -> Vec<(String, PartBytes)> {
         std::mem::take(&mut self.chart_xml)
@@ -576,29 +576,6 @@ impl PmlRenderer {
         Ok(count)
     }
 
-    /// Paint slide page `idx`: a white slide background, then each shape's solid
-    /// fill (if any), then its text paragraphs stacked on baselines through
-    /// `engine::paint::paint_glyph_run`, wrapped per each shape's `bodyPr@wrap`;
-    /// the box clips nothing (overflow is left visible, honest).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_page(
-        &self,
-        idx: usize,
-        pml_pages: &RefCell<Vec<SlidePage>>,
-        font_cache: &FontCache,
-        chart_xml: &RefCell<std::collections::HashMap<String, PartBytes>>,
-        p: &dyn Painter,
-        search: Option<&PmlSearchHighlight>,
-        selection: Option<&select::PmlSelection>,
-        selected_object: Option<&(usize, String)>,
-    ) -> Result<(), JsValue> {
-        // Full-slide paint = the windowed paint with NO window (`clip = None`):
-        // every cull predicate keeps, so the draw sequence is identical.
-        self.render_page_clipped(
-            idx, pml_pages, font_cache, chart_xml, p, None, search, selection, selected_object,
-        )
-    }
-
     /// The presentation theme as a chart scheme lookup (`chart::with_scheme`),
     /// text and background names through the master's colour map.
     pub(crate) fn chart_scheme(&self) -> impl Fn(&str) -> Option<String> + '_ {
@@ -608,14 +585,13 @@ impl PmlRenderer {
         }
     }
 
-    /// Shared slide paint, threaded by `clip` (the windowed paint). `None` = full slide
-    /// (byte-identical to the original `render_page`); `Some(win)` = windowed —
-    /// each positioned item (picture / shape / table cell / chart) is culled by
-    /// the upright box it covers, turned or not, ∩ `win` (`crate::cull::keep`),
-    /// so the item walk is O(visible). The slide background fill is O(1) chrome
-    /// → unconditional. A connector's stroke and arrowheads reach past its box,
-    /// so connectors paint UNCONDITIONALLY for v1 (a path-bbox cull is a
-    /// follow-on).
+    /// Paint slide page `idx`: its background, then its shapes in their order.
+    /// `clip == None` is the whole slide. With a window each positioned item
+    /// (picture / shape / table cell / chart) is culled by the upright box it
+    /// covers, turned or not, ∩ `win` (`crate::cull::keep`), so the item walk is
+    /// O(visible). The slide background fill is O(1) chrome → unconditional. A
+    /// connector's stroke and arrowheads reach past its box, so connectors paint
+    /// UNCONDITIONALLY for v1 (a path-bbox cull is a follow-on).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_page_clipped(
         &self,

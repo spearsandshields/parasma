@@ -106,15 +106,8 @@ pub(crate) struct SearchHighlight<'a> {
     pub active_ref: Option<&'a str>,
 }
 
-/// Paint one sheet page onto `p`. `origin_x`/`origin_y` is the page-local
-/// top-left where the grid content begins (the WML body uses page margins; the
-/// SML painter pins the grid to the top-left content origin the caller passes).
-///
-/// `page_w`/`page_h` is the full print-page box (used only for the background
-/// fill). `bitmaps` is the shared decoded-image map for anchored pictures.
-/// `charts` is the Viewer's shared chart-XML map (embedded charts; keyed by
-/// the sheet-namespaced chart key) — fed to `crate::chart::render_chart`.
-/// `search` (if any) paints a highlight over matching cells (full-text search).
+/// [`paint_sheet_page_clipped`] without a window.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_sheet_page(
     p: &dyn Painter,
@@ -128,16 +121,16 @@ pub(crate) fn paint_sheet_page(
     charts: &HashMap<String, PartBytes>,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
-    // Full-page paint = the windowed paint with NO window (`clip = None`): every
-    // cell/merge/image is kept, so the draw sequence is byte-identical.
     paint_sheet_page_clipped(
         p, page, origin_x, origin_y, page_w, page_h, font_cache, bitmaps, charts,
         None, search,
     )
 }
 
-/// Shared print-page paint, threaded by `clip`. `None` = full page
-/// (byte-identical to the original `paint_sheet_page`); `Some(win)` = windowed.
+/// Paint one sheet page onto `p`: all of it, or with a `clip` what shows in it.
+/// `origin_x`/`origin_y` is the top-left of its content on the paper, which is
+/// `page_w`×`page_h`. `charts` is the Viewer's shared chart-XML map (keyed by the
+/// sheet-namespaced chart key). `search` highlights the matching cells.
 ///
 /// Cells are culled by ROW BAND (whole rows whose y-band intersects the window
 /// survive), NOT per-cell — matching the proven `paint_grid_viewport` template:
@@ -299,23 +292,6 @@ fn paint_page_charts_slice(
         }
     }
     p.restore();
-}
-
-/// Draw a page's anchored pictures at the given content origin, clipped to
-/// the `clip_w`×`clip_h` content window. Decoded bitmaps draw scaled into their
-/// anchor box; a not-yet-decoded (or undecodable) image draws the shared grey
-/// placeholder (the WML/PML safety principle — never silently blank).
-#[allow(dead_code)]
-fn paint_page_images(
-    p: &dyn Painter,
-    page: &SheetPage,
-    origin_x: f64,
-    origin_y: f64,
-    clip_w: f64,
-    clip_h: f64,
-    bitmaps: &HashMap<String, ImageBitmap>,
-) {
-    paint_page_images_slice(p, &page.images, origin_x, origin_y, clip_w, clip_h, bitmaps);
 }
 
 /// Paint a SLICE of a page's anchored pictures (the windowed image list,

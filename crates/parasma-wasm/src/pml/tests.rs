@@ -4931,8 +4931,7 @@ fn slide_paint_stream_golden_shaped_text() {
 // match counts but painted NO highlight rects in worker mode, while docx
 // worked through the identical pipeline. Cause: both Viewer-level display-list
 // record paths passed `None` for search/selection/object — an early floor that
-// predates PML search. The state now threads through `Viewer::record_pml_page`
-// (one spelling, both sites); this test drives the REAL record path with an
+// predates PML search. All pages now paint through `Viewer::paint_page`; this test drives the REAL record path with an
 // armed query and asserts highlight paint reaches the recorded stream.
 #[test]
 fn viewer_record_path_carries_search_highlights() {
@@ -4958,8 +4957,7 @@ fn viewer_record_path_carries_search_highlights() {
     *viewer.search_query.borrow_mut() = "quick".to_string();
 
     let rec = RecordingPainter::new();
-    let handled = viewer.record_pml_page(0, &rec, None).expect("record");
-    assert!(handled, "a loaded pptx must take the PML record arm");
+    viewer.paint_page(0, &rec, None).expect("record");
     let ops = rec.take();
     let highlight_fills = ops
         .iter()
@@ -4976,7 +4974,7 @@ fn viewer_record_path_carries_search_highlights() {
     // highlight paint into search-free records (the ops goldens depend on it).
     viewer.search_query.borrow_mut().clear();
     let rec2 = RecordingPainter::new();
-    viewer.record_pml_page(0, &rec2, None).expect("record");
+    viewer.paint_page(0, &rec2, None).expect("record");
     let stray = rec2
         .take()
         .iter()

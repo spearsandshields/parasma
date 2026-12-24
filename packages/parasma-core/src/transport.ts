@@ -32,10 +32,9 @@ export interface TransportEvent {
  *    ONLY documented cross-origin path);
  *  - `{ url }` = a same-origin-only convenience;
  *  - `"auto"` = SNIFF-AND-ROUTE at each `load()`: construct in-process (default),
- *    then per document ensure the engine the format needs — docx (the
- *    worker-complete format) attaches a worker so parse+layout run off-thread;
- *    xlsx/pptx/csv stay in-process (the worker cannot yet paint the grid). A
- *    worker-boot failure degrades SILENTLY to in-process (batteries-included).
+ *    then per document ensure the engine — every sniffed format attaches a
+ *    worker, so parse+layout run off-thread. A worker-boot failure degrades
+ *    SILENTLY to in-process (batteries-included).
  *    {@link Viewer.create} is the ONLY sanctioned `"auto"` entry — it intercepts
  *    `"auto"` and never passes it to {@link createRenderWorker} /
  *    {@link createWorkerTransport} (the ensure step passes `worker: undefined`);

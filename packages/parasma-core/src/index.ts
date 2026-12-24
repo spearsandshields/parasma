@@ -2217,9 +2217,9 @@ export class Viewer {
    * {@link renderPage} — it runs the identical paint, only the draw calls travel
    * as data and are replayed here instead of issued in-engine. This is the seam
    * the worker slots under: the worker produces the list, the main thread
-   * replays it (GPU + `document.fonts` stay here, no font fork). WML-only today
-   * (the engine export rejects SML/PML); paints page-logical px at 1:1 (the
-   * caller owns any device-pixel pre-transform, mirroring {@link renderPage}).
+   * replays it (GPU + `document.fonts` stay here, no font fork). Paints
+   * page-logical px at 1:1 (the caller owns any device-pixel pre-transform,
+   * mirroring {@link renderPage}).
    *
    * `@public`
    */
@@ -2278,11 +2278,7 @@ export class Viewer {
   ): Promise<boolean> {
     this.#assertAlive();
     // TIER 2 — local-paint fast path (in-process: the verbatim
-    // #wasm.renderPageWindow). Worker mode has no live canvas in the engine, so
-    // fall back to record + a windowed replay: set the SAME ctx transform the
-    // engine's render_page_window applies (scale·zoom·dpr, translate −clip) and
-    // clip to the window, then replay the full page's display list (best-effort;
-    // browser-verify deferred with worker-xlsx/pptx). NEVER throws.
+    // #wasm.renderPageWindow).
     if (this.#localPaint) {
       this.#localPaint.renderPageWindow(idx, canvas, clipX, clipY, viewW, viewH, zoom, dpr);
       // EMF raster cache — drain SYNCHRONOUSLY after the sync paint (no await

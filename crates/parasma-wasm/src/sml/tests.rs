@@ -21,6 +21,7 @@ mod look_tests;
 mod ops_golden_tests;
 mod origin_tests;
 mod pane_tests;
+mod record_tests;
 mod region_tests;
 mod perf;
 mod seam_tests;

@@ -162,11 +162,11 @@ export interface EngineFacade {
   // fast path). Both engines expose it: InProcess for conformance/fallback,
   // Remote to RPC the off-thread record. A non-SML wasm returns an empty list.
   recordGridViewport(sheet: number, scrollX: number, scrollY: number, viewW: number, viewH: number, zoom: number): Promise<EncodedDisplayList>;
-  // Window-local fix: record ONE WML/PML page slice (window-local, culled,
+  // Window-local fix: record ONE page slice (window-local, culled,
   // background-reduced) as a display list — the worker-mode partner of the
   // in-process `renderPageWindow`. The recorded coords are already window-local,
   // so the main thread replays SCALE-ONLY (no giant CTM translate that overflows
-  // Skia at high zoom). A non-WML/PML wasm returns an empty list.
+  // Skia at high zoom). A stale wasm without the export returns an empty list.
   recordPageWindow(idx: number, clipX: number, clipY: number, viewW: number, viewH: number, zoom: number): Promise<EncodedDisplayList>;
 
   // ── reads (the Viewer awaits; coalesce/map stays at the call site) ──
@@ -308,8 +308,8 @@ export class InProcessEngine implements EngineFacade, LocalPaintEngine {
     return fn.apply(this.#wasm, [sheet, scrollX, scrollY, viewW, viewH, zoom]) as EncodedDisplayList;
   }
   async recordPageWindow(idx: number, clipX: number, clipY: number, viewW: number, viewH: number, zoom: number): Promise<EncodedDisplayList> {
-    // typeof-guarded so a stale/SML-only wasm returns an empty list rather than
-    // throwing (mirrors recordGridViewport). SML falls through to an empty list.
+    // typeof-guarded so a stale wasm returns an empty list rather than throwing
+    // (mirrors recordGridViewport).
     const fn = this.#w().renderPageWindowDisplayList;
     if (typeof fn !== "function") return { opcodes: new Float64Array(0), strings: [] };
     return fn.apply(this.#wasm, [idx, clipX, clipY, viewW, viewH, zoom]) as EncodedDisplayList;

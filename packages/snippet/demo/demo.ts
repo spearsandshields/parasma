@@ -267,9 +267,9 @@ async function remount(): Promise<void> {
     // Mount WITHOUT options.src — the doc is re-opened explicitly below so the
     // upload-id case (IndexedDB bytes, not a URL) takes the same path as a
     // fixture URL, and zoom/page restore can await the load.
-    // Dev override (?worker=true|false|auto): force the engine transport so the
-    // worker-backed grid can be exercised against any format. Absent ⇒ the
-    // batteries-included "auto" router (docx off-thread, xlsx/pptx in-process).
+    // Dev override (?worker=true|false|auto): force the engine transport, e.g.
+    // false to compare with drawing in-process. Absent ⇒ mountViewer's "auto":
+    // every format off-thread.
     const workerParam = new URLSearchParams(location.search).get("worker");
     const workerOverride =
       workerParam === "true" ? true : workerParam === "false" ? false : workerParam === "auto" ? "auto" : undefined;
