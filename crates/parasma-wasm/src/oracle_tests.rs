@@ -33457,6 +33457,23 @@ fn only_the_spacing_of_a_line_may_hang_over_a_floating_table() {
     }
 }
 
+/// Before mode 15 too, an empty paragraph that only ends a section stays above a
+/// floating table that its line spacing reaches into, and so it takes no line,
+/// nor a page, below it. One with text goes below.
+#[test]
+fn an_empty_paragraph_that_ends_a_section_stays_above_a_floating_table() {
+    let top_of = |mode: u32, text: &str| {
+        let line = p(r#"<w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="auto"/>"#, &r("", text));
+        let table = floating_tbl(r#"w:vertAnchor="text" w:horzAnchor="text" w:tblpY="300""#, "", 9360, 0..3);
+        let body = table + &ends_section(&line, "") + &story_of_lines(0..1);
+        body_places(&layout(in_compat_mode(Some(mode), last_section_continuous(numbering_docx("", "", &body)))), 0)[0].2
+    };
+    for mode in [12, 14, 15] {
+        assert_px(top_of(mode, ""), 0.0, "above the table");
+    }
+    assert_px(top_of(14, "text"), 80.0, "below it");
+}
+
 /// Where the text of a header or footer starts on its page, and that of its
 /// tables' first cells: `lines` and `rows`, by what they say.
 fn band_places(lines: &[PagedLine], rows: &[PagedTableRow]) -> Vec<(String, f64, f64)> {

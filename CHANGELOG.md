@@ -54,6 +54,9 @@ are held stable regardless.
   the first, as in Word, and the next page has those of the second. The shared
   page had those of the second, or of the last one on it, and the text was moved
   for them.
+- Documents: an empty paragraph that only ends a section no longer goes below a
+  table with text around it that reaches into its line, where it could take a
+  page of its own at the end of a document.
 - Documents: a table no longer runs through a floating picture, text box or text
   frame that stands where it starts. It goes below that, or beside it if it has
   the room.

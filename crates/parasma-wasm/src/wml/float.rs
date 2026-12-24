@@ -302,9 +302,9 @@ pub(crate) struct ActiveFloat {
     y0: f64,
     pub(crate) y1: f64,
     wrap_text: WrapTextSide,
-    /// Whether what line spacing adds to a line above it may hang over it, as
-    /// over the bottom of a page ([`LineHeight`]).
-    pub(crate) hung_over: bool,
+    /// Whether it is a floating table's, over which a line above it may hang
+    /// ([`LineHeight::over_table`]).
+    pub(crate) is_table: bool,
 }
 
 impl ActiveFloat {
@@ -342,13 +342,13 @@ pub(crate) fn min_float_top(floats: &[ActiveFloat], pred: impl Fn(&ActiveFloat) 
 }
 
 /// `floats` as lines of height `line` meet them, which hang over the tops of
-/// some ([`ActiveFloat::hung_over`]).
+/// the tables ([`LineHeight::over_table`]).
 fn hung_over(floats: &[ActiveFloat], line: LineHeight) -> Cow<'_, [ActiveFloat]> {
-    let hang = line.hang();
-    if hang == 0.0 || !floats.iter().any(|f| f.hung_over) {
+    let hang = line.over_table();
+    if hang == 0.0 || !floats.iter().any(|f| f.is_table) {
         return Cow::Borrowed(floats);
     }
-    floats.iter().map(|f| ActiveFloat { y0: if f.hung_over { f.y0 + hang } else { f.y0 }, ..f.clone() }).collect()
+    floats.iter().map(|f| ActiveFloat { y0: if f.is_table { f.y0 + hang } else { f.y0 }, ..f.clone() }).collect()
 }
 
 /// Given the active floats and a line's vertical band + horizontal domain
@@ -952,7 +952,7 @@ pub(crate) fn build_active_float(
             }
         },
     };
-    Some(ActiveFloat { polygon: poly, x0, x1, y0, y1, wrap_text: wrap.wrap_text, hung_over: false })
+    Some(ActiveFloat { polygon: poly, x0, x1, y0, y1, wrap_text: wrap.wrap_text, is_table: false })
 }
 
 #[cfg(test)]

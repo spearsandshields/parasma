@@ -37,7 +37,8 @@
 //!   then stays where it was going to be.
 //! - From mode 15 on, what line spacing adds to a line above the table may hang
 //!   over it, as over the bottom of a page (`LineHeight`). Before that such a
-//!   line goes below the table.
+//!   line goes below the table, and an empty paragraph too, but not one that
+//!   ends a section.
 //! - The text of the next section wraps around it as well.
 //! - A paragraph that goes below the table has the space before it there too.
 //! - So does a table in the text go below it, or stand beside it if all of its
@@ -292,7 +293,7 @@ impl FloatingTable {
     /// stands in `columns`, with its top left corner at `at`.
     pub(crate) fn keeps_out(&self, at: (f64, f64), height: f64, columns: &[ColumnDef]) -> Option<ActiveFloat> {
         let mut out = exclusion(&Anchor { height_px: height, ..self.anchor.clone() }, at, columns)?;
-        out.hung_over = !crate::legacy_layout();
+        out.is_table = true;
         Some(out)
     }
 

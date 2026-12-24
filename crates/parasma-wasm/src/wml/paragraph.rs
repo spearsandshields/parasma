@@ -206,6 +206,8 @@ pub(crate) struct ParagraphCache {
     /// `lines` hold no items then, and `logical_items` has them. In the body the
     /// page loop sets each line where it stands.
     around: Vec<(f64, Vec<LineSegment>)>,
+    /// Whether it is empty and only there to end a section (§17.6.18).
+    only_ends_section: bool,
     pub(crate) footnote_ids: Vec<i64>,
     pub(crate) endnote_ids: Vec<i64>,
     /// The paragraph's fully resolved tab stops (§17.3.1.38 hierarchy merge).
@@ -239,7 +241,8 @@ pub(crate) struct ParagraphCache {
 ///
 /// Only [`overflows`](Self::overflows) asks for the second, for a page, a
 /// column and, declared and not measured, a text box whose story runs on in the
-/// next one; and [`hang`](Self::hang), for a line above a floating table.
+/// next one; and [`over_table`](Self::over_table), for a line above a floating
+/// table.
 /// Everything else counts a last line whole, as `advance`: a table row
 /// (measured) and, declared and not measured, the part of a row that a page cuts
 /// off, the height of a text box's story, a header, a footer and the height that
@@ -250,18 +253,20 @@ pub(crate) struct ParagraphCache {
 pub(crate) struct LineHeight {
     pub(crate) advance: f64,
     needs: f64,
+    /// Whether this is the line of a paragraph that only ends a section.
+    ends_section: bool,
 }
 
 impl LineHeight {
     /// Lines, or a table row, that a page has to hold whole.
     pub(crate) fn whole(height: f64) -> Self {
-        Self { advance: height, needs: height }
+        Self { advance: height, needs: height, ends_section: false }
     }
 
     /// `next` set `gap` below these lines.
     pub(crate) fn then(self, gap: f64, next: Self) -> Self {
         let above = self.advance + gap;
-        Self { advance: above + next.advance, needs: above + next.needs }
+        Self { advance: above + next.advance, needs: above + next.needs, ends_section: false }
     }
 
     /// Whether the lines, set at `y`, run over the bottom of a page, a column
@@ -276,9 +281,12 @@ impl LineHeight {
         y + self.needs
     }
 
-    /// How much of the lines may hang over what stands below them.
-    pub(crate) fn hang(self) -> f64 {
-        (self.advance - self.needs).max(0.0)
+    /// How much of the lines may hang over a floating table below them: what
+    /// spacing adds, as over the bottom of a page, from compatibility mode 15
+    /// on. Before that, only an empty paragraph that ends a section does so
+    /// (measured in Word in modes 14 and 15).
+    pub(crate) fn over_table(self) -> f64 {
+        if crate::legacy_layout() && !self.ends_section { 0.0 } else { (self.advance - self.needs).max(0.0) }
     }
 }
 
@@ -291,7 +299,8 @@ impl ParagraphCache {
             let height = self.layout.line_height(l.max_font_pt, l.max_ascent + l.max_descent, l.drawing_extra);
             self.layout.over_border(height, i + 1 == self.lines.len())
         };
-        lines.map(line).reduce(|above, below| above.then(0.0, below)).unwrap_or(LineHeight::whole(0.0))
+        let height = lines.map(line).reduce(|above, below| above.then(0.0, below)).unwrap_or(LineHeight::whole(0.0));
+        LineHeight { ends_section: self.only_ends_section, ..height }
     }
 
     /// Whether line `line`, with `y` as its top, starts the next page or column
@@ -362,6 +371,7 @@ impl ParagraphCache {
             frames: Vec::new(),
             frame_room: 0.0,
             around: Vec::new(),
+            only_ends_section: false,
             footnote_ids: Vec::new(),
             endnote_ids: Vec::new(),
             tab_stops: ResolvedTabStops {
@@ -891,6 +901,7 @@ pub(crate) fn layout_paragraph(
     let logical_items = crate::wml::bidi::may_reorder(&items, layout.base_rtl)
         .then(|| items.clone());
     let mut lines = layout.pack(items, content_width, &tab_stops, font_cache);
+    let only_ends_section = lines.is_empty() && paragraph.p_pr.as_ref().is_some_and(|p| p.sect_pr.is_some());
     if lines.is_empty() {
         // An empty paragraph is as tall as a line of its mark, which is a
         // character with formatting of its own (§17.3.1.29): the size and the
@@ -920,7 +931,7 @@ pub(crate) fn layout_paragraph(
         line.max_font_pt = font_pt;
         lines.push(line);
     }
-    Ok(ParagraphCache { layout, lines, anchored_images, anchored_text_boxes, frames: Vec::new(), frame_room: 0.0, around: Vec::new(), footnote_ids, endnote_ids, tab_stops, para_id, logical_items })
+    Ok(ParagraphCache { layout, lines, anchored_images, anchored_text_boxes, frames: Vec::new(), frame_room: 0.0, around: Vec::new(), only_ends_section, footnote_ids, endnote_ids, tab_stops, para_id, logical_items })
 }
 
 /// §17.3.1.29 — the paragraph mark's resolved point size: the mark's direct
@@ -1955,7 +1966,7 @@ impl ParagraphLayout {
                 let advance = snap(single * multiplier - drawing_extra * (multiplier - 1.0));
                 // Under a line grid, a line needs the grid's pitch at the
                 // least. Declared, not measured.
-                LineHeight { advance, needs: snap(single).min(advance) }
+                LineHeight { advance, needs: snap(single).min(advance), ends_section: false }
             }
         }
     }
