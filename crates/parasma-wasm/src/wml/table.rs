@@ -35,7 +35,8 @@ use crate::wml::floating_table::FloatingTable;
 use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{
-    paragraph_gap, paragraph_gap_parts, space_below, style_chain, ParaPlace, ParagraphLayout,
+    paragraph_gap, paragraph_gap_parts, space_below, style_chain, LineHeight, ParaPlace,
+    ParagraphLayout,
 };
 use crate::wml::render::layout_text_box;
 use crate::wml::table_grid::{resolve_grid, tbl_width, CellSlot, RowShape, TableFit, TableGrid, TableHost, TblWidth, PX_PER_TWIP};
@@ -1667,18 +1668,18 @@ fn build_cell_float_layout(
         let text_left = dom_left + pc.layout.indent_left_px;
         let text_right = (dom_right - pc.layout.indent_right_px).max(text_left);
         let items: Vec<Item> = pc.logical().cloned().collect();
-        let nominal_lh = pc.height(0..1).advance;
+        let nominal = LineHeight::whole(pc.height(0..1).advance);
         // Drop the paragraph below a FULL-WIDTH cell float (no page-fill
         // semantics inside a cell → page_has_content=false so the off-page guard
         // never fires; the cell simply grows to contain it).
         clear_below_floats(
-            &floats, &mut cursor, 0.0, nominal_lh, text_left, text_right,
+            &floats, &mut cursor, 0.0, nominal, text_left, text_right,
             first_word_room(&items), frame_extent, false,
         );
         let y_first_top = cursor;
         let wrapped = pack_lines_around_floats(
             items, &floats, text_left, text_right, pc.layout.indent_first_line_px,
-            nominal_lh, y_first_top, pc.layout.alignment, pc.layout.base_rtl,
+            nominal, y_first_top, pc.layout.alignment, pc.layout.base_rtl,
             font_cache, &pc.tab_stops,
         );
         for wl in wrapped {

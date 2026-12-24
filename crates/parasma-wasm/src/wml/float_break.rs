@@ -338,7 +338,7 @@ impl<'a> Arrival<'a, '_> {
         let (left, right) = self.edges();
         let from = self.rest.map_or(0, |r| r.from);
         let mut y = self.text_top;
-        clear_below_floats(floats, &mut y, self.frame.story_top, self.cache.height(0..1).advance, left, right,
+        clear_below_floats(floats, &mut y, self.frame.story_top, self.cache.height(0..1), left, right,
             first_word_room(self.cache.logical().skip(from)), room, true);
         y
     }
@@ -380,7 +380,7 @@ impl<'a> Arrival<'a, '_> {
         }
         let indent = if from == 0 { layout.indent_first_line_px } else { 0.0 };
         let wrapped = pack_lines_around_floats(
-            items, floats, left, right, indent, first.advance, top + y, layout.alignment,
+            items, floats, left, right, indent, first, top + y, layout.alignment,
             layout.base_rtl, fonts, &cache.tab_stops);
         lines.of = wrapped.len();
         for (i, line) in wrapped.iter().enumerate() {

@@ -33261,6 +33261,27 @@ fn text_with_too_little_room_beside_a_floating_table_goes_below_it() {
     assert!(start(40, "Wordlonger") >= 60.0, "a word with no room there");
 }
 
+/// From mode 15 on a line whose letters end above a floating table stays there,
+/// though its line spacing reaches into the table; before that it goes below. One
+/// whose letters reach into the table goes below in every mode.
+#[test]
+fn only_the_spacing_of_a_line_may_hang_over_a_floating_table() {
+    let line = |text: &str| p(r#"<w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="auto"/>"#, &r("", text));
+    let top_of = |mode: u32, text: &str, down: i64| {
+        let place = format!(r#"w:vertAnchor="text" w:horzAnchor="text" w:tblpY="{down}""#);
+        let body = floating_tbl(&place, "", 9360, 0..3) + &line(text) + &story_of_lines(0..1);
+        let lines = body_places(&layout(in_compat_mode(Some(mode), numbering_docx("", "", &body))), 0);
+        assert!(lines[1].2 >= down as f64 / 15.0 + 60.0 - 0.1, "the next line is below the table: {lines:?}");
+        lines[0].2
+    };
+    // A line of 11 pt is 16.9 px tall, and 33.7 with its spacing.
+    for text in ["Over it", ""] {
+        assert_px(top_of(15, text, 300), 0.0, "above a table 20 px down");
+        assert_px(top_of(14, text, 300), 80.0, "below it, before mode 15");
+        assert_px(top_of(15, text, 225), 75.0, "below a table 15 px down");
+    }
+}
+
 /// What a floating table's place counts from, and which of its settings win.
 #[test]
 fn a_floating_table_stands_where_its_settings_say() {

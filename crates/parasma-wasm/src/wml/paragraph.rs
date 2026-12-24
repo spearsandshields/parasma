@@ -230,9 +230,10 @@ pub(crate) struct ParagraphCache {
 /// compatibility modes 12, 14 and 15. Exact and least heights, and spacing
 /// below one line, are needed whole.
 ///
-/// Only [`overflows`](Self::overflows) asks for the second: for a page, a
+/// Only [`overflows`](Self::overflows) asks for the second, for a page, a
 /// column and, declared and not measured, a text box whose story runs on in the
-/// next one. Everything else counts a last line whole, as `advance`: a table row
+/// next one; and [`hang`](Self::hang), for a line above a floating table.
+/// Everything else counts a last line whole, as `advance`: a table row
 /// (measured) and, declared and not measured, the part of a row that a page cuts
 /// off, the height of a text box's story, a header, a footer and the height that
 /// balanced columns even out to (`balance::column_height`). Not measured either
@@ -266,6 +267,11 @@ impl LineHeight {
     /// How far down the lines, set at `y`, need room.
     pub(crate) fn needs_to(self, y: f64) -> f64 {
         y + self.needs
+    }
+
+    /// How much of the lines may hang over what stands below them.
+    pub(crate) fn hang(self) -> f64 {
+        (self.advance - self.needs).max(0.0)
     }
 }
 

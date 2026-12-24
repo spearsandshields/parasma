@@ -30,6 +30,9 @@
 //! - A table wider than its column keeps text out of the next column.
 //! - What the table reaches up into gives way, by `topFromText` too. The table
 //!   then stays where it was going to be.
+//! - From mode 15 on, what line spacing adds to a line above the table may hang
+//!   over it, as over the bottom of a page (`LineHeight`). Before that such a
+//!   line goes below the table.
 //! - The text of the next section wraps around it as well.
 //! - A paragraph that goes below the table has the space before it there too.
 //! - So does a table in the text go below it, or stand beside it if all of its
@@ -245,7 +248,9 @@ impl FloatingTable {
     /// What the table, or a part of it `height` px tall, keeps text out of that
     /// stands in `columns`, with its top left corner at `at`.
     pub(crate) fn keeps_out(&self, at: (f64, f64), height: f64, columns: &[ColumnDef]) -> Option<ActiveFloat> {
-        exclusion(&Anchor { height_px: height, ..self.anchor.clone() }, at, columns)
+        let mut out = exclusion(&Anchor { height_px: height, ..self.anchor.clone() }, at, columns)?;
+        out.hung_over = !crate::legacy_layout();
+        Some(out)
     }
 
     /// The table, or a part of it, that reaches from `(x, y)` down to `bottom`

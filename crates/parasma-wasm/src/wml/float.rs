@@ -8,6 +8,8 @@
 //! Purity is enforced by the oracle snapshot tests — their geometry hashes
 //! must not drift on a pure move.
 
+use std::borrow::Cow;
+
 use crate::engine::fonts::{FontCache, DEFAULT_FONT_PT};
 use crate::wml::bidi::bidi_reorder_line;
 use crate::wml::drawing::{WrapInfo, WrapMode, WrapTextSide};
@@ -300,6 +302,9 @@ pub(crate) struct ActiveFloat {
     y0: f64,
     pub(crate) y1: f64,
     wrap_text: WrapTextSide,
+    /// Whether what line spacing adds to a line above it may hang over it, as
+    /// over the bottom of a page ([`LineHeight`]).
+    pub(crate) hung_over: bool,
 }
 
 impl ActiveFloat {
@@ -334,6 +339,16 @@ impl ActiveFloat {
 /// over the same newly-registered float slice). Pure filter→map→fold.
 pub(crate) fn min_float_top(floats: &[ActiveFloat], pred: impl Fn(&ActiveFloat) -> bool) -> f64 {
     floats.iter().filter(|f| pred(f)).map(|f| f.top()).fold(f64::INFINITY, f64::min)
+}
+
+/// `floats` as lines of height `line` meet them, which hang over the tops of
+/// some ([`ActiveFloat::hung_over`]).
+fn hung_over(floats: &[ActiveFloat], line: LineHeight) -> Cow<'_, [ActiveFloat]> {
+    let hang = line.hang();
+    if hang == 0.0 || !floats.iter().any(|f| f.hung_over) {
+        return Cow::Borrowed(floats);
+    }
+    floats.iter().map(|f| ActiveFloat { y0: if f.hung_over { f.y0 + hang } else { f.y0 }, ..f.clone() }).collect()
 }
 
 /// Given the active floats and a line's vertical band + horizontal domain
@@ -393,16 +408,17 @@ pub(crate) fn clear_below_floats(
     floats: &[ActiveFloat],
     y_in_page: &mut f64,
     margin_top: f64,
-    band_h: f64,
+    line: LineHeight,
     dleft: f64,
     dright: f64,
     min_room: f64,
     content_height: f64,
     page_has_content: bool,
 ) {
+    let (floats, band_h) = (hung_over(floats, line), line.advance);
     loop {
         let y_top = margin_top + *y_in_page;
-        let iv = free_intervals_for_line(floats, y_top, y_top + band_h, dleft, dright);
+        let iv = free_intervals_for_line(&floats, y_top, y_top + band_h, dleft, dright);
         let widest = iv.iter().map(|&(s, e)| e - s).fold(0.0_f64, f64::max);
         if widest + WRAP_EPS >= min_room { break; }
         let bottom = floats.iter()
@@ -617,7 +633,7 @@ pub(crate) fn pack_lines_around_floats(
     dom_left: f64,
     dom_right: f64,
     indent: f64,
-    line_height: f64,
+    line_height: LineHeight,
     y_first_top: f64,
     align: LineAlign,
     base_rtl: bool,
@@ -642,9 +658,10 @@ pub(crate) fn pack_lines_around_floats(
     // straight over the image. The floor must exceed the epsilon the geometry
     // itself uses. (Caught by the regression test below, which asserts the walk
     // actually clears the float rather than merely terminating.)
-    let band_pitch = if line_height > 2.0 * WRAP_EPS { line_height } else { 2.0 * WRAP_EPS };
+    let band_pitch = line_height.advance.max(2.0 * WRAP_EPS);
+    let floats = hung_over(floats, line_height);
     let bands = Bands {
-        floats,
+        floats: &floats,
         top: y_first_top,
         pitch: band_pitch,
         left: dom_left,
@@ -935,7 +952,7 @@ pub(crate) fn build_active_float(
             }
         },
     };
-    Some(ActiveFloat { polygon: poly, x0, x1, y0, y1, wrap_text: wrap.wrap_text })
+    Some(ActiveFloat { polygon: poly, x0, x1, y0, y1, wrap_text: wrap.wrap_text, hung_over: false })
 }
 
 #[cfg(test)]
@@ -1312,7 +1329,7 @@ mod packer_conservation_tests {
         for pitch in [1.0 / 15.0, 0.0, -4.0] {
             let items = vec![item("word", 40.0, BreakAfter::Allowed)];
             let out = pack_lines_around_floats(
-                items, &floats, 0.0, 600.0, 0.0, pitch, 0.0,
+                items, &floats, 0.0, 600.0, 0.0, LineHeight::whole(pitch), 0.0,
                 LineAlign::Left, false, &FontCache::new(), &no_tabs(),
             );
             // One walk line + one line holding the word. Stepping would have emitted
@@ -1343,7 +1360,7 @@ mod packer_conservation_tests {
         ];
         let fc = FontCache::new();
         let out = pack_lines_around_floats(
-            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, false, &fc, &no_tabs());
+            items, &[], 0.0, 100.0, 0.0, LineHeight::whole(16.0), 0.0, LineAlign::Left, false, &fc, &no_tabs());
         assert_eq!(out.len(), 2);
         assert!(out[0].ends_with == BreakAfter::PageBreak, "break carrier line must flag the page break");
         assert_eq!(placed_count(&out), 3, "all 3 items must reach segments");
@@ -1360,7 +1377,7 @@ mod packer_conservation_tests {
         ];
         let fc = FontCache::new();
         let out = pack_lines_around_floats(
-            items, &[], 0.0, 100.0, 0.0, 16.0, 0.0, LineAlign::Left, false, &fc, &no_tabs());
+            items, &[], 0.0, 100.0, 0.0, LineHeight::whole(16.0), 0.0, LineAlign::Left, false, &fc, &no_tabs());
         assert_eq!(out.len(), 2);
         assert_eq!(placed_count(&out), 2, "only the ws item may be lost");
         let texts: Vec<&str> = out.iter().flat_map(|wl| &wl.segments)

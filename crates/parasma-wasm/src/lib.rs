@@ -1025,12 +1025,12 @@ impl FloatScope {
                    dleft: f64, dright: f64, min_room: f64, content_height: f64,
                    page_has_content: bool) {
         let start = *y_in_page;
-        clear_below_floats(&self.floats(), y_in_page, margin_top, line.advance, dleft, dright,
+        clear_below_floats(&self.floats(), y_in_page, margin_top, line, dleft, dright,
             min_room, content_height, page_has_content);
         if !page_has_content && !self.band_floats.is_empty() && line.overflows(*y_in_page, content_height) {
             self.band_floats.clear();
             *y_in_page = start;
-            clear_below_floats(&self.floats(), y_in_page, margin_top, line.advance, dleft, dright,
+            clear_below_floats(&self.floats(), y_in_page, margin_top, line, dleft, dright,
                 min_room, content_height, page_has_content);
         }
     }
@@ -4110,7 +4110,7 @@ impl Viewer {
                         let y_first_top = margin_top + y_in_page;
                         let wrapped = pack_lines_around_floats(
                             remaining.clone(), scope.floats().as_ref(), dleft, dright,
-                            fli, nominal.advance, y_first_top, $cache.layout.alignment,
+                            fli, nominal, y_first_top, $cache.layout.alignment,
                             $cache.layout.base_rtl, &self.font_cache, &$cache.tab_stops,
                         );
                         let n = wrapped.len();
@@ -4698,7 +4698,7 @@ impl Viewer {
                             let mut edge = para_top;
                             let column = &geo.columns[col_idx];
                             clear_below_floats(&scope.table_floats(), &mut edge, effective_margin_top(&laid_out_hf, geo, section_page_idx),
-                                cache.height(0..1).advance, column.x_offset_px + cache.layout.indent_left_px,
+                                cache.height(0..1), column.x_offset_px + cache.layout.indent_left_px,
                                 column.x_offset_px + column.width_px - cache.layout.indent_right_px,
                                 first_word_room(cache.logical()), notes.room(content_height), true);
                             y_in_page += edge - para_top;
