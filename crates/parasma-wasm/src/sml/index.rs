@@ -11,7 +11,7 @@
 //!    the same rule `SheetModel::from_resolved` applies), the byte offset of
 //!    the `<row` start tag into the retained XML, the byte end just past the
 //!    row's close (the window-slice seam), the `@ht` height exception, and the
-//!    row's populated-column bounds from its `<c r="…">` refs. It notes the cells
+//!    row's populated-column bounds from its cells. It notes the cells
 //!    too that can make a row without `@ht` higher ([`Raisers`]).
 //!  - **Husk parse**: the `<sheetData>…</sheetData>` content is located
 //!    quote-aware (the `repair::xml_scan` discipline: quoted attribute values,
@@ -61,8 +61,9 @@ use super::grid::{
     EMPTY_SHEET_DEFAULT_ROWS,
 };
 use super::merges::{parse_merge_ref, Merges};
+use super::text;
 use super::model::{
-    collect_col_runs, frozen_pane, rows_fit, sheet_defaults, ColRun, ColWidth, ViewFlags, MAX_ADDRESSABLE_ROW,
+    cell_column, collect_col_runs, frozen_pane, rows_fit, sheet_defaults, ColRun, ColWidth, ViewFlags, MAX_ADDRESSABLE_ROW,
 };
 
 /// One PRESENT `<row>` in the sheetData span (sparse: absent rows have no
@@ -85,9 +86,7 @@ pub(crate) struct RowEntry {
     /// `@hidden` (§18.3.1.73), or the Excel equivalence `ht="0"` +
     /// `customHeight`. A hidden row joins the exception path with height 0.
     pub(crate) hidden: bool,
-    /// Min/max 1-based column over the row's `<c r="…">` refs; 0 = none.
-    /// (Cells without `@r` are skipped — mirroring the fork's
-    /// `column_number()`-gated walk, which v1 geometry already follows.)
+    /// Min/max 1-based column over the row's cells ([`cell_column`]); 0 = none.
     pub(crate) min_col: u32,
     pub(crate) max_col: u32,
 }
@@ -130,15 +129,15 @@ pub(crate) struct SheetIndex {
     pub(crate) col_widths_degraded: bool,
 
     // ── scan-derived ranges ──────────────────────────────────────────────────
-    /// EXACT mirror of the fork's present-rows-derived `dimensions()`
-    /// (ext.rs): row bounds over EXPLICIT-`@r` rows only, col bounds over
-    /// `@r`-carrying cells; `None` when no explicit row exists. This is what
-    /// v1's `model.dimensions` feeds `paginate`, so it is the v1 equivalence
-    /// range. (Its quirks — r-less rows and the stamp are IGNORED — are v1
-    /// behavior; dimension-distrust supersedes it in v2 via `content_bounds`.)
+    /// The bounds of the rows that the file has, with cells or without, and of
+    /// their cells; `None` when it has no row. This is what v1's
+    /// `model.dimensions` feeds `paginate`, so it is the v1 equivalence range,
+    /// but for rows and cells without `@r`, which the fork's `dimensions()` leaves
+    /// out: a sheet of such rows alone printed as an empty page. (The stamp is
+    /// IGNORED; dimension-distrust supersedes that in v2 via `content_bounds`.)
     pub(crate) used_range_v1: Option<(u32, u32, u32, u32)>,
-    /// Scanned content truth: bounds over rows that actually carry `@r`
-    /// cells (row numbers explicit OR implied). `None` when no cells exist.
+    /// Scanned content truth: bounds over rows that actually carry cells.
+    /// `None` when no cells exist.
     /// The effective v2 extent is `max(stamped, content, kill-the-void)`.
     pub(crate) content_bounds: Option<(u32, u32, u32, u32)>,
 }
@@ -147,7 +146,7 @@ impl SheetIndex {
     /// Build the index from a sheet's raw (decompressed, possibly
     /// package-repaired) worksheet XML. O(bytes): one span scan + one row
     /// scan + the husk parse (tiny — sheetData is spliced out).
-    pub(crate) fn build(name: Rc<str>, xml: Vec<u8>, formats: &CellFormats) -> Result<SheetIndex, String> {
+    pub(crate) fn build(name: Rc<str>, mut xml: Vec<u8>, formats: &CellFormats) -> Result<SheetIndex, String> {
         let span = find_sheet_data(&xml);
         let (content, husk) = match &span {
             Some(sd) if !sd.self_closing => (
@@ -193,10 +192,10 @@ impl SheetIndex {
 
         let fits = rows_fit(&rs) && formats.any_can_raise();
         let mut raisers = fits.then(|| Raisers::new(formats, &col_runs, merges.iter().copied().collect()));
-        let rows = scan_rows(&xml, content.clone(), &mut raisers);
+        let rows = scan_rows(&mut xml, content.clone(), &mut raisers);
         let raisers = raisers.map_or(Box::default(), |raisers| raisers.found.into());
 
-        // ── used_range_v1: EXACT mirror of fork dimensions() ────────────────
+        // ── used_range_v1: the fork's dimensions(), of all rows ─────────────
         // DEVIATION (deliberate): rows outside the addressable grid are
         // EXCLUDED from both range folds below. `<row @r>` (§18.3.1.73) is a bare
         // integer — the one worksheet coordinate that never passes through an A1
@@ -217,7 +216,7 @@ impl SheetIndex {
             let mut min_col = u32::MAX;
             let mut max_col = 0u32;
             for e in &rows {
-                if e.explicit_r && e.row <= MAX_ADDRESSABLE_ROW {
+                if e.row <= MAX_ADDRESSABLE_ROW {
                     min_row = min_row.min(e.row);
                     max_row = max_row.max(e.row);
                 }
@@ -226,8 +225,8 @@ impl SheetIndex {
                     max_col = max_col.max(e.max_col);
                 }
             }
-            // The fork returns None only when NO explicit @r row exists; the
-            // col bounds pass through unchecked (mirrored exactly).
+            // Like the fork, `None` only without a row on the grid; the col
+            // bounds pass through unchecked.
             (min_row != u32::MAX).then_some((min_row, min_col, max_row, max_col))
         };
 
@@ -456,7 +455,7 @@ impl SheetIndex {
             out.extend_from_slice(format!(" r=\"{}\"", first.row).as_bytes());
             out.extend_from_slice(&rows[nl..]);
         }
-        for start_tag in [pre.iter().rposition(|&b| b == b'<'), first_tag(pre)].into_iter().flatten() {
+        for start_tag in [pre.iter().rposition(|&b| b == b'<'), next_tag(pre, 0).map(|tag| tag.0)].into_iter().flatten() {
             let name = &pre[start_tag + 1..];
             out.extend_from_slice(b"</");
             out.extend_from_slice(&name[..name_len(name)]);
@@ -587,16 +586,28 @@ fn skip_special(b: &[u8], i: usize) -> Option<usize> {
     None
 }
 
-/// Where the first element of the document `b` starts.
-fn first_tag(b: &[u8]) -> Option<usize> {
-    let mut i = 0;
+/// The next tag of `b` from `i` on, a start tag or an end tag: where its `<` and its
+/// `>` are.
+pub(super) fn next_tag(b: &[u8], mut i: usize) -> Option<(usize, usize)> {
     loop {
         i += b[i..].iter().position(|&c| c == b'<')?;
         match skip_special(b, i) {
             Some(next) => i = next,
-            None => return Some(i),
+            None => return Some((i, i + find_tag_end(&b[i..])?)),
         }
     }
+}
+
+/// The local name in the tag that `b` begins with, and whether it is an end tag.
+fn tag_name(b: &[u8]) -> (&[u8], bool) {
+    let ends = b.starts_with(b"</");
+    let name = &b[1 + usize::from(ends)..];
+    (local_name(&name[..name_len(name)]), ends)
+}
+
+/// Whether a tag is the start of an element called `t`.
+pub(super) fn starts_text(tag: &[u8]) -> bool {
+    tag_name(tag) == (b"t", false)
 }
 
 /// First occurrence of `needle` at/after `from`.
@@ -615,43 +626,18 @@ fn find_sub(b: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 fn find_sheet_data(b: &[u8]) -> Option<SheetDataSpan> {
     let mut i = 0usize;
     let mut inside: Option<usize> = None; // content start once inside sheetData
-    while i < b.len() {
-        // Jump to the next markup start.
-        match b[i..].iter().position(|&c| c == b'<') {
-            Some(p) => i += p,
-            None => break,
-        }
-        if let Some(next) = skip_special(b, i) {
-            i = next;
-            continue;
-        }
-        if b[i..].starts_with(b"</") {
-            let nl = name_len(&b[i + 2..]);
-            let is_sd = local_name(&b[i + 2..i + 2 + nl]) == b"sheetData";
-            let after = find_tag_end(&b[i..]).map_or(b.len(), |e| i + e + 1);
-            if is_sd {
-                if let Some(start) = inside {
-                    return Some(SheetDataSpan { content: start..i, self_closing: false });
-                }
-            }
-            i = after;
-            continue;
-        }
-        // Start tag.
-        let nl = name_len(&b[i + 1..]);
-        let is_sd = local_name(&b[i + 1..i + 1 + nl]) == b"sheetData";
-        let end = match find_tag_end(&b[i..]) {
-            Some(e) => i + e, // offset of '>'
-            None => break,    // unterminated tag — bail
-        };
-        let self_closing = end > i && b[end - 1] == b'/';
-        if is_sd && inside.is_none() {
-            if self_closing {
-                return Some(SheetDataSpan { content: end + 1..end + 1, self_closing: true });
-            }
-            inside = Some(end + 1);
-        }
+    while let Some((tag, end)) = next_tag(b, i) {
         i = end + 1;
+        let (name, ends) = tag_name(&b[tag..]);
+        if name != b"sheetData" {
+            continue;
+        }
+        match inside {
+            Some(start) if ends => return Some(SheetDataSpan { content: start..tag, self_closing: false }),
+            None if !ends && b[end - 1] == b'/' => return Some(SheetDataSpan { content: i..i, self_closing: true }),
+            None if !ends => inside = Some(i),
+            _ => {}
+        }
     }
     // Unterminated sheetData (malformed): treat the rest as content.
     inside.map(|start| SheetDataSpan { content: start..b.len(), self_closing: false })
@@ -659,50 +645,30 @@ fn find_sheet_data(b: &[u8]) -> Option<SheetDataSpan> {
 
 /// The pre-scan row pass: walk the sheetData content span and
 /// record one [`RowEntry`] per `<row>` start tag — `@r` or implied numbering,
-/// byte offsets, `@ht`, and the populated-column bounds from `<c r>` refs. The
+/// byte offsets, `@ht`, and the populated-column bounds from its cells. The
 /// cells of rows without a height go to `raisers` too, if there are any to find.
-fn scan_rows(b: &[u8], span: Range<usize>, raisers: &mut Option<Raisers>) -> Vec<RowEntry> {
+/// White space that is no part of a text goes on the way ([`text::trim`]).
+fn scan_rows(b: &mut [u8], span: Range<usize>, raisers: &mut Option<Raisers>) -> Vec<RowEntry> {
     let mut out: Vec<RowEntry> = Vec::new();
     let mut next_row: u32 = 1;
+    let mut last_col = 0;
     let mut i = span.start;
     let end = span.end;
-    while i < end {
-        match b[i..end].iter().position(|&c| c == b'<') {
-            Some(p) => i += p,
-            None => break,
-        }
-        if let Some(next) = skip_special(b, i) {
-            i = next;
-            continue;
-        }
-        if b[i..].starts_with(b"</") {
-            let nl = name_len(&b[i + 2..]);
-            let after = find_tag_end(&b[i..]).map_or(end, |e| i + e + 1);
-            if local_name(&b[i + 2..i + 2 + nl]) == b"row" {
-                if let Some(e) = out.last_mut() {
-                    if e.byte_end == 0 {
-                        e.byte_end = after.min(end) as u32;
-                    }
-                }
+    while let Some((at, tag_gt)) = next_tag(&b[..end], i) {
+        i = tag_gt + 1;
+        let (local, ends) = tag_name(&b[at..]);
+        // The row that is not closed yet.
+        let open = out.last_mut().filter(|e| e.byte_end == 0);
+        if ends {
+            if let Some(e) = open.filter(|_| local == b"row") {
+                e.byte_end = i as u32;
             }
-            i = after;
-            continue;
-        }
-        let nl = name_len(&b[i + 1..]);
-        let local = local_name(&b[i + 1..i + 1 + nl]);
-        let tag_gt = match find_tag_end(&b[i..]) {
-            Some(e) => i + e,
-            None => break,
-        };
-        let self_closing = tag_gt > i && b[tag_gt - 1] == b'/';
-        if local == b"row" {
+        } else if local == b"row" {
             // A previous row never closed (malformed) ends where this one starts.
-            if let Some(e) = out.last_mut() {
-                if e.byte_end == 0 {
-                    e.byte_end = i as u32;
-                }
+            if let Some(e) = open {
+                e.byte_end = at as u32;
             }
-            let tag = std::str::from_utf8(&b[i..=tag_gt]).unwrap_or("");
+            let tag = std::str::from_utf8(&b[at..=tag_gt]).unwrap_or("");
             let r_attr = attr_val(tag, "r").and_then(|v| v.parse::<u32>().ok());
             let ht_pt = attr_val(tag, "ht").and_then(|v| v.parse::<f64>().ok());
             // Hidden (§18.3.1.73): @hidden, or the Excel equivalence ht="0" +
@@ -717,13 +683,14 @@ fn scan_rows(b: &[u8], span: Range<usize>, raisers: &mut Option<Raisers>) -> Vec
             // scan, so the entry itself is still pushed (byte offsets stay honest
             // and following cells attach to the right row).
             next_row = row.saturating_add(1);
+            last_col = 0;
             if let Some(raisers) = raisers {
                 raisers.row(row, given(hidden, ht_pt).is_none(), tag);
             }
             out.push(RowEntry {
                 row,
-                byte_off: i as u32,
-                byte_end: if self_closing { (tag_gt + 1) as u32 } else { 0 },
+                byte_off: at as u32,
+                byte_end: if b[tag_gt - 1] == b'/' { i as u32 } else { 0 },
                 explicit_r: r_attr.is_some(),
                 ht_pt,
                 hidden,
@@ -731,33 +698,21 @@ fn scan_rows(b: &[u8], span: Range<usize>, raisers: &mut Option<Raisers>) -> Vec
                 max_col: 0,
             });
         } else if local == b"c" {
-            if let Some(e) = out.last_mut() {
-                if e.byte_end == 0 {
-                    // Only cells INSIDE the open row count toward its bounds.
-                    let tag = std::str::from_utf8(&b[i..=tag_gt]).unwrap_or("");
-                    if let Some((col, _)) =
-                        attr_val(tag, "r").and_then(super::model::parse_a1)
-                    {
-                        if e.max_col == 0 {
-                            e.min_col = col;
-                            e.max_col = col;
-                        } else {
-                            e.min_col = e.min_col.min(col);
-                            e.max_col = e.max_col.max(col);
-                        }
-                        if let Some(raisers) = raisers {
-                            raisers.cell(col, tag, i);
-                        }
-                    }
-                }
+            // Only cells INSIDE the open row count toward its bounds.
+            let Some(e) = open else { continue };
+            let tag = std::str::from_utf8(&b[at..=tag_gt]).unwrap_or("");
+            let Some(col) = cell_column(attr_val(tag, "r"), &mut last_col) else { continue };
+            e.min_col = if e.max_col == 0 { col } else { e.min_col.min(col) };
+            e.max_col = e.max_col.max(col);
+            if let Some(raisers) = raisers {
+                raisers.cell(col, tag, at);
             }
+        } else if local == b"t" {
+            text::trim(&mut b[..end], at, tag_gt);
         }
-        i = tag_gt + 1;
     }
-    if let Some(e) = out.last_mut() {
-        if e.byte_end == 0 {
-            e.byte_end = end as u32;
-        }
+    if let Some(e) = out.last_mut().filter(|e| e.byte_end == 0) {
+        e.byte_end = end as u32;
     }
     out
 }
@@ -890,7 +845,7 @@ mod tests {
         );
         let sd = find_sheet_data(xml.as_bytes()).expect("sheetData located");
         assert!(!sd.self_closing);
-        let rows = scan_rows(xml.as_bytes(), sd.content.clone(), &mut None);
+        let rows = scan_rows(&mut xml.clone().into_bytes(), sd.content.clone(), &mut None);
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].row, rows[0].explicit_r, rows[0].max_col), (1, false, 1));
         assert_eq!((rows[1].row, rows[1].ht_pt), (5, Some(24.0)));

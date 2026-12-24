@@ -178,6 +178,14 @@ are held stable regardless.
   grid or dots in the colours that the file names. It showed nothing. A cell with a
   gradient has that. One that goes out from the middle of the cell is drawn in the
   one colour between its own.
+- Spreadsheets: a text shows as a text where the file writes some of its characters
+  as codes. A cell with a line break could read `one_x000D__x000A_two`. A text loses
+  blanks at its ends that the file does not ask to keep, as in Excel.
+- Spreadsheets: workbooks saved as "Strict Open XML" open. They were refused. Their
+  dates, which such a file writes out as text, show in the format of their cells.
+- Spreadsheets: cells and rows for which the file does not say where they are show
+  after the one before them, as in Excel. Such cells were missing, and a sheet with
+  only such rows printed as an empty page.
 - Spreadsheets: a colour that the file asks for lighter or darker is so, for text,
   fills and borders. This was only done for the colours of the theme. A cell filled
   with the automatic colour is white and hides the gridlines, as in Excel.

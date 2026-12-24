@@ -1,0 +1,91 @@
+//! What the file has for a text of a cell (`t`, §18.4.12), read as that text.
+
+use std::rc::Rc;
+
+use ooxml_sml::types::RichString;
+
+use crate::engine::numfmt::{cell_text, MAX_CELL_CHARS};
+
+use super::index::attr_val;
+
+/// The text of a cell that the file has as `written`, no longer than one of Excel is
+/// ([`cell_text`]).
+///
+/// It is an escaped string (§22.9.2.19): `_xHHHH_` stands for the UTF-16 unit with that
+/// number, so that `_x000D_` is a carriage return, and `_x005F_x000D_` is `_x000D_`,
+/// "to store the literal form" (§22.4.2.4). Measured in Excel for Mac in shared and in
+/// inline strings; the result of a formula has the same type (§18.3.1.96). Declared: half
+/// a surrogate pair is U+FFFD, as there is no character for it.
+pub(super) fn read(written: &str) -> Rc<str> {
+    // Most texts have no such thing, and a look for one byte takes the least time.
+    if !written.as_bytes().contains(&b'_') {
+        return cell_text(written).into();
+    }
+    let mut units = Vec::new();
+    let mut rest = written;
+    // A character has two units at most, so what comes after is cut off anyway.
+    while let Some(c) = rest.chars().next().filter(|_| units.len() < 2 * MAX_CELL_CHARS) {
+        let len = match escaped(rest) {
+            Some(unit) => {
+                units.push(unit);
+                "_xHHHH_".len()
+            }
+            None => {
+                units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+                c.len_utf8()
+            }
+        };
+        rest = &rest[len..];
+    }
+    cell_text(&String::from_utf16_lossy(&units)).into()
+}
+
+/// The text of a shared or an inline string (§18.4.8, §18.3.1.53): that of its `<t>`
+/// and of its runs, one after another.
+pub(super) fn read_runs(string: &RichString) -> Rc<str> {
+    let whole = read(string.cell_type.as_deref().unwrap_or_default());
+    if string.reference.is_empty() {
+        return whole;
+    }
+    let mut text = whole.to_string();
+    for run in &string.reference {
+        text.push_str(&read(&run.cell_type));
+    }
+    cell_text(&text).into()
+}
+
+/// The number of the `_xHHHH_` that `text` begins with.
+fn escaped(text: &str) -> Option<u16> {
+    let hex = text.strip_prefix("_x")?.get(..5)?.strip_suffix('_')?;
+    // `from_str_radix` takes a sign too.
+    hex.bytes().all(|b| b.is_ascii_hexdigit()).then(|| u16::from_str_radix(hex, 16).ok())?
+}
+
+/// Takes the white space at both ends away from the text of the element whose start tag
+/// is `xml[tag..=end]`, unless the file asks to keep it (`xml:space`, §18.4.12). Excel
+/// for Mac does so, in each run of a text by itself (measured in shared strings), though
+/// to XML it is a part of the text.
+///
+/// The parser does not tell what the file asks. So the white space goes where it means
+/// nothing, before the `>` of the tags around the text, and all stays in its place.
+pub(super) fn trim(xml: &mut [u8], tag: usize, end: usize) {
+    let is_space = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    let Some(len) = xml[end + 1..].iter().position(|&b| b == b'<') else { return };
+    let foot = end + 1 + len;
+    let text = &xml[end + 1..foot];
+    if !text.first().is_some_and(is_space) && !text.last().is_some_and(is_space) {
+        return;
+    }
+    let start_tag = std::str::from_utf8(&xml[tag..=end]).unwrap_or("");
+    // After `<t/>` comes no text of it, and CDATA or a comment is no white space.
+    if start_tag.ends_with("/>") || !xml[foot..].starts_with(b"</") || attr_val(start_tag, "space") == Some("preserve") {
+        return;
+    }
+    let before = text.iter().take_while(|b| is_space(b)).count();
+    let after = text[before..].iter().rev().take_while(|b| is_space(b)).count();
+    let Some(close) = xml[foot..].iter().position(|&b| b == b'>') else { return };
+    xml[end..end + before].fill(b' ');
+    xml[end + before] = b'>';
+    xml.copy_within(foot..foot + close, foot - after);
+    xml[foot + close - after..foot + close].fill(b' ');
+}

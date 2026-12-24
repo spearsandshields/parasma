@@ -2,13 +2,12 @@
 //! shim).
 //!
 //! ECMA-376 defines TWO conformance classes with identical structure but
-//! different namespace URI stems: Transitional (what Word writes,
-//! `http://schemas.openxmlformats.org/{family}/2006/…`) and Strict
-//! (`http://purl.oclc.org/ooxml/{family}/…`). The parser fork matches literal
-//! prefixed names plus TRANSITIONAL relationship-type URIs, so a Strict
-//! package fails at the very first step — the root rels' officeDocument
-//! relationship type never matches → `MissingPart("main document
-//! relationship")`.
+//! different namespace URI stems: Transitional (what Office writes unless it is
+//! asked for the other, `http://schemas.openxmlformats.org/{family}/2006/…`) and
+//! Strict (`http://purl.oclc.org/ooxml/{family}/…`). The parser fork matches
+//! literal prefixed names plus TRANSITIONAL relationship-type URIs, so a Strict
+//! document or workbook fails at the very first step: the root rels'
+//! officeDocument relationship type never matches.
 //!
 //! Unlike RULE 5 (malformed input), Strict files are FULLY LEGAL — the root
 //! fix would be namespace-aware parsing in the fork, which is deliberately
@@ -20,35 +19,39 @@
 //!   `http://purl.oclc.org/ooxml/{family}/{rest}`
 //!     → `http://schemas.openxmlformats.org/{family}/2006/{rest}`
 //!
-//! Corpus proof (2026-07-21): all four Strict files (strict, strict-smartart,
-//! strict-lockedcanvas, tdf116410 — SmartArt and locked-canvas content
-//! included) parse and render after this transform alone; element/attribute
-//! names are identical across the classes, and the generated parsers match by
-//! prefix, not resolved URI.
+//! Corpus proof: all four public Strict documents (SmartArt and locked-canvas
+//! content included) and all seven Strict workbooks parse and render after this
+//! transform; element/attribute names are identical across the classes, and the
+//! generated parsers match by prefix, not resolved URI. The one difference that
+//! counts here is in a workbook's cells: Strict writes a date as ISO 8601 text
+//! (§18.18.11 `d`), which `sml::model` reads in both classes.
 //!
-//! Dispatch is on-FAILURE with a two-factor gate (the repair never-mask rule):
-//! the original bytes must have failed with the missing-main-relationship
-//! signature AND the package must actually contain a Strict URI. Valid
-//! transitional files are never rewritten; a Strict file whose downgraded form
-//! still fails re-enters the RULE-2/5 pipeline (a Strict writer can also emit
-//! the malformed shapes those rules fix). The re-entry terminates because
-//! `downgrade_strict_package` reports a rewrite only when some part changed.
+//! Dispatch is by the root rels, which must carry a Strict URI: no such package opens
+//! without the rewrite, and valid transitional files are never rewritten. A document
+//! must have failed to open first (the repair never-mask rule), and one whose
+//! downgraded form still fails re-enters the RULE-2/5 pipeline (a Strict writer can
+//! also emit the malformed shapes those rules fix). The re-entry terminates because
+//! [`downgrade_strict_package`] reports a rewrite only when some part changed.
 //!
 //! RETIREMENT CONDITION: if the fork gains native Strict-namespace support
 //! (both rel types and body namespaces), this rule can be deleted — pin
 //! coverage lives in the repair test battery's strict-package tests.
 
-use std::io::{Cursor, Read};
+use std::io::Cursor;
+
+use super::zip_read::MOST_BYTES;
+
+/// What each Strict URI begins with.
+const STRICT: &str = "http://purl.oclc.org/ooxml/";
 
 /// The one mechanical URI mapping. Applied to textual parts only.
 fn downgrade_strict_uris(text: &str) -> String {
-    const NEEDLE: &str = "http://purl.oclc.org/ooxml/";
     const TRANSITIONAL: &str = "http://schemas.openxmlformats.org/";
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(p) = rest.find(NEEDLE) {
+    while let Some(p) = rest.find(STRICT) {
         out.push_str(&rest[..p]);
-        let tail = &rest[p + NEEDLE.len()..];
+        let tail = &rest[p + STRICT.len()..];
         // {family}/  → {family}/2006/
         if let Some(slash) = tail.find('/') {
             let family = &tail[..slash];
@@ -58,7 +61,7 @@ fn downgrade_strict_uris(text: &str) -> String {
             rest = &tail[slash + 1..];
         } else {
             // A bare stem with no family segment — leave untouched.
-            out.push_str(NEEDLE);
+            out.push_str(STRICT);
             rest = tail;
         }
     }
@@ -67,46 +70,52 @@ fn downgrade_strict_uris(text: &str) -> String {
 }
 
 /// `true` when the package plausibly IS a Strict package: its root rels carry a
-/// Strict URI. Cheap single-entry read; `false` on any structural problem
-/// (the caller then keeps the original error).
-pub(crate) fn looks_strict(bytes: &[u8]) -> bool {
-    let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
-        return false;
-    };
-    let Ok(mut entry) = archive.by_name("_rels/.rels") else {
-        return false;
-    };
-    let mut buf = String::new();
-    if entry.read_to_string(&mut buf).is_err() {
-        return false;
-    }
-    buf.contains("http://purl.oclc.org/ooxml/")
+/// Strict URI. Cheap single-entry read; `false` on any structural problem.
+pub(super) fn looks_strict(archive: &mut Archive) -> bool {
+    let rels = read_part(archive, "_rels/.rels").and_then(|rels| String::from_utf8(rels).ok());
+    rels.is_some_and(|rels| rels.contains(STRICT))
 }
 
+pub(super) type Archive<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
+
+fn read_part(archive: &mut Archive, name: &str) -> Option<Vec<u8>> {
+    let mut entry = archive.by_name(name).ok()?;
+    let declared = entry.size();
+    super::zip_read::read_entry_bytes(&mut entry, declared)
+}
+
+/// How many bytes a part counts for at least: a great number of small ones takes its
+/// time too.
+const LEAST_BYTES: u64 = 16 << 10;
+
 /// Rewrite every textual part's Strict URIs to Transitional, rebuilding the
-/// package. `None` on any structural failure, and `None` when no part changed
-/// (caller keeps the original error either way).
+/// package. `None` if it is not Strict, on any structural failure, when no part
+/// changed, and when its parts have more than [`MOST_BYTES`] together, as all are held
+/// at once and one can be named again and again (caller keeps the original error in
+/// each case).
 pub(crate) fn downgrade_strict_package(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let mut archive = Archive::new(Cursor::new(bytes)).ok()?;
+    if !looks_strict(&mut archive) {
+        return None;
+    }
     let names: Vec<String> = archive.file_names().filter_map(|n| n.ok().map(String::from)).collect();
     let mut replacements: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut left = MOST_BYTES;
     for name in names {
         if !(name.ends_with(".xml") || name.ends_with(".rels")) {
             continue;
         }
-        let mut entry = archive.by_name(&name).ok()?;
-        let declared = entry.size();
-        let data = super::zip_read::read_entry_bytes(&mut entry, declared)?;
-        drop(entry);
-        let Ok(text) = std::str::from_utf8(&data) else {
+        let data = read_part(&mut archive, &name)?;
+        left = left.checked_sub(LEAST_BYTES.max(data.len() as u64))?;
+        let Ok(text) = String::from_utf8(data) else {
             continue; // non-UTF8 "xml" — leave untouched
         };
-        if text.contains("http://purl.oclc.org/ooxml/") {
+        if text.contains(STRICT) {
             // Only a part the rewrite actually CHANGED counts. A Strict-looking
             // URI with no family segment is left as-is by `downgrade_strict_uris`;
             // counting it would hand the caller a package that still looks
             // Strict, and the caller would downgrade it again without end.
-            let downgraded = downgrade_strict_uris(text);
+            let downgraded = downgrade_strict_uris(&text);
             if downgraded != text {
                 replacements.push((name, downgraded.into_bytes()));
             }

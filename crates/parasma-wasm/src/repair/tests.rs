@@ -49,8 +49,9 @@ fn an_unmappable_strict_uri_returns_the_error_instead_of_recursing() {
         ("_rels/.rels", rels.to_vec()),
         ("word/document.xml", b"<w:document/>".to_vec()),
     ]);
-    assert!(super::wml_strict::looks_strict(&pkg), "fixture must take the Strict branch");
-    assert!(super::wml_strict::downgrade_strict_package(&pkg).is_none(), "nothing mappable => no rewrite");
+    let mut archive = super::strict::Archive::new(std::io::Cursor::new(&pkg[..])).expect("a package");
+    assert!(super::strict::looks_strict(&mut archive), "fixture must take the Strict branch");
+    assert!(super::strict::downgrade_strict_package(&pkg).is_none(), "nothing mappable => no rewrite");
     assert!(super::wml_pgmar::load_docx_tolerant(pkg).is_err());
 }
 

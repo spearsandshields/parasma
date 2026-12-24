@@ -91,8 +91,7 @@ impl<'r, 'f> Ruler<'r, 'f> {
     }
 
     /// The advance of each cluster of `text`, at the byte where it begins, and 0
-    /// at all others: of the text as the canvas draws it, which puts a space for
-    /// a line break or a tab. Or, unless it is to be `shaped`, that of each
+    /// at all others: of the text as it is [`drawn`]. Or, unless it is to be `shaped`, that of each
     /// character by itself, but for scripts whose letters join.
     ///
     /// A character that the font lacks comes from a font of the browser. It is
@@ -106,16 +105,32 @@ impl<'r, 'f> Ruler<'r, 'f> {
             text.char_indices().for_each(|(at, c)| advances[at] = guess(c));
             return advances;
         };
-        let text = match text.contains(|c: char| c.is_ascii_control()) {
+        let spaced = match text.contains(|c: char| c.is_ascii_control()) {
             true => Cow::Owned(text.replace(|c: char| c.is_ascii_control(), " ")),
             false => Cow::Borrowed(text),
         };
-        if shaped || joins(&text) {
-            self.faces.advances(&text, font, self.font_pt, guess)
+        let mut advances = if shaped || joins(&spaced) {
+            self.faces.advances(&spaced, font, self.font_pt, guess)
         } else {
-            self.faces.single_advances(&text, font, self.font_pt, guess)
+            self.faces.single_advances(&spaced, font, self.font_pt, guess)
+        };
+        if let Cow::Owned(_) = spaced {
+            text.bytes().zip(&mut advances).filter(|(b, _)| *b == b'\r').for_each(|(_, advance)| *advance = 0.0);
         }
+        advances
     }
+}
+
+/// `text` as the canvas gets it: a space stands for a line break, which only a cell that
+/// wraps its text ends a line at, for a tab, and for any other control character of
+/// ASCII, which some fonts have a box for. A carriage return leaves nothing, so that with
+/// its line feed it is one break. Declared: what Excel draws for them was not seen.
+pub(super) fn drawn(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().filter(|&c| c != '\r') {
+        out.push(if c.is_ascii_control() { ' ' } else { c });
+    }
+    out
 }
 
 /// The pixels that a line has in a cell `width` pixels wide. The rest is "4 pixels

@@ -39,6 +39,7 @@ pub(crate) mod pane;
 pub(crate) mod render;
 pub(crate) mod select;
 pub(crate) mod shim;
+mod text;
 pub(crate) mod window;
 mod wrap;
 
@@ -56,8 +57,8 @@ use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::FontCache;
 use crate::engine::images::{ImageBytes, PartBytes};
-use crate::engine::numfmt::cell_text;
 use crate::engine::opc;
+use crate::repair::strict::downgrade_strict_package;
 
 use format::CellFormats;
 use grid::{paginate, PageBox, SheetPage};
@@ -236,6 +237,9 @@ impl SmlRenderer {
     /// MDW measurement is deferred to first geometry use (fonts arrive after
     /// load via `loadFont`), so this constructor needs no `FontCache`.
     pub(crate) fn from_xlsx(bytes: Vec<u8>) -> Result<Self, JsValue> {
+        // An ISO Strict workbook is read as the Transitional one that it is translated
+        // to. The parser opens none by itself, so there is no need to wait for its error.
+        let bytes = downgrade_strict_package(&bytes).unwrap_or(bytes);
         // The Workbook cursor BORROWS the retained bytes (the old
         // `bytes.clone()` copy was pure waste; `Cursor<&[u8]>` is `Read+Seek`).
         // (RULE 4 RETIRED: absolute rels Targets are resolved by the parser
@@ -1657,21 +1661,24 @@ fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str, form
     else {
         return Vec::new();
     };
-    let Some(data) = pkg.read_part(&sst_path) else {
+    let Some(mut data) = pkg.read_part(&sst_path) else {
         return Vec::new();
     };
+    let mut from = 0;
+    while let Some((tag, end)) = index::next_tag(&data, from) {
+        if index::starts_text(&data[tag..]) {
+            text::trim(&mut data, tag, end);
+        }
+        from = end + 1;
+    }
 
     let Some(sst) = parse_root::<ooxml_sml::types::SharedStrings>(&data) else {
         return Vec::new();
     };
-    // EXACT mirror of the fork's extract_shared_strings (workbook.rs).
     sst.si
         .iter()
         .map(|si| {
-            let text: Rc<str> = match &si.cell_type {
-                Some(t) => cell_text(t).into(),
-                None => cell_text(&si.reference.iter().map(|r| r.cell_type.as_str()).collect::<String>()).into(),
-            };
+            let text = text::read_runs(si);
             if si.reference.iter().any(|r| r.r_pr.is_some()) {
                 formats.mix(&text);
             }

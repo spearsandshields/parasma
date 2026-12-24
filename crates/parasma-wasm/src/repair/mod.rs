@@ -82,8 +82,9 @@ mod wml_nesting;
 pub(crate) use wml_nesting::checked_docx;
 
 // RULE 6 — ISO Strict → Transitional namespace downgrade (translation shim;
-// retirable if the fork gains native Strict-namespace support).
-mod wml_strict;
+// retirable if the fork gains native Strict-namespace support). For documents and
+// workbooks.
+pub(crate) mod strict;
 
 // RULE 5 — WML malformed-input normalization (always compiled, same pipeline
 // as RULE 2: dispatch-on-Invalid, one document.xml rewrite, one re-parse).

@@ -243,6 +243,8 @@ pub(crate) struct CellFormats {
     mixed: HashSet<usize>,
     /// The font of the Normal style.
     normal: Rc<CellFont>,
+    /// Whether the dates of the workbook count from 1904 (§18.2.28).
+    pub(super) date1904: bool,
     /// All pages have the formats at hand, and so the lines of texts in them.
     pub(super) broken: BrokenLines,
 }
@@ -286,7 +288,7 @@ impl CellFormats {
         if list.is_empty() {
             list.push(format(&Format::default()));
         }
-        CellFormats { list, palette: colors.indexed.clone(), mixed: HashSet::new(), normal, broken: BrokenLines::default() }
+        CellFormats { list, palette: colors.indexed.clone(), mixed: HashSet::new(), normal, date1904, broken: BrokenLines::default() }
     }
 
     /// The place of the format a cell names with `@s`, which is 0 where it

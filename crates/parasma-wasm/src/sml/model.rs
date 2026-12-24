@@ -19,9 +19,9 @@ use ooxml_sml::parsers::FromXml;
 use ooxml_sml::types::{Cell, CellType, Font, Stylesheet};
 
 use crate::engine::fonts::{self, FontCache};
+use crate::engine::numfmt::{general, text_of, written, NumberFormat, RawValue, GENERAL_CHARS};
+use crate::engine::raw_xml::{decode_char_refs, first_chars};
 use crate::engine::units::pt_to_px;
-
-use crate::engine::numfmt::{cell_text, general, text_of, written, NumberFormat, RawValue, GENERAL_CHARS};
 use crate::repair::xml_scan::find_tag_end;
 
 use super::blank::blank_format;
@@ -29,6 +29,7 @@ use super::format::CellFormats;
 use super::heights::{given, RowHeights};
 use super::index::attr_val;
 use super::merges::Merges;
+use super::text;
 
 /// The face of a workbook whose style sheet names none.
 pub(crate) const DEFAULT_NORMAL_FONT: &str = "Calibri";
@@ -57,11 +58,11 @@ pub(super) fn face_name(font: &Font) -> Option<&str> {
 }
 
 /// The name of a sheet as its author wrote it, from its `<sheet name=…>`
-/// (§18.2.19), which spells `&` as `&amp;`. Its start alone is kept: each page
-/// and each match of a search carries it. Drawings are found by this name.
+/// (§18.2.19), which spells `&` as `&amp;` and a line break as `_x000a_`, as in a file
+/// that Excel wrote. Its start alone is kept: each page and each match of a search
+/// carries it. Drawings are found by this name.
 pub(crate) fn sheet_name(attribute: &str) -> String {
-    use crate::engine::raw_xml::{decode_char_refs, first_chars};
-    first_chars(&decode_char_refs(attribute), MAX_NAME).to_string()
+    first_chars(&text::read(&decode_char_refs(attribute)), MAX_NAME).to_string()
 }
 
 impl SheetFont {
@@ -417,7 +418,7 @@ impl SheetModel {
         // Rows + cells (sparse) — the shared row builder, also driven by the
         // Grid-v2 window materializer over synthetic-envelope parses.
         let strings: Vec<Rc<str>> =
-            sheet.context().shared_strings.iter().map(|s| cell_text(s).into()).collect();
+            sheet.context().shared_strings.iter().map(|s| text::read(s)).collect();
         let col_runs = collect_col_runs(sheet);
         let rows = build_rows(sheet, &strings, formats, &col_runs);
 
@@ -488,21 +489,12 @@ pub(crate) fn build_rows(
         let mut runs: Vec<(u32, u32)> = Vec::new();
         // The alignment of the last of them.
         let mut goes_on = None;
+        let mut last_col = 0;
         for cell in &row.cells {
-            // NOT `cell.column_number()`. The fork's `parse_column` behind
-            // it accumulates `col * 26 + d` unchecked, so `<c r="AATYHWUU1"/>`
-            // panics in debug and WRAPS in release — silently painting the cell
-            // in an arbitrary in-grid column. This is the path every RENDERED
-            // cell takes (the index pre-scan's `parse_a1` does not reach it), so
-            // the bound has to be here as well. Column-only parse, so a
-            // digit-less `@r` still resolves exactly as the fork resolved it.
-            let col = match cell.reference.as_deref().and_then(|r| parse_a1_column(r)) {
-                Some((c, _)) => c,
-                None => continue,
-            };
+            let Some(col) = cell_column(cell.reference.as_deref(), &mut last_col) else { continue };
             let place = formats.place(cell.style_index);
             let format = formats.get(place);
-            let (text, raw, align) = resolve_cell(cell, sheet.context(), strings, format.num_fmt.as_ref());
+            let (text, raw, align) = resolve_cell(cell, sheet.context(), strings, format.num_fmt.as_ref(), formats.date1904);
             if !text.is_empty() {
                 goes_on = format.goes_on().then_some(format.horizontal);
                 runs.extend(goes_on.map(|_| (col, col)));
@@ -547,7 +539,7 @@ pub(crate) fn build_rows(
 /// numbers are written with the cell's number format, if it has one, else as in
 /// General. How wide the cell is does not matter here ([`super::fit`]).
 ///
-/// A longer text than Excel lets a cell hold ends there ([`cell_text`]), for
+/// A longer text than Excel lets a cell hold ends there ([`text::read`]), for
 /// everything alike: what is drawn, searched, copied and read out in the
 /// formula bar. Declared: another program's file can hold more, and the rest is
 /// not to be seen here. A readout goes to the page at every move of the mouse,
@@ -557,15 +549,21 @@ fn resolve_cell(
     context: &ResolveContext,
     strings: &[Rc<str>],
     num_fmt: Option<&Rc<NumberFormat>>,
+    date1904: bool,
 ) -> (CellText, Rc<str>, HAlign) {
     let formatted = |input, raw: Rc<str>, align| (CellText::of(input, &raw, num_fmt), raw, align);
     let text = |value: Rc<str>| formatted(CellInput::Text(value.clone()), value, HAlign::Left);
     let centered = |value: Rc<str>| (CellText::Plain(value.clone()), value, HAlign::Center);
+    let number = |n| {
+        // A date code makes 45292 read as 2024-01-01; numbers stay
+        // right-aligned regardless.
+        formatted(CellInput::Number(n), general(n, BAR_CHARS).unwrap_or_default().into(), HAlign::Right)
+    };
     // Inline string (<is>): content lives in Cell.is, NOT <v>. Recover it
     // regardless of cell_type so the InlineString failure-mode (empty cell) is
     // avoided.
-    if let Some(inline) = cell.is.as_ref().map(|rs| inline_string_text(rs)).filter(|t| !t.is_empty()) {
-        return text(cell_text(&inline).into());
+    if let Some(inline) = cell.is.as_ref().map(|rs| text::read_runs(rs)).filter(|t| !t.is_empty()) {
+        return text(inline);
     }
     if cell.cell_type == Some(CellType::SharedString) {
         let index = cell.value.as_deref().and_then(|v| v.parse::<usize>().ok());
@@ -576,16 +574,15 @@ fn resolve_cell(
 
     match cell.resolved_value(context) {
         CellValue::Empty => (CellText::Plain("".into()), "".into(), HAlign::Left),
-        CellValue::String(s) => text(cell_text(&s).into()),
-        CellValue::Number(n) => {
-            // A date code makes 45292 read as 2024-01-01; numbers stay
-            // right-aligned regardless.
-            let raw = general(n, BAR_CHARS).unwrap_or_default();
-            formatted(CellInput::Number(n), raw.into(), HAlign::Right)
-        }
+        // The parser does not know the type `d`, and hands such a cell over without one.
+        CellValue::String(s) => match date_serial(&s, date1904).filter(|_| cell.cell_type.is_none()) {
+            Some(n) => number(n),
+            None => text(text::read(&s)),
+        },
+        CellValue::Number(n) => number(n),
         // Excel displays booleans as upper-case TRUE/FALSE, centered.
         CellValue::Boolean(b) => centered((if b { "TRUE" } else { "FALSE" }).into()),
-        CellValue::Error(e) => centered(cell_text(&e).into()),
+        CellValue::Error(e) => centered(text::read(&e)),
     }
 }
 
@@ -596,7 +593,7 @@ pub(super) fn wrapped_text(xml: &[u8], strings: &[Rc<str>], num_fmt: Option<&Rc<
     match only_value(xml) {
         Some(("b" | "e", _)) => return None,
         Some(("n", number)) if number.parse::<f64>().is_ok() => return None,
-        Some(("str" | "inlineStr", value)) => return text(cell_text(value).into()),
+        Some(("str" | "inlineStr", value)) => return text(text::read(value)),
         Some(("s", number)) => {
             if let Some(shared) = number.parse::<usize>().ok().and_then(|i| strings.get(i)) {
                 return text(shared.clone());
@@ -609,7 +606,7 @@ pub(super) fn wrapped_text(xml: &[u8], strings: &[Rc<str>], num_fmt: Option<&Rc<
         return None;
     };
     let cell = Cell::from_xml(&mut reader, &tag, false).ok()?;
-    let (text, _, align) = resolve_cell(&cell, &ResolveContext::default(), strings, num_fmt);
+    let (text, _, align) = resolve_cell(&cell, &ResolveContext::default(), strings, num_fmt, false);
     (align == HAlign::Left).then_some(text)
 }
 
@@ -630,15 +627,16 @@ fn only_value(xml: &[u8]) -> Option<(&str, &str)> {
     rest.starts_with(end).then_some((kind, value))
 }
 
-/// Concatenate the text of an inline `<is>` RichString: either the single `<t>`
-/// child (`RichString.cell_type`) or the concatenation of all rich-run `<t>`
-/// texts (`RichString.reference[*].cell_type`) — per the verified field layout.
-fn inline_string_text(rs: &ooxml_sml::types::RichString) -> String {
-    let mut out = rs.cell_type.clone().unwrap_or_default();
-    for run in &rs.reference {
-        out.push_str(&run.cell_type);
-    }
-    out
+/// The serial number of a day and time that the file writes in ISO 8601, as a cell of
+/// the type `d` has it (§18.18.11, §18.17.4.3). Strict workbooks do. Declared: parts of
+/// a second do not count, and a time without a day stays a text.
+fn date_serial(written: &str, date1904: bool) -> Option<f64> {
+    let [_, _, _, _, b'-', _, _, b'-', ..] = written.as_bytes() else { return None };
+    let days = crate::field::DateTime::parse_iso8601(written)?.to_epoch_millis() as f64 / 86_400_000.0;
+    // 1970-01-01 is 25569, and 1904-01-01 is 1462 or 0. The days before March 1900 are
+    // one less than by the standard: Excel has a 29 February in that year.
+    let serial = days + 25_569.0;
+    Some(serial - if date1904 { 1462.0 } else if serial < 61.0 { 1.0 } else { 0.0 })
 }
 
 /// How many characters a number has in the formula bar, at most: all the 15
@@ -790,10 +788,26 @@ fn parse_a1_column(reference: &str) -> Option<(u32, &str)> {
     Some((col, rest))
 }
 
+/// The column of a cell with the reference `reference` (§18.3.1.4 `@r`), where `last` is
+/// that of the one before it in its row, 0 for the first, and then its own. A cell
+/// without a reference follows the one before, as Excel for Mac has it (measured); one
+/// whose reference names no column of the grid is not shown.
+///
+/// NOT the parser's `column_number()`, which adds up `col * 26 + d` unchecked:
+/// `<c r="AATYHWUU1"/>` panics in debug and WRAPS in release, into any column. Column
+/// only, so that a reference without a row still counts.
+pub(super) fn cell_column(reference: Option<&str>, last: &mut u32) -> Option<u32> {
+    let col = match reference {
+        Some(reference) => parse_a1_column(reference)?.0,
+        None => Some(*last + 1).filter(|&col| col <= MAX_ADDRESSABLE_COL)?,
+    };
+    *last = col;
+    Some(col)
+}
+
 /// Parse a single A1 cell reference (`"A1"`, `"AB12"`) into `(col, row)`, both
 /// 1-based (§18.3.1.35). Returns `None` when the reference has no column letters
 /// or no row digits.
-/// `pub(crate)`: the Grid-v2 pre-scan (`sml::index`) parses `<c r>` refs too.
 ///
 /// The row part is rejected when it is `0` — that one IS the standard's rule
 /// (§18.17.2.3.1: "A1-relative-row = digit-sequence ; (* shall be non-zero *)")

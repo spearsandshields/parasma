@@ -59,12 +59,12 @@ pub(crate) fn load_docx_tolerant(
     // pipeline (a Strict writer can also emit RULE-2/5 deficiencies). The
     // recursion terminates because `downgrade_strict_package` returns `None`
     // unless it changed some part: a second pass finds only the URIs the first
-    // could not map, changes nothing, and falls through to the original error.
-    if is_missing_main_relationship(&err) && super::wml_strict::looks_strict(&bytes) {
-        if let Some(downgraded) = super::wml_strict::downgrade_strict_package(&bytes) {
-            return load_docx_tolerant(downgraded);
-        }
-        return Err(err);
+    // could not map, changes nothing, and gives the original error.
+    if is_missing_main_relationship(&err) {
+        return match super::strict::downgrade_strict_package(&bytes) {
+            Some(downgraded) => load_docx_tolerant(downgraded),
+            None => Err(err),
+        };
     }
 
     // Dispatch only on the missing-attribute class (the gutter-less `pgMar` signature). The fork

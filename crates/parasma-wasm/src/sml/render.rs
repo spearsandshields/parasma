@@ -712,7 +712,7 @@ fn place_texts<'a>(
             let first = placed.len();
             let mut x = x;
             for (text, advance) in pieces.take().unwrap_or_else(|| vec![(Some(text.to_string()), line.advance)]) {
-                placed.extend(text.map(|text| PlacedLine { text, x, advance, baseline_y: baseline_y + drop }));
+                placed.extend(text.map(|text| PlacedLine { text: wrap::drawn(&text), x, advance, baseline_y: baseline_y + drop }));
                 x += advance;
             }
             if let (Some(first), Some(last)) = (placed.get(first), placed.last()) {

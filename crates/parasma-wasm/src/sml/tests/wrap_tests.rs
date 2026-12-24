@@ -81,14 +81,14 @@ fn a_text_that_wraps_stays_inside_its_cell() {
 
 #[test]
 fn a_line_break_ends_a_line_only_in_a_cell_that_wraps() {
-    let cells = text("A1", 1, "one\ntwo\n\nsix") + &text("C1", 2, "one\ntwo") + &text("E1", 2, "one two");
+    let cells = text("A1", 1, "one\ntwo_x000D__x000A_\nsix") + &text("C1", 2, "one_x000d_\ntwo") + &text("E1", 2, "one two");
     let r = sheet(&[r#"wrapText="1" vertical="top""#, r#"horizontal="right""#], &cells, "");
     for view in views(&r, &calibri_font_cache()) {
         assert_eq!(said(&view.texts, 0.0, COLUMN), ["one", "two", "six"]);
         assert!((view.texts[2].y - view.texts[1].y - 2.0 * PITCH).abs() < 0.1, "a line is left empty");
-        // The canvas draws the break as a space.
+        // A break, of one character or two, is drawn as a space.
         let [broken, spaced] = &view.texts[3..] else { panic!("{:?}", view.texts) };
-        assert!(broken.text == "one\ntwo" && (spaced.x - broken.x - 2.0 * COLUMN).abs() < 1e-6, "{broken:?} {spaced:?}");
+        assert!(broken.text == "one two" && (spaced.x - broken.x - 2.0 * COLUMN).abs() < 1e-6, "{broken:?} {spaced:?}");
     }
 }
 

@@ -34,6 +34,7 @@ mod seam_tests;
 mod wrap_tests;
 mod size_tests;
 mod tab_tests;
+mod text_tests;
 mod view_tests;
 mod width_tests;
 mod window_tests;
