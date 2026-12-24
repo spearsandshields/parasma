@@ -12,6 +12,7 @@
 //! `ShapedRun.rtl` (actual glyph storage order), NEVER on `Item.rtl`.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use ooxml_wml::types::STNumberFormat;
 
@@ -23,6 +24,7 @@ use crate::engine::fragment::{
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 use crate::wml::linebreak::{Fill, ImageItem, Item, LineSegment, CHAR_START_SENTINEL};
+use crate::wml::notes::NoteRef;
 use crate::wml::numbering::NumberingMarker;
 use crate::wml::page::{
     AnchoredImageLayout, PageElement, PageLayout, PagedLine, PagedTableCell, PagedTableRow, PARA_SENTINEL,
@@ -30,8 +32,9 @@ use crate::wml::page::{
 use crate::wml::paragraph::LineAlign;
 
 /// The shared position currency. Logical, layout-independent,
-/// stable across zoom AND re-layout. `para` = the document-order paragraph id
-/// (the cache-build counter); `byte` = byte offset into that paragraph's
+/// stable across zoom AND re-layout. `para` = the paragraph's id, which rises
+/// through the document's text in its order, and from [`NOTE_PARAS`] up through
+/// that of each note; `byte` = byte offset into that paragraph's
 /// LOGICAL text (the `collect_items` concatenation), snapped to a shaped-cluster
 /// boundary at consumption. Total order = lexicographic `(para, byte)` —
 /// the derived `Ord` gives exactly that because the fields are declared in that
@@ -48,13 +51,27 @@ impl TextPos {
     }
 }
 
+/// The first id of the paragraphs in footnotes and endnotes. Those of the
+/// document's text stay below it, however many there are.
+pub(crate) const NOTE_PARAS: u32 = 1 << 31;
+
 /// Partial source-pointer support — the paragraph-granular node-path prefix,
-/// an additive upgrade path toward full source pointers. Body paragraphs and
-/// table-cell paragraphs are the two selectable WML streams.
+/// an additive upgrade path toward full source pointers: a paragraph of a text
+/// itself, or one of a table's cell in it. `sec` is the section, or in a note
+/// where that starts ([`NoteText`]).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum ParaLocation {
     Body { sec: usize, block: usize },
     TableCell { sec: usize, block: usize, row: usize, cell: usize },
+}
+
+impl ParaLocation {
+    /// The `sec` and the `block` that the paragraph is in, itself or in a table.
+    pub(crate) fn block(&self) -> (usize, usize) {
+        match *self {
+            ParaLocation::Body { sec, block } | ParaLocation::TableCell { sec, block, .. } => (sec, block),
+        }
+    }
 }
 
 /// Resolved numbering captured at `resolve_marker_for` time. The
@@ -85,8 +102,8 @@ impl NumInfo {
     }
 }
 
-/// The side-table row captured for each body/cell paragraph
-/// during the cache-build walk. `logical_text` is the extraction source of truth
+/// The side-table row captured for each paragraph that can be selected,
+/// as it is laid out. `logical_text` is the extraction source of truth
 /// — the byte concatenation, in `collect_items` emit order, of every
 /// collected `Item.text` (post-`to_uppercase`), captured AFTER
 /// `collect_items` and BEFORE the numbering-marker insert. `alignment` is the
@@ -189,16 +206,17 @@ impl RunMeta {
     }
 }
 
-/// The explicit-parameter capture context threaded through the
-/// cache-build walk ONLY (`run_layout_impl` block loop + `layout_table`
-/// recursion). Every OTHER `layout_paragraph` call site (hdr/ftr, the notes,
-/// textbox) passes `None`, because those re-run nondeterministically at paint
-/// time (and may run more than once) — a thread-local counter would drift. `next_id` and
-/// `sink` are borrowed from locals declared beside `list_counters`; `location`
-/// is set by the caller before each `layout_paragraph`/cell descent.
+/// The explicit-parameter capture context threaded through the layout of a
+/// text that can be selected: the document's (`run_layout_impl`'s block loop) and
+/// each note's ([`NoteText::capture`]), with the tables in them. Headers, footers
+/// and text boxes pass `None`. `location` is set by the caller before each
+/// `layout_paragraph`/cell descent.
 pub(crate) struct ParaCapture<'a> {
-    pub(crate) next_id: &'a mut u32,
-    pub(crate) sink: &'a mut Vec<ParaMeta>,
+    /// The id of the first of `paras`; each one after it has the next.
+    pub(crate) first: u32,
+    pub(crate) paras: &'a mut Vec<ParaMeta>,
+    /// The tables that are not in another one, by `sec` and `block`.
+    pub(crate) tables: &'a mut HashMap<(usize, usize), TableMeta>,
     pub(crate) location: ParaLocation,
     /// Nested-table fix — set while descending a NESTED table. A nested
     /// table's cells overwrite `location.row`/`cell` with their OWN inner
@@ -211,22 +229,83 @@ pub(crate) struct ParaCapture<'a> {
 }
 
 impl<'a> ParaCapture<'a> {
-    /// Register one paragraph and return its assigned id. Debug-asserts
-    /// exactly-once, document-order registration per layout generation:
-    /// the sink length BEFORE the push must equal the id being assigned, so a
-    /// double-register or an out-of-walk call (which would desync the two)
-    /// trips in tests and proves the invariant guards something real.
+    /// Register one paragraph and return its assigned id.
     pub(crate) fn register(&mut self, meta_builder: impl FnOnce(u32) -> ParaMeta) -> u32 {
-        let para_id = *self.next_id;
-        *self.next_id += 1;
-        debug_assert!(
-            self.sink.len() as u32 == para_id,
-            "para capture: para id {} registered out of order (sink has {})",
-            para_id,
-            self.sink.len()
-        );
-        self.sink.push(meta_builder(para_id));
+        let para_id = self.first + self.paras.len() as u32;
+        self.paras.push(meta_builder(para_id));
         para_id
+    }
+}
+
+/// What copying reads of the notes, as it reads the viewer's `para_meta` and
+/// `table_meta` of the document's text. A paragraph's id is its place in `paras`
+/// after [`NOTE_PARAS`]; the `sec` of its location is the place where its note
+/// starts, so every note is a text of its own.
+#[derive(Default)]
+pub(crate) struct NoteText {
+    pub(crate) paras: Vec<ParaMeta>,
+    tables: HashMap<(usize, usize), TableMeta>,
+    /// Where each note starts in `paras`.
+    starts: HashMap<NoteRef, usize>,
+}
+
+impl NoteText {
+    /// Lay out `note` with `lay_out`, and capture its paragraphs the first time. A
+    /// note is laid out again at another width or with another mark, and its
+    /// paragraphs have the same ids then.
+    pub(crate) fn capture<T>(&mut self, note: NoteRef, lay_out: impl FnOnce(&mut ParaCapture) -> T) -> T {
+        let start = *self.starts.entry(note).or_insert(self.paras.len());
+        let (mut paras, mut tables) = (Vec::new(), HashMap::new());
+        let laid_out = lay_out(&mut ParaCapture {
+            first: NOTE_PARAS + start as u32,
+            paras: &mut paras,
+            tables: &mut tables,
+            location: ParaLocation::Body { sec: start, block: 0 },
+            nested: false,
+        });
+        if start == self.paras.len() {
+            self.paras.append(&mut paras);
+            self.tables.extend(tables);
+        }
+        laid_out
+    }
+
+    /// `note` stands on a page with `mark`, so a copy of it has that one too.
+    pub(crate) fn set_mark(&mut self, note: NoteRef, mark: &Option<String>) {
+        let Some(&start) = self.starts.get(&note) else { return };
+        let paras = self.paras[start..].iter_mut().take_while(|para| para.location.block().0 == start);
+        for run in paras.flat_map(|para| &mut para.runs).filter(|run| run.footnote_mark.is_some()) {
+            run.footnote_mark.clone_from(mark);
+        }
+    }
+
+    /// The ids of the text that paragraph `para` is in, which a selection does not
+    /// leave: the document's own, or one note's.
+    pub(crate) fn story_of(&self, para: u32) -> Range<u32> {
+        let Some(place) = para.checked_sub(NOTE_PARAS) else { return 0..NOTE_PARAS };
+        let Some(meta) = self.paras.get(place as usize) else {
+            // A page can be shown before the notes are published (`run_layout_impl`).
+            let alone = para.min(PARA_SENTINEL - 1);
+            return alone..alone + 1;
+        };
+        let start = meta.location.block().0;
+        let end = self.paras.partition_point(|para| para.location.block().0 <= start);
+        NOTE_PARAS + start as u32..NOTE_PARAS + end as u32
+    }
+
+    /// A selection that starts at `start` and goes to `end`, its two ends in order.
+    /// It stays in the text it starts in: where `end` is in another, it goes to the
+    /// end of its own that is on that side.
+    pub(crate) fn selection(&self, start: TextPos, end: TextPos) -> (TextPos, TextPos) {
+        let story = self.story_of(start.para);
+        let [start, end] = [start, end].map(|at| at.clamp(TextPos::new(story.start, 0), TextPos::new(story.end - 1, u32::MAX)));
+        (start.min(end), start.max(end))
+    }
+
+    /// The text from `start` to `end`, which are in one note.
+    pub(crate) fn extract(&self, start: TextPos, end: TextPos) -> DocFragment {
+        let [start, end] = [start, end].map(|at| TextPos { para: at.para - NOTE_PARAS, ..at });
+        extract_range_impl(&self.paras, &self.tables, start, end)
     }
 }
 
@@ -254,10 +333,10 @@ pub(crate) fn logical_text_of(items: &[Item]) -> String {
 /// The paragraph's logical-order runs WITH
 /// style, built from the SAME pre-pack `items` that seed `logical_text` (shared
 /// byte basis). Non-sentinel items become TEXT runs (`char_len > 0`, text sliced
-/// from `logical_text` at extract time). Footnote/endnote and inline-image
-/// sentinels become ZERO-WIDTH runs at the running byte cursor (the length of
-/// `logical_text` emitted so far) and do NOT advance it — matching how
-/// `logical_text_of` filters them. Other sentinels (page breaks, bookmarks)
+/// from `logical_text` at extract time). Note marks, a reference's and a note's
+/// own, and inline-image sentinels become ZERO-WIDTH runs at the running byte
+/// cursor (the length of `logical_text` emitted so far) and do NOT advance it —
+/// matching how `logical_text_of` filters them. Other sentinels (page breaks, bookmarks)
 /// contribute no run. Read-only; never mutates `items` (byte-identity).
 pub(crate) fn build_para_runs(items: &[Item]) -> Vec<RunMeta> {
     let mut runs = Vec::new();
@@ -266,9 +345,9 @@ pub(crate) fn build_para_runs(items: &[Item]) -> Vec<RunMeta> {
         if it.char_start != CHAR_START_SENTINEL {
             cursor = it.char_start + it.char_len;
             runs.push(RunMeta::text_run(it));
-        } else if it.footnote_id.is_some() || it.endnote_id.is_some() {
-            // The collect-time DISPLAY number lives in `item.text` ("1"); capture
-            // it as the footnote mark (text is already transformed).
+        } else if !it.text.is_empty() {
+            // A note mark, the one text here that is not the paragraph's: its
+            // collect-time DISPLAY number ("1"), already transformed.
             runs.push(RunMeta {
                 char_start: cursor,
                 char_len: 0,
@@ -454,21 +533,31 @@ impl Granularity {
     }
 }
 
-/// Walk every selectable body/table-cell line on a page in paint order
-/// (headers/footers/notes/textboxes are NOT selectable and carry
-/// `PARA_SENTINEL`, so they are excluded here by construction). Yields each
-/// `&PagedLine`.
-fn for_each_body_line<'a>(page: &'a PageLayout, mut f: impl FnMut(&'a PagedLine)) {
-    for el in &page.elements {
-        match el {
-            PageElement::Line(line) => f(line),
-            PageElement::TableRow(row) => {
-                for cell in &row.cells {
-                    for line in &cell.lines {
-                        f(line);
-                    }
-                }
-            }
+/// A line or a table row where a page has it.
+#[derive(Clone, Copy)]
+enum Stretch<'a> {
+    Line(&'a PagedLine),
+    Row(&'a PagedTableRow),
+}
+
+/// What selection reads of a page, in paint order: its text, then its notes. Of
+/// these a line that is not selectable carries `PARA_SENTINEL`; headers, footers
+/// and text boxes are not selectable at all.
+fn stretches(page: &PageLayout) -> impl Iterator<Item = Stretch<'_>> {
+    let text = page.elements.iter().map(|el| match el {
+        PageElement::Line(line) => Stretch::Line(line),
+        PageElement::TableRow(row) => Stretch::Row(row),
+    });
+    let notes = page.notes.lines.iter().map(Stretch::Line);
+    text.chain(notes).chain(page.notes.rows.iter().map(Stretch::Row))
+}
+
+/// Walk every line of a page's [`stretches`], those of the table cells too.
+fn for_each_line<'a>(page: &'a PageLayout, mut f: impl FnMut(&'a PagedLine)) {
+    for stretch in stretches(page) {
+        match stretch {
+            Stretch::Line(line) => f(line),
+            Stretch::Row(row) => row.cells.iter().flat_map(|cell| &cell.lines).for_each(&mut f),
         }
     }
 }
@@ -546,12 +635,6 @@ fn resolve_x_on_line(line: &PagedLine, x: f64) -> TextPos {
     }
 }
 
-/// Whether a click can read `line`: not one that repeats text shown elsewhere,
-/// such as a header row's on the table's later pages.
-fn is_selectable(line: &PagedLine) -> bool {
-    line.para != PARA_SENTINEL
-}
-
 /// The area `(x, y)` is in, or else the nearest: least far up or down, then
 /// least far to the side, then the narrowest, which is a text frame's where the
 /// text beside it goes around it, then first. Below the end of a short column,
@@ -581,13 +664,15 @@ fn line_area(line: &PagedLine) -> Xywh {
     (line.content_left, line.top(), line.content_right - line.content_left, line.line_height)
 }
 
-/// The line a click at `(x, y)` reads in the last table row of `elements`, the
-/// page's elements up to that row: one of the cell the point is in. A cell
-/// merged into the one above it (§17.4.84) shows that cell's text.
-fn nearest_line_in_row(elements: &[PageElement], x: f64, y: f64) -> Option<&PagedLine> {
-    let mut rows = elements.iter().rev().map_while(|el| match el {
-        PageElement::TableRow(row) => Some(row),
-        PageElement::Line(_) => None,
+/// The line a click at `(x, y)` reads in the last table row of `stretches`, the
+/// page's up to that row: one of the cell the point is in, of the paragraphs
+/// `within`. A cell merged into the one above it (§17.4.84) shows that cell's
+/// text.
+fn nearest_line_in_row<'a>(stretches: &[Stretch<'a>], x: f64, y: f64, within: &Range<u32>) -> Option<&'a PagedLine> {
+    let is_readable = |line: &PagedLine| within.contains(&line.para);
+    let mut rows = stretches.iter().rev().map_while(|stretch| match *stretch {
+        Stretch::Row(row) => Some(row),
+        Stretch::Line(_) => None,
     });
     let row = rows.next()?;
     let above: Vec<&PagedTableRow> = rows.collect();
@@ -597,32 +682,45 @@ fn nearest_line_in_row(elements: &[PageElement], x: f64, y: f64) -> Option<&Page
         } else {
             cell
         };
-        text.lines.iter().any(is_selectable).then_some(((cell.x, row.y_top, cell.width_px, row.height_px), text))
+        text.lines.iter().any(is_readable).then_some(((cell.x, row.y_top, cell.width_px, row.height_px), text))
     }).collect();
     let cell = nearest_area(&cells, x, y)?;
-    let lines: Vec<(Xywh, &PagedLine)> = cell.lines.iter().filter(|l| is_selectable(l)).map(|l| (line_area(l), l)).collect();
+    let lines: Vec<(Xywh, &PagedLine)> = cell.lines.iter().filter(|l| is_readable(l)).map(|l| (line_area(l), l)).collect();
     nearest_area(&lines, x, y)
 }
 
-/// The `hitTest` char-granularity core. Finds the line the point is on, or the
-/// nearest one in the table cell or the column the point is in, then resolves
-/// the byte within it. Returns `None` only when the page has no selectable
-/// line. Word/paragraph expansion is applied by the caller against
-/// `ParaMeta.logical_text`.
-pub(crate) fn hit_test_impl(page: &PageLayout, x: f64, y: f64) -> Option<TextPos> {
-    let areas: Vec<(Xywh, usize)> = page.elements.iter().enumerate().filter_map(|(i, el)| match el {
-        PageElement::Line(line) => is_selectable(line).then(|| (line_area(line), i)),
-        PageElement::TableRow(row) => {
+/// Every text a page has that can be selected, for [`hit_test_impl`]. No range
+/// of ids holds `PARA_SENTINEL`, which a line has that repeats text shown
+/// elsewhere, such as a header row's on the table's later pages.
+pub(crate) const ANY_TEXT: Range<u32> = 0..PARA_SENTINEL;
+
+/// The `hitTest` char-granularity core. Finds the line of the paragraphs `within`
+/// that the point is on, or the nearest one in the table cell or the column the
+/// point is in, then resolves the byte within it. Returns `None` only when the
+/// page has no such line. Word/paragraph expansion is applied by the caller
+/// against `ParaMeta.logical_text`.
+///
+/// The blank between the text of a page and its notes is the text's, if it has
+/// any and `within` is not a note.
+pub(crate) fn hit_test_impl(page: &PageLayout, x: f64, y: f64, within: &Range<u32>) -> Option<TextPos> {
+    let is_readable = |line: &PagedLine| within.contains(&line.para);
+    let tops = page.notes.lines.iter().map(PagedLine::top).chain(page.notes.rows.iter().map(|row| row.y_top));
+    let is_above_notes = within.start < NOTE_PARAS && !page.elements.is_empty() && y < tops.fold(f64::INFINITY, f64::min);
+    let reach = if is_above_notes { page.elements.len() } else { usize::MAX };
+    let stretches: Vec<Stretch> = stretches(page).take(reach).collect();
+    let areas: Vec<(Xywh, usize)> = stretches.iter().enumerate().filter_map(|(i, stretch)| match stretch {
+        Stretch::Line(line) => is_readable(line).then(|| (line_area(line), i)),
+        Stretch::Row(row) => {
             let left = row.cells.iter().map(|c| c.x).fold(f64::INFINITY, f64::min);
             let right = row.cells.iter().map(|c| c.x + c.width_px).fold(left, f64::max);
             let area = (left, row.y_top, right - left, row.height_px);
-            row.cells.iter().flat_map(|c| &c.lines).any(is_selectable).then_some((area, i))
+            row.cells.iter().flat_map(|c| &c.lines).any(is_readable).then_some((area, i))
         }
     }).collect();
     let i = nearest_area(&areas, x, y)?;
-    let line = match &page.elements[i] {
-        PageElement::Line(line) => line,
-        PageElement::TableRow(_) => nearest_line_in_row(&page.elements[..=i], x, y)?,
+    let line = match stretches[i] {
+        Stretch::Line(line) => line,
+        Stretch::Row(_) => nearest_line_in_row(&stretches[..=i], x, y, within)?,
     };
     Some(resolve_x_on_line(line, x))
 }
@@ -643,9 +741,9 @@ pub(crate) fn selection_rects_impl(page: &PageLayout, start: TextPos, end: TextP
 fn selection_tints(page: &PageLayout, start: TextPos, end: TextPos) -> Vec<Placed> {
     let (start, end) = if end < start { (end, start) } else { (start, end) };
     let mut rects: Vec<Placed> = Vec::new();
-    for_each_body_line(page, |line| {
+    for_each_line(page, |line| {
         let para = line.para;
-        if para == PARA_SENTINEL || para < start.para || para > end.para {
+        if para < start.para || para > end.para {
             return;
         }
         let lo = if para == start.para { start.byte } else { 0 };
@@ -913,7 +1011,7 @@ pub(crate) fn hit_test_object_impl(
     // below in-front). A chart item is the same `Item.image` seam under its
     // `chart::<relId>` key; the kind alone diverges.
     let mut hit: Option<ObjectHit> = None;
-    for_each_body_line(page, |line| {
+    for_each_line(page, |line| {
         if hit.is_some() {
             return;
         }
@@ -982,7 +1080,7 @@ fn object_boxes(page: &PageLayout, rel_id: &str) -> Vec<Placed> {
             rects.push(anchored_box(ai));
         }
     }
-    for_each_body_line(page, |line| {
+    for_each_line(page, |line| {
         for seg in &line.segments {
             for (left, it) in items_with_left(seg) {
                 if object_picture(it).is_some_and(|i| i.rel_id == rel_id) {
@@ -1286,10 +1384,8 @@ pub(crate) fn extract_range_impl(
     let mut blocks: Vec<Block> = Vec::new();
     let mut open_table: Option<(usize, usize, FragTable)> = None;
 
-    for para_id in start.para..=end.para {
-        let Some(meta) = paras.get(para_id as usize) else {
-            continue;
-        };
+    let of_ids = (0..=end.para).zip(paras).skip(start.para as usize);
+    for (para_id, meta) in of_ids {
         let text_len = meta.logical_text.len() as u32;
         let raw_lo = if para_id == start.para { start.byte } else { 0 };
         let raw_hi = if para_id == end.para { end.byte } else { text_len };
@@ -1530,7 +1626,7 @@ mod tests {
     #[test]
     fn empty_line_hits_para_zero() {
         let page = page_with(line_with(vec![], 7));
-        let pos = hit_test_impl(&page, 5.0, 20.0).expect("hit");
+        let pos = hit_test_impl(&page, 5.0, 20.0, &ANY_TEXT).expect("hit");
         assert_eq!(pos, TextPos::new(7, 0));
     }
 
@@ -1542,7 +1638,7 @@ mod tests {
         let text = mk_item("Item", 40.0, &[(0, 10.0), (1, 10.0), (2, 10.0), (3, 10.0)], false, 0);
         let page = page_with(line_with(vec![marker, text], 0));
         // Hit on the marker (x in [0,20)) snaps to para-start byte 0.
-        let pos = hit_test_impl(&page, 5.0, 20.0).expect("hit");
+        let pos = hit_test_impl(&page, 5.0, 20.0, &ANY_TEXT).expect("hit");
         assert_eq!(pos, TextPos::new(0, 0));
         // Selecting the whole para (byte 0..) paints the marker box + text.
         let rects = selection_rects_impl(&page, TextPos::new(0, 0), TextPos::new(0, 4));
@@ -1557,43 +1653,13 @@ mod tests {
         let hello = mk_item("Hello", 50.0, &[(0, 10.0), (1, 10.0), (2, 10.0), (3, 10.0), (4, 10.0)], false, 0);
         let page = page_with(line_with(vec![hello], 0));
         // Hit near the 'l' (x≈25) → byte within [0,5].
-        let pos = hit_test_impl(&page, 25.0, 20.0).expect("hit");
+        let pos = hit_test_impl(&page, 25.0, 20.0, &ANY_TEXT).expect("hit");
         assert_eq!(pos.para, 0);
         let (s, e) = word_bounds("Hello", pos.byte as usize);
         assert_eq!((s, e), (0, 5));
         let rects = selection_rects_impl(&page, TextPos::new(0, s as u32), TextPos::new(0, e as u32));
         assert_eq!(rects.len(), 1);
         assert!((rects[0].w - 50.0).abs() < 1e-6);
-    }
-
-    // The guard is a `debug_assert!` — it compiles OUT under `--release`,
-    // so this should_panic test is only valid in debug builds. Gating it keeps the
-    // release suite green without promoting the guard to a hard `assert!`.
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "registered out of order")]
-    fn exactly_once_guard_fires_on_desync() {
-        // The debug-assert guards a REAL invariant: a `next_id` ahead of
-        // the sink length (what an out-of-walk / double-register would produce)
-        // trips it. next_id=3 but sink empty ⇒ 0 != 3 ⇒ panic.
-        let mut next = 3u32;
-        let mut sink: Vec<ParaMeta> = Vec::new();
-        let mut cap = ParaCapture {
-            next_id: &mut next,
-            sink: &mut sink,
-            location: ParaLocation::Body { sec: 0, block: 0 },
-            nested: false,
-        };
-        cap.register(|id| ParaMeta {
-            para_id: id,
-            logical_text: String::new(),
-            location: ParaLocation::Body { sec: 0, block: 0 },
-            alignment: LineAlign::Left,
-            base_rtl: false,
-            numbering: None,
-            runs: Vec::new(),
-            anchored_images: Vec::new(),
-        });
     }
 
     #[test]

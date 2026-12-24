@@ -311,7 +311,7 @@ impl Band {
         crate::wml::linked::begin_pass();
         let story = layout_story(
             blocks, font_cache, geo.content_width_px(), style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering,
-            Some(geo),
+            Some(geo), None,
         )?;
         let mut boxes = Vec::new();
         let mut wraps = false;

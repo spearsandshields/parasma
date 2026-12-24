@@ -86,7 +86,8 @@
 //! harness cannot render what Word rendered). Do not "fix" a `FontCeiling`
 //! deviation by changing layout.
 
-use crate::wml::page::{PageElement, PageLayout, PARA_SENTINEL};
+use crate::wml::page::{PageElement, PageLayout};
+use crate::wml::select::NOTE_PARAS;
 use crate::Viewer;
 use std::io::Read;
 
@@ -631,7 +632,7 @@ fn page_text_into(out: &mut String, page: &PageLayout) {
         PageElement::Line(l) => vec![l],
         PageElement::TableRow(row) => row.cells.iter().flat_map(|cell| &cell.lines).collect(),
     });
-    for l in lines.filter(|l| l.para != PARA_SENTINEL) {
+    for l in lines.filter(|l| l.para < NOTE_PARAS) {
         for it in l.segments.iter().flat_map(|seg| &seg.items) {
             push_normalized(out, &it.text);
         }

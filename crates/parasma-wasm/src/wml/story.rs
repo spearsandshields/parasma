@@ -28,6 +28,7 @@ use crate::wml::paragraph::{
 };
 use crate::wml::render::layout_inline_text_boxes;
 use crate::wml::section::PageGeometry;
+use crate::wml::select::{ParaCapture, ParaLocation};
 use crate::wml::table::{layout_table, OpenMerges};
 use crate::wml::text_frame::lift;
 
@@ -53,7 +54,8 @@ pub(crate) struct StoryCache {
 /// measured on it.
 ///
 /// `frames_on` is the page of a header or footer, whose framed paragraphs stand
-/// in their frames (`wml::text_frame`).
+/// in their frames (`wml::text_frame`). `capture` takes the paragraphs of a story
+/// that can be selected, a note.
 #[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
 pub(crate) fn layout_story(
     blocks: &[BlockContent],
@@ -65,12 +67,16 @@ pub(crate) fn layout_story(
     theme_fonts: &ThemeFonts,
     numbering: &HashMap<(i64, i64), NumberingLevelDef>,
     frames_on: Option<&PageGeometry>,
+    mut capture: Option<&mut ParaCapture>,
 ) -> Result<StoryCache, JsValue> {
     let mut list_counters = ListCounters::default();
     let mut flat = Vec::new();
     flatten_blocks(blocks, &mut flat);
     let mut out_blocks = Vec::new();
-    for block in &flat {
+    for (i, block) in flat.iter().enumerate() {
+        if let Some(cap) = capture.as_deref_mut() {
+            cap.location = ParaLocation::Body { sec: cap.location.block().0, block: i };
+        }
         match block {
             FlatBlock::Para(p) => {
                 let marker = resolve_numbering_marker(p, numbering, &mut list_counters, style_ctx);
@@ -88,7 +94,7 @@ pub(crate) fn layout_story(
                     &[],
                     None,
                     ParaPlace::Flow,
-                    None,
+                    capture.as_deref_mut(),
                 )?;
                 layout_inline_text_boxes(
                     &mut cache,
@@ -113,7 +119,7 @@ pub(crate) fn layout_story(
                     theme_fonts,
                     numbering,
                     &mut list_counters,
-                    None,
+                    capture.as_deref_mut(),
                 )?;
                 out_blocks.push(BlockCache::Table(cache));
             }
@@ -366,7 +372,7 @@ pub(crate) fn position_part(
                     placed.lines.push(
                         PagedLine {
                             segments,
-                            // None but in a text frame of the body.
+                            // None but in a note, or in a text frame of the body.
                             para: pc.para_id.unwrap_or(PARA_SENTINEL),
                             baseline_y,
                             ascent,

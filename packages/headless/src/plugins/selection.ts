@@ -793,7 +793,8 @@ export function selectionPlugin(
 
       // selection.drag(query) — pointer-move during a drag. Dispatch on the LIVE
       // selection kind (only a dragging kind accepts moves): a text drag extends
-      // on the pointer surface, a cells drag is same-sheet-gated, a slide drag
+      // on the pointer surface within the text it started in (the document's or
+      // one note's), a cells drag is same-sheet-gated, a slide drag
       // resolves on the ANCHOR slide clamped to the anchor target (the
       // drag never escapes the shape/cell). Seq-guarded, LATEST-WINS.
       ctx.commands.register("selection.drag", async (q: SelectionQuery): Promise<void> => {
@@ -801,7 +802,7 @@ export function selectionPlugin(
         const cur = state();
         if (cur.kind === "text" && cur.dragging) {
           const seq = ++gestureSeq;
-          const hit = await viewer.hitTest(q.loc, q.x, q.y, "char");
+          const hit = await viewer.hitTest({ ...q.loc, within: cur.anchor }, q.x, q.y, "char");
           if (seq !== gestureSeq) return; // stale / out-of-order → DROP (newer wins)
           const s = state();
           if (s.kind !== "text" || !s.dragging || !hit || hit.kind !== "text" || hit.target) return;
@@ -869,9 +870,9 @@ export function selectionPlugin(
       }),
 
       // selection.extendTo(query) — shift+click / shift+drag. On a PAGE: keep the
-      // existing text anchor, move the focus (char granularity — no word-snap on
-      // extend, v1). On the GRID: extend the range (a header shift+click extends
-      // the row/col band to the used extent — Excel convention). On a
+      // existing text anchor, move the focus within its text (char granularity — no
+      // word-snap on extend, v1). On the GRID: extend the range (a header
+      // shift+click extends the row/col band to the used extent — Excel convention). On a
       // SLIDE: re-anchor like a plain pointer-down (PML v1 has no extend).
       ctx.commands.register("selection.extendTo", async (q: SelectionQuery): Promise<void> => {
         if (toolMode !== "select") return;
@@ -882,7 +883,9 @@ export function selectionPlugin(
           return;
         }
         const seq = ++gestureSeq;
-        const hit = await viewer.hitTest(q.loc, q.x, q.y, "char");
+        const from = state();
+        const loc = from.kind === "text" ? { ...q.loc, within: from.anchor } : q.loc;
+        const hit = await viewer.hitTest(loc, q.x, q.y, "char");
         if (seq !== gestureSeq) return; // superseded → DROP
         if (!hit) return;
 

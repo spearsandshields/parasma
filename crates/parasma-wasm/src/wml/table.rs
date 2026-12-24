@@ -1413,7 +1413,7 @@ fn cell_para_location(
 /// separately from `ParaMeta`. A merged cell has the bottom border of the last
 /// of its rows. Cells are kept in cache `cell_idx` order so
 /// `ParaLocation::TableCell.cell` routes straight in.
-pub(crate) fn build_table_meta(cache: &TableCache) -> crate::wml::select::TableMeta {
+fn build_table_meta(cache: &TableCache) -> crate::wml::select::TableMeta {
     use crate::engine::fragment::FragBorder;
     use crate::wml::select::{CellMeta, CellMetaRow, TableMeta};
     // Parasma tracks solid-only cell borders (color + width); style is "single".
@@ -1845,12 +1845,14 @@ pub(crate) fn layout_table(
     theme_fonts: &ThemeFonts,
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
     list_counters: &mut ListCounters,
-    // Selection capture: `Some` on the body cache-build walk (threaded from
-    // `run_layout_impl`), `None` on the hdr/ftr build.
-    capture: Option<&mut crate::wml::select::ParaCapture>,
+    // Selection capture: `Some` in a text that can be selected (`ParaCapture`).
+    mut capture: Option<&mut crate::wml::select::ParaCapture>,
 ) -> Result<TableCache, JsValue> {
-    let (mut cache, draft) = build_table(TableHost::Story, font_cache, table, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture)?;
+    let (mut cache, draft) = build_table(TableHost::Story, font_cache, table, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture.as_deref_mut())?;
     cache.settle(draft, content_width, font_cache);
+    if let Some(cap) = capture {
+        cap.tables.insert(cap.location.block(), build_table_meta(&cache));
+    }
     Ok(cache)
 }
 
@@ -1875,7 +1877,6 @@ fn build_table<'a>(
     // are stamped below.
     mut capture: Option<&mut crate::wml::select::ParaCapture>,
 ) -> Result<(TableCache, TableDraft<'a>), JsValue> {
-    use crate::wml::select::ParaLocation;
     // Extract the sec/block prefix the caller seeded (Body or TableCell both
     // carry it); cells rewrite `row`/`cell` onto this prefix.
     //
@@ -1888,13 +1889,7 @@ fn build_table<'a>(
     // nested-cell paragraphs are captured as BODY fallback so their text still
     // copies (as body text, not in-grid). A full node-path lands with the
     // full node-path addressing.
-    let (cap_sec, cap_block) = match capture.as_deref() {
-        Some(cap) => match cap.location {
-            ParaLocation::Body { sec, block }
-            | ParaLocation::TableCell { sec, block, .. } => (sec, block),
-        },
-        None => (0, 0),
-    };
+    let (cap_sec, cap_block) = capture.as_deref().map_or((0, 0), |cap| cap.location.block());
     let props = table.properties();
     let style = TableStyle::of(props, style_ctx);
 
@@ -2874,15 +2869,16 @@ mod tests {
         let numbering_levels = HashMap::new();
         let mut list_counters = ListCounters::default();
 
-        let mut next_id = 0u32;
         let mut sink: Vec<ParaMeta> = Vec::new();
+        let mut tables = HashMap::new();
         let mut cap = ParaCapture {
-            next_id: &mut next_id,
-            sink: &mut sink,
+            first: 0,
+            paras: &mut sink,
+            tables: &mut tables,
             location: ParaLocation::TableCell { sec: 0, block: 0, row: 0, cell: 0 },
             nested: false,
         };
-        let cache = layout_table(
+        layout_table(
             &font_cache,
             &outer,
             400.0,
@@ -2911,8 +2907,6 @@ mod tests {
         );
 
         // End-to-end: extraction over the full range emits every text (nothing lost).
-        let mut tables = HashMap::new();
-        tables.insert((0usize, 0usize), build_table_meta(&cache));
         let last = sink.len() as u32 - 1;
         let end_byte = sink.last().map(|m| m.logical_text.len() as u32).unwrap_or(0);
         let frag = extract_range_impl(&sink, &tables, TextPos::new(0, 0), TextPos::new(last, end_byte));

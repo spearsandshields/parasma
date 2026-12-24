@@ -1824,6 +1824,13 @@ struct PushRecord { page: PageLayout, open_comment_ids: Vec<i64>, section_page_i
 /// Plain (non-wasm_bindgen) impl: the capture-gate test override. Kept out of
 /// the `#[wasm_bindgen]` blocks so the cfg-paired pair can't perturb codegen.
 impl Viewer {
+    /// Forget what could be copied: the document or its layout is another one.
+    fn drop_copy_sources(&self) {
+        self.para_meta.borrow_mut().clear();
+        self.table_meta.borrow_mut().clear();
+        self.note_text.take();
+    }
+
     /// Test-only capture forcing. Production is `false` by construction
     /// — capture stays gated on `page_fixed_floats` or a running
     /// head in the section's bands alone, which the unforced zero-asserts pin.
@@ -1933,8 +1940,8 @@ pub struct Viewer {
     /// is held across an `await` — RefCell's runtime check enforces the
     /// rest.
     pages: RefCell<Vec<PageLayout>>,
-    /// The ParaMeta side table captured during the cache-build
-    /// walk (the extraction source of truth). Indexed by document-order para id
+    /// The ParaMeta side table of the document's text, captured during the
+    /// cache-build walk (the extraction source of truth). Indexed by document-order para id
     /// (`para_meta[para_id]`); rebuilt every layout generation. Interior
     /// mutability like `pages` so the additive capture never needs `&mut self`.
     para_meta: RefCell<Vec<crate::wml::select::ParaMeta>>,
@@ -1944,6 +1951,8 @@ pub struct Viewer {
     /// grid; cell CONTENT arrives from `para_meta`. Rebuilt every layout
     /// generation, cleared alongside `para_meta`.
     table_meta: RefCell<HashMap<(usize, usize), crate::wml::select::TableMeta>>,
+    /// The same of the footnotes and endnotes.
+    note_text: RefCell<crate::wml::select::NoteText>,
     /// Font cache for text shaping. Fonts are pushed from JS via `loadFont()`.
     font_cache: FontCache,
 
@@ -2170,6 +2179,7 @@ impl Viewer {
             pages: RefCell::new(Vec::new()),
             para_meta: RefCell::new(Vec::new()),
             table_meta: RefCell::new(HashMap::new()),
+            note_text: RefCell::default(),
             font_cache: FontCache::new(),
             images: RefCell::new(HashMap::new()),
             image_rel_ids: RefCell::new(HashSet::new()),
@@ -2346,8 +2356,7 @@ impl Viewer {
         let no_column_balance = setting("noColumnBalance");
         self.pages.borrow_mut().clear();
         self.layout_truncated_at.set(None); // fresh doc/run starts untruncated
-        self.para_meta.borrow_mut().clear(); // drop stale selection metadata
-        self.table_meta.borrow_mut().clear(); // drop stale table structure
+        self.drop_copy_sources();
         self.selection.set(None); // drop stale selection on doc switch
         #[cfg(feature = "sml")]
         self.cell_selection.set(None); // drop stale SML cell selection on doc switch
@@ -2626,8 +2635,7 @@ impl Viewer {
         // Clear shared engine state (matches loadDocx's prologue).
         self.pages.borrow_mut().clear();
         self.layout_truncated_at.set(None); // fresh doc/run starts untruncated
-        self.para_meta.borrow_mut().clear(); // drop stale selection metadata
-        self.table_meta.borrow_mut().clear(); // drop stale table structure
+        self.drop_copy_sources();
         self.selection.set(None); // drop stale selection on doc switch
         #[cfg(feature = "sml")]
         self.cell_selection.set(None); // drop stale SML cell selection on doc switch
@@ -2674,8 +2682,7 @@ impl Viewer {
         // Clear shared engine state (matches loadDocx/loadXlsx's prologue).
         self.pages.borrow_mut().clear();
         self.layout_truncated_at.set(None); // fresh doc/run starts untruncated
-        self.para_meta.borrow_mut().clear(); // drop stale selection metadata
-        self.table_meta.borrow_mut().clear(); // drop stale table structure
+        self.drop_copy_sources();
         self.selection.set(None); // drop stale selection on doc switch
         #[cfg(feature = "sml")]
         self.cell_selection.set(None); // drop stale SML cell selection on doc switch
@@ -3087,8 +3094,7 @@ impl Viewer {
 
         self.pages.borrow_mut().clear();
         self.layout_truncated_at.set(None); // fresh doc/run starts untruncated
-        self.para_meta.borrow_mut().clear(); // drop stale selection metadata
-        self.table_meta.borrow_mut().clear(); // drop stale table structure
+        self.drop_copy_sources();
         self.selection.set(None); // drop stale selection on doc switch
         #[cfg(feature = "sml")]
         self.cell_selection.set(None); // drop stale SML cell selection on doc switch
@@ -3138,16 +3144,15 @@ impl Viewer {
 
         let mut global_page_idx: usize = 0;
         let mut list_counters = wml::numbering::ListCounters::default();
-        // Document-order paragraph id counter + ParaMeta sink,
+        // ParaMeta sink of the document's text, a paragraph's id its place there,
         // threaded as an EXPLICIT parameter (never a thread-local) through the
         // cache-build walk only. Declared beside `list_counters`, OUTSIDE the
-        // 'sec loop, so a full run reseeds both from 0 and the checkpoint resume
+        // 'sec loop, so a full run starts it afresh and the checkpoint resume
         // path (which still rebuilds ALL sections' caches before its skip)
         // produces identical ids. Moved into `self.para_meta` after the loop.
-        let mut next_para_id: u32 = 0;
         let mut para_sink: Vec<crate::wml::select::ParaMeta> = Vec::new();
         // Table structure sink, keyed (sec, block),
-        // filled beside `para_sink` in the FlatBlock::Table arm and published to
+        // filled beside `para_sink` and published to
         // `self.table_meta` after the loop (co-located with the para_meta publish).
         let mut table_sink: HashMap<(usize, usize), crate::wml::select::TableMeta> = HashMap::new();
         // The body's paragraphs of a running-head style (STYLEREF,
@@ -3211,18 +3216,19 @@ impl Viewer {
             let mut flat_blocks = Vec::new();
             flatten_blocks(&section.blocks, &mut flat_blocks);
             for (block_idx, block) in flat_blocks.iter().enumerate() {
+                let mut cap = crate::wml::select::ParaCapture {
+                    first: 0,
+                    paras: &mut para_sink,
+                    tables: &mut table_sink,
+                    location: crate::wml::select::ParaLocation::Body { sec: sec_idx, block: block_idx },
+                    nested: false,
+                };
                 match block {
                     FlatBlock::Para(p) => {
                         let marker = resolve_numbering_marker(
                             p, &w.numbering_levels, &mut list_counters,
                             &w.style_ctx,
                         );
-                        let mut cap = crate::wml::select::ParaCapture {
-                            next_id: &mut next_para_id,
-                            sink: &mut para_sink,
-                            location: crate::wml::select::ParaLocation::Body { sec: sec_idx, block: block_idx },
-                            nested: false,
-                        };
                         let mut cache = layout_paragraph(
                             &self.font_cache, p, content_width, marker.as_ref(),
                             &w.style_ctx, w.default_ppr.as_ref(),
@@ -3238,16 +3244,7 @@ impl Viewer {
                         block_caches.push(BlockCache::Paragraph(cache));
                     }
                     FlatBlock::Table(t) => {
-                        let mut cap = crate::wml::select::ParaCapture {
-                            next_id: &mut next_para_id,
-                            sink: &mut para_sink,
-                            location: crate::wml::select::ParaLocation::TableCell { sec: sec_idx, block: block_idx, row: 0, cell: 0 },
-                            nested: false,
-                        };
                         let cache = layout_table(&self.font_cache, t, content_width, &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels, &mut list_counters, Some(&mut cap))?;
-                        // Capture the top-level table's
-                        // structure now that its cache is built (read-only).
-                        table_sink.insert((sec_idx, block_idx), crate::wml::table::build_table_meta(&cache));
                         block_caches.push(BlockCache::Table(cache));
                     }
                 }
@@ -5541,6 +5538,7 @@ impl Viewer {
         *self.para_meta.borrow_mut() = para_sink;
         // Publish the table structure side table.
         *self.table_meta.borrow_mut() = table_sink;
+        *self.note_text.borrow_mut() = note_book.into_text();
 
         // Page-dependent fields (PAGE, NUMPAGES, SECTION, SECTIONPAGES) and
         // running heads (STYLEREF) now that the pages are known. A header or
@@ -6817,7 +6815,7 @@ impl Viewer {
         // slice-culling is inherited via `cull::keep`. Empty/None ⇒ no-op ⇒
         // byte-identical render. Selection is doc-global; `selection_rects_impl`
         // filters by para, so a cross-page selection paints on every page owning
-        // covered paras (each page re-invokes this).
+        // covered paras (each page re-invokes this), a note's on each of its.
         crate::wml::select::paint_selection_pass(p, page, self.selection.get(), clip);
 
         // Column separator lines (§17.6.4 w:sep) — O(1) per page (one short

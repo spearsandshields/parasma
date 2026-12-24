@@ -90,6 +90,7 @@ use crate::wml::notes::{mark, mark_on_page, within_note, NoteKind};
 use crate::wml::page::{BlockCache, PageLayout, PagedLine, PlacedStory};
 use crate::wml::paragraph::{LineHeight, ParagraphCache};
 use crate::wml::section::ColumnDef;
+use crate::wml::select::{NoteText, ParaCapture};
 use crate::wml::story::{layout_story, position_part, position_story, BandEnd, StoryCache, StoryCut};
 use crate::wml::table::MergedBox;
 use crate::{legacy_layout, WmlRenderer};
@@ -463,6 +464,9 @@ impl NoteArea {
 
     fn put(&mut self, book: &NoteBook, page: &mut PageLayout, text_bottom: f64, foot: f64) {
         page.footnote_ids = self.refs.clone();
+        for note in &self.notes {
+            book.text.borrow_mut().set_mark((NoteKind::Foot, note.id), &note.mark);
+        }
         let mut stand = book.fill(&self.notes, self.end);
         let top = foot - stand.height;
         stand.placed.shift_down(if self.beneath_text { top.min(text_bottom) } else { top });
@@ -484,7 +488,7 @@ struct Stand {
     needs: f64,
 }
 
-/// What a story the book has laid out depends on: the note, or which of its own
+/// What a story the book has laid out depends on: the note, or which of the two
 /// separators, the mark it repeats, and its width.
 type StoryKey = (Result<i64, usize>, Option<String>, u64);
 
@@ -524,10 +528,10 @@ impl Endnotes {
         if !due || self.waiting.is_empty() {
             return;
         }
-        let (_, separator) = book.separator(endnotes, false);
-        let notes = self.waiting.drain(..).filter_map(|id| Some((mark(NoteKind::End, id), content(endnotes, id)?)));
-        for (mark, content) in std::iter::once((None, separator)).chain(notes) {
-            text.extend(book.lay_out(NoteKind::End, mark, content, width).into_iter().flat_map(|story| story.blocks));
+        let separator = book.separator(endnotes, false);
+        let notes = self.waiting.drain(..).filter_map(|id| Some((Some(id), mark(NoteKind::End, id), content(endnotes, id)?)));
+        for (id, mark, content) in std::iter::once((None, None, separator)).chain(notes) {
+            text.extend(book.lay_out(NoteKind::End, id, mark, content, width).into_iter().flat_map(|story| story.blocks));
         }
     }
 }
@@ -542,6 +546,8 @@ pub(crate) struct NoteBook<'a> {
     /// list none.
     plain_separators: [[BlockContent; 1]; 2],
     laid_out: RefCell<HashMap<StoryKey, Rc<StoryCache>>>,
+    /// What can be copied of them and of the endnotes.
+    text: RefCell<NoteText>,
 }
 
 impl<'a> NoteBook<'a> {
@@ -569,22 +575,25 @@ impl<'a> NoteBook<'a> {
             plain(RunContent::ContinuationSeparator(Box::new(CTEmpty))),
         ];
         let count = doc.footnotes.values().filter(|note| is_note(note)).count();
-        Self { doc, fonts, count, plain_separators, laid_out: RefCell::default() }
+        Self { doc, fonts, count, plain_separators, laid_out: RefCell::default(), text: RefCell::default() }
+    }
+
+    /// What can be copied of the notes, once they all stand on their pages.
+    pub(crate) fn into_text(self) -> NoteText {
+        self.text.into_inner()
     }
 
     /// What the separator of `notes` holds, or their continuation separator where
-    /// they are `continued`; and which one it is.
-    fn separator<'b>(&'b self, notes: &'b HashMap<i64, FootnoteEndnote>, continued: bool) -> (Result<i64, usize>, &'b [BlockContent]) {
+    /// they are `continued`.
+    fn separator<'b>(&'b self, notes: &'b HashMap<i64, FootnoteEndnote>, continued: bool) -> &'b [BlockContent] {
         let which = if continued { STFtnEdn::ContinuationSeparator } else { STFtnEdn::Separator };
-        match notes.values().filter(|n| n.r#type == Some(which)).min_by_key(|n| n.id) {
-            Some(note) => (Ok(note.id), &note.block_content),
-            None => (Err(usize::from(continued)), &self.plain_separators[usize::from(continued)]),
-        }
+        let own = notes.values().filter(|n| n.r#type == Some(which)).min_by_key(|n| n.id);
+        own.map_or(&self.plain_separators[usize::from(continued)], |note| &note.block_content)
     }
 
     fn separator_over(&self, notes: &Note, continued: bool) -> Option<Rc<StoryCache>> {
-        let (which, content) = self.separator(&self.doc.footnotes, continued);
-        self.story((which, None, notes.band.across().1.to_bits()), content)
+        let key = (Err(usize::from(continued)), None, notes.band.across().1.to_bits());
+        self.story(key, self.separator(&self.doc.footnotes, continued))
     }
 
     fn story_of(&self, note: &Note) -> Option<Rc<StoryCache>> {
@@ -604,22 +613,26 @@ impl<'a> NoteBook<'a> {
         if let Some(story) = self.laid_out.borrow().get(&key) {
             return Some(story.clone());
         }
-        let story = Rc::new(self.lay_out(NoteKind::Foot, key.1.clone(), content, f64::from_bits(key.2))?);
+        let story = Rc::new(self.lay_out(NoteKind::Foot, key.0.ok(), key.1.clone(), content, f64::from_bits(key.2))?);
         self.laid_out.borrow_mut().insert(key, story.clone());
         Some(story)
     }
 
-    /// The story of `content`, which is of a note of `kind` with the mark `mark`,
-    /// at the width `width`. `None` if it cannot be laid out, which nothing in it
-    /// can cause.
-    fn lay_out(&self, kind: NoteKind, mark: Option<String>, content: &[BlockContent], width: f64) -> Option<StoryCache> {
+    /// The story of `content` at the width `width`: that of the note `id` of
+    /// `kind`, which has the mark `mark`, or a separator, which is no text to
+    /// select. `None` if it cannot be laid out, which nothing in it can cause.
+    fn lay_out(&self, kind: NoteKind, id: Option<i64>, mark: Option<String>, content: &[BlockContent], width: f64) -> Option<StoryCache> {
         // The comments open in the text around a reference do not reach into
         // its note.
         let open = OPEN_COMMENT_IDS.with(RefCell::take);
-        let story = within_note(kind, mark, || layout_story(
+        let lay_out = |capture: Option<&mut ParaCapture>| within_note(kind, mark, || layout_story(
             content, self.fonts, width, &self.doc.style_ctx, self.doc.default_ppr.as_ref(),
-            self.doc.default_tab_stop_px, &self.doc.theme_fonts, &self.doc.numbering_levels, None,
+            self.doc.default_tab_stop_px, &self.doc.theme_fonts, &self.doc.numbering_levels, None, capture,
         ));
+        let story = match id {
+            Some(id) => self.text.borrow_mut().capture((kind, id), |capture| lay_out(Some(capture))),
+            None => lay_out(None),
+        };
         OPEN_COMMENT_IDS.with(|c| c.replace(open));
         story.ok()
     }

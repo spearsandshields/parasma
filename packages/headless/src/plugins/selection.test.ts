@@ -18,7 +18,7 @@
  * the unified clear).
  */
 import { describe, it, expect, vi } from "vitest";
-import { Viewer } from "@parasma/core";
+import { Viewer, type DocLoc, type TextPos } from "@parasma/core";
 import { createKernel } from "..";
 import { loaderPlugin } from "./loader";
 import { viewportPlugin } from "./viewport";
@@ -59,6 +59,8 @@ class FakeWasm {
   readonly pending: Array<() => void> = [];
   readonly setSelectionCalls: RecordedSel[] = [];
   readonly hitTestCalls: number[][] = [];
+  /** The text each hitTest was to stay in (`DocLoc.within`). */
+  readonly withinCalls: Array<TextPos | undefined> = [];
 
   constructor(private readonly pages: number = 1) {}
 
@@ -92,8 +94,9 @@ class FakeWasm {
   // Deterministic per query x: char → collapsed pos at byte x; word → a 3-byte
   // range [x-1, x+2] around x; paragraph → the whole-para range [0, 100]. This
   // lets the gesture tests assert the ENGINE range is applied verbatim.
-  docHitTest(loc: { surface: number }, x: number, _y: number, g: string): unknown {
+  docHitTest(loc: DocLoc, x: number, _y: number, g: string): unknown {
     this.hitTestCalls.push([loc.surface, x]);
+    this.withinCalls.push(loc.within);
     const pos = { para: 0, byte: x };
     let result: unknown = { kind: "text", surface: loc.surface, pos };
     if (g === "word") {
@@ -415,6 +418,18 @@ describe("plugin-selection", () => {
       expect(sel.anchor).toEqual({ para: 0, byte: 5 });
       expect(sel.focus).toEqual({ para: 0, byte: 40 });
     }
+  });
+
+  it("a drag and a shift+click stay in the text the selection started in, a new click does not", async () => {
+    const { kernel, wasm } = await bootKernel();
+    wasm.withinCalls.length = 0;
+    await kernel.exec("selection.begin", { loc: { surface: 0 }, x: 5, y: 1 });
+    await kernel.exec("selection.drag", { loc: { surface: 1 }, x: 15, y: 1 });
+    await kernel.exec("selection.end");
+    await kernel.exec("selection.extendTo", { loc: { surface: 0 }, x: 40, y: 1 });
+    await kernel.exec("selection.begin", { loc: { surface: 0 }, x: 7, y: 1 });
+    const anchor = { para: 0, byte: 5 };
+    expect(wasm.withinCalls).toEqual([undefined, anchor, anchor, undefined]);
   });
 
   it("extendTo with no prior selection anchors at the click point", async () => {

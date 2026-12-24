@@ -12,6 +12,10 @@ are held stable regardless.
 
 - Documents: search finds the text of footnotes and endnotes too. A match there
   is marked and scrolled to like any other.
+- Documents: the text of footnotes and endnotes can be selected and copied, a
+  note's number with it. A selection stays in the text it starts in, so a drag
+  from the text into a note marks no text of the note, or the other way round. A
+  note on two pages is copied whole.
 - Documents: endnotes stand after the text of the document, or of their section
   if the file asks for that, and go on over as many pages as they need, as in
   Word. They stood at the foot of the page that refers to them, with its

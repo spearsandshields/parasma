@@ -41,6 +41,7 @@
 //! `assert_golden` for why that asymmetry exists.
 
 use super::wml::page::{GlyphStream, PageElement, PageLayout, PagedLine, PagedTableCell, PagedTableRow, PositionedTextBox};
+use super::wml::select::{Granularity, TextPos, NOTE_PARAS};
 use super::{LayoutStats, Viewer};
 use std::io::Write;
 
@@ -14734,7 +14735,7 @@ fn a_line_is_marked_up_to_its_last_letter() {
 /// click, past the line's last letter and its edge, as wide as any other.
 #[test]
 fn the_space_that_ends_a_line_is_selected_past_its_edge() {
-    use crate::wml::select::{hit_test_impl, selection_rects_impl, TextPos};
+    use crate::wml::select::{hit_test_impl, selection_rects_impl, TextPos, ANY_TEXT};
     let space = 11.0 * 96.0 / 72.0 * 569.0 / 2048.0;
     for (dir, runs, jc) in [
         ("", r("", &filler(0, 3)), "both"),
@@ -14787,7 +14788,7 @@ fn the_space_that_ends_a_line_is_selected_past_its_edge() {
             } else {
                 0.5 - space
             };
-            let hit = |x: f64| hit_test_impl(&page, x, line.baseline_y).map(|pos| pos.byte);
+            let hit = |x: f64| hit_test_impl(&page, x, line.baseline_y, &ANY_TEXT).map(|pos| pos.byte);
             assert_eq!(hit(edge + out), Some(end), "{dir}: a click past the space");
             assert_eq!(hit(edge), Some(word_end), "{dir}: a click at the edge");
         }
@@ -21713,6 +21714,157 @@ fn search_finds_the_text_of_notes() {
     let found: Vec<(usize, f64)> = pages.iter().enumerate()
         .flat_map(|(i, page)| v.collect_search_rects(i, page, "needle", crate::SearchOpts::default())).map(|m| (m.page, m.y)).collect();
     assert_eq!(found, [(0, top(&pages[0].notes.lines[1])), (1, top(pages[1].notes.lines.last().unwrap()))], "a note on two pages");
+}
+
+/// Where a page shows `text` first: the page, and the left edge, the right edge
+/// and the middle height of it there.
+fn place_of(v: &Viewer, text: &str) -> (usize, f64, f64, f64) {
+    v.pages.borrow().iter().enumerate().find_map(|(i, page)| {
+        let found = v.collect_search_rects(i, page, text, crate::SearchOpts::default());
+        found.first().map(|m| &m.rects[0]).map(|at| (i, at.x, at.x + at.w, at.y + at.h / 2.0))
+    }).unwrap_or_else(|| panic!("{text} on a page"))
+}
+
+/// The selection a drag makes from before `from` to behind `to`, as a pointer
+/// makes it.
+fn dragged(v: &Viewer, from: &str, to: &str) -> (TextPos, TextPos) {
+    let ((page, x, _, y), (to_page, _, to_x, to_y)) = (place_of(v, from), place_of(v, to));
+    let hit = |page, at, within| v.hit_text(page, at, within, Granularity::Char).map(|(pos, _)| pos);
+    let start = hit(page, (x + 0.1, y), None).expect("text at the start");
+    (start, hit(to_page, (to_x - 0.1, to_y), Some(start)).unwrap_or(start))
+}
+
+/// What is copied of a selection, a paragraph a line, a note's mark as `[1]`, and
+/// a table's cells between bars.
+fn copied(v: &Viewer, (start, end): (TextPos, TextPos)) -> String {
+    use crate::engine::fragment::Block;
+    fn text(blocks: &[Block]) -> String {
+        let blocks: Vec<String> = blocks.iter().map(|block| match block {
+            Block::Para(para) => para.runs.iter().map(|r| r.footnote_mark.as_ref().map_or(r.text.clone(), |mark| format!("[{mark}]"))).collect(),
+            Block::Table(table) => table.rows.iter().flat_map(|row| &row.cells).map(|cell| format!("|{}|", text(&cell.blocks))).collect(),
+        }).collect();
+        blocks.join("\n")
+    }
+    text(&v.extract_text(start, end).blocks)
+}
+
+/// The own mark of a footnote or an endnote (`kind`), then `text`.
+fn marked(kind: &str, text: &str) -> String {
+    p("", &(format!("<w:r><w:{kind}Ref/></w:r>") + &r("", text)))
+}
+
+/// The text of the document, of each footnote and of each endnote can be selected
+/// and copied, each on its own. A drag that leaves the one it starts in goes to the
+/// nearest place in that, and a selection whose other end is in another one to the
+/// end of its own on that side.
+#[test]
+fn a_selection_stays_in_the_text_it_starts_in() {
+    let foot = [marked("footnote", " foota") + &p("", &r("", "footb")), marked("footnote", " footc")];
+    let end = [marked("endnote", " enda"), marked("endnote", " endb")];
+    let refs = [note_ref("footnote", 1, false), note_ref("footnote", 2, false), note_ref("endnote", 1, false), note_ref("endnote", 2, false)];
+    let body = p("", &(r("", "texta") + &refs.concat())) + &p("", &r("", "textb"));
+    let v = layout(with_endnotes(noted_docx(15, "", &[&foot[0], &foot[1]], &body), "", &[&end[0], &end[1]]));
+    let inside = [
+        ("texta", "textb", "texta[1][2][i][ii]\ntextb"), ("foota", "footb", "foota\nfootb"), ("footc", "footc", "footc"), ("enda", "enda", "enda"),
+    ];
+    for (from, to, want) in inside {
+        let (start, end) = dragged(&v, from, to);
+        assert_eq!(copied(&v, (start, end)), want, "from {from} to {to}");
+        assert_eq!(copied(&v, (end, start)), want, "from {to} to {from}");
+    }
+    let outside = [
+        ("textb", "footb", "textb"), ("textb", "endb", "textb"), ("texta", "footc", "texta[1][2][i][ii]\ntextb"),
+        ("footb", "texta", "[1] foota\n"), ("footb", "footc", "footb"), ("footc", "foota", "[2] "),
+        ("enda", "textb", "[i] "), ("enda", "endb", "enda"), ("enda", "footc", "enda"), ("endb", "enda", "[ii] "),
+    ];
+    for (from, to, want) in outside {
+        let (start, end) = dragged(&v, from, to);
+        let story = v.note_text.borrow().story_of(start.para);
+        assert!(story.contains(&end.para), "a drag from {from} to {to} ends at {end:?}");
+        let (page, _, x, y) = place_of(&v, to);
+        let (end, _) = v.hit_text(page, (x - 0.1, y), None, Granularity::Char).expect("text");
+        assert!(!story.contains(&end.para));
+        assert_eq!(copied(&v, (start, end)), want, "from {from}, the other end in {to}");
+        v.doc_set_selection_core(Some(crate::select_dispatch::DocSelectionArg::Text { start, end }));
+        assert_eq!(copied(&v, v.selection.get().expect("a selection")), want, "what is marked is what is copied");
+    }
+
+    // All of the text, by its ends.
+    let all = (TextPos::new(0, 0), TextPos::new(u32::MAX, u32::MAX));
+    assert_eq!(copied(&v, all), "texta[1][2][i][ii]\ntextb");
+
+    let expanded = |text: &str, granularity| {
+        let (page, x, right, y) = place_of(&v, text);
+        let (pos, range) = v.hit_text(page, ((x + right) / 2.0, y), None, granularity).unwrap();
+        let (from, to) = range.unwrap();
+        copied(&v, (TextPos::new(pos.para, from as u32), TextPos::new(pos.para, to as u32)))
+    };
+    for (text, para) in [("foota", "[1] foota"), ("footc", "[2] footc"), ("endb", "[ii] endb"), ("textb", "textb")] {
+        assert_eq!(expanded(text, Granularity::Word), text);
+        assert_eq!(expanded(text, Granularity::Paragraph), para);
+    }
+
+    // The blank above the footnotes is the text's, but not for a drag out of one.
+    let page = v.pages.borrow()[0].clone();
+    let blank = (150.0, page.notes.lines[0].top() - 30.0);
+    let (pos, _) = v.hit_text(0, blank, None, Granularity::Char).unwrap();
+    assert!((NOTE_PARAS..).contains(&pos.para), "the endnotes are the last of the text there");
+    let from = dragged(&v, "footb", "footb").0;
+    let (pos, _) = v.hit_text(0, blank, Some(from), Granularity::Char).unwrap();
+    assert_eq!(pos.para + 1, from.para, "the first paragraph of the same footnote");
+
+    // The tint lies on what is selected, and nowhere else.
+    let at = place_of(&v, "footb");
+    let (start, end) = dragged(&v, "footb", "footb");
+    let rects = crate::wml::select::selection_rects_impl(&page, start, end);
+    assert_eq!(rects.len(), 1);
+    assert!((rects[0].y..rects[0].y + rects[0].h).contains(&at.3) && (rects[0].x - at.1).abs() < 1.0, "{rects:?}");
+}
+
+/// What a note holds is copied once and in its order: a note on two pages, a
+/// paragraph that both have a part of, and a table.
+#[test]
+fn a_note_is_copied_whole() {
+    let words: String = (0..900).map(|i| format!("w{i} ")).collect();
+    let table = tbl(&format!("<w:tr>{}{}</w:tr>", tc(&p("", &r("", "cella"))), tc(&p("", &r("", "cellb")))));
+    let note = marked("footnote", " first") + &table + &p("", &r("", &words)) + &p("", &r("", "last"));
+    let v = layout(noted_docx(15, "", &[&note, &p("", &r("", "other"))], &(fillers(40) + &noted("text", 1) + &noted("text", 2))));
+    let (first, last) = (place_of(&v, "first"), place_of(&v, "last"));
+    assert!(first.0 < last.0, "the note is on two pages: {first:?} {last:?}");
+    let (start, end) = dragged(&v, "first", "last");
+    assert_eq!(copied(&v, (start, end)), format!("first\n|cella||cellb|\n{words}\nlast"));
+    assert_eq!(copied(&v, dragged(&v, "cellb", "cellb")), "|||cellb|");
+    for page in &v.pages.borrow()[first.0..=last.0] {
+        let marked = crate::wml::select::selection_rects_impl(page, start, end).len();
+        assert!(marked > 1, "each page marks its part");
+    }
+}
+
+/// A note that is copied has the mark it shows, also where each page starts its
+/// numbers afresh and the note's comes from the page (§17.11.19).
+#[test]
+fn a_note_is_copied_with_its_mark() {
+    let notes = [marked("footnote", " one"), marked("footnote", " two"), marked("footnote", " three")];
+    let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
+    let body = noted("a", 1) + &noted("b", 2) + &fillers(60) + &noted("c", 3);
+    let v = layout(noted_docx(15, r#"<w:numRestart w:val="eachPage"/>"#, &notes, &body));
+    assert_eq!(page_notes(&v), [vec!["-", "1 one", "2 two"], vec!["-", "1 three"]]);
+    for (text, want) in [("one", "[1] one"), ("two", "[2] two"), ("three", "[1] three")] {
+        let (_, end) = dragged(&v, text, text);
+        assert_eq!(copied(&v, (TextPos::new(end.para, 0), end)), want);
+    }
+}
+
+/// A click finds a picture in a note, as one in the text.
+#[test]
+fn a_picture_in_a_note_can_be_clicked() {
+    let note = p("", &(r("", "note") + &picture_drawing(false, "")));
+    let v = layout(noted_docx(15, "", &[&note], &noted("text", 1)));
+    let (page, _, right, _) = place_of(&v, "note");
+    let page = &v.pages.borrow()[page];
+    let middle = page.notes.lines[1].baseline_y - 25.0;
+    let hit = crate::wml::select::hit_test_object_impl(page, right + 50.0, middle, &|_: &str| true, &|_: &str| false);
+    assert_eq!(hit.map(|hit| (hit.kind, hit.rect.w, hit.rect.h)), Some(("inlineImage", 100.0, 50.0)));
 }
 
 /// The lines of text and of notes on each page, the separator with the notes.
@@ -29326,6 +29478,20 @@ fn band_texts(v: &Viewer, header: bool) -> Vec<Vec<String>> {
     v.pages.borrow().iter().map(|page| page.band(header).0.iter().map(|l| line_text(l).trim_end().to_owned()).collect()).collect()
 }
 
+/// Endnotes after a section are not the headings' text: under them the page
+/// goes on with the last heading before it, not with a later one.
+#[test]
+fn a_running_head_passes_over_endnotes() {
+    let header = p("", &styleref(r#""heading 1""#, "Cached"));
+    let section = p(&format!("<w:sectPr>{PG}</w:sectPr>"), &(r("", "One") + &note_ref("endnote", 1, false)));
+    let body = [heading("Alpha", false), section, plain("Two", false), heading("Beta", true)].concat();
+    let docx = in_compat_mode(Some(15), hf_docx(&rh_styles(), &header, "<w:p/>", &body));
+    let v = layout(with_endnotes(docx, r#"<w:pos w:val="sectEnd"/>"#, &[&plain("note", false)]));
+    let shown = lines_of_pages(&v);
+    assert!(shown[0].iter().any(|line| line == "note"), "the note stands after its section: {shown:?}");
+    assert_eq!(band_texts(&v, true)[1..], [["Alpha"], ["Beta"]]);
+}
+
 /// A header STYLEREF shows the first heading on each page, even one under
 /// text of the previous heading's section, and a page with no heading shows
 /// the last one before it, never the stored result. The page draws it.
@@ -29915,7 +30081,7 @@ fn a_nested_table_places_its_text_as_in_the_body() {
 /// page's, and a running head takes a heading there.
 #[test]
 fn text_nested_two_deep_is_read_like_any_other() {
-    use crate::wml::select::{hit_test_impl, selection_rects_impl, TextPos};
+    use crate::wml::select::{hit_test_impl, selection_rects_impl, TextPos, ANY_TEXT};
     let field = |code: &str, stored: &str| format!(r#"<w:fldSimple w:instr=" {code} ">{}</w:fldSimple>"#, r("", stored));
     let inner = [
         heading("Deephead", false),
@@ -29934,7 +30100,7 @@ fn text_nested_two_deep_is_read_like_any_other() {
     let found = v.collect_search_rects(0, &pages[0], "needle", crate::SearchOpts::default());
     assert_eq!(found.len(), 1);
     let at = &found[0].rects[0];
-    let pos = hit_test_impl(&pages[0], at.x + 1.0, at.y + at.h / 2.0).expect("text under the match");
+    let pos = hit_test_impl(&pages[0], at.x + 1.0, at.y + at.h / 2.0, &ANY_TEXT).expect("text under the match");
     assert_eq!(v.para_meta.borrow()[pos.para as usize].logical_text, "Needle");
     let selected = selection_rects_impl(&pages[0], TextPos::new(pos.para, 0), TextPos::new(pos.para, 6));
     assert_eq!(selected.len(), 1);
@@ -31200,7 +31366,7 @@ fn restart_merged_cell() {
 /// Every word on `v`'s pages that a click in its middle does not find, as
 /// `(page, word, what the click reads)`, and how many words there are.
 fn words_a_click_misses(v: &Viewer) -> (Vec<(usize, String, String)>, usize) {
-    use crate::wml::{linebreak::CHAR_START_SENTINEL, page::PARA_SENTINEL, select::hit_test_impl};
+    use crate::wml::{linebreak::CHAR_START_SENTINEL, page::PARA_SENTINEL, select::{hit_test_impl, ANY_TEXT}};
     let meta = v.para_meta.borrow();
     let (mut missed, mut words) = (Vec::new(), 0);
     for (n, page) in v.pages.borrow().iter().enumerate() {
@@ -31216,7 +31382,7 @@ fn words_a_click_misses(v: &Viewer) -> (Vec<(usize, String, String)>, usize) {
                     x += it.width;
                     if it.char_start == CHAR_START_SENTINEL || it.is_only_whitespace() || it.content_width < 1.0 { continue; }
                     words += 1;
-                    let hit = hit_test_impl(page, middle, line.baseline_y - 1.0).expect("a page with text");
+                    let hit = hit_test_impl(page, middle, line.baseline_y - 1.0, &ANY_TEXT).expect("a page with text");
                     if hit.para != line.para || !(it.char_start..=it.char_start + it.char_len).contains(&hit.byte) {
                         let read = meta.get(hit.para as usize).map_or("", |m| m.logical_text.as_str());
                         missed.push((n, it.text.clone(), read.chars().take(20).collect()));
@@ -31287,9 +31453,9 @@ fn a_mark_on_a_tall_pictures_line_ends_where_the_next_line_starts() {
 /// it is in, not the text level with it in another one.
 #[test]
 fn a_click_on_blank_space_stays_in_its_cell_or_column() {
-    use crate::wml::select::hit_test_impl;
+    use crate::wml::select::{hit_test_impl, ANY_TEXT};
     let reads = |v: &Viewer, x: f64, y: f64| -> String {
-        let pos = hit_test_impl(&v.pages.borrow()[0], x, y).expect("text on the page");
+        let pos = hit_test_impl(&v.pages.borrow()[0], x, y, &ANY_TEXT).expect("text on the page");
         v.para_meta.borrow()[pos.para as usize].logical_text.clone()
     };
     let place = |v: &Viewer, text: &str| -> (f64, f64) {
@@ -31319,7 +31485,7 @@ fn a_click_on_blank_space_stays_in_its_cell_or_column() {
 /// A cell merged into the one above it (§17.4.84) has no text of its own.
 #[test]
 fn a_click_in_a_merged_cell_reads_the_cell_it_belongs_to() {
-    use crate::wml::select::hit_test_impl;
+    use crate::wml::select::{hit_test_impl, ANY_TEXT};
     let row = |merge: &str, a: &str, b: &str| format!(
         r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/>{merge}</w:tcPr>{}</w:tc><w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr>"#,
         p("", &r("", a)), p("", &r("", b)));
@@ -31327,7 +31493,7 @@ fn a_click_in_a_merged_cell_reads_the_cell_it_belongs_to() {
     let v = layout(numbering_docx("", "", &[&table, "<w:p/>"].concat()));
     let pages = v.pages.borrow();
     let PageElement::TableRow(last) = &pages[0].elements[2] else { panic!("a table row") };
-    let pos = hit_test_impl(&pages[0], last.cells[0].x + 20.0, last.y_top + last.height_px / 2.0).expect("text");
+    let pos = hit_test_impl(&pages[0], last.cells[0].x + 20.0, last.y_top + last.height_px / 2.0, &ANY_TEXT).expect("text");
     assert_eq!(v.para_meta.borrow()[pos.para as usize].logical_text, "merged");
 }
 
@@ -32692,7 +32858,7 @@ fn text_with_too_little_room_beside_a_frame_goes_below_it() {
 /// and its bookmark work.
 #[test]
 fn framed_text_is_found_selected_and_copied_like_the_text_around_it() {
-    use crate::wml::select::{extract_range_impl, hit_test_impl, selection_rects_impl, TextPos};
+    use crate::wml::select::{extract_range_impl, hit_test_impl, selection_rects_impl, TextPos, ANY_TEXT};
     use crate::engine::fragment::Block;
     let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#;
     let item = |paragraph: String| paragraph.replace("<w:spacing", r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing"#);
@@ -32715,7 +32881,7 @@ fn framed_text_is_found_selected_and_copied_like_the_text_around_it() {
         let [hit] = &found[..] else { panic!("found {} times", found.len()) };
         let rect = hit.rects[0];
         assert!(rect.x > COLUMN_X && rect.x < COLUMN_X + 200.0 && (rect.y - COLUMN_Y - at).abs() < 0.1, "in the frame: {:?}", (rect.x, rect.y));
-        let pos = hit_test_impl(&pages[0], rect.x + 1.0, rect.y + rect.h / 2.0).expect("text there");
+        let pos = hit_test_impl(&pages[0], rect.x + 1.0, rect.y + rect.h / 2.0, &ANY_TEXT).expect("text there");
         assert_eq!(v.para_meta.borrow()[pos.para as usize].logical_text, "Needle", "a click reads it");
         let selected = selection_rects_impl(&pages[0], TextPos::new(pos.para, 0), TextPos::new(pos.para, 6));
         let [selected] = &selected[..] else { panic!("selected in {} pieces", selected.len()) };
@@ -32868,7 +33034,7 @@ fn text_over_the_top_of_its_line_is_drawn_with_what_is_above_it() {
 /// says, and its text is read before theirs.
 #[test]
 fn a_drop_cap_stands_beside_the_first_lines_of_its_paragraph() {
-    use crate::wml::select::{extract_range_impl, hit_test_impl, TextPos};
+    use crate::wml::select::{extract_range_impl, hit_test_impl, TextPos, ANY_TEXT};
     use crate::engine::fragment::Block;
     let space = r#"w:before="240" w:after="0" w:line="240""#;
     let cap = |attrs: &str| framed_p(&format!(r#"w:lines="3" w:hSpace="150" w:wrap="around" w:vAnchor="text" {attrs}"#), &r(r#"<w:sz w:val="96"/>"#, "T"))
@@ -32889,7 +33055,7 @@ fn a_drop_cap_stands_beside_the_first_lines_of_its_paragraph() {
     assert_px(lines[3].2, 32.0 + 48.0, "with no gap");
 
     let pages = v.pages.borrow();
-    let pos = hit_test_impl(&pages[0], COLUMN_X + 10.0, COLUMN_Y + 50.0).expect("text there");
+    let pos = hit_test_impl(&pages[0], COLUMN_X + 10.0, COLUMN_Y + 50.0, &ANY_TEXT).expect("text there");
     assert_eq!(v.para_meta.borrow()[pos.para as usize].logical_text, "T", "a click reads it");
     let copied = extract_range_impl(&v.para_meta.borrow(), &v.table_meta.borrow(), TextPos::new(1, 0), TextPos::new(2, 4));
     let copied: Vec<String> = copied.blocks.iter().map(|b| match b {

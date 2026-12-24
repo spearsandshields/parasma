@@ -297,7 +297,7 @@ fn box_story(
     TEXT_BOX_DEPTH.with(|d| d.set(depth + 1));
     let story = layout_story(
         &raw.block_content, font_cache, inner_width(width_px, insets), style_ctx, default_ppr,
-        default_tab_stop_px, theme_fonts, numbering_levels, None,
+        default_tab_stop_px, theme_fonts, numbering_levels, None, None,
     );
     // Counted out before an error returns, so a failed box leaves no depth behind.
     TEXT_BOX_DEPTH.with(|d| d.set(depth));

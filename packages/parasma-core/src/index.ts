@@ -243,14 +243,15 @@ export interface SearchRect {
 
 /**
  * Selection — a logical, layout-independent WML text position:
- * `para` is the document-order paragraph counter assigned in the block-cache
- * build; `byte` is the offset into that paragraph's LOGICAL text (pre-pack
- * concatenation), snapped to a shaped-cluster boundary. Stable across zoom AND
- * re-layout (unlike a page-derived position), so it is THE currency `hitTest`
- * produces and `selectionRects`/`setSelection` consume.
+ * `para` is the id of a paragraph of the document's text or of a footnote or
+ * endnote, rising through each of these texts in its order; `byte` is the offset
+ * into that paragraph's LOGICAL text (pre-pack concatenation), snapped to a
+ * shaped-cluster boundary. Stable across zoom AND re-layout (unlike a
+ * page-derived position), so it is THE currency `hitTest` produces and
+ * `selectionRects`/`setSelection` consume.
  */
 export interface TextPos {
-  /** Document-order paragraph counter (block-cache build walk). */
+  /** The paragraph's id. Do not compute with it: a note's are far apart from the text's. */
   para: number;
   /** Byte offset into the paragraph's logical text (cluster-snapped). */
   byte: number;
@@ -351,12 +352,18 @@ export interface DocLoc {
   /** PML only — the drag clamp: resolve within this target (a drag never
    *  escapes its anchor shape/cell). */
   clamp?: PmlTargetRef;
+  /** WML only — resolve within the text this position is in: the document's
+   *  own, or one footnote's or endnote's (a drag never leaves the text it
+   *  started in). */
+  within?: TextPos;
 }
 
 /**
  * THE selection currency: the one cross-boundary "what is selected"
  * union (`setSelection`/`selectionRects`/`extractRange` all take it; `null`
- * clears — replacing the three legacy per-format clear sentinels).
+ * clears — replacing the three legacy per-format clear sentinels). A `text`
+ * selection is in one text, that of `start`: the document's or one note's.
+ * Where `end` is in another, it goes to the end of its own on that side.
  */
 export type DocSelection =
   | { kind: "text"; start: TextPos; end: TextPos }

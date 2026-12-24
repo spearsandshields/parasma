@@ -12,7 +12,7 @@
 //! WIRE SHAPES (plain JS objects; structured-clone-safe so the worker's generic
 //! dispatcher ships them unchanged):
 //!
-//! - `DocLoc` — `{ surface, scrollX?, scrollY?, clamp? }`. `surface` is the
+//! - `DocLoc` — `{ surface, scrollX?, scrollY?, clamp?, within? }`. `surface` is the
 //!   0-based page (WML) / sheet (SML grid) / slide (PML). `scrollX`/`scrollY`
 //!   (BOTH present) address the SML grid's content space — they must cross the
 //!   boundary because frozen panes make viewport→content non-affine
@@ -21,13 +21,17 @@
 //!   surface, which preserves the legacy behavior where WML-shaped probes
 //!   no-op'd on a spreadsheet. WML/PML ignore scroll offsets. `clamp`
 //!   (`{targetKind, targetA, targetB}`) is the PML drag clamp — resolve within
-//!   that shape/cell (a drag never escapes its anchor target).
+//!   that shape/cell (a drag never escapes its anchor target). `within`
+//!   (`{para, byte}`) is the WML one — resolve within the text that this position
+//!   is in: the document's own, or one footnote's or endnote's.
 //! - `DocSelection` — the ONE cross-boundary selection currency:
 //!   `{ kind:"text", start:{para,byte}, end:{para,byte} }` |
 //!   `{ kind:"cells", sheet, range:{r0,c0,r1,c1}, anchor?:{row,col} }` |
 //!   `{ kind:"pmlText", slide, target, start, end }`. `null` CLEARS — replacing
 //!   the three legacy sentinel conventions (negative para / negative sheet /
-//!   negative slide).
+//!   negative slide). A WML text selection is in one text, the document's or a
+//!   note's, that of `start`: an `end` in another stands for the end of this one
+//!   on that side (`NoteText::selection`).
 //! - `DocHit` — `{ kind:"text", surface, pos, range?, target? }` (WML: no
 //!   `target`; PML: `target` present) | `{ kind:"cell", surface, zone, row,
 //!   col, mergeAnchor? }` (SML grid).
@@ -51,7 +55,8 @@
 
 use wasm_bindgen::prelude::*;
 
-use crate::wml::select::TextPos;
+use crate::engine::fragment::DocFragment;
+use crate::wml::select::{extract_range_impl, hit_test_impl, word_bounds, Granularity, TextPos, ANY_TEXT, NOTE_PARAS};
 use crate::{js_set, LoadedDoc, Viewer};
 
 // ─── Parsed wire types ───────────────────────────────────────────────────────
@@ -63,6 +68,7 @@ pub(crate) struct DocLocArg {
     pub(crate) scroll: Option<(f64, f64)>,
     #[cfg(feature = "pml")]
     pub(crate) clamp: Option<crate::pml::select::PmlTarget>,
+    pub(crate) within: Option<TextPos>,
 }
 
 /// A parsed `DocSelection` — the native currency behind `docSetSelection` /
@@ -121,6 +127,7 @@ fn parse_loc(loc: &JsValue) -> Option<DocLocArg> {
         scroll,
         #[cfg(feature = "pml")]
         clamp,
+        within: get(loc, "within").and_then(|at| parse_textpos(&at)),
     })
 }
 
@@ -234,6 +241,42 @@ fn object_hit_js(surface: usize, kind: &str, key: &str, x: f64, y: f64, w: f64, 
 //     natively testable — the JsValue shells below only parse + delegate) ─────
 
 impl Viewer {
+    /// Run `f` on the logical text of paragraph `para`, the document's or a note's.
+    fn on_paragraph<T>(&self, para: u32, f: impl FnOnce(&str) -> T) -> T {
+        let (text, notes) = (self.para_meta.borrow(), self.note_text.borrow());
+        let meta = match para.checked_sub(NOTE_PARAS) {
+            Some(place) => notes.paras.get(place as usize),
+            None => text.get(para as usize),
+        };
+        f(meta.map_or("", |meta| &meta.logical_text))
+    }
+
+    /// Where the point `(x, y)` on page `surface` is in its text, or in the text
+    /// that `within` is in, and the word or the paragraph there.
+    pub(crate) fn hit_text(&self, surface: usize, (x, y): (f64, f64), within: Option<TextPos>, granularity: Granularity) -> Option<(TextPos, Option<(usize, usize)>)> {
+        let within = within.map_or(ANY_TEXT, |at| self.note_text.borrow().story_of(at.para));
+        let pos = hit_test_impl(self.pages.borrow().get(surface)?, x, y, &within)?;
+        // Word/paragraph boundaries live HERE, in the captured logical text, never
+        // recomputed in TS.
+        let range = match granularity {
+            Granularity::Char => None,
+            Granularity::Word => Some(self.on_paragraph(pos.para, |text| word_bounds(text, pos.byte as usize))),
+            Granularity::Paragraph => Some((0, self.on_paragraph(pos.para, str::len))),
+        };
+        Some((pos, range))
+    }
+
+    /// The text of the WML selection from `start` to `end`.
+    pub(crate) fn extract_text(&self, start: TextPos, end: TextPos) -> DocFragment {
+        let notes = self.note_text.borrow();
+        let (start, end) = notes.selection(start, end);
+        if start.para < NOTE_PARAS {
+            extract_range_impl(&self.para_meta.borrow(), &self.table_meta.borrow(), start, end)
+        } else {
+            notes.extract(start, end)
+        }
+    }
+
     /// Route a selection to its state cell BY KIND, clearing the sibling kinds
     /// so the engine cells mirror the TS protocol (the selection kinds are
     /// mutually exclusive; `None` clears all three). Same cells, same
@@ -250,9 +293,9 @@ impl Viewer {
         match sel {
             None => {}
             Some(DocSelectionArg::Text { start, end }) => {
-                // Normalize start <= end via TextPos's lexicographic Ord. A
+                // Normalizes start <= end via TextPos's lexicographic Ord. A
                 // collapsed range (caret) is a valid Some that paints nothing.
-                self.selection.set(Some(if end < start { (end, start) } else { (start, end) }));
+                self.selection.set(Some(self.note_text.borrow().selection(start, end)));
             }
             #[cfg(feature = "sml")]
             Some(DocSelectionArg::Cells { sheet, range, anchor_row, anchor_col }) => {
@@ -316,29 +359,13 @@ impl Viewer {
         let Some(loc) = parse_loc(&loc) else { return JsValue::NULL };
         match &self.loaded {
             LoadedDoc::Wml(_) => {
-                use crate::wml::select::{hit_test_impl, word_bounds, Granularity};
-                let pages = self.pages.borrow();
-                let Some(pg) = pages.get(loc.surface) else { return JsValue::NULL };
-                let Some(pos) = hit_test_impl(pg, x, y) else { return JsValue::NULL };
+                let Some((pos, range)) = self.hit_text(loc.surface, (x, y), loc.within, Granularity::from_str(granularity)) else {
+                    return JsValue::NULL;
+                };
                 let obj = js_sys::Object::new();
                 js_set(&obj, "kind", &JsValue::from_str("text"));
                 js_set(&obj, "surface", &JsValue::from_f64(loc.surface as f64));
                 js_set(&obj, "pos", &textpos_js(pos.para, pos.byte));
-                // Word/paragraph expansion against the captured logical text
-                // boundaries live HERE, never recomputed in TS.
-                let range = match Granularity::from_str(granularity) {
-                    Granularity::Char => None,
-                    Granularity::Word => {
-                        let meta = self.para_meta.borrow();
-                        let lt = meta.get(pos.para as usize).map(|m| m.logical_text.as_str()).unwrap_or("");
-                        Some(word_bounds(lt, pos.byte as usize))
-                    }
-                    Granularity::Paragraph => {
-                        let meta = self.para_meta.borrow();
-                        let end = meta.get(pos.para as usize).map(|m| m.logical_text.len()).unwrap_or(0);
-                        Some((0usize, end))
-                    }
-                };
                 if let Some((s, e)) = range {
                     // range endpoints share `pos.para` — word/paragraph never
                     // cross paragraphs.
@@ -460,6 +487,7 @@ impl Viewer {
                 use crate::wml::select::selection_rects_impl;
                 let pages = self.pages.borrow();
                 let Some(pg) = pages.get(loc.surface) else { return arr };
+                let (start, end) = self.note_text.borrow().selection(start, end);
                 for r in selection_rects_impl(pg, start, end) {
                     arr.push(&rect_js(r.x, r.y, r.w, r.h));
                 }
@@ -524,13 +552,10 @@ impl Viewer {
         let Some(sel) = parse_selection(&sel) else { return JsValue::NULL };
         match (&self.loaded, sel) {
             (LoadedDoc::Wml(_), DocSelectionArg::Text { start, end }) => {
-                use crate::wml::select::extract_range_impl;
                 // A pure READ over the layout-time para/table side tables; never
                 // walks the paged/visual output, so a byte range maps to a
                 // contiguous LOGICAL slice.
-                let paras = self.para_meta.borrow();
-                let tables = self.table_meta.borrow();
-                crate::frag_to_jsvalue(&extract_range_impl(&paras, &tables, start, end))
+                crate::frag_to_jsvalue(&self.extract_text(start, end))
             }
             #[cfg(feature = "sml")]
             (LoadedDoc::Sml(s), DocSelectionArg::Cells { sheet, range, .. }) => {

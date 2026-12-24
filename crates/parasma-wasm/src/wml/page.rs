@@ -527,9 +527,9 @@ pub(crate) enum PageElement {
 }
 
 /// `PagedLine::para` for lines that carry no captured paragraph
-/// id (header/footer, footnote band, endnotes, textbox interior — the streams
-/// excluded from selection). The text's own lines, a table cell's too, carry the real
-/// document-order id propagated from `ParagraphCache::para_id`.
+/// id (header/footer, textbox interior, the notes' separators — the streams
+/// excluded from selection). The lines of the text and of the notes, a table cell's
+/// too, carry the real id propagated from `ParagraphCache::para_id`.
 pub(crate) const PARA_SENTINEL: u32 = u32::MAX;
 
 /// A line as positioned on a specific page. Coordinates are absolute within
@@ -538,9 +538,9 @@ pub(crate) const PARA_SENTINEL: u32 = u32::MAX;
 pub(crate) struct PagedLine {
     /// Always ≥1. The non-float case is a single full-width segment.
     pub(crate) segments: Vec<LineSegment>,
-    /// The document-order paragraph id this line belongs
+    /// The id of the paragraph this line belongs
     /// to (from `ParagraphCache::para_id`), or `PARA_SENTINEL` for non-captured
-    /// streams (hdr/ftr, footnote band, endnotes, textbox). Every painted line knows its
+    /// streams (hdr/ftr, the notes' separators, textbox). Every painted line knows its
     /// paragraph so `hitTest` can return `TextPos.para` and `selectionRects` can
     /// filter lines by paragraph range.
     pub(crate) para: u32,

@@ -66,8 +66,8 @@ use crate::field::{self, FieldInstruction, TextCase};
 use crate::wml::content_walk;
 use crate::wml::hdr_ftr::HdrFtrSlot;
 use crate::wml::loader::Section;
-use crate::wml::page::{BlockCache, PageElement, PARA_SENTINEL};
-use crate::wml::select::ParaMeta;
+use crate::wml::page::{BlockCache, PageElement};
+use crate::wml::select::{ParaMeta, NOTE_PARAS};
 
 /// The paragraph style a STYLEREF argument names: the paragraph style whose
 /// name it is, ignoring case, or for a number 1 to 9, the style named
@@ -272,7 +272,8 @@ impl RunningHeads {
     }
 }
 
-/// The paragraphs a page's body lines and table cells belong to.
+/// The paragraphs of the document's text that a page's body lines and table
+/// cells belong to, so not those of the endnotes that stand there.
 fn page_paras(elements: &[PageElement]) -> impl Iterator<Item = u32> + '_ {
     elements
         .iter()
@@ -287,7 +288,7 @@ fn page_paras(elements: &[PageElement]) -> impl Iterator<Item = u32> + '_ {
             )
         })
         .map(|l| l.para)
-        .filter(|&id| id != PARA_SENTINEL)
+        .filter(|&id| id < NOTE_PARAS)
 }
 
 /// The largest paragraph id on the pages so far, which is `seen` before the
