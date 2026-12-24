@@ -30606,6 +30606,17 @@ fn a_section_keeps_its_sides_on_anothers_page() {
     assert_eq!((left(&pages[0].header_lines[0]), left(&pages[1].header_lines[0])), (96.0, 48.0));
 }
 
+/// The notes of a shared page stand at the foot that the first section gives it,
+/// also one that the text of the second refers to (§17.11.21).
+#[test]
+fn the_notes_of_a_shared_page_stand_at_its_foot() {
+    let first = exact_lines(1).replace("</w:pPr>", &format!("<w:sectPr>{}</w:sectPr></w:pPr>", PG.replace(r#"w:bottom="1440""#, r#"w:bottom="2880""#)));
+    let v = layout(last_section_continuous(noted_docx(15, "", &[&exact_lines(2)], &(first + &noted("text", 1)))));
+    let pages = v.pages.borrow();
+    let last = pages[0].notes.lines.last().expect("the note's last line");
+    near(last.top() + last.line_height, 1056.0 - 192.0, "where the note ends");
+}
+
 /// Each page of sections that differ can be laid out again from its start.
 #[test]
 fn restart_a_page_that_sections_share() {
