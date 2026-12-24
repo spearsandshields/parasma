@@ -20,10 +20,11 @@ use crate::engine::images::PictureStyle;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::{emu_to_px, pt_to_px};
 
+use super::blank::{blank_format, written, Blank, Blanks};
 use super::drawings::SheetDrawing;
 use super::format::CellFormats;
 use super::model::{
-    col_hidden, covered_columns, CellModel, CellText, ColRun, ColWidth, HAlign, MergeRegion, SheetModel,
+    col_run, covered_columns, CellText, ColRun, ColWidth, HAlign, MergeRegion, RowData, SheetModel,
 };
 
 /// §18.3.1.13: convert a column's CHARACTER-UNIT width to a file `@width`
@@ -56,17 +57,14 @@ impl ColWidth {
 }
 
 /// The pixels the 1-based column `col` takes: none when it is hidden, else the
-/// width of the first `<col>` run that covers it and has one (§18.3.1.13),
-/// else the sheet's default (§18.3.1.81). Every rail is built from this.
+/// width of its `<col>` run (§18.3.1.13), else the sheet's default (§18.3.1.81).
+/// Every rail is built from this.
 pub(crate) fn col_px(runs: &[ColRun], default: ColWidth, col: u32, mdw: f64) -> f64 {
-    if col_hidden(runs, col) {
+    let run = col_run(runs, col);
+    if run.is_some_and(|r| r.hidden) {
         return 0.0;
     }
-    runs.iter()
-        .filter(|r| (r.min..=r.max).contains(&col))
-        .find_map(|r| r.width)
-        .map_or(default, ColWidth::Stored)
-        .px(mdw)
+    run.and_then(|r| r.width).map_or(default, ColWidth::Stored).px(mdw)
 }
 
 /// One painted cell on a page, in page-local pixel coordinates.
@@ -171,6 +169,10 @@ pub(crate) struct SheetPage {
     /// the bottom edge.
     pub(crate) row_rails: Vec<f64>,
     pub(crate) cells: Vec<PageCell>,
+    /// The cells that the sheet does not write and that have a look all the same.
+    pub(crate) blanks: Vec<Blank>,
+    /// The sheet's `<col>` records, which say how `blanks` look.
+    pub(crate) columns: Rc<[ColRun]>,
     /// The workbook's formats, which the cells name.
     pub(crate) formats: Rc<CellFormats>,
     pub(crate) show_grid_lines: bool,
@@ -318,6 +320,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
             dims: model.dimensions,
             default_row_height_pt: model.default_row_height_pt,
             row_heights_pt: heights,
+            columns: model.col_runs.clone(),
             col_px: &col_px,
             drawings: &model.drawings,
             charts: &model.charts,
@@ -325,16 +328,10 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
         },
         page,
     );
-    // Map populated rows to their cells for O(1) lookup (last duplicate wins —
-    // the HashMap-insert rule the original single-pass paginate applied).
-    let mut row_text: std::collections::HashMap<u32, &Vec<CellModel>> =
-        std::collections::HashMap::new();
-    for rd in &model.rows {
-        row_text.insert(rd.row, &rd.cells);
-    }
-    (0..plan.pages.len())
-        .map(|i| fill_plan_page(&plan, i, |r| row_text.get(&r).map(|v| v.as_slice())))
-        .collect()
+    // Map the rows for O(1) lookup (last duplicate wins — the HashMap-insert
+    // rule the original single-pass paginate applied).
+    let rows: std::collections::HashMap<u32, &RowData> = model.rows.iter().map(|rd| (rd.row, rd)).collect();
+    (0..plan.pages.len()).map(|i| fill_plan_page(&plan, i, |r| rows.get(&r).copied())).collect()
 }
 
 // ─── Grid v2: lazy pagination — plan (metadata math) + per-page fill ─────────
@@ -355,6 +352,8 @@ pub(crate) struct PlanInput<'a> {
     /// Explicit `@ht` rows (§18.3.1.73, points) in DOCUMENT order — duplicate
     /// row numbers last-wins (the HashMap-insert rule the eager walk applied).
     pub(crate) row_heights_pt: Vec<(u32, f64)>,
+    /// The sheet's `<col>` records.
+    pub(crate) columns: Rc<[ColRun]>,
     /// The pixels of a 1-based column ([`col_px`]).
     pub(crate) col_px: &'a dyn Fn(u32) -> f64,
     pub(crate) drawings: &'a [SheetDrawing],
@@ -392,6 +391,7 @@ pub(crate) struct PlanPage {
 pub(crate) struct SheetPlan {
     pub(crate) name: Rc<str>,
     pub(crate) formats: Rc<CellFormats>,
+    pub(crate) columns: Rc<[ColRun]>,
     pub(crate) show_grid_lines: bool,
     pub(crate) default_row_px: f64,
     /// Height exceptions (row, px), sorted by row, duplicates last-wins.
@@ -440,6 +440,8 @@ impl SheetPlan {
             col_rails: Vec::new(),
             row_rails: Vec::new(),
             cells: Vec::new(),
+            blanks: Vec::new(),
+            columns: self.columns.clone(),
             formats: self.formats.clone(),
             show_grid_lines: self.show_grid_lines,
             content_w: band.content_w,
@@ -595,6 +597,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     SheetPlan {
         name: input.name,
         formats: input.formats,
+        columns: input.columns,
         show_grid_lines: input.show_grid_lines,
         default_row_px,
         row_hx: exc,
@@ -609,14 +612,13 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
 
 /// Materialize ONE planned page into a full `SheetPage` — the original
 /// `paginate` flush body, fed by a row-content lookup instead of a whole-sheet
-/// map. `row_cells(r)` returns row `r`'s cells (eager: the model's row map;
-/// lazy: the chunk LRU via `RowsView::lookup`) or `None` for an
-/// absent row (it still occupies its rail — a sparse sheet is not a collapsed
-/// sheet).
+/// map. `row_at(r)` returns row `r` (eager: the model's row map; lazy: the chunk
+/// LRU via `RowsView::lookup`) or `None` for an absent row (it still occupies its
+/// rail — a sparse sheet is not a collapsed sheet).
 pub(crate) fn fill_plan_page<'a>(
     plan: &SheetPlan,
     page_no: usize,
-    mut row_cells: impl FnMut(u32) -> Option<&'a [CellModel]>,
+    row_at: impl Fn(u32) -> Option<&'a RowData>,
 ) -> SheetPage {
     let pp = &plan.pages[page_no];
     let band = &plan.bands[pp.band];
@@ -644,14 +646,19 @@ pub(crate) fn fill_plan_page<'a>(
     let last_row_on_page = pp.r1;
     let mut row_rails = Vec::with_capacity((pp.r1 - pp.r0 + 2) as usize);
     let mut cells = Vec::new();
+    let mut blanks = Blanks::new(&plan.columns, &plan.formats, (band.min_col, band.max_col));
     let mut merges: Vec<MergeBox> = Vec::new();
     let mut y = 0.0;
     row_rails.push(0.0);
     for row_num in pp.r0..=pp.r1 {
         let h = plan.height(row_num);
-        if let Some(row) = row_cells(row_num) {
+        let row = row_at(row_num);
+        let show_blanks = blanks.show(row);
+        if row.is_some() || show_blanks {
             let covered = covered_columns(&on_page, row_num, band.min_col, band.max_col);
-            for cm in row {
+            let place = (row_num, (row_num - pp.r0) as usize);
+            let anchors = if show_blanks { blanks.add(place, row, &covered, &on_page) } else { Vec::new() };
+            for cm in written(row).iter().chain(&anchors) {
                 // Only cells whose column falls in THIS band paint on its pages.
                 if cm.col < band.min_col || cm.col > band.max_col {
                     continue;
@@ -753,6 +760,8 @@ pub(crate) fn fill_plan_page<'a>(
         col_rails: col_x.clone(),
         row_rails,
         cells,
+        blanks: blanks.found(),
+        columns: plan.columns.clone(),
         formats: plan.formats.clone(),
         show_grid_lines: plan.show_grid_lines,
         content_w: band.content_w,
@@ -877,6 +886,21 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
                 feed_s(&mut h, &im.key);
             }
         }
+        // Fold the cells that are not written and what they look like, with the
+        // same non-empty guard.
+        for b in &p.blanks {
+            byte(&mut h, b'B');
+            feed_f(&mut h, b.rows.0 as f64);
+            feed_f(&mut h, b.rows.1 as f64);
+            let mut col = b.cols.0;
+            while col <= b.cols.1 {
+                let (format, last) = blank_format(b.row_format, &p.columns, &p.formats, col);
+                feed_f(&mut h, f64::from(col));
+                feed_f(&mut h, f64::from(last.min(b.cols.1)));
+                p.formats.get(format).hash_into(&byte, &feed_f, &feed_s, &mut h);
+                col = last + 1;
+            }
+        }
         // Fold anchored-CHART boxes (embedded charts) — same non-empty guard,
         // so chart-less pages hash exactly as before (pins stay valid).
         if !p.charts.is_empty() {
@@ -944,10 +968,9 @@ pub(crate) fn continuous_page(model: &super::model::SheetModel) -> Option<SheetP
     paginate(model, PageBox { width: 1.0e12, height: 1.0e12 }).into_iter().next()
 }
 
-/// Index range of row bands intersecting the vertical window
-/// `[y0, y1)` (content-local px). Bands are the gaps between `row_rails`.
-pub(crate) fn visible_row_bands(page: &SheetPage, y0: f64, y1: f64) -> (usize, usize) {
-    let rails = &page.row_rails;
+/// Index range of the row or column bands intersecting the window `[y0, y1)`
+/// (content-local px). Bands are the gaps between `rails`.
+pub(crate) fn visible_bands(rails: &[f64], y0: f64, y1: f64) -> (usize, usize) {
     if rails.len() < 2 {
         return (0, 0);
     }

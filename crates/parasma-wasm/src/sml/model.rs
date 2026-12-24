@@ -22,6 +22,7 @@ use crate::engine::units::pt_to_px;
 
 use crate::engine::numfmt::{cell_text, NumberFormat, RawValue};
 
+use super::blank::blank_format;
 use super::format::CellFormats;
 
 /// The face of a workbook whose style sheet names none.
@@ -329,6 +330,9 @@ pub(crate) struct RowData {
     /// `customHeight`. A hidden row contributes ZERO height to the shared
     /// prefix sums (a height-0 exception) and is skipped by search.
     pub(crate) hidden: bool,
+    /// The place of the format its unwritten cells have, if it has one of its own
+    /// (`@s` where `@customFormat` is set, §18.3.1.73).
+    pub(crate) format: Option<u16>,
     /// Populated cells, in document order.
     pub(crate) cells: Vec<CellModel>,
 }
@@ -344,7 +348,7 @@ pub(crate) enum ColWidth {
     Digits(u32),
 }
 
-/// A `<col>` width run (`@min..=@max` inclusive, 1-based, §18.3.1.13).
+/// A `<col>` record (`@min..=@max` inclusive, 1-based, §18.3.1.13).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ColRun {
     pub(crate) min: u32,
@@ -355,9 +359,12 @@ pub(crate) struct ColRun {
     /// `customWidth` (how Excel persists a drag-to-zero column). Hidden columns
     /// contribute ZERO width to the shared prefix sums — indices untouched.
     pub(crate) hidden: bool,
+    /// `@style`, the format of the cells in it that are not written
+    /// ([`super::blank::blank_formats`]).
+    pub(crate) style: Option<u32>,
 }
 
-/// The owned sheet model: used range, per-row data, column-width runs, sheet
+/// The owned sheet model: used range, per-row data, `<col>` records, sheet
 /// defaults, gridline flag, and the measured Maximum Digit Width.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SheetModel {
@@ -368,7 +375,7 @@ pub(crate) struct SheetModel {
     pub(crate) rows: Vec<RowData>,
     /// The workbook's formats, which the cells name.
     pub(crate) formats: Rc<CellFormats>,
-    pub(crate) col_runs: Vec<ColRun>,
+    pub(crate) col_runs: Rc<[ColRun]>,
     /// `sheetFormatPr@defaultRowHeight` in POINTS (REQUIRED attr, §18.3.1.81).
     pub(crate) default_row_height_pt: f64,
     /// The width of a column no `<col>` run gives one (§18.3.1.81).
@@ -421,10 +428,8 @@ impl SheetModel {
         // Grid-v2 window materializer over synthetic-envelope parses.
         let strings: Vec<Rc<str>> =
             sheet.context().shared_strings.iter().map(|s| cell_text(s).into()).collect();
-        let rows = build_rows(sheet, &strings, formats);
-
-        // ── Column-width runs (sml-styling) ──────────────────────────────────
         let col_runs = collect_col_runs(sheet);
+        let rows = build_rows(sheet, &strings, formats, &col_runs);
 
         // ── Sheet format defaults (§18.3.1.81) ───────────────────────────────
         let (default_row_height_pt, default_col_width) = sheet_defaults(sheet);
@@ -461,12 +466,18 @@ impl SheetModel {
 /// Extracted verbatim from `from_resolved` so the Grid-v2 window materializer
 /// (`sml::window`) builds IDENTICAL `RowData`/`CellModel` rows from a
 /// synthetic-envelope parse (the v1/v2 equivalence invariant): the empty-cell
-/// skip UNLESS its format paints ink (fill/border — the swatch-board rule), and
-/// the row skip when it has neither cells nor an explicit height.
+/// skip UNLESS its format paints ink (fill/border — the swatch-board rule) or
+/// hides that of its row or column, and the skip of a row that has neither cells
+/// nor a height or format of its own.
 ///
 /// `strings` is the workbook's table, which the cells share. The one of `sheet`
 /// itself is not looked at: it would have to be a copy for each parse.
-pub(crate) fn build_rows(sheet: &ResolvedSheet, strings: &[Rc<str>], formats: &CellFormats) -> Vec<RowData> {
+pub(crate) fn build_rows(
+    sheet: &ResolvedSheet,
+    strings: &[Rc<str>],
+    formats: &CellFormats,
+    col_runs: &[ColRun],
+) -> Vec<RowData> {
     let mut rows = Vec::new();
     let mut next_row: u32 = 1;
     for row in sheet.rows() {
@@ -483,6 +494,7 @@ pub(crate) fn build_rows(sheet: &ResolvedSheet, strings: &[Rc<str>], formats: &C
         if row_num > MAX_ADDRESSABLE_ROW {
             continue;
         }
+        let row_format = row.custom_format.unwrap_or(false).then(|| formats.place(row.style_index));
         let mut cells = Vec::new();
         for cell in &row.cells {
             // NOT `cell.column_number()`. The fork's `parse_column` behind
@@ -505,8 +517,10 @@ pub(crate) fn build_rows(sheet: &ResolvedSheet, strings: &[Rc<str>], formats: &C
             // Value-less styled cells (`<c r="A12" s="26"/>`) are how Excel
             // writes colour swatches / banded blank regions (a graduated
             // theme×tint swatch board can be built entirely of them);
-            // dropping them would render the board white.
-            if text.is_empty() && !format.has_ink() {
+            // dropping them would render the board white. A cell without a
+            // look keeps that of its row or column away.
+            let hides = || formats.get(blank_format(row_format, col_runs, formats, col).0).has_ink();
+            if text.is_empty() && !format.has_ink() && !hides() {
                 continue;
             }
             cells.push(CellModel { col, text, align, format: place, raw });
@@ -517,10 +531,10 @@ pub(crate) fn build_rows(sheet: &ResolvedSheet, strings: &[Rc<str>], formats: &C
         // its zero-height exception into the geometry (hidden-gated — the
         // hidden-less skip rule is unchanged).
         let hidden = row_hidden(row);
-        if cells.is_empty() && height_pt.is_none() && !hidden {
+        if cells.is_empty() && height_pt.is_none() && !hidden && row_format.is_none() {
             continue;
         }
-        rows.push(RowData { row: row_num, height_pt, hidden, cells });
+        rows.push(RowData { row: row_num, height_pt, hidden, format: row_format, cells });
     }
     rows
 }
@@ -621,25 +635,44 @@ fn row_hidden(row: &ooxml_sml::types::Row) -> bool {
             && row.height.is_some_and(|h| h.abs() < HIDDEN_ZERO_EPS))
 }
 
-/// Column-width runs from `<cols>/<col>` (sml-styling-gated accessor).
+/// The `<cols>/<col>` runs from left to right, none over another, as [`col_run`]
+/// needs them. So there are no more of them than columns, however many the file
+/// has. Declared: one that lies over others counts from where it starts, or from
+/// the end of the one there, up to the next. The standard has no rule for it.
 /// `pub(crate)`: reused verbatim by the Grid-v2 husk parse (`sml::index`).
 /// `hidden`: `@hidden` (§18.3.1.13), or the Excel equivalence `width="0"` +
 /// `customWidth` (float-dust guarded).
-pub(crate) fn collect_col_runs(sheet: &ResolvedSheet) -> Vec<ColRun> {
-    // There are no more of them than columns, unless they overlap, and each
-    // column is looked up in all.
-    let cols = sheet.columns().iter().flat_map(|cols| &cols.col).take(MAX_ADDRESSABLE_COL as usize);
-    cols.map(|col| {
+pub(crate) fn collect_col_runs(sheet: &ResolvedSheet) -> Rc<[ColRun]> {
+    let mut runs: Vec<ColRun> = Vec::new();
+    for col in sheet.columns().iter().flat_map(|cols| &cols.col) {
+        let first = col.start_column.max(1);
+        let mut at = runs.partition_point(|r| r.max < first);
+        let min = match runs.get(at) {
+            Some(there) if there.min <= first => {
+                at += 1;
+                there.max + 1
+            }
+            _ => first,
+        };
+        let max = runs.get(at).map_or(MAX_ADDRESSABLE_COL, |next| next.min - 1).min(col.end_column);
+        if min > max {
+            continue;
+        }
         let hidden = col.hidden.unwrap_or(false)
             || (col.custom_width.unwrap_or(false) && col.width.is_some_and(|w| w.abs() < HIDDEN_ZERO_EPS));
-        ColRun { min: col.start_column, max: col.end_column, width: col.width, hidden }
-    })
-    .collect()
+        runs.insert(at, ColRun { min, max, width: col.width, hidden, style: col.style });
+    }
+    runs.into()
 }
 
-/// Whether a 1-based column is hidden: [`ColRun::hidden`] of any run over it.
+/// The run of [`collect_col_runs`] that the 1-based column `col` is in.
+pub(crate) fn col_run(runs: &[ColRun], col: u32) -> Option<&ColRun> {
+    runs.get(runs.partition_point(|r| r.max < col)).filter(|r| r.min <= col)
+}
+
+/// Whether a 1-based column is hidden ([`ColRun::hidden`]).
 pub(crate) fn col_hidden(runs: &[ColRun], col: u32) -> bool {
-    runs.iter().any(|r| r.hidden && (r.min..=r.max).contains(&col))
+    col_run(runs, col).is_some_and(|r| r.hidden)
 }
 
 /// Parse the `<mergeCells>/<mergeCell>` collection (§18.3.1.55) into owned

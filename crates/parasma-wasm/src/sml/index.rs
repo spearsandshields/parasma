@@ -106,7 +106,7 @@ pub(crate) struct SheetIndex {
     /// The stamped `<dimension ref>` (§18.3.1.35) — the FILE's claim, kept
     /// distinct from the scanned truth (dimension-distrust).
     pub(crate) stamped_dimension: Option<(u32, u32, u32, u32)>,
-    pub(crate) col_runs: Vec<ColRun>,
+    pub(crate) col_runs: Rc<[ColRun]>,
     pub(crate) default_row_height_pt: f64,
     pub(crate) default_col_width: ColWidth,
     pub(crate) show_grid_lines: bool,

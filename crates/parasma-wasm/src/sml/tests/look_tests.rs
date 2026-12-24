@@ -27,7 +27,7 @@ struct Text {
 
 /// What a view draws for its cells.
 #[derive(Debug, Default)]
-struct Drawn {
+pub(super) struct Drawn {
     texts: Vec<Text>,
     /// The colour of each filled rectangle and its place, from the same corner.
     fills: Vec<(String, (f64, f64, f64, f64))>,
@@ -43,13 +43,13 @@ impl Drawn {
     }
 
     /// The colour that shows at a point where no letter is.
-    fn at(&self, x: f64, y: f64) -> &str {
+    pub(super) fn at(&self, x: f64, y: f64) -> &str {
         let there = |&(x0, y0, w, h): &(f64, f64, f64, f64)| (x0..x0 + w).contains(&x) && (y0..y0 + h).contains(&y);
         self.marks.iter().rev().find(|(_, mark)| there(mark)).map_or("#ffffff", |(color, _)| color)
     }
 }
 
-fn drawn(cmds: Vec<DrawCmd>, corner: (f64, f64)) -> Drawn {
+pub(super) fn drawn(cmds: Vec<DrawCmd>, corner: (f64, f64)) -> Drawn {
     let mut out = Drawn::default();
     let (mut fill, mut stroke, mut font) = (String::new(), String::new(), String::new());
     let (mut width, mut pen, mut path) = (1.0, (0.0, 0.0), Vec::new());
@@ -101,7 +101,7 @@ fn fonts() -> FontCache {
     fc
 }
 
-fn open(styles: &str, sheet: &str) -> SmlRenderer {
+pub(super) fn open(styles: &str, sheet: &str) -> SmlRenderer {
     let styles = format!(r#"<styleSheet xmlns="{NS}">{styles}</styleSheet>"#);
     let sheet = format!(r#"<worksheet xmlns="{NS}">{sheet}</worksheet>"#);
     SmlRenderer::from_xlsx(build_xlsx(&[
@@ -117,7 +117,7 @@ fn open(styles: &str, sheet: &str) -> SmlRenderer {
 }
 
 /// The first sheet on the grid, and its first page on paper.
-fn views(r: &SmlRenderer, fc: &FontCache) -> [Drawn; 2] {
+pub(super) fn views(r: &SmlRenderer, fc: &FontCache) -> [Drawn; 2] {
     let page = &r.paginate_all(fc)[0];
     let corner = grid::gutter_dims(page);
     let (on_grid, on_paper) = (RecordingPainter::new(), RecordingPainter::new());
@@ -155,9 +155,9 @@ fn a_cell_that_names_no_format_has_the_first_one() {
         assert_eq!(*named, Text { x: unnamed.x + 183.0, ..unnamed.clone() }, "as the cell with s=\"0\"");
         assert_eq!((plain.text.as_str(), plain.color.as_str()), ("5", "#000000"), "the second format names nothing");
         assert!(plain.font.contains("normal 11pt"), "{}", plain.font);
-        let yellow = view.fills.iter().filter(|(color, _)| color == "#FFFF00").map(|(_, (x, ..))| *x);
-        assert_eq!(yellow.collect::<Vec<_>>(), [0.0, 61.0, 183.0], "the empty cell too");
-        assert_eq!(view.lines, vec!["#0000FF"; 12]);
+        let colors = [0, 1, 2, 3, 4].map(|column| view.at(61.0 * f64::from(column) + 40.0, 3.0));
+        assert_eq!(colors, ["#FFFF00", "#FFFF00", "#FFFF00", "#FFFF00", "#ffffff"], "the empty ones too, written or not");
+        assert_eq!(view.at(61.5, 10.0), "#0000FF");
     }
     let any_case = SearchOpts { case_sensitive: false, whole_word: false, workbook: false };
     assert_eq!(r.search_sheet(0, "5.00", any_case, &fc).len(), 2, "a search finds what is shown");
@@ -173,9 +173,9 @@ fn a_format_counts_without_its_flags() {
     let fc = calibri_font_cache();
     let all = |v: u8| ["NumberFormat", "Font", "Fill", "Border", "Alignment"].map(|part| format!(r#" apply{part}="{v}""#)).concat();
     let xf = |flags: &str| format!(r#"<xf {RICH} xfId="0"{flags}><alignment horizontal="center"/></xf>"#);
-    let cells: String = ["A", "B", "C"].iter().enumerate().map(|(s, c)| format!(r#"<c r="{c}1" s="{s}"><v>5</v></c>"#)).collect();
+    let cells: String = ["A", "B", "C"].iter().enumerate().map(|(s, c)| format!(r#"<c r="{c}1" s="{}"><v>5</v></c>"#, s + 1)).collect();
     let r = open(
-        &styles(&[xf(""), xf(&all(0)), xf(&all(1))].concat()),
+        &styles(&["<xf/>".into(), xf(""), xf(&all(0)), xf(&all(1))].concat()),
         &format!(r#"<sheetData><row r="1">{cells}</row></sheetData>"#),
     );
     for view in views(&r, &fc) {
@@ -196,10 +196,10 @@ fn text_and_borders_without_a_colour_are_black() {
     let colors = ["", r#"<color auto="1"/>"#, r#"<color indexed="64"/>"#];
     let list = |record: &dyn Fn(&str) -> String| colors.iter().map(|c| record(c)).collect::<String>();
     let xfs = [0, 1, 2].map(|i| format!(r#"<xf fontId="{i}" borderId="{i}"/>"#)).concat();
-    let cells = [0, 1, 2].map(|i| format!(r#"<c r="{}1" s="{i}" t="s"><v>0</v></c>"#, ["A", "C", "E"][i])).concat();
+    let cells = [0, 1, 2].map(|i| format!(r#"<c r="{}1" s="{}" t="s"><v>0</v></c>"#, ["A", "C", "E"][i], i + 1)).concat();
     let r = open(
         &format!(
-            r#"<fonts>{}</fonts><borders>{}</borders><cellXfs>{xfs}</cellXfs>"#,
+            r#"<fonts>{}</fonts><borders>{}<border/></borders><cellXfs><xf borderId="3"/>{xfs}</cellXfs>"#,
             list(&|c| format!(r#"<font><sz val="11"/>{c}<name val="Calibri"/></font>"#)),
             list(&|c| format!(r#"<border><bottom style="thin">{c}</bottom></border>"#)),
         ),

@@ -43,6 +43,7 @@ use std::rc::Rc;
 use ooxml_sml::ext::{parse_worksheet, ResolvedSheet};
 use ooxml_sml::parsers::ParseError;
 
+use super::blank::{written, Blanks};
 use super::format::CellFormats;
 use super::grid::{
     col_letters, MergeBox, PageCell, SheetPage, EMPTY_SHEET_DEFAULT_COLS,
@@ -156,7 +157,7 @@ pub(crate) fn parse_rows_window(
     };
     // It would keep a copy of the strings; `build_rows` looks them up instead.
     let rs = ResolvedSheet::new(index.name.to_string(), worksheet, Vec::new());
-    build_rows(&rs, shared_strings, formats)
+    build_rows(&rs, shared_strings, formats, &index.col_runs)
 }
 
 // ─── a window's row view over fetched chunks ─────────────────────────────────
@@ -224,8 +225,9 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
     }
 
     // ── Merge bookkeeping (§18.3.1.55), windowed ─────────────────────────────
-    // Only the regions that intersect the window count. Each keeps its full
-    // extent; the cells it covers are looked up row by row below.
+    // Only the regions that intersect the window count, as far as the sheet goes:
+    // the void beyond is drawn cell by cell. The cells a region covers are
+    // looked up row by row below.
     let mut in_window: Vec<MergeRegion> = Vec::new();
     let mut anchor_of: HashMap<(u32, u32), MergeRegion> = HashMap::new();
     // Regions whose anchor lies ABOVE the window but which intersect it — the
@@ -234,13 +236,15 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
     // widen-for-anchors walks consecutive anchors backwards).
     let mut above: Vec<MergeRegion> = Vec::new();
     for region in &index.merges {
-        if region.max_row < w.r0 || region.min_row > w.r1 {
+        let (max_row, max_col) = (region.max_row.min(geom.max_row), region.max_col.min(max_col));
+        if max_row < w.r0.max(region.min_row) || region.min_row > w.r1 || max_col < region.min_col {
             continue;
         }
-        anchor_of.insert((region.min_row, region.min_col), *region);
-        in_window.push(*region);
+        let region = MergeRegion { max_row, max_col, ..*region };
+        anchor_of.insert((region.min_row, region.min_col), region);
+        in_window.push(region);
         if region.min_row < w.r0 {
-            above.push(*region);
+            above.push(region);
         }
     }
     above.sort_unstable_by_key(|m| (m.min_row, m.min_col));
@@ -260,16 +264,13 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         let mut is_merged_anchor = false;
         if let Some(region) = anchor_of.get(&(row, cm.col)) {
             is_merged_anchor = true;
-            // Width: span to the merge's right edge, clamped to the sheet band
-            // (the continuous page is one band — same clamp paginate applies).
-            let span_max_col = region.max_col.min(max_col);
-            let k_end = (span_max_col - min_col + 1) as usize;
+            // Width: span to the merge's right edge.
+            let k_end = (region.max_col - min_col + 1) as usize;
             cw = col_x[k_end] - col_x[k];
             // Height: sum each spanned row's height SEQUENTIALLY (flush's exact
-            // FP order), clamped to the sheet's last row.
-            let span_max_row = region.max_row.min(geom.max_row);
+            // FP order).
             let mut summed = 0.0;
-            for rr in row..=span_max_row {
+            for rr in row..=region.max_row {
                 summed += height(rr);
             }
             ch = summed;
@@ -301,16 +302,18 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
 
     let mut cells: Vec<PageCell> = Vec::new();
     let mut merges: Vec<MergeBox> = Vec::new();
+    let mut blanks = Blanks::new(&index.col_runs, w.formats, (min_col, ext_max_col));
 
     // ── Anchors above the window (merge-across-boundary) ────────────────────
     for region in &above {
-        let Some(rd) = w.rows.lookup(region.min_row) else { continue };
-        let Some(cm) = rd.cells.iter().find(|c| c.col == region.min_col) else { continue };
+        let row = w.rows.lookup(region.min_row);
+        let first = written(row).iter().find(|c| c.col == region.min_col).cloned();
+        let Some(cm) = first.or_else(|| blanks.cell(row, region.min_col)) else { continue };
         if cm.col < min_col || cm.col > max_col {
             continue;
         }
         let y = geom.row_top(region.min_row);
-        emit(region.min_row, y, height(region.min_row), cm, &anchor_of, &mut cells, &mut merges);
+        emit(region.min_row, y, height(region.min_row), &cm, &anchor_of, &mut cells, &mut merges);
     }
 
     // ── Window rows: rails + cells ───────────────────────────────────────────
@@ -322,18 +325,20 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
     row_rails.push(y);
     for r in w.r0..=w.r1 {
         let h = height(r);
-        if r <= geom.max_row {
-            if let Some(rd) = w.rows.lookup(r) {
-                let covered = covered_columns(&in_window, r, min_col, max_col);
-                for cm in &rd.cells {
-                    if cm.col < min_col || cm.col > max_col {
-                        continue;
-                    }
-                    if covered[(cm.col - min_col) as usize] {
-                        continue;
-                    }
-                    emit(r, y, h, cm, &anchor_of, &mut cells, &mut merges);
+        let row = w.rows.lookup(r);
+        let show_blanks = blanks.show(row);
+        if row.is_some() || show_blanks {
+            let covered = covered_columns(&in_window, r, min_col, ext_max_col);
+            let place = (r, (r - w.r0) as usize);
+            let anchors = if show_blanks { blanks.add(place, row, &covered, &in_window) } else { Vec::new() };
+            for cm in written(row).iter().chain(&anchors) {
+                if cm.col < min_col || cm.col > max_col {
+                    continue;
                 }
+                if covered[(cm.col - min_col) as usize] {
+                    continue;
+                }
+                emit(r, y, h, cm, &anchor_of, &mut cells, &mut merges);
             }
         }
         y += h;
@@ -346,6 +351,8 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         col_rails: col_x,
         row_rails,
         cells,
+        blanks: blanks.found(),
+        columns: index.col_runs.clone(),
         formats: w.formats.clone(),
         show_grid_lines: index.show_grid_lines,
         // Full content extents (incl. any void extension) — the painter's

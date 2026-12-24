@@ -15,18 +15,22 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::ops::Range;
 
 use wasm_bindgen::JsValue;
 use web_sys::ImageBitmap;
 
+use crate::cull::Rect;
+use crate::engine::border::Edge;
 use crate::engine::fonts::{self, FaceCache, FontCache};
 use crate::engine::images::{draw_picture, PartBytes};
 use crate::engine::paint::{Painter, RunStyle};
+use crate::engine::transform::Xywh;
 use crate::engine::units::pt_to_px;
 
-use super::grid::{col_letters, gutter_dims, PageCell, SheetPage};
-use super::format::{CellFont, VAlign};
+use super::blank::blank_format;
+use super::format::{CellFont, CellFormat, VAlign};
+use super::grid::{col_letters, gutter_dims, visible_bands, PageCell, SheetPage};
 use super::model::{HAlign, SheetFont};
 
 /// Conventional Excel gridline gray (§18.3.1.88). SIMPLIFICATION: the file
@@ -152,7 +156,7 @@ pub(crate) fn paint_sheet_page_clipped(
     font_cache: &FontCache,
     bitmaps: &HashMap<String, ImageBitmap>,
     charts: &HashMap<String, PartBytes>,
-    clip: Option<&crate::cull::Rect>,
+    clip: Option<&Rect>,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
     // ── Page background (paper) ──────────────────────────────────────────────
@@ -263,7 +267,9 @@ pub(crate) fn paint_sheet_page_clipped(
         }
     };
     // Search highlights are painted inside paint_cells (shared print + grid).
-    let view = (0.0, page.content_w);
+    // The view, like `cells`, is whole rows.
+    let whole = Rect { x0: 0.0, y0: 0.0, x1: page.content_w, y1: page.content_h };
+    let view = clip.map_or(whole, |win| Rect { y0: win.y0 - origin_y, y1: win.y1 - origin_y, ..whole });
     paint_cells(p, page, origin_x, origin_y, cells, view, font_cache, search)?;
 
     // ── Anchored pictures — Excel's drawing layer floats ABOVE the grid ──────
@@ -397,10 +403,10 @@ fn paint_page_images_slice(
 ///
 /// `origin_x`/`origin_y` is the grid content origin (gutter-shifted for the
 /// paged path, scroll-shifted for the viewport). `cells` is the slice to paint;
-/// `page` still supplies `content_w` (the spill clip extent). `view` is the
-/// first and the last x of the content that shows. Excel paint order
-/// is fills → borders → text, so a filled cell hides the grid beneath it and a
-/// border overpaints the fill edge.
+/// `page` still supplies `content_w` (the spill clip extent) and the cells that
+/// the sheet does not write. `view` is the part of the content that shows. Excel
+/// paint order is fills → borders → text, so a filled cell hides the grid
+/// beneath it and a border overpaints the fill edge.
 ///
 /// Before all of them, the gridlines go from under the text that runs over the
 /// cells next to it. They are the only thing it takes away: the fills and
@@ -414,11 +420,11 @@ fn paint_cells(
     origin_x: f64,
     origin_y: f64,
     cells: &[PageCell],
-    view: (f64, f64),
+    view: Rect,
     font_cache: &FontCache,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
-    let texts = place_texts(page, origin_x, origin_y, cells, view, font_cache);
+    let texts = place_texts(page, origin_x, origin_y, cells, (view.x0, view.x1), font_cache);
     for text in texts.iter().filter(|_| page.show_grid_lines) {
         if let Some((x0, x1)) = text.spill {
             let (x0, x1) = (x0.max(text.x), x1.min(text.x + text.advance));
@@ -434,6 +440,18 @@ fn paint_cells(
     // Excel paint order: a filled cell hides the grid beneath it, so fills go
     // down after the gridlines and before the borders/text. Only cells whose
     // resolved style carries a solid fill contribute.
+    let band_box = |cols: &Range<usize>, rows: &Range<usize>| {
+        let (x, y) = (page.col_rails[cols.start], page.row_rails[rows.start]);
+        (origin_x + x, origin_y + y, page.col_rails[cols.end] - x, page.row_rails[rows.end] - y)
+    };
+    let blanks = visible_blanks(page, view);
+    for (cols, rows, format) in &blanks {
+        let (x, y, w, h) = band_box(cols, rows);
+        if let Some(fill) = format.fill.as_deref().filter(|_| w > 0.0 && h > 0.0) {
+            p.set_fill_style_str(fill);
+            p.fill_rect(x, y, w, h);
+        }
+    }
     for cell in cells {
         if let Some(fill) = page.formats.get(cell.format).fill.as_deref() {
             p.set_fill_style_str(fill);
@@ -444,9 +462,19 @@ fn paint_cells(
     // ── Cell BORDERS (§18.8.4) — paint OVER the fills ────────────────────────
     // Per-edge solid strokes on the cell box perimeter (a simplification
     // collapses dash/double styles to a solid stroke of the class width).
+    for (cols, rows, format) in blanks {
+        let Some([left, right, top, bottom]) = format.borders.as_deref() else { continue };
+        // One line along all columns of a row, and one along all rows of a column.
+        for row in rows.clone() {
+            paint_borders(p, band_box(&cols, &(row..row + 1)), [&None, &None, top, bottom]);
+        }
+        for col in cols {
+            paint_borders(p, band_box(&(col..col + 1), &rows), [left, right, &None, &None]);
+        }
+    }
     for cell in cells {
         if let Some(borders) = page.formats.get(cell.format).borders.as_deref() {
-            paint_cell_borders(p, cell, origin_x, origin_y, borders);
+            paint_borders(p, (origin_x + cell.x, origin_y + cell.y, cell.w, cell.h), borders.each_ref());
         }
     }
 
@@ -506,10 +534,35 @@ fn paint_cells(
     Ok(())
 }
 
+/// The part of the page's `blanks` that is in `view`, in stretches of one format:
+/// their column bands, their row bands, and that format.
+fn visible_blanks(page: &SheetPage, view: Rect) -> Vec<(Range<usize>, Range<usize>, &CellFormat)> {
+    let (row0, row1) = visible_bands(&page.row_rails, view.y0, view.y1);
+    let (col0, col1) = visible_bands(&page.col_rails, view.x0, view.x1);
+    let band = |col: u32| (col - page.first_col) as usize;
+    let mut shown = Vec::new();
+    for blank in &page.blanks {
+        let rows = blank.rows.0.max(row0)..row1.min(blank.rows.1 + 1);
+        let mut first = band(blank.cols.0).max(col0);
+        let end = col1.min(band(blank.cols.1) + 1);
+        while !rows.is_empty() && first < end {
+            let (format, last) =
+                blank_format(blank.row_format, &page.columns, &page.formats, page.first_col + first as u32);
+            let next = end.min(band(last) + 1);
+            let format = page.formats.get(format);
+            if format.has_ink() {
+                shown.push((first..next, rows.clone(), format));
+            }
+            first = next;
+        }
+    }
+    shown
+}
+
 /// The text of a cell and where it is drawn (absolute page coordinates).
 struct PlacedText<'a> {
     cell: &'a PageCell,
-    style: Rc<RunStyle>,
+    style: RunStyle,
     /// What is drawn of it, all or [`shown_part`].
     text: Cow<'a, str>,
     x: f64,
@@ -551,7 +604,6 @@ fn place_texts<'a>(
         ends.sort_by(f64::total_cmp);
     }
 
-    let mut styles = HashMap::new();
     let mut drawn = 0;
     let mut texts = Vec::new();
     for cell in cells {
@@ -568,17 +620,14 @@ fn place_texts<'a>(
         }
 
         let format = page.formats.get(cell.format);
-        let (style, metrics_font) = styles.entry(cell.format).or_insert_with(|| {
-            let style = cell_run_style(&format.font, font_cache);
-            let font = font_cache.resolve(&style.family, if style.bold { 700 } else { 400 }, style.italic);
-            (Rc::new(style), font)
-        });
+        let style = cell_run_style(&format.font, font_cache);
+        let metrics_font = font_cache.resolve(&style.family, if style.bold { 700 } else { 400 }, style.italic);
 
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
         let align = format.h_align.unwrap_or(cell.align);
 
         let whole = cell.text.get();
-        let advance = |text: &str| text_advance(text, style, *metrics_font, font_cache, &faces);
+        let advance = |text: &str| text_advance(text, &style, metrics_font, font_cache, &faces);
         let (text, advance) = if whole.len() <= SHORT_TEXT || drawn + whole.len() <= FULL_TEXT {
             drawn += whole.len();
             let advance = advance(&whole);
@@ -590,23 +639,15 @@ fn place_texts<'a>(
                 HAlign::Right => cell.w - x0,
                 HAlign::Center => 2.0 * (cell.w / 2.0 - x0).max(x1 - cell.w / 2.0),
             };
-            match whole {
-                Cow::Borrowed(whole) => {
-                    let (part, advance) = shown_part(whole, align, reach, advance);
-                    (part.into(), advance)
-                }
-                Cow::Owned(whole) => {
-                    let (part, advance) = shown_part(&whole, align, reach, advance);
-                    (part.to_string().into(), advance)
-                }
-            }
+            let (part, advance) = shown_part(&whole, align, reach, advance);
+            (part.to_string().into(), advance)
         };
         let (x, baseline_y) =
-            place_cell_text(cell, origin_x, origin_y, style, (align, format.v_align), *metrics_font, advance);
+            place_cell_text(cell, origin_x, origin_y, &style, (align, format.v_align), metrics_font, advance);
         let left = origin_x + cell.x;
         let overflows = x < left - 0.01 || x + advance > left + cell.w + 0.01;
         let spill = overflows.then_some((origin_x + clip_x0, origin_x + clip_x1));
-        texts.push(PlacedText { cell, style: style.clone(), text, x, advance, baseline_y, spill });
+        texts.push(PlacedText { cell, style, text, x, advance, baseline_y, spill });
     }
     texts
 }
@@ -725,26 +766,21 @@ fn paint_gutters(
     p.set_text_baseline("alphabetic");
 }
 
-/// Paint a cell's border edges (§18.8.4) as solid strokes on the box perimeter.
-/// Order [left, right, top, bottom]. Strokes are centred on the box edge; the
+/// Paint border edges (§18.8.4) as solid strokes on the perimeter of the box
+/// `(x, y, w, h)`, unless that is empty. Strokes are centred on the box edge; the
 /// width comes from the class of its line style.
-fn paint_cell_borders(
-    p: &dyn Painter,
-    cell: &PageCell,
-    origin_x: f64,
-    origin_y: f64,
-    borders: &super::format::CellBorders,
-) {
-    use crate::engine::border::{stroke_box_edges, Edge, EdgeSide};
-    let x = origin_x + cell.x;
-    let y = origin_y + cell.y;
+fn paint_borders(p: &dyn Painter, (x, y, w, h): Xywh, borders: [&Option<Edge>; 4]) {
+    use crate::engine::border::{stroke_box_edges, EdgeSide};
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
     // `borders` is [left, right, top, bottom]; SML strokes in
     // that order and snaps odd-width rules to the device-pixel centre (`snap`).
     stroke_box_edges(
         x,
         y,
-        cell.w,
-        cell.h,
+        w,
+        h,
         [
             (EdgeSide::Left, borders[0].as_ref()),
             (EdgeSide::Right, borders[1].as_ref()),
@@ -1052,7 +1088,7 @@ pub(crate) fn paint_grid_viewport(
             page
         };
         let oy = gut_h - sy.scroll;
-        let (band0, band1) = super::grid::visible_row_bands(qpage, sy.content0, sy.content1);
+        let (band0, band1) = visible_bands(&qpage.row_rails, sy.content0, sy.content1);
         p.save();
         p.begin_path();
         p.rect(0.0, sy.view0, gut_w, sy.len);
@@ -1179,7 +1215,7 @@ fn paint_grid_region(
     p.rect(sx.view0, sy.view0, sx.len, sy.len);
     p.clip();
 
-    let (band0, band1) = super::grid::visible_row_bands(page, win_y0, win_y1);
+    let (band0, band1) = visible_bands(&page.row_rails, win_y0, win_y1);
 
     if page.show_grid_lines && page.row_rails.len() >= 2 {
         p.set_stroke_style_str(GRIDLINE_COLOR);
@@ -1228,7 +1264,7 @@ fn paint_grid_region(
     // Fills (§18.8.20), borders (§18.8.4), then overflow-aware cell text —
     // shared with the paged path. Full rows are present in the visible slice,
     // so per-row occupancy (spill/clip) is exact.
-    paint_cells(p, page, ox, oy, cells, (win_x0, win_x1), font_cache, search)?;
+    paint_cells(p, page, ox, oy, cells, Rect { x0: win_x0, y0: win_y0, x1: win_x1, y1: win_y1 }, font_cache, search)?;
 
     // ── Anchored pictures — drawn ABOVE the cells, inside the content
     // clip (so they scroll with the grid and never cover the sticky gutters).

@@ -71,6 +71,9 @@ are held stable regardless.
   without a colour are black, not grey. Text stands at the foot of its row, or
   at the top or in the middle where the file asks for that. It always stood in
   the middle.
+- Spreadsheets: a row or a column that is formatted as a whole shows its colour
+  and its borders all the way, on the screen and in print. They were missing
+  wherever the file has no cell, for example below the last row with data.
 - Spreadsheets: a long text that runs over the empty cells beside it leaves them
   their colour and their borders. It painted them over, in white or in the colour
   of its own cell.

@@ -24,7 +24,7 @@
 //! Perf harness: `measure_baseline` wraps native timers around the exact
 //! surfaces Grid v2 changed — `from_xlsx` (load: the pre-scan + husk parse),
 //! first `grid_extent` (closed-form off the index), the bottom-window
-//! geometry query (the frame-paint path's native analog: `visible_row_bands` +
+//! geometry query (the frame-paint path's native analog: `visible_bands` +
 //! `visible_cells` over a windowed page), and `grid_cell_at` (closed-form). The
 //! perf gates are asserted by the `--ignored` 1M tests below.
 //! Run the 1M tests explicitly, release-profiled:
@@ -240,7 +240,7 @@ pub(super) struct BaselineTimings {
     pub(super) from_xlsx_ms: f64,
     /// First `grid_extent` — closed-form off the index.
     pub(super) extent_ms: f64,
-    /// Bottom-window geometry query (`visible_row_bands` + `visible_cells`) —
+    /// Bottom-window geometry query (`visible_bands` + `visible_cells`) —
     /// the native analog of the frame-phase paint of a scrolled-to window.
     pub(super) window_ms: f64,
     /// `grid_cell_at` near the bottom-right corner — closed-form.
@@ -274,7 +274,7 @@ pub(super) fn measure_baseline(bytes: Vec<u8>, fc: &FontCache) -> BaselineTiming
     let gs = r.ensure_geom(0, fc).expect("geom");
     let (r0, r1) = (gs.geom.row_at_y(y0), gs.geom.row_at_y(y1));
     let page = r.window_page(0, fc, r0, r1, 1280.0).expect("window page");
-    let (a, b) = grid::visible_row_bands(&page, y0, y1);
+    let (a, b) = grid::visible_bands(&page.row_rails, y0, y1);
     assert!(b >= a);
     let window_cells = grid::visible_cells(&page, y0, y1).len();
     let window_ms = ms(t);

@@ -24,6 +24,7 @@
 
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub(crate) mod blank;
 pub(crate) mod drawings;
 pub(crate) mod format;
 pub(crate) mod grid;
@@ -1011,6 +1012,7 @@ impl SmlRenderer {
                 dims,
                 default_row_height_pt: idx.default_row_height_pt,
                 row_heights_pt: heights,
+                columns: idx.col_runs.clone(),
                 col_px: &col_px,
                 drawings,
                 charts,
@@ -1040,17 +1042,20 @@ impl SmlRenderer {
             let e = &plans[plan_idx];
             (e.sheet_idx, e.plan.clone())
         };
-        let pp = &plan.pages[page_no];
-        let rows = self.rows_view(sheet_idx, pp.r0, pp.r1);
-        let page = grid::fill_plan_page(&plan, page_no, |r| {
-            rows.lookup(r).map(|rd| rd.cells.as_slice())
-        });
+        let page = self.plan_page(sheet_idx, &plan, page_no);
         {
             let mut pages = sml_pages.borrow_mut();
             let Some(slot) = pages.get_mut(idx) else { return };
             *slot = page;
         }
         self.page_map.borrow_mut()[idx].filled = true;
+    }
+
+    /// Page `page_no` of the sheet's `plan` with its cells.
+    fn plan_page(&self, sheet_idx: usize, plan: &grid::SheetPlan, page_no: usize) -> SheetPage {
+        let pp = &plan.pages[page_no];
+        let rows = self.rows_view(sheet_idx, pp.r0, pp.r1);
+        grid::fill_plan_page(plan, page_no, |r| rows.lookup(r))
     }
 
     /// Materialize sheet `i`'s [`SheetModel`] over its PRINT range (the
@@ -1389,11 +1394,7 @@ impl SmlRenderer {
         };
         let target = format!("{}{}", grid::col_letters(col), row);
         let page_no = plan.page_of(row, col)?;
-        let pp = &plan.pages[page_no];
-        let rows = self.rows_view(sheet_idx, pp.r0, pp.r1);
-        let page = grid::fill_plan_page(&plan, page_no, |r| {
-            rows.lookup(r).map(|rd| rd.cells.as_slice())
-        });
+        let page = self.plan_page(sheet_idx, &plan, page_no);
         let cell = page.cells.iter().find(|c| c.ref_a1 == target)?;
         let (gut_w, gut_h) = grid::gutter_dims(&page);
         Some((first_flat_page + page_no, gut_w + cell.x, gut_h + cell.y, cell.w, cell.h))

@@ -12,6 +12,7 @@
 //!  - §18.3.1.81  sheetFormatPr defaults.
 //!  - §18.3.1.88  showGridLines default true.
 
+mod blank_tests;
 mod bounds_tests;
 mod hidden_tests;
 mod index_tests;
@@ -451,6 +452,8 @@ fn gutter_dims_widen_with_row_digit_count() {
         col_rails: vec![0.0, 10.0],
         row_rails: vec![0.0, 20.0],
         cells: Vec::new(),
+        blanks: Vec::new(),
+        columns: Default::default(),
         formats: Default::default(),
         show_grid_lines: true,
         content_w: 10.0,
@@ -804,6 +807,8 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
         col_rails: vec![0.0],
         row_rails: vec![0.0],
         cells: Vec::new(),
+        blanks: Vec::new(),
+        columns: Default::default(),
         formats: Default::default(),
         show_grid_lines: true,
         content_w: 0.0,
