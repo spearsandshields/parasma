@@ -277,12 +277,14 @@ impl CellFormats {
     /// font still, that of its cell, but with no line under or through it, and not
     /// raised or lowered. What is meant for a footnote's number would be on all of
     /// the note. A string that stands in its cell (`inlineStr`) is not told apart.
+    /// Owned only if the font had such a mark.
     pub(super) fn font_for<'f>(&self, format: &'f CellFormat, text: &str) -> Cow<'f, CellFont> {
         let font = &*format.font;
-        if self.mixed.is_empty() || !self.mixed.contains(&(text.as_ptr() as usize)) {
+        let (underline, vert_align) = (UnderlineStyle::None, VertAlign::Baseline);
+        let marked = font.strikethrough || font.underline != underline || font.vert_align != vert_align;
+        if !marked || !self.mixed.contains(&(text.as_ptr() as usize)) {
             return Cow::Borrowed(font);
         }
-        let (underline, vert_align) = (UnderlineStyle::None, VertAlign::Baseline);
         Cow::Owned(CellFont { strikethrough: false, underline, vert_align, ..font.clone() })
     }
 

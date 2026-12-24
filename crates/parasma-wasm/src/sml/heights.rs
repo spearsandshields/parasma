@@ -8,7 +8,7 @@ use std::rc::Rc;
 use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache};
 use crate::engine::units::pt_to_px;
 
-use super::format::{CellFont, CellFormats};
+use super::format::CellFormats;
 use super::index::{attr_bool_on, attr_val, SheetIndex};
 use super::merges::{MergeRegion, Walk};
 use super::model::{col_hidden, wrapped_text, CellText, ColRun, MAX_ADDRESSABLE_ROW};
@@ -227,7 +227,8 @@ pub(super) fn row_heights(
     mut time: usize,
 ) -> RowHeights {
     let faces = FaceCache::new();
-    let mut looks: Vec<Option<(Ruler, f64)>> = Vec::new();
+    // Of each format, for texts in its font as it is and in that without its marks.
+    let mut looks: Vec<[Option<(Ruler, f64)>; 2]> = Vec::new();
     let mut counted = Counted::default();
     // A cell ends before the next one begins, also if nothing closes it.
     let mut ends = index.raisers.iter().filter_map(|raiser| raiser.wraps_at).skip(1);
@@ -236,26 +237,23 @@ pub(super) fn row_heights(
         let place = usize::from(raiser.format);
         let format = formats.get(raiser.format);
         if looks.len() <= place {
-            looks.resize_with(place + 1, || None);
+            looks.resize_with(place + 1, || [None, None]);
         }
         let text = raiser.wraps_at.and_then(|at| {
             let end = ends.next().map_or(index.sheet_data.end, |end| end.get() as usize);
             wrapped_text(&index.xml[at.get() as usize..end], strings, format.num_fmt.as_ref())
         });
-        let look = |font: &CellFont| {
-            let family = resolve_font_with_fallbacks(&font.face.family, fonts);
-            let ruler = Ruler::new(font, &family, fonts, &faces);
-            let (above, below) = ruler.line();
-            (ruler, one_line_px(above + below))
-        };
-        let own = match &text {
+        let font = match &text {
             Some(CellText::Plain(text)) => formats.font_for(format, text),
             _ => Cow::Borrowed(&*format.font),
         };
-        let (ruler, line) = match &own {
-            Cow::Owned(font) => &look(font),
-            Cow::Borrowed(font) => &*looks[place].get_or_insert_with(|| look(font)),
-        };
+        let look = &mut looks[place][usize::from(matches!(font, Cow::Owned(_)))];
+        let (ruler, line) = &*look.get_or_insert_with(|| {
+            let family = resolve_font_with_fallbacks(&font.face.family, fonts);
+            let ruler = Ruler::new(&font, &family, fonts, &faces);
+            let (above, below) = ruler.line();
+            (ruler, one_line_px(above + below))
+        });
         let lines = text.map_or(1, |text| {
             let room = room(index.col_px(raiser.col.into(), mdw));
             let most = (HIGHEST_PX / line).ceil() as usize;
