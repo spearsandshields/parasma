@@ -24,6 +24,7 @@
 //!  - Pound signs show only where the number has not even the margin of the cell
 //!    for itself, nor the room of those blanks, which say nothing: it goes without
 //!    them then. One that is drawn wider than it counts is drawn smaller.
+//!  - They have the colour of the number, a red one also shows red signs.
 //!  - A truth value and an error show in full or as pound signs. The standard
 //!    speaks of numbers alone; a part of `#DIV/0!` or `FALSE` says nothing.
 //!  - The indent of a cell (§18.8.1 `@indent`) takes no room, as it is not drawn.
@@ -77,7 +78,9 @@ pub(super) fn shown<'c>(cell: &'c PageCell, width: f64, format: &CellFormat, rul
     };
     let drawn = |text: &str| advances(text).iter().sum::<f64>();
     let widest = |shown: &Formatted| drawn(&shown.with_pads(|c| c));
-    let whole = whole(cell, format).filter(|whole| whole.with_pads(|c| c).len() <= SHORT_TEXT);
+    let whole = whole(cell, format);
+    let color = whole.as_ref().and_then(|whole| whole.color);
+    let whole = whole.filter(|whole| whole.with_pads(|c| c).len() <= SHORT_TEXT);
     let shrinks = format.narrow == Narrow::Shrinks;
     let (shown, limit) = match whole {
         Some(whole) if widest(&whole) <= within => return (whole, size),
@@ -110,7 +113,8 @@ pub(super) fn shown<'c>(cell: &'c PageCell, width: f64, format: &CellFormat, rul
             });
             let pounds = || {
                 let one = drawn("#").max(digit);
-                Formatted::plain("#".repeat(((inside / one) as usize).min(MOST_SIGNS)).into())
+                let signs = "#".repeat(((inside / one) as usize).min(MOST_SIGNS));
+                Formatted { color, ..Formatted::plain(signs.into()) }
             };
             (shown.unwrap_or_else(pounds), inside.max(1.0))
         }

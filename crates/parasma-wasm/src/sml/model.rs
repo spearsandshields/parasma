@@ -962,6 +962,16 @@ impl ColorCtx {
         None
     }
 
+    /// The colours that a section of a number format can have, by their place
+    /// ([`crate::engine::numfmt::Formatted`]). A name is that colour, whatever the
+    /// file says. "If the color palette has been customized from default values,
+    /// then the colors associated with these indexes will reflect those
+    /// customizations" is about the numbers (§18.8.31).
+    pub(crate) fn of_sections(&self) -> Vec<String> {
+        let names = DEFAULT_INDEXED_PALETTE[..8].iter().map(|name| name.to_string());
+        names.chain(self.indexed[8..64].iter().cloned()).collect()
+    }
+
     /// The colour a DrawingML `schemeClr` names (§20.1.2.3.29), as
     /// `#RRGGBB`: `theme` is in Excel's `color@theme` order (§18.8.3: lt1,
     /// dk1, lt2, dk2, accents, hyperlinks); text and background names take

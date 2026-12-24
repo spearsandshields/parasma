@@ -1,5 +1,6 @@
-//! What a number format sets beside a number (§18.8.31): blanks as wide as a
-//! character, and a character that fills the cell. On the grid and on paper.
+//! What a number format gives a number besides its characters (§18.8.31): blanks
+//! as wide as a character, a character that fills the cell, and a colour. On the
+//! grid and on paper.
 
 use crate::engine::fonts::{FaceCache, FontCache};
 use crate::sml::select::CellRange;
@@ -145,6 +146,34 @@ fn a_text_has_the_blanks_of_its_format() {
     assert_eq!(said(&texts), ["over the next", "end", " word"]);
     let blank = wide("W", &fc);
     assert!(near(texts[0].x, 3.0 + blank) && near(texts[1].x + wide("end", &fc), 197.0 - blank), "{texts:?}");
+}
+
+/// "[Red][<=100];[Blue][>100]". The colour of a section goes before that of the
+/// font, and a section without one leaves it.
+#[test]
+fn a_section_has_its_own_colour() {
+    let fc = fonts();
+    let styles = r##"<numFmts>
+        <numFmt numFmtId="170" formatCode="0;[Red]-0;0;[Blue]@"/><numFmt numFmtId="171" formatCode="[Color3]0;[Color 4]-0;[Color57]0"/>
+        <numFmt numFmtId="172" formatCode="[Magenta][&lt;=100]0;[Cyan][&gt;100]0"/></numFmts>
+      <fonts><font><sz val="11"/><color rgb="FF123456"/><name val="Calibri"/></font></fonts>
+      <cellXfs><xf/><xf numFmtId="170"/><xf numFmtId="170"><alignment wrapText="1"/></xf><xf numFmtId="171"/><xf numFmtId="172"/></cellXfs>
+      <colors><indexedColors>COLORS</indexedColors></colors>"##;
+    // Its own colour for each place, so that 2, a red by name, is another one.
+    let colors: String = (0..64).map(|i| format!(r#"<rgbColor rgb="FF0000{i:02X}"/>"#)).collect();
+    let cells = [
+        ("A1", 1, "5"), ("B1", 1, "-5"), ("C1", 1, "text"), ("D1", 2, "wraps"), ("E1", 3, "1"), ("F1", 3, "-1"), ("G1", 3, "0"),
+        ("H1", 4, "100"), ("I1", 4, "101"), ("J1", 1, "-123456789012"),
+    ];
+    let cells: String = cells.into_iter().map(|(at, s, v)| cell(at, s, v)).collect();
+    let r = open(&styles.replace("COLORS", &colors), &format!(r#"<sheetData><row r="1">{cells}</row></sheetData>"#));
+    let texts = texts(&r, &fc);
+    let colors: Vec<_> = texts.iter().map(|t| (t.text.as_str(), t.color.as_str())).collect();
+    let (font, red, blue) = ("#123456", "#FF0000", "#0000FF");
+    assert_eq!(colors[..4], [("5", font), ("-5", red), ("text", blue), ("wraps", blue)]);
+    assert_eq!(colors[4..7], [("1", "#00000A"), ("-1", "#00000B"), ("0", font)]);
+    assert_eq!(colors[7..9], [("100", "#FF00FF"), ("101", "#00FFFF")]);
+    assert!(colors[9].0.starts_with("##") && colors[9].1 == red, "{colors:?}");
 }
 
 /// Widths and codes come from files. Nothing takes long or much memory.

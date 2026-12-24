@@ -21,7 +21,7 @@ const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 pub(super) struct Text {
     pub(super) text: String,
     pub(super) font: String,
-    color: String,
+    pub(super) color: String,
     pub(super) x: f64,
     pub(super) y: f64,
 }

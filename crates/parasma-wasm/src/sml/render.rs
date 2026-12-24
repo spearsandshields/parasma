@@ -600,6 +600,13 @@ fn place_texts<'a>(
         } else {
             None
         };
+        let color = match &shown {
+            Some(shown) => shown.color,
+            None => format.num_fmt.as_ref().and_then(|f| f.text_color()),
+        };
+        if let Some(color) = color.and_then(|place| page.formats.section_color(place)) {
+            style.color = color.to_string();
+        }
         let most = FULL_TEXT.saturating_sub(drawn);
         let mut pieces = shown.map(|shown| fit::pieces(shown, cell.w - 2.0 * CELL_TEXT_INSET_PX, most, &ruler));
         drawn += pieces.iter().flatten().flat_map(|piece| &piece.0).map(|text| text.len()).sum::<usize>();

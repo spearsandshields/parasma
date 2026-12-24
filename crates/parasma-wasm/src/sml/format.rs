@@ -184,6 +184,8 @@ const MAX_CODES: usize = 1 << 20;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellFormats {
     list: Vec<CellFormat>,
+    /// [`ColorCtx::of_sections`].
+    section_colors: Vec<String>,
     /// The size of the Normal style's font.
     normal_pt: f64,
     /// All pages have the formats at hand, and so the lines of texts in them.
@@ -222,7 +224,7 @@ impl CellFormats {
         if list.is_empty() {
             list.push(format(&Format::default()));
         }
-        CellFormats { list, normal_pt, broken: BrokenLines::default() }
+        CellFormats { list, section_colors: colors.of_sections(), normal_pt, broken: BrokenLines::default() }
     }
 
     /// The place of the format a cell names with `@s`, which is 0 where it
@@ -233,6 +235,14 @@ impl CellFormats {
 
     pub(crate) fn get(&self, place: u16) -> &CellFormat {
         &self.list[usize::from(place)]
+    }
+
+    /// The colour at a place that a section of a number format names. It goes
+    /// before the colour of the font: "To set the text color for a section of the
+    /// format" (§18.8.31), so it is for some of the values, and the font's for all.
+    /// Declared, not measured in Excel.
+    pub(super) fn section_color(&self, place: u8) -> Option<&str> {
+        self.section_colors.get(usize::from(place)).map(|color| &**color)
     }
 
     /// Whether the font of a format is larger than that of the Normal style, for

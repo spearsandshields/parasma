@@ -109,8 +109,8 @@ pub(crate) fn format_value(value: &RawValue, code: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Formatted<'a> {
     pub(crate) parts: Vec<Part<'a>>,
-    /// The section's colour (`[Red]`, `[Color3]`) as an index into the
-    /// workbook's palette (§18.8.27).
+    /// The section's colour as a place in the palette of §18.8.27: 0 to 7 for a
+    /// name (`[Red]`), 8 to 63 for a number (`[Color3]`).
     pub(crate) color: Option<u8>,
 }
 
@@ -175,7 +175,7 @@ pub(crate) struct NumberFormat {
     code: String,
     /// One to four of them.
     sections: Vec<Section>,
-    /// Whether a value can be more than a [`Part::Text`].
+    /// Whether a value can be more than a [`Part::Text`] in the colour of its font.
     pub(crate) has_parts: bool,
 }
 
@@ -285,7 +285,7 @@ impl NumberFormat {
                 next = end;
             }
         }
-        let has_parts = sections.iter().flat_map(|s| &s.tokens).any(|t| matches!(t, Token::Pad(_) | Token::Fill(_)));
+        let has_parts = sections.iter().any(|s| s.color.is_some() || s.tokens.iter().any(|t| matches!(t, Token::Pad(_) | Token::Fill(_))));
         NumberFormat { code: code.to_string(), sections, has_parts }
     }
 
@@ -302,6 +302,11 @@ impl NumberFormat {
     /// Whether a text shows as it is, with nothing added or left out.
     pub(crate) fn keeps_text(&self) -> bool {
         self.text_section().is_none_or(|s| matches!(s.tokens[..], [Token::Value | Token::General]))
+    }
+
+    /// The colour of a text, as in [`Formatted`].
+    pub(crate) fn text_color(&self) -> Option<u8> {
+        self.text_section()?.color
     }
 
     /// Whether `n` shows as in General, with or without more around it.
