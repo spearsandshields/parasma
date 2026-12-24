@@ -6,8 +6,14 @@
 //! other sections go on on the page. So a page is that of the section it STARTS
 //! in, and theirs are the pages after it.
 //!
-//! MEASURED IN WORD, by page counts, in compatibility modes 14 and 15, for the
-//! header, the footer, the top margin and the bottom margin.
+//! MEASURED IN WORD, by page counts, in compatibility modes 14 and 15:
+//! - The header, the footer, the top margin and the bottom margin are those of
+//!   the section that the page starts in.
+//! - The page counts as the first one of every section that starts on it. So a
+//!   section that starts in mid-page shows its first-page header (§17.10.6)
+//!   nowhere: the next page is its second.
+//! - A page that a section ended on without leaving anything there is the page of
+//!   the section that goes on, and has no line for the one that ended.
 //!
 //! DEVIATION: §17.6.22 has a continuous break take such properties from the
 //! section after it, which would give the page those of its last section. Word's
@@ -20,14 +26,10 @@
 //! - The columns and the left and right margins are each section's own for its
 //!   text and its floating objects. The header and footer stand between those of
 //!   the first section.
-//! - The page counts as the first one of every section that starts on it. So such
-//!   a section shows its first-page header (§17.10.6), and a border for its first
-//!   page, nowhere: the next page is its second.
+//! - A border for the first page of a section that starts in mid-page shows
+//!   nowhere, as its first-page header does.
 //! - A SECTION or SECTIONPAGES field (§17.16.5) shows the first section's
 //!   result, also in the text of the others.
-//!
-//! A page that a section ended on without leaving anything there is the page of
-//! the section that goes on.
 
 use std::rc::Rc;
 
