@@ -74,7 +74,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
         // ── husk metadata == eager model metadata ────────────────────────────
         let mut model = SheetModel::from_resolved(
             &ls.sheet,
-            r.text_font(),
+            r.normal_font(),
             &fc,
             ls.col_widths_degraded,
             &r.formats,

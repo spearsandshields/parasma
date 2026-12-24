@@ -325,5 +325,5 @@ fn a_name_is_not_longer_than_a_name() {
         ("xl/worksheets/sheet1.xml", &sheet(1, 1, r#"<c r="@"><v>1</v></c>"#, "")),
     ]));
     assert_eq!(r.paginate_all(&fc)[0].sheet_name.len(), 255);
-    assert_eq!(r.text_font().family, "Calibri", "a face with such a name is none");
+    assert_eq!(r.normal_font().family, "Calibri", "a face with such a name is none");
 }

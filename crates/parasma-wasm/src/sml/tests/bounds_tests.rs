@@ -220,8 +220,9 @@ fn merged_workbooks_render_identically() {
     );
 }
 
-/// Geometry hashes measured on the engine without merge clipping and
+/// Geometry hashes first measured on the engine without merge clipping and
 /// asserted unchanged with it — the valid-document guard for the
-/// merge clipping, which may only make the bookkeeping cheaper.
-const SELECT_ALL_MERGE_GEOM_HASH: u64 = 10_383_747_793_350_444_093;
-const ORDINARY_MERGE_GEOM_HASH: u64 = 9_138_659_811_304_438_114;
+/// merge clipping, which may only make the bookkeeping cheaper. Recorded again
+/// since, for the format that a cell without `@s` has, with every box in place.
+const SELECT_ALL_MERGE_GEOM_HASH: u64 = 13_326_869_638_471_318_496;
+const ORDINARY_MERGE_GEOM_HASH: u64 = 7_105_395_863_285_015_396;

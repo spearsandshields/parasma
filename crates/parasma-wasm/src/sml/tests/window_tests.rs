@@ -52,7 +52,7 @@ pub(super) fn eager_continuous_hash(bytes: Vec<u8>, r: &SmlRenderer, fc: &FontCa
     let ls = &sheets[0];
     let mut m = SheetModel::from_resolved(
         &ls.sheet,
-        r.text_font(),
+        r.normal_font(),
         fc,
         ls.col_widths_degraded,
         &r.formats,
@@ -70,7 +70,7 @@ fn v2_window_reproduces_pinned_oracle_geometry() {
     let r = renderer(xlsx_with(ORACLE_SHEET_XML, &sst(&["Header", "Footer"])));
     assert_eq!(
         full_window_hash(&r, &fc),
-        0xec4b245aed03c5f3,
+        0x8f76ef75cfe77bf3,
         "v2 window != pinned continuous oracle geometry"
     );
 }
@@ -84,7 +84,7 @@ fn v2_window_reproduces_pinned_merged_geometry() {
     let r = renderer(xlsx_with(merge_tests::MERGED_SHEET_XML, &sst(merge_tests::MERGED_STRINGS)));
     assert_eq!(
         full_window_hash(&r, &fc),
-        0x3457f5ae8113ee1f,
+        0xbe78d3459fc19e19,
         "v2 window != pinned continuous merged geometry"
     );
 }
@@ -95,7 +95,7 @@ fn v2_window_reproduces_pinned_sparse_heights_geometry() {
     let r = renderer(xlsx_with(SPARSE_HEIGHTS_SHEET_XML, &sst(&["Header"])));
     assert_eq!(
         full_window_hash(&r, &fc),
-        0x22aba1f43e7f5003,
+        0x4cc9d6d2d49dc19b,
         "v2 window != pinned continuous sparse geometry"
     );
 }
@@ -495,7 +495,7 @@ fn lazy_pagination_matches_eager_on_normal_fixtures() {
         for ls in &sheets {
             let mut m = SheetModel::from_resolved(
                 &ls.sheet,
-                r.text_font(),
+                r.normal_font(),
                 &fc,
                 ls.col_widths_degraded,
                 &r.formats,

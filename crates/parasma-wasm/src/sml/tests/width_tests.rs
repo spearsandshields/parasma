@@ -96,7 +96,7 @@ fn plain_text_is_as_large_as_its_font_record() {
     let r = open(r#"<fonts><font><sz val="10"/><name val="Calibri"/></font></fonts>"#, &sheet(""));
     let rec = RecordingPainter::new();
     let none = std::collections::HashMap::new();
-    paint_sheet_page(&rec, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, r.text_font(), &fc, &Default::default(), &none, None)
+    paint_sheet_page(&rec, &r.paginate_all(&fc)[0], 0.0, 0.0, 816.0, 1056.0, &fc, &Default::default(), &none, None)
         .expect("paint");
     let cmds = rec.take();
     let at = cmds.iter().position(|c| matches!(c, DrawCmd::FillText { text, .. } if text == "text")).expect("the cell's text");

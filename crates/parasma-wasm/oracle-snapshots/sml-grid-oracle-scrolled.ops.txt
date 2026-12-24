@@ -148,8 +148,8 @@ LineTo 640.50 484.50
 Stroke
 SetTextBaseline "alphabetic"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
-SetFillStyle "#1f2328"
-FillText 127.00 18.58 "Footer"
+SetFillStyle "#000000"
+FillText 127.00 20.39 "Footer"
 Restore
 SetFillStyle "#f0f0f0"
 FillRect 0.00 0.00 640.00 13.00

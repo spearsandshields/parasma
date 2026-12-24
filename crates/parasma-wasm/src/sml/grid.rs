@@ -79,7 +79,7 @@ pub(crate) struct PageCell {
     pub(crate) text: CellText,
     pub(crate) align: HAlign,
     /// The place of its format in [`SheetPage::formats`].
-    pub(crate) format: Option<u16>,
+    pub(crate) format: u16,
     /// A1-style reference (formula-bar readout / future selection addressing).
     pub(crate) ref_a1: String,
     /// The raw (pre-numFmt) value (formula-bar readout).
@@ -853,13 +853,7 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
             feed_s(&mut h, &c.text.get());
             // Fold the cell's format so a change of it is caught by the pinned
             // geometry hash (fill/border/font/numfmt drift).
-            let format = p.formats.get(c.format);
-            if p.formats.is_plain(format) {
-                byte(&mut h, 0);
-            } else {
-                byte(&mut h, 1);
-                format.hash_into(&byte, &feed_f, &feed_s, &mut h);
-            }
+            p.formats.get(c.format).hash_into(&byte, &feed_f, &feed_s, &mut h);
         }
         // Fold merged-region boxes (§18.3.1.55) so a merge geometry change is
         // caught by the pinned baseline (covered-cell emission + anchor span).

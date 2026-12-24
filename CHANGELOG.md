@@ -65,8 +65,12 @@ are held stable regardless.
   that a column of 64 pixels took 78. Fewer columns fitted on the screen and on
   a printed page. Pictures, charts and frozen columns move with them.
 - Spreadsheets: widths are counted in digits of the font that the workbook's
-  Normal style names, at its size, and cells without a font of their own have
-  the size of the workbook's first font. Both were taken to be 11 points.
+  Normal style names, at its size. It was taken to be 11 points.
+- Spreadsheets: a plain cell looks as its workbook says. One that names no format
+  has the first of the workbook's, with its font and size. Text and borders
+  without a colour are black, not grey. Text stands at the foot of its row, or
+  at the top or in the middle where the file asks for that. It always stood in
+  the middle.
 - Spreadsheets and charts: numbers show as their format asks in many more
   cases. Accounting formats printed their own signs, `_($* 1,234.50_)`; now they
   read ` $1,234.50 `. Also right now: the built-in currency and accounting

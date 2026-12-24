@@ -11,40 +11,47 @@ use std::rc::Rc;
 use ooxml_sml::ext::{
     BorderExt, BorderPropertiesExt, CellAlignmentExt, FillExt, FontExt, FormatExt, PatternFillExt,
 };
-use ooxml_sml::types::{BooleanProperty, Border, BorderProperties, BorderStyle, Fill, Font, Format, Stylesheet};
+use ooxml_sml::types::{
+    BooleanProperty, Border, BorderProperties, BorderStyle, Color, Fill, Font, Format, Stylesheet, VerticalAlignment,
+};
 
 use crate::engine::border::Edge;
 use crate::engine::numfmt::{self, NumberFormat};
 use crate::engine::raw_xml::decode_char_refs;
 
-use super::model::{face_name, ColorCtx, HAlign};
+use super::model::{ColorCtx, HAlign, SheetFont};
+
+/// The automatic colour of text and of borders, "system color dependent"
+/// (§18.8.3 `@auto`): that of text in a window, black. One that the file does not
+/// name is automatic too.
+const AUTOMATIC: &str = "#000000";
 
 /// A `<font>` record (§18.8.22).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellFont {
+    pub(crate) face: SheetFont,
     pub(crate) bold: bool,
     pub(crate) italic: bool,
     pub(crate) strikethrough: bool,
-    /// In points, or `None` for the size of [`super::model::SheetFont::plain`].
-    pub(crate) size_pt: Option<f64>,
-    /// The face, or `None` for that of [`super::model::SheetFont::plain`].
-    pub(crate) family: Option<String>,
-    /// `#RRGGBB`, or `None` for the default colour of text.
-    pub(crate) color: Option<String>,
+    /// `#RRGGBB`.
+    pub(crate) color: String,
 }
 
 impl CellFont {
+    /// What the record leaves out is as in the `normal` font. Declared, not
+    /// measured in Excel: the standard says that a file may leave out a face
+    /// and a size, and not what they are then.
+    ///
     /// §18.8.2: `<b/>` without `@val` means bold. The parser's own `is_bold`
     /// takes it for the opposite.
-    fn read(font: &Font, colors: &ColorCtx) -> Self {
+    fn read(font: &Font, normal: &SheetFont, colors: &ColorCtx) -> Self {
         let on = |prop: &Option<Box<BooleanProperty>>| prop.as_ref().is_some_and(|p| p.value.unwrap_or(true));
         CellFont {
+            face: SheetFont::read(font, normal),
             bold: on(&font.b),
             italic: on(&font.i),
             strikethrough: on(&font.strike),
-            size_pt: font.font_size(),
-            family: face_name(font).map(str::to_string),
-            color: font.font_color().and_then(|c| colors.resolve(c)),
+            color: color_or_automatic(font.font_color(), colors),
         }
     }
 }
@@ -53,8 +60,16 @@ impl CellFont {
 /// that is not drawn.
 pub(crate) type CellBorders = [Option<Edge>; 4];
 
+/// Where in its height a cell's text stands (§18.18.88).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum VAlign {
+    Top,
+    Middle,
+    Bottom,
+}
+
 /// What an `<xf>` of `cellXfs` (§18.8.45) gives a cell.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellFormat {
     /// `None` for General (§18.8.30).
     pub(crate) num_fmt: Option<Rc<NumberFormat>>,
@@ -65,6 +80,7 @@ pub(crate) struct CellFormat {
     pub(crate) borders: Option<Rc<CellBorders>>,
     /// `None` where the value decides ([`super::model::CellModel::align`]).
     pub(crate) h_align: Option<HAlign>,
+    pub(crate) v_align: VAlign,
 }
 
 impl CellFormat {
@@ -83,15 +99,15 @@ impl CellFormat {
         feed_s: &impl Fn(&mut u64, &str),
         h: &mut u64,
     ) {
-        let CellFormat { num_fmt, font, fill, borders, h_align } = self;
-        let CellFont { bold, italic, strikethrough, size_pt, family, color } = &**font;
+        let CellFormat { num_fmt, font, fill, borders, h_align, v_align } = self;
+        let CellFont { face: SheetFont { family, size_pt }, bold, italic, strikethrough, color } = &**font;
         feed_s(h, num_fmt.as_ref().map_or("", |f| f.code()));
         byte(h, *bold as u8);
         byte(h, *italic as u8);
         byte(h, *strikethrough as u8);
-        feed_f(h, size_pt.unwrap_or(0.0));
-        feed_s(h, family.as_deref().unwrap_or(""));
-        feed_s(h, color.as_deref().unwrap_or(""));
+        feed_f(h, *size_pt);
+        feed_s(h, family);
+        feed_s(h, color);
         feed_s(h, fill.as_deref().unwrap_or(""));
         for edge in borders.as_deref().unwrap_or(&Default::default()) {
             match edge {
@@ -110,11 +126,12 @@ impl CellFormat {
             }
             None => byte(h, 0),
         }
+        byte(h, *v_align as u8);
     }
 }
 
 /// The most formats, fonts, fills and borders that are read, each. Excel has
-/// 65,490 cell formats at most. What names a later one names none.
+/// 65,490 cell formats at most. What names a later one names none that is there.
 const MAX_RECORDS: usize = 1 << 16;
 
 /// The most bytes of number format codes that are read. A code can take thirty
@@ -122,54 +139,59 @@ const MAX_RECORDS: usize = 1 << 16;
 /// whose code comes after so many is written as in General.
 const MAX_CODES: usize = 1 << 20;
 
-/// The formats of a workbook, by their place in the file.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct CellFormats {
-    list: Vec<CellFormat>,
-    /// The format of a cell that names none.
-    plain: CellFormat,
-}
+/// The formats of a workbook, by their place in the file. There is at least
+/// one.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CellFormats(Vec<CellFormat>);
 
 impl CellFormats {
-    /// Read `cellXfs`.
+    /// Read `cellXfs`. `normal` is the font of the workbook's Normal style.
     ///
-    /// A font, fill or border applies when its id is not 0 or its `apply*` flag
-    /// is on, a number format when its id is not 0, and an alignment when
-    /// `applyAlignment` is on.
-    pub(crate) fn read(stylesheet: &Stylesheet, colors: &ColorCtx) -> Self {
-        let fonts = shared(stylesheet.fonts.as_ref().map(|l| &l.font), |f| Some(Rc::new(CellFont::read(f, colors))));
+    /// A record counts as it stands: "a single xf element describes all of the
+    /// formatting for a cell" (§18.8.45). A part whose id it leaves out is the
+    /// first of its list, as with the id 0. DEVIATION, declared and not
+    /// measured in Excel: the `apply*` flags, which say whether a part "should
+    /// be applied", are not looked at, and nor is the record of the cell's
+    /// style (`cellStyleXfs`). The standard has no value for a flag that is not
+    /// there, and most programs leave them out of formats they mean to be seen.
+    pub(crate) fn read(stylesheet: &Stylesheet, normal: &SheetFont, colors: &ColorCtx) -> Self {
+        let fonts = shared(stylesheet.fonts.as_ref().map(|l| &l.font), |f| Some(Rc::new(CellFont::read(f, normal, colors))));
         let fills = shared(stylesheet.fills.as_ref().map(|l| &l.fill), |f| solid_fill(f, colors).map(Rc::from));
         let borders = shared(stylesheet.borders.as_ref().map(|l| &l.border), |b| cell_borders(b, colors).map(Rc::new));
         let mut codes = NumberFormats::new(stylesheet);
-        let plain = CellFormat::default();
+        let normal = Rc::new(CellFont::read(&Font::default(), normal, colors));
         let mut format = |xf: &Format| CellFormat {
             num_fmt: codes.get(xf.number_format_id()),
-            font: named(&fonts, xf.font_id(), xf.apply_font()).unwrap_or_else(|| plain.font.clone()),
-            fill: named(&fills, xf.fill_id(), xf.apply_fill()),
-            borders: named(&borders, xf.border_id(), xf.apply_border()),
-            h_align: xf
-                .alignment()
-                .filter(|_| xf.apply_alignment())
-                .and_then(|a| a.horizontal_alignment())
-                .and_then(halign_from_sml),
+            font: named(&fonts, xf.font_id()).unwrap_or_else(|| normal.clone()),
+            fill: named(&fills, xf.fill_id()),
+            borders: named(&borders, xf.border_id()),
+            h_align: xf.alignment().and_then(|a| a.horizontal_alignment()).and_then(halign_from_sml),
+            v_align: valign_from_sml(xf.alignment().and_then(|a| a.vertical_alignment())),
         };
         let xfs = stylesheet.cell_xfs.iter().flat_map(|l| &l.xf);
-        CellFormats { list: xfs.take(MAX_RECORDS).map(&mut format).collect(), plain }
+        let mut list: Vec<_> = xfs.take(MAX_RECORDS).map(&mut format).collect();
+        if list.is_empty() {
+            list.push(format(&Format::default()));
+        }
+        CellFormats(list)
     }
 
-    /// The place of the format a cell names with `@s`, `None` where it names
-    /// none that is there.
-    pub(crate) fn place(&self, s: Option<u32>) -> Option<u16> {
-        s.filter(|&s| (s as usize) < self.list.len()).and_then(|s| s.try_into().ok())
+    /// The place of the format a cell names with `@s`, which is 0 where it
+    /// names none (§18.3.1.4), or none that is there.
+    pub(crate) fn place(&self, s: Option<u32>) -> u16 {
+        s.filter(|&s| (s as usize) < self.0.len()).and_then(|s| s.try_into().ok()).unwrap_or(0)
     }
 
-    pub(crate) fn get(&self, place: Option<u16>) -> &CellFormat {
-        place.and_then(|i| self.list.get(usize::from(i))).unwrap_or(&self.plain)
+    pub(crate) fn get(&self, place: u16) -> &CellFormat {
+        &self.0[usize::from(place)]
     }
+}
 
-    /// Whether `format` is the one of a cell that names none.
-    pub(crate) fn is_plain(&self, format: &CellFormat) -> bool {
-        *format == self.plain
+/// The formats of a workbook without a style sheet.
+#[cfg(test)]
+impl Default for CellFormats {
+    fn default() -> Self {
+        Self::read(&Stylesheet::default(), &SheetFont::default(), &ColorCtx::default())
     }
 }
 
@@ -178,9 +200,9 @@ fn shared<T, U: ?Sized>(records: Option<&Vec<T>>, read: impl Fn(&T) -> Option<Rc
     records.into_iter().flatten().take(MAX_RECORDS).map(read).collect()
 }
 
-/// The record that a format names with `id`, if the format applies it.
-fn named<U: ?Sized>(records: &[Option<Rc<U>>], id: u32, apply: bool) -> Option<Rc<U>> {
-    records.get(id as usize).filter(|_| id != 0 || apply)?.clone()
+/// The record that a format names with `id`.
+fn named<U: ?Sized>(records: &[Option<Rc<U>>], id: u32) -> Option<Rc<U>> {
+    records.get(id as usize)?.clone()
 }
 
 /// The number formats of a workbook, each read when a cell format first names
@@ -224,6 +246,11 @@ impl<'a> NumberFormats<'a> {
     }
 }
 
+/// `color`, black where it is automatic or not named.
+fn color_or_automatic(color: Option<&Color>, colors: &ColorCtx) -> String {
+    color.and_then(|c| colors.resolve(c)).unwrap_or_else(|| AUTOMATIC.to_string())
+}
+
 /// The colour of a fill (§18.8.20) with the pattern `solid`, which is its
 /// `fgColor` (§18.8.32). Declared: other patterns and gradients are not drawn.
 fn solid_fill(fill: &Fill, colors: &ColorCtx) -> Option<String> {
@@ -240,9 +267,8 @@ fn cell_borders(border: &Border, colors: &ColorCtx) -> Option<CellBorders> {
     edges.iter().any(Option::is_some).then_some(edges)
 }
 
-/// One side of a border, gray where it names no colour. SIMPLIFICATION: a line
-/// style (§18.18.3) is a solid line of its weight, also a dashed or a double
-/// one.
+/// One side of a border. SIMPLIFICATION: a line style (§18.18.3) is a solid
+/// line of its weight, also a dashed or a double one.
 fn border_edge(side: &BorderProperties, colors: &ColorCtx) -> Option<Edge> {
     let width_px = match side.border_style()? {
         BorderStyle::None => return None,
@@ -257,7 +283,7 @@ fn border_edge(side: &BorderProperties, colors: &ColorCtx) -> Option<Edge> {
         | BorderStyle::Double => 2.0,
         BorderStyle::Thick => 3.0,
     };
-    let color = side.border_color().and_then(|c| colors.resolve(c)).unwrap_or_else(|| "#808080".to_string());
+    let color = color_or_automatic(side.border_color(), colors);
     Some(Edge { width_px, color, dash: None, ..Default::default() })
 }
 
@@ -270,5 +296,17 @@ fn halign_from_sml(h: ooxml_sml::types::HorizontalAlignment) -> Option<HAlign> {
         H::Right => Some(HAlign::Right),
         H::Center | H::CenterContinuous => Some(HAlign::Center),
         _ => None,
+    }
+}
+
+/// §18.18.88: at the foot of the cell where the file says nothing. Text spread
+/// over the height of its cell (`justify`, `distributed`) starts at its top.
+/// Declared, not measured: so does one with a single line.
+fn valign_from_sml(v: Option<VerticalAlignment>) -> VAlign {
+    use VerticalAlignment as V;
+    match v {
+        None | Some(V::Bottom) => VAlign::Bottom,
+        Some(V::Center) => VAlign::Middle,
+        Some(V::Top | V::Justify | V::Distributed) => VAlign::Top,
     }
 }

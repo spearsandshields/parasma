@@ -75,10 +75,9 @@ pub(crate) struct SmlRenderer {
     /// generated `SharedStrings` parser (workbook-global, eager by design:
     /// every window needs it). The cells share them.
     shared_strings: Vec<Rc<str>>,
-    /// The Normal style's font, which column widths count digits of.
+    /// The Normal style's font, which column widths count digits of and the
+    /// headings of the grid are written in.
     normal_font: SheetFont,
-    /// The font of cell text whose format sets none.
-    text_font: SheetFont,
     /// What each cell format gives a cell.
     formats: Rc<CellFormats>,
     /// See [`Self::font_families`].
@@ -206,13 +205,12 @@ impl<'a> CellSearch<'a> {
 /// keeps what it reads. Declared: those past this limit are left out.
 pub(crate) const MAX_REPEATED_BYTES: usize = 64 * 1024 * 1024;
 
-/// Each face that the fonts of `stylesheet` name, once, after the one of
-/// `text_font`.
-fn font_families(text_font: &SheetFont, stylesheet: &ooxml_sml::types::Stylesheet) -> Vec<String> {
-    let fonts = stylesheet.fonts.iter().flat_map(|l| &l.font);
-    let named = fonts.filter_map(|f| f.name.as_deref()).map(|name| name.value.trim()).filter(|n| !n.is_empty());
+/// Each face that the fonts of `stylesheet` name, once, after the one of the
+/// `normal` font.
+fn font_families(normal: &SheetFont, stylesheet: &ooxml_sml::types::Stylesheet) -> Vec<String> {
+    let named = stylesheet.fonts.iter().flat_map(|l| &l.font).filter_map(model::face_name);
     let mut seen = HashSet::new();
-    std::iter::once(&*text_font.family).chain(named).filter(|n| seen.insert(*n)).map(str::to_string).collect()
+    std::iter::once(&*normal.family).chain(named).filter(|n| seen.insert(*n)).map(str::to_string).collect()
 }
 
 impl SmlRenderer {
@@ -235,8 +233,7 @@ impl SmlRenderer {
             .map_err(|e| JsValue::from_str(&format!("xlsx parse failed: {e}")))?;
 
         let normal_font = SheetFont::normal(wb.styles());
-        let text_font = SheetFont::plain(wb.styles());
-        let font_families = font_families(&text_font, wb.styles());
+        let font_families = font_families(&normal_font, wb.styles());
 
         // ONE shared OPC open for the whole load — the theme, SST
         // and drawings self-parses below all read through this
@@ -248,7 +245,7 @@ impl SmlRenderer {
         // Workbook colour context — theme palette via the shared OPC
         // self-parse of the theme part, indexed palette from the stylesheet.
         let color_ctx = model::ColorCtx::build(parse_workbook_theme(opc_pkg.as_mut()), wb.styles());
-        let formats = Rc::new(CellFormats::read(wb.styles(), &color_ctx));
+        let formats = Rc::new(CellFormats::read(wb.styles(), &normal_font, &color_ctx));
 
         // Grid v2: shared strings via the shared OPC handle + the fork's
         // generated `SharedStrings` parser (the lazy path never calls
@@ -278,7 +275,6 @@ impl SmlRenderer {
             images: wd.images,
             chart_parts: wd.chart_parts,
             normal_font,
-            text_font,
             formats,
             font_families,
             color_ctx,
@@ -587,7 +583,7 @@ impl SmlRenderer {
             scroll_y,
             view_cw,
             view_ch,
-            &self.text_font,
+            &self.normal_font,
             font_cache,
             &HashMap::new(),
             charts,
@@ -965,18 +961,13 @@ impl SmlRenderer {
         Some(CellFragment { row_count: rows_out.len() as u32, rows: rows_out, total_rows, truncated, reason })
     }
 
-    pub(crate) fn text_font(&self) -> &SheetFont {
-        &self.text_font
-    }
-
     #[cfg(test)]
     pub(crate) fn normal_font(&self) -> &SheetFont {
         &self.normal_font
     }
 
-    /// Every font family the workbook can paint with: the font of plain cell
-    /// text plus each stylesheet `<font><name>` (per-cell fonts), the Normal
-    /// style's among them. Feeds the JS
+    /// Every font family the workbook can paint with: the Normal style's plus
+    /// each stylesheet `<font><name>` (per-cell fonts). Feeds the JS
     /// font plan via `fontFamiliesUsed` so substitutes load BEFORE layout —
     /// without this the xlsx path shaped with estimates and painted a system
     /// fallback.
@@ -1503,7 +1494,6 @@ impl SmlRenderer {
             origin_y,
             page_w,
             page_h,
-            &self.text_font,
             font_cache,
             &bitmaps.borrow(),
             &charts.borrow(),
@@ -1553,7 +1543,6 @@ impl SmlRenderer {
             origin_y,
             page_w,
             page_h,
-            &self.text_font,
             font_cache,
             &bitmaps.borrow(),
             &charts.borrow(),

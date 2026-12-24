@@ -15,7 +15,7 @@ use ooxml_sml::ext::{
     // unchecked A1 column parse; `build_rows` uses the bounded one below.
     CellValue, FontExt, ResolvedSheet,
 };
-use ooxml_sml::types::{Cell, CellType, Stylesheet};
+use ooxml_sml::types::{Cell, CellType, Font, Stylesheet};
 
 use crate::engine::fonts::{self, FontCache};
 use crate::engine::units::pt_to_px;
@@ -27,12 +27,17 @@ use super::format::CellFormats;
 /// The face of a workbook whose style sheet names none.
 pub(crate) const DEFAULT_NORMAL_FONT: &str = "Calibri";
 
-/// A font's face and size: a `<font>` record (§18.8.22) with what it leaves out
-/// filled in, Calibri and 11 points.
+/// A font's face and size.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SheetFont {
     pub(crate) family: String,
     pub(crate) size_pt: f64,
+}
+
+impl Default for SheetFont {
+    fn default() -> Self {
+        SheetFont { family: DEFAULT_NORMAL_FONT.to_string(), size_pt: fonts::DEFAULT_FONT_PT }
+    }
 }
 
 /// The most characters of a name that are read. Excel ends a sheet's name and
@@ -41,8 +46,8 @@ const MAX_NAME: usize = 255;
 
 /// The face a font record names. A longer name than there are is a broken
 /// file's and names none: each painted cell would have a copy of it.
-pub(super) fn face_name(font: &ooxml_sml::types::Font) -> Option<&str> {
-    font.font_name().filter(|name| name.len() <= MAX_NAME)
+pub(super) fn face_name(font: &Font) -> Option<&str> {
+    font.font_name().map(str::trim).filter(|name| !name.is_empty() && name.len() <= MAX_NAME)
 }
 
 /// The start of a sheet's name, as much of it as is kept: each page and each
@@ -52,13 +57,14 @@ pub(crate) fn sheet_name(name: &str) -> &str {
 }
 
 impl SheetFont {
-    fn read(font: Option<&ooxml_sml::types::Font>) -> Self {
-        let family = font.and_then(face_name).map(str::trim).filter(|n| !n.is_empty());
+    /// The face and size of a `<font>` record (§18.8.22), with those of `other`
+    /// for what it leaves out.
+    pub(super) fn read(font: &Font, other: &Self) -> Self {
         // Excel takes sizes from 1 to 409; any other is a broken file's.
-        let size = font.and_then(|f| f.font_size()).filter(|s| (1.0..=409.0).contains(s));
+        let size = font.font_size().filter(|s| (1.0..=409.0).contains(s));
         SheetFont {
-            family: family.unwrap_or(DEFAULT_NORMAL_FONT).to_string(),
-            size_pt: size.unwrap_or(fonts::DEFAULT_FONT_PT),
+            family: face_name(font).unwrap_or(&other.family).to_string(),
+            size_pt: size.unwrap_or(other.size_pt),
         }
     }
 
@@ -66,7 +72,8 @@ impl SheetFont {
     /// width (§18.3.1.13 "as rendered in the normal style's font"): the style
     /// with `builtinId="0"` (§18.8.7) names a format of `cellStyleXfs`, and
     /// that one a font. A file without that style has its first format there,
-    /// or else the first font of the list.
+    /// or else the first font of the list. What that font leaves out is as in
+    /// Calibri 11.
     pub(crate) fn normal(stylesheet: &Stylesheet) -> Self {
         let xf = stylesheet
             .cell_styles
@@ -79,12 +86,8 @@ impl SheetFont {
             .and_then(|xfs| xfs.xf.get(xf as usize))
             .and_then(|xf| xf.font_id)
             .unwrap_or(0);
-        Self::read(font_record(stylesheet, font))
-    }
-
-    /// The font of cell text whose format sets none: the first of the list.
-    pub(crate) fn plain(stylesheet: &Stylesheet) -> Self {
-        Self::read(font_record(stylesheet, 0))
+        let record = stylesheet.fonts.as_ref().and_then(|fonts| fonts.font.get(font as usize));
+        record.map_or_else(Self::default, |font| Self::read(font, &Self::default()))
     }
 
     /// The Maximum Digit Width (§18.3.1.13): the widest of the ten digits, in
@@ -264,7 +267,7 @@ pub(crate) struct CellModel {
     /// `<alignment>` in its format supersedes it at paint).
     pub(crate) align: HAlign,
     /// The place of its format in the workbook's [`CellFormats`].
-    pub(crate) format: Option<u16>,
+    pub(crate) format: u16,
     /// The RAW (pre-numFmt) value for the formula-bar readout: a number's
     /// General representation, TRUE/FALSE, or the string itself.
     pub(crate) raw: Rc<str>,
@@ -857,11 +860,6 @@ pub(crate) fn frozen_pane(sheet: &ResolvedSheet) -> Option<super::pane::PaneInfo
     Some(super::pane::PaneInfo { x_split, y_split, top_left })
 }
 
-/// The `<font>` record with this index (§18.8.23).
-fn font_record(stylesheet: &Stylesheet, id: u32) -> Option<&ooxml_sml::types::Font> {
-    stylesheet.fonts.as_ref()?.font.get(id as usize)
-}
-
 // ─── colour resolution context (rgb → theme(+tint) → indexed → auto) ─────────
 
 /// The §18.8.27 default indexed palette (legacy colour indexes 0–63). Entries
@@ -928,7 +926,7 @@ impl ColorCtx {
     /// explicit `@rgb` → `@theme` (+`@tint`, §18.8.19 HSL-luminance math) →
     /// `@indexed` (§18.8.27) → auto/`None`. Indexed 64/65 (system fore/back)
     /// fall off the palette and resolve `None` (auto) — callers keep their own
-    /// defaults (near-black text, `#808080` borders).
+    /// defaults.
     pub(crate) fn resolve(&self, color: &ooxml_sml::types::Color) -> Option<String> {
         if let Some(hex) = rgb_bytes_to_hex(color.rgb.as_ref()) {
             return Some(hex);

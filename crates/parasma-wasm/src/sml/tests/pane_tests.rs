@@ -69,7 +69,7 @@ pub(super) fn paint_ops(
         scroll_y,
         view_w,
         view_h,
-        r.text_font(),
+        r.normal_font(),
         fc,
         &HashMap::new(),
         &HashMap::new(),
@@ -93,8 +93,8 @@ fn paneless_paint_stream_pinned_oracle_fixture() {
     if option_env!("PIN").is_some() {
         eprintln!("oracle unscrolled=0x{unscrolled:016x} scrolled=0x{scrolled:016x}");
     }
-    assert_eq!(unscrolled, 0x097a933e65dcf8ae, "pane-less paint stream moved (unscrolled)");
-    assert_eq!(scrolled, 0x22724e22cf142fb5, "pane-less paint stream moved (scrolled)");
+    assert_eq!(unscrolled, 0xb93a878cd1b30589, "pane-less paint stream moved (unscrolled)");
+    assert_eq!(scrolled, 0xb8b63baa8055c283, "pane-less paint stream moved (scrolled)");
 }
 
 // ─── 2) pane parsing onto the SheetIndex ─────────────────────────────────────
@@ -263,7 +263,7 @@ fn paint_ops_frozen(
         scroll_y,
         view_w,
         view_h,
-        r.text_font(),
+        r.normal_font(),
         fc,
         &HashMap::new(),
         &HashMap::new(),
@@ -384,5 +384,5 @@ fn paneless_paint_stream_pinned_merged_fixture_with_selection() {
     if option_env!("PIN").is_some() {
         eprintln!("merged+sel=0x{h:016x}");
     }
-    assert_eq!(h, 0x967d2e92d241a64b, "pane-less paint stream moved (merged + selection)");
+    assert_eq!(h, 0xe0898e9c3517d0e3, "pane-less paint stream moved (merged + selection)");
 }

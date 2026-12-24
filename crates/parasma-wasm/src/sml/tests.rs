@@ -15,6 +15,7 @@
 mod bounds_tests;
 mod hidden_tests;
 mod index_tests;
+mod look_tests;
 mod ops_golden_tests;
 mod pane_tests;
 mod perf;
@@ -130,7 +131,7 @@ fn load_model(sheet_xml: &str, strings: &[&str], fc: &FontCache) -> SheetModel {
     let bytes = xlsx_with(sheet_xml, &sst(strings));
     let mut wb = Workbook::from_reader(Cursor::new(bytes)).expect("workbook open");
     let normal = super::model::SheetFont::normal(wb.styles());
-    let formats = CellFormats::read(wb.styles(), &Default::default()).into();
+    let formats = CellFormats::read(wb.styles(), &normal, &Default::default()).into();
     let (sheets, warnings) = shim::load_sheets_tolerant(&mut wb);
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     let ls = sheets.into_iter().next().expect("one sheet");
@@ -516,8 +517,8 @@ fn cell_at_round_trips_through_gutter_shifted_grid() {
 // Re-baseline ONLY after confirming a geometry change is intentional (set
 // SML_DUMP=1 to print the full page geometry for diffing).
 // The hash folds, beyond rails and cell boxes:
-//  - each cell's format (numFmt/font/fill/border/h-align); this
-//    oracle's cells all resolve to the default xf (style=None);
+//  - each cell's format (numFmt/font/fill/border/alignment); this
+//    oracle's cells name none, so all have the first one;
 //  - each cell's `is_merged_anchor` flag and each page's merged-region boxes
 //    (§18.3.1.55); this oracle has NO merges, so no covered-cell suppression
 //    or anchor expansion is exercised here;
@@ -530,7 +531,7 @@ fn cell_at_round_trips_through_gutter_shifted_grid() {
 // geometry. A re-pin that moves a rail or a cell box is a geometry change and
 // needs its own justification.
 //
-const ORACLE_GEOMETRY_HASH: u64 = 0xec4b245aed03c5f3;
+const ORACLE_GEOMETRY_HASH: u64 = 0x8f76ef75cfe77bf3;
 
 // ─── `<col>` shim: malformed <col> tolerance ────────────────────────────────
 
@@ -563,7 +564,7 @@ fn malformed_col_missing_min_max_is_tolerated() {
     ));
 
     let normal = super::model::SheetFont::normal(wb.styles());
-    let formats = CellFormats::read(wb.styles(), &Default::default()).into();
+    let formats = CellFormats::read(wb.styles(), &normal, &Default::default()).into();
     let model = SheetModel::from_resolved(&sheets[0].sheet, &normal, &fc, sheets[0].col_widths_degraded, &formats);
     assert!(model.col_widths_degraded);
     // The cell still renders.
@@ -751,7 +752,7 @@ fn renderer_from_xlsx_paginates_single_sheet() {
     let bytes = xlsx_with(sheet, &sst(&["Hello"]));
     let r = SmlRenderer::from_xlsx(bytes).expect("from_xlsx");
     assert!(r.warnings().is_empty(), "clean workbook → no warnings");
-    assert_eq!(r.text_font().family, "Calibri");
+    assert_eq!(r.normal_font().family, "Calibri");
 
     let pages = r.paginate_all(&fc);
     assert_eq!(pages.len(), 1, "two short rows fit one page");
@@ -872,8 +873,8 @@ fn renderer_geometry_hash_pinned() {
 
 // Pinned after confirming determinism across two independent runs.
 // The hash folds, beyond rails and cell boxes:
-//  - per-cell format; this fixture's cells all resolve to the default xf
-//    (style=None);
+//  - per-cell format; this fixture's cells name none, so all have the first
+//    one;
 //  - is_merged_anchor + per-page merged-region boxes (§18.3.1.55); this
 //    fixture has NO merges;
 //  - the gutter label fields `first_col` (1) and `row_numbers` ([1,2,3]) for
@@ -882,7 +883,7 @@ fn renderer_geometry_hash_pinned() {
 // page geometry. Each fold was introduced with a re-pin during which the
 // rails and cell boxes stayed byte-identical (only the hash format changed).
 //
-const RENDERER_GEOMETRY_HASH: u64 = 0xabc4964bcb102a8a;
+const RENDERER_GEOMETRY_HASH: u64 = 0x1dcc42e005bcbaf8;
 
 // ─── numfmt interpreter (§18.8.30) ──────────────────────────────────────────
 //
@@ -1283,7 +1284,7 @@ mod style_tests {
         // stylesheet <indexedColors> overlay too (theme slots stay empty —
         // the OPC theme self-parse is covered by the renderer-level tests).
         let colors = super::super::model::ColorCtx::build(Default::default(), wb.styles());
-        let formats = CellFormats::read(wb.styles(), &colors).into();
+        let formats = CellFormats::read(wb.styles(), &normal, &colors).into();
         let (sheets, _w) = shim::load_sheets_tolerant(&mut wb);
         let ls = sheets.into_iter().next().expect("one sheet");
         SheetModel::from_resolved(&ls.sheet, &normal, fc, ls.col_widths_degraded, &formats)
@@ -1351,12 +1352,6 @@ mod style_tests {
     }
 
     #[test]
-    fn a_cell_without_a_format_has_the_plain_one() {
-        let m = styled_model();
-        assert_eq!(*format(&m, 1), CellFormat::default());
-    }
-
-    #[test]
     fn header_xf_resolves_font_fill_border_alignment() {
         // xf 1: fontId=1 (bold 12pt white), fillId=2 (blue solid), borderId=1
         // (thin box), applyAlignment center.
@@ -1364,9 +1359,9 @@ mod style_tests {
         let st = format(&m, 2);
         assert!(st.font.bold, "header is bold");
         assert!(!st.font.italic);
-        assert_eq!(st.font.size_pt, Some(12.0));
+        assert_eq!(st.font.face.size_pt, 12.0);
         // White font (FFFFFFFF → #FFFFFF, alpha dropped).
-        assert_eq!(st.font.color.as_deref(), Some("#FFFFFF"));
+        assert_eq!(st.font.color, "#FFFFFF");
         // Blue solid fill (FF4472C4 → #4472C4).
         assert_eq!(st.fill.as_deref(), Some("#4472C4"));
         // Thin box on all four edges (left,right,top,bottom).
@@ -1385,21 +1380,15 @@ mod style_tests {
         let m = styled_model();
         let st = format(&m, 3);
         assert!(!st.font.bold);
-        assert_eq!(st.font.size_pt, None, "fontId 0 → no size override");
-        assert_eq!(st.font.color, None, "fontId 0 → no colour override");
+        assert_eq!((st.font.face.size_pt, &*st.font.color), (11.0, "#000000"), "font 0, automatic");
         assert_eq!(st.fill.as_deref(), Some("#F2F2F2"));
         assert_eq!(st.h_align, None, "no alignment → keep general");
     }
 
-    /// §18.8.45 applyFont/applyFill/applyBorder over index 0. A cellXf that sets
-    /// `fontId=0 fillId=0 borderId=0` but `applyFont="1" applyFill="1"
-    /// applyBorder="1"` must APPLY the referenced (index-0) formatting — the
-    /// "apply the default" case. Regression pin for the collapsed-boolean logic
-    /// bug (`(id!=0 || apply) && id!=0` reduced to `id!=0`, so the apply flag was
-    /// dead and index-0 formatting was silently dropped). Uses a synthetic
-    /// stylesheet whose index-0 font/fill/border are non-default and visible.
+    /// §18.8.45: the first font, fill and border are formatting like any other,
+    /// whether or not the format has `applyFont`, `applyFill` and `applyBorder`.
     #[test]
-    fn apply_flags_force_index_zero_font_fill_border() {
+    fn index_zero_is_a_font_a_fill_and_a_border() {
         let fc = calibri_font_cache();
         const STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -1420,21 +1409,19 @@ mod style_tests {
 </styleSheet>"#;
         let sheet = r#"<?xml version="1.0"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:A1"/>
+  <dimension ref="A1:B1"/>
   <sheetData>
-    <row r="1"><c r="A1" t="n" s="1"><v>5</v></c></row>
+    <row r="1"><c r="A1" t="n" s="0"><v>5</v></c><c r="B1" t="n" s="1"><v>5</v></c></row>
   </sheetData>
 </worksheet>"#;
         let m = load_styled(sheet, &[], STYLES, &fc);
-        let st = format(&m, 1);
-        assert!(st.font.bold, "index-0 font (bold) applied via applyFont");
-        assert_eq!(st.font.size_pt, Some(13.0));
-        assert_eq!(st.font.color.as_deref(), Some("#112233"));
-        assert_eq!(st.fill.as_deref(), Some("#ABCDEF"), "index-0 solid fill via applyFill");
-        assert!(
-            st.borders.as_ref().is_some_and(|sides| sides.iter().all(|b| b.is_some())),
-            "index-0 four-edge border via applyBorder"
-        );
+        for st in [format(&m, 1), format(&m, 2)] {
+            assert!(st.font.bold);
+            assert_eq!(st.font.face.size_pt, 13.0);
+            assert_eq!(st.font.color, "#112233");
+            assert_eq!(st.fill.as_deref(), Some("#ABCDEF"));
+            assert!(st.borders.as_ref().is_some_and(|sides| sides.iter().all(|b| b.is_some())));
+        }
     }
 
     #[test]
@@ -1443,14 +1430,14 @@ mod style_tests {
         let m = styled_model();
         let st = format(&m, 4);
         assert_eq!(st.fill, None);
-        assert_eq!(st.font.color, None);
+        assert_eq!(st.font.color, "#000000");
         assert_eq!(
             st.borders.as_deref().expect("a border"),
             &[
-                Some(BorderEdge { width_px: 1.0, color: "#808080".into(), dash: None, ..Default::default() }),
-                Some(BorderEdge { width_px: 1.0, color: "#808080".into(), dash: None, ..Default::default() }),
-                Some(BorderEdge { width_px: 1.0, color: "#808080".into(), dash: None, ..Default::default() }),
-                Some(BorderEdge { width_px: 1.0, color: "#808080".into(), dash: None, ..Default::default() }),
+                Some(BorderEdge { width_px: 1.0, color: "#000000".into(), dash: None, ..Default::default() }),
+                Some(BorderEdge { width_px: 1.0, color: "#000000".into(), dash: None, ..Default::default() }),
+                Some(BorderEdge { width_px: 1.0, color: "#000000".into(), dash: None, ..Default::default() }),
+                Some(BorderEdge { width_px: 1.0, color: "#000000".into(), dash: None, ..Default::default() }),
             ]
         );
     }
@@ -1461,8 +1448,8 @@ mod style_tests {
         let m = styled_model();
         let st = format(&m, 5);
         assert!(st.font.bold);
-        assert_eq!(st.font.size_pt, Some(16.0));
-        assert_eq!(st.font.color.as_deref(), Some("#1F3864"));
+        assert_eq!(st.font.face.size_pt, 16.0);
+        assert_eq!(st.font.color, "#1F3864");
         assert_eq!(st.fill, None);
         assert_eq!(st.borders, None);
     }
@@ -1474,8 +1461,8 @@ mod style_tests {
         let st = format(&m, 6);
         assert!(st.font.italic);
         assert!(!st.font.bold);
-        assert_eq!(st.font.size_pt, Some(10.0));
-        assert_eq!(st.font.color.as_deref(), Some("#808080"));
+        assert_eq!(st.font.face.size_pt, 10.0);
+        assert_eq!(st.font.color, "#808080");
     }
 
     // ── numFmt threaded onto the cell text (number-formats.xlsx vectors) ──────
@@ -2105,15 +2092,15 @@ mod color_ctx_tests {
         // A1 (xf 1): font theme=0 → lt1 white; fill theme=4 tint=0.6 → accent1
         // 4472C4 lightened 60 % = #B4C7E7 (Excel's exact swatch value).
         let a1 = pages[0].formats.get(cell("A1").format);
-        assert_eq!(a1.font.color.as_deref(), Some("#FFFFFF"));
+        assert_eq!(a1.font.color, "#FFFFFF");
         assert_eq!(a1.fill.as_deref(), Some("#B4C7E7"));
 
         // B1 (xf 2): font indexed=60 → §18.8.27 palette #993300; fill theme=3 →
         // dk2 #44546A (no tint). Borders: left theme=9 tint=-0.25 → accent6
         // 70AD47 darkened 25 % = #548235 (Excel's exact swatch value); right
-        // indexed=10 → #FF0000; top no colour + bottom auto → #808080 fallback.
+        // indexed=10 → #FF0000; top no colour + bottom auto → automatic, black.
         let b1 = pages[0].formats.get(cell("B1").format);
-        assert_eq!(b1.font.color.as_deref(), Some("#993300"));
+        assert_eq!(b1.font.color, "#993300");
         assert_eq!(b1.fill.as_deref(), Some("#44546A"));
         let [left, right, top, bottom] = b1.borders.as_deref().expect("a border");
         assert_eq!(left.as_ref().unwrap().color, "#548235");
@@ -2123,8 +2110,8 @@ mod color_ctx_tests {
             "border tint must go through the §18.8.19 HSL-luminance math"
         );
         assert_eq!(right.as_ref().unwrap().color, "#FF0000");
-        assert_eq!(top.as_ref().unwrap().color, "#808080");
-        assert_eq!(bottom.as_ref().unwrap().color, "#808080");
+        assert_eq!(top.as_ref().unwrap().color, "#000000");
+        assert_eq!(bottom.as_ref().unwrap().color, "#000000");
     }
 
     #[test]
@@ -2607,7 +2594,7 @@ mod drawing_tests {
             .expect("the grid paints");
         let pages = r.paginate_all(&fc);
         let print = RecordingPainter::new();
-        render::paint_sheet_page(&print, &pages[0], 24.0, 24.0, 816.0, 1056.0, r.text_font(), &fc, &HashMap::new(), &HashMap::new(), None)
+        render::paint_sheet_page(&print, &pages[0], 24.0, 24.0, 816.0, 1056.0, &fc, &HashMap::new(), &HashMap::new(), None)
             .expect("the print page paints");
         [grid.take(), print.take()]
     }
@@ -3108,7 +3095,7 @@ mod chart_tests {
             scroll_y,
             640.0,
             480.0,
-            r.text_font(),
+            r.normal_font(),
             fc,
             &HashMap::new(),
             charts,
@@ -3351,7 +3338,7 @@ mod chart_tests {
         let pages = r.paginate_all(&fc);
         let rec = RecordingPainter::new();
         render::paint_sheet_page(
-            &rec, &pages[0], 0.0, 0.0, 816.0, 1056.0, r.text_font(), &fc,
+            &rec, &pages[0], 0.0, 0.0, 816.0, 1056.0, &fc,
             &HashMap::new(), &charts, None,
         )
         .expect("paint");
@@ -3437,7 +3424,7 @@ fn grid_v2_oracle_continuous_oracle_model_pinned() {
         eprintln!("continuous oracle_model geometry_hash=0x{a:016x}");
     }
     // PINNED baseline (confirmed identical across two runs, 2026-06-10).
-    assert_eq!(a, 0xec4b245aed03c5f3, "continuous oracle geometry drift (0x{a:016x})");
+    assert_eq!(a, 0x8f76ef75cfe77bf3, "continuous oracle geometry drift (0x{a:016x})");
 }
 
 #[test]
@@ -3452,7 +3439,7 @@ fn grid_v2_oracle_continuous_merged_pinned() {
         eprintln!("continuous merged_model geometry_hash=0x{a:016x}");
     }
     // PINNED baseline (confirmed identical across two runs, 2026-06-10).
-    assert_eq!(a, 0x3457f5ae8113ee1f, "continuous merged geometry drift (0x{a:016x})");
+    assert_eq!(a, 0xbe78d3459fc19e19, "continuous merged geometry drift (0x{a:016x})");
 }
 
 #[test]
@@ -3472,7 +3459,7 @@ fn grid_v2_oracle_continuous_sparse_heights_pinned() {
     assert_eq!(*p.row_numbers.last().expect("bands"), 11, "bands to the derived max row");
     assert!(p.cells.iter().any(|c| c.ref_a1 == "D9"), "implied row 9 cell present");
     // PINNED baseline (confirmed identical across two runs, 2026-06-10).
-    assert_eq!(a, 0x22aba1f43e7f5003, "continuous sparse geometry drift (0x{a:016x})");
+    assert_eq!(a, 0x4cc9d6d2d49dc19b, "continuous sparse geometry drift (0x{a:016x})");
 }
 
 // ─── Full-text search: cell-model match + page resolution ───────────────────

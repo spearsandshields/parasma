@@ -360,7 +360,7 @@ fn stamped_fixture_continuous_geometry_hash_pinned() {
     assert_eq!(a, STAMPED_CI_GEOMETRY_HASH, "stamped fixture geometry drift (0x{a:016x})");
 }
 
-const STAMPED_CI_GEOMETRY_HASH: u64 = 0x34173c46a62d5e95;
+const STAMPED_CI_GEOMETRY_HASH: u64 = 0x5c67c76c1a4459a8;
 
 // ─── 1M-row perf baseline + fixture writer (explicit, --ignored) ────────────
 
