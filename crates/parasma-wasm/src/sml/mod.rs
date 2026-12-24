@@ -880,7 +880,7 @@ impl SmlRenderer {
             .iter()
             .filter(|m| m.max_row >= r0 && m.min_row <= r1 && m.max_col >= c0 && m.min_col <= c1)
             .collect();
-        merges.sort_by_key(|m| m.min_row);
+        model::sort_from_top(&mut merges);
         let anchor_span: HashMap<(u32, u32), (u32, u32)> = merges
             .iter()
             .map(|m| ((m.min_row, m.min_col), (m.max_row - m.min_row + 1, m.max_col - m.min_col + 1)))

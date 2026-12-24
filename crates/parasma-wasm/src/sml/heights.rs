@@ -1,6 +1,8 @@
 //! How high each row of a sheet is: as the file says, or as its text needs. The
 //! grid and paper share the list, so that they agree.
 
+use std::iter::Peekable;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache};
@@ -8,7 +10,9 @@ use crate::engine::units::pt_to_px;
 
 use super::format::CellFormats;
 use super::index::{attr_bool_on, attr_val, SheetIndex};
-use super::model::{col_hidden, read_cell, CellInput, CellText, ColRun, HAlign, MergeRegion};
+use super::model::{
+    col_hidden, sort_from_top, wrapped_text, CellText, ColRun, MergeRegion, MAX_ADDRESSABLE_ROW,
+};
 use super::wrap::{count_lines, room, Ruler};
 
 /// The height in points that the file gives a row (§18.3.1.73): none at all where
@@ -36,20 +40,20 @@ impl RowHeights {
     }
 
     /// The rows that are not as high as the default, with their heights in points,
-    /// as they come in the file. Of a row that is there twice the last one counts.
+    /// as they come in the file. Of a row that is there twice the last one counts,
+    /// and one below the last row of a sheet does not.
     pub(crate) fn new(default_pt: f64, own: impl Iterator<Item = (u32, f64)>) -> Self {
+        let own = own.filter(|&(row, _)| row <= MAX_ADDRESSABLE_ROW);
         let mut own: Vec<_> = own.map(|(row, height)| (row, pt_to_px(height))).collect();
-        // Most sheets have their rows in order, and sorting takes memory.
-        if !own.is_sorted_by_key(|&(row, _)| row) {
-            own.sort_by_key(|&(row, _)| row);
-        }
-        own.dedup_by(|later, kept| {
-            let same = later.0 == kept.0;
-            if same {
-                *kept = *later;
+        // Most sheets have their rows in order.
+        if !own.is_sorted_by(|a, b| a.0 < b.0) {
+            let last = own.iter().map(|&(row, _)| row).max();
+            let mut heights = vec![None; last.map_or(0, |last| last as usize + 1)];
+            for (row, height) in own {
+                heights[row as usize] = Some(height);
             }
-            same
-        });
+            own = (0..).zip(heights).filter_map(|(row, height)| Some((row, height?))).collect();
+        }
         let mut sums = Vec::with_capacity(own.len() + 1);
         let mut sum = 0.0;
         sums.push(sum);
@@ -108,21 +112,12 @@ impl RowHeights {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Raiser {
     row: u32,
+    /// The byte of the sheet where the cell begins, if the lines of its text count.
+    /// Else one line does.
+    wraps_at: Option<NonZeroU32>,
     col: u16,
     /// Its place in the workbook's formats.
     format: u16,
-    text: RaiserText,
-}
-
-/// What of the text of a [`Raiser`] counts.
-#[derive(Debug, Clone, Copy)]
-enum RaiserText {
-    /// Only that it has one line.
-    OneLine,
-    /// The lines of the shared string with this number.
-    Shared(u32),
-    /// Those of the text in the cell that begins at this byte of the sheet.
-    At(u32),
 }
 
 /// Collects the [`Raiser`]s of a sheet from the tags of its rows and cells in the
@@ -141,21 +136,15 @@ pub(super) struct Raisers<'a> {
     regions: Regions<'a>,
     /// The row, and whether it asks for its height.
     row: (u32, bool),
-    /// Whether the last of `found` is a cell that has not ended yet.
-    open: bool,
-    /// Whether that waits for its value, and if so whether it is the number of a
-    /// string.
-    waits: Option<bool>,
 }
 
 impl<'a> Raisers<'a> {
     pub(super) fn new(formats: &'a CellFormats, columns: &'a [ColRun], merges: &'a [MergeRegion]) -> Self {
-        Raisers { found: Vec::new(), formats, columns, regions: Regions::new(merges), row: (0, false), open: false, waits: None }
+        Raisers { found: Vec::new(), formats, columns, regions: Regions::new(merges), row: (0, false) }
     }
 
     /// The row number `row` begins with the tag `tag`.
     pub(super) fn row(&mut self, row: u32, asks: bool, tag: &str) {
-        self.drop_open();
         self.row = (row, asks);
         if asks && attr_bool_on(tag, "customFormat") {
             self.add_line(self.format(tag));
@@ -168,7 +157,6 @@ impl<'a> Raisers<'a> {
 
     /// A cell of the row in column `col` begins with the tag `tag` at the byte `at`.
     pub(super) fn cell(&mut self, col: u32, tag: &str, at: usize) {
-        self.drop_open();
         let format = self.format(tag);
         if !self.row.1 || !self.formats.can_raise(format) || col_hidden(self.columns, col) {
             return;
@@ -180,46 +168,8 @@ impl<'a> Raisers<'a> {
         if !self.formats.get(format).wrap || region.is_some() || tag.ends_with("/>") {
             return self.add_line(format);
         }
-        let kind = attr_val(tag, "t").unwrap_or("n");
-        if matches!(kind, "b" | "e") {
-            return self.add_line(format);
-        }
-        self.open = true;
-        self.waits = matches!(kind, "n" | "s").then_some(kind == "s");
-        self.found.push(Raiser { row: self.row.0, col: col as u16, format, text: RaiserText::At(at as u32) });
-    }
-
-    /// The cell has ended.
-    pub(super) fn cell_end(&mut self) {
-        self.open = false;
-        self.waits = None;
-    }
-
-    /// Forget a cell that never ended. Each of a million of them would be read to
-    /// the end of the sheet.
-    fn drop_open(&mut self) {
-        if self.open {
-            self.found.pop();
-        }
-        self.cell_end();
-    }
-
-    /// The value of the cell is where `xml` begins.
-    pub(super) fn value(&mut self, xml: &[u8]) {
-        let Some(is_shared) = self.waits.take() else { return };
-        let len = xml.iter().position(|&b| b == b'<').unwrap_or(0);
-        let value = std::str::from_utf8(&xml[..len]).unwrap_or("");
-        if is_shared {
-            if let (Ok(string), Some(raiser)) = (value.parse(), self.found.last_mut()) {
-                raiser.text = RaiserText::Shared(string);
-            }
-        } else if value.parse::<f64>().is_ok() {
-            // A number does not wrap.
-            self.open = false;
-            if let Some(raiser) = self.found.pop() {
-                self.add_line(raiser.format);
-            }
-        }
+        let wraps_at = NonZeroU32::new(at as u32);
+        self.found.push(Raiser { row: self.row.0, wraps_at, col: col as u16, format });
     }
 
     /// One line in the font of `format`. Of several in a family the largest is
@@ -228,8 +178,8 @@ impl<'a> Raisers<'a> {
         if !self.formats.is_large(format) {
             return;
         }
-        let raiser = Raiser { row: self.row.0, col: 0, format, text: RaiserText::OneLine };
-        if let Some(last) = self.found.last_mut().filter(|last| last.row == raiser.row && matches!(last.text, RaiserText::OneLine)) {
+        let raiser = Raiser { row: self.row.0, wraps_at: None, col: 0, format };
+        if let Some(last) = self.found.last_mut().filter(|last| last.row == raiser.row && last.wraps_at.is_none()) {
             let [before, face] = [last.format, format].map(|format| &self.formats.get(format).font.face);
             if last.format == format || before.family == face.family {
                 if before.size_pt < face.size_pt {
@@ -244,8 +194,8 @@ impl<'a> Raisers<'a> {
 
 /// Finds the merged region over a cell, for one row after the other from the top.
 struct Regions<'a> {
-    /// Those that begin further down, the next one last.
-    below: Vec<&'a MergeRegion>,
+    /// Those that begin further down.
+    below: Peekable<std::vec::IntoIter<&'a MergeRegion>>,
     /// The others from left to right, one for a first column, but those that are
     /// known to have ended.
     open: Vec<&'a MergeRegion>,
@@ -255,12 +205,12 @@ impl<'a> Regions<'a> {
     fn new(merges: &'a [MergeRegion]) -> Self {
         // One cell alone is not merged with any.
         let mut below: Vec<_> = merges.iter().filter(|m| (m.min_row, m.min_col) != (m.max_row, m.max_col)).collect();
-        below.sort_by_key(|m| std::cmp::Reverse(m.min_row));
-        Regions { below, open: Vec::new() }
+        sort_from_top(&mut below);
+        Regions { below: below.into_iter().peekable(), open: Vec::new() }
     }
 
     fn over(&mut self, row: u32, col: u32) -> Option<&'a MergeRegion> {
-        while let Some(region) = self.below.pop_if(|m| m.min_row <= row) {
+        while let Some(region) = self.below.next_if(|m| m.min_row <= row) {
             match self.open.binary_search_by_key(&region.min_col, |m| m.min_col) {
                 Ok(at) => self.open[at] = region,
                 Err(at) => self.open.insert(at, region),
@@ -269,7 +219,7 @@ impl<'a> Regions<'a> {
         loop {
             let at = self.open.partition_point(|m| m.min_col <= col).checked_sub(1)?;
             if self.open[at].max_row >= row {
-                return Some(self.open[at]).filter(|m| m.max_col >= col);
+                return Some(self.open[at]).filter(|m| m.contains(row, col));
             }
             self.open.remove(at);
         }
@@ -314,63 +264,64 @@ pub(super) fn row_heights(
     let faces = FaceCache::new();
     let mut looks: Vec<Option<(Ruler, f64)>> = Vec::new();
     let mut counted = Counted::default();
-    let fitted = index.raisers.chunk_by(|a, b| a.row == b.row).filter_map(|row| {
-        let need = row.iter().map(|raiser| {
-            let place = usize::from(raiser.format);
-            let format = formats.get(raiser.format);
-            if looks.len() <= place {
-                looks.resize_with(place + 1, || None);
-            }
-            let (ruler, line) = &*looks[place].get_or_insert_with(|| {
-                let family = resolve_font_with_fallbacks(&format.font.face.family, fonts);
-                let ruler = Ruler::new(&format.font, &family, fonts, &faces);
-                let (above, below) = ruler.line();
-                (ruler, one_line_px(above + below))
-            });
-            let mut count = |text: &CellText, string| {
-                let room = room(index.col_px(raiser.col.into(), mdw));
-                let most = (HIGHEST_PX / line).ceil() as usize;
-                counted.or_count((string, ruler.font_id(), ruler.font_pt, room), || {
-                    count_lines(&text.get(), room, ruler, most, &mut time)
-                })
-            };
-            let lines = match raiser.text {
-                RaiserText::OneLine => 1,
-                RaiserText::Shared(i) => strings.get(i as usize).map_or(1, |string| {
-                    let text = CellText::of(CellInput::Text(string.clone()), string, format.num_fmt.as_ref());
-                    count(&text, matches!(text, CellText::Plain(_)).then_some(i))
-                }),
-                RaiserText::At(at) => match read_cell(&index.xml[at as usize..], strings, format.num_fmt.as_ref()) {
-                    Some((text, HAlign::Left)) => count(&text, None),
-                    _ => 1,
-                },
-            };
-            if lines > 1 || formats.is_large(raiser.format) { lines as f64 * line } else { 0.0 }
+    // A cell ends before the next one begins, also if nothing closes it.
+    let mut ends = index.raisers.iter().filter_map(|raiser| raiser.wraps_at).skip(1);
+    let mut fitted: Vec<(u32, f64)> = Vec::new();
+    for raiser in &index.raisers {
+        let place = usize::from(raiser.format);
+        let format = formats.get(raiser.format);
+        if looks.len() <= place {
+            looks.resize_with(place + 1, || None);
+        }
+        let (ruler, line) = &*looks[place].get_or_insert_with(|| {
+            let family = resolve_font_with_fallbacks(&format.font.face.family, fonts);
+            let ruler = Ruler::new(&format.font, &family, fonts, &faces);
+            let (above, below) = ruler.line();
+            (ruler, one_line_px(above + below))
         });
-        let need = need.fold(0.0, f64::max).min(HIGHEST_PX) * 0.75;
-        (need > index.default_row_height_pt).then_some((row[0].row, need))
-    });
+        let text = raiser.wraps_at.and_then(|at| {
+            let end = ends.next().map_or(index.sheet_data.end, |end| end.get() as usize);
+            wrapped_text(&index.xml[at.get() as usize..end], strings, format.num_fmt.as_ref())
+        });
+        let lines = text.map_or(1, |text| {
+            let room = room(index.col_px(raiser.col.into(), mdw));
+            let most = (HIGHEST_PX / line).ceil() as usize;
+            counted.or_count(&text, (ruler.font_id(), ruler.font_pt, room), || {
+                count_lines(&text.get(), room, ruler, most, &mut time)
+            })
+        });
+        let need = (lines as f64 * line).min(HIGHEST_PX) * 0.75;
+        if (lines > 1 || formats.is_large(raiser.format)) && need > index.default_row_height_pt {
+            match fitted.last_mut() {
+                Some((row, highest)) if *row == raiser.row => *highest = highest.max(need),
+                _ => fitted.push((raiser.row, need)),
+            }
+        }
+    }
     // Of a row that is there twice the height in the file counts.
-    RowHeights::new(index.default_row_height_pt, fitted.chain(index.given_heights()))
+    RowHeights::new(index.default_row_height_pt, fitted.into_iter().chain(index.given_heights()))
 }
 
-/// How many lines the strings had that were counted last.
+/// How many lines the shared strings had that were counted last.
 #[derive(Default)]
 struct Counted(Vec<Option<(Counting, usize)>>);
 
-/// The number of a string, the font and its size, and the room.
-type Counting = (u32, usize, f64, f64);
+/// Where a string is in memory, the font and its size, and the room.
+type Counting = (usize, usize, f64, f64);
 
 impl Counted {
-    /// The lines of `text`, from `count` if they are not known. A text that is no
-    /// shared string is counted each time.
-    fn or_count(&mut self, (string, font, size, room): (Option<u32>, usize, f64, f64), count: impl FnOnce() -> usize) -> usize {
-        let Some(string) = string else { return count() };
+    /// The lines of `text`, from `count` if they are not known. One that only its
+    /// cell has is counted each time.
+    fn or_count(&mut self, text: &CellText, (font, size, room): (usize, f64, f64), count: impl FnOnce() -> usize) -> usize {
+        let CellText::Plain(text) = text else { return count() };
+        if Rc::strong_count(text) == 1 {
+            return count();
+        }
         const PLACE_BITS: u32 = 15;
         self.0.resize(1 << PLACE_BITS, None);
-        let key: Counting = (string, font, size, room);
+        let key: Counting = (text.as_ptr() as usize, font, size, room);
         // Each multiplication spreads what came before over the upper bits.
-        let mix = [string.into(), font as u64, size.to_bits(), room.to_bits()]
+        let mix = [key.0 as u64, font as u64, size.to_bits(), room.to_bits()]
             .into_iter()
             .fold(0u64, |mix, part| (mix.rotate_left(29) ^ part).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let place = (mix >> (64 - PLACE_BITS)) as usize;

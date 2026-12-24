@@ -304,6 +304,11 @@ impl MergeRegion {
     }
 }
 
+/// Puts `merges` in order for a walk down the rows.
+pub(crate) fn sort_from_top(merges: &mut [&MergeRegion]) {
+    merges.sort_by_key(|m| m.min_row);
+}
+
 /// Which of the columns `first..=last` of `row` a region of `merges` covers: all
 /// in it but its anchor. Row by row and no wider than asked, because a merge
 /// over the whole sheet (`A1:XFD1048576`, as Excel writes it for select-all) must
@@ -598,12 +603,20 @@ fn resolve_cell(
     }
 }
 
-/// The text of the cell that `xml` begins with, and the side that it stands at by
-/// itself: those of [`resolve_cell`].
-pub(super) fn read_cell(xml: &[u8], strings: &[Rc<str>], num_fmt: Option<&Rc<NumberFormat>>) -> Option<(CellText, HAlign)> {
-    if let Some(text) = only_text(xml) {
-        let text: Rc<str> = cell_text(text).into();
-        return Some((CellText::of(CellInput::Text(text.clone()), &text, num_fmt), HAlign::Left));
+/// The text of the cell that `xml` begins with, as [`resolve_cell`] has it, if it
+/// is one that can wrap: no number, truth value or error.
+pub(super) fn wrapped_text(xml: &[u8], strings: &[Rc<str>], num_fmt: Option<&Rc<NumberFormat>>) -> Option<CellText> {
+    let text = |text: Rc<str>| Some(CellText::of(CellInput::Text(text.clone()), &text, num_fmt));
+    match only_value(xml) {
+        Some(("b" | "e", _)) => return None,
+        Some(("n", number)) if number.parse::<f64>().is_ok() => return None,
+        Some(("str" | "inlineStr", value)) => return text(cell_text(value).into()),
+        Some(("s", number)) => {
+            if let Some(shared) = number.parse::<usize>().ok().and_then(|i| strings.get(i)) {
+                return text(shared.clone());
+            }
+        }
+        _ => {}
     }
     let mut reader = quick_xml::Reader::from_reader(std::io::Cursor::new(xml));
     let Ok(quick_xml::events::Event::Start(tag)) = reader.read_event_into(&mut Vec::new()).map(|e| e.into_owned()) else {
@@ -611,24 +624,24 @@ pub(super) fn read_cell(xml: &[u8], strings: &[Rc<str>], num_fmt: Option<&Rc<Num
     };
     let cell = Cell::from_xml(&mut reader, &tag, false).ok()?;
     let (text, _, align) = resolve_cell(&cell, &ResolveContext::default(), strings, num_fmt);
-    Some((text, align))
+    (align == HAlign::Left).then_some(text)
 }
 
-/// The text of the cell that `xml` begins with, if the cell has that and nothing
-/// else, without references. The parser takes some times as long to say the same,
-/// and a sheet can have a million such cells.
-fn only_text(xml: &[u8]) -> Option<&str> {
+/// The type of the cell that `xml` begins with, and its value, if that is in one
+/// piece and without references. The parser takes some times as long to say the
+/// same, and a sheet can have a million such cells.
+fn only_value(xml: &[u8]) -> Option<(&str, &str)> {
     let (tag, content) = xml.split_at(find_tag_end(xml)? + 1);
-    let (before, after): (&[u8], &[u8]) = match attr_val(std::str::from_utf8(tag).ok()?, "t")? {
-        "inlineStr" => (b"<is>", b"</t></is></c>"),
-        "str" => (b"", b"</v></c>"),
-        _ => return None,
+    let kind = attr_val(std::str::from_utf8(tag).ok()?, "t").unwrap_or("n");
+    let (start, end): (&[u8], &[u8]) = match kind {
+        "inlineStr" => (b"<t", b"</t></is></c>"),
+        _ => (b"<v", b"</v></c>"),
     };
-    // Now `<t>`, with or without attributes, or `<v>`.
-    let content = content.strip_prefix(before)?;
-    let text = &content[find_tag_end(content)? + 1..];
-    let (text, rest) = text.split_at(text.iter().position(|b| matches!(b, b'<' | b'&'))?);
-    std::str::from_utf8(text).ok().filter(|_| rest.starts_with(after))
+    let content = &content[content.windows(3).position(|at| at.starts_with(start) || at == b"</c")?..];
+    let value = &content[find_tag_end(content)? + 1..];
+    let (value, rest) = value.split_at(value.iter().position(|b| matches!(b, b'<' | b'&'))?);
+    let value = std::str::from_utf8(value).ok()?;
+    rest.starts_with(end).then_some((kind, value))
 }
 
 /// Concatenate the text of an inline `<is>` RichString: either the single `<t>`

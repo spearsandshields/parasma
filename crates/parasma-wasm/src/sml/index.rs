@@ -656,15 +656,12 @@ fn scan_rows(b: &[u8], span: Range<usize>, raisers: &mut Option<Raisers>) -> Vec
         if b[i..].starts_with(b"</") {
             let nl = name_len(&b[i + 2..]);
             let after = find_tag_end(&b[i..]).map_or(end, |e| i + e + 1);
-            let local = local_name(&b[i + 2..i + 2 + nl]);
-            if local == b"row" {
+            if local_name(&b[i + 2..i + 2 + nl]) == b"row" {
                 if let Some(e) = out.last_mut() {
                     if e.byte_end == 0 {
                         e.byte_end = after.min(end) as u32;
                     }
                 }
-            } else if let Some(raisers) = raisers.as_mut().filter(|_| local == b"c") {
-                raisers.cell_end();
             }
             i = after;
             continue;
@@ -734,9 +731,6 @@ fn scan_rows(b: &[u8], span: Range<usize>, raisers: &mut Option<Raisers>) -> Vec
             }
         }
         i = tag_gt + 1;
-        if let Some(raisers) = raisers.as_mut().filter(|_| local == b"v") {
-            raisers.value(&b[i..]);
-        }
     }
     if let Some(e) = out.last_mut() {
         if e.byte_end == 0 {
