@@ -1586,7 +1586,13 @@ impl WorkbookPart {
         // What the root relationships say, or the usual place.
         let path = pkg.office_document_target();
         let path = path.map_or("xl/workbook.xml".to_string(), |t| t.trim_start_matches('/').to_string());
-        let book = pkg.read_part(&path).and_then(|xml| parse_root::<ooxml_sml::types::Workbook>(&xml));
+        let book = pkg.read_part(&path).and_then(|xml| {
+            // Only as far as the list of sheets, if its end is found as it is mostly
+            // written: the names that a workbook defines come after it, and there can
+            // be hundreds of thousands. The parser takes a part that ends early.
+            let sheets_end = xml.windows(9).position(|tag| tag == b"</sheets>");
+            parse_root::<ooxml_sml::types::Workbook>(&xml[..sheets_end.unwrap_or(xml.len())])
+        });
         let Some(book) = book else { return WorkbookPart { path, ..Self::default() } };
         let active_tab = book.book_views.and_then(|views| views.workbook_view.first()?.active_tab);
         WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize }
