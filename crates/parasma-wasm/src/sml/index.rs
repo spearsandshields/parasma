@@ -263,24 +263,21 @@ impl SheetIndex {
             .unwrap_or((1, 1, EMPTY_SHEET_DEFAULT_ROWS, EMPTY_SHEET_DEFAULT_COLS))
     }
 
-    /// The Grid-v2 EFFECTIVE range (dimension-distrust): the union of the
-    /// v1-equivalent range, the stamped `<dimension>` (the scrollbar honors the
-    /// stamp — extent fidelity, NO trimming) and the scanned content bounds
-    /// (an understating stamp never cuts content off). Degenerate v1 col bounds
-    /// (a sheet of cell-less rows: `min_col == u32::MAX`) are healed by the
-    /// union; if NOTHING bounds the columns the empty-sheet default width applies.
+    /// The range of the grid: from A1, as every sheet begins there, however far on
+    /// its first cell is, to the last row and column that anything claims
+    /// (dimension-distrust): the v1-equivalent range, the stamped `<dimension>`
+    /// (the scrollbar honors the stamp — extent fidelity, NO trimming) and the
+    /// scanned content bounds (an understating stamp never cuts content off).
+    /// If NOTHING bounds the columns, the empty-sheet default width applies.
     pub(crate) fn effective_range(&self) -> (u32, u32, u32, u32) {
-        let mut r = self.v1_range();
-        for ext in [self.stamped_dimension, self.content_bounds].into_iter().flatten() {
-            r = (r.0.min(ext.0), r.1.min(ext.1), r.2.max(ext.2), r.3.max(ext.3));
+        let (_, _, mut max_row, mut max_col) = self.v1_range();
+        for (_, _, row, col) in [self.stamped_dimension, self.content_bounds].into_iter().flatten() {
+            (max_row, max_col) = (max_row.max(row), max_col.max(col));
         }
-        // Heal a degenerate column span (explicit rows but zero cells anywhere
-        // and no stamp): fall back to the empty-sheet default column count.
-        if r.1 == u32::MAX || r.3 == 0 {
-            r.1 = 1;
-            r.3 = EMPTY_SHEET_DEFAULT_COLS;
+        if max_col == 0 {
+            max_col = EMPTY_SHEET_DEFAULT_COLS;
         }
-        r
+        (1, 1, max_row, max_col)
     }
 
     /// Build the closed-form geometry over the v1-equivalent range.

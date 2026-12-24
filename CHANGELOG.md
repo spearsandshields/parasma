@@ -74,6 +74,9 @@ are held stable regardless.
 - Spreadsheets: a row or a column that is formatted as a whole shows its colour
   and its borders all the way, on the screen and in print. They were missing
   wherever the file has no cell, for example below the last row with data.
+- Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and
+  the first column that the file writes, so the empty ones before them were
+  missing. Printed pages still begin there.
 - Spreadsheets: a long text that runs over the empty cells beside it leaves them
   their colour and their borders. It painted them over, in white or in the colour
   of its own cell.

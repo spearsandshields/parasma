@@ -18,6 +18,7 @@ mod hidden_tests;
 mod index_tests;
 mod look_tests;
 mod ops_golden_tests;
+mod origin_tests;
 mod pane_tests;
 mod perf;
 mod size_tests;
@@ -2373,7 +2374,11 @@ mod drawing_tests {
 
     /// The same with `before_data`, such as `<cols>`, ahead of the sheet's data.
     pub(super) fn xlsx_with_drawing_on(drawing_xml: &str, before_data: &str) -> Vec<u8> {
-        let sheet = SHEET_WITH_DRAWING.replace("<sheetData>", &format!("{before_data}<sheetData>"));
+        xlsx_with_drawing_in(drawing_xml, &SHEET_WITH_DRAWING.replace("<sheetData>", &format!("{before_data}<sheetData>")))
+    }
+
+    /// The same in a sheet of one's own, which names it `<drawing r:id="rId1"/>`.
+    pub(super) fn xlsx_with_drawing_in(drawing_xml: &str, sheet: &str) -> Vec<u8> {
         let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
@@ -2385,7 +2390,7 @@ mod drawing_tests {
             ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
             ("xl/styles.xml", STYLES),
             ("xl/sharedStrings.xml", &strings),
-            ("xl/worksheets/sheet1.xml", &sheet),
+            ("xl/worksheets/sheet1.xml", sheet),
             ("xl/worksheets/_rels/sheet1.xml.rels", SHEET_RELS),
             ("xl/drawings/drawing1.xml", drawing_xml),
             ("xl/drawings/_rels/drawing1.xml.rels", DRAWING_RELS),
