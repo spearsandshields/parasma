@@ -418,45 +418,41 @@ impl SheetIndex {
         (lo, hi)
     }
 
-    /// Build the synthetic envelope for entries `[lo, hi)`: the
-    /// retained XML's own pre-sheetData bytes (the ORIGINAL `<worksheet>` start
-    /// tag, namespace/prefix declarations, metadata siblings and the original
-    /// `<sheetData>` start tag — so prefixed `<x:row>` streams parse with their
-    /// declarations intact) + the exact row-element byte slice + the original end
-    /// tags. What stands between those is no part of a row, and a sheet can have
-    /// 100,000 merged regions there, to be read anew for each block of rows that
-    /// scrolls by. When the slice's FIRST row is r-less, its true row
-    /// number (which the index knows) is stamped as an explicit `r` attribute so
-    /// implied previous+1 numbering (§18.3.1.73) re-synchronizes; subsequent
-    /// r-less rows then imply correctly from it.
+    /// Build the synthetic envelope for the entries `[lo, hi)`, which are not
+    /// none: the retained XML's own pre-sheetData bytes (the ORIGINAL
+    /// `<worksheet>` start tag, namespace/prefix declarations, metadata siblings
+    /// and the original `<sheetData>` start tag — so prefixed `<x:row>` streams
+    /// parse with their declarations intact) + the exact row-element byte slice +
+    /// the end tags of the two elements around it. What the file has after its rows
+    /// is no part of a row, and a sheet can have 100,000 merged regions there, to be
+    /// read anew for each block of rows that scrolls by. When the slice's FIRST row
+    /// is r-less, its true row number (which the index knows) is stamped as an
+    /// explicit `r` attribute so implied previous+1 numbering (§18.3.1.73)
+    /// re-synchronizes; subsequent r-less rows then imply correctly from it.
     ///
     /// The result parses through the EXISTING fork `parse_worksheet` — the same
     /// entry point the full sheet uses. NO fork changes.
     pub(crate) fn envelope(&self, lo: usize, hi: usize) -> Vec<u8> {
         let pre = &self.xml[..self.sheet_data.start];
-        let post = &self.xml[self.sheet_data.end..];
-        let end = post.iter().position(|&b| b == b'>').map_or(post.len(), |gt| gt + 1);
-        let last = post.windows(2).rposition(|tag| tag == b"</").unwrap_or(0).max(end);
-        let post = [&post[..end], &post[last..]].concat();
-        if lo >= hi {
-            // Empty window: the husk itself (pre+post) is a valid worksheet.
-            return [pre, &post].concat();
-        }
         let first = &self.rows[lo];
-        let span = first.byte_off as usize..self.rows[hi - 1].byte_end as usize;
-        let mut out = Vec::with_capacity(pre.len() + post.len() + (span.end - span.start) + 16);
+        let rows = &self.xml[first.byte_off as usize..self.rows[hi - 1].byte_end as usize];
+        let mut out = Vec::with_capacity(pre.len() + rows.len() + 64);
         out.extend_from_slice(pre);
         if first.explicit_r {
-            out.extend_from_slice(&self.xml[span]);
+            out.extend_from_slice(rows);
         } else {
             // Stamp `r` right after the tag name: `<row` / `<x:row` → `… r="N"`.
-            let b = &self.xml[span.clone()];
-            let nl = 1 + name_len(&b[1..]); // length of "<name"
-            out.extend_from_slice(&b[..nl]);
+            let nl = 1 + name_len(&rows[1..]); // length of "<name"
+            out.extend_from_slice(&rows[..nl]);
             out.extend_from_slice(format!(" r=\"{}\"", first.row).as_bytes());
-            out.extend_from_slice(&b[nl..]);
+            out.extend_from_slice(&rows[nl..]);
         }
-        out.extend_from_slice(&post);
+        for start_tag in [pre.iter().rposition(|&b| b == b'<'), first_tag(pre)].into_iter().flatten() {
+            let name = &pre[start_tag + 1..];
+            out.extend_from_slice(b"</");
+            out.extend_from_slice(&name[..name_len(name)]);
+            out.push(b'>');
+        }
         out
     }
 }
@@ -575,6 +571,18 @@ fn skip_special(b: &[u8], i: usize) -> Option<usize> {
         return Some(find_sub(b, i + 2, b"?>").map_or(b.len(), |p| p + 2));
     }
     None
+}
+
+/// Where the first element of the document `b` starts.
+fn first_tag(b: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    loop {
+        i += b[i..].iter().position(|&c| c == b'<')?;
+        match skip_special(b, i) {
+            Some(next) => i = next,
+            None => return Some(i),
+        }
+    }
 }
 
 /// First occurrence of `needle` at/after `from`.

@@ -281,6 +281,26 @@ fn a_slice_of_rows_leaves_out_what_follows_them() {
     assert_eq!(rows(&format!("<x:mergeCells>{merges}</x:mergeCells>")), rows(""));
 }
 
+/// A document may go on after its last element, with comments and instructions
+/// that hold anything (XML 1.0 §2.1 `Misc`).
+#[test]
+fn what_stands_in_a_comment_after_the_sheet_ends_nothing() {
+    for (before, after) in [
+        ("", "<!-- </x:row> -->"),
+        ("", "<?note </y?>"),
+        ("", "<!-- </ --><?note </y?>\n"),
+        ("<!-- </x:row> -->", ""),
+        ("<?note </y?>", " "),
+    ] {
+        let xml = format!(
+            r#"<?xml version="1.0"?><!-- <a></a> --><x:worksheet xmlns:x="{NS}"><x:sheetData><x:row r="1"><x:c r="A1"><x:v>7</x:v></x:c></x:row></x:sheetData>{before}</x:worksheet>{after}"#
+        );
+        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &CellFormats::default()).expect("index");
+        let rows = window::parse_rows_window(&idx, 1, 1, &[], &CellFormats::default());
+        assert_eq!(rows.first().map(|row| &*row.cells[0].raw), Some("7"), "{before:?} {after:?}");
+    }
+}
+
 #[test]
 fn envelope_cdata_quotes_and_prefixed_streams_survive_slicing() {
     // CDATA containing fake </sheetData>/<row> markup, single-quoted attrs,

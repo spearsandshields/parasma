@@ -4,9 +4,9 @@
 //! The painter never sees the whole sheet again: when it needs rows `[a, b]`,
 //! the [`super::index::SheetIndex`] maps them to an exact byte span of the
 //! retained worksheet XML, the span is wrapped in a **synthetic envelope**
-//! (the sheet's OWN bytes up to the rows and its own end tags — original tags,
-//! prefixes and namespace declarations — around the row slice) and parsed through the
-//! EXISTING fork `parse_worksheet` (NO fork changes). The parsed rows build
+//! (the sheet's OWN bytes up to the rows — original tags, prefixes and namespace
+//! declarations — and the end tags to them) and parsed through the EXISTING fork
+//! `parse_worksheet` (NO fork changes). The parsed rows build
 //! [`RowData`]/[`CellModel`]s via the same [`super::model::build_rows`] the
 //! eager path uses — the v1/v2 equivalence invariant holds by construction.
 //!
