@@ -254,7 +254,7 @@ const EXPECT: Record<string, (args: Arg[]) => Call[]> = {
       call("document.createElement", "canvas"),
       call("canvas.set width", s),
       call("canvas.set height", s),
-      call("canvas.getContext", "2d"),
+      call("canvas.getContext", "2d", { willReadFrequently: true }),
       call("tile.set fillStyle", b),
       call("tile.fillRect", 0, 0, s, s),
       call("tile.set strokeStyle", f),

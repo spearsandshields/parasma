@@ -229,7 +229,8 @@ function rasterizePatternTile(
   const c = document.createElement("canvas");
   c.width = size;
   c.height = size;
-  const t = c.getContext("2d");
+  // In memory, so that no fill has to read it back (see the Rust side).
+  const t = c.getContext("2d", { willReadFrequently: true });
   if (!t) return null;
   t.fillStyle = bg;
   t.fillRect(0, 0, size, size);

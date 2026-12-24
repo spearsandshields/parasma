@@ -994,8 +994,12 @@ impl Painter for CanvasPainter<'_> {
         let n = tile.size as u32;
         canvas.set_width(n);
         canvas.set_height(n);
+        // In memory: Chrome read a tile that it had on the graphics side back for every
+        // fill, and a screen of small patterned cells took 147 ms to paint in place of 8.
+        let in_memory = js_sys::Object::new();
+        js_sys::Reflect::set(&in_memory, &"willReadFrequently".into(), &true.into())?;
         let tctx: web_sys::CanvasRenderingContext2d = canvas
-            .get_context("2d")?
+            .get_context_with_context_options("2d", &in_memory)?
             .ok_or_else(|| JsValue::from_str("no 2d ctx"))?
             .dyn_into()
             .map_err(JsValue::from)?;
