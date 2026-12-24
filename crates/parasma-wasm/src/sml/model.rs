@@ -175,7 +175,7 @@ fn digit_units(family: &str) -> Option<u16> {
 /// (§18, general horizontal alignment): text is left, numbers right,
 /// booleans/errors centered, empty cells left. This is what makes a bare grid
 /// read like a spreadsheet, so the painter applies it even without explicit
-/// `cellXfs` alignment, which overrides it ([`super::format::CellFormat::h_align`]).
+/// `cellXfs` alignment, which overrides it ([`super::format::CellFormat::side`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HAlign {
     Left,
@@ -315,6 +315,20 @@ pub(crate) struct RowData {
     pub(crate) format: Option<u16>,
     /// Populated cells, in document order.
     pub(crate) cells: Vec<CellModel>,
+    /// The cells whose text goes on over those after them
+    /// ([`super::format::CellFormat::goes_on`]), from left to right, each with the last
+    /// one that has a part in it. "For each cell that is spanned in the alignment, a
+    /// cell element needs to be written out" (§18.18.40), so one that the sheet does
+    /// not write has none. The others are not kept for that: a row can have 16,384.
+    pub(crate) runs: Vec<(u32, u32)>,
+}
+
+impl RowData {
+    /// The last of the columns over which the text of the cell in column `col` goes on.
+    pub(super) fn last_of_run(&self, col: u32) -> Option<u32> {
+        let run = self.runs.get(self.runs.partition_point(|run| run.0 < col))?;
+        (run.0 == col).then_some(run.1)
+    }
 }
 
 /// A column width in digits of the Normal font. Which of the two it is decides
@@ -471,6 +485,9 @@ pub(crate) fn build_rows(
         }
         let row_format = row.custom_format.unwrap_or(false).then(|| formats.place(row.style_index));
         let mut cells = Vec::new();
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        // The alignment of the last of them.
+        let mut goes_on = None;
         for cell in &row.cells {
             // NOT `cell.column_number()`. The fork's `parse_column` behind
             // it accumulates `col * 26 + d` unchecked, so `<c r="AATYHWUU1"/>`
@@ -486,6 +503,12 @@ pub(crate) fn build_rows(
             let place = formats.place(cell.style_index);
             let format = formats.get(place);
             let (text, raw, align) = resolve_cell(cell, sheet.context(), strings, format.num_fmt.as_ref());
+            if !text.is_empty() {
+                goes_on = format.goes_on().then_some(format.horizontal);
+                runs.extend(goes_on.map(|_| (col, col)));
+            } else if let Some((_, last)) = runs.last_mut().filter(|run| run.1 + 1 == col) {
+                *last += u32::from(goes_on == Some(format.horizontal));
+            }
             // Skip truly-empty cells: they contribute no ink and no
             // geometry (an empty cell is NOT a zero-width column) — UNLESS
             // their format itself paints ink (a fill or border).
@@ -509,7 +532,7 @@ pub(crate) fn build_rows(
         if cells.is_empty() && height_pt.is_none() && !hidden && row_format.is_none() {
             continue;
         }
-        rows.push(RowData { row: row_num, height_pt, hidden, format: row_format, cells });
+        rows.push(RowData { row: row_num, height_pt, hidden, format: row_format, cells, runs });
     }
     rows
 }

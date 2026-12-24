@@ -13,17 +13,19 @@ use ooxml_sml::ext::{
     BorderExt, BorderPropertiesExt, CellAlignmentExt, FillExt, FontExt, FormatExt, PatternFillExt,
 };
 use ooxml_sml::types::{
-    BooleanProperty, Border, BorderProperties, BorderStyle, CellAlignment, Color, Fill, Font, Format, Stylesheet,
-    UnderlineStyle, VerticalAlignRun, VerticalAlignment,
+    BooleanProperty, Border, BorderProperties, BorderStyle, CellAlignment, Color, Fill, Font, Format,
+    HorizontalAlignment, Stylesheet, UnderlineStyle, VerticalAlignRun, VerticalAlignment,
 };
 
 use crate::engine::border::Edge;
+use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache};
 use crate::engine::numfmt::{self, NumberFormat};
 use crate::engine::paint::VertAlign;
 use crate::engine::raw_xml::decode_char_refs;
+use crate::engine::units::pt_to_px;
 
 use super::model::{section_color, ColorCtx, HAlign, SheetFont};
-use super::wrap::BrokenLines;
+use super::wrap::{BrokenLines, Ruler};
 
 /// The automatic colour of text and of borders, "system color dependent"
 /// (§18.8.3 `@auto`): that of text in a window, black. One that the file does not
@@ -94,42 +96,55 @@ pub(crate) struct CellFormat {
     pub(crate) fill: Option<Rc<str>>,
     /// `None` where no side has a border.
     pub(crate) borders: Option<Rc<CellBorders>>,
-    /// `None` where the value decides ([`super::model::CellModel::align`]).
-    pub(crate) h_align: Option<HAlign>,
+    /// §18.18.40, as the file has it ([`Self::side`]).
+    pub(crate) horizontal: HorizontalAlignment,
+    /// The steps that a text stands away from its side of the cell (§18.8.1
+    /// `@indent`), none where the alignment has no such side.
+    pub(crate) indent: u8,
     pub(crate) v_align: VAlign,
     /// Whether text is broken into lines inside the cell (§18.8.1 `@wrapText`).
     pub(crate) wrap: bool,
-    pub(crate) narrow: Narrow,
-}
-
-/// What becomes of a number in a cell that is too narrow for it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Narrow {
-    /// Pound signs show in its place (§18.8.30).
-    Pounds,
-    /// It is drawn smaller: "the displayed text in the cell should be shrunk to
-    /// fit the cell width" (§18.8.1 `@shrinkToFit`). So is one with a
-    /// `@textRotation`, which is not turned yet and often stands in a column as
-    /// wide as it is high.
-    Shrinks,
-    /// It runs over the cells beside it, among which it is centred (§18.18.40
-    /// `centerContinuous`).
-    Spills,
-}
-
-impl Narrow {
-    fn read(alignment: &CellAlignment) -> Self {
-        use ooxml_sml::types::HorizontalAlignment as H;
-        let turned = alignment.text_rotation.as_ref().is_some_and(|r| r != "0");
-        match alignment.horizontal_alignment() {
-            _ if turned || alignment.shrink_to_fit == Some(true) => Narrow::Shrinks,
-            Some(H::CenterContinuous) => Narrow::Spills,
-            _ => Narrow::Pounds,
-        }
-    }
+    /// Whether a number that is too wide for its cell is drawn smaller, where pound
+    /// signs show in place of any other (§18.8.30): "the displayed text in the cell
+    /// should be shrunk to fit the cell width" (§18.8.1 `@shrinkToFit`). So is one
+    /// with a `@textRotation`, which is not turned yet and often stands in a column
+    /// as wide as it is high.
+    pub(crate) shrinks: bool,
 }
 
 impl CellFormat {
+    /// The side of the cell at which a value stands that by itself stands at `own`
+    /// ([`super::model::CellModel::align`]).
+    ///
+    /// Declared: with `justify` and `distributed` it stands where it does by itself,
+    /// and the words of a line are not spread over its width.
+    pub(super) fn side(&self, own: HAlign) -> HAlign {
+        use HorizontalAlignment as H;
+        match self.horizontal {
+            H::Left | H::Fill => HAlign::Left,
+            H::Right => HAlign::Right,
+            H::Center | H::CenterContinuous => HAlign::Center,
+            H::General | H::Justify | H::Distributed => own,
+        }
+    }
+
+    /// The pixels that stay blank at the left and at the right of a value that stands at
+    /// `side`, with a `step` of an indent as [`CellFormats::indent_px`] has it: "both the
+    /// left and right side of the cell are padded by the indent value" where the text is
+    /// `distributed` (§18.18.40).
+    pub(super) fn indents(&self, side: HAlign, step: impl Fn() -> f64) -> [f64; 2] {
+        let both = self.horizontal == HorizontalAlignment::Distributed;
+        let at = |at| if self.indent > 0 && (both || side == at) { f64::from(self.indent) * step() } else { 0.0 };
+        [at(HAlign::Left), at(HAlign::Right)]
+    }
+
+    /// Whether the empty cells after a cell have a part in its text, if they have the
+    /// same alignment (§18.18.40). Declared: a text that wraps has its own cell alone,
+    /// the one that its row is as high for.
+    pub(super) fn goes_on(&self) -> bool {
+        !self.wrap && matches!(self.horizontal, HorizontalAlignment::CenterContinuous | HorizontalAlignment::Fill)
+    }
+
     /// Whether an empty cell with this format shows.
     pub(crate) fn has_ink(&self) -> bool {
         self.fill.is_some() || self.borders.is_some()
@@ -145,7 +160,7 @@ impl CellFormat {
         feed_s: &impl Fn(&mut u64, &str),
         h: &mut u64,
     ) {
-        let CellFormat { num_fmt, font, fill, borders, h_align, v_align, wrap, narrow } = self;
+        let CellFormat { num_fmt, font, fill, borders, horizontal, indent, v_align, wrap, shrinks } = self;
         let CellFont { face: SheetFont { family, size_pt }, bold, italic, strikethrough, underline, vert_align, color } = &**font;
         feed_s(h, num_fmt.as_ref().map_or("", |f| f.code()));
         byte(h, *bold as u8);
@@ -165,19 +180,17 @@ impl CellFormat {
                 None => byte(h, 0),
             }
         }
-        match h_align {
-            Some(a) => {
-                byte(h, 1);
-                byte(h, *a as u8);
-            }
-            None => byte(h, 0),
-        }
+        byte(h, *horizontal as u8);
         byte(h, *v_align as u8);
         if *wrap {
             byte(h, 1);
         }
-        if *narrow != Narrow::Pounds {
-            byte(h, 2 + *narrow as u8);
+        if *shrinks {
+            byte(h, 3);
+        }
+        if *indent > 0 {
+            byte(h, 4);
+            byte(h, *indent);
         }
         if *underline != UnderlineStyle::None {
             byte(h, 8 + *underline as u8);
@@ -206,8 +219,8 @@ pub(crate) struct CellFormats {
     palette: Vec<String>,
     /// Where the shared strings are in memory whose parts have fonts of their own.
     mixed: HashSet<usize>,
-    /// The size of the Normal style's font.
-    normal_pt: f64,
+    /// The font of the Normal style.
+    normal: Rc<CellFont>,
     /// All pages have the formats at hand, and so the lines of texts in them.
     pub(super) broken: BrokenLines,
 }
@@ -227,24 +240,28 @@ impl CellFormats {
         let fills = shared(stylesheet.fills.as_ref().map(|l| &l.fill), |f| solid_fill(f, colors).map(Rc::from));
         let borders = shared(stylesheet.borders.as_ref().map(|l| &l.border), |b| cell_borders(b, colors).map(Rc::new));
         let mut codes = NumberFormats::new(stylesheet);
-        let normal_pt = normal.size_pt;
         let normal = Rc::new(CellFont::read(&Font::default(), normal, colors));
-        let mut format = |xf: &Format| CellFormat {
-            num_fmt: codes.get(xf.number_format_id()),
-            font: named(&fonts, xf.font_id()).unwrap_or_else(|| normal.clone()),
-            fill: named(&fills, xf.fill_id()),
-            borders: named(&borders, xf.border_id()),
-            h_align: xf.alignment().and_then(|a| a.horizontal_alignment()).and_then(halign_from_sml),
-            v_align: valign_from_sml(xf.alignment().and_then(|a| a.vertical_alignment())),
-            wrap: xf.alignment().is_some_and(wraps),
-            narrow: xf.alignment().map_or(Narrow::Pounds, Narrow::read),
+        let not_aligned = CellAlignment::default();
+        let mut format = |xf: &Format| {
+            let alignment = xf.alignment().unwrap_or(&not_aligned);
+            CellFormat {
+                num_fmt: codes.get(xf.number_format_id()),
+                font: named(&fonts, xf.font_id()).unwrap_or_else(|| normal.clone()),
+                fill: named(&fills, xf.fill_id()),
+                borders: named(&borders, xf.border_id()),
+                horizontal: alignment.horizontal.unwrap_or(HorizontalAlignment::General),
+                indent: indent(alignment),
+                v_align: valign_from_sml(alignment.vertical_alignment()),
+                wrap: wraps(alignment),
+                shrinks: shrinks(alignment),
+            }
         };
         let xfs = stylesheet.cell_xfs.iter().flat_map(|l| &l.xf);
         let mut list: Vec<_> = xfs.take(MAX_RECORDS).map(&mut format).collect();
         if list.is_empty() {
             list.push(format(&Format::default()));
         }
-        CellFormats { list, palette: colors.indexed.clone(), mixed: HashSet::new(), normal_pt, broken: BrokenLines::default() }
+        CellFormats { list, palette: colors.indexed.clone(), mixed: HashSet::new(), normal, broken: BrokenLines::default() }
     }
 
     /// The place of the format a cell names with `@s`, which is 0 where it
@@ -291,7 +308,19 @@ impl CellFormats {
     /// Whether the font of a format is larger than that of the Normal style, for
     /// which the default height of a row is made.
     pub(super) fn is_large(&self, place: u16) -> bool {
-        self.get(place).font.face.size_pt > self.normal_pt
+        self.get(place).font.face.size_pt > self.normal.face.size_pt
+    }
+
+    /// The pixels of one step of an indent: "3 space widths (of the normal style
+    /// font)" (§18.8.1). A space counts in whole pixels here, as a digit does for the
+    /// width of a column. So the pictures in the standard have it (§18.18.40), where a
+    /// step is 9 pixels in Calibri 11.
+    pub(super) fn indent_px<'f>(&self, fonts: &'f FontCache, faces: &FaceCache<'f>) -> f64 {
+        let family = resolve_font_with_fallbacks(&self.normal.face.family, fonts);
+        let ruler = Ruler::new(&self.normal, &family, fonts, faces);
+        // About that of most fonts as long as none is loaded.
+        let space = if ruler.font.is_some() { ruler.advances(" ", false)[0] } else { pt_to_px(ruler.font_pt) / 4.0 };
+        3.0 * space.round()
     }
 
     /// Whether a cell of a format can need a row that is higher than the default.
@@ -405,17 +434,22 @@ fn border_edge(side: &BorderProperties, colors: &ColorCtx) -> Option<Edge> {
     Some(Edge { width_px, color, dash: None, ..Default::default() })
 }
 
-/// §18.8.1, §18.18.40. `None` keeps the side the value has in General
-/// alignment. Declared: so do `fill`, `justify` and `distributed`, and the words
-/// of a line are not spread over its width.
-fn halign_from_sml(h: ooxml_sml::types::HorizontalAlignment) -> Option<HAlign> {
-    use ooxml_sml::types::HorizontalAlignment as H;
-    match h {
-        H::Left => Some(HAlign::Left),
-        H::Right => Some(HAlign::Right),
-        H::Center | H::CenterContinuous => Some(HAlign::Center),
-        _ => None,
+/// [`CellFormat::indent`]. "Only left, right, and distributed horizontal alignments
+/// are supported" (§18.8.1). Declared, not measured in Excel: General is too, which
+/// puts a value at the left or at the right. A program that writes an indent and no
+/// alignment means it to be seen. More steps than a byte holds, 2,300 pixels, count as
+/// so many.
+fn indent(alignment: &CellAlignment) -> u8 {
+    use HorizontalAlignment as H;
+    match alignment.horizontal {
+        Some(H::Center | H::CenterContinuous | H::Fill | H::Justify) => 0,
+        _ => alignment.indent.unwrap_or(0).min(255) as u8,
     }
+}
+
+/// [`CellFormat::shrinks`].
+fn shrinks(alignment: &CellAlignment) -> bool {
+    alignment.shrink_to_fit == Some(true) || alignment.text_rotation.as_ref().is_some_and(|r| r != "0")
 }
 
 /// Whether a cell with this alignment breaks its text into lines. What spreads
@@ -424,7 +458,7 @@ fn halign_from_sml(h: ooxml_sml::types::HorizontalAlignment) -> Option<HAlign> {
 /// of text inside the cell" (§18.18.40, §18.18.88). Declared, not measured in
 /// Excel.
 fn wraps(alignment: &CellAlignment) -> bool {
-    use ooxml_sml::types::HorizontalAlignment as H;
+    use HorizontalAlignment as H;
     use VerticalAlignment as V;
     alignment.wrap_text.unwrap_or(false)
         || matches!(alignment.horizontal_alignment(), Some(H::Justify | H::Distributed))

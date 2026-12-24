@@ -75,6 +75,10 @@ pub(crate) struct PageCell {
     pub(crate) w: f64,
     pub(crate) h: f64,
     pub(crate) text: CellText,
+    /// The width that the text has: that of the cell, and of the empty ones after it
+    /// that have a part in it ([`RowData::runs`]). Declared: a page has the part of
+    /// them that lies there, as for a merged region.
+    pub(crate) text_w: f64,
     pub(crate) align: HAlign,
     /// The place of its format in [`SheetPage::formats`].
     pub(crate) format: u16,
@@ -634,6 +638,7 @@ pub(crate) fn fill_page<'a>(
             w: x1 - x0,
             h,
             text: cell.map_or_else(|| CellText::Plain(nothing.clone()), |cell| cell.text.clone()),
+            text_w: x1 - x0,
             align: cell.map_or(HAlign::Left, |cell| cell.align),
             format,
             ref_a1: format!("{}{row}", col_letters(col)),
@@ -678,7 +683,12 @@ pub(crate) fn fill_page<'a>(
                 cells.extend(region_cell(region));
             }
             if !taken[(model.col - c0) as usize] {
-                cells.extend(cell((number, model.col), Some(model), model.format, across(model.col, model.col), y, h));
+                let mut cell = cell((number, model.col), Some(model), model.format, across(model.col, model.col), y, h);
+                if let (Some(cell), Some(last)) = (&mut cell, row.and_then(|row| row.last_of_run(model.col))) {
+                    let free = (model.col + 1..=last.min(c1)).take_while(|&col| !taken[(col - c0) as usize]).count();
+                    cell.text_w = x(model.col + 1 + free as u32) - cell.x;
+                }
+                cells.extend(cell);
             }
         }
         while let Some(region) = starts.next_if(|region| region.min_row <= number) {

@@ -2,6 +2,7 @@
 //! grid and paper share the list, so that they agree.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
@@ -11,7 +12,7 @@ use crate::engine::units::pt_to_px;
 use super::format::CellFormats;
 use super::index::{attr_bool_on, attr_val, SheetIndex};
 use super::merges::{MergeRegion, Walk};
-use super::model::{col_hidden, wrapped_text, CellText, ColRun, MAX_ADDRESSABLE_ROW};
+use super::model::{col_hidden, wrapped_text, CellText, ColRun, HAlign, MAX_ADDRESSABLE_ROW};
 use super::wrap::{count_lines, room, Ruler};
 
 /// The height in points that the file gives a row (§18.3.1.73): none at all where
@@ -233,6 +234,7 @@ pub(super) fn row_heights(
     // A cell ends before the next one begins, also if nothing closes it.
     let mut ends = index.raisers.iter().filter_map(|raiser| raiser.wraps_at).skip(1);
     let mut fitted: Vec<(u32, f64)> = Vec::new();
+    let step = LazyCell::new(|| formats.indent_px(fonts, &faces));
     for raiser in &index.raisers {
         let place = usize::from(raiser.format);
         let format = formats.get(raiser.format);
@@ -255,7 +257,8 @@ pub(super) fn row_heights(
             (ruler, one_line_px(above + below))
         });
         let lines = text.map_or(1, |text| {
-            let room = room(index.col_px(raiser.col.into(), mdw));
+            let [before, after] = format.indents(HAlign::Left, || *step);
+            let room = room(index.col_px(raiser.col.into(), mdw) - before - after);
             let most = (HIGHEST_PX / line).ceil() as usize;
             counted.or_count(&text, (ruler.font_id(), ruler.font_pt, room), || {
                 count_lines(&text.get(), room, ruler, most, &mut time)

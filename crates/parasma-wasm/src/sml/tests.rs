@@ -12,6 +12,7 @@
 //!  - §18.3.1.81  sheetFormatPr defaults.
 //!  - §18.3.1.87  showGridLines default true.
 
+mod align_tests;
 mod blank_tests;
 mod bounds_tests;
 mod fit_tests;
@@ -1462,7 +1463,7 @@ mod style_tests {
             assert_eq!(e.width_px, 1.0, "thin → 1px");
         }
         // Explicit center alignment overrides the value-kind general align.
-        assert_eq!(st.h_align, Some(HAlign::Center));
+        assert_eq!(st.side(HAlign::Left), HAlign::Center);
     }
 
     #[test]
@@ -1474,7 +1475,7 @@ mod style_tests {
         assert!(!st.font.bold);
         assert_eq!((st.font.face.size_pt, &*st.font.color), (11.0, "#000000"), "font 0, automatic");
         assert_eq!(st.fill.as_deref(), Some("#F2F2F2"));
-        assert_eq!(st.h_align, None, "no alignment → keep general");
+        assert_eq!(st.side(HAlign::Right), HAlign::Right, "no alignment → keep general");
     }
 
     /// §18.8.45: the first font, fill and border are formatting like any other,

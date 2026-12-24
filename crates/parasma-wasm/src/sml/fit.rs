@@ -27,12 +27,13 @@
 //!  - They have the colour of the number, a red one also shows red signs.
 //!  - A truth value and an error show in full or as pound signs. The standard
 //!    speaks of numbers alone; a part of `#DIV/0!` or `FALSE` says nothing.
-//!  - The indent of a cell (§18.8.1 `@indent`) takes no room, as it is not drawn.
+//!  - The indent of a cell (§18.8.1 `@indent`) takes its room from the number. Only
+//!    pound signs go across the whole cell.
 //!  - A merged cell that a page break cuts has the width that is on its page.
 
 use crate::engine::numfmt::{formatted, Formatted, Part, RawValue, GENERAL_CHARS};
 
-use super::format::{CellFormat, Narrow};
+use super::format::CellFormat;
 use super::grid::PageCell;
 use super::model::HAlign;
 use super::wrap::{room, Ruler, SHORT_TEXT};
@@ -58,20 +59,21 @@ pub(super) fn whole(cell: &PageCell, format: &CellFormat) -> Option<Formatted> {
     }
 }
 
-/// What `cell`, which holds no text, shows in `width` pixels, and the size of its
-/// font in points. The `ruler` is for `format`, that of the cell.
-pub(super) fn shown(cell: &PageCell, width: f64, format: &CellFormat, ruler: &Ruler) -> (Formatted, f64) {
+/// What `cell`, which holds no text, shows in `width` pixels, `indent` of which stay
+/// blank, and the size of its font in points. The `ruler` is for `format`, that of the
+/// cell.
+pub(super) fn shown(cell: &PageCell, width: f64, indent: f64, format: &CellFormat, ruler: &Ruler) -> (Formatted, f64) {
     let size = ruler.font_pt;
-    let within = room(width);
     // Without its margin, but off the gridlines.
-    let inside = width - 2.0;
+    let across = width - 2.0;
+    let width = width - indent;
+    let within = room(width);
     let whole = whole(cell, format);
     let color = whole.as_ref().and_then(|whole| whole.color);
     let whole = whole.filter(|whole| whole.with_pads(|c| c).len() <= SHORT_TEXT);
-    let shrinks = format.narrow == Narrow::Shrinks;
     let (shown, limit) = match whole {
         Some(whole) if wide(&whole, ruler, None) <= within => return (whole, size),
-        Some(whole) if shrinks => (whole, within.max(1.0)),
+        Some(whole) if format.shrinks => (whole, within.max(1.0)),
         whole => {
             let digit = wide(&Formatted::plain("0".into()), ruler, None).max(0.01);
             let scale = format.font.face.known_digit_px().map_or(1.0, |known| known * ruler.scale / digit);
@@ -97,15 +99,28 @@ pub(super) fn shown(cell: &PageCell, width: f64, format: &CellFormat, ruler: &Ru
             });
             let pounds = || {
                 let one = wide(&Formatted::plain("#".into()), ruler, None).max(digit);
-                let signs = "#".repeat(((inside / one) as usize).min(MOST_SIGNS));
-                Formatted { color, ..Formatted::plain(signs) }
+                let signs = "#".repeat(((across / one) as usize).min(MOST_SIGNS));
+                (Formatted { color, ..Formatted::plain(signs) }, across.max(1.0))
             };
-            (shown.unwrap_or_else(pounds), inside.max(1.0))
+            shown.map_or_else(pounds, |shown| (shown, (width - 2.0).max(1.0)))
         }
     };
     let drawn = wide(&shown, ruler, None);
     let size = if drawn > limit { size * limit / drawn } else { size };
     (shown, size)
+}
+
+/// `shown` as often as it has room in `room` pixels, and at least once: "The value of
+/// the cell should be filled across the entire width of the cell" (§18.18.40 `fill`),
+/// of which "only whole values" show. It takes from what is `left` for fillings, as
+/// they do in [`pieces`].
+pub(super) fn filled(shown: Formatted, room: f64, left: &mut usize, ruler: &Ruler) -> Formatted {
+    let once = shown.with_pads(|_| ' ');
+    let advance: f64 = ruler.advances(&once, true).iter().sum();
+    let fits = if advance > 0.0 { (room / advance) as usize } else { 1 };
+    let count = fits.min(MOST_SIGNS.min(*left) / once.len().max(1)).max(1);
+    *left = left.saturating_sub(count * once.len());
+    Formatted { color: shown.color, ..Formatted::plain(once.repeat(count)) }
 }
 
 /// How wide `shown` is drawn, with nothing filled. Or what it counts, if that is

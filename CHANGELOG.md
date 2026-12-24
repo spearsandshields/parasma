@@ -153,6 +153,12 @@ are held stable regardless.
   formula bar shows 15 digits.
 - Spreadsheets: a date before 1900 or after 9999 shows as `####`. It showed as a
   wrong day, or as a number.
+- Spreadsheets: indented cells are indented, so a list of rows shows which belong
+  under which. The indent takes its room from the text or the number: it wraps
+  sooner, and its row is higher then.
+- Spreadsheets: a title "centered across selection" stands in the middle of its
+  empty cells, with no gridlines between them. It stood in the middle of its first
+  cell. A value whose cell is to be filled with it repeats as often as it fits.
 - Spreadsheets: a workbook opens on the sheet that it was saved on. It opened on
   the first one. It also stays on its sheet when fonts arrive late, and an app can
   ask for a sheet as soon as the file is loaded: it had to wait for the last page.

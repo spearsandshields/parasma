@@ -13,10 +13,12 @@
 //!  - §18 general alignment — the per-cell `HAlign` already encodes it; the
 //!    painter just honors the horizontal placement + a small inset.
 
+use std::cell::LazyCell;
 use std::collections::HashMap;
-use std::iter::{empty, once};
+use std::iter::once;
 use std::ops::Range;
 
+use ooxml_sml::types::HorizontalAlignment;
 use wasm_bindgen::JsValue;
 use web_sys::ImageBitmap;
 
@@ -29,7 +31,7 @@ use crate::engine::transform::Xywh;
 
 use super::blank::blank_format;
 use super::fit;
-use super::format::{CellFormat, Narrow, VAlign};
+use super::format::{CellFormat, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
 use super::heights::one_line_px;
 use super::merges::Outline;
@@ -74,8 +76,7 @@ fn hidden_boundary_marks(rails: &[f64]) -> Vec<f64> {
 
 /// Horizontal inset of cell text from its box edge, in px. Excel insets text a
 /// few px from the gridline; 3px matches the §18.3.1.13 padding intuition and
-/// keeps text off the rail. SIMPLIFICATION: a fixed inset, not the exact
-/// `cellXfs@indent`.
+/// keeps text off the rail. An indent ([`CellFormat::indents`]) comes on top of it.
 const CELL_TEXT_INSET_PX: f64 = 3.0;
 
 /// White page background so the print-page reads like paper (matches the WML
@@ -351,15 +352,17 @@ fn paint_cells(
 ) -> Result<(), JsValue> {
     let texts = place_texts(page, origin_x, origin_y, cells, view, font_cache);
     for text in texts.iter().filter(|_| page.view.grid_lines) {
-        if let (Cut::Spill(x0, x1), Some(first), Some(last)) = (&text.cut, text.lines.first(), text.lines.last()) {
-            let (x0, x1) = (x0.max(first.x), x1.min(last.x + last.advance));
-            if x1 > x0 {
-                let y = origin_y + text.cell.y;
-                p.set_fill_style_str(PAGE_BG);
-                fill_box(p, (x0, y, x1 - x0, text.cell.h));
-                // The gridlines above and below the text stay.
-                paint_grid_lines(p, &mut empty(), &mut once(y), (x0, y, x1, y));
-            }
+        let (cell, x, y) = (text.cell, origin_x + text.cell.x, origin_y + text.cell.y);
+        // Nor are there any in the cells that share a text (§18.18.40), beside it either.
+        let (mut x0, mut x1) = if cell.text_w > cell.w { (x, x + cell.text_w) } else { (f64::INFINITY, 0.0) };
+        if let (Cut::Spill(from, to), Some(first), Some(last)) = (&text.cut, text.lines.first(), text.lines.last()) {
+            (x0, x1) = (x0.min(from.max(first.x)), x1.max(to.min(last.x + last.advance)));
+        }
+        if x1 > x0 {
+            p.set_fill_style_str(PAGE_BG);
+            fill_box(p, (x0, y, x1 - x0, cell.h));
+            // The gridlines round the text stay.
+            paint_grid_lines(p, &mut once(x).filter(|x| *x == x0), &mut once(y), (x0, y, x1, y + cell.h));
         }
     }
 
@@ -430,7 +433,7 @@ fn paint_cells(
                 draw()?;
                 continue;
             }
-            Cut::AtCell => (origin_x + text.cell.x, origin_x + text.cell.x + text.cell.w),
+            Cut::AtCell => (origin_x + text.cell.x, origin_x + text.cell.x + text.cell.text_w),
             Cut::Spill(x0, x1) => (x0, x1),
         };
         p.save();
@@ -570,6 +573,7 @@ fn place_texts<'a>(
         ends.sort_by(f64::total_cmp);
     }
 
+    let step = LazyCell::new(|| page.formats.indent_px(font_cache, &faces));
     let mut left = FULL_TEXT;
     let mut texts = Vec::new();
     for cell in cells {
@@ -585,13 +589,16 @@ fn place_texts<'a>(
         // tells it from them.
         let is_text = cell.align == HAlign::Left;
         let wraps = format.wrap && is_text;
-        let stays = wraps || !is_text && format.narrow != Narrow::Spills;
+        let fills = format.horizontal == HorizontalAlignment::Fill;
+        let centered = format.horizontal == HorizontalAlignment::CenterContinuous && !format.shrinks;
+        let stays = wraps || fills || !is_text && !centered;
+        let end = cell.x + cell.text_w;
         let (clip_x0, clip_x1) = if stays {
-            (cell.x, cell.x + cell.w)
+            (cell.x, end)
         } else {
             let (starts, ends) = &rows[&cell.y.to_bits()];
             let before = ends.partition_point(|&end| end <= cell.x + 0.01);
-            let after = starts.partition_point(|&start| start < cell.x + cell.w - 0.01);
+            let after = starts.partition_point(|&start| start < end - 0.01);
             (
                 ends[..before].last().map_or(0.0, |end| end.max(0.0)),
                 starts.get(after).map_or(page.content_w, |start| start.min(page.content_w)),
@@ -606,31 +613,36 @@ fn place_texts<'a>(
         // the canvas knows it by that name, and the text is measured in it.
         let family = fonts::resolve_font_with_fallbacks(&cell_font.face.family, font_cache);
         let mut ruler = Ruler::new(&cell_font, &family, font_cache, &faces);
+        // Explicit alignment (§18.8.1) supersedes the value-kind general align.
+        let align = format.side(cell.align);
+        let [before, after] = format.indents(align, || *step);
+        // Where the text may stand, less the inset.
+        let (from, width) = (cell.x + before, cell.text_w - before - after);
+        let inside = width - 2.0 * CELL_TEXT_INSET_PX;
+        let has_parts = format.num_fmt.as_ref().is_some_and(|f| f.has_parts);
         // A line whose parts have places of their own, if the format asks for that.
         let shown = if !is_text {
             // As wide as the cell, or what has room on both sides of its middle.
-            let middle = cell.x + cell.w / 2.0;
+            let middle = cell.x + cell.text_w / 2.0;
             let width = 2.0 * (middle - clip_x0).min(clip_x1 - middle);
-            let (shown, size) = fit::shown(cell, width, format, &ruler);
+            let (shown, size) = fit::shown(cell, width, before + after, format, &ruler);
             ruler.font_pt = size;
             Some(shown)
-        } else if !wraps && cell.raw.len() <= SHORT_TEXT && format.num_fmt.as_ref().is_some_and(|f| f.has_parts) {
+        } else if !wraps && cell.raw.len() <= SHORT_TEXT && (fills || has_parts) {
             fit::whole(cell, format)
         } else {
             None
         };
+        let shown = if fills { shown.map(|shown| fit::filled(shown, inside, &mut left, &ruler)) } else { shown };
         let color = match &shown {
             Some(shown) => shown.color,
             None => format.num_fmt.as_ref().and_then(|f| f.text_color()),
         };
         let color = color.and_then(|place| page.formats.section_color(place)).unwrap_or(&format.font.color);
-        let mut pieces = shown.map(|shown| fit::pieces(shown, cell.w - 2.0 * CELL_TEXT_INSET_PX, &mut left, &ruler));
+        let mut pieces = shown.map(|shown| fit::pieces(shown, inside, &mut left, &ruler));
         let whole = if pieces.is_some() { "".into() } else { cell.text.get() };
         let (above, below) = ruler.line();
         let (drop, under) = ruler.rules(&cell_font);
-
-        // Explicit alignment (§18.8.1) supersedes the value-kind general align.
-        let align = format.h_align.unwrap_or(cell.align);
 
         let in_full = whole.len() <= SHORT_TEXT || whole.len() <= left;
         if in_full {
@@ -640,7 +652,7 @@ fn place_texts<'a>(
         // are to spread.
         let v_align = if in_full || format.v_align != VAlign::Spread { format.v_align } else { VAlign::Top };
         let line_h = above + below;
-        let room = wraps.then_some(wrap::room(cell.w));
+        let room = wraps.then_some(wrap::room(width));
         let (part, lines) = if let Some(pieces) = &pieces {
             (0..0, [Line { text: 0..0, advance: pieces.iter().map(|piece| piece.1).sum() }].into())
         } else if in_full {
@@ -659,7 +671,7 @@ fn place_texts<'a>(
             let reach = reach(held, cell.h, (view.y0 - cell.y).max(0.0), (view.y1 - cell.y).min(cell.h)) + 2.0 * line_h;
             wrap::shown_part(&whole, held, room, &ruler, &|lines| lines.len() as f64 * line_h >= reach)
         } else {
-            let reach = reach(align, cell.w, clip_x0.max(view.x0) - cell.x, clip_x1.min(view.x1) - cell.x);
+            let reach = reach(align, width, clip_x0.max(view.x0) - from, clip_x1.min(view.x1) - from);
             wrap::shown_part(&whole, align, room, &ruler, &|lines| lines[0].advance >= reach)
         };
 
@@ -679,13 +691,13 @@ fn place_texts<'a>(
                 continue;
             }
             let x = match align {
-                HAlign::Left => box_x + CELL_TEXT_INSET_PX,
-                HAlign::Right => box_x + cell.w - CELL_TEXT_INSET_PX - line.advance,
-                HAlign::Center => box_x + (cell.w - line.advance) / 2.0,
+                HAlign::Left => origin_x + from + CELL_TEXT_INSET_PX,
+                HAlign::Right => origin_x + from + width - CELL_TEXT_INSET_PX - line.advance,
+                HAlign::Center => origin_x + from + (width - line.advance) / 2.0,
             };
             // A number can need the margin of its cell.
-            let x = if stays && !wraps { x.min(box_x + cell.w - 1.0 - line.advance).max(box_x + 1.0) } else { x };
-            if x < box_x - 0.01 || x + line.advance > box_x + cell.w + 0.01 {
+            let x = if stays && !wraps { x.min(box_x + cell.text_w - 1.0 - line.advance).max(box_x + 1.0) } else { x };
+            if x < box_x - 0.01 || x + line.advance > box_x + cell.text_w + 0.01 {
                 cut = if stays { Cut::AtCell } else { Cut::Spill(origin_x + clip_x0, origin_x + clip_x1) };
             }
             let baseline_y = box_y + top + above;

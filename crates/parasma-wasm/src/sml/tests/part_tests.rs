@@ -13,7 +13,7 @@ use super::look_tests::{open, views, Text};
 /// A workbook in Calibri 11. Its columns A to H are `width` pixels wide, `cells`
 /// are those of row 1. Format 1 has the first of `codes`, format 2 the second,
 /// each with the `alignment` there.
-fn sheet(width: f64, codes: &[(&str, &str)], cells: &str, rest: &str) -> SmlRenderer {
+pub(super) fn sheet(width: f64, codes: &[(&str, &str)], cells: &str, rest: &str) -> SmlRenderer {
     let escaped = |code: &str| code.replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
     let list = |one: &dyn Fn(usize, &(&str, &str)) -> String| codes.iter().enumerate().map(|(i, code)| one(i + 170, code)).collect::<String>();
     let styles = format!(
@@ -26,29 +26,29 @@ fn sheet(width: f64, codes: &[(&str, &str)], cells: &str, rest: &str) -> SmlRend
 }
 
 /// A cell of row 1 with a number, or with a text.
-fn cell(at: &str, format: usize, value: &str) -> String {
+pub(super) fn cell(at: &str, format: usize, value: &str) -> String {
     let kind = if value.parse::<f64>().is_ok() { "n" } else { "str" };
     format!(r#"<c r="{at}" s="{format}" t="{kind}"><v>{value}</v></c>"#)
 }
 
 /// How wide the canvas draws `text` in Calibri 11.
-fn wide(text: &str, fc: &FontCache) -> f64 {
+pub(super) fn wide(text: &str, fc: &FontCache) -> f64 {
     let font = fc.resolve("Calibri", 400, false).expect("the font");
     FaceCache::new().shape(text, font, 11.0).expect("a run").total_advance
 }
 
 /// The texts that both views draw, alike.
-fn texts(r: &SmlRenderer, fc: &FontCache) -> Vec<Text> {
+pub(super) fn texts(r: &SmlRenderer, fc: &FontCache) -> Vec<Text> {
     let [grid, paper] = views(r, fc).map(|view| view.texts);
     assert_eq!(grid, paper);
     grid
 }
 
-fn said(texts: &[Text]) -> Vec<&str> {
+pub(super) fn said(texts: &[Text]) -> Vec<&str> {
     texts.iter().map(|t| t.text.as_str()).collect()
 }
 
-fn near(a: f64, b: f64) -> bool {
+pub(super) fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.01
 }
 
