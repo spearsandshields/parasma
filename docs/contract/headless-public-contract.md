@@ -29,7 +29,8 @@ viewer on the same page) depends on:
 - **The 13 plugin factories** + their state/query/option types (`loaderPlugin`,
   `viewportPlugin`, `zoomPlugin`, `cursorPlugin`, `linksPlugin`, `sheetsPlugin`,
   `gridPlugin`, `commentsPlugin`, `searchPlugin`, `selectionPlugin`, `toolPlugin`,
-  `clipboardPlugin`, `fontsPlugin`, plus `ZOOM_MIN`/`ZOOM_MAX`).
+  `clipboardPlugin`, `fontsPlugin`, plus `ZOOM_MIN`/`ZOOM_MAX` and `sheetTabs`, which
+  says which sheets of a workbook have a tab).
 - **Narrow plugin PORTS** — `LoaderViewer`, `CursorViewer`, `LinksViewer`. Each is a
   `Pick<Viewer, K>` the concrete `Viewer` satisfies definitionally: the
   "author-your-own-driver" contract + the testability seam. Adopted on

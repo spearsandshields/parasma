@@ -174,9 +174,9 @@ async function bootKernel(
 }
 
 const SHEETS: SheetInfo[] = [
-  { name: "Sheet1", firstPage: 0, pageCount: 2, maxRow: 0 },
-  { name: "Sheet2", firstPage: 2, pageCount: 1, maxRow: 0 },
-  { name: "Sheet3", firstPage: 3, pageCount: 3, maxRow: 0 },
+  { name: "Sheet1", firstPage: 0, pageCount: 2, maxRow: 0, state: "visible", tabColor: null },
+  { name: "Sheet2", firstPage: 2, pageCount: 1, maxRow: 0, state: "visible", tabColor: null },
+  { name: "Sheet3", firstPage: 3, pageCount: 3, maxRow: 0, state: "visible", tabColor: null },
 ];
 
 /** Run the debounce + the whole chunked loop to completion under fake timers. */
@@ -321,6 +321,28 @@ describe("plugin-search", () => {
     expect(wasm.searchCalls.every((c) => c.scope === "sheet")).toBe(true);
     expect(lastScope).toBe("workbook");
     un();
+  });
+
+  it("a search of the workbook leaves the hidden sheets out, but for the one that is shown", async () => {
+    const states = ["visible", "veryHidden", "hidden"] as const;
+    const { kernel, wasm } = await bootKernel(6, SHEETS.map((s, i) => ({ ...s, state: states[i]! })));
+    await kernel.exec("loader.open", xlsxBytes());
+    await kernel.exec("search.setScope", "workbook");
+    await kernel.exec("search.query", "foo");
+    await flush();
+    expect(wasm.searchCalls.map((c) => c.page)).toEqual([0]);
+
+    // An app brought its reader to a hidden sheet, which has a tab now.
+    await kernel.exec("sheets.select", 2);
+    wasm.searchCalls.length = 0;
+    await kernel.exec("search.query", "bar");
+    await flush();
+    expect(wasm.searchCalls.map((c) => c.page)).toEqual([0, 3]);
+    await kernel.exec("search.setScope", "sheet");
+    wasm.searchCalls.length = 0;
+    await kernel.exec("search.query", "baz");
+    await flush();
+    expect(wasm.searchCalls.map((c) => c.page)).toEqual([3]);
   });
 
   it("ends at the most matches it keeps, and says so", async () => {

@@ -30,6 +30,7 @@ export type {
   ParasmaStatus,
   ParasmaViewState,
   ParasmaSearchState,
+  ParasmaSheet,
   ParasmaCommands,
   ViewerSnapshot,
 } from "@parasma/snippet/headless";

@@ -20,7 +20,7 @@ import { Viewer } from "@parasma/core";
 import { createKernel } from "..";
 import { loaderPlugin } from "./loader";
 import { viewportPlugin } from "./viewport";
-import { sheetsPlugin, type SheetInfo } from "./sheets";
+import { sheetsPlugin, sheetTabs, type SheetInfo } from "./sheets";
 
 type SheetsChanged = { active: number; sheets: SheetInfo[] };
 
@@ -34,6 +34,7 @@ class FakeWasm {
   constructor(
     private readonly pages: number,
     private readonly sheets: SheetInfo[] = [],
+    private readonly opensOn = 0,
   ) {}
   loadDocx(_bytes: Uint8Array): void {
     this.isXlsx = false;
@@ -45,7 +46,14 @@ class FakeWasm {
     this.isXlsx = false;
   }
   abortLayout(): void {}
+  private held: Promise<void> | null = null;
+  releaseLayout: () => void = () => {};
+  /** Lay out nothing until `releaseLayout`. */
+  holdLayout(): void {
+    this.held = new Promise((resolve) => (this.releaseLayout = resolve));
+  }
   async runLayout(cb: (idx: number) => void): Promise<number> {
+    if (this.held) await this.held;
     for (let i = 0; i < this.pages; i++) cb(i);
     return this.pages;
   }
@@ -65,6 +73,9 @@ class FakeWasm {
   sheetInfo(): SheetInfo[] {
     return this.isXlsx ? this.sheets : [];
   }
+  activeSheet(): number {
+    return this.isXlsx ? this.opensOn : 0;
+  }
 }
 
 function makeViewer(wasm: FakeWasm): Viewer {
@@ -83,21 +94,24 @@ function docxBytes(): Uint8Array {
   return new Uint8Array([1, 2, 3, 4]);
 }
 
-async function bootKernel(pages: number, sheets: SheetInfo[] = []) {
-  const wasm = new FakeWasm(pages, sheets);
+async function bootKernel(pages: number, sheets: SheetInfo[] = [], opensOn = 0) {
+  const wasm = new FakeWasm(pages, sheets, opensOn);
   const viewer = makeViewer(wasm);
   const kernel = createKernel();
   kernel.use(loaderPlugin(viewer));
   kernel.use(viewportPlugin(viewer));
   kernel.use(sheetsPlugin(viewer));
   await kernel.boot();
-  return { kernel, viewer };
+  return { kernel, viewer, wasm };
 }
 
+const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+const VISIBLE = { maxRow: 0, state: "visible", tabColor: null } as const;
 const SHEETS: SheetInfo[] = [
-  { name: "Sheet1", firstPage: 0, pageCount: 2, maxRow: 0 },
-  { name: "Sheet2", firstPage: 2, pageCount: 1, maxRow: 0 },
-  { name: "Sheet3", firstPage: 3, pageCount: 3, maxRow: 0 },
+  { name: "Sheet1", firstPage: 0, pageCount: 2, ...VISIBLE },
+  { name: "Sheet2", firstPage: 2, pageCount: 1, ...VISIBLE },
+  { name: "Sheet3", firstPage: 3, pageCount: 3, ...VISIBLE },
 ];
 
 describe("plugin-sheets", () => {
@@ -139,6 +153,85 @@ describe("plugin-sheets", () => {
     expect(await kernel.exec("sheets.active")).toBe(SHEETS.length - 1);
 
     await kernel.exec("sheets.select", -5);
+    expect(await kernel.exec("sheets.active")).toBe(0);
+  });
+
+  it("opens on the sheet the workbook was saved on, before the sheets are known", async () => {
+    const { kernel, wasm } = await bootKernel(6, SHEETS, 1);
+    const events: SheetsChanged[] = [];
+    kernel.bus.subscribe("sheets:changed", (e) => events.push(e));
+    wasm.holdLayout();
+    await kernel.exec("loader.open", xlsxBytes());
+    expect(events.at(-1)).toEqual({ active: 1, sheets: [] });
+    events.length = 0;
+    wasm.releaseLayout();
+    await settled();
+    expect(events).toEqual([{ active: 1, sheets: SHEETS }]);
+  });
+
+  it("opens on that sheet too when the layout is complete before the load says so", async () => {
+    const { kernel } = await bootKernel(6, SHEETS, 1);
+    await kernel.exec("loader.open", xlsxBytes());
+    await settled();
+    expect(await kernel.exec("sheets.active")).toBe(1);
+  });
+
+  it("an app that asks for a sheet gets it, before the layout is complete too", async () => {
+    const { kernel, wasm } = await bootKernel(6, SHEETS, 1);
+    wasm.holdLayout();
+    await kernel.exec("loader.open", xlsxBytes());
+    expect(await kernel.exec("sheets.list")).toEqual([]);
+    await kernel.exec("sheets.select", 2);
+    wasm.releaseLayout();
+    await settled();
+    expect((await kernel.exec("sheets.list")).length).toBe(3);
+    expect(await kernel.exec("sheets.active")).toBe(2);
+  });
+
+  it("a sheet asked for too early is the last one when there are fewer", async () => {
+    const { kernel, wasm } = await bootKernel(6, SHEETS, 1);
+    wasm.holdLayout();
+    await kernel.exec("loader.open", xlsxBytes());
+    await kernel.exec("sheets.select", 40);
+    wasm.releaseLayout();
+    await settled();
+    expect(await kernel.exec("sheets.active")).toBe(2);
+  });
+
+  it("stays on its sheet when the same workbook is laid out again", async () => {
+    const { kernel } = await bootKernel(6, SHEETS, 1);
+    await kernel.exec("loader.open", xlsxBytes());
+    await kernel.exec("sheets.select", 2);
+    // What a refresh of the fonts ends with.
+    kernel.bus.emit("loadComplete", 6);
+    await settled();
+    expect(await kernel.exec("sheets.active")).toBe(2);
+  });
+
+  it("the next workbook opens on its own sheet, whatever was chosen before", async () => {
+    const { kernel } = await bootKernel(6, SHEETS, 1);
+    await kernel.exec("loader.open", xlsxBytes());
+    await kernel.exec("sheets.select", 2);
+    await kernel.exec("loader.open", xlsxBytes());
+    await settled();
+    expect(await kernel.exec("sheets.active")).toBe(1);
+  });
+
+  it("a hidden sheet has no tab, but for the one that is shown", () => {
+    const states = ["hidden", "visible", "veryHidden", "visible"].map((state) => ({ state }) as SheetInfo);
+    expect(sheetTabs(states, 1)).toEqual([1, 3]);
+    expect(sheetTabs(states, 2)).toEqual([1, 2, 3]);
+    expect(sheetTabs(states.filter((s) => s.state !== "visible"), 1)).toEqual([1]);
+    expect(sheetTabs([], 0)).toEqual([]);
+  });
+
+  it("a hidden sheet can be selected, and leaves the numbers of the others alone", async () => {
+    const sheets = SHEETS.map((s, i) => (i === 0 ? { ...s, state: "hidden" as const } : s));
+    const { kernel } = await bootKernel(6, sheets, 1);
+    await kernel.exec("loader.open", xlsxBytes());
+    await settled();
+    expect((await kernel.exec("sheets.list")).map((s) => s.state)).toEqual(["hidden", "visible", "visible"]);
+    await kernel.exec("sheets.select", 0);
     expect(await kernel.exec("sheets.active")).toBe(0);
   });
 

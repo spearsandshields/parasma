@@ -8,6 +8,17 @@ are held stable regardless.
 
 ## [Unreleased]
 
+### Added
+
+- Spreadsheets: `sheetInfo()` says of each sheet whether the workbook hides it
+  (`state`) and the colour of its tab (`tabColor`), and what a load gives has the
+  sheet that the workbook opens on (`activeSheet`). `sheets.list`,
+  `sheets:changed` and the `sheets` of the Vue and React adapters have the first
+  two as well. Hidden sheets stay in these lists, so the numbers of the others do
+  not change. An app that draws its own tabs takes those of `sheetTabs()` from
+  `@parasma/headless`: the visible sheets, and the active one even if it is
+  hidden.
+
 ### Fixed
 
 - Spreadsheets: a search of the whole workbook gave each match several times,
@@ -142,10 +153,20 @@ are held stable regardless.
   formula bar shows 15 digits.
 - Spreadsheets: a date before 1900 or after 9999 shows as `####`. It showed as a
   wrong day, or as a number.
+- Spreadsheets: a workbook opens on the sheet that it was saved on. It opened on
+  the first one. It also stays on its sheet when fonts arrive late, and an app can
+  ask for a sheet as soon as the file is loaded: it had to wait for the last page.
+- Spreadsheets: a sheet that the author has hidden has no tab, and a search of the
+  whole workbook leaves it out, as it does hidden rows and columns. An app can still
+  open such a sheet. It has a tab while it is shown.
+- Spreadsheets: tabs have the colours that the author gave them, as a strip below
+  the name.
 - Spreadsheets: a sheet whose zeros are switched off shows none, on the screen and
   in print. A copy, a search and the formula bar still have the 0.
 - Spreadsheets: a sheet whose row and column headings are switched off shows none
   in the grid. Pages still have them.
+- Spreadsheets: pictures and charts show in a workbook that some programs write
+  with a prefix before each name in the file (`<x:sheet>`).
 - Spreadsheets and charts: 1.005 with two decimals is 1.01, as on paper, not
   1.00, and numbers beyond 19 digits are no longer cut to 9223372036854775807.
 - Documents: search finds the text of footnotes and endnotes too. A match there

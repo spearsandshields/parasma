@@ -29,10 +29,11 @@ export const MiniViewer = defineComponent({
         h("div", { class: "mini-toolbar" }, [
           h("input", { type: "file", onChange: openFile }),
           // Spreadsheets: sheet tabs (the grid view is continuous — pages
-          // don't exist there). Everything else: page navigation.
+          // don't exist there), none for a hidden sheet unless it is the one
+          // shown. Everything else: page navigation.
           ...(p.documentKind.value === "excel"
             ? p.sheets.value.map((s, i) =>
-                h(
+                (s.state === "visible" || i === p.activeSheet.value) && h(
                   "button",
                   { class: { "mini-tab": true, active: i === p.activeSheet.value }, onClick: () => p.commands.selectSheet(i) },
                   s.name,

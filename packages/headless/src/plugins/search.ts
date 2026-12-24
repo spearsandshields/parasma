@@ -28,7 +28,8 @@
  * ITERATION BOUND: WML iterates page indices [0, pageCount)
  * — the whole document is one logical "sheet". SML iterates SHEETS
  * (viewer.sheetInfo()): the ACTIVE sheet in 'sheet' scope (default, Excel's
- * Within:Sheet), or every sheet in 'workbook' scope (Within:Workbook), querying
+ * Within:Sheet), or every sheet with a tab in 'workbook' scope (Within:Workbook:
+ * `sheetTabs`, so nothing on a hidden sheet, as nothing in a hidden row), querying
  * each sheet's representative page (firstPage) — the wasm resolves the sheet from
  * the page idx, and a call searches that one sheet in either scope. Flipping back
  * to 'sheet' cancels any in-flight workbook scan via the generation bump.
@@ -49,6 +50,7 @@ import type { SearchViewer } from "./ports";
 import type { Plugin } from "../registry";
 import type { KernelContext } from "../kernel-context";
 import { createSliceStore, type StoreSlice } from "../store";
+import { sheetTabs } from "./sheets";
 
 /**
  * Commands OWNED by this plugin. Declaration-merged into the open
@@ -106,7 +108,7 @@ declare module "../bus" {
       /** The search ended at {@link MAX_SEARCH_RESULTS}; there may be more. */
       truncated: boolean;
       /** The scope the results were produced under ('sheet' = active sheet,
-       *  Excel's Within:Sheet — the default; 'workbook' = every sheet). Lets
+       *  Excel's Within:Sheet — the default; 'workbook' = every sheet with a tab). Lets
        *  a consumer render a Within control reactively; always 'sheet' for
        *  non-SML documents (the scope simply has nothing to widen). */
       scope: SearchScope;
@@ -398,7 +400,7 @@ export function searchPlugin(viewer: SearchViewer, options: SearchPluginOptions 
       const scope = state().scope;
       const targets =
         scope === "workbook"
-          ? sheets
+          ? sheetTabs(sheets, activeSheet).map((i) => sheets[i]!)
           : // Active-sheet only (Excel's Within:Sheet); clamp the tracked index.
             (() => {
               const sh = sheets[Math.max(0, Math.min(activeSheet, sheets.length - 1))];

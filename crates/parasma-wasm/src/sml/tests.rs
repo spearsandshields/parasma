@@ -30,6 +30,7 @@ mod perf;
 mod seam_tests;
 mod wrap_tests;
 mod size_tests;
+mod tab_tests;
 mod view_tests;
 mod width_tests;
 mod window_tests;
@@ -2031,7 +2032,7 @@ mod color_ctx_tests {
 
     /// Minimal Office-default theme part (§20.1.6.2 clrScheme): dk1/lt1 via
     /// sysClr@lastClr, the rest srgbClr — both extract paths covered.
-    const THEME1: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    pub(super) const THEME1: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office">
  <a:themeElements><a:clrScheme name="Office">
   <a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1>

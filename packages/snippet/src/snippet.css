@@ -728,7 +728,8 @@
 /* ── Sheet tabs (xlsx) ───────────────────────────────────────────────────── */
 /* Inside the workspace column, attached to the grid's bottom edge (Excel's
  * placement) — tabs flush-left, no full-width padding band. Hidden entirely
- * for single-sheet workbooks (the CSV norm). */
+ * where there is a single tab (the CSV norm). The colour that a workbook gives a
+ * tab is an inset shadow along its foot, set in sheet-tabs.ts. */
 .ps-tabs {
   flex: 0 0 auto;
   display: none;

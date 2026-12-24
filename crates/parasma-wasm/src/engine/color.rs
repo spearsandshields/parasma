@@ -191,7 +191,7 @@ pub(crate) fn parse_dml_pct(raw: &str) -> Option<f64> {
 }
 
 /// Convert an `#rrggbb`/`rrggbb` hex string to RGB f64 in 0.0–255.0.
-fn hex_to_rgb(hex: &str) -> Option<(f64, f64, f64)> {
+pub(crate) fn hex_to_rgb(hex: &str) -> Option<(f64, f64, f64)> {
     let h = hex.trim_start_matches('#');
     // ASCII-hex gate before the byte slices: `len()` counts BYTES, so a 6-byte
     // multi-byte value (`"aé字"`) would otherwise slice mid-codepoint and panic.

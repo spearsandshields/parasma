@@ -61,7 +61,7 @@ export type { CursorQuery } from "./plugins/cursor";
 export { linksPlugin } from "./plugins/links";
 export type { LinkQuery, LinkDecision } from "./plugins/links";
 
-export { sheetsPlugin } from "./plugins/sheets";
+export { sheetsPlugin, sheetTabs } from "./plugins/sheets";
 export type { SheetInfo, SheetsState } from "./plugins/sheets";
 
 export { gridPlugin } from "./plugins/grid";

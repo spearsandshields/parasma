@@ -96,6 +96,9 @@ pub(crate) struct RowEntry {
 /// entries + the husk-parsed metadata.
 pub(crate) struct SheetIndex {
     pub(crate) name: Rc<str>,
+    /// Which of the sheets that the workbook lists it is, from 0. Set by
+    /// `index_sheets`, which leaves out those that cannot be read.
+    pub(crate) place: usize,
     /// The decompressed worksheet XML, retained (a deliberate memory trade —
     /// strictly smaller than the typed-struct materialization it replaces).
     pub(crate) xml: Vec<u8>,
@@ -116,6 +119,8 @@ pub(crate) struct SheetIndex {
     pub(crate) default_row_height_pt: f64,
     pub(crate) default_col_width: ColWidth,
     pub(crate) view: ViewFlags,
+    /// `sheetPr/tabColor` (§18.3.1.93).
+    pub(crate) tab_color: Option<Box<ooxml_sml::types::Color>>,
     pub(crate) merges: Rc<Merges>,
     /// The sheet's FROZEN pane (§18.3.1.66; grid view only). `None` for the
     /// overwhelmingly common pane-less sheet AND for `state="split"` — every
@@ -178,6 +183,7 @@ impl SheetIndex {
 
         // Reuse the model's metadata extractors verbatim over a husk-backed
         // ResolvedSheet (no shared strings needed — the husk has no cells).
+        let tab_color = worksheet.sheet_properties.as_ref().and_then(|p| p.tab_color.clone());
         let rs = ResolvedSheet::new(name.to_string(), worksheet, Vec::new());
         let col_runs = collect_col_runs(&rs);
         let (default_row_height_pt, default_col_width) = sheet_defaults(&rs);
@@ -238,6 +244,7 @@ impl SheetIndex {
 
         Ok(SheetIndex {
             name,
+            place: 0,
             xml,
             sheet_data: content,
             rows,
@@ -247,6 +254,7 @@ impl SheetIndex {
             default_row_height_pt,
             default_col_width,
             view,
+            tab_color,
             merges,
             pane,
             col_widths_degraded,

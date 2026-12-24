@@ -12,7 +12,7 @@ use crate::engine::numfmt::MAX_CELL_CHARS;
 use crate::engine::opc::OpcPackage;
 use crate::sml::model::{CellText, ColorCtx};
 use crate::sml::select::{CellRange, MAX_COPY_BYTES, MAX_COPY_CELLS, MAX_COPY_ROWS};
-use crate::sml::{drawings, grid, index_sheets, CellSearch, SmlRenderer};
+use crate::sml::{drawings, grid, index_sheets, CellSearch, SmlRenderer, WorkbookPart};
 use crate::SearchOpts;
 
 use super::pane_tests::paint_ops;
@@ -278,7 +278,7 @@ fn a_part_that_is_named_many_times_is_read_a_few_times() {
     let bytes = build_xlsx(&[
         ("[Content_Types].xml", CONTENT_TYPES),
         ("_rels/.rels", ROOT_RELS),
-        ("xl/workbook.xml", &format!("<workbook><sheets>{}</sheets></workbook>", r#"<sheet name="S" r:id="rId1"/>"#.repeat(3))),
+        ("xl/workbook.xml", &format!("<workbook><sheets>{}</sheets></workbook>", r#"<sheet name="S" sheetId="1" r:id="rId1"/>"#.repeat(3))),
         ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
         ("xl/worksheets/_rels/sheet1.xml.rels", &rels(rel(1, "drawing", "../drawings/drawing1.xml"))),
         ("xl/drawings/drawing1.xml", &drawing),
@@ -287,7 +287,8 @@ fn a_part_that_is_named_many_times_is_read_a_few_times() {
     ]);
     let pictures = |most| {
         let mut package = OpcPackage::open(&bytes);
-        let images = drawings::parse_workbook_drawings(package.as_mut(), &ColorCtx::default(), most).images;
+        let book = WorkbookPart::read(package.as_mut());
+        let images = drawings::parse_workbook_drawings(package.as_mut(), &book, &ColorCtx::default(), most).images;
         assert!(images.iter().all(|(_, image)| Rc::ptr_eq(&image.data, &images[0].1.data)), "one picture is held once");
         images.len()
     };

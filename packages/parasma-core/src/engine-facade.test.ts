@@ -77,8 +77,9 @@ class FakeWasm {
   cellAt(): null {
     return null;
   }
+  sheets: Array<unknown> = [];
   sheetInfo(): Array<unknown> {
-    return [];
+    return this.sheets;
   }
   // read (sync — worker.ts does `value = fn.apply(v, args)` with NO await, so the
   // wasm export is sync; the Viewer/InProcessEngine `await` is defensive).
@@ -219,6 +220,35 @@ describe("tier-1 interface conformance (both impls satisfy the facade)", () => {
     const viaRpc = await remote.imageRefs();
     expect(viaRpc).toEqual(local); // RED before RemoteEngine.imageRefs exists → "not a function"
     expect(viaRpc).not.toBe(local); // crossed a clone boundary — distinct graph
+  });
+});
+
+describe("what a workbook says of its sheets", () => {
+  const xlsx = new TextEncoder().encode("PK\u0003\u0004xl/workbook.xml");
+  const both = (wasm: () => object): Viewer[] => [
+    inProcViewer(wasm() as FakeWasm),
+    workerViewer(new MockTransport(wasm()), new FakeWasm()),
+  ];
+
+  it("goes through both engine arms", async () => {
+    const sheet = { name: "A", firstPage: 0, pageCount: 1, maxRow: 3, state: "hidden", tabColor: "#FF0000" };
+    const wasm = () => Object.assign(new FakeWasm(), { sheets: [sheet], activeSheet: () => 2 });
+    for (const viewer of both(wasm)) {
+      expect((await viewer.load(xlsx)).activeSheet).toBe(2);
+      expect(await viewer.sheetInfo()).toEqual([sheet]);
+    }
+  });
+
+  it("is filled in where an older engine says less", async () => {
+    const sheet = { name: "A", firstPage: 0, pageCount: 1 };
+    for (const viewer of both(() => Object.assign(new FakeWasm(), { sheets: [sheet] }))) {
+      expect((await viewer.load(xlsx)).activeSheet).toBe(0);
+      expect(await viewer.sheetInfo()).toEqual([{ ...sheet, maxRow: 0, state: "visible", tabColor: null }]);
+    }
+  });
+
+  it("no other document has an active sheet", async () => {
+    expect(await inProcViewer(new FakeWasm()).load(new Uint8Array([1, 2, 3]))).not.toHaveProperty("activeSheet");
   });
 });
 

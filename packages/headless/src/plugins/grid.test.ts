@@ -25,7 +25,11 @@ class FakeWasm {
   constructor(
     private readonly pages: number,
     private readonly sheets: SheetInfo[] = [],
+    private readonly opensOn = 0,
   ) {}
+  activeSheet(): number {
+    return this.opensOn;
+  }
   loadDocx(_bytes: Uint8Array): void {
     this.isXlsx = false;
   }
@@ -36,7 +40,10 @@ class FakeWasm {
     this.isXlsx = false;
   }
   abortLayout(): void {}
+  /** If set, the layout begins when this resolves. */
+  held: Promise<void> | null = null;
   async runLayout(cb: (idx: number) => void): Promise<number> {
+    if (this.held) await this.held;
     for (let i = 0; i < this.pages; i++) cb(i);
     return this.pages;
   }
@@ -96,12 +103,12 @@ function docxBytes(): Uint8Array {
 }
 
 const SHEETS: SheetInfo[] = [
-  { name: "Sheet1", firstPage: 0, pageCount: 2, maxRow: 0 },
-  { name: "Sheet2", firstPage: 2, pageCount: 1, maxRow: 0 },
+  { name: "Sheet1", firstPage: 0, pageCount: 2, maxRow: 0, state: "visible", tabColor: null },
+  { name: "Sheet2", firstPage: 2, pageCount: 1, maxRow: 0, state: "visible", tabColor: null },
 ];
 
-async function bootKernel(pages: number, sheets: SheetInfo[] = []) {
-  const wasm = new FakeWasm(pages, sheets);
+async function bootKernel(pages: number, sheets: SheetInfo[] = [], opensOn = 0) {
+  const wasm = new FakeWasm(pages, sheets, opensOn);
   const viewer = makeViewer(wasm);
   const kernel = createKernel();
   kernel.use(loaderPlugin(viewer));
@@ -205,6 +212,22 @@ describe("plugin-grid", () => {
     expect(resetups.at(-1)).toBe(0);
     await kernel.exec("sheets.select", 1);
     expect(resetups.at(-1)).toBe(1);
+  });
+
+  it("is set up for the sheet the workbook opens on, and for no other before it", async () => {
+    const { kernel, wasm } = await bootKernel(3, SHEETS, 1);
+    let release = (): void => {};
+    wasm.held = new Promise((resolve) => (release = resolve));
+    const seen: Array<GridMode | number> = [];
+    kernel.bus.subscribe("grid:mode-changed", ({ mode }) => seen.push(mode));
+    kernel.bus.subscribe("grid:resetup", ({ sheet }) => seen.push(sheet));
+    seen.length = 0;
+    await kernel.exec("loader.open", xlsxBytes());
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const shown = seen.slice(seen.lastIndexOf("pages") + 1);
+    expect(shown.slice(0, 2)).toEqual(["grid", 1]);
+    expect(shown.slice(1).every((sheet) => sheet === 1)).toBe(true);
   });
 
   it("does NOT emit 'grid:resetup' on a sheet change while in pages mode", async () => {

@@ -77,8 +77,7 @@ declare module "../bus" {
      * renderer catches the current set. `comments` is empty when the active document
      * is not a Word doc, has zero comments, or a doc switch reset just fired — the
      * consumer's present-only N=0 hide falls out of the empty event. The Comment
-     * shape is inlined (mirroring how sheets:changed inlines SheetInfo) to keep
-     * bus typing free of a @parasma/core import.
+     * shape is inlined to keep bus typing free of a @parasma/core import.
      */
     "comments:changed": {
       comments: {

@@ -19,6 +19,7 @@ export {
   type ParasmaViewState,
   type ParasmaCommands,
   type ParasmaSearchState,
+  type ParasmaSheet,
 } from "./use-parasma";
 
 export { ParasmaViewer, type ParasmaSource } from "./parasma-viewer";

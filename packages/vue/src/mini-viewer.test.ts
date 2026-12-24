@@ -109,7 +109,11 @@ describe("mini-viewer (the acceptance artifact)", () => {
     // Excel: page nav is REPLACED by sheet tabs (the grid view is continuous
     // — pages don't exist there); a tab click drives selectSheet.
     fake.busEmit("sheets:changed", {
-      sheets: [{ name: "Overview", pageCount: 1 }, { name: "Data", pageCount: 1 }],
+      sheets: [
+        { name: "Overview", pageCount: 1, state: "visible" },
+        { name: "Lists", pageCount: 1, state: "hidden" },
+        { name: "Data", pageCount: 1, state: "visible" },
+      ],
       active: 0,
     });
     await flush();
@@ -119,7 +123,7 @@ describe("mini-viewer (the acceptance artifact)", () => {
     expect(tabs.map((t) => t.textContent)).toEqual(["Overview", "Data"]);
     expect(tabs[0].classList.contains("active")).toBe(true);
     (tabs[1] as HTMLElement).click();
-    expect(fake.h.selectSheet).toHaveBeenCalledWith(1);
+    expect(fake.h.selectSheet).toHaveBeenCalledWith(2); // its place among all sheets
 
     // Search input → kernel command (default reveal handles the rest).
     const search = host.querySelector<HTMLInputElement>("input[placeholder=search]")!;

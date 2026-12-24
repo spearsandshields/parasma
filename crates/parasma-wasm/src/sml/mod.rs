@@ -49,6 +49,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::rc::Rc;
 
+use ooxml_sml::types::SheetState;
 use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::FontCache;
@@ -76,6 +77,7 @@ pub(crate) struct SmlRenderer {
     /// Per-sheet lazy indexes in workbook order (failed-and-unrecoverable
     /// sheets dropped — the shim's Layer-1 containment, now per index build).
     pub(crate) indexes: Vec<SheetIndex>,
+    book: WorkbookPart,
     /// Workbook shared strings (§18.4), self-parsed at load via the fork's
     /// generated `SharedStrings` parser (workbook-global, eager by design:
     /// every window needs it). The cells share them.
@@ -249,16 +251,17 @@ impl SmlRenderer {
         // unopenable package hands every site `None` → its own empty-value default
         // (the exact per-site posture the independent opens had).
         let mut opc_pkg = opc::OpcPackage::open(&bytes);
+        let book = WorkbookPart::read(opc_pkg.as_mut());
 
         // Workbook colour context — theme palette via the shared OPC
         // self-parse of the theme part, indexed palette from the stylesheet.
-        let color_ctx = model::ColorCtx::build(parse_workbook_theme(opc_pkg.as_mut()), wb.styles());
+        let color_ctx = model::ColorCtx::build(parse_workbook_theme(opc_pkg.as_mut(), &book.path), wb.styles());
         let mut formats = CellFormats::read(wb.styles(), &normal_font, &color_ctx);
 
         // Grid v2: shared strings via the shared OPC handle + the fork's
         // generated `SharedStrings` parser (the lazy path never calls
         // `resolved_sheet`, which was the only SST conduit).
-        let shared_strings = parse_workbook_sst(opc_pkg.as_mut(), &mut formats);
+        let shared_strings = parse_workbook_sst(opc_pkg.as_mut(), &book.path, &mut formats);
         let formats = Rc::new(formats);
 
         // Per-sheet lazy index (pre-scan + husk parse). `<col>` containment: a
@@ -270,7 +273,7 @@ impl SmlRenderer {
         // Anchored pictures + embedded charts — the same shared OPC handle
         // (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
         // picture outlines coloured through the workbook theme.
-        let wd = drawings::parse_workbook_drawings(opc_pkg.as_mut(), &color_ctx, MAX_REPEATED_BYTES);
+        let wd = drawings::parse_workbook_drawings(opc_pkg.as_mut(), &book, &color_ctx, MAX_REPEATED_BYTES);
 
         // NOTE: the original bytes are NOT retained — every OPC self-parse
         // (theme, SST, drawings) happens above through the one
@@ -278,6 +281,7 @@ impl SmlRenderer {
         // load.
         Ok(SmlRenderer {
             indexes,
+            book,
             shared_strings,
             drawings: wd.drawings,
             charts: wd.charts,
@@ -300,6 +304,28 @@ impl SmlRenderer {
     /// `page_size` so `pageSize()` returns the SML print-page geometry.
     pub(crate) fn page_box(&self) -> PageBox {
         self.page_box
+    }
+
+    /// Whether the sheet can be seen (§18.2.19 `@state`): it can where the workbook
+    /// does not say.
+    pub(crate) fn sheet_state(&self, sheet_idx: usize) -> SheetState {
+        let listed = self.indexes.get(sheet_idx).and_then(|index| self.book.sheets.get(index.place));
+        listed.and_then(|sheet| sheet.state).unwrap_or(SheetState::Visible)
+    }
+
+    /// The colour of the sheet's tab (§18.3.1.93) as `#RRGGBB`, if it has one.
+    pub(crate) fn tab_color(&self, sheet_idx: usize) -> Option<String> {
+        self.color_ctx.resolve(self.indexes.get(sheet_idx)?.tab_color.as_deref()?)
+    }
+
+    /// The sheet that the workbook opens on: the one that it was saved on (§18.2.30
+    /// `@activeTab`), and the first one that can be seen where that one is hidden or
+    /// is none that is shown here (a chart sheet, or past the last). Something has to
+    /// show: a workbook that hides every sheet opens on the saved one or the first.
+    pub(crate) fn active_sheet(&self) -> usize {
+        let saved = self.indexes.iter().position(|index| index.place == self.book.active_tab);
+        let seen = |&i: &usize| self.sheet_state(i) == SheetState::Visible;
+        saved.filter(seen).or_else(|| (0..self.indexes.len()).find(seen)).or(saved).unwrap_or(0)
     }
 
     /// Whether any sheet was loaded degraded (warnings recorded).
@@ -1488,7 +1514,8 @@ fn index_sheets(
             sheet_xml(sheet).and_then(|xml| SheetIndex::build(name, xml, formats))
         };
         match index {
-            Ok(index) => {
+            Ok(mut index) => {
+                index.place = sheet;
                 let first = *first_of_length.entry(index.xml.len()).or_insert(indexes.len());
                 if let Some(first) = indexes.get(first) {
                     hashes.insert(hash(&first.xml));
@@ -1537,7 +1564,52 @@ pub(crate) fn grid_window(
     (r0, r1, win_x1)
 }
 
-// ─── OPC self-parse: workbook theme palette ──────────────────────────────────
+// ─── OPC self-parse: the workbook, its strings and its theme ─────────────────
+
+/// What is taken from the workbook part (§18.2.27) beside what the fork's `Workbook`
+/// gives, which drops the state of a sheet and the active tab.
+#[derive(Default)]
+pub(crate) struct WorkbookPart {
+    path: String,
+    /// Every sheet it lists (§18.2.20), in the order of the fork's `sheet_names`,
+    /// which comes from the same parser. Of these, one that is no worksheet or cannot
+    /// be read has no [`SheetIndex`]: see [`SheetIndex::place`].
+    sheets: Vec<ooxml_sml::types::Sheet>,
+    /// The place in `sheets` of the one that it was saved on (§18.2.30 `@activeTab`).
+    /// A workbook has a view for each of its windows, and the first one counts here.
+    active_tab: usize,
+}
+
+impl WorkbookPart {
+    pub(crate) fn read(pkg: Option<&mut opc::OpcPackage<'_>>) -> Self {
+        let Some(pkg) = pkg else { return Self::default() };
+        // What the root relationships say, or the usual place.
+        let path = pkg.office_document_target();
+        let path = path.map_or("xl/workbook.xml".to_string(), |t| t.trim_start_matches('/').to_string());
+        let book = pkg.read_part(&path).and_then(|xml| parse_root::<ooxml_sml::types::Workbook>(&xml));
+        let Some(book) = book else { return WorkbookPart { path, ..Self::default() } };
+        let active_tab = book.book_views.and_then(|views| views.workbook_view.first()?.active_tab);
+        WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize }
+    }
+}
+
+/// Read the root element of a part with the fork's generated parser, as the fork
+/// reads its own parts. It goes by the names without their prefix, and passes over an
+/// element that the standard does not have there.
+fn parse_root<T: ooxml_sml::parsers::FromXml>(xml: &[u8]) -> Option<T> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_reader(std::io::Cursor::new(xml));
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => return T::from_xml(&mut reader, &e, false).ok(),
+            Ok(Event::Empty(e)) => return T::from_xml(&mut reader, &e, true).ok(),
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+        buf.clear();
+    }
+}
 
 /// Relationship type of the shared-strings part (workbook rels →
 /// `xl/sharedStrings.xml`). Not among the fork's `rel_type` consts, so spelled
@@ -1546,8 +1618,8 @@ const REL_SHARED_STRINGS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings";
 
 /// Self-parse the workbook's shared strings (§18.4) through the load's SHARED
-/// [`opc::OpcPackage`] (one archive open per document): walk root rels →
-/// workbook part → sharedStrings rel, and parse the part through the fork's
+/// [`opc::OpcPackage`] (one archive open per document): from the workbook part
+/// at `wb_path` by its sharedStrings rel, and parse the part through the fork's
 /// GENERATED `SharedStrings::from_xml` (public via `ooxml_sml::parsers` — the
 /// same FromXml machinery `parse_worksheet` drives; NO fork changes). String
 /// extraction mirrors the fork's `extract_shared_strings` exactly (plain `<t>`
@@ -1558,25 +1630,17 @@ const REL_SHARED_STRINGS: &str =
 /// has for an unreadable SST part). A string ends where a cell does
 /// ([`cell_text`]). The `formats` are told which ones have parts with a font of
 /// their own.
-fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, formats: &mut CellFormats) -> Vec<Rc<str>> {
-    use ooxml_sml::parsers::FromXml;
-    use quick_xml::events::Event;
-
+fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str, formats: &mut CellFormats) -> Vec<Rc<str>> {
     let Some(pkg) = pkg else {
         return Vec::new();
     };
-    // Root rels → workbook part path (fallback: the conventional location).
-    let wb_path = pkg
-        .office_document_target()
-        .map(|t| t.trim_start_matches('/').to_string())
-        .unwrap_or_else(|| "xl/workbook.xml".to_string());
     // Workbook rels → sharedStrings part path. NO conventional fallback here:
     // a workbook without the rel has no shared strings (the common case for
     // generated files), and probing would mask that.
     let Some(sst_path) = pkg
-        .rels(&wb_path)
+        .rels(wb_path)
         .get_by_type(REL_SHARED_STRINGS)
-        .map(|r| opc::resolve_target(&wb_path, &r.target))
+        .map(|r| opc::resolve_target(wb_path, &r.target))
     else {
         return Vec::new();
     };
@@ -1584,24 +1648,9 @@ fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, formats: &mut CellF
         return Vec::new();
     };
 
-    // Drive the generated parser exactly like the fork's `bootstrap`: scan to
-    // the first start tag, then `SharedStrings::from_xml`.
-    let mut reader = quick_xml::Reader::from_reader(std::io::Cursor::new(data.as_slice()));
-    let mut buf = Vec::new();
-    let sst: Option<ooxml_sml::types::SharedStrings> = loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => {
-                break ooxml_sml::types::SharedStrings::from_xml(&mut reader, &e, false).ok()
-            }
-            Ok(Event::Empty(e)) => {
-                break ooxml_sml::types::SharedStrings::from_xml(&mut reader, &e, true).ok()
-            }
-            Ok(Event::Eof) | Err(_) => break None,
-            _ => {}
-        }
-        buf.clear();
+    let Some(sst) = parse_root::<ooxml_sml::types::SharedStrings>(&data) else {
+        return Vec::new();
     };
-    let Some(sst) = sst else { return Vec::new() };
     // EXACT mirror of the fork's extract_shared_strings (workbook.rs).
     sst.si
         .iter()
@@ -1620,7 +1669,7 @@ fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, formats: &mut CellF
 
 /// Self-parse the workbook's colour theme through the load's SHARED
 /// [`opc::OpcPackage`] (the fork's `Workbook` exposes no theme-part accessor):
-/// walk root rels → workbook part → theme rel, and scan the theme XML's
+/// go from the workbook part at `wb_path` by its theme rel, and scan the theme XML's
 /// `<a:clrScheme>` (§20.1.6.2) via
 /// [`crate::engine::color::extract_theme_color_hex`] (handles `srgbClr@val`
 /// AND `sysClr@lastClr`).
@@ -1629,27 +1678,21 @@ fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, formats: &mut CellF
 /// documented dk1/lt1 + dk2/lt2 SWAP applied (0→lt1, 1→dk1, 2→lt2, 3→dk2,
 /// 4-9→accent1-6, 10→hlink, 11→folHlink): Excel writes white title text as
 /// `<color theme="0"/>` = background 1 = lt1. Any structural miss (no theme
-/// part, garbled rels) leaves the affected slots EMPTY — those colours then
+/// part, garbled rels, no colour in it) leaves the affected slots EMPTY — those colours then
 /// resolve to `None` (no theme colour), graceful by construction.
-fn parse_workbook_theme(pkg: Option<&mut opc::OpcPackage<'_>>) -> [String; 12] {
-    use crate::engine::color::extract_theme_color_hex;
+fn parse_workbook_theme(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str) -> [String; 12] {
+    use crate::engine::color::{extract_theme_color_hex, hex_to_rgb};
 
     let mut out: [String; 12] = Default::default();
     let Some(pkg) = pkg else {
         return out;
     };
 
-    // Root rels → workbook part path (fallback: the conventional location).
-    let wb_path = pkg
-        .office_document_target()
-        .map(|t| t.trim_start_matches('/').to_string())
-        .unwrap_or_else(|| "xl/workbook.xml".to_string());
-
     // Workbook rels → theme part path (fallback: the conventional location).
     let theme_path = pkg
-        .rels(&wb_path)
+        .rels(wb_path)
         .get_by_type(opc::rel_type::THEME)
-        .map(|r| opc::resolve_target(&wb_path, &r.target))
+        .map(|r| opc::resolve_target(wb_path, &r.target))
         .unwrap_or_else(|| "xl/theme/theme1.xml".to_string());
 
     let Some(xml) = pkg.read_part_string(&theme_path) else {
@@ -1666,9 +1709,10 @@ fn parse_workbook_theme(pkg: Option<&mut opc::OpcPackage<'_>>) -> [String; 12] {
         if let Some(start) = xml.find(&open) {
             let chunk = &xml[start..];
             if let Some(end) = chunk.find(&format!("</a:{slot}")) {
-                if let Some(hex) = extract_theme_color_hex(&chunk[..end]) {
-                    out[i] = hex;
-                }
+                // What the file has here is any text at all, and as the colour of a
+                // tab it goes out to the app.
+                let hex = extract_theme_color_hex(&chunk[..end]).filter(|hex| hex_to_rgb(hex).is_some());
+                out[i] = hex.unwrap_or_default();
             }
         }
     }

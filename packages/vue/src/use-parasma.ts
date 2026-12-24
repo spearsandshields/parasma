@@ -40,6 +40,7 @@ import {
   type ParasmaStatus,
   type ParasmaViewState,
   type ParasmaSearchState,
+  type ParasmaSheet,
   type ParasmaCommands,
   type ViewerSnapshot,
 } from "@parasma/snippet/headless";
@@ -47,7 +48,7 @@ import type { DocumentKind } from "@parasma/core";
 
 // The state rules (event wiring, status machine, search counter, commands)
 // live in the framework-neutral session; this file binds them to refs.
-export type { ParasmaStatus, ParasmaViewState, ParasmaSearchState, ParasmaCommands };
+export type { ParasmaStatus, ParasmaViewState, ParasmaSearchState, ParasmaSheet, ParasmaCommands };
 
 export interface UseParasmaOptions
   extends Omit<HeadlessViewerConfig, "root"> {
@@ -81,7 +82,10 @@ export interface UseParasmaReturn {
   // ── view ──
   zoom: Ref<number>;
   theme: Ref<"light" | "dark" | null>;
-  sheets: ShallowRef<ReadonlyArray<{ name: string; pageCount: number }>>;
+  /** Every sheet, hidden ones too: a tab strip leaves out those whose `state` is not
+   *  "visible", but for the active one. `tabColor` is `#RRGGBB`, or null. */
+  sheets: ShallowRef<ReadonlyArray<ParasmaSheet>>;
+  /** A place in `sheets`. A workbook opens on the sheet that it was saved on. */
   activeSheet: Ref<number>;
   gridMode: Ref<"grid" | "pages" | null>;
   // ── feeds ──

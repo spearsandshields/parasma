@@ -1,9 +1,9 @@
 /**
  * plugin-sheets — the Excel SHEET MODEL + active-sheet switching.
  *
- * This plugin OWNS the sheet model (the list of {name, firstPage, pageCount}
- * runs from `viewer.sheetInfo()`), the active sheet index, and the SWITCHING
- * DECISIONS (clamp + which sheet is active + which pages belong to it). Like
+ * This plugin OWNS the sheet model (the list from `viewer.sheetInfo()`), the
+ * active sheet index, and the DECISIONS: which sheet is active, which have a tab
+ * ({@link sheetTabs}) and which pages belong to one. Like
  * plugin-viewport / plugin-zoom it is NOT one of the two XState machines
  * because it has no async lifecycle with cancellation, so it is a
  * lightweight `@xstate/store` slice.
@@ -16,6 +16,12 @@
  * firstPage+pageCount) run). Sheet filtering is plain show/hide, not a canvas
  * paint, so it needs no paint-intent variant.
  *
+ * THE FIRST SHEET: a workbook opens on the one that `loader:loaded` names
+ * (`activeSheet`, §18.2.30), before the sheets themselves are known, so that a grid
+ * does not show another one first. What the app chose with `sheets.select` stands
+ * against it, before the layout is complete too, and so does either when the same
+ * document is laid out again (other fonts).
+ *
  * BUILD timing: `viewer.sheetInfo()` is only valid POST-LAYOUT (every sheet's
  * pages must be streamed before the per-sheet page runs exist). The ONLY event
  * that guarantees that is the bridged `loadComplete` (runLayout's `.then`) — NOT
@@ -25,9 +31,9 @@
  *
  * No documentKind gate is needed: `viewer.sheetInfo()` returns `[]` for the
  * docx-only wasm build AND for any non-spreadsheet document (core contract), so a
- * word/ppt load yields an empty set ⇒ empty strip. This also dodges the
- * event-ordering fragility of caching kind off `loader:loaded` (whose order vs
- * `loadComplete` differs between the streaming engine and a synchronous fake).
+ * word/ppt load yields an empty set ⇒ empty strip. `loader:loaded` can come before
+ * `loadComplete` (the streaming engine) or after it (a synchronous fake): either
+ * order ends on the same sheet.
  *
  * A doc switch (loader status → idle/planning/loading) resets the slice.
  *
@@ -36,6 +42,7 @@
  * boot guarantees both initialize() before sheets.initialize().
  */
 
+import type { DocumentInfo, SheetInfo } from "@parasma/core";
 import type { SheetsViewer } from "./ports";
 import type { Plugin } from "../registry";
 import type { KernelContext } from "../kernel-context";
@@ -69,46 +76,46 @@ declare module "../bus" {
      * + active index. Emitted on build (loadComplete for an excel doc) and on every
      * `sheets.select`. Sticky ("latest") so a late-attached tab renderer catches the
      * current sheet set / active sheet. `sheets` is empty when the active document
-     * is not a spreadsheet (or a doc switch reset just fired).
+     * is not a spreadsheet, when a doc switch reset just fired, and while a workbook
+     * that opens on another than its first sheet is still being laid out: `active` is
+     * that sheet already. Hidden sheets are in `sheets`; {@link sheetTabs} says which
+     * ones to draw a tab for.
      */
-    "sheets:changed": {
-      active: number;
-      sheets: { name: string; firstPage: number; pageCount: number; maxRow: number }[];
-    };
+    "sheets:changed": { active: number; sheets: SheetInfo[] };
   }
 }
 
-/** One sheet's contiguous run of pages (= viewer.sheetInfo() element). */
-export interface SheetInfo {
-  name: string;
-  firstPage: number;
-  pageCount: number;
-  /** Highest 1-based row with content (0 when empty / older wasm); drives the
-   *  SML continuous-grid search row-window walk. Mirrors core's sheetInfo(). */
-  maxRow: number;
+export type { SheetInfo };
+
+/**
+ * The sheets that have a tab, by their places in `sheets`: the visible ones, and the
+ * `active` one even if it is hidden, for a reader who was taken to it must see where
+ * he is. A search of the workbook goes through the same sheets, so that it does not
+ * find what no tab leads to.
+ */
+export function sheetTabs(sheets: readonly Pick<SheetInfo, "state">[], active: number): number[] {
+  return [...sheets.keys()].filter((i) => i === active || sheets[i]!.state === "visible");
 }
 
 /** The sheets plugin's store-slice state: sheet model + active index. */
 export interface SheetsState extends Record<string, unknown> {
   /** The current document's sheets (empty for non-excel / pre-layout). */
   sheets: SheetInfo[];
-  /** Active sheet index, clamped to [0, sheets.length). */
+  /** Active sheet index, clamped to [0, sheets.length) once the sheets are known. */
   active: number;
 }
 
 const initialState: SheetsState = { sheets: [], active: 0 };
 
+const clamp = (idx: number, sheets: SheetInfo[]): number =>
+  Math.max(0, sheets.length === 0 ? idx : Math.min(idx, sheets.length - 1));
+
 function makeSlice(): StoreSlice<SheetsState> {
   return {
     state: initialState,
     on: {
-      // Adopt a new sheet set; reset active to the first sheet.
-      setSheets: (s, sheets: SheetInfo[]) => ({ ...s, sheets, active: 0 }),
-      // Select a sheet, clamped to the valid range.
-      select: (s, idx: number) => ({
-        ...s,
-        active: s.sheets.length === 0 ? 0 : Math.max(0, Math.min(idx, s.sheets.length - 1)),
-      }),
+      setSheets: (s, sheets: SheetInfo[]) => ({ ...s, sheets, active: clamp(s.active, sheets) }),
+      select: (s, idx: number) => ({ ...s, active: clamp(idx, s.sheets) }),
       reset: () => ({ ...initialState }),
     },
   };
@@ -124,6 +131,8 @@ export function sheetsPlugin(viewer: SheetsViewer): Plugin {
   const unsubs: Array<() => void> = [];
 
   const state = (): SheetsState => store.get();
+  // Whether the app has said which sheet of this document it wants.
+  let chosen = false;
 
   const emitChanged = (ctx: KernelContext): void => {
     const s = state();
@@ -138,7 +147,7 @@ export function sheetsPlugin(viewer: SheetsViewer): Plugin {
       unsubs.push(
         // BUILD on loadComplete (the only post-layout seam — see header). No kind
         // gate: viewer.sheetInfo() is [] for non-spreadsheets, so a word/ppt load
-        // yields an empty strip. A spreadsheet with no non-empty sheets is [] too.
+        // yields an empty strip.
         ctx.bus.subscribe("loadComplete", () => {
           // viewer.sheetInfo() is a worker-ready async seam; the bus
           // handler can't be async, so await inside a void IIFE (resolves
@@ -149,11 +158,18 @@ export function sheetsPlugin(viewer: SheetsViewer): Plugin {
             emitChanged(ctx);
           })();
         }),
+        ctx.bus.subscribe("loader:loaded", (info) => {
+          const { activeSheet = 0 } = info as DocumentInfo;
+          if (chosen || activeSheet === state().active) return;
+          store.dispatch("select", activeSheet);
+          emitChanged(ctx);
+        }),
         // Doc switch: a reset to a non-ready status clears the sheet slice, then
         // emits the now-empty set so a stale
         // strip can't outlive the previous document.
         ctx.bus.subscribe("loader:status-changed", (s) => {
           if (s === "idle" || s === "planning" || s === "loading") {
+            chosen = false;
             store.dispatch("reset", undefined);
             emitChanged(ctx);
           }
@@ -165,6 +181,7 @@ export function sheetsPlugin(viewer: SheetsViewer): Plugin {
         ctx.commands.register("sheets.list", (): SheetInfo[] => state().sheets),
         ctx.commands.register("sheets.active", (): number => state().active),
         ctx.commands.register("sheets.select", (idx: number) => {
+          chosen = true;
           store.dispatch("select", idx);
           // The DECISION (which sheet is active) lives here; the consumer applies
           // the DOM (tab .selected + paged-view page filter) off this event;

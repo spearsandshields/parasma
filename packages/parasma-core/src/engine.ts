@@ -43,6 +43,7 @@ import type {
   DocFragment,
   CellFragment,
   GridPaneInfo,
+  SheetInfo,
   DocLoc,
   DocSelection,
   DocHit,
@@ -90,8 +91,9 @@ export type WasmFontTable = {
   }>;
 };
 
-/** The raw sheet-info row (Viewer applies the `maxRow ?? 0` normalization). */
-type RawSheetInfo = { name: string; firstPage: number; pageCount: number; maxRow?: number };
+/** The raw sheet-info row. What an older wasm build does not give is filled in by
+ *  the Viewer. */
+type RawSheetInfo = Pick<SheetInfo, "name" | "firstPage" | "pageCount"> & Partial<SheetInfo>;
 type CellReadout = { ref: string; raw: string; display: string };
 type GridExtent = { width: number; height: number };
 type SearchRectResolved = { page: number; x: number; y: number; w: number; h: number };
@@ -180,6 +182,7 @@ export interface EngineFacade {
   // RemoteEngine is always async (an RPC).
   cellAt(page: number, x: number, y: number): CellReadout | null | Promise<CellReadout | null>;
   sheetInfo(): RawSheetInfo[] | Promise<RawSheetInfo[]>;
+  activeSheet(): number | Promise<number>;
   gridExtent(sheet: number): GridExtent | null | Promise<GridExtent | null>;
   gridCellAt(sheet: number, x: number, y: number, scrollX: number, scrollY: number): CellReadout | null | Promise<CellReadout | null>;
   gridContentBounds(sheet: number): import("./index.js").CellRange | null | Promise<import("./index.js").CellRange | null>;
@@ -328,6 +331,11 @@ export class InProcessEngine implements EngineFacade, LocalPaintEngine {
     const fn = this.#w().sheetInfo;
     if (typeof fn !== "function") return []; // docx-only wasm build
     return (fn.apply(this.#wasm, []) as RawSheetInfo[]) ?? [];
+  }
+  activeSheet(): number {
+    const fn = this.#w().activeSheet;
+    if (typeof fn !== "function") return 0; // docx-only or older wasm build
+    return fn.apply(this.#wasm, []) as number;
   }
   gridExtent(sheet: number): GridExtent | null {
     const fn = this.#w().gridExtent;
@@ -562,6 +570,9 @@ export class RemoteEngine implements EngineFacade {
   }
   async sheetInfo(): Promise<RawSheetInfo[]> {
     return ((await this.#t.request("sheetInfo", [])) as RawSheetInfo[]) ?? [];
+  }
+  async activeSheet(): Promise<number> {
+    return this.#tryReq("activeSheet", [], 0);
   }
   async gridExtent(sheet: number): Promise<GridExtent | null> {
     return ((await this.#t.request("gridExtent", [sheet])) as GridExtent | null) ?? null;

@@ -171,6 +171,9 @@ export function gridPlugin(viewer: GridViewer): Plugin {
           if (documentKind === "excel" && state().mode !== "grid") {
             store.dispatch("setMode", "grid");
             ctx.bus.emit("grid:mode-changed", { mode: "grid" });
+            // A grid that comes to be shown sets itself up for sheet 0. Name the
+            // sheet that the workbook opens on at once, or that one flashes up.
+            if (activeSheet !== 0) ctx.bus.emit("grid:resetup", { sheet: activeSheet });
           }
         }),
         // Doc switch: a reset to a non-ready status clears mode/extent (back to

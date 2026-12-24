@@ -82,7 +82,8 @@ pub(crate) struct WorkbookDrawings {
     pub(crate) chart_parts: Vec<(String, PartBytes)>,
 }
 
-/// Walk the workbook (through the load's SHARED [`opc::OpcPackage`] — one open per load)
+/// Walk the sheets of the workbook `book` (through the load's SHARED
+/// [`opc::OpcPackage`] — one open per load)
 /// for every sheet's anchored pictures AND charts, picture outline colours
 /// through `colors`' theme.
 ///
@@ -95,6 +96,7 @@ pub(crate) struct WorkbookDrawings {
 /// those have come to more than `most_repeated` bytes.
 pub(crate) fn parse_workbook_drawings(
     pkg: Option<&mut opc::OpcPackage<'_>>,
+    book: &super::WorkbookPart,
     colors: &ColorCtx,
     most_repeated: usize,
 ) -> WorkbookDrawings {
@@ -109,21 +111,8 @@ pub(crate) fn parse_workbook_drawings(
         return out;
     };
 
-    // Root rels → workbook part path (fallback: the conventional location) —
-    // the same walk as `super::parse_workbook_theme`.
-    let wb_path = pkg
-        .office_document_target()
-        .map(|t| t.trim_start_matches('/').to_string())
-        .unwrap_or_else(|| "xl/workbook.xml".to_string());
-
-    // Workbook XML → ordered (sheet name, r:id) pairs (§18.2.19 <sheet>).
-    let Some(wb_xml) = pkg.read_part_string(&wb_path) else {
-        return out;
-    };
-    let sheet_entries = scan_workbook_sheets(&wb_xml);
-
     // Workbook rels: r:id → sheet part path.
-    let wb_rels = pkg.rels(&wb_path);
+    let wb_rels = pkg.rels(&book.path);
 
     // The keys of the pictures and charts that are in `out`.
     let mut kept: HashSet<String> = HashSet::new();
@@ -140,14 +129,15 @@ pub(crate) fn parse_workbook_drawings(
         Some(data)
     };
 
-    for (sheet_idx, (sheet_name, rid)) in sheet_entries.iter().enumerate() {
+    for (sheet_idx, sheet) in book.sheets.iter().enumerate() {
         let Some(rel) = wb_rels
             .iter()
-            .find(|r| &r.id == rid && r.relationship_type == REL_WORKSHEET)
+            .find(|r| r.id == sheet.id && r.relationship_type == REL_WORKSHEET)
         else {
             continue;
         };
-        let sheet_path = opc::resolve_target(&wb_path, &rel.target);
+        let sheet_path = opc::resolve_target(&book.path, &rel.target);
+        let sheet_name = super::model::sheet_name(&sheet.name);
 
         // Sheet rels → drawing part(s) (§18.3.1.36; one per sheet in practice).
         let drawing_paths: Vec<String> = pkg
@@ -237,23 +227,6 @@ pub(crate) fn image_key(sheet_idx: usize, rel_id: &str) -> String {
 /// copy through the object path) while addressing the Viewer's shared `chart_xml` map.
 pub(crate) fn chart_key(sheet_idx: usize, rel_id: &str) -> String {
     format!("chart::sml::{sheet_idx}::{rel_id}")
-}
-
-/// Raw-scan the workbook XML's `<sheet name=… r:id=…>` entries in document
-/// order (§18.2.19) — the order `Workbook::sheet_names` / the shim load in.
-fn scan_workbook_sheets(xml: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut rest = xml;
-    while let Some(pos) = rest.find("<sheet ") {
-        let tag_start = &rest[pos..];
-        let Some(end) = tag_start.find('>') else { break };
-        let tag = &tag_start[..end];
-        if let (Some(name), Some(rid)) = (attr_value(tag, "name"), attr_value(tag, "r:id")) {
-            out.push((super::model::sheet_name(name), rid.to_string()));
-        }
-        rest = &tag_start[end..];
-    }
-    out
 }
 
 /// Raw-scan an `xdr:wsDr` drawing for picture anchors: every `twoCellAnchor` /

@@ -72,6 +72,7 @@ export {
   type ParasmaStatus,
   type ParasmaViewState,
   type ParasmaSearchState,
+  type ParasmaSheet,
   type ParasmaCommands,
 } from "./viewer-session";
 export type { SearchScope, ToolMode } from "@parasma/headless";

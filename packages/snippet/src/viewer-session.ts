@@ -19,7 +19,7 @@
  * copied or proxied.
  */
 import { sniffKind, UnsupportedFormatError, type DocumentKind } from "@parasma/core";
-import type { SearchScope, ToolMode } from "@parasma/headless";
+import type { SearchScope, SheetInfo, ToolMode } from "@parasma/headless";
 import type { PrintOptions } from "./print";
 import type { FormulaCell, HeadlessViewerHandle } from "./types";
 
@@ -39,6 +39,9 @@ export interface ParasmaViewState {
   theme?: "light" | "dark";
 }
 
+/** One sheet of a workbook. */
+export type ParasmaSheet = Pick<SheetInfo, "name" | "pageCount" | "state" | "tabColor">;
+
 /** The counter shape (the "3 / 17" search box): `activeIdx` is 0-based and
  *  null while nothing is active. Full match geometry (rects, cell refs) stays
  *  on the bus — subscribe to `search:changed` on `handle.kernel.bus` for it. */
@@ -48,7 +51,8 @@ export interface ParasmaSearchState {
   activeIdx: number | null;
   status: "idle" | "searching" | "done";
   /** 'sheet' = active sheet (Excel's Within:Sheet — the default);
-   *  'workbook' = every sheet. Always 'sheet' for non-spreadsheets. */
+   *  'workbook' = every sheet that has a tab. Always 'sheet' for
+   *  non-spreadsheets. */
   scope: SearchScope;
 }
 
@@ -109,7 +113,10 @@ export interface ViewerSnapshot {
   readonly truncatedAt: number | null;
   readonly zoom: number;
   readonly theme: "light" | "dark" | null;
-  readonly sheets: ReadonlyArray<{ name: string; pageCount: number }>;
+  /** Every sheet, hidden ones too: a tab strip leaves out those whose `state` is not
+   *  "visible", but for the active one. `tabColor` is `#RRGGBB`, or null. */
+  readonly sheets: ReadonlyArray<ParasmaSheet>;
+  /** A place in `sheets`. A workbook opens on the sheet that it was saved on. */
   readonly activeSheet: number;
   /** Spreadsheets only; null for other kinds. */
   readonly gridMode: "grid" | "pages" | null;
@@ -242,7 +249,11 @@ export function createViewerSession(options: ViewerSessionOptions = {}): ViewerS
       h.kernel.bus.subscribe("pageReady", () => set({ pageCount: h.state.pageCount })),
       h.kernel.bus.subscribe("loadComplete", (n) => set({ pageCount: n })),
       h.kernel.bus.subscribe("sheets:changed", ({ sheets, active }) =>
-        set({ sheets: sheets.map((s) => ({ name: s.name, pageCount: s.pageCount })), activeSheet: active, cell: null }),
+        set({
+          sheets: sheets.map(({ name, pageCount, state, tabColor }) => ({ name, pageCount, state, tabColor })),
+          activeSheet: active,
+          cell: null,
+        }),
       ),
       h.kernel.bus.subscribe("tool:mode-changed", ({ mode }) => set({ tool: mode })),
       h.kernel.bus.subscribe("grid:mode-changed", ({ mode }) => set({ gridMode: mode, cell: null })),

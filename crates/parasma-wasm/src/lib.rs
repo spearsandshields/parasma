@@ -6062,53 +6062,49 @@ impl Viewer {
         JsValue::NULL
     }
 
-    /// Per-sheet → page mapping for the viewer's sheet-tab strip.
-    /// Returns `[{name, firstPage, pageCount}]` by run-length grouping the
-    /// streamed `sml_pages` on `sheet_name`. The pages already stream in
-    /// document order, sheets back-to-back (no interleaving — see
-    /// `SmlRenderer::paginate_all`), so consecutive-run grouping is exact and
-    /// needs no extra storage. Empty sheets produce zero pages and are omitted
-    /// (a UI that wants disabled tabs lists ALL workbook sheets from a separate
-    /// source; v1 derives tabs from this mapping alone).
+    /// What a sheet-tab strip needs of each sheet, in the order of the workbook:
+    /// `[{name, firstPage, pageCount, maxRow, state, tabColor}]`, from the pages of
+    /// `sml_pages` laid out so far. A sheet's pages follow each other, and every
+    /// sheet has at least one, an empty or a hidden one too: so the place in this
+    /// list is the sheet number that all other exports take. A UI shows the pages of
+    /// one sheet by picking them out of the page list, without a new layout.
     ///
-    /// This keeps the wasm contract intact: pages still stream in document
-    /// order; the UI filters the page list client-side on tab switch
-    /// (no re-layout). Reads the shared `sml_pages` directly (the renderer holds
-    /// no page back-reference — shared state), so the grouping lives
-    /// here in the facade, not in `SmlRenderer`.
+    /// Hidden sheets are in the list, so the numbers never shift. What to do with
+    /// them is for the UI to say: `state` is `"visible"`, `"hidden"` or
+    /// `"veryHidden"` (§18.18.68). `tabColor` is `#RRGGBB` or null (§18.3.1.93), and
+    /// `maxRow` the sheet's last row, by which a long sheet is searched in parts.
     #[cfg(feature = "sml")]
     #[wasm_bindgen(js_name = sheetInfo)]
     pub fn sheet_info(&self) -> JsValue {
         let arr = js_sys::Array::new();
         if let LoadedDoc::Sml(s) = &self.loaded {
             let pages = self.sml_pages.borrow();
-            for span in sml::grid::sheet_spans(&pages) {
+            for (i, span) in sml::grid::sheet_spans(&pages).iter().enumerate() {
+                let sheet = s.sheet_of_flat_page(span.first_page).unwrap_or(i);
+                let max_row = s.ensure_geom(sheet, &self.font_cache).map_or(0, |gs| gs.geom.max_row);
                 let obj = js_sys::Object::new();
-                let _ = js_sys::Reflect::set(&obj, &"name".into(), &(&*span.name).into());
-                let _ = js_sys::Reflect::set(
-                    &obj,
-                    &"firstPage".into(),
-                    &JsValue::from_f64(span.first_page as f64),
-                );
-                let _ = js_sys::Reflect::set(
-                    &obj,
-                    &"pageCount".into(),
-                    &JsValue::from_f64(span.page_count as f64),
-                );
-                // maxRow: the sheet's last row, so the TS plugin can build row
-                // windows to chunk a huge sheet across ticks. Sourced from geom via
-                // first_page → sheet index; once per sheet (sheets are few).
-                let max_row = s
-                    .sheet_of_flat_page(span.first_page)
-                    .and_then(|si| s.ensure_geom(si, &self.font_cache))
-                    .map(|gs| gs.geom.max_row)
-                    .unwrap_or(0);
-                let _ =
-                    js_sys::Reflect::set(&obj, &"maxRow".into(), &JsValue::from_f64(max_row as f64));
+                js_set(&obj, "name", &(&*span.name).into());
+                js_set(&obj, "firstPage", &(span.first_page as f64).into());
+                js_set(&obj, "pageCount", &(span.page_count as f64).into());
+                js_set(&obj, "maxRow", &max_row.into());
+                js_set(&obj, "state", &s.sheet_state(sheet).to_string().into());
+                js_set(&obj, "tabColor", &js_opt_str(&s.tab_color(sheet)));
                 arr.push(&obj);
             }
         }
         arr.into()
+    }
+
+    /// The sheet that the loaded workbook opens on, by its place in `sheetInfo()`
+    /// ([`sml::SmlRenderer::active_sheet`]). Known from the load on, before any page
+    /// is laid out. 0 for a document that is no workbook.
+    #[cfg(feature = "sml")]
+    #[wasm_bindgen(js_name = activeSheet)]
+    pub fn active_sheet(&self) -> u32 {
+        match &self.loaded {
+            LoadedDoc::Sml(s) => s.active_sheet() as u32,
+            _ => 0,
+        }
     }
 
     /// Continuous grid view (virtual scroller): full extent of a sheet's grid

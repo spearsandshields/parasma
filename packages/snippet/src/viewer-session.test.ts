@@ -62,6 +62,20 @@ describe("createViewerSession", () => {
     expect(s.getSnapshot().search).toBe(first);
   });
 
+  it("hands on what a tab strip needs of each sheet, the hidden ones too", () => {
+    const s = createViewerSession();
+    const f = fakeHandle();
+    s.connect(f.h, el);
+    const [a, b] = [
+      { name: "A", pageCount: 1, state: "hidden", tabColor: null },
+      { name: "B", pageCount: 2, state: "visible", tabColor: "#FF0000" },
+    ];
+    const pages = { firstPage: 0, maxRow: 9 };
+    f.busEmit("sheets:changed", { active: 1, sheets: [{ ...a, ...pages }, { ...b, ...pages }] });
+    expect(s.getSnapshot().sheets).toEqual([a, b]);
+    expect(s.getSnapshot().activeSheet).toBe(1);
+  });
+
   it("disconnect unwires everything and re-arms `ready` for the next connect", async () => {
     const s = createViewerSession();
     const a = fakeHandle();

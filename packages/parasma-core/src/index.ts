@@ -634,6 +634,33 @@ export interface DocumentInfo {
   pageSize: PageSize;
   /** The detected document format. */
   documentKind: DocumentKind;
+  /**
+   * Spreadsheets only: the sheet that the workbook opens on, by its place in
+   * {@link Viewer.sheetInfo}. It is the one that the workbook was saved on, or the
+   * first visible one where that is hidden or no worksheet.
+   */
+  activeSheet?: number;
+}
+
+/**
+ * Whether a workbook shows a sheet. A reader of Excel can bring a `"hidden"` one
+ * back from the menu of the tabs, a `"veryHidden"` one only by a program.
+ */
+export type SheetState = "visible" | "hidden" | "veryHidden";
+
+/** One sheet of a workbook, and its pages. */
+export interface SheetInfo {
+  name: string;
+  /** Pages `[firstPage, firstPage + pageCount)` of the page list are this sheet's. */
+  firstPage: number;
+  pageCount: number;
+  /** Its last row, counted from 1; 0 with an older wasm build. */
+  maxRow: number;
+  /** A hidden sheet is in the list all the same, so that the places in it are
+   *  the sheet numbers that every other call takes. */
+  state: SheetState;
+  /** The colour of its tab, `#RRGGBB`, or null for a tab without one. */
+  tabColor: string | null;
 }
 
 export type ViewerEventMap = {
@@ -1716,6 +1743,7 @@ export class Viewer {
     this.#pageSize = this.#engine.capabilities.inProcessDoc
       ? (this.#wasm.pageSize(0) as PageSize)
       : await this.#engine.pageSize(0);
+    const activeSheet = await this.#engine.activeSheet();
 
     // Cell text uses the workbook's normal-style font (e.g. Calibri). Load it
     // through the same font-plan + alias machinery the WML path uses so the
@@ -1761,7 +1789,7 @@ export class Viewer {
       });
 
     this.#documentKind = "excel";
-    return { pageSize: this.#pageSize, documentKind: "excel" };
+    return { pageSize: this.#pageSize, documentKind: "excel", activeSheet };
   }
 
   /**
@@ -2048,17 +2076,16 @@ export class Viewer {
   }
 
   /**
-   * Per-sheet → page mapping for spreadsheet sheet-tab UI. Returns one
-   * entry per non-empty sheet, in document order: `{ name, firstPage,
-   * pageCount }` where pages `[firstPage, firstPage + pageCount)` of the
-   * streamed page list belong to that sheet. Empty `[]` for the docx-only wasm
-   * build (no `sheetInfo` export) or a non-spreadsheet document.
+   * The sheets of a workbook with their pages, for a sheet-tab UI, in the order of
+   * the workbook. The empty and the hidden ones are among them; a sheet that is no
+   * worksheet (a chart sheet) is not. Complete once the layout is. Empty `[]` for
+   * the docx-only wasm build (no `sheetInfo` export) or a non-spreadsheet document.
    *
    * Worker-ready async seam: wraps the synchronous wasm primitive, resolving
    * immediately in-process; the worker transport sits UNDER this seam without
    * touching callers. `@public`
    */
-  async sheetInfo(): Promise<{ name: string; firstPage: number; pageCount: number; maxRow: number }[]> {
+  async sheetInfo(): Promise<SheetInfo[]> {
     this.#assertAlive();
     // Do NOT `await` a SYNC in-process result — awaiting even a resolved value
     // costs a microtask, and plugin-grid's `sheets:changed` resetup race pins the
@@ -2066,9 +2093,9 @@ export class Viewer {
     // (the single async wrapper = 1 tick, byte-identical); worker mode awaits RPC.
     const r = this.#engine.sheetInfo();
     const raw = r instanceof Promise ? await r : r;
-    // maxRow defaults to 0 for an older wasm build (→ the plugin treats the
-    // sheet as a single chunk, i.e. the older per-sheet behaviour).
-    return raw.map((s) => ({ ...s, maxRow: s.maxRow ?? 0 }));
+    // An older wasm build knows less of a sheet: with maxRow 0 a search takes it in
+    // one piece, and every sheet counts as visible.
+    return raw.map((s) => ({ ...s, maxRow: s.maxRow ?? 0, state: s.state ?? "visible", tabColor: s.tabColor ?? null }));
   }
 
   /**
