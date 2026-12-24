@@ -1371,6 +1371,14 @@ pub(crate) fn try_resolve_font(doc_family: &str, font_cache: &FontCache) -> Opti
     None
 }
 
+/// What a canvas takes as its `font`: the loaded `family`, and what stands in for
+/// it as long as the browser has it not at hand.
+pub(crate) fn css_font(italic: bool, bold: bool, size_pt: f64, family: &str) -> String {
+    let style = if italic { "italic" } else { "normal" };
+    let weight = if bold { "bold" } else { "normal" };
+    format!("{style} {weight} {size_pt}pt \"{family}\", -apple-system, BlinkMacSystemFont, sans-serif")
+}
+
 /// Resolve a font family name that may carry a semicolon-separated fallback
 /// list ("Open Sans;Arial"). Tries each name in order against the font cache,
 /// returns the first that's loaded, or the first name if none are loaded.

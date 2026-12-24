@@ -80,11 +80,11 @@ pub(crate) fn cell_text(text: &str) -> &str {
 
 /// `value` in `format`, or in General without one. `None` as in
 /// [`NumberFormat::apply`], with `room` for a number in General.
-pub(crate) fn formatted(value: &RawValue, format: Option<&NumberFormat>, room: usize) -> Option<Formatted<'static>> {
+pub(crate) fn formatted(value: &RawValue, format: Option<&NumberFormat>, room: usize) -> Option<Formatted> {
     match (format, value) {
         (Some(format), _) => format.apply(value, room),
-        (None, RawValue::Number(n)) => Some(Formatted::plain(general(*n, room)?.into())),
-        (None, RawValue::Text(text)) => Some(Formatted::plain(text.to_string().into())),
+        (None, RawValue::Number(n)) => Some(Formatted::plain(general(*n, room)?)),
+        (None, RawValue::Text(text)) => Some(Formatted::plain(text.to_string())),
     }
 }
 
@@ -107,16 +107,16 @@ pub(crate) fn format_value(value: &RawValue, code: &str) -> String {
 
 /// A value as its format shows it, left to right.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct Formatted<'a> {
-    pub(crate) parts: Vec<Part<'a>>,
+pub(crate) struct Formatted {
+    pub(crate) parts: Vec<Part>,
     /// The section's colour as a place in the palette of §18.8.27: 0 to 7 for a
     /// name (`[Red]`), 8 to 63 for a number (`[Color3]`).
     pub(crate) color: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Part<'a> {
-    Text(Cow<'a, str>),
+pub(crate) enum Part {
+    Text(String),
     /// `_x`: a space as wide as the character.
     Pad(char),
     /// `*x`: the character as often as it fits between what is left and right
@@ -124,8 +124,8 @@ pub(crate) enum Part<'a> {
     Fill(char),
 }
 
-impl<'a> Formatted<'a> {
-    pub(crate) fn plain(text: Cow<'a, str>) -> Self {
+impl Formatted {
+    pub(crate) fn plain(text: String) -> Self {
         Formatted { parts: vec![Part::Text(text)], color: None }
     }
 
@@ -145,7 +145,7 @@ impl<'a> Formatted<'a> {
 
     /// The text with `shown` in the place of each padding. With the character
     /// itself it is as wide as all parts together, before anything is filled.
-    pub(crate) fn with_pads(&self, shown: impl Fn(char) -> char) -> Cow<'_, str> {
+    pub(crate) fn with_pads(&self, shown: fn(char) -> char) -> Cow<'_, str> {
         if let [Part::Text(text)] = &self.parts[..] {
             return Cow::Borrowed(text);
         }
@@ -162,9 +162,9 @@ impl<'a> Formatted<'a> {
 
     fn push(&mut self, s: &str) {
         match self.parts.last_mut() {
-            Some(Part::Text(last)) => last.to_mut().push_str(s),
+            Some(Part::Text(last)) => last.push_str(s),
             _ if s.is_empty() => {}
-            _ => self.parts.push(Part::Text(s.to_string().into())),
+            _ => self.parts.push(Part::Text(s.to_string())),
         }
     }
 }
@@ -342,7 +342,7 @@ impl NumberFormat {
     /// A number in General has at most `room` characters ([`general`]). `None`
     /// is for one that the format has no text for, which shows as pound signs
     /// across the width of the cell.
-    pub(crate) fn apply(&self, value: &RawValue, room: usize) -> Option<Formatted<'static>> {
+    pub(crate) fn apply(&self, value: &RawValue, room: usize) -> Option<Formatted> {
         let mut out = Formatted::default();
         match *value {
             RawValue::Text(text) => match self.text_section() {

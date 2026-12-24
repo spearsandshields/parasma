@@ -895,6 +895,16 @@ const DEFAULT_INDEXED_PALETTE: [&str; 64] = [
     "#003366", "#339966", "#003300", "#333300", "#993300", "#993366", "#333399", "#333333",
 ];
 
+/// The colour at a `place` that a section of a number format names
+/// ([`crate::engine::numfmt::Formatted`]), in the `palette` of its workbook. A name
+/// is that colour, whatever the file says. "If the color palette has been
+/// customized from default values, then the colors associated with these indexes
+/// will reflect those customizations" is about the numbers (§18.8.31).
+pub(super) fn section_color(place: u8, palette: &[String]) -> Option<&str> {
+    let place = usize::from(place);
+    if place < 8 { Some(DEFAULT_INDEXED_PALETTE[place]) } else { palette.get(place).map(|color| &**color) }
+}
+
 /// Workbook-level colour resolution context: the theme palette in Excel's
 /// `color@theme` INDEX order plus the effective indexed palette. Built once per
 /// workbook in `SmlRenderer::from_xlsx` (the theme self-parsed from
@@ -960,16 +970,6 @@ impl ColorCtx {
             return self.indexed.get(i as usize).cloned();
         }
         None
-    }
-
-    /// The colours that a section of a number format can have, by their place
-    /// ([`crate::engine::numfmt::Formatted`]). A name is that colour, whatever the
-    /// file says. "If the color palette has been customized from default values,
-    /// then the colors associated with these indexes will reflect those
-    /// customizations" is about the numbers (§18.8.31).
-    pub(crate) fn of_sections(&self) -> Vec<String> {
-        let names = DEFAULT_INDEXED_PALETTE[..8].iter().map(|name| name.to_string());
-        names.chain(self.indexed[8..64].iter().cloned()).collect()
     }
 
     /// The colour a DrawingML `schemeClr` names (§20.1.2.3.29), as

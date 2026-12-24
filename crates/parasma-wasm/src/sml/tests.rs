@@ -1233,7 +1233,7 @@ mod numfmt_tests {
             (1234.5, "#,##0.00_);(#,##0.00)", "1,234.50 "),
         ]);
         let parts = |n, code: &str| NumberFormat::parse(code).apply(&RawValue::Number(n), GENERAL_CHARS).unwrap();
-        let text = |s: &str| Part::Text(s.to_string().into());
+        let text = |s: &str| Part::Text(s.to_string());
         let money = parts(1234.5, &code);
         assert_eq!(money.parts, [Part::Pad('('), text("$"), Part::Fill(' '), text("1,234.50"), Part::Pad(')')]);
         assert_eq!(money.color, None);

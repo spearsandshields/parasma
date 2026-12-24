@@ -13,7 +13,6 @@
 //!  - §18 general alignment — the per-cell `HAlign` already encodes it; the
 //!    painter just honors the horizontal placement + a small inset.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::iter::{empty, once};
 use std::ops::Range;
@@ -25,12 +24,12 @@ use crate::cull::Rect;
 use crate::engine::border::Edge;
 use crate::engine::fonts::{self, FaceCache, FontCache};
 use crate::engine::images::{draw_picture, PartBytes};
-use crate::engine::paint::{Painter, RunStyle};
+use crate::engine::paint::Painter;
 use crate::engine::transform::Xywh;
 
 use super::blank::blank_format;
 use super::fit;
-use super::format::{CellFont, CellFormat, Narrow, VAlign};
+use super::format::{CellFormat, Narrow, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
 use super::heights::one_line_px;
 use super::merges::Outline;
@@ -411,14 +410,18 @@ fn paint_cells(
     // ── Cell text (§18 general alignment) ────────────────────────────────────
     p.set_text_baseline("alphabetic");
     for text in &texts {
-        p.set_font(&font_css(&text.style));
-        p.set_fill_style_str(&text.style.color);
+        p.set_font(&text.font);
+        p.set_fill_style_str(text.color);
         // Only text that has no room in its cell is clipped: clipping fitting text
         // would expose the shaping-vs-canvas font measurement drift as chopped
         // glyph edges at the column rails; such drift appears whenever a cell
         // paints with a family other than the one it was shaped with.
-        let seen = || text.lines.iter().filter(|l| !l.text.is_empty());
-        let draw = || seen().try_for_each(|l| p.paint_glyph_run(&text.style, &l.text, l.x, l.baseline_y));
+        let draw = || {
+            for line in text.lines.iter().filter(|line| !line.text.is_empty()) {
+                p.fill_text(&line.text, line.x, line.baseline_y)?;
+            }
+            Ok::<_, JsValue>(())
+        };
         let (x0, x1) = match text.cut {
             Cut::No => {
                 draw()?;
@@ -498,16 +501,18 @@ fn visible_blanks(page: &SheetPage, view: Rect) -> Vec<(Range<usize>, Range<usiz
 /// The text of a cell and where it is drawn (absolute page coordinates).
 struct PlacedText<'a> {
     cell: &'a PageCell,
-    style: RunStyle,
+    /// As the canvas takes it ([`fonts::css_font`]).
+    font: String,
+    color: &'a str,
     /// Those that show, from the first to the last. One where the cell does not
     /// wrap its text, or the [`fit::pieces`] of that one, from left to right.
-    lines: Vec<PlacedLine<'a>>,
+    lines: Vec<PlacedLine>,
     cut: Cut,
 }
 
-struct PlacedLine<'a> {
+struct PlacedLine {
     /// All of it, or [`wrap::shown_part`], and empty where nothing fills it.
-    text: Cow<'a, str>,
+    text: String,
     x: f64,
     advance: f64,
     baseline_y: f64,
@@ -528,7 +533,7 @@ enum Cut {
 
 /// Place the text of each of `cells` that has one and shows in `view`.
 fn place_texts<'a>(
-    page: &SheetPage,
+    page: &'a SheetPage,
     origin_x: f64,
     origin_y: f64,
     cells: &[&'a PageCell],
@@ -557,7 +562,7 @@ fn place_texts<'a>(
         ends.sort_by(f64::total_cmp);
     }
 
-    let mut drawn = 0;
+    let mut left = FULL_TEXT;
     let mut texts = Vec::new();
     for cell in cells {
         if cell.text.is_empty() {
@@ -585,15 +590,17 @@ fn place_texts<'a>(
             continue;
         }
 
-        let mut style = cell_run_style(&format.font, font_cache);
-        let mut ruler = Ruler::new(&format.font, &style.family, font_cache, &faces);
+        // The face that is loaded for the family of the file (Carlito for Calibri):
+        // the canvas knows it by that name, and the text is measured in it.
+        let family = fonts::resolve_font_with_fallbacks(&format.font.face.family, font_cache);
+        let mut ruler = Ruler::new(&format.font, &family, font_cache, &faces);
         // A line whose parts have places of their own, if the format asks for that.
         let shown = if !is_text {
             // As wide as the cell, or what has room on both sides of its middle.
             let middle = cell.x + cell.w / 2.0;
             let width = 2.0 * (middle - clip_x0).min(clip_x1 - middle);
             let (shown, size) = fit::shown(cell, width, format, &ruler);
-            (style.font_pt, ruler.font_pt) = (size, size);
+            ruler.font_pt = size;
             Some(shown)
         } else if !wraps && cell.raw.len() <= SHORT_TEXT && format.num_fmt.as_ref().is_some_and(|f| f.has_parts) {
             fit::whole(cell, format)
@@ -604,21 +611,17 @@ fn place_texts<'a>(
             Some(shown) => shown.color,
             None => format.num_fmt.as_ref().and_then(|f| f.text_color()),
         };
-        if let Some(color) = color.and_then(|place| page.formats.section_color(place)) {
-            style.color = color.to_string();
-        }
-        let most = FULL_TEXT.saturating_sub(drawn);
-        let mut pieces = shown.map(|shown| fit::pieces(shown, cell.w - 2.0 * CELL_TEXT_INSET_PX, most, &ruler));
-        drawn += pieces.iter().flatten().flat_map(|piece| &piece.0).map(|text| text.len()).sum::<usize>();
+        let color = color.and_then(|place| page.formats.section_color(place)).unwrap_or(&format.font.color);
+        let mut pieces = shown.map(|shown| fit::pieces(shown, cell.w - 2.0 * CELL_TEXT_INSET_PX, &mut left, &ruler));
         let whole = if pieces.is_some() { "".into() } else { cell.text.get() };
         let (above, below) = ruler.line();
 
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
         let align = format.h_align.unwrap_or(cell.align);
 
-        let in_full = whole.len() <= SHORT_TEXT || drawn + whole.len() <= FULL_TEXT;
+        let in_full = whole.len() <= SHORT_TEXT || whole.len() <= left;
         if in_full {
-            drawn += whole.len();
+            left = left.saturating_sub(whole.len());
         }
         // Of a text that is not read in full, nobody knows how many lines there
         // are to spread.
@@ -672,18 +675,15 @@ fn place_texts<'a>(
                 cut = if stays { Cut::AtCell } else { Cut::Spill(origin_x + clip_x0, origin_x + clip_x1) };
             }
             let baseline_y = box_y + top + above;
-            let text = part.start + line.text.start..part.start + line.text.end;
-            let text = match &whole {
-                Cow::Borrowed(whole) => Cow::Borrowed(&whole[text]),
-                Cow::Owned(whole) => Cow::Owned(whole[text].to_string()),
-            };
+            let text = &whole[part.start + line.text.start..part.start + line.text.end];
             let mut x = x;
-            for (text, advance) in pieces.take().unwrap_or_else(|| vec![(Some(text), line.advance)]) {
+            for (text, advance) in pieces.take().unwrap_or_else(|| vec![(Some(text.to_string()), line.advance)]) {
                 placed.extend(text.map(|text| PlacedLine { text, x, advance, baseline_y }));
                 x += advance;
             }
         }
-        texts.push(PlacedText { cell, style, lines: placed, cut });
+        let font = fonts::css_font(format.font.italic, format.font.bold, ruler.font_pt, &family);
+        texts.push(PlacedText { cell, font, color, lines: placed, cut });
     }
     texts
 }
@@ -907,38 +907,6 @@ fn reach(align: HAlign, size: f64, from: f64, to: f64) -> f64 {
         HAlign::Right => size - from,
         HAlign::Center => 2.0 * (size / 2.0 - from).max(to - size / 2.0),
     }
-}
-
-/// The `RunStyle` of cell text in `font`. Its face is the one that is loaded
-/// for the family of the file (Carlito for Calibri): the canvas knows it by that
-/// name, and the text is measured in it.
-fn cell_run_style(font: &CellFont, font_cache: &FontCache) -> RunStyle {
-    let family = &font.face.family;
-    RunStyle {
-        bold: font.bold,
-        italic: font.italic,
-        strikethrough: font.strikethrough,
-        font_pt: font.face.size_pt,
-        family: fonts::resolve_font_with_fallbacks(family, font_cache),
-        family_east_asia: family.clone(),
-        family_complex: family.clone(),
-        color: font.color.clone(),
-        auto_color: false,
-        ..RunStyle::default()
-    }
-}
-
-/// CSS `font` shorthand for a cell `RunStyle` (mirrors lib.rs `RunStyle::font_css`
-/// — duplicated locally to keep that WML-side impl untouched; the shape is the
-/// same so the canvas renders cell text identically to WML body text).
-fn font_css(style: &RunStyle) -> String {
-    let s = if style.italic { "italic" } else { "normal" };
-    let w = if style.bold { "bold" } else { "normal" };
-    format!(
-        "{s} {w} {size}pt \"{family}\", -apple-system, BlinkMacSystemFont, sans-serif",
-        size = style.font_pt,
-        family = style.family,
-    )
 }
 
 // ─── Continuous grid view (virtual scroller) ─────────────────────────────────
@@ -1291,9 +1259,8 @@ fn paint_grid_region(
 }
 
 /// The selected-object outline (read-only, no handles).
-/// Locally duplicated from `wml::select` (module-private consts there; the
-/// render.rs local-duplication precedent, see `font_css`) so a selected SML
-/// chart outlines in the SAME blue focus ring as a WML image/chart.
+/// Locally duplicated from `wml::select` (module-private consts there) so a
+/// selected SML chart outlines in the SAME blue focus ring as a WML image/chart.
 const OBJECT_OUTLINE_COLOR: &str = "#3B82F6";
 const OBJECT_OUTLINE_WIDTH_PX: f64 = 2.0;
 

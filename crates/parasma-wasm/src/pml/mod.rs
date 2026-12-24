@@ -52,11 +52,11 @@ use std::io::Cursor;
 use wasm_bindgen::JsValue;
 
 use crate::engine::effect;
-use crate::engine::fonts::{FaceCache, FontCache};
+use crate::engine::fonts::{css_font, FaceCache, FontCache};
 use crate::engine::geom::trace_path;
 use crate::engine::images::{plain_path, ImageBytes, MediaParts, PartBytes};
 use crate::engine::opc;
-use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
+use crate::engine::paint::Painter;
 use crate::engine::shape::{set_linear_gradient_fill_style, stroke_dashed, AT_SHAPE};
 use crate::engine::transform::GroupTransform;
 use crate::engine::units::emu_to_px;
@@ -1548,53 +1548,6 @@ fn parse_emu(s: &str) -> i64 {
     s.trim().parse::<i64>().unwrap_or(0)
 }
 
-/// CSS `font` shorthand for a slide run (mirrors SML's `font_css` — same shape
-/// so slide text renders identically to WML/SML body text).
-fn font_css(run: &SlideRun) -> String {
-    let s = if run.italic { "italic" } else { "normal" };
-    let w = if run.bold { "bold" } else { "normal" };
-    format!(
-        "{s} {w} {size}pt \"{family}\", -apple-system, BlinkMacSystemFont, sans-serif",
-        size = run.font_pt,
-        family = run.family,
-    )
-}
-
-/// A minimal `RunStyle` for `paint_glyph_run` (the fill colour + font are set on
-/// the context by the caller; the effect flags are all off).
-fn run_style(run: &SlideRun) -> RunStyle {
-    RunStyle {
-        bold: run.bold,
-        italic: run.italic,
-        font_pt: run.font_pt,
-        family: run.family.clone(),
-        family_east_asia: run.family_east_asia.clone(),
-        family_complex: run.family_complex.clone(),
-        run_is_complex: false,
-        color: run.color.clone(),
-        auto_color: false,
-        underline_color: None,
-        underline: Underline::None,
-        strikethrough: false,
-        double_strike: false,
-        vert_align: VertAlign::Baseline,
-        highlight: None,
-        run_shading: None,
-        char_spacing_px: 0.0,
-        all_caps: false,
-        small_caps: false,
-        vanish: false,
-        outline: false,
-        shadow: false,
-        emboss: false,
-        imprint: false,
-        baseline_shift_px: 0.0,
-        glyph_features: crate::engine::paint::GlyphFeatures::HOST_DEFAULT,
-        line_metrics_family: None,
-        border: None,
-    }
-}
-
 /// Split a run's text into maximal contiguous segments sharing one §17.3.2.26
 /// font slot, pairing each with the run's family for that slot (the PML
 /// twin of `wml/linebreak.rs`'s per-segment slot resolution; PML borrows only
@@ -1645,10 +1598,9 @@ fn paint_run_segments<'f>(
         let mut seg = run.clone();
         seg.text = text;
         seg.family = family;
-        let style = run_style(&seg);
-        p.set_font(&font_css(&seg));
+        p.set_font(&css_font(seg.italic, seg.bold, seg.font_pt, &seg.family));
         p.set_fill_style_str(&seg.color);
-        p.paint_glyph_run(&style, &seg.text, pen_x, baseline_y)?;
+        p.fill_text(&seg.text, pen_x, baseline_y)?;
         pen_x += measure_segment_advance(&seg.text, &seg.family, run, font_cache, faces);
     }
     Ok(pen_x)

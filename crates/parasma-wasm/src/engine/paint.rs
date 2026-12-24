@@ -20,10 +20,10 @@
 //! a primitive draw and gates the worker port: `measure_text_width` (a sync
 //! browser query — for a chart's legend, and WordArt text, a watermark's
 //! among it, whose face lacks its characters; the recording backend returns
-//! 0.0). `RunStyle` lives here as the
-//! format-neutral "what to draw" payload (SML cell text constructs one too);
-//! the WML style-cascade `impl RunStyle` block stays in lib.rs
-//! (classification/policy split).
+//! 0.0). `RunStyle`, what a run of Word text looks like, lives here for
+//! `paint_glyph_run`; the style-cascade `impl RunStyle` block stays in lib.rs
+//! (classification/policy split). Cells and slides have none of its effects, and
+//! draw their text as it is.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

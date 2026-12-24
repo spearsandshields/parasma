@@ -30,8 +30,6 @@
 //!  - The indent of a cell (§18.8.1 `@indent`) takes no room, as it is not drawn.
 //!  - A merged cell that a page break cuts has the width that is on its page.
 
-use std::borrow::Cow;
-
 use crate::engine::numfmt::{formatted, Formatted, Part, RawValue, GENERAL_CHARS};
 
 use super::format::{CellFormat, Narrow};
@@ -48,7 +46,7 @@ const MOST_SIGNS: usize = 1024;
 ///
 /// The number is read from the 15 digits of the formula bar, as many as Excel
 /// keeps.
-pub(super) fn whole<'c>(cell: &'c PageCell, format: &CellFormat) -> Option<Formatted<'c>> {
+pub(super) fn whole(cell: &PageCell, format: &CellFormat) -> Option<Formatted> {
     let value = match cell.align {
         HAlign::Left => Some(RawValue::Text(&cell.raw)),
         HAlign::Right => cell.raw.parse().ok().map(RawValue::Number),
@@ -56,43 +54,28 @@ pub(super) fn whole<'c>(cell: &'c PageCell, format: &CellFormat) -> Option<Forma
     };
     match (value, &format.num_fmt) {
         (Some(value), Some(num_fmt)) if num_fmt.has_parts => num_fmt.apply(&value, GENERAL_CHARS),
-        _ => cell.text.drawn().map(Formatted::plain),
+        _ => cell.text.drawn().map(|text| Formatted::plain(text.into_owned())),
     }
 }
 
 /// What `cell`, which holds no text, shows in `width` pixels, and the size of its
 /// font in points. The `ruler` is for `format`, that of the cell.
-pub(super) fn shown<'c>(cell: &'c PageCell, width: f64, format: &CellFormat, ruler: &Ruler) -> (Formatted<'c>, f64) {
+pub(super) fn shown(cell: &PageCell, width: f64, format: &CellFormat, ruler: &Ruler) -> (Formatted, f64) {
     let size = ruler.font_pt;
     let within = room(width);
     // Without its margin, but off the gridlines.
     let inside = width - 2.0;
-    // Without a font each width is a guess. The characters that are narrow in most
-    // fonts have none then, so that no guess turns a number to pound signs.
-    let advances = |text: &str| {
-        let mut advances = ruler.advances(text, false);
-        if ruler.font.is_none() {
-            text.match_indices(|c: char| !c.is_alphanumeric()).for_each(|(at, _)| advances[at] = 0.0);
-        }
-        advances
-    };
-    let drawn = |text: &str| advances(text).iter().sum::<f64>();
-    let widest = |shown: &Formatted| drawn(&shown.with_pads(|c| c));
     let whole = whole(cell, format);
     let color = whole.as_ref().and_then(|whole| whole.color);
     let whole = whole.filter(|whole| whole.with_pads(|c| c).len() <= SHORT_TEXT);
     let shrinks = format.narrow == Narrow::Shrinks;
     let (shown, limit) = match whole {
-        Some(whole) if widest(&whole) <= within => return (whole, size),
+        Some(whole) if wide(&whole, ruler, None) <= within => return (whole, size),
         Some(whole) if shrinks => (whole, within.max(1.0)),
         whole => {
-            let digit = drawn("0").max(0.01);
+            let digit = wide(&Formatted::plain("0".into()), ruler, None).max(0.01);
             let scale = format.font.face.known_digit_px().map_or(1.0, |known| known / digit);
-            let has = |shown: &Formatted, room: f64| {
-                let advances = advances(&shown.with_pads(|c| c));
-                let counted: f64 = advances.iter().map(|advance| (advance * scale).round()).sum();
-                counted.min(advances.iter().sum()) <= room + 0.01
-            };
+            let has = |shown: &Formatted, room: f64| wide(shown, ruler, Some(scale)) <= room + 0.01;
             let shorter = || {
                 let general = |n: f64| format.num_fmt.as_ref().is_none_or(|f| f.has_general(n));
                 let n = cell.raw.parse().ok().filter(|n| cell.align == HAlign::Right && general(*n))?;
@@ -101,62 +84,83 @@ pub(super) fn shown<'c>(cell: &'c PageCell, width: f64, format: &CellFormat, rul
                 let formatted = |chars| formatted(&RawValue::Number(n), format.num_fmt.as_deref(), chars);
                 [within, width].into_iter().find_map(|room| (1..=most).rev().filter_map(formatted).find(|shown| has(shown, room)))
             };
-            let shown = whole.and_then(|whole| {
+            let shown = whole.and_then(|mut whole| {
                 if has(&whole, within) {
                     return Some(whole);
                 }
                 shorter().or_else(|| {
-                    let mut bare = whole.clone();
-                    bare.parts.retain(|part| !matches!(part, Part::Pad(_)));
-                    [whole, bare].into_iter().find(|shown| has(shown, width))
+                    if !has(&whole, width) {
+                        whole.parts.retain(|part| !matches!(part, Part::Pad(_)));
+                    }
+                    has(&whole, width).then_some(whole)
                 })
             });
             let pounds = || {
-                let one = drawn("#").max(digit);
+                let one = wide(&Formatted::plain("#".into()), ruler, None).max(digit);
                 let signs = "#".repeat(((inside / one) as usize).min(MOST_SIGNS));
-                Formatted { color, ..Formatted::plain(signs.into()) }
+                Formatted { color, ..Formatted::plain(signs) }
             };
             (shown.unwrap_or_else(pounds), inside.max(1.0))
         }
     };
-    let drawn = widest(&shown);
+    let drawn = wide(&shown, ruler, None);
     let size = if drawn > limit { size * limit / drawn } else { size };
     (shown, size)
 }
 
+/// How wide `shown` is drawn, with nothing filled. Or what it counts, if that is
+/// less: whole pixels for each character, which has `scale` times its advance.
+///
+/// Without a font each width is a guess. The characters that are narrow in most
+/// fonts have none then, so that no guess turns a number to pound signs.
+#[inline(never)] // It is called from many places, and small in the binary so.
+fn wide(shown: &Formatted, ruler: &Ruler, scale: Option<f64>) -> f64 {
+    let text = shown.with_pads(|c| c);
+    let mut advances = ruler.advances(&text, false);
+    if ruler.font.is_none() {
+        text.match_indices(|c: char| !c.is_alphanumeric()).for_each(|(at, _)| advances[at] = 0.0);
+    }
+    let drawn = advances.iter().sum();
+    scale.map_or(drawn, |scale| advances.iter().map(|advance| (advance * scale).round()).sum::<f64>().min(drawn))
+}
+
 /// A part of a line that stands in it by itself: the text that is drawn there, or
 /// `None` for what is skipped, and how wide it is.
-pub(super) type Piece<'c> = (Option<Cow<'c, str>>, f64);
+pub(super) type Piece = (Option<String>, f64);
 
 /// The parts of a line in a cell with `room` pixels for it, from left to right. A
 /// filling has all that the others leave (§18.8.31), so that the line has the whole
 /// room then and it does not matter which side the text is held at. What is too
 /// little for one more of its characters is blank, at its end.
 ///
-/// Declared: a filling has at most [`MOST_SIGNS`] characters, and no more than
-/// `most`. One without a width does not show.
-pub(super) fn pieces<'c>(shown: Formatted<'c>, room: f64, most: usize, ruler: &Ruler) -> Vec<Piece<'c>> {
-    let advance = |c: char| ruler.advances(c.encode_utf8(&mut [0; 4]), false).iter().sum::<f64>();
+/// Declared: a filling has at most [`MOST_SIGNS`] characters, and those of a view
+/// no more than are `left`. One without a width does not show.
+pub(super) fn pieces(shown: Formatted, room: f64, left: &mut usize, ruler: &Ruler) -> Vec<Piece> {
+    let one = |c: char| ruler.advances(c.encode_utf8(&mut [0; 4]), false).iter().sum::<f64>();
+    let mut rest = room;
     let mut filling = None;
-    let pieces = shown.parts.into_iter().enumerate().map(|(at, part)| match part {
-        Part::Text(text) => {
-            let advance = ruler.advances(&text, true).iter().sum();
-            (Some(text), advance)
-        }
-        Part::Pad(c) => (None, advance(c)),
-        Part::Fill(c) => {
-            filling = Some((at, c));
-            (Some("".into()), 0.0)
-        }
-    });
-    let mut pieces: Vec<_> = pieces.collect();
-    if let Some((at, c)) = filling {
-        let left = room - pieces.iter().map(|piece| piece.1).sum::<f64>();
-        let one = advance(c);
-        if left > 0.0 {
-            let count = if one > 0.0 && !c.is_whitespace() { (left / one) as usize } else { 0 };
-            pieces[at] = (Some(c.to_string().repeat(count.min(MOST_SIGNS).min(most)).into()), left);
-        }
+    let mut pieces = Vec::new();
+    for part in shown.parts {
+        let (text, advance) = match part {
+            Part::Text(text) => {
+                let advance = ruler.advances(&text, true).iter().sum();
+                (Some(text), advance)
+            }
+            Part::Pad(c) => (None, one(c)),
+            Part::Fill(c) => {
+                filling = Some((pieces.len(), c));
+                (Some("".into()), 0.0)
+            }
+        };
+        rest -= advance;
+        pieces.push((text, advance));
+    }
+    if let Some((at, c)) = filling.filter(|_| rest > 0.0) {
+        let one = one(c);
+        let count = if one > 0.0 && !c.is_whitespace() { (rest / one) as usize } else { 0 };
+        let count = count.min(MOST_SIGNS).min(*left);
+        *left -= count;
+        pieces[at] = (Some(c.to_string().repeat(count)), rest);
     }
     pieces
 }

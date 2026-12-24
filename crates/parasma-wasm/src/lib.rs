@@ -181,8 +181,6 @@ use ooxml_wml::ext::{
 };
 use ooxml_wml::types::{BlockContent, FootnoteEndnote};
 
-const CSS_FONT_FALLBACK: &str = "-apple-system, BlinkMacSystemFont, sans-serif";
-
 /// Default layout memory budget (2 GiB). PROVISIONAL; see the
 /// `memory_budget_bytes` field doc for the derivation and why the value
 /// may still change.
@@ -8606,14 +8604,7 @@ impl RunStyle {
     }
 
     fn font_css(&self) -> String {
-        let style = if self.italic { "italic" } else { "normal" };
-        let weight = if self.bold { "bold" } else { "normal" };
-        format!(
-            "{style} {weight} {size}pt \"{family}\", {fallback}",
-            size = self.font_pt,
-            family = self.family,
-            fallback = CSS_FONT_FALLBACK,
-        )
+        engine::fonts::css_font(self.italic, self.bold, self.font_pt, &self.family)
     }
 }
 

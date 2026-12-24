@@ -20,7 +20,7 @@ use crate::engine::border::Edge;
 use crate::engine::numfmt::{self, NumberFormat};
 use crate::engine::raw_xml::decode_char_refs;
 
-use super::model::{ColorCtx, HAlign, SheetFont};
+use super::model::{section_color, ColorCtx, HAlign, SheetFont};
 use super::wrap::BrokenLines;
 
 /// The automatic colour of text and of borders, "system color dependent"
@@ -184,8 +184,8 @@ const MAX_CODES: usize = 1 << 20;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellFormats {
     list: Vec<CellFormat>,
-    /// [`ColorCtx::of_sections`].
-    section_colors: Vec<String>,
+    /// [`ColorCtx::indexed`].
+    palette: Vec<String>,
     /// The size of the Normal style's font.
     normal_pt: f64,
     /// All pages have the formats at hand, and so the lines of texts in them.
@@ -224,7 +224,7 @@ impl CellFormats {
         if list.is_empty() {
             list.push(format(&Format::default()));
         }
-        CellFormats { list, section_colors: colors.of_sections(), normal_pt, broken: BrokenLines::default() }
+        CellFormats { list, palette: colors.indexed.clone(), normal_pt, broken: BrokenLines::default() }
     }
 
     /// The place of the format a cell names with `@s`, which is 0 where it
@@ -242,7 +242,7 @@ impl CellFormats {
     /// format" (§18.8.31), so it is for some of the values, and the font's for all.
     /// Declared, not measured in Excel.
     pub(super) fn section_color(&self, place: u8) -> Option<&str> {
-        self.section_colors.get(usize::from(place)).map(|color| &**color)
+        section_color(place, &self.palette)
     }
 
     /// Whether the font of a format is larger than that of the Normal style, for
