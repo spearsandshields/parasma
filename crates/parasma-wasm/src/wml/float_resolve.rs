@@ -75,6 +75,11 @@ impl PageFrame {
         }
     }
 
+    /// The same page with the left and right margins of `geo`.
+    pub(crate) fn with_sides_of(self, geo: &PageGeometry) -> Self {
+        Self { margin_left: geo.margin_left_px, margin_right: geo.margin_right_px, ..self }
+    }
+
     /// The left margin strip, from the page's left edge to the text's.
     fn left_margin_span(&self) -> AnchorSpan {
         AnchorSpan { start: 0.0, extent: self.margin_left }

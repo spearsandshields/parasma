@@ -49,6 +49,11 @@ are held stable regardless.
 - Documents: a paragraph or a table that goes on over several pages fills each of
   them. Each page ended where the first of them did, too early or too late, if
   the header or footer of that one had another height.
+- Documents: where a section ends in mid-page and the next one goes on below it,
+  the page keeps the header, footer, page number, and top and bottom margins of
+  the first, as in Word, and the next page has those of the second. The shared
+  page had those of the second, or of the last one on it, and the text was moved
+  for them.
 - Documents: a table no longer runs through a floating picture, text box or text
   frame that stands where it starts. It goes below that, or beside it if it has
   the room.

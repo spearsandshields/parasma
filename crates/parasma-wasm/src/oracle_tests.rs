@@ -30447,6 +30447,173 @@ fn what_goes_on_to_a_page_fills_it_to_its_own_height() {
     }
 }
 
+// ─── A page that sections share (§17.6.22) ──────────────────────────────────
+
+/// The header of [`sections_docx`]'s header part `n`: `runs` in a line `pt` high.
+fn header_line(pt: usize, runs: &str) -> String {
+    p(&format!(r#"<w:spacing w:before="0" w:after="0" w:line="{}" w:lineRule="exact"/>"#, pt * 20), runs)
+}
+
+/// The properties of a section that goes on on the page before it ends on: the
+/// default header `n`, and `after` the page margins ([`wm_sect`]).
+fn going_on(n: usize, after: &str) -> String {
+    wm_sect(&[("default", n)], r#"<w:type w:val="continuous"/>"#, after)
+}
+
+/// Sections of so many 12 pt lines, with these properties. A page with the
+/// margins and the headers of [`PG`] holds 54 of them.
+fn sections_docx(headers: &[String], sections: &[(usize, String)]) -> Vec<u8> {
+    let ((lines, last), before) = sections.split_last().expect("a section");
+    let before: String = before.iter()
+        .map(|(lines, sect)| exact_lines(lines - 1) + &exact_lines(1).replace("</w:pPr>", &format!("{sect}</w:pPr>")))
+        .collect();
+    wm_docx(headers, &(before + &exact_lines(*lines)), last, None)
+}
+
+/// What the header of each page shows.
+fn header_texts(v: &Viewer) -> Vec<String> {
+    v.pages.borrow().iter()
+        .map(|p| p.header_lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items).map(|i| i.text.as_str()).collect())
+        .collect()
+}
+
+/// A page that two sections share is that of the first one: it has its header,
+/// footer, and top and bottom margins to its end, and the pages after it have
+/// those of the second (measured in Word).
+#[test]
+fn a_page_that_sections_share_is_that_of_the_first() {
+    let short = [header_line(12, &r("", "one")), header_line(12, &r("", "two"))];
+    let first_tall = [header_line(116, &r("", "one")), header_line(12, &r("", "two"))];
+    let then_tall = [header_line(12, &r("", "one")), header_line(116, &r("", "two"))];
+    let same = |sect: String| sect;
+    let top = |sect: String| sect.replace(r#"w:top="1440""#, r#"w:top="2880""#);
+    let bottom = |sect: String| sect.replace(r#"w:bottom="1440""#, r#"w:bottom="2880""#);
+    type Margins<'a> = &'a dyn Fn(String) -> String;
+    let cases: [(&str, &[String], Margins, Margins, [usize; 3]); 6] = [
+        ("a taller header first", &first_tall, &same, &same, [47, 54, 9]),
+        ("a taller header then", &then_tall, &same, &same, [54, 47, 9]),
+        ("a larger top margin first", &short, &top, &same, [48, 54, 8]),
+        ("a larger top margin then", &short, &same, &top, [54, 48, 8]),
+        ("a larger bottom margin first", &short, &bottom, &same, [48, 54, 8]),
+        ("a larger bottom margin then", &short, &same, &bottom, [54, 48, 8]),
+    ];
+    for (what, headers, first, then, lines) in cases {
+        for mode in [14, 15] {
+            let docx = sections_docx(headers, &[(10, first(going_on(1, ""))), (100, then(going_on(2, "")))]);
+            let v = layout(in_compat_mode(Some(mode), docx));
+            assert_eq!(lines_per_page(&v), lines, "{what}, mode {mode}");
+            assert_eq!(header_texts(&v), ["one", "two", "two"], "{what}, mode {mode}");
+        }
+    }
+
+    // The last section alone has a header and a footer here.
+    let first = exact_lines(1).replace("</w:pPr>", &format!("<w:sectPr>{PG}</w:sectPr></w:pPr>"));
+    let docx = hf_docx("", &header_line(12, &r("", "head")), &header_line(116, &r("", "foot")), &(first + &exact_lines(109)));
+    let v = layout(unzip_replace(docx, "word/document.xml", "<w:headerReference", r#"<w:type w:val="continuous"/><w:headerReference"#));
+    assert_eq!(lines_per_page(&v), [54, 47, 9]);
+    assert_eq!(header_texts(&v), ["", "head", "head"]);
+    assert_eq!(footer_texts(&v), ["", "foot", "foot"]);
+}
+
+/// The page is that of the first section also where more than one other goes on
+/// on it, and one that ends on it has no page of its own.
+#[test]
+fn a_section_that_ends_on_anothers_page_gives_none_its_header() {
+    let headers = ["one", "two", "three"].map(|text| header_line(12, &r("", text)));
+    let v = layout(sections_docx(&headers, &[(3, going_on(1, "")), (3, going_on(2, "")), (60, going_on(3, ""))]));
+    assert_eq!(header_texts(&v), ["one", "three"]);
+}
+
+/// A shared page shows the number of the section that started it, in its format,
+/// and a section that goes on there counts from the page after it (§17.6.12).
+#[test]
+fn a_shared_page_has_the_number_of_the_section_that_starts_it() {
+    let headers = [header_line(12, &complex_field("PAGE"))];
+    let from_five = going_on(1, r#"<w:pgNumType w:fmt="lowerRoman" w:start="5"/>"#);
+    for (then, numbers) in [("", ["v", "6", "7"]), (r#"<w:pgNumType w:start="1"/>"#, ["v", "1", "2"])] {
+        let v = layout(sections_docx(&headers, &[(10, from_five.clone()), (100, going_on(1, then))]));
+        assert_eq!(header_texts(&v), numbers, "{then}");
+    }
+}
+
+/// The first page of a section is the one it starts on (§17.10.6), also where
+/// that is another's: then its header for a first page is on none.
+#[test]
+fn a_section_that_starts_on_anothers_page_has_its_first_page_there() {
+    let headers = ["one", "two", "first of two"].map(|text| header_line(12, &r("", text)));
+    let then = wm_sect(&[("default", 2), ("first", 3)], r#"<w:type w:val="continuous"/>"#, "<w:titlePg/>");
+    let v = layout(sections_docx(&headers, &[(10, going_on(1, "")), (100, then)]));
+    assert_eq!(header_texts(&v), ["one", "two", "two"]);
+}
+
+/// The same for a border that a section has on its first page (§17.6.10).
+#[test]
+fn a_first_page_border_is_that_of_the_section_that_starts_the_page() {
+    use crate::engine::displaylist::DrawCmd;
+    let headers = [header_line(12, &r("", "head"))];
+    let border = r#"<w:pgBorders w:display="firstPage"><w:top w:val="single" w:sz="12" w:space="24" w:color="FF0000"/></w:pgBorders>"#;
+    for (first, then, shown) in [(border, "", [true, false]), ("", border, [false, false])] {
+        let v = layout(sections_docx(&headers, &[(10, going_on(1, first)), (60, going_on(1, then))]));
+        let red = |page| page_ops(&v, page, None).iter().any(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s.eq_ignore_ascii_case("#ff0000")));
+        assert_eq!([0, 1].map(red), shown);
+    }
+}
+
+/// The text of a shared page is aligned down it as the first section has it
+/// (§17.6.23).
+#[test]
+fn a_shared_page_is_aligned_as_the_section_that_starts_it() {
+    let headers = [header_line(12, &r("", "head"))];
+    let bottom = r#"<w:vAlign w:val="bottom"/>"#;
+    // 20 lines of 16 px on a page whose text is from 96 to 960.
+    for (first, then, top) in [(bottom, "", 640.0), ("", bottom, 96.0)] {
+        let v = layout(sections_docx(&headers, &[(10, going_on(1, first)), (10, going_on(1, then))]));
+        near(body_lines(&v)[0].top(), top, "the first line's top");
+    }
+}
+
+/// A section with nothing on the page that it leaves to the next one leaves it
+/// that section's: here the first ends with a page break.
+#[test]
+fn a_page_with_nothing_on_it_is_that_of_the_section_that_goes_on() {
+    let headers = ["one ", "two "].map(|text| header_line(12, &(r("", text) + &complex_field("PAGE"))));
+    let docx = sections_docx(&headers, &[(1, going_on(1, "")), (60, going_on(2, r#"<w:pgNumType w:start="1"/>"#))]);
+    let docx = unzip_replace(docx, "word/document.xml", &format!("</w:sectPr></w:pPr>{}", r("", "x")),
+        &format!(r#"</w:sectPr></w:pPr>{}<w:r><w:br w:type="page"/></w:r>"#, r("", "x")));
+    assert_eq!(header_texts(&layout(docx)), ["one 1", "two 1", "two 2"]);
+}
+
+/// On a shared page the text and the floats of a section stand between its own
+/// left and right margins, and the header between those of the first section.
+/// Text keeps clear of a float of that header where it is in the text's way:
+/// this one is in the first section's left margin, and 32 px into the second's
+/// text.
+#[test]
+fn a_section_keeps_its_sides_on_anothers_page() {
+    let header = exact_p(&(sized_pic("page", 0.0, "page", 400.0, 80.0, 96.0, "<wp:wrapTopAndBottom/>") + &r("", "head")));
+    let refs = r#"<w:headerReference w:type="default" r:id="rId2"/><w:footerReference w:type="default" r:id="rId3"/>"#;
+    let first = exact_lines(4) + &exact_lines(1).replace("</w:pPr>", &format!("<w:sectPr>{refs}{PG}</w:sectPr></w:pPr>"));
+    let pic = sized_pic("margin", 0.0, "page", 900.0, 48.0, 48.0, "<wp:wrapNone/>");
+    let docx = band_docx(&header, "<w:p/>", &(first + &exact_p(&(pic + &r("", "x"))) + &exact_lines(99)), r#"<w:type w:val="continuous"/>"#);
+    let v = layout(docx);
+    // Without the float, 54 lines on the shared page and 55 on the next.
+    assert_eq!(lines_per_page(&v), [48, 49, 8]);
+    let left = |line: &PagedLine| line.segments[0].x_start;
+    let lines = body_lines(&v);
+    assert_eq!((left(&lines[4]), left(&lines[5])), (96.0, 48.0));
+    let pages = v.pages.borrow();
+    assert_eq!(pages[0].anchored_images.iter().map(|i| i.x).collect::<Vec<_>>(), [48.0]);
+    assert_eq!((left(&pages[0].header_lines[0]), left(&pages[1].header_lines[0])), (96.0, 48.0));
+}
+
+/// Each page of sections that differ can be laid out again from its start.
+#[test]
+fn restart_a_page_that_sections_share() {
+    let headers = [header_line(116, &complex_field("PAGE")), header_line(12, &r("", "two"))];
+    let docx = sections_docx(&headers, &[(60, going_on(1, "")), (3, going_on(2, "")), (120, going_on(2, r#"<w:pgNumType w:start="1"/>"#))]);
+    assert_restartable("restart_a_page_that_sections_share", docx);
+}
+
 /// As [`exact_lines`]`(1)`, with `before` and `after` pt of space around it.
 fn spaced_line(before: usize, after: usize) -> String {
     exact_lines(1)

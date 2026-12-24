@@ -1960,7 +1960,7 @@ L95 p31 f0 l1 segs1
     i2 y1 w12.23 cw8.16 c253+2 "a " sh2g adv12.23 r0 s1
     i3 y1 w34.24 cw30.16 c255+6 "pixel " sh6g adv34.24 r0 s1
     i4 y1 w39.94 cw35.86 c261+7 "early. " sh7g adv39.94 r0 s1
-== page 3 num4 sect2
+== page 3 num4 sect1
 L0 p32 f1 l0 segs1
   S0 n6
     i0 y1 w29.35 cw25.27 c0+4 "The " sh4g adv29.35 r0 s1

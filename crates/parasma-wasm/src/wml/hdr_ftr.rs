@@ -43,7 +43,7 @@ use crate::wml::numbering::NumberingLevelDef;
 use crate::wml::page::{PagedLine, PagedTableRow, PlacedStory, StoryFloats};
 use crate::wml::page_setup::band_margin;
 use crate::wml::render::layout_text_box;
-use crate::wml::section::PageGeometry;
+use crate::wml::section::{ColumnDef, PageGeometry};
 use crate::wml::story::{layout_story, position_story, StoryCache};
 use crate::wml::text_frame::{exclusion, AT_TOP_PX};
 
@@ -306,26 +306,27 @@ impl Band {
         placed
     }
 
-    /// Add to `out` what the band's wrapping floats keep out of the body of
-    /// a page whose frame is `page` (§20.4.2.17), where [`Band::place`] puts
-    /// them: as Word does, the body's text wraps around them as around body
-    /// floats of the same geometry and wrap mode, `behindDoc` or not
-    /// (measured). See [`body_exclusion`] for which floats reach the body.
+    /// Add to `out` what the band's wrapping floats keep out of a body in
+    /// `columns` on a page whose frame is `page` (§20.4.2.17), where
+    /// [`Band::place`] puts them: as Word does, the body's text wraps around
+    /// them as around body floats of the same geometry and wrap mode,
+    /// `behindDoc` or not (measured). See [`body_exclusion`] for which floats
+    /// reach the body.
     ///
     /// Declared: a float in a cell of the band's tables keeps nothing out
     /// (not measured), and the floats are where the band's stored field
     /// results put them, before the field pass lays the band out again for
     /// the page ([`layout_page_hdr_ftr`]); the page's frame is the page's
     /// own, with the room its running heads take.
-    pub(crate) fn body_exclusions(&self, header: bool, geo: &PageGeometry, page: PageFrame, out: &mut Vec<ActiveFloat>) {
+    pub(crate) fn body_exclusions(&self, header: bool, geo: &PageGeometry, page: PageFrame, columns: &[ColumnDef], out: &mut Vec<ActiveFloat>) {
         if self.wraps {
-            self.place_into(header, geo, page, Some(out));
+            self.place_into(header, geo, page, Some((columns, out)));
         }
     }
 
     /// [`Band::place`], adding each float's [`body_exclusion`] to
     /// `exclusions` when there is one.
-    fn place_into(&self, header: bool, geo: &PageGeometry, page: PageFrame, mut exclusions: Option<&mut Vec<ActiveFloat>>) -> PlacedStory {
+    fn place_into(&self, header: bool, geo: &PageGeometry, page: PageFrame, mut exclusions: Option<(&[ColumnDef], &mut Vec<ActiveFloat>)>) -> PlacedStory {
         let top = if header {
             geo.header_margin_px
         } else {
@@ -347,23 +348,23 @@ impl Band {
             };
             for ai in &pc.anchored_images {
                 let (x, y) = ai.anchor.resolve(&ctx);
-                if let Some(out) = exclusions.as_deref_mut() {
-                    out.extend(body_exclusion(&ai.anchor, (x, y), geo, &page));
+                if let Some((columns, out)) = &mut exclusions {
+                    out.extend(body_exclusion(&ai.anchor, (x, y), columns, &page));
                 }
                 placed.floats.images.push(ai.placed(x, y, None));
             }
             for tb in &pc.anchored_text_boxes {
                 let (x, y) = tb.anchor.resolve(&ctx);
-                if let Some(out) = exclusions.as_deref_mut() {
-                    out.extend(body_exclusion(&tb.anchor, (x, y), geo, &page));
+                if let Some((columns, out)) = &mut exclusions {
+                    out.extend(body_exclusion(&tb.anchor, (x, y), columns, &page));
                 }
                 let content = boxes.next().cloned().unwrap_or_default();
                 placed.floats.text_boxes.push(tb.placed(content, x, y));
             }
             for frame in &pc.frames {
                 let at = frame.anchor.resolve(&ctx);
-                if let Some(out) = exclusions.as_deref_mut() {
-                    out.extend(body_exclusion(&frame.anchor, at, geo, &page));
+                if let Some((columns, out)) = &mut exclusions {
+                    out.extend(body_exclusion(&frame.anchor, at, columns, &page));
                 }
                 framed.append(frame.placed(at));
             }
@@ -373,8 +374,8 @@ impl Band {
             // One in a footer that the page places does not move with its text.
             let below = if header || !floating.page_fixed() { 0.0 } else { self.story.total_height };
             let at = floating.stands_at((geo.margin_left_px, top + below), page.odd_page);
-            if let Some(out) = exclusions.as_deref_mut() {
-                out.extend(body_exclusion(&floating.anchor, at, geo, &page));
+            if let Some((columns, out)) = &mut exclusions {
+                out.extend(body_exclusion(&floating.anchor, at, columns, &page));
             }
             table.place_whole(at, &mut framed);
         }
@@ -384,10 +385,9 @@ impl Band {
 }
 
 /// What a band float placed by `anchor`, its frame's top-left at `at`, keeps
-/// out of the body of the page whose frame is `page`: the exclusion a body
-/// float of that geometry makes
-/// (`build_active_float`), when it reaches into the body band and into one of
-/// the body's columns.
+/// out of a body in `columns` on the page whose frame is `page`: the exclusion a
+/// body float of that geometry makes (`build_active_float`), when it reaches
+/// into the body band and into one of the columns.
 ///
 /// Measured in Word: a float above or below the body band keeps nothing out,
 /// and one over a column of two keeps text out of that column alone. So a
@@ -398,14 +398,14 @@ impl Band {
 ///
 /// A text frame (§17.3.1.11) and a floating table (§17.4.57) are such floats too
 /// (declared, not measured).
-fn body_exclusion(anchor: &Anchor, at: (f64, f64), geo: &PageGeometry, page: &PageFrame) -> Option<ActiveFloat> {
+fn body_exclusion(anchor: &Anchor, at: (f64, f64), columns: &[ColumnDef], page: &PageFrame) -> Option<ActiveFloat> {
     if anchor.is_frame() {
-        return exclusion(anchor, at, &geo.columns)
+        return exclusion(anchor, at, columns)
             .filter(|af| af.overlaps_band(page.body_top + AT_TOP_PX, page.body_top + page.body_height));
     }
     let (wrap, (x, y, w, h)) = (&anchor.wrap, anchor.wrap_box(at.0, at.1));
     let (left, right) = (x - wrap.dist_l, x + w + wrap.dist_r);
-    let (dom_left, dom_right) = geo.columns.iter()
+    let (dom_left, dom_right) = columns.iter()
         .filter(|c| right > c.x_offset_px && left < c.x_offset_px + c.width_px)
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), c| (l.min(c.x_offset_px), r.max(c.x_offset_px + c.width_px)));
     if dom_left > dom_right {

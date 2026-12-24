@@ -1103,13 +1103,13 @@ fn seal_page(scope: &FloatScope, margin_top: f64,
     SealVerdict { pre_register, demote }
 }
 
-/// What keeps the body's text out of a page before a section sets any on it,
-/// for `FloatScope::start_page`: the floats of the header and footer the page
-/// uses, and those of the sections that ended on it (`carried_in`).
+/// What keeps the text of a section with `columns` out of a page before it sets
+/// any on it, for `FloatScope::start_page`: the floats of the page's header and
+/// footer, and those of the sections that ended on it (`carried_in`).
 /// Empty, and allocation-free, unless there is one that wraps.
-fn page_exclusions(setup: &PageSetup, geo: &PageGeometry, carried_in: Option<&CarriedBand>) -> Vec<ActiveFloat> {
+fn page_exclusions(setup: &PageSetup, sections: &[Section], columns: &[ColumnDef], carried_in: Option<&CarriedBand>) -> Vec<ActiveFloat> {
     let mut out = carried_in.map_or_else(Vec::new, |band| band.floats.clone());
-    setup.body_exclusions(geo, &mut out);
+    setup.body_exclusions(sections, columns, &mut out);
     out
 }
 
@@ -1653,8 +1653,6 @@ struct PageCheckpoint {
 /// (§17.6.22), and where the text on it ends.
 struct Handover {
     page: PageLayout,
-    /// The page, by `section_page_idx`.
-    page_idx: usize,
     /// Where the last column ends, without the space below `last`.
     y: f64,
     /// Where the tallest column before it ends, with the space after its last
@@ -1705,8 +1703,6 @@ struct CarriedBand {
     /// The space above the section's first block, below that
     /// ([`Handover::below`]).
     space: f64,
-    /// The page, by `section_page_idx`.
-    page: usize,
     /// [`Handover::floats`].
     floats: Vec<ActiveFloat>,
 }
@@ -3235,14 +3231,19 @@ impl Viewer {
 
             notes.enter(section, carry.is_some());
             // Seed from a carried continuous break, or start fresh.
-            let carried = carry.is_some();
-            let (mut current, mut y_in_page, mut section_page_idx, first_space, floats) = match carry.take() {
+            let (mut current, mut y_in_page, first_space, floats) = match carry.take() {
                 Some(from) => {
                     let (top, space) = from.below(BlockCache::first_in_text(&block_caches));
-                    (from.page, top, from.page_idx, space, from.floats)
+                    (from.page, top, space, from.floats)
                 }
-                None => (PageLayout::new(), 0.0_f64, 0usize, 0.0, Vec::new()),
+                None => (PageLayout::new(), 0.0_f64, 0.0, Vec::new()),
             };
+            // The page's place in the section. The first one is the page that the
+            // section starts on, also where another section started that.
+            let mut section_page_idx = 0usize;
+            // A page keeps what it has from the section that started it. One with
+            // nothing on it yet is this section's.
+            let shares_page = !current.is_empty();
 
             // §17.6.12 page numbering: the section's first page shows its
             // restart value, or continues from the last page an earlier
@@ -3250,9 +3251,9 @@ impl Viewer {
             // even number is preceded by one blank page of the previous section
             // when the number's parity is wrong; Word decides by the displayed
             // number. Declared: at most one blank page (a restart value with
-            // the wrong parity is left as it is); a continuous section's restart
-            // applies from its next page; blank pages carry no header or footer,
-            // and so no watermark (not measured in Word).
+            // the wrong parity is left as it is); a section that starts on
+            // another's page restarts on its next one; blank pages carry no
+            // header or footer, and so no watermark (not measured in Word).
             if resuming_here {
                 laid_out_hf.page_base = resume_from.as_ref().unwrap().page_base;
             } else {
@@ -3267,7 +3268,7 @@ impl Viewer {
                     SectionBreakType::EvenPage => first.rem_euclid(2) == 1,
                     _ => false,
                 };
-                if !carried && sec_idx > 0 && wrong_parity {
+                if sec_idx > 0 && wrong_parity {
                     let mut blank = PageLayout::new();
                     blank.page_number = global_page_idx + 1;
                     blank.setup = PageSetup::blank(sec_idx - 1, next, prev.map_or(numbering.style, |(_, s)| s));
@@ -3277,28 +3278,29 @@ impl Viewer {
                         first += 1;
                     }
                 }
-                let spi = section_page_idx as i64;
-                laid_out_hf.page_base = match (carried, numbering.start) {
-                    (true, Some(start)) => start - spi - 1,
-                    (true, None) => next - spi,
-                    (false, _) => first,
+                laid_out_hf.page_base = if shares_page {
+                    numbering.start.map_or(current.setup.number, |start| start - 1)
+                } else {
+                    first
                 };
             }
-            current.setup = laid_out_hf.page_setup(section, sec_idx, section_page_idx);
+            if !shares_page {
+                current.setup = laid_out_hf.page_setup(section, sec_idx, 0);
+            }
             // What the section before left on the page the two share: this
             // section's columns start below it, and balancing them lays out
             // again only what comes after it.
             let carried_in = if resuming_here {
                 resume_from.as_ref().unwrap().carried_in.clone()
             } else {
-                (!current.is_empty()).then(|| CarriedBand {
-                    mark: current.mark(), height: y_in_page, space: first_space, page: section_page_idx, floats,
+                shares_page.then(|| CarriedBand {
+                    mark: current.mark(), height: y_in_page, space: first_space, floats,
                 })
             };
             // Where this section's columns begin on a page: below the band a
             // preceding continuous section left on the page the two share
             // (§17.6.22), else at the top.
-            let band_on = |section_page_idx: usize| carried_in.as_ref().filter(|b| b.page == section_page_idx);
+            let band_on = |section_page_idx: usize| carried_in.as_ref().filter(|_| section_page_idx == 0);
             let column_top = |section_page_idx: usize| band_on(section_page_idx).map_or(0.0, |b| b.height);
             // Per-page/column float state — the tiered `FloatScope` and the
             // `seal_page` verdict that reads it are module-scope (hoisted out of
@@ -3307,7 +3309,7 @@ impl Viewer {
             // first page starts here, carried in or fresh.
             let mut scope = FloatScope {
                 column_floats: Vec::new(), page_floats: Vec::new(),
-                band_floats: page_exclusions(&current.setup, geo, band_on(section_page_idx)),
+                band_floats: page_exclusions(&current.setup, &w.sections, &geo.columns, band_on(section_page_idx)),
                 page_ids: Vec::new(), block_tops: Vec::new(), left_floats: Vec::new(), tables: Vec::new(), beside: None,
             };
 
@@ -3317,22 +3319,23 @@ impl Viewer {
                                tables: &[StandingTable]| {
                 let PageFrame { body_top, body_height, .. } = current.setup.frame;
                 let foot = current.setup.foot;
+                let page_geo = &w.sections[current.setup.section_idx].geometry;
                 // §17.6.23 vertical alignment: move the page's text down by the
                 // given share of the space left below it. Declared: only on
-                // one-column pages without notes, and floating objects keep
-                // their positions.
-                if geo.v_align > 0.0 && geo.columns.len() == 1 && notes.is_empty() {
+                // pages that end in one column and have no notes, and floating
+                // objects keep their positions.
+                if page_geo.v_align > 0.0 && geo.columns.len() == 1 && notes.is_empty() {
                     let bottom = tables.iter().filter(|t| !t.page_fixed).map(|t| t.bottom - body_top).fold(y_in_page, f64::max);
                     let free = body_height - bottom;
                     if free > 0.0 {
-                        shift_page_body(current, free * geo.v_align, tables);
+                        shift_page_body(current, free * page_geo.v_align, tables);
                     }
                 }
                 notes.finish(&note_book, current, body_top + y_in_page, foot);
                 // Page-dependent fields in the header and footer keep their
                 // cached text until the page count is known (the post-loop field
                 // pass places such a band again, in the same frame).
-                current.place_bands(geo);
+                current.place_bands(page_geo);
                 current.page_number = global_page_idx + 1;
                 resolve_page_auto_colours(current, page_color);
                 // Column separator lines (§17.6.4 w:sep).
@@ -3388,7 +3391,7 @@ impl Viewer {
             // Running heads (STYLEREF, §17.16.5.59) lay a page out again when
             // the heights its header and footer take with the page's own heads
             // move its body band. After the first, every such re-lay raises a
-            // band (`LaidOutHdrFtr::next_heights`) to the height of a head the
+            // band (`PageSetup::resized_to`) to the height of a head the
             // page can show, and there are finitely many: that climb is what
             // ends it. The cap allows two (one a band) for each paragraph of a
             // running-head style in the section, the one before the section,
@@ -3471,10 +3474,11 @@ impl Viewer {
 
             // What the place of a floating object counts from in the current column,
             // for a paragraph with its top edge at `$para_top` and its first line
-            // at `$line_top`.
+            // at `$line_top`. Across, that is the section's own margins, as its
+            // text is between them, also on a page that another section started.
             macro_rules! frame_here { ($para_top:expr, $line_top:expr) => {
                 FrameCtx {
-                    page: Some(current.setup.frame),
+                    page: Some(current.setup.frame.with_sides_of(geo)),
                     col_x_offset: geo.columns[col_idx].x_offset_px,
                     col_width: geo.columns[col_idx].width_px,
                     story_top: current.setup.frame.body_top,
@@ -3856,7 +3860,7 @@ impl Viewer {
                         y_in_page = 0.0;
                         col_idx = 0;
                         columns_end = 0.0;
-                        scope.start_page(page_exclusions(&current.setup, geo, band_on(section_page_idx)));
+                        scope.start_page(page_exclusions(&current.setup, &w.sections, &geo.columns, band_on(section_page_idx)));
                         // Unread past the section's text, where only notes follow.
                         #[allow(unused_assignments)]
                         { page_opens_at = resume_at.clone(); }
@@ -4327,7 +4331,7 @@ impl Viewer {
                     col_idx = ck.col_idx;
                     notes = ck.notes.clone();
                     heads_seen = ck.heads_seen;
-                    scope.start_page(page_exclusions(&current.setup, geo, band_on(section_page_idx)));
+                    scope.start_page(page_exclusions(&current.setup, &w.sections, &geo.columns, band_on(section_page_idx)));
                     // Loop-phase carrier seed: the prologues re-ran from empty
                     // and reproduced the build-phase evolution; the snapshot
                     // now overwrites with the PAGE-START state (build state +
@@ -5471,7 +5475,7 @@ impl Viewer {
                 if let Some((target, held)) = balanced {
                     let margin_top = current.setup.frame.body_top;
                     let content_height = current.setup.frame.body_height;
-                    let page_frame = current.setup.frame;
+                    let page_frame = current.setup.frame.with_sides_of(geo);
                     // Declared: a comment range that starts or ends in a text
                     // box here is taken as the page leaves it, as the boxes
                     // are laid out a second time.
@@ -5534,7 +5538,6 @@ impl Viewer {
                 floats.append(&mut scope.page_floats);
                 carry = Some(Handover {
                     page: std::mem::replace(&mut current, PageLayout::new()),
-                    page_idx: section_page_idx,
                     y: y_in_page,
                     columns_end,
                     last: match block_caches.pop() {
@@ -6597,10 +6600,8 @@ impl Viewer {
         // margin band, so the simplified z-order (always front) is moot in
         // practice. Declared: `shadow` and `frame` are not drawn.
         if let Some(pb) = &geo.page_borders {
-            // `display` counts the pages of THIS section (§17.6.10). A blank
-            // parity page belongs to the section before the break, so the
-            // section's first page is the first one carrying its index.
-            let first_of_section = idx == 0 || pages[idx as usize - 1].setup.section_idx != page.setup.section_idx;
+            // `display` counts the pages of the border's section (§17.6.10).
+            let first_of_section = page.setup.is_first;
             let show = match pb.display {
                 ooxml_wml::types::STPageBorderDisplay::AllPages => true,
                 ooxml_wml::types::STPageBorderDisplay::FirstPage => first_of_section,

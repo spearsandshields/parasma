@@ -2,8 +2,32 @@
 //! footer, and the body band they leave between the top and the bottom margin.
 //!
 //! It is made when the page starts ([`LaidOutHdrFtr::page_setup`]), and the page
-//! carries it. What a section has for its own text, its columns and its left and
-//! right margins, is not in it.
+//! carries it to its end, also where a continuous section break (§17.6.22) has
+//! other sections go on on the page. So a page is that of the section it STARTS
+//! in, and theirs are the pages after it.
+//!
+//! MEASURED IN WORD, by page counts, in compatibility modes 14 and 15, for the
+//! header, the footer, the top margin and the bottom margin.
+//!
+//! DEVIATION: §17.6.22 has a continuous break take such properties from the
+//! section after it, which would give the page those of its last section. Word's
+//! rule is followed. The text at the top of a page is that of the section which
+//! starts there, and the letterhead over it is the one that its author saw.
+//!
+//! Declared, not measured, on a page that more than one section has text on:
+//! - The page's number and its format, its vertical alignment (§17.6.23) and its
+//!   borders (§17.6.10) are those of the first section too.
+//! - The columns and the left and right margins are each section's own for its
+//!   text and its floating objects. The header and footer stand between those of
+//!   the first section.
+//! - The page counts as the first one of every section that starts on it. So such
+//!   a section shows its first-page header (§17.10.6), and a border for its first
+//!   page, nowhere: the next page is its second.
+//! - A SECTION or SECTIONPAGES field (§17.16.5) shows the first section's
+//!   result, also in the text of the others.
+//!
+//! A page that a section ended on without leaving anything there is the page of
+//! the section that goes on.
 
 use std::rc::Rc;
 
@@ -13,12 +37,14 @@ use crate::wml::float_resolve::PageFrame;
 use crate::wml::hdr_ftr::{Band, HdrFtrSlot, LaidOutHdrFtr};
 use crate::wml::loader::Section;
 use crate::wml::page::PageLayout;
-use crate::wml::section::PageGeometry;
+use crate::wml::section::{ColumnDef, PageGeometry};
 
 #[derive(Clone, Default)]
 pub(crate) struct PageSetup {
     /// The section, by its place in the document.
     pub(crate) section_idx: usize,
+    /// Whether it is the section's first page.
+    pub(crate) is_first: bool,
     /// The number the page shows (§17.6.12: the section's restart and format).
     pub(crate) number: i64,
     pub(crate) number_style: CounterStyle,
@@ -74,6 +100,7 @@ impl LaidOutHdrFtr {
         let heights = [0, 1].map(|i| bands[i].as_ref().map(|band| band.story.total_height));
         let setup = PageSetup {
             section_idx,
+            is_first: page_idx == 0,
             number,
             number_style: section.page_numbering.style,
             slot: Some(slot),
@@ -116,19 +143,20 @@ impl PageSetup {
         (next.frame.body_top != self.frame.body_top || next.foot != self.foot).then_some(next)
     }
 
-    /// Add to `out` what the floats of the page's header and footer keep its body
-    /// out of ([`Band::body_exclusions`]). `geo` is the section's.
-    pub(crate) fn body_exclusions(&self, geo: &PageGeometry, out: &mut Vec<ActiveFloat>) {
+    /// Add to `out` what the floats of the page's header and footer keep the text
+    /// of a section in `columns` out of ([`Band::body_exclusions`]).
+    pub(crate) fn body_exclusions(&self, sections: &[Section], columns: &[ColumnDef], out: &mut Vec<ActiveFloat>) {
         for (header, band) in [true, false].into_iter().zip(&self.bands) {
             if let Some(band) = band {
-                band.body_exclusions(header, geo, self.frame, out);
+                band.body_exclusions(header, &sections[self.section_idx].geometry, self.frame, columns, out);
             }
         }
     }
 }
 
 impl PageLayout {
-    /// Put the page's header and footer on it, those of a section with `geo`.
+    /// Put the page's header and footer on it, which are those of a section with
+    /// `geo`.
     pub(crate) fn place_bands(&mut self, geo: &PageGeometry) {
         for (header, band) in [true, false].into_iter().zip(std::mem::take(&mut self.setup.bands)) {
             if let Some(band) = band {
