@@ -1,4 +1,5 @@
-//! The grid begins at A1, however far on the first cell of a sheet is.
+//! The grid begins at A1, however far on the first cell of a sheet is, and goes
+//! as far as its cells do, merged ones too.
 
 use std::collections::HashMap;
 
@@ -8,7 +9,7 @@ use crate::sml::{grid, SmlRenderer};
 use crate::SearchOpts;
 
 use super::calibri_font_cache;
-use super::look_tests::{drawn, open};
+use super::look_tests::{drawn, open, views};
 
 /// Its first cell is C5, "plain". Column A is 35 pixels wide and yellow, B is
 /// hidden, and C is 61 wide. Row 2 is 40 pixels high, 3 is hidden, and the
@@ -126,4 +127,37 @@ fn a_view_costs_what_it_shows_wherever_the_first_cell_is() {
     let last = grid_at(&far, (width - 1200.0, height - 600.0));
     assert!(last.len() < 2 * first.len(), "{}", last.len());
     assert!(["7", "XFD", "1048576"].iter().all(|there| texts(&last).iter().any(|(text, ..)| text == there)));
+}
+
+/// A title in A1 that is merged over six columns of 61 pixels, five of them
+/// empty, and a region that ends in row 9, below the last cell.
+#[test]
+fn a_merged_title_has_its_whole_width() {
+    let r = open(
+        r#"<cellXfs><xf/><xf><alignment horizontal="center"/></xf></cellXfs>"#,
+        r#"<sheetData><row r="1"><c r="A1" s="1" t="s"><v>0</v></c></row><row r="3"><c r="A3"><v>7</v></c></row></sheetData><mergeCells><mergeCell ref="A1:F1"/><mergeCell ref="A5:B9"/></mergeCells>"#,
+    );
+    let fc = calibri_font_cache();
+    let [grid, paper] = views(&r, &fc);
+    let title = |view: &super::look_tests::Drawn| view.texts.iter().find(|t| t.text == "plain").expect("a title").x;
+    assert!((150.0..183.0).contains(&title(&grid)), "about the middle, at 183: {}", title(&grid));
+    assert_eq!(title(&grid), title(&paper));
+    let gutter = grid::row_gutter_width_for_max_row(9);
+    assert_eq!(r.grid_extent(0, &fc), Some((gutter + 6.0 * 61.0, grid::COL_GUTTER_H + 9.0 * 20.0)));
+}
+
+/// All cells of a sheet merged into one, as Excel writes it for "select all,
+/// merge": a view shows one box, and no more of it than fits.
+#[test]
+fn a_merge_over_the_whole_sheet_costs_what_shows_of_it() {
+    let one = r#"<sheetData><row r="1"><c r="A1"><v>7</v></c><c r="B1"><v>8.5</v></c></row></sheetData>"#;
+    let whole = open("", &format!(r#"{one}<mergeCells><mergeCell ref="A1:XFD1048576"/></mergeCells>"#));
+    let fc = calibri_font_cache();
+    let (width, height) = whole.grid_extent(0, &fc).expect("extent");
+    let plain = grid_at(&open("", one), (0.0, 0.0)).len();
+    for scroll in [(0.0, 0.0), (width / 2.0, height / 2.0), (width - 1200.0, height - 600.0)] {
+        let cmds = grid_at(&whole, scroll);
+        assert!(!texts(&cmds).iter().any(|(text, ..)| *text == "8.5"), "B1 is covered");
+        assert!(cmds.len() < 2 * plain, "{} at {scroll:?}", cmds.len());
+    }
 }

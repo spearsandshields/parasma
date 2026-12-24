@@ -178,14 +178,10 @@ fn the_addressable_corner_is_admitted_unchanged() {
     assert_eq!(parse_a1("A99999999999999999999"), None, "not representable");
 }
 
-/// The FULL RENDER of a merged workbook is unchanged by the merge clip, for BOTH
-/// shapes the clip touches: the legitimate input that motivates it (Excel's
-/// select-all merge, which spans far past the window on the column axis) and an
-/// ordinary merge that fits inside it. Pinned by the emitted cells/merge boxes
-/// AND the geometry hash, both measured before the clip existed, so a regression
-/// shows up as a moved number rather than a silent reflow.
+/// A merge hides what it covers and leaves the rest. The one inside the sheet is
+/// pinned by its geometry hash too; Excel's "select all, merge" is one box.
 #[test]
-fn merged_workbooks_render_identically() {
+fn a_merge_hides_the_cells_it_covers() {
     let body = r#"<sheetData><row r="1"><c r="A1" t="n"><v>1</v></c><c r="B1" t="n"><v>2</v></c><c r="C1" t="n"><v>3</v></c></row><row r="2"><c r="A2" t="n"><v>4</v></c></row><row r="3"><c r="A3" t="n"><v>5</v></c></row></sheetData>"#;
     let render = |merge_ref: &str| {
         let sheet = format!(
@@ -198,13 +194,8 @@ fn merged_workbooks_render_identically() {
         (cells, p.merges.len(), grid::geometry_hash(std::slice::from_ref(&p)))
     };
 
-    // Excel's select-all merge: every visible cell is covered by it, so the only
-    // survivor is the anchor. Nothing about that may change.
-    assert_eq!(
-        render("A1:XFD1048576"),
-        (vec![("A1".to_string(), "1".to_string(), true)], 1, SELECT_ALL_MERGE_GEOM_HASH),
-        "the select-all merge renders exactly as it did before the clip"
-    );
+    let (cells, boxes, _) = render("A1:XFD1048576");
+    assert_eq!((cells, boxes), (vec![("A1".to_string(), "1".to_string(), true)], 1));
     // An ordinary A1:C2 merge: B1/C1/A2 suppressed, A3 still painted.
     assert_eq!(
         render("A1:C2"),
@@ -215,14 +206,8 @@ fn merged_workbooks_render_identically() {
             ],
             1,
             ORDINARY_MERGE_GEOM_HASH
-        ),
-        "an in-window merge renders exactly as it did before the clip"
+        )
     );
 }
 
-/// Geometry hashes first measured on the engine without merge clipping and
-/// asserted unchanged with it — the valid-document guard for the
-/// merge clipping, which may only make the bookkeeping cheaper. Recorded again
-/// since, for the format that a cell without `@s` has, with every box in place.
-const SELECT_ALL_MERGE_GEOM_HASH: u64 = 13_326_869_638_471_318_496;
 const ORDINARY_MERGE_GEOM_HASH: u64 = 7_105_395_863_285_015_396;

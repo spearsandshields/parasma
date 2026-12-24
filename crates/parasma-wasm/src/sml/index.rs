@@ -266,12 +266,15 @@ impl SheetIndex {
     /// The range of the grid: from A1, as every sheet begins there, however far on
     /// its first cell is, to the last row and column that anything claims
     /// (dimension-distrust): the v1-equivalent range, the stamped `<dimension>`
-    /// (the scrollbar honors the stamp — extent fidelity, NO trimming) and the
-    /// scanned content bounds (an understating stamp never cuts content off).
+    /// (the scrollbar honors the stamp — extent fidelity, NO trimming), the
+    /// scanned content bounds (an understating stamp never cuts content off) and
+    /// the merged regions, whose cells past the first need not be written
+    /// (§18.3.1.55: a title over empty columns is one cell).
     /// If NOTHING bounds the columns, the empty-sheet default width applies.
     pub(crate) fn effective_range(&self) -> (u32, u32, u32, u32) {
         let (_, _, mut max_row, mut max_col) = self.v1_range();
-        for (_, _, row, col) in [self.stamped_dimension, self.content_bounds].into_iter().flatten() {
+        let claimed = [self.stamped_dimension, self.content_bounds].into_iter().flatten().map(|(_, _, row, col)| (row, col));
+        for (row, col) in claimed.chain(self.merges.iter().map(|m| (m.max_row, m.max_col))) {
             (max_row, max_col) = (max_row.max(row), max_col.max(col));
         }
         if max_col == 0 {
@@ -495,24 +498,22 @@ impl IndexGeom {
     /// y of row `r`'s TOP edge relative to `min_row`'s top (the rails origin).
     /// Defined for any row (a row below `min_row` maps negative — the same
     /// contract as paginate's `row_top` closure, used by drawing anchors).
-    /// Closed-form: `(span − #exceptions) × default + Σ exception heights`,
-    /// exceptions found in O(log #exceptions).
     pub(crate) fn row_top(&self, r: u32) -> f64 {
         if r >= self.min_row {
-            let n = (r - self.min_row) as f64;
-            let lo = self.exc.partition_point(|&(er, _)| er < self.min_row);
-            let hi = self.exc.partition_point(|&(er, _)| er < r);
-            let k = (hi - lo) as f64;
-            let s = self.exc_prefix[hi] - self.exc_prefix[lo];
-            (n - k) * self.default_row_px + s
+            self.rows_px(self.min_row, r)
         } else {
-            let n = (self.min_row - r) as f64;
-            let lo = self.exc.partition_point(|&(er, _)| er < r);
-            let hi = self.exc.partition_point(|&(er, _)| er < self.min_row);
-            let k = (hi - lo) as f64;
-            let s = self.exc_prefix[hi] - self.exc_prefix[lo];
-            -((n - k) * self.default_row_px + s)
+            -self.rows_px(r, self.min_row)
         }
+    }
+
+    /// The height of the rows from `r0` up to, not with, `r1`. Closed-form:
+    /// `(span − #exceptions) × default + Σ exception heights`, exceptions found
+    /// in O(log #exceptions).
+    pub(crate) fn rows_px(&self, r0: u32, r1: u32) -> f64 {
+        let lo = self.exc.partition_point(|&(er, _)| er < r0);
+        let hi = self.exc.partition_point(|&(er, _)| er < r1);
+        let plain = (r1 - r0) as f64 - (hi - lo) as f64;
+        plain * self.default_row_px + (self.exc_prefix[hi] - self.exc_prefix[lo])
     }
 
     /// The row whose band contains content-y `y` (bands are `[top, top+h)`),

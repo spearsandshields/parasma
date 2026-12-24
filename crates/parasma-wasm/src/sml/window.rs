@@ -225,9 +225,8 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
     }
 
     // ── Merge bookkeeping (§18.3.1.55), windowed ─────────────────────────────
-    // Only the regions that intersect the window count, as far as the sheet goes:
-    // the void beyond is drawn cell by cell. The cells a region covers are
-    // looked up row by row below.
+    // Only the regions that intersect the window count. The cells a region covers
+    // are looked up row by row below.
     let mut in_window: Vec<MergeRegion> = Vec::new();
     let mut anchor_of: HashMap<(u32, u32), MergeRegion> = HashMap::new();
     // Regions whose anchor lies ABOVE the window but which intersect it — the
@@ -235,21 +234,17 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
     // position so the prepended anchor cells stay in row order (visible_cells'
     // widen-for-anchors walks consecutive anchors backwards).
     let mut above: Vec<MergeRegion> = Vec::new();
-    for region in &index.merges {
-        let (max_row, max_col) = (region.max_row.min(geom.max_row), region.max_col.min(max_col));
-        if max_row < w.r0.max(region.min_row) || region.min_row > w.r1 || max_col < region.min_col {
-            continue;
-        }
-        let region = MergeRegion { max_row, max_col, ..*region };
-        anchor_of.insert((region.min_row, region.min_col), region);
-        in_window.push(region);
+    for region in index.merges.iter().filter(|m| m.max_row >= w.r0 && m.min_row <= w.r1) {
+        anchor_of.insert((region.min_row, region.min_col), *region);
+        in_window.push(*region);
         if region.min_row < w.r0 {
-            above.push(region);
+            above.push(*region);
         }
     }
     above.sort_unstable_by_key(|m| (m.min_row, m.min_col));
 
-    // Shared cell emitter — mirrors paginate's flush loop body EXACTLY.
+    // Shared cell emitter — mirrors paginate's flush loop body, whose sums of the
+    // rows of a region differ from the closed form below by rounding alone.
     let emit = |row: u32,
                 y: f64,
                 h: f64,
@@ -267,13 +262,8 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
             // Width: span to the merge's right edge.
             let k_end = (region.max_col - min_col + 1) as usize;
             cw = col_x[k_end] - col_x[k];
-            // Height: sum each spanned row's height SEQUENTIALLY (flush's exact
-            // FP order).
-            let mut summed = 0.0;
-            for rr in row..=region.max_row {
-                summed += height(rr);
-            }
-            ch = summed;
+            // Height: closed-form, for a region can reach down a million rows.
+            ch = geom.rows_px(row, region.max_row + 1);
         }
         // Zero box → emit nothing: no degenerate draws, no spill occupancy
         // (text spills ACROSS hidden columns, like Excel). Zero boxes arise

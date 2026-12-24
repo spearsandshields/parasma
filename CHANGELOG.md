@@ -86,6 +86,9 @@ are held stable regardless.
   text ran over the cells next to it, or was cut off there. Lines that have no
   room are cut off at the cell: a row that has no height in the file does not
   grow yet.
+- Spreadsheets: a title merged over empty columns has its whole width in the grid,
+  and stands in the middle of it. It was cut off after the last column with a
+  cell of its own. The same goes for rows, and one can scroll to the end of both.
 - Spreadsheets: a sheet called "R&D" reads so on its tab and in the matches of a
   search, and shows its pictures and charts. The tab read "R&amp;D", and they
   were missing. The same went for quotes, "<" and ">" in a name.
