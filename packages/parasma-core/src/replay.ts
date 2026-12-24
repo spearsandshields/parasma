@@ -63,7 +63,11 @@ export const OP_CLEAR_LINE_DASH = 39;
 export const OP_SET_FONT_KERNING = 40;
 /** `key, sx, sy, sw, sh, dx, dy, dw, dh`: the source in fractions of the bitmap's size. */
 export const OP_DRAW_IMAGE_CROP = 41;
-/** `x0, y0, x1, y1, width`: a box between two corners, or a line where `width` is above 0, on whole device pixels. */
+/**
+ * `x0, y0, x1, y1, width, ends`: a box between two corners, or a line where `width` is
+ * above 0, on whole device pixels. The line begins and ends as one of width `ends`
+ * across it does.
+ */
 export const OP_FILL_ON_PIXELS = 42;
 export const OP_DASH_ON_PIXELS = 43;
 // pattern-tile sub-tags (mirror engine/displaylist.rs TILE_LINE / TILE_DOT).
