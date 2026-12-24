@@ -28,6 +28,7 @@ interface Golden {
   stream: number[];
   decoded: { op: string; args: Arg[] }[];
   onPixels: { matrix: number[]; args: number[]; rect: number[] }[];
+  dashes: { matrix: number[]; args: number[]; dash: number[]; offset: number }[];
 }
 const golden = goldenJson as Golden;
 
@@ -271,13 +272,34 @@ const EXPECT: Record<string, (args: Arg[]) => Call[]> = {
   OP_FILL_ON_PIXELS: (args) => {
     // On whole numbers already: a box as it is, and a line of width 2 with one
     // pixel on each side of its place, to the far side of a thin line at its end.
-    const [x0, y0, x1, y1, width] = args.map(num) as [number, number, number, number, number];
+    const [x0, y0, x1, y1, width, ends] = args.map(num) as [number, number, number, number, number, number];
     const span = (from: number, to: number): [number, number] =>
-      from === to ? [from - width / 2, width] : [from, to - from + Math.min(width, 1)];
+      from === to ? [from - width / 2, width] : [from, to - from + ends];
     const [[x, w], [y, h]] = [span(x0, x1), span(y0, y1)];
     const asks = seenTransform ? [] : [call("getTransform")];
     seenTransform = true;
     return [...asks, call("fillRect", x, y, w, h)];
+  },
+  OP_DASH_ON_PIXELS: (args) => {
+    // On whole numbers the dashes are as long as the list has them.
+    const [x0, y0, x1, y1, width, start, count, ...dash] = args.map(num) as [number, number, number, number, number, number, number];
+    expect(dash).toHaveLength(count);
+    const down = x0 === x1;
+    const all = (dash as number[]).reduce((sum, part) => sum + part, 0);
+    const middle = (down ? x0 : y0) - Math.floor(width / 2) + width / 2;
+    const [from, to] = down ? [y0, y1 + 1] : [x0, x1 + 1];
+    const point = (along: number): [number, number] => (down ? [middle, along] : [along, middle]);
+    return [
+      call("save"),
+      call("setLineDash", dash),
+      call("set lineDashOffset", (from - start) % all),
+      call("set lineWidth", width),
+      call("beginPath"),
+      call("moveTo", ...point(from)),
+      call("lineTo", ...point(to)),
+      call("stroke"),
+      call("restore"),
+    ];
   },
   OP_SET_FONT_KERNING: ([on]) => [call("set fontKerning", bool(on) ? "normal" : "none")],
 };
@@ -333,6 +355,17 @@ describe("display-list wire golden", () => {
       } as unknown as CanvasRenderingContext2D;
       replayDisplayList(ctx, Float64Array.from([replay.OP_FILL_ON_PIXELS, ...args]), [], IMAGES);
       expect(filled, `${JSON.stringify(args)} under ${JSON.stringify(matrix)}`).toEqual([rect]);
+    }
+  });
+
+  it("cuts a line into the same dashes as the Rust painter on a scaled canvas", () => {
+    for (const { matrix, args, dash, offset } of golden.dashes) {
+      const [a, b, c, d, e, f] = matrix;
+      log = [];
+      const ctx = loggingTarget("", log, { getTransform: () => ({ a, b, c, d, e, f }) }) as CanvasRenderingContext2D;
+      replayDisplayList(ctx, Float64Array.from([replay.OP_DASH_ON_PIXELS, ...args]), [], IMAGES);
+      const of = (op: string) => log.find((c) => c.op === op)?.args[0];
+      expect([of("setLineDash"), of("set lineDashOffset")], `${JSON.stringify(args)} under ${JSON.stringify(matrix)}`).toEqual([dash, offset]);
     }
   });
 

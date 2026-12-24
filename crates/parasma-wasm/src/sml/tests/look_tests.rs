@@ -61,8 +61,8 @@ pub(super) fn drawn(cmds: Vec<DrawCmd>, corner: (f64, f64)) -> Drawn {
             DrawCmd::FillText { text, x, y } if x > corner.0 && y > corner.1 => {
                 out.texts.push(Text { text, font: font.clone(), color: fill.clone(), x: x - corner.0, y: y - corner.1 });
             }
-            DrawCmd::FillOnPixels { x0, y0, x1, y1, width } => {
-                let (x, y, w, h) = on_pixels(None, x0, y0, x1, y1, width);
+            DrawCmd::FillOnPixels { x0, y0, x1, y1, width, ends } => {
+                let (x, y, w, h) = on_pixels(None, x0, y0, x1, y1, width, ends);
                 let mark = (x - corner.0, y - corner.1, w, h);
                 out.marks.push((fill.clone(), mark));
                 if width == 0.0 {
@@ -170,7 +170,7 @@ fn a_format_counts_without_its_flags() {
         }
         assert!(fives[0].x > 10.0, "in the middle of its cell");
         assert_eq!(view.fills.iter().filter(|(color, _)| color == "#FFFF00").count(), 3);
-        assert_eq!(view.lines.len(), 12);
+        assert_eq!(view.lines.len(), 2 + 4, "one line along all three cells, and one between two of them");
     }
 }
 

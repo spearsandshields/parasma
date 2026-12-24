@@ -17,7 +17,7 @@ use ooxml_sml::types::{
     HorizontalAlignment, Stylesheet, UnderlineStyle, VerticalAlignRun, VerticalAlignment,
 };
 
-use crate::engine::border::Edge;
+use crate::engine::border::{Edge, LineStyle};
 use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache};
 use crate::engine::numfmt::{self, NumberFormat};
 use crate::engine::paint::VertAlign;
@@ -72,9 +72,9 @@ impl CellFont {
     }
 }
 
-/// The left, right, top and bottom border of a cell (§18.8.4), `None` for one
-/// that is not drawn.
-pub(crate) type CellBorders = [Option<Edge>; 4];
+/// The left, right, top and bottom border of a cell (§18.8.4) and its diagonals, up
+/// and down from the left, `None` for one that is not drawn.
+pub(crate) type CellBorders = [Option<Edge>; 6];
 
 /// Where in its height a cell's text stands (§18.18.88).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -170,14 +170,19 @@ impl CellFormat {
         feed_s(h, family);
         feed_s(h, color);
         feed_s(h, fill.as_deref().unwrap_or(""));
-        for edge in borders.as_deref().unwrap_or(&Default::default()) {
+        for (side, edge) in borders.as_deref().unwrap_or(&Default::default()).iter().enumerate() {
             match edge {
-                Some(e) => {
-                    byte(h, 1);
-                    feed_f(h, e.width_px);
-                    feed_s(h, &e.color);
+                Some(Edge { width_px, color, dash, style }) => {
+                    byte(h, 1 + side as u8 / 4);
+                    feed_f(h, *width_px);
+                    feed_s(h, color);
+                    dash.iter().flatten().for_each(|part| feed_f(h, *part));
+                    if *style == LineStyle::Double {
+                        byte(h, 3);
+                    }
                 }
-                None => byte(h, 0),
+                None if side < 4 => byte(h, 0),
+                None => {}
             }
         }
         byte(h, *horizontal as u8);
@@ -409,36 +414,49 @@ fn solid_fill(fill: &Fill, colors: &ColorCtx) -> Option<String> {
 }
 
 fn cell_borders(border: &Border, colors: &ColorCtx) -> Option<CellBorders> {
-    let sides = [border.left_border(), border.right_border(), border.top_border(), border.bottom_border()];
+    // One line style for both diagonals (§18.8.13). Without a direction there is none,
+    // as measured in Excel for Mac.
+    let diagonal = |drawn: bool| border.diagonal_border().filter(|_| drawn);
+    let (up, down) = (diagonal(border.is_diagonal_up()), diagonal(border.is_diagonal_down()));
+    let sides = [border.left_border(), border.right_border(), border.top_border(), border.bottom_border(), up, down];
     let edges = sides.map(|side| side.and_then(|b| border_edge(b, colors)));
     edges.iter().any(Option::is_some).then_some(edges)
 }
 
-/// One side of a border. SIMPLIFICATION: a line style (§18.18.3) is a solid
-/// line of its weight, also a dashed or a double one.
+/// One line of a border: how wide it is, and how long its dashes and the gaps between
+/// them are, in the pixels of the pictures in §18.18.3. A double line is two of a pixel
+/// with one between them.
+///
+/// Declared: the dashes of `slantDashDot` are cut straight. A hair line is as thin as
+/// the screen can draw it, so on a finer one it is thinner than a thin line.
 fn border_edge(side: &BorderProperties, colors: &ColorCtx) -> Option<Edge> {
-    let width_px = match side.border_style()? {
-        BorderStyle::None => return None,
-        BorderStyle::Hair => 0.5,
-        BorderStyle::Thin | BorderStyle::Dashed | BorderStyle::Dotted | BorderStyle::DashDot
-        | BorderStyle::DashDotDot => 1.0,
-        BorderStyle::Medium
-        | BorderStyle::MediumDashed
-        | BorderStyle::MediumDashDot
-        | BorderStyle::MediumDashDotDot
-        | BorderStyle::SlantDashDot
-        | BorderStyle::Double => 2.0,
-        BorderStyle::Thick => 3.0,
+    use BorderStyle as B;
+    let style = side.border_style()?;
+    let (width_px, dash): (f64, &[f64]) = match style {
+        B::None => return None,
+        B::Hair => (0.5, &[1.0, 1.0]),
+        B::Thin | B::Double => (1.0, &[]),
+        B::Dotted => (1.0, &[2.0, 2.0]),
+        B::Dashed => (1.0, &[3.0, 1.0]),
+        B::DashDot => (1.0, &[9.0, 3.0, 3.0, 3.0]),
+        B::DashDotDot => (1.0, &[9.0, 3.0, 3.0, 3.0, 3.0, 3.0]),
+        B::Medium => (2.0, &[]),
+        B::MediumDashed => (2.0, &[9.0, 3.0]),
+        B::MediumDashDot => (2.0, &[9.0, 3.0, 3.0, 3.0]),
+        B::MediumDashDotDot => (2.0, &[9.0, 3.0, 3.0, 3.0, 3.0, 3.0]),
+        B::SlantDashDot => (2.0, &[10.0, 2.0, 4.0, 2.0]),
+        B::Thick => (3.0, &[]),
     };
-    let color = color_or_automatic(side.border_color(), colors);
-    Some(Edge { width_px, color, dash: None, ..Default::default() })
+    let style = if style == B::Double { LineStyle::Double } else { LineStyle::Single };
+    let dash = (!dash.is_empty()).then(|| dash.to_vec());
+    Some(Edge { width_px, color: color_or_automatic(side.border_color(), colors), dash, style })
 }
 
 /// [`CellFormat::indent`]. "Only left, right, and distributed horizontal alignments
-/// are supported" (§18.8.1). Declared, not measured in Excel: General is too, which
-/// puts a value at the left or at the right. A program that writes an indent and no
-/// alignment means it to be seen. More steps than a byte holds, 2,300 pixels, count as
-/// so many.
+/// are supported" (§18.8.1). Excel for Mac keeps that of a cell in General too, as
+/// measured. Declared, as it was not seen how that is drawn: such a value goes in from
+/// the side it stands at. A program that writes an indent and no alignment means it to
+/// be seen. More steps than a byte holds, 2,300 pixels, count as so many.
 fn indent(alignment: &CellAlignment) -> u8 {
     use HorizontalAlignment as H;
     match alignment.horizontal {

@@ -93,8 +93,8 @@ fn paneless_paint_stream_pinned_oracle_fixture() {
     if option_env!("PIN").is_some() {
         eprintln!("oracle unscrolled=0x{unscrolled:016x} scrolled=0x{scrolled:016x}");
     }
-    assert_eq!(unscrolled, 0xf823cc2a4f42050b, "pane-less paint stream moved (unscrolled)");
-    assert_eq!(scrolled, 0x9862b3122b97ad6e, "pane-less paint stream moved (scrolled)");
+    assert_eq!(unscrolled, 0xf5027ff0ebfc57dd, "pane-less paint stream moved (unscrolled)");
+    assert_eq!(scrolled, 0xd350ec9eac23ed2f, "pane-less paint stream moved (scrolled)");
 }
 
 // ─── 2) pane parsing onto the SheetIndex ─────────────────────────────────────
@@ -384,5 +384,5 @@ fn paneless_paint_stream_pinned_merged_fixture_with_selection() {
     if option_env!("PIN").is_some() {
         eprintln!("merged+sel=0x{h:016x}");
     }
-    assert_eq!(h, 0xdfd0c5fff81d6606, "pane-less paint stream moved (merged + selection)");
+    assert_eq!(h, 0x737ea9d0522004d4, "pane-less paint stream moved (merged + selection)");
 }

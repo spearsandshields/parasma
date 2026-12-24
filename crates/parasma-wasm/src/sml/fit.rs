@@ -25,8 +25,9 @@
 //!    for itself, nor the room of those blanks, which say nothing: it goes without
 //!    them then. One that is drawn wider than it counts is drawn smaller.
 //!  - They have the colour of the number, a red one also shows red signs.
-//!  - A truth value and an error show in full or as pound signs. The standard
-//!    speaks of numbers alone; a part of `#DIV/0!` or `FALSE` says nothing.
+//!  - An error shows in full or as pound signs, as a truth value does, which was
+//!    measured in Excel for Mac. The standard speaks of numbers alone; a part of
+//!    `#DIV/0!` or `FALSE` says nothing.
 //!  - The indent of a cell (§18.8.1 `@indent`) takes its room from the number. Only
 //!    pound signs go across the whole cell.
 //!  - A merged cell that a page break cuts has the width that is on its page.

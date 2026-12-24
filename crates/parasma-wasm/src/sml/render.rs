@@ -23,15 +23,16 @@ use wasm_bindgen::JsValue;
 use web_sys::ImageBitmap;
 
 use crate::cull::Rect;
-use crate::engine::border::Edge;
+use crate::engine::border::{stroke_styled, wave_span, Edge, EdgeSide};
 use crate::engine::fonts::{self, FaceCache, FontCache};
 use crate::engine::images::{draw_picture, PartBytes};
 use crate::engine::paint::Painter;
 use crate::engine::transform::Xywh;
 
 use super::blank::blank_format;
+use super::edges::Edges;
 use super::fit;
-use super::format::{CellFormat, VAlign};
+use super::format::{CellBorders, CellFormat, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
 use super::heights::one_line_px;
 use super::merges::Outline;
@@ -366,20 +367,26 @@ fn paint_cells(
         }
     }
 
+    // Nor does a gridline show between the dashes of a border or the lines of a double
+    // one, as in the pictures of §18.18.3.
+    let (edges, diagonals) = visible_edges(page, view);
+    let strokes = edges.strokes();
+    for stroke in strokes.iter().filter(|stroke| page.view.grid_lines && stroke.is_open()) {
+        p.set_fill_style_str(PAGE_BG);
+        let ((x0, y0), (x1, y1)) = stroke.ends((origin_x, origin_y), 0.0);
+        p.fill_on_pixels(x0, y0, x1, y1, 1.0, 1.0);
+    }
+
     // ── Cell FILLS (§18.8.20) — paint OVER the gridlines ─────────────────────
     // Excel paint order: a filled cell hides the grid beneath it, so fills go
     // down after the gridlines and before the borders/text. Only cells whose
     // resolved style carries a solid fill contribute.
-    let band_box = |cols: &Range<usize>, rows: &Range<usize>| {
+    for (cols, rows, format) in visible_blanks(page, view) {
         let (x, y) = (page.col_rails[cols.start], page.row_rails[rows.start]);
-        (origin_x + x, origin_y + y, page.col_rails[cols.end] - x, page.row_rails[rows.end] - y)
-    };
-    let blanks = visible_blanks(page, view);
-    for (cols, rows, format) in &blanks {
-        let (x, y, w, h) = band_box(cols, rows);
+        let (w, h) = (page.col_rails[cols.end] - x, page.row_rails[rows.end] - y);
         if let Some(fill) = format.fill.as_deref().filter(|_| w > 0.0 && h > 0.0) {
             p.set_fill_style_str(fill);
-            fill_box(p, (x, y, w, h));
+            fill_box(p, (origin_x + x, origin_y + y, w, h));
         }
     }
     for cell in cells {
@@ -390,25 +397,10 @@ fn paint_cells(
     }
 
     // ── Cell BORDERS (§18.8.4) — paint OVER the fills ────────────────────────
-    // One solid line per edge (a simplification collapses dash/double styles to
-    // a solid line of the class width).
-    for (cols, rows, format) in blanks {
-        let Some([left, right, top, bottom]) = format.borders.as_deref() else { continue };
-        // One line along all columns of a row, and one along all rows of a column.
-        for row in rows.clone() {
-            paint_borders(p, band_box(&cols, &(row..row + 1)), [&None, &None, top, bottom]);
-        }
-        for col in cols {
-            paint_borders(p, band_box(&(col..col + 1), &rows), [left, right, &None, &None]);
-        }
+    for ((x, y, w, h), borders) in diagonals.into_iter().filter(|((.., w, h), _)| *w > 0.0 && *h > 0.0).take(MOST_DIAGONALS) {
+        paint_diagonals(p, (origin_x + x, origin_y + y, w, h), borders);
     }
-    for cell in cells {
-        if let Some(outline) = &cell.merged {
-            paint_outline(p, outline, origin_x, origin_y);
-        } else if let Some(borders) = page.formats.get(cell.format).borders.as_deref() {
-            paint_borders(p, (origin_x + cell.x, origin_y + cell.y, cell.w, cell.h), borders.each_ref());
-        }
-    }
+    edges.paint(p, &strokes, (origin_x, origin_y));
 
     // ── Cell text (§18 general alignment) ────────────────────────────────────
     p.set_text_baseline("alphabetic");
@@ -424,7 +416,7 @@ fn paint_cells(
                 p.fill_text(&line.text, line.x, line.baseline_y)?;
             }
             for &(x0, x1, y) in &text.rules {
-                p.fill_on_pixels(x0, y - 0.5, (x1 - 1.0).max(x0), y - 0.5, 1.0);
+                p.fill_on_pixels(x0, y - 0.5, (x1 - 1.0).max(x0), y - 0.5, 1.0, 1.0);
             }
             Ok::<_, JsValue>(())
         };
@@ -783,10 +775,10 @@ fn paint_gutters(
     if !col_marks.is_empty() || !row_marks.is_empty() {
         p.set_fill_style_str(HIDDEN_MARKER_COLOR);
         for x in col_marks.iter().map(|x| grid_x + x) {
-            p.fill_on_pixels(x, gy, x, gy + col_gutter_h, HIDDEN_MARKER_WIDTH_PX);
+            p.fill_on_pixels(x, gy, x, gy + col_gutter_h, HIDDEN_MARKER_WIDTH_PX, 1.0);
         }
         for y in row_marks.iter().map(|y| grid_y + y) {
-            p.fill_on_pixels(gx, y, gx + row_gutter_w, y, HIDDEN_MARKER_WIDTH_PX);
+            p.fill_on_pixels(gx, y, gx + row_gutter_w, y, HIDDEN_MARKER_WIDTH_PX, 1.0);
         }
     }
 
@@ -836,63 +828,84 @@ fn paint_gutters(
     p.set_text_baseline("alphabetic");
 }
 
-/// Paint the left, right, top and bottom border (§18.8.4) of the box
-/// `(x, y, w, h)`, unless that is empty, each a solid line on its edge. The width
-/// comes from the class of its line style.
-fn paint_borders(p: &dyn Painter, (x, y, w, h): Xywh, [left, right, top, bottom]: [&Option<Edge>; 4]) {
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    let (x1, y1) = (x + w, y + h);
-    let sides = [(left, (x, y, x, y1)), (right, (x1, y, x1, y1)), (top, (x, y, x1, y)), (bottom, (x, y1, x1, y1))];
-    for (edge, (x0, y0, x1, y1)) in sides {
-        if let Some(edge) = edge {
-            p.set_fill_style_str(&edge.color);
-            p.fill_on_pixels(x0, y0, x1, y1, edge.width_px);
-        }
-    }
-    for (across, y) in [(top, y), (bottom, y1)] {
-        for (down, x) in [(left, x), (right, x1)] {
-            paint_corner(p, x, y, across, down);
-        }
-    }
-}
+/// How far beside its place a border is drawn (§18.18.3), in pixels.
+pub(super) const BORDER_REACH: f64 = 2.0;
 
-/// Close the corner of a box at (`x`, `y`), where two edges meet.
-fn paint_corner(p: &dyn Painter, x: f64, y: f64, across: &Option<Edge>, down: &Option<Edge>) {
-    if let (Some(across), Some(down)) = (across, down) {
-        let width = across.width_px.min(down.width_px);
-        if width > 1.0 {
-            p.set_fill_style_str(&across.color);
-            p.fill_on_pixels(x, y, x, y, width);
-        }
-    }
-}
-
-/// Paint the border around a merged region, as [`paint_borders`] does around a cell.
-fn paint_outline(p: &dyn Painter, Outline { down, across }: &Outline, origin_x: f64, origin_y: f64) {
-    let (Some(top), Some(foot), Some(left), Some(right)) = (down.first(), down.last(), across.first(), across.last()) else {
-        return;
+/// The borders of the cells that show in `view`, those of merged regions as a whole,
+/// and the cells and regions with diagonals.
+fn visible_edges(page: &SheetPage, view: Rect) -> (Edges<'_>, Vec<(Xywh, &CellBorders)>) {
+    // The cells just outside have a part in the edges at its rim.
+    let around = |rails: &'_ [f64], from: f64, to: f64| {
+        let (first, last) = visible_bands(rails, from - BORDER_REACH, to + BORDER_REACH);
+        first..(last + 1).min(rails.len())
     };
-    let (x0, x1, y0, y1) = (origin_x + left.from, origin_x + right.to, origin_y + top.from, origin_y + foot.to);
-    for part in down {
-        let place = (x0, origin_y + part.from, x1 - x0, part.to - part.from);
-        paint_borders(p, place, [part.edge(0), part.edge(1), &None, &None]);
+    let (xs, ys) = (&page.col_rails[..], &page.row_rails[..]);
+    let (cols, rows) = (&xs[around(xs, view.x0, view.x1)], &ys[around(ys, view.y0, view.y1)]);
+    let (mut edges, mut diagonals) = (Edges::new(cols, rows), Vec::new());
+    let slanted = |borders: &CellBorders| borders[4..].iter().any(Option::is_some);
+    let ([x0, .., x1], [y0, .., y1]) = (cols, rows) else { return (edges, diagonals) };
+    let area = Rect { x0: *x0, y0: *y0, x1: *x1, y1: *y1 };
+    for (cols, rows, format) in visible_blanks(page, area) {
+        let Some(borders) = &format.borders else { continue };
+        let [left, right, top, bottom, ..] = &**borders;
+        let (xs, ys) = (&xs[cols.start..=cols.end], &ys[rows.start..=rows.end]);
+        let (x, y, w, h) = (xs[0], ys[0], xs[cols.len()] - xs[0], ys[rows.len()] - ys[0]);
+        // One line along all columns of a row, and one along all rows of a column.
+        for row in ys.windows(2) {
+            edges.add_box((x, row[0], w, row[1] - row[0]), [&None, &None, top, bottom]);
+            if slanted(borders) {
+                diagonals.extend(xs.windows(2).map(|col| ((col[0], row[0], col[1] - col[0], row[1] - row[0]), &**borders)));
+            }
+        }
+        for col in xs.windows(2) {
+            edges.add_box((col[0], y, col[1] - col[0], h), [left, right, &None, &None]);
+        }
     }
-    for part in across {
-        let place = (origin_x + part.from, y0, part.to - part.from, y1 - y0);
-        paint_borders(p, place, [&None, &None, part.edge(2), part.edge(3)]);
+    for cell in visible_cells(page, area.y0, area.y1) {
+        let (x, y, w, h) = (cell.x, cell.y, cell.w, cell.h);
+        if x >= area.x1 || x + w <= area.x0 {
+            continue;
+        }
+        let borders = page.formats.get(cell.format).borders.as_deref();
+        if let Some(Outline { down, across }) = cell.merged.as_deref() {
+            for part in down {
+                edges.add_box((x, part.from, w, part.to - part.from), [part.edge(0), part.edge(1), &None, &None]);
+            }
+            for part in across {
+                edges.add_box((part.from, y, part.to - part.from, h), [&None, &None, part.edge(2), part.edge(3)]);
+            }
+        } else if let Some([left, right, top, bottom, ..]) = borders {
+            edges.add_box((x, y, w, h), [left, right, top, bottom]);
+        }
+        diagonals.extend(borders.filter(|borders| slanted(borders)).map(|borders| ((x, y, w, h), borders)));
     }
-    for (y, end, side) in [(y0, top, 2), (y1, foot, 3)] {
-        paint_corner(p, x0, y, left.edge(side), end.edge(0));
-        paint_corner(p, x1, y, right.edge(side), end.edge(1));
+    (edges, diagonals)
+}
+
+/// How many cells of a view show their diagonals.
+const MOST_DIAGONALS: usize = 10_000;
+
+/// Paint the diagonals of a cell or a merged region (§18.8.4) from corner to corner.
+/// Declared: on a page a region has them in the part that lies there.
+fn paint_diagonals(p: &dyn Painter, (x, y, w, h): Xywh, [.., up, down]: &CellBorders) {
+    for (edge, from, to) in [(up, y + h, y), (down, y, y + h)] {
+        let Some(edge) = edge else { continue };
+        let (mut a, mut b) = ((x, from), (x + w, to));
+        if let Some(dash) = &edge.dash {
+            // A region can be as long as the sheet.
+            let len = w.hypot(h);
+            let way = (w / len, (to - from) / len);
+            let (start, len) = wave_span(a, way, len, dash.iter().sum::<f64>() / 2.0);
+            (a, b) = (start, (start.0 + way.0 * len, start.1 + way.1 * len));
+        }
+        stroke_styled(p, edge, EdgeSide::Top, a, b);
     }
 }
 
 /// Fill a box of a sheet in the fill colour, on whole device pixels: one that
 /// ends where another begins leaves nothing between them.
 fn fill_box(p: &dyn Painter, (x, y, w, h): Xywh) {
-    p.fill_on_pixels(x, y, x + w, y + h, 0.0);
+    p.fill_on_pixels(x, y, x + w, y + h, 0.0, 0.0);
 }
 
 /// Gridlines at `xs` and at `ys`, from one edge of the box `(x0, y0, x1, y1)` to
@@ -905,10 +918,10 @@ fn paint_grid_lines(
 ) {
     p.set_fill_style_str(GRIDLINE_COLOR);
     for x in xs {
-        p.fill_on_pixels(x, y0, x, y1, 1.0);
+        p.fill_on_pixels(x, y0, x, y1, 1.0, 1.0);
     }
     for y in ys {
-        p.fill_on_pixels(x0, y, x1, y, 1.0);
+        p.fill_on_pixels(x0, y, x1, y, 1.0, 1.0);
     }
 }
 
@@ -1040,10 +1053,10 @@ pub(crate) fn paint_grid_viewport(
     if pane.is_some() {
         p.set_fill_style_str(FREEZE_LINE_COLOR);
         if band_w > 0.0 {
-            p.fill_on_pixels(gut_w + band_w, 0.0, gut_w + band_w, view_h, 1.0);
+            p.fill_on_pixels(gut_w + band_w, 0.0, gut_w + band_w, view_h, 1.0, 1.0);
         }
         if band_h > 0.0 {
-            p.fill_on_pixels(0.0, gut_h + band_h, view_w, gut_h + band_h, 1.0);
+            p.fill_on_pixels(0.0, gut_h + band_h, view_w, gut_h + band_h, 1.0, 1.0);
         }
     }
 
@@ -1102,7 +1115,7 @@ fn paint_sticky_gutters(
                     last_mark = Some(x0.to_bits());
                     let x = ox + x0;
                     p.set_fill_style_str(HIDDEN_MARKER_COLOR);
-                    p.fill_on_pixels(x, 0.0, x, gut_h, HIDDEN_MARKER_WIDTH_PX);
+                    p.fill_on_pixels(x, 0.0, x, gut_h, HIDDEN_MARKER_WIDTH_PX, 1.0);
                     p.set_fill_style_str(GRID_HEADING_COLOR);
                 }
                 continue;
@@ -1130,10 +1143,7 @@ fn paint_sticky_gutters(
         p.set_text_align("right");
         // Hidden-range marker dedupe (consecutive hidden rows share one rail).
         let mut last_mark: Option<u64> = None;
-        for b in band0..=band1 {
-            if b >= qpage.row_numbers.len() || b + 1 >= qpage.row_rails.len() {
-                break;
-            }
+        for b in band0..band1 {
             let y0 = qpage.row_rails[b];
             let y1 = qpage.row_rails[b + 1];
             // A HIDDEN row's band is zero-height: its number SKIPS and the
@@ -1143,7 +1153,7 @@ fn paint_sticky_gutters(
                     last_mark = Some(y0.to_bits());
                     let y = oy + y0;
                     p.set_fill_style_str(HIDDEN_MARKER_COLOR);
-                    p.fill_on_pixels(0.0, y, gut_w, y, HIDDEN_MARKER_WIDTH_PX);
+                    p.fill_on_pixels(0.0, y, gut_w, y, HIDDEN_MARKER_WIDTH_PX, 1.0);
                     p.set_fill_style_str(GRID_HEADING_COLOR);
                 }
                 continue;
@@ -1353,7 +1363,10 @@ fn paint_cell_selection(p: &dyn Painter, cs: &super::select::CellSelPaint, ox: f
     // Range border (thin), and that of the active cell (thick, to tell it apart).
     for (cells, width_px) in [((rx, ry, rw, rh), 1.0), ((ax, ay, aw, ah), 2.0)] {
         let side = Some(Edge { width_px, color: SEL_TINT.to_string(), dash: None, ..Default::default() });
-        paint_borders(p, cells, [&side; 4]);
+        let (x, y, w, h) = cells;
+        let mut edges = Edges::new(&[x, x + w], &[y, y + h]);
+        edges.add_box(cells, [&side; 4]);
+        edges.paint(p, &edges.strokes(), (0.0, 0.0));
     }
     p.restore();
 }

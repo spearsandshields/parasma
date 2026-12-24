@@ -159,6 +159,13 @@ are held stable regardless.
 - Spreadsheets: a title "centered across selection" stands in the middle of its
   empty cells, with no gridlines between them. It stood in the middle of its first
   cell. A value whose cell is to be filled with it repeats as often as it fits.
+- Spreadsheets: dashed, dotted, dash-dot, hair and double borders look so, on the
+  screen and in print. They were all solid lines, so a total had one thick line
+  under it, not two thin ones. Diagonal lines through a cell or a merged cell show
+  as well. Dashes keep their place while the sheet scrolls.
+- Spreadsheets: where two cells next to each other ask for different borders, the
+  wider one shows, whichever of them has it, as in Excel. It was the one that was
+  drawn last. Borders of any two widths meet without a notch.
 - Spreadsheets: a workbook opens on the sheet that it was saved on. It opened on
   the first one. It also stays on its sheet when fonts arrive late, and an app can
   ask for a sheet as soon as the file is loaded: it had to wait for the last page.

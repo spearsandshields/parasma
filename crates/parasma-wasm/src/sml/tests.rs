@@ -15,6 +15,7 @@
 mod align_tests;
 mod blank_tests;
 mod bounds_tests;
+mod edge_tests;
 mod fit_tests;
 mod height_tests;
 mod hidden_tests;
@@ -1458,7 +1459,7 @@ mod style_tests {
         // Blue solid fill (FF4472C4 → #4472C4).
         assert_eq!(st.fill.as_deref(), Some("#4472C4"));
         // Thin box on all four edges (left,right,top,bottom).
-        for (i, edge) in st.borders.as_deref().expect("a border").iter().enumerate() {
+        for (i, edge) in st.borders.as_deref().expect("a border")[..4].iter().enumerate() {
             let e = edge.as_ref().unwrap_or_else(|| panic!("edge {i} present"));
             assert_eq!(e.width_px, 1.0, "thin → 1px");
         }
@@ -1513,7 +1514,7 @@ mod style_tests {
             assert_eq!(st.font.face.size_pt, 13.0);
             assert_eq!(st.font.color, "#112233");
             assert_eq!(st.fill.as_deref(), Some("#ABCDEF"));
-            assert!(st.borders.as_ref().is_some_and(|sides| sides.iter().all(|b| b.is_some())));
+            assert!(st.borders.as_ref().is_some_and(|sides| sides[..4].iter().all(|b| b.is_some())));
         }
     }
 
@@ -1524,15 +1525,10 @@ mod style_tests {
         let st = format(&m, 4);
         assert_eq!(st.fill, None);
         assert_eq!(st.font.color, "#000000");
-        assert_eq!(
-            st.borders.as_deref().expect("a border"),
-            &[
-                Some(BorderEdge { width_px: 1.0, color: "#000000".into(), dash: None, ..Default::default() }),
-                Some(BorderEdge { width_px: 1.0, color: "#000000".into(), dash: None, ..Default::default() }),
-                Some(BorderEdge { width_px: 1.0, color: "#000000".into(), dash: None, ..Default::default() }),
-                Some(BorderEdge { width_px: 1.0, color: "#000000".into(), dash: None, ..Default::default() }),
-            ]
-        );
+        let thin = Some(BorderEdge { width_px: 1.0, color: "#000000".into(), dash: None, ..Default::default() });
+        let borders = st.borders.as_deref().expect("a border");
+        assert!(borders[..4].iter().all(|side| *side == thin), "{borders:?}");
+        assert_eq!(borders[4..], [None, None], "no diagonal");
     }
 
     #[test]
@@ -2180,7 +2176,7 @@ mod color_ctx_tests {
         let b1 = pages[0].formats.get(cell("B1").format);
         assert_eq!(b1.font.color, "#993300");
         assert_eq!(b1.fill.as_deref(), Some("#44546A"));
-        let [left, right, top, bottom] = b1.borders.as_deref().expect("a border");
+        let [left, right, top, bottom, ..] = b1.borders.as_deref().expect("a border");
         assert_eq!(left.as_ref().unwrap().color, "#548235");
         assert_eq!(
             left.as_ref().unwrap().color,

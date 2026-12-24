@@ -65,6 +65,7 @@ export const OP_SET_FONT_KERNING = 40;
 export const OP_DRAW_IMAGE_CROP = 41;
 /** `x0, y0, x1, y1, width`: a box between two corners, or a line where `width` is above 0, on whole device pixels. */
 export const OP_FILL_ON_PIXELS = 42;
+export const OP_DASH_ON_PIXELS = 43;
 // pattern-tile sub-tags (mirror engine/displaylist.rs TILE_LINE / TILE_DOT).
 export const TILE_LINE = 0;
 export const TILE_DOT = 1;
@@ -103,27 +104,60 @@ function deviceLength(ctx: CanvasRenderingContext2D, value: number): number {
 type Matrix = Pick<DOMMatrix, "a" | "b" | "c" | "d" | "e" | "f">;
 const IDENTITY: Matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
 
+/** `m`, if it neither turns nor mirrors what is drawn. */
+const upright = (m: Matrix): Matrix => (m.b === 0 && m.c === 0 && m.a > 0 && m.d > 0 ? m : IDENTITY);
+/** The nearest place between two pixels. */
+const near = (at: number): number => Math.floor(at + 0.5 + 1e-6);
+
 /**
- * Fill the box from `(x0, y0)` to `(x1, y1)` with whole device pixels on a canvas
+ * The box from `(x0, y0)` to `(x1, y1)` in whole device pixels on a canvas
  * that draws with `m`: each edge moves to the nearest one between two of them, so
  * that boxes which share an edge meet there without a seam. A `width` above 0
- * makes it a line between two points on one axis. The MIRROR of the Rust
- * `on_pixels` (engine/paint.rs), which says how a line lies.
+ * makes it a line between two points on one axis, and `ends` says how far it
+ * reaches there. The MIRROR of the Rust `on_pixels` (engine/paint.rs), which says
+ * how a line lies.
  */
-function fillOnPixels(ctx: CanvasRenderingContext2D, m: Matrix, x0: number, y0: number, x1: number, y1: number, width: number): void {
-  const { a, d, e, f } = m.b === 0 && m.c === 0 && m.a > 0 && m.d > 0 ? m : IDENTITY;
-  const near = (at: number): number => Math.floor(at + 0.5 + 1e-6);
-  const axis = (from: number, to: number, scale: number, shift: number): [number, number] => {
-    const wide = from === to ? width : Math.min(width, 1);
-    const thick = width > 0 ? Math.max(near(wide * scale), 1) : 0;
+function onPixels(m: Matrix, x0: number, y0: number, x1: number, y1: number, width: number, ends: number): [number, number, number, number] {
+  const { a, d, e, f } = upright(m);
+  const axis = (from: number, to: number, wide: number, scale: number, shift: number): [number, number] => {
+    const thick = wide > 0 ? Math.max(near(wide * scale), 1) : 0;
     const before = near(Math.floor(wide / 2) * scale);
     const start = near(from * scale + shift) - before;
     const end = near(to * scale + shift) - before + thick;
     return [(start - shift) / scale, (end - start) / scale];
   };
-  const [x, w] = axis(x0, x1, a, e);
-  const [y, h] = axis(y0, y1, d, f);
-  ctx.fillRect(x, y, w, h);
+  const [x, w] = axis(x0, x1, x0 === x1 ? width : ends, a, e);
+  const [y, h] = axis(y0, y1, x0 === x1 ? ends : width, d, f);
+  return [x, y, w, h];
+}
+
+/**
+ * Such a line in dashes, each of them and each gap of `dash` whole device pixels
+ * long and counted from `start` on the axis that the line lies on. The MIRROR of the
+ * Rust `dashes_on_pixels` and of what the painter there does with it.
+ */
+function dashOnPixels(ctx: CanvasRenderingContext2D, m: Matrix, x0: number, y0: number, x1: number, y1: number, width: number, start: number, dash: number[]): void {
+  const [x, y, w, h] = onPixels(m, x0, y0, x1, y1, width, 1);
+  const down = x0 === x1;
+  const { a, d, e, f } = upright(m);
+  const [scale, shift, from] = down ? [d, f, y0] : [a, e, x0];
+  const parts = dash.map((part) => Math.max(near(part * scale), 1));
+  const all = parts.reduce((sum, part) => sum + part, 0);
+  const past = near(from * scale + shift) - near(start * scale + shift);
+  ctx.save();
+  ctx.setLineDash(parts.map((part) => part / scale));
+  ctx.lineDashOffset = (past % all) / scale;
+  ctx.lineWidth = down ? w : h;
+  ctx.beginPath();
+  if (down) {
+    ctx.moveTo(x + w / 2, y);
+    ctx.lineTo(x + w / 2, y + h);
+  } else {
+    ctx.moveTo(x, y + h / 2);
+    ctx.lineTo(x + w, y + h / 2);
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
 /**
@@ -314,7 +348,11 @@ export function replayDisplayList(
         break;
       case OP_FILL_ON_PIXELS:
         matrix ??= ctx.getTransform?.() ?? IDENTITY;
-        fillOnPixels(ctx, matrix, next(), next(), next(), next(), next());
+        ctx.fillRect(...onPixels(matrix, next(), next(), next(), next(), next(), next()));
+        break;
+      case OP_DASH_ON_PIXELS:
+        matrix ??= ctx.getTransform?.() ?? IDENTITY;
+        dashOnPixels(ctx, matrix, next(), next(), next(), next(), next(), next(), Array.from({ length: next() }, next));
         break;
       case OP_FILL_TEXT: {
         const t = str();

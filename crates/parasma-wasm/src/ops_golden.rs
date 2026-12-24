@@ -85,8 +85,14 @@ fn dump_ops(cmds: &[DrawCmd]) -> String {
             DrawCmd::Clip => out.push_str("Clip"),
             DrawCmd::FillRect { x, y, w, h } => { let _ = write!(out, "FillRect {x:.2} {y:.2} {w:.2} {h:.2}"); }
             DrawCmd::StrokeRect { x, y, w, h } => { let _ = write!(out, "StrokeRect {x:.2} {y:.2} {w:.2} {h:.2}"); }
-            DrawCmd::FillOnPixels { x0, y0, x1, y1, width } => {
+            DrawCmd::FillOnPixels { x0, y0, x1, y1, width, ends } => {
                 let _ = write!(out, "FillOnPixels {x0:.2} {y0:.2} {x1:.2} {y1:.2} w{width:.2}");
+                if *ends != width.min(1.0) {
+                    let _ = write!(out, " to {ends:.2}");
+                }
+            }
+            DrawCmd::DashOnPixels { x0, y0, x1, y1, width, start, dash } => {
+                let _ = write!(out, "DashOnPixels {x0:.2} {y0:.2} {x1:.2} {y1:.2} w{width:.2} from{start:.2} {dash:?}");
             }
             // The load-bearing record: `x` is where shaping put the pen.
             DrawCmd::FillText { text, x, y } => { let _ = write!(out, "FillText {x:.2} {y:.2} {text:?}"); }

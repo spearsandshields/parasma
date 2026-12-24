@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
-use crate::engine::paint::on_pixels;
+use crate::engine::paint::{dashes_on_pixels, on_pixels};
 use crate::engine::transform::Mat;
 use crate::sml::{grid, SmlRenderer};
 
@@ -14,8 +14,8 @@ use super::look_tests::open;
 const YELLOW: &str = "#FFFF00";
 const GREEN: &str = "#00FF00";
 const BLUE: &str = "#0000FF";
-const GRIDLINE: &str = "#d4d4d4";
-const PAPER: &str = "#ffffff";
+pub(super) const GRIDLINE: &str = "#d4d4d4";
+pub(super) const PAPER: &str = "#ffffff";
 /// A device pixel that a box covers only in part.
 const SEAM: &str = "a seam";
 
@@ -34,16 +34,39 @@ fn sheet(xml: &str) -> SmlRenderer {
 
 /// What the grid fills on a canvas of `scale` that is scrolled to `scroll`, in
 /// device pixels, the last on top.
-fn painted(r: &SmlRenderer, scale: f64, scroll: (f64, f64)) -> Vec<(String, [f64; 4])> {
+pub(super) fn painted(r: &SmlRenderer, scale: f64, scroll: (f64, f64)) -> Vec<(String, [f64; 4])> {
     let rec = RecordingPainter::new();
     r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 1200.0, 600.0, 1.0, &calibri_font_cache(), &HashMap::new(), None, None, None).expect("grid");
+    filled(rec.take(), scale)
+}
+
+/// The boxes, lines and dashes that `cmds` fill on such a canvas.
+pub(super) fn filled(cmds: Vec<DrawCmd>, scale: f64) -> Vec<(String, [f64; 4])> {
     let canvas = Some(Mat::scale_translate(scale, scale, 0.0, 0.0));
-    let (mut fill, mut boxes) = (String::new(), Vec::new());
-    for cmd in rec.take() {
+    let (mut fill, mut stroke, mut boxes) = (String::new(), String::new(), Vec::new());
+    for cmd in cmds {
         match cmd {
             DrawCmd::SetFillStyle(color) => fill = color,
-            DrawCmd::FillOnPixels { x0, y0, x1, y1, width } => {
-                let (x, y, w, h) = on_pixels(canvas, x0, y0, x1, y1, width);
+            DrawCmd::SetStrokeStyle(color) => stroke = color,
+            DrawCmd::DashOnPixels { x0, y0, x1, y1, width, start, dash } => {
+                let (x, y, w, h) = on_pixels(canvas, x0, y0, x1, y1, width, 1.0);
+                let (down, end) = (x0 == x1, [x + w, y + h]);
+                let (dashes, offset) = dashes_on_pixels(canvas, down, if down { y0 } else { x0 }, start, &dash);
+                let mut at = if down { y } else { x } - offset;
+                for (n, part) in dashes.iter().cycle().enumerate() {
+                    let (from, to) = (at.max(if down { y } else { x }), (at + part).min(end[usize::from(down)]));
+                    if at >= end[usize::from(down)] - 1e-9 {
+                        break;
+                    }
+                    if n % 2 == 0 && to > from + 1e-9 {
+                        let dash = if down { [x, from, x + w, to] } else { [from, y, to, y + h] };
+                        boxes.push((stroke.clone(), dash.map(|edge| edge * scale)));
+                    }
+                    at += part;
+                }
+            }
+            DrawCmd::FillOnPixels { x0, y0, x1, y1, width, ends } => {
+                let (x, y, w, h) = on_pixels(canvas, x0, y0, x1, y1, width, ends);
                 boxes.push((fill.clone(), [x, y, x + w, y + h].map(|edge| edge * scale)));
             }
             _ => {}
@@ -54,7 +77,7 @@ fn painted(r: &SmlRenderer, scale: f64, scroll: (f64, f64)) -> Vec<(String, [f64
 
 /// The device pixel that holds the place `(column, row)` of the grid, both
 /// counted from 0 and in cells: `(1.5, 0.5)` is the middle of B1.
-fn pixel(r: &SmlRenderer, scale: f64, scroll: (f64, f64), (column, row): (f64, f64)) -> (f64, f64) {
+pub(super) fn pixel(r: &SmlRenderer, scale: f64, scroll: (f64, f64), (column, row): (f64, f64)) -> (f64, f64) {
     let geom = &r.ensure_geom(0, &calibri_font_cache()).expect("geometry").geom;
     let x = grid::row_gutter_width_for_max_row(geom.max_row) - scroll.0 + column * 61.0;
     let y = grid::COL_GUTTER_H - scroll.1 + row * 19.2;
@@ -63,7 +86,7 @@ fn pixel(r: &SmlRenderer, scale: f64, scroll: (f64, f64), (column, row): (f64, f
 
 /// The colour of a device pixel. Where a box covers it only in part, what lies
 /// below shows through.
-fn color_of(boxes: &[(String, [f64; 4])], (x, y): (f64, f64)) -> &str {
+pub(super) fn color_of(boxes: &[(String, [f64; 4])], (x, y): (f64, f64)) -> &str {
     let part = |from: f64, to: f64, at: f64| to.min(at + 1.0) - from.max(at);
     let covered = |[x0, y0, x1, y1]: [f64; 4]| part(x0, x1, x).min(part(y0, y1, y));
     let top = boxes.iter().rev().find(|(_, b)| covered(*b) > 1e-6);

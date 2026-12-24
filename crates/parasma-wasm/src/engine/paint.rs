@@ -417,11 +417,18 @@ pub(crate) trait Painter {
     /// lie on one axis: as many device pixels wide as come closest, at least one.
     /// A line of width 1 lies after its place, one of 2 on both sides of it, and
     /// one of 3 has one unit before it and two after. It begins and ends as a line
-    /// of width 1 across it does, so that it does not stick out where it meets
-    /// one. From a point to itself it is a square, which closes the corner of two
-    /// wider lines.
+    /// of width `ends` across it does, so that it does not stick out where it meets
+    /// one. From a point to itself it is what a line of `width` down and one of
+    /// `ends` across have in common there, which closes their corner.
     #[allow(dead_code)] // Only a sheet is drawn so.
-    fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64);
+    fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, ends: f64);
+    /// A line with `ends` of 1 in dashes, in the stroke colour. Each dash and each gap
+    /// of `dash` is whole device pixels long too. They are counted from `start` on the
+    /// axis that the line lies on, at the line's beginning or before it, so that a part
+    /// of a line has the dashes that the whole line has there.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code)] // Only a sheet is drawn so.
+    fn dash_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, start: f64, dash: &[f64]);
 
     // ── text ──────────────────────────────────────────────────────────────--
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue>;
@@ -610,6 +617,30 @@ pub(crate) struct CanvasPainter<'a> {
     matrix: Cell<Option<Mat>>,
 }
 
+/// `matrix`, if it neither turns nor mirrors what is drawn.
+fn upright(matrix: Option<Mat>) -> Mat {
+    matrix.filter(|m| m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0).unwrap_or(Mat::IDENTITY)
+}
+
+/// The nearest place between two pixels. The same edge of two boxes, worked out two
+/// ways, may differ in its last bits.
+fn near(at: f64) -> f64 {
+    (at + 0.5 + 1e-6).floor()
+}
+
+/// The dashes of [`Painter::dash_on_pixels`] for a line that begins at `from`, and how
+/// far into them that is, in the units it is drawn in.
+///
+/// MIRRORED in packages/parasma-core/src/replay.ts, as [`on_pixels`] is.
+pub(crate) fn dashes_on_pixels(matrix: Option<Mat>, down: bool, from: f64, start: f64, dash: &[f64]) -> (Vec<f64>, f64) {
+    let m = upright(matrix);
+    let (scale, shift) = if down { (m.d, m.f) } else { (m.a, m.e) };
+    let dash: Vec<f64> = dash.iter().map(|part| near(part * scale).max(1.0)).collect();
+    let past = near(from * scale + shift) - near(start * scale + shift);
+    let offset = past % dash.iter().sum::<f64>() / scale;
+    (dash.into_iter().map(|part| part / scale).collect(), offset)
+}
+
 /// The rectangle that [`Painter::fill_on_pixels`] fills on a canvas which draws
 /// with `matrix`, in the units it is drawn in. On one that turns or mirrors what
 /// it draws, or does not tell, a pixel is taken to be one of these units.
@@ -617,19 +648,17 @@ pub(crate) struct CanvasPainter<'a> {
 /// MIRRORED by `onPixels` in packages/parasma-core/src/replay.ts, so that the
 /// canvas here and the replay of a worker's list fill the same pixels. The
 /// display-list golden holds the two together.
-pub(crate) fn on_pixels(matrix: Option<Mat>, x0: f64, y0: f64, x1: f64, y1: f64, width: f64) -> Xywh {
-    let m = matrix.filter(|m| m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0).unwrap_or(Mat::IDENTITY);
-    // The same edge of two boxes, worked out two ways, may differ in its last bits.
-    let near = |at: f64| (at + 0.5 + 1e-6).floor();
-    let axis = |from: f64, to: f64, scale: f64, shift: f64| {
-        let wide = if from == to { width } else { width.min(1.0) };
-        let thick = if width > 0.0 { near(wide * scale).max(1.0) } else { 0.0 };
+pub(crate) fn on_pixels(matrix: Option<Mat>, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, ends: f64) -> Xywh {
+    let m = upright(matrix);
+    let axis = |from: f64, to: f64, wide: f64, scale: f64, shift: f64| {
+        let thick = if wide > 0.0 { near(wide * scale).max(1.0) } else { 0.0 };
         let before = near((wide / 2.0).floor() * scale);
         let start = near(from * scale + shift) - before;
         let end = near(to * scale + shift) - before + thick;
         ((start - shift) / scale, (end - start) / scale)
     };
-    let ((x, w), (y, h)) = (axis(x0, x1, m.a, m.e), axis(y0, y1, m.d, m.f));
+    let (across, along) = if x0 == x1 { (width, ends) } else { (ends, width) };
+    let ((x, w), (y, h)) = (axis(x0, x1, across, m.a, m.e), axis(y0, y1, along, m.d, m.f));
     (x, y, w, h)
 }
 
@@ -772,9 +801,24 @@ impl Painter for CanvasPainter<'_> {
     fn stroke_rect(&self, x: f64, y: f64, w: f64, h: f64) {
         self.ctx.stroke_rect(x, y, w, h);
     }
-    fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64) {
-        let (x, y, w, h) = on_pixels(self.matrix(), x0, y0, x1, y1, width);
+    fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, ends: f64) {
+        let (x, y, w, h) = on_pixels(self.matrix(), x0, y0, x1, y1, width, ends);
         self.ctx.fill_rect(x, y, w, h);
+    }
+    fn dash_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, start: f64, dash: &[f64]) {
+        let (x, y, w, h) = on_pixels(self.matrix(), x0, y0, x1, y1, width, 1.0);
+        let down = x0 == x1;
+        let (dash, offset) = dashes_on_pixels(self.matrix(), down, if down { y0 } else { x0 }, start, dash);
+        self.ctx.save();
+        self.set_line_dash(&dash);
+        self.ctx.set_line_dash_offset(offset);
+        self.ctx.set_line_width(if down { w } else { h });
+        self.ctx.begin_path();
+        let (x, y, w, h) = if down { (x + w / 2.0, y, 0.0, h) } else { (x, y + h / 2.0, w, 0.0) };
+        self.ctx.move_to(x, y);
+        self.ctx.line_to(x + w, y + h);
+        self.ctx.stroke();
+        self.ctx.restore();
     }
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue> {
         self.ctx.fill_text(text, x, y)
@@ -1130,8 +1174,12 @@ impl Painter for OffsetPainter<'_> {
     fn stroke_rect(&self, x: f64, y: f64, w: f64, h: f64) {
         self.inner.stroke_rect(self.ax(x), self.ay(y), w, h);
     }
-    fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64) {
-        self.inner.fill_on_pixels(self.ax(x0), self.ay(y0), self.ax(x1), self.ay(y1), width);
+    fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, ends: f64) {
+        self.inner.fill_on_pixels(self.ax(x0), self.ay(y0), self.ax(x1), self.ay(y1), width, ends);
+    }
+    fn dash_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, start: f64, dash: &[f64]) {
+        let start = if x0 == x1 { self.ay(start) } else { self.ax(start) };
+        self.inner.dash_on_pixels(self.ax(x0), self.ay(y0), self.ax(x1), self.ay(y1), width, start, dash);
     }
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue> {
         self.inner.fill_text(text, self.ax(x), self.ay(y))
@@ -1276,9 +1324,9 @@ mod offset_tests {
             let whole = |at: f64| assert!((at - at.round()).abs() < 1e-6, "{at} at {scale}");
             for row in 0..200 {
                 let (top, height) = (f64::from(row) * 19.2 - 7.3, 19.2);
-                let (_, y, _, h) = on_pixels(m, 0.0, top, 50.0, top + height, 0.0);
-                let (_, next, ..) = on_pixels(m, 0.0, f64::from(row + 1) * 19.2 - 7.3, 50.0, 1e4, 0.0);
-                let (_, line, _, thick) = on_pixels(m, 0.0, top + height, 50.0, top + height, 1.0);
+                let (_, y, _, h) = on_pixels(m, 0.0, top, 50.0, top + height, 0.0, 0.0);
+                let (_, next, ..) = on_pixels(m, 0.0, f64::from(row + 1) * 19.2 - 7.3, 50.0, 1e4, 0.0, 0.0);
+                let (_, line, _, thick) = on_pixels(m, 0.0, top + height, 50.0, top + height, 1.0, 1.0);
                 whole(on_device(y));
                 whole(on_device(y + h));
                 assert!((y + h - next).abs() < 1e-6 && (line - next).abs() < 1e-6, "row {row} at {scale}");
@@ -1293,14 +1341,14 @@ mod offset_tests {
     fn a_line_on_pixels_ends_at_the_far_side_of_a_thin_one() {
         let m = Some(Mat::scale_translate(2.0, 2.0, 0.0, 0.0));
         // Down the right side of a box and along its foot, 1 wide and 2 wide.
-        assert_eq!(on_pixels(m, 10.0, 0.0, 10.0, 20.0, 1.0), (10.0, 0.0, 1.0, 21.0));
-        assert_eq!(on_pixels(m, 0.0, 20.0, 10.0, 20.0, 1.0), (0.0, 20.0, 11.0, 1.0));
-        assert_eq!(on_pixels(m, 10.0, 0.0, 10.0, 20.0, 2.0), (9.0, 0.0, 2.0, 21.0));
+        assert_eq!(on_pixels(m, 10.0, 0.0, 10.0, 20.0, 1.0, 1.0), (10.0, 0.0, 1.0, 21.0));
+        assert_eq!(on_pixels(m, 0.0, 20.0, 10.0, 20.0, 1.0, 1.0), (0.0, 20.0, 11.0, 1.0));
+        assert_eq!(on_pixels(m, 10.0, 0.0, 10.0, 20.0, 2.0, 1.0), (9.0, 0.0, 2.0, 21.0));
         // And the corner of two wide ones.
-        assert_eq!(on_pixels(m, 10.0, 20.0, 10.0, 20.0, 2.0), (9.0, 19.0, 2.0, 2.0));
+        assert_eq!(on_pixels(m, 10.0, 20.0, 10.0, 20.0, 2.0, 3.0), (9.0, 19.0, 2.0, 3.0));
         // Turned, it is drawn where it was asked for.
         let turned = Some(Mat { a: 0.0, b: 2.0, c: -2.0, d: 0.0, e: 0.0, f: 0.0 });
-        assert_eq!(on_pixels(turned, 1.0, 2.0, 4.0, 6.0, 0.0), (1.0, 2.0, 3.0, 4.0));
+        assert_eq!(on_pixels(turned, 1.0, 2.0, 4.0, 6.0, 0.0, 0.0), (1.0, 2.0, 3.0, 4.0));
     }
 
     /// A `Painter` that folds min/max over every coordinate it RECEIVES (so, as
@@ -1400,7 +1448,10 @@ mod offset_tests {
             self.fold_x(x + w);
             self.fold_y(y + h);
         }
-        fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, _width: f64) {
+        fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, _width: f64, _ends: f64) {
+            self.fill_rect(x0, y0, x1 - x0, y1 - y0);
+        }
+        fn dash_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, _width: f64, _start: f64, _dash: &[f64]) {
             self.fill_rect(x0, y0, x1 - x0, y1 - y0);
         }
         fn stroke_rect(&self, x: f64, y: f64, w: f64, h: f64) {

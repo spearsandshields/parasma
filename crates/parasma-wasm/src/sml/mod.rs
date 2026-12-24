@@ -26,6 +26,7 @@
 
 pub(crate) mod blank;
 pub(crate) mod drawings;
+mod edges;
 mod fit;
 pub(crate) mod format;
 pub(crate) mod grid;
@@ -598,7 +599,9 @@ impl SmlRenderer {
         // Viewport dims in CONTENT space: at 50% zoom an 800px canvas shows
         // 1600 content px (more rows/cols), at 150% it shows ~533 (fewer).
         let (view_cw, view_ch) = (view_w / zoom, view_h / zoom);
-        let (r0, r1, win_x1) = grid_window(geom, scroll_x, scroll_y, view_cw, view_ch);
+        // The cells just outside have a part in the borders at the rim of the window.
+        let reach = render::BORDER_REACH;
+        let (r0, r1, win_x1) = grid_window(geom, scroll_x + reach, scroll_y - reach, view_cw, view_ch + 2.0 * reach);
         let Some(page) = self.window_page(sheet_idx, font_cache, r0, r1, win_x1) else {
             return Ok(());
         };

@@ -6,14 +6,15 @@
 //! module each format re-declared its own struct (`CellBorderEdge`, `BorderEdge`,
 //! `ShapeOutline`) with drifting field names. The [`Edge`] struct unifies the
 //! data; each format draws it its own way: WML in the line styles of Word
-//! ([`stroke_styled`]), SML as solid lines on whole device pixels, and PML as
+//! ([`stroke_styled`]), SML on whole device pixels (`sml/edges.rs`), and PML as
 //! strokes with the `<a:ln>` dash.
 
 /// One drawable box edge: a colour + its width in pixels (`stroke_styled` draws
 /// one thinner than a pixel a pixel wide), plus an optional dash
 /// pattern (an on/off array already scaled in units the caller understands —
-/// only PML currently populates it; WML/SML leave it `None`), and the line
-/// style WML borders draw in (`stroke_styled` composes it).
+/// PML and SML populate it; WML leaves it `None`), and the line style WML
+/// borders draw in (`stroke_styled` composes it), of which SML has
+/// `Single` and `Double`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Edge {
     pub color: String,
@@ -155,7 +156,7 @@ impl Edge {
         // inset the reverse.
         let lit = matches!(side, EdgeSide::Top | EdgeSide::Left);
         match self.style {
-            S::Single | S::Thick => vec![line(0.0, w)],
+            S::Single | S::Thick => vec![LinePart { dash: self.dash.clone(), ..line(0.0, w) }],
             S::Double => stack(&[w, w], w),
             S::Triple => stack(&[w, w, w], w),
             S::Dotted => dashed(vec![w, w]),
