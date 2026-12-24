@@ -4,10 +4,13 @@
 //! The cases are small on purpose, so that what they guard against shows in a
 //! test, and even then takes less than 100 MB.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::oracle_tests::{build_docx, load_test_fonts};
+use crate::wml::linebreak::Item;
+use crate::wml::page::PageElement;
 use crate::{LoadedDoc, Viewer};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -18,7 +21,10 @@ const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relations
 fn docx(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
     const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
     let rels = |inner: &str| format!(r#"<Relationships xmlns="{PACKAGE}/relationships">{inner}</Relationships>"#);
-    let word = |root: &str, inner: &str| format!(r#"<w:{root} xmlns:w="{W}" xmlns:r="{R}">{inner}</w:{root}>"#);
+    let word = |root: &str, inner: &str| {
+        let root = if root == "header" { "hdr" } else { root };
+        format!(r#"<w:{root} xmlns:w="{W}" xmlns:r="{R}">{inner}</w:{root}>"#)
+    };
     let mut files = vec![
         ("[Content_Types].xml".to_string(), format!(r#"<Types xmlns="{PACKAGE}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#)),
         ("_rels/.rels".to_string(), rels(&format!(r#"<Relationship Id="rId1" Type="{R}/officeDocument" Target="word/document.xml"/>"#))),
@@ -39,6 +45,17 @@ fn open(body: &str, parts: &[(&str, &str)]) -> Viewer {
     load_test_fonts(&mut viewer);
     viewer.load_docx(docx(body, parts)).expect("load_docx");
     viewer
+}
+
+/// Every item in the body's lines, after a layout.
+fn body_items<T>(viewer: &Viewer, read: impl Fn(&Item) -> T) -> Vec<T> {
+    viewer.run_layout_native().expect("layout");
+    let pages = viewer.pages.borrow();
+    let lines = pages.iter().flat_map(|p| &p.elements).filter_map(|e| match e {
+        PageElement::Line(line) => Some(line),
+        PageElement::TableRow(_) => None,
+    });
+    lines.flat_map(|l| &l.segments).flat_map(|s| &s.items).map(read).collect()
 }
 
 /// What the first page draws.
@@ -88,4 +105,44 @@ fn the_instances_of_a_list_share_its_levels() {
     assert!(Rc::ptr_eq(&one.lvl_text, &other.lvl_text) && Rc::ptr_eq(&one.rpr, &other.rpr));
     assert!(Rc::ptr_eq(one.p_pr.as_ref().unwrap(), other.p_pr.as_ref().unwrap()));
     assert_eq!(one.lvl_text.len(), 255);
+}
+
+#[test]
+fn the_items_of_a_link_share_its_target() {
+    // Four links of 100 runs of three words each: two by their bookmark, one
+    // by a field, and one that is longer than a link can be.
+    let anchor = |n: usize| "a".repeat(n);
+    let runs = "<w:r><w:t>one two three </w:t></w:r>".repeat(100);
+    let link = |to: String| format!(r#"<w:p><w:hyperlink w:anchor="{to}">{runs}</w:hyperlink></w:p>"#);
+    let field = format!(r#"<w:p><w:fldSimple w:instr="HYPERLINK \l &quot;{}&quot;">{runs}</w:fldSimple></w:p>"#, anchor(5_000));
+    let viewer = open(&[link(anchor(8_000)), link(anchor(7_000)), field, link(anchor(8_193))].concat(), &[]);
+    let links = body_items(&viewer, |item| item.link.clone());
+    assert_eq!(links.iter().flatten().count(), 900);
+    let targets: HashSet<(*const u8, usize)> = links.iter().flatten().map(|l| (l.as_ptr(), l.len())).collect();
+    assert_eq!(targets.len(), 3);
+}
+
+#[test]
+fn text_stands_in_so_many_comments() {
+    let mark = |kind: &str, i: i64| format!(r#"<w:commentRange{kind} w:id="{i}"/>"#);
+    let all = |kind: &str| (0..1_000).map(|i| mark(kind, i)).collect::<String>();
+    let text = "<w:r><w:t>one two three </w:t></w:r>";
+    let viewer = open(&format!("<w:p>{}{text}{}{text}</w:p>", all("Start"), all("End")), &[]);
+    let open_at = body_items(&viewer, |item| (!item.text.is_empty()).then_some(item.comment_ids.len()));
+    assert_eq!(open_at.into_iter().flatten().collect::<Vec<_>>(), [64, 64, 64, 0, 0, 0]);
+}
+
+#[test]
+fn a_running_head_is_a_page_of_text_or_two() {
+    let style = r#"<w:style w:type="paragraph" w:styleId="H"><w:name w:val="Head"/><w:rPr><w:sz w:val="2"/></w:rPr></w:style>"#;
+    let header = r#"<w:p><w:fldSimple w:instr="STYLEREF Head"><w:r><w:t>x</w:t></w:r></w:fldSimple></w:p>"#;
+    let body = format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="H"/></w:pPr><w:r><w:t>{}</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr>"#,
+        "word ".repeat(2_500)
+    );
+    let viewer = open(&body, &[("styles", style), ("header", header)]);
+    viewer.run_layout_native().expect("layout");
+    let pages = viewer.pages.borrow();
+    let items = pages[0].header_lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items);
+    assert_eq!(items.map(|i| i.text.chars().count()).sum::<usize>(), 10_000);
 }

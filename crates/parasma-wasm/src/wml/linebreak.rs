@@ -15,6 +15,7 @@
 //! must not drift on a pure move.
 
 use std::borrow::Borrow;
+use std::rc::Rc;
 
 use smallvec::SmallVec;
 use wasm_bindgen::JsValue;
@@ -122,12 +123,13 @@ impl AnchoredImageInfo {
 struct RunEntry<'a> {
     run: &'a ooxml_wml::types::Run,
     field: Option<FieldCode>,
-    link: Option<String>,
+    link: Option<Rc<str>>,
     text_override: Option<String>,
     /// A check box shown in place of the run's text, which is then empty
     /// (`FieldFrame::show`).
     check_box: Option<field::CheckBox>,
-    track_change: Option<TrackChange>,
+    /// Its tracked insertion or deletion (§17.13.5), in its author's colour.
+    track_change: Option<(Revision, &'static str)>,
     comment_ids: CommentIds,
     /// The run sits in a table-of-contents entry: a hyperlink to a `_Toc`
     /// bookmark, as Word's TOC field writes them.
@@ -241,6 +243,7 @@ pub(crate) fn collect_items(
     // result is kept.
     let mut simple_field_done: Option<*const ooxml_wml::types::CTSimpleField> = None;
     let mut simple_field_kept = false;
+    let mut links = LastLink::default();
 
     // ── OMML math interleave (§22.1) ──────────────────────────────────────────
     // Math atoms live in `paragraph.extra_children` as PositionedNodes keyed by
@@ -319,7 +322,7 @@ pub(crate) fn collect_items(
                 para_bookmarks.push(comment_anchor_name(id));
                 // A start with no end anchors the comment as a point: an
                 // open range would shade the rest of the document.
-                if comment_range_has(id, true) && !open_comments.contains(&id) {
+                if comment_range_has(id, true) && open_comments.len() < MAX_OPEN_COMMENTS && !open_comments.contains(&id) {
                     open_comments.push(id);
                 }
             }
@@ -347,15 +350,12 @@ pub(crate) fn collect_items(
                 // can emit clickable rects. Tracked insertions and deletions
                 // (§17.13.5) render with redline styling.
                 let entry = RunEntry {
-                    link: ctx.hyperlink.and_then(hyperlink_target),
+                    link: ctx.hyperlink.and_then(|h| links.get(h, || hyperlink_target(h))),
                     toc_entry: ctx
                         .hyperlink
                         .and_then(|h| h.anchor.as_deref())
                         .is_some_and(|a| a.starts_with("_Toc")),
-                    track_change: ctx.revision.map(|(kind, author)| match kind {
-                        Revision::Inserted => TrackChange::Inserted(author.to_owned()),
-                        Revision::Deleted => TrackChange::Deleted(author.to_owned()),
-                    }),
+                    track_change: ctx.revision.map(|(kind, author)| (kind, author_color(author))),
                     explicit: ctx.explicit,
                     ..RunEntry::new(r, snapshot(&open_comments))
                 };
@@ -367,7 +367,7 @@ pub(crate) fn collect_items(
                 if let Some(fld) = ctx.simple_field {
                     let instr = field::simple_instr(fld);
                     let entry = RunEntry {
-                        link: field::link_target(&instr).map(link_string).or(entry.link),
+                        link: links.get(fld, || field::link_target(&instr).and_then(link_of_field)).or(entry.link),
                         ..entry
                     };
                     let field = resolve_field_code(&instr);
@@ -516,7 +516,7 @@ pub(crate) fn collect_items(
         } = entry;
         // Deleted runs store their text in <w:delText>. In All-Markup view that
         // text must still render (struck through), so it counts for deletions.
-        let deleted = matches!(track_change, Some(TrackChange::Deleted(_)));
+        let deleted = matches!(track_change, Some((Revision::Deleted, _)));
         let has_text = match text_override {
             Some(t) => !t.is_empty(),
             None => RunText::any_in(run, deleted),
@@ -574,15 +574,15 @@ pub(crate) fn collect_items(
         // Tracked-change redline styling (§17.13.5): insertion → author color
         // + underline; deletion → author color + strikethrough. "All Markup".
         match track_change {
-            Some(TrackChange::Inserted(author)) => {
-                style.color = author_color(author).to_owned();
+            Some((Revision::Inserted, color)) => {
+                style.color = (*color).to_owned();
                 style.auto_color = false;
                 if style.underline == Underline::None {
                     style.underline = Underline::Single;
                 }
             }
-            Some(TrackChange::Deleted(author)) => {
-                style.color = author_color(author).to_owned();
+            Some((Revision::Deleted, color)) => {
+                style.color = (*color).to_owned();
                 style.auto_color = false;
                 style.strikethrough = true;
             }
@@ -2310,7 +2310,7 @@ pub(crate) struct Item {
     /// Hyperlink target for this item, if it sits inside a `<w:hyperlink>`.
     /// `"url:<href>"` for external links, `"anchor:<bookmark>"` for internal.
     /// Used to build clickable link rectangles for the JS hit-test layer.
-    pub(crate) link: Option<String>,
+    pub(crate) link: Option<Rc<str>>,
     /// Name of a `<w:bookmarkStart>` anchored at this item's position, if any.
     /// Used as the scroll target for internal anchor links. Paragraph-first
     /// granularity: the paragraph's first item carries its bookmark(s).
@@ -2683,6 +2683,12 @@ impl Item {
 /// Per-item comment-range id set (see `Item::comment_ids`). Inline up to one id.
 pub(crate) type CommentIds = SmallVec<[i64; 1]>;
 
+/// The most comment ranges that text stands in at once. Every item keeps the
+/// ids of all of them, and past a few their colours over each other are one. A
+/// range that would be one more is not shaded; its comment is still listed, at
+/// its place.
+const MAX_OPEN_COMMENTS: usize = 64;
+
 /// The `Item::char_start`/`char_len` sentinel for items NOT born in
 /// `collect_items` (numbering markers, inline images, footnote/endnote refs,
 /// page breaks, bookmarks). Hit-test snaps a sentinel to paragraph-start.
@@ -2789,7 +2795,7 @@ fn show_running_head<'a>(queue: &mut Vec<Pending<'a>>, start: usize, text: Strin
         .iter()
         .map(|p| match p {
             Pending::Run(e) => e.text_override.clone().unwrap_or_else(|| {
-                stored_text(e.run, matches!(e.track_change, Some(TrackChange::Deleted(_))), font_cache)
+                stored_text(e.run, matches!(e.track_change, Some((Revision::Deleted, _))), font_cache)
             }),
             Pending::Math(_) => "\u{FFFC}".to_owned(),
         })
@@ -2803,13 +2809,6 @@ fn show_running_head<'a>(queue: &mut Vec<Pending<'a>>, start: usize, text: Strin
     });
     queue.truncate(start);
     queue.push(Pending::Run(RunEntry { field: None, text_override: Some(text), ..first.unwrap_or(mark) }));
-}
-
-/// A run's tracked-change state (§17.13.5). `author` drives the redline color.
-#[derive(Clone)]
-enum TrackChange {
-    Inserted(String),
-    Deleted(String),
 }
 
 /// Synthetic scroll-anchor name for a comment's range start, stamped onto the
@@ -2896,7 +2895,8 @@ pub(crate) fn author_color(author: &str) -> &'static str {
         "#E36C09", // orange
         "#1F9CA8", // teal
     ];
-    let h = author.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize));
+    // A name is a few words, and there is one for each change.
+    let h = author.bytes().take(255).fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize));
     PALETTE[h % PALETTE.len()]
 }
 
@@ -2915,7 +2915,7 @@ struct FieldFrame<'a> {
     shown: Option<Shown>,
     /// The field's link (HYPERLINK, or `\h` on a reference), stamped on its
     /// result runs.
-    link: Option<String>,
+    link: Option<Rc<str>>,
     /// True once the live value has been emitted for one result run.
     emitted: bool,
     /// `w:fldLock` on the begin mark (§17.16.18): the stored result stays.
@@ -2954,7 +2954,7 @@ impl FieldFrame<'_> {
         if !self.locked {
             self.running_head = crate::wml::running_head::field_text(&self.instr, ctx);
         }
-        self.link = field::link_target(&self.instr).map(link_string);
+        self.link = field::link_target(&self.instr).and_then(link_of_field);
     }
 
     /// `entry`, a result run or the end mark, showing what the field shows
@@ -2974,12 +2974,41 @@ impl FieldFrame<'_> {
     }
 }
 
-/// A field link in the form runs carry (`url:` or `anchor:`), as
-/// `hyperlink_target` writes them.
-fn link_string(link: field::FieldLink) -> String {
+/// The most bytes of a link's target. Every link on a page goes to the page
+/// that shows it with its target, and a server takes no longer address (8 KB
+/// is where the common ones stop). A bookmark's name has 40 characters.
+const MAX_LINK: usize = 8_192;
+
+/// A link in the form items carry: `kind` is `url` or `anchor`. `None` past
+/// [`MAX_LINK`]: its text is then no link.
+pub(crate) fn link_target(kind: &str, target: &str) -> Option<Rc<str>> {
+    (target.len() <= MAX_LINK).then(|| format!("{kind}:{target}").into())
+}
+
+fn link_of_field(link: field::FieldLink) -> Option<Rc<str>> {
     match link {
-        field::FieldLink::Url(u) => format!("url:{u}"),
-        field::FieldLink::Anchor(a) => format!("anchor:{a}"),
+        field::FieldLink::Url(u) => link_target("url", &u),
+        field::FieldLink::Anchor(a) => link_target("anchor", &a),
+    }
+}
+
+/// The target of the hyperlink or field that the last run stood in, which its
+/// next runs share.
+#[derive(Default)]
+struct LastLink(Option<(*const (), Option<Rc<str>>)>);
+
+impl LastLink {
+    /// The target of `element`, read by `read` for its first run.
+    fn get<T>(&mut self, element: &T, read: impl FnOnce() -> Option<Rc<str>>) -> Option<Rc<str>> {
+        let at = std::ptr::from_ref(element).cast();
+        match &self.0 {
+            Some((last, link)) if *last == at => link.clone(),
+            _ => {
+                let link = read();
+                self.0 = Some((at, link.clone()));
+                link
+            }
+        }
     }
 }
 
@@ -3195,10 +3224,10 @@ fn names_undefined_style(run: &ooxml_wml::types::Run, ctx: &StyleContext, style_
 
 /// A hyperlink's target (§17.16.22): its external URL, through the
 /// relationship `r:id` names, or its internal bookmark `w:anchor`.
-fn hyperlink_target(h: &ooxml_wml::types::Hyperlink) -> Option<String> {
+fn hyperlink_target(h: &ooxml_wml::types::Hyperlink) -> Option<Rc<str>> {
     match h.id {
-        Some(ref rid) => HYPERLINK_RELS.with(|m| m.borrow().get(rid).map(|u| format!("url:{u}"))),
-        None => h.anchor.as_ref().map(|a| format!("anchor:{a}")),
+        Some(ref rid) => HYPERLINK_RELS.with(|m| m.borrow().get(rid).cloned()),
+        None => h.anchor.as_ref().and_then(|a| link_target("anchor", a)),
     }
 }
 

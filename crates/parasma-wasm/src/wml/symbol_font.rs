@@ -62,7 +62,7 @@ impl SymbolFont {
     /// The symbol font `family` names, if it names one. Matching ignores case,
     /// spaces and hyphens, and reads the first name of a `;`-separated list.
     pub(crate) fn from_family(family: &str) -> Option<Self> {
-        let first = family.split(';').next().unwrap_or("");
+        let first = crate::engine::fonts::font_names(family).split(';').next().unwrap_or("");
         let key: String = first
             .chars()
             .filter(|c| !matches!(c, ' ' | '-'))

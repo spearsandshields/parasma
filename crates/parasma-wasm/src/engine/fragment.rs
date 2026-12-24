@@ -57,7 +57,7 @@ pub(crate) struct FragRun {
     pub(crate) highlight: Option<String>,
     pub(crate) run_shading: Option<String>,
     pub(crate) vert_align: &'static str,
-    pub(crate) link: Option<String>,
+    pub(crate) link: Option<std::rc::Rc<str>>,
     pub(crate) image: Option<ImageRef>,
     pub(crate) footnote_mark: Option<String>,
 }

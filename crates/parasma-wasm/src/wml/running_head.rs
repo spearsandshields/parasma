@@ -62,6 +62,7 @@ use std::cell::RefCell;
 use ooxml_wml::ext::StyleContext;
 use ooxml_wml::types::{BlockContent, STStyleType};
 
+use crate::engine::raw_xml::first_chars;
 use crate::field::{self, FieldInstruction, TextCase};
 use crate::wml::content_walk;
 use crate::wml::hdr_ftr::HdrFtrSlot;
@@ -195,6 +196,10 @@ pub(crate) fn mark_sections(sections: &mut [Section], ctx: &StyleContext) -> Vec
     styles
 }
 
+/// The most characters of a running head, about two pages of text. Each page's
+/// header is laid out with it, once for each field that shows it.
+const MAX_HEAD: usize = 10_000;
+
 /// The body's running-head paragraphs: those of the styles the running heads
 /// name, in document order, and the text of each. It grows section by
 /// section, as the body's caches are built.
@@ -233,7 +238,7 @@ impl RunningHeads {
             ) {
                 let text = metas
                     .get(id as usize)
-                    .map_or_else(String::new, |m| m.logical_text.clone());
+                    .map_or_else(String::new, |m| first_chars(&m.logical_text, MAX_HEAD).to_owned());
                 self.push(id, s, text);
             }
         });

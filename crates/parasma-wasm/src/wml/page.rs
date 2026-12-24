@@ -444,7 +444,7 @@ pub(crate) struct LinkRect {
     pub(crate) y: f64,
     pub(crate) w: f64,
     pub(crate) h: f64,
-    pub(crate) target: String,
+    pub(crate) target: std::rc::Rc<str>,
 }
 
 impl PageLayout {

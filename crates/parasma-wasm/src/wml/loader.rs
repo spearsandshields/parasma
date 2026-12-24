@@ -21,6 +21,7 @@ use crate::engine::vml::names_imagedata_rel;
 use crate::field;
 use crate::wml::content_walk::ContentMut;
 use crate::wml::hdr_ftr::HdrFtrSlot;
+use crate::wml::linebreak::link_target;
 use crate::wml::numbering::{MarkerRunOverrides, NumberingLevelDef, PictureBullet, LEVELS};
 use crate::wml::section::{PageGeometry, PageNumbering, SectionBreakType};
 
@@ -675,13 +676,13 @@ fn load_image<R: std::io::Read + std::io::Seek>(
     }
 }
 
-/// The URL a relationship points to when it is an external hyperlink
-/// (§17.16.22), else `None`. Per OPC (ECMA-376 Part 2) an absent TargetMode is
+/// The link target ([`link_target`]) of a relationship that is an external
+/// hyperlink (§17.16.22), else `None`. Per OPC (ECMA-376 Part 2) an absent TargetMode is
 /// Internal, and an Internal target is a package part path resolved relative
 /// to its part: reporting it as a URL misled consumers into treating
 /// "attachedPart.xml" (or worse) as a navigable href.
-pub(crate) fn external_link<'r>(rel_type: &str, external: bool, target: &'r str) -> Option<&'r str> {
-    (rel_type.contains("/hyperlink") && external).then_some(target)
+pub(crate) fn external_link(rel_type: &str, external: bool, target: &str) -> Option<Rc<str>> {
+    (rel_type.contains("/hyperlink") && external).then(|| link_target("url", target)).flatten()
 }
 
 /// Where a document keeps what the relationships of its parts name: the pictures
@@ -689,7 +690,7 @@ pub(crate) fn external_link<'r>(rel_type: &str, external: bool, target: &'r str)
 pub(crate) struct RelTargets<'a> {
     pub(crate) images: &'a mut HashMap<String, ImageBytes>,
     pub(crate) charts: &'a mut HashMap<String, Vec<u8>>,
-    pub(crate) links: &'a mut HashMap<String, String>,
+    pub(crate) links: &'a mut HashMap<String, Rc<str>>,
 }
 
 impl RelTargets<'_> {
@@ -704,7 +705,7 @@ impl RelTargets<'_> {
         for rel in part_rels.iter() {
             let namespaced_id = part_rel_id(part, &rel.id);
             if let Some(url) = external_link(&rel.relationship_type, rel.is_external(), &rel.target) {
-                self.links.insert(namespaced_id, url.to_owned());
+                self.links.insert(namespaced_id, url);
             } else if rel.relationship_type.ends_with("/chart") {
                 remap.insert(rel.id.clone(), namespaced_id.clone());
                 if let Ok(xml) = doc.package_mut().read_part(&part_target(part, &rel.target)) {

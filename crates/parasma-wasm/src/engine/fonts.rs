@@ -1293,6 +1293,13 @@ pub(crate) fn resolve_font_slot(class: FontSlot, run_is_complex: bool) -> FontSl
     }
 }
 
+/// The part of a document's font name, or `;`-separated list of them, that is
+/// read: 255 characters. A name in Windows has at most 31. It is looked up
+/// again for each run, and compared with every face there is.
+pub(crate) fn font_names(doc_family: &str) -> &str {
+    crate::engine::raw_xml::first_chars(doc_family, 255)
+}
+
 /// Fallible half of `resolve_font_with_fallbacks` (mechanical split — the two
 /// together must stay byte-identical to the pre-split fn for every existing
 /// caller): try each ';'-separated name through the substitution chain and the
@@ -1301,7 +1308,7 @@ pub(crate) fn resolve_font_slot(class: FontSlot, run_is_complex: bool) -> FontSl
 /// family instead of falling to the document default: a font with no
 /// substitute, such as OpenSymbol, has no face to load.
 pub(crate) fn try_resolve_font(doc_family: &str, font_cache: &FontCache) -> Option<String> {
-    let parts: Vec<&str> = doc_family.split(';').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let parts: Vec<&str> = font_names(doc_family).split(';').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
     for part in &parts {
         let resolved = font_cache.resolve_family_name(part).unwrap_or_else(|| part.to_string());
         if font_cache.has_family(&resolved) {

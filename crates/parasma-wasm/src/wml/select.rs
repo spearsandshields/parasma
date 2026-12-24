@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use ooxml_wml::types::STNumberFormat;
 
@@ -146,7 +147,7 @@ pub(crate) struct RunMeta {
     pub(crate) char_start: u32,
     pub(crate) char_len: u32,
     pub(crate) style: RunStyle,
-    pub(crate) link: Option<String>,
+    pub(crate) link: Option<Rc<str>>,
     pub(crate) image: Option<ImageRef>,
     pub(crate) footnote_mark: Option<String>,
 }
@@ -2046,7 +2047,7 @@ mod tests {
             char_start: 0,
             char_len: 4,
             style,
-            link: Some("url:https://example.com".to_string()),
+            link: Some("url:https://example.com".into()),
             image: None,
             footnote_mark: None,
         };
@@ -2370,7 +2371,7 @@ mod tests {
     #[test]
     fn build_para_runs_captures_link() {
         let mut it = mk_item("link", 40.0, &[(0, 10.0), (1, 10.0), (2, 10.0), (3, 10.0)], false, 0);
-        it.link = Some("url:https://a.example".to_string());
+        it.link = Some("url:https://a.example".into());
         let runs = build_para_runs(&[it]);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].link.as_deref(), Some("url:https://a.example"));

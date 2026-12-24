@@ -305,9 +305,10 @@ pub fn parse(input: &str) -> FieldInstruction {
 
 /// A simple field's instruction (`w:instr`, §17.16.19). The parser hands
 /// attribute values through with their entities undecoded, and Word writes
-/// a quoted argument's quotes as `&quot;`.
+/// a quoted argument's quotes as `&quot;`. Each run of the stored result reads
+/// it again, so no more of it is read than the longest link takes twice.
 pub fn simple_instr(fld: &ooxml_wml::types::CTSimpleField) -> String {
-    crate::engine::raw_xml::decode_char_refs(&fld.instr)
+    crate::engine::raw_xml::decode_char_refs(crate::engine::raw_xml::first_chars(&fld.instr, 16_384))
 }
 
 /// Whether a field's `w:fldLock` (§17.16.18, §17.16.19) is on: its stored

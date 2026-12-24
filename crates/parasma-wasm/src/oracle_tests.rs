@@ -12188,7 +12188,7 @@ fn internal_targetmode_rel_is_not_reported_as_url() {
             for it in &s.items {
                 if it.text.contains("intrel") { intrel_items += 1; }
                 if let Some(ref link) = it.link {
-                    stamped.push((it.text.clone(), link.clone()));
+                    stamped.push((it.text.clone(), link.to_string()));
                 }
             }
         }
@@ -20456,7 +20456,7 @@ fn link_run(id: &str, text: &str) -> String {
 }
 
 /// The link of the first item of `lines` whose text is `text`.
-fn link_of(lines: &[PagedLine], text: &str) -> Option<String> {
+fn link_of(lines: &[PagedLine], text: &str) -> Option<std::rc::Rc<str>> {
     lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items).find(|i| i.text == text)
         .unwrap_or_else(|| panic!("{text:?} not in the lines")).link.clone()
 }
@@ -20501,7 +20501,7 @@ fn a_notes_links_and_pictures_are_its_own_parts() {
         docx = unzip_add(docx, &format!("word/media/{kind}.png"), kind);
     }
     let v = layout(docx);
-    let mut links: Vec<String> = v.pages.borrow()[0].link_rects().into_iter().map(|r| r.target).collect();
+    let mut links: Vec<String> = v.pages.borrow()[0].link_rects().into_iter().map(|r| r.target.to_string()).collect();
     links.sort();
     assert_eq!(links, ["url:https://body.example/", "url:https://endnote.example/", "url:https://footnote.example/"]);
     let rec = RecordingPainter::new();
@@ -20523,7 +20523,7 @@ fn header_and_footer_links_are_clickable() {
     let footer = p("", &link_run("rId9", "Footlink"));
     let v = layout(part_links_docx(&header, &footer, &p("", &link_run("rId9", "Bodylink"))));
     let rects = v.pages.borrow()[0].link_rects();
-    let rect = |target: &str| rects.iter().find(|r| r.target == target)
+    let rect = |target: &str| rects.iter().find(|r| *r.target == *target)
         .unwrap_or_else(|| panic!("no rect for {target}: {rects:?}")).clone();
     let head = rect("url:https://header.example/");
     assert!(head.y > 40.0 && head.y + head.h <= 96.0, "the header link sits in the header band: {head:?}");
@@ -20567,7 +20567,7 @@ fn a_link_in_a_text_box_is_clickable_where_the_box_draws_it() {
     let rects = page.link_rects();
     for ((fx, fy, fw, fh), target) in &frames {
         let target = target.as_deref().expect("a link");
-        let r = rects.iter().find(|r| r.target == target).unwrap_or_else(|| panic!("no rect for {target}: {rects:?}"));
+        let r = rects.iter().find(|r| *r.target == *target).unwrap_or_else(|| panic!("no rect for {target}: {rects:?}"));
         assert!(r.w > 0.0 && r.x >= *fx && r.x + r.w <= fx + fw && r.y >= *fy && r.y + r.h <= fy + fh,
             "{target}'s rect {r:?} lies in its box ({fx}, {fy}, {fw}, {fh})");
     }
@@ -27518,7 +27518,7 @@ fn a_link_in_a_header_text_box_is_clickable() {
     let tb = &pages[0].header_floats.text_boxes[0];
     near(tb.x, 100.0, "the box sits 100 px across the page");
     let rects = pages[0].link_rects();
-    let r = rects.iter().find(|r| r.target == "url:https://header.example/")
+    let r = rects.iter().find(|r| &*r.target == "url:https://header.example/")
         .unwrap_or_else(|| panic!("the box's link has a rect: {rects:?}"));
     let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
     assert!(r.w > 0.0 && cx > tb.x && cx < tb.x + tb.width_px && cy > tb.y && cy < tb.y + tb.height_px,
@@ -30116,7 +30116,7 @@ fn text_nested_two_deep_is_read_like_any_other() {
     assert_eq!(selected.len(), 1);
     assert!((selected[0].x - at.x).abs() < 0.01 && (selected[0].w - at.w).abs() < 0.01, "{:?}", (selected[0].x, selected[0].w, at.x, at.w));
     let links = pages[0].link_rects();
-    assert_eq!(links.iter().map(|l| l.target.as_str()).collect::<Vec<_>>(), ["url:https://nested.example/"]);
+    assert_eq!(links.iter().map(|l| &*l.target).collect::<Vec<_>>(), ["url:https://nested.example/"]);
 }
 
 /// `table` with a border round and between its cells, every cell filled, and
@@ -31847,7 +31847,7 @@ fn text_in_a_grouped_box_is_found_by_search_and_its_links_are_clickable() {
         assert!(r.y >= gy + 50.0 - 0.5 && r.y + r.h <= gy + 70.5, "in its box: {} + {} from {gy}", r.y, r.h);
         let links = page.link_rects();
         assert_eq!(links.len(), 1, "one link, wrap {wrap:?}: {links:?}");
-        assert_eq!(links[0].target, "url:https://body-eight.example/");
+        assert_eq!(&*links[0].target, "url:https://body-eight.example/");
         assert_px(links[0].x, gx + 150.0, "the link starts at its box's left");
     }
 }
@@ -32216,7 +32216,7 @@ fn a_text_box_floating_in_a_text_boxes_table_cell_is_searched_linked_and_numbere
     assert_eq!(hits.len(), 1, "found once");
     assert_px(hits[0].rects[0].x, x + COLUMN_X, "where it is drawn");
     let links = page.link_rects();
-    assert_eq!(links.iter().map(|l| l.target.as_str()).collect::<Vec<_>>(), ["url:https://body-eight.example/"]);
+    assert_eq!(links.iter().map(|l| &*l.target).collect::<Vec<_>>(), ["url:https://body-eight.example/"]);
     assert_px(links[0].x, x + COLUMN_X, "its link where it is drawn");
 
     let v = layout(band_docx(&nested(&p("", page_field)), "<w:p/>", "<w:p/><w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>", ""));
@@ -32610,7 +32610,7 @@ fn text_that_runs_on_in_a_linked_box_can_be_found_and_clicked() {
     let links = page.link_rects();
     let [rect] = &links[..] else { panic!("one link: {}", links.len()) };
     let (x, y) = at("Link");
-    assert_eq!(rect.target, "anchor:there");
+    assert_eq!(&*rect.target, "anchor:there");
     assert_px(rect.x, x, "the link is where its text is drawn");
     assert!(rect.y < y && y < rect.y + rect.h, "on its line");
 }

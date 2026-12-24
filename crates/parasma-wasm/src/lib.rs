@@ -2575,13 +2575,13 @@ impl Viewer {
             .map(|v| twips_to_px(v as i64))
             .unwrap_or(twips_to_px(720));
 
-        // Map hyperlink relationship ids → external URL targets for the
+        // Map hyperlink relationship ids → external link targets for the
         // clickable-link layer (read in collect_items via HYPERLINK_RELS):
         // the main document's here, those of its other parts below.
         let mut links = HashMap::new();
         for rel in doc.doc_relationships().iter() {
             if let Some(url) = wml::loader::external_link(&rel.relationship_type, rel.is_external(), &rel.target) {
-                links.insert(rel.id.clone(), url.to_owned());
+                links.insert(rel.id.clone(), url);
             }
         }
 
@@ -5827,9 +5827,9 @@ fn js_set(obj: &js_sys::Object, key: &str, val: &JsValue) {
     let _ = js_sys::Reflect::set(obj, &JsValue::from_str(key), val);
 }
 
-fn js_opt_str(s: &Option<String>) -> JsValue {
+fn js_opt_str(s: &Option<impl AsRef<str>>) -> JsValue {
     match s {
-        Some(v) => JsValue::from_str(v),
+        Some(v) => JsValue::from_str(v.as_ref()),
         None => JsValue::NULL,
     }
 }
@@ -7073,7 +7073,7 @@ impl Viewer {
             let _ = js_sys::Reflect::set(&o, &"y".into(), &r.y.into());
             let _ = js_sys::Reflect::set(&o, &"w".into(), &r.w.into());
             let _ = js_sys::Reflect::set(&o, &"h".into(), &r.h.into());
-            let _ = js_sys::Reflect::set(&o, &"target".into(), &r.target.into());
+            let _ = js_sys::Reflect::set(&o, &"target".into(), &(&*r.target).into());
             out.push(&o);
         }
         out
@@ -8349,7 +8349,7 @@ fn dbg_line_detail(l: &PagedLine, id: usize) -> JsValue {
             dbg_set(&io, "text", it.text.clone().into());
             dbg_set(&io, "x", x.into());
             dbg_set(&io, "w", it.width.into());
-            if let Some(ref lk) = it.link { dbg_set(&io, "link", lk.clone().into()); }
+            if let Some(ref lk) = it.link { dbg_set(&io, "link", (&**lk).into()); }
             if let Some(ref bm) = it.bookmark { dbg_set(&io, "bookmark", bm.clone().into()); }
             dbg_set(&io, "fontPt", it.style.font_pt.into());
             dbg_set(&io, "color", it.style.color.clone().into());
@@ -8982,7 +8982,7 @@ thread_local! {
     pub(crate) static FIELD_DATES: std::cell::Cell<field::DocDates> =
         const { std::cell::Cell::new(field::DocDates { now: None, created: None, modified: None }) };
 
-    /// Maps a hyperlink relationship id → external URL target, populated at
+    /// Maps a hyperlink relationship id → external link target, populated at
     /// load time from the main document's relationships and, under their
     /// part-unique ids (`wml::loader::part_rel_id`), those of each header,
     /// footer and note part. Read in `collect_items` to resolve
@@ -8990,7 +8990,7 @@ thread_local! {
     /// (avoids threading the doc through layout). Declared: a link in a comment
     /// is still resolved against the main document's relationships, not its own
     /// part's.
-    pub(crate) static HYPERLINK_RELS: std::cell::RefCell<HashMap<String, String>> =
+    pub(crate) static HYPERLINK_RELS: std::cell::RefCell<HashMap<String, std::rc::Rc<str>>> =
         std::cell::RefCell::new(HashMap::new());
 
     /// The document's `compatibilityMode`: 12, Word 2007's, when it names
