@@ -25,8 +25,8 @@
 //!    rewrite as the shim's Layer 2.
 //!  - **Closed-form mappings**: [`IndexGeom`] answers extent, row→y,
 //!    y→row, col→x and x→col with NO row walk — default-height runs are
-//!    arithmetic, `@ht` exceptions contribute via prefix sums at the
-//!    exceptions (O(log #exceptions) per query).
+//!    arithmetic, rows with a height of their own contribute via the sums of
+//!    [`RowHeights`] (O(log #rows with one) per query).
 //!
 //! Status: LIVE. `grid_extent`, `paint_grid_viewport` and
 //! `grid_cell_at` all consume this index via `ensure_geom` (`mod.rs`), with
@@ -50,10 +50,10 @@ use std::rc::Rc;
 use ooxml_sml::ext::{parse_worksheet, ResolvedSheet};
 use ooxml_sml::parsers::ParseError;
 
-use crate::engine::units::pt_to_px;
 use crate::repair::xml_scan::find_tag_end;
 
 use super::drawings::SheetDrawing;
+use super::heights::{given, RowHeights};
 use super::grid::{
     row_gutter_width_for_max_row, PageImage, COL_GUTTER_H, EMPTY_SHEET_DEFAULT_COLS,
     EMPTY_SHEET_DEFAULT_ROWS,
@@ -288,7 +288,13 @@ impl SheetIndex {
     /// `drawings` are the sheet's OPC-parsed picture anchors — the used
     /// range extends under a floating picture exactly as `paginate` extends it.
     pub(crate) fn geom(&self, mdw: f64, drawings: &[SheetDrawing]) -> IndexGeom {
-        self.geom_for(self.v1_range(), mdw, drawings, &[])
+        self.geom_for(self.v1_range(), self.given_heights().into(), mdw, drawings, &[])
+    }
+
+    /// The heights that the file gives its rows.
+    pub(crate) fn given_heights(&self) -> RowHeights {
+        let own = self.rows.iter().filter_map(|row| Some((row.row, given(row.hidden, row.ht_pt)?)));
+        RowHeights::new(self.default_row_height_pt, own)
     }
 
     /// Build the closed-form geometry over the EFFECTIVE (distrust-union)
@@ -298,52 +304,30 @@ impl SheetIndex {
     /// shared `crate::chart` painter instead of `draw_image`.
     pub(crate) fn geom_v2(
         &self,
+        heights: Rc<RowHeights>,
         mdw: f64,
         drawings: &[SheetDrawing],
         charts: &[SheetDrawing],
     ) -> IndexGeom {
-        self.geom_for(self.effective_range(), mdw, drawings, charts)
+        self.geom_for(self.effective_range(), heights, mdw, drawings, charts)
     }
 
     fn geom_for(
         &self,
         range: (u32, u32, u32, u32),
+        heights: Rc<RowHeights>,
         mdw: f64,
         drawings: &[SheetDrawing],
         charts: &[SheetDrawing],
     ) -> IndexGeom {
         let (min_row, min_col, mut max_row, mut max_col) = range;
 
-        let default_row_px = pt_to_px(self.default_row_height_pt);
-
-        // Height exceptions: every present row with @ht, LAST duplicate wins
-        // (paginate's HashMap-insert order), sorted by row + prefix sums.
-        // A HIDDEN row joins the override path with height 0 (§18.3.1.73 —
-        // zero contribution to the shared prefix sums, indices untouched).
-        let mut by_row: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
-        for e in &self.rows {
-            if e.hidden {
-                by_row.insert(e.row, 0.0);
-            } else if let Some(h) = e.ht_pt {
-                by_row.insert(e.row, pt_to_px(h));
-            }
-        }
-        let mut exc: Vec<(u32, f64)> = by_row.into_iter().collect();
-        exc.sort_unstable_by_key(|&(r, _)| r);
-        let mut exc_prefix = Vec::with_capacity(exc.len() + 1);
-        exc_prefix.push(0.0);
-        for &(_, h) in &exc {
-            exc_prefix.push(exc_prefix.last().unwrap() + h);
-        }
-
         let mut geom = IndexGeom {
             min_row,
             max_row,
             min_col,
             max_col,
-            default_row_px,
-            exc,
-            exc_prefix,
+            heights,
             col_x: vec![0.0],
             content_w: 0.0,
             content_h: 0.0,
@@ -399,7 +383,7 @@ impl SheetIndex {
                 }
                 while bottom < y + h - 0.01 && max_row < 1_048_576 {
                     max_row += 1;
-                    bottom += geom.exc_height(max_row).unwrap_or(default_row_px);
+                    bottom += geom.heights.of(max_row);
                 }
             }
             geom.max_col = max_col;
@@ -469,17 +453,13 @@ impl SheetIndex {
 }
 
 /// Closed-form grid geometry derived from a [`SheetIndex`] + the measured
-/// MDW: extent, row↔y in O(log #exceptions), col↔x via the flat rails.
+/// MDW: extent, row↔y through [`RowHeights`], col↔x via the flat rails.
 pub(crate) struct IndexGeom {
     pub(crate) min_row: u32,
     pub(crate) max_row: u32,
     pub(crate) min_col: u32,
     pub(crate) max_col: u32,
-    pub(crate) default_row_px: f64,
-    /// Height exceptions (row, px), sorted by row, full row space.
-    exc: Vec<(u32, f64)>,
-    /// `exc_prefix[i]` = Σ exc[..i] heights.
-    exc_prefix: Vec<f64>,
+    pub(crate) heights: Rc<RowHeights>,
     /// Flat column rails relative to `min_col`'s left edge:
     /// `col_x[k]` = left of column `min_col + k`; last entry = right edge.
     col_x: Vec<f64>,
@@ -494,65 +474,21 @@ pub(crate) struct IndexGeom {
 }
 
 impl IndexGeom {
-    /// The explicit-`@ht` height of `row` in px, if it is an exception.
-    pub(crate) fn exc_height(&self, row: u32) -> Option<f64> {
-        let i = self.exc.partition_point(|&(r, _)| r < row);
-        (i < self.exc.len() && self.exc[i].0 == row).then(|| self.exc[i].1)
-    }
-
     /// y of row `r`'s TOP edge relative to `min_row`'s top (the rails origin).
     /// Defined for any row (a row below `min_row` maps negative — the same
     /// contract as paginate's `row_top` closure, used by drawing anchors).
     pub(crate) fn row_top(&self, r: u32) -> f64 {
         if r >= self.min_row {
-            self.rows_px(self.min_row, r)
+            self.heights.between(self.min_row, r)
         } else {
-            -self.rows_px(r, self.min_row)
+            -self.heights.between(r, self.min_row)
         }
-    }
-
-    /// The height of the rows from `r0` up to, not with, `r1`. Closed-form:
-    /// `(span − #exceptions) × default + Σ exception heights`, exceptions found
-    /// in O(log #exceptions).
-    pub(crate) fn rows_px(&self, r0: u32, r1: u32) -> f64 {
-        let lo = self.exc.partition_point(|&(er, _)| er < r0);
-        let hi = self.exc.partition_point(|&(er, _)| er < r1);
-        let plain = (r1 - r0) as f64 - (hi - lo) as f64;
-        plain * self.default_row_px + (self.exc_prefix[hi] - self.exc_prefix[lo])
     }
 
     /// The row whose band contains content-y `y` (bands are `[top, top+h)`),
-    /// clamped to `[min_row, max_row]`. O(log #exceptions): binary-search the
-    /// last exception whose top is at/above `y`, then arithmetic.
+    /// clamped to `[min_row, max_row]`.
     pub(crate) fn row_at_y(&self, y: f64) -> u32 {
-        if y <= 0.0 || self.default_row_px <= 0.0 {
-            return self.min_row;
-        }
-        let lo = self.exc.partition_point(|&(er, _)| er < self.min_row);
-        let hi = self.exc.partition_point(|&(er, _)| er <= self.max_row);
-        // Count in-range exceptions whose TOP is <= y.
-        let (mut a, mut b) = (lo, hi);
-        while a < b {
-            let m = (a + b) / 2;
-            if self.row_top(self.exc[m].0) <= y {
-                a = m + 1;
-            } else {
-                b = m;
-            }
-        }
-        let r = if a == lo {
-            // Pure default-height run from min_row.
-            self.min_row + (y / self.default_row_px).floor() as u32
-        } else {
-            let (erow, eh) = self.exc[a - 1];
-            let etop = self.row_top(erow);
-            if y < etop + eh {
-                erow
-            } else {
-                erow + 1 + ((y - etop - eh) / self.default_row_px).floor() as u32
-            }
-        };
-        r.min(self.max_row)
+        self.heights.row_at(y, self.min_row, self.max_row)
     }
 
     /// x of column `c`'s LEFT edge relative to `min_col`'s left

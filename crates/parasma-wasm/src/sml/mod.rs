@@ -28,6 +28,7 @@ pub(crate) mod blank;
 pub(crate) mod drawings;
 pub(crate) mod format;
 pub(crate) mod grid;
+pub(crate) mod heights;
 pub(crate) mod index;
 pub(crate) mod model;
 pub(crate) mod pane;
@@ -114,9 +115,7 @@ pub(crate) struct SmlRenderer {
     /// The print-page box every sheet paginates into (one shared print page;
     /// per-sheet page sizing is not implemented).
     page_box: PageBox,
-    /// Per-sheet closed-form geometry (built on first grid use with the
-    /// then-known digit width — the same build-once semantics the old continuous
-    /// page cache had). Replaces the materialized `continuous` cache.
+    /// Per-sheet closed-form geometry, measured in the fonts of the last layout.
     geoms: RefCell<HashMap<usize, Rc<GeomState>>>,
     /// The chunk LRU: materialized row slices keyed (sheet, chunk).
     /// SHARED between the grid view's windows and the lazy paged fills.
@@ -376,9 +375,8 @@ impl SmlRenderer {
         None
     }
 
-    /// Ensure the closed-form geometry for `sheet_idx` (built on first use with
-    /// the then-measured MDW — the same build-once semantics the materialized
-    /// continuous cache had; scroll frames hit the cache).
+    /// Ensure the closed-form geometry for `sheet_idx`, built on first use after
+    /// the start of a layout. Scroll frames and the pages of paper hit the cache.
     pub(crate) fn ensure_geom(&self, sheet_idx: usize, font_cache: &FontCache) -> Option<Rc<GeomState>> {
         if let Some(g) = self.geoms.borrow().get(&sheet_idx) {
             return Some(g.clone());
@@ -388,7 +386,8 @@ impl SmlRenderer {
         let empty = Vec::new();
         let drawings = self.drawings.get(&*idx.name).unwrap_or(&empty);
         let charts = self.charts.get(&*idx.name).unwrap_or(&empty);
-        let g = Rc::new(GeomState { geom: idx.geom_v2(mdw, drawings, charts), mdw });
+        let heights = Rc::new(idx.given_heights());
+        let g = Rc::new(GeomState { geom: idx.geom_v2(heights, mdw, drawings, charts), mdw });
         self.geoms.borrow_mut().insert(sheet_idx, g.clone());
         Some(g)
     }
@@ -978,8 +977,7 @@ impl SmlRenderer {
     }
 
     /// Compute sheet `i`'s lazy pagination PLAN — pure metadata math off the
-    /// [`SheetIndex`] (heights prefix over default-runs + `@ht` exceptions,
-    /// col runs, the §18.3.1.63 downThenOver walk over numbers): NO cell
+    /// [`SheetIndex`] (the heights of the grid, col runs, the §18.3.1.63 downThenOver walk over numbers): NO cell
     /// parsing. The plan's range is the value-bearing print clip; its
     /// page boundaries are identical to the eager `paginate`'s because BOTH
     /// run [`grid::plan_pages`] over the same heights (`print_range` folds
@@ -987,32 +985,18 @@ impl SmlRenderer {
     pub(crate) fn sheet_plan(&self, i: usize, font_cache: &FontCache) -> Option<grid::SheetPlan> {
         let idx = self.indexes.get(i)?;
         let dims = window::print_range(idx);
-        let mdw = self.normal_font.digit_px(font_cache);
+        let gs = self.ensure_geom(i, font_cache)?;
         let empty = Vec::new();
         let drawings = self.drawings.get(&*idx.name).unwrap_or(&empty);
         let charts = self.charts.get(&*idx.name).unwrap_or(&empty);
-        // Hidden rows are 0pt height exceptions (zero contribution — the same
-        // rule `paginate` applies to the model rows, so plans stay equivalent).
-        let heights: Vec<(u32, f64)> = idx
-            .rows
-            .iter()
-            .filter_map(|e| {
-                if e.hidden {
-                    Some((e.row, 0.0))
-                } else {
-                    e.ht_pt.map(|h| (e.row, h))
-                }
-            })
-            .collect();
-        let col_px = |c: u32| idx.col_px(c, mdw);
+        let col_px = |c: u32| idx.col_px(c, gs.mdw);
         Some(grid::plan_pages(
             grid::PlanInput {
                 name: idx.name.clone(),
                 formats: self.formats.clone(),
                 show_grid_lines: idx.show_grid_lines,
                 dims,
-                default_row_height_pt: idx.default_row_height_pt,
-                row_heights_pt: heights,
+                heights: gs.geom.heights.clone(),
                 columns: idx.col_runs.clone(),
                 col_px: &col_px,
                 drawings,
@@ -1079,7 +1063,7 @@ impl SmlRenderer {
             rows,
             formats: self.formats.clone(),
             col_runs: idx.col_runs.clone(),
-            default_row_height_pt: idx.default_row_height_pt,
+            heights: self.ensure_geom(i, font_cache)?.geom.heights.clone(),
             default_col_width: idx.default_col_width,
             show_grid_lines: idx.show_grid_lines,
             mdw: self.normal_font.digit_px(font_cache),
@@ -1123,6 +1107,8 @@ impl SmlRenderer {
         sml_pages.borrow_mut().clear();
         self.plans.borrow_mut().clear();
         self.page_map.borrow_mut().clear();
+        // Other fonts may be loaded than when it was measured.
+        self.geoms.borrow_mut().clear();
 
         // Grid v2 LAZY pagination: page row-ranges and column bands are
         // pure metadata math off the SheetIndex (`sheet_plan` — the
@@ -1616,10 +1602,10 @@ pub(crate) fn grid_window(
     let win_y1 = scroll_y + (view_h - gut_h).max(0.0);
     let win_x1 = scroll_x + (view_w - gut_w).max(0.0);
     let r0 = geom.row_at_y(win_y0);
-    let r1 = if win_y1 <= geom.content_h || geom.default_row_px <= 0.0 {
+    let r1 = if win_y1 <= geom.content_h || geom.heights.default_px <= 0.0 {
         geom.row_at_y(win_y1)
     } else {
-        let extra = ((win_y1 - geom.content_h) / geom.default_row_px).ceil() as u32;
+        let extra = ((win_y1 - geom.content_h) / geom.heights.default_px).ceil() as u32;
         (geom.max_row.saturating_add(extra)).min(1_048_576)
     };
     (r0, r1, win_x1)

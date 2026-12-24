@@ -18,11 +18,12 @@ use std::rc::Rc;
 
 use crate::engine::images::PictureStyle;
 use crate::engine::transform::{Transform, Xywh};
-use crate::engine::units::{emu_to_px, pt_to_px};
+use crate::engine::units::emu_to_px;
 
 use super::blank::{blank_format, written, Blank, Blanks};
 use super::drawings::SheetDrawing;
 use super::format::CellFormats;
+use super::heights::RowHeights;
 use super::model::{
     col_run, covered_columns, CellText, ColRun, ColWidth, HAlign, MergeRegion, RowData, SheetModel,
 };
@@ -298,19 +299,6 @@ pub(crate) const EMPTY_SHEET_DEFAULT_ROWS: u32 = 25;
 pub(crate) const EMPTY_SHEET_DEFAULT_COLS: u32 = 10;
 
 pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
-    // A HIDDEN row is a 0pt height exception (§18.3.1.73 — zero contribution
-    // to the shared sums); hidden-less rows keep the exact old mapping.
-    let heights: Vec<(u32, f64)> = model
-        .rows
-        .iter()
-        .filter_map(|rd| {
-            if rd.hidden {
-                Some((rd.row, 0.0))
-            } else {
-                rd.height_pt.map(|h| (rd.row, h))
-            }
-        })
-        .collect();
     let col_px = |c: u32| col_px(&model.col_runs, model.default_col_width, c, model.mdw);
     let plan = plan_pages(
         PlanInput {
@@ -318,8 +306,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
             formats: model.formats.clone(),
             show_grid_lines: model.show_grid_lines,
             dims: model.dimensions,
-            default_row_height_pt: model.default_row_height_pt,
-            row_heights_pt: heights,
+            heights: model.heights.clone(),
             columns: model.col_runs.clone(),
             col_px: &col_px,
             drawings: &model.drawings,
@@ -348,10 +335,7 @@ pub(crate) struct PlanInput<'a> {
     /// The pagination range (§18.3.1.35 used range / lazy print clip);
     /// `None` → the empty-sheet default-grid synthesis.
     pub(crate) dims: Option<(u32, u32, u32, u32)>,
-    pub(crate) default_row_height_pt: f64,
-    /// Explicit `@ht` rows (§18.3.1.73, points) in DOCUMENT order — duplicate
-    /// row numbers last-wins (the HashMap-insert rule the eager walk applied).
-    pub(crate) row_heights_pt: Vec<(u32, f64)>,
+    pub(crate) heights: Rc<RowHeights>,
     /// The sheet's `<col>` records.
     pub(crate) columns: Rc<[ColRun]>,
     /// The pixels of a 1-based column ([`col_px`]).
@@ -387,15 +371,13 @@ pub(crate) struct PlanPage {
 }
 
 /// A sheet's full pagination plan: bands + page row-ranges + the height/image
-/// metadata each page fill needs. O(#exceptions + #pages + #cols) storage.
+/// metadata each page fill needs. O(#pages + #cols) storage.
 pub(crate) struct SheetPlan {
     pub(crate) name: Rc<str>,
     pub(crate) formats: Rc<CellFormats>,
     pub(crate) columns: Rc<[ColRun]>,
     pub(crate) show_grid_lines: bool,
-    pub(crate) default_row_px: f64,
-    /// Height exceptions (row, px), sorted by row, duplicates last-wins.
-    pub(crate) row_hx: Vec<(u32, f64)>,
+    heights: Rc<RowHeights>,
     pub(crate) bands: Vec<ColBand>,
     /// Absolute (content-space) anchored-picture boxes.
     pub(crate) abs_images: Vec<PageImage>,
@@ -409,17 +391,6 @@ pub(crate) struct SheetPlan {
 }
 
 impl SheetPlan {
-    /// The explicit height of `row` in px, else the sheet default — the same
-    /// value the eager walk's `row_h.get(&r).copied().unwrap_or(default)` gave.
-    fn height(&self, row: u32) -> f64 {
-        let i = self.row_hx.partition_point(|&(er, _)| er < row);
-        if i < self.row_hx.len() && self.row_hx[i].0 == row {
-            self.row_hx[i].1
-        } else {
-            self.default_row_px
-        }
-    }
-
     /// The page a cell prints on, `None` for a cell that is on none.
     pub(crate) fn page_of(&self, row: u32, col: u32) -> Option<usize> {
         let band = self.bands.partition_point(|b| b.max_col < col);
@@ -476,13 +447,6 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
         None => (1, 1, EMPTY_SHEET_DEFAULT_ROWS, EMPTY_SHEET_DEFAULT_COLS),
     };
 
-    // ── Row heights across the used range (§18.3.1.73 / §18.3.1.81) ──────────
-    let default_row_px = pt_to_px(input.default_row_height_pt);
-    let mut row_h: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
-    for &(r, hpt) in &input.row_heights_pt {
-        row_h.insert(r, pt_to_px(hpt));
-    }
-
     // ── Anchored pictures → absolute pixel boxes (§20.5.2.33/.24) ────────────
     // Grid-absolute coordinates: x=0 at min_col's left edge, y=0 at min_row's
     // top (the rails' origin). `col_left`/`row_top` give a 1-based column/row's
@@ -490,6 +454,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     // defaults, exactly like the band/rail walk below, so an anchor beyond the
     // data range still lands where Excel puts it.
     let col_px = input.col_px;
+    let heights = &input.heights;
     let col_left = |c: u32| -> f64 {
         if c >= min_col {
             (min_col..c).map(col_px).sum()
@@ -499,9 +464,9 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     };
     let row_top = |r: u32| -> f64 {
         if r >= min_row {
-            (min_row..r).map(|rr| row_h.get(&rr).copied().unwrap_or(default_row_px)).sum()
+            heights.between(min_row, r)
         } else {
-            -(r..min_row).map(|rr| row_h.get(&rr).copied().unwrap_or(default_row_px)).sum::<f64>()
+            -heights.between(r, min_row)
         }
     };
     let to_box = |d: &SheetDrawing| PageImage::anchored(d, col_left, row_top);
@@ -524,7 +489,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
             }
             while bottom < y + h - 0.01 && max_row < 1_048_576 {
                 max_row += 1;
-                bottom += row_h.get(&max_row).copied().unwrap_or(default_row_px);
+                bottom += heights.of(max_row);
             }
         }
     }
@@ -548,27 +513,15 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     // row that would overflow `page.height` (on a non-empty page) starts the
     // next page. The walk is over NUMBERS only — one pass, shared by every
     // band (heights are band-independent, so the ranges are too; the original
-    // re-walked identically per band). Heights come from the sorted exception
-    // list via a merge pointer (same values as the `row_h` map).
-    let mut exc: Vec<(u32, f64)> = row_h.iter().map(|(&r, &h)| (r, h)).collect();
-    exc.sort_unstable_by_key(|&(r, _)| r);
+    // re-walked identically per band).
     let mut ranges: Vec<(u32, u32, f64, f64)> = Vec::new(); // (r0, r1, y0, content_h)
     {
-        let mut ei = exc.partition_point(|&(r, _)| r < min_row);
         let mut start = min_row;
         let mut used = 0.0;
         let mut y_start = 0.0;
-        // Running absolute y — sequential adds of the same heights row_top
-        // sums, so `y_abs` at row r is bit-identical to `row_top(r)`.
+        // Running absolute y, which is `row_top(r)` at row r.
         let mut y_abs = 0.0;
-        for r in min_row..=max_row {
-            let h = if ei < exc.len() && exc[ei].0 == r {
-                let h = exc[ei].1;
-                ei += 1;
-                h
-            } else {
-                default_row_px
-            };
+        for (r, h) in (min_row..=max_row).zip(heights.from(min_row)) {
             // Paginate: if adding this row overflows the page (and the page
             // already has at least one row), close it first. A single oversized
             // row still gets its own page rather than looping forever.
@@ -599,8 +552,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
         formats: input.formats,
         columns: input.columns,
         show_grid_lines: input.show_grid_lines,
-        default_row_px,
-        row_hx: exc,
+        heights: input.heights,
         bands,
         abs_images,
         abs_charts,
@@ -651,7 +603,7 @@ pub(crate) fn fill_plan_page<'a>(
     let mut y = 0.0;
     row_rails.push(0.0);
     for row_num in pp.r0..=pp.r1 {
-        let h = plan.height(row_num);
+        let h = plan.heights.of(row_num);
         let row = row_at(row_num);
         let show_blanks = blanks.show(row);
         if row.is_some() || show_blanks {
@@ -688,7 +640,7 @@ pub(crate) fn fill_plan_page<'a>(
                     let mut summed = 0.0;
                     for rr in row_num..=span_max_row {
                         // A spanned row's height: its explicit @ht, else default.
-                        summed += plan.height(rr);
+                        summed += plan.heights.of(rr);
                     }
                     ch = summed;
                 }

@@ -119,7 +119,7 @@ fn hidden_cols_and_rows_contribute_zero_to_the_rails() {
     assert!(g.row_top(4) > g.row_top(3), "row 3 keeps its height");
     // The whole extent shrinks by exactly the hidden contributions: 8 rows at
     // default height minus the two hidden rows.
-    assert_eq!(g.content_h, 6.0 * g.default_row_px, "6 visible rows of 8");
+    assert_eq!(g.content_h, 6.0 * g.heights.default_px, "6 visible rows of 8");
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn hidden_col_inside_a_frozen_band_shrinks_the_band() {
     assert!((bands.band_w - visible_two_cols).abs() < 1e-9, "band = the two VISIBLE widths");
     // band_h = top of row 3; hidden row 1 contributes zero → one visible row.
     assert_eq!(bands.band_h, g.row_top(3));
-    assert_eq!(bands.band_h, g.default_row_px, "row 1 hidden → band is ONE row tall");
+    assert_eq!(bands.band_h, g.heights.default_px, "row 1 hidden → band is ONE row tall");
 }
 
 // ─── 4b) selection view mapping: a range over hidden members paints the
@@ -206,7 +206,7 @@ fn selection_over_hidden_members_paints_the_visible_geometry() {
     // Width B..D = w(B) + w(D) only (C is zero); height rows 1..6 = 4 visible rows.
     let visible_w = (g.col_left(3) - g.col_left(2)) + (g.col_left(5) - g.col_left(4));
     assert!((p.x1 - p.x0 - visible_w).abs() < 1e-9, "selection width excludes hidden C");
-    assert_eq!(p.y1 - p.y0, 4.0 * g.default_row_px, "selection height excludes hidden 4-5");
+    assert_eq!(p.y1 - p.y0, 4.0 * g.heights.default_px, "selection height excludes hidden 4-5");
 }
 
 // ─── 5) merges spanning hidden members render at the visible span ───────────

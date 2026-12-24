@@ -268,7 +268,7 @@ fn row_height_points_to_px_and_defaults() {
   </sheetData>
 </worksheet>"#;
     let model = load_model(sheet, &[], &fc);
-    assert_eq!(model.default_row_height_pt, 15.0);
+    assert_eq!(model.heights.default_px, 20.0);
     assert_eq!(model.rows[1].height_pt, Some(30.0));
 
     let pages = grid::paginate(&model, PageBox::default());

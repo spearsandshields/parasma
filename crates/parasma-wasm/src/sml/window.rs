@@ -211,8 +211,6 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
     let geom = w.geom;
     let index = w.index;
     let (min_col, max_col) = (geom.min_col, geom.max_col);
-    let default_h = geom.default_row_px;
-    let height = |r: u32| geom.exc_height(r).unwrap_or(default_h);
 
     // Column rails: the geom's flat rails + the kill-the-void extension.
     let mut col_x: Vec<f64> = geom.col_rails().to_vec();
@@ -263,7 +261,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
             let k_end = (region.max_col - min_col + 1) as usize;
             cw = col_x[k_end] - col_x[k];
             // Height: closed-form, for a region can reach down a million rows.
-            ch = geom.rows_px(row, region.max_row + 1);
+            ch = geom.heights.between(row, region.max_row + 1);
         }
         // Zero box → emit nothing: no degenerate draws, no spill occupancy
         // (text spills ACROSS hidden columns, like Excel). Zero boxes arise
@@ -303,7 +301,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
             continue;
         }
         let y = geom.row_top(region.min_row);
-        emit(region.min_row, y, height(region.min_row), &cm, &anchor_of, &mut cells, &mut merges);
+        emit(region.min_row, y, geom.heights.of(region.min_row), &cm, &anchor_of, &mut cells, &mut merges);
     }
 
     // ── Window rows: rails + cells ───────────────────────────────────────────
@@ -314,7 +312,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
     let mut y = geom.row_top(w.r0);
     row_rails.push(y);
     for r in w.r0..=w.r1 {
-        let h = height(r);
+        let h = geom.heights.of(r);
         let row = w.rows.lookup(r);
         let show_blanks = blanks.show(row);
         if row.is_some() || show_blanks {

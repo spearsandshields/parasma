@@ -184,7 +184,7 @@ mod tests {
         let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:H40"/><sheetData><row r="1"><c r="A1"/></row><row r="40"><c r="H40"/></row></sheetData></worksheet>"#;
         let idx = crate::sml::index::SheetIndex::build("S".into(), xml.as_bytes().to_vec())
             .expect("index");
-        idx.geom_v2(7.0, &[], &[])
+        idx.geom_v2(idx.given_heights().into(), 7.0, &[], &[])
     }
 
     #[test]

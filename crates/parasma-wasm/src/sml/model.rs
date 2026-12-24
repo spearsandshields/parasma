@@ -24,6 +24,7 @@ use crate::engine::numfmt::{cell_text, NumberFormat, RawValue};
 
 use super::blank::blank_format;
 use super::format::CellFormats;
+use super::heights::{given, RowHeights};
 
 /// The face of a workbook whose style sheet names none.
 pub(crate) const DEFAULT_NORMAL_FONT: &str = "Calibri";
@@ -378,8 +379,7 @@ pub(crate) struct SheetModel {
     /// The workbook's formats, which the cells name.
     pub(crate) formats: Rc<CellFormats>,
     pub(crate) col_runs: Rc<[ColRun]>,
-    /// `sheetFormatPr@defaultRowHeight` in POINTS (REQUIRED attr, §18.3.1.81).
-    pub(crate) default_row_height_pt: f64,
+    pub(crate) heights: Rc<RowHeights>,
     /// The width of a column no `<col>` run gives one (§18.3.1.81).
     pub(crate) default_col_width: ColWidth,
     /// `sheetView@showGridLines` (§18.3.1.88); `true` by default.
@@ -435,6 +435,8 @@ impl SheetModel {
 
         // ── Sheet format defaults (§18.3.1.81) ───────────────────────────────
         let (default_row_height_pt, default_col_width) = sheet_defaults(sheet);
+        let own = rows.iter().filter_map(|row| Some((row.row, given(row.hidden, row.height_pt)?)));
+        let heights = Rc::new(RowHeights::new(default_row_height_pt, own));
 
         // ── Gridlines (§18.3.1.88, default true) ─────────────────────────────
         let show_grid_lines = grid_lines_enabled(sheet);
@@ -448,7 +450,7 @@ impl SheetModel {
             rows,
             formats: formats.clone(),
             col_runs,
-            default_row_height_pt,
+            heights,
             default_col_width,
             show_grid_lines,
             mdw,

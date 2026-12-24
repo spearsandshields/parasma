@@ -82,8 +82,8 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
         assert_eq!(*idx.name, *model.name, "sheet name");
         assert_eq!(idx.col_runs, model.col_runs, "{name}: husk col runs");
         assert_eq!(
-            idx.default_row_height_pt, model.default_row_height_pt,
-            "{name}: husk defaultRowHeight"
+            idx.given_heights(), *model.heights,
+            "{name}: row heights"
         );
         assert_eq!(
             idx.default_col_width, model.default_col_width,

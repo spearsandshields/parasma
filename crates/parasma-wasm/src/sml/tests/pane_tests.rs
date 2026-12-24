@@ -180,7 +180,7 @@ fn hit_in_the_frozen_band_resolves_the_pinned_row_regardless_of_scroll() {
     let gw = grid::row_gutter_width_for_max_row(gs.geom.max_row);
     let gh = grid::COL_GUTTER_H;
     let band_h = gs.geom.row_top(2); // one default row
-    let scroll_y = 10.0 * gs.geom.default_row_px;
+    let scroll_y = 10.0 * gs.geom.heights.default_px;
 
     // Inside the pinned band: row 1, whatever the scroll.
     let hit = r.grid_hit_test(0, gw + 5.0, gh + band_h / 2.0, 0.0, scroll_y, &fc).unwrap();
@@ -223,7 +223,7 @@ fn grid_cell_at_reads_the_pinned_cell_under_scroll() {
     let gs = r.ensure_geom(0, &fc).expect("geom");
     let gw = grid::row_gutter_width_for_max_row(gs.geom.max_row);
     let gh = grid::COL_GUTTER_H;
-    let scroll_y = 8.0 * gs.geom.default_row_px;
+    let scroll_y = 8.0 * gs.geom.heights.default_px;
     // A viewport point over the pinned band returns A1 even when scrolled deep.
     let (a1, _, text) = r.grid_cell_at(0, gw + 3.0, gh + 3.0, 0.0, scroll_y, &fc).expect("cell");
     assert_eq!(a1, "A1");
@@ -283,7 +283,7 @@ fn frozen_row_cells_paint_pinned_while_the_body_scrolls() {
     let gs = r.ensure_geom(0, &fc).expect("geom");
     let gut_h = grid::COL_GUTTER_H;
     let band_h = gs.geom.row_top(2);
-    let scroll_y = 10.0 * gs.geom.default_row_px;
+    let scroll_y = 10.0 * gs.geom.heights.default_px;
 
     let cmds = paint_ops_frozen(&r, &fc, 0.0, scroll_y, 640.0, 480.0, None);
     // The pinned row's text ("Frozen") paints INSIDE the band despite the

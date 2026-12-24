@@ -261,7 +261,7 @@ mod tests {
             b"<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>".to_vec(),
         )
         .expect("index");
-        idx.geom_v2(7.0, &[], &[])
+        idx.geom_v2(idx.given_heights().into(), 7.0, &[], &[])
     }
 
     // A geom over a small populated sheet with a couple of merges.
@@ -270,7 +270,7 @@ mod tests {
         let idx = crate::sml::index::SheetIndex::build("S".into(), xml.as_bytes().to_vec())
             .expect("index");
         let merges = idx.merges.clone();
-        (idx.geom_v2(7.0, &[], &[]), merges)
+        (idx.geom_v2(idx.given_heights().into(), 7.0, &[], &[]), merges)
     }
 
     #[test]
@@ -321,7 +321,7 @@ mod tests {
         let unscrolled = grid_hit_test(&geom, &[], None, gw + 10.0, COL_GUTTER_H + 10.0, 0.0, 0.0);
         // Scroll down by ~4 default rows and the same viewport point resolves lower.
         let scrolled =
-            grid_hit_test(&geom, &[], None, gw + 10.0, COL_GUTTER_H + 10.0, 0.0, geom.default_row_px * 4.0);
+            grid_hit_test(&geom, &[], None, gw + 10.0, COL_GUTTER_H + 10.0, 0.0, geom.heights.default_px * 4.0);
         assert!(scrolled.row > unscrolled.row);
     }
 
