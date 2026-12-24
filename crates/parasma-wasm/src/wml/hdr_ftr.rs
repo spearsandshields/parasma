@@ -295,7 +295,7 @@ impl Band {
         // header takes of them (`wml::floating_table`).
         let [above, below] = [true, false].map(|header| crate::band_margin(geo, header, None));
         story.set_around_tables(&Host {
-            pages: [1, 2].map(|number| PageFrame::of(geo, number, above, geo.height_px - above - below)),
+            pages: [1, 2].map(|number| Some(PageFrame::of(geo, number, above, geo.height_px - above - below))),
             left: geo.margin_left_px,
             top: if header { geo.header_margin_px } else { geo.height_px - geo.footer_margin_px },
             width: geo.content_width_px(),

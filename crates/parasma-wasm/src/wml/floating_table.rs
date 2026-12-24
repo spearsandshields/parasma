@@ -8,9 +8,9 @@
 //! That keeps out of the table's box ([`FloatingTable::keeps_out`]). Text that
 //! is on the page already gives way too: the page is laid out again.
 //!
-//! A header or a footer has no page loop. Its text is set around its tables once
-//! ([`set_text_around`]), for all the pages that show it, and it is as tall as
-//! that text.
+//! A header, a footer or a table cell has no page loop. Its text is set around its
+//! tables once ([`set_text_around`]), for all the pages that show it. A header or
+//! footer is as tall as that text, a cell as tall as the text and the tables.
 //!
 //! MEASURED IN WORD, by page counts, in compatibility modes 14 and 15 alike
 //! where nothing else is said.
@@ -62,7 +62,13 @@
 //! - It stands below a table as wide as the text, and the header or footer grows
 //!   by that.
 //!
+//! In a table cell:
+//! - Its text stands beside a narrow table, as on a page.
+//!
 //! Declared, not measured:
+//! - In a cell, what the table's place counts from is the cell, as for a picture
+//!   there, and the table does not go above it. A row that a page cuts is cut at
+//!   one height, the table in it as well as the text beside that.
 //! - In a header or a footer the margin that a table counts from is the page's
 //!   own (§17.6.11), where a tall header leaves less: its text, which decides how
 //!   tall it is, goes around the table. (A picture counts from what is left,
@@ -87,8 +93,9 @@
 //! - A `w:tblpPr` in a table style does nothing.
 //!
 //! These stay in the text, declared:
-//! - A table in a note, a text box or another table.
-//! - In a header or a footer, any after its hundredth.
+//! - A table in a note or a text box.
+//! - In a cell, one with a drawing beside it that text goes around.
+//! - In a header, a footer or a cell, any after its hundredth.
 //! - In columns, one taller than a column. How Word cuts it is not known.
 //! - Before mode 15, one placed from the page that is taller than the paper.
 //! - One with `tblpYSpec` `inline`, as the standard says.
@@ -232,7 +239,7 @@ impl FloatingTable {
     }
 
     /// Where the table's top left corner goes in a [`Host`] whose text starts at
-    /// `(left, top)`.
+    /// `(left, top)`; in a cell any page is an odd one.
     pub(crate) fn stands_at(&self, (left, top): (f64, f64), odd_page: bool) -> (f64, f64) {
         let (x, y) = self.stands[usize::from(!odd_page)];
         (left + x, top + y)
@@ -257,7 +264,7 @@ impl FloatingTable {
     /// there whatever room the text has. `above` is the table right before it.
     pub(crate) fn place(&self, ctx: &FrameCtx, columns: usize, others: &[StandingTable], above: Option<(usize, &Self)>) -> ((f64, f64), bool) {
         let (x, mut y) = self.anchor.resolve(ctx);
-        if !self.page_fixed() {
+        if !self.page_fixed() || ctx.page.is_none() {
             y = y.max(ctx.story_top);
         }
         let repeats = above.filter(|(_, table)| table.is_like(self)).map(|(block_idx, _)| block_idx);
@@ -303,12 +310,12 @@ impl FloatingTable {
     }
 }
 
-/// What has floating tables in its text, other than the body: a header or a
-/// footer.
+/// What has floating tables in its text, other than the body: a header, a
+/// footer or a table cell.
 pub(crate) struct Host {
     /// An odd page and an even one, on which `inside` and `outside` are at other
-    /// sides.
-    pub(crate) pages: [PageFrame; 2],
+    /// sides; none for a cell, which stands for its page (`FrameCtx::page`).
+    pub(crate) pages: [Option<PageFrame>; 2],
     /// Where its text starts on them, and how wide that is.
     pub(crate) left: f64,
     pub(crate) top: f64,
@@ -317,9 +324,8 @@ pub(crate) struct Host {
     pub(crate) is_footer: bool,
 }
 
-/// The most tables that float in one [`Host`]; more stay in its text. So the
-/// work for its lines, each of which goes around them all, is no more than that
-/// many times what it was.
+/// The most tables that float in one [`Host`]; more stay in its text. That bounds
+/// the work for each line, which goes around them all.
 const MOST: usize = 100;
 
 /// Stand the floating tables of `host` in their places, and set the text of its
@@ -330,7 +336,7 @@ pub(crate) fn set_text_around(blocks: &mut [BlockCache], host: &Host, font_cache
         if let BlockCache::Table(table) = block {
             table.floating.take_if(|floating| {
                 count += 1;
-                count > MOST || floating.stays_in_text(1, f64::INFINITY, host.pages[0].height)
+                count > MOST || floating.stays_in_text(1, f64::INFINITY, host.pages[0].map_or(f64::INFINITY, |page| page.height))
             });
         }
     }
@@ -354,13 +360,13 @@ pub(crate) fn set_text_around(blocks: &mut [BlockCache], host: &Host, font_cache
                         let gap = BlockCache::first_in_text(after).map_or_else(|| space_below(above), |next| next.gap_above(above).above_edge);
                         let last = before.last().and_then(BlockCache::floating).map(|last| (i - 1, last));
                         let mut at = host.pages.map(|page| floating.place(&FrameCtx {
-                            page: Some(page),
+                            page,
                             col_x_offset: host.left,
                             col_width: host.width,
                             story_top: 0.0,
                             para_top: y + gap,
                             first_line_top: y + gap,
-                            content_height: page.body_height,
+                            content_height: page.map_or(host.width.max(1.0), |page| page.body_height),
                         }, 1, &tables, last).0).to_vec();
                         floating.stands = [at[0], at[1]].map(|(x, top)| (x - host.left, top - host.top));
                         at.dedup();

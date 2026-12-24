@@ -202,7 +202,7 @@ pub(crate) struct ParagraphCache {
     pub(crate) frame_room: f64,
     /// Where floating tables are in the way of the paragraph in a table cell, a
     /// header or a footer ([`set_around`](Self::set_around)): of each line, the
-    /// room above it, and its text, placed from the left edge of the story's.
+    /// room above it, and its text, placed from where the text around it starts.
     /// `lines` hold no items then, and `logical_items` has them. In the body the
     /// page loop sets each line where it stands.
     around: Vec<(f64, Vec<LineSegment>)>,

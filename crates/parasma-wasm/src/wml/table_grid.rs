@@ -149,11 +149,11 @@ struct SkippedColumns {
     width: TblWidth,
 }
 
-/// What a table is laid out in.
+/// What a table is laid out in. It can float (`wml::floating_table`) in all but
+/// a [`Story`](Self::Story).
 #[derive(Clone, Copy)]
 pub(crate) enum TableHost {
-    /// The text of the body, a header or a footer, where a table can float
-    /// (`wml::floating_table`).
+    /// The text of the body, a header or a footer.
     Page,
     /// The text of a note or a text box.
     Story,

@@ -33363,6 +33363,82 @@ fn a_floating_table_in_a_footer_can_stand_anywhere_on_the_page() {
     assert_eq!(body, [96.0, 160.0, 176.0]);
 }
 
+/// A table of one cell, without margins, that holds `content`.
+fn cell_with(content: &str) -> String {
+    format!(concat!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar>"#,
+        r#"<w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="9360"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="9360" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+    ), content)
+}
+
+/// What page `idx`'s first row holds in its first cell, [`band_places`], from the
+/// top left of the text area.
+fn cell_places(v: &Viewer, idx: usize) -> Vec<(String, f64, f64)> {
+    let pages = v.pages.borrow();
+    let row = pages[idx].elements.iter().find_map(|el| match el { PageElement::TableRow(row) => Some(row), PageElement::Line(_) => None });
+    let cell = &row.expect("a row").cells[0];
+    // The lines of its tables are among its own.
+    band_places(&cell.lines, &[]).into_iter().map(|(text, x, y)| (text, x - COLUMN_X, y - COLUMN_Y)).collect()
+}
+
+/// The text of a table cell goes around a floating table in it, and what stands
+/// above that in the file gives way. The cell is as tall as both need.
+#[test]
+fn the_text_of_a_cell_goes_around_a_floating_table() {
+    for mode in [15, 14] {
+        let hang = if mode == 14 { 7.2 } else { 0.0 };
+        let page = |cell: &str| layout(in_compat_mode(Some(mode), numbering_docx("", "", &(cell_with(cell) + &story_of_lines(9..10)))));
+        let v = page(&(floating_tbl(FROM_TEXT, "", 3000, 0..3) + &story_of_lines(0..5)));
+        let beside = 200.0 - hang;
+        assert_stands(&cell_places(&v, 0), &[
+            ("R0", 7.2 - hang, 0.0), ("R2", 7.2 - hang, 40.0),
+            ("T0", beside, 0.0), ("T3", beside, 48.0), ("T4", 0.0, 64.0),
+        ]);
+        assert_stands(&body_places(&v, 0), &[("T9", 0.0, 80.0)]);
+
+        // Taller than the text beside it.
+        let v = page(&(floating_tbl(FROM_TEXT, "", 3000, 0..3) + &story_of_lines(0..1)));
+        assert_stands(&body_places(&v, 0), &[("T9", 0.0, 60.0)]);
+
+        // It reaches up over the line before it.
+        let up = r#"w:vertAnchor="text" w:horzAnchor="text" w:tblpY="-240""#;
+        let v = page(&(story_of_lines(0..1) + &floating_tbl(up, "", 9360, 0..3) + &story_of_lines(1..2)));
+        assert_stands(&cell_places(&v, 0), &[("R0", 7.2 - hang, 0.0), ("T0", 0.0, 60.0), ("T1", 0.0, 76.0)]);
+    }
+}
+
+/// In a cell where text goes around a drawing, a floating table stands in the
+/// text like any other, and the empty paragraph that has to follow it takes no
+/// room.
+#[test]
+fn a_floating_table_beside_a_drawing_in_a_cell_stays_in_the_text() {
+    let drawing = story_box_drawing(true, "", &p("", &r("", "Box"))).replace("<wp:wrapNone/>", r#"<wp:wrapSquare wrapText="bothSides"/>"#);
+    let cell = exact_p(&(drawing + &r("", "T0"))) + &floating_tbl(FROM_TEXT, "", 3000, 0..10) + "<w:p/>";
+    let v = layout(in_compat_mode(Some(15), numbering_docx("", "", &(cell_with(&cell) + &story_of_lines(9..10)))));
+    assert_stands(&body_places(&v, 0), &[("T9", 0.0, 216.0)]);
+}
+
+/// A row whose cell holds a floating table is cut at the end of a page like any
+/// other, the table and the text beside it as well. Each line is shown once.
+#[test]
+fn a_row_with_a_floating_table_goes_on_over_the_next_page() {
+    let cell = story_of_lines(0..50) + &floating_tbl(FROM_TEXT, "", 3000, 0..9) + &story_of_lines(50..80);
+    let v = layout(in_compat_mode(Some(15), numbering_docx("", "", &cell_with(&cell))));
+    let pages: Vec<_> = (0..v.pages.borrow().len()).map(|idx| cell_places(&v, idx)).collect();
+    assert_eq!(pages.len(), 2);
+    assert_stands(&pages[0], &[("R0", 7.2, 800.0), ("T50", 200.0, 800.0), ("R2", 7.2, 840.0)]);
+    assert_stands(&pages[1], &[("T53", 200.0, 0.0), ("R3", 7.2, 12.0), ("T62", 0.0, 144.0)]);
+    for (text, _, y) in pages.iter().flatten() {
+        assert!((-0.1..=864.0 - 15.9).contains(y), "{text} is on its page: {y}");
+    }
+    let mut shown: Vec<_> = pages.iter().flatten().map(|(text, ..)| text.clone()).collect();
+    shown.sort();
+    let mut all: Vec<_> = (0..80).map(|i| format!("T{i}")).chain((0..9).map(|i| format!("R{i}"))).collect();
+    all.sort();
+    assert_eq!(shown, all);
+}
+
 /// What a floating table's place counts from, and which of its settings win.
 #[test]
 fn a_floating_table_stands_where_its_settings_say() {

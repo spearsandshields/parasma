@@ -25,18 +25,17 @@ use crate::engine::units::twips_to_px;
 use crate::wml::note_area::refs_on;
 use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLevelDef};
 use crate::{
-    layout_paragraph, BlockCache, Item, DEFAULT_CELL_MARGIN_H_TWIPS, DEFAULT_CELL_MARGIN_V_TWIPS,
+    layout_paragraph, BlockCache, DEFAULT_CELL_MARGIN_H_TWIPS, DEFAULT_CELL_MARGIN_V_TWIPS,
 };
 use crate::wml::float::{
-    build_active_float, clear_below_floats, first_word_room, free_intervals_for_line, pack_lines_around_floats, ActiveFloat, WRAP_EPS,
+    build_active_float, free_intervals_for_line, ActiveFloat, WRAP_EPS,
 };
 use crate::wml::float_resolve::{Anchor, FrameCtx};
-use crate::wml::floating_table::FloatingTable;
+use crate::wml::floating_table::{set_text_around, FloatingTable, Host};
 use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{
-    paragraph_gap, paragraph_gap_parts, space_below, style_chain, LineHeight, ParaPlace,
-    ParagraphLayout,
+    paragraph_gap, paragraph_gap_parts, space_below, style_chain, ParaPlace, ParagraphLayout,
 };
 use crate::wml::render::layout_text_box;
 use crate::wml::table_grid::{resolve_grid, tbl_width, CellSlot, RowShape, TableFit, TableGrid, TableHost, TblWidth, PX_PER_TWIP};
@@ -58,8 +57,8 @@ pub(crate) struct TableCache {
     borders_px: Vec<f64>,
     /// §17.4.57 tblpPr: the table's place outside its text, if it has one there.
     pub(crate) floating: Option<Box<FloatingTable>>,
-    /// How far a table in the text of a header or a footer moves, across and
-    /// down, to stand clear of the floating ones there
+    /// How far a table in the text of a header, a footer or a cell moves, across
+    /// and down, to stand clear of the floating ones there
     /// (`wml::floating_table::set_text_around`).
     pub(crate) moved: (f64, f64),
 }
@@ -575,17 +574,22 @@ impl TableCellCache {
             return w.content_height + v_margin_total;
         }
         let mut total = 0.0_f64;
+        let mut lowest = 0.0_f64;
         let mut prev_para: Option<&ParagraphLayout> = None;
         for block in &self.blocks {
             match block {
                 BlockCache::Paragraph(pc) => {
                     total += paragraph_gap(prev_para, &pc.layout);
                     total += pc.layout.border_reserve_top() + pc.layout.border_reserve_bottom();
-                    total += pc.height(0..pc.lines.len()).advance;
+                    total += pc.text_height();
                     prev_para = Some(&pc.layout);
                 }
                 BlockCache::Table(tc) => {
-                    total += space_below(prev_para);
+                    if let Some(floating) = &tc.floating {
+                        lowest = lowest.max(floating.stands_at((0.0, 0.0), true).1 + tc.height());
+                        continue;
+                    }
+                    total += space_below(prev_para) + tc.moved.1;
                     total += tc.height();
                     prev_para = None;
                 }
@@ -596,7 +600,7 @@ impl TableCellCache {
         // makes the row ~15px taller. Dropping it (only summing gaps *between*
         // paragraphs) made every such row ~15px short and the whole table
         // visibly shorter than Word's.
-        total + space_below(prev_para) + v_margin_total
+        (total + space_below(prev_para)).max(lowest) + v_margin_total
     }
 }
 
@@ -1285,6 +1289,8 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
     // The nested row the cell opens with, where no text is above it.
     let mut opening_row = None;
     let mut cur = top;
+    // Where the lowest table ends that floats in it.
+    let mut lowest = top;
     let mut prev_para: Option<&ParagraphLayout> = None;
     for block in &cell.blocks {
         match block {
@@ -1294,6 +1300,7 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                 let n = pc.lines.len();
                 let (box_left, box_right) = (cell_x + cell.mar_left, cell_x + cell.width_px - cell.mar_right);
                 for (li, line) in pc.lines.iter().enumerate() {
+                    cur += pc.room_above(li);
                     let lh = pc.height(li..li + 1).advance;
                     let ascent = pc.layout.ascent(line.max_ascent, line.max_descent, line.drawing_extra);
                     content.lines.push(CellLineProto {
@@ -1325,17 +1332,23 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                 prev_para = Some(&pc.layout);
             }
             BlockCache::Table(nested) => {
-                cur += space_below(prev_para);
-                prev_para = None;
+                let left = cell_x + cell.mar_left;
                 let room = cell_text_width(cell.width_px, cell.mar_left, cell.mar_right);
                 if content.lines.len() == first_line && !nested.rows.is_empty() {
                     opening_row.get_or_insert(content.nested.len());
                 }
-                cur = push_nested_table(nested, cell_x + cell.mar_left, room, cur, content);
+                if let Some(floating) = &nested.floating {
+                    let (x, y) = floating.stands_at((left, top), true);
+                    lowest = lowest.max(push_nested_table(nested, x, room, y, content));
+                    continue;
+                }
+                cur += space_below(prev_para) + nested.moved.1;
+                prev_para = None;
+                cur = push_nested_table(nested, left + nested.moved.0, room, cur, content);
             }
         }
     }
-    let end = cur + space_below(prev_para) + cell.mar_bottom;
+    let end = (cur + space_below(prev_para)).max(lowest) + cell.mar_bottom;
     if let Some(last) = content.lines[first_line..].iter_mut().max_by(|a, b| a.bottom().total_cmp(&b.bottom())) {
         let under = (end - last.bottom()).max(0.0);
         last.under += under;
@@ -1523,6 +1536,15 @@ fn floating_box_stories(
         .collect()
 }
 
+/// Whether a paragraph of a cell's `blocks` anchors a drawing that text wraps
+/// around.
+fn wraps_around_a_drawing(blocks: &[BlockCache]) -> bool {
+    blocks.iter().any(|block| match block {
+        BlockCache::Paragraph(pc) => pc.anchors().any(Anchor::wraps),
+        BlockCache::Table(_) => false,
+    })
+}
+
 /// Resolve a cell's WRAPPING anchored floats and re-pack its paragraph text
 /// around them, all in CELL-LOCAL coordinates (origin = cell content top-left;
 /// the in-cell float-wrap path). Returns `None` (the zero-cost fast path) unless
@@ -1577,10 +1599,7 @@ fn build_cell_float_layout(
     // Only a float that WRAPS can move the cell's text or grow the cell, so a
     // cell whose anchors all sit over the content skips the re-pack entirely
     // and keeps the float-blind lines — see `CellFloatLayout::wrapped`.
-    let any_wrap = blocks.iter().any(|block| match block {
-        BlockCache::Paragraph(pc) => pc.anchors().any(Anchor::wraps),
-        BlockCache::Table(_) => false,
-    });
+    let any_wrap = wraps_around_a_drawing(blocks);
 
     let dom_left = mar_left;
     let dom_right = (cell_width - mar_right).max(dom_left);
@@ -1602,11 +1621,14 @@ fn build_cell_float_layout(
     for block in blocks {
         let pc = match block {
             BlockCache::Paragraph(pc) => pc,
+            // It takes no room in the text (`wml::floating_table`), and stands in
+            // it where text wraps around a drawing.
+            BlockCache::Table(nested) if nested.floating.is_some() => continue,
             BlockCache::Table(nested) => {
                 // A nested table is not re-flowed around a float — only text
                 // wraps (§20.4.2.17) — so it takes its own height here exactly
                 // as it does on the float-blind path.
-                cursor += space_below(prev_para);
+                cursor += space_below(prev_para) + nested.moved.1;
                 prev_para = None;
                 let mut content = CellContent::default();
                 cursor = push_nested_table(nested, dom_left, dom_right - dom_left, cursor, &mut content);
@@ -1624,7 +1646,9 @@ fn build_cell_float_layout(
         // paragraph border, so in a bordered paragraph there a `line` float sits
         // the reserve below the re-packed first line.
         let gap = paragraph_gap_parts(prev_para, &pc.layout);
-        let para_top = cursor + gap.above_edge;
+        // It is as much lower as it goes below a floating table.
+        let lowered = pc.room_above(0);
+        let para_top = cursor + gap.above_edge + lowered;
         cursor += gap.total;
         let fctx = FrameCtx {
             page: None,
@@ -1632,7 +1656,7 @@ fn build_cell_float_layout(
             col_width: dom_right - dom_left,
             story_top: 0.0,
             para_top,
-            first_line_top: cursor + pc.layout.border_reserve_top(),
+            first_line_top: cursor + pc.layout.border_reserve_top() + lowered,
             content_height: frame_extent,
         };
 
@@ -1669,7 +1693,7 @@ fn build_cell_float_layout(
         // `content_height` and `flatten_cell` walk it.
         if !any_wrap {
             cursor += pc.layout.border_reserve_top()
-                + pc.height(0..pc.lines.len()).advance
+                + pc.text_height()
                 + pc.layout.border_reserve_bottom();
             prev_para = Some(&pc.layout);
             continue;
@@ -1680,21 +1704,8 @@ fn build_cell_float_layout(
         // the body (floats anchor to the column, text indents within).
         let text_left = dom_left + pc.layout.indent_left_px;
         let text_right = (dom_right - pc.layout.indent_right_px).max(text_left);
-        let items: Vec<Item> = pc.logical().cloned().collect();
-        let nominal = LineHeight::whole(pc.height(0..1).advance);
-        // Drop the paragraph below a FULL-WIDTH cell float (no page-fill
-        // semantics inside a cell → page_has_content=false so the off-page guard
-        // never fires; the cell simply grows to contain it).
-        clear_below_floats(
-            &floats, &mut cursor, 0.0, nominal, text_left, text_right,
-            first_word_room(&items), frame_extent, false,
-        );
-        let y_first_top = cursor;
-        let wrapped = pack_lines_around_floats(
-            items, &floats, text_left, text_right, pc.layout.indent_first_line_px,
-            nominal, y_first_top, pc.layout.alignment, pc.layout.base_rtl,
-            font_cache, &pc.tab_stops,
-        );
+        // It goes below a FULL-WIDTH float, and the cell grows to contain that.
+        let wrapped = pc.lines_around(&floats, pc.height(0..1), &mut cursor, (text_left, text_right), font_cache);
         for wl in wrapped {
             let lh = pc.layout.line_height(wl.max_font_pt, wl.max_ascent + wl.max_descent, wl.drawing_extra).advance;
             let ascent = pc.layout.ascent(wl.max_ascent, wl.max_descent, wl.drawing_extra);
@@ -1868,11 +1879,12 @@ impl TableCellCache {
                 }
             }
         }
-        self.float_layout = build_cell_float_layout(&self.blocks, draft.box_stories, width_px, self.mar_left, self.mar_right, font_cache);
         self.no_height = draft.hide_mark && self.blocks.iter().all(|b| match b {
             BlockCache::Paragraph(pc) => pc.lines.iter().all(|l| l.items.is_empty()),
             BlockCache::Table(_) => false,
         });
+        set_text_around(&mut self.blocks, &Host { pages: [None; 2], left: 0.0, top: 0.0, width: text_width, is_footer: false }, font_cache);
+        self.float_layout = build_cell_float_layout(&self.blocks, draft.box_stories, width_px, self.mar_left, self.mar_right, font_cache);
     }
 }
 
@@ -1976,8 +1988,8 @@ fn build_table<'a>(
         .unwrap_or(false);
     // §17.4.57 tblpPr. Such a table has no use for its indent.
     let floating = match host {
-        TableHost::Page => FloatingTable::of(props, alignment, rtl, table_mar.left).map(Box::new),
-        TableHost::Story | TableHost::Cell { .. } => None,
+        TableHost::Page | TableHost::Cell { .. } => FloatingTable::of(props, alignment, rtl, table_mar.left).map(Box::new),
+        TableHost::Story => None,
     };
 
     let table_rows = laid_out_rows(table);
@@ -2077,14 +2089,25 @@ fn build_table<'a>(
                     }
                 }
             }
+            // Beside a drawing that text goes around, tables stay in the text
+            // (declared at `wml::floating_table`).
+            if wraps_around_a_drawing(&cell_blocks) {
+                for block in &mut cell_blocks {
+                    if let BlockCache::Table(table) = block {
+                        table.floating = None;
+                    }
+                }
+            }
             // The format requires a paragraph after a nested table that ends
             // its cell (§17.4.65). An empty one takes no room there, nor does
             // the space around it, in any compatibility mode (measured in
             // Word); two empty ones take theirs.
-            if matches!(&cell_blocks[..], [.., BlockCache::Table(_), BlockCache::Paragraph(pc)] if pc.is_empty()) {
+            // One after a floating table is what that hangs on, and stands beside
+            // it or below it.
+            if matches!(&cell_blocks[..], [.., BlockCache::Table(table), BlockCache::Paragraph(pc)] if table.floating.is_none() && pc.is_empty()) {
                 cell_blocks.pop();
             }
-            if let Some(BlockCache::Paragraph(first)) = cell_blocks.first_mut() {
+            if let Some(BlockCache::Paragraph(first)) = cell_blocks.iter_mut().find(|block| block.floating().is_none()) {
                 first.layout.space_before = first.layout.space_before.at_cell_top();
             }
             if let Some(BlockCache::Paragraph(last)) = cell_blocks.last_mut() {
