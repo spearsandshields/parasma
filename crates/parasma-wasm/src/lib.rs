@@ -1379,6 +1379,10 @@ fn shift_page_body(page: &mut PageLayout, dy: f64, tables: &[StandingTable]) {
 /// paragraph that starts on a new page (pageBreakBefore) ends the chain
 /// without joining it: Word cannot keep with it, and does not try.
 ///
+/// A chain taller than its page, `page_height`, is let break whatever comes
+/// after, so it is measured no further, nor past a thousand paragraphs, more than
+/// a page can show: each paragraph of the chain asks again.
+///
 /// With it the notes that each of those lines refers to, which need room too;
 /// and where the chain's other paragraphs that have floating objects stand
 /// below `first`'s first line: they must not break off for an object either.
@@ -1386,12 +1390,15 @@ fn shift_page_body(page: &mut PageLayout, dy: f64, tables: &[StandingTable]) {
 /// DEVIATION, accepted: a splittable multi-line first table row is reserved
 /// whole, not its first line, which errs toward keeping a heading with its
 /// table; a table's own keepNext rows are not read.
-fn keep_next_chain<'a>(first: &'a ParagraphCache, after: &'a [BlockCache]) -> (LineHeight, Vec<Vec<i64>>, Vec<ChainLink<'a>>) {
+fn keep_next_chain<'a>(first: &'a ParagraphCache, after: &'a [BlockCache], page_height: f64) -> (LineHeight, Vec<Vec<i64>>, Vec<ChainLink<'a>>) {
     let mut prev = first;
     let mut chain = first.height(0..first.lines.len());
     let mut refs = first.refs_of(0..first.lines.len());
     let mut links = Vec::new();
-    for (i, next) in after.iter().enumerate() {
+    for (i, next) in after.iter().enumerate().take(1_000) {
+        if chain.overflows(0.0, page_height) {
+            break;
+        }
         let above = chain.advance + prev.layout.border_reserve_bottom();
         let space = next.gap_above(Some(&prev.layout));
         let gap = prev.layout.border_reserve_bottom() + space.total;
@@ -4689,7 +4696,7 @@ impl Viewer {
                                 // it that goes on for its floating object takes the
                                 // chain along (measured in Word in compatibility
                                 // mode 15, with one heading above it).
-                                let (together, refs, links) = keep_next_chain(cache, &block_caches[block_idx + 1..]);
+                                let (together, refs, links) = keep_next_chain(cache, &block_caches[block_idx + 1..], geo.height_px);
                                 let parted = |link: &ChainLink, part: Part|
                                     part.cut.is_some_and(|cut| cut.lines == 0 || link.cache.layout.keep_next);
                                 let y = y_in_page;

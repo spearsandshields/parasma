@@ -988,21 +988,14 @@ pub(crate) fn collect_items(
     // name still resolves to a scroll position on the paragraph's first line.
     // They have the style of the text after them, as the first item gives a
     // list number its own.
-    for (i, name) in para_bookmarks.into_iter().enumerate() {
-        if i == 0 {
-            if let Some(first) = items.first_mut() {
-                first.bookmark = Some(name);
-                continue;
-            }
-        }
-        let style = items.first().map(|first| first.style.clone()).unwrap_or_default();
-        items.insert(0, Item {
-            bookmark: Some(name),
-            style,
-            // Bookmark anchor marker — sentinel.
-            ..Default::default()
-        });
+    let mut names = para_bookmarks.into_iter();
+    if let Some(first) = items.first_mut() {
+        first.bookmark = names.next();
     }
+    let style = items.first().map(|first| first.style.clone()).unwrap_or_default();
+    // Bookmark anchor markers — sentinels.
+    let anchors: Vec<Item> = names.rev().map(|name| Item { bookmark: Some(name), style: style.clone(), ..Default::default() }).collect();
+    items.splice(0..0, anchors);
 
     Ok((items, anchored_images, anchored_text_boxes, footnote_ids, endnote_ids))
 }
