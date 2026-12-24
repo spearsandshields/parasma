@@ -51,7 +51,7 @@
 //! - Paragraphs stay in the text, as if in no frame, in a table cell, a note
 //!   and a text box, where one of them anchors a floating object, where the
 //!   frame would be taller than its page has room for, and where the frame goes
-//!   on in a table next to them, which stays in the text ([`goes_on_in`]).
+//!   on in a table next to them, which is never part of it ([`goes_on_in`]).
 //! - Empty paragraphs above a frame stay there; a drawing as wide as the text
 //!   has them go below it.
 //! - What does not fit in a frame of an exact height hangs over its edge.

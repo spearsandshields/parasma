@@ -159,6 +159,9 @@ pub(crate) use wml::paragraph::{
 use wml::render::{draw_line, for_each_story_line, layout_inline_text_boxes, layout_text_box, render_line, render_table_row, render_text_box, shade_line, substitute_page_text};
 use wml::section::{ColumnDef, PageGeometry, SectionBreakType};
 use wml::table::{layout_table, CellAt, CellMerge, CellVAlign, CutCell, MergedBox, OpenMerges, RowCut};
+use wml::table_grid::TableHost;
+use wml::floating_table::StandingTable;
+use wml::text_frame::AT_TOP_PX;
 use engine::paint::{GlyphFeatures, Kerning, RunStyle, Underline, VertAlign};
 
 use std::cell::RefCell;
@@ -848,9 +851,10 @@ pub(crate) struct LayoutStats {
 
 // ─── PageCheckpoint (capture + restartability) ───────────────────────────────
 
-/// Which per-paragraph anchored-float Vec an id addresses.
+/// Which per-paragraph anchored-float Vec an id addresses, or that it names a
+/// block that is a floating table.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-enum AnchorKind { Image, TextBox, Frame }
+enum AnchorKind { Image, TextBox, Frame, Table }
 
 /// Doc-unique identity of ONE anchored float instance.
 /// `block_idx` is SECTION-RELATIVE (`block_caches` is rebuilt per section
@@ -864,13 +868,26 @@ enum AnchorKind { Image, TextBox, Frame }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 struct FloatId { section_idx: usize, block_idx: usize, kind: AnchorKind, within_idx: usize }
 
-/// What an object puts on its page where it stands: a drawing, or what a text
-/// frame holds, which is text of the body.
+/// What an object puts on its page where it stands: a drawing; what a text
+/// frame holds, which is text of the body; or the rows of a floating table, of
+/// which this has the top left corner alone.
 // One per object a page is laid out again for, so its size is moot, as
 // `PlacedDrawing`'s is.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
-enum Placed { Drawing(PlacedDrawing), Text(PlacedStory) }
+enum Placed { Drawing(PlacedDrawing), Text(PlacedStory), Table((f64, f64)) }
+
+impl Placed {
+    /// Draw it: a drawing on `page`, and text after what `framed` has.
+    fn draw(self, page: &mut PageLayout, framed: &mut PlacedStory) {
+        match self {
+            Placed::Drawing(drawing) => page.place(drawing),
+            Placed::Text(text) => framed.append(text),
+            // The page loop sets its rows when the text reaches it.
+            Placed::Table(_) => {}
+        }
+    }
+}
 
 /// One frozen page-fixed float: its identity, exclusion band, and
 /// draw, kept from its first resolution and re-emitted verbatim on every
@@ -922,6 +939,12 @@ struct FloatScope {
     block_tops: Vec<(usize, f64)>,
     // The floats of the columns already left on this page.
     left_floats: Vec<ActiveFloat>,
+    // The floating tables on this page (`wml::floating_table`). What they keep
+    // text out of is in the tiers above too.
+    tables: Vec<StandingTable>,
+    // The table in the text, by block, that stands beside a float, and how far
+    // that moves it across (`TableCache::clear_of`). All of it is on this page.
+    beside: Option<(usize, f64)>,
 }
 impl FloatScope {
     // Column advance: clear ONLY the column tier. page_floats AND
@@ -945,12 +968,26 @@ impl FloatScope {
         self.clear_column();
         self.block_tops.clear();
         self.left_floats.clear();
+        self.tables.clear();
+        self.beside = None;
         self.band_floats = band;
     }
     // Whether a float of the body keeps text out on this page, in whichever
     // column.
     fn wraps_body(&self) -> bool {
         !self.left_floats.is_empty() || !self.is_empty()
+    }
+    // What the floating tables on this page keep text out of, those too that
+    // the text has yet to reach on a page laid out again.
+    fn table_floats(&self) -> Vec<ActiveFloat> {
+        let ahead = self.page_floats.iter().zip(&self.page_ids)
+            .filter(|(_, id)| id.kind == AnchorKind::Table && !self.tables.iter().any(|t| t.block_idx == id.block_idx))
+            .map(|(af, _)| af);
+        self.tables.iter().filter_map(|table| table.keeps_out.as_ref()).chain(ahead).cloned().collect()
+    }
+    // Whether nothing in the text is on `page` yet, whose tables these are.
+    fn has_no_text(&self, page: &PageLayout) -> bool {
+        self.tables.iter().map(|t| t.rows.len()).sum::<usize>() == page.elements.len()
     }
     // Empty of the section's floats. The band tier is not counted: it is
     // rebuilt from the page by every page start, so no checkpoint needs it.
@@ -1020,9 +1057,10 @@ impl FloatScope {
 // `run_layout_impl`), and the one reflow that survives, the empty-para full-width reflow, does not
 // touch block_tops. So within a page `block_tops` is APPEND-ONLY:
 // cleared on page/section advance (`start_page`), pushed once at each
-// Paragraph block's top (in `run_layout_impl`), touched nowhere else.
-// Known limitation (out of scope): block_tops records only Paragraph
-// blocks, so table content above an anchor is invisible.
+// Paragraph block's top and where the text reaches a floating table (in
+// `run_layout_impl`), touched nowhere else.
+// Known limitation (out of scope): block_tops records no table in the
+// text, so its content above an anchor is invisible.
 // block_tops is PAGE-scoped, and so is the tier scanned here,
 // so a col-1 page float above col-0 text IS seen. The other two tiers hold
 // nothing to seal: a column float goes where its paragraph goes, and the
@@ -1322,9 +1360,11 @@ fn resolve_page_auto_colours(page: &mut PageLayout, page_color: Option<&str>) {
     }
 }
 
-/// Move every line and table row in a page's body down by `dy`.
-fn shift_page_body(page: &mut PageLayout, dy: f64) {
-    for element in &mut page.elements {
+/// Move every line and table row in a page's body down by `dy`, but for those
+/// of the `tables` that the page places.
+fn shift_page_body(page: &mut PageLayout, dy: f64, tables: &[StandingTable]) {
+    let is_fixed = |i: &usize| tables.iter().any(|t| t.page_fixed && t.rows.contains(i));
+    for (_, element) in page.elements.iter_mut().enumerate().filter(|(i, _)| !is_fixed(i)) {
         match element {
             PageElement::Line(line) => line.baseline_y += dy,
             PageElement::TableRow(row) => row.shift_down(dy),
@@ -1373,6 +1413,8 @@ fn keep_next_chain<'a>(first: &'a ParagraphCache, after: &'a [BlockCache]) -> (L
                 }
                 prev = nc;
             }
+            // It stands where the page has it, not below the chain.
+            BlockCache::Table(tc) if tc.floating.as_ref().is_some_and(|f| f.page_fixed()) => {}
             BlockCache::Table(tc) => {
                 let row = tc.rows.first().map_or(0.0, |r| r.height_px + tc.border_below(0));
                 if !tc.rows.is_empty() { refs.extend(OpenMerges::default().refs_in_row(tc, 0, false)); }
@@ -3244,7 +3286,7 @@ impl Viewer {
                         block_caches.push(BlockCache::Paragraph(cache));
                     }
                     FlatBlock::Table(t) => {
-                        let cache = layout_table(&self.font_cache, t, content_width, &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels, &mut list_counters, Some(&mut cap))?;
+                        let cache = layout_table(TableHost::Body, &self.font_cache, t, content_width, &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels, &mut list_counters, Some(&mut cap))?;
                         block_caches.push(BlockCache::Table(cache));
                     }
                 }
@@ -3256,6 +3298,15 @@ impl Viewer {
 
             // Text frames stand apart from the text (§17.3.1.11).
             wml::text_frame::lift(&mut block_caches, content_width, effective_content_height(&laid_out_hf, geo, 0), &self.font_cache);
+
+            // A floating table with no place on the section's pages stays in the
+            // text (§17.4.57).
+            for block in &mut block_caches {
+                if let BlockCache::Table(table) = block {
+                    let body = effective_content_height(&laid_out_hf, geo, 0);
+                    table.floating.take_if(|floating| floating.stays_in_text(geo.columns.len(), body, geo.height_px));
+                }
+            }
 
             // §17.3.1.24: paragraphs with the same borders share one box.
             wml::paragraph::join_border_boxes(block_caches.iter_mut().map(|b| match b {
@@ -3282,7 +3333,7 @@ impl Viewer {
             let carried = carry.is_some();
             let (mut current, mut y_in_page, mut section_page_idx, first_space, floats) = match carry.take() {
                 Some(from) => {
-                    let (top, space) = from.below(block_caches.first());
+                    let (top, space) = from.below(BlockCache::first_in_text(&block_caches));
                     (from.page, top, from.page_idx, space, from.floats)
                 }
                 None => (PageLayout::new(), 0.0_f64, 0usize, 0.0, Vec::new()),
@@ -3347,7 +3398,7 @@ impl Viewer {
             let mut scope = FloatScope {
                 column_floats: Vec::new(), page_floats: Vec::new(),
                 band_floats: page_exclusions(&laid_out_hf, geo, section_page_idx, &carried_in),
-                page_ids: Vec::new(), block_tops: Vec::new(), left_floats: Vec::new(),
+                page_ids: Vec::new(), block_tops: Vec::new(), left_floats: Vec::new(), tables: Vec::new(), beside: None,
             };
 
             let page_color = w.page_color.as_deref();
@@ -3358,16 +3409,18 @@ impl Viewer {
             let column_top = |section_page_idx: usize| band_on(section_page_idx).map_or(0.0, |b| b.height);
             let finish_page = |current: &mut PageLayout, section_page_idx: &mut usize,
                                global_page_idx: &mut usize, y_in_page: &mut f64, notes: &mut NoteArea,
-                               laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry|
+                               laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, tables: &[StandingTable]|
                                -> Result<(), JsValue> {
                 // §17.6.23 vertical alignment: move the page's text down by the
                 // given share of the space left below it. Declared: only on
                 // one-column pages without notes, and floating objects keep
                 // their positions.
                 if geo.v_align > 0.0 && geo.columns.len() == 1 && notes.is_empty() {
-                    let free = effective_content_height(laid_out_hf, geo, *section_page_idx) - *y_in_page;
+                    let top = effective_margin_top(laid_out_hf, geo, *section_page_idx);
+                    let bottom = tables.iter().filter(|t| !t.page_fixed).map(|t| t.bottom - top).fold(*y_in_page, f64::max);
+                    let free = effective_content_height(laid_out_hf, geo, *section_page_idx) - bottom;
                     if free > 0.0 {
-                        shift_page_body(current, free * geo.v_align);
+                        shift_page_body(current, free * geo.v_align, tables);
                     }
                 }
                 notes.finish(&note_book, current, effective_margin_top(laid_out_hf, geo, *section_page_idx) + *y_in_page,
@@ -3430,9 +3483,9 @@ impl Viewer {
             // their paragraph does there (`Standing::page_fixed`): the wrapping
             // ones placed from a margin of the page; in a compatibility mode
             // before 15, every other wrapping one, which the paper's edge may
-            // lift (`Anchor::resolve_held`); and a text frame that may reach into
-            // another column. Only these can keep text out that is above their
-            // paragraph.
+            // lift (`Anchor::resolve_held`); a text frame that may reach into
+            // another column; and a floating table. Only these can keep text out
+            // that is above their paragraph.
             //
             // None is the fast path (float-free docs AND, from mode 15 on, the
             // common paragraph/line-relative case): no page start is captured and
@@ -3445,11 +3498,11 @@ impl Viewer {
             // sound (the monotone lattice is the real termination proof; the hard
             // cap only guards against a design bug, aborting to the inert
             // single-pass result).
-            let page_fixed_floats = block_caches.iter().filter_map(|b| match b {
-                BlockCache::Paragraph(c) => Some(c),
-                BlockCache::Table(_) => None,
-            }).flat_map(ParagraphCache::anchors).filter(|a| a.page_fixed()
-                || a.wraps() && (legacy_layout() || a.is_frame() && geo.columns.len() > 1)).count();
+            let page_fixed_floats = block_caches.iter().map(|b| match b {
+                BlockCache::Paragraph(c) => c.anchors().filter(|a| a.page_fixed()
+                    || a.wraps() && (legacy_layout() || a.is_frame() && geo.columns.len() > 1)).count(),
+                BlockCache::Table(_) => usize::from(b.floating().is_some()),
+            }).sum::<usize>();
             // Running heads (STYLEREF, §17.16.5.59) lay a page out again when
             // the heights its header and footer take with the page's own heads
             // move its body band. After the first, every such re-lay raises a
@@ -3542,6 +3595,38 @@ impl Viewer {
                 continue $relay;
             }};}
 
+            // What the place of a floating object counts from in the current column,
+            // for a paragraph with its top edge at `$para_top` and its first line
+            // at `$line_top` on a page with `$content_height` for its text.
+            macro_rules! frame_here { ($content_height:expr, $para_top:expr, $line_top:expr) => {{
+                let body_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                let content_height: f64 = $content_height;
+                FrameCtx {
+                    page: Some(PageFrame::of(geo, laid_out_hf.page_number(section_page_idx), body_top, content_height)),
+                    col_x_offset: geo.columns[col_idx].x_offset_px,
+                    col_width: geo.columns[col_idx].width_px,
+                    story_top: body_top,
+                    para_top: $para_top,
+                    first_line_top: $line_top,
+                    content_height,
+                }
+            }};}
+
+            // The left edge of the band that holds the rows of table `$table`, block
+            // `$block_idx`, in column `$col_idx`, and its width: the column, or the
+            // same moved across, where the table stands beside a float; or the place
+            // of its own that a floating table has there.
+            let table_id = |block_idx: usize| FloatId { section_idx: sec_idx, block_idx, kind: AnchorKind::Table, within_idx: 0 };
+            macro_rules! table_band { ($table:expr, $block_idx:expr, $col_idx:expr) => {{
+                let col = &geo.columns[$col_idx];
+                let left = match (&$table.floating, resolved_this_page.get(&table_id($block_idx))) {
+                    (None, _) => col.x_offset_px + scope.beside.filter(|(block, _)| *block == $block_idx).map_or(0.0, |(_, dx)| dx),
+                    (_, Some((_, Placed::Table((x, _))))) => *x,
+                    (Some(floating), _) => floating.left(&frame_here!(effective_content_height(&laid_out_hf, geo, section_page_idx), 0.0, 0.0)),
+                };
+                (left, col.width_px)
+            }};}
+
             // What of the paragraph `$cache`, block `$block_idx`, or of its
             // `$rest`, stands in the current column (`wml::float_break`), with the
             // text above it ending at `$above`, its top edge at `$para_top`, its
@@ -3567,7 +3652,6 @@ impl Viewer {
                 };
                 (@on $floats:expr, $drawn:expr, $notes:expr, $in_vain:expr, $cache:expr, $block_idx:expr, $rest:expr,
                  $above:expr, $para_top:expr, $line_top:expr, $text_top:expr) => {{
-                    let body_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                     // The height of the body band is the block-entry one, stale on
                     // a mid-block re-entry and kept so for byte-identity
                     // (`page_room` has the one exception); `finish_page` gives the
@@ -3579,15 +3663,7 @@ impl Viewer {
                         block_idx: $block_idx,
                         rest: $rest,
                         above: $above,
-                        frame: FrameCtx {
-                            page: Some(PageFrame::of(geo, laid_out_hf.page_number(section_page_idx), body_top, content_height)),
-                            col_x_offset: geo.columns[col_idx].x_offset_px,
-                            col_width: geo.columns[col_idx].width_px,
-                            story_top: body_top,
-                            para_top: $para_top,
-                            first_line_top: $line_top,
-                            content_height,
-                        },
+                        frame: frame_here!(content_height, $para_top, $line_top),
                         text_top: $text_top,
                         page_w,
                         columns: &geo.columns,
@@ -3891,7 +3967,7 @@ impl Viewer {
                         scope.clear_column();
                     } else {
                         seal_or_rollback!($relay);
-                        finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &mut notes, &laid_out_hf, geo)?;
+                        finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &mut notes, &laid_out_hf, geo, &scope.tables)?;
                         let finished = std::mem::replace(&mut current, PageLayout::new());
                         push_page(finished, section_page_idx, sec_idx)?;
                         yield_to_browser().await;
@@ -4190,12 +4266,13 @@ impl Viewer {
             // Nothing is drawn while the header rows themselves are being
             // placed.
             macro_rules! repeat_header_rows {
-                ($table:expr, $row_idx:expr, $band_x:expr, $avail:expr) => {{
+                ($table:expr, $row_idx:expr, $band:expr) => {{
                     let table = $table;
                     let room = notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx)) - y_in_page;
                     if table.repeats_header($row_idx, room) {
                         let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                        for (header, row) in table.repeated_header_rows($band_x, $avail, margin_top + y_in_page).into_iter().zip(&table.rows) {
+                        let (band_x, avail) = $band;
+                        for (header, row) in table.repeated_header_rows(band_x, avail, margin_top + y_in_page).into_iter().zip(&table.rows) {
                             y_in_page += row.height_px;
                             current.push(PageElement::TableRow(header));
                         }
@@ -4237,10 +4314,8 @@ impl Viewer {
                     // resumed fragment keeps the ORIGINAL entry column's x, not
                     // the checkpoint's col_idx (today's multi-column quirk).
                     let entry_col = $entry_col;
-                    let col = &geo.columns[entry_col];
-                    let col_ml = col.x_offset_px;
-                    let col_cw = col.width_px;
-                    let cell_x_start = col_ml + table.row_offset(row, col_cw);
+                    let band = table_band!(table, $block_idx, entry_col);
+                    let cell_x_start = band.0 + table.row_offset(row, band.1);
 
                     // Flatten every cell once. `cut_cells[i]` holds the text that
                     // ends in `row.cells[i]`; a cell whose merge runs on has none.
@@ -4259,7 +4334,7 @@ impl Viewer {
                         // Past its first fragment the row continues on a new
                         // page or column, which opens with the header rows.
                         if !is_first {
-                            repeat_header_rows!(table, $row_idx, col_ml, col_cw);
+                            repeat_header_rows!(table, $row_idx, band);
                         }
                         let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                         let content_height_now = effective_content_height(&laid_out_hf, geo, section_page_idx);
@@ -4462,9 +4537,12 @@ impl Viewer {
                 let para_before = BlockCache::paragraph_before(&block_caches, block_idx);
                 // The space above the block, where it does not start a page. Under
                 // another section the first block has what the band left of it.
+                // What stands over the place of a floating table is the next block in
+                // the text.
                 let gap = match band_on(section_page_idx) {
-                    Some(band) if block_idx == 0 => ParagraphGap { total: band.space, ..Default::default() },
-                    _ => block.gap_above(para_before),
+                    Some(band) if BlockCache::first_in_text(&block_caches[..block_idx]).is_none() =>
+                        ParagraphGap { total: band.space, ..Default::default() },
+                    _ => BlockCache::first_in_text(&block_caches[block_idx..]).unwrap_or(block).gap_above(para_before),
                 };
                 // Reified hoist: one evaluation, captured verbatim by the next
                 // checkpoint. Never recompute it after a mid-block advance —
@@ -4486,7 +4564,8 @@ impl Viewer {
                     for fr in &page_preset {
                         scope.page_floats.push(fr.af.clone());
                         scope.page_ids.push(fr.id);
-                        // A frame's text comes with its paragraph, below.
+                        // A frame's text comes with its paragraph, below, and the
+                        // rows of a table when the text reaches it.
                         if let Placed::Drawing(drawing) = &fr.draw {
                             current.place(drawing.clone());
                         }
@@ -4559,7 +4638,7 @@ impl Viewer {
                             notes.break_page(false);
                             turn_page!('relay, false, true, None);
                         }
-                        let at_page_top = current.elements.is_empty() && y_in_page == 0.0;
+                        let at_page_top = scope.has_no_text(&current) && y_in_page == 0.0;
                         // The paragraph's own top edge, which its `paragraph`-based
                         // floats measure from: below the previous paragraph's
                         // space-after, above this one's space-before and top border
@@ -4584,6 +4663,19 @@ impl Viewer {
                         }
 
                         let whole = cache.height(0..cache.lines.len());
+
+                        // One that goes below a floating table has its own space
+                        // there too (`wml::floating_table`).
+                        if y_in_page > para_top && !(scope.tables.is_empty() && scope.page_ids.is_empty()) {
+                            let mut edge = para_top;
+                            let column = &geo.columns[col_idx];
+                            clear_below_floats(&scope.table_floats(), &mut edge, effective_margin_top(&laid_out_hf, geo, section_page_idx),
+                                cache.height(0..1).advance, column.x_offset_px + cache.layout.indent_left_px,
+                                column.x_offset_px + column.width_px - cache.layout.indent_right_px,
+                                first_word_room(cache.logical()), notes.room(content_height), true);
+                            y_in_page += edge - para_top;
+                            para_top = edge;
+                        }
 
                         if !skip_spacing_and_break {
                             let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
@@ -4690,10 +4782,7 @@ impl Viewer {
                             if let Some(fr) = demoted_floats.get(&id).filter(|_| anchor.page_fixed()) {
                                 scope.page_floats.push(fr.af.clone());
                                 scope.page_ids.push(id);
-                                match fr.draw.clone() {
-                                    Placed::Drawing(drawing) => current.place(drawing),
-                                    Placed::Text(text) => framed.append(text),
-                                }
+                                fr.draw.clone().draw(&mut current, &mut framed);
                                 resolved_this_page.insert(id, (fr.af.clone(), fr.draw.clone()));
                                 continue;
                             }
@@ -4723,6 +4812,8 @@ impl Viewer {
                                     Placed::Drawing(PlacedDrawing::TextBox(tb.placed(content, x, y)))
                                 }
                                 AnchorKind::Frame => Placed::Text(cache.frames[id.within_idx].placed((x, y))),
+                                // Of no paragraph.
+                                AnchorKind::Table => Placed::Table((x, y)),
                             };
                             // First discovery — tier-select, and
                             // (for the page tier) FREEZE the band + draw so
@@ -4746,10 +4837,7 @@ impl Viewer {
                                 Some(af) => scope.column_floats.push(af),
                                 None => {}
                             }
-                            match draw {
-                                Placed::Drawing(drawing) => current.place(drawing),
-                                Placed::Text(text) => framed.append(text),
-                            }
+                            draw.draw(&mut current, &mut framed);
                         }
                         if over_text {
                             roll_back!('relay);
@@ -5215,12 +5303,94 @@ impl Viewer {
                         // high). Suppressed at a page top, like paragraphs.
                         // Consumed ONCE at table entry: a mid-table re-entry's original
                         // run consumed it on an earlier page — never re-add.
-                        if !tbl_resumed {
-                            let table_at_page_top = current.elements.is_empty() && y_in_page == 0.0;
+                        if !tbl_resumed && table.floating.is_none() {
+                            let table_at_page_top = scope.has_no_text(&current) && y_in_page == 0.0;
                             if !table_at_page_top {
                                 y_in_page += gap.total;
                             }
+                            let floats = scope.table_floats();
+                            if !floats.is_empty() {
+                                let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                                let room = notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx));
+                                let column = table_band!(table, block_idx, col_idx);
+                                let (dx, top) = table.clear_of(&floats, column, margin_top + y_in_page, margin_top + room);
+                                (scope.beside, y_in_page) = (Some((block_idx, dx)), top - margin_top);
+                            }
                         }
+
+                        // A floating table stands at its own place, and the text
+                        // above it gives way (`wml::floating_table`). `text_goes_on`
+                        // is where that goes on, by page and column, if the table
+                        // ends there; and `anywhere` says that no page is too short
+                        // for the table.
+                        let mut text_goes_on: Option<(usize, usize, f64)> = None;
+                        let mut anywhere = false;
+                        let elements_before = current.elements.len();
+                        if let (Some(floating), false) = (&table.floating, tbl_resumed) {
+                            let id = table_id(block_idx);
+                            let columns = geo.columns.len();
+                            let mut space_above = gap.above_edge;
+                            loop {
+                                let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                                let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                                let room = notes.room(content_height);
+                                let above = y_in_page;
+                                let edge = above + if scope.has_no_text(&current) && above == 0.0 { 0.0 } else { space_above };
+                                // The page was laid out again with the table here.
+                                let kept = page_preset.iter().find_map(|fr| match fr.draw {
+                                    Placed::Table(at) if fr.id == id => Some(at),
+                                    _ => None,
+                                });
+                                let before = block_idx.checked_sub(1).and_then(|b| Some((b, block_caches[b].floating()?)));
+                                let (at, free) = floating.place(&frame_here!(content_height, edge, edge), columns, &scope.tables, before);
+                                let mut at = kept.unwrap_or(at);
+                                anywhere = free;
+                                if columns > 1 && !anywhere && at.1 - margin_top + floating.height() > room {
+                                    if above > 0.0 || !scope.tables.is_empty() {
+                                        overflow_col!('relay, block_idx, ResumeAt::BlockBoundary { next_block: block_idx });
+                                        space_above = 0.0;
+                                        continue;
+                                    }
+                                    at.1 = margin_top + (room - floating.height()).max(0.0);
+                                }
+                                let keeps_out = |at: (f64, f64), anywhere: bool| {
+                                    let left = if anywhere { f64::INFINITY } else { margin_top + room - at.1 };
+                                    floating.keeps_out(at, floating.height().min(left), &geo.columns)
+                                };
+                                let mut out = keeps_out(at, anywhere);
+                                if let Some(af) = out.as_ref().filter(|af| kept.is_none()
+                                    && above > 0.0 && af.overlaps_band(margin_top, margin_top + above)
+                                    && geo.columns.iter().any(|c| af.reaches(c.x_offset_px, c.x_offset_px + c.width_px)))
+                                {
+                                    let of_section = band_on(section_page_idx).is_none_or(|b| af.top() >= margin_top + b.height);
+                                    let in_vain = demotion_ledger.contains(&id);
+                                    if of_section && !in_vain && can_relay!() {
+                                        resolved_this_page.insert(id, (af.clone(), Placed::Table(at)));
+                                        page_preset.push(FrozenFloat { id, af: af.clone(), draw: Placed::Table(at) });
+                                        roll_back!('relay);
+                                    }
+                                    if of_section && in_vain && floating.page_fixed() {
+                                        resume_at = ResumeAt::BlockBoundary { next_block: block_idx };
+                                        turn_page!('relay, false, true, None);
+                                        continue;
+                                    }
+                                    (at.1, anywhere) = (margin_top + above, false);
+                                    out = keeps_out(at, anywhere);
+                                }
+                                if let (Some(af), None) = (out, kept) {
+                                    resolved_this_page.insert(id, (af, Placed::Table(at)));
+                                }
+                                scope.block_tops.push((block_idx, above));
+                                text_goes_on = Some((section_page_idx, col_idx, above));
+                                y_in_page = at.1 - margin_top;
+                                break;
+                            }
+                        }
+                        let table_top = y_in_page;
+                        // Whether the next page or column may have more room for a row.
+                        macro_rules! can_move_on { () => {
+                            if table.floating.is_some() { !anywhere && y_in_page > AT_TOP_PX + WRAP_EPS } else { !current.is_empty() }
+                        };}
                         'row_loop: for (row_idx, row) in table.rows.iter().enumerate().skip(start_row) {
                             // RowSplit re-entry: resume the fragment loop where
                             // the checkpoint left it; cell x geometry comes from
@@ -5272,14 +5442,14 @@ impl Viewer {
                             let want_split = (height_px > remaining || notes_lack_room)
                                 && splittable
                                 && starts()
-                                && !current.is_empty();
+                                && can_move_on!();
 
                             if want_split {
                                 place_split_row!('relay, table, row, row_idx, block_idx, merges);
                                 continue 'row_loop;
                             }
 
-                            if (y_in_page + height_px > room || notes_lack_room) && !current.is_empty() {
+                            if (y_in_page + height_px > room || notes_lack_room) && can_move_on!() {
                                 // Whole-row push: row `row_idx` opens the new
                                 // page, and the row above ends this one.
                                 if let Some(above) = row_idx.checked_sub(1) {
@@ -5295,8 +5465,7 @@ impl Viewer {
                             }
                             }
                             if continues {
-                                let col = &geo.columns[col_idx];
-                                repeat_header_rows!(table, row_idx, col.x_offset_px, col.width_px);
+                                repeat_header_rows!(table, row_idx, table_band!(table, block_idx, col_idx));
                             }
                             // A row that still does not fit where it now stands —
                             // it opens its page, or was just pushed to a fresh
@@ -5307,7 +5476,7 @@ impl Viewer {
                             // page alone, so a RowWhole re-entry decides the same.
                             let page_end = effective_content_height(&laid_out_hf, geo, section_page_idx);
                             let row_here = LineHeight::whole(height_px + border_below);
-                            if splittable
+                            if splittable && !anywhere
                                 && (height_px > notes.room(page_end) - border_below - y_in_page
                                     || !refs.is_empty() && notes.foot(&note_book, page_end).is_overrun(row_here, y_in_page, &refs))
                             {
@@ -5316,14 +5485,12 @@ impl Viewer {
                             }
                             notes.take(&note_book, &refs, row_here, y_in_page, page_end);
 
-                            let col = &geo.columns[col_idx];
-                            let col_ml = col.x_offset_px;
-                            let col_cw = col.width_px;
+                            let band = table_band!(table, block_idx, col_idx);
                             let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                             let row_y_top = margin_top + y_in_page;
                             let border_above = table.border_above(row_idx);
                             let mut paged_cells = Vec::new();
-                            let cell_x_start = col_ml + table.row_offset(row, col_cw);
+                            let cell_x_start = band.0 + table.row_offset(row, band.1);
 
                             // The rule `TableCache::place_row` follows, spelled
                             // again rather than called: its vertical offset is
@@ -5374,6 +5541,32 @@ impl Viewer {
                             y_in_page += height_px;
                         }
                         y_in_page += table.closing_border();
+
+                        // The text goes on beside a floating table, or beside the last
+                        // part of one, from the top of its page.
+                        if let Some(floating) = &table.floating {
+                            let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                            let left = table_band!(table, block_idx, col_idx).0;
+                            let whole = text_goes_on.filter(|&(page, col, _)| (page, col) == (section_page_idx, col_idx));
+                            let (top, goes_on_at, first_row) = match whole {
+                                Some((_, _, y)) => (table_top, y, elements_before),
+                                None => (column_top(section_page_idx), column_top(section_page_idx), if col_idx == 0 { 0 } else { elements_before }),
+                            };
+                            let at = (left, margin_top + top);
+                            let id = table_id(block_idx);
+                            let standing = floating.standing(block_idx, at, margin_top + y_in_page, first_row..current.elements.len(), &geo.columns);
+                            // A page laid out again has had it from its start.
+                            if let Some(af) = standing.keeps_out.clone().filter(|_| !scope.page_ids.contains(&id)) {
+                                if whole.is_some() && (floating.page_fixed() || geo.columns.len() > 1) {
+                                    scope.page_floats.push(af);
+                                    scope.page_ids.push(id);
+                                } else {
+                                    scope.column_floats.push(af);
+                                }
+                            }
+                            scope.tables.push(standing);
+                            y_in_page = goes_on_at;
+                        }
                     }
                 }
                 // Block complete: any mid-block resume position is now stale.
@@ -5406,8 +5599,8 @@ impl Viewer {
             // (`wml::balance`).
             //
             // Declared, not measured: that text wraps around no float, so a
-            // page where it did, or where a section before left one,
-            // keeps its columns as they filled; and the floats of the page's
+            // page where it did, or where a section before left one, keeps its
+            // columns as they filled, and so does one with a floating table; and the floats of the page's
             // header and footer keep nothing out of balanced columns.
             let num_cols = geo.columns.len();
             let parted = notes.parts_sections(&current);
@@ -5415,7 +5608,7 @@ impl Viewer {
                 .is_some_and(|n| matches!(n.break_type, SectionBreakType::Continuous))
                 && !w.no_column_balance && !parted;
             if balance && num_cols > 1 && col_idx < num_cols - 1
-                && !scope.wraps_body() && band_on(section_page_idx).is_none_or(|b| b.floats.is_empty())
+                && !scope.wraps_body() && scope.tables.is_empty() && band_on(section_page_idx).is_none_or(|b| b.floats.is_empty())
             {
                 let band = band_on(section_page_idx);
                 let (mark, band_height) = band.map_or_else(Default::default, |b| (b.mark, b.height));
@@ -6755,7 +6948,8 @@ impl Viewer {
         let body_floats = [page.body_floats()];
         paint_floats(&body_floats, true)?;
         // The shading of its paragraphs is under all of their text: a text frame
-        // stands on that of the paragraph beside it (§17.3.1.11).
+        // (§17.3.1.11) or a floating table (§17.4.57) stands on that of the
+        // paragraph beside it.
         for element in &page.elements {
             match element {
                 PageElement::Line(line) if keep_line(line) => shade_line(p, line),

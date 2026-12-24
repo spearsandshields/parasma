@@ -27,6 +27,7 @@ pub(crate) mod drawing;
 pub(crate) mod float;
 pub(crate) mod float_break;
 pub(crate) mod float_resolve;
+pub(crate) mod floating_table;
 pub(crate) mod hdr_ftr;
 pub(crate) mod kashida;
 pub(crate) mod linebreak;

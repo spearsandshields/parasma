@@ -152,7 +152,9 @@ struct SkippedColumns {
 /// What a table is laid out in.
 #[derive(Clone, Copy)]
 pub(crate) enum TableHost {
-    /// The text of the body, a header or footer, or a text box.
+    /// The text of the body, where a table can float (`wml::floating_table`).
+    Body,
+    /// The text of a header or footer, a note, or a text box.
     Story,
     /// A cell of another table, itself laid out as fixed or as autofit.
     Cell { fixed: bool },
@@ -199,7 +201,7 @@ impl TableFit {
                 _ if crate::GROW_AUTOFIT.with(|c| c.get()) => TableLayout::GrowingAutofit,
                 _ => TableLayout::Autofit,
             },
-            beyond_text: if crate::legacy_layout() && matches!(host, TableHost::Story) { side_margins } else { 0.0 },
+            beyond_text: if crate::legacy_layout() && !matches!(host, TableHost::Cell { .. }) { side_margins } else { 0.0 },
             indent,
         }
     }

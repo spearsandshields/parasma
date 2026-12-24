@@ -10,6 +10,10 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents: a table with text around it stands where the file puts it, and the
+  text goes around it, as in Word. It stood in the text like any other table,
+  at the left. One without room on its page goes on over the next pages, and
+  the text goes on beside its last part.
 - Spreadsheets: columns are as wide as the file says. A stored width was
   widened once more, by 5 pixels, and counted in digits a pixel too wide, so
   that a column of 64 pixels took 78. Fewer columns fitted on the screen and on

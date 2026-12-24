@@ -23495,6 +23495,7 @@ fn body_caches(v: &Viewer, content_width: f64) -> Vec<super::BlockCache> {
             super::BlockCache::Paragraph(cache)
         }
         FlatBlock::Table(table) => super::BlockCache::Table(super::layout_table(
+            super::TableHost::Body,
             &v.font_cache, table, content_width, &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px,
             &w.theme_fonts, &w.numbering_levels, &mut counters, None,
         ).expect("layout_table")),
@@ -33158,4 +33159,307 @@ fn a_document_with_frames_lays_out_the_same_from_any_page() {
         }
         assert_restartable(name, docx);
     }
+}
+
+/// A floating table, one cell to a row: `place` is what its `w:tblpPr` says,
+/// `more` the rest of its properties, `width` its width in twips. Its rows are
+/// 20 px high and hold `R` and their number.
+fn floating_tbl(place: &str, more: &str, width: i64, rows: std::ops::Range<usize>) -> String {
+    let rows: String = rows.map(|i| format!(
+        r#"<w:tr><w:trPr><w:trHeight w:val="300" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr>"#,
+        exact_p(&r("", &format!("R{i}"))),
+    )).collect();
+    format!(r#"<w:tbl><w:tblPr><w:tblpPr {place}/><w:tblW w:w="{width}" w:type="dxa"/>{more}<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="{width}"/></w:tblGrid>{rows}</w:tbl>"#)
+}
+
+/// Page `idx`'s rows: the text of each one's first cell, and where its top left
+/// corner is from the top left of the text area.
+fn row_places(v: &Viewer, idx: usize) -> Vec<(String, f64, f64)> {
+    v.pages.borrow()[idx].elements.iter().filter_map(|el| match el {
+        PageElement::TableRow(row) => {
+            let cell = &row.cells[0];
+            Some((cell.lines.iter().map(line_text).collect(), cell.x - COLUMN_X, row.y_top - COLUMN_Y))
+        }
+        PageElement::Line(_) => None,
+    }).collect()
+}
+
+/// The place of the first row of page `idx`.
+fn table_at(v: &Viewer, idx: usize) -> (f64, f64) {
+    let rows = row_places(v, idx);
+    let (_, x, y) = rows.first().unwrap_or_else(|| panic!("no row on page {idx}"));
+    (*x, *y)
+}
+
+/// Check that two places are the same to a tenth of a pixel.
+fn assert_at(got: (f64, f64), want: (f64, f64), what: &str) {
+    assert!((got.0 - want.0).abs() < 0.1 && (got.1 - want.1).abs() < 0.1, "{what}: got {got:?}, want {want:?}");
+}
+
+const FROM_TEXT: &str = r#"w:vertAnchor="text" w:horzAnchor="text" w:tblpY="1""#;
+
+/// The paragraph after a floating table, and those after that, go around it.
+/// Before mode 15 the table hangs out by its left cell margin.
+#[test]
+fn text_goes_around_a_floating_table() {
+    let body = exact_p(&r("", "Above")) + &floating_tbl(&format!(r#"{FROM_TEXT} w:rightFromText="150""#), "", 3000, 0..3) + &story_of_lines(0..6);
+    for (mode, hang) in [(15, 0.0), (14, 7.2)] {
+        let v = layout(in_compat_mode(Some(mode), numbering_docx("", "", &body)));
+        assert_at(table_at(&v, 0), (-hang, 16.0), "the table");
+        let beside = 210.0 - hang;
+        assert_places(&v, 0, &[
+            ("Above", 0.0, 0.0),
+            ("T0", beside, 16.0), ("T1", beside, 32.0), ("T2", beside, 48.0), ("T3", beside, 64.0),
+            ("T4", 0.0, 80.0), ("T5", 0.0, 96.0),
+        ]);
+    }
+}
+
+/// Text needs some 20 pt beside a floating table, and room for its next word.
+#[test]
+fn text_with_too_little_room_beside_a_floating_table_goes_below_it() {
+    let start = |room: i64, text: &str| {
+        let body = floating_tbl(FROM_TEXT, "", 9360 - room * 20, 0..3) + &exact_p(&r("", text));
+        body_places(&layout(in_compat_mode(Some(15), numbering_docx("", "", &body))), 0)[0].2
+    };
+    assert_px(start(21, "T"), 0.0, "beside it");
+    assert!(start(19, "T") >= 60.0, "below it");
+    assert!(start(40, "Wordlonger") >= 60.0, "a word with no room there");
+}
+
+/// What a floating table's place counts from, and which of its settings win.
+#[test]
+fn a_floating_table_stands_where_its_settings_say() {
+    let jc = r#"<w:jc w:val="center"/>"#;
+    for (place, more, want) in [
+        (r#"w:horzAnchor="margin" w:tblpX="3000" w:tblpY="600""#, "", (200.0, 40.0)),
+        (r#"w:tblpX="1500" w:tblpY="600""#, "", (100.0, 40.0)),
+        (r#"w:vertAnchor="page" w:horzAnchor="page" w:tblpX="2880" w:tblpY="2880""#, "", (96.0, 96.0)),
+        (r#"w:horzAnchor="margin" w:tblpXSpec="right" w:tblpYSpec="bottom""#, "", (424.0, 804.0)),
+        (r#"w:tblpX="1500" w:tblpY="600""#, jc, (212.0, 40.0)),
+        (r#"w:tblpX="1500" w:tblpY="600""#, r#"<w:tblInd w:w="600" w:type="dxa"/>"#, (100.0, 40.0)),
+        (r#"w:tblpX="1500" w:tblpY="600""#, "<w:bidiVisual/>", (100.0, 40.0)),
+        (r#"w:vertAnchor="text" w:tblpYSpec="bottom" w:tblpY="600""#, "", (0.0, 40.0 + 16.0)),
+        // In the text, where its cell margin does not count either.
+        (r#"w:tblpX="1500" w:tblpYSpec="inline""#, "", (0.0, 16.0)),
+    ] {
+        let body = exact_p(&r("", "Above")) + &floating_tbl(place, more, 3000, 0..3) + &story_of_lines(0..1);
+        let v = layout(in_compat_mode(Some(15), numbering_docx("", "", &body)));
+        assert_at(table_at(&v, 0), want, &format!("{place} {more}"));
+    }
+}
+
+/// Text above a floating table's paragraph gives way to the table too, and the
+/// table stays where it was going to be.
+#[test]
+fn text_above_a_floating_table_gives_way_to_it() {
+    // It reaches 24 px up over T2 and T3, which stand at 32 and 48.
+    let up = r#"w:vertAnchor="text" w:horzAnchor="text" w:tblpY="-360""#;
+    let v = layout(in_compat_mode(Some(15), numbering_docx("", "", &(story_of_lines(0..4) + &floating_tbl(up, "", 9360, 0..3) + &story_of_lines(4..5)))));
+    assert_at(table_at(&v, 0), (0.0, 40.0), "the table");
+    assert_places(&v, 0, &[("T0", 0.0, 0.0), ("T1", 0.0, 16.0), ("T2", 0.0, 100.0), ("T3", 0.0, 116.0), ("T4", 0.0, 132.0)]);
+
+    // On the page, and the text above goes around it.
+    let on_page = r#"w:vertAnchor="margin" w:horzAnchor="margin" w:tblpY="480""#;
+    let v = layout(in_compat_mode(Some(15), numbering_docx("", "", &(story_of_lines(0..4) + &floating_tbl(on_page, "", 3000, 0..1) + &story_of_lines(4..5)))));
+    assert_at(table_at(&v, 0), (0.0, 32.0), "the table");
+    assert_places(&v, 0, &[("T0", 0.0, 0.0), ("T1", 0.0, 16.0), ("T2", 200.0, 32.0), ("T3", 200.0, 48.0), ("T4", 0.0, 64.0)]);
+
+    // Where that would take the table's own paragraph away, both go on.
+    let v = layout(in_compat_mode(Some(15), numbering_docx("", "", &(story_of_lines(0..27) + &floating_tbl(on_page, "", 9360, 0..40) + &story_of_lines(27..28)))));
+    assert_eq!((body_places(&v, 0).len(), row_places(&v, 0).len()), (27, 0));
+    assert_at(table_at(&v, 1), (0.0, 32.0), "on the next page");
+}
+
+/// A floating table without room on its page is cut there. Its later parts start
+/// at the top of their pages, under its header rows, and the text goes on beside
+/// the last one.
+#[test]
+fn a_floating_table_without_room_is_cut_over_the_pages() {
+    for (header, rows_on) in [(false, vec![3, 7]), (true, vec![3, 8])] {
+        let mut table = floating_tbl(FROM_TEXT, "", 3000, 0..10);
+        if header {
+            table = table.replacen("<w:trPr>", "<w:trPr><w:tblHeader/>", 1);
+        }
+        let body = story_of_lines(0..50) + &table + &story_of_lines(50..60);
+        for mode in [12, 14, 15] {
+            let v = layout(in_compat_mode(Some(mode), numbering_docx("", "", &body)));
+            assert_eq!((0..2).map(|i| row_places(&v, i).len()).collect::<Vec<_>>(), rows_on, "mode {mode}");
+            assert_eq!(body_places(&v, 0).len(), 50, "no text beside the first part");
+            let second = row_places(&v, 1);
+            assert_px(second[0].2, 0.0, "the next part is at the top");
+            assert_eq!(second[0].0, if header { "R0" } else { "R3" });
+            let lines = body_places(&v, 1);
+            assert_eq!((lines[0].0.as_str(), lines[0].2), ("T50", 0.0));
+            let left = second[0].1 + 200.0;
+            assert!(lines.iter().filter(|l| l.2 < 20.0 * rows_on[1] as f64).all(|l| (l.1 - left).abs() < 0.1), "{lines:?}");
+            assert_eq!(lines.last().map(|l| l.1), Some(if header { left } else { 0.0 }), "{lines:?}");
+        }
+    }
+}
+
+/// One placed from the page that is too low there is cut from mode 15 on, and
+/// before that lifted to end at the edge of the paper.
+#[test]
+fn a_floating_table_placed_too_low_is_cut_or_lifted_by_the_mode() {
+    let low = r#"w:vertAnchor="margin" w:horzAnchor="margin" w:tblpY="12240""#;
+    let body = story_of_lines(0..2) + &floating_tbl(low, "", 3000, 0..10) + &story_of_lines(2..4);
+    let v = layout(in_compat_mode(Some(15), numbering_docx("", "", &body)));
+    assert_eq!((row_places(&v, 0).len(), row_places(&v, 1).len()), (2, 8));
+    assert_at(table_at(&v, 0), (0.0, 816.0), "where it says");
+    assert_at(table_at(&v, 1), (0.0, 0.0), "at the top");
+    assert_eq!(body_places(&v, 1).len(), 2, "the text goes on there");
+    let v = layout(in_compat_mode(Some(14), numbering_docx("", "", &body)));
+    assert_eq!(v.pages.borrow().len(), 1);
+    assert_eq!(row_places(&v, 0).len(), 10);
+    assert_px(table_at(&v, 0).1, 1056.0 - COLUMN_Y - 200.0, "up from the edge of the paper");
+}
+
+/// Two floating tables may stand over each other, unless `w:tblOverlap` says
+/// not or they ask for the very same place.
+#[test]
+fn a_floating_table_goes_below_one_it_may_not_cover() {
+    let never = r#"<w:tblOverlap w:val="never"/>"#;
+    let other = FROM_TEXT.replace(r#"w:tblpY="1""#, r#"w:tblpY="150""#);
+    for (first, second, place, want) in [
+        ("", "", other.as_str(), 10.0), (never, "", &other, 60.0), ("", never, &other, 60.0), ("", "", FROM_TEXT, 60.0),
+    ] {
+        let body = floating_tbl(FROM_TEXT, first, 3000, 0..3) + &floating_tbl(place, second, 3000, 3..4) + &story_of_lines(0..1);
+        let rows = row_places(&layout(in_compat_mode(Some(15), numbering_docx("", "", &body))), 0);
+        assert!((rows[3].2 - want).abs() < 0.1, "{first} {second} {place}: {rows:?}");
+    }
+}
+
+/// A table in the text starts below a floating table that leaves it no room, and
+/// stands beside one that leaves it enough.
+#[test]
+fn a_table_in_the_text_gives_way_to_a_floating_one() {
+    let ordinary = |width| floating_tbl("", "", width, 3..5).replace("<w:tblpPr />", "");
+    let floating = floating_tbl(&format!(r#"{FROM_TEXT} w:rightFromText="150""#), "", 3000, 0..3);
+    for (width, want) in [(9360, (0.0, 60.0)), (3000, (210.0, 0.0))] {
+        let body = floating.clone() + &ordinary(width) + &story_of_lines(0..1);
+        let rows = row_places(&layout(in_compat_mode(Some(15), numbering_docx("", "", &body))), 0);
+        assert_at((rows[3].1, rows[3].2), want, "the table in the text");
+        assert_at((rows[4].1, rows[4].2), (want.0, want.1 + 20.0), "and its second row");
+    }
+}
+
+/// In columns a floating table that a column can hold goes to the next one
+/// whole, and one that none can hold stays in the text.
+#[test]
+fn a_floating_table_in_columns_goes_to_the_next_one_whole() {
+    let place = r#"w:vertAnchor="text" w:tblpY="1""#;
+    let at = |rows: usize| {
+        let body = story_of_lines(0..50) + &floating_tbl(place, "", 2000, 0..rows) + &story_of_lines(50..52) + &sect_2col();
+        layout(in_compat_mode(Some(15), wps_docx(&body)))
+    };
+    let v = at(10);
+    assert_eq!(v.pages.borrow().len(), 1);
+    let rows = row_places(&v, 0);
+    assert_eq!(rows.len(), 10);
+    assert!(rows.iter().all(|row| row.1 == 336.0), "in the second column: {rows:?}");
+    assert_at(table_at(&v, 0), (336.0, 0.0), "at its top");
+    let text = body_places(&v, 0).into_iter().find(|l| l.0 == "T50").expect("the text");
+    assert!((text.1 - 336.0 - 2000.0 / 15.0).abs() < 0.1 && text.2 == 0.0, "beside it: {text:?}");
+    let v = at(50);
+    let columns: Vec<f64> = row_places(&v, 0).iter().map(|row| row.1).collect();
+    assert_eq!((columns.iter().filter(|x| **x == 0.0).count(), columns.len()), (3, 46), "cut in the text: {columns:?}");
+}
+
+/// The text of a floating table is found once, where the table stands. A click
+/// there reads the cell and not the text the table stands over, and the copy has
+/// the table where the document has it.
+#[test]
+fn a_floating_table_is_found_selected_and_copied_like_any_other() {
+    use crate::engine::fragment::Block;
+    use crate::wml::select::{extract_range_impl, hit_test_impl, TextPos, ANY_TEXT};
+    let on_page = r#"w:vertAnchor="margin" w:horzAnchor="margin" w:tblpXSpec="center" w:tblpY="0""#;
+    for (place, top) in [(FROM_TEXT, 48.0), (on_page, 0.0)] {
+        let body = story_of_lines(0..3) + &floating_tbl(place, "", 3000, 0..3) + &exact_p(&r("", &"word ".repeat(100)));
+        let v = layout(in_compat_mode(Some(15), numbering_docx("", "", &body)));
+        let pages = v.pages.borrow();
+        let found = v.collect_search_rects(0, &pages[0], "r1", crate::SearchOpts::default());
+        let [hit] = &found[..] else { panic!("found {} times", found.len()) };
+        let rect = hit.rects[0];
+        assert!(rect.y - COLUMN_Y >= top + 20.0 - 0.1 && rect.y - COLUMN_Y < top + 40.0, "in its row: {}", rect.y);
+        let pos = hit_test_impl(&pages[0], rect.x + 1.0, rect.y + rect.h / 2.0, &ANY_TEXT).expect("text there");
+        assert_eq!(v.para_meta.borrow()[pos.para as usize].logical_text, "R1", "a click reads the cell");
+        let last = v.para_meta.borrow().len() as u32 - 1;
+        let copied = extract_range_impl(&v.para_meta.borrow(), &v.table_meta.borrow(), TextPos::new(0, 0), TextPos::new(last, 4));
+        let kinds: Vec<&str> = copied.blocks.iter().map(|b| match b { Block::Para(_) => "p", Block::Table(_) => "t" }).collect();
+        assert_eq!(kinds, ["p", "p", "p", "t", "p"], "in the order of the document");
+    }
+}
+
+/// Text that is centred down its page takes a table placed from the text along,
+/// and leaves one placed on the page.
+#[test]
+fn vertical_alignment_moves_a_floating_table_only_with_its_text() {
+    let centred = |place: &str| {
+        let body = floating_tbl(place, "", 3000, 0..3) + &story_of_lines(0..1)
+            + &SECT_1COL.replace("</w:sectPr>", r#"<w:vAlign w:val="center"/></w:sectPr>"#);
+        let v = layout(in_compat_mode(Some(15), wps_docx(&body)));
+        let at = (table_at(&v, 0).1, body_places(&v, 0)[0].2);
+        at
+    };
+    let (table, text) = centred(FROM_TEXT);
+    assert!((table - 402.0).abs() < 0.1 && (text - 402.0).abs() < 0.1, "both in the middle: {table}, {text}");
+    let (table, text) = centred(r#"w:vertAnchor="margin" w:tblpY="0""#);
+    assert!(table == 0.0 && (text - 424.0).abs() < 0.1, "the text alone: {table}, {text}");
+}
+
+/// Whatever place a floating table asks for, the layout ends, with each of its
+/// rows on a page once and no text lost.
+#[test]
+fn a_floating_table_that_can_stand_nowhere_is_still_shown() {
+    let never = r#"<w:tblOverlap w:val="never"/>"#;
+    let text = |place: &str, y: i64| format!(r#"w:vertAnchor="{place}" w:horzAnchor="margin" w:tblpY="{y}""#);
+    let mut bodies: Vec<(String, String, usize, usize)> = Vec::new();
+    for place in ["text", "margin", "page"] {
+        // Wider and taller than the page.
+        bodies.push((format!("huge, {place}"), story_of_lines(0..3) + &floating_tbl(&text(place, 1), never, 20000, 0..120) + &story_of_lines(3..6), 120, 6));
+        // Far below the page, and far above it.
+        for y in [30000, -30000] {
+            bodies.push((format!("{y}, {place}"), story_of_lines(0..3) + &floating_tbl(&text(place, y), "", 9360, 0..30) + &story_of_lines(3..6), 30, 6));
+        }
+        // Two that push each other, each as tall as the text of a page.
+        bodies.push((format!("two, {place}"), story_of_lines(0..3) + &floating_tbl(&text(place, 1), never, 9360, 0..43)
+            + &floating_tbl(&text(place, 2), never, 9360, 43..86) + &story_of_lines(3..6), 86, 6));
+        // Its place takes its own paragraph away.
+        bodies.push((format!("away, {place}"), story_of_lines(0..27) + &floating_tbl(&text(place, -600), "", 9360, 0..30) + &story_of_lines(27..60), 30, 60));
+    }
+    for (name, body, rows, lines) in bodies {
+        for mode in [12, 14, 15] {
+            for sect in [SECT_1COL.to_owned(), sect_2col()] {
+                let v = layout(in_compat_mode(Some(mode), wps_docx(&(body.clone() + &sect))));
+                let pages = v.pages.borrow().len();
+                assert!(pages < 10, "{name}, mode {mode}: {pages} pages");
+                assert_eq!((0..pages).map(|i| row_places(&v, i).len()).sum::<usize>(), rows, "{name}, mode {mode}: rows");
+                assert_eq!(body_lines(&v).len(), lines, "{name}, mode {mode}: lines");
+            }
+        }
+    }
+    // A page with no room for a row: each has a page to itself.
+    let body = floating_tbl(FROM_TEXT, "", 3000, 0..3) + &story_of_lines(0..2)
+        + &SECT_1COL.replace(r#"w:top="1440" w:right="1440" w:bottom="1440""#, r#"w:top="7900" w:right="1440" w:bottom="7900""#);
+    let v = layout(in_compat_mode(Some(15), wps_docx(&body)));
+    let pages = v.pages.borrow().len();
+    assert_eq!((0..pages).map(|i| row_places(&v, i).len()).sum::<usize>(), 3);
+    assert_eq!(body_lines(&v).len(), 2);
+}
+
+/// Laying out from the middle of a document with floating tables gives the same
+/// pages.
+#[test]
+fn a_document_with_floating_tables_lays_out_the_same_from_any_page() {
+    let on_page = r#"w:vertAnchor="margin" w:horzAnchor="margin" w:tblpXSpec="right" w:tblpY="1500""#;
+    let body: String = (0..6).map(|i| {
+        p("", &r("", &filler(i, 12)))
+            + &floating_tbl(on_page, "", 3000, 0..6)
+            + &p("", &r("", &filler(i + 1, 12)))
+            + &floating_tbl(FROM_TEXT, "", 3000, 0..14)
+            + &p("", &r("", &filler(i + 2, 12)))
+    }).collect();
+    assert_restartable("floating tables", numbering_docx("", "", &body));
+    assert_restartable("floating tables in columns", wps_docx(&(body + &sect_2col())));
 }

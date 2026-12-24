@@ -10,6 +10,7 @@
 
 use crate::engine::transform::{Transform, Xywh};
 use crate::wml::border::BorderEdge;
+use crate::wml::floating_table::FloatingTable;
 use crate::wml::linebreak::{Item, LineSegment};
 use crate::wml::paragraph::{
     paragraph_gap_parts, space_below, ParagraphCache, ParagraphGap, ParagraphLayout,
@@ -39,13 +40,26 @@ pub(crate) enum BlockCache {
 }
 
 impl BlockCache {
-    /// The paragraph before block `at` of `blocks`: none after a table and at
-    /// the start.
+    /// The table, if it stands outside the text (`wml::floating_table`).
+    pub(crate) fn floating(&self) -> Option<&FloatingTable> {
+        match self {
+            BlockCache::Paragraph(_) => None,
+            BlockCache::Table(table) => table.floating.as_deref(),
+        }
+    }
+
+    /// The paragraph before block `at` of the text of `blocks`: none after a
+    /// table in the text and at the start.
     pub(crate) fn paragraph_before(blocks: &[Self], at: usize) -> Option<&ParagraphLayout> {
-        match blocks.get(at.checked_sub(1)?)? {
+        match blocks.get(..at)?.iter().rfind(|block| block.floating().is_none())? {
             BlockCache::Paragraph(cache) => Some(&cache.layout),
             BlockCache::Table(_) => None,
         }
+    }
+
+    /// The first of `blocks` that is in the text.
+    pub(crate) fn first_in_text(blocks: &[Self]) -> Option<&Self> {
+        blocks.iter().find(|block| block.floating().is_none())
     }
 
     /// Call `f` on each paragraph of the block, in the document's order: those in

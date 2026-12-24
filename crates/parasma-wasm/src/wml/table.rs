@@ -28,9 +28,10 @@ use crate::{
     layout_paragraph, CellBlock, Item, DEFAULT_CELL_MARGIN_H_TWIPS, DEFAULT_CELL_MARGIN_V_TWIPS,
 };
 use crate::wml::float::{
-    build_active_float, clear_below_floats, first_word_room, pack_lines_around_floats, ActiveFloat,
+    build_active_float, clear_below_floats, first_word_room, free_intervals_for_line, pack_lines_around_floats, ActiveFloat, WRAP_EPS,
 };
 use crate::wml::float_resolve::{Anchor, FrameCtx};
+use crate::wml::floating_table::FloatingTable;
 use crate::wml::page::{PagedLine, PagedTableCell, PagedTableRow, PlacedDrawing, PlacedStory, StoryFloats, PARA_SENTINEL};
 use crate::wml::loader::DEFAULT_TABLE_STYLE_KEY;
 use crate::wml::paragraph::{
@@ -54,6 +55,8 @@ pub(crate) struct TableCache {
     /// How tall each horizontal border of the table is, px: the one above each
     /// row, and last the one below the last row ([`border_heights`]).
     borders_px: Vec<f64>,
+    /// §17.4.57 tblpPr: the table's place outside its text, if it has one there.
+    pub(crate) floating: Option<Box<FloatingTable>>,
 }
 
 pub(crate) struct TableRowCache {
@@ -217,8 +220,12 @@ pub(crate) struct WrappedCellText {
 impl TableCache {
     /// A row's left edge inside a band `avail` wide: by its alignment
     /// (§17.4.28), and by its indent (§17.4.50) when it sits at the start.
-    /// Both are reversed in a right-to-left table (§17.4.1).
+    /// Both are reversed in a right-to-left table (§17.4.1). The band of a
+    /// floating table starts at its own place.
     pub(crate) fn row_offset(&self, row: &TableRowCache, avail: f64) -> f64 {
+        if self.floating.is_some() {
+            return 0.0;
+        }
         let width: f64 = self.col_widths_px.iter().sum();
         let offset = match row.alignment {
             STJcTable::Center => (avail - width) / 2.0,
@@ -226,6 +233,37 @@ impl TableCache {
             _ => row.indent_px,
         };
         if self.rtl { avail - width - offset } else { offset }
+    }
+
+    /// Where the table starts, in the text of a column `avail` wide from `left`
+    /// on, that would start at `top` with `floats` around it: how far it moves
+    /// across, and its top. It stays where it is if they leave it that place. Or
+    /// it stands beside them, if the column has room for it there; or below them
+    /// (measured in Word, where the one floating is a table).
+    ///
+    /// Declared, not measured: it stands beside them only where all of it does
+    /// above `bottom`, in the part of the room that its alignment (§17.4.28) asks
+    /// for; and it gives way to what is beside its first row, not to what starts
+    /// lower.
+    pub(crate) fn clear_of(&self, floats: &[ActiveFloat], (left, avail): (f64, f64), top: f64, bottom: f64) -> (f64, f64) {
+        let Some(row) = self.rows.first() else { return (0.0, top) };
+        let (width, right) = (self.col_widths_px.iter().sum::<f64>(), left + avail);
+        let place = left + self.row_offset(row, avail);
+        let mut y = top;
+        // Each step goes below one of them.
+        loop {
+            let ends = floats.iter()
+                .filter(|f| f.overlaps_band(y, y + row.height_px) && f.reaches(place.max(left), (place + width).min(right)))
+                .map(|f| f.y1).reduce(f64::min);
+            let Some(end) = ends else { return (0.0, y) };
+            if y + self.height() <= bottom {
+                let gaps = free_intervals_for_line(floats, y, y + self.height(), left, right);
+                if let Some((from, to)) = gaps.into_iter().find(|(from, to)| to - from >= width - WRAP_EPS) {
+                    return (from + self.row_offset(row, to - from).clamp(0.0, (to - from - width).max(0.0)) - place, y);
+                }
+            }
+            y = end;
+        }
     }
 
     /// How tall the border above row `row_idx` is, px. The row starts with it.
@@ -1836,6 +1874,7 @@ fn cell_text_width(width: f64, mar_left: f64, mar_right: f64) -> f64 {
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_table(
+    host: TableHost,
     font_cache: &FontCache,
     table: &ooxml_wml::types::Table,
     content_width: f64,
@@ -1848,8 +1887,12 @@ pub(crate) fn layout_table(
     // Selection capture: `Some` in a text that can be selected (`ParaCapture`).
     mut capture: Option<&mut crate::wml::select::ParaCapture>,
 ) -> Result<TableCache, JsValue> {
-    let (mut cache, draft) = build_table(TableHost::Story, font_cache, table, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture.as_deref_mut())?;
+    let (mut cache, draft) = build_table(host, font_cache, table, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture.as_deref_mut())?;
     cache.settle(draft, content_width, font_cache);
+    let (width, height) = (cache.col_widths_px.iter().sum(), cache.height());
+    if let Some(floating) = &mut cache.floating {
+        floating.set_size(width, height);
+    }
     if let Some(cap) = capture {
         cap.tables.insert(cap.location.block(), build_table_meta(&cache));
     }
@@ -1909,6 +1952,19 @@ fn build_table<'a>(
     let indent_px = props.tbl_ind.as_deref()
         .or_else(|| style.tbl_prs().filter_map(|tp| tp.tbl_ind.as_deref()).last())
         .map_or(0.0, table_indent_px);
+    // §17.4.28 jc: the table's own, else its style hierarchy's.
+    let alignment = props.justification.as_deref()
+        .or_else(|| style.tbl_prs().filter_map(|tp| tp.justification.as_deref()).last())
+        .map_or(STJcTable::Start, |j| j.value);
+    // §17.4.1 bidiVisual.
+    let rtl = crate::check_toggle(&props.bidi_visual)
+        .or_else(|| style.tbl_prs().filter_map(|tp| crate::check_toggle(&tp.bidi_visual)).last())
+        .unwrap_or(false);
+    // §17.4.57 tblpPr. Such a table has no use for its indent.
+    let floating = match host {
+        TableHost::Body => FloatingTable::of(props, alignment, rtl, table_mar.left).map(Box::new),
+        TableHost::Story | TableHost::Cell { .. } => None,
+    };
 
     let table_rows = laid_out_rows(table);
     // §17.4.52 tblLayout: the table's own, else its style hierarchy's.
@@ -1916,16 +1972,12 @@ fn build_table<'a>(
         .or_else(|| style.tbl_prs().filter_map(|tp| tp.tbl_layout.as_deref()).last())
         .and_then(|layout| layout.r#type.as_ref())
         .is_some_and(|t| matches!(t, STTblLayoutType::Fixed));
-    let fit = TableFit::new(host, fixed, table_mar.left + table_mar.right, indent_px);
+    let fit = TableFit::new(host, fixed, table_mar.left + table_mar.right, if floating.is_some() { 0.0 } else { indent_px });
     let cells_host = TableHost::Cell { fixed: fit.is_fixed() };
     let grid = resolve_grid(table, props, &table_rows, fit);
     let col_widths_px = grid.provisional_widths(content_width);
 
     let table_border_edges = extract_table_border_edges(theme_fonts, props, &style, None);
-    // §17.4.28 jc: the table's own, else its style hierarchy's.
-    let alignment = props.justification.as_deref()
-        .or_else(|| style.tbl_prs().filter_map(|tp| tp.justification.as_deref()).last())
-        .map_or(STJcTable::Start, |j| j.value);
 
     let num_rows = table_rows.len();
     let regions = TableRegions::of(TableLook::read(props.tbl_look.as_deref()), &style, props, &table_rows);
@@ -2131,11 +2183,7 @@ fn build_table<'a>(
     // trPr.
     let header_rows = Some(leading_header_rows(&table_rows)).filter(|n| *n < rows.len()).unwrap_or(0);
 
-    // §17.4.1 bidiVisual.
-    let rtl = crate::check_toggle(&props.bidi_visual)
-        .or_else(|| style.tbl_prs().filter_map(|tp| crate::check_toggle(&tp.bidi_visual)).last())
-        .unwrap_or(false);
-    let cache = TableCache { col_widths_px, rows, rtl, header_rows, borders_px };
+    let cache = TableCache { col_widths_px, rows, rtl, header_rows, borders_px, floating };
     Ok((cache, TableDraft { grid, rows: table_rows, contents, cells: cell_drafts }))
 }
 
@@ -2762,7 +2810,7 @@ fn extract_cell_borders(
 mod tests {
     use super::{
         build_table_meta, layout_table, CellBorderEdge, CellMerge, CellVAlign, TableCache,
-        TableCellCache, TableRowCache,
+        TableCellCache, TableHost, TableRowCache,
     };
     use crate::engine::fonts::{FontCache, ThemeFonts};
     use crate::engine::fragment::Block;
@@ -2879,6 +2927,7 @@ mod tests {
             nested: false,
         };
         layout_table(
+            TableHost::Story,
             &font_cache,
             &outer,
             400.0,
@@ -2971,6 +3020,7 @@ mod tests {
             rtl: false,
             header_rows: 0,
             borders_px: vec![0.0; 3],
+            floating: None,
         };
 
         let meta = build_table_meta(&cache);
@@ -3059,6 +3109,7 @@ mod tests {
         let numbering_levels = HashMap::new();
         let mut list_counters = ListCounters::default();
         let cache = layout_table(
+            TableHost::Story,
             &font_cache, &table, 400.0, &style_ctx, None, 48.0,
             &theme_fonts, &numbering_levels, &mut list_counters, None,
         )
@@ -3100,6 +3151,7 @@ mod tests {
         let numbering_levels = HashMap::new();
         let mut list_counters = ListCounters::default();
         layout_table(
+            TableHost::Story,
             &font_cache, table, 400.0, &style_ctx, None, 48.0,
             &theme_fonts, &numbering_levels, &mut list_counters, None,
         )

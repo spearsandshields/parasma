@@ -30,6 +30,7 @@ use crate::wml::render::layout_inline_text_boxes;
 use crate::wml::section::PageGeometry;
 use crate::wml::select::{ParaCapture, ParaLocation};
 use crate::wml::table::{layout_table, OpenMerges};
+use crate::wml::table_grid::TableHost;
 use crate::wml::text_frame::lift;
 
 /// A story laid out at its band's width: its blocks in document order, and
@@ -110,6 +111,7 @@ pub(crate) fn layout_story(
             FlatBlock::Table(t) => {
                 // The body's table layout, at the band's width.
                 let cache = layout_table(
+                    TableHost::Story,
                     font_cache,
                     t,
                     width,
