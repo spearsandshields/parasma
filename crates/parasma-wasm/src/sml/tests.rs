@@ -2192,10 +2192,10 @@ mod color_ctx_tests {
         };
 
         // A1 (xf 1): font theme=0 → lt1 white; fill theme=4 tint=0.6 → accent1
-        // 4472C4 lightened 60 % = #B4C7E7 (Excel's exact swatch value).
+        // 4472C4 lightened 60 % = #B4C6E7 (measured in Excel for Mac).
         let a1 = pages[0].formats.get(cell("A1").format);
         assert_eq!(a1.font.color, "#FFFFFF");
-        assert_eq!(a1.fill.as_deref(), Some(&CellFill::Solid("#B4C7E7".into())));
+        assert_eq!(a1.fill.as_deref(), Some(&CellFill::Solid("#B4C6E7".into())));
 
         // B1 (xf 2): font indexed=60 → §18.8.27 palette #993300; fill theme=3 →
         // dk2 #44546A (no tint). Borders: left theme=9 tint=-0.25 → accent6
@@ -2209,7 +2209,7 @@ mod color_ctx_tests {
         assert_eq!(
             left.as_ref().unwrap().color,
             apply_excel_tint("70AD47", -0.25),
-            "border tint must go through the §18.8.19 HSL-luminance math"
+            "border tint must go through the §18.8.19 luminance math"
         );
         assert_eq!(right.as_ref().unwrap().color, "#FF0000");
         assert_eq!(top.as_ref().unwrap().color, "#000000");

@@ -43,8 +43,8 @@ fn solid(color: &str) -> Option<CellFill> {
 #[test]
 fn a_fill_has_the_colours_that_excel_gives_it() {
     let pattern = |kind: &str, colors: &str| read(&format!(r#"<patternFill patternType="{kind}">{colors}</patternFill>"#));
-    assert_eq!(pattern("solid", r#"<fgColor rgb="FF4472C4" tint="0.59999389629810485"/>"#), solid("#B4C7E7"));
-    assert_eq!(pattern("solid", r#"<fgColor rgb="FF4472C4" tint="-0.249977111117893"/>"#), solid("#2F5597"));
+    assert_eq!(pattern("solid", r#"<fgColor rgb="FF4472C4" tint="0.59999389629810485"/>"#), solid("#B4C6E7"));
+    assert_eq!(pattern("solid", r#"<fgColor rgb="FF4472C4" tint="-0.249977111117893"/>"#), solid("#305496"));
     assert_eq!(pattern("solid", r#"<fgColor indexed="10" tint="0.4"/>"#), solid("#FF6666"));
     for white in ["", r#"<fgColor indexed="64"/>"#, r#"<fgColor indexed="65"/>"#, r#"<fgColor auto="1"/>"#, r#"<bgColor rgb="FF0000FF"/>"#] {
         assert_eq!(pattern("solid", white), solid("#FFFFFF"), "{white}");

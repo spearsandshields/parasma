@@ -791,25 +791,56 @@ pub(crate) fn shade_hex(hex: &str, shade: f64) -> String {
 
 /// Apply an Excel `@tint` to a hex colour per §18.8.19 (SpreadsheetML tint —
 /// distinct from BOTH the WML byte [`apply_tint_shade`] and the DML percentage
-/// [`DmlTransform::Tint`]). The tint operates on the colour's HLS LUMINANCE:
-///   tint < 0:  L' = L · (1 + tint)                  (darken toward black)
-///   tint > 0:  L' = L · (1 − tint) + tint           (lighten toward white)
-/// with hue/saturation preserved. Accepts `RRGGBB`/`#rrggbb`, returns
-/// `#RRGGBB`. The spec's worked algorithm uses integer HLS (HLSMAX=255); we run
-/// the same luminance formula in continuous HSL, which matches Excel to within
-/// ±1/255 per channel (e.g. accent1 4472C4 @ tint 0.6 → #B4C7E7, Excel's
-/// "Lighter 60 %" swatch exactly). A malformed hex passes through unchanged.
+/// [`DmlTransform::Tint`]). It changes the colour's luminance and keeps its hue and
+/// saturation:
+///   tint < 0:  Lum' = Lum · (1 + tint)                         (toward black)
+///   tint > 0:  Lum' = Lum · (1 − tint) + (MAX − MAX · (1 − tint))  (toward white)
+/// Accepts `RRGGBB`/`#rrggbb`, returns `#RRGGBB`. A malformed hex passes through
+/// unchanged.
+///
+/// All three are whole numbers, as in the standard's own examples, and each product is
+/// cut to one. DEVIATION: they go to 240, as those of Windows' colour dialog do, where
+/// the standard has 255. With 240 the result is the colour of Excel for Mac to the last
+/// digit for all that was measured; with 255, or without cutting, many are one to three off.
 #[cfg(feature = "sml")]
 pub(crate) fn apply_excel_tint(hex: &str, tint: f64) -> String {
+    const MAX: i32 = 240;
     let Some((r, g, b)) = hex_to_rgb(hex) else {
         return hex.to_string();
     };
     if tint == 0.0 || !tint.is_finite() {
         return rgb_hex(r, g, b);
     }
-    let t = tint.clamp(-1.0, 1.0);
-    let (r, g, b) = with_luminance((r, g, b), |l| if t < 0.0 { l * (1.0 + t) } else { l * (1.0 - t) + t });
-    rgb_hex(r, g, b)
+    // `of · by / whole` to the nearest number.
+    let share = |of: i32, by: i32, whole: i32| (of * by + whole / 2) / whole.max(1);
+    let [r, g, b] = [r, g, b].map(|channel| channel as i32);
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    let (sum, span) = (high + low, high - low);
+    let lum = share(sum, MAX, 510);
+    let sat = share(span, MAX, if lum <= MAX / 2 { sum } else { 510 - sum });
+    let below = |channel: i32| share(high - channel, MAX / 6, span);
+    let hue = match high {
+        _ if high == r => below(b) - below(g),
+        _ if high == g => MAX / 3 + below(r) - below(b),
+        _ => 2 * MAX / 3 + below(g) - below(r),
+    };
+
+    let part = |of: i32| (f64::from(of) * (1.0 - tint.abs().min(1.0))) as i32;
+    let lum = if tint < 0.0 { part(lum) } else { part(lum) + MAX - part(MAX) };
+
+    let most = if lum <= MAX / 2 { share(lum, MAX + sat, MAX) } else { lum + sat - share(lum, sat, MAX) };
+    let least = 2 * lum - most;
+    let channel = |hue: i32| {
+        // How far it is from the least to the most, in sixths of the circle.
+        let rise = match hue.rem_euclid(MAX) {
+            at @ 0..40 => at,
+            40..120 => MAX / 6,
+            at @ 120..160 => 160 - at,
+            _ => 0,
+        };
+        share(least + share(most - least, rise, MAX / 6), 255, MAX).into()
+    };
+    rgb_hex(channel(hue + MAX / 3), channel(hue), channel(hue - MAX / 3))
 }
 
 pub(crate) fn highlight_color_to_css(color: ooxml_wml::types::STHighlightColor) -> Option<String> {
@@ -1146,18 +1177,22 @@ mod excel_tint_tests {
         assert_eq!(apply_excel_tint("#4472c4", 0.0), "#4472C4");
     }
 
+    /// The five shades of accents 1, 6, 4 and 3 of Office's theme as Excel's palette has
+    /// them, with the tints that it writes for them.
     #[test]
-    fn positive_tint_matches_excel_lighter_60() {
-        // Excel's "Accent 1, Lighter 60 %" swatch: 4472C4 @ tint 0.6 = B4C7E7
-        // (Excel writes tint="0.5999…"; the HSL-luminance math lands exactly).
-        assert_eq!(apply_excel_tint("4472C4", 0.6), "#B4C7E7");
-    }
-
-    #[test]
-    fn negative_tint_darkens_luminance() {
-        // "Accent 1, Darker 25 %": L' = L·0.75. Continuous HSL puts this at
-        // #2F5597 (Excel's integer-HLS rounding reads 2F5496 — ±1/channel).
-        assert_eq!(apply_excel_tint("4472C4", -0.25), "#2F5597");
+    fn the_shades_are_those_of_excels_palette() {
+        let tints = [0.7999816888943144, 0.5999938962981048, 0.3999755851924192, -0.249977111117893, -0.499984740745262];
+        for (accent, shades) in [
+            ("4472C4", "#D9E1F2 #B4C6E7 #8EA9DB #305496 #203764"),
+            ("70AD47", "#E2EFDA #C6E0B4 #A9D08E #548235 #375623"),
+            ("FFC000", "#FFF2CC #FFE699 #FFD966 #BF8F00 #806000"),
+            ("A5A5A5", "#EDEDED #DBDBDB #C9C9C9 #7B7B7B #525252"),
+        ] {
+            assert_eq!(tints.map(|tint| apply_excel_tint(accent, tint)).join(" "), shades, "{accent}");
+        }
+        // Measured in Excel for Mac, like the second and the fourth of accent 1.
+        assert_eq!(apply_excel_tint("FF0000", 0.4), "#FF6666");
+        assert_eq!(apply_excel_tint("000000", 0.499984740745262), "#808080");
     }
 
     #[test]
