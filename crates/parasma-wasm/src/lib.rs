@@ -139,13 +139,13 @@ pub(crate) use wml::linebreak::Item;
 use wml::note_area::{Endnotes, NoteArea, NoteBook, Opening};
 use wml::numbering::{resolve_numbering_marker, NumberingLevelDef};
 // Re-export the page-model leaf types whose `crate::X` imports live in sibling
-// modules (canaries): `wml::table` → `CellBlock`; `wml::linebreak` →
+// modules (canaries): `wml::table` → `BlockCache`; `wml::linebreak` →
 // `PagedLine`. lib.rs's own page-assembly/render/dbg code uses the rest
 // directly.
-pub(crate) use wml::page::{CellBlock, PagedLine, PARA_SENTINEL};
+pub(crate) use wml::page::{BlockCache, PagedLine, PARA_SENTINEL};
 use wml::page::{
-    AnchoredImageLayout, BlockCache, PageElement, PageLayout, PagedTableCell, PagedTableRow,
-    PageMark, PlacedDrawing, PlacedStory, PositionedTextBox, StoryFloats,
+    AnchoredImageLayout, PageElement, PageLayout, PagedTableCell, PagedTableRow, PageMark,
+    PlacedDrawing, PlacedStory, PositionedTextBox, StoryFloats,
 };
 // Re-export paragraph-cluster symbols at the crate root so the unedited
 // `crate::X` imports in sibling modules keep resolving (canaries):

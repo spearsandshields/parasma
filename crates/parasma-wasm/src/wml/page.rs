@@ -4,7 +4,7 @@
 //! (`PageLayout`), its elements (`PageElement` / `PagedLine` / `PagedTableRow` /
 //! `PagedTableCell`), absolutely-positioned overlays (`AnchoredImageLayout` /
 //! `PositionedTextBox`), and the block-level layout caches that feed page
-//! assembly and stories (`BlockCache` / `CellBlock`). Everything else (render,
+//! assembly, stories and table cells (`BlockCache`). Everything else (render,
 //! story and hdr/ftr layout, run_layout_impl, dbg) references these types, so
 //! they move first.
 
@@ -17,23 +17,12 @@ use crate::wml::paragraph::{
 };
 use crate::wml::table::{CellBorderEdge, TableCache};
 
-// Table layout caches (§17.4) relocated to wml::table (TableCache /
-// TableRowCache / TableCellCache + CellVAlign + content_height). CellBlock
-// stays here — it bridges the paragraph cache (ParagraphCache) and the table
-// cache (wml::table::TableCache).
-
+/// One laid-out block of the body, of a story (`wml::story`) or of a table cell,
+/// in document order.
 // Paragraph/Table caches differ greatly in size; boxing the large variant is a
 // deferred off-thread-enablement change (output-identical but ripples through
 // every construct/match site).
 #[allow(clippy::large_enum_variant)]
-pub(crate) enum CellBlock {
-    Paragraph(ParagraphCache),
-    Table(TableCache),
-}
-
-/// One laid-out block of the body or of a story (`wml::story`), in document
-/// order.
-#[allow(clippy::large_enum_variant)] // see CellBlock: boxing deferred
 pub(crate) enum BlockCache {
     Paragraph(ParagraphCache),
     Table(TableCache),
@@ -68,8 +57,8 @@ impl BlockCache {
         fn in_table<'b>(table: &'b TableCache, f: &mut dyn FnMut(&'b ParagraphCache)) {
             for block in table.rows.iter().flat_map(|row| &row.cells).flat_map(|cell| &cell.blocks) {
                 match block {
-                    CellBlock::Paragraph(cache) => f(cache),
-                    CellBlock::Table(nested) => in_table(nested, f),
+                    BlockCache::Paragraph(cache) => f(cache),
+                    BlockCache::Table(nested) => in_table(nested, f),
                 }
             }
         }

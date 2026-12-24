@@ -71,7 +71,7 @@ use crate::engine::units::{parse_twips_signed, pt_to_px, twips_to_px};
 use crate::wml::drawing::{Room, WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::float::{build_active_float, ActiveFloat, AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom, WRAP_EPS};
 use crate::wml::float_resolve::{Anchor, FrameCtx, PageFrame};
-use crate::wml::page::{BlockCache, CellBlock, PagedLine, PlacedStory};
+use crate::wml::page::{BlockCache, PagedLine, PlacedStory};
 use crate::wml::paragraph::{ParagraphCache, Space};
 use crate::wml::section::{ColumnDef, PageGeometry};
 use crate::wml::story::{position_story, StoryCache};
@@ -280,7 +280,7 @@ fn frame_of(block: &BlockCache) -> Option<&FrameProps> {
 fn goes_on_in(next: Option<&BlockCache>, props: &FrameProps) -> bool {
     let Some(BlockCache::Table(table)) = next else { return false };
     table.rows.iter().flat_map(|row| &row.cells).flat_map(|cell| &cell.blocks)
-        .any(|block| matches!(block, CellBlock::Paragraph(pc) if pc.layout.frame.as_deref() == Some(props)))
+        .any(|block| matches!(block, BlockCache::Paragraph(pc) if pc.layout.frame.as_deref() == Some(props)))
 }
 
 /// Take the framed paragraphs of a story's `blocks`, laid out `width` wide, out

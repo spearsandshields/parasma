@@ -23042,8 +23042,8 @@ fn nested_widths_pt(mode: u32, outer_pr: &str, tbl_pr: &str, grid: &str, row: &s
     );
     let outer = table_cache_in(Some(mode), &body);
     let nested = outer.rows[0].cells[0].blocks.iter().find_map(|b| match b {
-        super::CellBlock::Table(t) => Some(t.col_widths_px.iter().map(|w| w * 0.75).collect()),
-        super::CellBlock::Paragraph(_) => None,
+        super::BlockCache::Table(t) => Some(t.col_widths_px.iter().map(|w| w * 0.75).collect()),
+        super::BlockCache::Paragraph(_) => None,
     });
     nested.expect("a nested table")
 }
@@ -23374,7 +23374,7 @@ fn a_nested_table_widens_its_cell() {
         let nested = format!(r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr></w:tbl><w:p/>"#, grid_of(1, 1440), gcell(&tcw(1440), text));
         let body = format!(r#"<w:tbl><w:tblPr>{AUTO}</w:tblPr><w:tblGrid/><w:tr><w:tc><w:tcPr>{tc_pr}</w:tcPr>{nested}</w:tc>{}</w:tr></w:tbl><w:p/>"#, gcell(&tcw(1440), "x"));
         let t = table_cache_in(Some(15), &body);
-        let super::CellBlock::Table(nested) = &t.rows[0].cells[0].blocks[0] else { panic!("a nested table") };
+        let super::BlockCache::Table(nested) = &t.rows[0].cells[0].blocks[0] else { panic!("a nested table") };
         (t.col_widths_px[0] * 0.75, nested.col_widths_px[0] * 0.75)
     };
     let (cell, nested) = outer(&tcw(1440), AUTO, &"W".repeat(30));
@@ -23399,7 +23399,7 @@ fn deeply_nested_tables_are_each_sized_once() {
     for level in (1..=depth).rev() {
         let want = SHADOWS * 0.75 + 10.8 * level as f64;
         assert_px(t.col_widths_px[0] * 0.75, want, &format!("{level} tables from the innermost word"));
-        if let Some(super::CellBlock::Table(nested)) = t.rows[0].cells[0].blocks.first() {
+        if let Some(super::BlockCache::Table(nested)) = t.rows[0].cells[0].blocks.first() {
             t = nested;
         }
     }
@@ -23475,7 +23475,7 @@ fn an_autofit_table_draws_what_a_fixed_table_of_its_widths_draws() {
         super::BlockCache::Table(t) => Some(t),
         super::BlockCache::Paragraph(_) => None,
     }).expect("a table");
-    let super::CellBlock::Table(nested) = &table.rows[0].cells[1].blocks[0] else { panic!("a nested table") };
+    let super::BlockCache::Table(nested) = &table.rows[0].cells[1].blocks[0] else { panic!("a nested table") };
     let pt = |widths: &[f64]| widths.iter().map(|w| w * 0.75).collect::<Vec<_>>();
     let (outer, inner) = (pt(&table.col_widths_px), pt(&nested.col_widths_px));
     assert!(outer[0] > 60.5 && outer[1] > 105.5, "the columns are widened by their words: {outer:?}");
@@ -23651,8 +23651,8 @@ fn a_repacked_table_cell_is_the_cell_laid_out_at_that_width() {
             .filter_map(|b| match b { super::BlockCache::Table(t) => Some(t), super::BlockCache::Paragraph(_) => None })
             .flat_map(|t| t.rows).flat_map(|r| r.cells)
             .map(|mut c| match c.blocks.remove(0) {
-                super::CellBlock::Paragraph(pc) => (c.width_px - c.mar_left - c.mar_right, pc),
-                super::CellBlock::Table(_) => panic!("the table's cells hold text"),
+                super::BlockCache::Paragraph(pc) => (c.width_px - c.mar_left - c.mar_right, pc),
+                super::BlockCache::Table(_) => panic!("the table's cells hold text"),
             })
             .collect()
     };

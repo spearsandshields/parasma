@@ -25,7 +25,7 @@ use crate::engine::units::twips_to_px;
 use crate::wml::note_area::refs_on;
 use crate::wml::numbering::{resolve_numbering_marker, ListCounters, NumberingLevelDef};
 use crate::{
-    layout_paragraph, CellBlock, Item, DEFAULT_CELL_MARGIN_H_TWIPS, DEFAULT_CELL_MARGIN_V_TWIPS,
+    layout_paragraph, BlockCache, Item, DEFAULT_CELL_MARGIN_H_TWIPS, DEFAULT_CELL_MARGIN_V_TWIPS,
 };
 use crate::wml::float::{
     build_active_float, clear_below_floats, first_word_room, free_intervals_for_line, pack_lines_around_floats, ActiveFloat, WRAP_EPS,
@@ -88,7 +88,7 @@ pub(crate) struct TableRowCache {
 }
 
 pub(crate) struct TableCellCache {
-    pub(crate) blocks: Vec<CellBlock>,
+    pub(crate) blocks: Vec<BlockCache>,
     pub(crate) col_start: usize,
     pub(crate) col_span: usize,
     /// The cell's left edge, from the table's: the grid columns before it.
@@ -565,13 +565,13 @@ impl TableCellCache {
         let mut prev_para: Option<&ParagraphLayout> = None;
         for block in &self.blocks {
             match block {
-                CellBlock::Paragraph(pc) => {
+                BlockCache::Paragraph(pc) => {
                     total += paragraph_gap(prev_para, &pc.layout);
                     total += pc.layout.border_reserve_top() + pc.layout.border_reserve_bottom();
                     total += pc.height(0..pc.lines.len()).advance;
                     prev_para = Some(&pc.layout);
                 }
-                CellBlock::Table(tc) => {
+                BlockCache::Table(tc) => {
                     total += space_below(prev_para);
                     total += tc.height();
                     prev_para = None;
@@ -1275,7 +1275,7 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
     let mut prev_para: Option<&ParagraphLayout> = None;
     for block in &cell.blocks {
         match block {
-            CellBlock::Paragraph(pc) => {
+            BlockCache::Paragraph(pc) => {
                 cur += paragraph_gap(prev_para, &pc.layout);
                 cur += pc.layout.border_reserve_top();
                 let n = pc.lines.len();
@@ -1311,7 +1311,7 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                 cur += pc.layout.border_reserve_bottom();
                 prev_para = Some(&pc.layout);
             }
-            CellBlock::Table(nested) => {
+            BlockCache::Table(nested) => {
                 cur += space_below(prev_para);
                 prev_para = None;
                 let room = cell_text_width(cell.width_px, cell.mar_left, cell.mar_right);
@@ -1490,7 +1490,7 @@ fn build_table_meta(cache: &TableCache) -> crate::wml::select::TableMeta {
 /// is laid out at its box's own size, so the cell's width does not enter.
 #[allow(clippy::too_many_arguments)]
 fn floating_box_stories(
-    blocks: &[CellBlock],
+    blocks: &[BlockCache],
     font_cache: &FontCache,
     style_ctx: &StyleContext,
     default_ppr: Option<&ooxml_wml::types::CTPPrGeneral>,
@@ -1499,8 +1499,8 @@ fn floating_box_stories(
     numbering_levels: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<Vec<PlacedStory>, JsValue> {
     let paragraphs = blocks.iter().filter_map(|block| match block {
-        CellBlock::Paragraph(pc) => Some(pc),
-        CellBlock::Table(_) => None,
+        BlockCache::Paragraph(pc) => Some(pc),
+        BlockCache::Table(_) => None,
     });
     paragraphs.flat_map(|pc| &pc.anchored_text_boxes)
         .map(|tb| layout_text_box(
@@ -1545,7 +1545,7 @@ fn floating_box_stories(
 /// `box_stories` are the cell's [`floating_box_stories`]. Nothing is laid out
 /// here, only placed, so this can run once the cell's width is final.
 fn build_cell_float_layout(
-    blocks: &[CellBlock],
+    blocks: &[BlockCache],
     box_stories: Vec<PlacedStory>,
     cell_width: f64,
     mar_left: f64,
@@ -1555,8 +1555,8 @@ fn build_cell_float_layout(
     // GATE: need ≥1 anchored object. An empty-Vec scan — zero cost for the
     // overwhelmingly common float-free cell.
     let has_anchor = blocks.iter().any(|block| match block {
-        CellBlock::Paragraph(pc) => pc.anchors().next().is_some(),
-        CellBlock::Table(_) => false,
+        BlockCache::Paragraph(pc) => pc.anchors().next().is_some(),
+        BlockCache::Table(_) => false,
     });
     if !has_anchor {
         return None;
@@ -1565,8 +1565,8 @@ fn build_cell_float_layout(
     // cell whose anchors all sit over the content skips the re-pack entirely
     // and keeps the float-blind lines — see `CellFloatLayout::wrapped`.
     let any_wrap = blocks.iter().any(|block| match block {
-        CellBlock::Paragraph(pc) => pc.anchors().any(Anchor::wraps),
-        CellBlock::Table(_) => false,
+        BlockCache::Paragraph(pc) => pc.anchors().any(Anchor::wraps),
+        BlockCache::Table(_) => false,
     });
 
     let dom_left = mar_left;
@@ -1588,8 +1588,8 @@ fn build_cell_float_layout(
 
     for block in blocks {
         let pc = match block {
-            CellBlock::Paragraph(pc) => pc,
-            CellBlock::Table(nested) => {
+            BlockCache::Paragraph(pc) => pc,
+            BlockCache::Table(nested) => {
                 // A nested table is not re-flowed around a float — only text
                 // wraps (§20.4.2.17) — so it takes its own height here exactly
                 // as it does on the float-blind path.
@@ -1842,9 +1842,9 @@ impl TableCellCache {
         let mut nested = draft.nested.into_iter();
         for block in &mut self.blocks {
             match block {
-                CellBlock::Paragraph(para) if resized => para.repack(text_width, font_cache),
-                CellBlock::Paragraph(_) => {}
-                CellBlock::Table(table) => {
+                BlockCache::Paragraph(para) if resized => para.repack(text_width, font_cache),
+                BlockCache::Paragraph(_) => {}
+                BlockCache::Table(table) => {
                     if let Some(draft) = nested.next() {
                         table.settle(draft, text_width, font_cache);
                     }
@@ -1853,8 +1853,8 @@ impl TableCellCache {
         }
         self.float_layout = build_cell_float_layout(&self.blocks, draft.box_stories, width_px, self.mar_left, self.mar_right, font_cache);
         self.no_height = draft.hide_mark && self.blocks.iter().all(|b| match b {
-            CellBlock::Paragraph(pc) => pc.lines.iter().all(|l| l.items.is_empty()),
-            CellBlock::Table(_) => false,
+            BlockCache::Paragraph(pc) => pc.lines.iter().all(|l| l.items.is_empty()),
+            BlockCache::Table(_) => false,
         });
     }
 }
@@ -2028,7 +2028,7 @@ fn build_table<'a>(
             }
             let cell_content_width = cell_text_width(cell_width, mar.left, mar.right);
 
-            let mut cell_blocks: Vec<CellBlock> = Vec::new();
+            let mut cell_blocks: Vec<BlockCache> = Vec::new();
             let mut content = ContentWidth::default();
             let mut nested_drafts = Vec::new();
             if !matches!(merge, CellMerge::Into { .. }) {
@@ -2046,7 +2046,7 @@ fn build_table<'a>(
                             let mut cache = layout_paragraph(font_cache, p, cell_content_width, marker.as_ref(), style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, &style_rprs, &style_pprs, None, ParaPlace::Cell, capture.as_deref_mut())?;
                             crate::wml::render::layout_inline_text_boxes(&mut cache, font_cache, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels)?;
                             content = content.or_wider(cache.content_px());
-                            cell_blocks.push(CellBlock::Paragraph(cache));
+                            cell_blocks.push(BlockCache::Paragraph(cache));
                         }
                         FlatBlock::Table(nested) => {
                             // Nested-table fix — descend the nested table with `nested` set so its
@@ -2058,7 +2058,7 @@ fn build_table<'a>(
                             let (nested_cache, draft) = build_table(cells_host, font_cache, nested, cell_content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture.as_deref_mut())?;
                             if let Some(cap) = capture.as_deref_mut() { cap.nested = prev_nested; }
                             content = content.or_wider(draft.grid.content(&draft.contents));
-                            cell_blocks.push(CellBlock::Table(nested_cache));
+                            cell_blocks.push(BlockCache::Table(nested_cache));
                             nested_drafts.push(draft);
                         }
                     }
@@ -2068,21 +2068,21 @@ fn build_table<'a>(
             // its cell (§17.4.65). An empty one takes no room there, nor does
             // the space around it, in any compatibility mode (measured in
             // Word); two empty ones take theirs.
-            if matches!(&cell_blocks[..], [.., CellBlock::Table(_), CellBlock::Paragraph(pc)] if pc.is_empty()) {
+            if matches!(&cell_blocks[..], [.., BlockCache::Table(_), BlockCache::Paragraph(pc)] if pc.is_empty()) {
                 cell_blocks.pop();
             }
-            if let Some(CellBlock::Paragraph(first)) = cell_blocks.first_mut() {
+            if let Some(BlockCache::Paragraph(first)) = cell_blocks.first_mut() {
                 first.layout.space_before = first.layout.space_before.at_cell_top();
             }
-            if let Some(CellBlock::Paragraph(last)) = cell_blocks.last_mut() {
+            if let Some(BlockCache::Paragraph(last)) = cell_blocks.last_mut() {
                 last.layout.space_after = last.layout.space_after.at_cell_bottom(last.layout.list);
             }
             contents.push(content.beside(mar.left + mar.right));
 
             // Identically bordered paragraphs in the cell share one box.
             crate::wml::paragraph::join_border_boxes(cell_blocks.iter_mut().map(|b| match b {
-                CellBlock::Paragraph(pc) => Some(&mut pc.layout),
-                CellBlock::Table(_) => None,
+                BlockCache::Paragraph(pc) => Some(&mut pc.layout),
+                BlockCache::Table(_) => None,
             }).collect());
 
             // A cell's own shading decides, including one that clears.
