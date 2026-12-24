@@ -23,18 +23,19 @@ are held stable regardless.
   limits of 50,000 rows and 8 MB, and a row that would go past them is left out
   whole. A workbook is laid out on at most 500,000 pages.
 - Documents and presentations: a small file could use up the memory of the
-  browser, and of the whole computer, or freeze it when it was opened. What many
-  places in a file refer to, such as a header, a picture, a link or the levels of
-  a list, is now kept once, and a number in a file asks for no more than a page
-  can show. New limits come with it, far beyond what a real document has. A file
-  whose elements stand more than 256 deep in each other does not open, and says
-  so. A list counts in digits, not letters, past its 2,600th item, and the text
-  of a number has at most 255 characters. A section with more than 100 columns
-  has one. A paragraph has at most 256 tab stops, and a link's address 8,192
-  characters. Text in more than 64 comments at once is shaded for 64. A picture
-  of more than 268 megapixels shows as a grey box, and where the pictures of a
-  file come to more than 536 megapixels, the largest are shown at a lower
-  resolution.
+  browser, and of the whole computer, or freeze it when it was opened. What
+  many places in a file refer to, such as a header, a picture, a link or the
+  levels of a list, is now kept once, and a number in a file asks for no more
+  than a page can show. New limits come with it, far beyond what a real
+  document has. A file whose elements stand more than 256 deep in each other
+  does not open, and says so, nor does a presentation that shows one slide
+  thousands of times. A list counts in digits, not letters, past its 2,600th
+  item, and the text of a number has at most 255 characters. A section with
+  more than 100 columns has one. A paragraph has at most 256 tab stops, and a
+  link's address 8,192 characters. Text in more than 64 comments at once is
+  shaded for 64. A picture of more than 268 megapixels shows as a grey box, and
+  where the pictures of a file come to more than 536 megapixels, the largest
+  are shown at a lower resolution.
 - Charts: a small file could use up the memory of the browser through a chart
   that claims to be larger than it is. A series now has at most 1,048,576
   points, one for each row of a sheet, and the series of a chart together four

@@ -54,7 +54,7 @@ use wasm_bindgen::JsValue;
 use crate::engine::effect;
 use crate::engine::fonts::{FaceCache, FontCache};
 use crate::engine::geom::trace_path;
-use crate::engine::images::{ImageBytes, MediaParts, PartBytes};
+use crate::engine::images::{plain_path, ImageBytes, MediaParts, PartBytes};
 use crate::engine::opc;
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 use crate::engine::shape::{set_linear_gradient_fill_style, stroke_dashed, AT_SHAPE};
@@ -104,6 +104,9 @@ const REL_SLIDE: &str =
 /// OPC relationship type for a slide-master part (§19.3.1.42 / OPC rel types).
 const REL_SLIDE_MASTER: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster";
+/// Relationship type of a slide's notes.
+const REL_NOTES_SLIDE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide";
 /// OPC relationship type for the table-styles part (§21.1.3.11).
 const REL_TABLE_STYLES: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles";
@@ -212,7 +215,11 @@ impl PmlRenderer {
         // re-parse. The repaired bytes (if any) then drive BOTH the OPC geometry
         // self-parse and the fork Presentation, so the two stay consistent. Valid
         // decks parse on the first attempt and never reach the repair.
-        let (parsed_slides, bytes, original_bytes) = parse_presentation_tolerant(bytes)?;
+        let mut package = opc::OpcPackage::open(&bytes);
+        if package.as_mut().is_some_and(parses_too_much_again) {
+            return Err(JsValue::from_str("pptx refused: many of its slides are the same one"));
+        }
+        let (parsed_slides, repaired) = parse_presentation_tolerant(&bytes)?;
 
         // (0b) ONE shared OPC open per BYTE IMAGE. Up to two images are
         // live per deck — the EFFECTIVE bytes (original, or RULE-3 custGeom-
@@ -220,11 +227,12 @@ impl PmlRenderer {
         // consistent with the fork `Presentation`) and the ORIGINAL pre-repair
         // bytes (the custGeom scan MUST read these — RULE 3 replaced the real
         // freeform paths with rect placeholders in the effective image). When no
-        // repair fired the images are identical and the effective package serves
+        // repair fired there is one image and the effective package serves
         // both; `None` (unopenable) hands every pass its own empty default.
-        let mut opc_pkg = opc::OpcPackage::open(&bytes);
-        let mut orig_pkg =
-            if original_bytes != bytes { opc::OpcPackage::open(&original_bytes) } else { None };
+        let (mut opc_pkg, mut orig_pkg) = match &repaired {
+            Some(repaired) => (opc::OpcPackage::open(repaired), package),
+            None => (package, None),
+        };
 
         // (1) Self-parse sldSz + per-slide layout geometry from our own OPC view
         // of the (possibly repaired) bytes.
@@ -1833,15 +1841,12 @@ fn resolve_chart_xml(
 /// 10.9 ms (24% of the whole load) spent producing a value that was dropped. It
 /// also held three copies of the deck bytes at once (caller + two `Cursor`
 /// owners); now two.
-#[allow(clippy::type_complexity)] // one-off return: (slides, effective, orig bytes)
-fn parse_presentation_tolerant(
-    bytes: Vec<u8>,
-) -> Result<(Vec<ooxml_pml::Slide>, Vec<u8>, Vec<u8>), JsValue> {
+///
+/// Returns the repaired bytes as well, if it was those that parsed.
+fn parse_presentation_tolerant(bytes: &[u8]) -> Result<(Vec<ooxml_pml::Slide>, Option<Vec<u8>>), JsValue> {
     // First attempt on the original bytes.
-    let first_err = match load_slides(bytes.clone()) {
-        // No repair: effective == original; the original is returned for the
-        // custGeom scan too (a valid deck simply has no `<a:custGeom>` to find).
-        Ok(slides) => return Ok((slides, bytes.clone(), bytes)),
+    let first_err = match load_slides(bytes.to_vec()) {
+        Ok(slides) => return Ok((slides, None)),
         Err(e) => e,
     };
 
@@ -1855,13 +1860,50 @@ fn parse_presentation_tolerant(
     // (pre-strip) bytes are kept so the custGeom pass can raw-scan the real `<a:custGeom>` paths
     // the strip just replaced with rect placeholders (RULE 3 stays — the fork
     // parse bug is live).
-    let Some(repaired) = crate::repair::load_pptx_tolerant(&bytes) else {
+    let Some(repaired) = crate::repair::load_pptx_tolerant(bytes) else {
         return Err(JsValue::from_str(&format!("pptx parse failed: {first_err}")));
     };
     match load_slides(repaired.clone()) {
-        Ok(slides) => Ok((slides, repaired, bytes)),
+        Ok(slides) => Ok((slides, Some(repaired))),
         Err(e) => Err(crate::repair::pml_custgeom_error(e)),
     }
+}
+
+/// The most bytes of parts that a presentation is parsed for over again. The
+/// parser reads a slide, its notes, a master and a master's layout for each
+/// relationship that names it, a hundred bytes each, and a slide is kept each
+/// time, as tens of bytes for one of its own. PowerPoint writes one of them for
+/// each, so in a real file there are none.
+const MAX_REPEATED_BYTES: usize = 8 * 1024 * 1024;
+
+/// Whether the parts that the parser reads over again come to more than
+/// [`MAX_REPEATED_BYTES`].
+fn parses_too_much_again(pkg: &mut opc::OpcPackage<'_>) -> bool {
+    let mut seen = HashSet::new();
+    let mut again = 0;
+    let mut whole = |pkg: &mut opc::OpcPackage<'_>, path: &str| {
+        if !seen.insert(path.to_string()) {
+            // An empty one still takes the time to find it.
+            again += 1024 + pkg.read_part(path).map_or(0, |bytes| bytes.len());
+        }
+        again > MAX_REPEATED_BYTES
+    };
+    let resolve = |part: &str, target: &str| plain_path(&opc::resolve_target(part, target));
+    let presentation = resolve("", &pkg.office_document_target().unwrap_or_default());
+    for rel in pkg.rels(&presentation).iter() {
+        let inner = match rel.relationship_type.as_str() {
+            REL_SLIDE => REL_NOTES_SLIDE,
+            REL_SLIDE_MASTER => REL_SLIDE_LAYOUT,
+            _ => continue,
+        };
+        let path = resolve(&presentation, &rel.target);
+        if whole(pkg, &path)
+            || pkg.rels(&path).iter().any(|rel| rel.relationship_type == inner && whole(pkg, &resolve(&path, &rel.target)))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

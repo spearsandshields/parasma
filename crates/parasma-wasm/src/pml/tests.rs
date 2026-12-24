@@ -911,6 +911,32 @@ fn picture_media_bytes_extracted_with_png_mime() {
     assert!(renderer.take_images().is_empty(), "images drained after take");
 }
 
+/// Slides, layouts and notes that many relationships name are parsed for each.
+#[test]
+fn a_part_that_is_parsed_very_many_times_is_too_much() {
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rels = |n: usize, kind: &str, target: &str| {
+        let rel = |i| format!(r#"<Relationship Id="r{i}" Type="{REL}/{kind}" Target="{target}"/>"#);
+        format!("<Relationships>{}</Relationships>", (0..n).map(rel).collect::<String>())
+    };
+    let megabyte = " ".repeat(1 << 20);
+    let too_much = |top: &str, inner: &str, tops: usize, inners: usize| {
+        let bytes = build_pptx(&[
+            ("[Content_Types].xml", CONTENT_TYPES),
+            ("_rels/.rels", &rels(1, "officeDocument", "ppt/presentation.xml")),
+            ("ppt/_rels/presentation.xml.rels", &rels(tops, top, "./top.xml")),
+            ("ppt/top.xml", if inners == 0 { &megabyte } else { "" }),
+            ("ppt/_rels/top.xml.rels", &rels(inners, inner, "/ppt/x/../inner.xml")),
+            ("ppt/inner.xml", &megabyte),
+        ]);
+        super::parses_too_much_again(&mut crate::engine::opc::OpcPackage::open(&bytes).expect("a package"))
+    };
+    assert_eq!([8, 9].map(|slides| too_much("slide", "notesSlide", slides, 0)), [false, true]);
+    assert_eq!([8, 9].map(|slides| too_much("slide", "notesSlide", slides, 1)), [false, true]);
+    assert_eq!([8, 9].map(|layouts| too_much("slideMaster", "slideLayout", 1, layouts)), [false, true]);
+    assert!(!too_much("theme", "slide", 99, 0), "a part of another kind is not parsed for each");
+}
+
 #[test]
 fn a_picture_that_many_slides_name_is_held_once() {
     let bytes = picture_pptx();
