@@ -430,17 +430,18 @@ impl ChartModel {
         raw.sort_by_key(|s| s.order);
 
         // Categories: the first series that names any; else 1..N.
-        let n_points = raw.iter().map(|s| point_count(s.val)).max().unwrap_or(0);
+        let most = (MAX_VALUES / raw.len()).min(MAX_POINTS);
+        let n_points = raw.iter().map(|s| point_count(s.val).min(most)).max().unwrap_or(0);
         let categories = raw
             .iter()
-            .find_map(|s| category_labels(s.cat))
+            .find_map(|s| category_labels(s.cat, most))
             .unwrap_or_else(|| (1..=n_points.max(1)).map(|i| i.to_string()).collect());
         let n_cats = categories.len().max(n_points);
 
         let series = raw
             .iter()
             .map(|s| {
-                let mut values = numeric_values(s.val);
+                let mut values = numeric_values(s.val, most);
                 values.resize(n_cats, None);
                 let color = series_fill(s.sp_pr).unwrap_or_else(|| palette(s.idx as usize));
                 let line_color = series_line(s.sp_pr).unwrap_or_else(|| color.clone());
@@ -625,6 +626,14 @@ fn value_format(val: Option<&ooxml_dml::types::NumericDataSource>) -> Option<Str
     data.format_code.as_ref().map(|c| c.to_string()).filter(|c| !c.eq_ignore_ascii_case("general"))
 }
 
+/// The most points a series has here: one for each row of a sheet. The file
+/// claims how many there are (`ptCount`), and an empty one can claim billions.
+/// Declared: any further points are left out.
+const MAX_POINTS: usize = 1_048_576;
+
+/// The most values of all the series of a chart, shared out evenly.
+const MAX_VALUES: usize = 4 * MAX_POINTS;
+
 /// How many points a value source holds: its `ptCount`, else one past the
 /// highest point index.
 fn point_count(val: Option<&ooxml_dml::types::NumericDataSource>) -> usize {
@@ -637,12 +646,13 @@ fn point_count(val: Option<&ooxml_dml::types::NumericDataSource>) -> usize {
 
 /// A series' values by point index (§21.2.2.150 `pt@idx`): a cache omits
 /// blank cells, so each point goes to its own index and gaps stay `None`.
-fn numeric_values(val: Option<&ooxml_dml::types::NumericDataSource>) -> Vec<Option<f64>> {
+/// There are at most `most`.
+fn numeric_values(val: Option<&ooxml_dml::types::NumericDataSource>, most: usize) -> Vec<Option<f64>> {
     let Some(data) = val.and_then(|v| v.num_ref.as_ref().and_then(|r| r.num_cache.as_deref()).or(v.num_lit.as_deref())) else {
         return Vec::new();
     };
-    let mut out = vec![None; point_count(val)];
-    for pt in &data.pt {
+    let mut out = vec![None; point_count(val).min(most)];
+    for pt in data.pt.iter().filter(|pt| (pt.idx as usize) < most) {
         let i = pt.idx as usize;
         if i >= out.len() {
             out.resize(i + 1, None);
@@ -654,13 +664,13 @@ fn numeric_values(val: Option<&ooxml_dml::types::NumericDataSource>) -> Vec<Opti
 
 /// Category labels by point index: strings, numbers (as written), string or
 /// number literals, or the first level of a multi-level reference. `None`
-/// when the series names no categories.
-fn category_labels(cat: Option<&ooxml_dml::types::AxisDataSource>) -> Option<Vec<String>> {
+/// when the series names no categories. There are at most `most`.
+fn category_labels(cat: Option<&ooxml_dml::types::AxisDataSource>, most: usize) -> Option<Vec<String>> {
     let cat = cat?;
     let place = |pts: Vec<(u32, String)>, count: Option<u32>| {
         let n = count.map(|c| c as usize).unwrap_or_else(|| pts.iter().map(|p| p.0 as usize + 1).max().unwrap_or(0));
-        let mut out = vec![String::new(); n];
-        for (i, v) in pts {
+        let mut out = vec![String::new(); n.min(most)];
+        for (i, v) in pts.into_iter().filter(|(i, _)| (*i as usize) < most) {
             let i = i as usize;
             if i >= out.len() {
                 out.resize(i + 1, String::new());

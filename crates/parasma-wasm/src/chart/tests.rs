@@ -53,6 +53,15 @@ fn sparse_caches_keep_each_point_at_its_index() {
     assert_eq!(m.categories, vec!["Q1", "Q2", "Q3"]);
 }
 
+/// A point count is a claim, and a series is no longer than a sheet.
+#[test]
+fn a_claimed_point_count_has_a_limit() {
+    let s = ser(0, 0, "", &str_cats(&["Q1"]), &[(0, "1"), (1_400_000, "2")], 1_500_000);
+    let m = model(&chart_xml(&bar("col", "clustered", &s, ""), ""));
+    assert_eq!(m.series[0].values.len(), MAX_POINTS);
+    assert_eq!(m.series[0].values.iter().flatten().count(), 1, "a point past the limit is left out");
+}
+
 /// Names from a literal or "SeriesN", colours by c:idx, plotted by c:order.
 #[test]
 fn series_identity() {

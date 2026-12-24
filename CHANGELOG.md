@@ -10,6 +10,10 @@ are held stable regardless.
 
 ### Fixed
 
+- Charts: a small file could use up the memory of the browser through a chart
+  that claims to be larger than it is. A series now has at most 1,048,576
+  points, one for each row of a sheet, and the series of a chart together four
+  times that.
 - Documents: a table with text around it stands where the file puts it, and the
   text goes around it, as in Word. It stood in the text like any other table,
   at the left. One without room on its page goes on over the next pages, and
