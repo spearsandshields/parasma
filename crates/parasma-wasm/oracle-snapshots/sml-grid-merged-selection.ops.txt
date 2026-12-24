@@ -4,147 +4,55 @@ Save
 BeginPath
 Rect 16.00 13.00 484.00 387.00
 Clip
-SetStrokeStyle "#d4d4d4"
-SetLineWidth 1.00
-BeginPath
-MoveTo 67.50 13.50
-LineTo 67.50 400.50
-Stroke
-BeginPath
-MoveTo 128.50 13.50
-LineTo 128.50 400.50
-Stroke
-BeginPath
-MoveTo 189.50 13.50
-LineTo 189.50 400.50
-Stroke
-BeginPath
-MoveTo 250.50 13.50
-LineTo 250.50 400.50
-Stroke
-BeginPath
-MoveTo 311.50 13.50
-LineTo 311.50 400.50
-Stroke
-BeginPath
-MoveTo 372.50 13.50
-LineTo 372.50 400.50
-Stroke
-BeginPath
-MoveTo 433.50 13.50
-LineTo 433.50 400.50
-Stroke
-BeginPath
-MoveTo 494.50 13.50
-LineTo 494.50 400.50
-Stroke
-BeginPath
-MoveTo 16.50 -6.50
-LineTo 500.50 -6.50
-Stroke
-BeginPath
-MoveTo 16.50 22.50
-LineTo 500.50 22.50
-Stroke
-BeginPath
-MoveTo 16.50 42.50
-LineTo 500.50 42.50
-Stroke
-BeginPath
-MoveTo 16.50 62.50
-LineTo 500.50 62.50
-Stroke
-BeginPath
-MoveTo 16.50 82.50
-LineTo 500.50 82.50
-Stroke
-BeginPath
-MoveTo 16.50 102.50
-LineTo 500.50 102.50
-Stroke
-BeginPath
-MoveTo 16.50 122.50
-LineTo 500.50 122.50
-Stroke
-BeginPath
-MoveTo 16.50 142.50
-LineTo 500.50 142.50
-Stroke
-BeginPath
-MoveTo 16.50 162.50
-LineTo 500.50 162.50
-Stroke
-BeginPath
-MoveTo 16.50 182.50
-LineTo 500.50 182.50
-Stroke
-BeginPath
-MoveTo 16.50 202.50
-LineTo 500.50 202.50
-Stroke
-BeginPath
-MoveTo 16.50 222.50
-LineTo 500.50 222.50
-Stroke
-BeginPath
-MoveTo 16.50 242.50
-LineTo 500.50 242.50
-Stroke
-BeginPath
-MoveTo 16.50 262.50
-LineTo 500.50 262.50
-Stroke
-BeginPath
-MoveTo 16.50 282.50
-LineTo 500.50 282.50
-Stroke
-BeginPath
-MoveTo 16.50 302.50
-LineTo 500.50 302.50
-Stroke
-BeginPath
-MoveTo 16.50 322.50
-LineTo 500.50 322.50
-Stroke
-BeginPath
-MoveTo 16.50 342.50
-LineTo 500.50 342.50
-Stroke
-BeginPath
-MoveTo 16.50 362.50
-LineTo 500.50 362.50
-Stroke
-BeginPath
-MoveTo 16.50 382.50
-LineTo 500.50 382.50
-Stroke
-BeginPath
-MoveTo 16.50 402.50
-LineTo 500.50 402.50
-Stroke
+SetFillStyle "#d4d4d4"
+FillOnPixels 67.00 13.00 67.00 400.00 w1.00
+FillOnPixels 128.00 13.00 128.00 400.00 w1.00
+FillOnPixels 189.00 13.00 189.00 400.00 w1.00
+FillOnPixels 250.00 13.00 250.00 400.00 w1.00
+FillOnPixels 311.00 13.00 311.00 400.00 w1.00
+FillOnPixels 372.00 13.00 372.00 400.00 w1.00
+FillOnPixels 433.00 13.00 433.00 400.00 w1.00
+FillOnPixels 494.00 13.00 494.00 400.00 w1.00
+FillOnPixels 16.00 -7.00 500.00 -7.00 w1.00
+FillOnPixels 16.00 22.33 500.00 22.33 w1.00
+FillOnPixels 16.00 42.33 500.00 42.33 w1.00
+FillOnPixels 16.00 62.33 500.00 62.33 w1.00
+FillOnPixels 16.00 82.33 500.00 82.33 w1.00
+FillOnPixels 16.00 102.33 500.00 102.33 w1.00
+FillOnPixels 16.00 122.33 500.00 122.33 w1.00
+FillOnPixels 16.00 142.33 500.00 142.33 w1.00
+FillOnPixels 16.00 162.33 500.00 162.33 w1.00
+FillOnPixels 16.00 182.33 500.00 182.33 w1.00
+FillOnPixels 16.00 202.33 500.00 202.33 w1.00
+FillOnPixels 16.00 222.33 500.00 222.33 w1.00
+FillOnPixels 16.00 242.33 500.00 242.33 w1.00
+FillOnPixels 16.00 262.33 500.00 262.33 w1.00
+FillOnPixels 16.00 282.33 500.00 282.33 w1.00
+FillOnPixels 16.00 302.33 500.00 302.33 w1.00
+FillOnPixels 16.00 322.33 500.00 322.33 w1.00
+FillOnPixels 16.00 342.33 500.00 342.33 w1.00
+FillOnPixels 16.00 362.33 500.00 362.33 w1.00
+FillOnPixels 16.00 382.33 500.00 382.33 w1.00
+FillOnPixels 16.00 402.33 500.00 402.33 w1.00
 SetFillStyle "#ffffff"
-FillRect 7.00 -6.00 181.00 27.33
-SetStrokeStyle "#d4d4d4"
-SetLineWidth 1.00
-BeginPath
-Rect 6.50 -6.50 182.00 28.00
-Stroke
+FillOnPixels 6.00 -7.00 189.00 22.33 w0.00
+SetFillStyle "#d4d4d4"
+FillOnPixels 6.00 -7.00 6.00 22.33 w1.00
+FillOnPixels 6.00 -7.00 189.00 -7.00 w1.00
 SetFillStyle "#ffffff"
-FillRect 7.00 43.33 59.00 38.00
-SetStrokeStyle "#d4d4d4"
-SetLineWidth 1.00
-BeginPath
-Rect 6.50 42.50 60.00 39.00
-Stroke
+FillOnPixels 6.00 42.33 67.00 82.33 w0.00
+SetFillStyle "#d4d4d4"
+FillOnPixels 6.00 42.33 6.00 82.33 w1.00
+FillOnPixels 6.00 42.33 67.00 42.33 w1.00
 SetFillStyle "#ffffff"
-FillRect 7.00 83.33 59.00 38.00
-SetStrokeStyle "#d4d4d4"
-SetLineWidth 1.00
-BeginPath
-Rect 6.50 82.50 60.00 39.00
-Stroke
+FillOnPixels 6.00 82.33 67.00 122.33 w0.00
+SetFillStyle "#d4d4d4"
+FillOnPixels 6.00 82.33 6.00 122.33 w1.00
+FillOnPixels 6.00 82.33 67.00 82.33 w1.00
 SetFillStyle "#ffffff"
-FillRect 9.00 43.83 58.00 37.00
+FillOnPixels 9.00 42.33 67.00 82.33 w0.00
+SetFillStyle "#d4d4d4"
+FillOnPixels 9.00 42.33 67.00 42.33 w1.00
 SetTextBaseline "alphabetic"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
 SetFillStyle "#000000"
@@ -202,30 +110,24 @@ FillText 153.37 139.23 "3998"
 Save
 SetGlobalAlpha 0.15
 SetFillStyle "#217346"
-FillRect 6.00 22.33 183.00 60.00
+FillOnPixels 6.00 22.33 189.00 82.33 w0.00
 SetGlobalAlpha 1.00
-SetStrokeStyle "#217346"
-SetLineWidth 1.00
-BeginPath
-Rect 6.50 -6.50 182.00 88.00
-Stroke
-SetLineWidth 2.00
-BeginPath
-Rect 6.50 -6.50 182.00 28.00
-Stroke
+FillOnPixels 6.00 -7.00 6.00 82.33 w1.00
+FillOnPixels 189.00 -7.00 189.00 82.33 w1.00
+FillOnPixels 6.00 -7.00 189.00 -7.00 w1.00
+FillOnPixels 6.00 82.33 189.00 82.33 w1.00
+FillOnPixels 6.00 -7.00 6.00 22.33 w2.00
+FillOnPixels 189.00 -7.00 189.00 22.33 w2.00
+FillOnPixels 6.00 -7.00 189.00 -7.00 w2.00
+FillOnPixels 6.00 22.33 189.00 22.33 w2.00
 Restore
 Restore
 SetFillStyle "#f0f0f0"
-FillRect 0.00 0.00 500.00 13.00
-FillRect 0.00 0.00 16.00 400.00
-SetStrokeStyle "#d4d4d4"
-SetLineWidth 1.00
-BeginPath
-MoveTo 0.50 13.50
-LineTo 500.00 13.50
-MoveTo 16.50 0.50
-LineTo 16.50 400.00
-Stroke
+FillOnPixels 0.00 0.00 500.00 13.00 w0.00
+FillOnPixels 0.00 0.00 16.00 400.00 w0.00
+SetFillStyle "#d4d4d4"
+FillOnPixels 16.00 0.00 16.00 400.00 w1.00
+FillOnPixels 0.00 13.00 500.00 13.00 w1.00
 SetFont "10px Calibri"
 SetFillStyle "#444444"
 SetTextBaseline "middle"
@@ -278,12 +180,12 @@ Save
 BeginPath
 Rect 16.00 0.00 484.00 13.00
 Clip
-FillRect 6.00 0.00 183.00 13.00
+FillOnPixels 6.00 0.00 189.00 13.00 w0.00
 Restore
 Save
 BeginPath
 Rect 0.00 13.00 16.00 387.00
 Clip
-FillRect 0.00 -7.00 16.00 89.33
+FillOnPixels 0.00 -7.00 16.00 82.33 w0.00
 Restore
 Restore

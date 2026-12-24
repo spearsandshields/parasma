@@ -1,18 +1,11 @@
 SetFillStyle "#ffffff"
 FillRect 0.00 0.00 816.00 1056.00
 SetFillStyle "#f0f0f0"
-FillRect 24.00 24.00 222.00 13.00
-FillRect 24.00 37.00 16.00 72.00
-SetStrokeStyle "#d4d4d4"
-SetLineWidth 1.00
-BeginPath
-MoveTo 24.50 37.50
-LineTo 246.50 37.50
-Stroke
-BeginPath
-MoveTo 40.50 24.50
-LineTo 40.50 109.50
-Stroke
+FillOnPixels 24.00 24.00 246.00 37.00 w0.00
+FillOnPixels 24.00 37.00 40.00 109.00 w0.00
+SetFillStyle "#d4d4d4"
+FillOnPixels 40.00 24.00 40.00 109.00 w1.00
+FillOnPixels 24.00 37.00 246.00 37.00 w1.00
 SetFillStyle "#3c4043"
 SetFont "11px -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif"
 SetTextBaseline "middle"
@@ -26,40 +19,15 @@ FillText 38.00 73.00 "2"
 FillText 38.00 99.00 "3"
 SetTextAlign "left"
 SetTextBaseline "alphabetic"
-SetStrokeStyle "#d4d4d4"
-SetLineWidth 1.00
-BeginPath
-MoveTo 40.50 37.50
-LineTo 40.50 109.50
-Stroke
-BeginPath
-MoveTo 101.50 37.50
-LineTo 101.50 109.50
-Stroke
-BeginPath
-MoveTo 185.50 37.50
-LineTo 185.50 109.50
-Stroke
-BeginPath
-MoveTo 246.50 37.50
-LineTo 246.50 109.50
-Stroke
-BeginPath
-MoveTo 40.50 37.50
-LineTo 246.50 37.50
-Stroke
-BeginPath
-MoveTo 40.50 57.50
-LineTo 246.50 57.50
-Stroke
-BeginPath
-MoveTo 40.50 89.50
-LineTo 246.50 89.50
-Stroke
-BeginPath
-MoveTo 40.50 109.50
-LineTo 246.50 109.50
-Stroke
+SetFillStyle "#d4d4d4"
+FillOnPixels 40.00 37.00 40.00 109.00 w1.00
+FillOnPixels 101.00 37.00 101.00 109.00 w1.00
+FillOnPixels 185.00 37.00 185.00 109.00 w1.00
+FillOnPixels 246.00 37.00 246.00 109.00 w1.00
+FillOnPixels 40.00 37.00 246.00 37.00 w1.00
+FillOnPixels 40.00 57.00 246.00 57.00 w1.00
+FillOnPixels 40.00 89.00 246.00 89.00 w1.00
+FillOnPixels 40.00 109.00 246.00 109.00 w1.00
 SetTextBaseline "alphabetic"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
 SetFillStyle "#000000"

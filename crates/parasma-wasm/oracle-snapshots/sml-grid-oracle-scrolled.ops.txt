@@ -4,164 +4,53 @@ Save
 BeginPath
 Rect 16.00 13.00 624.00 467.00
 Clip
-SetStrokeStyle "#d4d4d4"
-SetLineWidth 1.00
-BeginPath
-MoveTo 40.50 13.50
-LineTo 40.50 480.50
-Stroke
-BeginPath
-MoveTo 124.50 13.50
-LineTo 124.50 480.50
-Stroke
-BeginPath
-MoveTo 185.50 13.50
-LineTo 185.50 480.50
-Stroke
-BeginPath
-MoveTo 246.50 13.50
-LineTo 246.50 480.50
-Stroke
-BeginPath
-MoveTo 307.50 13.50
-LineTo 307.50 480.50
-Stroke
-BeginPath
-MoveTo 368.50 13.50
-LineTo 368.50 480.50
-Stroke
-BeginPath
-MoveTo 429.50 13.50
-LineTo 429.50 480.50
-Stroke
-BeginPath
-MoveTo 490.50 13.50
-LineTo 490.50 480.50
-Stroke
-BeginPath
-MoveTo 551.50 13.50
-LineTo 551.50 480.50
-Stroke
-BeginPath
-MoveTo 612.50 13.50
-LineTo 612.50 480.50
-Stroke
-BeginPath
-MoveTo 16.50 4.50
-LineTo 640.50 4.50
-Stroke
-BeginPath
-MoveTo 16.50 24.50
-LineTo 640.50 24.50
-Stroke
-BeginPath
-MoveTo 16.50 44.50
-LineTo 640.50 44.50
-Stroke
-BeginPath
-MoveTo 16.50 64.50
-LineTo 640.50 64.50
-Stroke
-BeginPath
-MoveTo 16.50 84.50
-LineTo 640.50 84.50
-Stroke
-BeginPath
-MoveTo 16.50 104.50
-LineTo 640.50 104.50
-Stroke
-BeginPath
-MoveTo 16.50 124.50
-LineTo 640.50 124.50
-Stroke
-BeginPath
-MoveTo 16.50 144.50
-LineTo 640.50 144.50
-Stroke
-BeginPath
-MoveTo 16.50 164.50
-LineTo 640.50 164.50
-Stroke
-BeginPath
-MoveTo 16.50 184.50
-LineTo 640.50 184.50
-Stroke
-BeginPath
-MoveTo 16.50 204.50
-LineTo 640.50 204.50
-Stroke
-BeginPath
-MoveTo 16.50 224.50
-LineTo 640.50 224.50
-Stroke
-BeginPath
-MoveTo 16.50 244.50
-LineTo 640.50 244.50
-Stroke
-BeginPath
-MoveTo 16.50 264.50
-LineTo 640.50 264.50
-Stroke
-BeginPath
-MoveTo 16.50 284.50
-LineTo 640.50 284.50
-Stroke
-BeginPath
-MoveTo 16.50 304.50
-LineTo 640.50 304.50
-Stroke
-BeginPath
-MoveTo 16.50 324.50
-LineTo 640.50 324.50
-Stroke
-BeginPath
-MoveTo 16.50 344.50
-LineTo 640.50 344.50
-Stroke
-BeginPath
-MoveTo 16.50 364.50
-LineTo 640.50 364.50
-Stroke
-BeginPath
-MoveTo 16.50 384.50
-LineTo 640.50 384.50
-Stroke
-BeginPath
-MoveTo 16.50 404.50
-LineTo 640.50 404.50
-Stroke
-BeginPath
-MoveTo 16.50 424.50
-LineTo 640.50 424.50
-Stroke
-BeginPath
-MoveTo 16.50 444.50
-LineTo 640.50 444.50
-Stroke
-BeginPath
-MoveTo 16.50 464.50
-LineTo 640.50 464.50
-Stroke
-BeginPath
-MoveTo 16.50 484.50
-LineTo 640.50 484.50
-Stroke
+SetFillStyle "#d4d4d4"
+FillOnPixels 40.00 13.00 40.00 480.00 w1.00
+FillOnPixels 124.00 13.00 124.00 480.00 w1.00
+FillOnPixels 185.00 13.00 185.00 480.00 w1.00
+FillOnPixels 246.00 13.00 246.00 480.00 w1.00
+FillOnPixels 307.00 13.00 307.00 480.00 w1.00
+FillOnPixels 368.00 13.00 368.00 480.00 w1.00
+FillOnPixels 429.00 13.00 429.00 480.00 w1.00
+FillOnPixels 490.00 13.00 490.00 480.00 w1.00
+FillOnPixels 551.00 13.00 551.00 480.00 w1.00
+FillOnPixels 612.00 13.00 612.00 480.00 w1.00
+FillOnPixels 16.00 3.50 640.00 3.50 w1.00
+FillOnPixels 16.00 23.50 640.00 23.50 w1.00
+FillOnPixels 16.00 43.50 640.00 43.50 w1.00
+FillOnPixels 16.00 63.50 640.00 63.50 w1.00
+FillOnPixels 16.00 83.50 640.00 83.50 w1.00
+FillOnPixels 16.00 103.50 640.00 103.50 w1.00
+FillOnPixels 16.00 123.50 640.00 123.50 w1.00
+FillOnPixels 16.00 143.50 640.00 143.50 w1.00
+FillOnPixels 16.00 163.50 640.00 163.50 w1.00
+FillOnPixels 16.00 183.50 640.00 183.50 w1.00
+FillOnPixels 16.00 203.50 640.00 203.50 w1.00
+FillOnPixels 16.00 223.50 640.00 223.50 w1.00
+FillOnPixels 16.00 243.50 640.00 243.50 w1.00
+FillOnPixels 16.00 263.50 640.00 263.50 w1.00
+FillOnPixels 16.00 283.50 640.00 283.50 w1.00
+FillOnPixels 16.00 303.50 640.00 303.50 w1.00
+FillOnPixels 16.00 323.50 640.00 323.50 w1.00
+FillOnPixels 16.00 343.50 640.00 343.50 w1.00
+FillOnPixels 16.00 363.50 640.00 363.50 w1.00
+FillOnPixels 16.00 383.50 640.00 383.50 w1.00
+FillOnPixels 16.00 403.50 640.00 403.50 w1.00
+FillOnPixels 16.00 423.50 640.00 423.50 w1.00
+FillOnPixels 16.00 443.50 640.00 443.50 w1.00
+FillOnPixels 16.00 463.50 640.00 463.50 w1.00
+FillOnPixels 16.00 483.50 640.00 483.50 w1.00
 SetTextBaseline "alphabetic"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
 SetFillStyle "#000000"
 FillText 127.00 20.39 "Footer"
 Restore
 SetFillStyle "#f0f0f0"
-FillRect 0.00 0.00 640.00 13.00
-FillRect 0.00 0.00 16.00 480.00
-SetStrokeStyle "#d4d4d4"
-SetLineWidth 1.00
-BeginPath
-MoveTo 0.50 13.50
-LineTo 640.00 13.50
-MoveTo 16.50 0.50
-LineTo 16.50 480.00
-Stroke
+FillOnPixels 0.00 0.00 640.00 13.00 w0.00
+FillOnPixels 0.00 0.00 16.00 480.00 w0.00
+SetFillStyle "#d4d4d4"
+FillOnPixels 16.00 0.00 16.00 480.00 w1.00
+FillOnPixels 0.00 13.00 640.00 13.00 w1.00
 SetFont "10px Calibri"
 SetFillStyle "#444444"
 SetTextBaseline "middle"

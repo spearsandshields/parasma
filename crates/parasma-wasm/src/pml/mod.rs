@@ -1347,32 +1347,24 @@ pub(crate) fn walk_paragraph_stack(
 /// (`tcPr/lnX/prstDash` §20.1.10.48 is honoured, not painted solid — via the
 /// same `stroke_dashed` the shape outlines and connectors use).
 fn paint_cell_edges(p: &dyn Painter, cell: &table::TableCell) {
-    use crate::engine::border::{stroke_box_edges, Edge, EdgeSide};
-    // Edges stroke corner-to-corner (no snap), in the order top, bottom, left,
-    // right; PML additionally applies the line dash around each stroke.
-    stroke_box_edges(
-        cell.x,
-        cell.y,
-        cell.w,
-        cell.h,
-        [
-            (EdgeSide::Top, cell.border_t.as_ref()),
-            (EdgeSide::Bottom, cell.border_b.as_ref()),
-            (EdgeSide::Left, cell.border_l.as_ref()),
-            (EdgeSide::Right, cell.border_r.as_ref()),
-        ],
-        false,
-        |o: &Edge, x0, y0, x1, y1| {
-            p.set_stroke_style_str(&o.color);
-            p.set_line_width(o.width_px);
-            stroke_dashed(p, o, || {
-                p.begin_path();
-                p.move_to(x0, y0);
-                p.line_to(x1, y1);
-                p.stroke();
-            });
-        },
-    );
+    let (x0, y0, x1, y1) = (cell.x, cell.y, cell.x + cell.w, cell.y + cell.h);
+    let edges = [
+        (&cell.border_t, (x0, y0), (x1, y0)),
+        (&cell.border_b, (x0, y1), (x1, y1)),
+        (&cell.border_l, (x0, y0), (x0, y1)),
+        (&cell.border_r, (x1, y0), (x1, y1)),
+    ];
+    for (edge, from, to) in edges {
+        let Some(o) = edge else { continue };
+        p.set_stroke_style_str(&o.color);
+        p.set_line_width(o.width_px);
+        stroke_dashed(p, o, || {
+            p.begin_path();
+            p.move_to(from.0, from.1);
+            p.line_to(to.0, to.1);
+            p.stroke();
+        });
+    }
 }
 
 /// Collect a slide's draw shapes + their group transforms (§19.3.1.6). The

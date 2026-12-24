@@ -8448,7 +8448,7 @@ mod hyperlink_parse_tests {
             v.record_grid(0, 0.0, 0.0, 640.0, 480.0, 1.0)
                 .expect("grid records")
                 .iter()
-                .any(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s == "#217346"))
+                .any(|c| matches!(c, DrawCmd::SetFillStyle(s) if s == "#217346"))
         };
         // No selection set -> record has NO green accent (byte-identical base grid).
         assert!(!has_sel_accent(&v), "no selection => no SEL_TINT accent");

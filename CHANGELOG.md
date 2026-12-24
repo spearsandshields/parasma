@@ -77,6 +77,9 @@ are held stable regardless.
 - Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and
   the first column that the file writes, so the empty ones before them were
   missing. Printed pages still begin there.
+- Spreadsheets: coloured cells next to each other show no thin lines between
+  them or along their edges, at any zoom and wherever the sheet is scrolled to.
+  Gridlines, borders and the frames of merged cells are sharp there too.
 - Spreadsheets: a long text that runs over the empty cells beside it leaves them
   their colour and their borders. It painted them over, in white or in the colour
   of its own cell.

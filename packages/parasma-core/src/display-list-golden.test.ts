@@ -27,6 +27,7 @@ interface Golden {
   strings: string[];
   stream: number[];
   decoded: { op: string; args: Arg[] }[];
+  onPixels: { matrix: number[]; args: number[]; rect: number[] }[];
 }
 const golden = goldenJson as Golden;
 
@@ -73,8 +74,10 @@ function makeCtx(): CanvasRenderingContext2D {
     // A shadow's offset and blur are the only canvas lengths the transform
     // does not apply, so the replay converts them by its scale itself. The
     // identity leaves them as the list recorded them;
-    // `shadow-device-scale.test.ts` holds the conversion.
-    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1 }),
+    // `shadow-device-scale.test.ts` holds the conversion. A fill on whole
+    // device pixels asks for it too, and at the identity they are the units of
+    // the list.
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
   }) as CanvasRenderingContext2D;
 }
 
@@ -149,6 +152,8 @@ const colorStops = (rest: Arg[]): Call[] => {
 
 /** Pattern keys already rasterised in this replay; a repeat reuses the tile. */
 let seenPatterns: Set<string>;
+/** Whether the replay knows the transform by now; no command after the first fill on pixels changes it. */
+let seenTransform: boolean;
 
 const EXPECT: Record<string, (args: Arg[]) => Call[]> = {
   OP_SAVE: direct("save"),
@@ -263,6 +268,15 @@ const EXPECT: Record<string, (args: Arg[]) => Call[]> = {
     return [call("setLineDash", segs.map(num))];
   },
   OP_CLEAR_LINE_DASH: () => [call("setLineDash", [])],
+  OP_FILL_ON_PIXELS: (args) => {
+    // On whole numbers already: a box as it is, and a line of width 2 with one
+    // pixel on each side of its place and past each of its ends.
+    const [x0, y0, x1, y1, width] = args.map(num) as [number, number, number, number, number];
+    const before = width / 2;
+    const asks = seenTransform ? [] : [call("getTransform")];
+    seenTransform = true;
+    return [...asks, call("fillRect", x0 - before, y0 - before, x1 - x0 + width, y1 - y0 + width)];
+  },
   OP_SET_FONT_KERNING: ([on]) => [call("set fontKerning", bool(on) ? "normal" : "none")],
 };
 
@@ -287,6 +301,7 @@ describe("display-list wire golden", () => {
 
   it("replays the golden stream into exactly the calls its decoded list implies, command by command", () => {
     seenPatterns = new Set();
+    seenTransform = false;
     const expected: Call[] = [];
     const owner: number[] = [];
     golden.decoded.forEach((cmd, n) => {
@@ -303,6 +318,19 @@ describe("display-list wire golden", () => {
     for (let i = 0; i < Math.max(log.length, expected.length); i++) {
       const n = owner[Math.min(i, owner.length - 1)]!;
       expect(log[i], `call ${i}, replaying command #${n} ${JSON.stringify(golden.decoded[n])}`).toEqual(expected[i]);
+    }
+  });
+
+  it("fills the same device pixels as the Rust painter on a scaled canvas", () => {
+    for (const { matrix, args, rect } of golden.onPixels) {
+      const [a, b, c, d, e, f] = matrix;
+      const filled: number[][] = [];
+      const ctx = {
+        getTransform: () => ({ a, b, c, d, e, f }),
+        fillRect: (...r: number[]) => filled.push(r),
+      } as unknown as CanvasRenderingContext2D;
+      replayDisplayList(ctx, Float64Array.from([replay.OP_FILL_ON_PIXELS, ...args]), [], IMAGES);
+      expect(filled, `${JSON.stringify(args)} under ${JSON.stringify(matrix)}`).toEqual([rect]);
     }
   });
 

@@ -163,7 +163,7 @@ fn a_view_draws_formats_as_large_rectangles() {
     let each: String = (1..=16_384).map(|c| format!(r#"<col min="{c}" max="{c}" style="{}"/>"#, 1 + c % 2)).collect();
     let fills = |r: &SmlRenderer| {
         let cmds = grid_at(r, (400_000.0, 9_000_000.0));
-        cmds.iter().filter(|c| matches!(c, DrawCmd::FillRect { .. })).count()
+        cmds.iter().filter(|c| matches!(c, DrawCmd::FillOnPixels { width: 0.0, .. })).count()
     };
     let none = fills(&of("", ""));
     assert_eq!(fills(&of(whole, "")), none + 1);
@@ -180,7 +180,7 @@ fn a_view_draws_formats_as_large_rectangles() {
     )
     .expect("paper");
     let tallest = rec.take().iter().fold(0.0, |tallest, cmd| match cmd {
-        DrawCmd::FillRect { y, h, .. } if *y > 300.0 => h.max(tallest),
+        DrawCmd::FillOnPixels { y0, y1, .. } if *y0 > 300.0 => (y1 - y0).max(tallest),
         _ => tallest,
     });
     assert!((100.0..=100.0 + 2.0 * CELL.1).contains(&tallest), "{tallest}");

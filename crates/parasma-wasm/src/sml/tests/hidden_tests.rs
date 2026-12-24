@@ -396,13 +396,13 @@ fn gutters_skip_hidden_labels_and_paint_the_boundary_marker() {
     for t in ["ghost", "cee"] {
         assert!(!labels.contains(&t), "hidden cell text {t} must not paint");
     }
-    // The heavier hidden-range marker strokes are present: rows 4+5 share ONE
-    // deduped mark, cols C and E get one each → 3 marker strokes.
-    let marker_strokes = cmds
+    // The heavier hidden-range markers are present: rows 4+5 share ONE
+    // deduped mark, cols C and E get one each → 3 markers.
+    let markers = cmds
         .iter()
-        .filter(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s == "#9b9b9b"))
+        .filter(|c| matches!(c, DrawCmd::SetFillStyle(s) if s == "#9b9b9b"))
         .count();
-    assert_eq!(marker_strokes, 3, "one col mark ×2 + one deduped row mark");
+    assert_eq!(markers, 3, "one col mark ×2 + one deduped row mark");
 }
 
 #[test]
@@ -422,7 +422,7 @@ fn hidden_less_grid_paint_has_no_marker_and_all_labels() {
     let r = SmlRenderer::from_xlsx(xlsx_with(&xml, &sst(&["vis"]))).expect("from_xlsx");
     let cmds = grid_paint_ops(&r, &fc);
     assert!(
-        !cmds.iter().any(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s == "#9b9b9b")),
+        !cmds.iter().any(|c| matches!(c, DrawCmd::SetFillStyle(s) if s == "#9b9b9b")),
         "no hidden range → no marker"
     );
     let labels: Vec<&str> = cmds
@@ -469,7 +469,7 @@ fn print_page_paint_skips_labels_and_marks_hidden_ranges_too() {
         assert!(!labels.contains(&l), "print gutter must skip hidden label {l}");
     }
     assert!(
-        cmds.iter().any(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s == "#9b9b9b")),
+        cmds.iter().any(|c| matches!(c, DrawCmd::SetFillStyle(s) if s == "#9b9b9b")),
         "print gutter marks the hidden ranges"
     );
 }

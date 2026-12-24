@@ -21,6 +21,7 @@ mod ops_golden_tests;
 mod origin_tests;
 mod pane_tests;
 mod perf;
+mod seam_tests;
 mod size_tests;
 mod width_tests;
 mod window_tests;
@@ -3199,8 +3200,8 @@ mod chart_tests {
         assert!(
             !base_cmds
                 .iter()
-                .any(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s == "#217346")),
-            "no selection: the base grid records NO SEL_TINT stroke (byte-identical to today's None call)"
+                .any(|c| matches!(c, DrawCmd::SetFillStyle(s) if s == "#217346")),
+            "no selection: the base grid records NO SEL_TINT (byte-identical to today's None call)"
         );
 
         let sel = CellSelection {
@@ -3216,7 +3217,7 @@ mod chart_tests {
         assert!(
             sel_cmds
                 .iter()
-                .any(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s == "#217346")),
+                .any(|c| matches!(c, DrawCmd::SetFillStyle(s) if s == "#217346")),
             "a Some(cell_sel) records the SEL_TINT selection overlay off-thread"
         );
     }

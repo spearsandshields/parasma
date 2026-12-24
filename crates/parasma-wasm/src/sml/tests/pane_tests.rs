@@ -93,8 +93,8 @@ fn paneless_paint_stream_pinned_oracle_fixture() {
     if option_env!("PIN").is_some() {
         eprintln!("oracle unscrolled=0x{unscrolled:016x} scrolled=0x{scrolled:016x}");
     }
-    assert_eq!(unscrolled, 0xb93a878cd1b30589, "pane-less paint stream moved (unscrolled)");
-    assert_eq!(scrolled, 0xb8b63baa8055c283, "pane-less paint stream moved (scrolled)");
+    assert_eq!(unscrolled, 0xf823cc2a4f42050b, "pane-less paint stream moved (unscrolled)");
+    assert_eq!(scrolled, 0x9862b3122b97ad6e, "pane-less paint stream moved (scrolled)");
 }
 
 // ─── 2) pane parsing onto the SheetIndex ─────────────────────────────────────
@@ -307,8 +307,8 @@ fn frozen_row_cells_paint_pinned_while_the_body_scrolls() {
     );
     // The freeze boundary line is present (the darker rule).
     assert!(
-        cmds.iter().any(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s == "#8a8a8a")),
-        "freeze boundary line stroked"
+        cmds.iter().any(|c| matches!(c, DrawCmd::SetFillStyle(s) if s == "#8a8a8a")),
+        "freeze boundary line drawn"
     );
 }
 
@@ -318,7 +318,7 @@ fn paneless_sheet_never_paints_a_freeze_line() {
     let r = frozen_renderer("");
     let cmds = paint_ops_frozen(&r, &fc, 0.0, 100.0, 640.0, 480.0, None);
     assert!(
-        !cmds.iter().any(|c| matches!(c, DrawCmd::SetStrokeStyle(s) if s == "#8a8a8a")),
+        !cmds.iter().any(|c| matches!(c, DrawCmd::SetFillStyle(s) if s == "#8a8a8a")),
         "no pane → no freeze line"
     );
 }
@@ -384,5 +384,5 @@ fn paneless_paint_stream_pinned_merged_fixture_with_selection() {
     if option_env!("PIN").is_some() {
         eprintln!("merged+sel=0x{h:016x}");
     }
-    assert_eq!(h, 0x6064a43fa3c03161, "pane-less paint stream moved (merged + selection)");
+    assert_eq!(h, 0xbde81676041d3074, "pane-less paint stream moved (merged + selection)");
 }

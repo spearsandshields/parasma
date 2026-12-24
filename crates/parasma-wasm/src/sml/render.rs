@@ -15,6 +15,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::iter::{empty, once};
 use std::ops::Range;
 
 use wasm_bindgen::JsValue;
@@ -30,7 +31,7 @@ use crate::engine::units::pt_to_px;
 
 use super::blank::blank_format;
 use super::format::{CellFont, CellFormat, VAlign};
-use super::grid::{col_letters, gutter_dims, visible_bands, PageCell, SheetPage};
+use super::grid::{col_letters, gutter_dims, visible_bands, MergeBox, PageCell, SheetPage};
 use super::model::{HAlign, SheetFont};
 
 /// Conventional Excel gridline gray (§18.3.1.88). SIMPLIFICATION: the file
@@ -199,50 +200,9 @@ pub(crate) fn paint_sheet_page_clipped(
     // Drawn first, behind cell text. Only across the content extent (the used
     // range), so a sparse sheet shows its grid without flooding the whole page.
     if page.show_grid_lines {
-        p.set_stroke_style_str(GRIDLINE_COLOR);
-        p.set_line_width(1.0);
-        // Vertical rails: each col_rail x, from the top of the content to the
-        // bottom of the content (the last row rail).
-        let bottom = origin_y + page.content_h;
-        for rx in &page.col_rails {
-            // +0.5 aligns the 1px stroke to the device pixel grid (crisp lines).
-            let x = (origin_x + rx).round() + 0.5;
-            p.begin_path();
-            p.move_to(x, origin_y.round() + 0.5);
-            p.line_to(x, bottom.round() + 0.5);
-            p.stroke();
-        }
-        // Horizontal rails: each row_rail y, across the content width.
-        let right = origin_x + page.content_w;
-        for ry in &page.row_rails {
-            let y = (origin_y + ry).round() + 0.5;
-            p.begin_path();
-            p.move_to(origin_x.round() + 0.5, y);
-            p.line_to(right.round() + 0.5, y);
-            p.stroke();
-        }
-
-        // ── Merged-region rail suppression (§18.3.1.55) ──────────────────────
-        // A merged region renders as ONE box: its interior gridline rails are
-        // suppressed. White out each merge box interior (page paper), then
-        // redraw only its OUTER perimeter so the region keeps a clean border on
-        // the surrounding grid. (Fills/borders/text paint over this next.)
-        for m in &page.merges {
-            if !visible(m.x, m.y, m.w, m.h) {
-                continue;
-            }
-            let bx = origin_x + m.x;
-            let by = origin_y + m.y;
-            // Erase the interior rails: inset 1px so the perimeter survives, then
-            // repaint the perimeter as a single rectangle of gridline.
-            p.set_fill_style_str(PAGE_BG);
-            p.fill_rect(bx + 1.0, by + 1.0, (m.w - 2.0).max(0.0), (m.h - 2.0).max(0.0));
-            p.set_stroke_style_str(GRIDLINE_COLOR);
-            p.set_line_width(1.0);
-            p.begin_path();
-            p.rect(bx.round() + 0.5, by.round() + 0.5, m.w.round() - 1.0, m.h.round() - 1.0);
-            p.stroke();
-        }
+        let edges = (origin_x, origin_y, origin_x + page.content_w, origin_y + page.content_h);
+        paint_grid_lines(p, page.col_rails.iter().map(|x| origin_x + x), page.row_rails.iter().map(|y| origin_y + y), edges);
+        paint_merged_ground(p, page.merges.iter().filter(|m| visible(m.x, m.y, m.w, m.h)), origin_x, origin_y);
     }
 
     // Fills (§18.8.20) over gridlines, borders (§18.8.4) over fills, then cell
@@ -429,9 +389,11 @@ fn paint_cells(
         if let Some((x0, x1)) = text.spill {
             let (x0, x1) = (x0.max(text.x), x1.min(text.x + text.advance));
             if x1 > x0 {
+                let y = origin_y + text.cell.y;
                 p.set_fill_style_str(PAGE_BG);
+                fill_box(p, (x0, y, x1 - x0, text.cell.h));
                 // The gridlines above and below the text stay.
-                p.fill_rect(x0, origin_y + text.cell.y + 1.5, x1 - x0, text.cell.h - 3.0);
+                paint_grid_lines(p, empty(), once(y), (x0, y, x1, y));
             }
         }
     }
@@ -449,19 +411,19 @@ fn paint_cells(
         let (x, y, w, h) = band_box(cols, rows);
         if let Some(fill) = format.fill.as_deref().filter(|_| w > 0.0 && h > 0.0) {
             p.set_fill_style_str(fill);
-            p.fill_rect(x, y, w, h);
+            fill_box(p, (x, y, w, h));
         }
     }
     for cell in cells {
         if let Some(fill) = page.formats.get(cell.format).fill.as_deref() {
             p.set_fill_style_str(fill);
-            p.fill_rect(origin_x + cell.x, origin_y + cell.y, cell.w, cell.h);
+            fill_box(p, (origin_x + cell.x, origin_y + cell.y, cell.w, cell.h));
         }
     }
 
     // ── Cell BORDERS (§18.8.4) — paint OVER the fills ────────────────────────
-    // Per-edge solid strokes on the cell box perimeter (a simplification
-    // collapses dash/double styles to a solid stroke of the class width).
+    // One solid line per edge (a simplification collapses dash/double styles to
+    // a solid line of the class width).
     for (cols, rows, format) in blanks {
         let Some([left, right, top, bottom]) = format.borders.as_deref() else { continue };
         // One line along all columns of a row, and one along all rows of a column.
@@ -525,7 +487,7 @@ fn paint_cells(
                 let is_active = sh.active_ref == Some(cell.ref_a1.as_str());
                 p.set_global_alpha(if is_active { sh.active } else { sh.alpha });
                 p.set_fill_style_str(if is_active { sh.active_fill } else { sh.fill });
-                p.fill_rect(origin_x + cell.x, origin_y + cell.y, cell.w, cell.h);
+                fill_box(p, (origin_x + cell.x, origin_y + cell.y, cell.w, cell.h));
             }
             p.restore();
         }
@@ -675,25 +637,14 @@ fn paint_gutters(
     // ── Gutter band fills ────────────────────────────────────────────────────
     p.set_fill_style_str(GUTTER_FILL);
     // Top band (column letters): spans the corner + the grid content width.
-    p.fill_rect(gx, gy, row_gutter_w + page.content_w, col_gutter_h);
+    fill_box(p, (gx, gy, row_gutter_w + page.content_w, col_gutter_h));
     // Left band (row numbers): below the corner, down the grid content height.
-    p.fill_rect(gx, grid_y, row_gutter_w, page.content_h);
+    fill_box(p, (gx, grid_y, row_gutter_w, page.content_h));
 
-    // ── Gutter separators (reuse the gridline gray) ──────────────────────────
-    p.set_stroke_style_str(GRIDLINE_COLOR);
-    p.set_line_width(1.0);
-    // Bottom edge of the top band.
-    let by = grid_y.round() + 0.5;
-    p.begin_path();
-    p.move_to(gx.round() + 0.5, by);
-    p.line_to((grid_x + page.content_w).round() + 0.5, by);
-    p.stroke();
-    // Right edge of the left band.
-    let rx = grid_x.round() + 0.5;
-    p.begin_path();
-    p.move_to(rx, gy.round() + 0.5);
-    p.line_to(rx, (grid_y + page.content_h).round() + 0.5);
-    p.stroke();
+    // ── Gutter separators, along the bottom of the top band and the right of the
+    // left one ───────────────────────────────────────────────────────────────
+    let edges = (gx, gy, grid_x + page.content_w, grid_y + page.content_h);
+    paint_grid_lines(p, once(grid_x), once(grid_y), edges);
 
     // ── Hidden-range markers (the Excel heavier boundary rule) ──────────────
     // One heavier stroke in the header gutter at each hidden col/row range
@@ -702,21 +653,12 @@ fn paint_gutters(
     let col_marks = hidden_boundary_marks(&page.col_rails);
     let row_marks = hidden_boundary_marks(&page.row_rails);
     if !col_marks.is_empty() || !row_marks.is_empty() {
-        p.set_stroke_style_str(HIDDEN_MARKER_COLOR);
-        p.set_line_width(HIDDEN_MARKER_WIDTH_PX);
-        for mx in col_marks {
-            let x = (grid_x + mx).round();
-            p.begin_path();
-            p.move_to(x, gy);
-            p.line_to(x, gy + col_gutter_h);
-            p.stroke();
+        p.set_fill_style_str(HIDDEN_MARKER_COLOR);
+        for x in col_marks.iter().map(|x| grid_x + x) {
+            p.fill_on_pixels(x, gy, x, gy + col_gutter_h, HIDDEN_MARKER_WIDTH_PX);
         }
-        for my in row_marks {
-            let y = (grid_y + my).round();
-            p.begin_path();
-            p.move_to(gx, y);
-            p.line_to(gx + row_gutter_w, y);
-            p.stroke();
+        for y in row_marks.iter().map(|y| grid_y + y) {
+            p.fill_on_pixels(gx, y, gx + row_gutter_w, y, HIDDEN_MARKER_WIDTH_PX);
         }
     }
 
@@ -766,37 +708,55 @@ fn paint_gutters(
     p.set_text_baseline("alphabetic");
 }
 
-/// Paint border edges (§18.8.4) as solid strokes on the perimeter of the box
-/// `(x, y, w, h)`, unless that is empty. Strokes are centred on the box edge; the
-/// width comes from the class of its line style.
-fn paint_borders(p: &dyn Painter, (x, y, w, h): Xywh, borders: [&Option<Edge>; 4]) {
-    use crate::engine::border::{stroke_box_edges, EdgeSide};
+/// Paint the left, right, top and bottom border (§18.8.4) of the box
+/// `(x, y, w, h)`, unless that is empty, each a solid line on its edge. The width
+/// comes from the class of its line style.
+fn paint_borders(p: &dyn Painter, (x, y, w, h): Xywh, [left, right, top, bottom]: [&Option<Edge>; 4]) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    // `borders` is [left, right, top, bottom]; SML strokes in
-    // that order and snaps odd-width rules to the device-pixel centre (`snap`).
-    stroke_box_edges(
-        x,
-        y,
-        w,
-        h,
-        [
-            (EdgeSide::Left, borders[0].as_ref()),
-            (EdgeSide::Right, borders[1].as_ref()),
-            (EdgeSide::Top, borders[2].as_ref()),
-            (EdgeSide::Bottom, borders[3].as_ref()),
-        ],
-        true,
-        |e: &Edge, x0, y0, x1, y1| {
-            p.set_stroke_style_str(&e.color);
-            p.set_line_width(e.width_px);
-            p.begin_path();
-            p.move_to(x0, y0);
-            p.line_to(x1, y1);
-            p.stroke();
-        },
-    );
+    let (x1, y1) = (x + w, y + h);
+    let sides = [(left, (x, y, x, y1)), (right, (x1, y, x1, y1)), (top, (x, y, x1, y)), (bottom, (x, y1, x1, y1))];
+    for (edge, (x0, y0, x1, y1)) in sides {
+        if let Some(edge) = edge {
+            p.set_fill_style_str(&edge.color);
+            p.fill_on_pixels(x0, y0, x1, y1, edge.width_px);
+        }
+    }
+}
+
+/// Fill a box of a sheet in the fill colour, on whole device pixels: one that
+/// ends where another begins leaves nothing between them.
+fn fill_box(p: &dyn Painter, (x, y, w, h): Xywh) {
+    p.fill_on_pixels(x, y, x + w, y + h, 0.0);
+}
+
+/// Gridlines at `xs` and at `ys`, from one edge of the box `(x0, y0, x1, y1)` to
+/// the other.
+fn paint_grid_lines(
+    p: &dyn Painter,
+    xs: impl Iterator<Item = f64>,
+    ys: impl Iterator<Item = f64>,
+    (x0, y0, x1, y1): (f64, f64, f64, f64),
+) {
+    p.set_fill_style_str(GRIDLINE_COLOR);
+    for x in xs {
+        p.fill_on_pixels(x, y0, x, y1, 1.0);
+    }
+    for y in ys {
+        p.fill_on_pixels(x0, y, x1, y, 1.0);
+    }
+}
+
+/// A merged region is one cell (§18.3.1.55): the gridlines go from inside it. The
+/// ones at its right and its foot are those of the cells after it.
+fn paint_merged_ground<'a>(p: &dyn Painter, merges: impl Iterator<Item = &'a MergeBox>, origin_x: f64, origin_y: f64) {
+    for m in merges {
+        let (x, y) = (origin_x + m.x, origin_y + m.y);
+        p.set_fill_style_str(PAGE_BG);
+        fill_box(p, (x, y, m.w, m.h));
+        paint_grid_lines(p, once(x), once(y), (x, y, x + m.w, y + m.h));
+    }
 }
 
 /// How many bytes of text the cells of one paint draw in full, whether it shows
@@ -946,6 +906,9 @@ fn estimate_advance(text: &str, font_pt: f64) -> f64 {
 /// pinned bands read as pinned (§18.3.1.66 frozen panes, grid view).
 const FREEZE_LINE_COLOR: &str = "#8a8a8a";
 
+/// The grid's row numbers and column letters.
+const GRID_HEADING_COLOR: &str = "#444444";
+
 /// Frozen-pane paint context (§18.3.1.66, grid view only). `bands` is the
 /// shared quadrant mapping ([`super::pane::PaneBands`] — the SAME helper the
 /// hit-test consumes); `band_page` is the windowed page over the pinned rows
@@ -1019,24 +982,16 @@ pub(crate) fn paint_grid_viewport(
     }
 
     // ── Sticky gutters (viewport-fixed) ──────────────────────────────────────
-    let gutter_bg = "#f0f0f0";
     // Top band: column letters at the visible rail spans.
-    p.set_fill_style_str(gutter_bg);
-    p.fill_rect(0.0, 0.0, view_w, gut_h);
+    p.set_fill_style_str(GUTTER_FILL);
+    fill_box(p, (0.0, 0.0, view_w, gut_h));
     // Left band: row numbers for the visible bands.
-    p.fill_rect(0.0, 0.0, gut_w, view_h);
-    p.set_stroke_style_str(GRIDLINE_COLOR);
-    p.set_line_width(1.0);
-    p.begin_path();
-    p.move_to(0.5, gut_h.round() + 0.5);
-    p.line_to(view_w, gut_h.round() + 0.5);
-    p.move_to(gut_w.round() + 0.5, 0.5);
-    p.line_to(gut_w.round() + 0.5, view_h);
-    p.stroke();
+    fill_box(p, (0.0, 0.0, gut_w, view_h));
+    paint_grid_lines(p, once(gut_w), once(gut_h), (0.0, 0.0, view_w, view_h));
 
     let label_family = fonts::resolve_font_with_fallbacks(&normal_font.family, font_cache);
     p.set_font(&format!("10px {label_family}"));
-    p.set_fill_style_str("#444444");
+    p.set_fill_style_str(GRID_HEADING_COLOR);
     p.set_text_baseline("middle");
 
     // Column letters (clip to the area right of the corner box), one pass per
@@ -1063,13 +1018,10 @@ pub(crate) fn paint_grid_viewport(
             if x1 <= x0 {
                 if last_mark != Some(x0.to_bits()) {
                     last_mark = Some(x0.to_bits());
-                    p.set_stroke_style_str(HIDDEN_MARKER_COLOR);
-                    p.set_line_width(HIDDEN_MARKER_WIDTH_PX);
-                    p.begin_path();
-                    let x = (ox + x0).round();
-                    p.move_to(x, 0.0);
-                    p.line_to(x, gut_h);
-                    p.stroke();
+                    let x = ox + x0;
+                    p.set_fill_style_str(HIDDEN_MARKER_COLOR);
+                    p.fill_on_pixels(x, 0.0, x, gut_h, HIDDEN_MARKER_WIDTH_PX);
+                    p.set_fill_style_str(GRID_HEADING_COLOR);
                 }
                 continue;
             }
@@ -1107,13 +1059,10 @@ pub(crate) fn paint_grid_viewport(
             if y1 <= y0 {
                 if last_mark != Some(y0.to_bits()) {
                     last_mark = Some(y0.to_bits());
-                    p.set_stroke_style_str(HIDDEN_MARKER_COLOR);
-                    p.set_line_width(HIDDEN_MARKER_WIDTH_PX);
-                    p.begin_path();
-                    let y = (oy + y0).round();
-                    p.move_to(0.0, y);
-                    p.line_to(gut_w, y);
-                    p.stroke();
+                    let y = oy + y0;
+                    p.set_fill_style_str(HIDDEN_MARKER_COLOR);
+                    p.fill_on_pixels(0.0, y, gut_w, y, HIDDEN_MARKER_WIDTH_PX);
+                    p.set_fill_style_str(GRID_HEADING_COLOR);
                 }
                 continue;
             }
@@ -1142,7 +1091,7 @@ pub(crate) fn paint_grid_viewport(
             p.begin_path();
             p.rect(sx.view0, 0.0, sx.len, gut_h);
             p.clip();
-            p.fill_rect(gut_w - sx.scroll + cs.x0, 0.0, cs.x1 - cs.x0, gut_h);
+            fill_box(p, (gut_w - sx.scroll + cs.x0, 0.0, cs.x1 - cs.x0, gut_h));
             p.restore();
         }
         // Row header band.
@@ -1151,7 +1100,7 @@ pub(crate) fn paint_grid_viewport(
             p.begin_path();
             p.rect(0.0, sy.view0, gut_w, sy.len);
             p.clip();
-            p.fill_rect(0.0, gut_h - sy.scroll + cs.y0, gut_w, cs.y1 - cs.y0);
+            fill_box(p, (0.0, gut_h - sy.scroll + cs.y0, gut_w, cs.y1 - cs.y0));
             p.restore();
         }
         p.restore();
@@ -1161,21 +1110,12 @@ pub(crate) fn paint_grid_viewport(
     // the freeze edge, drawn LAST so it crosses the header gutters like Excel's.
     // Pane-gated: a pane-less paint never reaches here (byte-identity).
     if pane.is_some() {
-        p.set_stroke_style_str(FREEZE_LINE_COLOR);
-        p.set_line_width(1.0);
+        p.set_fill_style_str(FREEZE_LINE_COLOR);
         if band_w > 0.0 {
-            let x = (gut_w + band_w).round() + 0.5;
-            p.begin_path();
-            p.move_to(x, 0.0);
-            p.line_to(x, view_h);
-            p.stroke();
+            p.fill_on_pixels(gut_w + band_w, 0.0, gut_w + band_w, view_h, 1.0);
         }
         if band_h > 0.0 {
-            let y = (gut_h + band_h).round() + 0.5;
-            p.begin_path();
-            p.move_to(0.0, y);
-            p.line_to(view_w, y);
-            p.stroke();
+            p.fill_on_pixels(0.0, gut_h + band_h, view_w, gut_h + band_h, 1.0);
         }
     }
 
@@ -1218,45 +1158,15 @@ fn paint_grid_region(
     let (band0, band1) = visible_bands(&page.row_rails, win_y0, win_y1);
 
     if page.show_grid_lines && page.row_rails.len() >= 2 {
-        p.set_stroke_style_str(GRIDLINE_COLOR);
-        p.set_line_width(1.0);
-        let y_top = (oy + page.row_rails[band0]).max(sy.view0);
-        let y_bot = (oy + page.row_rails[band1]).min(sy.view1);
-        for rx in &page.col_rails {
-            if *rx < win_x0 - 1.0 || *rx > win_x1 + 1.0 {
-                continue;
-            }
-            let x = (ox + rx).round() + 0.5;
-            p.begin_path();
-            p.move_to(x, y_top.round() + 0.5);
-            p.line_to(x, y_bot.round() + 0.5);
-            p.stroke();
-        }
-        let x_left = (ox + page.col_rails.first().copied().unwrap_or(0.0)).max(sx.view0);
-        let x_right = (ox + page.col_rails.last().copied().unwrap_or(page.content_w)).min(sx.view1);
-        for ry in &page.row_rails[band0..=band1] {
-            let y = (oy + ry).round() + 0.5;
-            p.begin_path();
-            p.move_to(x_left.round() + 0.5, y);
-            p.line_to(x_right.round() + 0.5, y);
-            p.stroke();
-        }
-    }
-
-    // Merged regions intersecting the window (§18.3.1.55).
-    for m in &page.merges {
-        if m.y + m.h < win_y0 || m.y > win_y1 {
-            continue;
-        }
-        let bx = ox + m.x;
-        let by = oy + m.y;
-        p.set_fill_style_str(PAGE_BG);
-        p.fill_rect(bx + 1.0, by + 1.0, (m.w - 2.0).max(0.0), (m.h - 2.0).max(0.0));
-        p.set_stroke_style_str(GRIDLINE_COLOR);
-        p.set_line_width(1.0);
-        p.begin_path();
-        p.rect(bx.round() + 0.5, by.round() + 0.5, m.w.round() - 1.0, m.h.round() - 1.0);
-        p.stroke();
+        let edges = (
+            (ox + page.col_rails.first().copied().unwrap_or(0.0)).max(sx.view0),
+            (oy + page.row_rails[band0]).max(sy.view0),
+            (ox + page.col_rails.last().copied().unwrap_or(page.content_w)).min(sx.view1),
+            (oy + page.row_rails[band1]).min(sy.view1),
+        );
+        let columns = page.col_rails.iter().filter(|x| (win_x0 - 1.0..=win_x1 + 1.0).contains(*x));
+        paint_grid_lines(p, columns.map(|x| ox + x), page.row_rails[band0..=band1].iter().map(|y| oy + y), edges);
+        paint_merged_ground(p, page.merges.iter().filter(|m| m.y + m.h >= win_y0 && m.y <= win_y1), ox, oy);
     }
 
     let cells = super::grid::visible_cells(page, win_y0, win_y1);
@@ -1358,31 +1268,28 @@ fn paint_cell_selection(p: &dyn Painter, cs: &super::select::CellSelPaint, ox: f
     p.set_global_alpha(SEL_TINT_ALPHA);
     p.set_fill_style_str(SEL_TINT);
     if ay > ry {
-        p.fill_rect(rx, ry, rw, ay - ry); // above the active cell
+        fill_box(p, (rx, ry, rw, ay - ry)); // above the active cell
     }
     let ab = ay + ah;
     if ab < ry + rh {
-        p.fill_rect(rx, ab, rw, (ry + rh) - ab); // below
+        fill_box(p, (rx, ab, rw, (ry + rh) - ab)); // below
     }
     if ax > rx {
-        p.fill_rect(rx, ay, ax - rx, ah); // left, level with the active cell
+        fill_box(p, (rx, ay, ax - rx, ah)); // left, level with the active cell
     }
     let ar = ax + aw;
     if ar < rx + rw {
-        p.fill_rect(ar, ay, (rx + rw) - ar, ah); // right
+        fill_box(p, (ar, ay, (rx + rw) - ar, ah)); // right
     }
     p.set_global_alpha(1.0);
 
-    // Range border (thin).
-    p.set_stroke_style_str(SEL_TINT);
-    p.set_line_width(1.0);
-    p.begin_path();
-    p.rect(rx.round() + 0.5, ry.round() + 0.5, (rw.round() - 1.0).max(0.0), (rh.round() - 1.0).max(0.0));
-    p.stroke();
-    // Active cell border (thick — the distinct active cell).
-    p.set_line_width(2.0);
-    p.begin_path();
-    p.rect(ax.round() + 0.5, ay.round() + 0.5, (aw.round() - 1.0).max(0.0), (ah.round() - 1.0).max(0.0));
-    p.stroke();
+    // Range border (thin), and that of the active cell (thick, to tell it apart).
+    let frame = |x: f64, y: f64, x1: f64, y1: f64, width: f64| {
+        for (x0, y0, x1, y1) in [(x, y, x, y1), (x1, y, x1, y1), (x, y, x1, y), (x, y1, x1, y1)] {
+            p.fill_on_pixels(x0, y0, x1, y1, width);
+        }
+    };
+    frame(rx, ry, rx + rw, ry + rh, 1.0);
+    frame(ax, ay, ar, ab, 2.0);
     p.restore();
 }

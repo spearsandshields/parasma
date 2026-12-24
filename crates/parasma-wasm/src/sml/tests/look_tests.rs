@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
 use crate::engine::fonts::{font_metrics, FontCache, FontMetrics};
+use crate::engine::paint::on_pixels;
 use crate::sml::select::CellRange;
 use crate::sml::{grid, render, SmlRenderer};
 use crate::SearchOpts;
@@ -51,42 +52,25 @@ impl Drawn {
 
 pub(super) fn drawn(cmds: Vec<DrawCmd>, corner: (f64, f64)) -> Drawn {
     let mut out = Drawn::default();
-    let (mut fill, mut stroke, mut font) = (String::new(), String::new(), String::new());
-    let (mut width, mut pen, mut path) = (1.0, (0.0, 0.0), Vec::new());
+    let (mut fill, mut font) = (String::new(), String::new());
     for cmd in cmds {
         match cmd {
-            DrawCmd::SetLineWidth(w) => width = w,
-            DrawCmd::BeginPath => path.clear(),
-            DrawCmd::MoveTo { x, y } => pen = (x - corner.0, y - corner.1),
-            DrawCmd::LineTo { x, y } => {
-                let (x, y) = (x - corner.0, y - corner.1);
-                path.push((pen.0.min(x), pen.1.min(y), (pen.0 - x).abs(), (pen.1 - y).abs()));
-                pen = (x, y);
-            }
-            DrawCmd::Rect { x, y, w, h } => {
-                let (x, y) = (x - corner.0, y - corner.1);
-                path.extend([(x, y, w, 0.0), (x, y + h, w, 0.0), (x, y, 0.0, h), (x + w, y, 0.0, h)]);
-            }
-            DrawCmd::Stroke => {
-                let line = |&(x, y, w, h): &(f64, f64, f64, f64)| {
-                    let (across, down) = if h > w { (width, 0.0) } else { (0.0, width) };
-                    (stroke.clone(), (x - across / 2.0, y - down / 2.0, w + across, h + down))
-                };
-                out.marks.extend(path.iter().map(line));
-            }
-            DrawCmd::FillRect { x, y, w, h } => out.marks.push((fill.clone(), (x - corner.0, y - corner.1, w, h))),
-            _ => {}
-        }
-        match cmd {
             DrawCmd::SetFillStyle(s) => fill = s,
-            DrawCmd::SetStrokeStyle(s) => stroke = s,
             DrawCmd::SetFont(s) => font = s,
             // Left of the corner and above it are the headings.
             DrawCmd::FillText { text, x, y } if x > corner.0 && y > corner.1 => {
                 out.texts.push(Text { text, font: font.clone(), color: fill.clone(), x: x - corner.0, y: y - corner.1 });
             }
-            DrawCmd::FillRect { x, y, w, h } => out.fills.push((fill.clone(), (x - corner.0, y - corner.1, w, h))),
-            DrawCmd::Stroke if stroke != "#d4d4d4" => out.lines.push(stroke.clone()),
+            DrawCmd::FillOnPixels { x0, y0, x1, y1, width } => {
+                let (x, y, w, h) = on_pixels(None, x0, y0, x1, y1, width);
+                let mark = (x - corner.0, y - corner.1, w, h);
+                out.marks.push((fill.clone(), mark));
+                if width == 0.0 {
+                    out.fills.push((fill.clone(), mark));
+                } else if fill != "#d4d4d4" {
+                    out.lines.push(fill.clone());
+                }
+            }
             _ => {}
         }
     }

@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use wasm_bindgen::JsValue;
 use web_sys::{CanvasRenderingContext2d, ImageBitmap};
 
+use super::transform::{Mat, Xywh};
 use super::units::pt_to_px;
 
 /// An underline style (§17.18.99 `ST_Underline`).
@@ -385,6 +386,17 @@ pub(crate) trait Painter {
     // ── rects ─────────────────────────────────────────────────────────────--
     fn fill_rect(&self, x: f64, y: f64, w: f64, h: f64);
     fn stroke_rect(&self, x: f64, y: f64, w: f64, h: f64);
+    /// Fill the box from `(x0, y0)` to `(x1, y1)` with whole device pixels: each of
+    /// its edges moves to the nearest one between two of them. Boxes that share
+    /// an edge meet there, with nothing of what lies below between them.
+    ///
+    /// A `width` above 0 makes it a line from the one point to the other, which
+    /// lie on one axis: as many device pixels wide as come closest, at least one.
+    /// A line of width 1 lies after its place, one of 2 on both sides of it, and
+    /// one of 3 has one unit before it and two after. It goes as far past its two
+    /// ends, so that lines which meet there close their corner.
+    #[allow(dead_code)] // Only a sheet is drawn so.
+    fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64);
 
     // ── text ──────────────────────────────────────────────────────────────--
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue>;
@@ -569,11 +581,35 @@ pub(crate) struct CanvasPainter<'a> {
     /// docx-only builds never read it (`#[allow(dead_code)]`).
     #[allow(dead_code)]
     pattern_cache: RefCell<HashMap<String, JsValue>>,
+    /// What [`CanvasPainter::matrix`] read, until the transform changes.
+    matrix: Cell<Option<Mat>>,
+}
+
+/// The rectangle that [`Painter::fill_on_pixels`] fills on a canvas which draws
+/// with `matrix`, in the units it is drawn in. On one that turns or mirrors what
+/// it draws, or does not tell, a pixel is taken to be one of these units.
+///
+/// MIRRORED by `onPixels` in packages/parasma-core/src/replay.ts, so that the
+/// canvas here and the replay of a worker's list fill the same pixels. The
+/// display-list golden holds the two together.
+pub(crate) fn on_pixels(matrix: Option<Mat>, x0: f64, y0: f64, x1: f64, y1: f64, width: f64) -> Xywh {
+    let m = matrix.filter(|m| m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0).unwrap_or(Mat::IDENTITY);
+    // The same edge of two boxes, worked out two ways, may differ in its last bits.
+    let near = |at: f64| (at + 0.5 + 1e-6).floor();
+    let axis = |from: f64, to: f64, scale: f64, shift: f64| {
+        let thick = if width > 0.0 { near(width * scale).max(1.0) } else { 0.0 };
+        let before = near((width / 2.0).floor() * scale);
+        let start = near(from * scale + shift) - before;
+        let end = near(to * scale + shift) - before + thick;
+        ((start - shift) / scale, (end - start) / scale)
+    };
+    let ((x, w), (y, h)) = (axis(x0, x1, m.a, m.e), axis(y0, y1, m.d, m.f));
+    (x, y, w, h)
 }
 
 impl<'a> CanvasPainter<'a> {
     pub(crate) fn new(ctx: &'a CanvasRenderingContext2d, images: &'a HashMap<String, ImageBitmap>) -> Self {
-        Self { ctx, images, pattern_cache: RefCell::new(HashMap::new()) }
+        Self { ctx, images, pattern_cache: RefCell::new(HashMap::new()), matrix: Cell::new(None) }
     }
 
     /// `value`, a length in the coordinates the caller draws in, in the device
@@ -603,21 +639,23 @@ impl<'a> CanvasPainter<'a> {
     /// The scale the canvas transform draws at, `None` when `getTransform` or
     /// one of the matrix's four scale terms cannot be read.
     fn transform_scale(&self) -> Option<f64> {
+        let scale = self.matrix()?.uniform_scale();
+        scale.is_finite().then_some(scale).filter(|s| *s > 0.0)
+    }
+
+    /// The canvas transform, `None` when `getTransform` or one of its terms
+    /// cannot be read. The canvas is asked once for each transform.
+    fn matrix(&self) -> Option<Mat> {
         use wasm_bindgen::JsCast;
+        if self.matrix.get().is_some() {
+            return self.matrix.get();
+        }
         let ctx_js: &JsValue = self.ctx.as_ref();
         let get: js_sys::Function = js_sys::Reflect::get(ctx_js, &"getTransform".into()).ok()?.dyn_into().ok()?;
         let m = get.call0(ctx_js).ok()?;
         let term = |name: &str| js_sys::Reflect::get(&m, &name.into()).ok().and_then(|v| v.as_f64());
-        let mat = super::transform::Mat {
-            a: term("a")?,
-            b: term("b")?,
-            c: term("c")?,
-            d: term("d")?,
-            e: 0.0,
-            f: 0.0,
-        };
-        let scale = mat.uniform_scale();
-        scale.is_finite().then_some(scale).filter(|s| *s > 0.0)
+        self.matrix.set(Some(Mat { a: term("a")?, b: term("b")?, c: term("c")?, d: term("d")?, e: term("e")?, f: term("f")? }));
+        self.matrix.get()
     }
 
     /// Set the canvas line dash to `arr` via `js_sys::Reflect` (the dash method is
@@ -639,6 +677,7 @@ impl Painter for CanvasPainter<'_> {
         self.ctx.save();
     }
     fn restore(&self) {
+        self.matrix.set(None);
         self.ctx.restore();
     }
     fn begin_path(&self) {
@@ -707,6 +746,10 @@ impl Painter for CanvasPainter<'_> {
     fn stroke_rect(&self, x: f64, y: f64, w: f64, h: f64) {
         self.ctx.stroke_rect(x, y, w, h);
     }
+    fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64) {
+        let (x, y, w, h) = on_pixels(self.matrix(), x0, y0, x1, y1, width);
+        self.ctx.fill_rect(x, y, w, h);
+    }
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue> {
         self.ctx.fill_text(text, x, y)
     }
@@ -747,15 +790,19 @@ impl Painter for CanvasPainter<'_> {
         self.ctx.set_shadow_blur(self.device(value));
     }
     fn translate(&self, x: f64, y: f64) -> Result<(), JsValue> {
+        self.matrix.set(None);
         self.ctx.translate(x, y)
     }
     fn rotate(&self, angle: f64) -> Result<(), JsValue> {
+        self.matrix.set(None);
         self.ctx.rotate(angle)
     }
     fn scale(&self, x: f64, y: f64) -> Result<(), JsValue> {
+        self.matrix.set(None);
         self.ctx.scale(x, y)
     }
     fn set_transform(&self, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> Result<(), JsValue> {
+        self.matrix.set(None);
         self.ctx.set_transform(a, b, c, d, e, f)
     }
     fn draw_image(&self, key: &str, dx: f64, dy: f64, dw: f64, dh: f64) -> Result<(), JsValue> {
@@ -1057,6 +1104,9 @@ impl Painter for OffsetPainter<'_> {
     fn stroke_rect(&self, x: f64, y: f64, w: f64, h: f64) {
         self.inner.stroke_rect(self.ax(x), self.ay(y), w, h);
     }
+    fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64) {
+        self.inner.fill_on_pixels(self.ax(x0), self.ay(y0), self.ax(x1), self.ay(y1), width);
+    }
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue> {
         self.inner.fill_text(text, self.ax(x), self.ay(y))
     }
@@ -1190,6 +1240,41 @@ mod offset_tests {
     use super::*;
     use std::cell::Cell;
 
+    /// Rows of 19.2 pixels, whose edges fall between two device pixels at most
+    /// scales: each box ends where the next begins, and a line stands there too.
+    #[test]
+    fn boxes_that_share_an_edge_meet_on_a_device_pixel() {
+        for (scale, shift) in [(1.0, 0.0), (1.0, 0.5), (1.1, 0.0), (1.25, 0.25), (1.5, 0.0), (2.0, 0.0), (0.67, 3.3)] {
+            let m = Some(Mat::scale_translate(scale, scale, shift, shift));
+            let on_device = |at: f64| at * scale + shift;
+            let whole = |at: f64| assert!((at - at.round()).abs() < 1e-6, "{at} at {scale}");
+            for row in 0..200 {
+                let (top, height) = (f64::from(row) * 19.2 - 7.3, 19.2);
+                let (_, y, _, h) = on_pixels(m, 0.0, top, 50.0, top + height, 0.0);
+                let (_, next, ..) = on_pixels(m, 0.0, f64::from(row + 1) * 19.2 - 7.3, 50.0, 1e4, 0.0);
+                let (_, line, _, thick) = on_pixels(m, 0.0, top + height, 50.0, top + height, 1.0);
+                whole(on_device(y));
+                whole(on_device(y + h));
+                assert!((y + h - next).abs() < 1e-6 && (line - next).abs() < 1e-6, "row {row} at {scale}");
+                assert!((on_device(y) - on_device(top)).abs() < 0.51, "not far from its place");
+                whole(thick * scale);
+                assert!((thick * scale - f64::max(1.0, scale)).abs() <= 0.5, "{thick} at {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn lines_on_pixels_close_their_corner() {
+        let m = Some(Mat::scale_translate(2.0, 2.0, 0.0, 0.0));
+        // Down the right side of a box and along its foot, 1 wide and 2 wide.
+        assert_eq!(on_pixels(m, 10.0, 0.0, 10.0, 20.0, 1.0), (10.0, 0.0, 1.0, 21.0));
+        assert_eq!(on_pixels(m, 0.0, 20.0, 10.0, 20.0, 1.0), (0.0, 20.0, 11.0, 1.0));
+        assert_eq!(on_pixels(m, 10.0, 0.0, 10.0, 20.0, 2.0), (9.0, -1.0, 2.0, 22.0));
+        // Turned, it is drawn where it was asked for.
+        let turned = Some(Mat { a: 0.0, b: 2.0, c: -2.0, d: 0.0, e: 0.0, f: 0.0 });
+        assert_eq!(on_pixels(turned, 1.0, 2.0, 4.0, 6.0, 0.0), (1.0, 2.0, 3.0, 4.0));
+    }
+
     /// A `Painter` that folds min/max over every coordinate it RECEIVES (so, as
     /// the INNER painter of an `OffsetPainter`, it sees post-offset window-local
     /// coords). On `draw_image` it re-enters `super::super::images::
@@ -1286,6 +1371,9 @@ mod offset_tests {
             self.fold_y(y);
             self.fold_x(x + w);
             self.fold_y(y + h);
+        }
+        fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, _width: f64) {
+            self.fill_rect(x0, y0, x1 - x0, y1 - y0);
         }
         fn stroke_rect(&self, x: f64, y: f64, w: f64, h: f64) {
             self.fold_x(x);

@@ -58,6 +58,7 @@ pub(crate) enum DrawCmd {
     // rects
     FillRect { x: f64, y: f64, w: f64, h: f64 },
     StrokeRect { x: f64, y: f64, w: f64, h: f64 },
+    FillOnPixels { x0: f64, y0: f64, x1: f64, y1: f64, width: f64 },
     // text
     FillText { text: String, x: f64, y: f64 },
     StrokeText { text: String, x: f64, y: f64 },
@@ -113,6 +114,7 @@ pub(crate) fn alpha_at_each_draw(cmds: &[DrawCmd]) -> Vec<(&DrawCmd, f64)> {
             | DrawCmd::Stroke
             | DrawCmd::FillRect { .. }
             | DrawCmd::StrokeRect { .. }
+            | DrawCmd::FillOnPixels { .. }
             | DrawCmd::FillText { .. }
             | DrawCmd::StrokeText { .. }
             | DrawCmd::DrawImage { .. }
@@ -208,6 +210,7 @@ pub(crate) fn shadowed_draws(cmds: &[DrawCmd]) -> Vec<(Shadow, &DrawCmd)> {
             | DrawCmd::Stroke
             | DrawCmd::FillRect { .. }
             | DrawCmd::StrokeRect { .. }
+            | DrawCmd::FillOnPixels { .. }
             | DrawCmd::FillText { .. }
             | DrawCmd::StrokeText { .. } => {
                 if let Some(s) = top.clone().filter(|s| s.0 != CLEARED_SHADOW) {
@@ -295,6 +298,9 @@ pub(crate) const OP_SET_FONT_KERNING: f64 = 40.0;
 /// `key, sx, sy, sw, sh, dx, dy, dw, dh`: the 9-argument `drawImage` order,
 /// the source in fractions of the bitmap's size.
 pub(crate) const OP_DRAW_IMAGE_CROP: f64 = 41.0;
+/// `x0, y0, x1, y1, width`: a box between two corners, or a line where `width` is
+/// above 0, on whole device pixels.
+pub(crate) const OP_FILL_ON_PIXELS: f64 = 42.0;
 // pattern-tile sub-tags (module-private; discriminate the count-prefixed prims).
 const TILE_LINE: f64 = 0.0;
 const TILE_DOT: f64 = 1.0;
@@ -347,6 +353,9 @@ pub(crate) fn encode_display_list(list: &DisplayList) -> (Vec<f64>, Vec<String>)
             DrawCmd::Stroke => ops.push(OP_STROKE),
             DrawCmd::Clip => ops.push(OP_CLIP),
             DrawCmd::FillRect { x, y, w, h } => ops.extend_from_slice(&[OP_FILL_RECT, *x, *y, *w, *h]),
+            DrawCmd::FillOnPixels { x0, y0, x1, y1, width } => {
+                ops.extend_from_slice(&[OP_FILL_ON_PIXELS, *x0, *y0, *x1, *y1, *width])
+            }
             DrawCmd::StrokeRect { x, y, w, h } => {
                 ops.extend_from_slice(&[OP_STROKE_RECT, *x, *y, *w, *h])
             }
@@ -555,6 +564,9 @@ impl Painter for RecordingPainter {
     }
     fn stroke_rect(&self, x: f64, y: f64, w: f64, h: f64) {
         self.push(DrawCmd::StrokeRect { x, y, w, h });
+    }
+    fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64) {
+        self.push(DrawCmd::FillOnPixels { x0, y0, x1, y1, width });
     }
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue> {
         self.push(DrawCmd::FillText { text: text.to_owned(), x, y });
@@ -779,6 +791,7 @@ mod tests {
                 OP_CLIP => DrawCmd::Clip,
                 OP_FILL_RECT => DrawCmd::FillRect { x: a!(), y: a!(), w: a!(), h: a!() },
                 OP_STROKE_RECT => DrawCmd::StrokeRect { x: a!(), y: a!(), w: a!(), h: a!() },
+                OP_FILL_ON_PIXELS => DrawCmd::FillOnPixels { x0: a!(), y0: a!(), x1: a!(), y1: a!(), width: a!() },
                 OP_FILL_TEXT => DrawCmd::FillText { text: st(a!()), x: a!(), y: a!() },
                 OP_STROKE_TEXT => DrawCmd::StrokeText { text: st(a!()), x: a!(), y: a!() },
                 OP_SET_FONT => DrawCmd::SetFont(st(a!())),
@@ -1067,6 +1080,10 @@ mod tests {
                     key: "emf-pic:rId9".into(), sx: 0.0, sy: 0.375, sw: 0.75, sh: 0.5, dx: 12.0, dy: -8.5, dw: 64.5, dh: 24.25,
                 },
             ],
+            DrawCmd::FillOnPixels { .. } => [
+                DrawCmd::FillOnPixels { x0: -7.0, y0: 8.0, x1: 9.0, y1: 11.0, width: 0.0 },
+                DrawCmd::FillOnPixels { x0: 4.0, y0: -3.0, x1: 4.0, y1: 21.0, width: 2.0 },
+            ],
         }
     }
 
@@ -1128,6 +1145,9 @@ mod tests {
             DrawCmd::FillRect { x, y, w, h } => ("OP_FILL_RECT", OP_FILL_RECT, vec![N(*x), N(*y), N(*w), N(*h)]),
             DrawCmd::StrokeRect { x, y, w, h } => {
                 ("OP_STROKE_RECT", OP_STROKE_RECT, vec![N(*x), N(*y), N(*w), N(*h)])
+            }
+            DrawCmd::FillOnPixels { x0, y0, x1, y1, width } => {
+                ("OP_FILL_ON_PIXELS", OP_FILL_ON_PIXELS, vec![N(*x0), N(*y0), N(*x1), N(*y1), N(*width)])
             }
             DrawCmd::FillText { text, x, y } => ("OP_FILL_TEXT", OP_FILL_TEXT, vec![S(text.clone()), N(*x), N(*y)]),
             DrawCmd::StrokeText { text, x, y } => {
@@ -1225,6 +1245,26 @@ mod tests {
         }
     }
 
+    /// `OP_FILL_ON_PIXELS` on canvases that scale and shift what they draw: the
+    /// rectangle that [`on_pixels`](crate::engine::paint::on_pixels) fills, which
+    /// the replay must fill too.
+    fn on_pixels_samples() -> Vec<String> {
+        use crate::engine::transform::Mat;
+        let turned = Mat { a: 0.0, b: 2.0, c: -2.0, d: 0.0, e: 3.0, f: 4.0 };
+        let canvases = [(1.0, 0.5), (1.25, 0.0), (1.5, -2.25), (2.0, 0.0), (0.4, 7.0)].map(|(s, e)| Mat::scale_translate(s, s, e, 2.0 * e));
+        let mut out = Vec::new();
+        for m in canvases.into_iter().chain([turned]) {
+            for args in [[0.5, 19.2, 61.5, 38.4, 0.0], [-3.7, 10.0, -3.7, 29.2, 1.0], [12.3, 6.6, 73.3, 6.6, 3.0]] {
+                let [x0, y0, x1, y1, width] = args;
+                let (x, y, w, h) = crate::engine::paint::on_pixels(Some(m), x0, y0, x1, y1, width);
+                let list = |of: &[f64]| of.iter().map(|v| json_num(*v)).collect::<Vec<_>>().join(", ");
+                let matrix = list(&[m.a, m.b, m.c, m.d, m.e, m.f]);
+                out.push(format!("{{ \"matrix\": [{matrix}], \"args\": [{}], \"rect\": [{}] }}", list(&args), list(&[x, y, w, h])));
+            }
+        }
+        out
+    }
+
     /// Render the fixture. One entry per line, and one stream frame per line, so
     /// a drift shows in `git diff` as the commands that moved.
     fn wire_golden_json(list: &DisplayList, ops: &[f64], strings: &[String]) -> String {
@@ -1255,7 +1295,8 @@ mod tests {
                 "  \"tileTags\": {{\n    {}\n  }},\n",
                 "  \"strings\": [\n    {}\n  ],\n",
                 "  \"stream\": [\n    {}\n  ],\n",
-                "  \"decoded\": [\n    {}\n  ]\n",
+                "  \"decoded\": [\n    {}\n  ],\n",
+                "  \"onPixels\": [\n    {}\n  ]\n",
                 "}}\n",
             ),
             lines(table.iter().map(|(n, op)| format!("{}: {}", json_str(n), json_num(*op))).collect()),
@@ -1274,6 +1315,7 @@ mod tests {
                     })
                     .collect()
             ),
+            lines(on_pixels_samples()),
         )
     }
 

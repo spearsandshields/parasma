@@ -123,6 +123,7 @@ impl Painter for RecordingPainter {
         self.push(Op::FillRect(x, y, w, h));
     }
     fn stroke_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64) {}
+    fn fill_on_pixels(&self, _x0: f64, _y0: f64, _x1: f64, _y1: f64, _width: f64) {}
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue> {
         self.push(Op::FillText(text.to_string(), x, y));
         Ok(())
