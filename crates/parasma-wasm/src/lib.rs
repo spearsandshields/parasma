@@ -5295,6 +5295,22 @@ impl Viewer {
                         let start_row = split_resume.as_ref().map(|(r, ..)| *r)
                             .or(whole_resume)
                             .unwrap_or(0);
+                        // Stand a table in the text clear of the floats where it
+                        // starts (`TableCache::clear_of`). Where no room is left for
+                        // its first row below them, it goes there only if that takes
+                        // it on (`$goes_on`): else the next page is no better.
+                        macro_rules! stand_clear { ($goes_on:expr) => {{
+                            let floats = scope.floats();
+                            if !floats.is_empty() {
+                                let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                                let bottom = margin_top + notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx));
+                                let column = &geo.columns[col_idx];
+                                let (dx, top) = table.clear_of(&floats, (column.x_offset_px, column.width_px), margin_top + y_in_page, bottom);
+                                if $goes_on || top + table.rows.first().map_or(0.0, |row| row.height_px) <= bottom {
+                                    (scope.beside, y_in_page) = (Some((block_idx, dx)), top - margin_top);
+                                }
+                            }
+                        }};}
                         // Consume the preceding paragraph's after-spacing before
                         // the table. The paragraph arm leaves it to the next block; a
                         // <w:tbl> must honor it like a paragraph would, else the table
@@ -5308,18 +5324,7 @@ impl Viewer {
                             if !table_at_page_top {
                                 y_in_page += gap.total;
                             }
-                            let floats = scope.floats();
-                            if !floats.is_empty() {
-                                let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                                let room = notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx));
-                                let column = table_band!(table, block_idx, col_idx);
-                                let (dx, top) = table.clear_of(&floats, column, margin_top + y_in_page, margin_top + room);
-                                // A float that leaves an empty page no room leaves the
-                                // next one none.
-                                if !current.is_empty() || top < margin_top + room {
-                                    (scope.beside, y_in_page) = (Some((block_idx, dx)), top - margin_top);
-                                }
-                            }
+                            stand_clear!(!current.is_empty());
                         }
 
                         // A floating table stands at its own place, and the text
@@ -5469,6 +5474,10 @@ impl Viewer {
                             }
                             }
                             if continues {
+                                // The table starts here after all.
+                                if row_idx == 0 && table.floating.is_none() {
+                                    stand_clear!(false);
+                                }
                                 repeat_header_rows!(table, row_idx, table_band!(table, block_idx, col_idx));
                             }
                             // A row that still does not fit where it now stands —

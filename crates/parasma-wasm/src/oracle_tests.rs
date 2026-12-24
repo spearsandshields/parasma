@@ -12484,9 +12484,9 @@ fn rollback_reenters_through_rowsplit_checkpoint() {
 /// band, so a caller can insist the band was actually contested (a fixture
 /// whose float stopped overlapping anything would otherwise pass vacuously).
 ///
-/// Lines only — table-row fragments do not wrap around floats and are invisible
-/// to `seal_page`'s detector (it reads Paragraph block_tops alone), so a row may
-/// legitimately sit under the band.
+/// Lines only — a table gives way to floats where it starts and not further
+/// down, and its rows are invisible to `seal_page`'s detector (it reads
+/// Paragraph block_tops alone), so a row may legitimately sit under the band.
 fn w62_assert_wrap_beside(page: &super::wml::page::PageLayout) -> usize {
     use super::wml::page::PageElement;
     let tb = page.positioned_text_boxes.first().expect("margin-pinned box drawn on this page");
@@ -12641,6 +12641,9 @@ fn rollback_reenters_through_pagebreakbefore_checkpoint() {
 /// RowWhole CALL SITE propagates the rollback; it does NOT show that a float
 /// overlapping table content is detected. That detector gap is pre-existing and
 /// documented at `seal_page` — do not read this fixture as closing it.
+///
+/// The row is narrow enough to stand beside the pinned box. One as wide as the
+/// text would go below it, and take P out of the band with it.
 fn w62_rowwhole_docx(fill_sentences: usize, cell_lines: usize) -> Vec<u8> {
     const INSET_EMU: i64 = 1_828_800; // 2in
     const PIN_H_EMU: i64 = 4_572_000; // 5in — must reach past the row down to P
@@ -12654,7 +12657,7 @@ fn w62_rowwhole_docx(fill_sentences: usize, cell_lines: usize) -> Vec<u8> {
     // remainder shorter than the row.
     body.push_str(&p("", &r("", &filler(0, fill_sentences))));
     body.push_str(&format!(
-        r#"<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="9360"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="9360" w:type="dxa"/></w:tcPr>{tall}</w:tc></w:tr></w:tbl>"#
+        r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr>{tall}</w:tc></w:tr></w:tbl>"#
     ));
     body.push_str(&p("", &r("", "Between-marker paragraph on page two.")));
     body.push_str(&format!("<w:p>{margin_float}{}</w:p>", r("", "Anchor paragraph text.")));
@@ -12684,6 +12687,12 @@ fn rollback_reenters_through_rowwhole_checkpoint() {
         .map(|pg| pg.elements.iter().filter(|el| matches!(el, PageElement::TableRow(_))).count())
         .collect();
     assert_eq!(frags_per_page, vec![0, 1], "cantSplit row must emit one whole fragment on page 2");
+    let pin = pages[1].positioned_text_boxes.first().expect("the pinned box");
+    let row_left = pages[1].elements.iter().find_map(|el| match el {
+        PageElement::TableRow(row) => Some(row.cells[0].x),
+        PageElement::Line(_) => None,
+    }).expect("the row");
+    assert!(row_left >= pin.x + pin.width_px - 0.5, "the row starts at {row_left:.2}, under the pinned box");
 
     assert!(
         w62_assert_wrap_beside(&pages[1]) >= 1,
@@ -33342,6 +33351,16 @@ fn a_table_in_the_text_gives_way_to_a_floating_one() {
         assert_at((rows[3].1, rows[3].2), want, "the table in the text");
         assert_at((rows[4].1, rows[4].2), (want.0, want.1 + 20.0), "and its second row");
     }
+    // Its first row has no room on the first page, and the floating one stands
+    // at the top of the second.
+    let on_page = r#"w:vertAnchor="margin" w:horzAnchor="margin" w:tblpY="0""#;
+    let body = story_of_lines(0..53) + &ordinary(9360) + &floating_tbl(on_page, "", 3000, 0..3) + &story_of_lines(53..54);
+    let v = layout(in_compat_mode(Some(15), numbering_docx("", "", &body)));
+    assert_eq!((body_places(&v, 0).len(), row_places(&v, 0).len()), (53, 0));
+    let rows = row_places(&v, 1);
+    let at = |name: &str| rows.iter().find(|row| row.0 == name).map(|row| (row.1, row.2)).expect("on the second page");
+    assert_at(at("R0"), (0.0, 0.0), "the floating table");
+    assert_at(at("R3"), (0.0, 60.0), "the table in the text");
 }
 
 /// A table in the text gives way to any other floating object as well, here a
