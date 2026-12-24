@@ -29,6 +29,7 @@ interface Golden {
   decoded: { op: string; args: Arg[] }[];
   onPixels: { matrix: number[]; args: number[]; rect: number[] }[];
   dashes: { matrix: number[]; args: number[]; dash: number[]; offset: number }[];
+  patterns: { matrix: number[]; args: number[]; tile: number[] }[];
 }
 const golden = goldenJson as Golden;
 
@@ -301,6 +302,18 @@ const EXPECT: Record<string, (args: Arg[]) => Call[]> = {
       call("restore"),
     ];
   },
+  OP_PATTERN_ON_PIXELS: (args) => {
+    // On whole numbers a unit stays one, counted from a corner of a tile.
+    const [x0, y0, x1, y1, x, y, size] = args.map(num) as [number, number, number, number, number, number, number];
+    const corner = (at: number): number => at - Math.floor(at / size) * size;
+    return [
+      call("save"),
+      call("set imageSmoothingEnabled", false),
+      call("transform", 1, 0, 0, 1, corner(x), corner(y)),
+      call("fillRect", x0 - corner(x), y0 - corner(y), x1 - x0, y1 - y0),
+      call("restore"),
+    ];
+  },
   OP_SET_FONT_KERNING: ([on]) => [call("set fontKerning", bool(on) ? "normal" : "none")],
 };
 
@@ -366,6 +379,18 @@ describe("display-list wire golden", () => {
       replayDisplayList(ctx, Float64Array.from([replay.OP_DASH_ON_PIXELS, ...args]), [], IMAGES);
       const of = (op: string) => log.find((c) => c.op === op)?.args[0];
       expect([of("setLineDash"), of("set lineDashOffset")], `${JSON.stringify(args)} under ${JSON.stringify(matrix)}`).toEqual([dash, offset]);
+    }
+  });
+
+  it("lays a pattern on the same device pixels as the Rust painter on a scaled canvas", () => {
+    for (const { matrix, args, tile } of golden.patterns) {
+      const [a, b, c, d, e, f] = matrix;
+      log = [];
+      const ctx = loggingTarget("", log, { getTransform: () => ({ a, b, c, d, e, f }) }) as CanvasRenderingContext2D;
+      replayDisplayList(ctx, Float64Array.from([replay.OP_PATTERN_ON_PIXELS, ...args]), [], IMAGES);
+      const [across, down, left, top] = tile;
+      const laid = log.find((c) => c.op === "transform")?.args;
+      expect(laid, `${JSON.stringify(args)} under ${JSON.stringify(matrix)}`).toEqual([across, 0, 0, down, left, top]);
     }
   });
 

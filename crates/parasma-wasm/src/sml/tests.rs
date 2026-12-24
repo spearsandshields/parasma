@@ -16,6 +16,7 @@ mod align_tests;
 mod blank_tests;
 mod bounds_tests;
 mod edge_tests;
+mod fill_tests;
 mod fit_tests;
 mod height_tests;
 mod hidden_tests;
@@ -41,6 +42,7 @@ use std::io::{Cursor, Write};
 
 use ooxml_sml::workbook::Workbook;
 
+use super::fill::CellFill;
 use super::format::CellFormats;
 use super::grid::{self, chars_to_file_width, file_width_to_px, PageBox};
 use super::model::{HAlign, SheetModel, ViewFlags};
@@ -1462,7 +1464,7 @@ mod style_tests {
         // White font (FFFFFFFF → #FFFFFF, alpha dropped).
         assert_eq!(st.font.color, "#FFFFFF");
         // Blue solid fill (FF4472C4 → #4472C4).
-        assert_eq!(st.fill.as_deref(), Some("#4472C4"));
+        assert_eq!(st.fill.as_deref(), Some(&CellFill::Solid("#4472C4".into())));
         // Thin box on all four edges (left,right,top,bottom).
         for (i, edge) in st.borders.as_deref().expect("a border")[..4].iter().enumerate() {
             let e = edge.as_ref().unwrap_or_else(|| panic!("edge {i} present"));
@@ -1480,7 +1482,7 @@ mod style_tests {
         let st = format(&m, 3);
         assert!(!st.font.bold);
         assert_eq!((st.font.face.size_pt, &*st.font.color), (11.0, "#000000"), "font 0, automatic");
-        assert_eq!(st.fill.as_deref(), Some("#F2F2F2"));
+        assert_eq!(st.fill.as_deref(), Some(&CellFill::Solid("#F2F2F2".into())));
         assert_eq!(st.side(HAlign::Right), HAlign::Right, "no alignment → keep general");
     }
 
@@ -1518,7 +1520,7 @@ mod style_tests {
             assert!(st.font.bold);
             assert_eq!(st.font.face.size_pt, 13.0);
             assert_eq!(st.font.color, "#112233");
-            assert_eq!(st.fill.as_deref(), Some("#ABCDEF"));
+            assert_eq!(st.fill.as_deref(), Some(&CellFill::Solid("#ABCDEF".into())));
             assert!(st.borders.as_ref().is_some_and(|sides| sides[..4].iter().all(|b| b.is_some())));
         }
     }
@@ -2192,7 +2194,7 @@ mod color_ctx_tests {
         // 4472C4 lightened 60 % = #B4C7E7 (Excel's exact swatch value).
         let a1 = pages[0].formats.get(cell("A1").format);
         assert_eq!(a1.font.color, "#FFFFFF");
-        assert_eq!(a1.fill.as_deref(), Some("#B4C7E7"));
+        assert_eq!(a1.fill.as_deref(), Some(&CellFill::Solid("#B4C7E7".into())));
 
         // B1 (xf 2): font indexed=60 → §18.8.27 palette #993300; fill theme=3 →
         // dk2 #44546A (no tint). Borders: left theme=9 tint=-0.25 → accent6
@@ -2200,7 +2202,7 @@ mod color_ctx_tests {
         // indexed=10 → #FF0000; top no colour + bottom auto → automatic, black.
         let b1 = pages[0].formats.get(cell("B1").format);
         assert_eq!(b1.font.color, "#993300");
-        assert_eq!(b1.fill.as_deref(), Some("#44546A"));
+        assert_eq!(b1.fill.as_deref(), Some(&CellFill::Solid("#44546A".into())));
         let [left, right, top, bottom, ..] = b1.borders.as_deref().expect("a border");
         assert_eq!(left.as_ref().unwrap().color, "#548235");
         assert_eq!(
@@ -2257,9 +2259,15 @@ mod color_ctx_tests {
         let mut c = ooxml_sml::types::Color::default();
         c.indexed = Some(2);
         assert_eq!(ctx.resolve(&c).as_deref(), Some("#FF0000"));
-        // indexed 64/65 (system fore/background) → None (auto).
+        // A tint counts on each of them.
+        c.tint = Some(-0.5);
+        assert_eq!(ctx.resolve(&c).as_deref(), Some("#800000"));
+        // The system's foreground, 64, is automatic, and its background, 65, the window's.
+        c.tint = None;
         c.indexed = Some(64);
         assert_eq!(ctx.resolve(&c), None);
+        c.indexed = Some(65);
+        assert_eq!(ctx.resolve(&c).as_deref(), Some("#FFFFFF"));
         // auto/none → None.
         let mut c = ooxml_sml::types::Color::default();
         c.auto = Some(true);
@@ -2335,7 +2343,7 @@ mod color_ctx_tests {
         assert!(a1.text.is_empty(), "no text, just ink");
         assert_eq!(
             pages[0].formats.get(a1.format).fill.as_deref(),
-            Some("#B4C7E7"),
+            Some(&CellFill::Solid("#B4C7E7".into())),
             "the fill rides onto the page cell"
         );
         assert!(

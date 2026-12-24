@@ -16,9 +16,10 @@ use super::model::{CellModel, ColRun, RowData, MAX_ADDRESSABLE_COL};
 /// (`@style`, §18.3.1.13), else the first of the workbook, as for a cell that
 /// names none (§18.3.1.4).
 ///
-/// Declared, not measured in Excel: that the row goes before the column. The
-/// standard does not say which of them wins where they cross. It gives the row a
-/// switch of its own, and calls the column's format one for new cells.
+/// Measured in Excel for Mac: that the row goes before the column, and the first
+/// format after both, so that its fill goes to the last cell of the sheet. The grid
+/// shows it as far as one scrolls. Declared: on paper it ends with the cells that the
+/// sheet has something in, and asks for no page of its own.
 pub(crate) fn blank_format(row: Option<u16>, columns: &[ColRun], formats: &CellFormats, col: u32) -> (u16, u32) {
     if let Some(format) = row {
         return (format, MAX_ADDRESSABLE_COL);

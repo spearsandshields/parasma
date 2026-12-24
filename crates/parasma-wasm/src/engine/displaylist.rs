@@ -95,6 +95,7 @@ pub(crate) enum DrawCmd {
     /// Part of an image (key only, like `DrawImage`): the source in
     /// fractions of the bitmap's size, resolved to pixels at replay.
     DrawImageCrop { key: String, sx: f64, sy: f64, sw: f64, sh: f64, dx: f64, dy: f64, dw: f64, dh: f64 },
+    PatternOnPixels { x0: f64, y0: f64, x1: f64, y1: f64, x: f64, y: f64, size: f64 },
 }
 
 /// An ordered list of draw commands for one render (page / window / grid slice).
@@ -117,6 +118,7 @@ pub(crate) fn alpha_at_each_draw(cmds: &[DrawCmd]) -> Vec<(&DrawCmd, f64)> {
             | DrawCmd::StrokeRect { .. }
             | DrawCmd::FillOnPixels { .. }
             | DrawCmd::DashOnPixels { .. }
+            | DrawCmd::PatternOnPixels { .. }
             | DrawCmd::FillText { .. }
             | DrawCmd::StrokeText { .. }
             | DrawCmd::DrawImage { .. }
@@ -214,6 +216,7 @@ pub(crate) fn shadowed_draws(cmds: &[DrawCmd]) -> Vec<(Shadow, &DrawCmd)> {
             | DrawCmd::StrokeRect { .. }
             | DrawCmd::FillOnPixels { .. }
             | DrawCmd::DashOnPixels { .. }
+            | DrawCmd::PatternOnPixels { .. }
             | DrawCmd::FillText { .. }
             | DrawCmd::StrokeText { .. } => {
                 if let Some(s) = top.clone().filter(|s| s.0 != CLEARED_SHADOW) {
@@ -306,6 +309,9 @@ pub(crate) const OP_DRAW_IMAGE_CROP: f64 = 41.0;
 pub(crate) const OP_FILL_ON_PIXELS: f64 = 42.0;
 /// `x0, y0, x1, y1, width, start, count, ...dash`: such a line in dashes.
 pub(crate) const OP_DASH_ON_PIXELS: f64 = 43.0;
+/// `x0, y0, x1, y1, x, y, size`: a box in the pattern that was set last, with a corner of
+/// its tiles at `(x, y)`, on whole device pixels.
+pub(crate) const OP_PATTERN_ON_PIXELS: f64 = 44.0;
 // pattern-tile sub-tags (module-private; discriminate the count-prefixed prims).
 const TILE_LINE: f64 = 0.0;
 const TILE_DOT: f64 = 1.0;
@@ -364,6 +370,9 @@ pub(crate) fn encode_display_list(list: &DisplayList) -> (Vec<f64>, Vec<String>)
             DrawCmd::DashOnPixels { x0, y0, x1, y1, width, start, dash } => {
                 ops.extend_from_slice(&[OP_DASH_ON_PIXELS, *x0, *y0, *x1, *y1, *width, *start, dash.len() as f64]);
                 ops.extend_from_slice(dash);
+            }
+            DrawCmd::PatternOnPixels { x0, y0, x1, y1, x, y, size } => {
+                ops.extend_from_slice(&[OP_PATTERN_ON_PIXELS, *x0, *y0, *x1, *y1, *x, *y, *size])
             }
             DrawCmd::StrokeRect { x, y, w, h } => {
                 ops.extend_from_slice(&[OP_STROKE_RECT, *x, *y, *w, *h])
@@ -579,6 +588,9 @@ impl Painter for RecordingPainter {
     }
     fn dash_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, start: f64, dash: &[f64]) {
         self.push(DrawCmd::DashOnPixels { x0, y0, x1, y1, width, start, dash: dash.to_vec() });
+    }
+    fn pattern_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, x: f64, y: f64, size: f64) {
+        self.push(DrawCmd::PatternOnPixels { x0, y0, x1, y1, x, y, size });
     }
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue> {
         self.push(DrawCmd::FillText { text: text.to_owned(), x, y });
@@ -867,6 +879,9 @@ mod tests {
                     x0: a!(), y0: a!(), x1: a!(), y1: a!(), width: a!(), start: a!(),
                     dash: (0..a!() as usize).map(|_| a!()).collect(),
                 },
+                OP_PATTERN_ON_PIXELS => DrawCmd::PatternOnPixels {
+                    x0: a!(), y0: a!(), x1: a!(), y1: a!(), x: a!(), y: a!(), size: a!(),
+                },
                 OP_SET_LINE_DASH => DrawCmd::SetLineDash((0..a!() as usize).map(|_| a!()).collect()),
                 OP_CLEAR_LINE_DASH => DrawCmd::ClearLineDash,
                 OP_SET_FONT_KERNING => DrawCmd::SetFontKerning(a!() != 0.0),
@@ -1099,6 +1114,9 @@ mod tests {
                     x0: 5.0, y0: -6.0, x1: 5.0, y1: 40.0, width: 2.0, start: -30.0, dash: vec![9.0, 3.0, 3.0, 3.0],
                 },
             ],
+            DrawCmd::PatternOnPixels { .. } => [DrawCmd::PatternOnPixels {
+                x0: 12.0, y0: 3.0, x1: 73.0, y1: 23.0, x: 5.0, y: -30.0, size: 8.0,
+            }],
         }
     }
 
@@ -1169,6 +1187,11 @@ mod tests {
                 args.extend(dash.iter().map(|v| N(*v)));
                 ("OP_DASH_ON_PIXELS", OP_DASH_ON_PIXELS, args)
             }
+            DrawCmd::PatternOnPixels { x0, y0, x1, y1, x, y, size } => (
+                "OP_PATTERN_ON_PIXELS",
+                OP_PATTERN_ON_PIXELS,
+                vec![N(*x0), N(*y0), N(*x1), N(*y1), N(*x), N(*y), N(*size)],
+            ),
             DrawCmd::FillText { text, x, y } => ("OP_FILL_TEXT", OP_FILL_TEXT, vec![S(text.clone()), N(*x), N(*y)]),
             DrawCmd::StrokeText { text, x, y } => {
                 ("OP_STROKE_TEXT", OP_STROKE_TEXT, vec![S(text.clone()), N(*x), N(*y)])
@@ -1295,6 +1318,20 @@ mod tests {
         out
     }
 
+    /// `OP_PATTERN_ON_PIXELS` on the same canvases, one of the samples on a sheet that is
+    /// scrolled far down: how [`tile_on_pixels`](crate::engine::paint::tile_on_pixels) lays it.
+    fn pattern_samples() -> Vec<String> {
+        let mut out = Vec::new();
+        for m in canvases() {
+            for (x, y) in [(30.0, 13.0), (-3.7, -20_000_000.3)] {
+                let tile = crate::engine::paint::tile_on_pixels(Some(m), x, y, 8.0);
+                let (matrix, args) = (json_nums(&[m.a, m.b, m.c, m.d, m.e, m.f]), json_nums(&[12.3, 6.6, 73.3, 25.4, x, y, 8.0]));
+                out.push(format!("{{ \"matrix\": [{matrix}], \"args\": [{args}], \"tile\": [{}] }}", json_nums(&tile)));
+            }
+        }
+        out
+    }
+
     /// `OP_FILL_ON_PIXELS` on canvases that scale and shift what they draw: the
     /// rectangle that [`on_pixels`](crate::engine::paint::on_pixels) fills, which
     /// the replay must fill too.
@@ -1343,7 +1380,8 @@ mod tests {
                 "  \"stream\": [\n    {}\n  ],\n",
                 "  \"decoded\": [\n    {}\n  ],\n",
                 "  \"onPixels\": [\n    {}\n  ],\n",
-                "  \"dashes\": [\n    {}\n  ]\n",
+                "  \"dashes\": [\n    {}\n  ],\n",
+                "  \"patterns\": [\n    {}\n  ]\n",
                 "}}\n",
             ),
             lines(table.iter().map(|(n, op)| format!("{}: {}", json_str(n), json_num(*op))).collect()),
@@ -1364,6 +1402,7 @@ mod tests {
             ),
             lines(on_pixels_samples()),
             lines(dash_samples()),
+            lines(pattern_samples()),
         )
     }
 

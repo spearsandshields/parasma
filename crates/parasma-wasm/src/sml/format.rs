@@ -6,14 +6,15 @@
 //! there once. So a cell costs the same whatever its format holds.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ooxml_sml::ext::{
-    BorderExt, BorderPropertiesExt, CellAlignmentExt, FillExt, FontExt, FormatExt, PatternFillExt,
+    BorderExt, BorderPropertiesExt, CellAlignmentExt, FontExt, FormatExt,
 };
 use ooxml_sml::types::{
-    BooleanProperty, Border, BorderProperties, BorderStyle, CellAlignment, Color, Fill, Font, Format,
+    BooleanProperty, Border, BorderProperties, BorderStyle, CellAlignment, Font, Format,
     HorizontalAlignment, Stylesheet, UnderlineStyle, VerticalAlignRun, VerticalAlignment,
 };
 
@@ -24,13 +25,14 @@ use crate::engine::paint::VertAlign;
 use crate::engine::raw_xml::decode_char_refs;
 use crate::engine::units::pt_to_px;
 
+use super::fill::{CellFill, MOST_PATTERNS};
 use super::model::{section_color, ColorCtx, HAlign, SheetFont};
 use super::wrap::{BrokenLines, Ruler};
 
 /// The automatic colour of text and of borders, "system color dependent"
 /// (§18.8.3 `@auto`): that of text in a window, black. One that the file does not
 /// name is automatic too.
-const AUTOMATIC: &str = "#000000";
+pub(super) const AUTOMATIC: &str = "#000000";
 
 /// A `<font>` record (§18.8.22).
 #[derive(Debug, Clone, PartialEq)]
@@ -67,7 +69,7 @@ impl CellFont {
                 Some(VerticalAlignRun::Subscript) => VertAlign::Subscript,
                 _ => VertAlign::Baseline,
             },
-            color: color_or_automatic(font.font_color(), colors),
+            color: colors.or(font.font_color(), AUTOMATIC),
         }
     }
 }
@@ -92,8 +94,8 @@ pub(crate) struct CellFormat {
     /// `None` for General (§18.8.30).
     pub(crate) num_fmt: Option<Rc<NumberFormat>>,
     pub(crate) font: Rc<CellFont>,
-    /// The colour of a solid fill, `#RRGGBB`.
-    pub(crate) fill: Option<Rc<str>>,
+    /// `None` where the cell shows what is below it.
+    pub(crate) fill: Option<Rc<CellFill>>,
     /// `None` where no side has a border.
     pub(crate) borders: Option<Rc<CellBorders>>,
     /// §18.18.40, as the file has it ([`Self::side`]).
@@ -169,7 +171,22 @@ impl CellFormat {
         feed_f(h, *size_pt);
         feed_s(h, family);
         feed_s(h, color);
-        feed_s(h, fill.as_deref().unwrap_or(""));
+        match fill.as_deref() {
+            None => feed_s(h, ""),
+            Some(CellFill::Solid(color)) => feed_s(h, color),
+            Some(CellFill::Pattern(pixels, front, back)) => {
+                feed_f(h, f64::from(*pixels));
+                feed_s(h, front);
+                feed_s(h, back);
+            }
+            Some(CellFill::Linear(stops, degree)) => {
+                feed_f(h, *degree);
+                for (position, color) in stops {
+                    feed_f(h, *position);
+                    feed_s(h, color);
+                }
+            }
+        }
         for (side, edge) in borders.as_deref().unwrap_or(&Default::default()).iter().enumerate() {
             match edge {
                 Some(Edge { width_px, color, dash, style }) => {
@@ -244,7 +261,8 @@ impl CellFormats {
     /// The dates of the workbook count from 1904 if `date1904` (§18.2.28).
     pub(crate) fn read(stylesheet: &Stylesheet, normal: &SheetFont, colors: &ColorCtx, date1904: bool) -> Self {
         let fonts = shared(stylesheet.fonts.as_ref().map(|l| &l.font), |f| Some(Rc::new(CellFont::read(f, normal, colors))));
-        let fills = shared(stylesheet.fills.as_ref().map(|l| &l.fill), |f| solid_fill(f, colors).map(Rc::from));
+        let patterns = Cell::new(MOST_PATTERNS);
+        let fills = shared(stylesheet.fills.as_ref().map(|l| &l.fill), |f| CellFill::read(f, colors, &patterns).map(Rc::new));
         let borders = shared(stylesheet.borders.as_ref().map(|l| &l.border), |b| cell_borders(b, colors).map(Rc::new));
         let mut codes = NumberFormats::new(stylesheet, date1904);
         let normal = Rc::new(CellFont::read(&Font::default(), normal, colors));
@@ -401,21 +419,6 @@ impl<'a> NumberFormats<'a> {
     }
 }
 
-/// `color`, black where it is automatic or not named.
-fn color_or_automatic(color: Option<&Color>, colors: &ColorCtx) -> String {
-    color.and_then(|c| colors.resolve(c)).unwrap_or_else(|| AUTOMATIC.to_string())
-}
-
-/// The colour of a fill (§18.8.20) with the pattern `solid`, which is its
-/// `fgColor` (§18.8.32). Declared: other patterns and gradients are not drawn.
-fn solid_fill(fill: &Fill, colors: &ColorCtx) -> Option<String> {
-    let pattern = fill.pattern_fill()?;
-    if pattern.pattern_type() != Some(ooxml_sml::types::PatternType::Solid) {
-        return None;
-    }
-    colors.resolve(pattern.foreground_color()?)
-}
-
 fn cell_borders(border: &Border, colors: &ColorCtx) -> Option<CellBorders> {
     // One line style for both diagonals (§18.8.13). Without a direction there is none,
     // as measured in Excel for Mac.
@@ -452,7 +455,7 @@ fn border_edge(side: &BorderProperties, colors: &ColorCtx) -> Option<Edge> {
     };
     let style = if style == B::Double { LineStyle::Double } else { LineStyle::Single };
     let dash = (!dash.is_empty()).then(|| dash.to_vec());
-    Some(Edge { width_px, color: color_or_automatic(side.border_color(), colors), dash, style })
+    Some(Edge { width_px, color: colors.or(side.border_color(), AUTOMATIC), dash, style })
 }
 
 /// [`CellFormat::indent`]. "Only left, right, and distributed horizontal alignments

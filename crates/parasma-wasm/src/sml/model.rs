@@ -948,6 +948,9 @@ pub(crate) struct ColorCtx {
     pub(crate) indexed: Vec<String>,
 }
 
+/// The colour of a window behind its text.
+pub(super) const WINDOW: &str = "#FFFFFF";
+
 impl Default for ColorCtx {
     fn default() -> Self {
         ColorCtx {
@@ -960,17 +963,14 @@ impl Default for ColorCtx {
 impl ColorCtx {
     /// Build from the self-parsed theme slots plus the stylesheet's optional
     /// `<colors>/<indexedColors>` overlay (§18.8.27: when present, `rgbColor`
-    /// entries REPLACE the default palette by position).
+    /// entries REPLACE the default palette by position, and there are no more
+    /// than it has).
     pub(crate) fn build(theme: [String; 12], stylesheet: &Stylesheet) -> Self {
         let mut ctx = ColorCtx { theme, ..ColorCtx::default() };
         if let Some(ic) = stylesheet.colors.as_ref().and_then(|c| c.indexed_colors.as_ref()) {
-            for (i, rc) in ic.rgb_color.iter().enumerate() {
+            for (slot, rc) in ctx.indexed.iter_mut().zip(&ic.rgb_color) {
                 if let Some(hex) = rgb_bytes_to_hex(rc.rgb.as_ref()) {
-                    if i < ctx.indexed.len() {
-                        ctx.indexed[i] = hex;
-                    } else {
-                        ctx.indexed.push(hex);
-                    }
+                    *slot = hex;
                 }
             }
         }
@@ -978,25 +978,25 @@ impl ColorCtx {
     }
 
     /// Resolve an SML `Color` (§18.3.1.15) to `#RRGGBB` with this precedence:
-    /// explicit `@rgb` → `@theme` (+`@tint`, §18.8.19 HSL-luminance math) →
-    /// `@indexed` (§18.8.27) → auto/`None`. Indexed 64/65 (system fore/back)
-    /// fall off the palette and resolve `None` (auto) — callers keep their own
-    /// defaults.
+    /// `@rgb` → `@theme` → `@indexed` (§18.8.27), each with its `@tint` (§18.8.19).
+    /// `None` is the automatic colour, which depends on what it is for: that of
+    /// `@auto`, of index 64, the "System Foreground", and of one that is not there.
+    /// Index 65, the "System Background", is the window's.
+    ///
+    /// Measured in Excel for Mac: the tint of an RGB and of an indexed colour, 64 like
+    /// `@auto`, and 65.
     pub(crate) fn resolve(&self, color: &ooxml_sml::types::Color) -> Option<String> {
-        if let Some(hex) = rgb_bytes_to_hex(color.rgb.as_ref()) {
-            return Some(hex);
-        }
-        if let Some(t) = color.theme {
-            let slot = self.theme.get(t as usize).filter(|s| !s.is_empty())?;
-            return Some(crate::engine::color::apply_excel_tint(
-                slot,
-                color.tint.unwrap_or(0.0),
-            ));
-        }
-        if let Some(i) = color.indexed {
-            return self.indexed.get(i as usize).cloned();
-        }
-        None
+        let base = rgb_bytes_to_hex(color.rgb.as_ref()).or_else(|| match (color.theme, color.indexed) {
+            (Some(slot), _) => self.theme.get(slot as usize).filter(|hex| !hex.is_empty()).cloned(),
+            (_, Some(65)) => Some(WINDOW.to_string()),
+            (_, index) => self.indexed.get(index? as usize).cloned(),
+        })?;
+        Some(crate::engine::color::apply_excel_tint(&base, color.tint.unwrap_or(0.0)))
+    }
+
+    /// `color`, or the one that is `automatic` where it is used if it is so or not named.
+    pub(super) fn or(&self, color: Option<&ooxml_sml::types::Color>, automatic: &str) -> String {
+        color.and_then(|color| self.resolve(color)).unwrap_or_else(|| automatic.to_string())
     }
 
     /// The colour a DrawingML `schemeClr` names (§20.1.2.3.29), as

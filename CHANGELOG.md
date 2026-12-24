@@ -174,6 +174,13 @@ are held stable regardless.
   screen and in print. They were all solid lines, so a total had one thick line
   under it, not two thin ones. Diagonal lines through a cell or a merged cell show
   as well. Dashes keep their place while the sheet scrolls.
+- Spreadsheets: a cell with a pattern for its fill shows the pattern, stripes, a
+  grid or dots in the colours that the file names. It showed nothing. A cell with a
+  gradient has that. One that goes out from the middle of the cell is drawn in the
+  one colour between its own.
+- Spreadsheets: a colour that the file asks for lighter or darker is so, for text,
+  fills and borders. This was only done for the colours of the theme. A cell filled
+  with the automatic colour is white and hides the gridlines, as in Excel.
 - Spreadsheets: where two cells next to each other ask for different borders, the
   wider one shows, whichever of them has it, as in Excel. It was the one that was
   drawn last. Borders of any two widths meet without a notch.

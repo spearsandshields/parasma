@@ -125,6 +125,7 @@ impl Painter for RecordingPainter {
     fn stroke_rect(&self, _x: f64, _y: f64, _w: f64, _h: f64) {}
     fn fill_on_pixels(&self, _x0: f64, _y0: f64, _x1: f64, _y1: f64, _width: f64, _ends: f64) {}
     fn dash_on_pixels(&self, _x0: f64, _y0: f64, _x1: f64, _y1: f64, _width: f64, _start: f64, _dash: &[f64]) {}
+    fn pattern_on_pixels(&self, _x0: f64, _y0: f64, _x1: f64, _y1: f64, _x: f64, _y: f64, _size: f64) {}
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue> {
         self.push(Op::FillText(text.to_string(), x, y));
         Ok(())

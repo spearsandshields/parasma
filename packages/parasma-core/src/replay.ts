@@ -70,6 +70,8 @@ export const OP_DRAW_IMAGE_CROP = 41;
  */
 export const OP_FILL_ON_PIXELS = 42;
 export const OP_DASH_ON_PIXELS = 43;
+/** `x0, y0, x1, y1, x, y, size`: a box in the pattern that was set last, on whole device pixels. */
+export const OP_PATTERN_ON_PIXELS = 44;
 // pattern-tile sub-tags (mirror engine/displaylist.rs TILE_LINE / TILE_DOT).
 export const TILE_LINE = 0;
 export const TILE_DOT = 1;
@@ -133,6 +135,27 @@ function onPixels(m: Matrix, x0: number, y0: number, x1: number, y1: number, wid
   const [x, w] = axis(x0, x1, x0 === x1 ? width : ends, a, e);
   const [y, h] = axis(y0, y1, x0 === x1 ? ends : width, d, f);
   return [x, y, w, h];
+}
+
+/**
+ * Such a box in the pattern that was set last, with a corner of its tiles, `size` pixels
+ * to a side, at `(x, y)`. The MIRROR of the Rust `tile_on_pixels` (engine/paint.rs) and
+ * of what the painter there does with it.
+ */
+function patternOnPixels(ctx: CanvasRenderingContext2D, m: Matrix, x0: number, y0: number, x1: number, y1: number, x: number, y: number, size: number): void {
+  const { a, d, e, f } = upright(m);
+  const axis = (at: number, scale: number, shift: number): [number, number] => {
+    const pixel = Math.max(near(scale), 1);
+    const tile = size * pixel;
+    return [pixel / scale, ((((near(at * scale + shift) % tile) + tile) % tile) - shift) / scale];
+  };
+  const [[across, left], [down, top]] = [axis(x, a, e), axis(y, d, f)];
+  const [bx, by, bw, bh] = onPixels(m, x0, y0, x1, y1, 0, 0);
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.transform(across, 0, 0, down, left, top);
+  ctx.fillRect((bx - left) / across, (by - top) / down, bw / across, bh / down);
+  ctx.restore();
 }
 
 /**
@@ -290,7 +313,7 @@ export function replayDisplayList(
   const next = (): number => opcodes[i++]!;
   const str = (): string => strings[opcodes[i++]!] ?? "";
   // Per-replay pattern cache (fresh each call, matching the per-render
-  // `CanvasPainter.pattern_cache` lifetime): one rasterised tile per `prst|fg|bg`
+  // `CanvasPainter.pattern_cache` lifetime): one rasterised tile per
   // key, so a second identical key reuses it (no second `createElement`).
   const patternCache = new Map<string, CanvasPattern | null>();
   // The context's transform, asked for once until the list changes it.
@@ -357,6 +380,10 @@ export function replayDisplayList(
       case OP_DASH_ON_PIXELS:
         matrix ??= ctx.getTransform?.() ?? IDENTITY;
         dashOnPixels(ctx, matrix, next(), next(), next(), next(), next(), next(), Array.from({ length: next() }, next));
+        break;
+      case OP_PATTERN_ON_PIXELS:
+        matrix ??= ctx.getTransform?.() ?? IDENTITY;
+        patternOnPixels(ctx, matrix, next(), next(), next(), next(), next(), next(), next());
         break;
       case OP_FILL_TEXT: {
         const t = str();

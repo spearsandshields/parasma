@@ -429,6 +429,13 @@ pub(crate) trait Painter {
     #[allow(clippy::too_many_arguments)]
     #[allow(dead_code)] // Only a sheet is drawn so.
     fn dash_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64, start: f64, dash: &[f64]);
+    /// Fill such a box with the pattern that was set last ([`Painter::set_pattern_fill`]).
+    /// A tile of it, `size` pixels to a side, begins at `(x, y)`, and each pixel of the tile
+    /// is a square of as many device pixels as come closest, at least one. So the
+    /// pattern moves with that place, and boxes that name the same one join.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code)] // Only a sheet is drawn so.
+    fn pattern_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, x: f64, y: f64, size: f64);
 
     // ── text ──────────────────────────────────────────────────────────────--
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue>;
@@ -483,13 +490,13 @@ pub(crate) trait Painter {
     fn measure_text_width(&self, text: &str) -> f64;
 
     // ── gradient / pattern / dash (PML fidelity) ──────────────────────────────--
-    // The five PML-only style primitives the display list carries for
-    // real (no solid approximation). The canvas backend builds the concrete
+    // The five style primitives of slides and sheets that the display list carries
+    // for real (no solid approximation). The canvas backend builds the concrete
     // `CanvasGradient` / `CanvasPattern` via `js_sys::Reflect` (the dash/gradient/
     // pattern methods aren't in the armed web-sys surface); the recording backend
     // emits an opcode. Colours flow as resolved hex strings so the recorder never
     // holds a (main-thread-only, non-`Send`) `CanvasGradient`. `#[allow(dead_code)]`
-    // — only PML paint calls these, so a docx-only build (ooxml-pml not linked)
+    // — a docx-only build (ooxml-pml and ooxml-sml not linked)
     // leaves them uncalled, exactly like the curve/transform parity ops above.
 
     /// Set `fillStyle` to a LINEAR gradient with axis `(x0,y0)→(x1,y1)` and the
@@ -515,7 +522,8 @@ pub(crate) trait Painter {
     ) -> Result<(), JsValue>;
 
     /// Set `fillStyle` to a repeating PATTERN rasterised from `tile` (a `bg`
-    /// flood then the `fg` primitives), cached by `key` (`prst|fg|bg`). `Err` =
+    /// flood then the `fg` primitives), cached by `key`, which tells the tile and
+    /// both colours from others. `Err` =
     /// pattern surface unavailable (`createPattern` null) — the caller then paints
     /// the fg/bg blend.
     #[allow(dead_code)]
@@ -606,12 +614,8 @@ pub(crate) trait Painter {
 pub(crate) struct CanvasPainter<'a> {
     ctx: &'a CanvasRenderingContext2d,
     images: &'a HashMap<String, ImageBitmap>,
-    /// pattFill tile cache: one `CanvasPattern` per `prst|fg|bg` key, per render.
-    /// Holds what the old render-local `pattern_cache` in `pml::render_page_clipped`
-    /// held (one rasterised tile per key); interior-mutable so the trait stays
-    /// `&self`. Inert for WML/SML callers (they never request a pattern fill), so
-    /// docx-only builds never read it (`#[allow(dead_code)]`).
-    #[allow(dead_code)]
+    /// The patterns that this paint has set so far, each a rasterised tile, by the key
+    /// that the caller names it with ([`Painter::set_pattern_fill`]).
     pattern_cache: RefCell<HashMap<String, JsValue>>,
     /// What [`CanvasPainter::matrix`] read, until the transform changes.
     matrix: Cell<Option<Mat>>,
@@ -639,6 +643,23 @@ pub(crate) fn dashes_on_pixels(matrix: Option<Mat>, down: bool, from: f64, start
     let past = near(from * scale + shift) - near(start * scale + shift);
     let offset = past % dash.iter().sum::<f64>() / scale;
     (dash.into_iter().map(|part| part / scale).collect(), offset)
+}
+
+/// How [`Painter::pattern_on_pixels`] lays its tiles, in the units it is drawn in: the
+/// width and the height of a pixel of them, and a corner of one. That is the corner next
+/// to the canvas's own, so that it is exact in the numbers of a canvas however far a
+/// sheet is scrolled.
+///
+/// MIRRORED in packages/parasma-core/src/replay.ts, as [`on_pixels`] is.
+pub(crate) fn tile_on_pixels(matrix: Option<Mat>, x: f64, y: f64, size: f64) -> [f64; 4] {
+    let m = upright(matrix);
+    let axis = |at: f64, scale: f64, shift: f64| {
+        let pixel = near(scale).max(1.0);
+        let tile = size * pixel;
+        (pixel / scale, ((near(at * scale + shift) % tile + tile) % tile - shift) / scale)
+    };
+    let ((a, e), (d, f)) = (axis(x, m.a, m.e), axis(y, m.d, m.f));
+    [a, d, e, f]
 }
 
 /// The rectangle that [`Painter::fill_on_pixels`] fills on a canvas which draws
@@ -818,6 +839,15 @@ impl Painter for CanvasPainter<'_> {
         self.ctx.move_to(x, y);
         self.ctx.line_to(x + w, y + h);
         self.ctx.stroke();
+        self.ctx.restore();
+    }
+    fn pattern_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, x: f64, y: f64, size: f64) {
+        let (left, top, w, h) = on_pixels(self.matrix(), x0, y0, x1, y1, 0.0, 0.0);
+        let [a, d, e, f] = tile_on_pixels(self.matrix(), x, y, size);
+        self.ctx.save();
+        self.ctx.set_image_smoothing_enabled(false);
+        let _ = self.ctx.transform(a, 0.0, 0.0, d, e, f);
+        self.ctx.fill_rect((left - e) / a, (top - f) / d, w / a, h / d);
         self.ctx.restore();
     }
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue> {
@@ -1181,6 +1211,9 @@ impl Painter for OffsetPainter<'_> {
         let start = if x0 == x1 { self.ay(start) } else { self.ax(start) };
         self.inner.dash_on_pixels(self.ax(x0), self.ay(y0), self.ax(x1), self.ay(y1), width, start, dash);
     }
+    fn pattern_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, x: f64, y: f64, size: f64) {
+        self.inner.pattern_on_pixels(self.ax(x0), self.ay(y0), self.ax(x1), self.ay(y1), self.ax(x), self.ay(y), size);
+    }
     fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), JsValue> {
         self.inner.fill_text(text, self.ax(x), self.ay(y))
     }
@@ -1452,6 +1485,9 @@ mod offset_tests {
             self.fill_rect(x0, y0, x1 - x0, y1 - y0);
         }
         fn dash_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, _width: f64, _start: f64, _dash: &[f64]) {
+            self.fill_rect(x0, y0, x1 - x0, y1 - y0);
+        }
+        fn pattern_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, _x: f64, _y: f64, _size: f64) {
             self.fill_rect(x0, y0, x1 - x0, y1 - y0);
         }
         fn stroke_rect(&self, x: f64, y: f64, w: f64, h: f64) {

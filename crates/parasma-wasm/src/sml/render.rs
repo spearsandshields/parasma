@@ -31,6 +31,7 @@ use crate::engine::transform::Xywh;
 
 use super::blank::blank_format;
 use super::edges::Edges;
+use super::fill::{paint_fills, CellFill};
 use super::fit;
 use super::format::{CellBorders, CellFormat, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
@@ -322,7 +323,11 @@ fn paint_page_images_slice(
     p.restore();
 }
 
-/// Paint the cell layer of a sheet page — solid fills (§18.8.20) over the
+/// The most empty cells of a view that a gradient begins anew in. An area with more
+/// of them has it once.
+const MOST_GRADIENTS: usize = 4096;
+
+/// Paint the cell layer of a sheet page — fills (§18.8.20) over the
 /// gridlines, per-edge borders (§18.8.4) over the fills, then per-cell styled
 /// text with Excel overflow/clip semantics (§18 general alignment). Shared by
 /// the paged [`paint_sheet_page`] and the virtualised [`paint_grid_viewport`];
@@ -379,22 +384,32 @@ fn paint_cells(
 
     // ── Cell FILLS (§18.8.20) — paint OVER the gridlines ─────────────────────
     // Excel paint order: a filled cell hides the grid beneath it, so fills go
-    // down after the gridlines and before the borders/text. Only cells whose
-    // resolved style carries a solid fill contribute.
+    // down after the gridlines and before the borders/text.
+    let mut fills: Vec<(&CellFill, Xywh)> = Vec::new();
+    let mut left = MOST_GRADIENTS;
     for (cols, rows, format) in visible_blanks(page, view) {
-        let (x, y) = (page.col_rails[cols.start], page.row_rails[rows.start]);
-        let (w, h) = (page.col_rails[cols.end] - x, page.row_rails[rows.end] - y);
-        if let Some(fill) = format.fill.as_deref().filter(|_| w > 0.0 && h > 0.0) {
-            p.set_fill_style_str(fill);
-            fill_box(p, (origin_x + x, origin_y + y, w, h));
+        let Some(fill) = format.fill.as_deref() else { continue };
+        let mut size = (cols.len(), rows.len());
+        if matches!(fill, CellFill::Linear(..)) && size.0 * size.1 <= left {
+            left -= size.0 * size.1;
+            size = (1, 1);
+        }
+        for row in rows.step_by(size.1) {
+            for col in cols.clone().step_by(size.0) {
+                let (x, y) = (page.col_rails[col], page.row_rails[row]);
+                let (w, h) = (page.col_rails[col + size.0] - x, page.row_rails[row + size.1] - y);
+                if w > 0.0 && h > 0.0 {
+                    fills.push((fill, (origin_x + x, origin_y + y, w, h)));
+                }
+            }
         }
     }
     for cell in cells {
         if let Some(fill) = page.formats.get(cell.format).fill.as_deref() {
-            p.set_fill_style_str(fill);
-            fill_box(p, (origin_x + cell.x, origin_y + cell.y, cell.w, cell.h));
+            fills.push((fill, (origin_x + cell.x, origin_y + cell.y, cell.w, cell.h)));
         }
     }
+    paint_fills(p, (origin_x, origin_y), fills);
 
     // ── Cell BORDERS (§18.8.4) — paint OVER the fills ────────────────────────
     for ((x, y, w, h), borders) in diagonals.into_iter().filter(|((.., w, h), _)| *w > 0.0 && *h > 0.0).take(MOST_DIAGONALS) {

@@ -94,6 +94,9 @@ fn dump_ops(cmds: &[DrawCmd]) -> String {
             DrawCmd::DashOnPixels { x0, y0, x1, y1, width, start, dash } => {
                 let _ = write!(out, "DashOnPixels {x0:.2} {y0:.2} {x1:.2} {y1:.2} w{width:.2} from{start:.2} {dash:?}");
             }
+            DrawCmd::PatternOnPixels { x0, y0, x1, y1, x, y, size } => {
+                let _ = write!(out, "PatternOnPixels {x0:.2} {y0:.2} {x1:.2} {y1:.2} from{x:.2} {y:.2} {size:.0}");
+            }
             // The load-bearing record: `x` is where shaping put the pen.
             DrawCmd::FillText { text, x, y } => { let _ = write!(out, "FillText {x:.2} {y:.2} {text:?}"); }
             DrawCmd::StrokeText { text, x, y } => { let _ = write!(out, "StrokeText {x:.2} {y:.2} {text:?}"); }
