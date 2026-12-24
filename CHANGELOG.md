@@ -71,6 +71,9 @@ are held stable regardless.
   without a colour are black, not grey. Text stands at the foot of its row, or
   at the top or in the middle where the file asks for that. It always stood in
   the middle.
+- Spreadsheets: a long text that runs over the empty cells beside it leaves them
+  their colour and their borders. It painted them over, in white or in the colour
+  of its own cell.
 - Spreadsheets and charts: numbers show as their format asks in many more
   cases. Accounting formats printed their own signs, `_($* 1,234.50_)`; now they
   read ` $1,234.50 `. Also right now: the built-in currency and accounting

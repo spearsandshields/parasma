@@ -13,7 +13,9 @@
 //!  - §18 general alignment — the per-cell `HAlign` already encodes it; the
 //!    painter just honors the horizontal placement + a small inset.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use wasm_bindgen::JsValue;
 use web_sys::ImageBitmap;
@@ -399,6 +401,12 @@ fn paint_page_images_slice(
 /// first and the last x of the content that shows. Excel paint order
 /// is fills → borders → text, so a filled cell hides the grid beneath it and a
 /// border overpaints the fill edge.
+///
+/// Before all of them, the gridlines go from under the text that runs over the
+/// cells next to it. They are the only thing it takes away: the fills and
+/// borders of those cells are drawn after that, and the text over them.
+/// Declared, not measured in Excel: that a border stays under such a text. The
+/// standard gives the border to its cell, whatever text is drawn there.
 #[allow(clippy::too_many_arguments)]
 fn paint_cells(
     p: &dyn Painter,
@@ -410,9 +418,18 @@ fn paint_cells(
     font_cache: &FontCache,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
-    // One built face per (font, painted slice) instead of one (or two)
-    // per cell measured.
-    let faces = FaceCache::new();
+    let texts = place_texts(page, origin_x, origin_y, cells, view, font_cache);
+    for text in texts.iter().filter(|_| page.show_grid_lines) {
+        if let Some((x0, x1)) = text.spill {
+            let (x0, x1) = (x0.max(text.x), x1.min(text.x + text.advance));
+            if x1 > x0 {
+                p.set_fill_style_str(PAGE_BG);
+                // The gridlines above and below the text stay.
+                p.fill_rect(x0, origin_y + text.cell.y + 1.5, x1 - x0, text.cell.h - 3.0);
+            }
+        }
+    }
+
     // ── Cell FILLS (§18.8.20) — paint OVER the gridlines ─────────────────────
     // Excel paint order: a filled cell hides the grid beneath it, so fills go
     // down after the gridlines and before the borders/text. Only cells whose
@@ -434,112 +451,24 @@ fn paint_cells(
     }
 
     // ── Cell text (§18 general alignment) ────────────────────────────────────
-    // Excel overflow semantics: text wider than its cell spills over EMPTY
-    // neighbors (left-aligned spills right, right-aligned left, centered both),
-    // is CLIPPED at the first non-empty neighbor, and the gridline segments it
-    // crosses are suppressed (we white-out the spill band under the text before
-    // drawing, preserving the horizontal rails above/below).
-    //
-    // Text is per-cell styled (font/size/bold/italic/colour from the
-    // cell's format).
     p.set_text_baseline("alphabetic");
-
-    // Per-row occupancy of NON-empty cells (geometric: cells sharing a y form a
-    // row band) — the spill/clip limits for every cell in that row: where they
-    // begin and where they end, each in order.
-    let mut rows: HashMap<u64, (Vec<f64>, Vec<f64>)> = HashMap::new();
-    for cell in cells {
-        if !cell.text.is_empty() {
-            let (starts, ends) = rows.entry(cell.y.to_bits()).or_default();
-            starts.push(cell.x);
-            ends.push(cell.x + cell.w);
-        }
-    }
-    for (starts, ends) in rows.values_mut() {
-        starts.sort_by(f64::total_cmp);
-        ends.sort_by(f64::total_cmp);
-    }
-
-    let mut drawn = 0;
-    for cell in cells {
-        if cell.text.is_empty() {
-            continue;
-        }
-        // Spill window: own box extended over empty neighbors to the adjacent
-        // non-empty cell (or the content edge) on each side.
-        let (starts, ends) = &rows[&cell.y.to_bits()];
-        let before = ends.partition_point(|&end| end <= cell.x + 0.01);
-        let after = starts.partition_point(|&start| start < cell.x + cell.w - 0.01);
-        let clip_x0 = ends[..before].last().map_or(0.0, |end| end.max(0.0));
-        let clip_x1 = starts.get(after).map_or(page.content_w, |start| start.min(page.content_w));
-        if clip_x1 <= view.0 || clip_x0 >= view.1 {
-            continue;
-        }
-
-        let format = page.formats.get(cell.format);
-        let style = cell_run_style(&format.font, font_cache);
-        let metrics_font = font_cache.resolve(&style.family, if style.bold { 700 } else { 400 }, style.italic);
-        p.set_font(&font_css(&style));
-        p.set_fill_style_str(&style.color);
-
-        // Explicit alignment (§18.8.1) supersedes the value-kind general align.
-        let align = format.h_align.unwrap_or(cell.align);
-
-        let whole = cell.text.get();
-        let advance = |text: &str| text_advance(text, &style, metrics_font, font_cache, &faces);
-        let (text, advance) = if whole.len() <= SHORT_TEXT || drawn + whole.len() <= FULL_TEXT {
-            drawn += whole.len();
-            (&*whole, advance(&whole))
-        } else {
-            let (x0, x1) = (clip_x0.max(view.0) - cell.x, clip_x1.min(view.1) - cell.x);
-            let reach = match align {
-                HAlign::Left => x1,
-                HAlign::Right => cell.w - x0,
-                HAlign::Center => 2.0 * (cell.w / 2.0 - x0).max(x1 - cell.w / 2.0),
-            };
-            shown_part(&whole, align, reach, advance)
-        };
-        let placed = place_cell_text(cell, origin_x, origin_y, &style, (align, format.v_align), metrics_font, advance);
-
-        let abs_x0 = origin_x + clip_x0;
-        let abs_x1 = origin_x + clip_x1;
-        let box_y = origin_y + cell.y;
-
-        // The white-out colour matches the cell's own background (its fill, if
-        // any, else the page paper) so suppressing crossed gridlines under
-        // overflow text never punches a hole in a filled cell.
-        let bg = format.fill.as_deref().unwrap_or(PAGE_BG);
-
-        // Only OVERFLOWING text gets the white-out + clip treatment; text that
-        // fits its box paints directly (clipping fitting text would expose the
-        // shaping-vs-canvas font measurement drift as chopped glyph edges at
-        // the column rails; such drift appears whenever a cell paints with a
-        // family other than the one it was shaped with).
-        let text_x1 = placed.text_x + placed.advance;
-        let overflows = placed.text_x < origin_x + cell.x - 0.01
-            || text_x1 > origin_x + cell.x + cell.w + 0.01;
-        if overflows {
-            // White-out crossed gridlines under the spill — inset 1.5px from
-            // the row rails so the horizontal lines survive (Excel suppresses
-            // the gridline segments overflow text crosses).
-            let wx0 = placed.text_x.max(abs_x0);
-            let wx1 = text_x1.min(abs_x1);
-            if wx1 > wx0 {
-                p.set_fill_style_str(bg);
-                p.fill_rect(wx0, box_y + 1.5, wx1 - wx0, cell.h - 3.0);
-                p.set_fill_style_str(&style.color);
-            }
-            // Clip to the spill window so text never overlaps a non-empty
-            // neighbor (Excel clips at the first occupied cell).
+    for text in &texts {
+        p.set_font(&font_css(&text.style));
+        p.set_fill_style_str(&text.style.color);
+        // Only text that runs over its cell is clipped: clipping fitting text
+        // would expose the shaping-vs-canvas font measurement drift as chopped
+        // glyph edges at the column rails; such drift appears whenever a cell
+        // paints with a family other than the one it was shaped with.
+        if let Some((x0, x1)) = text.spill {
             p.save();
             p.begin_path();
-            p.rect(abs_x0, box_y, abs_x1 - abs_x0, cell.h);
+            p.rect(x0, origin_y + text.cell.y, x1 - x0, text.cell.h);
             p.clip();
-            let r = p.paint_glyph_run(&style, text, placed.text_x, placed.baseline_y);
+            let r = p.paint_glyph_run(&text.style, &text.text, text.x, text.baseline_y);
             p.restore();
             r?;
         } else {
-            p.paint_glyph_run(&style, text, placed.text_x, placed.baseline_y)?;
+            p.paint_glyph_run(&text.style, &text.text, text.x, text.baseline_y)?;
         }
     }
 
@@ -575,6 +504,111 @@ fn paint_cells(
     }
 
     Ok(())
+}
+
+/// The text of a cell and where it is drawn (absolute page coordinates).
+struct PlacedText<'a> {
+    cell: &'a PageCell,
+    style: Rc<RunStyle>,
+    /// What is drawn of it, all or [`shown_part`].
+    text: Cow<'a, str>,
+    x: f64,
+    advance: f64,
+    baseline_y: f64,
+    /// For a text that is wider than its cell, the first and the last x that it
+    /// may take: over the EMPTY cells next to it (left-aligned text spills
+    /// right, right-aligned left, centred both ways), up to the first one with
+    /// text, or to the edge of the content.
+    spill: Option<(f64, f64)>,
+}
+
+/// Place the text of each of `cells` that has one and shows in `view`.
+fn place_texts<'a>(
+    page: &SheetPage,
+    origin_x: f64,
+    origin_y: f64,
+    cells: &'a [PageCell],
+    view: (f64, f64),
+    font_cache: &FontCache,
+) -> Vec<PlacedText<'a>> {
+    // One built face per (font, painted slice) instead of one (or two)
+    // per cell measured.
+    let faces = FaceCache::new();
+
+    // Per-row occupancy of NON-empty cells (geometric: cells sharing a y form a
+    // row band) — the spill/clip limits for every cell in that row: where they
+    // begin and where they end, each in order.
+    let mut rows: HashMap<u64, (Vec<f64>, Vec<f64>)> = HashMap::new();
+    for cell in cells {
+        if !cell.text.is_empty() {
+            let (starts, ends) = rows.entry(cell.y.to_bits()).or_default();
+            starts.push(cell.x);
+            ends.push(cell.x + cell.w);
+        }
+    }
+    for (starts, ends) in rows.values_mut() {
+        starts.sort_by(f64::total_cmp);
+        ends.sort_by(f64::total_cmp);
+    }
+
+    let mut styles = HashMap::new();
+    let mut drawn = 0;
+    let mut texts = Vec::new();
+    for cell in cells {
+        if cell.text.is_empty() {
+            continue;
+        }
+        let (starts, ends) = &rows[&cell.y.to_bits()];
+        let before = ends.partition_point(|&end| end <= cell.x + 0.01);
+        let after = starts.partition_point(|&start| start < cell.x + cell.w - 0.01);
+        let clip_x0 = ends[..before].last().map_or(0.0, |end| end.max(0.0));
+        let clip_x1 = starts.get(after).map_or(page.content_w, |start| start.min(page.content_w));
+        if clip_x1 <= view.0 || clip_x0 >= view.1 {
+            continue;
+        }
+
+        let format = page.formats.get(cell.format);
+        let (style, metrics_font) = styles.entry(cell.format).or_insert_with(|| {
+            let style = cell_run_style(&format.font, font_cache);
+            let font = font_cache.resolve(&style.family, if style.bold { 700 } else { 400 }, style.italic);
+            (Rc::new(style), font)
+        });
+
+        // Explicit alignment (§18.8.1) supersedes the value-kind general align.
+        let align = format.h_align.unwrap_or(cell.align);
+
+        let whole = cell.text.get();
+        let advance = |text: &str| text_advance(text, style, *metrics_font, font_cache, &faces);
+        let (text, advance) = if whole.len() <= SHORT_TEXT || drawn + whole.len() <= FULL_TEXT {
+            drawn += whole.len();
+            let advance = advance(&whole);
+            (whole, advance)
+        } else {
+            let (x0, x1) = (clip_x0.max(view.0) - cell.x, clip_x1.min(view.1) - cell.x);
+            let reach = match align {
+                HAlign::Left => x1,
+                HAlign::Right => cell.w - x0,
+                HAlign::Center => 2.0 * (cell.w / 2.0 - x0).max(x1 - cell.w / 2.0),
+            };
+            match whole {
+                Cow::Borrowed(whole) => {
+                    let (part, advance) = shown_part(whole, align, reach, advance);
+                    (part.into(), advance)
+                }
+                Cow::Owned(whole) => {
+                    let (part, advance) = shown_part(&whole, align, reach, advance);
+                    (part.to_string().into(), advance)
+                }
+            }
+        };
+        let (x, baseline_y) =
+            place_cell_text(cell, origin_x, origin_y, style, (align, format.v_align), *metrics_font, advance);
+        let left = origin_x + cell.x;
+        let overflows = x < left - 0.01 || x + advance > left + cell.w + 0.01;
+        let spill = overflows.then_some((origin_x + clip_x0, origin_x + clip_x1));
+        texts.push(PlacedText { cell, style: style.clone(), text, x, advance, baseline_y, spill });
+    }
+    texts
 }
 
 /// Paint the two Excel-gray header gutter bands plus their labels.
@@ -779,18 +813,9 @@ fn text_advance<'f>(
         .map_or_else(|| estimate_advance(text, style.font_pt), |run| run.total_advance)
 }
 
-/// Resolved draw position for one cell's text (absolute page coordinates: the
-/// passed origin is in them).
-struct PlacedText {
-    text_x: f64,
-    advance: f64,
-    baseline_y: f64,
-}
-
-/// Place one cell's text of width `advance`: draw x per §18 general alignment
-/// (left-aligned spills right, right-aligned spills left, centered both —
-/// clipping happens at the caller's spill window) and the baseline that puts its
-/// line at the top, in the middle or at the foot of the cell (§18.8.1).
+/// Place one cell's text of width `advance`: its x per §18 general alignment and
+/// the baseline that puts its line at the top, in the middle or at the foot of
+/// the cell (§18.8.1).
 /// SIMPLIFICATION: Excel renders #### for numbers wider than
 /// their column instead of spilling; we spill numbers like text.
 ///
@@ -806,7 +831,7 @@ fn place_cell_text(
     (align, v_align): (HAlign, VAlign),
     metrics_font: Option<&crate::engine::fonts::LoadedFont>,
     advance: f64,
-) -> PlacedText {
+) -> (f64, f64) {
     let box_x = origin_x + cell.x;
     let box_y = origin_y + cell.y;
 
@@ -829,9 +854,7 @@ fn place_cell_text(
         VAlign::Bottom if room > 0.0 => room,
         _ => room / 2.0,
     };
-    let baseline_y = box_y + over + above;
-
-    PlacedText { text_x, advance, baseline_y }
+    (text_x, box_y + over + above)
 }
 
 /// The `RunStyle` of cell text in `font`. Its face is the one that is loaded

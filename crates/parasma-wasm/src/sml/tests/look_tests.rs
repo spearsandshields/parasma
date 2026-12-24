@@ -33,18 +33,50 @@ struct Drawn {
     fills: Vec<(String, (f64, f64, f64, f64))>,
     /// The colour of each line that is not a gridline.
     lines: Vec<String>,
+    /// The colour and the box of all that is drawn but texts, the last on top.
+    marks: Vec<(String, (f64, f64, f64, f64))>,
 }
 
 impl Drawn {
     fn text(&self, start: &str) -> &Text {
         self.texts.iter().find(|t| t.text.starts_with(start)).unwrap_or_else(|| panic!("{start} in {:?}", self.texts))
     }
+
+    /// The colour that shows at a point where no letter is.
+    fn at(&self, x: f64, y: f64) -> &str {
+        let there = |&(x0, y0, w, h): &(f64, f64, f64, f64)| (x0..x0 + w).contains(&x) && (y0..y0 + h).contains(&y);
+        self.marks.iter().rev().find(|(_, mark)| there(mark)).map_or("#ffffff", |(color, _)| color)
+    }
 }
 
 fn drawn(cmds: Vec<DrawCmd>, corner: (f64, f64)) -> Drawn {
     let mut out = Drawn::default();
     let (mut fill, mut stroke, mut font) = (String::new(), String::new(), String::new());
+    let (mut width, mut pen, mut path) = (1.0, (0.0, 0.0), Vec::new());
     for cmd in cmds {
+        match cmd {
+            DrawCmd::SetLineWidth(w) => width = w,
+            DrawCmd::BeginPath => path.clear(),
+            DrawCmd::MoveTo { x, y } => pen = (x - corner.0, y - corner.1),
+            DrawCmd::LineTo { x, y } => {
+                let (x, y) = (x - corner.0, y - corner.1);
+                path.push((pen.0.min(x), pen.1.min(y), (pen.0 - x).abs(), (pen.1 - y).abs()));
+                pen = (x, y);
+            }
+            DrawCmd::Rect { x, y, w, h } => {
+                let (x, y) = (x - corner.0, y - corner.1);
+                path.extend([(x, y, w, 0.0), (x, y + h, w, 0.0), (x, y, 0.0, h), (x + w, y, 0.0, h)]);
+            }
+            DrawCmd::Stroke => {
+                let line = |&(x, y, w, h): &(f64, f64, f64, f64)| {
+                    let (across, down) = if h > w { (width, 0.0) } else { (0.0, width) };
+                    (stroke.clone(), (x - across / 2.0, y - down / 2.0, w + across, h + down))
+                };
+                out.marks.extend(path.iter().map(line));
+            }
+            DrawCmd::FillRect { x, y, w, h } => out.marks.push((fill.clone(), (x - corner.0, y - corner.1, w, h))),
+            _ => {}
+        }
         match cmd {
             DrawCmd::SetFillStyle(s) => fill = s,
             DrawCmd::SetStrokeStyle(s) => stroke = s,
@@ -233,5 +265,36 @@ fn text_stands_at_the_foot_of_its_cell_unless_the_format_says_otherwise() {
     for view in views(&r, &FontCache::new()) {
         let [top, middle, bottom] = ["13", "12", "10"].map(|t| view.text(t).y);
         assert!(8.0 < top && top < middle && middle < bottom && bottom < 60.0, "{top} {middle} {bottom}");
+    }
+}
+
+/// What stands beside a text that runs over it keeps its fill and its borders.
+/// Only the gridlines are not drawn there.
+#[test]
+fn text_over_the_next_cells_leaves_them_their_fill() {
+    let fc = calibri_font_cache();
+    // A yellow cell, and one with a blue box.
+    let xfs = r#"<xf/><xf fillId="2"/><xf borderId="1"/><xf><alignment horizontal="right"/></xf>"#;
+    let long = |at: &str, s: u8| format!(r#"<c r="{at}" s="{s}" t="s"><v>1</v></c>"#);
+    let rows = format!(
+        r#"<row r="1">{}<c r="B1" s="1"/><c r="D1" s="2"/><c r="M1" s="1"/></row><row r="2">{}</row><row r="3"><c r="L3" s="1"/>{}</row>"#,
+        long("A1", 0),
+        long("A2", 1),
+        long("M3", 3)
+    );
+    let r = open(&styles(xfs), &format!("<sheetData>{rows}</sheetData>"));
+    for view in views(&r, &fc) {
+        let column = |c: f64| 61.0 * c;
+        // In the middle of a row, between its two gridlines.
+        let [first, second, third] = [10.0, 30.0, 50.0];
+        assert_eq!(view.at(column(1.0) + 0.5, first), "#FFFF00", "where the filled cell begins");
+        assert_eq!(view.at(column(1.5), first), "#FFFF00", "in the filled cell");
+        assert_eq!(view.at(column(3.0) + 0.5, first), "#0000FF", "the border of an empty cell");
+        assert_eq!(view.at(column(6.0) + 0.5, first), "#ffffff", "the gridline under the text");
+        assert_eq!(view.at(column(6.0), 20.5), "#d4d4d4", "the gridline below the text");
+        assert_eq!(view.at(column(11.0) + 0.5, first), "#d4d4d4", "the gridline after the text");
+        assert_eq!(view.at(column(0.5), second), "#FFFF00", "a filled cell with a long text");
+        assert_eq!(view.at(column(1.5), second), "#ffffff", "keeps its colour to itself");
+        assert_eq!(view.at(column(11.5), third), "#FFFF00", "text that runs to the left");
     }
 }

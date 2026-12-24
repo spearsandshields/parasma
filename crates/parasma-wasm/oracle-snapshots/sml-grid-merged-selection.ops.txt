@@ -143,6 +143,8 @@ SetLineWidth 1.00
 BeginPath
 Rect 6.50 82.50 60.00 39.00
 Stroke
+SetFillStyle "#ffffff"
+FillRect 9.00 43.83 58.00 37.00
 SetTextBaseline "alphabetic"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
 SetFillStyle "#000000"
@@ -157,9 +159,6 @@ SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans
 SetFillStyle "#000000"
 FillText 131.00 39.23 "Amount"
 SetFont "normal normal 11pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
-SetFillStyle "#000000"
-SetFillStyle "#ffffff"
-FillRect 9.00 43.83 58.00 37.00
 SetFillStyle "#000000"
 Save
 BeginPath
