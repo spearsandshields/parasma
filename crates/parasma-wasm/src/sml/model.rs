@@ -8,6 +8,7 @@
 //! its digit width.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use ooxml_sml::ext::{
     // NOTE: `CellExt` is deliberately NOT imported — its `column_number()` is the
@@ -20,7 +21,7 @@ use ooxml_sml::types::{Cell, Stylesheet};
 use crate::engine::fonts::{self, FontCache};
 use crate::engine::units::pt_to_px;
 
-use crate::engine::numfmt::{self, RawValue};
+use crate::engine::numfmt::{self, NumberFormat, RawValue};
 
 /// The face of a workbook whose style sheet names none.
 pub(crate) const DEFAULT_NORMAL_FONT: &str = "Calibri";
@@ -164,9 +165,9 @@ pub(crate) use crate::engine::border::Edge as BorderEdge;
 /// white out every theme-styled workbook).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct CellStyle {
-    /// Effective number-format code (custom-first, then built-in §18.8.30), or
-    /// `None` when the cell uses General (no formatting applied).
-    pub(crate) num_fmt_code: Option<String>,
+    /// The number format (custom-first, then built-in §18.8.30), read once for
+    /// all cells of the style, or `None` when they use General.
+    pub(crate) num_fmt: Option<Rc<NumberFormat>>,
     pub(crate) bold: bool,
     pub(crate) italic: bool,
     pub(crate) strikethrough: bool,
@@ -203,7 +204,7 @@ impl CellStyle {
         h: &mut u64,
     ) {
         let CellStyle {
-            num_fmt_code,
+            num_fmt,
             bold,
             italic,
             strikethrough,
@@ -214,7 +215,7 @@ impl CellStyle {
             borders,
             h_align_override,
         } = self;
-        feed_s(h, num_fmt_code.as_deref().unwrap_or(""));
+        feed_s(h, num_fmt.as_ref().map_or("", |f| f.code()));
         byte(h, *bold as u8);
         byte(h, *italic as u8);
         byte(h, *strikethrough as u8);
@@ -463,8 +464,8 @@ pub(crate) fn build_rows(sheet: &ResolvedSheet, styles: &mut StyleResolver) -> V
             };
             // Resolve the per-cell style once (cached by style_index).
             let style = cell.style_index.and_then(|s| styles.resolve(s).cloned());
-            let num_fmt_code = style.as_ref().and_then(|s| s.num_fmt_code.as_deref());
-            let (text, raw, align) = resolve_cell(cell, sheet, num_fmt_code);
+            let num_fmt = style.as_ref().and_then(|s| s.num_fmt.as_deref());
+            let (text, raw, align) = resolve_cell(cell, sheet, num_fmt);
             // Skip truly-empty cells: they contribute no ink and no
             // geometry (an empty cell is NOT a zero-width column) — UNLESS
             // their resolved style itself paints ink (a fill or border).
@@ -500,19 +501,18 @@ pub(crate) fn build_rows(sheet: &ResolvedSheet, styles: &mut StyleResolver) -> V
 ///
 /// Reads inline strings from `Cell.is` directly (a known pitfall: the resolver's
 /// `<v>`-only path returns Empty for inline-string cells), and shared strings /
-/// numbers / booleans / errors via the embedded resolve context. When the
-/// cell's xf carries an effective number-format code (`num_fmt_code`), the
-/// value is routed through the §18.8.30 interpreter; otherwise it falls back to
+/// numbers / booleans / errors via the embedded resolve context. Text and
+/// numbers are written with the cell's number format, if it has one, else in
 /// the raw General representation.
-fn resolve_cell(cell: &Cell, sheet: &ResolvedSheet, num_fmt_code: Option<&str>) -> (String, String, HAlign) {
+fn resolve_cell(cell: &Cell, sheet: &ResolvedSheet, num_fmt: Option<&NumberFormat>) -> (String, String, HAlign) {
     // Inline string (<is>): content lives in Cell.is, NOT <v>. Recover it
     // regardless of cell_type so the InlineString failure-mode (empty cell) is
     // avoided.
     if let Some(rs) = &cell.is {
         let text = inline_string_text(rs);
         if !text.is_empty() {
-            let out = match num_fmt_code {
-                Some(code) => numfmt::format_value(&RawValue::Text(&text), code),
+            let out = match num_fmt {
+                Some(format) => format.apply(&RawValue::Text(&text)).text(),
                 None => text.clone(),
             };
             return (out, text, HAlign::Left);
@@ -522,8 +522,8 @@ fn resolve_cell(cell: &Cell, sheet: &ResolvedSheet, num_fmt_code: Option<&str>) 
     match sheet.cell_value(cell) {
         CellValue::Empty => (String::new(), String::new(), HAlign::Left),
         CellValue::String(s) => {
-            let out = match num_fmt_code {
-                Some(code) => numfmt::format_value(&RawValue::Text(&s), code),
+            let out = match num_fmt {
+                Some(format) => format.apply(&RawValue::Text(&s)).text(),
                 None => s.clone(),
             };
             (out, s, HAlign::Left)
@@ -532,8 +532,8 @@ fn resolve_cell(cell: &Cell, sheet: &ResolvedSheet, num_fmt_code: Option<&str>) 
             // Apply the cell's number format (§18.8.30) when present, else the
             // raw General representation. A date code makes
             // 45292 read as 2024-01-01; numbers stay right-aligned regardless.
-            let out = match num_fmt_code {
-                Some(code) => numfmt::format_value(&RawValue::Number(n), code),
+            let out = match num_fmt {
+                Some(format) => format.apply(&RawValue::Number(n)).text(),
                 None => format_number_raw(n),
             };
             (out, format_number_raw(n), HAlign::Right)
@@ -889,31 +889,13 @@ impl<'a> StyleResolver<'a> {
         // apply whenever the id is non-zero, matching the acceptance fixtures.)
         let num_fmt_id = xf.number_format_id();
         if num_fmt_id != 0 {
-            // Custom format codes arrive with XML entities UNDECODED (the parser
-            // hands back `&quot;$&quot;#,##0.00`); decode them before the numfmt
-            // interpreter splits on `;` (decode first, then split).
-            let decoded: Vec<(u32, String)> = self
-                .stylesheet
-                .num_fmts
-                .as_ref()
-                .map(|nfs| {
-                    nfs.num_fmt
-                        .iter()
-                        // The parser hands the format code through with entities
-                        // undecoded (e.g. `&quot;`); the numfmt interpreter must
-                        // see the literal `"` so its quote-aware `;`-split and
-                        // quoted-literal handling work.
-                        .map(|nf| {
-                            (
-                                nf.number_format_id,
-                                crate::engine::raw_xml::decode_xml_entities(&nf.format_code),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let custom = decoded.iter().map(|(id, code)| (*id, code.as_str()));
-            style.num_fmt_code = numfmt::resolve_format_code(num_fmt_id, custom);
+            let custom = self.stylesheet.num_fmts.iter().flat_map(|nfs| &nfs.num_fmt);
+            let custom = custom.map(|nf| (nf.number_format_id, nf.format_code.as_str()));
+            // The parser hands an attribute over as the file has it, a quote as
+            // `&quot;` and perhaps a euro sign as `&#8364;`. Both end in the
+            // character that parts the sections.
+            style.num_fmt = numfmt::resolve_format_code(num_fmt_id, custom)
+                .map(|code| Rc::new(NumberFormat::parse(&crate::engine::raw_xml::decode_char_refs(&code))));
         }
 
         // ── Font (§18.8.22) — apply when fontId set or applyFont on ──────────

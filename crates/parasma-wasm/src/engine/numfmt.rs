@@ -1,124 +1,301 @@
-//! Excel number-format interpreter, shared by spreadsheet cells and chart
-//! labels (chart `numFmt`, §21.2.2.121, uses the same format codes).
+//! Number formats, shared by spreadsheet cells and chart labels (chart
+//! `numFmt`, §21.2.2.121, uses the same codes).
 //!
-//! Turns a cell's raw value (a number serial, a boolean, a string) into its
-//! *displayed* text by applying the `numFmt` format code resolved from the
-//! cell's `xf` (§18.8.30). Pure + web-sys-free so it natively unit-tests with no
-//! wasm-bindgen (as the oracle tests are); the model layer calls
-//! [`format_value`] at model-build time and stamps the result onto the cell.
+//! [`NumberFormat::parse`] reads a format code (§18.8.31) once and
+//! [`NumberFormat::apply`] writes any number of values with it. The answer is in
+//! parts, because two things a code can ask for depend on the font and the
+//! column: a space as wide as a character (`_x`) and a character repeated to
+//! fill the cell (`*x`). [`Formatted::text`] is the answer as plain text.
 //!
-//! Spec grounding (ECMA-376 Part 1, §18 SpreadsheetML):
-//!  - §18.8.30   `numFmt` — the built-in ID → formatCode table (IDs 0..49) and
-//!    the "General" format. Custom codes (IDs ≥ 164) live in
-//!    `<numFmts>`; we resolve custom-first, then the built-in table
-//!    (reusing the fork's `builtin_format_code`).
-//!  - §18.17.4.x date serial representation — routed through the fork's
-//!    `excel_date_to_ymd` / `excel_datetime_to_ymdhms` (the 1900
-//!    date system incl. the Lotus 1900-leap-year compatibility
-//!    quirk: serial 60 = 1900-02-29; serials > 60 shift by −1). The
-//!    fork already has passing tests for this; we REUSE, never
-//!    reimplement.
-//!  - §18.8.31   `numFmts` — the custom format collection, IDs ≥ 164.
+//! Read: the four sections and their conditions, colours, `[$…]`, quoted and
+//! escaped text, `0 # ?`, decimals, thousands and scaling commas, `%`, `@`,
+//! `General`, and the date and time codes `y m d h s AM/PM`.
 //!
-//! SCOPE (fixture-driven; the deferred items are listed below):
-//!  - date/time tokens `y m d h s` + `AM/PM` (built-in 14..22, 45..47),
-//!  - numeric `0` `#` `,` (thousands) `.` (decimals) `%` (×100, built-in 9/10),
-//!  - quoted/escaped literals (`"$"`, `\$`) for currency (custom 164),
-//!  - `General` fallback, `@` text passthrough (built-in 49),
-//!  - four `;`-sections (positive;negative;zero;text) with a quote/bracket-aware
-//!    split (never split on a `;` inside `"…"` / `[…]`); only the
-//!    minimum the fixtures need for negatives + text is interpreted.
-//!
-//! DEFERRED: `[Red]`/color codes, `[h]`/elapsed-time, bracketed
-//! conditionals (`[>100]…`), fractions (`# ?/?`), scientific (`0.00E+00`), the
-//! `_` width-padding and `*` fill tokens, and `date1904` (the fork helper
-//! assumes the 1900 system; all the format fixtures are 1900).
+//! Declared, not read yet:
+//!  - Fractions (`# ?/?`) and exponents (`0.00E+00`). The number shows as in
+//!    General, which has its value right.
+//!  - Elapsed time (`[h]`) shows the time of day in its brackets, `mmmmm` is the
+//!    whole month and `A/P` is `AM` or `PM`. A `m` counts as minutes right after
+//!    the hour or right before the second, with no character between.
+//!  - The 1904 date system, and dates before the first day.
 
 use ooxml_sml::workbook::{builtin_format_code, excel_date_to_ymd, excel_datetime_to_ymdhms};
 
 /// A raw cell value, value-kind tagged, as the model hands it to the formatter.
 /// Numbers carry the raw serial (a date is just a number until a date format
-/// code interprets it); errors and strings pass through untouched.
+/// code interprets it).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RawValue<'a> {
     Number(f64),
-    /// Shared/inline string or error text — never numeric-formatted; only the
-    /// `@` text-section (if present) wraps it.
     Text(&'a str),
 }
 
-/// Resolve a cell's effective format code from its `numFmtId`.
-///
-/// Custom-first (§18.8.31: IDs ≥ 164 live in `<numFmts>`), then the built-in
-/// table (§18.8.30 via the fork's `builtin_format_code`). Returns `None` only
-/// for an unknown ID with no matching custom entry — the caller then falls back
-/// to `General`.
+/// Resolve a cell's effective format code from its `numFmtId`: the workbook's
+/// own `<numFmts>` first (§18.8.31), then the built-in table (§18.8.30).
+/// `None` for an id neither has, which shows as General.
 pub(crate) fn resolve_format_code<'a>(
     num_fmt_id: u32,
     custom: impl IntoIterator<Item = (u32, &'a str)>,
 ) -> Option<String> {
-    for (id, code) in custom {
-        if id == num_fmt_id {
-            return Some(code.to_string());
-        }
-    }
-    // The locale-sensitive built-in date/time IDs (§18.8.30: 14 "short date",
-    // 15/16/17 "long-ish date", 22 "datetime") are LOCALE placeholders — Excel
-    // substitutes the system locale's pattern, NOT the spec-literal string the
-    // fork's table returns (e.g. 14 → "mm-dd-yy"). We render them as the US
-    // (en-US) locale shapes, which is what a default Excel install displays and
-    // what users expect. SIMPLIFICATION: en-US assumed; true locale resolution
-    // (workbook/system locale → date pattern) is deferred.
-    let us_locale = match num_fmt_id {
-        14 => Some("m/d/yyyy"),
-        15 => Some("d-mmm-yy"),
-        16 => Some("d-mmm"),
-        17 => Some("mmm-yy"),
-        22 => Some("m/d/yyyy h:mm"),
-        _ => None,
-    };
-    if let Some(code) = us_locale {
+    if let Some((_, code)) = custom.into_iter().find(|(id, _)| *id == num_fmt_id) {
         return Some(code.to_string());
     }
-    builtin_format_code(num_fmt_id).map(|s| s.to_string())
+    // The codes Excel takes from the system's region, in their en-US shape.
+    // Declared, not measured: the standard writes 14 to 17 and 22 otherwise,
+    // and does not list 5 to 8 and 41 to 44 at all. It ends 37 and 38 with a
+    // space and 39 and 40 without one; they stay as it has them.
+    let us = match num_fmt_id {
+        5 => r##""$"#,##0_);\("$"#,##0\)"##,
+        6 => r##""$"#,##0_);[Red]\("$"#,##0\)"##,
+        7 => r##""$"#,##0.00_);\("$"#,##0.00\)"##,
+        8 => r##""$"#,##0.00_);[Red]\("$"#,##0.00\)"##,
+        14 => "m/d/yyyy",
+        15 => "d-mmm-yy",
+        16 => "d-mmm",
+        17 => "mmm-yy",
+        22 => "m/d/yyyy h:mm",
+        41 => r##"_(* #,##0_);_(* \(#,##0\);_(* "-"_);_(@_)"##,
+        42 => r##"_("$"* #,##0_);_("$"* \(#,##0\);_("$"* "-"_);_(@_)"##,
+        43 => r##"_(* #,##0.00_);_(* \(#,##0.00\);_(* "-"??_);_(@_)"##,
+        44 => r##"_("$"* #,##0.00_);_("$"* \(#,##0.00\);_("$"* "-"??_);_(@_)"##,
+        _ => return builtin_format_code(num_fmt_id).map(str::to_string),
+    };
+    Some(us.to_string())
 }
 
-/// Format a raw value through a format code (§18.8.30). `code = "General"` (or an
-/// empty code) routes to the General representation; `@` passes text through.
+/// One value through one code, as plain text.
 pub(crate) fn format_value(value: &RawValue, code: &str) -> String {
-    let trimmed = code.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("General") {
-        return general(value);
-    }
+    NumberFormat::parse(code).apply(value).text()
+}
 
-    let sections = split_sections(trimmed);
+/// A value as its format shows it, left to right. Declared, not drawn yet: the
+/// painter has the plain text alone, so no colour, width or filling.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Formatted {
+    pub(crate) parts: Vec<Part>,
+    /// The section's colour (`[Red]`, `[Color3]`) as an index into the
+    /// workbook's palette (§18.8.27).
+    pub(crate) color: Option<u8>,
+}
 
-    match *value {
-        RawValue::Text(s) => {
-            // The 4th (text) section, if present, controls string display; `@`
-            // is the verbatim text placeholder. With no text section, strings
-            // pass through unformatted (Excel's behavior — numeric sections
-            // never apply to text).
-            match sections.get(3) {
-                Some(sec) => apply_text_section(sec, s),
-                None => s.to_string(),
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Part {
+    Text(String),
+    /// `_x`: a space as wide as the character.
+    Pad(char),
+    /// `*x`: the character as often as it fits between what is left and right
+    /// of it. There is one at most.
+    Fill(char),
+}
+
+impl Formatted {
+    /// The plain text, to show and to copy: a padding is one space, a filling
+    /// nothing.
+    pub(crate) fn text(&self) -> String {
+        let mut out = String::new();
+        for part in &self.parts {
+            match part {
+                Part::Text(s) => out.push_str(s),
+                Part::Pad(_) => out.push(' '),
+                Part::Fill(_) => {}
             }
         }
-        RawValue::Number(n) => format_number_sections(n, &sections),
+        out
+    }
+
+    fn push(&mut self, s: &str) {
+        match self.parts.last_mut() {
+            Some(Part::Text(last)) => last.push_str(s),
+            _ if s.is_empty() => {}
+            _ => self.parts.push(Part::Text(s.to_string())),
+        }
     }
 }
 
-/// The "General" representation (§18.8.30 General Format): integers print
-/// without a trailing `.0`, fractionals print terse; strings pass through.
-fn general(value: &RawValue) -> String {
-    match *value {
-        RawValue::Text(s) => s.to_string(),
-        RawValue::Number(n) => general_number(n),
+/// A format code, read once (§18.8.31).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NumberFormat {
+    code: String,
+    /// One to four of them.
+    sections: Vec<Section>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Section {
+    condition: Option<Condition>,
+    color: Option<u8>,
+    tokens: Vec<Token>,
+    kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+enum Kind {
+    /// No digit placeholders: text, `@` and `General`.
+    #[default]
+    Plain,
+    Number(Digits),
+    Date,
+}
+
+/// Where the digits of a number go.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Digits {
+    /// Placeholders before the point.
+    ints: usize,
+    /// Placeholders after it.
+    decimals: usize,
+    /// How many of `decimals` always show: those up to the last `0`.
+    forced: usize,
+    thousands: bool,
+    /// The power of ten the number is multiplied by: 2 for `%`, less 3 for
+    /// every scaling comma.
+    shift: i32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Token {
+    Literal(String),
+    Pad(char),
+    Fill(char),
+    /// `@`
+    Value,
+    General,
+    /// `0`, `#` or `?`
+    Digit(char),
+    Point,
+    Comma,
+    Percent,
+    /// A run of one of `y m d h s`, and its length.
+    Date(char, usize),
+    AmPm,
+}
+
+/// `[>=1000]`: when a section applies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Condition {
+    op: &'static str,
+    limit: f64,
+}
+
+impl Condition {
+    fn parse(s: &str) -> Option<Self> {
+        ["<=", ">=", "<>", "<", ">", "="].into_iter().find_map(|op| {
+            let limit = s.strip_prefix(op)?.trim().parse().ok()?;
+            Some(Condition { op, limit })
+        })
+    }
+
+    fn holds(self, n: f64) -> bool {
+        match self.op {
+            "<=" => n <= self.limit,
+            ">=" => n >= self.limit,
+            "<>" => n != self.limit,
+            "<" => n < self.limit,
+            ">" => n > self.limit,
+            _ => n == self.limit,
+        }
+    }
+
+    fn only_negative(self) -> bool {
+        match self.op {
+            "<" => self.limit <= 0.0,
+            "<=" | "=" => self.limit < 0.0,
+            _ => false,
+        }
     }
 }
 
-/// General numeric rendering: integers without `.0`; otherwise a terse decimal
-/// (Rust's shortest round-trip, which avoids 0.1+0.2 noise tails).
+/// Excel takes no code over 255 characters. One far beyond that is a broken
+/// file's, and its cells show as General.
+const MAX_CODE: usize = 1024;
+
+/// The day after the last one, 9999-12-31 (§18.17.4.1).
+const END_OF_DATES: f64 = 2_958_466.0;
+
+impl NumberFormat {
+    pub(crate) fn parse(code: &str) -> Self {
+        let chars: Vec<char> = code.chars().take(MAX_CODE + 1).collect();
+        let mut sections = Vec::new();
+        if code.trim().is_empty() || chars.len() > MAX_CODE {
+            sections.push(Section { tokens: vec![Token::General], ..Section::default() });
+        } else {
+            let mut next = Some(0);
+            while let Some(start) = next.filter(|_| sections.len() < 4) {
+                let (section, end) = Section::read(&chars, start);
+                sections.push(section);
+                next = end;
+            }
+        }
+        NumberFormat { code: code.to_string(), sections }
+    }
+
+    pub(crate) fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// The section for text: the fourth, or else a last one that has an `@`.
+    fn text_section(&self) -> Option<&Section> {
+        let last = self.sections.last()?;
+        (self.sections.len() == 4 || last.tokens.contains(&Token::Value)).then_some(last)
+    }
+
+    /// The sections for numbers. A code of one section has it for both.
+    fn number_sections(&self) -> &[Section] {
+        let texts = usize::from(self.sections.len() > 1 && self.text_section().is_some());
+        &self.sections[..self.sections.len() - texts]
+    }
+
+    /// The section for `n`, and whether it is for negative numbers only and so
+    /// writes the sign itself. A section without a condition has the one of its
+    /// place: positive, negative, and the rest.
+    fn pick(&self, n: f64) -> Option<(&Section, bool)> {
+        let sections = self.number_sections();
+        sections.iter().enumerate().find_map(|(i, section)| {
+            let condition = section.condition.or(match (i, sections.len()) {
+                (0, 2) => Some(Condition { op: ">=", limit: 0.0 }),
+                (0, 3) => Some(Condition { op: ">", limit: 0.0 }),
+                (1, 3) => Some(Condition { op: "<", limit: 0.0 }),
+                _ => None,
+            });
+            match condition {
+                Some(c) => c.holds(n).then_some((section, c.only_negative())),
+                None => Some((section, i == 1 && sections[0].condition.is_none())),
+            }
+        })
+    }
+
+    pub(crate) fn apply(&self, value: &RawValue) -> Formatted {
+        let mut out = Formatted::default();
+        match *value {
+            RawValue::Text(text) => match self.text_section() {
+                Some(section) => section.write_text(text, &mut out),
+                // "If the format does not include a text section, text entered
+                // in a cell is not affected by the format code."
+                None => out.push(text),
+            },
+            RawValue::Number(n) if !n.is_finite() => out.push(&general_number(n)),
+            RawValue::Number(n) => match self.pick(n) {
+                Some((section, own_sign)) => {
+                    let dated = section.kind == Kind::Date && -n < END_OF_DATES;
+                    if n < 0.0 && !own_sign && !dated {
+                        out.push("-");
+                    }
+                    section.write_number(n.abs(), &mut out);
+                }
+                // "If the cell value does not meet any of the criteria, then
+                // pound signs are displayed across the width of the cell."
+                None => {
+                    out.push("####");
+                    out.parts.push(Part::Fill('#'));
+                }
+            },
+        }
+        out
+    }
+}
+
+/// The General form of a number (§18.8.30): integers without `.0`, else the
+/// shortest decimal that reads back as the same number.
 fn general_number(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         format!("{}", n as i64)
@@ -127,516 +304,340 @@ fn general_number(n: f64) -> String {
     }
 }
 
-/// Pick + apply the right numeric section for a value's sign (§18.8.30 four
-/// sections: positive;negative;zero;text). With fewer sections Excel reuses the
-/// positive section for negatives (prefixing `-`) and for zero.
-fn format_number_sections(n: f64, sections: &[String]) -> String {
-    // Section selection by sign. We only special-case an explicit negative
-    // (section[1]) and zero (section[2]) section when present; otherwise the
-    // positive section (section[0]) handles all magnitudes and the sign is
-    // synthesized.
-    let neg = n < 0.0;
-    let is_zero = n == 0.0;
-
-    if is_zero {
-        if let Some(sec) = sections.get(2).filter(|s| !s.is_empty()) {
-            return apply_numeric_section(0.0, sec, false);
-        }
-        // fall through to positive section with value 0
-        return apply_numeric_section(0.0, &sections[0], false);
-    }
-
-    if neg {
-        if let Some(sec) = sections.get(1).filter(|s| !s.is_empty()) {
-            // An explicit negative section formats the MAGNITUDE; the section's
-            // own literals (e.g. parentheses) supply the sign decoration.
-            return apply_numeric_section(n.abs(), sec, false);
-        }
-        // No negative section: positive section + a synthesized leading '-'.
-        return apply_numeric_section(n.abs(), &sections[0], true);
-    }
-
-    apply_numeric_section(n, &sections[0], false)
+/// Whether `word` (lower case) stands at the start of `chars`, in any case.
+fn starts_with(chars: &[char], word: &str) -> bool {
+    chars.len() >= word.len() && word.chars().zip(chars).all(|(w, c)| c.eq_ignore_ascii_case(&w))
 }
 
-// ─── format-code section split (quote/bracket aware) ───────────────────────────
-
-/// Split a format code into its `;`-separated sections, never splitting on a
-/// `;` inside a `"…"` quoted literal, a `[…]` bracket group, or after a `\`
-/// escape (bare `;`-splitting is wrong whenever the delimiter can appear
-/// inside a quoted literal). Returns 1..=4 sections.
-fn split_sections(code: &str) -> Vec<String> {
-    let mut sections = Vec::new();
-    let mut cur = String::new();
-    let mut chars = code.chars().peekable();
-    let mut in_quote = false;
-    let mut bracket_depth = 0u32;
-
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                // Escaped literal: keep the backslash + next char verbatim.
-                cur.push(c);
-                if let Some(&nc) = chars.peek() {
-                    cur.push(nc);
-                    chars.next();
+/// `n` times ten to the `shift`, rounded to `places` decimals: the digits before
+/// the point, none for zero, and the `places` ones after it. A half rounds away
+/// from zero, on the 15 digits Excel keeps of a number, so that 1.005 is 1.01
+/// although the nearest binary number is just below it.
+fn decimal(n: f64, shift: i32, places: usize) -> (String, String) {
+    let scientific = format!("{n:.14e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
+    // How many digits stand before the point; below zero, zeros follow it first.
+    let mut point = exponent.parse::<i32>().unwrap_or(0) + 1 + shift;
+    let keep = point + places as i32;
+    if keep < 0 {
+        digits.clear();
+    } else if let Some(&next) = digits.get(keep as usize) {
+        digits.truncate(keep as usize);
+        if next >= b'5' {
+            let nines = digits.iter().rev().take_while(|d| **d == b'9').count();
+            let kept = digits.len() - nines;
+            digits.truncate(kept);
+            match digits.last_mut() {
+                Some(last) => *last += 1,
+                None => {
+                    digits.push(b'1');
+                    point += 1;
                 }
             }
-            '"' => {
-                in_quote = !in_quote;
-                cur.push(c);
-            }
-            '[' if !in_quote => {
-                bracket_depth += 1;
-                cur.push(c);
-            }
-            ']' if !in_quote => {
-                bracket_depth = bracket_depth.saturating_sub(1);
-                cur.push(c);
-            }
-            ';' if !in_quote && bracket_depth == 0 => {
-                sections.push(std::mem::take(&mut cur));
-            }
-            _ => cur.push(c),
         }
     }
-    sections.push(cur);
-    sections
+    let at = |i: i32| usize::try_from(i).ok().and_then(|i| digits.get(i)).map_or('0', |d| *d as char);
+    let ints: String = (0..point).map(at).collect();
+    (ints.trim_start_matches('0').to_string(), (point..point + places as i32).map(at).collect())
 }
 
-// ─── numeric section interpreter ──────────────────────────────────────────────
-
-/// The static shape of a numeric format section after a one-pass scan: the
-/// integer/decimal digit-placeholder counts, whether thousands grouping is on,
-/// the ×100 percent scaling, and the ordered literal/placeholder token stream
-/// used to reconstruct the output around the formatted number.
-#[derive(Debug, Default)]
-struct NumericSpec {
-    int_zeros: usize,    // count of `0` before the decimal point
-    int_hashes: usize,   // count of `#` before the decimal point
-    dec_places: usize,   // count of `0`/`#` after the decimal point
-    thousands: bool,     // a `,` grouping comma is present
-    percent: bool,       // a `%` is present → ×100
-    tokens: Vec<Token>,  // ordered output template
-}
-
-/// One token in the output template: a literal run, the integer-number slot, or
-/// the decimal-number slot (the `.frac` part). The number is split into its
-/// integer and fractional renderings so leading currency literals land before
-/// the digits and a trailing `%`/`)` lands after.
-#[derive(Debug)]
-enum Token {
-    Literal(String),
-    /// The integer portion (grouped, with sign-relevant digits) — emitted once.
-    IntegerSlot,
-    /// The decimal point + fractional digits — emitted once if `dec_places>0`.
-    FractionSlot,
-}
-
-/// Apply a numeric section to a (already sign-resolved) magnitude. `force_sign`
-/// prepends a `-` (used when the positive section is reused for a negative with
-/// no explicit negative section).
-fn apply_numeric_section(value: f64, section: &str, force_sign: bool) -> String {
-    if is_date_section(section) {
-        return apply_date_section(value, section);
-    }
-
-    let spec = scan_numeric(section);
-
-    let mut v = value;
-    if spec.percent {
-        v *= 100.0;
-    }
-
-    // Round to the declared decimal places.
-    let factor = 10f64.powi(spec.dec_places as i32);
-    let rounded = (v * factor).round() / factor;
-
-    let int_part = rounded.trunc().abs() as i64;
-    let frac_part = (rounded.abs() - int_part as f64) * factor;
-    let frac_int = frac_part.round() as i64;
-
-    // Integer rendering with optional grouping + zero-padding.
-    let mut int_str = group_integer(int_part, spec.thousands);
-    if int_str.len() < spec.int_zeros {
-        let pad = spec.int_zeros - int_str.len();
-        int_str = format!("{}{}", "0".repeat(pad), int_str);
-    }
-
-    // Fractional rendering, zero-padded to dec_places.
-    let frac_str = if spec.dec_places > 0 {
-        format!(".{:0width$}", frac_int, width = spec.dec_places)
-    } else {
-        String::new()
-    };
-
-    // Reassemble through the token template so literals keep their position.
-    let mut out = String::new();
-    if force_sign {
-        out.push('-');
-    }
-    for tok in &spec.tokens {
-        match tok {
-            Token::Literal(s) => out.push_str(s),
-            Token::IntegerSlot => out.push_str(&int_str),
-            Token::FractionSlot => out.push_str(&frac_str),
-        }
-    }
-    out
-}
-
-/// Render an integer with optional thousands grouping (`,`).
-fn group_integer(n: i64, thousands: bool) -> String {
-    let digits = n.to_string();
-    if !thousands || digits.len() <= 3 {
-        return digits;
-    }
-    let bytes = digits.as_bytes();
-    let mut out = String::new();
-    let len = bytes.len();
-    for (i, b) in bytes.iter().enumerate() {
-        if i > 0 && (len - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(*b as char);
-    }
-    out
-}
-
-/// Scan a numeric section into its [`NumericSpec`]: counts the digit
-/// placeholders, detects `,`/`%`, and records the ordered literal/slot template.
-/// Quoted (`"…"`) and escaped (`\x`) literals are emitted verbatim.
-fn scan_numeric(section: &str) -> NumericSpec {
-    let mut spec = NumericSpec::default();
-    let mut chars = section.chars().peekable();
-    let mut after_decimal = false;
-    let mut pending_literal = String::new();
-    let mut integer_slot_emitted = false;
-    let mut fraction_slot_emitted = false;
-
-    // First pass also needs the comma to be recognized as grouping only when it
-    // appears among the integer digit placeholders (a trailing comma is a
-    // scaling token we don't support → treated as a literal here, but the
-    // fixtures don't use it).
-    macro_rules! flush_literal {
-        () => {
-            if !pending_literal.is_empty() {
-                spec.tokens
-                    .push(Token::Literal(std::mem::take(&mut pending_literal)));
-            }
-        };
-    }
-
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                if let Some(nc) = chars.next() {
-                    pending_literal.push(nc);
+impl Section {
+    /// Read one section from `start`; the second value is where the next one
+    /// starts, if a `;` ends this one.
+    fn read(chars: &[char], start: usize) -> (Self, Option<usize>) {
+        let mut section = Section::default();
+        let mut i = start;
+        let mut next = None;
+        let mut unread = false;
+        while let Some(&c) = chars.get(i) {
+            let rest = &chars[i..];
+            i += 1;
+            match c.to_ascii_lowercase() {
+                ';' => {
+                    next = Some(i);
+                    break;
                 }
-            }
-            '"' => {
-                // Quoted literal run until the closing quote.
-                for qc in chars.by_ref() {
-                    if qc == '"' {
-                        break;
-                    }
-                    pending_literal.push(qc);
+                '"' => {
+                    let text = rest[1..].iter().take_while(|c| **c != '"');
+                    let text: String = text.collect();
+                    i += text.chars().count() + 1;
+                    section.literal(&text);
                 }
-            }
-            '[' => {
-                // Bracket group (locale `[$-409]`, color `[Red]`, condition
-                // `[>100]`) — non-printing in our scope; consume + drop it.
-                for bc in chars.by_ref() {
-                    if bc == ']' {
-                        break;
-                    }
-                }
-            }
-            '0' | '#' | '?' => {
-                if after_decimal {
-                    spec.dec_places += 1;
-                    if !fraction_slot_emitted {
-                        flush_literal!();
-                        // Integer slot must precede the fraction slot if it
-                        // hasn't been emitted yet (e.g. ".00" with no int digit).
-                        if !integer_slot_emitted {
-                            spec.tokens.push(Token::IntegerSlot);
-                            integer_slot_emitted = true;
+                '\\' | '_' | '*' => {
+                    let Some(&x) = rest.get(1) else { break };
+                    i += 1;
+                    match c {
+                        '\\' => section.literal(x.encode_utf8(&mut [0; 4])),
+                        '_' => section.tokens.push(Token::Pad(x)),
+                        _ => {
+                            // All but the last asterisk are ignored.
+                            section.tokens.retain(|t| !matches!(t, Token::Fill(_)));
+                            section.tokens.push(Token::Fill(x));
                         }
-                        spec.tokens.push(Token::FractionSlot);
-                        fraction_slot_emitted = true;
-                    }
-                } else {
-                    if c == '0' {
-                        spec.int_zeros += 1;
-                    } else if c == '#' {
-                        spec.int_hashes += 1;
-                    }
-                    if !integer_slot_emitted {
-                        flush_literal!();
-                        spec.tokens.push(Token::IntegerSlot);
-                        integer_slot_emitted = true;
                     }
                 }
-            }
-            '.' => {
-                after_decimal = true;
-            }
-            ',' => {
-                // Grouping comma when between integer digit placeholders.
-                if !after_decimal && integer_slot_emitted {
-                    spec.thousands = true;
-                } else {
-                    pending_literal.push(',');
-                }
-            }
-            '%' => {
-                spec.percent = true;
-                pending_literal.push('%');
-            }
-            other => pending_literal.push(other),
-        }
-    }
-    flush_literal!();
-
-    // A pure-literal section (no digit placeholders, e.g. a `;"zero"` zero
-    // section) renders its literal verbatim — no number is substituted. The
-    // token stream already holds the literal; we leave it slot-free so the
-    // number does not bleed in.
-
-    spec
-}
-
-// ─── text section ─────────────────────────────────────────────────────────────
-
-/// Apply a text section to a string: `@` is the verbatim-text placeholder;
-/// quoted/escaped literals surround it.
-fn apply_text_section(section: &str, text: &str) -> String {
-    let mut out = String::new();
-    let mut chars = section.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '@' => out.push_str(text),
-            '\\' => {
-                if let Some(nc) = chars.next() {
-                    out.push(nc);
-                }
-            }
-            '"' => {
-                for qc in chars.by_ref() {
-                    if qc == '"' {
-                        break;
+                '[' => match rest.iter().position(|c| *c == ']') {
+                    Some(end) => {
+                        section.bracket(&rest[1..end].iter().collect::<String>());
+                        i += end;
                     }
-                    out.push(qc);
+                    None => section.literal("["),
+                },
+                '@' => section.tokens.push(Token::Value),
+                '0' | '#' | '?' => section.tokens.push(Token::Digit(c)),
+                '.' => section.tokens.push(Token::Point),
+                ',' => section.tokens.push(Token::Comma),
+                '%' => section.tokens.push(Token::Percent),
+                'g' if starts_with(rest, "general") => {
+                    section.tokens.push(Token::General);
+                    i += 6;
                 }
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-// ─── date/time section ────────────────────────────────────────────────────────
-
-/// True when a section contains date/time tokens (`y m d h s` or `AM/PM`)
-/// outside quoted/bracketed literals → it must be routed through the date path
-/// rather than the numeric path. Mirrors the fork's `is_date_format_code` intent
-/// but operates per-section (after the `;` split).
-fn is_date_section(section: &str) -> bool {
-    let mut in_quote = false;
-    let mut in_bracket = false;
-    let mut chars = section.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
-            }
-            '"' => in_quote = !in_quote,
-            '[' if !in_quote => in_bracket = true,
-            ']' if !in_quote => in_bracket = false,
-            _ if in_quote || in_bracket => {}
-            'y' | 'Y' | 'd' | 'D' | 'h' | 'H' | 's' | 'S' => return true,
-            // `m` is ambiguous (month vs. minute), but its mere presence still
-            // marks a date/time section.
-            'm' | 'M' => return true,
-            _ => {}
-        }
-    }
-    false
-}
-
-/// Apply a date/time section to a serial value. Routes the date components
-/// through the fork's `excel_date_to_ymd` (1900 system incl. the leap quirk) and
-/// the time components through `excel_datetime_to_ymdhms` — REUSED, never
-/// reimplemented. Token recognition is greedy (`yyyy`, `mmmm`, `mmm`, `mm`, `m`,
-/// `dddd`, `ddd`, `dd`, `d`, `hh`, `h`, `ss`, `s`, `AM/PM`); a literal `m`/`mm`
-/// is disambiguated to MINUTES when it neighbours an hour/second token.
-fn apply_date_section(serial: f64, section: &str) -> String {
-    // Date components require a serial ≥ 1 (the fork helper assumes the 1900
-    // system). A time-only value (a fraction of a day, serial < 1 — e.g. the
-    // built-in 21 `h:mm:ss` fixture B7 = 0.5625 = 13:30:00) has no valid date
-    // but a perfectly good time, so fall back to (1900,1,0)-ish date parts that
-    // never reach the output (time-only codes carry no y/m/d tokens) while still
-    // rendering the clock.
-    let (y, mo, d) = excel_date_to_ymd(serial).unwrap_or((1900, 1, 1));
-    let (h24, min, sec) = match excel_datetime_to_ymdhms(serial) {
-        Some((_, _, _, h, m, s)) => (h, m, s),
-        None => time_from_fraction(serial),
-    };
-
-    // Detect a 12-hour clock (AM/PM present anywhere) for hour rendering.
-    let has_ampm = contains_ampm(section);
-    let (h12, ampm) = to_12h(h24);
-
-    let chars: Vec<char> = section.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    // Track whether the previous emitted date/time token was time-ish, to
-    // disambiguate `m`/`mm` (month vs minute).
-    let mut prev_was_hour = false;
-
-    while i < chars.len() {
-        let c = chars[i];
-        let lc = c.to_ascii_lowercase();
-        match lc {
-            '\\' => {
-                if i + 1 < chars.len() {
-                    out.push(chars[i + 1]);
+                'a' if starts_with(rest, "am/pm") => {
+                    section.tokens.push(Token::AmPm);
+                    i += 4;
+                }
+                'a' if starts_with(rest, "a/p") => {
+                    section.tokens.push(Token::AmPm);
                     i += 2;
-                } else {
-                    i += 1;
                 }
-                continue;
-            }
-            '"' => {
-                i += 1;
-                while i < chars.len() && chars[i] != '"' {
-                    out.push(chars[i]);
-                    i += 1;
+                date @ ('y' | 'm' | 'd' | 'h' | 's') => {
+                    let n = rest.iter().take_while(|c| c.eq_ignore_ascii_case(&date)).count();
+                    section.tokens.push(Token::Date(date, n));
+                    i += n - 1;
                 }
-                i += 1; // skip closing quote
-                continue;
-            }
-            'y' => {
-                let n = run_len(&chars, i, 'y');
-                if n >= 4 {
-                    out.push_str(&format!("{:04}", y));
-                } else {
-                    out.push_str(&format!("{:02}", y % 100));
+                lower => {
+                    let after = rest.get(1).copied().unwrap_or(' ');
+                    unread |= match lower {
+                        'e' => matches!(after, '+' | '-'),
+                        '/' => {
+                            matches!(section.tokens.last(), Some(Token::Digit(_)))
+                                && matches!(after, '0'..='9' | '#' | '?')
+                        }
+                        _ => false,
+                    };
+                    section.literal(c.encode_utf8(&mut [0; 4]));
                 }
-                i += n;
-                prev_was_hour = false;
-                continue;
             }
-            'd' => {
-                let n = run_len(&chars, i, 'd');
-                match n {
-                    1 => out.push_str(&d.to_string()),
-                    2 => out.push_str(&format!("{:02}", d)),
-                    3 => out.push_str(weekday_short(y, mo, d)),
-                    _ => out.push_str(weekday_long(y, mo, d)),
-                }
-                i += n;
-                prev_was_hour = false;
-                continue;
+        }
+        let has = |test: fn(&Token) -> bool| section.tokens.iter().any(test);
+        if has(|t| matches!(t, Token::Date(..) | Token::AmPm)) {
+            section.kind = Kind::Date;
+        } else if unread || (section.tokens.is_empty() && i > start + usize::from(next.is_some())) {
+            // A section of brackets alone (`[Red][<=100]`) shows the number. One
+            // that is empty, or has an empty text (`""`), hides it.
+            section.tokens = vec![Token::General];
+        } else if has(|t| matches!(t, Token::Digit(_))) {
+            section.kind = Kind::Number(section.digits());
+        }
+        (section, next)
+    }
+
+    fn literal(&mut self, s: &str) {
+        match self.tokens.last_mut() {
+            Some(Token::Literal(last)) => last.push_str(s),
+            _ => self.tokens.push(Token::Literal(s.to_string())),
+        }
+    }
+
+    /// What stands in square brackets. One that is none of these is ignored.
+    fn bracket(&mut self, inner: &str) {
+        const COLORS: [&str; 8] = ["black", "white", "red", "green", "blue", "yellow", "magenta", "cyan"];
+        let lower = inner.to_ascii_lowercase();
+        if let Some(symbol) = inner.strip_prefix('$') {
+            // `[$€-407]`: a currency sign and a language. The sign shows.
+            if let Some(sign) = symbol.split('-').next().filter(|s| !s.is_empty()) {
+                self.literal(sign);
             }
-            'h' => {
-                let n = run_len(&chars, i, 'h');
-                let hv = if has_ampm { h12 } else { h24 };
-                if n >= 2 {
-                    out.push_str(&format!("{:02}", hv));
-                } else {
-                    out.push_str(&hv.to_string());
-                }
-                i += n;
-                prev_was_hour = true;
-                continue;
-            }
-            's' => {
-                let n = run_len(&chars, i, 's');
-                if n >= 2 {
-                    out.push_str(&format!("{:02}", sec));
-                } else {
-                    out.push_str(&sec.to_string());
-                }
-                i += n;
-                prev_was_hour = false;
-                continue;
-            }
-            'm' => {
-                let n = run_len(&chars, i, 'm');
-                // Disambiguate month vs minute: a run of m immediately after an
-                // hour token (or immediately before a seconds token) is MINUTES.
-                let next_is_seconds = {
-                    let j = i + n;
-                    j < chars.len() && chars[j].eq_ignore_ascii_case(&'s')
-                };
-                let is_minute = prev_was_hour || next_is_seconds;
-                if is_minute {
-                    if n >= 2 {
-                        out.push_str(&format!("{:02}", min));
-                    } else {
-                        out.push_str(&min.to_string());
-                    }
-                } else {
-                    match n {
-                        1 => out.push_str(&mo.to_string()),
-                        2 => out.push_str(&format!("{:02}", mo)),
-                        3 => out.push_str(month_short(mo)),
-                        _ => out.push_str(month_long(mo)),
-                    }
-                }
-                i += n;
-                prev_was_hour = false;
-                continue;
-            }
-            'a' | 'p' => {
-                // AM/PM marker (`AM/PM` or `A/P`). Greedily consume the known
-                // marker forms.
-                if let Some(len) = match_ampm(&chars, i) {
-                    out.push_str(ampm);
-                    i += len;
-                    prev_was_hour = false;
-                    continue;
-                }
-                out.push(c);
-                i += 1;
-                continue;
-            }
-            _ => {
-                out.push(c);
-                i += 1;
+        } else if let Some(condition) = Condition::parse(inner) {
+            self.condition = Some(condition);
+        } else if let Some(i) = COLORS.iter().position(|c| *c == lower) {
+            self.color = Some(i as u8);
+        } else if let Some(n) = lower.strip_prefix("color").and_then(|n| n.trim().parse::<u8>().ok()) {
+            // [Color1] is the palette's entry 8.
+            self.color = (1..=56).contains(&n).then_some(n + 7);
+        } else if let Some(unit) = lower.chars().next().filter(|c| "hms".contains(*c)) {
+            if lower.chars().all(|c| c == unit) {
+                self.literal("[");
+                self.tokens.push(Token::Date(unit, lower.len()));
+                self.literal("]");
             }
         }
     }
-    out
-}
 
-/// Count the run length of identical (case-insensitive) chars starting at `i`.
-fn run_len(chars: &[char], i: usize, target: char) -> usize {
-    let mut n = 0;
-    while i + n < chars.len() && chars[i + n].to_ascii_lowercase() == target {
-        n += 1;
+    /// Count the placeholders and take out the commas that are not shown:
+    /// between placeholders they part the thousands, after the last one of the
+    /// whole number or of the decimals each divides by a thousand.
+    fn digits(&mut self) -> Digits {
+        let is_digit = |t: &Token| matches!(t, Token::Digit(_));
+        let point = self.tokens.iter().position(|t| *t == Token::Point).unwrap_or(self.tokens.len());
+        let last_int = self.tokens[..point].iter().rposition(is_digit);
+        let last = self.tokens.iter().rposition(is_digit);
+        let mut digits = Digits::default();
+        if self.tokens.contains(&Token::Percent) {
+            digits.shift = 2;
+        }
+        let mut i = 0;
+        self.tokens.retain(|t| {
+            let at = i;
+            i += 1;
+            match t {
+                Token::Digit(_) if at < point => digits.ints += 1,
+                Token::Digit(c) => {
+                    digits.decimals += 1;
+                    if *c == '0' {
+                        digits.forced = digits.decimals;
+                    }
+                }
+                Token::Comma if digits.ints + digits.decimals > 0 => {
+                    if Some(at) < last_int {
+                        digits.thousands = true;
+                    } else if at < point || Some(at) > last {
+                        digits.shift -= 3;
+                    }
+                    return false;
+                }
+                _ => {}
+            }
+            true
+        });
+        digits
     }
-    n
-}
 
-/// Whether the section contains an `AM/PM` (or `A/P`) marker.
-fn contains_ampm(section: &str) -> bool {
-    let chars: Vec<char> = section.chars().collect();
-    (0..chars.len()).any(|i| match_ampm(&chars, i).is_some())
-}
+    /// Put the tokens out in order. `special` writes the one at an index if it
+    /// depends on the value and says whether it did; the others show as typed.
+    fn write(&self, out: &mut Formatted, special: &mut dyn FnMut(usize, &mut String) -> bool) {
+        out.color = self.color;
+        for (i, token) in self.tokens.iter().enumerate() {
+            let mut s = String::new();
+            match token {
+                Token::Literal(text) => out.push(text),
+                Token::Pad(c) => out.parts.push(Part::Pad(*c)),
+                Token::Fill(c) => out.parts.push(Part::Fill(*c)),
+                _ => {
+                    if !special(i, &mut s) {
+                        match token {
+                            Token::Digit(c) => s.push(*c),
+                            Token::Point => s.push('.'),
+                            Token::Comma => s.push(','),
+                            Token::Percent => s.push('%'),
+                            Token::Date(c, n) => s.extend(std::iter::repeat_n(*c, *n)),
+                            _ => {}
+                        }
+                    }
+                    out.push(&s);
+                }
+            }
+        }
+    }
 
-/// Match an AM/PM marker at `i`, returning its char length: `AM/PM` (5) or
-/// `A/P` (3), case-insensitive.
-fn match_ampm(chars: &[char], i: usize) -> Option<usize> {
-    let up: String = chars[i..].iter().take(5).collect::<String>().to_uppercase();
-    if up.starts_with("AM/PM") {
-        Some(5)
-    } else if up.starts_with("A/P") {
-        Some(3)
-    } else {
-        None
+    fn write_text(&self, text: &str, out: &mut Formatted) {
+        self.write(out, &mut |i, s| {
+            let shown = matches!(self.tokens[i], Token::Value | Token::General);
+            if shown {
+                s.push_str(text);
+            }
+            shown
+        });
+    }
+
+    /// `n` is not negative; a sign is written before.
+    fn write_number(&self, n: f64, out: &mut Formatted) {
+        match &self.kind {
+            Kind::Plain => self.write_text(&general_number(n), out),
+            Kind::Number(digits) => self.write_digits(n, digits, out),
+            Kind::Date if n < END_OF_DATES => self.write_date(n, out),
+            // No such day. Declared, not measured: the number shows as it is.
+            Kind::Date => out.push(&general_number(n)),
+        }
+    }
+
+    fn write_digits(&self, n: f64, digits: &Digits, out: &mut Formatted) {
+        let (ints, decimals) = decimal(n, digits.shift, digits.decimals);
+        // Zeros at the end show up to the last `0` placeholder.
+        let shown = decimals.trim_end_matches('0').len().max(digits.forced);
+        let (mut seen_ints, mut seen_decimals) = (0, 0);
+        let mut after_point = false;
+        let mut zeros = false;
+        self.write(out, &mut |i, s| {
+            match &self.tokens[i] {
+                Token::Digit(c) if !after_point => {
+                    // The first placeholder also takes the digits there is no
+                    // placeholder for.
+                    let place = digits.ints - 1 - seen_ints;
+                    let from = if seen_ints == 0 { place.max(ints.len().saturating_sub(1)) } else { place };
+                    seen_ints += 1;
+                    zeros |= *c == '0';
+                    for place in (place..=from).rev() {
+                        let blank = place >= ints.len() && !zeros;
+                        if blank && *c == '#' {
+                            continue;
+                        }
+                        let digit = ints.len().checked_sub(place + 1).map_or("0", |i| &ints[i..=i]);
+                        s.push_str(if blank { " " } else { digit });
+                        if digits.thousands && place > 0 && place % 3 == 0 {
+                            s.push(if blank { ' ' } else { ',' });
+                        }
+                    }
+                }
+                Token::Digit(c) => {
+                    if seen_decimals < shown {
+                        s.push_str(&decimals[seen_decimals..=seen_decimals]);
+                    } else if *c == '?' {
+                        s.push(' ');
+                    }
+                    seen_decimals += 1;
+                }
+                Token::Point if !after_point => {
+                    if digits.ints == 0 {
+                        s.push_str(&ints);
+                    }
+                    s.push('.');
+                    after_point = true;
+                }
+                _ => return false,
+            }
+            true
+        });
+    }
+
+    /// Write a date or a time of day. The days come from the parser, with the
+    /// 1900 system's 29 February 1900.
+    fn write_date(&self, serial: f64, out: &mut Formatted) {
+        // The parser has no date for a serial below 1. Such a value is a time
+        // of day, whose codes name no date.
+        let (y, mo, d) = excel_date_to_ymd(serial).unwrap_or((1900, 1, 1));
+        let (h, min, sec) = match excel_datetime_to_ymdhms(serial) {
+            Some((_, _, _, h, m, s)) => (h, m, s),
+            None => time_from_fraction(serial),
+        };
+        let half_day = self.tokens.contains(&Token::AmPm);
+        let mut after_hour = false;
+        self.write(out, &mut |i, s| {
+            let before_second = matches!(self.tokens.get(i + 1), Some(Token::Date('s', _)));
+            let two = |v: u32, n: usize| if n >= 2 { format!("{v:02}") } else { v.to_string() };
+            let shown = match self.tokens[i] {
+                Token::Date('y', n) if n >= 4 => format!("{y:04}"),
+                Token::Date('y', _) => format!("{:02}", y % 100),
+                Token::Date('d', 3) => WEEKDAYS[weekday_index(y, mo, d)][..3].to_string(),
+                Token::Date('d', n) if n > 3 => WEEKDAYS[weekday_index(y, mo, d)].to_string(),
+                Token::Date('d', n) => two(d, n),
+                Token::Date('h', n) if half_day => two((h + 11) % 12 + 1, n),
+                Token::Date('h', n) => two(h, n),
+                Token::Date('s', n) => two(sec, n),
+                Token::Date(_, n) if after_hour || before_second => two(min, n),
+                Token::Date(_, n) if n < 3 => two(mo, n),
+                Token::Date(_, n) => {
+                    let month = MONTHS.get((mo as usize).wrapping_sub(1)).copied().unwrap_or("");
+                    if n == 3 { month.get(..3).unwrap_or("").to_string() } else { month.to_string() }
+                }
+                Token::AmPm => (if h < 12 { "AM" } else { "PM" }).to_string(),
+                _ => return false,
+            };
+            after_hour = matches!(self.tokens[i], Token::Date('h', _));
+            s.push_str(&shown);
+            true
+        });
     }
 }
 
@@ -650,53 +651,21 @@ fn time_from_fraction(serial: f64) -> (u32, u32, u32) {
     (total / 3600, (total % 3600) / 60, total % 60)
 }
 
-/// Convert a 24-hour value to (12-hour value, "AM"/"PM").
-fn to_12h(h24: u32) -> (u32, &'static str) {
-    let ampm = if h24 < 12 { "AM" } else { "PM" };
-    let h = h24 % 12;
-    let h = if h == 0 { 12 } else { h };
-    (h, ampm)
-}
-
-const MONTHS_SHORT: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-const MONTHS_LONG: [&str; 12] = [
+const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September",
     "October", "November", "December",
 ];
 
-fn month_short(m: u32) -> &'static str {
-    MONTHS_SHORT.get((m as usize).wrapping_sub(1)).copied().unwrap_or("")
-}
-fn month_long(m: u32) -> &'static str {
-    MONTHS_LONG.get((m as usize).wrapping_sub(1)).copied().unwrap_or("")
-}
-
-const WEEKDAYS_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const WEEKDAYS_LONG: [&str; 7] = [
+const WEEKDAYS: [&str; 7] = [
     "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 ];
 
-/// Zeller-style weekday index (0 = Sunday) for a proleptic Gregorian date. Good
-/// enough for the post-1900 dates Excel produces; not used by the format fixtures
-/// but exercised by tests for the `ddd`/`dddd` tokens.
+/// Zeller-style weekday index (0 = Sunday) for a proleptic Gregorian date.
 fn weekday_index(y: i32, m: u32, d: u32) -> usize {
-    let (mut y, m) = if m < 3 { (y - 1, m + 12) } else { (y, m) };
+    let (y, m) = if m < 3 { (y - 1, m + 12) } else { (y, m) };
     let k = y % 100;
     let j = y / 100;
-    let mm = m as i32;
-    let dd = d as i32;
-    // Zeller's congruence (Gregorian). h: 0=Saturday,1=Sunday,...
-    let h = (dd + (13 * (mm + 1)) / 5 + k + k / 4 + j / 4 + 5 * j) % 7;
-    // Convert to 0=Sunday.
-    let _ = &mut y;
+    // Zeller's congruence (Gregorian): 0 = Saturday, 1 = Sunday, …
+    let h = (d as i32 + (13 * (m as i32 + 1)) / 5 + k + k / 4 + j / 4 + 5 * j) % 7;
     ((h + 6) % 7) as usize
-}
-
-fn weekday_short(y: i32, m: u32, d: u32) -> &'static str {
-    WEEKDAYS_SHORT[weekday_index(y, m, d)]
-}
-fn weekday_long(y: i32, m: u32, d: u32) -> &'static str {
-    WEEKDAYS_LONG[weekday_index(y, m, d)]
 }

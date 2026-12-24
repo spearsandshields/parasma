@@ -17,6 +17,15 @@ are held stable regardless.
 - Spreadsheets: widths are counted in digits of the font that the workbook's
   Normal style names, at its size, and cells without a font of their own have
   the size of the workbook's first font. Both were taken to be 11 points.
+- Spreadsheets and charts: numbers show as their format asks in many more
+  cases. Accounting formats printed their own signs, `_($* 1,234.50_)`; now they
+  read ` $1,234.50 `. Also right now: the built-in currency and accounting
+  formats, currency signs such as `[$€-407]`, conditions such as `[>=1000]`,
+  thousands shown as `13K`, digits set in groups as in a phone number, optional
+  digits (`#.##`), hidden zeros, and text formats such as `"Bob "@`. Fractions
+  and exponents show the plain number for now, no longer a broken one.
+- Spreadsheets and charts: 1.005 with two decimals is 1.01, as on paper, not
+  1.00, and numbers beyond 19 digits are no longer cut to 9223372036854775807.
 - Documents: search finds the text of footnotes and endnotes too. A match there
   is marked and scrolled to like any other.
 - Documents: the text of footnotes and endnotes can be selected and copied, a

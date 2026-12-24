@@ -897,7 +897,7 @@ const RENDERER_GEOMETRY_HASH: u64 = 0xabc4964bcb102a8a;
 
 #[cfg(test)]
 mod numfmt_tests {
-    use crate::engine::numfmt::{format_value, resolve_format_code, RawValue};
+    use crate::engine::numfmt::{format_value, resolve_format_code, NumberFormat, Part, RawValue};
     use ooxml_sml::workbook::excel_date_to_ymd;
 
     /// Format a numeric value through a format code.
@@ -1084,6 +1084,173 @@ mod numfmt_tests {
         assert_eq!(fnum(5.0, "\"a;b\"0"), "a;b5");
         // A `;` inside brackets is also protected.
         assert_eq!(fnum(5.0, "[$-409]0"), "5");
+    }
+
+    /// Every `(value, code, text)` as written.
+    fn all(cases: &[(f64, &str, &str)]) {
+        for (n, code, text) in cases {
+            assert_eq!(fnum(*n, code), *text, "{code} of {n}");
+        }
+    }
+
+    /// §18.8.31's own examples, and the placeholders between them.
+    #[test]
+    fn digits_stand_where_the_placeholders_are() {
+        all(&[
+            (1234.59, "####.#", "1234.6"),
+            (8.9, "#.000", "8.900"),
+            (0.631, "0.#", "0.6"),
+            (12.0, "#.0#", "12.0"),
+            (1234.568, "#.0#", "1234.57"),
+            (44.398, "???.???", " 44.398"),
+            (102.65, "???.???", "102.65 "),
+            (2.8, "???.???", "  2.8  "),
+            (8.9, "0.0?", "8.9 "),
+            (8.9, "#.##", "8.9"),
+            (3.0, "#.##", "3."),
+            (0.5, "#.##", ".5"),
+            (12.5, ".00", "12.50"),
+            (0.0, "#", ""),
+            (12.0, "(000)", "(012)"),
+            (5.0, "0##", "005"),
+            (3.0, "0.#0", "3.00"),
+            (123456789.0, "000-00-0000", "123-45-6789"),
+            (2065551234.0, "(###) ###-####", "(206) 555-1234"),
+            (12000.0, "#,###", "12,000"),
+            (5.0, "0,000", "0,005"),
+            (5.0, "?,???", "    5"),
+        ]);
+    }
+
+    #[test]
+    fn a_comma_after_the_digits_divides_by_a_thousand() {
+        all(&[
+            (12000.0, "#,", "12"),
+            (12200000.0, "0.0,,", "12.2"),
+            (12200000.0, "#.0,,", "12.2"),
+            (12200000.0, "0,,.0", "12.2"),
+            (1234567.0, "#,##0,\"K\"", "1,235K"),
+            (5.0, "\\x,0", "x,5"),
+        ]);
+    }
+
+    /// Halves round up on the decimal digits, not on the binary number that
+    /// stands for them, and no number is too large.
+    #[test]
+    fn numbers_round_on_their_decimal_digits() {
+        all(&[
+            (1.005, "0.00", "1.01"),
+            (1.115, "0.00", "1.12"),
+            (0.285, "0%", "29%"),
+            (2.5, "0", "3"),
+            (-2.5, "0", "-3"),
+            (0.5, "0", "1"),
+            (0.05, "0", "0"),
+            (9.96, "0.0", "10.0"),
+            (99.5, "0", "100"),
+            (0.0004, "0.000", "0.000"),
+            (12345678901234567.0, "0", "12345678901234600"),
+            (1e20, "0", "100000000000000000000"),
+            (1e19, "#,##0", "10,000,000,000,000,000,000"),
+            (1000000000000000.2, "0.000", "1000000000000000.000"),
+        ]);
+    }
+
+    #[test]
+    fn sections_and_conditions_choose_the_format() {
+        let phone = "[<=9999999]###-####;(###) ###-####";
+        all(&[
+            (-125.74, "$0.00\" Surplus\";$-0.00\" Shortage\"", "$-125.74 Shortage"),
+            (0.0, "0.0;(0.0)", "0.0"),
+            // A section that is there but empty hides its numbers.
+            (-5.0, "0;;", ""),
+            (0.0, "0;-0;;@", ""),
+            (5.0, ";;;", ""),
+            (0.0, "0;-0;\"\"", ""),
+            (0.0, "0;-0;[Red]\"\"", ""),
+            (12500.0, "[>=1000]#,##0,\"K\";0", "13K"),
+            (500.0, "[>=1000]#,##0,\"K\";0", "500"),
+            // The sign stays unless the section is for negative numbers.
+            (-5.0, "[>=1000]#,##0,\"K\";0", "-5"),
+            (-5.0, "[<0]0\" less\";0", "5 less"),
+            (7.0, "[<1]0.0%;0", "7"),
+            (1.0, "[=1]\"one\";[=2]\"two\";0", "one"),
+            (2.0, "[=1]\"one\";[=2]\"two\";0", "two"),
+            (3.0, "[=1]\"one\";[=2]\"two\";0", "3"),
+            (5551234.0, phone, "555-1234"),
+            (2065551234.0, phone, "(206) 555-1234"),
+            // A colour or a condition alone leaves the number as it is.
+            (99.0, "[Red][<=100];[Blue][>100]", "99"),
+            // No section for this number.
+            (5.0, "[<1]0;[>9]0", "####"),
+        ]);
+    }
+
+    #[test]
+    fn text_and_brackets_in_a_code() {
+        all(&[
+            (1234.5, "[$€-407] #,##0.00", "€ 1,234.50"),
+            (1234.5, "#,##0.00 [$€-407]", "1,234.50 €"),
+            (5.0, "[$USD] 0", "USD 5"),
+            (45292.0, "[$-409]mmmm d, yyyy", "January 1, 2024"),
+            (45292.0, "[$-en-US]d-mmm-yy;@", "1-Jan-24"),
+            (1234.5, "@", "1234.5"),
+            (5.0, "@\" km\"", "5 km"),
+            (5.0, "General\" units\"", "5 units"),
+            (-5.0, "General;-General", "-5"),
+            (3.0, "0\\!", "3!"),
+            // Fractions and exponents are not read yet: the plain number.
+            (5.25, "# ?/?", "5.25"),
+            (0.00012, "0.00E+00", "0.00012"),
+        ]);
+        let text = |code| format_value(&RawValue::Text("John"), code);
+        assert_eq!(text("\"Bob \"@\" Smith\""), "Bob John Smith");
+        assert_eq!(text("0.00;@\"!\""), "John!");
+        assert_eq!(text("0;-0;0;\"hidden\""), "hidden");
+        assert_eq!(text(";;;"), "");
+    }
+
+    /// Accounting (built-in 44): no `_(` or `*` in the text, and what they ask
+    /// for in the parts.
+    #[test]
+    fn padding_filling_and_colour_are_parts() {
+        let code = resolve_format_code(44, []).unwrap();
+        all(&[
+            (1234.5, &code, " $1,234.50 "),
+            (-1234.5, &code, " $(1,234.50)"),
+            (0.0, &code, " $-   "),
+            (3.0, "0*x", "3"),
+            (3.0, "*-0", "3"),
+            (1234.5, "#,##0.00_);(#,##0.00)", "1,234.50 "),
+        ]);
+        let parts = |n, code: &str| NumberFormat::parse(code).apply(&RawValue::Number(n));
+        let text = |s: &str| Part::Text(s.to_string());
+        let money = parts(1234.5, &code);
+        assert_eq!(money.parts, [Part::Pad('('), text("$"), Part::Fill(' '), text("1,234.50"), Part::Pad(')')]);
+        assert_eq!(money.color, None);
+        // Only the last asterisk counts.
+        assert_eq!(parts(3.0, "*-0*x").parts, [text("3"), Part::Fill('x')]);
+        // Colours are entries of the palette: 2 is red, 10 its first [Color3].
+        assert_eq!(parts(-5.0, "0;[Red]-0").color, Some(2));
+        assert_eq!(parts(5.0, "0;[Red]-0").color, None);
+        assert_eq!(parts(5.0, "[color 3]0").color, Some(10));
+        assert_eq!(parts(5.0, "[Color57]0").color, None);
+    }
+
+    /// Codes and values come from files. None may hang, panic or grow.
+    #[test]
+    fn odd_codes_and_values_are_harmless() {
+        let odd = ["\"abc", "[", "[Red", "0\\", "0_", "0*", ";", ";;;;;0", "]", "[]0", "[$]0", "[$-]0", "%", ",", ".", "0..0", "[<]0", "é_é*é0"];
+        let huge: [String; 5] = ["0".repeat(1000), format!("0.{}", "0".repeat(1000)), "%".repeat(900) + "0", "0".to_string() + &",".repeat(1000), "0".repeat(1 << 20)];
+        let codes = odd.into_iter().map(str::to_string).chain(huge).chain(["yyyy-mm-dd h:mm".to_string()]);
+        for code in codes {
+            for n in [0.0, -0.0, 0.5, -1.5, 1e300, f64::MIN_POSITIVE, f64::MAX, f64::NAN, f64::INFINITY] {
+                assert!(fnum(n, &code).len() < 4096, "{n}");
+            }
+            format_value(&RawValue::Text("é"), &code);
+        }
+        // There is no day after 9999-12-31.
+        all(&[(2958465.0, "yyyy-mm-dd", "9999-12-31"), (2958466.0, "yyyy-mm-dd", "2958466"), (-3e6, "yyyy-mm-dd", "-3000000")]);
     }
 }
 
@@ -1384,6 +1551,20 @@ mod style_tests {
 </worksheet>"#;
         let m = load_styled(sheet, &[], NUMFMT_STYLES, &fc);
         assert_eq!(m.rows[0].cells[0].text, "45292", "no numFmt → raw serial");
+    }
+
+    /// A character reference in the code is that character, and its `;` parts
+    /// no sections.
+    #[test]
+    fn numfmt_code_with_character_references() {
+        let fc = calibri_font_cache();
+        let sheet = r#"<?xml version="1.0"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1" s="5"><v>1234.5</v></c></row></sheetData>
+</worksheet>"#;
+        let styles = NUMFMT_STYLES.replace("&quot;$&quot;#,##0.00", "#,##0.00&quot; &quot;[$&#8364;-407];(0)");
+        let m = load_styled(sheet, &[], &styles, &fc);
+        assert_eq!(m.rows[0].cells[0].text, "1,234.50 €");
     }
 }
 
