@@ -115,7 +115,7 @@ use engine::fonts::{
     text_has_complex, text_has_east_asia, DEFAULT_COMPLEX_FAMILY, DEFAULT_EAST_ASIA_FAMILY,
     DEFAULT_FONT_FAMILY, DEFAULT_FONT_PT, FontCache, ThemeFonts,
 };
-use engine::images::ImageBytes;
+use engine::images::{ImageBytes, MediaParts, PartBytes};
 use engine::units::{pt_to_px, twips_to_px};
 use wml::balance::{self, PageTop};
 use wml::border::BorderEdge;
@@ -2021,8 +2021,9 @@ pub struct Viewer {
     image_bitmaps: RefCell<HashMap<String, ImageBitmap>>,
     /// Chart XML bytes keyed by "chart::<chartRelId>". Stored during load_docx
     /// so render_page can parse and render charts directly from the XML.
-    chart_xml: RefCell<HashMap<String, Vec<u8>>>,
-    /// Parsed EMF drawing programs keyed by image rel-id. Populated ONCE in the
+    chart_xml: RefCell<HashMap<String, PartBytes>>,
+    /// Parsed EMF drawing programs keyed by image rel-id, one for all the ids of
+    /// a part. Populated ONCE in the
     /// image-extraction loop (parse-once, not per repaint/zoom) when the picture
     /// part is `image/x-emf`; cleared alongside `chart_xml`. `Rc` so the
     /// per-page render registry (`emf::set_active`) takes cheap pointer clones.
@@ -2459,30 +2460,30 @@ impl Viewer {
             (ids, charts)
         };
 
+        // By their targets, which are all relative to the main document.
+        let mut pictures = MediaParts::default();
         for rel_id in rel_ids {
             if self.images.borrow().contains_key(&rel_id) {
                 continue; // dedupe — same image referenced multiple times
             }
-            match doc.get_image_data(&rel_id) {
-                Ok(image_data) => {
-                    self.images.borrow_mut().insert(
-                        rel_id,
-                        ImageBytes {
-                            mime: image_data.content_type,
-                            data: image_data.data,
-                        },
-                    );
-                }
+            let target = doc.doc_relationships().get(&rel_id).map(|rel| engine::images::plain_path(&rel.target));
+            let image = pictures.picture(&target.unwrap_or_default(), &rel_id, &mut || match doc.get_image_data(&rel_id) {
+                Ok(image) => Some(image.data),
                 Err(e) => {
                     // Log + continue — render time falls back to placeholder.
                     console_warn(&format!("image extract failed for {rel_id}: {e}"));
+                    None
                 }
+            });
+            if let Some(image) = image {
+                self.images.borrow_mut().insert(rel_id, image);
             }
         }
 
         // Extract chart fallback images. Each chart part has its own .rels
         // that may reference a fallback PNG. We store these with a namespaced
         // key and record the mapping so collect_items can resolve chart drawings.
+        let mut media = MediaParts::default();
         {
             for chart_rel_id in chart_rel_ids {
                 let chart_path = match doc.doc_relationships().get(&chart_rel_id) {
@@ -2497,7 +2498,7 @@ impl Viewer {
                 };
 
                 let chart_key = format!("chart::{}", chart_rel_id);
-                if let Ok(xml_bytes) = doc.package_mut().read_part(&chart_path) {
+                if let Some(xml_bytes) = media.part(&chart_path, &chart_key, &mut || doc.package_mut().read_part(&chart_path).ok()) {
                     self.chart_xml.borrow_mut().insert(chart_key.clone(), xml_bytes);
                 }
 
@@ -2519,11 +2520,8 @@ impl Viewer {
                     let fallback_key = format!("chart::{}", chart_rel_id);
                     if self.images.borrow().contains_key(&fallback_key) { break; }
 
-                    if let Ok(data) = doc.package_mut().read_part(&image_path) {
-                        self.images.borrow_mut().insert(fallback_key, ImageBytes {
-                            mime: crate::engine::images::mime_from_path(&image_path),
-                            data,
-                        });
+                    if let Some(image) = media.picture(&image_path, &fallback_key, &mut || doc.package_mut().read_part(&image_path).ok()) {
+                        self.images.borrow_mut().insert(fallback_key, image);
                     }
                     break; // one fallback per chart
                 }
@@ -2549,7 +2547,7 @@ impl Viewer {
         // disjoint from numbering-style ids and the map is only ever read by
         // keyed pStyle lookups, never iterated.
         inject_builtin_hdr_ftr_styles(&mut style_ctx);
-        let numbering_levels = build_numbering_lookup(&mut doc, &style_ctx, &theme_fonts, &mut self.images.borrow_mut());
+        let numbering_levels = build_numbering_lookup(&mut doc, &style_ctx, &theme_fonts, &mut self.images.borrow_mut(), &mut media);
 
         let (listed_foot, listed_end) = wml::notes::listed_special_notes(settings.as_deref().map(str::as_bytes));
         let mut footnotes_map = doc.get_footnotes().map_or_else(|_| HashMap::new(), |part| wml::notes::by_id(part.footnote, &listed_foot));
@@ -2608,7 +2606,7 @@ impl Viewer {
         // of its images, charts and links are prefixed with its path to avoid
         // collisions with document-level rIds.
         let (mut images, mut charts) = (self.images.borrow_mut(), self.chart_xml.borrow_mut());
-        let mut targets = RelTargets { images: &mut images, charts: &mut charts, links: &mut links };
+        let mut targets = RelTargets { images: &mut images, charts: &mut charts, links: &mut links, media: &mut media };
         let mut sections = build_sections(&mut doc, &theme_fonts, &mut targets);
         if sections[0].notes.hides_endnotes {
             endnotes_map.clear();
@@ -2632,10 +2630,16 @@ impl Viewer {
         #[cfg(feature = "emf")]
         {
             let mut pics = self.emf_pics.borrow_mut();
-            for (key, img) in self.images.borrow().iter().filter(|(_, img)| img.mime == "image/x-emf") {
-                if let Some(mut pic) = emf::parse(&img.data) {
-                    pic.rel = key.clone();
-                    pics.insert(key.clone(), std::rc::Rc::new(pic));
+            let images = self.images.borrow();
+            let metafiles = || images.iter().filter(|(_, img)| img.mime == "image/x-emf");
+            for (key, img) in metafiles().filter(|(key, img)| **key == img.data.first) {
+                if let Some(pic) = emf::parse(&img.data) {
+                    pics.insert(key.clone(), std::rc::Rc::new(emf::EmfPicture { rel: key.clone(), ..pic }));
+                }
+            }
+            for (key, img) in metafiles() {
+                if let Some(pic) = pics.get(&img.data.first).cloned() {
+                    pics.insert(key.clone(), pic);
                 }
             }
         }
@@ -2897,10 +2901,13 @@ impl Viewer {
     }
 
     /// Return all extracted image references for JS to decode via
-    /// `createImageBitmap`. Each entry: `{ relId, mime, bytes: Uint8Array }`.
+    /// `createImageBitmap`. Each entry: `{ relId, mime, bytes: Uint8Array }`,
+    /// where those of one part have one `Uint8Array`, the same object, which JS
+    /// decodes once.
     #[wasm_bindgen(js_name = imageRefs)]
     pub fn image_refs(&self) -> JsValue {
         let array = js_sys::Array::new();
+        let mut copied: HashMap<String, JsValue> = HashMap::new();
         for (rel_id, img) in self.images.borrow().iter() {
             // A raw EMF part is a vector metafile, not a decodable bitmap —
             // `createImageBitmap` would reject it. When the `emf` feature is on we
@@ -2923,9 +2930,11 @@ impl Viewer {
                 &JsValue::from_str("mime"),
                 &JsValue::from_str(&img.mime),
             );
-            let bytes = js_sys::Uint8Array::new_with_length(img.data.len() as u32);
-            bytes.copy_from(&img.data);
-            let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("bytes"), &bytes);
+            let first = &img.data.first;
+            if !copied.contains_key(first) {
+                copied.insert(first.clone(), js_sys::Uint8Array::from(&**img.data).into());
+            }
+            let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("bytes"), &copied[first]);
             array.push(&obj);
         }
         // Decoded EMF DIB blits as raw-RGBA refs. The JS decode loop branches on
@@ -2935,13 +2944,13 @@ impl Viewer {
         // `draw_image` uses. This mime is never emitted without the feature, so
         // the JS branch is inert for docx-only builds.
         #[cfg(feature = "emf")]
-        for (rel, pic) in self.emf_pics.borrow().iter() {
+        for (_, pic) in self.emf_pics.borrow().iter().filter(|(rel, pic)| **rel == pic.rel) {
             for (i, blit) in pic.blits.iter().enumerate() {
                 let obj = js_sys::Object::new();
                 let _ = js_sys::Reflect::set(
                     &obj,
                     &JsValue::from_str("relId"),
-                    &JsValue::from_str(&format!("emf:{rel}:{i}")),
+                    &JsValue::from_str(&format!("emf:{}:{i}", pic.rel)),
                 );
                 let _ = js_sys::Reflect::set(
                     &obj,
@@ -2950,9 +2959,7 @@ impl Viewer {
                 );
                 let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("wPx"), &JsValue::from_f64(blit.w as f64));
                 let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("hPx"), &JsValue::from_f64(blit.h as f64));
-                let bytes = js_sys::Uint8Array::new_with_length(blit.rgba.len() as u32);
-                bytes.copy_from(&blit.rgba);
-                let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("bytes"), &bytes);
+                let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("bytes"), &js_sys::Uint8Array::from(blit.rgba.as_slice()));
                 array.push(&obj);
             }
         }

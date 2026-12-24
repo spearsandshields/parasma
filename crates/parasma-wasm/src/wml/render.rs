@@ -25,7 +25,7 @@ use ooxml_wml::types::CTTxbxContent;
 use crate::chart;
 use crate::engine::border::{stroke_styled, wave_span, EdgeSide};
 use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache, ShapedRun, ThemeFonts, DEFAULT_FONT_FAMILY};
-use crate::engine::images::{draw_picture, PictureStyle};
+use crate::engine::images::{draw_picture, PartBytes, PictureStyle};
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{GlyphFeatures, Kerning, Painter, RunStyle, Underline, VertAlign};
 use crate::engine::units::pt_to_px;
@@ -224,10 +224,10 @@ pub(crate) fn paint_picture(
     key: &str,
     frame: Xywh,
     style: Option<&PictureStyle>,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
 ) -> Result<(), JsValue> {
     #[cfg(feature = "emf")]
-    if crate::emf::is_active(key) {
+    if let Some(rel) = crate::emf::active_rel(key) {
         // A cropped raster is asked for at the size the WHOLE picture draws
         // at this scale, so the part shown is as sharp as an uncropped
         // picture; none is asked for when none of it shows. The worker replay
@@ -237,9 +237,9 @@ pub(crate) fn paint_picture(
             Some(crop) => crate::engine::images::crop_draw(frame, crop).map(|((_, _, sw, sh), (_, _, dw, dh))| (dw / sw, dh / sh)),
         };
         if let Some((rw, rh)) = whole {
-            crate::emf::note_request(key, rw, rh);
+            crate::emf::note_request(&rel, rw, rh);
         }
-        return draw_picture(p, &crate::emf::pic_key(key), frame, style);
+        return draw_picture(p, &crate::emf::pic_key(&rel), frame, style);
     }
     // A chart is not a `pic:pic`: it draws itself, and its style holds only
     // how the groups that hold it turn it.
@@ -570,7 +570,7 @@ pub(crate) fn render_text_box(
     p: &dyn Painter,
     tb: &PositionedTextBox,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     let frame = (tb.x, tb.y, tb.width_px, tb.height_px);
@@ -634,7 +634,7 @@ fn paint_box_floats(
     tb: &PositionedTextBox,
     behind: bool,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     for ai in tb.floats.images.iter().filter(|ai| ai.behind_text == behind) {
@@ -647,7 +647,7 @@ fn paint_box_floats(
 }
 
 /// Paint a picture `tb` holds, box-local, moved onto the page with the box.
-fn paint_held_picture(p: &dyn Painter, tb: &PositionedTextBox, ai: &AnchoredImageLayout, charts: &HashMap<String, Vec<u8>>) -> Result<(), JsValue> {
+fn paint_held_picture(p: &dyn Painter, tb: &PositionedTextBox, ai: &AnchoredImageLayout, charts: &HashMap<String, PartBytes>) -> Result<(), JsValue> {
     let (x, y, w, h) = ai.frame();
     paint_picture(p, &ai.rel_id, (tb.x + x, tb.y + y, w, h), ai.style.as_deref(), charts)
 }
@@ -658,7 +658,7 @@ fn paint_held_box(
     tb: &PositionedTextBox,
     inner: &PositionedTextBox,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     let moved = PositionedTextBox { x: tb.x + inner.x, y: tb.y + inner.y, ..inner.clone() };
@@ -742,7 +742,7 @@ pub(crate) fn render_table_row(
     p: &dyn Painter,
     row: &PagedTableRow,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     let hosts = || row.cells.iter().filter(|c| !c.nested.is_empty());
@@ -767,7 +767,7 @@ pub(crate) fn render_line(
     p: &dyn Painter,
     line: &PagedLine,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     shade_line(p, line);
@@ -787,7 +787,7 @@ pub(crate) fn draw_line(
     p: &dyn Painter,
     line: &PagedLine,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
     ul_trail_space: bool,
 ) -> Result<(), JsValue> {
     let bdr_top = line.top();

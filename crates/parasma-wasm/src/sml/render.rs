@@ -19,7 +19,7 @@ use wasm_bindgen::JsValue;
 use web_sys::ImageBitmap;
 
 use crate::engine::fonts::{self, FaceCache, FontCache};
-use crate::engine::images::draw_picture;
+use crate::engine::images::{draw_picture, PartBytes};
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 
 use super::grid::{col_letters, gutter_dims, PageCell, SheetPage};
@@ -120,7 +120,7 @@ pub(crate) fn paint_sheet_page(
     text_font: &SheetFont,
     font_cache: &FontCache,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
     // Full-page paint = the windowed paint with NO window (`clip = None`): every
@@ -154,7 +154,7 @@ pub(crate) fn paint_sheet_page_clipped(
     text_font: &SheetFont,
     font_cache: &FontCache,
     bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
     clip: Option<&crate::cull::Rect>,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
@@ -329,7 +329,7 @@ fn paint_page_charts_slice(
     origin_y: f64,
     clip_w: f64,
     clip_h: f64,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
 ) {
     if page_charts.is_empty() {
         return;
@@ -990,7 +990,7 @@ pub(crate) fn paint_grid_viewport(
     text_font: &SheetFont,
     font_cache: &FontCache,
     _bitmaps: &HashMap<String, ImageBitmap>,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
     selected_object: Option<&str>,
     search: Option<&SearchHighlight>,
     cell_sel: Option<&super::select::CellSelPaint>,
@@ -1203,7 +1203,7 @@ fn paint_grid_region(
     gut_h: f64,
     text_font: &SheetFont,
     font_cache: &FontCache,
-    charts: &HashMap<String, Vec<u8>>,
+    charts: &HashMap<String, PartBytes>,
     selected_object: Option<&str>,
     search: Option<&SearchHighlight>,
     cell_sel: Option<&super::select::CellSelPaint>,

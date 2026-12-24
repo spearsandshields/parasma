@@ -176,6 +176,27 @@ fn the_sections_of_a_document_share_their_header() {
     assert_eq!(headers_in(&open(&sections_with_the_header(20), &[("header", &long)])), 2);
 }
 
+/// A picture is held once however many relationships name it, and however they
+/// write its path.
+#[test]
+fn a_picture_is_held_once() {
+    let picture = |id: &str| format!(r#"<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:9pt;height:9pt"><v:imagedata r:id="{id}"/></v:shape></w:pict></w:r></w:p>"#);
+    let targets = [("a", "media.png"), ("b", "./media.png"), ("c", "x/../media.png")];
+    let body: String = targets.iter().map(|(id, _)| picture(id)).collect();
+    let rels: String = targets.iter().map(|(id, target)| format!(r#"<Relationship Id="{id}" Type="{R}/image" Target="{target}"/>"#)).collect();
+    let mut viewer = Viewer::new().expect("Viewer::new");
+    viewer.load_docx(build_docx(&[
+        ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#),
+        ("_rels/.rels", &format!(r#"<Relationships><Relationship Id="rId1" Type="{R}/officeDocument" Target="word/document.xml"/></Relationships>"#)),
+        ("word/document.xml", &format!(r#"<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}</w:body></w:document>"#)),
+        ("word/_rels/document.xml.rels", &format!("<Relationships>{rels}</Relationships>")),
+        ("word/media.png", "a picture"),
+    ])).expect("load_docx");
+    let images = viewer.images.borrow();
+    assert_eq!(images.len(), 3);
+    assert!(images.values().all(|image| Rc::ptr_eq(&image.data, &images["a"].data)));
+}
+
 /// A page has the lines of a header that are on it, and some off it.
 #[test]
 fn a_header_taller_than_its_page_is_not_whole_on_each() {

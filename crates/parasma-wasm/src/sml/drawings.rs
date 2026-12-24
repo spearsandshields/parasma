@@ -24,7 +24,7 @@ use super::model::{ColorCtx, MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use crate::engine::color::{css_color, resolve_dml_color_xml};
 use crate::engine::effect::OuterShadow;
 use crate::engine::geom::PictureShape;
-use crate::engine::images::{blip_alpha, ImageBytes, ImageCrop, PictureStyle, RelativeRect};
+use crate::engine::images::{blip_alpha, ImageBytes, ImageCrop, MediaParts, PartBytes, PictureStyle, RelativeRect};
 use crate::engine::transform::Transform;
 use crate::engine::opc;
 
@@ -79,7 +79,7 @@ pub(crate) struct WorkbookDrawings {
     /// Anchored charts per SHEET NAME (`image_key` = the chart key).
     pub(crate) charts: HashMap<String, Vec<SheetDrawing>>,
     /// Raw chart-part XML keyed by `chart::sml::{sheetIdx}::{relId}`.
-    pub(crate) chart_parts: Vec<(String, Vec<u8>)>,
+    pub(crate) chart_parts: Vec<(String, PartBytes)>,
 }
 
 /// Walk the workbook (through the load's SHARED [`opc::OpcPackage`] — one open per load)
@@ -91,7 +91,7 @@ pub(crate) struct WorkbookDrawings {
 /// diverge from workbook order, but names stay stable (`ResolvedSheet::name`).
 /// Any structural miss (unopened package, no rels, no drawing, unreadable
 /// part) skips that sheet/picture/chart — graceful by construction, mirroring
-/// `pml::resolve_picture_images`. So does a part that was read before, once
+/// `pml::resolve_picture_images`. So does a drawing that was read before, once
 /// those have come to more than `most_repeated` bytes.
 pub(crate) fn parse_workbook_drawings(
     pkg: Option<&mut opc::OpcPackage<'_>>,
@@ -127,9 +127,10 @@ pub(crate) fn parse_workbook_drawings(
 
     // The keys of the pictures and charts that are in `out`.
     let mut kept: HashSet<String> = HashSet::new();
+    let mut media = MediaParts::default();
     let mut seen = HashSet::new();
     let mut repeated = 0;
-    let mut read_part = |pkg: &mut opc::OpcPackage<'_>, path: &str| {
+    let mut read_drawing = |pkg: &mut opc::OpcPackage<'_>, path: &str| {
         let again = !seen.insert(path.to_string());
         if again && repeated > most_repeated {
             return None;
@@ -157,7 +158,7 @@ pub(crate) fn parse_workbook_drawings(
             .collect();
 
         for drawing_path in drawing_paths {
-            let Some(xml) = read_part(pkg, &drawing_path).and_then(|xml| String::from_utf8(xml).ok()) else {
+            let Some(xml) = read_drawing(pkg, &drawing_path).and_then(|xml| String::from_utf8(xml).ok()) else {
                 continue;
             };
             let drawing_rels = pkg.rels(&drawing_path);
@@ -169,8 +170,7 @@ pub(crate) fn parse_workbook_drawings(
                 if !kept.contains(&key) {
                     let resolved = drawing_rels.get(&embed_rel).and_then(|r| {
                         let part_path = opc::resolve_target(&drawing_path, &r.target);
-                        let data = read_part(pkg, &part_path)?;
-                        Some(ImageBytes { mime: crate::engine::images::mime_from_path(&part_path), data })
+                        media.picture(&part_path, &key, &mut || pkg.read_part(&part_path))
                     });
                     if let Some(img) = resolved {
                         kept.insert(key.clone());
@@ -196,16 +196,16 @@ pub(crate) fn parse_workbook_drawings(
                         .filter(|r| r.relationship_type == REL_CHART)
                         .and_then(|r| {
                             let part_path = opc::resolve_target(&drawing_path, &r.target);
-                            read_part(pkg, &part_path)
+                            // Validate at capture: only place a chart the
+                            // shared painter can actually draw (parses + non-empty
+                            // series). Without this, the paint's white chart-area
+                            // ground draws BEFORE render_chart returns false → a bare
+                            // white rectangle for an unparseable/empty part. One parse
+                            // at load; zero per-frame cost.
+                            media.part(&part_path, &key, &mut || pkg.read_part(&part_path).filter(|xml| crate::chart::copy_data(xml).is_some()))
                         });
                     match resolved {
-                        // Validate at capture: only place a chart the
-                        // shared painter can actually draw (parses + non-empty
-                        // series). Without this, the paint's white chart-area
-                        // ground draws BEFORE render_chart returns false → a bare
-                        // white rectangle for an unparseable/empty part. One parse
-                        // at load; zero per-frame cost.
-                        Some(xml_bytes) if crate::chart::copy_data(&xml_bytes).is_some() => {
+                        Some(xml_bytes) => {
                             kept.insert(key.clone());
                             out.chart_parts.push((key.clone(), xml_bytes))
                         }

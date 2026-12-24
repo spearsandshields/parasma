@@ -2424,7 +2424,7 @@ mod drawing_tests {
         let (key, img) = &images[0];
         assert_eq!(key, "sml::0::rId1", "sheet-namespaced image key");
         assert_eq!(img.mime, "image/png");
-        assert_eq!(img.data, TINY_PNG, "the exact media part bytes");
+        assert_eq!(**img.data, *TINY_PNG, "the exact media part bytes");
         assert!(r.take_images().is_empty(), "images drained after take");
 
         // Anchor box on the rails: default col width and default row height
@@ -3022,7 +3022,7 @@ mod chart_tests {
     }
 
     /// The chart-XML map the Viewer holds after the loadXlsx drain.
-    fn chart_map(r: &mut super::SmlRenderer) -> HashMap<String, Vec<u8>> {
+    fn chart_map(r: &mut super::SmlRenderer) -> HashMap<String, crate::engine::images::PartBytes> {
         r.take_charts().into_iter().collect()
     }
 
@@ -3044,7 +3044,7 @@ mod chart_tests {
         let charts = chart_map(&mut r);
         assert_eq!(charts.len(), 1);
         assert_eq!(
-            charts["chart::sml::0::rId1"], CHART_PART.as_bytes(),
+            **charts["chart::sml::0::rId1"], *CHART_PART.as_bytes(),
             "the exact chart part bytes under chart::sml::{{sheetIdx}}::{{relId}}"
         );
         assert!(r.take_charts().is_empty(), "charts drained after take");
@@ -3089,7 +3089,7 @@ mod chart_tests {
     fn paint_ops(
         r: &super::SmlRenderer,
         fc: &crate::engine::fonts::FontCache,
-        charts: &HashMap<String, Vec<u8>>,
+        charts: &HashMap<String, crate::engine::images::PartBytes>,
         selected: Option<&str>,
         scroll_x: f64,
         scroll_y: f64,

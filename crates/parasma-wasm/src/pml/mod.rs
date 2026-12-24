@@ -54,6 +54,7 @@ use wasm_bindgen::JsValue;
 use crate::engine::effect;
 use crate::engine::fonts::{FaceCache, FontCache};
 use crate::engine::geom::trace_path;
+use crate::engine::images::{ImageBytes, MediaParts, PartBytes};
 use crate::engine::opc;
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 use crate::engine::shape::{set_linear_gradient_fill_style, stroke_dashed, AT_SHAPE};
@@ -168,13 +169,13 @@ pub(crate) struct PmlRenderer {
     /// slide-namespaced image key (`pml::{slideIdx}::{relId}`). The Viewer pulls
     /// these into its shared `images` map so the JS decode pipeline turns them
     /// into `ImageBitmap`s (mirrors the WML/SML extract-at-load contract).
-    images: Vec<(String, crate::engine::images::ImageBytes)>,
+    images: Vec<(String, ImageBytes)>,
     /// Raw chart part XML collected from the slide rels at load, keyed by the
     /// slide-namespaced chart key (`chart::pml::{slideIdx}::{relId}`). The Viewer
     /// drains these into its shared `chart_xml` map; `render_page` feeds the
     /// bytes to the SHARED `crate::chart::render_chart` (the pptx chart part is
     /// the same `c:chartSpace` schema WML/SML render — §21.2, format-agnostic).
-    chart_xml: Vec<(String, Vec<u8>)>,
+    chart_xml: Vec<(String, PartBytes)>,
     /// The presentation's resolved colour theme (master `<p:clrMap>` + theme
     /// `<a:clrScheme>`). Threaded into `build_slide_page` so `<a:schemeClr>`
     /// fills/text/lines resolve to real theme colours. Default (empty) when the
@@ -386,7 +387,7 @@ impl PmlRenderer {
     /// The picture media bytes collected at load, keyed by slide-namespaced image
     /// key. The Viewer drains these into its shared `images` map (then JS decodes
     /// them to `ImageBitmap`s). Returns owned pairs (the renderer keeps none).
-    pub(crate) fn take_images(&mut self) -> Vec<(String, crate::engine::images::ImageBytes)> {
+    pub(crate) fn take_images(&mut self) -> Vec<(String, ImageBytes)> {
         std::mem::take(&mut self.images)
     }
 
@@ -394,7 +395,7 @@ impl PmlRenderer {
     /// key (`chart::pml::{slideIdx}::{relId}`). The Viewer drains these into its
     /// shared `chart_xml` map so `render_page` can feed the bytes to the shared
     /// `crate::chart::render_chart`. Returns owned pairs (the renderer keeps none).
-    pub(crate) fn take_charts(&mut self) -> Vec<(String, Vec<u8>)> {
+    pub(crate) fn take_charts(&mut self) -> Vec<(String, PartBytes)> {
         std::mem::take(&mut self.chart_xml)
     }
 
@@ -577,7 +578,7 @@ impl PmlRenderer {
         idx: usize,
         pml_pages: &RefCell<Vec<SlidePage>>,
         font_cache: &FontCache,
-        chart_xml: &RefCell<std::collections::HashMap<String, Vec<u8>>>,
+        chart_xml: &RefCell<std::collections::HashMap<String, PartBytes>>,
         p: &dyn Painter,
         search: Option<&PmlSearchHighlight>,
         selection: Option<&select::PmlSelection>,
@@ -613,7 +614,7 @@ impl PmlRenderer {
         idx: usize,
         pml_pages: &RefCell<Vec<SlidePage>>,
         font_cache: &FontCache,
-        chart_xml: &RefCell<std::collections::HashMap<String, Vec<u8>>>,
+        chart_xml: &RefCell<std::collections::HashMap<String, PartBytes>>,
         p: &dyn Painter,
         clip: Option<&crate::cull::Rect>,
         search: Option<&PmlSearchHighlight>,
@@ -1751,7 +1752,7 @@ fn measure_segment_advance<'f>(
 fn resolve_picture_images(
     pkg: Option<&mut opc::OpcPackage<'_>>,
     specs: &[(String, String, String)],
-) -> Vec<(String, crate::engine::images::ImageBytes)> {
+) -> Vec<(String, ImageBytes)> {
     if specs.is_empty() {
         return Vec::new();
     }
@@ -1760,6 +1761,7 @@ fn resolve_picture_images(
     };
 
     let mut out = Vec::with_capacity(specs.len());
+    let mut media = MediaParts::default();
     let mut seen = HashSet::new();
     for (key, slide_path, rel_id) in specs {
         if !seen.insert(key.clone()) {
@@ -1768,9 +1770,7 @@ fn resolve_picture_images(
         let resolved = (|| {
             let rel = pkg.rels(slide_path).get(rel_id).cloned()?;
             let part_path = opc::resolve_target(slide_path, &rel.target);
-            let data = pkg.read_part(&part_path)?;
-            let mime = crate::engine::images::mime_from_path(&part_path);
-            Some(crate::engine::images::ImageBytes { mime, data })
+            media.picture(&part_path, key, &mut || pkg.read_part(&part_path))
         })();
         if let Some(img) = resolved {
             out.push((key.clone(), img));
@@ -1790,7 +1790,7 @@ fn resolve_picture_images(
 fn resolve_chart_xml(
     pkg: Option<&mut opc::OpcPackage<'_>>,
     specs: &[(String, String, String)],
-) -> Vec<(String, Vec<u8>)> {
+) -> Vec<(String, PartBytes)> {
     if specs.is_empty() {
         return Vec::new();
     }
@@ -1799,6 +1799,7 @@ fn resolve_chart_xml(
     };
 
     let mut out = Vec::with_capacity(specs.len());
+    let mut media = MediaParts::default();
     let mut seen = HashSet::new();
     for (key, slide_path, rel_id) in specs {
         if !seen.insert(key.clone()) {
@@ -1807,7 +1808,7 @@ fn resolve_chart_xml(
         let resolved = (|| {
             let rel = pkg.rels(slide_path).get(rel_id).cloned()?;
             let part_path = opc::resolve_target(slide_path, &rel.target);
-            pkg.read_part(&part_path)
+            media.part(&part_path, key, &mut || pkg.read_part(&part_path))
         })();
         if let Some(data) = resolved {
             out.push((key.clone(), data));

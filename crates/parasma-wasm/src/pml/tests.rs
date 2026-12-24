@@ -21,6 +21,7 @@
 use std::io::{Cursor, Write};
 
 use super::{shape, PmlRenderer};
+use crate::engine::images::PartBytes;
 use crate::engine::shape::ShapeFill;
 use crate::engine::units::emu_to_px;
 
@@ -905,9 +906,18 @@ fn picture_media_bytes_extracted_with_png_mime() {
     let (key, img) = &images[0];
     assert_eq!(key, "pml::0::rId2", "bytes keyed by the namespaced image key");
     assert_eq!(img.mime, "image/png", "mime from .png extension");
-    assert_eq!(img.data, TINY_PNG, "the exact media part bytes");
+    assert_eq!(**img.data, *TINY_PNG, "the exact media part bytes");
     // take_images drains, so a second call is empty (Viewer drains once at load).
     assert!(renderer.take_images().is_empty(), "images drained after take");
+}
+
+#[test]
+fn a_picture_that_many_slides_name_is_held_once() {
+    let bytes = picture_pptx();
+    let mut pkg = crate::engine::opc::OpcPackage::open(&bytes);
+    let on_slide = |key: &str| (key.to_string(), "ppt/slides/slide1.xml".to_string(), "rId2".to_string());
+    let images = super::resolve_picture_images(pkg.as_mut(), &[on_slide("a"), on_slide("b")]);
+    assert!(images.len() == 2 && std::rc::Rc::ptr_eq(&images[0].1.data, &images[1].1.data));
 }
 
 #[test]
@@ -4178,7 +4188,7 @@ fn render_page_clipped_records_style_opcodes_for_worker_replay() {
     let renderer = PmlRenderer::from_pptx(connectors_pptx()).expect("connector pptx must load");
     let fc = FontCache::new();
     let pml_pages = RefCell::new(renderer.build_pages_for_test(&fc));
-    let chart_xml: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
+    let chart_xml: RefCell<HashMap<String, PartBytes>> = RefCell::new(HashMap::new());
     let rec = RecordingPainter::new();
     renderer
         .render_page_clipped(0, &pml_pages, &fc, &chart_xml, &rec, None, None, None, None)
@@ -4868,7 +4878,7 @@ fn slide_paint_stream_golden_shaped_text() {
     let renderer = PmlRenderer::from_pptx(ops_text_pptx()).expect("ops-text pptx must load");
     let fc = calibri_font_cache();
     let pml_pages = RefCell::new(renderer.build_pages_for_test(&fc));
-    let chart_xml: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
+    let chart_xml: RefCell<HashMap<String, PartBytes>> = RefCell::new(HashMap::new());
     let rec = RecordingPainter::new();
     renderer
         .render_page_clipped(0, &pml_pages, &fc, &chart_xml, &rec, None, None, None, None)

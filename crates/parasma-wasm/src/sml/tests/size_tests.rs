@@ -247,19 +247,21 @@ fn a_part_that_is_named_many_times_is_read_a_few_times() {
     let bytes = build_xlsx(&[
         ("[Content_Types].xml", CONTENT_TYPES),
         ("_rels/.rels", ROOT_RELS),
-        ("xl/workbook.xml", WORKBOOK),
+        ("xl/workbook.xml", &format!("<workbook><sheets>{}</sheets></workbook>", r#"<sheet name="S" r:id="rId1"/>"#.repeat(3))),
         ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
         ("xl/worksheets/_rels/sheet1.xml.rels", &rels(rel(1, "drawing", "../drawings/drawing1.xml"))),
         ("xl/drawings/drawing1.xml", &drawing),
         ("xl/drawings/_rels/drawing1.xml.rels", &rels(pictures.map(|i| rel(i, "image", "../media/one.png")).collect())),
         ("xl/media/one.png", "0123456789"),
     ]);
-    let read = |most| {
+    let pictures = |most| {
         let mut package = OpcPackage::open(&bytes);
-        drawings::parse_workbook_drawings(package.as_mut(), &ColorCtx::default(), most).images.len()
+        let images = drawings::parse_workbook_drawings(package.as_mut(), &ColorCtx::default(), most).images;
+        assert!(images.iter().all(|(_, image)| Rc::ptr_eq(&image.data, &images[0].1.data)), "one picture is held once");
+        images.len()
     };
-    assert_eq!(read(100), 5, "the same picture in five places");
-    assert_eq!(read(15), 3, "one, and two more until the limit is passed");
+    assert_eq!(pictures(usize::MAX), 15, "five places in a drawing, the drawing on three sheets");
+    assert_eq!(pictures(0), 10, "the drawing is read once more, then the limit is passed");
 }
 
 #[test]

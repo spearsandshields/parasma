@@ -52,8 +52,8 @@ pub(crate) struct EmfPicture {
     pub szl_mm: (i32, i32),
     pub records: Vec<EmrRecord>,
     pub blits: Vec<EmfBlit>,
-    /// The parent image rel-id — the synthetic-key prefix, set by the Viewer at
-    /// cache time (empty until then).
+    /// The parent image rel-id, the first of those that name the part — the
+    /// synthetic-key prefix, set by the Viewer at cache time (empty until then).
     pub rel: String,
 }
 
@@ -246,9 +246,10 @@ pub(crate) fn pic_key(rel: &str) -> String {
     format!("emf-pic:{rel}")
 }
 
-/// True when `rel_id` names an active EMF picture on this page paint.
-pub(crate) fn is_active(rel_id: &str) -> bool {
-    ACTIVE.with(|a| a.borrow().contains_key(rel_id))
+/// The name that the EMF picture `rel_id` is drawn under on this page paint, its
+/// [`EmfPicture::rel`]; None when `rel_id` names no active EMF picture.
+pub(crate) fn active_rel(rel_id: &str) -> Option<String> {
+    ACTIVE.with(|a| a.borrow().get(rel_id).map(|pic| pic.rel.clone()))
 }
 
 /// Log one EMF draw request: the picture's drawn footprint `(dw, dh)` in

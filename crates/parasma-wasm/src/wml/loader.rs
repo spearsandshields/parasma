@@ -15,7 +15,7 @@ use ooxml_wml::ext::{BodyExt, SectionPropertiesExt};
 use ooxml_wml::types::{BlockContent, FootnoteEndnote, HeaderFooterRef, RunContent, STNumberFormat};
 
 use crate::engine::fonts::ThemeFonts;
-use crate::engine::images::ImageBytes;
+use crate::engine::images::{ImageBytes, MediaParts, PartBytes};
 use crate::engine::raw_xml::xml_local_name;
 use crate::engine::vml::names_imagedata_rel;
 use crate::field;
@@ -105,6 +105,7 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
     style_ctx: &ooxml_wml::ext::StyleContext,
     theme: &ThemeFonts,
     images: &mut HashMap<String, ImageBytes>,
+    media: &mut MediaParts,
 ) -> HashMap<(i64, i64), NumberingLevelDef> {
     let mut map = HashMap::new();
 
@@ -122,7 +123,7 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
 
     if let Ok(rels) = doc.package_mut().read_part_relationships(NUMBERING_PART) {
         for rel in rels.iter().filter(|rel| rel.relationship_type.contains("/image")) {
-            load_image(doc, &part_target(NUMBERING_PART, &rel.target), part_rel_id(NUMBERING_PART, &rel.id), images);
+            load_image(doc, &part_target(NUMBERING_PART, &rel.target), part_rel_id(NUMBERING_PART, &rel.id), images, media);
         }
     }
     let pictures: HashMap<i64, Rc<PictureBullet>> = numbering.num_pic_bullet.iter()
@@ -651,8 +652,7 @@ fn part_target(part: &str, target: &str) -> String {
     }
 }
 
-/// Load the image part at `path` into `images` under `key`, its type named
-/// by its extension. A key already loaded is not read again; a part the
+/// Load the image part at `path` into `images` under `key`. A part the
 /// package does not hold loads nothing, and its picture draws the
 /// placeholder.
 fn load_image<R: std::io::Read + std::io::Seek>(
@@ -660,12 +660,10 @@ fn load_image<R: std::io::Read + std::io::Seek>(
     path: &str,
     key: String,
     images: &mut HashMap<String, ImageBytes>,
+    media: &mut MediaParts,
 ) {
-    if images.contains_key(&key) {
-        return;
-    }
-    if let Ok(data) = doc.package_mut().read_part(path) {
-        images.insert(key, ImageBytes { mime: crate::engine::images::mime_from_path(path), data });
+    if let Some(image) = media.picture(path, &key, &mut || doc.package_mut().read_part(path).ok()) {
+        images.insert(key, image);
     }
 }
 
@@ -682,8 +680,10 @@ pub(crate) fn external_link(rel_type: &str, external: bool, target: &str) -> Opt
 /// and the charts by the ids drawings use, and the URLs of links.
 pub(crate) struct RelTargets<'a> {
     pub(crate) images: &'a mut HashMap<String, ImageBytes>,
-    pub(crate) charts: &'a mut HashMap<String, Vec<u8>>,
+    pub(crate) charts: &'a mut HashMap<String, PartBytes>,
     pub(crate) links: &'a mut HashMap<String, Rc<str>>,
+    /// What was read for them so far.
+    pub(crate) media: &'a mut MediaParts,
 }
 
 impl RelTargets<'_> {
@@ -701,12 +701,14 @@ impl RelTargets<'_> {
                 self.links.insert(namespaced_id, url);
             } else if rel.relationship_type.ends_with("/chart") {
                 remap.insert(rel.id.clone(), namespaced_id.clone());
-                if let Ok(xml) = doc.package_mut().read_part(&part_target(part, &rel.target)) {
-                    self.charts.insert(format!("chart::{namespaced_id}"), xml);
+                let path = part_target(part, &rel.target);
+                let key = format!("chart::{namespaced_id}");
+                if let Some(xml) = self.media.part(&path, &key, &mut || doc.package_mut().read_part(&path).ok()) {
+                    self.charts.insert(key, xml);
                 }
             } else if rel.relationship_type.contains("/image") {
                 remap.insert(rel.id.clone(), namespaced_id.clone());
-                load_image(doc, &part_target(part, &rel.target), namespaced_id, self.images);
+                load_image(doc, &part_target(part, &rel.target), namespaced_id, self.images, self.media);
             }
         }
         remap
@@ -889,7 +891,7 @@ mod inherit_tests {
     fn section_omitting_refs_inherits_previous_hdr_ftr() {
         let mut doc =
             ooxml_wml::Document::from_reader(Cursor::new(two_section_omitted_ref_docx())).expect("parse");
-        let mut targets = RelTargets { images: &mut HashMap::new(), charts: &mut HashMap::new(), links: &mut HashMap::new() };
+        let mut targets = RelTargets { images: &mut HashMap::new(), charts: &mut HashMap::new(), links: &mut HashMap::new(), media: &mut MediaParts::default() };
         let sections = build_sections(&mut doc, &crate::engine::fonts::ThemeFonts::empty(), &mut targets);
         assert_eq!(sections.len(), 2, "two sections expected");
 

@@ -560,6 +560,13 @@ fn image_line(rel: &str) -> crate::wml::page::PagedLine {
     }
 }
 
+/// The synthetic picture as the Viewer caches it for the image `rel`.
+fn named(rel: &str) -> std::rc::Rc<super::EmfPicture> {
+    let mut pic = parse(&synth_emf()).expect("parse");
+    pic.rel = rel.to_string();
+    std::rc::Rc::new(pic)
+}
+
 /// RED-GREEN pin for the raster-cache fix: an ACTIVE EMF rel must record
 /// EXACTLY ONE DrawImage under the synthetic `emf-pic:{rel}` key and ZERO
 /// vector ops from the EMF program (FillText/strokes leaking back = the old
@@ -568,12 +575,8 @@ fn image_line(rel: &str) -> crate::wml::page::PagedLine {
 #[test]
 fn dispatch_records_one_image_op_for_active_emf_rel() {
     use std::collections::HashMap;
-    use std::rc::Rc;
 
-    let pic = Rc::new(parse(&synth_emf()).expect("parse"));
-    let mut active: HashMap<String, Rc<super::EmfPicture>> = HashMap::new();
-    active.insert("rIdE".to_string(), pic);
-    super::set_active(&active);
+    super::set_active(&HashMap::from([("rIdE".to_string(), named("rIdE"))]));
 
     let rec = RecordingPainter::default();
     crate::wml::render::render_line(&rec, &image_line("rIdE"), &HashMap::new(), &HashMap::new(), false)
@@ -622,12 +625,8 @@ fn dispatch_records_one_image_op_for_active_emf_rel() {
 #[test]
 fn anchored_image_dispatches_active_emf_rel() {
     use std::collections::HashMap;
-    use std::rc::Rc;
 
-    let pic = Rc::new(parse(&synth_emf()).expect("parse"));
-    let mut active: HashMap<String, Rc<super::EmfPicture>> = HashMap::new();
-    active.insert("rIdA".to_string(), pic);
-    super::set_active(&active);
+    super::set_active(&HashMap::from([("rIdA".to_string(), named("rIdA"))]));
 
     let rec = RecordingPainter::default();
     crate::wml::render::paint_picture(&rec, "rIdA", (10.0, 20.0, 80.0, 40.0), None, &HashMap::new()).unwrap();
@@ -648,10 +647,8 @@ fn anchored_image_dispatches_active_emf_rel() {
 fn a_cropped_emf_picture_asks_for_its_whole_footprint() {
     use crate::engine::images::{ImageCrop, RelativeRect};
     use std::collections::HashMap;
-    use std::rc::Rc;
 
-    let pic = Rc::new(parse(&synth_emf()).expect("parse"));
-    super::set_active(&HashMap::from([("rIdC".to_string(), pic)]));
+    super::set_active(&HashMap::from([("rIdC".to_string(), named("rIdC"))]));
     let style = crate::engine::images::PictureStyle {
         outline: None,
         crop: Some(ImageCrop { src: RelativeRect { l: 0.25, t: 0.0, r: 0.25, b: 0.5 }, fill: RelativeRect::default() }),
@@ -668,7 +665,7 @@ fn a_cropped_emf_picture_asks_for_its_whole_footprint() {
     assert_eq!(super::take_requests(), vec![("emf-pic:rIdC".to_string(), 160.0, 80.0)]);
 }
 
-// ── pic_key / is_active / request-log units ─────────────────────────────────
+// ── pic_key / active_rel / request-log units ─────────────────────────────────
 #[test]
 fn pic_key_is_prefix_distinct_from_blit_keys() {
     assert_eq!(super::pic_key("rId7"), "emf-pic:rId7");
@@ -678,16 +675,16 @@ fn pic_key_is_prefix_distinct_from_blit_keys() {
 }
 
 #[test]
-fn is_active_tracks_the_registry_and_set_active_clears_requests() {
+fn active_rel_tracks_the_registry_and_set_active_clears_requests() {
     use std::collections::HashMap;
     use std::rc::Rc;
 
-    let pic = Rc::new(parse(&synth_emf()).expect("parse"));
-    let mut active: HashMap<String, Rc<super::EmfPicture>> = HashMap::new();
-    active.insert("rId1".to_string(), pic);
+    let pic = named("rId1");
+    let active = HashMap::from([("rId1".to_string(), Rc::clone(&pic)), ("rId3".to_string(), pic)]);
     super::set_active(&active);
-    assert!(super::is_active("rId1"));
-    assert!(!super::is_active("rId2"));
+    assert_eq!(super::active_rel("rId1").as_deref(), Some("rId1"));
+    assert_eq!(super::active_rel("rId3").as_deref(), Some("rId1"), "one part, drawn under one name");
+    assert_eq!(super::active_rel("rId2"), None);
 
     super::note_request("rId1", 12.0, 34.0);
     // A new page paint (set_active) clears any undrained requests — the worker
@@ -696,7 +693,7 @@ fn is_active_tracks_the_registry_and_set_active_clears_requests() {
     assert!(super::take_requests().is_empty(), "set_active must clear the request log");
 
     super::set_active(&HashMap::new());
-    assert!(!super::is_active("rId1"));
+    assert_eq!(super::active_rel("rId1"), None);
 }
 
 // ── polygon fill uses the brush; rectangle path closes ──────────────────────

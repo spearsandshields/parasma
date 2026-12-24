@@ -9,13 +9,13 @@
  * the display-list path (renderPageDisplayList → `{ opcodes: Float64Array }`) stays
  * byte-identical.
  *
- * The `imageRefs` branch lists ONE distinct ArrayBuffer per image (the Rust
- * `image_refs` mints a FRESH whole-buffer `Uint8Array` per image via
- * `new_with_length` + `copy_from`, byteOffset 0 — NOT wasm linear memory, never a
- * shared/aliased buffer), so transferring one image's buffer never neuters a
- * sibling and never touches linear memory. A `seen` Set dedups defensively: a
- * duplicate buffer in the transfer list throws `DataCloneError`, so even a
- * hypothetical future shared buffer is listed exactly once.
+ * The `imageRefs` branch lists ONE distinct ArrayBuffer per image part (the Rust
+ * `image_refs` mints a FRESH whole-buffer `Uint8Array` per part, byteOffset 0 —
+ * NOT wasm linear memory), so transferring one part's buffer never neuters
+ * another's and never touches linear memory. The refs of one part hold the same
+ * `Uint8Array`, and a duplicate buffer in the transfer list throws
+ * `DataCloneError`: a `seen` Set lists it once. They still hold one array on the
+ * other side, as a structured clone keeps the identity of the objects in it.
  *
  * NB: transferring OUT of the worker neuters the worker's OWN `value` bytes — fine
  * (the worker discards them and does NOT paint). The imageRefs branch is

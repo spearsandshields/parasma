@@ -4,6 +4,9 @@
 //! the turn moves the picture is `engine::transform`'s, and what its shadow
 //! is `engine::effect`'s.
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use wasm_bindgen::JsValue;
 
 use crate::engine::border::{Edge, LineStyle};
@@ -15,12 +18,10 @@ use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::emu_to_px;
 
 /// Derive an image mime type from a media part's file extension, for every
-/// picture the engine reads from a part itself: sheets, slides, Word header
-/// and footer parts and chart fallbacks. Word body pictures take theirs from
-/// the parser's `get_image_data`, which applies the same table. Lives in
+/// picture the engine reads. Lives in
 /// engine/ (always compiled, format-agnostic) so every feature build shares
 /// one copy.
-pub(crate) fn mime_from_path(path: &str) -> String {
+fn mime_from_path(path: &str) -> String {
     let ext = path
         .rsplit('.')
         .next()
@@ -41,10 +42,66 @@ pub(crate) fn mime_from_path(path: &str) -> String {
     .to_string()
 }
 
+/// `path` with its `.`, `..` and empty segments resolved.
+pub(crate) fn plain_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            ".." => {
+                parts.pop();
+            }
+            "." | "" => {}
+            _ => parts.push(seg),
+        }
+    }
+    parts.join("/")
+}
+
+/// A picture or chart part of the package, one copy for all that name it.
+pub(crate) type PartBytes = Rc<MediaPart>;
+
+pub(crate) struct MediaPart {
+    /// The key of the first picture or chart that asked for it.
+    pub(crate) first: String,
+    bytes: Vec<u8>,
+}
+
+impl std::ops::Deref for MediaPart {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 /// Raw image data extracted from the OOXML package.
 pub(crate) struct ImageBytes {
     pub(crate) mime: String,
-    pub(crate) data: Vec<u8>,
+    pub(crate) data: PartBytes,
+}
+
+/// The picture and chart parts of a package by their paths, each read once. Any
+/// number of relationships can name one: a logo that is on each slide of a
+/// presentation has a relationship on each.
+#[derive(Default)]
+pub(crate) struct MediaParts(HashMap<String, Option<PartBytes>>);
+
+impl MediaParts {
+    /// The part at `path`, for `key`, from `read` the first time. None where that
+    /// has none. `read` is not generic, so that this is compiled once.
+    pub(crate) fn part(&mut self, path: &str, key: &str, read: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<PartBytes> {
+        if let Some(part) = self.0.get(path) {
+            return part.clone();
+        }
+        let part = read().map(|bytes| Rc::new(MediaPart { first: key.to_string(), bytes }));
+        self.0.insert(path.to_string(), part.clone());
+        part
+    }
+
+    /// The same for a picture, its type named by its extension.
+    pub(crate) fn picture(&mut self, path: &str, key: &str, read: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<ImageBytes> {
+        self.part(path, key, read).map(|data| ImageBytes { mime: mime_from_path(path), data })
+    }
 }
 
 /// Grey rectangle with "[image]" label for images that haven't yet decoded

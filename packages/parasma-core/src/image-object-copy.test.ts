@@ -122,6 +122,24 @@ describe("image retention + copy accessors", () => {
     });
   });
 
+  it("decodes a picture once for all the relIds that name its part", async () => {
+    let decodes = 0;
+    const decode = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = ((blob: Blob) => (decodes++, decode(blob))) as typeof globalThis.createImageBitmap;
+    const wasm = new FakeWasm();
+    const relIds = ["rId1", "rId2", "rId3"];
+    const painted: string[] = [];
+    wasm.imageRefs = () => relIds.map((relId) => ({ relId, mime: "image/png", bytes: PNG_BYTES }));
+    wasm.setImageBitmap = (relId) => void painted.push(relId);
+    const viewer = makeViewer(wasm);
+    await viewer.load(PNG_BYTES);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(decodes).toBe(1);
+    expect(painted).toEqual(relIds);
+    expect(await viewer.imageBitmapFor("rId3")).toBe(await viewer.imageBitmapFor("rId1"));
+  });
+
   it("objectInfo is null when the relId isn't retained (no bytes)", async () => {
     const viewer = makeViewer(new FakeWasm());
     await viewer.load(PNG_BYTES);

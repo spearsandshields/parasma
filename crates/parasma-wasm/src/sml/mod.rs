@@ -46,6 +46,7 @@ use std::rc::Rc;
 use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::FontCache;
+use crate::engine::images::{ImageBytes, PartBytes};
 use crate::engine::numfmt::cell_text;
 use crate::engine::opc;
 
@@ -98,12 +99,12 @@ pub(crate) struct SmlRenderer {
     /// drains these into its shared `images` map so the JS decode pipeline
     /// (imageRefs → createImageBitmap → setImageBitmap) turns them into
     /// `ImageBitmap`s — the exact PML extract-at-load contract.
-    images: Vec<(String, crate::engine::images::ImageBytes)>,
+    images: Vec<(String, ImageBytes)>,
     /// Raw chart-part XML collected at load, keyed by the chart key. The
     /// Viewer drains these into its shared `chart_xml` map (the exact
     /// `PmlRenderer::take_charts` contract) — the paint path reads them back
     /// via the borrowed map, so charts survive the drain.
-    chart_parts: Vec<(String, Vec<u8>)>,
+    chart_parts: Vec<(String, PartBytes)>,
     /// Per-sheet load warnings (e.g. `<col>` widths repaired / sheet dropped),
     /// for later surfacing via documentInfo.
     warnings: Vec<SheetWarning>,
@@ -199,8 +200,8 @@ impl<'a> CellSearch<'a> {
 }
 
 /// The most bytes of parts that a workbook has read over again. Any number of
-/// sheets, drawings and pictures can lead to one part, a hundred bytes each,
-/// and each keeps what it reads. Declared: those past this limit are left out.
+/// sheets and drawings can lead to one part, a hundred bytes each, and each
+/// keeps what it reads. Declared: those past this limit are left out.
 pub(crate) const MAX_REPEATED_BYTES: usize = 64 * 1024 * 1024;
 
 impl SmlRenderer {
@@ -293,7 +294,7 @@ impl SmlRenderer {
     /// image key. The Viewer drains these into its shared `images` map (then JS
     /// decodes them to `ImageBitmap`s). Returns owned pairs (the renderer keeps
     /// none) — mirrors `PmlRenderer::take_images` exactly.
-    pub(crate) fn take_images(&mut self) -> Vec<(String, crate::engine::images::ImageBytes)> {
+    pub(crate) fn take_images(&mut self) -> Vec<(String, ImageBytes)> {
         std::mem::take(&mut self.images)
     }
 
@@ -302,7 +303,7 @@ impl SmlRenderer {
     /// into its shared `chart_xml` map so the grid/print paint and the copy
     /// seams (`chartData` / `renderChartToCanvas`) feed the SHARED
     /// `crate::chart` painter — mirrors `PmlRenderer::take_charts` exactly.
-    pub(crate) fn take_charts(&mut self) -> Vec<(String, Vec<u8>)> {
+    pub(crate) fn take_charts(&mut self) -> Vec<(String, PartBytes)> {
         std::mem::take(&mut self.chart_parts)
     }
 
@@ -479,7 +480,7 @@ impl SmlRenderer {
         zoom: f64,
         font_cache: &FontCache,
         bitmaps: &RefCell<std::collections::HashMap<String, web_sys::ImageBitmap>>,
-        charts: &RefCell<std::collections::HashMap<String, Vec<u8>>>,
+        charts: &RefCell<std::collections::HashMap<String, PartBytes>>,
         selected_object: Option<&str>,
         search: Option<&render::SearchHighlight>,
         cell_sel: Option<select::CellSelection>,
@@ -531,7 +532,7 @@ impl SmlRenderer {
         view_h: f64,
         zoom: f64,
         font_cache: &FontCache,
-        charts: &HashMap<String, Vec<u8>>,
+        charts: &HashMap<String, PartBytes>,
         selected_object: Option<&str>,
         search: Option<&render::SearchHighlight>,
         cell_sel: Option<select::CellSelection>,
@@ -1484,7 +1485,7 @@ impl SmlRenderer {
         page_h: f64,
         font_cache: &FontCache,
         bitmaps: &RefCell<std::collections::HashMap<String, web_sys::ImageBitmap>>,
-        charts: &RefCell<std::collections::HashMap<String, Vec<u8>>>,
+        charts: &RefCell<std::collections::HashMap<String, PartBytes>>,
         ctx: &web_sys::CanvasRenderingContext2d,
         search: Option<&render::SearchHighlight>,
     ) -> Result<(), JsValue> {
@@ -1528,7 +1529,7 @@ impl SmlRenderer {
         page_h: f64,
         font_cache: &FontCache,
         bitmaps: &RefCell<std::collections::HashMap<String, web_sys::ImageBitmap>>,
-        charts: &RefCell<std::collections::HashMap<String, Vec<u8>>>,
+        charts: &RefCell<std::collections::HashMap<String, PartBytes>>,
         ctx: &web_sys::CanvasRenderingContext2d,
         clip: &crate::cull::Rect,
         search: Option<&render::SearchHighlight>,

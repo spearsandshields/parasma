@@ -27,6 +27,7 @@ import {
   type ImageRef,
 } from "./engine.js";
 import { planEmfRaster, type EmfRasterEntry } from "./emf-raster-policy.js";
+import { decodePictures } from "./image-decode.js";
 
 export {
   createWorkerTransport,
@@ -2696,7 +2697,8 @@ export class Viewer {
   }
 
   /**
-   * The decoded intrinsic-resolution `ImageBitmap` for an
+   * The decoded intrinsic-resolution `ImageBitmap` (smaller only where the
+   * document's pictures come to more than {@link decodePictures} keeps) for an
    * embedded image, for the `image/png` clipboard flavor (drawn onto an
    * OffscreenCanvas) and `objectInfo`'s intrinsic dims. Served in BOTH modes once
    * decode settles; `null` before decode
@@ -3770,8 +3772,8 @@ export class Viewer {
   }
 
   /**
-   * Decode every image embedded in the current document, in parallel, and
-   * hand each resulting `ImageBitmap` to WASM. Runs in the background after
+   * Decode every image embedded in the current document, each once and within
+   * the limits of {@link decodePictures}, and hand each resulting `ImageBitmap` to WASM. Runs in the background after
    * `load()` resolves; never throws — failed decodes log a warning and the
    * renderer falls back to a grey placeholder.
    */
@@ -3830,71 +3832,61 @@ export class Viewer {
     // `#loadGeneration` here would mis-tag a superseded load's decodes with the
     // NEWER load's generation (the newer load() may already have bumped it
     // while this load held its serialized #loadChain turn).
-    let settled = 0;
-    const total = refs.length;
     const stale = () => this.#destroyed || this.#loadGeneration !== gen;
 
+    // The refs of each picture: those of one part hold the same bytes.
+    const named = new Map<Uint8Array, ImageRef[]>();
     for (const ref of refs) {
-      // Raw-RGBA EMF-DIB variant (wasm `emf` feature): raw pixels have no
-      // container, so a `Blob` would not decode — build an `ImageData` of the
-      // declared size and decode THAT. This branch is inert for every normal
-      // build (the mime is never emitted without the feature).
-      const decode =
-        ref.mime === "application/x-emf-dib-rgba" && ref.wPx && ref.hPx
-          ? createImageBitmap(
-              new ImageData(new Uint8ClampedArray(ref.bytes), ref.wPx, ref.hPx),
-            )
-          : createImageBitmap(
-              new Blob([ref.bytes as BlobPart], { type: ref.mime }),
-            );
-      decode
-        .then((bitmap) => {
-          if (stale()) {
-            bitmap.close?.();
-            return;
-          }
-          // Retain the bitmap UNCONDITIONALLY (replay + clipboard read it); feed
-          // the wasm painter only when local paint exists (worker mode has no
-          // local wasm to paint into).
-          this.#imageBitmaps.set(ref.relId, bitmap);
-          if (this.#localPaint) this.#localPaint.setImageBitmap(ref.relId, bitmap);
-          this.#emit("imageReady", ref.relId);
-          // EMF raster cache — a DIB blit ("emf:{rel}:{n}"; the pic keys are
-          // "emf-pic:" and never match this colon-disciplined prefix) arriving
-          // after an INCOMPLETE raster upgrades it exactly once, driven by the
-          // same event, no polling. Arrival DURING a flight can't re-raster
-          // here (the in-flight dedup would swallow it) — it sets the
-          // pendingReraster flag the landing consumes instead. `rel` derives
-          // by stripping "emf:" and the trailing ":{n}" (rel ids are xsd:ID,
-          // no ':', so the rsplit is safe).
-          if (ref.relId.startsWith("emf:")) {
-            const rel = ref.relId.slice(4, ref.relId.lastIndexOf(":"));
-            const entry = this.#emfRaster.get(`emf-pic:${rel}`);
-            if (entry) {
-              if (entry.inFlightPxW > 0) entry.pendingReraster = true;
-              else if (!entry.complete && entry.pxW > 0) {
-                void this.#rasterizeEmf(`emf-pic:${rel}`, entry.pxW, entry.pxH);
-              }
-            }
-          }
-        })
-        .catch((err) => {
-          console.warn(
-            `[parasma] image decode failed for ${ref.relId} (${ref.mime}):`,
-            err,
-          );
-        })
-        .finally(() => {
-          settled++;
-          // Gate the settle clear to in-process: worker mode now REACHES this
-          // line (refs are no longer empty), but the local `#wasm` there is a
-          // real-but-empty WasmViewer (harmless no-op) or a bare stand-in in
-          // tests (clearImageBytes would THROW). The worker's own resident bytes
-          // are a documented memory follow-on (a clearImageBytes-over-RPC).
-          if (settled === total && !stale() && this.#engine.capabilities.inProcessDoc) {
-            this.#wasm.clearImageBytes();
-          }
-        });
+      const same = named.get(ref.bytes);
+      if (same) same.push(ref);
+      else named.set(ref.bytes, [ref]);
+    }
+    void decodePictures(
+      Array.from(named.values(), ([first]) => first!),
+      (picture, bitmap) => {
+        if (stale()) {
+          bitmap.close?.();
+          return;
+        }
+        for (const { relId } of named.get(picture.bytes)!) this.#ingestBitmap(relId, bitmap);
+      },
+      ({ relId, mime }, err) => console.warn(`[parasma] image decode failed for ${relId} (${mime}):`, err),
+      stale,
+    ).then(() => {
+      // Gate the settle clear to in-process: worker mode now REACHES this
+      // line (refs are no longer empty), but the local `#wasm` there is a
+      // real-but-empty WasmViewer (harmless no-op) or a bare stand-in in
+      // tests (clearImageBytes would THROW). The worker's own resident bytes
+      // are a documented memory follow-on (a clearImageBytes-over-RPC).
+      if (!stale() && this.#engine.capabilities.inProcessDoc) this.#wasm.clearImageBytes();
+    });
+  }
+
+  /** Keep the decoded `bitmap` of the image `relId`, and repaint. */
+  #ingestBitmap(relId: string, bitmap: ImageBitmap): void {
+    // Retain the bitmap UNCONDITIONALLY (replay + clipboard read it); feed
+    // the wasm painter only when local paint exists (worker mode has no
+    // local wasm to paint into).
+    this.#imageBitmaps.set(relId, bitmap);
+    if (this.#localPaint) this.#localPaint.setImageBitmap(relId, bitmap);
+    this.#emit("imageReady", relId);
+    // EMF raster cache — a DIB blit ("emf:{rel}:{n}"; the pic keys are
+    // "emf-pic:" and never match this colon-disciplined prefix) arriving
+    // after an INCOMPLETE raster upgrades it exactly once, driven by the
+    // same event, no polling. Arrival DURING a flight can't re-raster
+    // here (the in-flight dedup would swallow it) — it sets the
+    // pendingReraster flag the landing consumes instead. `rel` derives
+    // by stripping "emf:" and the trailing ":{n}" (the rsplit is safe: no
+    // ':' follows it).
+    if (relId.startsWith("emf:")) {
+      const rel = relId.slice(4, relId.lastIndexOf(":"));
+      const entry = this.#emfRaster.get(`emf-pic:${rel}`);
+      if (entry) {
+        if (entry.inFlightPxW > 0) entry.pendingReraster = true;
+        else if (!entry.complete && entry.pxW > 0) {
+          void this.#rasterizeEmf(`emf-pic:${rel}`, entry.pxW, entry.pxH);
+        }
+      }
     }
   }
 

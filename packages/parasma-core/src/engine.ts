@@ -52,8 +52,8 @@ import type {
 /**
  * An embedded-image reference the engine extracted from the current document:
  * `relId` + `mime` + the RAW `bytes` (a detached JS-owned copy — wasm
- * `image_refs()` does `new_with_length` + `copy_from`, one FRESH whole-buffer
- * `Uint8Array` per image). In worker mode these ride the RPC response as
+ * `image_refs()` makes one FRESH whole-buffer `Uint8Array` per image part, the
+ * same object for every `relId` of the part). In worker mode these ride the RPC response as
  * Transferable ArrayBuffers (see {@link ./image-transfer.js}). Shared with the
  * Viewer's `#decodeImagesInBackground` (main-thread `createImageBitmap` decode).
  */

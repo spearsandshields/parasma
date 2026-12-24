@@ -135,18 +135,7 @@ pub(crate) fn resolve_target(base: &str, target: &str) -> String {
         return stripped.to_string();
     }
     let base_dir = base.rfind('/').map(|i| &base[..i + 1]).unwrap_or("");
-    let combined = format!("{base_dir}{target}");
-    let mut parts: Vec<&str> = Vec::new();
-    for seg in combined.split('/') {
-        match seg {
-            ".." => {
-                parts.pop();
-            }
-            "." | "" => {}
-            _ => parts.push(seg),
-        }
-    }
-    parts.join("/")
+    super::images::plain_path(&format!("{base_dir}{target}"))
 }
 
 #[cfg(test)]
