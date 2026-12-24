@@ -1083,8 +1083,19 @@ fn build_face(font: &LoadedFont) -> rustybuzz::Face<'_> {
 /// a face carries no shaping state, so the Nth shape against a face is the same
 /// as the first.
 pub(crate) struct FaceCache<'f> {
-    faces: std::cell::RefCell<HashMap<usize, rustybuzz::Face<'f>>>,
+    faces: std::cell::RefCell<HashMap<usize, BuiltFace<'f>>>,
 }
+
+struct BuiltFace<'f> {
+    face: rustybuzz::Face<'f>,
+    /// The characters last asked for and what [`FaceCache::single_advances`]
+    /// found, each at the place that its code point gives it.
+    singles: Vec<(char, Option<u16>)>,
+}
+
+/// The places in [`BuiltFace::singles`]: a prime number, so that the letters of
+/// one alphabet have different ones.
+const SINGLES: usize = 1021;
 
 impl<'f> FaceCache<'f> {
     pub(crate) fn new() -> Self {
@@ -1099,7 +1110,7 @@ impl<'f> FaceCache<'f> {
 
     /// Whether `font` has a glyph for `c`, through this scope's face for it.
     pub(crate) fn has_glyph(&self, font: &'f LoadedFont, c: char) -> bool {
-        self.with_face(font, |face| face.glyph_index(c).is_some())
+        self.with_face(font, |built| built.face.glyph_index(c).is_some())
     }
 
     /// The advance of each cluster of `text` in `font`, at the byte where it
@@ -1108,7 +1119,7 @@ impl<'f> FaceCache<'f> {
     pub(crate) fn advances(&self, text: &str, font: &'f LoadedFont, font_pt: f64, missing: impl Fn(char) -> f64) -> Vec<f64> {
         let mut buffer = rustybuzz::UnicodeBuffer::new();
         buffer.push_str(text);
-        let shaped = self.with_face(font, |face| rustybuzz::shape(face, &[], buffer));
+        let shaped = self.with_face(font, |built| rustybuzz::shape(&built.face, &[], buffer));
         let scale = pt_to_px(font_pt) / f64::from(font.units_per_em);
         let mut advances = vec![0.0; text.len()];
         for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
@@ -1121,6 +1132,24 @@ impl<'f> FaceCache<'f> {
         advances
     }
 
+    /// Like [`Self::advances`], but of each character by itself, without kerning
+    /// or ligatures. It takes a hundredth of the time.
+    pub(crate) fn single_advances(&self, text: &str, font: &'f LoadedFont, font_pt: f64, missing: impl Fn(char) -> f64) -> Vec<f64> {
+        let scale = pt_to_px(font_pt) / f64::from(font.units_per_em);
+        let mut advances = vec![0.0; text.len()];
+        self.with_face(font, |BuiltFace { face, singles }| {
+            singles.resize(SINGLES, ('\0', None));
+            for (at, c) in text.char_indices() {
+                let place = &mut singles[c as usize % SINGLES];
+                if place.0 != c {
+                    *place = (c, face.glyph_index(c).map(|glyph| face.glyph_hor_advance(glyph).unwrap_or(0)));
+                }
+                advances[at] = place.1.map_or_else(|| missing(c), |units| f64::from(units) * scale);
+            }
+        });
+        advances
+    }
+
     /// `shape` with explicit kerning and ligature features. The canvas draws
     /// with the same `GlyphFeatures` (`Painter::paint_glyph_run`).
     pub(crate) fn shape_with(
@@ -1130,7 +1159,7 @@ impl<'f> FaceCache<'f> {
         font_pt: f64,
         features: crate::engine::paint::GlyphFeatures,
     ) -> Option<ShapedRun> {
-        self.with_face(font, |face| shape_with_face(face, text, font_pt, features))
+        self.with_face(font, |built| shape_with_face(&built.face, text, font_pt, features))
     }
 
     /// How far the ink of `run`, shaped with `font` at `font_pt`, reaches above
@@ -1143,9 +1172,9 @@ impl<'f> FaceCache<'f> {
         font_pt: f64,
     ) -> Option<(f64, f64)> {
         let scale = pt_to_px(font_pt) / f64::from(font.units_per_em);
-        self.with_face(font, |face| {
+        self.with_face(font, |built| {
             let glyphs = run.glyphs.iter().filter_map(|g| {
-                let ink = face.glyph_bounding_box(ttf_parser::GlyphId(g.gid as u16))?;
+                let ink = built.face.glyph_bounding_box(ttf_parser::GlyphId(g.gid as u16))?;
                 let (top, bottom) = (f64::from(ink.y_max), f64::from(ink.y_min));
                 Some((top * scale + g.y_offset, -(bottom * scale + g.y_offset)))
             });
@@ -1156,11 +1185,11 @@ impl<'f> FaceCache<'f> {
     fn with_face<T>(
         &self,
         font: &'f LoadedFont,
-        read: impl FnOnce(&rustybuzz::Face<'f>) -> T,
+        read: impl FnOnce(&mut BuiltFace<'f>) -> T,
     ) -> T {
         let mut faces = self.faces.borrow_mut();
         let key = font as *const LoadedFont as usize;
-        read(faces.entry(key).or_insert_with(|| build_face(font)))
+        read(faces.entry(key).or_insert_with(|| BuiltFace { face: build_face(font), singles: Vec::new() }))
     }
 }
 

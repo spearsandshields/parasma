@@ -50,6 +50,16 @@ fn broken(text: &str, room: f64) -> Vec<&str> {
     lines(text, Some(room), &ruler).into_iter().map(|line| &text[line.text]).collect()
 }
 
+/// Letters that move together do not make room for one more word.
+#[test]
+fn a_line_ends_where_it_does_without_kerning() {
+    let single: f64 = "AVAVAV".chars().map(|c| width(c.encode_utf8(&mut [0; 4]))).sum();
+    assert!(width("AVAVAV") < single - 1.0, "the font kerns");
+    let room = |word: f64| 2.0 * word + width(" ");
+    assert_eq!(broken("AVAVAV AVAVAV", room(width("AVAVAV")) + 1.0), ["AVAVAV"; 2]);
+    assert_eq!(broken("AVAVAV AVAVAV", room(single)), ["AVAVAV AVAVAV"]);
+}
+
 #[test]
 fn a_text_that_wraps_stays_inside_its_cell() {
     let words = "one two three four five";

@@ -27,7 +27,6 @@ use crate::engine::fonts::{self, FaceCache, FontCache};
 use crate::engine::images::{draw_picture, PartBytes};
 use crate::engine::paint::{Painter, RunStyle};
 use crate::engine::transform::Xywh;
-use crate::engine::units::pt_to_px;
 
 use super::blank::blank_format;
 use super::format::{CellFont, CellFormat, VAlign};
@@ -622,15 +621,8 @@ fn place_texts<'a>(
         }
 
         let style = cell_run_style(&format.font, font_cache);
-        let metrics_font = font_cache.resolve(&style.family, if style.bold { 700 } else { 400 }, style.italic);
-        let font = metrics_font.or_else(|| font_cache.resolve(&style.family, 400, false));
-        let ruler = Ruler { font, font_pt: style.font_pt, faces: &faces };
-        // The line of the font above and below its baseline, about that of
-        // Calibri as long as the font is not loaded.
-        let (above, below) = match metrics_font.map(|f| fonts::font_metrics(f, style.font_pt)) {
-            Some(m) => (m.line_gap + m.ascent, m.descent),
-            None => (0.95 * pt_to_px(style.font_pt), 0.27 * pt_to_px(style.font_pt)),
-        };
+        let ruler = Ruler::new(&format.font, &style.family, font_cache, &faces);
+        let (above, below) = ruler.line();
 
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
         let align = format.h_align.unwrap_or(cell.align);

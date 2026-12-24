@@ -13,9 +13,10 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::engine::fonts::{font_slot_class, FaceCache, FontSlot, LoadedFont};
+use crate::engine::fonts::{font_metrics, font_slot_class, text_has_complex, FaceCache, FontCache, FontSlot, LoadedFont};
 use crate::engine::units::pt_to_px;
 
+use super::format::CellFont;
 use super::model::{CellText, HAlign};
 
 /// Measures text in the font of a cell.
@@ -25,15 +26,31 @@ pub(super) struct Ruler<'r, 'f> {
     pub(super) faces: &'r FaceCache<'f>,
 }
 
-impl Ruler<'_, '_> {
+impl<'r, 'f> Ruler<'r, 'f> {
+    /// `family` is the one that is loaded for that of `font`.
+    pub(super) fn new(font: &CellFont, family: &str, fonts: &'f FontCache, faces: &'r FaceCache<'f>) -> Self {
+        let weight = if font.bold { 700 } else { 400 };
+        Ruler { font: fonts.resolve(family, weight, font.italic), font_pt: font.face.size_pt, faces }
+    }
+
+    /// The line of the font above and below its baseline, about that of Calibri
+    /// as long as the font is not loaded.
+    pub(super) fn line(&self) -> (f64, f64) {
+        match self.font.map(|font| font_metrics(font, self.font_pt)) {
+            Some(m) => (m.line_gap + m.ascent, m.descent),
+            None => (0.95 * pt_to_px(self.font_pt), 0.27 * pt_to_px(self.font_pt)),
+        }
+    }
+
     /// The advance of each cluster of `text`, at the byte where it begins, and 0
     /// at all others: of the text as the canvas draws it, which puts a space for
-    /// a line break or a tab.
+    /// a line break or a tab. Or, unless it is to be `shaped`, that of each
+    /// character by itself, but for scripts whose letters join.
     ///
     /// A character that the font lacks comes from a font of the browser. It is
     /// about as wide as high in the East Asian scripts, and half that in others.
     /// So is each one as long as there is no font at all.
-    fn advances(&self, text: &str) -> Vec<f64> {
+    fn advances(&self, text: &str, shaped: bool) -> Vec<f64> {
         let em = pt_to_px(self.font_pt);
         let guess = |c| if font_slot_class(c) == FontSlot::EastAsia { em } else { em / 2.0 };
         let Some(font) = self.font else {
@@ -45,7 +62,11 @@ impl Ruler<'_, '_> {
             true => Cow::Owned(text.replace(|c: char| c.is_ascii_control(), " ")),
             false => Cow::Borrowed(text),
         };
-        self.faces.advances(&text, font, self.font_pt, guess)
+        if shaped || (!text.is_ascii() && text_has_complex(&text)) {
+            self.faces.advances(&text, font, self.font_pt, guess)
+        } else {
+            self.faces.single_advances(&text, font, self.font_pt, guess)
+        }
     }
 }
 
@@ -57,8 +78,19 @@ pub(super) struct Line {
     pub(super) advance: f64,
 }
 
-/// The lines of `text` where a line has `room` pixels, or its only line in a cell
-/// that does not wrap, where `room` is `None`.
+/// The lines of `text` where a line has `room` pixels ([`split`]), or its only
+/// line in a cell that does not wrap, where `room` is `None`.
+pub(super) fn lines(text: &str, room: Option<f64>, ruler: &Ruler) -> Vec<Line> {
+    let advances = ruler.advances(text, true);
+    let line = |text: Range<usize>| Line { advance: advances[text.clone()].iter().sum(), text };
+    match room {
+        Some(room) => split(text, room, ruler).into_iter().map(line).collect(),
+        None => vec![line(0..text.len())],
+    }
+}
+
+/// Where the lines of `text` are if a line has `room` pixels: the bytes of each,
+/// without the blanks and the line break at its end.
 ///
 /// A line ends at a line break of the text, at the last place before the edge
 /// where UAX #14 lets it end, and inside a word only if the word alone has more
@@ -66,30 +98,36 @@ pub(super) struct Line {
 /// count, and a line break at the end of the text opens one more line.
 ///
 /// Declared, not measured in Excel: all of that. The standard only says that
-/// "the text in a cell should be line-wrapped within the cell".
-pub(super) fn lines(text: &str, room: Option<f64>, ruler: &Ruler) -> Vec<Line> {
-    let advances = ruler.advances(text);
+/// "the text in a cell should be line-wrapped within the cell". The letters
+/// count without kerning, which takes a hundredth of the time, and a sheet can
+/// ask for the lines of 100,000 texts. The heights that Excel wrote for wrapped
+/// texts in public files agree with that as often as with kerned letters.
+fn split(text: &str, room: f64, ruler: &Ruler) -> Vec<Range<usize>> {
+    let advances = ruler.advances(text, false);
     let advance = |part: Range<usize>| advances[part].iter().sum::<f64>();
-    let Some(room) = room else { return vec![Line { text: 0..text.len(), advance: advance(0..text.len()) }] };
     let room = room + 0.01;
-
     let mut lines = Vec::new();
-    let mut line = Line { text: 0..0, advance: 0.0 };
+    if advance(0..text.len()) <= room && !text.contains(is_line_break) {
+        lines.push(0..text.trim_end_matches(is_blank).len());
+        return lines;
+    }
+
+    let mut line = 0..0;
     // How far the line goes, with the blanks after its last word.
     let mut width = 0.0;
     let mut from = 0;
     for (end, _) in unicode_linebreak::linebreaks(text) {
         let word_end = from + text[from..end].trim_end_matches(is_blank).len();
         let word_width = advance(from..word_end);
-        if line.text.start < from && width + word_width > room {
-            lines.push(std::mem::replace(&mut line, Line { text: from..from, advance: 0.0 }));
+        if line.start < from && width + word_width > room {
+            lines.push(std::mem::replace(&mut line, from..from));
             width = 0.0;
         }
         if word_width > room {
             for (at, &advance) in (from..word_end).zip(&advances[from..]) {
-                if at > line.text.start && advance > 0.0 && width + advance > room {
-                    lines.push(Line { text: line.text.start..at, advance: width });
-                    line.text.start = at;
+                if at > line.start && advance > 0.0 && width + advance > room {
+                    lines.push(line.start..at);
+                    line.start = at;
                     width = 0.0;
                 }
                 width += advance;
@@ -98,17 +136,23 @@ pub(super) fn lines(text: &str, room: Option<f64>, ruler: &Ruler) -> Vec<Line> {
             width += word_width;
         }
         if word_end > from {
-            line = Line { text: line.text.start..word_end, advance: width };
+            line.end = word_end;
         }
         width += advance(word_end..end);
         if text[..end].ends_with(is_line_break) {
-            lines.push(std::mem::replace(&mut line, Line { text: end..end, advance: 0.0 }));
+            lines.push(std::mem::replace(&mut line, end..end));
             width = 0.0;
         }
         from = end;
     }
     lines.push(line);
     lines
+}
+
+/// The first place at or after byte `at` of `text` that is between two
+/// characters.
+fn boundary(text: &str, at: usize) -> usize {
+    (at..text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(text.len())
 }
 
 /// A text of so many bytes is not long.
@@ -128,7 +172,6 @@ pub(super) fn shown_part(
     ruler: &Ruler,
     enough: &dyn Fn(&[Line]) -> bool,
 ) -> (Range<usize>, Rc<[Line]>) {
-    let boundary = |at: usize| (at..text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(text.len());
     let mut len = SHORT_TEXT;
     loop {
         let rest = text.len().saturating_sub(len);
@@ -137,7 +180,7 @@ pub(super) fn shown_part(
             HAlign::Right => rest,
             HAlign::Center => rest / 2,
         };
-        let part = boundary(start)..boundary(start + len);
+        let part = boundary(text, start)..boundary(text, start + len);
         let lines = lines(&text[part.clone()], room, ruler);
         if rest == 0 || enough(&lines) {
             return (part, lines.into());
