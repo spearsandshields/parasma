@@ -14,6 +14,7 @@
 
 mod blank_tests;
 mod bounds_tests;
+mod height_tests;
 mod hidden_tests;
 mod index_tests;
 mod look_tests;

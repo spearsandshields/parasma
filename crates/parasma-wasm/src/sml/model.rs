@@ -13,18 +13,21 @@ use std::rc::Rc;
 use ooxml_sml::ext::{
     // NOTE: `CellExt` is deliberately NOT imported — its `column_number()` is the
     // unchecked A1 column parse; `build_rows` uses the bounded one below.
-    CellValue, FontExt, ResolvedSheet,
+    CellResolveExt, CellValue, FontExt, ResolveContext, ResolvedSheet,
 };
+use ooxml_sml::parsers::FromXml;
 use ooxml_sml::types::{Cell, CellType, Font, Stylesheet};
 
 use crate::engine::fonts::{self, FontCache};
 use crate::engine::units::pt_to_px;
 
 use crate::engine::numfmt::{cell_text, NumberFormat, RawValue};
+use crate::repair::xml_scan::find_tag_end;
 
 use super::blank::blank_format;
 use super::format::CellFormats;
 use super::heights::{given, RowHeights};
+use super::index::attr_val;
 
 /// The face of a workbook whose style sheet names none.
 pub(crate) const DEFAULT_NORMAL_FONT: &str = "Calibri";
@@ -194,11 +197,11 @@ pub(crate) enum CellInput {
 
 impl CellText {
     /// The most bytes of formatted text that a cell keeps for itself.
-    const SHORT: usize = 64;
+    pub(super) const SHORT: usize = 64;
 
     /// The text of `input` in `format`; `raw` is its text in General, which the
     /// cell keeps too.
-    fn of(input: CellInput, raw: &Rc<str>, format: Option<&Rc<NumberFormat>>) -> Self {
+    pub(super) fn of(input: CellInput, raw: &Rc<str>, format: Option<&Rc<NumberFormat>>) -> Self {
         let format = match (&input, format) {
             (CellInput::Text(_), Some(f)) if f.keeps_text() => return CellText::Plain(raw.clone()),
             (_, Some(format)) => format.clone(),
@@ -514,7 +517,7 @@ pub(crate) fn build_rows(
             };
             let place = formats.place(cell.style_index);
             let format = formats.get(place);
-            let (text, raw, align) = resolve_cell(cell, sheet, strings, format.num_fmt.as_ref());
+            let (text, raw, align) = resolve_cell(cell, sheet.context(), strings, format.num_fmt.as_ref());
             // Skip truly-empty cells: they contribute no ink and no
             // geometry (an empty cell is NOT a zero-width column) — UNLESS
             // their format itself paints ink (a fill or border).
@@ -560,7 +563,7 @@ pub(crate) fn build_rows(
 /// so its size has to have an end.
 fn resolve_cell(
     cell: &Cell,
-    sheet: &ResolvedSheet,
+    context: &ResolveContext,
     strings: &[Rc<str>],
     num_fmt: Option<&Rc<NumberFormat>>,
 ) -> (CellText, Rc<str>, HAlign) {
@@ -580,7 +583,7 @@ fn resolve_cell(
         }
     }
 
-    match sheet.cell_value(cell) {
+    match cell.resolved_value(context) {
         CellValue::Empty => (CellText::Plain("".into()), "".into(), HAlign::Left),
         CellValue::String(s) => text(cell_text(&s).into()),
         CellValue::Number(n) => {
@@ -593,6 +596,39 @@ fn resolve_cell(
         CellValue::Boolean(b) => centered((if b { "TRUE" } else { "FALSE" }).into()),
         CellValue::Error(e) => centered(cell_text(&e).into()),
     }
+}
+
+/// The text of the cell that `xml` begins with, and the side that it stands at by
+/// itself: those of [`resolve_cell`].
+pub(super) fn read_cell(xml: &[u8], strings: &[Rc<str>], num_fmt: Option<&Rc<NumberFormat>>) -> Option<(CellText, HAlign)> {
+    if let Some(text) = only_text(xml) {
+        let text: Rc<str> = cell_text(text).into();
+        return Some((CellText::of(CellInput::Text(text.clone()), &text, num_fmt), HAlign::Left));
+    }
+    let mut reader = quick_xml::Reader::from_reader(std::io::Cursor::new(xml));
+    let Ok(quick_xml::events::Event::Start(tag)) = reader.read_event_into(&mut Vec::new()).map(|e| e.into_owned()) else {
+        return None;
+    };
+    let cell = Cell::from_xml(&mut reader, &tag, false).ok()?;
+    let (text, _, align) = resolve_cell(&cell, &ResolveContext::default(), strings, num_fmt);
+    Some((text, align))
+}
+
+/// The text of the cell that `xml` begins with, if the cell has that and nothing
+/// else, without references. The parser takes some times as long to say the same,
+/// and a sheet can have a million such cells.
+fn only_text(xml: &[u8]) -> Option<&str> {
+    let (tag, content) = xml.split_at(find_tag_end(xml)? + 1);
+    let (before, after): (&[u8], &[u8]) = match attr_val(std::str::from_utf8(tag).ok()?, "t")? {
+        "inlineStr" => (b"<is>", b"</t></is></c>"),
+        "str" => (b"", b"</v></c>"),
+        _ => return None,
+    };
+    // Now `<t>`, with or without attributes, or `<v>`.
+    let content = content.strip_prefix(before)?;
+    let text = &content[find_tag_end(content)? + 1..];
+    let (text, rest) = text.split_at(text.iter().position(|b| matches!(b, b'<' | b'&'))?);
+    std::str::from_utf8(text).ok().filter(|_| rest.starts_with(after))
 }
 
 /// Concatenate the text of an inline `<is>` RichString: either the single `<t>`
@@ -835,6 +871,14 @@ pub(crate) fn sheet_defaults(sheet: &ResolvedSheet) -> (f64, ColWidth) {
         if row_height > 0.0 { row_height.max(0.75) } else { 0.0 },
         fmt.and_then(|f| f.default_col_width).map_or(ColWidth::Digits(base), ColWidth::Stored),
     )
+}
+
+/// Whether rows without `@ht` are as high as their text needs. Not where the
+/// default height was "manually set" (`@customHeight`): there "all rows having
+/// this height do not need to express the height" (§18.3.1.81). And not where it
+/// is 0, which hides them.
+pub(crate) fn rows_fit(sheet: &ResolvedSheet) -> bool {
+    sheet_format(sheet).is_none_or(|f| !f.custom_height.unwrap_or(false) && f.default_row_height > 0.0)
 }
 
 /// `Worksheet.sheet_format` accessor (sml-styling-gated field; always present

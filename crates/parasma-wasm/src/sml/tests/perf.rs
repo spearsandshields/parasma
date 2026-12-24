@@ -325,15 +325,12 @@ fn stamped_fixture_parses_with_full_extent_sentinel_and_merges() {
     // The chunk-boundary merge anchor expanded down across 256|257.
     let anchor = p.cells.iter().find(|c| c.ref_a1 == "A255").expect("A255 anchor");
     assert!(anchor.is_merged_anchor && anchor.h > 20.0 * 3.0, "A255:A258 spans 4 bands");
-    // Wrap-without-ht row: the engine has no wrap
-    // auto-height — a row without `ht` gets the 20px default regardless of
-    // wrapText, and the equivalence pin below freezes exactly that. The
-    // cell itself must be present with its wrapText style resolved.
+    // Wrap-without-ht row: as high as its 20 lines, 19 pixels each.
     let wrap = p.cells.iter().find(|c| c.ref_a1 == "B2000").expect("wrap cell present");
     assert!(wrap.text.get().starts_with("This wrap-text cell"));
     let i2000 = p.row_numbers.iter().position(|&n| n == 2000).expect("row 2000 band");
     let band_h = p.row_rails[i2000 + 1] - p.row_rails[i2000];
-    assert!((band_h - 20.0).abs() < 0.01, "no auto-grow today, got {band_h}px");
+    assert!((band_h - 380.0).abs() < 0.01, "got {band_h}px");
 }
 
 /// THE EQUIVALENCE PIN over the generated fixture: the v2 window
@@ -357,12 +354,12 @@ fn stamped_fixture_continuous_geometry_hash_pinned() {
     }
     // PINNED baseline (off the EAGER continuous page — the v2 window path
     // must reproduce it hash-identically; re-pinning = broken equivalence).
-    // Taken anew once, with every box in its place: when the hash began to
-    // count `wrapText`, which the format of B2000 has.
+    // Taken anew twice: when the hash began to count `wrapText`, which the format
+    // of B2000 has, and when row 2000 became as high as the text there needs.
     assert_eq!(a, STAMPED_CI_GEOMETRY_HASH, "stamped fixture geometry drift (0x{a:016x})");
 }
 
-const STAMPED_CI_GEOMETRY_HASH: u64 = 0x57867cfe4789dfd9;
+const STAMPED_CI_GEOMETRY_HASH: u64 = 0x0966c4b3347e8614;
 
 // ─── 1M-row perf baseline + fixture writer (explicit, --ignored) ────────────
 

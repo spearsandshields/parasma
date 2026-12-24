@@ -153,6 +153,8 @@ const MAX_CODES: usize = 1 << 20;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellFormats {
     list: Vec<CellFormat>,
+    /// The size of the Normal style's font.
+    normal_pt: f64,
     /// All pages have the formats at hand, and so the lines of texts in them.
     pub(super) broken: BrokenLines,
 }
@@ -172,6 +174,7 @@ impl CellFormats {
         let fills = shared(stylesheet.fills.as_ref().map(|l| &l.fill), |f| solid_fill(f, colors).map(Rc::from));
         let borders = shared(stylesheet.borders.as_ref().map(|l| &l.border), |b| cell_borders(b, colors).map(Rc::new));
         let mut codes = NumberFormats::new(stylesheet);
+        let normal_pt = normal.size_pt;
         let normal = Rc::new(CellFont::read(&Font::default(), normal, colors));
         let mut format = |xf: &Format| CellFormat {
             num_fmt: codes.get(xf.number_format_id()),
@@ -187,7 +190,7 @@ impl CellFormats {
         if list.is_empty() {
             list.push(format(&Format::default()));
         }
-        CellFormats { list, broken: BrokenLines::default() }
+        CellFormats { list, normal_pt, broken: BrokenLines::default() }
     }
 
     /// The place of the format a cell names with `@s`, which is 0 where it
@@ -198,6 +201,22 @@ impl CellFormats {
 
     pub(crate) fn get(&self, place: u16) -> &CellFormat {
         &self.list[usize::from(place)]
+    }
+
+    /// Whether the font of a format is larger than that of the Normal style, for
+    /// which the default height of a row is made.
+    pub(super) fn is_large(&self, place: u16) -> bool {
+        self.get(place).font.face.size_pt > self.normal_pt
+    }
+
+    /// Whether a cell of a format can need a row that is higher than the default.
+    pub(super) fn can_raise(&self, place: u16) -> bool {
+        self.get(place).wrap || self.is_large(place)
+    }
+
+    /// Whether [`Self::can_raise`] is so for any format.
+    pub(super) fn any_can_raise(&self) -> bool {
+        (0..self.list.len()).any(|place| self.can_raise(place as u16))
     }
 }
 

@@ -206,6 +206,11 @@ impl<'a> CellSearch<'a> {
 /// keeps what it reads. Declared: those past this limit are left out.
 pub(crate) const MAX_REPEATED_BYTES: usize = 64 * 1024 * 1024;
 
+/// The most bytes of wrapped text that a workbook has read to find how high its
+/// rows are, about half a second of them. After that the lines of a text are a
+/// guess by its length ([`wrap::count_lines`]).
+const MAX_FITTED_BYTES: usize = 64 * 1024 * 1024;
+
 /// Each face that the fonts of `stylesheet` name, once, after the one of the
 /// `normal` font.
 fn font_families(normal: &SheetFont, stylesheet: &ooxml_sml::types::Stylesheet) -> Vec<String> {
@@ -257,7 +262,7 @@ impl SmlRenderer {
         // sheet whose husk cannot parse even after the <col> repair is dropped
         // with a warning, never failing the workbook (the shim's Layer 1).
         let names: Vec<Rc<str>> = wb.sheet_names().into_iter().map(|s| model::sheet_name(s).into()).collect();
-        let (indexes, warnings) = index_sheets(names, |i| wb.sheet_xml(i).map_err(|e| e.to_string()), MAX_REPEATED_BYTES);
+        let (indexes, warnings) = index_sheets(names, |i| wb.sheet_xml(i).map_err(|e| e.to_string()), &formats, MAX_REPEATED_BYTES);
 
         // Anchored pictures + embedded charts — the same shared OPC handle
         // (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
@@ -386,7 +391,12 @@ impl SmlRenderer {
         let empty = Vec::new();
         let drawings = self.drawings.get(&*idx.name).unwrap_or(&empty);
         let charts = self.charts.get(&*idx.name).unwrap_or(&empty);
-        let heights = Rc::new(idx.given_heights());
+        // One half is shared out alike, one by the size of the sheets, so that what
+        // a sheet gets does not hang on which is seen first.
+        let sheets = self.indexes.iter().map(|sheet| sheet.xml.len());
+        let half = MAX_FITTED_BYTES as f64 / 2.0;
+        let text = half / sheets.len() as f64 + half * idx.xml.len() as f64 / sheets.sum::<usize>() as f64;
+        let heights = heights::row_heights(idx, mdw, &self.shared_strings, &self.formats, font_cache, text as usize).into();
         let g = Rc::new(GeomState { geom: idx.geom_v2(heights, mdw, drawings, charts), mdw });
         self.geoms.borrow_mut().insert(sheet_idx, g.clone());
         Some(g)
@@ -1545,6 +1555,7 @@ impl SmlRenderer {
 fn index_sheets(
     names: Vec<Rc<str>>,
     mut sheet_xml: impl FnMut(usize) -> Result<Vec<u8>, String>,
+    formats: &CellFormats,
     most_repeated: usize,
 ) -> (Vec<SheetIndex>, Vec<SheetWarning>) {
     let mut indexes: Vec<SheetIndex> = Vec::with_capacity(names.len());
@@ -1558,7 +1569,7 @@ fn index_sheets(
         let index = if repeated > most_repeated {
             Err("too many sheets have the same content".to_string())
         } else {
-            sheet_xml(sheet).and_then(|xml| SheetIndex::build(name, xml))
+            sheet_xml(sheet).and_then(|xml| SheetIndex::build(name, xml, formats))
         };
         match index {
             Ok(index) => {

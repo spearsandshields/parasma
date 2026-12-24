@@ -69,7 +69,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
             continue;
         };
         let xml = wb.sheet_xml(wi).expect("sheet_xml");
-        let idx = SheetIndex::build(name.as_str().into(), xml).expect("index build");
+        let idx = SheetIndex::build(name.as_str().into(), xml, &Default::default()).expect("index build");
 
         // ── husk metadata == eager model metadata ────────────────────────────
         let mut model = SheetModel::from_resolved(
@@ -82,7 +82,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
         assert_eq!(*idx.name, *model.name, "sheet name");
         assert_eq!(idx.col_runs, model.col_runs, "{name}: husk col runs");
         assert_eq!(
-            idx.given_heights(), *model.heights,
+            crate::sml::heights::RowHeights::given(&idx), *model.heights,
             "{name}: row heights"
         );
         assert_eq!(
@@ -121,7 +121,10 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
 
         // ── closed-form geometry == materialized continuous page ────────────
         let drawings = r.drawings.get(name).cloned().unwrap_or_default();
-        let geom = idx.geom(mdw, &drawings);
+        // The model has no lines, so it is given the heights of fitted rows.
+        let ri = r.indexes.iter().position(|ix| *ix.name == **name).expect("the sheet");
+        model.heights = r.ensure_geom(ri, &fc).expect("geom").geom.heights.clone();
+        let geom = idx.geom(model.heights.clone(), mdw, &drawings);
         model.drawings = drawings;
         let p = crate::sml::grid::continuous_page(&model).expect("continuous page");
         let (gw, gh) = crate::sml::grid::gutter_dims(&p);
@@ -131,11 +134,9 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
         assert_px(ih, eh, &format!("{name}: extent height"));
         // The v2 renderer extent (geom_v2: v1 ∪ stamp ∪ content) must agree on
         // these truthful fixtures (stamp == content by construction).
-        if let Some(ri) = r.indexes.iter().position(|ix| *ix.name == **name) {
-            let (vw, vh) = r.grid_extent(ri, &fc).expect("grid_extent");
-            assert_px(vw, ew, &format!("{name}: v2 extent width"));
-            assert_px(vh, eh, &format!("{name}: v2 extent height"));
-        }
+        let (vw, vh) = r.grid_extent(ri, &fc).expect("grid_extent");
+        assert_px(vw, ew, &format!("{name}: v2 extent width"));
+        assert_px(vh, eh, &format!("{name}: v2 extent height"));
 
         {
             let p = &p;
@@ -286,7 +287,7 @@ fn stamped_ci_index_records_rless_heights_merges_and_distrust_fields() {
     ))
     .expect("open");
     let xml = wb.sheet_xml(0).expect("sheet_xml");
-    let idx = SheetIndex::build("Stamped".into(), xml).expect("build");
+    let idx = SheetIndex::build("Stamped".into(), xml, &Default::default()).expect("build");
     let rows = STAMPED_CI_ROWS;
     let half = rows / 2;
 
@@ -330,7 +331,7 @@ fn understating_stamp_keeps_scanned_truth_distinct() {
     <row r="10"><c r="E10" t="n"><v>5</v></c></row>
   </sheetData>
 </worksheet>"#;
-    let idx = SheetIndex::build("S".into(), xml.as_bytes().to_vec()).expect("build");
+    let idx = SheetIndex::build("S".into(), xml.as_bytes().to_vec(), &Default::default()).expect("build");
     assert_eq!(idx.stamped_dimension, Some((1, 1, 2, 2)), "the file's (lying) claim");
     assert_eq!(idx.content_bounds, Some((1, 1, 10, 5)), "the scanned truth");
     assert_eq!(idx.used_range_v1, Some((1, 1, 10, 5)), "fork-mirror range (rows-derived)");
@@ -355,11 +356,11 @@ fn sparse_stamp_indexes_present_rows_only_with_closed_form_extent() {
   </sheetData>
 </worksheet>"#
     );
-    let idx = SheetIndex::build("S".into(), xml.into_bytes()).expect("build");
+    let idx = SheetIndex::build("S".into(), xml.into_bytes(), &Default::default()).expect("build");
     assert_eq!(idx.rows.len(), 3, "sparse: present rows only");
     assert_eq!(idx.used_range_v1, Some((1, 1, total, 10)));
 
-    let geom = idx.geom(9.0, &[]);
+    let geom = idx.geom(crate::sml::heights::RowHeights::given(&idx).into(), 9.0, &[]);
     // Closed-form height: (total − 1 exception) × 20px + 60px.
     let expected_h = (total as f64 - 1.0) * 20.0 + 60.0;
     assert_eq!(geom.content_h, expected_h);
@@ -390,7 +391,7 @@ fn perf_index_stamped_1m() {
     let xml_len = xml.len();
 
     let t = Instant::now();
-    let idx = SheetIndex::build("Stamped".into(), xml).expect("build");
+    let idx = SheetIndex::build("Stamped".into(), xml, &Default::default()).expect("build");
     let build_ms = t.elapsed().as_secs_f64() * 1e3;
 
     assert_eq!(idx.rows.len(), STAMPED_1M_ROWS as usize, "all physically-present rows indexed");
@@ -399,7 +400,7 @@ fn perf_index_stamped_1m() {
     // (all stamped heights are binary-exact px).
     let r = SmlRenderer::from_xlsx(bytes).expect("from_xlsx");
     let t = Instant::now();
-    let geom = idx.geom(r.normal_font().digit_px(&fc), &[]);
+    let geom = idx.geom(crate::sml::heights::RowHeights::given(&idx).into(), r.normal_font().digit_px(&fc), &[]);
     let geom_ms = t.elapsed().as_secs_f64() * 1e3;
     let eager = r.grid_extent(0, &fc).expect("grid_extent");
     assert_eq!(geom.extent_px(), eager, "closed-form extent == eager extent at 1M rows");

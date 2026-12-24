@@ -84,8 +84,12 @@ are held stable regardless.
 - Spreadsheets: a cell with the format "wrap text" breaks its text into lines
   inside the cell, and so does one whose text is justified or distributed. The
   text ran over the cells next to it, or was cut off there. Lines that have no
-  room are cut off at the cell: a row that has no height in the file does not
-  grow yet.
+  room are cut off at the cell.
+- Spreadsheets: a row that has no height in the file is as high as its text needs,
+  for lines that wrap and for a larger font, as in Excel. Many programs write no
+  heights. Such rows all had the default height, and most of a longer text was
+  not to be seen. The sheet prints on more pages then. A row with a height of its
+  own keeps it.
 - Spreadsheets: a title merged over empty columns has its whole width in the grid,
   and stands in the middle of it. It was cut off after the last column with a
   cell of its own. The same goes for rows, and one can scroll to the end of both.

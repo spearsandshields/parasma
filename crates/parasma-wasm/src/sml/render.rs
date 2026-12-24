@@ -76,12 +76,6 @@ fn hidden_boundary_marks(rails: &[f64]) -> Vec<f64> {
 /// `cellXfs@indent`.
 const CELL_TEXT_INSET_PX: f64 = 3.0;
 
-/// What of a cell's width its text does not take: "4 pixels of margin padding
-/// (two on each side), plus 1 pixel padding for the gridlines" (§18.3.1.13). A
-/// line that wraps has the rest, so a column as wide as its longest text takes
-/// that on one line.
-const COLUMN_PADDING_PX: f64 = 5.0;
-
 /// White page background so the print-page reads like paper (matches the WML
 /// `render_page` prologue).
 const PAGE_BG: &str = "#ffffff";
@@ -636,7 +630,7 @@ fn place_texts<'a>(
         // are to spread.
         let v_align = if in_full || format.v_align != VAlign::Spread { format.v_align } else { VAlign::Top };
         let line_h = above + below;
-        let room = wraps.then_some(cell.w - COLUMN_PADDING_PX);
+        let room = wraps.then_some(wrap::room(cell.w));
         let (part, lines) = if in_full {
             (0..whole.len(), page.formats.broken.of(&cell.text, room, &ruler))
         } else if wraps {

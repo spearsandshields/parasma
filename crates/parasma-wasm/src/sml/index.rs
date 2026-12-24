@@ -11,7 +11,8 @@
 //!    the same rule `SheetModel::from_resolved` applies), the byte offset of
 //!    the `<row` start tag into the retained XML, the byte end just past the
 //!    row's close (the window-slice seam), the `@ht` height exception, and the
-//!    row's populated-column bounds from its `<c r="…">` refs.
+//!    row's populated-column bounds from its `<c r="…">` refs. It notes the cells
+//!    too that can make a row without `@ht` higher ([`Raisers`]).
 //!  - **Husk parse**: the `<sheetData>…</sheetData>` content is located
 //!    quote-aware (the `repair::xml_scan` discipline: quoted attribute values,
 //!    comments, CDATA, PIs are all honored) and spliced OUT; the remaining
@@ -53,14 +54,15 @@ use ooxml_sml::parsers::ParseError;
 use crate::repair::xml_scan::find_tag_end;
 
 use super::drawings::SheetDrawing;
-use super::heights::{given, RowHeights};
+use super::format::CellFormats;
+use super::heights::{given, Raiser, Raisers, RowHeights};
 use super::grid::{
     row_gutter_width_for_max_row, PageImage, COL_GUTTER_H, EMPTY_SHEET_DEFAULT_COLS,
     EMPTY_SHEET_DEFAULT_ROWS,
 };
 use super::model::{
     collect_col_runs, collect_merges, frozen_pane, grid_lines_enabled, parse_merge_ref,
-    sheet_defaults, ColRun, ColWidth, MergeRegion, MAX_ADDRESSABLE_ROW,
+    rows_fit, sheet_defaults, ColRun, ColWidth, MergeRegion, MAX_ADDRESSABLE_ROW,
 };
 
 /// One PRESENT `<row>` in the sheetData span (sparse: absent rows have no
@@ -77,7 +79,8 @@ pub(crate) struct RowEntry {
     /// Whether `@r` was explicit (the window envelope builder stamps `r` on a
     /// slice's first row when implied numbering would desynchronize).
     pub(crate) explicit_r: bool,
-    /// `@ht` in points (§18.3.1.73) — a height exception. `None` → default.
+    /// `@ht` in points (§18.3.1.73) — a height exception. `None` → as high as its
+    /// text needs ([`super::heights::row_heights`]).
     pub(crate) ht_pt: Option<f64>,
     /// `@hidden` (§18.3.1.73), or the Excel equivalence `ht="0"` +
     /// `customHeight`. A hidden row joins the exception path with height 0.
@@ -101,6 +104,9 @@ pub(crate) struct SheetIndex {
     pub(crate) sheet_data: Range<usize>,
     /// Present rows in document order.
     pub(crate) rows: Vec<RowEntry>,
+    /// The cells that can make their rows higher than the default, in the same
+    /// order. Few sheets have any.
+    pub(super) raisers: Box<[Raiser]>,
 
     // ── husk-parsed metadata (everything SheetModel reads except rows) ──────
     /// The stamped `<dimension ref>` (§18.3.1.35) — the FILE's claim, kept
@@ -136,7 +142,7 @@ impl SheetIndex {
     /// Build the index from a sheet's raw (decompressed, possibly
     /// package-repaired) worksheet XML. O(bytes): one span scan + one row
     /// scan + the husk parse (tiny — sheetData is spliced out).
-    pub(crate) fn build(name: Rc<str>, xml: Vec<u8>) -> Result<SheetIndex, String> {
+    pub(crate) fn build(name: Rc<str>, xml: Vec<u8>, formats: &CellFormats) -> Result<SheetIndex, String> {
         let span = find_sheet_data(&xml);
         let (content, husk) = match &span {
             Some(sd) if !sd.self_closing => (
@@ -179,7 +185,10 @@ impl SheetIndex {
         let merges = collect_merges(&rs);
         let pane = frozen_pane(&rs);
 
-        let rows = scan_rows(&xml, content.clone());
+        let fits = rows_fit(&rs) && formats.any_can_raise();
+        let mut raisers = fits.then(|| Raisers::new(formats, &col_runs, &merges));
+        let rows = scan_rows(&xml, content.clone(), &mut raisers);
+        let raisers = raisers.map_or(Box::default(), |raisers| raisers.found.into());
 
         // ── used_range_v1: EXACT mirror of fork dimensions() ────────────────
         // DEVIATION (deliberate): rows outside the addressable grid are
@@ -232,6 +241,7 @@ impl SheetIndex {
             xml,
             sheet_data: content,
             rows,
+            raisers,
             stamped_dimension,
             col_runs,
             default_row_height_pt,
@@ -287,14 +297,13 @@ impl SheetIndex {
     /// `mdw` is the measured Maximum Digit Width (§18.3.1.13);
     /// `drawings` are the sheet's OPC-parsed picture anchors — the used
     /// range extends under a floating picture exactly as `paginate` extends it.
-    pub(crate) fn geom(&self, mdw: f64, drawings: &[SheetDrawing]) -> IndexGeom {
-        self.geom_for(self.v1_range(), self.given_heights().into(), mdw, drawings, &[])
+    pub(crate) fn geom(&self, heights: Rc<RowHeights>, mdw: f64, drawings: &[SheetDrawing]) -> IndexGeom {
+        self.geom_for(self.v1_range(), heights, mdw, drawings, &[])
     }
 
-    /// The heights that the file gives its rows.
-    pub(crate) fn given_heights(&self) -> RowHeights {
-        let own = self.rows.iter().filter_map(|row| Some((row.row, given(row.hidden, row.ht_pt)?)));
-        RowHeights::new(self.default_row_height_pt, own)
+    /// The heights that the file gives its rows, in points.
+    pub(super) fn given_heights(&self) -> impl Iterator<Item = (u32, f64)> + '_ {
+        self.rows.iter().filter_map(|row| Some((row.row, given(row.hidden, row.ht_pt)?)))
     }
 
     /// Build the closed-form geometry over the EFFECTIVE (distrust-union)
@@ -628,8 +637,9 @@ fn find_sheet_data(b: &[u8]) -> Option<SheetDataSpan> {
 
 /// The pre-scan row pass: walk the sheetData content span and
 /// record one [`RowEntry`] per `<row>` start tag — `@r` or implied numbering,
-/// byte offsets, `@ht`, and the populated-column bounds from `<c r>` refs.
-fn scan_rows(b: &[u8], span: Range<usize>) -> Vec<RowEntry> {
+/// byte offsets, `@ht`, and the populated-column bounds from `<c r>` refs. The
+/// cells of rows without a height go to `raisers` too, if there are any to find.
+fn scan_rows(b: &[u8], span: Range<usize>, raisers: &mut Option<Raisers>) -> Vec<RowEntry> {
     let mut out: Vec<RowEntry> = Vec::new();
     let mut next_row: u32 = 1;
     let mut i = span.start;
@@ -646,12 +656,15 @@ fn scan_rows(b: &[u8], span: Range<usize>) -> Vec<RowEntry> {
         if b[i..].starts_with(b"</") {
             let nl = name_len(&b[i + 2..]);
             let after = find_tag_end(&b[i..]).map_or(end, |e| i + e + 1);
-            if local_name(&b[i + 2..i + 2 + nl]) == b"row" {
+            let local = local_name(&b[i + 2..i + 2 + nl]);
+            if local == b"row" {
                 if let Some(e) = out.last_mut() {
                     if e.byte_end == 0 {
                         e.byte_end = after.min(end) as u32;
                     }
                 }
+            } else if let Some(raisers) = raisers.as_mut().filter(|_| local == b"c") {
+                raisers.cell_end();
             }
             i = after;
             continue;
@@ -685,6 +698,9 @@ fn scan_rows(b: &[u8], span: Range<usize>) -> Vec<RowEntry> {
             // scan, so the entry itself is still pushed (byte offsets stay honest
             // and following cells attach to the right row).
             next_row = row.saturating_add(1);
+            if let Some(raisers) = raisers {
+                raisers.row(row, given(hidden, ht_pt).is_none(), tag);
+            }
             out.push(RowEntry {
                 row,
                 byte_off: i as u32,
@@ -710,11 +726,17 @@ fn scan_rows(b: &[u8], span: Range<usize>) -> Vec<RowEntry> {
                             e.min_col = e.min_col.min(col);
                             e.max_col = e.max_col.max(col);
                         }
+                        if let Some(raisers) = raisers {
+                            raisers.cell(col, tag, i);
+                        }
                     }
                 }
             }
         }
         i = tag_gt + 1;
+        if let Some(raisers) = raisers.as_mut().filter(|_| local == b"v") {
+            raisers.value(&b[i..]);
+        }
     }
     if let Some(e) = out.last_mut() {
         if e.byte_end == 0 {
@@ -727,7 +749,7 @@ fn scan_rows(b: &[u8], span: Range<usize>) -> Vec<RowEntry> {
 /// Whether boolean attribute `name` is ON in a start tag (`ST_Xstring bool`:
 /// `"1"`/`"true"`; absent or `"0"`/`"false"` → off — the xml_scan discipline,
 /// mirroring `ooxml_xml::ooxml_bool`).
-fn attr_bool_on(tag: &str, name: &str) -> bool {
+pub(super) fn attr_bool_on(tag: &str, name: &str) -> bool {
     matches!(attr_val(tag, name), Some("1") | Some("true"))
 }
 
@@ -735,7 +757,7 @@ fn attr_bool_on(tag: &str, name: &str) -> bool {
 /// (whole-name match, prefix-tolerant, single- or double-quoted values).
 /// Returns the RAW value text (entities undecoded — the targeted attrs are
 /// numeric, the xml_scan discipline).
-fn attr_val<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
+pub(super) fn attr_val<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
     let b = tag.as_bytes();
     // Skip "<name" (or "</name").
     let mut i = 1 + name_len(&b[1..]);
@@ -799,7 +821,7 @@ mod tests {
     }
 
     fn build(body: &str) -> SheetIndex {
-        SheetIndex::build("T".into(), ws(body)).expect("index build")
+        SheetIndex::build("T".into(), ws(body), &Default::default()).expect("index build")
     }
 
     #[test]
@@ -852,7 +874,7 @@ mod tests {
         );
         let sd = find_sheet_data(xml.as_bytes()).expect("sheetData located");
         assert!(!sd.self_closing);
-        let rows = scan_rows(xml.as_bytes(), sd.content.clone());
+        let rows = scan_rows(xml.as_bytes(), sd.content.clone(), &mut None);
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].row, rows[0].explicit_r, rows[0].max_col), (1, false, 1));
         assert_eq!((rows[1].row, rows[1].ht_pt), (5, Some(24.0)));
@@ -864,7 +886,7 @@ mod tests {
         let xml = format!(
             r#"<worksheet xmlns="{NS}"><dimension ref="A1"/><sheetData/></worksheet>"#
         );
-        let idx = SheetIndex::build("T".into(), xml.into_bytes()).expect("build");
+        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &Default::default()).expect("build");
         assert!(idx.rows.is_empty());
         assert!(idx.sheet_data.is_empty());
         assert_eq!(idx.used_range_v1, None, "the fork-mirror range of an empty sheet");
@@ -893,7 +915,7 @@ mod tests {
         let xml = format!(
             r#"<worksheet xmlns="{NS}"><dimension ref="B2:D9"/><sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews><sheetFormatPr defaultRowHeight="12" defaultColWidth="11"/><cols><col min="2" max="3" width="14" customWidth="1"/></cols><sheetData><row r="2" ht="20"><c r="B2" t="n"><v>1</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="B2:C3"/></mergeCells></worksheet>"#
         );
-        let idx = SheetIndex::build("T".into(), xml.into_bytes()).expect("build");
+        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &Default::default()).expect("build");
         assert_eq!(idx.default_row_height_pt, 12.0);
         assert_eq!(idx.default_col_width, ColWidth::Stored(11.0));
         assert!(!idx.show_grid_lines);

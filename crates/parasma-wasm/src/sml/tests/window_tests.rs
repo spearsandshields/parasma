@@ -204,7 +204,7 @@ fn grid_cell_at_resolves_covered_cell_to_its_anchor() {
 fn idx_of(body: &str) -> SheetIndex {
     let xml =
         format!(r#"<worksheet xmlns="{NS}"><sheetData>{body}</sheetData></worksheet>"#);
-    SheetIndex::build("T".into(), xml.into_bytes()).expect("index build")
+    SheetIndex::build("T".into(), xml.into_bytes(), &CellFormats::default()).expect("index build")
 }
 
 /// Parse rows via N chunk-aligned envelope slices and via ONE full-range
@@ -273,7 +273,7 @@ fn a_slice_of_rows_leaves_out_what_follows_them() {
         let xml = format!(
             r#"<x:worksheet xmlns:x="{NS}"><x:sheetData><x:row r="1"><x:c r="A1"><x:v>7</x:v></x:c></x:row></x:sheetData>{tail}</x:worksheet>"#
         );
-        let idx = SheetIndex::build("T".into(), xml.into_bytes()).expect("index");
+        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &CellFormats::default()).expect("index");
         assert_eq!(&*window::parse_rows_window(&idx, 1, 1, &[], &CellFormats::default())[0].cells[0].raw, "7");
         idx.envelope(0, 1)
     };
@@ -307,7 +307,7 @@ fn envelope_cdata_quotes_and_prefixed_streams_survive_slicing() {
     let xml = format!(
         r#"<x:worksheet xmlns:x="{NS}"><x:sheetData><x:row r="1"><x:c r="A1" t="n"><x:v>7</x:v></x:c></x:row><x:row><x:c r="A2" t="n"><x:v>8</x:v></x:c></x:row></x:sheetData></x:worksheet>"#
     );
-    let idx = SheetIndex::build("X".into(), xml.into_bytes()).expect("index");
+    let idx = SheetIndex::build("X".into(), xml.into_bytes(), &CellFormats::default()).expect("index");
     let rows = window::parse_rows_window(&idx, 2, 2, &[], &formats);
     assert_eq!(rows.len(), 1, "r-less prefixed row sliced alone");
     assert_eq!(rows[0].row, 2, "stamped r on a PREFIXED r-less row");
@@ -508,7 +508,7 @@ fn lazy_pagination_matches_eager_on_normal_fixtures() {
         let mut wb = ooxml_sml::workbook::Workbook::from_reader(std::io::Cursor::new(bytes)).expect("open");
         let (sheets, _) = crate::sml::shim::load_sheets_tolerant(&mut wb);
         let mut eager = Vec::new();
-        for ls in &sheets {
+        for (i, ls) in sheets.iter().enumerate() {
             let mut m = SheetModel::from_resolved(
                 &ls.sheet,
                 r.normal_font(),
@@ -517,6 +517,8 @@ fn lazy_pagination_matches_eager_on_normal_fixtures() {
                 &r.formats,
             );
             m.drawings = r.drawings.get(&m.name).cloned().unwrap_or_default();
+            // The model has no lines, so it is given the heights of fitted rows.
+            m.heights = r.ensure_geom(i, &fc).expect("geom").geom.heights.clone();
             eager.extend(grid::paginate(&m, r.page_box()));
         }
 
