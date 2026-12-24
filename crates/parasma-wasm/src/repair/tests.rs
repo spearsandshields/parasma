@@ -558,6 +558,7 @@ mod wml_nesting {
             ("_rels/.rels", rels.as_bytes().to_vec()),
             ("word/document.xml", doc.into_bytes()),
         ]);
+        let bytes = crate::repair::checked_docx(bytes).expect("within the limits once cut");
         assert!(
             crate::repair::load_docx_tolerant(bytes).is_ok(),
             "a beyond-cap nested docx must load via RULE 7 truncation"

@@ -2372,7 +2372,7 @@ impl Viewer {
     /// `run_layout()` (which can stream pages back via callback).
     #[wasm_bindgen(js_name = loadDocx)]
     pub fn load_docx(&mut self, bytes: Vec<u8>) -> Result<(), JsValue> {
-        package_limits::check(&bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let bytes = repair::checked_docx(bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
         // Tolerant load (RULE 2): try the original bytes first; ONLY on a
         // missing-required-attribute failure (e.g. a gutter-less
         // `<w:pgMar>` from a third-party generator) do we inject the

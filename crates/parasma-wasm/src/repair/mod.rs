@@ -79,6 +79,7 @@ pub(crate) use pml_custgeom::strip_custgeom as pml_strip_custgeom;
 
 // RULE 7 — table-nesting depth cap (EAGER: stack overflow is uncatchable).
 mod wml_nesting;
+pub(crate) use wml_nesting::checked_docx;
 
 // RULE 6 — ISO Strict → Transitional namespace downgrade (translation shim;
 // retirable if the fork gains native Strict-namespace support).

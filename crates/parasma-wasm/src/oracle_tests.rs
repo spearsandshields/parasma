@@ -11652,10 +11652,13 @@ fn probe_open_arbitrary_docx() {
     load_test_fonts(&mut viewer);
     let t0 = std::time::Instant::now();
     // Same order as load_docx: the bomb guard runs before any parse.
-    if let Err(e) = crate::package_limits::check(&bytes) {
-        println!("PROBE_REFUSED {e} ms={}", t0.elapsed().as_millis());
-        return;
-    }
+    let bytes = match crate::repair::checked_docx(bytes) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            println!("PROBE_REFUSED {e} ms={}", t0.elapsed().as_millis());
+            return;
+        }
+    };
     let guard_ms = t0.elapsed().as_millis();
     if let Err(e) = crate::repair::load_docx_tolerant(bytes.clone()) {
         println!("PROBE_PARSE_ERR {e}");

@@ -9,20 +9,22 @@
 //! A stack overflow is an UNCATCHABLE abort, not an `Err` — so unlike RULE
 //! 2/5/6 this rule cannot dispatch on failure. It is dispatch-on-SIGNATURE
 //! (eager pre-scan, the retired RULE-4 shape, kept for the same reason it was
-//! chosen there): before the FIRST parse attempt, scan `word/document.xml`
+//! chosen there): before the FIRST parse attempt, where the package check found
+//! elements nested deep enough for it ([`checked_docx`]), scan `word/document.xml`
 //! for `<w:tbl>` nesting depth; beyond [`MAX_TBL_DEPTH`] the offending
 //! subtree is replaced with a marker paragraph. Legitimate documents nest
 //! single digits deep — 32 is far past any real file while keeping parser AND
 //! layout recursion trivially inside the wasm stack (~1 MB dies around ~600
-//! levels). Files at or under the cap are returned BYTE-IDENTICAL; every load
-//! pays one extra inflate of document.xml plus ONE linear tag-event scan (the
-//! depth gate) — the rewrite itself runs only on genuinely deep nesting.
+//! levels). Files at or under the cap are returned BYTE-IDENTICAL, and all but
+//! the deepest of them are not read again for it.
 //!
 //! Word opens such files (slowly); no real document needs 5000
 //! levels — the graceful degrade (everything above the cap intact, a visible
 //! `[nested table truncated]` marker at the cap) is the honest rendering.
 
 use std::io::{Cursor, Read};
+
+use crate::package_limits::{check, PackageLimit};
 
 /// Maximum permitted `<w:tbl>` nesting depth. Beyond this, subtrees truncate.
 pub(crate) const MAX_TBL_DEPTH: usize = 32;
@@ -32,11 +34,26 @@ pub(crate) const MAX_TBL_DEPTH: usize = 32;
 /// context a table may appear in.
 const MARKER: &str = "<w:p><w:r><w:t>[nested table truncated]</w:t></w:r></w:p>";
 
+/// The package of a document, checked against the limits
+/// ([`package_limits`](crate::package_limits)), and with the tables cut that nest
+/// too deep. One whose elements still nest too deep for the limits is refused.
+pub(crate) fn checked_docx(bytes: Vec<u8>) -> Result<Vec<u8>, PackageLimit> {
+    match check(&bytes) {
+        // A table in a cell is three elements deeper: the table, its row, its cell.
+        Ok(deepest) if deepest <= 3 * MAX_TBL_DEPTH => Ok(bytes),
+        Ok(_) | Err(PackageLimit::Depth { .. }) => {
+            let bytes = cap_package_nesting(bytes);
+            check(&bytes).map(|_| bytes)
+        }
+        Err(refused) => Err(refused),
+    }
+}
+
 /// Cap the package's table nesting: returns the original bytes when within
 /// the cap (or on any structural problem — the parse then proceeds and
 /// surfaces its own error), or a rebuilt package with `word/document.xml`
 /// truncated at [`MAX_TBL_DEPTH`].
-pub(crate) fn cap_package_nesting(bytes: Vec<u8>) -> Vec<u8> {
+fn cap_package_nesting(bytes: Vec<u8>) -> Vec<u8> {
     let Some(doc_xml) = read_document_xml(&bytes) else {
         return bytes;
     };

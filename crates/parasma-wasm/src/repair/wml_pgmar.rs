@@ -46,10 +46,6 @@ const PGMAR_REQUIRED: [&str; 7] = [
 pub(crate) fn load_docx_tolerant(
     bytes: Vec<u8>,
 ) -> Result<Document<Cursor<Vec<u8>>>, ooxml_wml::Error> {
-    // RULE 7 — EAGER (a stack overflow is an uncatchable abort, so this one
-    // cannot dispatch on failure): cap pathological table nesting BEFORE the
-    // first parse. Within-cap files pass through byte-identically.
-    let bytes = super::wml_nesting::cap_package_nesting(bytes);
     let first = Document::from_reader(Cursor::new(bytes.clone()));
     let err = match first {
         Ok(doc) => return Ok(doc),
