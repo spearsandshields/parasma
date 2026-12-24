@@ -257,7 +257,7 @@ impl SmlRenderer {
         // Workbook colour context — theme palette via the shared OPC
         // self-parse of the theme part, indexed palette from the stylesheet.
         let color_ctx = model::ColorCtx::build(parse_workbook_theme(opc_pkg.as_mut(), &book.path), wb.styles());
-        let mut formats = CellFormats::read(wb.styles(), &normal_font, &color_ctx);
+        let mut formats = CellFormats::read(wb.styles(), &normal_font, &color_ctx, book.date1904);
 
         // Grid v2: shared strings via the shared OPC handle + the fork's
         // generated `SharedStrings` parser (the lazy path never calls
@@ -1581,6 +1581,8 @@ pub(crate) struct WorkbookPart {
     /// The place in `sheets` of the one that it was saved on (§18.2.30 `@activeTab`).
     /// A workbook has a view for each of its windows, and the first one counts here.
     active_tab: usize,
+    /// Whether its dates count from 1904 (§18.2.28 `@date1904`).
+    date1904: bool,
 }
 
 impl WorkbookPart {
@@ -1598,7 +1600,8 @@ impl WorkbookPart {
         });
         let Some(book) = book else { return WorkbookPart { path, ..Self::default() } };
         let active_tab = book.book_views.and_then(|views| views.workbook_view.first()?.active_tab);
-        WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize }
+        let date1904 = book.workbook_pr.and_then(|pr| pr.date1904).unwrap_or(false);
+        WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize, date1904 }
     }
 }
 

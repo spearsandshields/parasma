@@ -191,6 +191,8 @@ struct ChartModel {
     categories: Vec<String>,
     series: Vec<Series>,
     legend: Option<Legend>,
+    /// Whether its dates count from 1904 (§21.2.2.38).
+    date1904: bool,
     val_axis: Axis,
     cat_axis: Axis,
     blanks: Blanks,
@@ -430,12 +432,14 @@ impl ChartModel {
         // §21.2.2.128 `order`: series plot and list in this order.
         raw.sort_by_key(|s| s.order);
 
+        let date1904 = chart_bool(cs.date1904.as_deref()).unwrap_or(false);
+
         // Categories: the first series that names any; else 1..N.
         let most = (MAX_VALUES / raw.len()).min(MAX_POINTS);
         let n_points = raw.iter().map(|s| point_count(s.val).min(most)).max().unwrap_or(0);
         let categories = raw
             .iter()
-            .find_map(|s| category_labels(s.cat, most))
+            .find_map(|s| category_labels(s.cat, most, date1904))
             .unwrap_or_else(|| (1..=n_points.max(1)).map(|i| i.to_string()).collect());
         let n_cats = categories.len().max(n_points);
 
@@ -485,6 +489,7 @@ impl ChartModel {
             categories,
             series,
             legend: legend(chart.legend.as_deref()),
+            date1904,
             val_axis,
             cat_axis,
             blanks: match chart.disp_blanks_as.as_deref().and_then(|d| d.value.as_ref()) {
@@ -666,7 +671,7 @@ fn numeric_values(val: Option<&ooxml_dml::types::NumericDataSource>, most: usize
 /// Category labels by point index: strings, numbers (as written), string or
 /// number literals, or the first level of a multi-level reference. `None`
 /// when the series names no categories. There are at most `most`.
-fn category_labels(cat: Option<&ooxml_dml::types::AxisDataSource>, most: usize) -> Option<Vec<String>> {
+fn category_labels(cat: Option<&ooxml_dml::types::AxisDataSource>, most: usize, date1904: bool) -> Option<Vec<String>> {
     let cat = cat?;
     let place = |pts: Vec<(u32, String)>, count: Option<u32>| {
         let n = count.map(|c| c as usize).unwrap_or_else(|| pts.iter().map(|p| p.0 as usize + 1).max().unwrap_or(0));
@@ -689,7 +694,7 @@ fn category_labels(cat: Option<&ooxml_dml::types::AxisDataSource>, most: usize) 
         let shown = |p: &ooxml_dml::types::NumericValue| {
             let code = p.format_code.as_deref().or(nd.format_code.as_deref()).filter(|c| !c.eq_ignore_ascii_case("general"));
             match (code, p.v.trim().parse::<f64>()) {
-                (Some(code), Ok(v)) => number_label(v, code),
+                (Some(code), Ok(v)) => number_label(v, code, date1904),
                 _ => p.v.to_string(),
             }
         };
@@ -947,15 +952,16 @@ impl ChartModel {
             self.val_axis.num_fmt.clone().or_else(|| self.value_format.clone())
         };
         match code.filter(|c| !c.eq_ignore_ascii_case("general")) {
-            Some(code) => number_label(v, &code),
+            Some(code) => number_label(v, &code, self.date1904),
             None => label(v),
         }
     }
 }
 
-/// `v` in the number format `code`.
-fn number_label(v: f64, code: &str) -> String {
-    text_of(&RawValue::Number(v), &NumberFormat::parse(code))
+/// `v` in the number format `code`, in a chart whose dates count from 1904 if
+/// `date1904`.
+fn number_label(v: f64, code: &str, date1904: bool) -> String {
+    text_of(&RawValue::Number(v), &NumberFormat::parse(code).with_1904(date1904))
 }
 
 /// A number in General style: no trailing zeros, at most two decimals.

@@ -4,15 +4,15 @@
 
 use super::*;
 
-fn shown(n: f64, code: &str) -> String {
-    let format = NumberFormat::parse(code);
+fn shown(n: f64, code: &str, date1904: bool) -> String {
+    let format = NumberFormat::parse(code).with_1904(date1904);
     written(&RawValue::Number(n), Some(&format), GENERAL_CHARS).unwrap_or("####".into())
 }
 
-/// Every `(value, code, text)`.
+/// Every `(value, code, text)` in the 1900 date system.
 fn all(cases: &[(f64, &str, &str)]) {
     for (n, code, text) in cases {
-        assert_eq!(shown(*n, code), *text, "{code} of {n}");
+        assert_eq!(shown(*n, code, false), *text, "{code} of {n}");
     }
 }
 
@@ -103,6 +103,19 @@ fn the_first_and_the_last_days() {
         (-1.0, "yyyy-mm-dd", "####"),
         (-0.5, "h:mm", "####"),
     ]);
+    let dates_of_1904 = [
+        (0.0, "yyyy-mm-dd", "1904-01-01"),
+        (0.0, "ddd", "Fri"),
+        (43830.0, "yyyy-mm-dd", "2024-01-01"),
+        (2957003.0, "yyyy-mm-dd", "9999-12-31"),
+        (2957004.0, "yyyy-mm-dd", "####"),
+        (-1.0, "yyyy-mm-dd", "-1904-01-02"),
+        (-0.085462962962963, "[h]:mm:ss", "-2:03:04"),
+        (0.5, "h:mm", "12:00"),
+    ];
+    for (n, code, text) in dates_of_1904 {
+        assert_eq!(shown(n, code, true), text, "{code} of {n}");
+    }
 }
 
 /// The parser counts the years one by one.
@@ -199,7 +212,7 @@ fn one_section_keeps_the_sign_whatever_its_condition() {
 /// a date without names has four digits here, and two on the Mac that was asked.
 #[test]
 fn built_in_ids() {
-    let shown = |id: u32, n: f64| shown(n, &resolve_format_code(id, []).unwrap());
+    let shown = |id: u32, n: f64| shown(n, &resolve_format_code(id, []).unwrap(), false);
     for id in (27..=31).chain([14, 36]).chain(50..=58) {
         assert_eq!(shown(id, 45292.75), "1/1/2024", "{id}");
     }

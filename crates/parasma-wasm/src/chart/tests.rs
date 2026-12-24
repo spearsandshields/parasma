@@ -257,6 +257,25 @@ fn axis_and_category_label_formats() {
     assert_eq!(m.categories, vec!["Jan-24"]);
 }
 
+/// §21.2.2.38: a chart says itself where the dates of its cache count from, and an
+/// element without a value says 1904.
+#[test]
+fn dates_of_a_chart_count_from_1904_if_it_says_so() {
+    let dates = r#"<c:cat><c:numRef><c:f>S!A1</c:f><c:numCache><c:formatCode>mmm-yy</c:formatCode><c:ptCount val="1"/><c:pt idx="0"><c:v>43830</c:v></c:pt></c:numCache></c:numRef></c:cat>"#;
+    let plot = bar("col", "clustered", &ser(0, 0, "", dates, &[(0, "43830")], 1), "")
+        .replace("<c:majorGridlines/>", r#"<c:majorGridlines/><c:numFmt formatCode="yyyy" sourceLinked="0"/>"#);
+    let xml = String::from_utf8(chart_xml(&plot, "")).unwrap();
+    for (element, category, value) in [
+        (r#"<c:date1904 val="1"/>"#, "Jan-24", "2024"),
+        ("<c:date1904/>", "Jan-24", "2024"),
+        (r#"<c:date1904 val="0"/>"#, "Dec-19", "2019"),
+        ("", "Dec-19", "2019"),
+    ] {
+        let m = model(xml.replace("<c:chart>", &format!("{element}<c:chart>")).as_bytes());
+        assert_eq!((&*m.categories[0], &*m.value_label(43830.0, false)), (category, value), "{element}");
+    }
+}
+
 /// §21.2.2.68 firstSliceAng, §21.2.2.82 holeSize, §21.2.2.61 explosion.
 #[test]
 fn pie_and_doughnut_geometry() {

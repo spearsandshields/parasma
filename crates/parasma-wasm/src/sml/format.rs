@@ -240,11 +240,13 @@ impl CellFormats {
     /// be applied", are not looked at, and nor is the record of the cell's
     /// style (`cellStyleXfs`). The standard has no value for a flag that is not
     /// there, and most programs leave them out of formats they mean to be seen.
-    pub(crate) fn read(stylesheet: &Stylesheet, normal: &SheetFont, colors: &ColorCtx) -> Self {
+    ///
+    /// The dates of the workbook count from 1904 if `date1904` (§18.2.28).
+    pub(crate) fn read(stylesheet: &Stylesheet, normal: &SheetFont, colors: &ColorCtx, date1904: bool) -> Self {
         let fonts = shared(stylesheet.fonts.as_ref().map(|l| &l.font), |f| Some(Rc::new(CellFont::read(f, normal, colors))));
         let fills = shared(stylesheet.fills.as_ref().map(|l| &l.fill), |f| solid_fill(f, colors).map(Rc::from));
         let borders = shared(stylesheet.borders.as_ref().map(|l| &l.border), |b| cell_borders(b, colors).map(Rc::new));
-        let mut codes = NumberFormats::new(stylesheet);
+        let mut codes = NumberFormats::new(stylesheet, date1904);
         let normal = Rc::new(CellFont::read(&Font::default(), normal, colors));
         let not_aligned = CellAlignment::default();
         let mut format = |xf: &Format| {
@@ -343,7 +345,7 @@ impl CellFormats {
 #[cfg(test)]
 impl Default for CellFormats {
     fn default() -> Self {
-        Self::read(&Stylesheet::default(), &SheetFont::default(), &ColorCtx::default())
+        Self::read(&Stylesheet::default(), &SheetFont::default(), &ColorCtx::default(), false)
     }
 }
 
@@ -366,15 +368,16 @@ struct NumberFormats<'a> {
     read: HashMap<u32, Option<Rc<NumberFormat>>>,
     /// How many bytes of codes are still read ([`MAX_CODES`]).
     left: usize,
+    date1904: bool,
 }
 
 impl<'a> NumberFormats<'a> {
-    fn new(stylesheet: &'a Stylesheet) -> Self {
+    fn new(stylesheet: &'a Stylesheet, date1904: bool) -> Self {
         let mut codes = HashMap::new();
         for nf in stylesheet.num_fmts.iter().flat_map(|l| &l.num_fmt) {
             codes.entry(nf.number_format_id).or_insert(nf.format_code.as_str());
         }
-        NumberFormats { codes, read: HashMap::new(), left: MAX_CODES }
+        NumberFormats { codes, read: HashMap::new(), left: MAX_CODES, date1904 }
     }
 
     /// `None` for General, and for an id that has no code.
@@ -391,7 +394,7 @@ impl<'a> NumberFormats<'a> {
             // The parser hands an attribute over as the file has it, a quote as
             // `&quot;` and perhaps a euro sign as `&#8364;`. Both end in the
             // character that parts the sections.
-            Rc::new(NumberFormat::parse(&decode_char_refs(&code)))
+            Rc::new(NumberFormat::parse(&decode_char_refs(&code)).with_1904(self.date1904))
         });
         self.read.insert(id, format.clone());
         format

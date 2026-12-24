@@ -144,6 +144,8 @@ are held stable regardless.
   Also right now: tenths of a second, `4:33 P`, `mmmmm` for the first letter of a
   month, the long date of the system, and dates in the built-in formats 27 to 36
   and 50 to 58, which showed as a number.
+- Spreadsheets and charts: dates in a workbook with the 1904 date system, as Excel
+  for Mac made them for long, are right. They were four years and a day early.
 - Spreadsheets and charts: a negative number that rounds to zero is `0`, not `-0`.
 - Spreadsheets: underlined, struck out, raised and lowered text in a cell looks
   so, a link among it. All four underlines are there: single, double, and the two
@@ -160,7 +162,8 @@ are held stable regardless.
   shows `0.3` and not `0.30000000000000004`, and a very large one `1E+20`. The
   formula bar shows 15 digits.
 - Spreadsheets: a date before 1900 or after 9999 shows as `####`. It showed as a
-  wrong day, or as a number.
+  wrong day, or as a number. In the 1904 date system a negative one shows with a
+  minus, as in Excel.
 - Spreadsheets: indented cells are indented, so a list of rows shows which belong
   under which. The indent takes its room from the text or the number: it wraps
   sooner, and its row is higher then.

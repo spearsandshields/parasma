@@ -11,7 +11,8 @@
 //!
 //! Read: the four sections and their conditions, colours, `[$…]`, quoted and
 //! escaped text, `0 # ?`, decimals, thousands and scaling commas, `%`, `@`,
-//! `General`, fractions, exponents, dates, times and elapsed time.
+//! `General`, fractions, exponents, dates, times and elapsed time, in the 1900
+//! and the 1904 date system.
 //!
 //! What the standard leaves open is as measured in Excel for Mac, and as in the
 //! results that Excel stored in public test workbooks for the function `TEXT`.
@@ -187,6 +188,8 @@ pub(crate) struct NumberFormat {
     sections: Vec<Section>,
     /// Whether a value can be more than a [`Part::Text`] in the colour of its font.
     pub(crate) has_parts: bool,
+    /// Where the day 0 of a date is in the 1900 system: 0, or [`DAY_0_OF_1904`].
+    day_0: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -298,6 +301,9 @@ const MAX_CODE: usize = 1024;
 /// The day after the last one, 9999-12-31, in the 1900 system (§18.17.4.1).
 const END_OF_DATES: u32 = 2_958_466;
 
+/// 1904-01-01 in the 1900 system.
+const DAY_0_OF_1904: u32 = 1462;
+
 /// What `[$-F800]` stands for, whatever code follows it: the long date of the
 /// system, here that of the United States as in the built-in ids.
 const LONG_DATE: &str = "dddd, mmmm d, yyyy";
@@ -328,7 +334,13 @@ impl NumberFormat {
             }
         }
         let has_parts = sections.iter().any(|s| s.color.is_some() || s.tokens.iter().any(|t| matches!(t, Token::Pad(_) | Token::Fill(_))));
-        NumberFormat { code: code.to_string(), sections, has_parts }
+        NumberFormat { code: code.to_string(), sections, has_parts, day_0: 0 }
+    }
+
+    /// The format with the dates of a workbook (§18.2.28) or chart (§21.2.2.38) that
+    /// has the 1904 date system, if `date1904`.
+    pub(crate) fn with_1904(self, date1904: bool) -> Self {
+        NumberFormat { day_0: if date1904 { DAY_0_OF_1904 } else { 0 }, ..self }
     }
 
     pub(crate) fn code(&self) -> &str {
@@ -401,11 +413,13 @@ impl NumberFormat {
                 let (section, own_sign) = self.pick(n)?;
                 let negative = n < 0.0 && !own_sign;
                 // The standard has dates back to the year 1 (§18.17.4.1), so that -1 is
-                // 1899-12-29. Excel shows pound signs.
-                if negative && matches!(section.kind, Kind::Date(_)) {
+                // 1899-12-29 or 1903-12-31. Excel shows pound signs, and in the 1904
+                // system the date of 1 with a minus. That keeps a time below zero
+                // readable, which is what those numbers mostly are.
+                if negative && self.day_0 == 0 && matches!(section.kind, Kind::Date(_)) {
                     return None;
                 }
-                let more_than_zero = section.write_number(n.abs(), room, &mut out)?;
+                let more_than_zero = section.write_number(n.abs(), room, self.day_0, &mut out)?;
                 // -0.4 as `0` is 0, as measured in Excel for Mac.
                 if negative && more_than_zero {
                     out.negate();
@@ -770,7 +784,7 @@ impl Section {
 
     /// `n` is not negative. Whether what shows is more than zero, so that a minus
     /// sign says something.
-    fn write_number(&self, n: f64, room: usize, out: &mut Formatted) -> Option<bool> {
+    fn write_number(&self, n: f64, room: usize, day_0: u32, out: &mut Formatted) -> Option<bool> {
         match &self.kind {
             // A section with an `@` is for text. It is the only one here, so there is
             // none for a number, which shows as in General: 5 as `@" km"` is 5, as
@@ -782,7 +796,7 @@ impl Section {
             Kind::Plain => self.write_text(&general(n, room)?, out),
             Kind::Number(digits) if digits.top > 0 => return Some(self.write_fraction(n, digits, out)),
             Kind::Number(digits) => return Some(self.write_digits(n, digits, out)),
-            Kind::Date(places) => self.write_date(n, *places, out)?,
+            Kind::Date(places) => self.write_date(n, *places, day_0, out)?,
         }
         Some(true)
     }
@@ -899,12 +913,12 @@ impl Section {
     /// second, and what follows is cut off: a second before midnight is `23:59`.
     /// Declared: that second is also rounded where only the day shows, so that it is
     /// always the day that would stand beside the time.
-    fn write_date(&self, n: f64, places: usize, out: &mut Formatted) -> Option<()> {
+    fn write_date(&self, n: f64, places: usize, day_0: u32, out: &mut Formatted) -> Option<()> {
         let parts = 10_u64.pow(places as u32);
         // Too large a number becomes the largest there is.
         let rounded = (n * (86_400 * parts) as f64).round() as u64;
         let (seconds, part) = (rounded / parts, rounded % parts);
-        let day = u32::try_from(seconds / 86_400).ok().filter(|day| *day < END_OF_DATES)?;
+        let day = u32::try_from(seconds / 86_400).ok()?.checked_add(day_0).filter(|day| *day < END_OF_DATES)?;
         let (year, month, date) = date_of(day);
         // Day 1 is a Sunday, and with the 29 February 1900 that never was the days of
         // the week are right from the next day on.

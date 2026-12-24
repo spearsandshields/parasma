@@ -148,7 +148,7 @@ fn load_model(sheet_xml: &str, strings: &[&str], fc: &FontCache) -> SheetModel {
     let bytes = xlsx_with(sheet_xml, &sst(strings));
     let mut wb = Workbook::from_reader(Cursor::new(bytes)).expect("workbook open");
     let normal = super::model::SheetFont::normal(wb.styles());
-    let formats = CellFormats::read(wb.styles(), &normal, &Default::default()).into();
+    let formats = CellFormats::read(wb.styles(), &normal, &Default::default(), false).into();
     let (sheets, warnings) = shim::load_sheets_tolerant(&mut wb);
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     let ls = sheets.into_iter().next().expect("one sheet");
@@ -581,7 +581,7 @@ fn malformed_col_missing_min_max_is_tolerated() {
     ));
 
     let normal = super::model::SheetFont::normal(wb.styles());
-    let formats = CellFormats::read(wb.styles(), &normal, &Default::default()).into();
+    let formats = CellFormats::read(wb.styles(), &normal, &Default::default(), false).into();
     let model = SheetModel::from_resolved(&sheets[0].sheet, &normal, &fc, sheets[0].col_widths_degraded, &formats);
     assert!(model.col_widths_degraded);
     // The cell still renders.
@@ -1266,6 +1266,8 @@ mod numfmt_tests {
         for code in codes {
             for n in [0.0, -0.0, 0.5, -1.5, 1e300, f64::MIN_POSITIVE, f64::MAX, f64::NAN, f64::INFINITY] {
                 assert!(fnum(n, &code).len() < 4096, "{n}");
+                let dated = NumberFormat::parse(&code).with_1904(true);
+                assert!(text_of(&RawValue::Number(n), &dated).len() < 4096, "{n}");
             }
             format_value(&RawValue::Text("é"), &code);
         }
@@ -1381,7 +1383,7 @@ mod style_tests {
         // stylesheet <indexedColors> overlay too (theme slots stay empty —
         // the OPC theme self-parse is covered by the renderer-level tests).
         let colors = super::super::model::ColorCtx::build(Default::default(), wb.styles());
-        let formats = CellFormats::read(wb.styles(), &normal, &colors).into();
+        let formats = CellFormats::read(wb.styles(), &normal, &colors, false).into();
         let (sheets, _w) = shim::load_sheets_tolerant(&mut wb);
         let ls = sheets.into_iter().next().expect("one sheet");
         SheetModel::from_resolved(&ls.sheet, &normal, fc, ls.col_widths_degraded, &formats)
@@ -1613,6 +1615,26 @@ mod style_tests {
         assert_eq!(text(5), "13:30:00");
         // All numeric → right-aligned (general), no explicit override.
         assert_eq!(m.rows[0].cells[0].align, HAlign::Right);
+    }
+
+    /// §18.2.28 `@date1904`: the workbook says where its dates count from.
+    #[test]
+    fn a_workbook_says_where_its_dates_count_from() {
+        let fc = calibri_font_cache();
+        let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>43830</v></c></row></sheetData></worksheet>"#;
+        for (properties, shown) in [(r#"<workbookPr date1904="1"/>"#, "1/1/2024"), (r#"<workbookPr date1904="0"/>"#, "12/31/2019"), ("<workbookPr/>", "12/31/2019"), ("", "12/31/2019")] {
+            let bytes = build_xlsx(&[
+                ("[Content_Types].xml", CONTENT_TYPES),
+                ("_rels/.rels", ROOT_RELS),
+                ("xl/workbook.xml", &WORKBOOK.replace("<sheets>", &format!("{properties}<sheets>"))),
+                ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
+                ("xl/styles.xml", NUMFMT_STYLES),
+                ("xl/worksheets/sheet1.xml", sheet),
+            ]);
+            let r = SmlRenderer::from_xlsx(bytes).expect("from_xlsx");
+            let page = r.window_page(0, &fc, 1, 1, 0.0).expect("a page");
+            assert_eq!(page.cells[0].text.get(), shown, "{properties}");
+        }
     }
 
     #[test]
