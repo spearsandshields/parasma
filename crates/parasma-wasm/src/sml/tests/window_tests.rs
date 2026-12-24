@@ -265,6 +265,22 @@ fn envelope_rless_rows_at_slice_starts_resync_numbering() {
     assert_sliced_equals_whole(&idx, 260);
 }
 
+/// A block of rows is read again and again while one scrolls, so what follows the
+/// rows in the file, such as 1,000 merged regions, is not read with it.
+#[test]
+fn a_slice_of_rows_leaves_out_what_follows_them() {
+    let rows = |tail: &str| {
+        let xml = format!(
+            r#"<x:worksheet xmlns:x="{NS}"><x:sheetData><x:row r="1"><x:c r="A1"><x:v>7</x:v></x:c></x:row></x:sheetData>{tail}</x:worksheet>"#
+        );
+        let idx = SheetIndex::build("T".into(), xml.into_bytes()).expect("index");
+        assert_eq!(&*window::parse_rows_window(&idx, 1, 1, &[], &CellFormats::default())[0].cells[0].raw, "7");
+        idx.envelope(0, 1)
+    };
+    let merges: String = (2..1002).map(|r| format!(r#"<x:mergeCell ref="A{r}:B{r}"/>"#)).collect();
+    assert_eq!(rows(&format!("<x:mergeCells>{merges}</x:mergeCells>")), rows(""));
+}
+
 #[test]
 fn envelope_cdata_quotes_and_prefixed_streams_survive_slicing() {
     // CDATA containing fake </sheetData>/<row> markup, single-quoted attrs,

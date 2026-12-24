@@ -429,8 +429,10 @@ impl SheetIndex {
     /// retained XML's own pre-sheetData bytes (the ORIGINAL `<worksheet>` start
     /// tag, namespace/prefix declarations, metadata siblings and the original
     /// `<sheetData>` start tag — so prefixed `<x:row>` streams parse with their
-    /// declarations intact) + the exact row-element byte slice + the original
-    /// post-sheetData bytes. When the slice's FIRST row is r-less, its true row
+    /// declarations intact) + the exact row-element byte slice + the original end
+    /// tags. What stands between those is no part of a row, and a sheet can have
+    /// 100,000 merged regions there, to be read anew for each block of rows that
+    /// scrolls by. When the slice's FIRST row is r-less, its true row
     /// number (which the index knows) is stamped as an explicit `r` attribute so
     /// implied previous+1 numbering (§18.3.1.73) re-synchronizes; subsequent
     /// r-less rows then imply correctly from it.
@@ -440,9 +442,12 @@ impl SheetIndex {
     pub(crate) fn envelope(&self, lo: usize, hi: usize) -> Vec<u8> {
         let pre = &self.xml[..self.sheet_data.start];
         let post = &self.xml[self.sheet_data.end..];
+        let end = post.iter().position(|&b| b == b'>').map_or(post.len(), |gt| gt + 1);
+        let last = post.windows(2).rposition(|tag| tag == b"</").unwrap_or(0).max(end);
+        let post = [&post[..end], &post[last..]].concat();
         if lo >= hi {
             // Empty window: the husk itself (pre+post) is a valid worksheet.
-            return [pre, post].concat();
+            return [pre, &post].concat();
         }
         let first = &self.rows[lo];
         let span = first.byte_off as usize..self.rows[hi - 1].byte_end as usize;
@@ -458,7 +463,7 @@ impl SheetIndex {
             out.extend_from_slice(format!(" r=\"{}\"", first.row).as_bytes());
             out.extend_from_slice(&b[nl..]);
         }
-        out.extend_from_slice(post);
+        out.extend_from_slice(&post);
         out
     }
 }

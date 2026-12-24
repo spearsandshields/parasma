@@ -89,6 +89,8 @@ are held stable regardless.
 - Spreadsheets: a title merged over empty columns has its whole width in the grid,
   and stands in the middle of it. It was cut off after the last column with a
   cell of its own. The same goes for rows, and one can scroll to the end of both.
+- Spreadsheets: scrolling and searching a sheet with very many merged cells is
+  fast. Each step took longer the more of them there were in the whole sheet.
 - Spreadsheets: a sheet called "R&D" reads so on its tab and in the matches of a
   search, and shows its pictures and charts. The tab read "R&amp;D", and they
   were missing. The same went for quotes, "<" and ">" in a name.
