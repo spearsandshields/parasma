@@ -14,6 +14,9 @@ are held stable regardless.
   text goes around it, as in Word. It stood in the text like any other table,
   at the left. One without room on its page goes on over the next pages, and
   the text goes on beside its last part.
+- Documents: a table no longer runs through a floating picture, text box or text
+  frame that stands where it starts. It goes below that, or beside it if it has
+  the room.
 - Spreadsheets: columns are as wide as the file says. A stored width was
   widened once more, by 5 pixels, and counted in digits a pixel too wide, so
   that a column of 64 pixels took 78. Fewer columns fitted on the screen and on

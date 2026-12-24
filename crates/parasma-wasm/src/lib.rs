@@ -5308,13 +5308,17 @@ impl Viewer {
                             if !table_at_page_top {
                                 y_in_page += gap.total;
                             }
-                            let floats = scope.table_floats();
+                            let floats = scope.floats();
                             if !floats.is_empty() {
                                 let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
                                 let room = notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx));
                                 let column = table_band!(table, block_idx, col_idx);
                                 let (dx, top) = table.clear_of(&floats, column, margin_top + y_in_page, margin_top + room);
-                                (scope.beside, y_in_page) = (Some((block_idx, dx)), top - margin_top);
+                                // A float that leaves an empty page no room leaves the
+                                // next one none.
+                                if !current.is_empty() || top < margin_top + room {
+                                    (scope.beside, y_in_page) = (Some((block_idx, dx)), top - margin_top);
+                                }
                             }
                         }
 

@@ -33344,6 +33344,25 @@ fn a_table_in_the_text_gives_way_to_a_floating_one() {
     }
 }
 
+/// A table in the text gives way to any other floating object as well, here a
+/// text frame: it runs through none. One in the header that leaves no page any
+/// room does not keep the table off every page.
+#[test]
+fn a_table_in_the_text_does_not_run_through_a_frame() {
+    let ordinary = |width| floating_tbl("", "", width, 0..2).replace("<w:tblpPr />", "");
+    for (width, want) in [(9360, (0.0, 60.0)), (3000, (200.0, 16.0))] {
+        let body = framed_p(BODY_FRAME, &r("", "Frame")) + &exact_p(&r("", "Text")) + &ordinary(width) + &story_of_lines(0..1);
+        let v = layout(in_compat_mode(Some(15), numbering_docx("", "", &body)));
+        assert_at(table_at(&v, 0), want, "the table");
+        let text = body_places(&v, 0).into_iter().find(|l| l.0 == "T0").expect("the text after it");
+        assert!((text.2 - want.1 - 40.0).abs() < 0.1, "right below the table: {text:?}");
+    }
+    let whole_page = r#"w:w="12240" w:h="15840" w:hRule="exact" w:vAnchor="page" w:hAnchor="page" w:x="1" w:y="1""#;
+    let v = layout(in_compat_mode(Some(15), band_docx(&(framed_p(whole_page, &r("", "Mark")) + "<w:p/>"), "<w:p/>", &(ordinary(9360) + "<w:p/>"), "")));
+    assert_eq!(v.pages.borrow().len(), 1);
+    assert_px(table_at(&v, 0).1, 0.0, "where the page's text starts");
+}
+
 /// In columns a floating table that a column can hold goes to the next one
 /// whole, and one that none can hold stays in the text.
 #[test]
