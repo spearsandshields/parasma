@@ -8,8 +8,9 @@ use super::calibri_font_cache;
 use super::look_tests::{open, views};
 use super::window_tests::run_layout_native;
 
-/// Formats: 1 wraps, 2 is Calibri 22, 3 is Arial 11, 4 wraps in Calibri 22.
-const STYLES: &str = r#"<fonts><font><sz val="11"/><name val="Calibri"/></font><font><sz val="22"/><name val="Calibri"/></font><font><sz val="11"/><name val="Arial"/></font></fonts><cellXfs><xf/><xf><alignment wrapText="1"/></xf><xf fontId="1"/><xf fontId="2"/><xf fontId="1"><alignment wrapText="1"/></xf></cellXfs>"#;
+/// Formats: 1 wraps, 2 is Calibri 22, 3 is Arial 11, 4 wraps in Calibri 22, 5 wraps
+/// from the top.
+const STYLES: &str = r#"<fonts><font><sz val="11"/><name val="Calibri"/></font><font><sz val="22"/><name val="Calibri"/></font><font><sz val="11"/><name val="Arial"/></font></fonts><cellXfs><xf/><xf><alignment wrapText="1"/></xf><xf fontId="1"/><xf fontId="2"/><xf fontId="1"><alignment wrapText="1"/></xf><xf><alignment wrapText="1" vertical="top"/></xf></cellXfs>"#;
 
 /// Three lines in a column of the default width.
 const THREE: &str = "one two three four five";
@@ -59,6 +60,28 @@ fn a_row_is_as_high_as_the_text_that_wraps_in_it() {
         let lines: Vec<_> = view.texts.iter().filter(|t| t.x < 61.0).collect();
         assert_eq!(lines.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["one two", "three", "four five"]);
         assert!(lines[0].y > 10.0 && lines[2].y < 3.0 * LINE, "all of them show: {lines:?}");
+    }
+}
+
+/// So a text at the foot of its row stands where one at the top does. Lines as
+/// close as the font asks would leave two pixels for each at the other end.
+#[test]
+fn the_lines_of_a_text_fill_the_row_that_they_need() {
+    let ten = ["word"; 10].join("\n");
+    let cells = inline("A1", 1, &ten) + &inline("B1", 5, &ten);
+    let starts = |attributes: &str| {
+        let r = sheet("", &format!("<row {attributes}>{cells}</row>"), "");
+        views(&r, &calibri_font_cache()).map(|view| {
+            let y: Vec<f64> = view.texts.iter().filter(|t| t.text == "word").map(|t| t.y).collect();
+            (y[0] - y[10], y[19] - y[10])
+        })
+    };
+    for (lower, height) in starts("") {
+        assert!((0.0..3.0).contains(&lower) && (height - 9.0 * LINE).abs() < 0.1, "{lower} lower, {height} high");
+    }
+    // A row of 180 pixels has less room for them, but as much as the font asks.
+    for (lower, height) in starts(r#"ht="135""#) {
+        assert!(lower.abs() < 0.01 && height > 163.0 && height < 164.0, "{lower} lower, {height} high");
     }
 }
 

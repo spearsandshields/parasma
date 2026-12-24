@@ -282,7 +282,7 @@ const HIGHEST_PX: f64 = 546.0;
 /// The pixels of a row of one line, `line` pixels high in its font. Excel leaves
 /// about two more and makes the row whole pixels high: that gives 37 of the 44
 /// heights that it wrote for different fonts and sizes in public files, to a pixel.
-fn one_line_px(line: f64) -> f64 {
+pub(super) fn one_line_px(line: f64) -> f64 {
     (line + 2.0).round()
 }
 

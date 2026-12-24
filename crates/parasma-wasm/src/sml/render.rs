@@ -31,6 +31,7 @@ use crate::engine::transform::Xywh;
 use super::blank::blank_format;
 use super::format::{CellFont, CellFormat, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, MergeBox, PageCell, SheetPage};
+use super::heights::one_line_px;
 use super::model::{HAlign, SheetFont};
 use super::wrap::{self, Ruler, SHORT_TEXT};
 
@@ -647,7 +648,9 @@ fn place_texts<'a>(
             wrap::shown_part(&whole, align, room, &ruler, &|lines| lines[0].advance >= reach)
         };
 
-        let (top, pitch) = stack_lines(cell.h, line_h, lines.len(), v_align);
+        // Such a text has more lines than are known, so they keep close together.
+        let most_apart = if in_full { one_line_px(line_h) } else { line_h };
+        let (top, pitch) = stack_lines(cell.h, line_h, most_apart, lines.len(), v_align);
         let foot = top + (lines.len() - 1) as f64 * pitch + line_h;
         let mut cut = if wraps && (top < -0.01 || foot > cell.h + 0.01) { Cut::AtCell } else { Cut::No };
         let (box_x, box_y) = (origin_x + cell.x, origin_y + cell.y);
@@ -687,20 +690,22 @@ fn place_texts<'a>(
 /// cell of height `h`, and how far it is from one to the next (§18.8.1
 /// `@vertical`).
 ///
-/// Declared, not measured in Excel: the lines touch the edge of the cell, with
-/// no room between them, and are as far apart as the font asks. Of lines that
-/// are higher than their cell the first ones show at the top, the last ones at
-/// the foot, by the alignment. But a single one stands in the middle whatever
-/// the format says. Many such rows only lack a height in the file, and Excel
-/// makes them as high as the font.
-fn stack_lines(h: f64, line: f64, count: usize, align: VAlign) -> (f64, f64) {
-    let room = h - line * count as f64;
+/// Declared, not measured in Excel: the lines touch the edge of the cell. They are
+/// `most_apart`, as far as rows of one line are, or less where the cell has not so
+/// much room, but no less than the font asks. So the lines of a text fill the row
+/// that is as high as they need. Of lines that are higher than their cell the first
+/// ones show at the top, the last ones at the foot, by the alignment. But a single
+/// one stands in the middle whatever the format says.
+fn stack_lines(h: f64, line: f64, most_apart: f64, count: usize, align: VAlign) -> (f64, f64) {
+    let steps = (count - 1) as f64;
+    let pitch = if count > 1 { ((h - line) / steps).min(most_apart).max(line) } else { line };
+    let room = h - line - steps * pitch;
     match align {
         _ if count == 1 && room <= 0.0 => (room / 2.0, line),
-        VAlign::Spread if count > 1 && room > 0.0 => (0.0, line + room / (count - 1) as f64),
-        VAlign::Top | VAlign::Spread => (0.0, line),
-        VAlign::Middle => (room / 2.0, line),
-        VAlign::Bottom => (room, line),
+        VAlign::Spread if count > 1 && room > 0.0 => (0.0, pitch + room / steps),
+        VAlign::Top | VAlign::Spread => (0.0, pitch),
+        VAlign::Middle => (room / 2.0, pitch),
+        VAlign::Bottom => (room, pitch),
     }
 }
 

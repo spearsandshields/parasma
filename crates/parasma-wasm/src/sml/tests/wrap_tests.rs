@@ -16,6 +16,8 @@ use super::pane_tests::paint_ops;
 const COLUMN: f64 = 61.0;
 /// A line of the test font at 11 points.
 const LINE: f64 = 16.865;
+/// How far such lines are apart where the cell has the room.
+const PITCH: f64 = 19.0;
 
 /// A sheet with `cells` in its first row, 90 pixels high. Each of `alignments` is
 /// a format, from 1 on.
@@ -72,7 +74,7 @@ fn a_text_that_wraps_stays_inside_its_cell() {
             assert!(line.x == 3.0 && line.x + width(&line.text) <= COLUMN, "{line:?}");
         }
         let steps = [lines[0].y, lines[1].y - lines[0].y, lines[2].y - lines[1].y];
-        assert!((steps[1] - LINE).abs() < 0.1 && (steps[2] - steps[1]).abs() < 1e-6 && steps[0] < LINE, "{steps:?}");
+        assert!((steps[1] - PITCH).abs() < 0.1 && (steps[2] - steps[1]).abs() < 1e-6 && steps[0] < LINE, "{steps:?}");
         assert_eq!(view.texts[3].text, words, "a cell that does not wrap has one line");
     }
 }
@@ -83,7 +85,7 @@ fn a_line_break_ends_a_line_only_in_a_cell_that_wraps() {
     let r = sheet(&[r#"wrapText="1" vertical="top""#, r#"horizontal="right""#], &cells, "");
     for view in views(&r, &calibri_font_cache()) {
         assert_eq!(said(&view.texts, 0.0, COLUMN), ["one", "two", "six"]);
-        assert!((view.texts[2].y - view.texts[1].y - 2.0 * LINE).abs() < 0.1, "a line is left empty");
+        assert!((view.texts[2].y - view.texts[1].y - 2.0 * PITCH).abs() < 0.1, "a line is left empty");
         // The canvas draws the break as a space.
         let [broken, spaced] = &view.texts[3..] else { panic!("{:?}", view.texts) };
         assert!(broken.text == "one\ntwo" && (spaced.x - broken.x - 2.0 * COLUMN).abs() < 1e-6, "{broken:?} {spaced:?}");
@@ -100,7 +102,7 @@ fn each_line_stands_where_the_alignment_puts_it() {
     let formats: Vec<&str> = formats.iter().map(String::as_str).collect();
     let cells: String = ["A1", "B1", "C1"].iter().enumerate().map(|(i, at)| text(at, i + 1, "one\nthree")).collect();
     for view in views(&sheet(&formats, &cells, ""), &calibri_font_cache()) {
-        let spare = 90.0 - 2.0 * LINE;
+        let spare = 90.0 - PITCH - LINE;
         let first = view.texts[0].y;
         for (i, lines) in view.texts.chunks(2).enumerate() {
             let left = COLUMN * i as f64;
@@ -121,7 +123,7 @@ fn what_spreads_the_lines_of_a_text_wraps_it() {
         let lines: Vec<_> = view.texts.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(lines, ["one two", "three"].repeat(4));
         let step = |i: usize| view.texts[2 * i + 1].y - view.texts[2 * i].y;
-        assert!((step(0) - LINE).abs() < 0.1);
+        assert!((step(0) - PITCH).abs() < 0.1);
         assert!((step(2) - (90.0 - LINE)).abs() < 0.1, "from the top of the cell to its foot");
     }
 }
