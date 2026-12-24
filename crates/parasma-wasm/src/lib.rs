@@ -145,7 +145,7 @@ use wml::numbering::{resolve_numbering_marker, NumberingLevelDef};
 pub(crate) use wml::page::{CellBlock, PagedLine, PARA_SENTINEL};
 use wml::page::{
     AnchoredImageLayout, BlockCache, PageElement, PageLayout, PagedTableCell, PagedTableRow,
-    PageMark, PlacedDrawing, PositionedTextBox, StoryFloats,
+    PageMark, PlacedDrawing, PlacedStory, PositionedTextBox, StoryFloats,
 };
 // Re-export paragraph-cluster symbols at the crate root so the unedited
 // `crate::X` imports in sibling modules keep resolving (canaries):
@@ -864,13 +864,13 @@ enum AnchorKind { Image, TextBox, Frame }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 struct FloatId { section_idx: usize, block_idx: usize, kind: AnchorKind, within_idx: usize }
 
-/// What an object puts on its page where it stands: a drawing, or the text of a
-/// text frame, which is text of the body.
+/// What an object puts on its page where it stands: a drawing, or what a text
+/// frame holds, which is text of the body.
 // One per object a page is laid out again for, so its size is moot, as
 // `PlacedDrawing`'s is.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
-enum Placed { Drawing(PlacedDrawing), Text(Vec<PagedLine>) }
+enum Placed { Drawing(PlacedDrawing), Text(PlacedStory) }
 
 /// One frozen page-fixed float: its identity, exclusion band, and
 /// draw, kept from its first resolution and re-emitted verbatim on every
@@ -4672,7 +4672,7 @@ impl Viewer {
                         // The text frames of the paragraph: their text, and what
                         // those placed from it keep other text out of. They stand
                         // after what is above them, which does not move for them.
-                        let mut framed: Vec<PagedLine> = Vec::new();
+                        let mut framed = PlacedStory::default();
                         let mut frame_floats: Vec<ActiveFloat> = Vec::new();
                         // Draw the objects now, and register the ones that WRAP as
                         // active exclusions, so body text flows around — never under —
@@ -4692,7 +4692,7 @@ impl Viewer {
                                 scope.page_ids.push(id);
                                 match fr.draw.clone() {
                                     Placed::Drawing(drawing) => current.place(drawing),
-                                    Placed::Text(lines) => framed.extend(lines),
+                                    Placed::Text(text) => framed.append(text),
                                 }
                                 resolved_this_page.insert(id, (fr.af.clone(), fr.draw.clone()));
                                 continue;
@@ -4701,8 +4701,8 @@ impl Viewer {
                             // float is in page_preset) — skip register AND draw,
                             // but for a frame's text, which was not.
                             if scope.page_ids.contains(&id) {
-                                if let Some((_, Placed::Text(lines))) = resolved_this_page.get(&id) {
-                                    framed.extend_from_slice(lines);
+                                if let Some((_, Placed::Text(text))) = resolved_this_page.get(&id) {
+                                    framed.append(text.clone());
                                 }
                                 continue;
                             }
@@ -4722,7 +4722,7 @@ impl Viewer {
                                     )?;
                                     Placed::Drawing(PlacedDrawing::TextBox(tb.placed(content, x, y)))
                                 }
-                                AnchorKind::Frame => Placed::Text(cache.frames[id.within_idx].lines((x, y))),
+                                AnchorKind::Frame => Placed::Text(cache.frames[id.within_idx].placed((x, y))),
                             };
                             // First discovery — tier-select, and
                             // (for the page tier) FREEZE the band + draw so
@@ -4748,7 +4748,7 @@ impl Viewer {
                             }
                             match draw {
                                 Placed::Drawing(drawing) => current.place(drawing),
-                                Placed::Text(lines) => framed.extend(lines),
+                                Placed::Text(text) => framed.append(text),
                             }
                         }
                         if over_text {
@@ -4869,9 +4869,7 @@ impl Viewer {
                         }
 
                         scope.column_floats.append(&mut frame_floats);
-                        for line in framed {
-                            current.push(PageElement::Line(line));
-                        }
+                        current.put(framed);
 
                         // ── Bounded inset reflow — DELETED (subsumed by the per-page fixpoint).
                         // Cursor-independent inset floats are now the per-page fixpoint: on
@@ -5460,8 +5458,7 @@ impl Viewer {
                             page.positioned_text_boxes.push(tb.placed(content, x, y));
                         }
                         for frame in &cache.frames {
-                            let lines = frame.lines(frame.anchor.resolve(&fctx));
-                            page.elements.extend(lines.into_iter().map(PageElement::Line));
+                            page.put(frame.placed(frame.anchor.resolve(&fctx)));
                         }
                         Ok(())
                     };

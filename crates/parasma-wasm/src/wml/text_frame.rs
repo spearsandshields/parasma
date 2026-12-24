@@ -8,7 +8,7 @@
 //! positioning of the frame [...] shall be calculated relative to the next
 //! paragraphs in the document which is itself not part of a text frame"). Its
 //! text stays what it was, paragraphs of the story; only its lines stand
-//! elsewhere ([`TextFrame::lines`]).
+//! elsewhere ([`TextFrame::placed`]).
 //!
 //! MEASURED IN WORD, in compatibility mode 15, by page counts:
 //! - `wrap` `around`, `auto`, `tight` and `through`, and none at all, have text
@@ -71,7 +71,7 @@ use crate::engine::units::{parse_twips_signed, pt_to_px, twips_to_px};
 use crate::wml::drawing::{Room, WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::float::{build_active_float, ActiveFloat, AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom, WRAP_EPS};
 use crate::wml::float_resolve::{Anchor, FrameCtx, PageFrame};
-use crate::wml::page::{BlockCache, CellBlock, PagedLine};
+use crate::wml::page::{BlockCache, CellBlock, PagedLine, PlacedStory};
 use crate::wml::paragraph::{ParagraphCache, Space};
 use crate::wml::section::{ColumnDef, PageGeometry};
 use crate::wml::story::{position_story, StoryCache};
@@ -205,9 +205,9 @@ pub(crate) struct TextFrame {
 }
 
 impl TextFrame {
-    /// The frame's text, its top-left at `(x, y)`.
-    pub(crate) fn lines(&self, (x, y): (f64, f64)) -> Vec<PagedLine> {
-        position_story(&self.story, y, x + self.anchor.width_px, x, 0.0, None).lines
+    /// What the frame holds, its top-left at `(x, y)`.
+    pub(crate) fn placed(&self, (x, y): (f64, f64)) -> PlacedStory {
+        position_story(&self.story, y, x + self.anchor.width_px, x, 0.0, None)
     }
 
     /// Of a frame placed from the text, where the room it takes there starts

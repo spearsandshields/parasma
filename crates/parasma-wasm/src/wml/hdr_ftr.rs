@@ -380,7 +380,7 @@ impl Band {
         };
         let mut boxes = self.boxes.iter();
         // The frames' text is drawn last, over the shading of what is beside it.
-        let mut framed = Vec::new();
+        let mut framed = PlacedStory::default();
         let mut place_anchors = |pc: &crate::wml::paragraph::ParagraphCache, edge: f64, first_line: f64, placed: &mut PlacedStory| {
             let ctx = FrameCtx {
                 page: Some(page),
@@ -411,11 +411,11 @@ impl Band {
                 if let Some(out) = exclusions.as_deref_mut() {
                     out.extend(body_exclusion(&frame.anchor, at, geo, &page));
                 }
-                framed.extend(frame.lines(at));
+                framed.append(frame.placed(at));
             }
         };
         let mut placed = position_story(&self.story, top, geo.width_px, geo.margin_left_px, geo.margin_right_px, Some(&mut place_anchors));
-        placed.lines.append(&mut framed);
+        placed.append(framed);
         placed
     }
 }

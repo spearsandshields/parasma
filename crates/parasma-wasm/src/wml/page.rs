@@ -211,6 +211,13 @@ impl PlacedStory {
         self.lines.is_empty() && self.rows.is_empty()
     }
 
+    /// Put all of `more` after its own.
+    pub(crate) fn append(&mut self, mut more: Self) {
+        self.floats.images.append(&mut more.floats.images);
+        self.floats.text_boxes.append(&mut more.floats.text_boxes);
+        self.append_text(more);
+    }
+
     /// Put the lines and rows of `more` after its own, without its floats.
     pub(crate) fn append_text(&mut self, mut more: Self) {
         self.lines.append(&mut more.lines);
@@ -348,6 +355,14 @@ impl PageLayout {
             PlacedDrawing::Image(picture) => self.anchored_images.push(picture),
             PlacedDrawing::TextBox(text_box) => self.positioned_text_boxes.push(text_box),
         }
+    }
+
+    /// Put a placed story in the page's text.
+    pub(crate) fn put(&mut self, story: PlacedStory) {
+        self.elements.extend(story.lines.into_iter().map(PageElement::Line));
+        self.elements.extend(story.rows.into_iter().map(PageElement::TableRow));
+        self.anchored_images.extend(story.floats.images);
+        self.positioned_text_boxes.extend(story.floats.text_boxes);
     }
 
     /// How much is on the page now. What is put on it later comes after that.
