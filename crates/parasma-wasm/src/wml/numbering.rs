@@ -19,13 +19,13 @@ use crate::engine::images::PictureStyle;
 use crate::engine::units::{emu_to_px, pt_to_px};
 use crate::wml::paragraph::paragraph_style_chain;
 use crate::engine::paint::Underline;
+use crate::engine::raw_xml::first_chars;
 use crate::wml::symbol_font::{SymbolFace, SymbolFont};
 
 /// §17.9.20 `w:numPicBullet`: a picture a level that names it
 /// (`w:lvlPicBulletId`, §17.9.9) draws in place of each character of its
 /// text. It holds a VML picture (`w:pict`, Part 4 §19.1.2.11) or a DrawingML
 /// one (`w:drawing`).
-#[derive(Clone)]
 pub(crate) struct PictureBullet {
     /// The picture's image key: its numbering-part relationship, made unique
     /// across the package (`wml::loader::part_rel_id`).
@@ -92,7 +92,7 @@ impl PictureBullet {
 /// (Word can hide numbers via lvl-rPr vanish — deliberately out), highlight,
 /// shading, w:spacing, vertAlign, position, outline/shadow/emboss/imprint,
 /// lang, kern.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct MarkerRunOverrides {
     /// `w:rFonts` ascii, else hAnsi — the RAW document family name (resolved
     /// against the font cache only at overlay time, keep-base-on-miss).
@@ -136,12 +136,35 @@ impl MarkerRunOverrides {
     }
 }
 
+/// The levels a list has, 0 to 8 (§17.9.6: `CT_AbstractNum` holds nine). The
+/// file can define and name any other, and a paragraph's number is resolved
+/// level by level: those it defines are left out, and a paragraph on one
+/// numbers on the nearest that there is.
+pub(crate) const LEVELS: i64 = 9;
+
+/// The most characters of a level's text and of the number written with it.
+/// Every paragraph of the list draws them all, and one text can hold a number
+/// any number of times. Word keeps a number's place in a level's text in a
+/// byte ([MS-DOC] LVLF, `rgbxchNums`), so none stands further on.
+const MAX_LABEL: usize = 255;
+
+/// A `w:lvlText` (§17.9.11) as a level keeps it.
+pub(crate) fn level_text(raw: &str) -> Rc<str> {
+    // The parser hands the character references of an attribute through
+    // verbatim. Undecoded, `&#8226;` is seven glyphs wide.
+    first_chars(&crate::engine::raw_xml::decode_char_refs_verbatim(raw), MAX_LABEL).into()
+}
+
+/// One level as one num instance numbers with it. The instances of an abstract
+/// list share its long parts.
+#[derive(Clone)]
 pub(crate) struct NumberingLevelDef {
     pub(crate) format: STNumberFormat,
     /// How the level's number is written: `format` read with a custom
     /// format's pattern (see `counter_style`).
     pub(crate) counter: crate::engine::counter::CounterStyle,
-    pub(crate) lvl_text: String,
+    /// See [`level_text`].
+    pub(crate) lvl_text: Rc<str>,
     /// The abstract list whose counters this level advances: the num
     /// instance's own `abstractNumId` (§17.9.26: instances of one abstract
     /// list continue one sequence).
@@ -151,7 +174,7 @@ pub(crate) struct NumberingLevelDef {
     /// the first time this num instance uses the level.
     pub(crate) start_override: Option<i64>,
     /// §17.9.23 `pStyle`: the paragraph style this level is bound to.
-    pub(crate) p_style: Option<String>,
+    pub(crate) p_style: Option<Rc<str>>,
     /// §17.9.6 `w:lvlRestart` — 1-based index of the earliest level whose use
     /// restarts this level's counter. `None` = the default (restart whenever
     /// any earlier level is used). `Some(0)` = never restart.
@@ -177,10 +200,10 @@ pub(crate) struct NumberingLevelDef {
     /// so a marker wider than the hang moves the text to the next stop.
     pub(crate) suffix: STLevelSuffix,
     /// §17.9.24 — the level's own `<w:rPr>` digest (marker formatting).
-    pub(crate) rpr: MarkerRunOverrides,
+    pub(crate) rpr: Rc<MarkerRunOverrides>,
     /// §17.9.9 `w:lvlPicBulletId`: the picture bullet drawn in place of each
     /// character of the level's text; `None` draws the text.
-    pub(crate) picture: Option<PictureBullet>,
+    pub(crate) picture: Option<Rc<PictureBullet>>,
 }
 
 pub(crate) struct NumberingMarker {
@@ -213,9 +236,9 @@ pub(crate) struct NumberingMarker {
     pub(crate) list: i64,
     /// §17.9.24 — the level's own rPr digest, overlaid onto the marker's
     /// `RunStyle` in `layout_paragraph` (after the run-decoration strip).
-    pub(crate) rpr: MarkerRunOverrides,
+    pub(crate) rpr: Rc<MarkerRunOverrides>,
     /// See `NumberingLevelDef::picture`.
-    pub(crate) picture: Option<PictureBullet>,
+    pub(crate) picture: Option<Rc<PictureBullet>>,
 }
 
 /// §17.9.7 `lvlJc`: the number starts at the first line's position, is
@@ -292,6 +315,9 @@ pub(crate) fn resolve_numbering_marker(
 /// another level. With no `ilvl` anywhere, a direct `numId` numbers at level
 /// 0; a style's `numId` numbers at level 0 only when some level of the list
 /// is bound to that style, and otherwise not at all.
+///
+/// Declared, not measured: a level past the ninth is the ninth ([`LEVELS`]),
+/// and a negative one the first.
 fn resolve_num_pr(
     paragraph: &ooxml_wml::types::Paragraph,
     levels: &HashMap<(i64, i64), NumberingLevelDef>,
@@ -316,11 +342,10 @@ fn resolve_num_pr(
         .or_else(|| chain.iter().find_map(|s| style_num_pr(s).and_then(|n| n.ilvl.as_deref())))
         .map(|i| i.value);
     let ilvl = match ilvl {
-        Some(ilvl) => ilvl,
+        Some(ilvl) => ilvl.clamp(0, LEVELS - 1),
         None if direct => 0,
         None => {
-            let bound = levels.iter()
-                .any(|((n, _), l)| *n == num_id && l.p_style.is_some() && l.p_style.as_deref() == supplier);
+            let bound = levels_of(num_id, levels).any(|l| l.p_style.is_some() && l.p_style.as_deref() == supplier);
             if !bound {
                 return None;
             }
@@ -328,6 +353,11 @@ fn resolve_num_pr(
         }
     };
     Some((num_id, ilvl, direct))
+}
+
+/// The levels that the num instance `num_id` defines.
+fn levels_of(num_id: i64, levels: &HashMap<(i64, i64), NumberingLevelDef>) -> impl Iterator<Item = &NumberingLevelDef> {
+    (0..LEVELS).filter_map(move |l| levels.get(&(num_id, l)))
 }
 
 /// Counter-advancing core (§17.9): given the resolved `(num_id, ilvl)`, advance
@@ -352,10 +382,10 @@ pub(crate) fn resolve_marker_for(
             default_level = NumberingLevelDef {
                 format: STNumberFormat::Bullet,
                 counter: crate::engine::counter::CounterStyle::Decimal,
-                lvl_text: "\u{2022}".to_string(),
+                lvl_text: "\u{2022}".into(),
                 // The instance's list, from any level it does define; a num
                 // with no levels at all counts on a key no list uses.
-                list: levels.iter().find(|((n, _), _)| *n == num_id).map_or(i64::MIN, |(_, l)| l.list),
+                list: levels_of(num_id, levels).next().map_or(i64::MIN, |l| l.list),
                 start: 1,
                 start_override: None,
                 p_style: None,
@@ -372,7 +402,7 @@ pub(crate) fn resolve_marker_for(
                 jc: MarkerJc::Start,
                 null_text: false,
                 suffix: STLevelSuffix::Tab,
-                rpr: MarkerRunOverrides::default(),
+                rpr: Default::default(),
                 picture: None,
             };
             &default_level
@@ -384,11 +414,11 @@ pub(crate) fn resolve_marker_for(
     let list = level.list;
     if let Some(start) = level.start_override {
         if counters.overridden.insert((num_id, ilvl)) {
-            counters.values.insert((list, ilvl), start - 1);
+            counters.values.insert((list, ilvl), start.saturating_sub(1));
         }
     }
-    let counter = counters.values.entry((list, ilvl)).or_insert(level.start - 1);
-    *counter += 1;
+    let counter = counters.values.entry((list, ilvl)).or_insert(level.start.saturating_sub(1));
+    *counter = counter.saturating_add(1);
     let current_count = *counter;
 
     // §17.9.6 lvlRestart — advancing level `ilvl` resets every DEEPER level
@@ -399,15 +429,10 @@ pub(crate) fn resolve_marker_for(
     // specified level is higher than the current level [N-1 ≥ L] the element is
     // ignored" → falls back to the default (always restart). We reset by
     // removing the counter entry so its next use re-seeds from `start - 1`.
-    let mut deeper: Vec<i64> = counters.values.keys()
-        .filter(|(lst, l)| *lst == list && *l > ilvl)
-        .map(|(_, l)| *l)
-        .collect();
-    deeper.sort_unstable();
-    for l in deeper {
+    for l in (ilvl + 1)..LEVELS {
         let restarts = match levels.get(&(num_id, l)).and_then(|d| d.lvl_restart) {
             Some(0) => false,                 // never restart
-            Some(n) if n - 1 < l => ilvl < n, // valid restart index (1-based)
+            Some(n) if n <= l => ilvl < n,    // valid restart index (1-based)
             _ => true,                        // omitted, or specified ≥ L → default
         };
         if restarts {
@@ -420,18 +445,11 @@ pub(crate) fn resolve_marker_for(
     let symbol_font = level.rpr.family.as_deref().and_then(SymbolFont::from_family);
     let text = match level.format {
         STNumberFormat::Bullet => {
-            // §17.9 the `lvlText` value can carry XML char references (e.g.
-            // `&#8226;` for •). The parser hands them through verbatim, so decode
-            // before measuring/rendering — otherwise the marker shapes as the
-            // literal "&#8226;" string, which is ~6 glyphs wide and overflows its
-            // hanging slot (this is what the marker-overflow advance would otherwise
-            // expose; decoding keeps a real • narrow).
             // An empty lvlText draws no marker (§17.9.11): Word shows none.
-            let raw = decode_lvl_text_entities(&level.lvl_text);
-            if symbol_font.is_none() && (raw.contains('\u{f0b7}') || raw.contains('\u{f0a7}')) {
+            if symbol_font.is_none() && level.lvl_text.contains(['\u{f0b7}', '\u{f0a7}']) {
                 "\u{2022}".to_string()
             } else {
-                raw
+                level.lvl_text.to_string()
             }
         }
         _ => {
@@ -441,8 +459,8 @@ pub(crate) fn resolve_marker_for(
             // isLgl). A `%n` naming a deeper level than this one is dropped.
             // An ancestor never yet used shows its start value (the counter
             // HashMap has no entry → fall back to start).
-            let mut result = decode_lvl_text_entities(&level.lvl_text);
-            for deeper in (ilvl + 1)..9 {
+            let mut result = level.lvl_text.to_string();
+            for deeper in (ilvl + 1)..LEVELS {
                 result = result.replace(&format!("%{}", deeper + 1), "");
             }
             for lvl_ref in (0..=ilvl).rev() {
@@ -464,6 +482,7 @@ pub(crate) fn resolve_marker_for(
                     result = result.replace(&token, &crate::engine::counter::format(ref_counter, ref_style));
                 }
             }
+            result.truncate(first_chars(&result, MAX_LABEL).len());
             result
         }
     };
@@ -507,19 +526,9 @@ pub(crate) fn marker_family<'a>(
     let level = levels.get(&(num_id, ilvl))?;
     let family = level.rpr.family.as_deref()?;
     match SymbolFont::from_family(family) {
-        Some(font) => font.reencode(&decode_lvl_text_entities(&level.lvl_text)).1.family(),
+        Some(font) => font.reencode(&level.lvl_text).1.family(),
         None => Some(family),
     }
-}
-
-/// Decode the XML char references the parser leaves verbatim in a `lvlText`
-/// value: the five named entities plus decimal (`&#8226;`) and hex (`&#x2022;`)
-/// numeric references. Unknown/malformed references are left untouched. Scoped
-/// to numbering markers (§17.9) so the marker's measured width reflects the real
-/// glyph, not the literal entity string. Delegates to the ONE shared decoder,
-/// keeping malformed references verbatim as this site always has.
-fn decode_lvl_text_entities(s: &str) -> String {
-    crate::engine::raw_xml::decode_char_refs_verbatim(s)
 }
 
 /// The shared counter style of a WML number format (§17.18.59), with the
@@ -596,25 +605,26 @@ mod tests {
 
     #[test]
     fn decodes_numeric_and_named_lvl_text_entities() {
+        let decoded = |raw| level_text(raw).to_string();
         // §17.9 char references the parser leaves verbatim. A bullet `&#8226;`
         // must become the single • glyph (so it measures ~6px, not the literal
         // 7-char string that would overflow its hanging slot — the overflow trigger).
-        assert_eq!(decode_lvl_text_entities("&#8226;"), "\u{2022}");
-        assert_eq!(decode_lvl_text_entities("&#x2022;"), "\u{2022}");
-        assert_eq!(decode_lvl_text_entities("&#X2022;"), "\u{2022}");
-        assert_eq!(decode_lvl_text_entities("a &amp; b"), "a & b");
-        assert_eq!(decode_lvl_text_entities("%1)"), "%1)"); // no entity, untouched
+        assert_eq!(decoded("&#8226;"), "\u{2022}");
+        assert_eq!(decoded("&#x2022;"), "\u{2022}");
+        assert_eq!(decoded("&#X2022;"), "\u{2022}");
+        assert_eq!(decoded("a &amp; b"), "a & b");
+        assert_eq!(decoded("%1)"), "%1)"); // no entity, untouched
         // Malformed / unknown refs are preserved verbatim rather than dropped.
-        assert_eq!(decode_lvl_text_entities("R&D"), "R&D");
-        assert_eq!(decode_lvl_text_entities("&unknown;"), "&unknown;");
-        assert_eq!(decode_lvl_text_entities("&#zzz;"), "&#zzz;");
+        assert_eq!(decoded("R&D"), "R&D");
+        assert_eq!(decoded("&unknown;"), "&unknown;");
+        assert_eq!(decoded("&#zzz;"), "&#zzz;");
     }
 
     fn def(fmt: STNumberFormat, text: &str, restart: Option<i64>) -> NumberingLevelDef {
         NumberingLevelDef {
             format: fmt,
             counter: counter_style(&fmt, None),
-            lvl_text: text.to_string(),
+            lvl_text: level_text(text),
             list: 0,
             start: 1,
             start_override: None,
@@ -625,7 +635,7 @@ mod tests {
             jc: MarkerJc::Start,
             null_text: false,
             suffix: STLevelSuffix::Tab,
-            rpr: MarkerRunOverrides::default(),
+            rpr: Default::default(),
             picture: None,
         }
     }
@@ -779,5 +789,30 @@ mod tests {
         levels.insert((4, 1), def(STNumberFormat::Decimal, "%1.%2", None));
         let mut c = ListCounters::default();
         assert_eq!(resolve_marker_for(4, 1, &levels, &mut c).text, "3.1");
+    }
+
+    /// A level's text can be of any length and hold its number any number of
+    /// times: every paragraph of the list would draw it all.
+    #[test]
+    fn a_number_is_no_longer_than_its_limit() {
+        let long = "x".repeat(1_000);
+        assert_eq!(level_text(&long).len(), MAX_LABEL);
+        let mut levels = HashMap::new();
+        levels.insert((1, 0), NumberingLevelDef { start: 700, ..def(STNumberFormat::UpperLetter, &"%1".repeat(100), None) });
+        let mut c = ListCounters::default();
+        assert_eq!(resolve_marker_for(1, 0, &levels, &mut c).text, "X".repeat(MAX_LABEL));
+    }
+
+    /// A level can start at any number.
+    #[test]
+    fn a_counter_stops_at_the_last_number() {
+        for start in [i64::MAX, i64::MIN] {
+            let mut levels = HashMap::new();
+            levels.insert((1, 0), NumberingLevelDef { start, start_override: Some(start), ..def(STNumberFormat::Decimal, "%1", None) });
+            let mut c = ListCounters::default();
+            resolve_marker_for(1, 0, &levels, &mut c);
+            assert_eq!(c.values[&(0, 0)], start.max(i64::MIN + 1));
+            resolve_marker_for(1, 0, &levels, &mut c);
+        }
     }
 }

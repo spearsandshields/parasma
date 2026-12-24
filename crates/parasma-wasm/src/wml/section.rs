@@ -117,12 +117,7 @@ pub(crate) struct PageGeometry {
 /// member**, so this bound is OURS, chosen for Word compatibility, and larger
 /// values are a DECLARED DEVIATION: they render at the ceiling. It exists
 /// because the page width is the number every downstream geometry bound rests
-/// on: `equal_width_columns` refuses column counts "per pixel of content
-/// width", so `w:w="10000000000"` (~6.7×10⁸ px of content) would re-open the
-/// allocation bomb that guard closes — 9.34 GB RSS / 9.7 s from a 923-byte docx
-/// via `w:cols w:num="600000000"`, measured ONCE on one machine (an earlier,
-/// unreproduced measurement gave 3.91 GB / 37.8 s); treat both as
-/// order-of-magnitude, not as data.
+/// on, the canvas of the page first of all.
 ///
 /// CLAMP, not the SML REJECT policy (`sml::model::MAX_ADDRESSABLE_COL`),
 /// because the two bounds guard different things: an unaddressable CELL is one
@@ -296,6 +291,13 @@ impl PageGeometry {
     }
 }
 
+/// The most columns of equal width in a section: more than twice the 44 that
+/// Word can hold ([MS-DOC] sprmSCcolumns). Every section keeps its own columns,
+/// whatever its length, so it is the product of the two that needs a bound: a
+/// thousand columns take more than all the rest of a section. The content's
+/// width does not give one: a large negative margin makes it any number.
+const MAX_COLUMNS: i64 = 100;
+
 /// Geometry of an equal-width column set (§17.6.4): `(column count, column
 /// width px)`, or `None` when a content area this wide cannot host `num`
 /// columns at all.
@@ -305,19 +307,20 @@ impl PageGeometry {
 /// states no maximum for the attribute anywhere; the sibling `<w:col>` list is
 /// capped (`maxOccurs="45"` on `CT_Columns/col`) but that cap is on the
 /// EXPLICIT-widths element, which §17.6.4 says is only consulted "if all
-/// columns are not of equal width". So no numeric clamp on `@w:num` is
-/// grounded, and none is applied: `w:num="60" w:space="0"` on Letter is sixty
-/// positive ~10.4px columns and renders as sixty columns.
+/// columns are not of equal width". So `w:num="60" w:space="0"` on Letter is
+/// sixty positive ~10.4px columns and renders as sixty columns; the bound on the
+/// count, [`MAX_COLUMNS`], lies above any that Word writes.
 ///
-/// What IS bounded is the geometry the value has to fit into, and §17.6.4's own
+/// The other bound is the geometry the value has to fit into, and §17.6.4's own
 /// equal-width algorithm is where it bites: *"Take width of page (from margin to
 /// margin) / Divide by number of columns specified in num attribute / For each
 /// column, leave space after as defined in the space attribute / Remaining width
 /// of each column is the text column width."* Run that division and the request
 /// is unrenderable when either
 ///
-///   (a) `num` exceeds the content area's width in pixels — two columns cannot
-///       share a pixel, so a page W px wide cannot show more than W of them; or
+///   (a) `num` exceeds [`MAX_COLUMNS`], or the content area's width in pixels —
+///       two columns cannot share a pixel, so a page W px wide cannot show more
+///       than W of them; or
 ///   (b) the remaining width per column is not positive — the gutters have eaten
 ///       the page, and every column is a zero-or-negative-width box no line can
 ///       be laid into.
@@ -326,9 +329,7 @@ impl PageGeometry {
 /// of one column (Annex A.1, `CT_Columns/@num default="1"`). Rewriting `@w:num`
 /// to some other count would silently corrupt a document whose columns the spec
 /// permits; refusing to render a column set that has no pixels to live in is
-/// honest and is the only behaviour that also bounds the work — (a) caps the
-/// materialised `ColumnDef` vector at one entry per pixel of page width, i.e.
-/// well under a single scanline of the page bitmap it belongs to.
+/// honest, and (a) bounds the materialised `ColumnDef` vector.
 ///
 /// This is what `w:num="2000000000"` (~32 GB of `ColumnDef`) needed: it hung
 /// natively past 2 GB RSS and traps on wasm32, where the 32-bit `usize` multiply
@@ -343,8 +344,8 @@ fn equal_width_columns(num: i64, gutter_px: f64, content_width_px: f64) -> Optio
     if !content_width_px.is_finite() || !gutter_px.is_finite() {
         return None;
     }
-    // (a) at most one column per pixel of content width.
-    if (num as f64) > content_width_px {
+    // (a) no more columns than Word could hold, nor than the content has pixels.
+    if num > MAX_COLUMNS || (num as f64) > content_width_px {
         return None;
     }
     // Cannot fail after (a) on any real page, but `try_from` (not `as`) keeps it
@@ -463,7 +464,7 @@ fn note_columns(
 
 #[cfg(test)]
 mod tests {
-    use super::{columns_from_sect_pr, equal_width_columns, PageGeometry, MAX_PAGE_DIMENSION_TWIPS};
+    use super::{columns_from_sect_pr, equal_width_columns, PageGeometry, MAX_COLUMNS, MAX_PAGE_DIMENSION_TWIPS};
     use crate::engine::units::twips_to_px;
     use ooxml_wml::types::{Columns, PageSize, SectionProperties};
 
@@ -505,7 +506,8 @@ mod tests {
     /// rejected because `<w:cols w:num="60" w:space="0"/>` is a perfectly
     /// renderable Letter layout — sixty positive ~10.4 px columns — and clamping
     /// would have silently rendered 45 of them. Nothing in §17.6.4 caps `@w:num`,
-    /// so every count whose columns have room stays exactly as authored.
+    /// so every count up to [`MAX_COLUMNS`] whose columns have room stays exactly
+    /// as authored.
     #[test]
     fn sixty_zero_gutter_columns_render_as_sixty() {
         let (cols, _) = columns_from_sect_pr(&sect_pr(60, Some("0")), 96.0, LETTER_CONTENT_PX);
@@ -513,7 +515,7 @@ mod tests {
         assert!((cols[0].width_px - LETTER_CONTENT_PX / 60.0).abs() < 1e-9);
         assert!((cols[59].x_offset_px - (96.0 + 59.0 * LETTER_CONTENT_PX / 60.0)).abs() < 1e-9);
         // …and the whole family above Word's own 45-column ceiling survives.
-        for num in [46i64, 50, 100, 300, 624] {
+        for num in [46i64, 50, MAX_COLUMNS] {
             assert_eq!(column_count(num, Some("0")), num as usize, "w:num={num}");
         }
     }
@@ -581,11 +583,9 @@ mod tests {
         }
     }
 
-    /// The bomb itself: `pgSz w=1e10` + `cols num=6e8 space=0` measured
-    /// 9.34 GB RSS / 9.7 s (release) — the unclamped width put ~6.7×10⁸ px of
-    /// content under the one-column-per-pixel guard, so 6×10⁸ `ColumnDef`s
-    /// materialised. Clamped, content is ~2 000 px, the count is refused, and
-    /// the section falls back to the schema-default single column.
+    /// `pgSz w=1e10` with `cols num=6e8 space=0`: with neither the page's width
+    /// nor the count bounded it took gigabytes of `ColumnDef`s. The count is
+    /// refused, and the section falls back to the schema-default single column.
     #[test]
     fn pg_sz_column_bomb_is_refused_not_materialised() {
         let sp = pg_sz_sect_pr("10000000000", "10000000000", Some((600_000_000, "0")));
@@ -600,8 +600,11 @@ mod tests {
     fn equal_width_columns_refuses_only_on_geometry() {
         assert_eq!(equal_width_columns(60, 0.0, 624.0), Some((60, 624.0 / 60.0)));
         assert_eq!(equal_width_columns(2, 48.0, 624.0), Some((2, 288.0)));
-        // (a) more columns than the content area has pixels.
-        assert_eq!(equal_width_columns(625, 0.0, 624.0), None);
+        // (a) more columns than the content area has pixels, or than any
+        // document has, however wide its margins make the content.
+        assert_eq!(equal_width_columns(61, 0.0, 60.0), None);
+        assert_eq!(equal_width_columns(MAX_COLUMNS, 0.0, 1e9), Some((100, 1e7)));
+        assert_eq!(equal_width_columns(MAX_COLUMNS + 1, 0.0, 1e9), None);
         // (b) gutters have eaten the page.
         assert_eq!(equal_width_columns(14, 48.0, 624.0), None);
         // Degenerate page geometry refuses rather than producing NaN columns.

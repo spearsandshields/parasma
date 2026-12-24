@@ -43,6 +43,14 @@ pub(crate) fn decode_char_refs_verbatim(s: &str) -> String {
     decode(s, true, true)
 }
 
+/// The start of `text`: its first `most` characters, cut between two of them.
+pub(crate) fn first_chars(text: &str, most: usize) -> &str {
+    if text.len() <= most {
+        return text;
+    }
+    text.char_indices().nth(most).map_or(text, |(end, _)| &text[..end])
+}
+
 /// The ONE entity-decode spelling (it replaces the four divergent copies in
 /// engine/vml, sml/model, wml/numbering and pml/shape). `numeric` arms
 /// `&#NN;`/`&#xHH;` decoding; `keep_malformed` selects the unknown-reference

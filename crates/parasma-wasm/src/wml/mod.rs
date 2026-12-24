@@ -44,6 +44,8 @@ pub(crate) mod render;
 pub(crate) mod running_head;
 pub(crate) mod section;
 pub(crate) mod select;
+#[cfg(test)]
+mod size_tests;
 pub(crate) mod story;
 pub(crate) mod symbol_font;
 pub(crate) mod table;

@@ -1487,7 +1487,7 @@ fn paragraph_bullet(
         Some(BulletSpec::Char(c)) => Some(c),
         Some(BulletSpec::AutoNum { scheme, start_at }) => {
             let n = *counters.entry(lvl).or_insert(start_at);
-            counters.insert(lvl, n + 1);
+            counters.insert(lvl, n.saturating_add(1));
             Some(format_autonum(&scheme, n))
         }
         // No bullet anywhere in the chain: body placeholders keep the default

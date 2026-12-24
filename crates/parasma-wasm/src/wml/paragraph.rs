@@ -169,7 +169,7 @@ impl ResolvedTabStops {
                 return (pos, align, leader);
             }
         }
-        let n = ((current_x + self.default_origin) / self.default_interval).floor() as i64 + 1;
+        let n = (((current_x + self.default_origin) / self.default_interval).floor() as i64).saturating_add(1);
         (n as f64 * self.default_interval - self.default_origin, TabAlignment::Left, TabLeader::None)
     }
 
@@ -865,6 +865,12 @@ enum MergedStop {
     Bar,
 }
 
+/// The most tab stops read of one `w:tabs`: four times the 64 that Word adds
+/// or clears at a time ([MS-DOC] PChgTabsAdd, PChgTabsDel). Every paragraph
+/// goes through all of its style's and keeps a list of them, and every line
+/// draws those that are bars.
+const MAX_TAB_STOPS: usize = 256;
+
 /// Return the paragraph's effective tab-stop chain: the direct `w:tabs` merged
 /// over the style-chain tabs, position-keyed so a nearer definition overrides a
 /// farther one and a `w:val="clear"` deletes that position. Solves "which stop
@@ -896,7 +902,7 @@ fn resolve_paragraph_tab_stops(
         .chain(style_pprs.iter().rev().filter_map(|ppr| ppr.tabs.as_deref()))
         .chain(paragraph.p_pr.as_ref().and_then(|ppr| ppr.tabs.as_deref()));
     for tab_list in sources {
-        for tab in &tab_list.tab {
+        for tab in tab_list.tab.iter().take(MAX_TAB_STOPS) {
             let pos_twips: i64 = tab.pos.parse().unwrap_or(0);
             match tab.value {
                 ooxml_wml::types::STTabJc::Clear => {

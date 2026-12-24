@@ -74,7 +74,8 @@ pub(crate) enum CounterStyle {
 
 /// `n` written in `style`. Values a style cannot write (zero or negative for
 /// letters and numerals, past the end of a fixed table) are written in
-/// decimal, as Word does.
+/// decimal, as Word does. Declared: so are letters repeated more than
+/// [`MAX_REPEATS`] times.
 pub(crate) fn format(n: i64, style: CounterStyle) -> String {
     use CounterStyle as S;
     match style {
@@ -153,12 +154,18 @@ fn char_at(base: u32, offset: i64) -> String {
     char::from_u32(base + offset as u32).map(String::from).unwrap_or_default()
 }
 
+/// The most times a symbol is repeated. A list or a page can start at any
+/// number, and at two thousand million one Latin letter would be written
+/// eighty million times for each paragraph. A hundred letters are wider than
+/// a column of text, and the Latin alphabet reaches them at 2,600.
+const MAX_REPEATS: i64 = 100;
+
 /// The `n`th symbol, then each repeated: a … z, aa … zz, aaa.
 fn repeated<S: AsRef<str>>(n: i64, symbols: &[S]) -> String {
-    if n < 1 || symbols.is_empty() {
+    let k = symbols.len() as i64;
+    if n < 1 || k == 0 || (n - 1) / k >= MAX_REPEATS {
         return n.to_string();
     }
-    let k = symbols.len() as i64;
     symbols[((n - 1) % k) as usize].as_ref().repeat(((n - 1) / k + 1) as usize)
 }
 
@@ -275,10 +282,14 @@ fn below_thousand(n: i64) -> String {
     parts.join(" ")
 }
 
-/// A number in English words, lower case: "twenty-three".
+/// A number in English words, lower case: "twenty-three". From a million
+/// million on, which has no word here, it is written in decimal.
 pub(crate) fn cardinal_text(n: i64) -> String {
     if n == 0 {
         return "zero".to_string();
+    }
+    if n.unsigned_abs() >= 1_000_000_000_000 {
+        return n.to_string();
     }
     if n < 0 {
         return format!("negative {}", cardinal_text(-n));
@@ -409,5 +420,17 @@ mod tests {
         assert_eq!(format(0, S::UpperRoman), "0");
         assert_eq!(format(0, S::LowerLetter), "0");
         assert_eq!(format(51, S::DecimalEnclosedCircle), "51");
+    }
+
+    /// A number can be anything; what is written for it stays short.
+    #[test]
+    fn a_huge_number_is_written_in_decimal() {
+        assert_eq!(format(2_600, S::UpperLetter), "Z".repeat(100));
+        assert_eq!(format(2_601, S::UpperLetter), "2601");
+        assert_eq!(format(401, S::Chicago), "401");
+        assert_eq!(format(i64::MAX, S::LowerLetter), i64::MAX.to_string());
+        assert_eq!(format(999_999_999_999, S::CardinalText).split(' ').next(), Some("Nine"));
+        assert_eq!(format(1_000_000_000_000, S::CardinalText), "1000000000000");
+        assert_eq!(format(i64::MIN, S::OrdinalText), "-9223372036854775808th");
     }
 }

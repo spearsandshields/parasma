@@ -23,7 +23,7 @@ use ooxml_wml::ext::StyleContext;
 use ooxml_wml::types::CTTxbxContent;
 
 use crate::chart;
-use crate::engine::border::{stroke_styled, EdgeSide};
+use crate::engine::border::{stroke_styled, wave_span, EdgeSide};
 use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache, ShapedRun, ThemeFonts, DEFAULT_FONT_FAMILY};
 use crate::engine::images::{draw_picture, PictureStyle};
 use crate::engine::transform::{Transform, Xywh};
@@ -42,6 +42,10 @@ use crate::wml::paragraph::{ParagraphCache, TabLeader};
 use crate::wml::story::{layout_story, position_story, StoryCache};
 use crate::DEFAULT_TEXT_COLOR;
 
+/// How much of a tab a leader fills, px, at most: as much as four of the
+/// widest pages Word has (22 inches), from where the tab starts.
+const MAX_LEADER_PX: f64 = 4.0 * 22.0 * 96.0;
+
 /// How many leader glyphs (§17.3.1.37 `w:leader`) to paint into a tab `width`
 /// px wide, set in a run of `font_pt` points.
 ///
@@ -55,7 +59,7 @@ use crate::DEFAULT_TEXT_COLOR;
 /// trying to allocate it. (Float→int saturation is not an overflow check, so
 /// this bit identically in debug and release, on the PAINT path.)
 ///
-/// Two bounds, neither of them a clamp on a document value:
+/// Three bounds, none of them a clamp on a document value:
 ///
 /// * **Zero-or-negative glyph advance ⇒ no leader.** This is arithmetic, not a
 ///   chosen limit: a glyph that advances 0 px never reaches the end of the tab,
@@ -73,11 +77,9 @@ use crate::DEFAULT_TEXT_COLOR;
 ///   Every leader in a normally-sized run is therefore untouched, and the
 ///   allocation is bounded by the tab's own width rather than by the font size.
 ///
-/// Residual, stated rather than papered over: the tab's `width` itself comes
-/// from an unvalidated `w:tab/@w:pos`, so an absurd tab position still asks for
-/// a large (though now font-size-independent, one-byte-per-pixel) string. That
-/// exposure exists today at any font size and is a different document value —
-/// out of scope for this guard, which neither creates nor amplifies it.
+/// * **No longer than [`MAX_LEADER_PX`].** The tab's `width` comes from an
+///   unvalidated `w:tab/@w:pos`, and a position of a thousand million would
+///   ask for a string of tens of millions of dots.
 fn tab_leader_count(width: f64, font_pt: f64) -> usize {
     let char_width = pt_to_px(font_pt) * 0.35;
     // A non-finite tab width or glyph advance refuses outright rather than
@@ -85,6 +87,7 @@ fn tab_leader_count(width: f64, font_pt: f64) -> usize {
     if !char_width.is_finite() || char_width <= 0.0 || !width.is_finite() || width <= 0.0 {
         return 0;
     }
+    let width = width.min(MAX_LEADER_PX);
     // `width.ceil()` is finite, so the `min` is finite whatever the division did.
     //
     // DECLARED DEVIATION from §17.3.1.37, which says a leader "shall be repeated
@@ -1132,7 +1135,8 @@ pub(crate) fn paint_run_text(
 
 /// Draw an underline of style `ul` from `x` to `x + width` at `y`
 /// (§17.18.99). Dotted and dashed styles are dash patterns in units of the
-/// line width; wavy ones are a run of half-wave curves.
+/// line width; wavy ones are a run of half-wave curves near the page
+/// ([`wave_span`]).
 ///
 /// Declared: position and thickness are fixed fractions of the font size,
 /// not the font's own underline metrics.
@@ -1159,6 +1163,7 @@ fn paint_underline(p: &dyn Painter, ul: Underline, colour: &str, x: f64, y: f64,
     let wave = |y: f64| {
         let half = 2.0 * t + 1.0;
         let amp = t + 0.5;
+        let ((x, _), width) = wave_span((x, y), (1.0, 0.0), width, half);
         p.begin_path();
         p.move_to(x, y);
         let mut cx = x;
@@ -1320,8 +1325,10 @@ mod tests {
     fn tab_leader_count_is_bounded_by_the_tab_it_paints_into() {
         assert_eq!(tab_leader_count(624.0, 0.5), 624);
         assert_eq!(tab_leader_count(624.0, 0.001), 624);
-        // …and the bound is the tab width, not a fixed constant.
+        // …and the bound is the tab width, not a fixed constant,
         assert_eq!(tab_leader_count(80.0, 0.001), 80);
+        // up to the width of a few pages.
+        assert_eq!(tab_leader_count(1e12, 0.5), 8448);
     }
 
     /// An empty text box at (10, 20), 200 by 100 px, filled and outlined as

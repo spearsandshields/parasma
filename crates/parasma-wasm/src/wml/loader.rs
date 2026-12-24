@@ -9,6 +9,7 @@
 //! stays in `lib.rs` and calls these via `wml::loader::*`.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use ooxml_wml::ext::{BodyExt, SectionPropertiesExt};
 use ooxml_wml::types::{BlockContent, FootnoteEndnote, HeaderFooterRef, RunContent, STHdrFtr, STNumberFormat};
@@ -20,7 +21,7 @@ use crate::engine::vml::names_imagedata_rel;
 use crate::field;
 use crate::wml::content_walk::ContentMut;
 use crate::wml::hdr_ftr::HdrFtrSlot;
-use crate::wml::numbering::{MarkerRunOverrides, NumberingLevelDef, PictureBullet};
+use crate::wml::numbering::{MarkerRunOverrides, NumberingLevelDef, PictureBullet, LEVELS};
 use crate::wml::section::{PageGeometry, PageNumbering, SectionBreakType};
 
 // ─── Section model ─────────────────────────────────────────────────────────
@@ -129,8 +130,8 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
             load_image(doc, &part_target(NUMBERING_PART, &rel.target), part_rel_id(NUMBERING_PART, &rel.id), images);
         }
     }
-    let pictures: HashMap<i64, PictureBullet> = numbering.num_pic_bullet.iter()
-        .filter_map(|b| PictureBullet::read(b, NUMBERING_PART, theme).map(|p| (b.num_pic_bullet_id, p)))
+    let pictures: HashMap<i64, Rc<PictureBullet>> = numbering.num_pic_bullet.iter()
+        .filter_map(|b| PictureBullet::read(b, NUMBERING_PART, theme).map(|p| (b.num_pic_bullet_id, Rc::new(p))))
         .collect();
 
     let abstract_map: HashMap<i64, &ooxml_wml::types::AbstractNumbering> = numbering
@@ -145,16 +146,13 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
         .collect();
 
     // Build one `NumberingLevelDef` from a `<w:lvl>` definition (§17.9.6).
-    let build_level = |level: &ooxml_wml::types::Level,
-                       list: i64,
-                       start_override: Option<i64>| -> NumberingLevelDef {
+    let build_level = |level: &ooxml_wml::types::Level| -> NumberingLevelDef {
         let format = level.num_fmt.as_ref()
             .map(|f| f.value)
             .unwrap_or(STNumberFormat::Decimal);
         let lvl_text = level.lvl_text.as_ref()
             .and_then(|t| t.value.as_deref())
-            .unwrap_or("")
-            .to_string();
+            .unwrap_or("");
         let start = level.start.as_ref().map(|s| s.value).unwrap_or(1);
         // §17.9.6 lvlRestart: 1-based index of the earliest level whose use
         // restarts this level. Omitted → restart on any earlier level (None
@@ -172,14 +170,14 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
                 &format,
                 level.num_fmt.as_ref().and_then(|f| f.format.as_deref()),
             ),
-            lvl_text,
-            list,
+            lvl_text: crate::wml::numbering::level_text(lvl_text),
+            list: 0,
             start,
-            start_override,
-            p_style: level.paragraph_style.as_ref().map(|s| s.value.clone()),
+            start_override: None,
+            p_style: level.paragraph_style.as_ref().map(|s| s.value.as_str().into()),
             lvl_restart,
             // §17.9.22: the level's paragraph properties, applied in layout.
-            p_pr: level.p_pr.as_deref().cloned().map(std::rc::Rc::new),
+            p_pr: level.p_pr.as_deref().cloned().map(Rc::new),
             legal: crate::check_toggle(&level.is_lgl).unwrap_or(false),
             jc: level.lvl_jc.as_ref().map_or_else(Default::default, |j| crate::wml::numbering::MarkerJc::from_st(j.value)),
             null_text: level.lvl_text.as_ref().and_then(|t| t.null.as_deref()).is_some_and(crate::on_off),
@@ -187,13 +185,16 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
             // §17.9.24 — the level's own rPr formats the numbering text. This
             // closure receives the already-override-resolved lvl (§17.9.8
             // whole-level replacement), so an override's rPr comes free.
-            rpr: level.r_pr.as_ref().map(|r| MarkerRunOverrides::from_rpr(r)).unwrap_or_default(),
+            rpr: Rc::new(level.r_pr.as_ref().map(|r| MarkerRunOverrides::from_rpr(r)).unwrap_or_default()),
             // §17.9.9: a bullet the part does not define, or one that holds
             // no picture, leaves the level its text.
             picture: level.lvl_pic_bullet_id.as_ref().and_then(|id| pictures.get(&id.value)).cloned(),
         }
     };
 
+    // Many instances number with one `w:lvl`, and can with every one there is:
+    // each is read once and shared.
+    let mut built: HashMap<*const ooxml_wml::types::Level, NumberingLevelDef> = HashMap::new();
     for inst in &numbering.num {
         let abs_id = inst.abstract_num_id.value;
         let Some(mut abs) = abstract_map.get(&abs_id).copied() else { continue };
@@ -258,7 +259,7 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
             }
         }
 
-        for level in &abs.lvl {
+        for level in abs.lvl.iter().filter(|l| (0..LEVELS).contains(&l.ilvl)).take(LEVELS as usize) {
             // A whole-level override replaces the abstract definition (§17.9.8);
             // a bare startOverride only resets the start value (§17.9.9).
             let il = level.ilvl;
@@ -266,7 +267,8 @@ pub(crate) fn build_numbering_lookup<R: std::io::Read + std::io::Seek>(
             let start_ov = override_start.get(&il).copied();
             // Counters belong to the instance's own abstract list, not the one
             // a numStyleLink chase reached (a distinct abstract id).
-            map.insert((inst.num_id, il), build_level(src, abs_id, start_ov));
+            let def = built.entry(src).or_insert_with(|| build_level(src)).clone();
+            map.insert((inst.num_id, il), NumberingLevelDef { list: abs_id, start_override: start_ov, ..def });
         }
     }
 

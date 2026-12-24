@@ -48,7 +48,7 @@ fn face_name(font: &ooxml_sml::types::Font) -> Option<&str> {
 /// The start of a sheet's name, as much of it as is kept: each page and each
 /// match of a search carries it.
 pub(crate) fn sheet_name(name: &str) -> &str {
-    name.char_indices().nth(MAX_NAME).map_or(name, |(end, _)| &name[..end])
+    crate::engine::raw_xml::first_chars(name, MAX_NAME)
 }
 
 impl SheetFont {

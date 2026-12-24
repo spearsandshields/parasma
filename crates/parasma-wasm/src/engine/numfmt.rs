@@ -70,10 +70,7 @@ pub(crate) const MAX_CELL_CHARS: usize = 32_767;
 /// The start of `text` that a cell holds: [`MAX_CELL_CHARS`] characters, cut
 /// between two of them.
 pub(crate) fn cell_text(text: &str) -> &str {
-    if text.len() <= MAX_CELL_CHARS {
-        return text;
-    }
-    text.char_indices().nth(MAX_CELL_CHARS).map_or(text, |(end, _)| &text[..end])
+    crate::engine::raw_xml::first_chars(text, MAX_CELL_CHARS)
 }
 
 /// One value through one code, as plain text.

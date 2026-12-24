@@ -208,6 +208,33 @@ fn covered(parts: &[LinePart]) -> f64 {
     parts.iter().map(|p| (p.offset.abs() + p.width / 2.0) * 2.0).fold(0.0, f64::max)
 }
 
+/// How far a wave is drawn from the origin of what it is painted in, px: more
+/// than four of the largest pages Word has (22 inches), each way.
+const WAVE_REACH: f64 = 10_000.0;
+
+/// The part of a line that a wave of half period `half` is drawn on, its start
+/// and its length, where the line goes `len` from `(x, y)` in the direction
+/// `(dx, dy)`. The file says how long a line is, and a wave takes a curve for
+/// every few pixels of it: millions, far past the page, where a margin, an
+/// indent or a tab stop is a big number. So it is drawn within
+/// [`WAVE_REACH`] only, its waves where they would be.
+pub(crate) fn wave_span((x, y): (f64, f64), (dx, dy): (f64, f64), len: f64, half: f64) -> ((f64, f64), f64) {
+    let (mut from, mut to) = (0.0_f64, len);
+    for (at, step) in [(x, dx), (y, dy)] {
+        if step.abs() > 1e-9 {
+            let (a, b) = ((-WAVE_REACH - at) / step, (WAVE_REACH - at) / step);
+            from = from.max(a.min(b));
+            to = to.min(a.max(b));
+        } else if at.abs() > WAVE_REACH {
+            return ((x, y), 0.0);
+        }
+    }
+    let period = 2.0 * half;
+    let from = (from / period).floor() * period;
+    // No line within reach is longer than the diagonal of the square there.
+    ((x + dx * from, y + dy * from), (to - from).min(3.0 * WAVE_REACH))
+}
+
 /// Stroke `edge` along `(x0, y0)`-`(x1, y1)` as the `side` edge of a box, in
 /// its line style: each part offset outward from the line, dashed, toned or
 /// waved as its style composes it.
@@ -238,13 +265,14 @@ pub(crate) fn stroke_styled(
             p.set_line_dash(dash);
         }
         p.begin_path();
-        p.move_to(ax, ay);
         if part.wave {
             // Half waves of 3w, swinging w either side of the line.
             let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
             let half = (part.width * 3.0).max(3.0);
             let amp = part.width.max(1.0);
             let (dx, dy) = ((bx - ax) / len.max(1e-9), (by - ay) / len.max(1e-9));
+            let ((ax, ay), len) = wave_span((ax, ay), (dx, dy), len, half);
+            p.move_to(ax, ay);
             let mut t = 0.0;
             let mut up = true;
             while t < len {
@@ -259,6 +287,7 @@ pub(crate) fn stroke_styled(
                 up = !up;
             }
         } else {
+            p.move_to(ax, ay);
             p.line_to(bx, by);
         }
         p.stroke();
@@ -362,5 +391,32 @@ mod style_tests {
             _ => None,
         }).collect();
         assert_eq!(moves, [9.0, 11.0], "the outer line above, the inner below");
+    }
+
+    /// Where a wavy line of `edge` is drawn from `a` to `b`: its first point and
+    /// the ends of its half waves.
+    fn wave_points(a: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
+        use crate::engine::displaylist::{DrawCmd, RecordingPainter};
+        let rec = RecordingPainter::new();
+        stroke_styled(&rec, &edge(LineStyle::Wave, 1.0), EdgeSide::Top, a, b);
+        rec.take().iter().filter_map(|c| match c {
+            DrawCmd::MoveTo { x, y } | DrawCmd::QuadraticCurveTo { x, y, .. } => Some((*x, *y)),
+            _ => None,
+        }).collect()
+    }
+
+    /// A line can be as long as any number in the file.
+    #[test]
+    fn a_wave_is_drawn_near_the_page_only() {
+        assert_eq!(wave_points((0.0, 5.0), (7.0, 5.0)), [(0.0, 5.0), (3.0, 5.0), (6.0, 5.0), (7.0, 5.0)]);
+        // From far on one side to far on the other: as if it were drawn whole.
+        let long = wave_points((-100_000.0, 5.0), (100_000.0, 5.0));
+        assert!((6_600..6_700).contains(&long.len()), "{}", long.len());
+        assert!(long.iter().all(|(x, _)| x.abs() < 10_010.0));
+        assert_eq!((long[0].0 + 100_000.0) % 6.0, 0.0, "its waves stay where they were");
+        // Past the page altogether, and so far that a wave adds nothing to it.
+        assert_eq!(wave_points((0.0, 1e6), (7.0, 1e6)).len(), 1);
+        assert!(wave_points((-1e18, 5.0), (1e18, 5.0)).len() < 10_002);
+        assert!(wave_points((0.0, 5.0), (f64::INFINITY, 5.0)).len() < 10_002);
     }
 }
