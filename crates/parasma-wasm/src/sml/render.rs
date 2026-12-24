@@ -266,7 +266,8 @@ pub(crate) fn paint_sheet_page_clipped(
         }
     };
     // Search highlights are painted inside paint_cells (shared print + grid).
-    paint_cells(p, page, origin_x, origin_y, cells, text_font, font_cache, search)?;
+    let view = (0.0, page.content_w);
+    paint_cells(p, page, origin_x, origin_y, cells, view, text_font, font_cache, search)?;
 
     // ── Anchored pictures — Excel's drawing layer floats ABOVE the grid ──────
     // Clipped to the page content rect: a picture spanning a page break keeps
@@ -399,7 +400,8 @@ fn paint_page_images_slice(
 ///
 /// `origin_x`/`origin_y` is the grid content origin (gutter-shifted for the
 /// paged path, scroll-shifted for the viewport). `cells` is the slice to paint;
-/// `page` still supplies `content_w` (the spill clip extent). Excel paint order
+/// `page` still supplies `content_w` (the spill clip extent). `view` is the
+/// first and the last x of the content that shows. Excel paint order
 /// is fills → borders → text, so a filled cell hides the grid beneath it and a
 /// border overpaints the fill edge.
 #[allow(clippy::too_many_arguments)]
@@ -409,6 +411,7 @@ fn paint_cells(
     origin_x: f64,
     origin_y: f64,
     cells: &[PageCell],
+    view: (f64, f64),
     text_font: &SheetFont,
     font_cache: &FontCache,
     search: Option<&SearchHighlight>,
@@ -456,26 +459,42 @@ fn paint_cells(
     p.set_text_baseline("alphabetic");
 
     // Per-row occupancy of NON-empty cells (geometric: cells sharing a y form a
-    // row band) — the spill/clip limits for every cell in that row.
-    let mut rows: HashMap<u64, Vec<(f64, f64)>> = HashMap::new();
+    // row band) — the spill/clip limits for every cell in that row: where they
+    // begin and where they end, each in order.
+    let mut rows: HashMap<u64, (Vec<f64>, Vec<f64>)> = HashMap::new();
     for cell in cells {
         if !cell.text.is_empty() {
-            rows.entry(cell.y.to_bits()).or_default().push((cell.x, cell.x + cell.w));
+            let (starts, ends) = rows.entry(cell.y.to_bits()).or_default();
+            starts.push(cell.x);
+            ends.push(cell.x + cell.w);
         }
     }
-    for spans in rows.values_mut() {
-        spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    for (starts, ends) in rows.values_mut() {
+        starts.sort_by(f64::total_cmp);
+        ends.sort_by(f64::total_cmp);
     }
 
+    let mut drawn = 0;
     for cell in cells {
         if cell.text.is_empty() {
             continue;
         }
+        // Spill window: own box extended over empty neighbors to the adjacent
+        // non-empty cell (or the content edge) on each side.
+        let (starts, ends) = &rows[&cell.y.to_bits()];
+        let before = ends.partition_point(|&end| end <= cell.x + 0.01);
+        let after = starts.partition_point(|&start| start < cell.x + cell.w - 0.01);
+        let clip_x0 = ends[..before].last().map_or(0.0, |end| end.max(0.0));
+        let clip_x1 = starts.get(after).map_or(page.content_w, |start| start.min(page.content_w));
+        if clip_x1 <= view.0 || clip_x0 >= view.1 {
+            continue;
+        }
+
         // Per-cell RunStyle: the resolved CellStyle's font/size/bold/italic/
         // colour layered onto the plain-text default. A styled cell sets
         // the canvas font from its own metrics; the metrics font resolves the
         // cell's family for shaping (alignment) measurement.
-        let mut style = cell_run_style(&default_style, cell.style.as_ref());
+        let mut style = cell_run_style(&default_style, cell.style.as_deref());
         // Same resolved-family rule for per-cell fonts (cell styles carry the
         // raw file family, e.g. "Calibri"): measure and paint one real face.
         style.family = fonts::resolve_font_with_fallbacks(&style.family, font_cache);
@@ -490,24 +509,21 @@ fn paint_cells(
             .and_then(|s| s.h_align_override)
             .unwrap_or(cell.align);
 
-        let placed =
-            measure_cell_text(cell, origin_x, origin_y, &style, align, metrics_font, font_cache, &faces);
-
-        // Spill window: own box extended over empty neighbors to the adjacent
-        // non-empty cell (or the content edge) on each side.
-        let spans = &rows[&cell.y.to_bits()];
-        let mut clip_x0 = 0.0_f64;
-        let mut clip_x1 = page.content_w;
-        for &(sx0, sx1) in spans {
-            if (sx0 - cell.x).abs() < 0.01 {
-                continue; // self
-            }
-            if sx1 <= cell.x + 0.01 {
-                clip_x0 = clip_x0.max(sx1);
-            } else if sx0 >= cell.x + cell.w - 0.01 {
-                clip_x1 = clip_x1.min(sx0);
-            }
-        }
+        let whole = cell.text.get();
+        let advance = |text: &str| text_advance(text, &style, metrics_font, font_cache, &faces);
+        let (text, advance) = if whole.len() <= SHORT_TEXT || drawn + whole.len() <= FULL_TEXT {
+            drawn += whole.len();
+            (&*whole, advance(&whole))
+        } else {
+            let (x0, x1) = (clip_x0.max(view.0) - cell.x, clip_x1.min(view.1) - cell.x);
+            let reach = match align {
+                HAlign::Left => x1,
+                HAlign::Right => cell.w - x0,
+                HAlign::Center => 2.0 * (cell.w / 2.0 - x0).max(x1 - cell.w / 2.0),
+            };
+            shown_part(&whole, align, reach, advance)
+        };
+        let placed = place_cell_text(cell, origin_x, origin_y, &style, align, metrics_font, advance);
 
         let abs_x0 = origin_x + clip_x0;
         let abs_x1 = origin_x + clip_x1;
@@ -547,11 +563,11 @@ fn paint_cells(
             p.begin_path();
             p.rect(abs_x0, box_y, abs_x1 - abs_x0, cell.h);
             p.clip();
-            let r = p.paint_glyph_run(&style, &cell.text, placed.text_x, placed.baseline_y);
+            let r = p.paint_glyph_run(&style, text, placed.text_x, placed.baseline_y);
             p.restore();
             r?;
         } else {
-            p.paint_glyph_run(&style, &cell.text, placed.text_x, placed.baseline_y)?;
+            p.paint_glyph_run(&style, text, placed.text_x, placed.baseline_y)?;
         }
     }
 
@@ -568,15 +584,13 @@ fn paint_cells(
             // matching cell — NOT per-occurrence substrings. A single common char in a
             // 13k-char cell would otherwise run find_matches (Vec of ~1k ranges) AND shape the
             // text prefix to every match (O(len²)/cell) → a main-thread freeze. Here
-            // it's an early-exit contains-check (find_matches_any, no Vec, no shaping)
+            // it's an early-exit contains-check (`CellSearch`, no Vec, no shaping)
             // plus one fill_rect. The ACTIVE cell — identified by A1 ref, an identity
             // that survives the windowed slice + merge-covered suppression — paints
             // hotter (the SML analogue of the WML active swap).
+            let mut found = super::CellSearch::new(sh.needle, sh.opts);
             for cell in cells {
-                if cell.text.is_empty() {
-                    continue;
-                }
-                if !crate::find_matches_any(&cell.text, sh.needle, sh.opts) {
+                if cell.text.is_empty() || !found.finds(&cell.text) {
                     continue;
                 }
                 let is_active = sh.active_ref == Some(cell.ref_a1.as_str());
@@ -743,51 +757,80 @@ fn paint_cell_borders(
     );
 }
 
-/// Resolved draw position for one cell's text (absolute page coordinates are
-/// produced by the caller adding the origin; here x/baseline already include it
-/// via the passed origin in `paint_sheet_page`'s loop — see `measure_cell_text`
-/// call site).
+/// How many bytes of text the cells of one paint draw in full, whether it shows
+/// or is cut off at the next cell. A page of a workbook has a few thousand, but
+/// a file can put the longest text there is (32,767 characters) into thousands
+/// of cells. After this many, a cell draws only [`shown_part`] of a long text.
+pub(crate) const FULL_TEXT: usize = 256 * 1024;
+
+/// A text of so many bytes is not long.
+const SHORT_TEXT: usize = 256;
+
+/// The part of a long `text` that a cell shows within `reach` pixels of where
+/// `align` holds it, and its advance: the start of a text on the left, the end
+/// of one on the right. Declared: of a centred text it is the part around the
+/// middle character, which need not be in the middle of the line; and of one
+/// that reads from right to left it is the start as well, where the whole line
+/// would show its end.
+pub(crate) fn shown_part(text: &str, align: HAlign, reach: f64, advance: impl Fn(&str) -> f64) -> (&str, f64) {
+    let boundary = |at: usize| (at..text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(text.len());
+    let mut len = SHORT_TEXT;
+    loop {
+        let rest = text.len().saturating_sub(len);
+        let start = match align {
+            HAlign::Left => 0,
+            HAlign::Right => rest,
+            HAlign::Center => rest / 2,
+        };
+        let part = &text[boundary(start)..boundary(start + len)];
+        let width = advance(part);
+        if width >= reach || rest == 0 {
+            return (part, width);
+        }
+        len *= 4;
+    }
+}
+
+/// The advance of `text`. When the font isn't loaded we fall back to a rough
+/// per-char estimate so alignment still approximates (the painter must not
+/// crash on a missing font).
+fn text_advance<'f>(
+    text: &str,
+    style: &RunStyle,
+    metrics_font: Option<&'f crate::engine::fonts::LoadedFont>,
+    font_cache: &'f FontCache,
+    faces: &FaceCache<'f>,
+) -> f64 {
+    metrics_font
+        .or_else(|| font_cache.resolve(&style.family, 400, false))
+        .and_then(|f| faces.shape(text, f, style.font_pt))
+        .map_or_else(|| estimate_advance(text, style.font_pt), |run| run.total_advance)
+}
+
+/// Resolved draw position for one cell's text (absolute page coordinates: the
+/// passed origin is in them).
 struct PlacedText {
     text_x: f64,
     advance: f64,
     baseline_y: f64,
 }
 
-/// Measure one cell's text: draw x per §18 general alignment (left-aligned
-/// spills right, right-aligned spills left, centered both — clipping happens at
-/// the caller's spill window), the shaped advance, and the vertically-centered
+/// Place one cell's text of width `advance`: draw x per §18 general alignment
+/// (left-aligned spills right, right-aligned spills left, centered both —
+/// clipping happens at the caller's spill window) and the vertically-centered
 /// baseline. SIMPLIFICATION: Excel renders #### for numbers wider than
 /// their column instead of spilling; we spill numbers like text.
-// One more positional arg than clippy's default; the shaping scope rides
-// alongside the font it resolves through and splitting them into a struct would
-// only move the count.
-#[allow(clippy::too_many_arguments)]
-fn measure_cell_text<'f>(
+fn place_cell_text(
     cell: &PageCell,
     origin_x: f64,
     origin_y: f64,
     style: &RunStyle,
     align: HAlign,
-    metrics_font: Option<&'f crate::engine::fonts::LoadedFont>,
-    font_cache: &'f FontCache,
-    faces: &FaceCache<'f>,
+    metrics_font: Option<&crate::engine::fonts::LoadedFont>,
+    advance: f64,
 ) -> PlacedText {
     let box_x = origin_x + cell.x;
     let box_y = origin_y + cell.y;
-
-    // Measure the text advance. When the font isn't loaded we fall back to a
-    // rough per-char estimate so alignment still approximates (the painter must
-    // not crash on a missing font).
-    let advance = match metrics_font {
-        Some(f) => faces.shape(&cell.text, f, style.font_pt)
-            .map(|r| r.total_advance)
-            .unwrap_or_else(|| estimate_advance(&cell.text, style.font_pt)),
-        None => font_cache
-            .resolve(&style.family, 400, false)
-            .and_then(|f| faces.shape(&cell.text, f, style.font_pt))
-            .map(|r| r.total_advance)
-            .unwrap_or_else(|| estimate_advance(&cell.text, style.font_pt)),
-    };
 
     let inset = CELL_TEXT_INSET_PX;
     let text_x = match align {
@@ -1228,7 +1271,7 @@ fn paint_grid_region(
     // Fills (§18.8.20), borders (§18.8.4), then overflow-aware cell text —
     // shared with the paged path. Full rows are present in the visible slice,
     // so per-row occupancy (spill/clip) is exact.
-    paint_cells(p, page, ox, oy, cells, text_font, font_cache, search)?;
+    paint_cells(p, page, ox, oy, cells, (win_x0, win_x1), text_font, font_cache, search)?;
 
     // ── Anchored pictures — drawn ABOVE the cells, inside the content
     // clip (so they scroll with the grid and never cover the sticky gutters).

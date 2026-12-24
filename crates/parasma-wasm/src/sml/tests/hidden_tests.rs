@@ -322,7 +322,7 @@ fn copy_across_hidden_members_includes_their_values() {
     // Excel default; NO copy-path change).
     let frag = r.extract_cell_range(0, CellRange::new(1, 2, 2, 4), &fc).expect("fragment");
     let grid_out: Vec<Vec<&str>> =
-        frag.rows.iter().map(|row| row.iter().map(|c| c.display.as_str()).collect()).collect();
+        frag.rows.iter().map(|row| row.iter().map(|c| &*c.display).collect()).collect();
     assert_eq!(
         grid_out,
         vec![vec!["11", "cee", "12"], vec!["22", "33", "44"]],
@@ -330,7 +330,7 @@ fn copy_across_hidden_members_includes_their_values() {
     );
     // A3:A6 spans hidden rows 4+5 — their values are included too.
     let frag = r.extract_cell_range(0, CellRange::new(3, 1, 6, 1), &fc).expect("fragment");
-    let col_out: Vec<&str> = frag.rows.iter().map(|row| row[0].display.as_str()).collect();
+    let col_out: Vec<&str> = frag.rows.iter().map(|row| &*row[0].display).collect();
     assert_eq!(col_out, vec!["", "ghost", "ghost", ""], "hidden rows' values are included");
 }
 

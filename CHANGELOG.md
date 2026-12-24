@@ -10,6 +10,14 @@ are held stable regardless.
 
 ### Fixed
 
+- Spreadsheets: a small workbook could use up the memory of the browser, and of
+  the whole computer, when it was opened, searched or copied from. What its
+  cells have in common is now kept once, however many cells there are, and a
+  window full of very long texts no longer holds up the page. New limits come
+  with it. A cell shows, finds and copies its first 32,767 characters, the most
+  that Excel lets one hold. One copy takes at most a million cells, besides its
+  limits of 50,000 rows and 8 MB, and a row that would go past them is left out
+  whole. A workbook is laid out on at most 500,000 pages.
 - Charts: a small file could use up the memory of the browser through a chart
   that claims to be larger than it is. A series now has at most 1,048,576
   points, one for each row of a sheet, and the series of a chart together four

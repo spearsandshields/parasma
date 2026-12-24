@@ -16,11 +16,14 @@ use super::index::IndexGeom;
 use super::model::MergeRegion;
 
 /// Copy caps (per-content-type — this SML TEXT budget is DISTINCT from the
-/// image copy budget, never summed). Two knobs guard two failure modes:
+/// image copy budget, never summed). Three knobs guard three failure modes:
 /// `MAX_COPY_BYTES` is the dense-data OOM guard; `MAX_COPY_ROWS` catches the
 /// sparse-tall case (400k empty TSV lines are tiny in bytes so the byte budget
-/// never trips — the row cap does).
+/// never trips — the row cap does); `MAX_COPY_CELLS` lowers the row cap for a
+/// wide range, whose empty cells are an object each on their way to the page
+/// (one click on a cell merged over the whole sheet copies 16,384 columns).
 pub(crate) const MAX_COPY_ROWS: u32 = 50_000;
+pub(crate) const MAX_COPY_CELLS: u32 = 1_000_000;
 pub(crate) const MAX_COPY_BYTES: usize = 8 * 1024 * 1024;
 
 /// A rectangular cell range — 1-based, inclusive, normalized (`r0 <= r1`,
@@ -223,12 +226,13 @@ pub(crate) fn cell_sel_paint(
 
 // ─── Extraction output (the flavor-neutral SML fragment + the cap flags) ─────
 
-/// One cell in an [`CellFragment`] row. `display` is the formatted `CellModel.text`
-/// (the displayed value; raw values are not copied); model-less cells emit an EMPTY string.
+/// One cell in a [`CellFragment`] row. `display` is the formatted `CellModel.text`,
+/// shared with the cell (raw values are not copied); model-less cells emit an EMPTY
+/// string.
 /// `covered` marks a merge's non-anchor cell (TSV emits it as an empty column so
 /// alignment is preserved; the HTML `<table>` skips it under the anchor's span).
 pub(crate) struct CellOut {
-    pub(crate) display: String,
+    pub(crate) display: std::rc::Rc<str>,
     pub(crate) rowspan: u32,
     pub(crate) colspan: u32,
     pub(crate) covered: bool,

@@ -12,6 +12,8 @@
 //! LRU eviction/reparse, the print clip, and dimension-distrust on
 //! the grid extent.
 
+use std::rc::Rc;
+
 use crate::engine::fonts::FontCache;
 use crate::sml::grid;
 use crate::sml::index::SheetIndex;
@@ -208,7 +210,7 @@ fn idx_of(body: &str) -> SheetIndex {
 /// Parse rows via N chunk-aligned envelope slices and via ONE full-range
 /// envelope; both must equal the same rows (numbering, heights, cells).
 fn assert_sliced_equals_whole(idx: &SheetIndex, max_row: u32) {
-    let ss: Vec<String> = vec!["S0".into(), "S1".into()];
+    let ss: Vec<Rc<str>> = vec!["S0".into(), "S1".into()];
     let st = ooxml_sml::types::Stylesheet::default();
     let cc = model::ColorCtx::default();
     let whole = window::parse_rows_window(idx, 1, max_row, &ss, &st, &cc);
@@ -253,7 +255,7 @@ fn envelope_rless_rows_at_slice_starts_resync_numbering() {
         body.push_str(&format!(r#"<row><c r="A{i}" t="n"><v>{i}</v></c></row>"#));
     }
     let idx = idx_of(&body);
-    let ss: Vec<String> = vec![];
+    let ss: Vec<Rc<str>> = vec![];
     let st = ooxml_sml::types::Stylesheet::default();
     let cc = model::ColorCtx::default();
     // Chunk 1 alone: rows 257..=260, numbered correctly via the stamped r.
@@ -261,7 +263,7 @@ fn envelope_rless_rows_at_slice_starts_resync_numbering() {
     let rows = window::parse_rows_window(&idx, r0, r1, &ss, &st, &cc);
     let nums: Vec<u32> = rows.iter().map(|r| r.row).collect();
     assert_eq!(nums, vec![257, 258, 259, 260], "slice-start r-less row resynced");
-    assert_eq!(rows[0].cells[0].raw, "257", "the right cell content followed");
+    assert_eq!(&*rows[0].cells[0].raw, "257", "the right cell content followed");
     assert_sliced_equals_whole(&idx, 260);
 }
 
@@ -277,12 +279,12 @@ fn envelope_cdata_quotes_and_prefixed_streams_survive_slicing() {
     body.push_str(r#"<row r='2' ht='30.75' x="a>b"><c r='C2' t='s'><v>1</v></c></row>"#);
     body.push_str(&format!(r#"<row r="300"><c r="D300" t="s"><v>0</v></c></row>"#));
     let idx = idx_of(&body);
-    let ss: Vec<String> = vec!["S0".into(), "S1".into()];
+    let ss: Vec<Rc<str>> = vec!["S0".into(), "S1".into()];
     let st = ooxml_sml::types::Stylesheet::default();
     let cc = model::ColorCtx::default();
     let rows = window::parse_rows_window(&idx, 1, 2, &ss, &st, &cc);
     assert_eq!(rows.len(), 2);
-    assert!(rows[0].cells[0].text.contains("</sheetData>"), "CDATA text intact through the slice");
+    assert!(rows[0].cells[0].text.get().contains("</sheetData>"), "CDATA text intact through the slice");
     assert_eq!(rows[1].height_pt, Some(30.75), "single-quoted @ht");
     assert_eq!(rows[1].cells[0].text, "S1", "shared string resolved in the slice");
     assert_sliced_equals_whole(&idx, 300);
@@ -296,7 +298,7 @@ fn envelope_cdata_quotes_and_prefixed_streams_survive_slicing() {
     let rows = window::parse_rows_window(&idx, 2, 2, &[], &st, &cc);
     assert_eq!(rows.len(), 1, "r-less prefixed row sliced alone");
     assert_eq!(rows[0].row, 2, "stamped r on a PREFIXED r-less row");
-    assert_eq!(rows[0].cells[0].raw, "8");
+    assert_eq!(&*rows[0].cells[0].raw, "8");
 }
 
 // ─── LRU eviction / reparse ──────────────────────────────────────────────────
@@ -597,8 +599,8 @@ fn lazy_run_layout_skeletons_fill_to_eager_geometry() {
             let eager_spans = grid::sheet_spans(&eager);
             assert_eq!(skel_spans.len(), eager_spans.len(), "{what}: span count");
             for (a, b) in skel_spans.iter().zip(&eager_spans) {
-                assert_eq!((a.name.as_str(), a.first_page, a.page_count),
-                           (b.name.as_str(), b.first_page, b.page_count), "{what}: spans");
+                assert_eq!((&*a.name, a.first_page, a.page_count),
+                           (&*b.name, b.first_page, b.page_count), "{what}: spans");
             }
         }
         // First paint of each page materializes it; the filled pages must be

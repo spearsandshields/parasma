@@ -18,6 +18,7 @@ mod index_tests;
 mod ops_golden_tests;
 mod pane_tests;
 mod perf;
+mod size_tests;
 mod width_tests;
 mod window_tests;
 
@@ -680,7 +681,7 @@ fn renderer_from_xlsx_renders_absolute_rels_targets() {
     assert!(r.warnings().is_empty(), "no sheet-level warning: {:?}", r.warnings());
     let pages = r.paginate_all(&fc);
     assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].sheet_name, "Sheet1");
+    assert_eq!(&*pages[0].sheet_name, "Sheet1");
     assert!(pages[0].cells.iter().any(|c| c.text == "Recovered"));
 }
 
@@ -736,7 +737,7 @@ fn renderer_from_xlsx_renders_absolute_nested_rels_targets() {
     assert!(r.warnings().is_empty(), "no sheet-drop: {:?}", r.warnings());
     let pages = r.paginate_all(&fc);
     assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].sheet_name, "Sheet1");
+    assert_eq!(&*pages[0].sheet_name, "Sheet1");
     assert!(pages[0].cells.iter().any(|c| c.text == "Dependency"));
     assert!(pages[0].cells.iter().any(|c| c.text == "openpyxl"));
 }
@@ -760,12 +761,12 @@ fn renderer_from_xlsx_paginates_single_sheet() {
     let pages = r.paginate_all(&fc);
     assert_eq!(pages.len(), 1, "two short rows fit one page");
     let p = &pages[0];
-    assert_eq!(p.sheet_name, "Sheet1");
+    assert_eq!(&*p.sheet_name, "Sheet1");
     // 3 populated cells: A1 shared-string "Hello", B1 number 42, A2 number 1.
-    let texts: Vec<&str> = p.cells.iter().map(|c| c.text.as_str()).collect();
-    assert!(texts.contains(&"Hello"));
-    assert!(texts.contains(&"42"));
-    assert!(texts.contains(&"1"));
+    let shows = |text: &str| p.cells.iter().any(|c| c.text == text);
+    assert!(shows("Hello"));
+    assert!(shows("42"));
+    assert!(shows("1"));
     // General alignment: the shared string is left, the numbers right (§18).
     let hello = p.cells.iter().find(|c| c.text == "Hello").unwrap();
     let n42 = p.cells.iter().find(|c| c.text == "42").unwrap();
@@ -790,8 +791,8 @@ fn renderer_concatenates_sheets_in_index_order() {
     let r = SmlRenderer::from_xlsx(bytes).expect("from_xlsx");
     let pages = r.paginate_all(&fc);
     assert_eq!(pages.len(), 2, "one page per non-empty sheet");
-    assert_eq!(pages[0].sheet_name, "One");
-    assert_eq!(pages[1].sheet_name, "Two");
+    assert_eq!(&*pages[0].sheet_name, "One");
+    assert_eq!(&*pages[1].sheet_name, "Two");
     assert_eq!(pages[0].cells[0].text, "11");
     assert_eq!(pages[1].cells[0].text, "22");
 }
@@ -803,7 +804,7 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
     // pages, then Notes), so consecutive-run grouping must yield exactly three
     // spans with correct firstPage / pageCount.
     let mk = |name: &str| grid::SheetPage {
-        sheet_name: name.to_string(),
+        sheet_name: name.into(),
         col_rails: vec![0.0],
         row_rails: vec![0.0],
         cells: Vec::new(),
@@ -1522,7 +1523,7 @@ mod style_tests {
   </sheetData>
 </worksheet>"#;
         let m = load_styled(sheet, &[], NUMFMT_STYLES, &fc);
-        let text = |row: usize| m.rows[row].cells[0].text.as_str();
+        let text = |row: usize| m.rows[row].cells[0].text.get();
         // built-in 14 (US short date): 45292 → 1/1/2024 (locale-resolved, not
         // the fork's literal mm-dd-yy).
         assert_eq!(text(0), "1/1/2024");
@@ -1830,7 +1831,7 @@ mod tiling_tests {
             assert_eq!(p.col_rails[0], 0.0, "band-local x rails restart at 0");
             let last_col = p.first_col + (p.col_rails.len() as u32 - 1) - 1;
             for c in &p.cells {
-                let v: u32 = c.text.parse().expect("cell value is a column number");
+                let v: u32 = c.text.get().parse().expect("cell value is a column number");
                 assert!(
                     v >= p.first_col && v <= last_col,
                     "cell value {v} outside band {}..={last_col}",
@@ -2271,8 +2272,8 @@ mod color_ctx_tests {
         let pages = r.paginate_all(&fc);
         let spans = grid::sheet_spans(&pages);
         assert_eq!(spans.len(), 2, "BOTH sheets get a span (empty included)");
-        assert_eq!(spans[0].name, "Colors");
-        assert_eq!(spans[1].name, "空白");
+        assert_eq!(&*spans[0].name, "Colors");
+        assert_eq!(&*spans[1].name, "空白");
         assert_eq!(spans[1].page_count, 1, "empty sheet → exactly one blank page");
 
         let blank = &pages[spans[1].first_page];
@@ -3713,7 +3714,7 @@ mod search_tests {
             hits.extend(r.search_sheet(si, "needle", opts(), &fc));
         }
         assert_eq!(hits.len(), 2, "both sheets match under workbook scope");
-        let names: Vec<&str> = hits.iter().map(|h| h.sheet_name.as_str()).collect();
+        let names: Vec<&str> = hits.iter().map(|h| &*h.sheet_name).collect();
         assert!(names.contains(&"One") && names.contains(&"Two"), "names: {names:?}");
     }
 }
@@ -3753,11 +3754,11 @@ mod extract_tests {
         assert_eq!(frag.row_count, 2);
         assert!(!frag.truncated);
         // Row 1: "Hi", "42".
-        assert_eq!(frag.rows[0][0].display, "Hi");
-        assert_eq!(frag.rows[0][1].display, "42");
+        assert_eq!(&*frag.rows[0][0].display, "Hi");
+        assert_eq!(&*frag.rows[0][1].display, "42");
         // Row 2: "7", "" (B2 has no model — empty string, still emitted).
-        assert_eq!(frag.rows[1][0].display, "7");
-        assert_eq!(frag.rows[1][1].display, "", "model-less cell emits empty");
+        assert_eq!(&*frag.rows[1][0].display, "7");
+        assert_eq!(&*frag.rows[1][1].display, "", "model-less cell emits empty");
         assert!(!frag.rows[1][1].covered);
         assert_eq!(frag.rows[1][1].colspan, 1);
     }
@@ -3778,7 +3779,7 @@ mod extract_tests {
             .expect("fragment");
         assert_eq!(frag.rows[0].len(), 3, "A1:C1 expansion → 3 columns");
         // Anchor A1 carries the value + a colspan of 3.
-        assert_eq!(frag.rows[0][0].display, "Invoice");
+        assert_eq!(&*frag.rows[0][0].display, "Invoice");
         assert_eq!(frag.rows[0][0].colspan, 3);
         assert!(!frag.rows[0][0].covered);
         // B1, C1 are covered (empty display, flagged).
@@ -3800,7 +3801,7 @@ mod extract_tests {
             .expect("fragment");
         assert_eq!(frag.total_rows, 2, "A3:A4 expansion → 2 rows");
         assert_eq!(frag.rows[0][0].rowspan, 2);
-        assert_eq!(frag.rows[0][0].display, "Hardware");
+        assert_eq!(&*frag.rows[0][0].display, "Hardware");
         // Row 2 (A4) is covered by the vertical merge.
         assert!(frag.rows[1][0].covered && frag.rows[1][0].display.is_empty());
     }
@@ -3829,7 +3830,7 @@ mod extract_tests {
         let grid: Vec<Vec<&str>> = frag
             .rows
             .iter()
-            .map(|row| row.iter().map(|c| c.display.as_str()).collect())
+            .map(|row| row.iter().map(|c| &*c.display).collect())
             .collect();
         assert_eq!(
             grid,

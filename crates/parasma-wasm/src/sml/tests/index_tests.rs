@@ -69,7 +69,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
             continue;
         };
         let xml = wb.sheet_xml(wi).expect("sheet_xml");
-        let idx = SheetIndex::build(name.clone(), xml).expect("index build");
+        let idx = SheetIndex::build(name.as_str().into(), xml).expect("index build");
 
         // ── husk metadata == eager model metadata ────────────────────────────
         let mut model = SheetModel::from_resolved(
@@ -80,7 +80,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
             &r.stylesheet,
             r.color_ctx(),
         );
-        assert_eq!(idx.name, model.name, "sheet name");
+        assert_eq!(*idx.name, *model.name, "sheet name");
         assert_eq!(idx.col_runs, model.col_runs, "{name}: husk col runs");
         assert_eq!(
             idx.default_row_height_pt, model.default_row_height_pt,
@@ -132,7 +132,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
         assert_px(ih, eh, &format!("{name}: extent height"));
         // The v2 renderer extent (geom_v2: v1 ∪ stamp ∪ content) must agree on
         // these truthful fixtures (stamp == content by construction).
-        if let Some(ri) = r.indexes.iter().position(|ix| ix.name == *name) {
+        if let Some(ri) = r.indexes.iter().position(|ix| *ix.name == **name) {
             let (vw, vh) = r.grid_extent(ri, &fc).expect("grid_extent");
             assert_px(vw, ew, &format!("{name}: v2 extent width"));
             assert_px(vh, eh, &format!("{name}: v2 extent height"));

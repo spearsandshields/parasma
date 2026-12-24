@@ -424,7 +424,7 @@ struct SearchMatch {
     page: usize,
     rects: Vec<SearchRect>,
     y: f64,
-    sheet: Option<String>,
+    sheet: Option<std::rc::Rc<str>>,
     /// What its text is painted with; read for WML only.
     layer: PaintLayer,
     /// SML-only navigation aids (`None`/`0.0` for WML & PML, serialized as
@@ -6244,7 +6244,7 @@ impl Viewer {
             let pages = self.sml_pages.borrow();
             for span in sml::grid::sheet_spans(&pages) {
                 let obj = js_sys::Object::new();
-                let _ = js_sys::Reflect::set(&obj, &"name".into(), &span.name.into());
+                let _ = js_sys::Reflect::set(&obj, &"name".into(), &(&*span.name).into());
                 let _ = js_sys::Reflect::set(
                     &obj,
                     &"firstPage".into(),

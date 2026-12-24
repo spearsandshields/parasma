@@ -1,6 +1,6 @@
 //! SML recorded-paint-stream goldens.
 //!
-//! WHY, measured: perturbing `measure_cell_text`'s advance by 5% (`sml/render.rs`,
+//! WHY, measured: perturbing `text_advance`'s result by 5% (`sml/render.rs`,
 //! downstream of the MDW rails so the column geometry does NOT move) reddens the
 //! paint-stream pins and NOTHING else — every `grid::geometry_hash` pin stays
 //! green, because that hash folds cell box rects and the cell `text` string but
@@ -16,7 +16,7 @@
 //!     unreviewable digest re-baseline is the hazard; SML carried exactly that
 //!     form);
 //!  2. the PRINT path (`render::paint_sheet_page`), which shares
-//!     `measure_cell_text` with the grid and had NO byte-identity pin at all.
+//!     `text_advance` with the grid and had NO byte-identity pin at all.
 //!
 //! DELIBERATE OVERLAP (declared): the two grid goldens pin the same streams as
 //! `pane_tests`'s `ops_hash` assertions. They are kept side by side rather than
@@ -87,7 +87,7 @@ fn grid_paint_stream_golden_merged_fixture_with_selection() {
 #[test]
 fn print_page_paint_stream_golden() {
     // The print path was structurally unpinned: `paint_sheet_page` shares
-    // `measure_cell_text` with the grid painter, but only the grid stream was
+    // `text_advance` with the grid painter, but only the grid stream was
     // hashed, so a print-only regression (gutters, page background, the
     // full-page cell walk that skips the grid's windowing) had no byte-identity
     // pin anywhere. Same fixture as the grid golden, so the two streams are

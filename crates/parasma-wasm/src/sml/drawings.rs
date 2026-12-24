@@ -18,7 +18,7 @@
 //!
 //! Pure (no web-sys) so the whole walk is natively unit-testable.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::model::{ColorCtx, MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use crate::engine::color::{css_color, resolve_dml_color_xml};
@@ -91,8 +91,13 @@ pub(crate) struct WorkbookDrawings {
 /// diverge from workbook order, but names stay stable (`ResolvedSheet::name`).
 /// Any structural miss (unopened package, no rels, no drawing, unreadable
 /// part) skips that sheet/picture/chart — graceful by construction, mirroring
-/// `pml::resolve_picture_images`.
-pub(crate) fn parse_workbook_drawings(pkg: Option<&mut opc::OpcPackage<'_>>, colors: &ColorCtx) -> WorkbookDrawings {
+/// `pml::resolve_picture_images`. So does a part that was read before, once
+/// those have come to more than `most_repeated` bytes.
+pub(crate) fn parse_workbook_drawings(
+    pkg: Option<&mut opc::OpcPackage<'_>>,
+    colors: &ColorCtx,
+    most_repeated: usize,
+) -> WorkbookDrawings {
     let mut out = WorkbookDrawings {
         drawings: HashMap::new(),
         images: Vec::new(),
@@ -120,6 +125,20 @@ pub(crate) fn parse_workbook_drawings(pkg: Option<&mut opc::OpcPackage<'_>>, col
     // Workbook rels: r:id → sheet part path.
     let wb_rels = pkg.rels(&wb_path);
 
+    // The keys of the pictures and charts that are in `out`.
+    let mut kept: HashSet<String> = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut repeated = 0;
+    let mut read_part = |pkg: &mut opc::OpcPackage<'_>, path: &str| {
+        let again = !seen.insert(path.to_string());
+        if again && repeated > most_repeated {
+            return None;
+        }
+        let data = pkg.read_part(path)?;
+        repeated += if again { data.len() } else { 0 };
+        Some(data)
+    };
+
     for (sheet_idx, (sheet_name, rid)) in sheet_entries.iter().enumerate() {
         let Some(rel) = wb_rels
             .iter()
@@ -138,7 +157,7 @@ pub(crate) fn parse_workbook_drawings(pkg: Option<&mut opc::OpcPackage<'_>>, col
             .collect();
 
         for drawing_path in drawing_paths {
-            let Some(xml) = pkg.read_part_string(&drawing_path) else {
+            let Some(xml) = read_part(pkg, &drawing_path).and_then(|xml| String::from_utf8(xml).ok()) else {
                 continue;
             };
             let drawing_rels = pkg.rels(&drawing_path);
@@ -147,13 +166,14 @@ pub(crate) fn parse_workbook_drawings(pkg: Option<&mut opc::OpcPackage<'_>>, col
                 let key = image_key(sheet_idx, &embed_rel);
                 // Resolve the media bytes ONCE per key (a drawing reusing one
                 // rel id across anchors still decodes a single bitmap).
-                if !out.images.iter().any(|(k, _)| k == &key) {
+                if !kept.contains(&key) {
                     let resolved = drawing_rels.get(&embed_rel).and_then(|r| {
                         let part_path = opc::resolve_target(&drawing_path, &r.target);
-                        let data = pkg.read_part(&part_path)?;
+                        let data = read_part(pkg, &part_path)?;
                         Some(ImageBytes { mime: crate::engine::images::mime_from_path(&part_path), data })
                     });
                     if let Some(img) = resolved {
+                        kept.insert(key.clone());
                         out.images.push((key.clone(), img));
                     }
                 }
@@ -170,13 +190,13 @@ pub(crate) fn parse_workbook_drawings(pkg: Option<&mut opc::OpcPackage<'_>>, col
             // Viewer's shared `chart_xml` map + the copy seams work unchanged.
             for (anchor, chart_rel) in scan_chart_anchors(&xml) {
                 let key = chart_key(sheet_idx, &chart_rel);
-                if !out.chart_parts.iter().any(|(k, _)| k == &key) {
+                if !kept.contains(&key) {
                     let resolved = drawing_rels
                         .get(&chart_rel)
                         .filter(|r| r.relationship_type == REL_CHART)
                         .and_then(|r| {
                             let part_path = opc::resolve_target(&drawing_path, &r.target);
-                            pkg.read_part(&part_path)
+                            read_part(pkg, &part_path)
                         });
                     match resolved {
                         // Validate at capture: only place a chart the
@@ -186,6 +206,7 @@ pub(crate) fn parse_workbook_drawings(pkg: Option<&mut opc::OpcPackage<'_>>, col
                         // white rectangle for an unparseable/empty part. One parse
                         // at load; zero per-frame cost.
                         Some(xml_bytes) if crate::chart::copy_data(&xml_bytes).is_some() => {
+                            kept.insert(key.clone());
                             out.chart_parts.push((key.clone(), xml_bytes))
                         }
                         // Unresolvable/undrawable chart part → skip the anchor
@@ -229,7 +250,7 @@ fn scan_workbook_sheets(xml: &str) -> Vec<(String, String)> {
         let tag = &tag_start[..end];
         if let (Some(name), Some(rid)) = (attr_value(tag, "name"), attr_value(tag, "r:id")) {
             out.push((
-                crate::engine::raw_xml::decode_xml_entities(name),
+                super::model::sheet_name(&crate::engine::raw_xml::decode_xml_entities(name)).to_string(),
                 rid.to_string(),
             ));
         }

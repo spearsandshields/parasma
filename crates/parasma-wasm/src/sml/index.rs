@@ -45,6 +45,7 @@
 //! heights are exact (every default-15pt fixture) and a 1e-6px bound otherwise.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use ooxml_sml::ext::{parse_worksheet, ResolvedSheet};
 use ooxml_sml::parsers::ParseError;
@@ -91,7 +92,7 @@ pub(crate) struct RowEntry {
 /// The per-sheet lazy index: retained XML + sheetData span + sparse row
 /// entries + the husk-parsed metadata.
 pub(crate) struct SheetIndex {
-    pub(crate) name: String,
+    pub(crate) name: Rc<str>,
     /// The decompressed worksheet XML, retained (a deliberate memory trade —
     /// strictly smaller than the typed-struct materialization it replaces).
     pub(crate) xml: Vec<u8>,
@@ -135,7 +136,7 @@ impl SheetIndex {
     /// Build the index from a sheet's raw (decompressed, possibly
     /// package-repaired) worksheet XML. O(bytes): one span scan + one row
     /// scan + the husk parse (tiny — sheetData is spliced out).
-    pub(crate) fn build(name: String, xml: Vec<u8>) -> Result<SheetIndex, String> {
+    pub(crate) fn build(name: Rc<str>, xml: Vec<u8>) -> Result<SheetIndex, String> {
         let span = find_sheet_data(&xml);
         let (content, husk) = match &span {
             Some(sd) if !sd.self_closing => (
@@ -171,7 +172,7 @@ impl SheetIndex {
 
         // Reuse the model's metadata extractors verbatim over a husk-backed
         // ResolvedSheet (no shared strings needed — the husk has no cells).
-        let rs = ResolvedSheet::new(name.clone(), worksheet, Vec::new());
+        let rs = ResolvedSheet::new(name.to_string(), worksheet, Vec::new());
         let col_runs = collect_col_runs(&rs);
         let (default_row_height_pt, default_col_width) = sheet_defaults(&rs);
         let show_grid_lines = grid_lines_enabled(&rs);

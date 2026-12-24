@@ -14,12 +14,16 @@
 //!  - §18.3.1.73  row@ht in POINTS → px via `engine::units::pt_to_px`.
 //!  - §18.3.1.81  sheetFormatPr defaults.
 
+use std::rc::Rc;
+
 use crate::engine::images::PictureStyle;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::{emu_to_px, pt_to_px};
 
 use super::drawings::SheetDrawing;
-use super::model::{col_hidden, CellModel, CellStyle, ColRun, ColWidth, HAlign, MergeRegion, SheetModel};
+use super::model::{
+    col_hidden, covered_columns, CellModel, CellStyle, CellText, ColRun, ColWidth, HAlign, MergeRegion, SheetModel,
+};
 
 /// §18.3.1.13: convert a column's CHARACTER-UNIT width to a file `@width`
 /// double, given the Maximum Digit Width in pixels:
@@ -71,15 +75,15 @@ pub(crate) struct PageCell {
     pub(crate) y: f64,
     pub(crate) w: f64,
     pub(crate) h: f64,
-    pub(crate) text: String,
+    pub(crate) text: CellText,
     pub(crate) align: HAlign,
     /// The cell's resolved per-cell style, flowed verbatim from the model;
     /// `None` keeps the default render path (normal font / no fill / no border).
-    pub(crate) style: Option<CellStyle>,
+    pub(crate) style: Option<Rc<CellStyle>>,
     /// A1-style reference (formula-bar readout / future selection addressing).
     pub(crate) ref_a1: String,
     /// The raw (pre-numFmt) value (formula-bar readout).
-    pub(crate) raw: String,
+    pub(crate) raw: Rc<str>,
     /// `true` when this cell is the anchor of a merged region (§18.3.1.55) and
     /// its `w`/`h` have been expanded to span the full merged extent. Covered
     /// (non-anchor) cells are dropped entirely, so a page never carries them.
@@ -159,7 +163,7 @@ impl PageImage {
 /// plus the cells that fall on it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SheetPage {
-    pub(crate) sheet_name: String,
+    pub(crate) sheet_name: Rc<str>,
     /// Vertical gridline x-positions (page-local px), left-to-right, including
     /// the right edge.
     pub(crate) col_rails: Vec<f64>,
@@ -306,7 +310,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
     let col_px = |c: u32| col_px(&model.col_runs, model.default_col_width, c, model.mdw);
     let plan = plan_pages(
         PlanInput {
-            name: &model.name,
+            name: model.name.as_str().into(),
             show_grid_lines: model.show_grid_lines,
             dims: model.dimensions,
             default_row_height_pt: model.default_row_height_pt,
@@ -338,7 +342,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
 /// boundaries are identical BY CONSTRUCTION (the same code runs the same
 /// FP-accumulation over the same heights).
 pub(crate) struct PlanInput<'a> {
-    pub(crate) name: &'a str,
+    pub(crate) name: Rc<str>,
     pub(crate) show_grid_lines: bool,
     /// The pagination range (§18.3.1.35 used range / lazy print clip);
     /// `None` → the empty-sheet default-grid synthesis.
@@ -355,6 +359,12 @@ pub(crate) struct PlanInput<'a> {
     pub(crate) charts: &'a [SheetDrawing],
     pub(crate) merges: Vec<MergeRegion>,
 }
+
+/// The most pages a workbook is laid out into. Two cells in opposite corners of
+/// a sheet are 27 million, each with a record here and one in the page around
+/// the viewer. The grid shows the whole sheet either way. Declared: what would
+/// print after the last of these pages is not to be seen as a page.
+pub(crate) const MAX_PAGES: usize = 500_000;
 
 /// One planned print page: a column band + an inclusive row range. Pure
 /// numbers — the cells materialize on first paint, through the chunk
@@ -376,7 +386,7 @@ pub(crate) struct PlanPage {
 /// A sheet's full pagination plan: bands + page row-ranges + the height/image
 /// metadata each page fill needs. O(#exceptions + #pages + #cols) storage.
 pub(crate) struct SheetPlan {
-    pub(crate) name: String,
+    pub(crate) name: Rc<str>,
     pub(crate) show_grid_lines: bool,
     pub(crate) default_row_px: f64,
     /// Height exceptions (row, px), sorted by row, duplicates last-wins.
@@ -387,7 +397,10 @@ pub(crate) struct SheetPlan {
     /// Absolute (content-space) anchored-CHART boxes (embedded charts).
     pub(crate) abs_charts: Vec<PageImage>,
     pub(crate) merges: Vec<MergeRegion>,
+    /// Band after band, each with the same [`Self::pages_per_band`] row ranges,
+    /// and none after [`MAX_PAGES`].
     pub(crate) pages: Vec<PlanPage>,
+    pages_per_band: usize,
 }
 
 impl SheetPlan {
@@ -400,6 +413,15 @@ impl SheetPlan {
         } else {
             self.default_row_px
         }
+    }
+
+    /// The page a cell prints on, `None` for a cell that is on none.
+    pub(crate) fn page_of(&self, row: u32, col: u32) -> Option<usize> {
+        let band = self.bands.partition_point(|b| b.max_col < col);
+        let first_band = &self.pages[..self.pages_per_band.min(self.pages.len())];
+        let page = band * self.pages_per_band + first_band.partition_point(|p| p.r1 < row);
+        let pp = self.pages.get(page)?;
+        (pp.band == band && (pp.r0..=pp.r1).contains(&row) && self.bands[band].min_col <= col).then_some(page)
     }
 
     /// A SKELETON `SheetPage` for streaming at load: correct identity
@@ -558,15 +580,14 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
 
     // downThenOver (§18.3.1.63 default): ALL row-chunks of band 1
     // (top-to-bottom) precede band 2's, etc.
-    let mut pages_out = Vec::with_capacity(bands.len() * ranges.len());
-    for bi in 0..bands.len() {
-        for &(r0, r1, y0, content_h) in &ranges {
-            pages_out.push(PlanPage { band: bi, r0, r1, y0, content_h });
-        }
-    }
+    let ranges = &ranges;
+    let pages = (0..bands.len())
+        .flat_map(|band| ranges.iter().map(move |&(r0, r1, y0, content_h)| PlanPage { band, r0, r1, y0, content_h }))
+        .take(MAX_PAGES)
+        .collect();
 
     SheetPlan {
-        name: input.name.to_string(),
+        name: input.name,
         show_grid_lines: input.show_grid_lines,
         default_row_px,
         row_hx: exc,
@@ -574,7 +595,8 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
         abs_images,
         abs_charts,
         merges: input.merges,
-        pages: pages_out,
+        pages,
+        pages_per_band: ranges.len(),
     }
 }
 
@@ -594,20 +616,11 @@ pub(crate) fn fill_plan_page<'a>(
     let col_x = &band.col_x;
 
     // ── Merge bookkeeping (§18.3.1.55), clipped to THIS page's rows ─────────
-    // `covered` is every cell of every region EXCEPT its anchor — those cells
-    // are suppressed (the region renders as one box). `anchor_of` maps a
-    // region's top-left to its region so the anchor cell can expand to span the
-    // full extent. Only regions intersecting the page contribute (the original
-    // built these globally; membership is only ever tested for page rows, so
-    // the clipped sets answer identically — and a million-row merge no longer
-    // costs a million inserts per page).
-    //
-    // Clipped on the COLUMN axis too. Membership is only ever tested after
-    // the `band.min_col..=band.max_col` guard in the cell loop below, so the
-    // clipped set answers identically, and the LEGITIMATE `A1:XFD1048576` merge
-    // (Excel's select-all) stops costing `page_rows x 16 384` inserts per page.
-    // The region is untouched — only the bookkeeping is bounded by the band.
-    let mut covered: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    // Every cell of a region but its anchor is suppressed (the region renders as
+    // one box). `anchor_of` maps a region's top-left to its region so the anchor
+    // cell can expand to span the full extent. Only regions intersecting the
+    // page contribute.
+    let mut on_page: Vec<MergeRegion> = Vec::new();
     let mut anchor_of: std::collections::HashMap<(u32, u32), MergeRegion> =
         std::collections::HashMap::new();
     for region in &plan.merges {
@@ -615,13 +628,7 @@ pub(crate) fn fill_plan_page<'a>(
             continue;
         }
         anchor_of.insert((region.min_row, region.min_col), *region);
-        for rr in region.min_row.max(pp.r0)..=region.max_row.min(pp.r1) {
-            for cc in region.min_col.max(band.min_col)..=region.max_col.min(band.max_col) {
-                if !region.is_anchor(rr, cc) {
-                    covered.insert((rr, cc));
-                }
-            }
-        }
+        on_page.push(*region);
     }
 
     // A merge crossing a page break truncates at the page bottom (§18.3.1.55
@@ -636,13 +643,14 @@ pub(crate) fn fill_plan_page<'a>(
     for row_num in pp.r0..=pp.r1 {
         let h = plan.height(row_num);
         if let Some(row) = row_cells(row_num) {
+            let covered = covered_columns(&on_page, row_num, band.min_col, band.max_col);
             for cm in row {
                 // Only cells whose column falls in THIS band paint on its pages.
                 if cm.col < band.min_col || cm.col > band.max_col {
                     continue;
                 }
                 // Covered (non-anchor) cells of a merge are suppressed entirely.
-                if covered.contains(&(row_num, cm.col)) {
+                if covered[(cm.col - band.min_col) as usize] {
                     continue;
                 }
                 let k = (cm.col - band.min_col) as usize;
@@ -754,7 +762,7 @@ pub(crate) fn fill_plan_page<'a>(
 /// of pages it owns. Drives the viewer's sheet-tab strip.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SheetSpan {
-    pub(crate) name: String,
+    pub(crate) name: Rc<str>,
     pub(crate) first_page: usize,
     pub(crate) page_count: usize,
 }
@@ -834,7 +842,7 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
             feed_f(&mut h, c.h);
             byte(&mut h, c.align as u8);
             byte(&mut h, c.is_merged_anchor as u8);
-            feed_s(&mut h, &c.text);
+            feed_s(&mut h, &c.text.get());
             // Fold the resolved per-cell style so a style change is caught
             // by the pinned geometry hash (fill/border/font/numfmt drift).
             if let Some(st) = &c.style {

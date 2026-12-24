@@ -195,7 +195,7 @@ fn merged_workbooks_render_identically() {
         let r = SmlRenderer::from_xlsx(xlsx_with(&sheet, &sst(&[]))).expect("from_xlsx");
         let p = r.window_page(0, &calibri_font_cache(), 1, 3, 0.0).expect("window page");
         let cells: Vec<(String, String, bool)> =
-            p.cells.iter().map(|c| (c.ref_a1.clone(), c.text.clone(), c.is_merged_anchor)).collect();
+            p.cells.iter().map(|c| (c.ref_a1.clone(), c.text.get().into_owned(), c.is_merged_anchor)).collect();
         (cells, p.merges.len(), grid::geometry_hash(std::slice::from_ref(&p)))
     };
 

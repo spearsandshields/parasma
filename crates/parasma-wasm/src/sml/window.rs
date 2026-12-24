@@ -37,7 +37,7 @@
 //! (expanded to the full region extent) ahead of the window rows so
 //! `visible_cells`' widen-for-anchors finds it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use ooxml_sml::ext::{parse_worksheet, ResolvedSheet};
@@ -50,7 +50,7 @@ use super::grid::{
 };
 use super::index::{IndexGeom, SheetIndex};
 use super::model::{
-    build_rows, ColorCtx, MergeRegion, RowData, StyleResolver, MAX_ADDRESSABLE_ROW,
+    build_rows, covered_columns, ColorCtx, MergeRegion, RowData, StyleResolver, MAX_ADDRESSABLE_ROW,
 };
 
 /// Rows per LRU chunk (the tuning knob — see the module header).
@@ -135,7 +135,7 @@ pub(crate) fn parse_rows_window(
     index: &SheetIndex,
     r0: u32,
     r1: u32,
-    shared_strings: &[String],
+    shared_strings: &[Rc<str>],
     stylesheet: &Stylesheet,
     colors: &ColorCtx,
 ) -> Vec<RowData> {
@@ -155,9 +155,10 @@ pub(crate) fn parse_rows_window(
         }
         Err(_) => return Vec::new(),
     };
-    let rs = ResolvedSheet::new(index.name.clone(), worksheet, shared_strings.to_vec());
+    // It would keep a copy of the strings; `build_rows` looks them up instead.
+    let rs = ResolvedSheet::new(index.name.to_string(), worksheet, Vec::new());
     let mut styles = StyleResolver::new(stylesheet, colors);
-    build_rows(&rs, &mut styles)
+    build_rows(&rs, shared_strings, &mut styles)
 }
 
 // ─── a window's row view over fetched chunks ─────────────────────────────────
@@ -223,18 +224,9 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
     }
 
     // ── Merge bookkeeping (§18.3.1.55), windowed ─────────────────────────────
-    // `covered`/`anchor_of` mirror paginate's construction but only over rows
-    // AND COLUMNS intersecting the window (a merge spanning a million rows must
-    // not cost a million inserts per frame).
-    //
-    // Clipped on the COLUMN axis too: `covered` is only ever probed for
-    // cells inside `[min_col, max_col]` (the guard in the row walk below), so
-    // clipping answers identically while `A1:XFD1048576` — the LEGITIMATE region
-    // Excel writes for select-all + merge, which must not be dropped or trimmed —
-    // stops costing `window_rows x 16 384` `HashSet` inserts every repaint. This
-    // is BOUND_BY_GEOMETRY, not a limit on the document: the merge keeps its
-    // full extent, only the bookkeeping shrinks to what is on screen.
-    let mut covered: HashSet<(u32, u32)> = HashSet::new();
+    // Only the regions that intersect the window count. Each keeps its full
+    // extent; the cells it covers are looked up row by row below.
+    let mut in_window: Vec<MergeRegion> = Vec::new();
     let mut anchor_of: HashMap<(u32, u32), MergeRegion> = HashMap::new();
     // Regions whose anchor lies ABOVE the window but which intersect it — the
     // merge-across-chunk/window-boundary case. Sorted by anchor
@@ -246,13 +238,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
             continue;
         }
         anchor_of.insert((region.min_row, region.min_col), *region);
-        for rr in region.min_row.max(w.r0)..=region.max_row.min(w.r1) {
-            for cc in region.min_col.max(min_col)..=region.max_col.min(max_col) {
-                if !region.is_anchor(rr, cc) {
-                    covered.insert((rr, cc));
-                }
-            }
-        }
+        in_window.push(*region);
         if region.min_row < w.r0 {
             above.push(*region);
         }
@@ -338,11 +324,12 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         let h = height(r);
         if r <= geom.max_row {
             if let Some(rd) = w.rows.lookup(r) {
+                let covered = covered_columns(&in_window, r, min_col, max_col);
                 for cm in &rd.cells {
                     if cm.col < min_col || cm.col > max_col {
                         continue;
                     }
-                    if covered.contains(&(r, cm.col)) {
+                    if covered[(cm.col - min_col) as usize] {
                         continue;
                     }
                     emit(r, y, h, cm, &anchor_of, &mut cells, &mut merges);

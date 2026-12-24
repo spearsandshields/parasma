@@ -63,6 +63,19 @@ pub(crate) fn resolve_format_code<'a>(
     Some(us.to_string())
 }
 
+/// The most characters a cell of Excel holds, and so the most that one shows,
+/// is searched for and is copied here.
+pub(crate) const MAX_CELL_CHARS: usize = 32_767;
+
+/// The start of `text` that a cell holds: [`MAX_CELL_CHARS`] characters, cut
+/// between two of them.
+pub(crate) fn cell_text(text: &str) -> &str {
+    if text.len() <= MAX_CELL_CHARS {
+        return text;
+    }
+    text.char_indices().nth(MAX_CELL_CHARS).map_or(text, |(end, _)| &text[..end])
+}
+
 /// One value through one code, as plain text.
 pub(crate) fn format_value(value: &RawValue, code: &str) -> String {
     NumberFormat::parse(code).apply(value).text()
@@ -89,8 +102,8 @@ pub(crate) enum Part {
 }
 
 impl Formatted {
-    /// The plain text, to show and to copy: a padding is one space, a filling
-    /// nothing.
+    /// The plain text, to show and to copy, as much as a cell holds
+    /// ([`cell_text`]): a padding is one space, a filling nothing.
     pub(crate) fn text(&self) -> String {
         let mut out = String::new();
         for part in &self.parts {
@@ -100,6 +113,7 @@ impl Formatted {
                 Part::Fill(_) => {}
             }
         }
+        out.truncate(cell_text(&out).len());
         out
     }
 
@@ -237,6 +251,11 @@ impl NumberFormat {
     fn text_section(&self) -> Option<&Section> {
         let last = self.sections.last()?;
         (self.sections.len() == 4 || last.tokens.contains(&Token::Value)).then_some(last)
+    }
+
+    /// Whether a text shows as it is, with nothing added or left out.
+    pub(crate) fn keeps_text(&self) -> bool {
+        self.text_section().is_none_or(|s| matches!(s.tokens[..], [Token::Value | Token::General]))
     }
 
     /// The sections for numbers. A code of one section has it for both.
@@ -508,7 +527,13 @@ impl Section {
     /// depends on the value and says whether it did; the others show as typed.
     fn write(&self, out: &mut Formatted, special: &mut dyn FnMut(usize, &mut String) -> bool) {
         out.color = self.color;
+        let mut written = 0;
         for (i, token) in self.tokens.iter().enumerate() {
+            // A code can ask for a long text a thousand times over, and a cell
+            // holds no more than this of it.
+            if written >= MAX_CELL_CHARS {
+                break;
+            }
             let mut s = String::new();
             match token {
                 Token::Literal(text) => out.push(text),
@@ -526,6 +551,7 @@ impl Section {
                         }
                     }
                     out.push(&s);
+                    written += s.chars().count();
                 }
             }
         }

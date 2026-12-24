@@ -330,7 +330,7 @@ fn stamped_fixture_parses_with_full_extent_sentinel_and_merges() {
     // wrapText, and the equivalence pin below freezes exactly that. The
     // cell itself must be present with its wrapText style resolved.
     let wrap = p.cells.iter().find(|c| c.ref_a1 == "B2000").expect("wrap cell present");
-    assert!(wrap.text.starts_with("This wrap-text cell"));
+    assert!(wrap.text.get().starts_with("This wrap-text cell"));
     let i2000 = p.row_numbers.iter().position(|&n| n == 2000).expect("row 2000 band");
     let band_h = p.row_rails[i2000 + 1] - p.row_rails[i2000];
     assert!((band_h - 20.0).abs() < 0.01, "no auto-grow today, got {band_h}px");
@@ -469,7 +469,7 @@ fn perf_search_common_char_freeze_local_workbook() {
                 for rd in chunk.iter() {
                     for cm in &rd.cells {
                         n_cells += 1;
-                        if !crate::find_matches(&cm.text, "s", opts).is_empty() {
+                        if !crate::find_matches(&cm.text.get(), "s", opts).is_empty() {
                             m_matches += 1;
                         }
                     }

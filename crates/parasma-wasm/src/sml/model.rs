@@ -7,6 +7,7 @@
 //! cell values, default alignment, column/row metadata, and the Normal font with
 //! its digit width.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -16,12 +17,12 @@ use ooxml_sml::ext::{
     BorderExt, BorderPropertiesExt, CellAlignmentExt, CellValue, FillExt, FontExt,
     FormatExt, PatternFillExt, ResolvedSheet,
 };
-use ooxml_sml::types::{Cell, Stylesheet};
+use ooxml_sml::types::{Cell, CellType, Stylesheet};
 
 use crate::engine::fonts::{self, FontCache};
 use crate::engine::units::pt_to_px;
 
-use crate::engine::numfmt::{self, NumberFormat, RawValue};
+use crate::engine::numfmt::{self, cell_text, NumberFormat, RawValue};
 
 /// The face of a workbook whose style sheet names none.
 pub(crate) const DEFAULT_NORMAL_FONT: &str = "Calibri";
@@ -34,9 +35,25 @@ pub(crate) struct SheetFont {
     pub(crate) size_pt: f64,
 }
 
+/// The most characters of a name that are read. Excel ends a sheet's name and
+/// the name of a font at 31.
+const MAX_NAME: usize = 255;
+
+/// The face a font record names. A longer name than there are is a broken
+/// file's and names none: each painted cell would have a copy of it.
+fn face_name(font: &ooxml_sml::types::Font) -> Option<&str> {
+    font.font_name().filter(|name| name.len() <= MAX_NAME)
+}
+
+/// The start of a sheet's name, as much of it as is kept: each page and each
+/// match of a search carries it.
+pub(crate) fn sheet_name(name: &str) -> &str {
+    name.char_indices().nth(MAX_NAME).map_or(name, |(end, _)| &name[..end])
+}
+
 impl SheetFont {
     fn read(font: Option<&ooxml_sml::types::Font>) -> Self {
-        let family = font.and_then(|f| f.font_name()).map(str::trim).filter(|n| !n.is_empty());
+        let family = font.and_then(face_name).map(str::trim).filter(|n| !n.is_empty());
         // Excel takes sizes from 1 to 409; any other is a broken file's.
         let size = font.and_then(|f| f.font_size()).filter(|s| (1.0..=409.0).contains(s));
         SheetFont {
@@ -243,24 +260,107 @@ impl CellStyle {
     }
 }
 
+/// The text a cell shows.
+///
+/// Any number of cells can name one string of the workbook's table (§18.4.8)
+/// or one long number format, so none has a copy of what comes out: a few
+/// bytes a cell in the file would become thousands here.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CellText {
+    /// Shared with the workbook's table, or short.
+    Plain(Rc<str>),
+    /// Long, and written by the number format at each use.
+    Formatted(CellInput, Rc<NumberFormat>),
+}
+
+/// What a [`CellText::Formatted`] cell holds.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CellInput {
+    Text(Rc<str>),
+    Number(f64),
+}
+
+impl CellText {
+    /// The most bytes of formatted text that a cell keeps for itself.
+    const SHORT: usize = 64;
+
+    fn of(input: CellInput, format: Option<&Rc<NumberFormat>>) -> Self {
+        let format = match (&input, format) {
+            (CellInput::Text(text), None) => return CellText::Plain(text.clone()),
+            (CellInput::Text(text), Some(f)) if f.keeps_text() => return CellText::Plain(text.clone()),
+            (CellInput::Number(n), None) => return CellText::Plain(format_number_raw(*n).into()),
+            (_, Some(format)) => format.clone(),
+        };
+        let formatted = CellText::Formatted(input, format);
+        let text = formatted.get();
+        if text.len() <= Self::SHORT {
+            return CellText::Plain(text.into());
+        }
+        formatted
+    }
+
+    pub(crate) fn get(&self) -> Cow<'_, str> {
+        let (input, format) = match self {
+            CellText::Plain(text) => return Cow::Borrowed(text),
+            CellText::Formatted(input, format) => (input, format),
+        };
+        let value = match input {
+            CellInput::Text(text) => RawValue::Text(text),
+            CellInput::Number(n) => RawValue::Number(*n),
+        };
+        Cow::Owned(format.apply(&value).text())
+    }
+
+    /// The whole text to keep, shared where it can be.
+    pub(crate) fn to_shared(&self) -> Rc<str> {
+        match self {
+            CellText::Plain(text) => text.clone(),
+            CellText::Formatted(..) => self.get().into(),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, CellText::Plain(text) if text.is_empty())
+    }
+
+    /// What tells a long text from others: two cells with the same key show the
+    /// same, for as long as both are there. `None` for a short text or a number,
+    /// of which every cell has its own.
+    pub(crate) fn key(&self) -> Option<(*const u8, *const NumberFormat)> {
+        match self {
+            CellText::Plain(text) => (text.len() > Self::SHORT).then(|| (text.as_ptr(), std::ptr::null())),
+            CellText::Formatted(CellInput::Text(text), format) => Some((text.as_ptr(), Rc::as_ptr(format))),
+            CellText::Formatted(CellInput::Number(_), _) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl PartialEq<&str> for CellText {
+    fn eq(&self, text: &&str) -> bool {
+        self.get() == *text
+    }
+}
+
 /// One resolved cell: its 1-based column, the display text, the general
 /// alignment implied by its value kind, and the resolved per-cell style.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellModel {
     /// 1-based column number (parsed from the A1 reference, §18.3.1.35).
     pub(crate) col: u32,
-    /// The resolved display string: shared-string / inline-string / a number
-    /// run through its `numFmt` code (§18.8.30) at model-build time.
-    pub(crate) text: String,
+    /// What the cell shows: a shared or inline string, or a number run through
+    /// its `numFmt` code (§18.8.30) at model-build time.
+    pub(crate) text: CellText,
     /// General horizontal alignment derived from the value kind (an explicit
     /// `<alignment>` in [`CellStyle::h_align_override`] supersedes it at paint).
     pub(crate) align: HAlign,
     /// The resolved per-cell visual style, or `None` for cells with no
     /// `style_index` / the default xf (font/fill/border default normal style).
-    pub(crate) style: Option<CellStyle>,
+    /// Shared by the cells of one parse that have the same.
+    pub(crate) style: Option<Rc<CellStyle>>,
     /// The RAW (pre-numFmt) value for the formula-bar readout: a number's
     /// General representation, TRUE/FALSE, or the string itself.
-    pub(crate) raw: String,
+    pub(crate) raw: Rc<str>,
 }
 
 /// A merged-cell region (§18.3.1.55 mergeCell `@ref`, e.g. `"A1:C1"`), parsed
@@ -285,6 +385,25 @@ impl MergeRegion {
     pub(crate) fn contains(&self, row: u32, col: u32) -> bool {
         row >= self.min_row && row <= self.max_row && col >= self.min_col && col <= self.max_col
     }
+}
+
+/// Which of the columns `first..=last` of `row` a region of `merges` covers: all
+/// in it but its anchor. Row by row and no wider than asked, because a merge
+/// over the whole sheet (`A1:XFD1048576`, as Excel writes it for select-all) must
+/// not cost an entry for each of its cells.
+pub(crate) fn covered_columns<'a>(
+    merges: impl IntoIterator<Item = &'a MergeRegion>,
+    row: u32,
+    first: u32,
+    last: u32,
+) -> Vec<bool> {
+    let mut covered = vec![false; (last + 1).saturating_sub(first) as usize];
+    for m in merges.into_iter().filter(|m| (m.min_row..=m.max_row).contains(&row)) {
+        for col in (m.min_col.max(first)..=m.max_col.min(last)).filter(|&col| !m.is_anchor(row, col)) {
+            covered[(col - first) as usize] = true;
+        }
+    }
+    covered
 }
 
 /// One non-empty row: its 1-based row number plus the sparse list of populated
@@ -390,7 +509,9 @@ impl SheetModel {
 
         // Rows + cells (sparse) — the shared row builder, also driven by the
         // Grid-v2 window materializer over synthetic-envelope parses.
-        let rows = build_rows(sheet, &mut styles);
+        let strings: Vec<Rc<str>> =
+            sheet.context().shared_strings.iter().map(|s| cell_text(s).into()).collect();
+        let rows = build_rows(sheet, &strings, &mut styles);
 
         // ── Column-width runs (sml-styling) ──────────────────────────────────
         let col_runs = collect_col_runs(sheet);
@@ -432,7 +553,10 @@ impl SheetModel {
 /// resolution (cached by `style_index`), the empty-cell skip UNLESS the style
 /// paints ink (fill/border — the swatch-board rule), and the row skip when
 /// it has neither cells nor an explicit height.
-pub(crate) fn build_rows(sheet: &ResolvedSheet, styles: &mut StyleResolver) -> Vec<RowData> {
+///
+/// `strings` is the workbook's table, which the cells share. The one of `sheet`
+/// itself is not looked at: it would have to be a copy for each parse.
+pub(crate) fn build_rows(sheet: &ResolvedSheet, strings: &[Rc<str>], styles: &mut StyleResolver) -> Vec<RowData> {
     let mut rows = Vec::new();
     let mut next_row: u32 = 1;
     for row in sheet.rows() {
@@ -463,9 +587,9 @@ pub(crate) fn build_rows(sheet: &ResolvedSheet, styles: &mut StyleResolver) -> V
                 None => continue,
             };
             // Resolve the per-cell style once (cached by style_index).
-            let style = cell.style_index.and_then(|s| styles.resolve(s).cloned());
-            let num_fmt = style.as_ref().and_then(|s| s.num_fmt.as_deref());
-            let (text, raw, align) = resolve_cell(cell, sheet, num_fmt);
+            let style = cell.style_index.and_then(|s| styles.resolve(s));
+            let num_fmt = style.as_ref().and_then(|s| s.num_fmt.as_ref());
+            let (text, raw, align) = resolve_cell(cell, sheet, strings, num_fmt);
             // Skip truly-empty cells: they contribute no ink and no
             // geometry (an empty cell is NOT a zero-width column) — UNLESS
             // their resolved style itself paints ink (a fill or border).
@@ -497,53 +621,54 @@ pub(crate) fn build_rows(sheet: &ResolvedSheet, styles: &mut StyleResolver) -> V
     rows
 }
 
-/// Resolve a cell's display text + general alignment (§18, general alignment).
+/// Resolve a cell's display text, raw value and general alignment (§18, general
+/// alignment).
 ///
 /// Reads inline strings from `Cell.is` directly (a known pitfall: the resolver's
-/// `<v>`-only path returns Empty for inline-string cells), and shared strings /
-/// numbers / booleans / errors via the embedded resolve context. Text and
+/// `<v>`-only path returns Empty for inline-string cells), shared strings from
+/// `strings`, and numbers / booleans / errors via the embedded resolve context,
+/// which also words the error of a shared string that is not there. Text and
 /// numbers are written with the cell's number format, if it has one, else in
 /// the raw General representation.
-fn resolve_cell(cell: &Cell, sheet: &ResolvedSheet, num_fmt: Option<&NumberFormat>) -> (String, String, HAlign) {
+///
+/// A longer text than Excel lets a cell hold ends there ([`cell_text`]), for
+/// everything alike: what is drawn, searched, copied and read out in the
+/// formula bar. Declared: another program's file can hold more, and the rest is
+/// not to be seen here. A readout goes to the page at every move of the mouse,
+/// so its size has to have an end.
+fn resolve_cell(
+    cell: &Cell,
+    sheet: &ResolvedSheet,
+    strings: &[Rc<str>],
+    num_fmt: Option<&Rc<NumberFormat>>,
+) -> (CellText, Rc<str>, HAlign) {
+    let text = |value: Rc<str>| (CellText::of(CellInput::Text(value.clone()), num_fmt), value, HAlign::Left);
+    let centered = |value: Rc<str>| (CellText::Plain(value.clone()), value, HAlign::Center);
     // Inline string (<is>): content lives in Cell.is, NOT <v>. Recover it
     // regardless of cell_type so the InlineString failure-mode (empty cell) is
     // avoided.
-    if let Some(rs) = &cell.is {
-        let text = inline_string_text(rs);
-        if !text.is_empty() {
-            let out = match num_fmt {
-                Some(format) => format.apply(&RawValue::Text(&text)).text(),
-                None => text.clone(),
-            };
-            return (out, text, HAlign::Left);
+    if let Some(inline) = cell.is.as_ref().map(|rs| inline_string_text(rs)).filter(|t| !t.is_empty()) {
+        return text(cell_text(&inline).into());
+    }
+    if cell.cell_type == Some(CellType::SharedString) {
+        let index = cell.value.as_deref().and_then(|v| v.parse::<usize>().ok());
+        if let Some(shared) = index.and_then(|i| strings.get(i)) {
+            return text(shared.clone());
         }
     }
 
     match sheet.cell_value(cell) {
-        CellValue::Empty => (String::new(), String::new(), HAlign::Left),
-        CellValue::String(s) => {
-            let out = match num_fmt {
-                Some(format) => format.apply(&RawValue::Text(&s)).text(),
-                None => s.clone(),
-            };
-            (out, s, HAlign::Left)
-        }
+        CellValue::Empty => (CellText::Plain("".into()), "".into(), HAlign::Left),
+        CellValue::String(s) => text(cell_text(&s).into()),
         CellValue::Number(n) => {
             // Apply the cell's number format (§18.8.30) when present, else the
             // raw General representation. A date code makes
             // 45292 read as 2024-01-01; numbers stay right-aligned regardless.
-            let out = match num_fmt {
-                Some(format) => format.apply(&RawValue::Number(n)).text(),
-                None => format_number_raw(n),
-            };
-            (out, format_number_raw(n), HAlign::Right)
+            (CellText::of(CellInput::Number(n), num_fmt), format_number_raw(n).into(), HAlign::Right)
         }
-        CellValue::Boolean(b) => {
-            // Excel displays booleans as upper-case TRUE/FALSE, centered.
-            let t = (if b { "TRUE" } else { "FALSE" }).to_string();
-            (t.clone(), t, HAlign::Center)
-        }
-        CellValue::Error(e) => (e.clone(), e, HAlign::Center),
+        // Excel displays booleans as upper-case TRUE/FALSE, centered.
+        CellValue::Boolean(b) => centered((if b { "TRUE" } else { "FALSE" }).into()),
+        CellValue::Error(e) => centered(cell_text(&e).into()),
     }
 }
 
@@ -596,21 +721,15 @@ fn row_hidden(row: &ooxml_sml::types::Row) -> bool {
 /// `hidden`: `@hidden` (§18.3.1.13), or the Excel equivalence `width="0"` +
 /// `customWidth` (float-dust guarded).
 pub(crate) fn collect_col_runs(sheet: &ResolvedSheet) -> Vec<ColRun> {
-    let mut runs = Vec::new();
-    for cols in sheet.columns() {
-        for col in &cols.col {
-            let hidden = col.hidden.unwrap_or(false)
-                || (col.custom_width.unwrap_or(false)
-                    && col.width.is_some_and(|w| w.abs() < HIDDEN_ZERO_EPS));
-            runs.push(ColRun {
-                min: col.start_column,
-                max: col.end_column,
-                width: col.width,
-                hidden,
-            });
-        }
-    }
-    runs
+    // There are no more of them than columns, unless they overlap, and each
+    // column is looked up in all.
+    let cols = sheet.columns().iter().flat_map(|cols| &cols.col).take(MAX_ADDRESSABLE_COL as usize);
+    cols.map(|col| {
+        let hidden = col.hidden.unwrap_or(false)
+            || (col.custom_width.unwrap_or(false) && col.width.is_some_and(|w| w.abs() < HIDDEN_ZERO_EPS));
+        ColRun { min: col.start_column, max: col.end_column, width: col.width, hidden }
+    })
+    .collect()
 }
 
 /// Whether a 1-based column is hidden: [`ColRun::hidden`] of any run over it.
@@ -767,8 +886,11 @@ pub(crate) fn parse_a1(reference: &str) -> Option<(u32, u32)> {
 pub(crate) fn sheet_defaults(sheet: &ResolvedSheet) -> (f64, ColWidth) {
     let fmt = sheet_format(sheet);
     let base = fmt.and_then(|f| f.base_col_width).unwrap_or(DEFAULT_BASE_COL_WIDTH);
+    let row_height = fmt.map_or(DEFAULT_ROW_HEIGHT_PT, |f| f.default_row_height); // REQUIRED, points.
     (
-        fmt.map_or(DEFAULT_ROW_HEIGHT_PT, |f| f.default_row_height), // REQUIRED, points.
+        // A row is no less than a pixel high, or it is hidden. Of thinner ones a
+        // window would have to hold a million.
+        if row_height > 0.0 { row_height.max(0.75) } else { 0.0 },
         fmt.and_then(|f| f.default_col_width).map_or(ColWidth::Digits(base), ColWidth::Stored),
     )
 }
@@ -843,7 +965,7 @@ fn font_record(stylesheet: &Stylesheet, id: u32) -> Option<&ooxml_sml::types::Fo
 /// Resolves a cell `style_index` (`@s`) into a fully-built [`CellStyle`] by
 /// walking `cellXfs[s]` → the font/fill/border/numFmt sub-tables (§18.8). Built
 /// styles are cached by index so a sheet with N distinct styles does the lookup
-/// work N times, not once per cell.
+/// work N times, not once per cell, and the cells share what was built.
 ///
 /// `apply_*` flags: Excel writes `applyNumberFormat`/`applyAlignment` to gate
 /// *those* overrides, but in practice applies the referenced font/fill/border
@@ -855,26 +977,29 @@ fn font_record(stylesheet: &Stylesheet, id: u32) -> Option<&ooxml_sml::types::Fo
 pub(crate) struct StyleResolver<'a> {
     stylesheet: &'a Stylesheet,
     colors: &'a ColorCtx,
-    cache: HashMap<u32, Option<CellStyle>>,
+    cache: HashMap<u32, Option<Rc<CellStyle>>>,
+    /// The number formats by `numFmtId`, which styles share too.
+    num_fmts: HashMap<u32, Option<Rc<NumberFormat>>>,
 }
 
 impl<'a> StyleResolver<'a> {
     pub(crate) fn new(stylesheet: &'a Stylesheet, colors: &'a ColorCtx) -> Self {
-        StyleResolver { stylesheet, colors, cache: HashMap::new() }
+        StyleResolver { stylesheet, colors, cache: HashMap::new(), num_fmts: HashMap::new() }
     }
 
     /// Resolve (and cache) the [`CellStyle`] for `style_index`. Returns `None`
     /// when the xf resolves to the bare normal style (no font/fill/border/numFmt
     /// override) — those cells keep the default render path.
-    pub(crate) fn resolve(&mut self, style_index: u32) -> Option<&CellStyle> {
-        if !self.cache.contains_key(&style_index) {
-            let built = self.build(style_index);
-            self.cache.insert(style_index, built);
+    pub(crate) fn resolve(&mut self, style_index: u32) -> Option<Rc<CellStyle>> {
+        if let Some(built) = self.cache.get(&style_index) {
+            return built.clone();
         }
-        self.cache.get(&style_index).and_then(|o| o.as_ref())
+        let built = self.build(style_index).map(Rc::new);
+        self.cache.insert(style_index, built.clone());
+        built
     }
 
-    fn build(&self, style_index: u32) -> Option<CellStyle> {
+    fn build(&mut self, style_index: u32) -> Option<CellStyle> {
         let xf = self
             .stylesheet
             .cell_xfs
@@ -894,8 +1019,14 @@ impl<'a> StyleResolver<'a> {
             // The parser hands an attribute over as the file has it, a quote as
             // `&quot;` and perhaps a euro sign as `&#8364;`. Both end in the
             // character that parts the sections.
-            style.num_fmt = numfmt::resolve_format_code(num_fmt_id, custom)
-                .map(|code| Rc::new(NumberFormat::parse(&crate::engine::raw_xml::decode_char_refs(&code))));
+            style.num_fmt = self
+                .num_fmts
+                .entry(num_fmt_id)
+                .or_insert_with(|| {
+                    numfmt::resolve_format_code(num_fmt_id, custom)
+                        .map(|code| Rc::new(NumberFormat::parse(&crate::engine::raw_xml::decode_char_refs(&code))))
+                })
+                .clone();
         }
 
         // ── Font (§18.8.22) — apply when fontId set or applyFont on ──────────
@@ -916,7 +1047,7 @@ impl<'a> StyleResolver<'a> {
                 style.italic = bool_prop_on(font.i.as_deref());
                 style.strikethrough = bool_prop_on(font.strike.as_deref());
                 style.font_size_pt = font.font_size();
-                style.font_family = font.font_name().map(|s| s.to_string());
+                style.font_family = face_name(font).map(|s| s.to_string());
                 style.font_color_hex = font.font_color().and_then(|c| self.colors.resolve(c));
             }
         }

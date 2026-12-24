@@ -39,12 +39,14 @@ mod tests;
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::rc::Rc;
 
 use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::FontCache;
+use crate::engine::numfmt::cell_text;
 use crate::engine::opc;
 
 use grid::{paginate, PageBox, SheetPage};
@@ -68,8 +70,8 @@ pub(crate) struct SmlRenderer {
     pub(crate) indexes: Vec<SheetIndex>,
     /// Workbook shared strings (§18.4), self-parsed at load via the fork's
     /// generated `SharedStrings` parser (workbook-global, eager by design:
-    /// every window needs it). Window parses hand each slice's `ResolvedSheet` a copy.
-    shared_strings: Vec<String>,
+    /// every window needs it). The cells share them.
+    shared_strings: Vec<Rc<str>>,
     /// The Normal style's font, which column widths count digits of.
     normal_font: SheetFont,
     /// The font of cell text whose format sets none.
@@ -146,7 +148,7 @@ struct PageSlot {
 /// adds page margins + gutters for a viewport coordinate).
 pub(crate) struct SheetSearchHit {
     pub(crate) flat_page: usize,
-    pub(crate) sheet_name: String,
+    pub(crate) sheet_name: Rc<str>,
     pub(crate) x: f64,
     pub(crate) y: f64,
     pub(crate) w: f64,
@@ -169,6 +171,37 @@ pub(crate) struct GeomState {
     pub(crate) geom: IndexGeom,
     pub(crate) mdw: f64,
 }
+
+/// The most cells one call of a search names. Each is an object in the page.
+pub(crate) const MAX_SEARCH_HITS: usize = 100_000;
+
+/// A search through the texts of some cells, which looks through a long text
+/// once for all the cells that show it.
+pub(crate) struct CellSearch<'a> {
+    needle: &'a str,
+    opts: crate::SearchOpts,
+    seen: HashMap<(*const u8, *const crate::engine::numfmt::NumberFormat), bool>,
+}
+
+impl<'a> CellSearch<'a> {
+    /// The cells it is asked about must outlive it ([`model::CellText::key`]).
+    pub(crate) fn new(needle: &'a str, opts: crate::SearchOpts) -> Self {
+        CellSearch { needle, opts, seen: HashMap::new() }
+    }
+
+    pub(crate) fn finds(&mut self, text: &model::CellText) -> bool {
+        let look = || crate::find_matches_any(&text.get(), self.needle, self.opts);
+        match text.key() {
+            Some(key) => *self.seen.entry(key).or_insert_with(look),
+            None => look(),
+        }
+    }
+}
+
+/// The most bytes of parts that a workbook has read over again. Any number of
+/// sheets, drawings and pictures can lead to one part, a hundred bytes each,
+/// and each keeps what it reads. Declared: those past this limit are left out.
+pub(crate) const MAX_REPEATED_BYTES: usize = 64 * 1024 * 1024;
 
 impl SmlRenderer {
     /// Build a renderer from raw `.xlsx` bytes — Grid v2 lazy load. Parses the
@@ -213,32 +246,13 @@ impl SmlRenderer {
         // Per-sheet lazy index (pre-scan + husk parse). `<col>` containment: a
         // sheet whose husk cannot parse even after the <col> repair is dropped
         // with a warning, never failing the workbook (the shim's Layer 1).
-        let names: Vec<String> = wb.sheet_names().iter().map(|s| s.to_string()).collect();
-        let mut indexes = Vec::with_capacity(wb.sheet_count());
-        let mut warnings = Vec::new();
-        for i in 0..wb.sheet_count() {
-            let name = names.get(i).cloned().unwrap_or_else(|| format!("Sheet{}", i + 1));
-            match wb.sheet_xml(i) {
-                Ok(xml) => match SheetIndex::build(name, xml) {
-                    Ok(idx) => {
-                        if idx.col_widths_degraded {
-                            warnings.push(SheetWarning::ColWidthsRepaired { sheet: i });
-                        }
-                        indexes.push(idx);
-                    }
-                    Err(reason) => warnings.push(SheetWarning::SheetDropped { sheet: i, reason }),
-                },
-                Err(e) => warnings.push(SheetWarning::SheetDropped {
-                    sheet: i,
-                    reason: format!("{e}"),
-                }),
-            }
-        }
+        let names: Vec<Rc<str>> = wb.sheet_names().into_iter().map(|s| model::sheet_name(s).into()).collect();
+        let (indexes, warnings) = index_sheets(names, |i| wb.sheet_xml(i).map_err(|e| e.to_string()), MAX_REPEATED_BYTES);
 
         // Anchored pictures + embedded charts — the same shared OPC handle
         // (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
         // picture outlines coloured through the workbook theme.
-        let wd = drawings::parse_workbook_drawings(opc_pkg.as_mut(), &color_ctx);
+        let wd = drawings::parse_workbook_drawings(opc_pkg.as_mut(), &color_ctx, MAX_REPEATED_BYTES);
 
         // NOTE: the original bytes are NOT retained — every OPC self-parse
         // (theme, SST, drawings) happens above through the one
@@ -317,14 +331,14 @@ impl SmlRenderer {
         let y = y - col_gutter_h;
         // Last match wins: merged anchors are pushed with expanded extents and
         // should win over any overlap ambiguity at the rails.
-        let mut hit: Option<(String, String, String)> = None;
+        let mut hit = None;
         for c in &page.cells {
             if x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h {
-                hit = Some((c.ref_a1.clone(), c.raw.clone(), c.text.clone()));
+                hit = Some(c);
             }
         }
-        if hit.is_some() {
-            return hit;
+        if let Some(c) = hit {
+            return Some((c.ref_a1.clone(), c.raw.to_string(), c.text.get().into_owned()));
         }
         // No materialized cell box — but an in-rail coordinate is still a CELL,
         // just an empty one (same distinction as `grid_cell_at`: only gutter/
@@ -361,8 +375,8 @@ impl SmlRenderer {
         let idx = self.indexes.get(sheet_idx)?;
         let mdw = self.normal_font.digit_px(font_cache);
         let empty = Vec::new();
-        let drawings = self.drawings.get(&idx.name).unwrap_or(&empty);
-        let charts = self.charts.get(&idx.name).unwrap_or(&empty);
+        let drawings = self.drawings.get(&*idx.name).unwrap_or(&empty);
+        let charts = self.charts.get(&*idx.name).unwrap_or(&empty);
         let g = Rc::new(GeomState { geom: idx.geom_v2(mdw, drawings, charts), mdw });
         self.geoms.borrow_mut().insert(sheet_idx, g.clone());
         Some(g)
@@ -706,7 +720,7 @@ impl SmlRenderer {
         let Some(cm) = rd.cells.iter().find(|c| c.col == col) else {
             return Some((a1, String::new(), String::new()));
         };
-        Some((a1, cm.raw.clone(), cm.text.clone()))
+        Some((a1, cm.raw.to_string(), cm.text.get().into_owned()))
     }
 
     /// Geometry-only grid hit-test for cell selection.
@@ -800,7 +814,7 @@ impl SmlRenderer {
     /// Extract the cells in `sel` (INDEX-RANGE walk, hidden cells
     /// INCLUDED, as Excel copies them) into a flavor-neutral [`select::CellFragment`]
     /// with the copy cap. ONE synchronous pass over the AREA-CLAMPED rect,
-    /// counting rows + bytes and early-exiting at `MAX_COPY_ROWS`/`MAX_COPY_BYTES`
+    /// counting rows + bytes and early-exiting at the caps of [`select`]
     /// (TRUNCATE + signal — no silent clip). Merges expand; model-less cells
     /// emit empty strings; covered merge cells are marked so TSV keeps them (empty
     /// column) while the HTML `<table>` skips them under the anchor's span.
@@ -819,7 +833,9 @@ impl SmlRenderer {
         )
     }
 
-    /// The capped extraction walk. The public [`extract_cell_range`] passes the
+    /// The capped extraction walk. A row that would cross the byte cap is left
+    /// out whole, the first one from the cell that would. The public
+    /// [`extract_cell_range`] passes the
     /// production ceilings; tests inject tiny caps to exercise the truncation
     /// branches (byte cap, rowspan clamp) without 8MB / 50k-row fixtures.
     pub(crate) fn extract_cell_range_capped(
@@ -838,41 +854,34 @@ impl SmlRenderer {
         let rng = select::expand_for_merges(sel, &idx.merges);
         let (r0, c0, r1, c1) = (rng.r0, rng.c0, rng.r1, rng.c1);
 
-        // Merge bookkeeping over the (expanded) rect — clipped to the rect so a
-        // pathological giant merge can't blow the sets up beyond the copy area.
-        let mut covered: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
-        let mut anchor_span: std::collections::HashMap<(u32, u32), (u32, u32)> =
-            std::collections::HashMap::new();
-        for m in &idx.merges {
-            if m.max_row < r0 || m.min_row > r1 || m.max_col < c0 || m.min_col > c1 {
-                continue;
-            }
-            anchor_span.insert(
-                (m.min_row, m.min_col),
-                (m.max_row - m.min_row + 1, m.max_col - m.min_col + 1),
-            );
-            for rr in m.min_row.max(r0)..=m.max_row.min(r1) {
-                for cc in m.min_col.max(c0)..=m.max_col.min(c1) {
-                    if !(rr == m.min_row && cc == m.min_col) {
-                        covered.insert((rr, cc));
-                    }
-                }
-            }
-        }
+        // Merge bookkeeping, row by row down the rect: `open` are the regions
+        // that the current row crosses.
+        let mut merges: Vec<&model::MergeRegion> = idx
+            .merges
+            .iter()
+            .filter(|m| m.max_row >= r0 && m.min_row <= r1 && m.max_col >= c0 && m.min_col <= c1)
+            .collect();
+        merges.sort_by_key(|m| m.min_row);
+        let anchor_span: HashMap<(u32, u32), (u32, u32)> = merges
+            .iter()
+            .map(|m| ((m.min_row, m.min_col), (m.max_row - m.min_row + 1, m.max_col - m.min_col + 1)))
+            .collect();
+        let mut merges = merges.into_iter().peekable();
+        let mut open: Vec<&model::MergeRegion> = Vec::new();
 
         let total_rows = r1 - r0 + 1;
+        let width = c1 - c0 + 1;
+        let max_rows = max_rows.min((select::MAX_COPY_CELLS / width).max(1));
+        let blank: Rc<str> = "".into();
         let mut rows_out: Vec<Vec<CellOut>> = Vec::new();
         let mut bytes = 0usize;
-        let mut truncated = false;
         let mut reason: Option<&'static str> = None;
-        let mut emitted = 0u32;
         // Reuse the LRU chunk across consecutive rows in the same chunk.
         let mut cur_chunk_id: Option<u32> = None;
         let mut cur_chunk: Option<std::rc::Rc<Vec<model::RowData>>> = None;
 
         for r in r0..=r1 {
-            if emitted >= max_rows {
-                truncated = true;
+            if rows_out.len() as u32 >= max_rows {
                 reason = Some("rows");
                 break;
             }
@@ -881,38 +890,48 @@ impl SmlRenderer {
                 cur_chunk = self.chunk(sheet_idx, cid);
                 cur_chunk_id = Some(cid);
             }
-            let row_cells: Option<&[model::CellModel]> = cur_chunk.as_ref().and_then(|ch| {
-                let i = ch.partition_point(|x| x.row < r);
-                ch.get(i).filter(|x| x.row == r).map(|rd| rd.cells.as_slice())
-            });
 
-            let mut cells_out: Vec<CellOut> = Vec::with_capacity((c1 - c0 + 1) as usize);
-            for c in c0..=c1 {
-                if covered.contains(&(r, c)) {
-                    cells_out.push(CellOut {
-                        display: String::new(),
-                        rowspan: 1,
-                        colspan: 1,
-                        covered: true,
-                    });
+            open.retain(|m| m.max_row >= r);
+            while let Some(m) = merges.next_if(|m| m.min_row <= r) {
+                open.push(m);
+            }
+            let mut cells_out: Vec<CellOut> = (c0..=c1)
+                .zip(model::covered_columns(open.iter().copied(), r, c0, c1))
+                .map(|(c, covered)| {
+                    let span = anchor_span.get(&(r, c)).filter(|_| !covered);
+                    let (rowspan, colspan) = span.copied().unwrap_or((1, 1));
+                    CellOut { display: blank.clone(), rowspan, colspan, covered }
+                })
+                .collect();
+
+            let row = cur_chunk.as_ref().and_then(|ch| {
+                let i = ch.partition_point(|x| x.row < r);
+                ch.get(i).filter(|x| x.row == r)
+            });
+            bytes += width as usize;
+            for cm in row.iter().flat_map(|rd| &rd.cells).filter(|cm| (c0..=c1).contains(&cm.col)) {
+                let cell = &mut cells_out[(cm.col - c0) as usize];
+                // Of two cells with one address, the first that shows something.
+                if cell.covered || !cell.display.is_empty() {
                     continue;
                 }
-                let text = row_cells
-                    .and_then(|rc| rc.iter().find(|cm| cm.col == c))
-                    .map(|cm| cm.text.clone())
-                    .unwrap_or_default();
-                let (rowspan, colspan) = anchor_span.get(&(r, c)).copied().unwrap_or((1, 1));
-                bytes += text.len() + 1;
-                cells_out.push(CellOut { display: text, rowspan, colspan, covered: false });
+                let text = cm.text.to_shared();
+                if bytes + text.len() > max_bytes {
+                    reason = Some("bytes");
+                    break;
+                }
+                bytes += text.len();
+                cell.display = text;
             }
-            rows_out.push(cells_out);
-            emitted += 1;
-            if bytes > max_bytes {
-                truncated = true;
+            if reason.is_none() || rows_out.is_empty() {
+                rows_out.push(cells_out);
+            }
+            if reason.is_some() || bytes > max_bytes {
                 reason = Some("bytes");
                 break;
             }
         }
+        let truncated = reason.is_some();
 
         // On cap-truncation, clamp each emitted anchor's rowspan to the rows
         // actually emitted below it: a vertical merge straddling the truncation
@@ -931,7 +950,7 @@ impl SmlRenderer {
             }
         }
 
-        Some(CellFragment { rows: rows_out, row_count: emitted, total_rows, truncated, reason })
+        Some(CellFragment { row_count: rows_out.len() as u32, rows: rows_out, total_rows, truncated, reason })
     }
 
     pub(crate) fn text_font(&self) -> &SheetFont {
@@ -976,8 +995,8 @@ impl SmlRenderer {
         let dims = window::print_range(idx);
         let mdw = self.normal_font.digit_px(font_cache);
         let empty = Vec::new();
-        let drawings = self.drawings.get(&idx.name).unwrap_or(&empty);
-        let charts = self.charts.get(&idx.name).unwrap_or(&empty);
+        let drawings = self.drawings.get(&*idx.name).unwrap_or(&empty);
+        let charts = self.charts.get(&*idx.name).unwrap_or(&empty);
         // Hidden rows are 0pt height exceptions (zero contribution — the same
         // rule `paginate` applies to the model rows, so plans stay equivalent).
         let heights: Vec<(u32, f64)> = idx
@@ -994,7 +1013,7 @@ impl SmlRenderer {
         let col_px = |c: u32| idx.col_px(c, mdw);
         Some(grid::plan_pages(
             grid::PlanInput {
-                name: &idx.name,
+                name: idx.name.clone(),
                 show_grid_lines: idx.show_grid_lines,
                 dims,
                 default_row_height_pt: idx.default_row_height_pt,
@@ -1058,7 +1077,7 @@ impl SmlRenderer {
             None => Vec::new(),
         };
         Some(SheetModel {
-            name: idx.name.clone(),
+            name: idx.name.to_string(),
             dimensions: dims,
             rows,
             col_runs: idx.col_runs.clone(),
@@ -1068,8 +1087,8 @@ impl SmlRenderer {
             mdw: self.normal_font.digit_px(font_cache),
             col_widths_degraded: idx.col_widths_degraded,
             merges: idx.merges.clone(),
-            drawings: self.drawings.get(&idx.name).cloned().unwrap_or_default(),
-            charts: self.charts.get(&idx.name).cloned().unwrap_or_default(),
+            drawings: self.drawings.get(&*idx.name).cloned().unwrap_or_default(),
+            charts: self.charts.get(&*idx.name).cloned().unwrap_or_default(),
         })
     }
 
@@ -1116,7 +1135,9 @@ impl SmlRenderer {
         // 1M-row print range streams ~20k metadata pages in milliseconds.
         let mut count: u32 = 0;
         'sheets: for i in 0..self.indexes.len() {
-            let Some(plan) = self.sheet_plan(i, font_cache) else { continue };
+            let Some(mut plan) = self.sheet_plan(i, font_cache) else { continue };
+            // A sheet without a page would lose its tab.
+            plan.pages.truncate(grid::MAX_PAGES.saturating_sub(count as usize).max(1));
             let plan = Rc::new(plan);
             let plan_idx = {
                 let mut plans = self.plans.borrow_mut();
@@ -1256,6 +1277,7 @@ impl SmlRenderer {
         let last_chunk = window::chunk_of(r_hi.max(1));
         while chunk_id <= last_chunk {
             if let Some(chunk) = self.chunk(sheet_idx, chunk_id) {
+                let mut search = CellSearch::new(needle, opts);
                 for rd in chunk.iter() {
                     // Trim chunk-edge rows outside the window so disjoint windows
                     // never double-count a row a shared boundary chunk holds.
@@ -1275,7 +1297,10 @@ impl SmlRenderer {
                         // Cell-level match: a contains-check, NOT the full ranges Vec.
                         // find_matches allocated O(occurrences) per cell just to test
                         // emptiness — pathological on the huge SQL-log cells.
-                        if crate::find_matches_any(&cm.text, needle, opts) {
+                        if search.finds(&cm.text) {
+                            if out.len() == MAX_SEARCH_HITS {
+                                return out;
+                            }
                             out.push(self.locate_cell(
                                 &plan, first_flat_page, sheet_idx, &name, rd.row, cm.col, &gs.geom,
                             ));
@@ -1302,7 +1327,7 @@ impl SmlRenderer {
         plan: &grid::SheetPlan,
         first_flat_page: usize,
         _sheet_idx: usize,
-        sheet_name: &str,
+        sheet_name: &Rc<str>,
         row: u32,
         col: u32,
         geom: &IndexGeom,
@@ -1313,23 +1338,15 @@ impl SmlRenderer {
         // never read x/y/w/h. Laying out a whole print page
         // (`fill_plan_page`, cloning ~25-50 rows of cell strings) PER MATCH just to
         // fill that rect would be O(M·page) — a freeze on a huge dense sheet. Instead
-        // each match only number-walks `plan.pages` for a correct `flat_page` (which
+        // each match only looks up its `flat_page` in the plan (which
         // `pushHighlight` uses to narrow the wasm paint pass); the exact print rect
         // is resolved LAZILY by `locate_cell_rect` for the single match the user
         // navigates to in Pages view (`resolveSearchRect`). Band-aware page pick
         // (row AND column band) still applies.
-        let flat_page = plan
-            .pages
-            .iter()
-            .position(|pp| {
-                let band = &plan.bands[pp.band];
-                row >= pp.r0 && row <= pp.r1 && col >= band.min_col && col <= band.max_col
-            })
-            .map(|p| first_flat_page + p)
-            .unwrap_or(first_flat_page);
+        let flat_page = first_flat_page + plan.page_of(row, col).unwrap_or(0);
         SheetSearchHit {
             flat_page,
-            sheet_name: sheet_name.to_string(),
+            sheet_name: sheet_name.clone(),
             x: 0.0,
             y: 0.0,
             w: 0.0,
@@ -1379,10 +1396,7 @@ impl SmlRenderer {
             }
         };
         let target = format!("{}{}", grid::col_letters(col), row);
-        let page_no = plan.pages.iter().position(|pp| {
-            let band = &plan.bands[pp.band];
-            row >= pp.r0 && row <= pp.r1 && col >= band.min_col && col <= band.max_col
-        })?;
+        let page_no = plan.page_of(row, col)?;
         let pp = &plan.pages[page_no];
         let rows = self.rows_view(sheet_idx, pp.r0, pp.r1);
         let page = grid::fill_plan_page(&plan, page_no, |r| {
@@ -1548,6 +1562,46 @@ impl SmlRenderer {
     }
 }
 
+/// Index the sheets called `names`, the XML of each from `sheet_xml`, up to
+/// `most_repeated` bytes of sheets that are the same as an earlier one.
+fn index_sheets(
+    names: Vec<Rc<str>>,
+    mut sheet_xml: impl FnMut(usize) -> Result<Vec<u8>, String>,
+    most_repeated: usize,
+) -> (Vec<SheetIndex>, Vec<SheetWarning>) {
+    let mut indexes: Vec<SheetIndex> = Vec::with_capacity(names.len());
+    let mut warnings = Vec::new();
+    // Sheets are told apart by a hash, taken once two of them have one length.
+    let hash = |xml: &[u8]| std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default().hash_one(xml);
+    let mut first_of_length: HashMap<usize, usize> = HashMap::new();
+    let mut hashes = HashSet::new();
+    let mut repeated = 0;
+    for (sheet, name) in names.into_iter().enumerate() {
+        let index = if repeated > most_repeated {
+            Err("too many sheets have the same content".to_string())
+        } else {
+            sheet_xml(sheet).and_then(|xml| SheetIndex::build(name, xml))
+        };
+        match index {
+            Ok(index) => {
+                let first = *first_of_length.entry(index.xml.len()).or_insert(indexes.len());
+                if let Some(first) = indexes.get(first) {
+                    hashes.insert(hash(&first.xml));
+                    if !hashes.insert(hash(&index.xml)) {
+                        repeated += index.xml.len();
+                    }
+                }
+                if index.col_widths_degraded {
+                    warnings.push(SheetWarning::ColWidthsRepaired { sheet });
+                }
+                indexes.push(index);
+            }
+            Err(reason) => warnings.push(SheetWarning::SheetDropped { sheet, reason }),
+        }
+    }
+    (indexes, warnings)
+}
+
 /// The window a content-space viewport covers: `(r0, r1, win_x1)` — first/last
 /// row to materialize rails for, and the content-x the kill-the-void column
 /// extension must reach. Pure closed-form math off the index geometry (no
@@ -1597,8 +1651,9 @@ const REL_SHARED_STRINGS: &str =
 /// resolve identically to the eager path's. Any structural miss — including a
 /// package that never opened (`None`) — returns an empty SST (shared-string
 /// cells then render empty — the same failure shape the fork's own loader
-/// has for an unreadable SST part).
-fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>) -> Vec<String> {
+/// has for an unreadable SST part). A string ends where a cell does
+/// ([`cell_text`]).
+fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>) -> Vec<Rc<str>> {
     use ooxml_sml::parsers::FromXml;
     use quick_xml::events::Event;
 
@@ -1645,12 +1700,9 @@ fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>) -> Vec<String> {
     // EXACT mirror of the fork's extract_shared_strings (workbook.rs).
     sst.si
         .iter()
-        .map(|si| {
-            if let Some(t) = &si.cell_type {
-                t.clone()
-            } else {
-                si.reference.iter().map(|r| r.cell_type.as_str()).collect()
-            }
+        .map(|si| match &si.cell_type {
+            Some(t) => cell_text(t).into(),
+            None => cell_text(&si.reference.iter().map(|r| r.cell_type.as_str()).collect::<String>()).into(),
         })
         .collect()
 }
