@@ -33555,6 +33555,28 @@ fn a_floating_table_in_a_footer_can_stand_anywhere_on_the_page() {
     assert_eq!(body, [96.0, 160.0, 176.0]);
 }
 
+/// A footer grows by a floating table that is placed from the page over its text,
+/// and its text is clear of that: the page's text ends as much higher.
+#[test]
+fn a_footer_grows_by_a_floating_table_over_its_text() {
+    // Three lines, of which the footer has 960 to 1008 without the table. That
+    // is 40 px high, from 976 down.
+    let table = floating_tbl(r#"w:vertAnchor="page" w:horzAnchor="margin" w:tblpY="14640""#, "", 8640, 0..2);
+    let lines: String = ["One", "Two", "Three"].map(|text| exact_p(&r("", text))).concat();
+    for (footer, body) in [(lines.clone(), 54), (table + &lines, 51)] {
+        let v = layout(in_compat_mode(Some(15), band_docx("<w:p/>", &footer, &exact_lines(60), "")));
+        assert_eq!(lines_per_page(&v)[0], body);
+        let page = &v.pages.borrow()[0];
+        let places = band_places(&page.footer_lines, &page.footer_rows);
+        let rows: Vec<f64> = places.iter().filter(|(text, ..)| text.starts_with('R')).map(|(.., y)| *y).collect();
+        assert!(rows.is_empty() || rows == [976.0, 996.0], "the table stands where the page has it: {rows:?}");
+        for (text, _, y) in places.iter().filter(|(text, ..)| !text.starts_with('R')) {
+            assert!(rows.iter().all(|row| y + 16.0 <= row + 0.1 || *y >= row + 19.9), "{text} at {y} is clear of the table");
+            assert!(*y >= 96.0 + 16.0 * body as f64 - 0.1, "{text} at {y} is below the page's text");
+        }
+    }
+}
+
 /// A table of one cell, without margins, that holds `content`.
 fn cell_with(content: &str) -> String {
     format!(concat!(

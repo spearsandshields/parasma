@@ -228,8 +228,9 @@ pub(crate) fn layout_page_hdr_ftr(
 
 impl Band {
     /// Lay the `blocks` of a header (`header`) or a footer out at the section's
-    /// text width (`layout_story`), around its floating tables, and the content of each text box its paragraphs
-    /// anchor in its frame (`layout_text_box`), with the document's lists.
+    /// text width (`layout_story`), around its floating tables, and the content
+    /// of each text box its paragraphs anchor in its frame (`layout_text_box`),
+    /// with the document's lists.
     #[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
     fn lay_out(
         blocks: &[BlockContent],
@@ -250,13 +251,21 @@ impl Band {
         // The margins the tables count from are the page's own, whatever the
         // header takes of them (`wml::floating_table`).
         let [above, below] = [true, false].map(|header| band_margin(geo, header, None));
-        story.set_around_tables(&Host {
+        let host = |text_height: f64| Host {
             pages: [1, 2].map(|number| Some(PageFrame::of(geo, number, above, geo.height_px - above - below))),
             left: geo.margin_left_px,
-            top: if header { geo.header_margin_px } else { geo.height_px - geo.footer_margin_px },
+            top: if header { geo.header_margin_px } else { geo.height_px - geo.footer_margin_px - text_height },
             width: geo.content_width_px(),
-            is_footer: !header,
-        }, font_cache);
+        };
+        let mut height = story.total_height;
+        story.set_around_tables(&host(height), font_cache);
+        // A footer that grows starts higher, and a table that the page places
+        // does not go with it.
+        if !header && story.total_height > height && story.floating_tables().any(|(_, table)| table.page_fixed()) {
+            height = story.total_height;
+            story.set_around_tables(&host(height), font_cache);
+            story.total_height = story.total_height.max(height);
+        }
         let mut boxes = Vec::new();
         let mut wraps = story.floating_tables().next().is_some();
         for block in &story.blocks {
@@ -371,9 +380,7 @@ impl Band {
         };
         let mut placed = position_story(&self.story, top, geo.width_px, geo.margin_left_px, geo.margin_right_px, Some(&mut place_anchors));
         for (table, floating) in self.story.floating_tables() {
-            // One in a footer that the page places does not move with its text.
-            let below = if header || !floating.page_fixed() { 0.0 } else { self.story.total_height };
-            let at = floating.stands_at((geo.margin_left_px, top + below), page.odd_page);
+            let at = floating.stands_on_page((geo.margin_left_px, top), page.odd_page);
             if let Some((columns, out)) = &mut exclusions {
                 out.extend(body_exclusion(&floating.anchor, at, columns, &page));
             }

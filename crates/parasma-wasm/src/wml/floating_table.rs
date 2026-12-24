@@ -62,23 +62,27 @@
 //! In a header or a footer (measured in mode 15):
 //! - Its text stands beside a narrow table, and the header does not grow by it.
 //! - It stands below a table as wide as the text, and the header or footer grows
-//!   by that.
+//!   by that. So does a footer by one that is placed from the page over its text.
+//! - The margin that a table counts from is the page's own (§17.6.11), where a
+//!   tall header leaves less: its text, which decides how tall it is, goes around
+//!   the table. (A picture counts from what is left.)
 //!
 //! In a table cell:
-//! - Its text stands beside a narrow table, as on a page.
+//! - Its text stands beside a narrow table, as on a page, and the text above one
+//!   that reaches up gives way.
+//! - The table is cut with its row at the end of a page.
+//! - The page that its place counts from is the cell, as for a picture there.
+//! - It never hangs out by its cell margin, which would lay it over the border of
+//!   the cell.
 //!
 //! Declared, not measured:
-//! - In a cell, what the table's place counts from is the cell, as for a picture
-//!   there, and the table does not go above it. It never hangs out by its cell
-//!   margin, which would lay it over the border of the cell. A row that a page
-//!   cuts is cut at one height, the table in it as well as the text beside that.
-//! - In a header or a footer the margin that a table counts from is the page's
-//!   own (§17.6.11), where a tall header leaves less: its text, which decides how
-//!   tall it is, goes around the table. (A picture counts from what is left,
-//!   measured.)
-//! - Before mode 15 a table there hangs out as one in the body does.
-//! - A footer's text does not give way to a table that the page places, as the
-//!   footer grows up from its last line. The body's text does.
+//! - In a cell the margin is the cell as well, and the table does not go above
+//!   it. The table and the text beside it are cut at one height.
+//! - Before mode 15 a table in a header or a footer hangs out as one in the body
+//!   does.
+//! - A footer that grows by a table placed from the page starts as much higher,
+//!   and its text goes around the table from there. It keeps that height also
+//!   where its text is then clear of the table.
 //! - A table there is not cut, and no place counted from the text sets it above
 //!   the paper. Its text is clear of both places of one that changes sides with
 //!   the page.
@@ -132,8 +136,9 @@ pub(crate) struct FloatingTable {
     pub(crate) anchor: Anchor,
     /// Whether another one may stand over it.
     overlaps: bool,
-    /// Where it stands in a [`Host`], counted from where that one's text starts,
-    /// on an odd page and an even one. In the body the page loop places it.
+    /// Where it stands in a [`Host`] on an odd page and an even one: from where
+    /// that one's text starts, but down from the top of the page if the page
+    /// places it. In the body the page loop places it.
     stands: [(f64, f64); 2],
 }
 
@@ -242,11 +247,17 @@ impl FloatingTable {
         columns > 1 && self.height() > body || self.is_lifted(columns) && self.height() > paper
     }
 
-    /// Where the table's top left corner goes in a [`Host`] whose text starts at
-    /// `(left, top)`; in a cell any page is an odd one.
-    pub(crate) fn stands_at(&self, (left, top): (f64, f64), odd_page: bool) -> (f64, f64) {
-        let (x, y) = self.stands[usize::from(!odd_page)];
+    /// Where the table's top left corner goes in a cell whose text starts at
+    /// `(left, top)`.
+    pub(crate) fn stands_in_cell(&self, (left, top): (f64, f64)) -> (f64, f64) {
+        let (x, y) = self.stands[0];
         (left + x, top + y)
+    }
+
+    /// The same on a page with a header or footer whose text starts there.
+    pub(crate) fn stands_on_page(&self, (left, top): (f64, f64), odd_page: bool) -> (f64, f64) {
+        let (x, y) = self.stands[usize::from(!odd_page)];
+        (left + x, if self.page_fixed() { y } else { top + y })
     }
 
     /// Whether `other` asks for the same place, so that the two in a row stand
@@ -324,8 +335,6 @@ pub(crate) struct Host {
     pub(crate) left: f64,
     pub(crate) top: f64,
     pub(crate) width: f64,
-    /// Whether its text grows up from there, as a footer's does.
-    pub(crate) is_footer: bool,
 }
 
 /// The most tables that float in one [`Host`]; more stay in its text. That bounds
@@ -372,14 +381,13 @@ pub(crate) fn set_text_around(blocks: &mut [BlockCache], host: &Host, font_cache
                             first_line_top: y + gap,
                             content_height: page.map_or(host.width.max(1.0), |page| page.body_height),
                         }, 1, &tables, last).0).to_vec();
-                        floating.stands = [at[0], at[1]].map(|(x, top)| (x - host.left, top - host.top));
+                        let from = if floating.page_fixed() && host.pages[0].is_some() { 0.0 } else { host.top };
+                        floating.stands = [at[0], at[1]].map(|(x, top)| (x - host.left, top - from));
                         at.dedup();
                         for (x, top) in at {
                             let standing = floating.standing(i, (x, top), top + floating.height(), 0..0, &column);
-                            if !(host.is_footer && floating.page_fixed()) {
-                                reaches_up |= standing.keeps_out.as_ref().is_some_and(|f| f.overlaps_band(host.top, y));
-                                floats.extend(standing.keeps_out.clone());
-                            }
+                            reaches_up |= standing.keeps_out.as_ref().is_some_and(|f| f.overlaps_band(host.top, y));
+                            floats.extend(standing.keeps_out.clone());
                             tables.push(standing);
                         }
                     }

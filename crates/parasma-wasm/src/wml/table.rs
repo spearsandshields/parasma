@@ -586,7 +586,7 @@ impl TableCellCache {
                 }
                 BlockCache::Table(tc) => {
                     if let Some(floating) = &tc.floating {
-                        lowest = lowest.max(floating.stands_at((0.0, 0.0), true).1 + tc.height());
+                        lowest = lowest.max(floating.stands_in_cell((0.0, 0.0)).1 + tc.height());
                         continue;
                     }
                     total += space_below(prev_para) + tc.moved.1;
@@ -1338,7 +1338,7 @@ fn push_cell(cell: &TableCellCache, cell_x: f64, top: f64, content: &mut CellCon
                     opening_row.get_or_insert(content.nested.len());
                 }
                 if let Some(floating) = &nested.floating {
-                    let (x, y) = floating.stands_at((left, top), true);
+                    let (x, y) = floating.stands_in_cell((left, top));
                     lowest = lowest.max(push_nested_table(nested, x, room, y, content));
                     continue;
                 }
@@ -1883,7 +1883,7 @@ impl TableCellCache {
             BlockCache::Paragraph(pc) => pc.lines.iter().all(|l| l.items.is_empty()),
             BlockCache::Table(_) => false,
         });
-        set_text_around(&mut self.blocks, &Host { pages: [None; 2], left: 0.0, top: 0.0, width: text_width, is_footer: false }, font_cache);
+        set_text_around(&mut self.blocks, &Host { pages: [None; 2], left: 0.0, top: 0.0, width: text_width }, font_cache);
         self.float_layout = build_cell_float_layout(&self.blocks, draft.box_stories, width_px, self.mar_left, self.mar_right, font_cache);
     }
 }
