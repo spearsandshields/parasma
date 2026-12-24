@@ -1,6 +1,6 @@
-//! What a number, a truth value or an error shows in a cell that is too narrow
-//! for it. Text runs over the cells beside it or is cut; a number that did so
-//! would read as another number.
+//! What a number, a truth value or an error shows in its cell, and above all in
+//! one that is too narrow for it. Text runs over the cells beside it or is cut; a
+//! number that did so would read as another number.
 //!
 //! "The optimal method of display is based on the available cell width. If the
 //! number cannot be displayed using any of these formats in the available width,
@@ -16,9 +16,14 @@
 //! it. In public files the columns that Excel fitted to their numbers are 7 pixels
 //! wider than that or more, but for a few that have less.
 //!
+//! The blanks that a format sets beside a number (`_x`) count as a part of it. In
+//! public files the columns that Excel fitted to such numbers have the room for
+//! them too. A filling (`*x`) takes what is left and needs nothing.
+//!
 //! Declared, not measured in Excel:
 //!  - Pound signs show only where the number has not even the margin of the cell
-//!    for itself. One that is drawn wider than it counts is drawn smaller.
+//!    for itself, nor the room of those blanks, which say nothing: it goes without
+//!    them then. One that is drawn wider than it counts is drawn smaller.
 //!  - A truth value and an error show in full or as pound signs. The standard
 //!    speaks of numbers alone; a part of `#DIV/0!` or `FALSE` says nothing.
 //!  - The indent of a cell (§18.8.1 `@indent`) takes no room, as it is not drawn.
@@ -26,19 +31,37 @@
 
 use std::borrow::Cow;
 
-use crate::engine::numfmt::{written, RawValue, GENERAL_CHARS};
+use crate::engine::numfmt::{formatted, Formatted, Part, RawValue, GENERAL_CHARS};
 
 use super::format::{CellFormat, Narrow};
 use super::grid::PageCell;
 use super::model::HAlign;
 use super::wrap::{room, Ruler, SHORT_TEXT};
 
-/// The most pound signs in a row, more than a window shows.
-const MOST_POUNDS: usize = 1024;
+/// The most pound signs or characters of a filling in a cell, more than a window
+/// shows.
+const MOST_SIGNS: usize = 1024;
+
+/// All that `cell` shows if it has the room, in the parts that its `format` asks
+/// for. `None` for a number that the format has no text for.
+///
+/// The number is read from the 15 digits of the formula bar, as many as Excel
+/// keeps.
+pub(super) fn whole<'c>(cell: &'c PageCell, format: &CellFormat) -> Option<Formatted<'c>> {
+    let value = match cell.align {
+        HAlign::Left => Some(RawValue::Text(&cell.raw)),
+        HAlign::Right => cell.raw.parse().ok().map(RawValue::Number),
+        HAlign::Center => None,
+    };
+    match (value, &format.num_fmt) {
+        (Some(value), Some(num_fmt)) if num_fmt.has_parts => num_fmt.apply(&value, GENERAL_CHARS),
+        _ => cell.text.drawn().map(Formatted::plain),
+    }
+}
 
 /// What `cell`, which holds no text, shows in `width` pixels, and the size of its
 /// font in points. The `ruler` is for `format`, that of the cell.
-pub(super) fn shown<'c>(cell: &'c PageCell, width: f64, format: &CellFormat, ruler: &Ruler) -> (Cow<'c, str>, f64) {
+pub(super) fn shown<'c>(cell: &'c PageCell, width: f64, format: &CellFormat, ruler: &Ruler) -> (Formatted<'c>, f64) {
     let size = ruler.font_pt;
     let within = room(width);
     // Without its margin, but off the gridlines.
@@ -53,16 +76,17 @@ pub(super) fn shown<'c>(cell: &'c PageCell, width: f64, format: &CellFormat, rul
         advances
     };
     let drawn = |text: &str| advances(text).iter().sum::<f64>();
-    let whole = cell.text.drawn().filter(|text| text.len() <= SHORT_TEXT);
+    let widest = |shown: &Formatted| drawn(&shown.with_pads(|c| c));
+    let whole = whole(cell, format).filter(|whole| whole.with_pads(|c| c).len() <= SHORT_TEXT);
     let shrinks = format.narrow == Narrow::Shrinks;
-    let (text, limit) = match whole {
-        Some(text) if drawn(&text) <= within => return (text, size),
-        Some(text) if shrinks => (text, within.max(1.0)),
+    let (shown, limit) = match whole {
+        Some(whole) if widest(&whole) <= within => return (whole, size),
+        Some(whole) if shrinks => (whole, within.max(1.0)),
         whole => {
             let digit = drawn("0").max(0.01);
             let scale = format.font.face.known_digit_px().map_or(1.0, |known| known / digit);
-            let has = |text: &str, room: f64| {
-                let advances = advances(text);
+            let has = |shown: &Formatted, room: f64| {
+                let advances = advances(&shown.with_pads(|c| c));
                 let counted: f64 = advances.iter().map(|advance| (advance * scale).round()).sum();
                 counted.min(advances.iter().sum()) <= room + 0.01
             };
@@ -71,23 +95,64 @@ pub(super) fn shown<'c>(cell: &'c PageCell, width: f64, format: &CellFormat, rul
                 let n = cell.raw.parse().ok().filter(|n| cell.align == HAlign::Right && general(*n))?;
                 let most = (within / (digit * scale).round().max(1.0)) as usize;
                 let most = most.saturating_sub(usize::from(n < 0.0)).min(GENERAL_CHARS);
-                let written = |chars| written(&RawValue::Number(n), format.num_fmt.as_deref(), chars);
-                [within, width].into_iter().find_map(|room| (1..=most).rev().filter_map(written).find(|text| has(text, room)))
+                let formatted = |chars| formatted(&RawValue::Number(n), format.num_fmt.as_deref(), chars);
+                [within, width].into_iter().find_map(|room| (1..=most).rev().filter_map(formatted).find(|shown| has(shown, room)))
             };
-            let text = whole.and_then(|whole| {
+            let shown = whole.and_then(|whole| {
                 if has(&whole, within) {
                     return Some(whole);
                 }
-                shorter().map(Cow::Owned).or_else(|| Some(whole).filter(|whole| has(whole, width)))
+                shorter().or_else(|| {
+                    let mut bare = whole.clone();
+                    bare.parts.retain(|part| !matches!(part, Part::Pad(_)));
+                    [whole, bare].into_iter().find(|shown| has(shown, width))
+                })
             });
             let pounds = || {
                 let one = drawn("#").max(digit);
-                "#".repeat(((inside / one) as usize).min(MOST_POUNDS)).into()
+                Formatted::plain("#".repeat(((inside / one) as usize).min(MOST_SIGNS)).into())
             };
-            (text.unwrap_or_else(pounds), inside.max(1.0))
+            (shown.unwrap_or_else(pounds), inside.max(1.0))
         }
     };
-    let drawn = drawn(&text);
+    let drawn = widest(&shown);
     let size = if drawn > limit { size * limit / drawn } else { size };
-    (text, size)
+    (shown, size)
+}
+
+/// A part of a line that stands in it by itself: the text that is drawn there, or
+/// `None` for what is skipped, and how wide it is.
+pub(super) type Piece<'c> = (Option<Cow<'c, str>>, f64);
+
+/// The parts of a line in a cell with `room` pixels for it, from left to right. A
+/// filling has all that the others leave (§18.8.31), so that the line has the whole
+/// room then and it does not matter which side the text is held at. What is too
+/// little for one more of its characters is blank, at its end.
+///
+/// Declared: a filling has at most [`MOST_SIGNS`] characters, and no more than
+/// `most`. One without a width does not show.
+pub(super) fn pieces<'c>(shown: Formatted<'c>, room: f64, most: usize, ruler: &Ruler) -> Vec<Piece<'c>> {
+    let advance = |c: char| ruler.advances(c.encode_utf8(&mut [0; 4]), false).iter().sum::<f64>();
+    let mut filling = None;
+    let pieces = shown.parts.into_iter().enumerate().map(|(at, part)| match part {
+        Part::Text(text) => {
+            let advance = ruler.advances(&text, true).iter().sum();
+            (Some(text), advance)
+        }
+        Part::Pad(c) => (None, advance(c)),
+        Part::Fill(c) => {
+            filling = Some((at, c));
+            (Some("".into()), 0.0)
+        }
+    });
+    let mut pieces: Vec<_> = pieces.collect();
+    if let Some((at, c)) = filling {
+        let left = room - pieces.iter().map(|piece| piece.1).sum::<f64>();
+        let one = advance(c);
+        if left > 0.0 {
+            let count = if one > 0.0 && !c.is_whitespace() { (left / one) as usize } else { 0 };
+            pieces[at] = (Some(c.to_string().repeat(count.min(MOST_SIGNS).min(most)).into()), left);
+        }
+    }
+    pieces
 }

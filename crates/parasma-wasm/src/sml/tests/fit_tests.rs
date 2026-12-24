@@ -13,7 +13,7 @@ use super::look_tests::{open, views, Text};
 
 /// Fonts as a browser has them: one with the digits of the file's, and one
 /// whose digits are a fifth wider.
-fn fonts() -> FontCache {
+pub(super) fn fonts() -> FontCache {
     let mut fc = FontCache::new();
     for (family, file) in [("Calibri", "Carlito-Regular"), ("Arial Narrow", "Arimo-Regular")] {
         let bytes = std::fs::read(format!("{}/test-fonts/{file}.ttf", env!("CARGO_MANIFEST_DIR"))).expect("a test font");

@@ -116,8 +116,11 @@ are held stable regardless.
   their colour and their borders. It painted them over, in white or in the colour
   of its own cell.
 - Spreadsheets and charts: numbers show as their format asks in many more
-  cases. Accounting formats printed their own signs, `_($* 1,234.50_)`; now they
-  read ` $1,234.50 `. Also right now: the built-in currency and accounting
+  cases. Accounting formats printed their own signs, `_($* 1,234.50_)`. In a cell
+  the `$` now stands at the left edge and the digits at the right, and those of
+  `(1,234.50)` are below those of `1,234.50`. A format can fill a cell with dots
+  or dashes, too. A copy, a search and the labels of a chart have such a number as
+  ` $1,234.50 `. Also right now: the built-in currency and accounting
   formats, currency signs such as `[$€-407]`, conditions such as `[>=1000]`,
   thousands shown as `13K`, digits set in groups as in a phone number, optional
   digits (`#.##`), hidden zeros, and text formats such as `"Bob "@`. Fractions

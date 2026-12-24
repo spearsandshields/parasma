@@ -35,7 +35,7 @@ use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCe
 use super::heights::one_line_px;
 use super::merges::Outline;
 use super::model::{HAlign, SheetFont};
-use super::wrap::{self, Ruler, SHORT_TEXT};
+use super::wrap::{self, Line, Ruler, SHORT_TEXT};
 
 /// Conventional Excel gridline gray (§18.3.1.88). SIMPLIFICATION: the file
 /// may theme the gridline color (`sheetView@colorId` → palette); we paint the
@@ -352,9 +352,8 @@ fn paint_cells(
 ) -> Result<(), JsValue> {
     let texts = place_texts(page, origin_x, origin_y, cells, view, font_cache);
     for text in texts.iter().filter(|_| page.show_grid_lines) {
-        if let Cut::Spill(x0, x1) = text.cut {
-            let line = &text.lines[0];
-            let (x0, x1) = (x0.max(line.x), x1.min(line.x + line.advance));
+        if let (Cut::Spill(x0, x1), Some(first), Some(last)) = (&text.cut, text.lines.first(), text.lines.last()) {
+            let (x0, x1) = (x0.max(first.x), x1.min(last.x + last.advance));
             if x1 > x0 {
                 let y = origin_y + text.cell.y;
                 p.set_fill_style_str(PAGE_BG);
@@ -418,7 +417,8 @@ fn paint_cells(
         // would expose the shaping-vs-canvas font measurement drift as chopped
         // glyph edges at the column rails; such drift appears whenever a cell
         // paints with a family other than the one it was shaped with.
-        let draw = || text.lines.iter().try_for_each(|l| p.paint_glyph_run(&text.style, &l.text, l.x, l.baseline_y));
+        let seen = || text.lines.iter().filter(|l| !l.text.is_empty());
+        let draw = || seen().try_for_each(|l| p.paint_glyph_run(&text.style, &l.text, l.x, l.baseline_y));
         let (x0, x1) = match text.cut {
             Cut::No => {
                 draw()?;
@@ -499,13 +499,14 @@ fn visible_blanks(page: &SheetPage, view: Rect) -> Vec<(Range<usize>, Range<usiz
 struct PlacedText<'a> {
     cell: &'a PageCell,
     style: RunStyle,
-    /// One where the cell does not wrap its text. Otherwise those that show.
+    /// Those that show, from the first to the last. One where the cell does not
+    /// wrap its text, or the [`fit::pieces`] of that one, from left to right.
     lines: Vec<PlacedLine<'a>>,
     cut: Cut,
 }
 
 struct PlacedLine<'a> {
-    /// All of it, or [`wrap::shown_part`].
+    /// All of it, or [`wrap::shown_part`], and empty where nothing fills it.
     text: Cow<'a, str>,
     x: f64,
     advance: f64,
@@ -586,16 +587,23 @@ fn place_texts<'a>(
 
         let mut style = cell_run_style(&format.font, font_cache);
         let mut ruler = Ruler::new(&format.font, &style.family, font_cache, &faces);
-        let whole = if is_text {
-            cell.text.get()
-        } else {
+        // A line whose parts have places of their own, if the format asks for that.
+        let shown = if !is_text {
             // As wide as the cell, or what has room on both sides of its middle.
             let middle = cell.x + cell.w / 2.0;
             let width = 2.0 * (middle - clip_x0).min(clip_x1 - middle);
             let (shown, size) = fit::shown(cell, width, format, &ruler);
             (style.font_pt, ruler.font_pt) = (size, size);
-            shown
+            Some(shown)
+        } else if !wraps && cell.raw.len() <= SHORT_TEXT && format.num_fmt.as_ref().is_some_and(|f| f.has_parts) {
+            fit::whole(cell, format)
+        } else {
+            None
         };
+        let most = FULL_TEXT.saturating_sub(drawn);
+        let mut pieces = shown.map(|shown| fit::pieces(shown, cell.w - 2.0 * CELL_TEXT_INSET_PX, most, &ruler));
+        drawn += pieces.iter().flatten().flat_map(|piece| &piece.0).map(|text| text.len()).sum::<usize>();
+        let whole = if pieces.is_some() { "".into() } else { cell.text.get() };
         let (above, below) = ruler.line();
 
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
@@ -610,7 +618,9 @@ fn place_texts<'a>(
         let v_align = if in_full || format.v_align != VAlign::Spread { format.v_align } else { VAlign::Top };
         let line_h = above + below;
         let room = wraps.then_some(wrap::room(cell.w));
-        let (part, lines) = if in_full {
+        let (part, lines) = if let Some(pieces) = &pieces {
+            (0..0, [Line { text: 0..0, advance: pieces.iter().map(|piece| piece.1).sum() }].into())
+        } else if in_full {
             let lines = match room {
                 Some(room) => page.formats.broken.of(&cell.text, room, &ruler),
                 None => wrap::lines(&whole, None, &ruler).into(),
@@ -654,16 +664,17 @@ fn place_texts<'a>(
             if x < box_x - 0.01 || x + line.advance > box_x + cell.w + 0.01 {
                 cut = if stays { Cut::AtCell } else { Cut::Spill(origin_x + clip_x0, origin_x + clip_x1) };
             }
+            let baseline_y = box_y + top + above;
             let text = part.start + line.text.start..part.start + line.text.end;
-            placed.push(PlacedLine {
-                text: match &whole {
-                    Cow::Borrowed(whole) => Cow::Borrowed(&whole[text]),
-                    Cow::Owned(whole) => Cow::Owned(whole[text].to_string()),
-                },
-                x,
-                advance: line.advance,
-                baseline_y: box_y + top + above,
-            });
+            let text = match &whole {
+                Cow::Borrowed(whole) => Cow::Borrowed(&whole[text]),
+                Cow::Owned(whole) => Cow::Owned(whole[text].to_string()),
+            };
+            let mut x = x;
+            for (text, advance) in pieces.take().unwrap_or_else(|| vec![(Some(text), line.advance)]) {
+                placed.extend(text.map(|text| PlacedLine { text, x, advance, baseline_y }));
+                x += advance;
+            }
         }
         texts.push(PlacedText { cell, style, lines: placed, cut });
     }

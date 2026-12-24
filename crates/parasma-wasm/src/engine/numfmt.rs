@@ -5,7 +5,9 @@
 //! [`NumberFormat::apply`] writes any number of values with it. The answer is in
 //! parts, because two things a code can ask for depend on the font and the
 //! column: a space as wide as a character (`_x`) and a character repeated to
-//! fill the cell (`*x`). [`Formatted::text`] is the answer as plain text.
+//! fill the cell (`*x`). A cell is drawn from the parts (`sml/fit.rs`).
+//! [`Formatted::text`] is the answer as plain text, to copy, to search and for
+//! the labels of a chart.
 //!
 //! Read: the four sections and their conditions, colours, `[$…]`, quoted and
 //! escaped text, `0 # ?`, decimals, thousands and scaling commas, `%`, `@`,
@@ -19,6 +21,8 @@
 //!    the hour or right before the second, with no character between.
 //!  - The 1904 date system. A date before the first day has no text. Declared,
 //!    not measured in Excel: the standard lets dates run back to the year 1.
+
+use std::borrow::Cow;
 
 use ooxml_sml::workbook::{builtin_format_code, excel_date_to_ymd, excel_datetime_to_ymdhms};
 
@@ -74,14 +78,19 @@ pub(crate) fn cell_text(text: &str) -> &str {
     crate::engine::raw_xml::first_chars(text, MAX_CELL_CHARS)
 }
 
-/// `value` in `format`, or in General without one, as plain text. `None` as in
+/// `value` in `format`, or in General without one. `None` as in
 /// [`NumberFormat::apply`], with `room` for a number in General.
-pub(crate) fn written(value: &RawValue, format: Option<&NumberFormat>, room: usize) -> Option<String> {
+pub(crate) fn formatted(value: &RawValue, format: Option<&NumberFormat>, room: usize) -> Option<Formatted<'static>> {
     match (format, value) {
-        (Some(format), _) => Some(format.apply(value, room)?.text()),
-        (None, RawValue::Number(n)) => general(*n, room),
-        (None, RawValue::Text(text)) => Some(text.to_string()),
+        (Some(format), _) => format.apply(value, room),
+        (None, RawValue::Number(n)) => Some(Formatted::plain(general(*n, room)?.into())),
+        (None, RawValue::Text(text)) => Some(Formatted::plain(text.to_string().into())),
     }
+}
+
+/// [`formatted`] as plain text.
+pub(crate) fn written(value: &RawValue, format: Option<&NumberFormat>, room: usize) -> Option<String> {
+    Some(formatted(value, format, room)?.text())
 }
 
 /// `value` in `format` as plain text, to read, to search and to copy. A number
@@ -96,19 +105,18 @@ pub(crate) fn format_value(value: &RawValue, code: &str) -> String {
     text_of(value, &NumberFormat::parse(code))
 }
 
-/// A value as its format shows it, left to right. Declared, not drawn yet: the
-/// painter has the plain text alone, so no colour, width or filling.
+/// A value as its format shows it, left to right.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct Formatted {
-    pub(crate) parts: Vec<Part>,
+pub(crate) struct Formatted<'a> {
+    pub(crate) parts: Vec<Part<'a>>,
     /// The section's colour (`[Red]`, `[Color3]`) as an index into the
     /// workbook's palette (§18.8.27).
     pub(crate) color: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Part {
-    Text(String),
+pub(crate) enum Part<'a> {
+    Text(Cow<'a, str>),
     /// `_x`: a space as wide as the character.
     Pad(char),
     /// `*x`: the character as often as it fits between what is left and right
@@ -116,27 +124,47 @@ pub(crate) enum Part {
     Fill(char),
 }
 
-impl Formatted {
-    /// The plain text, to show and to copy, as much as a cell holds
-    /// ([`cell_text`]): a padding is one space, a filling nothing.
+impl<'a> Formatted<'a> {
+    pub(crate) fn plain(text: Cow<'a, str>) -> Self {
+        Formatted { parts: vec![Part::Text(text)], color: None }
+    }
+
+    /// The plain text, to search and to copy, as much as a cell holds
+    /// ([`cell_text`]): a padding is one space, a filling nothing. Declared, not
+    /// measured in Excel, and enough to read: ` $1,234.50 ` in an accounting
+    /// format. Of a value that shows as a filling alone (`**`) it is the
+    /// character once, as the cell is not empty.
     pub(crate) fn text(&self) -> String {
-        let mut out = String::new();
-        for part in &self.parts {
-            match part {
-                Part::Text(s) => out.push_str(s),
-                Part::Pad(_) => out.push(' '),
-                Part::Fill(_) => {}
-            }
+        let mut out = self.with_pads(|_| ' ').into_owned();
+        if let ([Part::Fill(c)], true) = (&self.parts[..], out.is_empty()) {
+            out.push(*c);
         }
         out.truncate(cell_text(&out).len());
         out
     }
 
+    /// The text with `shown` in the place of each padding. With the character
+    /// itself it is as wide as all parts together, before anything is filled.
+    pub(crate) fn with_pads(&self, shown: impl Fn(char) -> char) -> Cow<'_, str> {
+        if let [Part::Text(text)] = &self.parts[..] {
+            return Cow::Borrowed(text);
+        }
+        let mut out = String::new();
+        for part in &self.parts {
+            match part {
+                Part::Text(text) => out.push_str(text),
+                Part::Pad(c) => out.push(shown(*c)),
+                Part::Fill(_) => {}
+            }
+        }
+        out.into()
+    }
+
     fn push(&mut self, s: &str) {
         match self.parts.last_mut() {
-            Some(Part::Text(last)) => last.push_str(s),
+            Some(Part::Text(last)) => last.to_mut().push_str(s),
             _ if s.is_empty() => {}
-            _ => self.parts.push(Part::Text(s.to_string())),
+            _ => self.parts.push(Part::Text(s.to_string().into())),
         }
     }
 }
@@ -147,6 +175,8 @@ pub(crate) struct NumberFormat {
     code: String,
     /// One to four of them.
     sections: Vec<Section>,
+    /// Whether a value can be more than a [`Part::Text`].
+    pub(crate) has_parts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -255,7 +285,8 @@ impl NumberFormat {
                 next = end;
             }
         }
-        NumberFormat { code: code.to_string(), sections }
+        let has_parts = sections.iter().flat_map(|s| &s.tokens).any(|t| matches!(t, Token::Pad(_) | Token::Fill(_)));
+        NumberFormat { code: code.to_string(), sections, has_parts }
     }
 
     pub(crate) fn code(&self) -> &str {
@@ -306,7 +337,7 @@ impl NumberFormat {
     /// A number in General has at most `room` characters ([`general`]). `None`
     /// is for one that the format has no text for, which shows as pound signs
     /// across the width of the cell.
-    pub(crate) fn apply(&self, value: &RawValue, room: usize) -> Option<Formatted> {
+    pub(crate) fn apply(&self, value: &RawValue, room: usize) -> Option<Formatted<'static>> {
         let mut out = Formatted::default();
         match *value {
             RawValue::Text(text) => match self.text_section() {
