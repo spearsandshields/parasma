@@ -26,6 +26,7 @@ use std::io::{Cursor, Write};
 
 use ooxml_sml::workbook::Workbook;
 
+use super::format::CellFormats;
 use super::grid::{self, chars_to_file_width, file_width_to_px, PageBox};
 use super::model::{HAlign, SheetModel};
 use super::shim;
@@ -129,18 +130,11 @@ fn load_model(sheet_xml: &str, strings: &[&str], fc: &FontCache) -> SheetModel {
     let bytes = xlsx_with(sheet_xml, &sst(strings));
     let mut wb = Workbook::from_reader(Cursor::new(bytes)).expect("workbook open");
     let normal = super::model::SheetFont::normal(wb.styles());
-    let stylesheet = wb.styles().clone();
+    let formats = CellFormats::read(wb.styles(), &Default::default()).into();
     let (sheets, warnings) = shim::load_sheets_tolerant(&mut wb);
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     let ls = sheets.into_iter().next().expect("one sheet");
-    SheetModel::from_resolved(
-        &ls.sheet,
-        &normal,
-        fc,
-        ls.col_widths_degraded,
-        &stylesheet,
-        &super::model::ColorCtx::default(),
-    )
+    SheetModel::from_resolved(&ls.sheet, &normal, fc, ls.col_widths_degraded, &formats)
 }
 
 // ─── §18.3.1.13 width formula — the spec worked vector ────────────────────────
@@ -456,6 +450,7 @@ fn gutter_dims_widen_with_row_digit_count() {
         col_rails: vec![0.0, 10.0],
         row_rails: vec![0.0, 20.0],
         cells: Vec::new(),
+        formats: Default::default(),
         show_grid_lines: true,
         content_w: 10.0,
         content_h: 20.0,
@@ -521,7 +516,7 @@ fn cell_at_round_trips_through_gutter_shifted_grid() {
 // Re-baseline ONLY after confirming a geometry change is intentional (set
 // SML_DUMP=1 to print the full page geometry for diffing).
 // The hash folds, beyond rails and cell boxes:
-//  - each cell's resolved CellStyle (numFmt/font/fill/border/h-align); this
+//  - each cell's format (numFmt/font/fill/border/h-align); this
 //    oracle's cells all resolve to the default xf (style=None);
 //  - each cell's `is_merged_anchor` flag and each page's merged-region boxes
 //    (§18.3.1.55); this oracle has NO merges, so no covered-cell suppression
@@ -568,8 +563,8 @@ fn malformed_col_missing_min_max_is_tolerated() {
     ));
 
     let normal = super::model::SheetFont::normal(wb.styles());
-    let stylesheet = wb.styles().clone();
-    let model = SheetModel::from_resolved(&sheets[0].sheet, &normal, &fc, sheets[0].col_widths_degraded, &stylesheet, &super::model::ColorCtx::default());
+    let formats = CellFormats::read(wb.styles(), &Default::default()).into();
+    let model = SheetModel::from_resolved(&sheets[0].sheet, &normal, &fc, sheets[0].col_widths_degraded, &formats);
     assert!(model.col_widths_degraded);
     // The cell still renders.
     let pages = grid::paginate(&model, PageBox::default());
@@ -808,6 +803,7 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
         col_rails: vec![0.0],
         row_rails: vec![0.0],
         cells: Vec::new(),
+        formats: Default::default(),
         show_grid_lines: true,
         content_w: 0.0,
         content_h: 0.0,
@@ -876,7 +872,7 @@ fn renderer_geometry_hash_pinned() {
 
 // Pinned after confirming determinism across two independent runs.
 // The hash folds, beyond rails and cell boxes:
-//  - per-cell CellStyle; this fixture's cells all resolve to the default xf
+//  - per-cell format; this fixture's cells all resolve to the default xf
 //    (style=None);
 //  - is_merged_anchor + per-page merged-region boxes (§18.3.1.55); this
 //    fixture has NO merges;
@@ -1258,14 +1254,16 @@ mod numfmt_tests {
 // ─── per-cell style + numfmt wiring (§18.8.45 cellXfs resolution) ───────────
 //
 // Builds in-test xlsx packages with custom stylesheets and asserts the resolved
-// CellStyle threaded onto each cell (font/fill/border/numFmt/alignment), the
+// format of each cell (font/fill/border/numFmt/alignment), the
 // ARGB → #RRGGBB colour decoding, and numFmt applied to the displayed text.
 // Mirrors the acceptance fixtures' style tables (styled.xlsx / number-formats).
 
 #[cfg(test)]
 mod style_tests {
     use super::*;
-    use crate::sml::model::{BorderEdge, HAlign};
+    use crate::engine::border::Edge as BorderEdge;
+    use crate::sml::format::CellFormat;
+    use crate::sml::model::HAlign;
 
     /// Build an xlsx whose styles part is the caller-supplied `styles_xml`,
     /// returning the first sheet's model.
@@ -1281,14 +1279,14 @@ mod style_tests {
         ]);
         let mut wb = Workbook::from_reader(Cursor::new(bytes)).expect("workbook open");
         let normal = super::super::model::SheetFont::normal(wb.styles());
-        let stylesheet = wb.styles().clone();
-        let (sheets, _w) = shim::load_sheets_tolerant(&mut wb);
-        let ls = sheets.into_iter().next().expect("one sheet");
         // ColorCtx::build (not ::default) so style tests exercise any
         // stylesheet <indexedColors> overlay too (theme slots stay empty —
         // the OPC theme self-parse is covered by the renderer-level tests).
-        let colors = super::super::model::ColorCtx::build(Default::default(), &stylesheet);
-        SheetModel::from_resolved(&ls.sheet, &normal, fc, ls.col_widths_degraded, &stylesheet, &colors)
+        let colors = super::super::model::ColorCtx::build(Default::default(), wb.styles());
+        let formats = CellFormats::read(wb.styles(), &colors).into();
+        let (sheets, _w) = shim::load_sheets_tolerant(&mut wb);
+        let ls = sheets.into_iter().next().expect("one sheet");
+        SheetModel::from_resolved(&ls.sheet, &normal, fc, ls.col_widths_degraded, &formats)
     }
 
     /// The styled.xlsx acceptance stylesheet (blue header fill + white bold
@@ -1322,7 +1320,7 @@ mod style_tests {
   </cellXfs>
 </styleSheet>"#;
 
-    /// One styled cell per xf index 1..=5, so we can read the resolved CellStyle.
+    /// One styled cell per xf index 1..=5, so we can read its format.
     fn styled_model() -> SheetModel {
         let fc = calibri_font_cache();
         // A1 default(0), B1 header(1), C1 zebra(2), D1 boxed(3), E1 title(4),
@@ -1348,12 +1346,14 @@ mod style_tests {
         m.rows[0].cells.iter().find(|c| c.col == col).expect("cell")
     }
 
+    fn format(m: &SheetModel, col: u32) -> &CellFormat {
+        m.formats.get(cell(m, col).format)
+    }
+
     #[test]
-    fn default_xf_resolves_to_no_style() {
-        // style_index 0 (default xf, all ids 0, no alignment) → None (keeps the
-        // default render path; no spurious geometry change for unstyled cells).
+    fn a_cell_without_a_format_has_the_plain_one() {
         let m = styled_model();
-        assert_eq!(cell(&m, 1).style, None, "A1 default xf → no style");
+        assert_eq!(*format(&m, 1), CellFormat::default());
     }
 
     #[test]
@@ -1361,21 +1361,21 @@ mod style_tests {
         // xf 1: fontId=1 (bold 12pt white), fillId=2 (blue solid), borderId=1
         // (thin box), applyAlignment center.
         let m = styled_model();
-        let st = cell(&m, 2).style.as_ref().expect("B1 styled");
-        assert!(st.bold, "header is bold");
-        assert!(!st.italic);
-        assert_eq!(st.font_size_pt, Some(12.0));
+        let st = format(&m, 2);
+        assert!(st.font.bold, "header is bold");
+        assert!(!st.font.italic);
+        assert_eq!(st.font.size_pt, Some(12.0));
         // White font (FFFFFFFF → #FFFFFF, alpha dropped).
-        assert_eq!(st.font_color_hex.as_deref(), Some("#FFFFFF"));
+        assert_eq!(st.font.color.as_deref(), Some("#FFFFFF"));
         // Blue solid fill (FF4472C4 → #4472C4).
-        assert_eq!(st.fill_hex.as_deref(), Some("#4472C4"));
+        assert_eq!(st.fill.as_deref(), Some("#4472C4"));
         // Thin box on all four edges (left,right,top,bottom).
-        for (i, edge) in st.borders.iter().enumerate() {
+        for (i, edge) in st.borders.as_deref().expect("a border").iter().enumerate() {
             let e = edge.as_ref().unwrap_or_else(|| panic!("edge {i} present"));
             assert_eq!(e.width_px, 1.0, "thin → 1px");
         }
         // Explicit center alignment overrides the value-kind general align.
-        assert_eq!(st.h_align_override, Some(HAlign::Center));
+        assert_eq!(st.h_align, Some(HAlign::Center));
     }
 
     #[test]
@@ -1383,12 +1383,12 @@ mod style_tests {
         // xf 2: fontId=0 (default → no font override), fillId=3 (light gray),
         // borderId=1 (box), no alignment.
         let m = styled_model();
-        let st = cell(&m, 3).style.as_ref().expect("C1 styled");
-        assert!(!st.bold);
-        assert_eq!(st.font_size_pt, None, "fontId 0 → no size override");
-        assert_eq!(st.font_color_hex, None, "fontId 0 → no colour override");
-        assert_eq!(st.fill_hex.as_deref(), Some("#F2F2F2"));
-        assert_eq!(st.h_align_override, None, "no alignment → keep general");
+        let st = format(&m, 3);
+        assert!(!st.font.bold);
+        assert_eq!(st.font.size_pt, None, "fontId 0 → no size override");
+        assert_eq!(st.font.color, None, "fontId 0 → no colour override");
+        assert_eq!(st.fill.as_deref(), Some("#F2F2F2"));
+        assert_eq!(st.h_align, None, "no alignment → keep general");
     }
 
     /// §18.8.45 applyFont/applyFill/applyBorder over index 0. A cellXf that sets
@@ -1397,9 +1397,7 @@ mod style_tests {
     /// "apply the default" case. Regression pin for the collapsed-boolean logic
     /// bug (`(id!=0 || apply) && id!=0` reduced to `id!=0`, so the apply flag was
     /// dead and index-0 formatting was silently dropped). Uses a synthetic
-    /// stylesheet whose index-0 font/fill/border are non-default and visible, so
-    /// the applied style is observably != CellStyle::default() (dodging the
-    /// `style == default → None` early-out).
+    /// stylesheet whose index-0 font/fill/border are non-default and visible.
     #[test]
     fn apply_flags_force_index_zero_font_fill_border() {
         let fc = calibri_font_cache();
@@ -1428,16 +1426,13 @@ mod style_tests {
   </sheetData>
 </worksheet>"#;
         let m = load_styled(sheet, &[], STYLES, &fc);
-        let st = cell(&m, 1)
-            .style
-            .as_ref()
-            .expect("apply* flags must force index-0 formatting to apply");
-        assert!(st.bold, "index-0 font (bold) applied via applyFont");
-        assert_eq!(st.font_size_pt, Some(13.0));
-        assert_eq!(st.font_color_hex.as_deref(), Some("#112233"));
-        assert_eq!(st.fill_hex.as_deref(), Some("#ABCDEF"), "index-0 solid fill via applyFill");
+        let st = format(&m, 1);
+        assert!(st.font.bold, "index-0 font (bold) applied via applyFont");
+        assert_eq!(st.font.size_pt, Some(13.0));
+        assert_eq!(st.font.color.as_deref(), Some("#112233"));
+        assert_eq!(st.fill.as_deref(), Some("#ABCDEF"), "index-0 solid fill via applyFill");
         assert!(
-            st.borders.iter().all(|b| b.is_some()),
+            st.borders.as_ref().is_some_and(|sides| sides.iter().all(|b| b.is_some())),
             "index-0 four-edge border via applyBorder"
         );
     }
@@ -1446,12 +1441,12 @@ mod style_tests {
     fn boxed_xf_resolves_border_only() {
         // xf 3: only borderId=1 set; no fill, no font.
         let m = styled_model();
-        let st = cell(&m, 4).style.as_ref().expect("D1 styled");
-        assert_eq!(st.fill_hex, None);
-        assert_eq!(st.font_color_hex, None);
+        let st = format(&m, 4);
+        assert_eq!(st.fill, None);
+        assert_eq!(st.font.color, None);
         assert_eq!(
-            st.borders,
-            [
+            st.borders.as_deref().expect("a border"),
+            &[
                 Some(BorderEdge { width_px: 1.0, color: "#808080".into(), dash: None, ..Default::default() }),
                 Some(BorderEdge { width_px: 1.0, color: "#808080".into(), dash: None, ..Default::default() }),
                 Some(BorderEdge { width_px: 1.0, color: "#808080".into(), dash: None, ..Default::default() }),
@@ -1464,23 +1459,23 @@ mod style_tests {
     fn title_xf_resolves_16pt_dark_blue() {
         // xf 4: fontId=2 (bold 16pt dark blue #1F3864), no fill/border.
         let m = styled_model();
-        let st = cell(&m, 5).style.as_ref().expect("E1 styled");
-        assert!(st.bold);
-        assert_eq!(st.font_size_pt, Some(16.0));
-        assert_eq!(st.font_color_hex.as_deref(), Some("#1F3864"));
-        assert_eq!(st.fill_hex, None);
-        assert!(st.borders.iter().all(|b| b.is_none()));
+        let st = format(&m, 5);
+        assert!(st.font.bold);
+        assert_eq!(st.font.size_pt, Some(16.0));
+        assert_eq!(st.font.color.as_deref(), Some("#1F3864"));
+        assert_eq!(st.fill, None);
+        assert_eq!(st.borders, None);
     }
 
     #[test]
     fn italic_footnote_xf() {
         // xf 5: fontId=3 (italic 10pt gray #808080).
         let m = styled_model();
-        let st = cell(&m, 6).style.as_ref().expect("F1 styled");
-        assert!(st.italic);
-        assert!(!st.bold);
-        assert_eq!(st.font_size_pt, Some(10.0));
-        assert_eq!(st.font_color_hex.as_deref(), Some("#808080"));
+        let st = format(&m, 6);
+        assert!(st.font.italic);
+        assert!(!st.font.bold);
+        assert_eq!(st.font.size_pt, Some(10.0));
+        assert_eq!(st.font.color.as_deref(), Some("#808080"));
     }
 
     // ── numFmt threaded onto the cell text (number-formats.xlsx vectors) ──────
@@ -2109,18 +2104,18 @@ mod color_ctx_tests {
 
         // A1 (xf 1): font theme=0 → lt1 white; fill theme=4 tint=0.6 → accent1
         // 4472C4 lightened 60 % = #B4C7E7 (Excel's exact swatch value).
-        let a1 = cell("A1").style.as_ref().expect("A1 styled");
-        assert_eq!(a1.font_color_hex.as_deref(), Some("#FFFFFF"));
-        assert_eq!(a1.fill_hex.as_deref(), Some("#B4C7E7"));
+        let a1 = pages[0].formats.get(cell("A1").format);
+        assert_eq!(a1.font.color.as_deref(), Some("#FFFFFF"));
+        assert_eq!(a1.fill.as_deref(), Some("#B4C7E7"));
 
         // B1 (xf 2): font indexed=60 → §18.8.27 palette #993300; fill theme=3 →
         // dk2 #44546A (no tint). Borders: left theme=9 tint=-0.25 → accent6
         // 70AD47 darkened 25 % = #548235 (Excel's exact swatch value); right
         // indexed=10 → #FF0000; top no colour + bottom auto → #808080 fallback.
-        let b1 = cell("B1").style.as_ref().expect("B1 styled");
-        assert_eq!(b1.font_color_hex.as_deref(), Some("#993300"));
-        assert_eq!(b1.fill_hex.as_deref(), Some("#44546A"));
-        let [left, right, top, bottom] = &b1.borders;
+        let b1 = pages[0].formats.get(cell("B1").format);
+        assert_eq!(b1.font.color.as_deref(), Some("#993300"));
+        assert_eq!(b1.fill.as_deref(), Some("#44546A"));
+        let [left, right, top, bottom] = b1.borders.as_deref().expect("a border");
         assert_eq!(left.as_ref().unwrap().color, "#548235");
         assert_eq!(
             left.as_ref().unwrap().color,
@@ -2253,7 +2248,7 @@ mod color_ctx_tests {
         let a1 = pages[0].cells.iter().find(|c| c.ref_a1 == "A1").expect("fill-only A1 kept");
         assert!(a1.text.is_empty(), "no text, just ink");
         assert_eq!(
-            a1.style.as_ref().and_then(|st| st.fill_hex.as_deref()),
+            pages[0].formats.get(a1.format).fill.as_deref(),
             Some("#B4C7E7"),
             "the fill rides onto the page cell"
         );

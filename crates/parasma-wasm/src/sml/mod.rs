@@ -25,6 +25,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub(crate) mod drawings;
+pub(crate) mod format;
 pub(crate) mod grid;
 pub(crate) mod index;
 pub(crate) mod model;
@@ -50,6 +51,7 @@ use crate::engine::images::{ImageBytes, PartBytes};
 use crate::engine::numfmt::cell_text;
 use crate::engine::opc;
 
+use format::CellFormats;
 use grid::{paginate, PageBox, SheetPage};
 use index::{IndexGeom, SheetIndex};
 use model::{SheetFont, SheetModel};
@@ -77,10 +79,10 @@ pub(crate) struct SmlRenderer {
     normal_font: SheetFont,
     /// The font of cell text whose format sets none.
     text_font: SheetFont,
-    /// Owned copy of the workbook stylesheet (§18.8): the per-cell style
-    /// resolver walks `cellXfs` → font/fill/border/numFmt from it at
-    /// window-materialization time. Cloned because the `Workbook` is dropped.
-    stylesheet: ooxml_sml::types::Stylesheet,
+    /// What each cell format gives a cell.
+    formats: Rc<CellFormats>,
+    /// See [`Self::font_families`].
+    font_families: Vec<String>,
     /// Workbook-level colour resolution context: theme palette (self-parsed
     /// from `xl/theme/theme1.xml`) + effective indexed palette (§18.8.27).
     color_ctx: model::ColorCtx,
@@ -204,10 +206,19 @@ impl<'a> CellSearch<'a> {
 /// keeps what it reads. Declared: those past this limit are left out.
 pub(crate) const MAX_REPEATED_BYTES: usize = 64 * 1024 * 1024;
 
+/// Each face that the fonts of `stylesheet` name, once, after the one of
+/// `text_font`.
+fn font_families(text_font: &SheetFont, stylesheet: &ooxml_sml::types::Stylesheet) -> Vec<String> {
+    let fonts = stylesheet.fonts.iter().flat_map(|l| &l.font);
+    let named = fonts.filter_map(|f| f.name.as_deref()).map(|name| name.value.trim()).filter(|n| !n.is_empty());
+    let mut seen = HashSet::new();
+    std::iter::once(&*text_font.family).chain(named).filter(|n| seen.insert(*n)).map(str::to_string).collect()
+}
+
 impl SmlRenderer {
     /// Build a renderer from raw `.xlsx` bytes — Grid v2 lazy load. Parses the
     /// workbook envelope (`Workbook::from_reader` over a `Cursor`), resolves
-    /// the workbook's fonts + stylesheet + theme + shared strings (all
+    /// the workbook's fonts + cell formats + theme + shared strings (all
     /// workbook-global, eager by design), then builds one O(bytes)
     /// [`SheetIndex`] per sheet from its raw XML (`sheet_xml`, the shim's seam).
     /// NO sheet is fully materialized at load.
@@ -223,10 +234,9 @@ impl SmlRenderer {
         let mut wb = ooxml_sml::workbook::Workbook::from_reader(std::io::Cursor::new(&bytes[..]))
             .map_err(|e| JsValue::from_str(&format!("xlsx parse failed: {e}")))?;
 
-        // The workbook's two fonts + owned stylesheet copy (per-cell style resolution).
         let normal_font = SheetFont::normal(wb.styles());
         let text_font = SheetFont::plain(wb.styles());
-        let stylesheet = wb.styles().clone();
+        let font_families = font_families(&text_font, wb.styles());
 
         // ONE shared OPC open for the whole load — the theme, SST
         // and drawings self-parses below all read through this
@@ -238,6 +248,7 @@ impl SmlRenderer {
         // Workbook colour context — theme palette via the shared OPC
         // self-parse of the theme part, indexed palette from the stylesheet.
         let color_ctx = model::ColorCtx::build(parse_workbook_theme(opc_pkg.as_mut()), wb.styles());
+        let formats = Rc::new(CellFormats::read(wb.styles(), &color_ctx));
 
         // Grid v2: shared strings via the shared OPC handle + the fork's
         // generated `SharedStrings` parser (the lazy path never calls
@@ -268,7 +279,8 @@ impl SmlRenderer {
             chart_parts: wd.chart_parts,
             normal_font,
             text_font,
-            stylesheet,
+            formats,
+            font_families,
             color_ctx,
             warnings,
             page_box: PageBox::default(),
@@ -390,9 +402,7 @@ impl SmlRenderer {
         let idx = self.indexes.get(sheet_idx)?;
         Some(self.chunks.borrow_mut().get_or_build((sheet_idx, chunk_id), || {
             let (r0, r1) = window::chunk_rows(chunk_id);
-            window::parse_rows_window(
-                idx, r0, r1, &self.shared_strings, &self.stylesheet, &self.color_ctx,
-            )
+            window::parse_rows_window(idx, r0, r1, &self.shared_strings, &self.formats)
         }))
     }
 
@@ -435,6 +445,7 @@ impl SmlRenderer {
             geom: &gs.geom,
             mdw: gs.mdw,
             rows: &rows,
+            formats: &self.formats,
             r0,
             r1,
             extend_to_x,
@@ -970,18 +981,7 @@ impl SmlRenderer {
     /// without this the xlsx path shaped with estimates and painted a system
     /// fallback.
     pub(crate) fn font_families(&self) -> Vec<String> {
-        let mut out = vec![self.text_font.family.clone()];
-        if let Some(fonts) = self.stylesheet.fonts.as_deref() {
-            for f in &fonts.font {
-                if let Some(name) = f.name.as_deref() {
-                    let n = name.value.trim();
-                    if !n.is_empty() && !out.iter().any(|e| e == n) {
-                        out.push(n.to_string());
-                    }
-                }
-            }
-        }
-        out
+        self.font_families.clone()
     }
 
     /// Compute sheet `i`'s lazy pagination PLAN — pure metadata math off the
@@ -1015,6 +1015,7 @@ impl SmlRenderer {
         Some(grid::plan_pages(
             grid::PlanInput {
                 name: idx.name.clone(),
+                formats: self.formats.clone(),
                 show_grid_lines: idx.show_grid_lines,
                 dims,
                 default_row_height_pt: idx.default_row_height_pt,
@@ -1072,15 +1073,14 @@ impl SmlRenderer {
         let idx = self.indexes.get(i)?;
         let dims = window::print_range(idx);
         let rows = match dims {
-            Some((r0, _, r1, _)) => window::parse_rows_window(
-                idx, r0, r1, &self.shared_strings, &self.stylesheet, &self.color_ctx,
-            ),
+            Some((r0, _, r1, _)) => window::parse_rows_window(idx, r0, r1, &self.shared_strings, &self.formats),
             None => Vec::new(),
         };
         Some(SheetModel {
             name: idx.name.to_string(),
             dimensions: dims,
             rows,
+            formats: self.formats.clone(),
             col_runs: idx.col_runs.clone(),
             default_row_height_pt: idx.default_row_height_pt,
             default_col_width: idx.default_col_width,

@@ -15,9 +15,10 @@
 use std::rc::Rc;
 
 use crate::engine::fonts::FontCache;
+use crate::sml::format::CellFormats;
 use crate::sml::grid;
 use crate::sml::index::SheetIndex;
-use crate::sml::model::{self, SheetModel};
+use crate::sml::model::SheetModel;
 use crate::sml::window::{self, ChunkStore, CHUNK_ROWS};
 use crate::sml::SmlRenderer;
 
@@ -54,8 +55,7 @@ pub(super) fn eager_continuous_hash(bytes: Vec<u8>, r: &SmlRenderer, fc: &FontCa
         r.text_font(),
         fc,
         ls.col_widths_degraded,
-        &r.stylesheet,
-        r.color_ctx(),
+        &r.formats,
     );
     m.drawings = r.drawings.get(&m.name).cloned().unwrap_or_default();
     let p = grid::continuous_page(&m).expect("continuous page");
@@ -211,14 +211,13 @@ fn idx_of(body: &str) -> SheetIndex {
 /// envelope; both must equal the same rows (numbering, heights, cells).
 fn assert_sliced_equals_whole(idx: &SheetIndex, max_row: u32) {
     let ss: Vec<Rc<str>> = vec!["S0".into(), "S1".into()];
-    let st = ooxml_sml::types::Stylesheet::default();
-    let cc = model::ColorCtx::default();
-    let whole = window::parse_rows_window(idx, 1, max_row, &ss, &st, &cc);
+    let formats = CellFormats::default();
+    let whole = window::parse_rows_window(idx, 1, max_row, &ss, &formats);
     let mut sliced = Vec::new();
     let mut c = 0;
     while c * CHUNK_ROWS < max_row {
         let (r0, r1) = window::chunk_rows(c);
-        sliced.extend(window::parse_rows_window(idx, r0, r1.min(max_row), &ss, &st, &cc));
+        sliced.extend(window::parse_rows_window(idx, r0, r1.min(max_row), &ss, &formats));
         c += 1;
     }
     assert!(!whole.is_empty(), "paranoia fixture must parse rows");
@@ -256,11 +255,10 @@ fn envelope_rless_rows_at_slice_starts_resync_numbering() {
     }
     let idx = idx_of(&body);
     let ss: Vec<Rc<str>> = vec![];
-    let st = ooxml_sml::types::Stylesheet::default();
-    let cc = model::ColorCtx::default();
+    let formats = CellFormats::default();
     // Chunk 1 alone: rows 257..=260, numbered correctly via the stamped r.
     let (r0, r1) = window::chunk_rows(1);
-    let rows = window::parse_rows_window(&idx, r0, r1, &ss, &st, &cc);
+    let rows = window::parse_rows_window(&idx, r0, r1, &ss, &formats);
     let nums: Vec<u32> = rows.iter().map(|r| r.row).collect();
     assert_eq!(nums, vec![257, 258, 259, 260], "slice-start r-less row resynced");
     assert_eq!(&*rows[0].cells[0].raw, "257", "the right cell content followed");
@@ -280,9 +278,8 @@ fn envelope_cdata_quotes_and_prefixed_streams_survive_slicing() {
     body.push_str(&format!(r#"<row r="300"><c r="D300" t="s"><v>0</v></c></row>"#));
     let idx = idx_of(&body);
     let ss: Vec<Rc<str>> = vec!["S0".into(), "S1".into()];
-    let st = ooxml_sml::types::Stylesheet::default();
-    let cc = model::ColorCtx::default();
-    let rows = window::parse_rows_window(&idx, 1, 2, &ss, &st, &cc);
+    let formats = CellFormats::default();
+    let rows = window::parse_rows_window(&idx, 1, 2, &ss, &formats);
     assert_eq!(rows.len(), 2);
     assert!(rows[0].cells[0].text.get().contains("</sheetData>"), "CDATA text intact through the slice");
     assert_eq!(rows[1].height_pt, Some(30.75), "single-quoted @ht");
@@ -295,7 +292,7 @@ fn envelope_cdata_quotes_and_prefixed_streams_survive_slicing() {
         r#"<x:worksheet xmlns:x="{NS}"><x:sheetData><x:row r="1"><x:c r="A1" t="n"><x:v>7</x:v></x:c></x:row><x:row><x:c r="A2" t="n"><x:v>8</x:v></x:c></x:row></x:sheetData></x:worksheet>"#
     );
     let idx = SheetIndex::build("X".into(), xml.into_bytes()).expect("index");
-    let rows = window::parse_rows_window(&idx, 2, 2, &[], &st, &cc);
+    let rows = window::parse_rows_window(&idx, 2, 2, &[], &formats);
     assert_eq!(rows.len(), 1, "r-less prefixed row sliced alone");
     assert_eq!(rows[0].row, 2, "stamped r on a PREFIXED r-less row");
     assert_eq!(&*rows[0].cells[0].raw, "8");
@@ -501,8 +498,7 @@ fn lazy_pagination_matches_eager_on_normal_fixtures() {
                 r.text_font(),
                 &fc,
                 ls.col_widths_degraded,
-                &r.stylesheet,
-                r.color_ctx(),
+                &r.formats,
             );
             m.drawings = r.drawings.get(&m.name).cloned().unwrap_or_default();
             eager.extend(grid::paginate(&m, r.page_box()));

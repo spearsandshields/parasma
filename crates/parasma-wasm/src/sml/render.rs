@@ -23,7 +23,8 @@ use crate::engine::images::{draw_picture, PartBytes};
 use crate::engine::paint::{Painter, RunStyle, Underline, VertAlign};
 
 use super::grid::{col_letters, gutter_dims, PageCell, SheetPage};
-use super::model::{CellStyle, HAlign, SheetFont};
+use super::format::CellFont;
+use super::model::{HAlign, SheetFont};
 
 /// Conventional Excel gridline gray (§18.3.1.88). SIMPLIFICATION: the file
 /// may theme the gridline color (`sheetView@colorId` → palette); we paint the
@@ -424,7 +425,7 @@ fn paint_cells(
     // down after the gridlines and before the borders/text. Only cells whose
     // resolved style carries a solid fill contribute.
     for cell in cells {
-        if let Some(fill) = cell.style.as_ref().and_then(|s| s.fill_hex.as_deref()) {
+        if let Some(fill) = page.formats.get(cell.format).fill.as_deref() {
             p.set_fill_style_str(fill);
             p.fill_rect(origin_x + cell.x, origin_y + cell.y, cell.w, cell.h);
         }
@@ -434,10 +435,9 @@ fn paint_cells(
     // Per-edge solid strokes on the cell box perimeter (a simplification
     // collapses dash/double styles to a solid stroke of the class width).
     for cell in cells {
-        let Some(borders) = cell.style.as_ref().map(|s| &s.borders) else {
-            continue;
-        };
-        paint_cell_borders(p, cell, origin_x, origin_y, borders);
+        if let Some(borders) = page.formats.get(cell.format).borders.as_deref() {
+            paint_cell_borders(p, cell, origin_x, origin_y, borders);
+        }
     }
 
     // ── Cell text (§18 general alignment) ────────────────────────────────────
@@ -448,8 +448,8 @@ fn paint_cells(
     // drawing, preserving the horizontal rails above/below).
     //
     // Text is per-cell styled (font/size/bold/italic/colour from the
-    // resolved `CellStyle`). The shared plain-text `RunStyle` is the fallback
-    // for cells with no style.
+    // cell's format). The shared plain-text `RunStyle` is the fallback for what
+    // the format does not say.
     let mut default_style = cell_text_style(text_font);
     // Resolve to the LOADED family (alias → substitute, e.g. Calibri→Carlito):
     // the canvas FontFace is registered under the substitute name, and shaping
@@ -490,11 +490,12 @@ fn paint_cells(
             continue;
         }
 
-        // Per-cell RunStyle: the resolved CellStyle's font/size/bold/italic/
-        // colour layered onto the plain-text default. A styled cell sets
+        // Per-cell RunStyle: the font of the cell's format layered onto the
+        // plain-text default. A styled cell sets
         // the canvas font from its own metrics; the metrics font resolves the
         // cell's family for shaping (alignment) measurement.
-        let mut style = cell_run_style(&default_style, cell.style.as_deref());
+        let format = page.formats.get(cell.format);
+        let mut style = cell_run_style(&default_style, &format.font);
         // Same resolved-family rule for per-cell fonts (cell styles carry the
         // raw file family, e.g. "Calibri"): measure and paint one real face.
         style.family = fonts::resolve_font_with_fallbacks(&style.family, font_cache);
@@ -503,11 +504,7 @@ fn paint_cells(
         p.set_fill_style_str(&style.color);
 
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
-        let align = cell
-            .style
-            .as_ref()
-            .and_then(|s| s.h_align_override)
-            .unwrap_or(cell.align);
+        let align = format.h_align.unwrap_or(cell.align);
 
         let whole = cell.text.get();
         let advance = |text: &str| text_advance(text, &style, metrics_font, font_cache, &faces);
@@ -532,11 +529,7 @@ fn paint_cells(
         // The white-out colour matches the cell's own background (its fill, if
         // any, else the page paper) so suppressing crossed gridlines under
         // overflow text never punches a hole in a filled cell.
-        let bg = cell
-            .style
-            .as_ref()
-            .and_then(|s| s.fill_hex.as_deref())
-            .unwrap_or(PAGE_BG);
+        let bg = format.fill.as_deref().unwrap_or(PAGE_BG);
 
         // Only OVERFLOWING text gets the white-out + clip treatment; text that
         // fits its box paints directly (clipping fitting text would expose the
@@ -721,18 +714,18 @@ fn paint_gutters(
 
 /// Paint a cell's border edges (§18.8.4) as solid strokes on the box perimeter.
 /// Order [left, right, top, bottom]. Strokes are centred on the box edge; the
-/// width comes from the resolved [`super::model::BorderEdge`] class width.
+/// width comes from the class of its line style.
 fn paint_cell_borders(
     p: &dyn Painter,
     cell: &PageCell,
     origin_x: f64,
     origin_y: f64,
-    borders: &[Option<super::model::BorderEdge>; 4],
+    borders: &super::format::CellBorders,
 ) {
     use crate::engine::border::{stroke_box_edges, Edge, EdgeSide};
     let x = origin_x + cell.x;
     let y = origin_y + cell.y;
-    // `borders` is [left, right, top, bottom] (CellStyle order); SML strokes in
+    // `borders` is [left, right, top, bottom]; SML strokes in
     // that order and snaps odd-width rules to the device-pixel centre (`snap`).
     stroke_box_edges(
         x,
@@ -890,27 +883,25 @@ fn cell_text_style(font: &SheetFont) -> RunStyle {
     }
 }
 
-/// Layer a resolved [`CellStyle`] over the plain-text default to produce
+/// Layer the font of a cell's format over the plain-text default to produce
 /// the per-cell paint `RunStyle`: bold/italic/strikethrough, the explicit font
-/// size/family/colour when set, else the plain-text defaults. Cells with no
-/// style return a clone of `default_style` unchanged.
-fn cell_run_style(default_style: &RunStyle, cell_style: Option<&CellStyle>) -> RunStyle {
+/// size/family/colour when set, else the plain-text defaults.
+fn cell_run_style(default_style: &RunStyle, font: &CellFont) -> RunStyle {
     let mut style = default_style.clone();
-    let Some(cs) = cell_style else { return style };
-    style.bold = cs.bold;
-    style.italic = cs.italic;
-    style.strikethrough = cs.strikethrough;
-    if let Some(pt) = cs.font_size_pt {
+    style.bold = font.bold;
+    style.italic = font.italic;
+    style.strikethrough = font.strikethrough;
+    if let Some(pt) = font.size_pt {
         style.font_pt = pt;
     }
-    if let Some(fam) = &cs.font_family {
+    if let Some(fam) = &font.family {
         if !fam.is_empty() {
             style.family = fam.clone();
             style.family_east_asia = fam.clone();
             style.family_complex = fam.clone();
         }
     }
-    if let Some(c) = &cs.font_color_hex {
+    if let Some(c) = &font.color {
         style.color = c.clone();
     }
     style

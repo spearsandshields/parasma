@@ -88,33 +88,20 @@ fn a_text_ends_between_two_characters() {
 }
 
 #[test]
-fn cells_share_a_style_and_format_a_long_text_when_it_is_used() {
+fn cells_share_a_number_format_and_write_a_long_text_when_it_is_used() {
     let codes = [("&quot;&lt;&quot;@&quot;&gt;&quot;".to_string(), 164), ("@".repeat(10), 165)];
-    let num_fmts: String =
-        codes.iter().map(|(code, id)| format!(r#"<numFmt numFmtId="{id}" formatCode="{code}"/>"#)).collect();
-    let xfs: String = codes.iter().map(|(_, id)| format!(r#"<xf numFmtId="{id}"/>"#)).collect();
-    let styles = STYLES
-        .replace("<fonts", &format!("<numFmts>{num_fmts}</numFmts><fonts"))
-        .replace("</cellXfs>", &format!("{xfs}</cellXfs>"));
     let cells = r#"<c r="@" s="1" t="s"><v>0</v></c><c r="B@" s="2" t="s"><v>0</v></c><c r="C@" s="2"><v>12345678</v></c>"#;
-    let rows: String = (1..=100).map(|r| format!(r#"<row r="{r}">{}</row>"#, cells.replace("r=\"@", "r=\"A@").replace('@', &r.to_string()))).collect();
-    let strings = sst(&[&"x".repeat(10_000)]);
-    let r = open(build_xlsx(&[
-        ("[Content_Types].xml", CONTENT_TYPES),
-        ("_rels/.rels", ROOT_RELS),
-        ("xl/workbook.xml", WORKBOOK),
-        ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
-        ("xl/styles.xml", &styles),
-        ("xl/sharedStrings.xml", &strings),
-        ("xl/worksheets/sheet1.xml", &format!(r#"<worksheet xmlns="{NS}"><sheetData>{rows}</sheetData></worksheet>"#)),
-    ]));
+    let rows: String = (1..=300).map(|r| format!(r#"<row r="{r}">{}</row>"#, cells.replace("r=\"@", "r=\"A@").replace('@', &r.to_string()))).collect();
+    let r = with_codes(&codes, &format!(r#"<worksheet xmlns="{NS}"><sheetData>{rows}</sheetData></worksheet>"#), &sst(&[&"x".repeat(10_000)]));
 
-    let chunk = r.chunk(0, 0).expect("chunk");
+    let (chunk, next) = (r.chunk(0, 0).expect("chunk"), r.chunk(0, 1).expect("the next one"));
     let first = &chunk[0].cells;
-    for row in chunk.iter() {
+    for row in chunk.iter().chain(next.iter()) {
         for (cell, model) in row.cells.iter().zip(first) {
-            assert!(matches!(cell.text, CellText::Formatted(..)), "kept as value and format");
-            assert!(Rc::ptr_eq(cell.style.as_ref().unwrap(), model.style.as_ref().unwrap()));
+            let (CellText::Formatted(_, format), CellText::Formatted(_, shared)) = (&cell.text, &model.text) else {
+                panic!("kept as value and format");
+            };
+            assert!(Rc::ptr_eq(format, shared));
         }
         assert!(row.cells[..2].iter().all(|c| Rc::ptr_eq(&c.raw, &r.shared_strings[0])));
     }
@@ -122,6 +109,45 @@ fn cells_share_a_style_and_format_a_long_text_when_it_is_used() {
     assert!(shown.starts_with("<xxx") && shown.len() == 10_002);
     assert_eq!(first[1].text.get().chars().count(), MAX_CELL_CHARS);
     assert_eq!(first[2].text.get().len(), 8 * 10);
+}
+
+/// A workbook with a cell format for each of the number format `codes`, after
+/// the one of [`STYLES`].
+fn with_codes(codes: &[(String, u32)], sheet: &str, strings: &str) -> SmlRenderer {
+    let num_fmts: String =
+        codes.iter().map(|(code, id)| format!(r#"<numFmt numFmtId="{id}" formatCode="{code}"/>"#)).collect();
+    let xfs: String = codes.iter().map(|(_, id)| format!(r#"<xf numFmtId="{id}"/>"#)).collect();
+    let styles = STYLES
+        .replace("<fonts", &format!("<numFmts>{num_fmts}</numFmts><fonts"))
+        .replace("</cellXfs>", &format!("{xfs}</cellXfs>"));
+    open(build_xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES),
+        ("_rels/.rels", ROOT_RELS),
+        ("xl/workbook.xml", WORKBOOK),
+        ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
+        ("xl/styles.xml", &styles),
+        ("xl/sharedStrings.xml", strings),
+        ("xl/worksheets/sheet1.xml", sheet),
+    ]))
+}
+
+/// More than a workbook has: a cell whose format, or its number format, is past
+/// what is read shows its value as one without a format.
+#[test]
+fn a_list_of_formats_ends_somewhere() {
+    let shown = |codes: &[(String, u32)], s: usize| {
+        let cell = format!(r#"<c r="@" s="{s}"><v>5</v></c>"#);
+        let r = with_codes(codes, &sheet(1, 1, &cell, ""), &sst(&[]));
+        let chunk = r.chunk(0, 0).expect("chunk");
+        chunk[0].cells[0].text.get().into_owned()
+    };
+    let long: Vec<_> = (1000..2100).map(|id| (format!("0{}", r"\x".repeat(500)), id)).collect();
+    assert_eq!(shown(&long, 1).len(), 501);
+    assert_eq!(shown(&long, 1100), "5", "a megabyte of codes came before this one");
+
+    let many = vec![("0.00".to_string(), 164); 70_000];
+    assert_eq!(shown(&many, 65_000), "5.00");
+    assert_eq!(shown(&many, 70_000), "5");
 }
 
 #[test]

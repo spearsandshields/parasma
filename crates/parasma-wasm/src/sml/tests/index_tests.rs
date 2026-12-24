@@ -77,8 +77,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
             r.text_font(),
             &fc,
             ls.col_widths_degraded,
-            &r.stylesheet,
-            r.color_ctx(),
+            &r.formats,
         );
         assert_eq!(*idx.name, *model.name, "sheet name");
         assert_eq!(idx.col_runs, model.col_runs, "{name}: husk col runs");

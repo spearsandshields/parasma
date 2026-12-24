@@ -8,21 +8,21 @@
 //! its digit width.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use ooxml_sml::ext::{
     // NOTE: `CellExt` is deliberately NOT imported — its `column_number()` is the
     // unchecked A1 column parse; `build_rows` uses the bounded one below.
-    BorderExt, BorderPropertiesExt, CellAlignmentExt, CellValue, FillExt, FontExt,
-    FormatExt, PatternFillExt, ResolvedSheet,
+    CellValue, FontExt, ResolvedSheet,
 };
 use ooxml_sml::types::{Cell, CellType, Stylesheet};
 
 use crate::engine::fonts::{self, FontCache};
 use crate::engine::units::pt_to_px;
 
-use crate::engine::numfmt::{self, cell_text, NumberFormat, RawValue};
+use crate::engine::numfmt::{cell_text, NumberFormat, RawValue};
+
+use super::format::CellFormats;
 
 /// The face of a workbook whose style sheet names none.
 pub(crate) const DEFAULT_NORMAL_FONT: &str = "Calibri";
@@ -41,7 +41,7 @@ const MAX_NAME: usize = 255;
 
 /// The face a font record names. A longer name than there are is a broken
 /// file's and names none: each painted cell would have a copy of it.
-fn face_name(font: &ooxml_sml::types::Font) -> Option<&str> {
+pub(super) fn face_name(font: &ooxml_sml::types::Font) -> Option<&str> {
     font.font_name().filter(|name| name.len() <= MAX_NAME)
 }
 
@@ -157,107 +157,12 @@ fn digit_units(family: &str) -> Option<u16> {
 /// (§18, general horizontal alignment): text is left, numbers right,
 /// booleans/errors centered, empty cells left. This is what makes a bare grid
 /// read like a spreadsheet, so the painter applies it even without explicit
-/// `cellXfs` alignment (that overrides it via `CellStyle::h_align_override`).
+/// `cellXfs` alignment, which overrides it ([`super::format::CellFormat::h_align`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HAlign {
     Left,
     Right,
     Center,
-}
-
-/// One painted border edge (§18.8.4 CT_Border): the shared [`Edge`] carrying a
-/// pixel width and hex colour (`dash` unused by SML). `None` (the array slot)
-/// means the edge has no drawn border. SIMPLIFICATION: line *style*
-/// (dashed/dotted/double…) collapses to a solid stroke whose width approximates
-/// the style class (thin/medium/thick); dash patterns and double rails deferred.
-pub(crate) use crate::engine::border::Edge as BorderEdge;
-
-/// The fully-resolved per-cell visual style, built once per distinct
-/// `style_index` from `cellXfs[s]` → font/fill/border/alignment + numFmt
-/// (§18.8.45 CT_Xf). Plain owned data so the model stays web-sys-free; the
-/// renderer turns it into a `RunStyle` and a fill/border paint at draw time.
-///
-/// Colours resolve through [`ColorCtx`] with precedence rgb → theme(+tint §18.8.19)
-/// → indexed (§18.8.27) → auto/`None` (resolving `Color.rgb` alone would
-/// white out every theme-styled workbook).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct CellStyle {
-    /// The number format (custom-first, then built-in §18.8.30), read once for
-    /// all cells of the style, or `None` when they use General.
-    pub(crate) num_fmt: Option<Rc<NumberFormat>>,
-    pub(crate) bold: bool,
-    pub(crate) italic: bool,
-    pub(crate) strikethrough: bool,
-    /// Explicit font size in points, or `None` → the size of [`SheetFont::plain`].
-    pub(crate) font_size_pt: Option<f64>,
-    /// Explicit font family, or `None` → the face of [`SheetFont::plain`].
-    pub(crate) font_family: Option<String>,
-    /// Font colour `#RRGGBB`, or `None` → the default near-black cell text.
-    pub(crate) font_color_hex: Option<String>,
-    /// Solid fill colour `#RRGGBB` (`patternType="solid"` fgColor), or `None`.
-    pub(crate) fill_hex: Option<String>,
-    /// Border edges in [left, right, top, bottom] order (§18.8.4).
-    pub(crate) borders: [Option<BorderEdge>; 4],
-    /// Explicit horizontal alignment from `<alignment>`, overriding the
-    /// value-kind general alignment (§18.8.1). `None` → keep general.
-    pub(crate) h_align_override: Option<HAlign>,
-}
-
-impl CellStyle {
-    /// Fold every field into the geometry hash `h` via the caller's FNV closures
-    /// (`byte`/`feed_f`/`feed_s` — the constants live once at the call site).
-    ///
-    /// The opening exhaustive destructure (NO rest-dots) is a COMPILE-TIME
-    /// completeness guard: adding a field to `CellStyle` fails to compile until it
-    /// is bound and folded here, closing the blind spot where a new style field
-    /// rendered differently yet left the pinned geometry hash identical. The fold
-    /// order/calls reproduce the historical stream byte-for-byte (`dash` stays
-    /// unfolded — SML is solid-only, model.rs above).
-    pub(crate) fn hash_into(
-        &self,
-        byte: &impl Fn(&mut u64, u8),
-        feed_f: &impl Fn(&mut u64, f64),
-        feed_s: &impl Fn(&mut u64, &str),
-        h: &mut u64,
-    ) {
-        let CellStyle {
-            num_fmt,
-            bold,
-            italic,
-            strikethrough,
-            font_size_pt,
-            font_family,
-            font_color_hex,
-            fill_hex,
-            borders,
-            h_align_override,
-        } = self;
-        feed_s(h, num_fmt.as_ref().map_or("", |f| f.code()));
-        byte(h, *bold as u8);
-        byte(h, *italic as u8);
-        byte(h, *strikethrough as u8);
-        feed_f(h, font_size_pt.unwrap_or(0.0));
-        feed_s(h, font_family.as_deref().unwrap_or(""));
-        feed_s(h, font_color_hex.as_deref().unwrap_or(""));
-        feed_s(h, fill_hex.as_deref().unwrap_or(""));
-        for edge in borders {
-            match edge {
-                Some(e) => {
-                    byte(h, 1);
-                    feed_f(h, e.width_px);
-                    feed_s(h, &e.color);
-                }
-                None => byte(h, 0),
-            }
-        }
-        match h_align_override {
-            Some(a) => {
-                byte(h, 1);
-                byte(h, *a as u8);
-            }
-            None => byte(h, 0),
-        }
-    }
 }
 
 /// The text a cell shows.
@@ -284,15 +189,19 @@ impl CellText {
     /// The most bytes of formatted text that a cell keeps for itself.
     const SHORT: usize = 64;
 
-    fn of(input: CellInput, format: Option<&Rc<NumberFormat>>) -> Self {
+    /// The text of `input` in `format`; `raw` is its text in General, which the
+    /// cell keeps too.
+    fn of(input: CellInput, raw: &Rc<str>, format: Option<&Rc<NumberFormat>>) -> Self {
         let format = match (&input, format) {
-            (CellInput::Text(text), None) => return CellText::Plain(text.clone()),
-            (CellInput::Text(text), Some(f)) if f.keeps_text() => return CellText::Plain(text.clone()),
-            (CellInput::Number(n), None) => return CellText::Plain(format_number_raw(*n).into()),
+            (CellInput::Text(_), Some(f)) if f.keeps_text() => return CellText::Plain(raw.clone()),
             (_, Some(format)) => format.clone(),
+            (_, None) => return CellText::Plain(raw.clone()),
         };
         let formatted = CellText::Formatted(input, format);
         let text = formatted.get();
+        if *text == **raw {
+            return CellText::Plain(raw.clone());
+        }
         if text.len() <= Self::SHORT {
             return CellText::Plain(text.into());
         }
@@ -343,7 +252,7 @@ impl PartialEq<&str> for CellText {
 }
 
 /// One resolved cell: its 1-based column, the display text, the general
-/// alignment implied by its value kind, and the resolved per-cell style.
+/// alignment implied by its value kind, and the place of its format.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellModel {
     /// 1-based column number (parsed from the A1 reference, §18.3.1.35).
@@ -352,12 +261,10 @@ pub(crate) struct CellModel {
     /// its `numFmt` code (§18.8.30) at model-build time.
     pub(crate) text: CellText,
     /// General horizontal alignment derived from the value kind (an explicit
-    /// `<alignment>` in [`CellStyle::h_align_override`] supersedes it at paint).
+    /// `<alignment>` in its format supersedes it at paint).
     pub(crate) align: HAlign,
-    /// The resolved per-cell visual style, or `None` for cells with no
-    /// `style_index` / the default xf (font/fill/border default normal style).
-    /// Shared by the cells of one parse that have the same.
-    pub(crate) style: Option<Rc<CellStyle>>,
+    /// The place of its format in the workbook's [`CellFormats`].
+    pub(crate) format: Option<u16>,
     /// The RAW (pre-numFmt) value for the formula-bar readout: a number's
     /// General representation, TRUE/FALSE, or the string itself.
     pub(crate) raw: Rc<str>,
@@ -456,6 +363,8 @@ pub(crate) struct SheetModel {
     /// when the sheet is empty.
     pub(crate) dimensions: Option<(u32, u32, u32, u32)>,
     pub(crate) rows: Vec<RowData>,
+    /// The workbook's formats, which the cells name.
+    pub(crate) formats: Rc<CellFormats>,
     pub(crate) col_runs: Vec<ColRun>,
     /// `sheetFormatPr@defaultRowHeight` in POINTS (REQUIRED attr, §18.3.1.81).
     pub(crate) default_row_height_pt: f64,
@@ -501,17 +410,15 @@ impl SheetModel {
         normal_font: &SheetFont,
         font_cache: &FontCache,
         col_widths_degraded: bool,
-        stylesheet: &Stylesheet,
-        colors: &ColorCtx,
+        formats: &Rc<CellFormats>,
     ) -> Self {
         let mdw = normal_font.digit_px(font_cache);
-        let mut styles = StyleResolver::new(stylesheet, colors);
 
         // Rows + cells (sparse) — the shared row builder, also driven by the
         // Grid-v2 window materializer over synthetic-envelope parses.
         let strings: Vec<Rc<str>> =
             sheet.context().shared_strings.iter().map(|s| cell_text(s).into()).collect();
-        let rows = build_rows(sheet, &strings, &mut styles);
+        let rows = build_rows(sheet, &strings, formats);
 
         // ── Column-width runs (sml-styling) ──────────────────────────────────
         let col_runs = collect_col_runs(sheet);
@@ -529,6 +436,7 @@ impl SheetModel {
             name: sheet.name().to_string(),
             dimensions: sheet.dimensions(),
             rows,
+            formats: formats.clone(),
             col_runs,
             default_row_height_pt,
             default_col_width,
@@ -549,14 +457,13 @@ impl SheetModel {
 ///
 /// Extracted verbatim from `from_resolved` so the Grid-v2 window materializer
 /// (`sml::window`) builds IDENTICAL `RowData`/`CellModel` rows from a
-/// synthetic-envelope parse (the v1/v2 equivalence invariant): per-cell style
-/// resolution (cached by `style_index`), the empty-cell skip UNLESS the style
-/// paints ink (fill/border — the swatch-board rule), and the row skip when
-/// it has neither cells nor an explicit height.
+/// synthetic-envelope parse (the v1/v2 equivalence invariant): the empty-cell
+/// skip UNLESS its format paints ink (fill/border — the swatch-board rule), and
+/// the row skip when it has neither cells nor an explicit height.
 ///
 /// `strings` is the workbook's table, which the cells share. The one of `sheet`
 /// itself is not looked at: it would have to be a copy for each parse.
-pub(crate) fn build_rows(sheet: &ResolvedSheet, strings: &[Rc<str>], styles: &mut StyleResolver) -> Vec<RowData> {
+pub(crate) fn build_rows(sheet: &ResolvedSheet, strings: &[Rc<str>], formats: &CellFormats) -> Vec<RowData> {
     let mut rows = Vec::new();
     let mut next_row: u32 = 1;
     for row in sheet.rows() {
@@ -586,26 +493,20 @@ pub(crate) fn build_rows(sheet: &ResolvedSheet, strings: &[Rc<str>], styles: &mu
                 Some((c, _)) => c,
                 None => continue,
             };
-            // Resolve the per-cell style once (cached by style_index).
-            let style = cell.style_index.and_then(|s| styles.resolve(s));
-            let num_fmt = style.as_ref().and_then(|s| s.num_fmt.as_ref());
-            let (text, raw, align) = resolve_cell(cell, sheet, strings, num_fmt);
+            let place = formats.place(cell.style_index);
+            let format = formats.get(place);
+            let (text, raw, align) = resolve_cell(cell, sheet, strings, format.num_fmt.as_ref());
             // Skip truly-empty cells: they contribute no ink and no
             // geometry (an empty cell is NOT a zero-width column) — UNLESS
-            // their resolved style itself paints ink (a fill or border).
+            // their format itself paints ink (a fill or border).
             // Value-less styled cells (`<c r="A12" s="26"/>`) are how Excel
             // writes colour swatches / banded blank regions (a graduated
             // theme×tint swatch board can be built entirely of them);
             // dropping them would render the board white.
-            if text.is_empty() {
-                let paints_ink = style.as_ref().is_some_and(|s| {
-                    s.fill_hex.is_some() || s.borders.iter().any(|b| b.is_some())
-                });
-                if !paints_ink {
-                    continue;
-                }
+            if text.is_empty() && !format.has_ink() {
+                continue;
             }
-            cells.push(CellModel { col, text, align, style, raw });
+            cells.push(CellModel { col, text, align, format: place, raw });
         }
         // Height is sml-styling-gated; absent → sheet default at geometry time.
         let height_pt = row_height_pt(row);
@@ -642,7 +543,8 @@ fn resolve_cell(
     strings: &[Rc<str>],
     num_fmt: Option<&Rc<NumberFormat>>,
 ) -> (CellText, Rc<str>, HAlign) {
-    let text = |value: Rc<str>| (CellText::of(CellInput::Text(value.clone()), num_fmt), value, HAlign::Left);
+    let formatted = |input, raw: Rc<str>, align| (CellText::of(input, &raw, num_fmt), raw, align);
+    let text = |value: Rc<str>| formatted(CellInput::Text(value.clone()), value, HAlign::Left);
     let centered = |value: Rc<str>| (CellText::Plain(value.clone()), value, HAlign::Center);
     // Inline string (<is>): content lives in Cell.is, NOT <v>. Recover it
     // regardless of cell_type so the InlineString failure-mode (empty cell) is
@@ -664,7 +566,7 @@ fn resolve_cell(
             // Apply the cell's number format (§18.8.30) when present, else the
             // raw General representation. A date code makes
             // 45292 read as 2024-01-01; numbers stay right-aligned regardless.
-            (CellText::of(CellInput::Number(n), num_fmt), format_number_raw(n).into(), HAlign::Right)
+            formatted(CellInput::Number(n), format_number_raw(n).into(), HAlign::Right)
         }
         // Excel displays booleans as upper-case TRUE/FALSE, centered.
         CellValue::Boolean(b) => centered((if b { "TRUE" } else { "FALSE" }).into()),
@@ -960,157 +862,6 @@ fn font_record(stylesheet: &Stylesheet, id: u32) -> Option<&ooxml_sml::types::Fo
     stylesheet.fonts.as_ref()?.font.get(id as usize)
 }
 
-// ─── per-cell style resolution (§18.8.45 CT_Xf) ───────────────────────────────
-
-/// Resolves a cell `style_index` (`@s`) into a fully-built [`CellStyle`] by
-/// walking `cellXfs[s]` → the font/fill/border/numFmt sub-tables (§18.8). Built
-/// styles are cached by index so a sheet with N distinct styles does the lookup
-/// work N times, not once per cell, and the cells share what was built.
-///
-/// `apply_*` flags: Excel writes `applyNumberFormat`/`applyAlignment` to gate
-/// *those* overrides, but in practice applies the referenced font/fill/border
-/// whenever a non-default id is set (the `apply*` flags are hints, frequently
-/// omitted — the acceptance fixtures set fontId/fillId/borderId WITHOUT
-/// applyFont/applyFill/applyBorder yet must render their styling). So we apply a
-/// referenced font/fill/border when its id is non-zero OR its apply flag is on,
-/// and gate the number format on `applyNumberFormat` (or a non-zero id).
-pub(crate) struct StyleResolver<'a> {
-    stylesheet: &'a Stylesheet,
-    colors: &'a ColorCtx,
-    cache: HashMap<u32, Option<Rc<CellStyle>>>,
-    /// The number formats by `numFmtId`, which styles share too.
-    num_fmts: HashMap<u32, Option<Rc<NumberFormat>>>,
-}
-
-impl<'a> StyleResolver<'a> {
-    pub(crate) fn new(stylesheet: &'a Stylesheet, colors: &'a ColorCtx) -> Self {
-        StyleResolver { stylesheet, colors, cache: HashMap::new(), num_fmts: HashMap::new() }
-    }
-
-    /// Resolve (and cache) the [`CellStyle`] for `style_index`. Returns `None`
-    /// when the xf resolves to the bare normal style (no font/fill/border/numFmt
-    /// override) — those cells keep the default render path.
-    pub(crate) fn resolve(&mut self, style_index: u32) -> Option<Rc<CellStyle>> {
-        if let Some(built) = self.cache.get(&style_index) {
-            return built.clone();
-        }
-        let built = self.build(style_index).map(Rc::new);
-        self.cache.insert(style_index, built.clone());
-        built
-    }
-
-    fn build(&mut self, style_index: u32) -> Option<CellStyle> {
-        let xf = self
-            .stylesheet
-            .cell_xfs
-            .as_ref()?
-            .xf
-            .get(style_index as usize)?;
-
-        let mut style = CellStyle::default();
-
-        // ── Number format (§18.8.30) — applied when a non-default id is set ──
-        // (`applyNumberFormat` is the hint flag, read off the Format field; we
-        // apply whenever the id is non-zero, matching the acceptance fixtures.)
-        let num_fmt_id = xf.number_format_id();
-        if num_fmt_id != 0 {
-            let custom = self.stylesheet.num_fmts.iter().flat_map(|nfs| &nfs.num_fmt);
-            let custom = custom.map(|nf| (nf.number_format_id, nf.format_code.as_str()));
-            // The parser hands an attribute over as the file has it, a quote as
-            // `&quot;` and perhaps a euro sign as `&#8364;`. Both end in the
-            // character that parts the sections.
-            style.num_fmt = self
-                .num_fmts
-                .entry(num_fmt_id)
-                .or_insert_with(|| {
-                    numfmt::resolve_format_code(num_fmt_id, custom)
-                        .map(|code| Rc::new(NumberFormat::parse(&crate::engine::raw_xml::decode_char_refs(&code))))
-                })
-                .clone();
-        }
-
-        // ── Font (§18.8.22) — apply when fontId set or applyFont on ──────────
-        // §18.8.45: apply the referenced font formatting when a non-default font
-        // is set (fontId != 0, the common case) OR `applyFont` is explicitly on
-        // (id==0 & applyFont="1" = "apply the default font" — rare but valid).
-        // The fork's `apply_font()` is `unwrap_or(false)`, so an ABSENT applyFont
-        // with a non-zero fontId still applies (id != 0 covers it), matching the
-        // numFmt heuristic above.
-        let font_id = xf.font_id();
-        if font_id != 0 || xf.apply_font() {
-            if let Some(font) = font_record(self.stylesheet, font_id) {
-                // §18.8.2/.5: a present boolean property with no `@val` means
-                // `true` (`<b/>` ⇒ bold). The fork's `is_bold()` reads
-                // `val.unwrap_or(false)`, which would mis-read the common
-                // val-less form — so we read the element presence directly.
-                style.bold = bool_prop_on(font.b.as_deref());
-                style.italic = bool_prop_on(font.i.as_deref());
-                style.strikethrough = bool_prop_on(font.strike.as_deref());
-                style.font_size_pt = font.font_size();
-                style.font_family = face_name(font).map(|s| s.to_string());
-                style.font_color_hex = font.font_color().and_then(|c| self.colors.resolve(c));
-            }
-        }
-
-        // ── Fill (§18.8.20) — solid pattern fgColor; apply when fillId set ───
-        // §18.8.45: fillId != 0 OR applyFill on (see the font note above).
-        let fill_id = xf.fill_id();
-        if fill_id != 0 || xf.apply_fill() {
-            if let Some(fill) = self
-                .stylesheet
-                .fills
-                .as_ref()
-                .and_then(|fs| fs.fill.get(fill_id as usize))
-            {
-                style.fill_hex = solid_fill_hex(fill, self.colors);
-            }
-        }
-
-        // ── Border (§18.8.4) — per-edge style+colour; apply when borderId set ─
-        // §18.8.45: borderId != 0 OR applyBorder on (see the font note above).
-        let border_id = xf.border_id();
-        if border_id != 0 || xf.apply_border() {
-            if let Some(border) = self
-                .stylesheet
-                .borders
-                .as_ref()
-                .and_then(|bs| bs.border.get(border_id as usize))
-            {
-                style.borders = [
-                    border.left_border().and_then(|b| border_edge(b, self.colors)),
-                    border.right_border().and_then(|b| border_edge(b, self.colors)),
-                    border.top_border().and_then(|b| border_edge(b, self.colors)),
-                    border.bottom_border().and_then(|b| border_edge(b, self.colors)),
-                ];
-            }
-        }
-
-        // ── Alignment (§18.8.1) — gated on applyAlignment ────────────────────
-        if xf.apply_alignment() {
-            if let Some(al) = xf.alignment() {
-                style.h_align_override = al.horizontal_alignment().and_then(halign_from_sml);
-            }
-        }
-
-        // Nothing meaningful resolved → no style (keep the default path).
-        if style == CellStyle::default() {
-            None
-        } else {
-            Some(style)
-        }
-    }
-}
-
-/// An OOXML boolean toggle property (`<b/>`, `<i/>`, `<strike/>`): the element's
-/// mere presence means `true` unless `@val="0"` explicitly turns it off
-/// (§18.8.2). The element being absent is `false`.
-fn bool_prop_on(prop: Option<&ooxml_sml::types::BooleanProperty>) -> bool {
-    match prop {
-        Some(p) => p.value.unwrap_or(true),
-        None => false,
-    }
-}
-
 // ─── colour resolution context (rgb → theme(+tint) → indexed → auto) ─────────
 
 /// The §18.8.27 default indexed palette (legacy colour indexes 0–63). Entries
@@ -1132,7 +883,7 @@ const DEFAULT_INDEXED_PALETTE: [&str; 64] = [
 /// `color@theme` INDEX order plus the effective indexed palette. Built once per
 /// workbook in `SmlRenderer::from_xlsx` (the theme self-parsed from
 /// `xl/theme/theme1.xml` through the load's shared OPC package) and
-/// threaded into every [`StyleResolver`].
+/// used to read its [`CellFormats`].
 ///
 /// `theme` slot order is the documented Excel swap of the §20.1.6.2 clrScheme:
 /// index 0→lt1, 1→dk1, 2→lt2, 3→dk2 (dk1/lt1 and dk2/lt2 SWAPPED vs the XML's
@@ -1220,60 +971,4 @@ fn rgb_bytes_to_hex(bytes: Option<&impl AsRef<[u8]>>) -> Option<String> {
         _ => return None,
     };
     Some(format!("#{r:02X}{g:02X}{b:02X}"))
-}
-
-/// The solid-fill colour of a `Fill`: only `patternType="solid"` contributes a
-/// flat fill, taken from its `fgColor` (§18.8.32) resolved through the
-/// [`ColorCtx`]. Other pattern types (`gray125`, `none`) and gradient fills are
-/// not drawn (DEFERRED).
-fn solid_fill_hex(fill: &ooxml_sml::types::Fill, colors: &ColorCtx) -> Option<String> {
-    let pf = fill.pattern_fill()?;
-    if pf.pattern_type() != Some(ooxml_sml::types::PatternType::Solid) {
-        return None;
-    }
-    pf.foreground_color().and_then(|c| colors.resolve(c))
-}
-
-/// Map a `BorderProperties` to a drawn [`BorderEdge`]: a styled edge becomes a
-/// solid stroke whose pixel width approximates its style class (§18.8.4). The
-/// colour resolves through the [`ColorCtx`] (rgb/theme+tint/indexed) and
-/// defaults to a mid-gray when the edge declares none or it resolves auto
-/// (Excel's default auto border colour reads as a dark gridline).
-/// SIMPLIFICATION: dash patterns/double rails collapse to a solid stroke
-/// of the class width.
-fn border_edge(bp: &ooxml_sml::types::BorderProperties, colors: &ColorCtx) -> Option<BorderEdge> {
-    use ooxml_sml::types::BorderStyle;
-    let style = bp.border_style()?;
-    let width_px = match style {
-        BorderStyle::None => return None,
-        BorderStyle::Hair => 0.5,
-        BorderStyle::Thin | BorderStyle::Dashed | BorderStyle::Dotted | BorderStyle::DashDot
-        | BorderStyle::DashDotDot => 1.0,
-        BorderStyle::Medium
-        | BorderStyle::MediumDashed
-        | BorderStyle::MediumDashDot
-        | BorderStyle::MediumDashDotDot
-        | BorderStyle::SlantDashDot
-        | BorderStyle::Double => 2.0,
-        BorderStyle::Thick => 3.0,
-    };
-    let color = bp
-        .border_color()
-        .and_then(|c| colors.resolve(c))
-        .unwrap_or_else(|| "#808080".to_string());
-    Some(BorderEdge { width_px, color, dash: None, ..Default::default() })
-}
-
-/// Map an SML horizontal alignment to the model's [`HAlign`] (§18.8.1). Only
-/// the three common placements are honoured; `fill`/`justify`/`distributed`/
-/// `centerContinuous` fall back to their nearest match (`general` → `None`).
-fn halign_from_sml(h: ooxml_sml::types::HorizontalAlignment) -> Option<HAlign> {
-    use ooxml_sml::types::HorizontalAlignment as H;
-    match h {
-        H::Left => Some(HAlign::Left),
-        H::Right => Some(HAlign::Right),
-        H::Center | H::CenterContinuous => Some(HAlign::Center),
-        // general / fill / justify / distributed → keep value-kind general.
-        _ => None,
-    }
 }

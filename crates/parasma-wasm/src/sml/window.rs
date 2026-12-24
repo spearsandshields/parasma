@@ -42,15 +42,15 @@ use std::rc::Rc;
 
 use ooxml_sml::ext::{parse_worksheet, ResolvedSheet};
 use ooxml_sml::parsers::ParseError;
-use ooxml_sml::types::Stylesheet;
 
+use super::format::CellFormats;
 use super::grid::{
     col_letters, MergeBox, PageCell, SheetPage, EMPTY_SHEET_DEFAULT_COLS,
     EMPTY_SHEET_DEFAULT_ROWS,
 };
 use super::index::{IndexGeom, SheetIndex};
 use super::model::{
-    build_rows, covered_columns, ColorCtx, MergeRegion, RowData, StyleResolver, MAX_ADDRESSABLE_ROW,
+    build_rows, covered_columns, MergeRegion, RowData, MAX_ADDRESSABLE_ROW,
 };
 
 /// Rows per LRU chunk (the tuning knob — see the module header).
@@ -136,8 +136,7 @@ pub(crate) fn parse_rows_window(
     r0: u32,
     r1: u32,
     shared_strings: &[Rc<str>],
-    stylesheet: &Stylesheet,
-    colors: &ColorCtx,
+    formats: &CellFormats,
 ) -> Vec<RowData> {
     let (lo, hi) = index.entry_range(r0, r1);
     if lo >= hi {
@@ -157,8 +156,7 @@ pub(crate) fn parse_rows_window(
     };
     // It would keep a copy of the strings; `build_rows` looks them up instead.
     let rs = ResolvedSheet::new(index.name.to_string(), worksheet, Vec::new());
-    let mut styles = StyleResolver::new(stylesheet, colors);
-    build_rows(&rs, shared_strings, &mut styles)
+    build_rows(&rs, shared_strings, formats)
 }
 
 // ─── a window's row view over fetched chunks ─────────────────────────────────
@@ -195,6 +193,8 @@ pub(crate) struct WindowSpec<'a> {
     pub(crate) geom: &'a IndexGeom,
     pub(crate) mdw: f64,
     pub(crate) rows: &'a RowsView,
+    /// The workbook's formats, which the cells name.
+    pub(crate) formats: &'a Rc<CellFormats>,
     /// First/last (inclusive) row to emit rails for.
     pub(crate) r0: u32,
     pub(crate) r1: u32,
@@ -292,7 +292,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
             h: ch,
             text: cm.text.clone(),
             align: cm.align,
-            style: cm.style.clone(),
+            format: cm.format,
             ref_a1: format!("{}{}", col_letters(cm.col), row),
             raw: cm.raw.clone(),
             is_merged_anchor,
@@ -346,6 +346,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         col_rails: col_x,
         row_rails,
         cells,
+        formats: w.formats.clone(),
         show_grid_lines: index.show_grid_lines,
         // Full content extents (incl. any void extension) — the painter's
         // spill-clip horizon and edge clamps; NOT part of the geometry hash.

@@ -49,7 +49,7 @@ fn unaddressable_cell_columns_are_dropped_not_wrapped() {
 
     // ...and the MATERIALIZED rows carry only the addressable cell (this is the
     // assertion `parse_a1`-only bounding does not satisfy).
-    let rows = window::parse_rows_window(idx, 1, 1, &[], &r.stylesheet, r.color_ctx());
+    let rows = window::parse_rows_window(idx, 1, 1, &[], &r.formats);
     let cols: Vec<u32> = rows.iter().flat_map(|rd| rd.cells.iter().map(|c| c.col)).collect();
     assert_eq!(cols, vec![1], "only the addressable cell survives; none is relocated");
 }
@@ -119,8 +119,7 @@ fn unaddressable_rows_drop_out_of_every_range() {
         1,
         MAX_ADDRESSABLE_ROW,
         &[],
-        &r.stylesheet,
-        r.color_ctx(),
+        &r.formats,
     );
     assert_eq!(rows.iter().map(|rd| rd.row).collect::<Vec<_>>(), vec![1, 3]);
 }

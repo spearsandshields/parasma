@@ -21,8 +21,9 @@ use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::{emu_to_px, pt_to_px};
 
 use super::drawings::SheetDrawing;
+use super::format::CellFormats;
 use super::model::{
-    col_hidden, covered_columns, CellModel, CellStyle, CellText, ColRun, ColWidth, HAlign, MergeRegion, SheetModel,
+    col_hidden, covered_columns, CellModel, CellText, ColRun, ColWidth, HAlign, MergeRegion, SheetModel,
 };
 
 /// §18.3.1.13: convert a column's CHARACTER-UNIT width to a file `@width`
@@ -77,9 +78,8 @@ pub(crate) struct PageCell {
     pub(crate) h: f64,
     pub(crate) text: CellText,
     pub(crate) align: HAlign,
-    /// The cell's resolved per-cell style, flowed verbatim from the model;
-    /// `None` keeps the default render path (normal font / no fill / no border).
-    pub(crate) style: Option<Rc<CellStyle>>,
+    /// The place of its format in [`SheetPage::formats`].
+    pub(crate) format: Option<u16>,
     /// A1-style reference (formula-bar readout / future selection addressing).
     pub(crate) ref_a1: String,
     /// The raw (pre-numFmt) value (formula-bar readout).
@@ -171,6 +171,8 @@ pub(crate) struct SheetPage {
     /// the bottom edge.
     pub(crate) row_rails: Vec<f64>,
     pub(crate) cells: Vec<PageCell>,
+    /// The workbook's formats, which the cells name.
+    pub(crate) formats: Rc<CellFormats>,
     pub(crate) show_grid_lines: bool,
     /// Total content width / height used on this page (px).
     pub(crate) content_w: f64,
@@ -311,6 +313,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
     let plan = plan_pages(
         PlanInput {
             name: model.name.as_str().into(),
+            formats: model.formats.clone(),
             show_grid_lines: model.show_grid_lines,
             dims: model.dimensions,
             default_row_height_pt: model.default_row_height_pt,
@@ -343,6 +346,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
 /// FP-accumulation over the same heights).
 pub(crate) struct PlanInput<'a> {
     pub(crate) name: Rc<str>,
+    pub(crate) formats: Rc<CellFormats>,
     pub(crate) show_grid_lines: bool,
     /// The pagination range (§18.3.1.35 used range / lazy print clip);
     /// `None` → the empty-sheet default-grid synthesis.
@@ -387,6 +391,7 @@ pub(crate) struct PlanPage {
 /// metadata each page fill needs. O(#exceptions + #pages + #cols) storage.
 pub(crate) struct SheetPlan {
     pub(crate) name: Rc<str>,
+    pub(crate) formats: Rc<CellFormats>,
     pub(crate) show_grid_lines: bool,
     pub(crate) default_row_px: f64,
     /// Height exceptions (row, px), sorted by row, duplicates last-wins.
@@ -435,6 +440,7 @@ impl SheetPlan {
             col_rails: Vec::new(),
             row_rails: Vec::new(),
             cells: Vec::new(),
+            formats: self.formats.clone(),
             show_grid_lines: self.show_grid_lines,
             content_w: band.content_w,
             content_h: pp.content_h,
@@ -588,6 +594,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
 
     SheetPlan {
         name: input.name,
+        formats: input.formats,
         show_grid_lines: input.show_grid_lines,
         default_row_px,
         row_hx: exc,
@@ -698,7 +705,7 @@ pub(crate) fn fill_plan_page<'a>(
                     h: ch,
                     text: cm.text.clone(),
                     align: cm.align,
-                    style: cm.style.clone(),
+                    format: cm.format,
                     ref_a1: format!("{}{}", col_letters(cm.col), row_num),
                     raw: cm.raw.clone(),
                     is_merged_anchor,
@@ -746,6 +753,7 @@ pub(crate) fn fill_plan_page<'a>(
         col_rails: col_x.clone(),
         row_rails,
         cells,
+        formats: plan.formats.clone(),
         show_grid_lines: plan.show_grid_lines,
         content_w: band.content_w,
         content_h: y,
@@ -843,13 +851,14 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
             byte(&mut h, c.align as u8);
             byte(&mut h, c.is_merged_anchor as u8);
             feed_s(&mut h, &c.text.get());
-            // Fold the resolved per-cell style so a style change is caught
-            // by the pinned geometry hash (fill/border/font/numfmt drift).
-            if let Some(st) = &c.style {
-                byte(&mut h, 1);
-                st.hash_into(&byte, &feed_f, &feed_s, &mut h);
-            } else {
+            // Fold the cell's format so a change of it is caught by the pinned
+            // geometry hash (fill/border/font/numfmt drift).
+            let format = p.formats.get(c.format);
+            if p.formats.is_plain(format) {
                 byte(&mut h, 0);
+            } else {
+                byte(&mut h, 1);
+                format.hash_into(&byte, &feed_f, &feed_s, &mut h);
             }
         }
         // Fold merged-region boxes (§18.3.1.55) so a merge geometry change is
