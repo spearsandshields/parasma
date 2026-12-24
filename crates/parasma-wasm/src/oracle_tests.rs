@@ -4389,7 +4389,7 @@ fn restart_empty_para_reflow() {
     assert_eq!(skipped, 0);
     assert!(
         log_has(&log, |r| matches!(r,
-            super::ResumeAt::ParaLines { src: super::ParaLineSrc::EmptyPara { .. }, .. })),
+            super::ResumeAt::ParaLines { src: super::ParaLineSrc::EmptyPara, .. })),
         "fixture must exercise ParaLines/EmptyPara"
     );
 }
@@ -22272,10 +22272,9 @@ fn restart_a_page_that_opens_with_the_rest_of_a_note() {
     drop(pages);
     assert_restartable("restart_all_note_under_a_running_head", all_note);
 
-    // A paragraph takes the height that its text has on a page from the one it
-    // starts on (`page_room`), here the second. The page that is all note in the
-    // middle of it hands that on to the next, which is laid out again for the note
-    // of its second column. The first page, under a tall header, has less.
+    // A page that is all note stands in the middle of a paragraph, and the next is
+    // laid out again for the note of its second column. The first page, under a
+    // tall header, has less room than both.
     let lines = |n: usize| (0..n).map(|i| r("", &format!("t{i}")) + "<w:r><w:br/></w:r>").collect::<String>();
     let body = p("", r#"<w:r><w:br w:type="page"/></w:r>"#) + &p("", &(note_ref("footnote", 1, false) + &lines(50))) + &noted("later", 2);
     let docx = in_compat_mode(Some(15), hf_docx(&rh_styles(), &para("head").repeat(20), "<w:p/>", &body));
@@ -30437,6 +30436,24 @@ fn the_empty_paragraph_that_closes_a_cell_after_a_nested_table_takes_no_room() {
 /// `n` paragraphs of one line, each exactly 12 pt tall: a page holds 54.
 fn exact_lines(n: usize) -> String {
     p(r#"<w:widowControl w:val="0"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="exact"/>"#, &r("", "x")).repeat(n)
+}
+
+/// A paragraph and a table that go on over pages of unlike heights fill each of
+/// them: here the first page has a taller header (§17.10.6) than the others.
+#[test]
+fn what_goes_on_to_a_page_fills_it_to_its_own_height() {
+    let header = p(r#"<w:spacing w:before="0" w:after="0" w:line="2320" w:lineRule="exact"/>"#, &r("", "head"));
+    let layout_below = |body: &str| {
+        let docx = hf_docx("", &header, "<w:p/>", body);
+        layout(unzip_replace(docx, "word/document.xml", r#"<w:headerReference w:type="default" r:id="rId2"/>"#,
+            r#"<w:titlePg/><w:headerReference w:type="first" r:id="rId2"/>"#))
+    };
+    let paragraph = exact_lines(1).replace(&r("", "x"), &(r("", "x") + &"<w:r><w:br/><w:t>x</w:t></w:r>".repeat(149)));
+    let row = format!(r#"<w:tr><w:trPr><w:trHeight w:val="240" w:hRule="exact"/></w:trPr><w:tc><w:tcPr/>{}</w:tc></w:tr>"#, exact_lines(1));
+    let table = format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>{}</w:tbl>"#, row.repeat(150));
+    for body in [paragraph, table] {
+        assert_eq!(lines_per_page(&layout_below(&body)), [47, 54, 49]);
+    }
 }
 
 /// As [`exact_lines`]`(1)`, with `before` and `after` pt of space around it.

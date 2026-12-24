@@ -1457,20 +1457,6 @@ fn effective_content_height(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
         - effective_margin_bottom(laid_out_hf, geo, section_page_idx)
 }
 
-/// The body band's height a block's placement reads on the page it is on:
-/// `hoisted`, the block's loop-top read, which stays as it is on every page
-/// the block runs onto (`PageCheckpoint::block_entry_content_height`), except
-/// on a page whose band heights its running heads set. Such a page is laid
-/// out again from its start with them, and its text must fit its own band.
-fn page_room(hoisted: f64, laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
-             section_page_idx: usize) -> f64 {
-    if laid_out_hf.resized(section_page_idx) {
-        effective_content_height(laid_out_hf, geo, section_page_idx)
-    } else {
-        hoisted
-    }
-}
-
 /// Discriminates the three `ParaLines` writers — their resume landing pads are
 /// observably different, and the routing inputs (`para_floated`, computed
 /// against the block-entry page's floats) no longer exist at resume time.
@@ -1484,10 +1470,8 @@ pub(crate) enum ParaLineSrc {
     /// should_break is re-evaluated).
     ExplicitBreak,
     /// place_empty_para_around_floats! overflow (resumes mid-iteration: skip
-    /// clear_below_floats AND the fit check for line next_line; remaining
-    /// lines use the MACRO-ENTRY content_height carried here — a second,
-    /// distinct stale value, never the block-loop hoist).
-    EmptyPara { macro_content_height: f64 },
+    /// clear_below_floats AND the fit check for line next_line).
+    EmptyPara,
 }
 
 /// Discriminates the `ParaItems` writers: an unequal-cols section with a
@@ -1598,14 +1582,6 @@ impl ResumeAt {
             _ => PageStart::BreakCharacter,
         }
     }
-    /// Every mid-block variant replays the checkpoint's STALE block-entry
-    /// content_height (the original run's hoist was computed on an earlier
-    /// page and never refreshed — byte contract). Only a BlockBoundary entry
-    /// recomputes, exactly like a pristine block top. PageBreakBeforeTop
-    /// keeps stale too: the original hoist preceded the inline advance.
-    fn keeps_stale_content_height(&self) -> bool {
-        !matches!(self, ResumeAt::BlockBoundary { .. })
-    }
     /// Census label (rollback instrument): the variant name alone, no fields.
     /// Native-only: read by the PARASMA_STATS_CENSUS rollback log.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1673,9 +1649,6 @@ struct EntryPlan {
     resume: ResumeAt,
     /// ParaItems only: the checkpoint-owned live remainder.
     para_remainder: Option<Vec<Item>>,
-    /// The checkpoint's block_entry_content_height, replayed verbatim for
-    /// mid-block variants (see keeps_stale_content_height).
-    stale_content_height: f64,
 }
 
 /// Paragraph-arm routing decision: pristine runs derive it
@@ -1691,10 +1664,9 @@ enum ParaRoute {
     /// MID-iteration (OverflowBreak) — replay only the float handoff,
     /// then place `start` unconditionally.
     FastPath { start: usize, resume_after_break: bool },
-    /// Empty/whitespace-only paragraph mark lines from `start`;
-    /// `resume_ch` = the captured MACRO-ENTRY content_height on re-entry
-    /// (skip the resumed line's clearance + fit check), None when pristine.
-    EmptyPara { start: usize, resume_ch: Option<f64> },
+    /// Empty/whitespace-only paragraph mark lines from `start`, which on a
+    /// re-entry (`resumed`) skips its clearance + fit check.
+    EmptyPara { start: usize, resumed: bool },
     /// place_float_aware! with `items` (the whole paragraph or what is left of it;
     /// empty remainder re-enters the arm so the epilogue replays).
     FloatAware { items: Vec<Item>, first_batch: bool },
@@ -1749,12 +1721,6 @@ struct PageCheckpoint {
     /// The section's `LaidOutHdrFtr::page_base`: derived from the pages
     /// earlier sections pushed, which a resumed run does not have.
     page_base: i64,
-    /// The block-loop-top hoisted content_height, VERBATIM — deliberately
-    /// STALE for a block continuing onto this page (byte-identity trap;
-    /// consumers: need_break, fast-path should_break/widow, unequal-cols,
-    /// whole-row tests, FrameCtx, epilogue). BlockBoundary re-entry
-    /// recomputes it; every mid-block variant replays the stale value.
-    block_entry_content_height: f64,
     /// Geometry-INVISIBLE: in-loop layout_text_box calls mutate the
     /// OPEN_COMMENT_IDS thread-local; the self-test compares this explicitly.
     open_comment_ids: Vec<i64>,
@@ -1836,7 +1802,7 @@ struct CarriedBand {
 ///
 /// All borrows are SHARED and live only for the call expression, so a capture
 /// never conflicts with the `&mut` uses that surround its call sites.
-/// Nothing here is cloned by construction: of 13 fields, **8 are `Copy`** and
+/// Nothing here is cloned by construction: of 12 fields, **7 are `Copy`** and
 /// **5 are shared borrows** — counted, not estimated; re-count when adding a
 /// field. The borrowed ones are
 /// cloned inside the body under the caller's gate exactly as
@@ -1859,7 +1825,6 @@ struct CheckpointInputs<'a> {
     y_in_page: f64,
     col_idx: usize,
     page_base: i64,
-    block_entry_content_height: f64,
     heads_seen: Option<u32>,
 }
 
@@ -1908,7 +1873,7 @@ impl Viewer {
         let CheckpointInputs {
             scope, resume_at, current, carried_in, notes,
             sec_idx, global_page_idx, section_page_idx, y_in_page, col_idx,
-            page_base, block_entry_content_height, heads_seen,
+            page_base, heads_seen,
         } = i;
         // FloatScope is empty at every page start by construction (post
         // start_page) — the checkpoint deliberately does not carry it.
@@ -1953,7 +1918,6 @@ impl Viewer {
             carried_in: carried_in.clone(),
             notes: notes.clone(),
             page_base,
-            block_entry_content_height,
             open_comment_ids: OPEN_COMMENT_IDS.with(|c| c.borrow().clone()),
             heads_seen,
             resume,
@@ -3558,14 +3522,6 @@ impl Viewer {
             // ResumeCursor state (see the module-scope `ResumeAt` doc — the
             // variant contracts and replay recipes live there and are binding).
             let mut resume_at: ResumeAt = ResumeAt::BlockBoundary { next_block: 0 };
-            // The block-loop-top hoisted content_height, reified so the
-            // checkpoint can capture it VERBATIM. It is deliberately STALE for
-            // a block continuing across a mid-block page advance (byte-identity
-            // trap — see the PageCheckpoint field doc); the block loop
-            // reassigns it at each block's top. Declared before
-            // capture_checkpoint! (macro_rules! resolves outer locals at the
-            // definition site).
-            let mut block_entry_content_height: f64 = effective_content_height(&laid_out_hf, geo, section_page_idx);
             // The checkpoint captured for the page being STARTED, threaded to
             // seal_page at the next emission (the fixpoint's
             // splice point). None while no capture fired (gate off).
@@ -3682,11 +3638,7 @@ impl Viewer {
                 };
                 (@on $floats:expr, $drawn:expr, $notes:expr, $in_vain:expr, $cache:expr, $block_idx:expr, $rest:expr,
                  $above:expr, $para_top:expr, $line_top:expr, $text_top:expr) => {{
-                    // The height of the body band is the block-entry one, stale on
-                    // a mid-block re-entry and kept so for byte-identity
-                    // (`page_room` has the one exception); `finish_page` gives the
-                    // band's floats the page's own.
-                    let content_height = page_room(block_entry_content_height, &laid_out_hf, geo, section_page_idx);
+                    let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
                     Arrival {
                         cache: $cache,
                         section_idx: sec_idx,
@@ -3697,7 +3649,7 @@ impl Viewer {
                         text_top: $text_top,
                         page_w,
                         columns: &geo.columns,
-                        foot: $notes.foot(&note_book, effective_content_height(&laid_out_hf, geo, section_page_idx)),
+                        foot: $notes.foot(&note_book, content_height),
                         floats: $floats,
                         drawn: $drawn,
                         repack: cols_unequal,
@@ -3958,8 +3910,7 @@ impl Viewer {
                         page_ckpt = Some(self.build_checkpoint(CheckpointInputs {
                             scope: &scope, resume_at: &resume_at, current: &current,
                             carried_in: &carried_in, notes: &notes, sec_idx, global_page_idx, section_page_idx, y_in_page,
-                            col_idx, page_base: laid_out_hf.page_base,
-                            block_entry_content_height, heads_seen,
+                            col_idx, page_base: laid_out_hf.page_base, heads_seen,
                         }, $rem));
                     }
                 }};
@@ -4214,17 +4165,10 @@ impl Viewer {
             // resuming below is the [WORD] line-grid behaviour), then advance and emit
             // an empty PagedLine so spacing/borders stay coherent.
             macro_rules! place_empty_para_around_floats {
-                ($relay:lifetime, $cache:ident, $block_idx:expr) => {
-                    place_empty_para_around_floats!($relay, $cache, $block_idx, 0, false,
-                        effective_content_height(&laid_out_hf, geo, section_page_idx))
-                };
-                // Checkpoint re-entry form: start at mark line `$start`,
-                // skipping its clearance + fit check once (`$skip_first_check`
-                // — the original run already ran both and fired the advance);
-                // `$ch` is the MACRO-ENTRY content_height — the captured stale
-                // value on re-entry, freshly evaluated on the pristine path.
-                ($relay:lifetime, $cache:ident, $block_idx:expr, $start:expr, $skip_first_check:expr, $ch:expr) => {{
-                    let content_height = $ch;
+                // Start at mark line `$start`. On a checkpoint re-entry that one
+                // skips its clearance + fit check (`$skip_first_check` — the
+                // original run already ran both and fired the advance).
+                ($relay:lifetime, $cache:ident, $block_idx:expr, $start:expr, $skip_first_check:expr) => {{
                     let mut skip_check: bool = $skip_first_check;
                     let n = $cache.lines.len();
                     for (i, line) in $cache.lines.iter().enumerate().skip($start) {
@@ -4232,6 +4176,7 @@ impl Viewer {
                         let lh = height.advance;
                         let refs = $cache.refs_of(i..i + 1);
                         if !std::mem::replace(&mut skip_check, false) {
+                        let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
                         {
                             // margin_top / dleft / dright are loop-invariant within a
                             // page (effective_margin_top reads only section_page_idx;
@@ -4248,12 +4193,9 @@ impl Viewer {
                         }
                         if notes.foot(&note_book, content_height).is_overrun(height, y_in_page, &refs) && !current.is_empty() {
                             // Mark line `i` did not fit; it opens the new page.
-                            // EmptyPara carries the MACRO-ENTRY content_height
-                            // (this macro's own hoist) — a second stale value,
-                            // distinct from the block-loop hoist.
                             overflow_col!($relay, $block_idx,
                                 ResumeAt::ParaLines { block: $block_idx, next_line: i,
-                                    src: ParaLineSrc::EmptyPara { macro_content_height: content_height } });
+                                    src: ParaLineSrc::EmptyPara });
                         }
                         }
                         let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
@@ -4508,14 +4450,12 @@ impl Viewer {
                         .expect("resume directive must be a VALID checkpoint");
                     resume_at = resume.at.clone();
                     page_opens_at = resume.at.clone();
-                    block_entry_content_height = ck.block_entry_content_height;
                     block_idx = resume.at.entry_block();
                     entry = match &resume.at {
                         ResumeAt::BlockBoundary { .. } => None,
                         other => Some(EntryPlan {
                             resume: other.clone(),
                             para_remainder: resume.para_remainder.clone(),
-                            stale_content_height: ck.block_entry_content_height,
                         }),
                     };
                 }};
@@ -4572,16 +4512,6 @@ impl Viewer {
                         ParagraphGap { total: band.space, ..Default::default() },
                     _ => BlockCache::first_in_text(&block_caches[block_idx..]).unwrap_or(block).gap_above(para_before),
                 };
-                // Reified hoist: one evaluation, captured verbatim by the next
-                // checkpoint. Never recompute it after a mid-block advance —
-                // the staleness is part of today's byte contract; mid-block
-                // re-entries replay the checkpoint's stale value verbatim.
-                block_entry_content_height = match &entry_now {
-                    Some(e) if e.resume.keeps_stale_content_height() => e.stale_content_height,
-                    _ => effective_content_height(&laid_out_hf, geo, section_page_idx),
-                };
-                let content_height = block_entry_content_height;
-
                 // Fixpoint pre-set injection, once per page (`preset_injected`
                 // guards; reset on every page advance + in the rollback path). On
                 // a re-lay the page float is now in scope from the page's first
@@ -4700,13 +4630,13 @@ impl Viewer {
                             clear_below_floats(&scope.table_floats(), &mut edge, effective_margin_top(&laid_out_hf, geo, section_page_idx),
                                 cache.height(0..1), column.x_offset_px + cache.layout.indent_left_px,
                                 column.x_offset_px + column.width_px - cache.layout.indent_right_px,
-                                first_word_room(cache.logical()), notes.room(content_height), true);
+                                first_word_room(cache.logical()), notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx)), true);
                             y_in_page += edge - para_top;
                             para_top = edge;
                         }
 
                         if !skip_spacing_and_break {
-                            let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
+                            let room = effective_content_height(&laid_out_hf, geo, section_page_idx);
                             let foot = notes.foot(&note_book, room);
                             let need_break = if cache.layout.keep_lines && foot.is_overrun(whole, y_in_page, &cache.refs_of(0..cache.lines.len())) {
                                 true
@@ -5014,8 +4944,8 @@ impl Viewer {
                                     ParaRoute::FastPath { start: *next_line, resume_after_break: true },
                                 ParaLineSrc::ExplicitBreak =>
                                     ParaRoute::FastPath { start: *next_line, resume_after_break: false },
-                                ParaLineSrc::EmptyPara { macro_content_height } =>
-                                    ParaRoute::EmptyPara { start: *next_line, resume_ch: Some(*macro_content_height) },
+                                ParaLineSrc::EmptyPara =>
+                                    ParaRoute::EmptyPara { start: *next_line, resumed: true },
                             },
                             Some(EntryPlan { resume: ResumeAt::ParaItems { is_first_batch, src, .. }, para_remainder, .. }) => {
                                 let items = para_remainder.clone()
@@ -5042,7 +4972,7 @@ impl Viewer {
                                 match (floated, items.is_empty()) {
                                     (false, true) => ParaRoute::FastPath { start: 0, resume_after_break: false },
                                     (false, false) => ParaRoute::UnequalCols { items, first_batch: true },
-                                    (true, true) => ParaRoute::EmptyPara { start: 0, resume_ch: None },
+                                    (true, true) => ParaRoute::EmptyPara { start: 0, resumed: false },
                                     (true, false) => ParaRoute::FloatAware { items, first_batch: true },
                                 }
                             }
@@ -5071,7 +5001,7 @@ impl Viewer {
                                 for (pidx, line) in packed.iter().enumerate() {
                                     let height = cache.layout.line_height(
                                         line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
-                                    let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
+                                    let room = effective_content_height(&laid_out_hf, geo, section_page_idx);
                                     let refs = [cache.refs_on(line.items.iter(), is_first_batch && pidx == 0)];
                                     let height_here = cache.layout.over_border(height, pidx + 1 == packed.len());
                                     if notes.foot(&note_book, room).is_overrun(height_here, y_in_page, &refs)
@@ -5146,7 +5076,7 @@ impl Viewer {
                             let run_handoff = if std::mem::replace(&mut resume_after_break, false) {
                                 true
                             } else {
-                            let room = page_room(content_height, &laid_out_hf, geo, section_page_idx);
+                            let room = effective_content_height(&laid_out_hf, geo, section_page_idx);
                             let should_break = cache.breaks_before(line_idx, y_in_page, notes.foot(&note_book, room)) && !current.is_empty();
 
                             if should_break && cut_line.is_some() {
@@ -5240,19 +5170,13 @@ impl Viewer {
                             }
                         }
                             }
-                            ParaRoute::EmptyPara { start, resume_ch } => {
+                            ParaRoute::EmptyPara { start, resumed } => {
                                 // Truly-empty paragraph: place_float_aware! would drop
                                 // it (empty batch). Handle its mark line(s) directly so
                                 // they clear below a full-width float. A resume
                                 // re-enters the macro at the mark line that fired the
-                                // advance, replaying the captured macro-entry
-                                // content_height (see ParaLineSrc::EmptyPara).
-                                match resume_ch {
-                                    None => place_empty_para_around_floats!('relay, cache, block_idx),
-                                    Some(ch) => place_empty_para_around_floats!('relay,
-                                        cache, block_idx, start, true,
-                                        page_room(ch, &laid_out_hf, geo, section_page_idx)),
-                                }
+                                // advance.
+                                place_empty_para_around_floats!('relay, cache, block_idx, start, resumed);
                             }
                             ParaRoute::FloatAware { items, first_batch } => {
                                 // Float-aware path: re-pack this paragraph's items
@@ -5284,7 +5208,6 @@ impl Viewer {
                             entry = Some(EntryPlan {
                                 resume: resume_at.clone(),
                                 para_remainder: Some(items),
-                                stale_content_height: content_height,
                             });
                             continue 'relay;
                         }
@@ -5467,7 +5390,7 @@ impl Viewer {
                             // (a row that opens its page is judged below).
                             // The border below the row has to fit as well,
                             // which closes the table where the page ends here.
-                            let page_end = page_room(content_height, &laid_out_hf, geo, section_page_idx);
+                            let page_end = effective_content_height(&laid_out_hf, geo, section_page_idx);
                             let room = notes.room(page_end) - border_below;
                             let remaining = room - y_in_page;
                             let foot = notes.foot(&note_book, page_end);

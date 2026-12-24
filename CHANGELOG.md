@@ -46,6 +46,9 @@ are held stable regardless.
   the text goes on beside its last part. In a table cell the text goes around it
   too, and in a header or a footer, where a letterhead no longer pushes the
   page's text away for its whole height.
+- Documents: a paragraph or a table that goes on over several pages fills each of
+  them. Each page ended where the first of them did, too early or too late, if
+  the header or footer of that one had another height.
 - Documents: a table no longer runs through a floating picture, text box or text
   frame that stands where it starts. It goes below that, or beside it if it has
   the room.
