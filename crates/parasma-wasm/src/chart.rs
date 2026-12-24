@@ -11,6 +11,7 @@
 //! Entry point: `render_chart()` takes the chart XML bytes, a painter and a
 //! bounding rectangle, and draws the chart.
 
+use crate::engine::numfmt::{text_of, NumberFormat, RawValue};
 use crate::engine::paint::Painter;
 
 // ─── Public API ─────────────────────────────────────────────────────────────
@@ -688,7 +689,7 @@ fn category_labels(cat: Option<&ooxml_dml::types::AxisDataSource>, most: usize) 
         let shown = |p: &ooxml_dml::types::NumericValue| {
             let code = p.format_code.as_deref().or(nd.format_code.as_deref()).filter(|c| !c.eq_ignore_ascii_case("general"));
             match (code, p.v.trim().parse::<f64>()) {
-                (Some(code), Ok(v)) => crate::engine::numfmt::format_value(&crate::engine::numfmt::RawValue::Number(v), code),
+                (Some(code), Ok(v)) => number_label(v, code),
                 _ => p.v.to_string(),
             }
         };
@@ -946,10 +947,15 @@ impl ChartModel {
             self.val_axis.num_fmt.clone().or_else(|| self.value_format.clone())
         };
         match code.filter(|c| !c.eq_ignore_ascii_case("general")) {
-            Some(code) => crate::engine::numfmt::format_value(&crate::engine::numfmt::RawValue::Number(v), &code),
+            Some(code) => number_label(v, &code),
             None => label(v),
         }
     }
+}
+
+/// `v` in the number format `code`.
+fn number_label(v: f64, code: &str) -> String {
+    text_of(&RawValue::Number(v), &NumberFormat::parse(code))
 }
 
 /// A number in General style: no trailing zeros, at most two decimals.

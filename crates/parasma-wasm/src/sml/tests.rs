@@ -909,12 +909,15 @@ const RENDERER_GEOMETRY_HASH: u64 = 0x1dcc42e005bcbaf8;
 // isolation (its wiring into the model is covered by the per-cell style tests
 // below and leaves the geometry pins above untouched). Vectors mirror the
 // acceptance fixtures' "Should display as" column plus the date-serial / 1900
-// leap-year quirk REUSED from the fork helper.
+// leap-year quirk.
 
 #[cfg(test)]
 mod numfmt_tests {
-    use crate::engine::numfmt::{format_value, general, resolve_format_code, NumberFormat, Part, RawValue, GENERAL_CHARS};
-    use ooxml_sml::workbook::excel_date_to_ymd;
+    use crate::engine::numfmt::{general, resolve_format_code, text_of, NumberFormat, Part, RawValue, GENERAL_CHARS};
+
+    fn format_value(value: &RawValue, code: &str) -> String {
+        text_of(value, &NumberFormat::parse(code))
+    }
 
     /// Format a numeric value through a format code.
     fn fnum(n: f64, code: &str) -> String {
@@ -956,12 +959,11 @@ mod numfmt_tests {
         assert_eq!(fnum(45292.0, &code), "1/1/2024");
     }
 
-    // ── date serials via the fork helper (1900 system + leap quirk) ──────────
+    // ── date serials (1900 system + leap quirk) ──────────────────────────────
 
     #[test]
     fn date_serial_45292_is_2024_01_01() {
-        // The fixture vector. Routed through excel_date_to_ymd (REUSED).
-        assert_eq!(excel_date_to_ymd(45292.0), Some((2024, 1, 1)));
+        // The fixture vector.
         // mm-dd-yy (built-in 14) and a yyyy-mm-dd custom code.
         assert_eq!(fnum(45292.0, "mm-dd-yy"), "01-01-24");
         assert_eq!(fnum(45292.0, "yyyy-mm-dd"), "2024-01-01");
@@ -976,10 +978,7 @@ mod numfmt_tests {
     #[test]
     fn serial_60_is_1900_leap_quirk() {
         // The Lotus 1900-leap-year compatibility quirk: serial 60 = 1900-02-29
-        // (a day that doesn't exist), serials > 60 shift back by one. Asserted
-        // via the fork helper we REUSE, and through the formatter.
-        assert_eq!(excel_date_to_ymd(60.0), Some((1900, 2, 29)));
-        assert_eq!(excel_date_to_ymd(61.0), Some((1900, 3, 1)));
+        // (a day that doesn't exist), serials > 60 shift back by one.
         assert_eq!(fnum(60.0, "yyyy-mm-dd"), "1900-02-29");
         assert_eq!(fnum(61.0, "yyyy-mm-dd"), "1900-03-01");
         assert_eq!(fnum(1.0, "yyyy-mm-dd"), "1900-01-01");
@@ -999,9 +998,8 @@ mod numfmt_tests {
 
     #[test]
     fn time_only_serial_under_one_day() {
-        // A serial < 1 is a pure time-of-day (the fork's date helper rejects it,
-        // so the interpreter computes the clock from the day fraction). The
-        // number-formats fixture B7 = 0.5625 of a day = 13:30:00 (built-in 21).
+        // A serial < 1 is a pure time-of-day. The number-formats fixture
+        // B7 = 0.5625 of a day = 13:30:00 (built-in 21).
         assert_eq!(fnum(0.5625, "h:mm:ss"), "13:30:00");
         assert_eq!(fnum(0.5, "h:mm"), "12:00");
         assert_eq!(fnum(0.25, "h:mm AM/PM"), "6:00 AM");
@@ -1212,13 +1210,11 @@ mod numfmt_tests {
             (45292.0, "[$-409]mmmm d, yyyy", "January 1, 2024"),
             (45292.0, "[$-en-US]d-mmm-yy;@", "1-Jan-24"),
             (1234.5, "@", "1234.5"),
-            (5.0, "@\" km\"", "5 km"),
+            // A code for text alone does not touch a number.
+            (5.0, "@\" km\"", "5"),
             (5.0, "General\" units\"", "5 units"),
             (-5.0, "General;-General", "-5"),
             (3.0, "0\\!", "3!"),
-            // Fractions and exponents are not read yet: the plain number.
-            (5.25, "# ?/?", "5.25"),
-            (0.00012, "0.00E+00", "0.00012"),
         ]);
         let text = |code| format_value(&RawValue::Text("John"), code);
         assert_eq!(text("\"Bob \"@\" Smith\""), "Bob John Smith");
@@ -1257,9 +1253,16 @@ mod numfmt_tests {
     /// Codes and values come from files. None may hang, panic or grow.
     #[test]
     fn odd_codes_and_values_are_harmless() {
-        let odd = ["\"abc", "[", "[Red", "0\\", "0_", "0*", ";", ";;;;;0", "]", "[]0", "[$]0", "[$-]0", "%", ",", ".", "0..0", "[<]0", "é_é*é0"];
-        let huge: [String; 5] = ["0".repeat(1000), format!("0.{}", "0".repeat(1000)), "%".repeat(900) + "0", "0".to_string() + &",".repeat(1000), "0".repeat(1 << 20)];
-        let codes = odd.into_iter().map(str::to_string).chain(huge).chain(["yyyy-mm-dd h:mm".to_string()]);
+        let odd = ["\"abc", "[", "[Red", "0\\", "0_", "0*", ";", ";;;;;0", "]", "[]0", "[$]0", "[$-]0", "%", ",", ".", "0..0", "[<]0", "é_é*é0"]
+            .into_iter()
+            .chain(["0E+", "E+0", ".E+0", "0E+0E+0", "0E+0.0", "/0", "0/", "0/0/0", "0.0/0", "0/0.0", "#,#/#,#", "0%/0", "0/99999999999", "#?0/#?0"])
+            .chain(["[h]", "[hhhh]s.0000", "s.0.00", "[s]e", "e-m-d", "[$-F800]", "a/p", "mmmmmmm ddddd"]);
+        let huge: [String; 8] = [
+            "?".repeat(500) + "/" + &"?".repeat(500),
+            "#".repeat(500) + "E+" + &"0".repeat(500),
+            "[h]ss.000 ".repeat(100),
+            "0".repeat(1000), format!("0.{}", "0".repeat(1000)), "%".repeat(900) + "0", "0".to_string() + &",".repeat(1000), "0".repeat(1 << 20)];
+        let codes = odd.map(str::to_string).chain(huge).chain(["yyyy-mm-dd h:mm".to_string()]);
         for code in codes {
             for n in [0.0, -0.0, 0.5, -1.5, 1e300, f64::MIN_POSITIVE, f64::MAX, f64::NAN, f64::INFINITY] {
                 assert!(fnum(n, &code).len() < 4096, "{n}");

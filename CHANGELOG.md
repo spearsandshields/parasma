@@ -135,8 +135,16 @@ are held stable regardless.
   and the labels of a chart have ` $1,234.50 `, and no colour. Also right now: the built-in currency and accounting
   formats, currency signs such as `[$€-407]`, conditions such as `[>=1000]`,
   thousands shown as `13K`, digits set in groups as in a phone number, optional
-  digits (`#.##`), hidden zeros, and text formats such as `"Bob "@`. Fractions
-  and exponents show the plain number for now, no longer a broken one.
+  digits (`#.##`), hidden zeros, and text formats such as `"Bob "@`.
+- Spreadsheets and charts: durations, times, fractions and exponents show as in
+  Excel. 1.5 days as `[h]:mm` is `36:00`, and it was `[12]:00`. Minutes are no
+  longer taken for months in `mm:ss`. 5.25 as `# ?/?` is `5 1/4`, with the
+  fractions of a column below each other, and `0.00E+00` and `##0.0E+0` have their
+  exponents.
+  Also right now: tenths of a second, `4:33 P`, `mmmmm` for the first letter of a
+  month, the long date of the system, and dates in the built-in formats 27 to 36
+  and 50 to 58, which showed as a number.
+- Spreadsheets and charts: a negative number that rounds to zero is `0`, not `-0`.
 - Spreadsheets: underlined, struck out, raised and lowered text in a cell looks
   so, a link among it. All four underlines are there: single, double, and the two
   for accounting, which stand below the letters. A text of which only some words

@@ -89,8 +89,8 @@ fn a_text_ends_between_two_characters() {
 
 #[test]
 fn cells_share_a_number_format_and_write_a_long_text_when_it_is_used() {
-    let codes = [("&quot;&lt;&quot;@&quot;&gt;&quot;".to_string(), 164), ("@".repeat(10), 165)];
-    let cells = r#"<c r="@" s="1" t="s"><v>0</v></c><c r="B@" s="2" t="s"><v>0</v></c><c r="C@" s="2"><v>12345678</v></c>"#;
+    let codes = [("&quot;&lt;&quot;@&quot;&gt;&quot;".to_string(), 164), ("@".repeat(10), 165), ("General".repeat(10), 166)];
+    let cells = r#"<c r="@" s="1" t="s"><v>0</v></c><c r="B@" s="2" t="s"><v>0</v></c><c r="C@" s="3"><v>12345678</v></c>"#;
     let rows: String = (1..=300).map(|r| format!(r#"<row r="{r}">{}</row>"#, cells.replace("r=\"@", "r=\"A@").replace('@', &r.to_string()))).collect();
     let r = with_codes(&codes, &format!(r#"<worksheet xmlns="{NS}"><sheetData>{rows}</sheetData></worksheet>"#), &sst(&[&"x".repeat(10_000)]));
 

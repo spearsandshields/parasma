@@ -11,20 +11,18 @@
 //!
 //! Read: the four sections and their conditions, colours, `[$…]`, quoted and
 //! escaped text, `0 # ?`, decimals, thousands and scaling commas, `%`, `@`,
-//! `General`, and the date and time codes `y m d h s AM/PM`.
+//! `General`, fractions, exponents, dates, times and elapsed time.
 //!
-//! Declared, not read yet:
-//!  - Fractions (`# ?/?`) and exponents (`0.00E+00`). The number shows as in
-//!    General, which has its value right.
-//!  - Elapsed time (`[h]`) shows the time of day in its brackets, `mmmmm` is the
-//!    whole month and `A/P` is `AM` or `PM`. A `m` counts as minutes right after
-//!    the hour or right before the second, with no character between.
-//!  - The 1904 date system. A date before the first day has no text. Declared,
-//!    not measured in Excel: the standard lets dates run back to the year 1.
+//! What the standard leaves open is as measured in Excel for Mac, and as in the
+//! results that Excel stored in public test workbooks for the function `TEXT`.
+//!
+//! Declared: the names of months and days are English, and all years Gregorian. So
+//! the name of an era (`ggg`) does not show, and other calendars (`b2`), the East
+//! Asian names of days (`aaa`) and of half days, and `[DBNum1]` are not read.
 
 use std::borrow::Cow;
 
-use ooxml_sml::workbook::{builtin_format_code, excel_date_to_ymd, excel_datetime_to_ymdhms};
+use ooxml_sml::workbook::builtin_format_code;
 
 /// A raw cell value, value-kind tagged, as the model hands it to the formatter.
 /// Numbers carry the raw serial (a date is just a number until a date format
@@ -45,24 +43,33 @@ pub(crate) fn resolve_format_code<'a>(
     if let Some((_, code)) = custom.into_iter().find(|(id, _)| *id == num_fmt_id) {
         return Some(code.to_string());
     }
-    // The codes Excel takes from the system's region, in their en-US shape.
-    // Declared, not measured: the standard writes 14 to 17 and 22 otherwise,
-    // and does not list 5 to 8 and 41 to 44 at all. It ends 37 and 38 with a
-    // space and 39 and 40 without one; they stay as it has them.
+    // The codes Excel takes from the system's region, in their en-US shape, as
+    // measured in Excel for Mac. The standard does not list 5 to 8 and 41 to 44. Where
+    // it has another code there is a reason to follow Excel:
+    //  - 14 and 22 as `mm-dd-yy` and `m/d/yy h:mm` leave the century open. Here the
+    //    year has four digits, although that Mac shows two as well.
+    //  - 27 to 36 and 50 to 58 are dates and times in East Asian languages only, but a
+    //    workbook does not say its language, and the number would tell a reader nothing.
+    //  - 37 to 40 end in a space or in nothing. With the width of a bracket the digits
+    //    stand in line with those of a negative number.
+    //  - 47 as `mmss.0` runs minutes and seconds together.
     let us = match num_fmt_id {
         5 => r##""$"#,##0_);\("$"#,##0\)"##,
         6 => r##""$"#,##0_);[Red]\("$"#,##0\)"##,
         7 => r##""$"#,##0.00_);\("$"#,##0.00\)"##,
         8 => r##""$"#,##0.00_);[Red]\("$"#,##0.00\)"##,
-        14 => "m/d/yyyy",
-        15 => "d-mmm-yy",
-        16 => "d-mmm",
-        17 => "mmm-yy",
+        14 | 27..=31 | 36 | 50..=58 => "m/d/yyyy",
         22 => "m/d/yyyy h:mm",
+        32..=35 => "h:mm:ss",
+        37 => r"#,##0_);\(#,##0\)",
+        38 => r"#,##0_);[Red]\(#,##0\)",
+        39 => r"#,##0.00_);\(#,##0.00\)",
+        40 => r"#,##0.00_);[Red]\(#,##0.00\)",
         41 => r##"_(* #,##0_);_(* \(#,##0\);_(* "-"_);_(@_)"##,
         42 => r##"_("$"* #,##0_);_("$"* \(#,##0\);_("$"* "-"_);_(@_)"##,
         43 => r##"_(* #,##0.00_);_(* \(#,##0.00\);_(* "-"??_);_(@_)"##,
         44 => r##"_("$"* #,##0.00_);_("$"* \(#,##0.00\);_("$"* "-"??_);_(@_)"##,
+        47 => "mm:ss.0",
         _ => return builtin_format_code(num_fmt_id).map(str::to_string),
     };
     Some(us.to_string())
@@ -98,11 +105,6 @@ pub(crate) fn written(value: &RawValue, format: Option<&NumberFormat>, room: usi
 pub(crate) fn text_of(value: &RawValue, format: &NumberFormat) -> String {
     let formatted = written(value, Some(format), GENERAL_CHARS);
     formatted.or_else(|| written(value, None, GENERAL_CHARS)).unwrap_or_default()
-}
-
-/// [`text_of`] for one value and a code.
-pub(crate) fn format_value(value: &RawValue, code: &str) -> String {
-    text_of(value, &NumberFormat::parse(code))
 }
 
 /// A value as its format shows it, left to right.
@@ -167,6 +169,14 @@ impl Formatted {
             _ => self.parts.push(Part::Text(s.to_string())),
         }
     }
+
+    /// Put a minus sign before all of it.
+    fn negate(&mut self) {
+        match self.parts.first_mut() {
+            Some(Part::Text(first)) => first.insert(0, '-'),
+            _ => self.parts.insert(0, Part::Text("-".to_string())),
+        }
+    }
 }
 
 /// A format code, read once (§18.8.31).
@@ -193,7 +203,8 @@ enum Kind {
     #[default]
     Plain,
     Number(Digits),
-    Date,
+    /// With so many decimals of a second.
+    Date(usize),
 }
 
 /// Where the digits of a number go.
@@ -206,9 +217,13 @@ struct Digits {
     /// How many of `decimals` always show: those up to the last `0`.
     forced: usize,
     thousands: bool,
-    /// The power of ten the number is multiplied by: 2 for `%`, less 3 for
+    /// The power of ten the number is multiplied by: 2 for each `%`, less 3 for
     /// every scaling comma.
     shift: i32,
+    /// Placeholders after `E+`, of a number with an exponent.
+    power: usize,
+    /// Placeholders right before the `/`, of a fraction. They are not in `ints`.
+    top: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -224,9 +239,21 @@ enum Token {
     Point,
     Comma,
     Percent,
-    /// A run of one of `y m d h s`, and its length.
+    /// `E+` or `E-`: the letter as it is typed, and whether a plus shows.
+    Power(char, bool),
+    /// `/`, with the number after it as in `# ?/8`, or 0.
+    Slash(u32),
+    /// A run of one of `y m d h M s`, and its length. `M` stands for a `m` that
+    /// means minutes.
     Date(char, usize),
-    AmPm,
+    /// A `h`, `M` or `s` that counts on past the day, the hour or the minute: `[h]`.
+    Elapsed(char, usize),
+    /// `ggge` as it is typed: in a date, the era and the year in it.
+    Year(String),
+    /// `.000` after a second.
+    Decimals,
+    /// What the two halves of the day are called.
+    HalfDay([&'static str; 2]),
 }
 
 /// `[>=1000]`: when a section applies.
@@ -268,8 +295,23 @@ impl Condition {
 /// file's, and its cells show as General.
 const MAX_CODE: usize = 1024;
 
-/// The day after the last one, 9999-12-31 (§18.17.4.1).
-const END_OF_DATES: f64 = 2_958_466.0;
+/// The day after the last one, 9999-12-31, in the 1900 system (§18.17.4.1).
+const END_OF_DATES: u32 = 2_958_466;
+
+/// What `[$-F800]` stands for, whatever code follows it: the long date of the
+/// system, here that of the United States as in the built-in ids.
+const LONG_DATE: &str = "dddd, mmmm d, yyyy";
+
+/// How a token shows.
+enum Shown {
+    /// As what was written for it.
+    Written,
+    /// As it is typed.
+    Typed,
+    /// As so many spaces.
+    Blank,
+    Hidden,
+}
 
 impl NumberFormat {
     pub(crate) fn parse(code: &str) -> Self {
@@ -333,7 +375,8 @@ impl NumberFormat {
                 _ => None,
             });
             match condition {
-                Some(c) => c.holds(n).then_some((section, c.only_negative())),
+                // One section is for all numbers, whatever its condition.
+                Some(c) => c.holds(n).then_some((section, sections.len() > 1 && c.only_negative())),
                 None => Some((section, i == 1 && sections[0].condition.is_none())),
             }
         })
@@ -356,13 +399,17 @@ impl NumberFormat {
                 // "If the cell value does not meet any of the criteria, then
                 // pound signs are displayed across the width of the cell."
                 let (section, own_sign) = self.pick(n)?;
-                if n < 0.0 && !own_sign {
-                    if section.kind == Kind::Date {
-                        return None;
-                    }
-                    out.push("-");
+                let negative = n < 0.0 && !own_sign;
+                // The standard has dates back to the year 1 (§18.17.4.1), so that -1 is
+                // 1899-12-29. Excel shows pound signs.
+                if negative && matches!(section.kind, Kind::Date(_)) {
+                    return None;
                 }
-                section.write_number(n.abs(), room, &mut out)?;
+                let more_than_zero = section.write_number(n.abs(), room, &mut out)?;
+                // -0.4 as `0` is 0, as measured in Excel for Mac.
+                if negative && more_than_zero {
+                    out.negate();
+                }
             }
         }
         Some(out)
@@ -400,7 +447,7 @@ pub(crate) fn general(n: f64, room: usize) -> Option<String> {
         let ints = if ints.is_empty() { "0" } else { &ints };
         (if decimals.is_empty() { ints.to_string() } else { format!("{ints}.{decimals}") }, digits)
     };
-    let mut power = format!("{n:.14e}").rsplit('e').next().and_then(|e| e.parse::<i32>().ok()).unwrap_or(0);
+    let mut power = power_of(n);
     let ints = power.max(0) as usize + 1;
     let mut best = (String::new(), 0);
     if ints <= room {
@@ -419,6 +466,11 @@ pub(crate) fn general(n: f64, room: usize) -> Option<String> {
         }
     }
     (best.1 > 0 && best.0.len() <= room).then(|| format!("{sign}{}", best.0))
+}
+
+/// The power of ten of the first of the 15 digits that Excel keeps of `n`.
+fn power_of(n: f64) -> i32 {
+    format!("{n:.14e}").rsplit('e').next().and_then(|e| e.parse().ok()).unwrap_or(0)
 }
 
 /// Whether `word` (lower case) stands at the start of `chars`, in any case.
@@ -466,7 +518,10 @@ impl Section {
         let mut section = Section::default();
         let mut i = start;
         let mut next = None;
-        let mut unread = false;
+        // The last date or time code and its place, and those that were in brackets.
+        let mut last = (' ', 0);
+        let mut elapsed = String::new();
+        let mut long_date = false;
         while let Some(&c) = chars.get(i) {
             let rest = &chars[i..];
             i += 1;
@@ -496,51 +551,92 @@ impl Section {
                 }
                 '[' => match rest.iter().position(|c| *c == ']') {
                     Some(end) => {
-                        section.bracket(&rest[1..end].iter().collect::<String>());
+                        let inner = rest[1..end].iter().collect::<String>().to_ascii_lowercase();
+                        long_date |= matches!(&inner[..], "$-f800" | "$-x-sysdate");
+                        let unit = inner.chars().next().filter(|c| "hms".contains(*c) && inner.chars().all(|x| x == *c));
+                        if let Some(unit) = unit {
+                            let unit = if unit == 'm' { 'M' } else { unit };
+                            last = (unit, section.tokens.len());
+                            elapsed.push(unit);
+                            section.tokens.push(Token::Elapsed(unit, inner.len()));
+                        } else {
+                            section.bracket(&rest[1..end].iter().collect::<String>());
+                        }
                         i += end;
                     }
                     None => section.literal("["),
                 },
                 '@' => section.tokens.push(Token::Value),
                 '0' | '#' | '?' => section.tokens.push(Token::Digit(c)),
+                // Excel has three decimals of a second at most.
+                '.' if last.0 == 's' && rest.get(1) == Some(&'0') => {
+                    let places = rest[1..].iter().take(3).take_while(|c| **c == '0').count();
+                    section.kind = Kind::Date(places);
+                    section.tokens.push(Token::Decimals);
+                    i += places;
+                }
                 '.' => section.tokens.push(Token::Point),
                 ',' => section.tokens.push(Token::Comma),
                 '%' => section.tokens.push(Token::Percent),
+                '/' => {
+                    let number: String = rest[1..].iter().take(MAX_PLACES).take_while(|c| c.is_ascii_digit()).collect();
+                    let number = Some(number).filter(|number| !number.starts_with('0'));
+                    i += number.as_ref().map_or(0, String::len);
+                    section.tokens.push(Token::Slash(number.and_then(|number| number.parse().ok()).unwrap_or(0)));
+                }
+                'e' if matches!(rest.get(1), Some('+' | '-')) => {
+                    section.tokens.push(Token::Power(c, rest[1] == '+'));
+                    i += 1;
+                }
                 'g' if starts_with(rest, "general") => {
                     section.tokens.push(Token::General);
                     i += 6;
                 }
+                'e' | 'g' => {
+                    let year: String = rest.iter().take_while(|c| matches!(c, 'e' | 'E' | 'g' | 'G')).collect();
+                    i += year.len() - 1;
+                    section.tokens.push(Token::Year(year));
+                }
                 'a' if starts_with(rest, "am/pm") => {
-                    section.tokens.push(Token::AmPm);
+                    section.tokens.push(Token::HalfDay(["AM", "PM"]));
+                    last = (' ', 0);
                     i += 4;
                 }
                 'a' if starts_with(rest, "a/p") => {
-                    section.tokens.push(Token::AmPm);
+                    section.tokens.push(Token::HalfDay(if c == 'a' { ["a", "p"] } else { ["A", "P"] }));
+                    last = (' ', 0);
                     i += 2;
                 }
-                date @ ('y' | 'm' | 'd' | 'h' | 's') => {
-                    let n = rest.iter().take_while(|c| c.eq_ignore_ascii_case(&date)).count();
-                    section.tokens.push(Token::Date(date, n));
+                mut unit @ ('y' | 'm' | 'd' | 'h' | 's') => {
+                    let n = rest.iter().take_while(|c| c.eq_ignore_ascii_case(&unit)).count();
+                    // "If "m" or "mm" code is used immediately after the "h" or "hh" code
+                    // (for hours) or immediately before the "ss" code (for seconds), the
+                    // application shall display minutes instead of the month." Text may
+                    // stand between, and right after a second it is minutes too.
+                    if unit == 's' && last.0 == 'm' {
+                        if let Token::Date(month, 1 | 2) = &mut section.tokens[last.1] {
+                            *month = 'M';
+                        }
+                    } else if unit == 'm' && n < 3 && matches!(last.0, 'h' | 's') {
+                        unit = 'M';
+                    }
+                    last = (unit, section.tokens.len());
+                    // What is in brackets once counts on in the rest of the section.
+                    section.tokens.push(if elapsed.contains(unit) { Token::Elapsed(unit, n) } else { Token::Date(unit, n) });
                     i += n - 1;
                 }
-                lower => {
-                    let after = rest.get(1).copied().unwrap_or(' ');
-                    unread |= match lower {
-                        'e' => matches!(after, '+' | '-'),
-                        '/' => {
-                            matches!(section.tokens.last(), Some(Token::Digit(_)))
-                                && matches!(after, '0'..='9' | '#' | '?')
-                        }
-                        _ => false,
-                    };
-                    section.literal(c.encode_utf8(&mut [0; 4]));
-                }
+                _ => section.literal(c.encode_utf8(&mut [0; 4])),
             }
         }
+        if long_date {
+            section.tokens = Section::read(&LONG_DATE.chars().collect::<Vec<_>>(), 0).0.tokens;
+        }
         let has = |test: fn(&Token) -> bool| section.tokens.iter().any(test);
-        if has(|t| matches!(t, Token::Date(..) | Token::AmPm)) {
-            section.kind = Kind::Date;
-        } else if unread || (section.tokens.is_empty() && i > start + usize::from(next.is_some())) {
+        if has(|t| matches!(t, Token::Date(..) | Token::Elapsed(..) | Token::HalfDay(_))) || matches!(&section.tokens[..], [Token::Year(year)] if year.contains(['e', 'E'])) {
+            if section.kind == Kind::Plain {
+                section.kind = Kind::Date(0);
+            }
+        } else if section.tokens.is_empty() && i > start + usize::from(next.is_some()) {
             // A section of brackets alone (`[Red][<=100]`) shows the number. One
             // that is empty, or has an empty text (`""`), hides it.
             section.tokens = vec![Token::General];
@@ -573,12 +669,6 @@ impl Section {
         } else if let Some(n) = lower.strip_prefix("color").and_then(|n| n.trim().parse::<u8>().ok()) {
             // [Color1] is the palette's entry 8.
             self.color = (1..=56).contains(&n).then_some(n + 7);
-        } else if let Some(unit) = lower.chars().next().filter(|c| "hms".contains(*c)) {
-            if lower.chars().all(|c| c == unit) {
-                self.literal("[");
-                self.tokens.push(Token::Date(unit, lower.len()));
-                self.literal("]");
-            }
         }
     }
 
@@ -587,19 +677,33 @@ impl Section {
     /// whole number or of the decimals each divides by a thousand.
     fn digits(&mut self) -> Digits {
         let is_digit = |t: &Token| matches!(t, Token::Digit(_));
-        let point = self.tokens.iter().position(|t| *t == Token::Point).unwrap_or(self.tokens.len());
-        let last_int = self.tokens[..point].iter().rposition(is_digit);
-        let last = self.tokens.iter().rposition(is_digit);
-        let mut digits = Digits::default();
-        if self.tokens.contains(&Token::Percent) {
-            digits.shift = 2;
-        }
+        let is_slash = |t: &Token| matches!(t, Token::Slash(_));
+        let tokens = &self.tokens;
+        let place = |test: fn(&Token) -> bool| tokens.iter().position(test);
+        let after_digit = |at: &usize| tokens[..*at].iter().any(is_digit);
+        let point = place(|t| *t == Token::Point);
+        let power = place(|t| matches!(t, Token::Power(..))).filter(after_digit);
+        // "If this symbol is preceded and followed by a number symbol (0, #, and ?), it
+        // is interpreted as the fraction format symbol". Two of them are a mask, as in
+        // `00/00/0000`.
+        let slash = place(is_slash).filter(after_digit).filter(|at| {
+            let followed = matches!(tokens[*at], Token::Slash(1..)) || tokens[*at..].iter().any(is_digit);
+            followed && point.or(power).is_none() && tokens[at + 1..].iter().all(|t| !is_slash(t))
+        });
+        let end = [point, power, slash].into_iter().flatten().min().unwrap_or(tokens.len());
+        let last_int = tokens[..end].iter().rposition(is_digit);
+        let last = tokens.iter().rposition(is_digit);
+        let percents = tokens.iter().filter(|t| **t == Token::Percent).count();
+        let top = tokens[..end].iter().rev().skip_while(|t| !is_digit(t)).take_while(|t| is_digit(t)).count();
+        let mut digits = Digits { shift: 2 * percents as i32, top: if slash.is_some() { top } else { 0 }, ..Digits::default() };
         let mut i = 0;
         self.tokens.retain(|t| {
             let at = i;
             i += 1;
             match t {
-                Token::Digit(_) if at < point => digits.ints += 1,
+                Token::Digit(_) if at < end => digits.ints += 1,
+                Token::Digit(_) if slash.is_some() => {}
+                Token::Digit(_) if power.is_some_and(|power| power < at) => digits.power += 1,
                 Token::Digit(c) => {
                     digits.decimals += 1;
                     if *c == '0' {
@@ -609,7 +713,7 @@ impl Section {
                 Token::Comma if digits.ints + digits.decimals > 0 => {
                     if Some(at) < last_int {
                         digits.thousands = true;
-                    } else if at < point || Some(at) > last {
+                    } else if at < end || Some(at) > last {
                         digits.shift -= 3;
                     }
                     return false;
@@ -618,37 +722,36 @@ impl Section {
             }
             true
         });
+        digits.ints -= digits.top;
         digits
     }
 
-    /// Put the tokens out in order. `special` writes the one at an index if it
-    /// depends on the value and says whether it did; the others show as typed.
-    fn write(&self, out: &mut Formatted, special: &mut dyn FnMut(usize, &mut String) -> bool) {
+    /// Put the tokens out in order. `special` writes the one it is given if it depends
+    /// on the value, and says how it shows.
+    fn write(&self, out: &mut Formatted, special: &mut dyn FnMut(&Token, &mut String) -> Shown) {
         out.color = self.color;
         let mut written = 0;
-        for (i, token) in self.tokens.iter().enumerate() {
+        let mut s = String::new();
+        for token in &self.tokens {
             // A code can ask for a long text a thousand times over, and a cell
             // holds no more than this of it.
             if written >= MAX_CELL_CHARS {
                 break;
             }
-            let mut s = String::new();
+            s.clear();
             match token {
-                Token::Literal(text) => out.push(text),
                 Token::Pad(c) => out.parts.push(Part::Pad(*c)),
                 Token::Fill(c) => out.parts.push(Part::Fill(*c)),
                 _ => {
-                    if !special(i, &mut s) {
-                        match token {
-                            Token::Digit(c) => s.push(*c),
-                            Token::Point => s.push('.'),
-                            Token::Comma => s.push(','),
-                            Token::Percent => s.push('%'),
-                            Token::Date(c, n) => s.extend(std::iter::repeat_n(*c, *n)),
-                            _ => {}
-                        }
+                    let shown = special(token, &mut s);
+                    if !matches!(shown, Shown::Written) {
+                        token.typed(&mut s);
                     }
-                    out.push(&s);
+                    match shown {
+                        Shown::Hidden => {}
+                        Shown::Blank => out.push(&" ".repeat(s.chars().count())),
+                        _ => out.push(&s),
+                    }
                     written += s.chars().count();
                 }
             }
@@ -656,57 +759,57 @@ impl Section {
     }
 
     fn write_text(&self, text: &str, out: &mut Formatted) {
-        self.write(out, &mut |i, s| {
-            let shown = matches!(self.tokens[i], Token::Value | Token::General);
-            if shown {
-                s.push_str(text);
+        self.write(out, &mut |token, s| {
+            if !matches!(token, Token::Value | Token::General) {
+                return Shown::Typed;
             }
-            shown
+            s.push_str(text);
+            Shown::Written
         });
     }
 
-    /// `n` is not negative; a sign is written before.
-    fn write_number(&self, n: f64, room: usize, out: &mut Formatted) -> Option<()> {
+    /// `n` is not negative. Whether what shows is more than zero, so that a minus
+    /// sign says something.
+    fn write_number(&self, n: f64, room: usize, out: &mut Formatted) -> Option<bool> {
         match &self.kind {
+            // A section with an `@` is for text. It is the only one here, so there is
+            // none for a number, which shows as in General: 5 as `@" km"` is 5, as
+            // measured in Excel for Mac.
+            Kind::Plain if self.tokens.contains(&Token::Value) => {
+                out.color = self.color;
+                out.push(&general(n, room)?);
+            }
             Kind::Plain => self.write_text(&general(n, room)?, out),
-            Kind::Number(digits) => self.write_digits(n, digits, out),
-            // "Cells formatted with a date or time format and which contain date
-            // or time values which do not meet the requirements specified shall
-            // show the pound sign ("#") across the width of the cell" (§18.8.31).
-            Kind::Date if n >= END_OF_DATES => return None,
-            Kind::Date => self.write_date(n, out),
+            Kind::Number(digits) if digits.top > 0 => return Some(self.write_fraction(n, digits, out)),
+            Kind::Number(digits) => return Some(self.write_digits(n, digits, out)),
+            Kind::Date(places) => self.write_date(n, *places, out)?,
         }
-        Some(())
+        Some(true)
     }
 
-    fn write_digits(&self, n: f64, digits: &Digits, out: &mut Formatted) {
-        let (ints, decimals) = decimal(n, digits.shift, digits.decimals);
+    fn write_digits(&self, n: f64, digits: &Digits, out: &mut Formatted) -> bool {
+        let (power, (ints, decimals)) = match digits.power {
+            0 => (0, decimal(n, digits.shift, digits.decimals)),
+            _ => scientific(n, digits),
+        };
         // Zeros at the end show up to the last `0` placeholder.
         let shown = decimals.trim_end_matches('0').len().max(digits.forced);
-        let (mut seen_ints, mut seen_decimals) = (0, 0);
-        let mut after_point = false;
-        let mut zeros = false;
-        self.write(out, &mut |i, s| {
-            match &self.tokens[i] {
-                Token::Digit(c) if !after_point => {
-                    // The first placeholder also takes the digits there is no
-                    // placeholder for.
-                    let place = digits.ints - 1 - seen_ints;
-                    let from = if seen_ints == 0 { place.max(ints.len().saturating_sub(1)) } else { place };
-                    seen_ints += 1;
-                    zeros |= *c == '0';
-                    for place in (place..=from).rev() {
-                        let blank = place >= ints.len() && !zeros;
-                        if blank && *c == '#' {
-                            continue;
-                        }
-                        let digit = ints.len().checked_sub(place + 1).map_or("0", |i| &ints[i..=i]);
-                        s.push_str(if blank { " " } else { digit });
-                        if digits.thousands && place > 0 && place % 3 == 0 {
-                            s.push(if blank { ' ' } else { ',' });
-                        }
-                    }
+        let mut whole = Places::new(&ints, digits.ints);
+        whole.thousands = digits.thousands;
+        // With an exponent, zero has one at each placeholder before the point.
+        whole.zeros = digits.power > 0 && n == 0.0;
+        let exponent = power.abs().to_string();
+        let mut exponent = Places::new(&exponent, digits.power);
+        let mut sign = "";
+        let mut seen_decimals = 0;
+        let (mut after_point, mut after_power) = (false, false);
+        self.write(out, &mut |token, s| {
+            match token {
+                Token::Digit(c) if after_power => {
+                    s.push_str(std::mem::take(&mut sign));
+                    exponent.put(*c, s);
                 }
+                Token::Digit(c) if !after_point => whole.put(*c, s),
                 Token::Digit(c) => {
                     if seen_decimals < shown {
                         s.push_str(&decimals[seen_decimals..=seen_decimals]);
@@ -715,67 +818,258 @@ impl Section {
                     }
                     seen_decimals += 1;
                 }
-                Token::Point if !after_point => {
+                Token::Point if !after_point && !after_power => {
                     if digits.ints == 0 {
                         s.push_str(&ints);
                     }
                     s.push('.');
                     after_point = true;
                 }
-                _ => return false,
+                Token::Power(e, plus) if digits.power > 0 && !after_power => {
+                    // The sign stands at the first digit.
+                    sign = if power < 0 { "-" } else if *plus { "+" } else { "" };
+                    s.push(*e);
+                    after_power = true;
+                }
+                _ => return Shown::Typed,
             }
-            true
+            Shown::Written
         });
+        !ints.is_empty() || decimals.bytes().any(|d| d != b'0')
     }
 
-    /// Write a date or a time of day. The days come from the parser, with the
-    /// 1900 system's 29 February 1900.
-    fn write_date(&self, serial: f64, out: &mut Formatted) {
-        // The parser has no date for a serial below 1. Such a value is a time
-        // of day, whose codes name no date.
-        let (y, mo, d) = excel_date_to_ymd(serial).unwrap_or((1900, 1, 1));
-        let (h, min, sec) = match excel_datetime_to_ymdhms(serial) {
-            Some((_, _, _, h, m, s)) => (h, m, s),
-            None => time_from_fraction(serial),
-        };
-        let half_day = self.tokens.contains(&Token::AmPm);
-        let mut after_hour = false;
-        self.write(out, &mut |i, s| {
-            let before_second = matches!(self.tokens.get(i + 1), Some(Token::Date('s', _)));
-            let two = |v: u32, n: usize| if n >= 2 { format!("{v:02}") } else { v.to_string() };
-            let shown = match self.tokens[i] {
-                Token::Date('y', n) if n >= 4 => format!("{y:04}"),
-                Token::Date('y', _) => format!("{:02}", y % 100),
-                Token::Date('d', 3) => WEEKDAYS[weekday_index(y, mo, d)][..3].to_string(),
-                Token::Date('d', n) if n > 3 => WEEKDAYS[weekday_index(y, mo, d)].to_string(),
-                Token::Date('d', n) => two(d, n),
-                Token::Date('h', n) if half_day => two((h + 11) % 12 + 1, n),
-                Token::Date('h', n) => two(h, n),
-                Token::Date('s', n) => two(sec, n),
-                Token::Date(_, n) if after_hour || before_second => two(min, n),
-                Token::Date(_, n) if n < 3 => two(mo, n),
-                Token::Date(_, n) => {
-                    let month = MONTHS.get((mo as usize).wrapping_sub(1)).copied().unwrap_or("");
-                    if n == 3 { month.get(..3).unwrap_or("").to_string() } else { month.to_string() }
-                }
-                Token::AmPm => (if h < 12 { "AM" } else { "PM" }).to_string(),
-                _ => return false,
-            };
-            after_hour = matches!(self.tokens[i], Token::Date('h', _));
-            s.push_str(&shown);
-            true
+    /// Write `n` as a fraction. What shows of a part that is zero, and of the text
+    /// between the parts, is as in the results that Excel stored.
+    fn write_fraction(&self, n: f64, digits: &Digits, out: &mut Formatted) -> bool {
+        let typed: Vec<char> = self.tokens.iter().filter_map(|t| if let Token::Digit(c) = t { Some(*c) } else { None }).collect();
+        let (ints, rest) = typed.split_at(digits.ints);
+        let (tops, bottoms) = rest.split_at(digits.top);
+        let fixed = self.tokens.iter().find_map(|t| if let Token::Slash(d @ 1..) = t { Some(*d) } else { None });
+        let (whole, top, bottom) = fraction(n * 10_f64.powi(digits.shift), fixed, bottoms.len());
+        let mixed = !ints.is_empty();
+        let (whole, top) = if mixed { (whole, top) } else { (0.0, whole * bottom + top) };
+        // 3 as `# ?/?` has no fraction, and as `# 0/?` it has 0/1.
+        let no_fraction = mixed && top == 0.0 && !tops.contains(&'0');
+        // Then there is a whole number at least, if it is a zero.
+        let zero = whole == 0.0 && top == 0.0 && (no_fraction || ints.contains(&'?'));
+        let no_whole = mixed && whole == 0.0 && !zero && !ints.contains(&'0');
+        let blank = |typed: &[char]| if typed.contains(&'?') { Shown::Blank } else { Shown::Hidden };
+        let text = |n: f64| decimal(n, 0, 0).0;
+        let (whole_text, mut top_text) = (if zero { "0".to_string() } else { text(whole) }, text(top));
+        if top_text.is_empty() {
+            top_text.push('0');
+        }
+        let mut whole_places = Places::new(&whole_text, ints.len());
+        whole_places.thousands = digits.thousands;
+        let mut top_places = Places::new(&top_text, tops.len());
+        // Zeros fill the number below on its left, and spaces on its right.
+        let zeros = bottoms.iter().position(|c| *c == '0').map_or(0, |at| bottoms.len() - at);
+        let spaces = if bottoms.contains(&'?') { bottoms.len() } else { 0 };
+        let mut bottom_text = format!("{:<spaces$}", format!("{bottom:0zeros$}"));
+        let mut seen = 0;
+        let mut done = false;
+        self.write(out, &mut |token, s| {
+            let at = seen;
+            let in_fraction = mixed && at >= ints.len() && !done;
+            match token {
+                Token::Digit(_) => seen += 1,
+                Token::Slash(_) => done |= fixed.is_some(),
+                _ if in_fraction && at == ints.len() && no_whole => return blank(&typed[..at + tops.len()]),
+                _ => {}
+            }
+            done |= fixed.is_none() && seen == typed.len();
+            match token {
+                _ if in_fraction && no_fraction => return blank(&typed),
+                Token::Digit(c) if at < ints.len() => whole_places.put(*c, s),
+                Token::Digit(c) if at < ints.len() + tops.len() => top_places.put(*c, s),
+                Token::Digit(_) if fixed.is_none() => s.push_str(&std::mem::take(&mut bottom_text)),
+                _ => return Shown::Typed,
+            }
+            Shown::Written
         });
+        whole + top > 0.0
+    }
+
+    /// Write a date, a time of day or an elapsed time. "Cells formatted with a date or
+    /// time format and which contain date or time values which do not meet the
+    /// requirements specified shall show the pound sign ("#") across the width of the
+    /// cell" (§18.8.31): `None`.
+    ///
+    /// The value is rounded to the last decimal of a second that shows, or to a whole
+    /// second, and what follows is cut off: a second before midnight is `23:59`.
+    /// Declared: that second is also rounded where only the day shows, so that it is
+    /// always the day that would stand beside the time.
+    fn write_date(&self, n: f64, places: usize, out: &mut Formatted) -> Option<()> {
+        let parts = 10_u64.pow(places as u32);
+        // Too large a number becomes the largest there is.
+        let rounded = (n * (86_400 * parts) as f64).round() as u64;
+        let (seconds, part) = (rounded / parts, rounded % parts);
+        let day = u32::try_from(seconds / 86_400).ok().filter(|day| *day < END_OF_DATES)?;
+        let (year, month, date) = date_of(day);
+        // Day 1 is a Sunday, and with the 29 February 1900 that never was the days of
+        // the week are right from the next day on.
+        let weekday = WEEKDAYS[(day as usize + 6) % 7];
+        let month_name = MONTHS[month as usize - 1];
+        let half_day = self.tokens.iter().any(|t| matches!(t, Token::HalfDay(_)));
+        self.write(out, &mut |token, s| {
+            let mut number = |n: u64, len: usize| *s = if len > 1 { format!("{n:02}") } else { n.to_string() };
+            let count = |unit: char| seconds / if unit == 'h' { 3600 } else if unit == 'M' { 60 } else { 1 };
+            match token {
+                // Outside Japan and Taiwan `e` "becomes "yyyy"" and `ee` "becomes "yy"".
+                Token::Year(typed) => match typed.matches(['e', 'E']).count() {
+                    0 => {}
+                    2 => number(u64::from(year % 100), 2),
+                    _ => *s = format!("{year:04}"),
+                },
+                Token::Date('y', 3..) => *s = format!("{year:04}"),
+                // `e-m-d`: the year and a hyphen.
+                Token::Power(_, plus) => *s = format!("{year:04}{}", if *plus { '+' } else { '-' }),
+                Token::Date('y', _) => number(u64::from(year % 100), 2),
+                Token::Date('m', 3) => s.push_str(&month_name[..3]),
+                Token::Date('m', 5) => s.push_str(&month_name[..1]),
+                Token::Date('m', 4..) => s.push_str(month_name),
+                Token::Date('m', len) => number(u64::from(month), *len),
+                Token::Date('d', 3) => s.push_str(&weekday[..3]),
+                Token::Date('d', 4..) => s.push_str(weekday),
+                Token::Date('d', len) => number(u64::from(date), *len),
+                Token::Date('h', len) if half_day => number((count('h') + 11) % 12 + 1, *len),
+                Token::Date(unit, len) => number(count(*unit) % if *unit == 'h' { 24 } else { 60 }, *len),
+                Token::Elapsed(unit, len) => number(count(*unit), *len),
+                Token::Decimals => *s = format!(".{part:0places$}"),
+                Token::HalfDay(names) => s.push_str(names[usize::from(count('h') % 24 >= 12)]),
+                _ => return Shown::Typed,
+            }
+            Shown::Written
+        });
+        Some(())
     }
 }
 
-/// Extract (hour24, minute, second) from a serial's fractional day, for
-/// time-only values (serial < 1) the fork's datetime helper rejects. Mirrors
-/// `excel_datetime_to_ymdhms`'s arithmetic (round the day-fraction to whole
-/// seconds).
-fn time_from_fraction(serial: f64) -> (u32, u32, u32) {
-    let frac = serial.fract().abs();
-    let total = (frac * 86400.0).round() as u32 % 86400;
-    (total / 3600, (total % 3600) / 60, total % 60)
+impl Token {
+    /// Put it out as it is typed.
+    fn typed(&self, s: &mut String) {
+        match self {
+            Token::Literal(text) | Token::Year(text) => s.push_str(text),
+            Token::Digit(c) => s.push(*c),
+            Token::Point => s.push('.'),
+            Token::Comma => s.push(','),
+            Token::Percent => s.push('%'),
+            Token::Power(e, plus) => s.extend([*e, if *plus { '+' } else { '-' }]),
+            Token::Slash(0) => s.push('/'),
+            Token::Slash(n) => *s = format!("/{n}"),
+            Token::Date(c, n) => s.extend(std::iter::repeat_n(c.to_ascii_lowercase(), *n)),
+            _ => {}
+        }
+    }
+}
+
+/// The digits of a whole number on their way to their placeholders.
+struct Places<'a> {
+    digits: &'a str,
+    /// How many placeholders are left.
+    left: usize,
+    begun: bool,
+    thousands: bool,
+    /// Zeros show from here on.
+    zeros: bool,
+}
+
+impl<'a> Places<'a> {
+    fn new(digits: &'a str, left: usize) -> Self {
+        Places { digits, left, begun: false, thousands: false, zeros: false }
+    }
+
+    /// Write what shows at the next placeholder, which is a `c`. The first also takes
+    /// the digits there is no placeholder for.
+    fn put(&mut self, c: char, s: &mut String) {
+        self.left = self.left.saturating_sub(1);
+        let len = self.digits.len();
+        let from = if self.begun { self.left } else { self.left.max(len.saturating_sub(1)) };
+        self.begun = true;
+        self.zeros |= c == '0';
+        for place in (self.left..=from).rev() {
+            let blank = place >= len && !self.zeros;
+            if blank && c == '#' {
+                continue;
+            }
+            let digit = len.checked_sub(place + 1).map_or("0", |i| &self.digits[i..=i]);
+            s.push_str(if blank { " " } else { digit });
+            if self.thousands && place > 0 && place % 3 == 0 {
+                s.push(if blank { ' ' } else { ',' });
+            }
+        }
+    }
+}
+
+/// `n` with an exponent: that, and the digits before and after the point. The
+/// exponent is a multiple of the placeholders before the point, so that `##0.0E+0`
+/// has 12.2E+6.
+fn scientific(n: f64, digits: &Digits) -> (i32, (String, String)) {
+    if n == 0.0 {
+        return (0, decimal(n, 0, digits.decimals));
+    }
+    let step = digits.ints.max(1) as i32;
+    let mut power = power_of(n).div_euclid(step) * step + i32::from(digits.ints == 0);
+    let mut parts = decimal(n, -power, digits.decimals);
+    if parts.0.len() > digits.ints {
+        // 9.99 has become 10.0.
+        power += step;
+        parts = decimal(n, -power, digits.decimals);
+    }
+    (power, parts)
+}
+
+/// The most digits of the lower number of a fraction, more than a number has beside
+/// its whole part.
+const MAX_PLACES: usize = 7;
+
+/// `n` as a whole number and a fraction: over `fixed`, or over a number of up to
+/// `places` digits. That one is the last of the convergents of the continued
+/// fraction with so few digits, not the nearest of all: 0.456 is 1/2 with one digit,
+/// not 4/9. Declared, not measured in Excel for the numbers where it matters.
+fn fraction(n: f64, fixed: Option<u32>, places: usize) -> (f64, f64, f64) {
+    let whole = n.trunc();
+    let part = n - whole;
+    let (mut top, mut bottom) = (0.0, 1.0);
+    if let Some(fixed) = fixed {
+        bottom = f64::from(fixed);
+        top = (part * bottom).round();
+    } else {
+        let most = 10_f64.powi(places.min(MAX_PLACES) as i32);
+        let (mut top_before, mut bottom_before) = (1.0, 0.0);
+        let mut rest = part;
+        while rest > 0.0 {
+            let turned = 1.0 / rest;
+            let times = turned.floor();
+            let next = times * bottom + bottom_before;
+            if next >= most {
+                break;
+            }
+            (top_before, top) = (top, times * top + top_before);
+            (bottom_before, bottom) = (bottom, next);
+            rest = turned - times;
+        }
+    }
+    if top < bottom { (whole, top, bottom) } else { (whole + 1.0, 0.0, bottom) }
+}
+
+/// Year, month and day of a day in the 1900 system, which has a 29 February 1900
+/// and a day 0, as Excel has. The standard's day 0 is 30 December 1899
+/// (§18.17.4.1), so that all days up to that February have other dates there, but the
+/// sheets were made with these.
+fn date_of(day: u32) -> (u32, u32, u32) {
+    match day {
+        0 => return (1900, 1, 0),
+        60 => return (1900, 2, 29),
+        _ => {}
+    }
+    // Days since 1 March of the year 0: with it a year ends in its leap day.
+    let days = day + 693_900 - u32::from(day > 60);
+    let (centuries, days) = (days / 146_097, days % 146_097);
+    let year = (days - days / 1460 + days / 36_524 - days / 146_096) / 365;
+    let days = days - (365 * year + year / 4 - year / 100);
+    let month = (5 * days + 2) / 153;
+    (400 * centuries + year + u32::from(month > 9), (month + 2) % 12 + 1, days - (153 * month + 2) / 5 + 1)
 }
 
 const MONTHS: [&str; 12] = [
@@ -787,12 +1081,5 @@ const WEEKDAYS: [&str; 7] = [
     "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 ];
 
-/// Zeller-style weekday index (0 = Sunday) for a proleptic Gregorian date.
-fn weekday_index(y: i32, m: u32, d: u32) -> usize {
-    let (y, m) = if m < 3 { (y - 1, m + 12) } else { (y, m) };
-    let k = y % 100;
-    let j = y / 100;
-    // Zeller's congruence (Gregorian): 0 = Saturday, 1 = Sunday, …
-    let h = (d as i32 + (13 * (m as i32 + 1)) / 5 + k + k / 4 + j / 4 + 5 * j) % 7;
-    ((h + 6) % 7) as usize
-}
+#[cfg(test)]
+mod tests;
