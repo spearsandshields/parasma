@@ -25,7 +25,8 @@
 //!   direction of the text.
 //! - `w:jc` `center` (§17.4.28) centres the table whatever `tblpX` and
 //!   `tblpXSpec` say. `w:tblInd` (§17.4.50) does nothing.
-//! - Before mode 15 the table hangs out to the left by its left cell margin.
+//! - Before mode 15 the table hangs out to the left by its left cell margin, in
+//!   the body.
 //!
 //! The text:
 //! - It stands beside the table, on both sides, where 21 pt are left after the
@@ -67,12 +68,14 @@
 //!
 //! Declared, not measured:
 //! - In a cell, what the table's place counts from is the cell, as for a picture
-//!   there, and the table does not go above it. A row that a page cuts is cut at
-//!   one height, the table in it as well as the text beside that.
+//!   there, and the table does not go above it. It never hangs out by its cell
+//!   margin, which would lay it over the border of the cell. A row that a page
+//!   cuts is cut at one height, the table in it as well as the text beside that.
 //! - In a header or a footer the margin that a table counts from is the page's
 //!   own (§17.6.11), where a tall header leaves less: its text, which decides how
 //!   tall it is, goes around the table. (A picture counts from what is left,
 //!   measured.)
+//! - Before mode 15 a table there hangs out as one in the body does.
 //! - A footer's text does not give way to a table that the page places, as the
 //!   footer grows up from its last line. The body's text does.
 //! - A table there is not cut, and no place counted from the text sets it above
@@ -151,8 +154,8 @@ pub(crate) struct StandingTable {
 
 impl FloatingTable {
     /// What `props` ask for, those of a table aligned by `jc` in its direction
-    /// `rtl`, with a left cell margin of `cell_margin` px; `None` for a table in
-    /// the text.
+    /// `rtl`, that hangs out by `cell_margin` px before mode 15; `None` for a
+    /// table in the text.
     pub(crate) fn of(props: &TableProperties, jc: STJcTable, rtl: bool, cell_margin: f64) -> Option<Self> {
         let place: &CTTblPPr = props.tblp_pr.as_deref()?;
         let px = |value: &Option<String>| value.as_deref().and_then(parse_twips_signed).map(twips_to_px);

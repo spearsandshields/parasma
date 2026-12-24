@@ -1988,9 +1988,11 @@ fn build_table<'a>(
         .unwrap_or(false);
     // §17.4.57 tblpPr. Such a table has no use for its indent.
     let floating = match host {
-        TableHost::Page | TableHost::Cell { .. } => FloatingTable::of(props, alignment, rtl, table_mar.left).map(Box::new),
+        TableHost::Page => FloatingTable::of(props, alignment, rtl, table_mar.left),
+        // It hangs out over the text no more than an ordinary one there (`TableFit`).
+        TableHost::Cell { .. } => FloatingTable::of(props, alignment, rtl, 0.0),
         TableHost::Story => None,
-    };
+    }.map(Box::new);
 
     let table_rows = laid_out_rows(table);
     // §17.4.52 tblLayout: the table's own, else its style hierarchy's.

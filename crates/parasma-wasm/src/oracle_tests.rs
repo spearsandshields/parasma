@@ -33387,13 +33387,11 @@ fn cell_places(v: &Viewer, idx: usize) -> Vec<(String, f64, f64)> {
 #[test]
 fn the_text_of_a_cell_goes_around_a_floating_table() {
     for mode in [15, 14] {
-        let hang = if mode == 14 { 7.2 } else { 0.0 };
         let page = |cell: &str| layout(in_compat_mode(Some(mode), numbering_docx("", "", &(cell_with(cell) + &story_of_lines(9..10)))));
         let v = page(&(floating_tbl(FROM_TEXT, "", 3000, 0..3) + &story_of_lines(0..5)));
-        let beside = 200.0 - hang;
         assert_stands(&cell_places(&v, 0), &[
-            ("R0", 7.2 - hang, 0.0), ("R2", 7.2 - hang, 40.0),
-            ("T0", beside, 0.0), ("T3", beside, 48.0), ("T4", 0.0, 64.0),
+            ("R0", 7.2, 0.0), ("R2", 7.2, 40.0),
+            ("T0", 200.0, 0.0), ("T3", 200.0, 48.0), ("T4", 0.0, 64.0),
         ]);
         assert_stands(&body_places(&v, 0), &[("T9", 0.0, 80.0)]);
 
@@ -33404,7 +33402,7 @@ fn the_text_of_a_cell_goes_around_a_floating_table() {
         // It reaches up over the line before it.
         let up = r#"w:vertAnchor="text" w:horzAnchor="text" w:tblpY="-240""#;
         let v = page(&(story_of_lines(0..1) + &floating_tbl(up, "", 9360, 0..3) + &story_of_lines(1..2)));
-        assert_stands(&cell_places(&v, 0), &[("R0", 7.2 - hang, 0.0), ("T0", 0.0, 60.0), ("T1", 0.0, 76.0)]);
+        assert_stands(&cell_places(&v, 0), &[("R0", 7.2, 0.0), ("T0", 0.0, 60.0), ("T1", 0.0, 76.0)]);
     }
 }
 
