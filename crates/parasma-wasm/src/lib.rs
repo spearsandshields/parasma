@@ -2044,7 +2044,8 @@ pub struct Viewer {
     /// `memory_budget_bytes` bounds total LINEAR MEMORY (not per-document
     /// allocation: doc bytes, images and caches all count, because the wall
     /// they share is the same wall). Checked at the page-boundary yield
-    /// point; when exceeded, layout returns the pages laid so far and stamps
+    /// point, and after each block that is laid out before its section's first
+    /// page; when exceeded, layout returns the pages laid so far and stamps
     /// `layout_truncated_at = Some(page_count)`. Default 2 GiB: a
     /// measured 2.31 MB/page puts that near 900 pages, and it leaves the same
     /// again in headroom to the 4 GiB wasm32 wall for paint buffers and
@@ -2057,9 +2058,10 @@ pub struct Viewer {
     /// JS can render "showing the first n pages" exactly when it should.
     layout_truncated_at: std::cell::Cell<Option<u32>>,
     /// Native stand-in for `memory_size` (tests inject pressure through it;
-    /// default 0 = never over budget, so the existing suite is untouched).
+    /// default 0 = never over budget, so the existing suite is untouched), and
+    /// how much it grows each time it is read.
     #[cfg(not(target_arch = "wasm32"))]
-    test_memory_bytes: std::cell::Cell<u64>,
+    test_memory_bytes: std::cell::Cell<(u64, u64)>,
 
     /// Fixpoint observability, reset per layout. The counters are written only
     /// by the checkpoint and fixpoint machinery; docs without such floats or
@@ -2241,7 +2243,7 @@ impl Viewer {
             memory_budget_bytes: std::cell::Cell::new(DEFAULT_MEMORY_BUDGET_BYTES),
             layout_truncated_at: std::cell::Cell::new(None),
             #[cfg(not(target_arch = "wasm32"))]
-            test_memory_bytes: std::cell::Cell::new(0),
+            test_memory_bytes: std::cell::Cell::new((0, 0)),
             layout_stats: std::cell::Cell::new(LayoutStats::default()),
             #[cfg(test)]
             force_capture: std::cell::Cell::new(false),
@@ -2300,11 +2302,13 @@ impl Viewer {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.test_memory_bytes.get()
+            let (now, growth) = self.test_memory_bytes.get();
+            self.test_memory_bytes.set((now + growth, growth));
+            now
         }
     }
 
-    /// True once THIS layout run must stop at its next page boundary: either
+    /// True once THIS layout run must stop where it next can: either
     /// the budget is exceeded now, or a prior check already stamped the
     /// truncation (an allocation failure in `push_page` sets the stamp
     /// directly, and the loop must not keep laying pages it cannot store).
@@ -2315,6 +2319,13 @@ impl Viewer {
         }
         let budget = self.memory_budget_bytes.get();
         budget != 0 && self.linear_memory_bytes() > budget
+    }
+
+    /// Stamp the layout as stopped after the pages it has, and count them.
+    fn truncate_layout(&self) -> u32 {
+        let n = self.pages.borrow().len() as u32;
+        self.layout_truncated_at.set(Some(n));
+        n
     }
 
     /// Total linear memory in bytes, for the main thread's
@@ -2336,7 +2347,8 @@ impl Viewer {
     }
 
     /// Set the memory budget in bytes (0 disables; see the field doc — the
-    /// default is provisional). Takes effect at the next page boundary, so it
+    /// default is provisional). Takes effect at the next page boundary, or
+    /// paragraph of a section that has no page yet, so it
     /// may be called while a layout is in flight.
     ///
     /// Headroom note: there is deliberately NO link-time memory cap
@@ -2352,8 +2364,8 @@ impl Viewer {
     /// Native test hook: inject linear-memory pressure.
     #[cfg(not(target_arch = "wasm32"))]
     #[allow(dead_code)] // read only by the truncation tests (cfg(test))
-    pub(crate) fn set_test_memory_bytes(&self, bytes: u64) {
-        self.test_memory_bytes.set(bytes);
+    pub(crate) fn set_test_memory_bytes(&self, bytes: u64, growth: u64) {
+        self.test_memory_bytes.set((bytes, growth));
     }
 
     /// Parse a DOCX from raw bytes. Layout does not run here — call
@@ -3136,6 +3148,7 @@ impl Viewer {
         // document is being loaded), bail at the next page boundary so this
         // future releases the Viewer borrow before the new `loadDocx`.
         let my_gen = self.layout_gen.get();
+        let memory_at_start = self.linear_memory_bytes();
 
         self.pages.borrow_mut().clear();
         self.layout_truncated_at.set(None); // fresh doc/run starts untruncated
@@ -3168,9 +3181,7 @@ impl Viewer {
             // keeps the caller's arithmetic harmless for the <1 page it
             // continues before that check fires.
             if self.pages.borrow_mut().try_reserve(1).is_err() {
-                let n = self.pages.borrow().len() as u32;
-                self.layout_truncated_at.set(Some(n));
-                return Ok(n.saturating_sub(1));
+                return Ok(self.truncate_layout().saturating_sub(1));
             }
             #[cfg(test)]
             self.push_records.borrow_mut().push(PushRecord {
@@ -3260,6 +3271,8 @@ impl Viewer {
             let heads_before_section = running_heads.as_ref().map_or(0, |h| h.len());
             let mut block_caches: Vec<BlockCache> = Vec::new();
             let mut flat_blocks = Vec::new();
+            // Whether the memory budget ended the section before its text did.
+            let mut cut = false;
             flatten_blocks(&section.blocks, &mut flat_blocks);
             for (block_idx, block) in flat_blocks.iter().enumerate() {
                 let mut cap = crate::wml::select::ParaCapture {
@@ -3296,6 +3309,12 @@ impl Viewer {
                 }
                 if let (Some(heads), Some(block)) = (running_heads.as_mut(), block_caches.last()) {
                     heads.collect(block, &para_sink);
+                }
+                // What the document before this one took stays with the wasm
+                // module, and is there for this one to use.
+                if self.should_truncate_layout() && self.linear_memory_bytes() > memory_at_start {
+                    cut = true;
+                    break;
                 }
             }
             drop(page_sizes);
@@ -3983,9 +4002,7 @@ impl Viewer {
                         // NUMPAGES field in a truncated view shows its cached
                         // value — declared, not silent.
                         if self.should_truncate_layout() {
-                            let n = self.pages.borrow().len() as u32;
-                            self.layout_truncated_at.set(Some(n));
-                            return Ok(n);
+                            return Ok(self.truncate_layout());
                         }
                         global_page_idx += 1;
                         if !goes_on && !notes.has_pages_left() { break; }
@@ -5686,7 +5703,7 @@ impl Viewer {
             // mid-sheet, so a size change is promoted to NextPage), and only if no
             // note parts them.
             let next = w.sections.get(sec_idx + 1);
-            let next_is_continuous = !parted && next.is_some_and(|n| {
+            let next_is_continuous = !cut && !parted && next.is_some_and(|n| {
                 matches!(n.break_type, SectionBreakType::Continuous)
                     && (n.geometry.width_px - geo.width_px).abs() < 0.5
                     && (n.geometry.height_px - geo.height_px).abs() < 0.5
@@ -5723,7 +5740,7 @@ impl Viewer {
             // (headers/footers included via the normal finish_page path); gate
             // on the LAST section so intermediate empty sections stay unflushed.
             let force_empty_page =
-                self.pages.borrow().is_empty() && sec_idx + 1 == w.sections.len();
+                self.pages.borrow().is_empty() && (cut || sec_idx + 1 == w.sections.len());
             notes.break_page(sec_idx + 1 == w.sections.len());
             if !current.is_empty() || notes.has_pages_left() || force_empty_page {
                 // Past this section's blocks: what is left of its notes has the
@@ -5738,6 +5755,9 @@ impl Viewer {
             break 'relay;
             } // 'relay: loop
 
+            if cut {
+                return Ok(self.truncate_layout());
+            }
         }
 
         // Publish the captured ParaMeta side table for this

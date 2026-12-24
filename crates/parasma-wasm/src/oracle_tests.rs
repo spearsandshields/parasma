@@ -12847,8 +12847,8 @@ fn rollback_census_covers_every_resume_variant() {
 
 // ── backpressure: layout stops BEFORE the memory wall ────────────────────────
 //
-// The three page-boundary yield points check `should_truncate_layout()`; these
-// tests inject pressure through the native `test_memory_bytes` stand-in (real
+// The page-boundary yield points check `should_truncate_layout()`, and so does
+// each block of a section before its first page; these tests inject pressure through the native `test_memory_bytes` stand-in (real
 // wasm reads `memory_size`). Pressure is raised FROM THE PAGE SINK so the run
 // truncates mid-document, not at page one — the shape a real memory ramp has.
 
@@ -12863,7 +12863,7 @@ fn layout_truncates_at_memory_budget() {
     let n = viewer
         .run_layout_native_with(|idx| {
             if idx == 1 {
-                viewer.set_test_memory_bytes(2_000); // over budget after page 2 lands
+                viewer.set_test_memory_bytes(2_000, 0); // over budget after page 2 lands
             }
         })
         .expect("truncated layout still returns Ok");
@@ -12885,7 +12885,7 @@ fn truncated_layout_is_a_byte_identical_prefix() {
     viewer
         .run_layout_native_with(|idx| {
             if idx == 1 {
-                viewer.set_test_memory_bytes(2_000);
+                viewer.set_test_memory_bytes(2_000, 0);
             }
         })
         .expect("truncated layout");
@@ -12904,7 +12904,7 @@ fn truncation_resets_on_relayout_and_zero_budget_disables() {
 
     // Trip it once…
     viewer.set_memory_budget(1_000.0);
-    viewer.set_test_memory_bytes(2_000);
+    viewer.set_test_memory_bytes(2_000, 0);
     viewer.run_layout_native().expect("truncated layout");
     assert!(viewer.layout_truncated_at_js().is_some(), "precondition: tripped");
 
@@ -12914,6 +12914,28 @@ fn truncation_resets_on_relayout_and_zero_budget_disables() {
     let n = viewer.run_layout_native().expect("full layout");
     assert_eq!(n, full);
     assert_eq!(viewer.layout_truncated_at_js(), None);
+}
+
+/// A section's text is laid out before its first page, so the budget counts there
+/// too: the layout ends with what it has, on a page. Memory a document before it
+/// left behind does not end it, for the text can still use that.
+#[test]
+fn layout_truncates_before_a_sections_first_page() {
+    let section = r#"<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr><w:r><w:t>text</w:t></w:r></w:p>"#;
+    let viewer = layout(perf_docx(&section.repeat(30)));
+    assert_eq!(viewer.page_count(), 1);
+    let lines = || viewer.pages.borrow()[0].elements.len();
+    assert_eq!(lines(), 30);
+
+    viewer.set_memory_budget(1_000.0);
+    viewer.set_test_memory_bytes(0, 100);
+    assert_eq!(viewer.run_layout_native().expect("truncated layout"), 1);
+    assert_eq!(viewer.layout_truncated_at_js(), Some(1));
+    assert!((1..20).contains(&lines()), "{} lines", lines());
+
+    viewer.set_test_memory_bytes(2_000, 0);
+    viewer.run_layout_native().expect("layout");
+    assert_eq!(lines(), 30);
 }
 
 // ─── complex-script shaping coverage — Arabic ───────────────────────────────
