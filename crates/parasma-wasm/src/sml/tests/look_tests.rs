@@ -20,7 +20,7 @@ const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Text {
     pub(super) text: String,
-    font: String,
+    pub(super) font: String,
     color: String,
     pub(super) x: f64,
     pub(super) y: f64,

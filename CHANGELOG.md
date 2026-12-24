@@ -124,6 +124,16 @@ are held stable regardless.
   and exponents show the plain number for now, no longer a broken one.
 - Charts: an axis whose number format has quoted text, such as `"$"#,##0`, shows
   it. Its labels read `$&quot`.
+- Spreadsheets: a number that is wider than its cell no longer loses digits or
+  runs into the next one. It showed its last digits, which read as another number.
+  A plain number now has as many decimals as fit, or an exponent. A number, a date
+  or a time with a format of its own shows in full or as `####`, and so do `TRUE`
+  and errors. A copy, a search and the formula bar have the whole number.
+- Spreadsheets: a plain number has at most 11 characters, as in Excel: 0.1+0.2
+  shows `0.3` and not `0.30000000000000004`, and a very large one `1E+20`. The
+  formula bar shows 15 digits.
+- Spreadsheets: a date before 1900 or after 9999 shows as `####`. It showed as a
+  wrong day, or as a number.
 - Spreadsheets and charts: 1.005 with two decimals is 1.01, as on paper, not
   1.00, and numbers beyond 19 digits are no longer cut to 9223372036854775807.
 - Documents: search finds the text of footnotes and endnotes too. A match there

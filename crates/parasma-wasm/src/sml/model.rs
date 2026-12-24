@@ -21,7 +21,7 @@ use ooxml_sml::types::{Cell, CellType, Font, Stylesheet};
 use crate::engine::fonts::{self, FontCache};
 use crate::engine::units::pt_to_px;
 
-use crate::engine::numfmt::{cell_text, NumberFormat, RawValue};
+use crate::engine::numfmt::{cell_text, general, text_of, written, NumberFormat, RawValue, GENERAL_CHARS};
 use crate::repair::xml_scan::find_tag_end;
 
 use super::blank::blank_format;
@@ -111,13 +111,20 @@ impl SheetFont {
     /// Calibri 11, whose digits are 7.43 wide. A Normal style in bold is
     /// measured by its regular digits, which in most faces are as wide.
     pub(crate) fn digit_px(&self, font_cache: &FontCache) -> f64 {
-        let known = |units: u16| f64::from(units) / 2048.0 * pt_to_px(self.size_pt);
-        digit_units(&self.family)
-            .map(known)
+        self.known_digit_px()
             .or_else(|| self.loaded_digit_px(font_cache))
-            .unwrap_or_else(|| known(CALIBRI_DIGIT))
+            .unwrap_or_else(|| self.units_px(CALIBRI_DIGIT))
             .round()
             .max(1.0)
+    }
+
+    /// The advance of the widest digit, if it is a [known](digit_units) one.
+    pub(super) fn known_digit_px(&self) -> Option<f64> {
+        digit_units(&self.family).map(|units| self.units_px(units))
+    }
+
+    fn units_px(&self, units: u16) -> f64 {
+        f64::from(units) / 2048.0 * pt_to_px(self.size_pt)
     }
 
     fn loaded_digit_px(&self, font_cache: &FontCache) -> Option<f64> {
@@ -185,7 +192,8 @@ pub(crate) enum HAlign {
 pub(crate) enum CellText {
     /// Shared with the workbook's table, or short.
     Plain(Rc<str>),
-    /// Long, and written by the number format at each use.
+    /// Long, or a number that its format has no text for, and written by the
+    /// number format at each use.
     Formatted(CellInput, Rc<NumberFormat>),
 }
 
@@ -196,39 +204,47 @@ pub(crate) enum CellInput {
     Number(f64),
 }
 
+impl CellInput {
+    fn value(&self) -> RawValue<'_> {
+        match self {
+            CellInput::Text(text) => RawValue::Text(text),
+            CellInput::Number(n) => RawValue::Number(*n),
+        }
+    }
+}
+
 impl CellText {
     /// The most bytes of formatted text that a cell keeps for itself.
     pub(super) const SHORT: usize = 64;
 
-    /// The text of `input` in `format`; `raw` is its text in General, which the
-    /// cell keeps too.
+    /// The text of `input` in `format`, or in General without one. `raw` is what
+    /// the cell keeps of it for the formula bar.
     pub(super) fn of(input: CellInput, raw: &Rc<str>, format: Option<&Rc<NumberFormat>>) -> Self {
-        let format = match (&input, format) {
-            (CellInput::Text(_), Some(f)) if f.keeps_text() => return CellText::Plain(raw.clone()),
-            (_, Some(format)) => format.clone(),
-            (_, None) => return CellText::Plain(raw.clone()),
-        };
-        let formatted = CellText::Formatted(input, format);
-        let text = formatted.get();
-        if *text == **raw {
+        if matches!(input, CellInput::Text(_)) && format.is_none_or(|f| f.keeps_text()) {
             return CellText::Plain(raw.clone());
         }
-        if text.len() <= Self::SHORT {
-            return CellText::Plain(text.into());
+        match (written(&input.value(), format.map(|f| &**f), GENERAL_CHARS), format) {
+            (Some(text), _) if *text == **raw => CellText::Plain(raw.clone()),
+            (Some(text), _) if text.len() <= Self::SHORT => CellText::Plain(text.into()),
+            (_, Some(format)) => CellText::Formatted(input, format.clone()),
+            (_, None) => CellText::Plain(raw.clone()),
         }
-        formatted
     }
 
     pub(crate) fn get(&self) -> Cow<'_, str> {
-        let (input, format) = match self {
-            CellText::Plain(text) => return Cow::Borrowed(text),
-            CellText::Formatted(input, format) => (input, format),
-        };
-        let value = match input {
-            CellInput::Text(text) => RawValue::Text(text),
-            CellInput::Number(n) => RawValue::Number(*n),
-        };
-        Cow::Owned(format.apply(&value).text())
+        match self {
+            CellText::Plain(text) => Cow::Borrowed(text),
+            CellText::Formatted(input, format) => Cow::Owned(text_of(&input.value(), format)),
+        }
+    }
+
+    /// The text to draw: that of [`Self::get`], and `None` for a number that its
+    /// format has none for ([`NumberFormat::apply`]).
+    pub(super) fn drawn(&self) -> Option<Cow<'_, str>> {
+        match self {
+            CellText::Plain(text) => Some(Cow::Borrowed(text)),
+            CellText::Formatted(input, format) => written(&input.value(), Some(format), GENERAL_CHARS).map(Cow::Owned),
+        }
     }
 
     /// The whole text to keep, shared where it can be.
@@ -276,8 +292,8 @@ pub(crate) struct CellModel {
     pub(crate) align: HAlign,
     /// The place of its format in the workbook's [`CellFormats`].
     pub(crate) format: u16,
-    /// The RAW (pre-numFmt) value for the formula-bar readout: a number's
-    /// General representation, TRUE/FALSE, or the string itself.
+    /// The RAW (pre-numFmt) value for the formula-bar readout: a number with all
+    /// its digits ([`BAR_CHARS`]), TRUE/FALSE, or the string itself.
     pub(crate) raw: Rc<str>,
 }
 
@@ -509,8 +525,8 @@ pub(crate) fn build_rows(
 /// `<v>`-only path returns Empty for inline-string cells), shared strings from
 /// `strings`, and numbers / booleans / errors via the embedded resolve context,
 /// which also words the error of a shared string that is not there. Text and
-/// numbers are written with the cell's number format, if it has one, else in
-/// the raw General representation.
+/// numbers are written with the cell's number format, if it has one, else as in
+/// General. How wide the cell is does not matter here ([`super::fit`]).
 ///
 /// A longer text than Excel lets a cell hold ends there ([`cell_text`]), for
 /// everything alike: what is drawn, searched, copied and read out in the
@@ -543,10 +559,10 @@ fn resolve_cell(
         CellValue::Empty => (CellText::Plain("".into()), "".into(), HAlign::Left),
         CellValue::String(s) => text(cell_text(&s).into()),
         CellValue::Number(n) => {
-            // Apply the cell's number format (§18.8.30) when present, else the
-            // raw General representation. A date code makes
-            // 45292 read as 2024-01-01; numbers stay right-aligned regardless.
-            formatted(CellInput::Number(n), format_number_raw(n).into(), HAlign::Right)
+            // A date code makes 45292 read as 2024-01-01; numbers stay
+            // right-aligned regardless.
+            let raw = general(n, BAR_CHARS).unwrap_or_default();
+            formatted(CellInput::Number(n), raw.into(), HAlign::Right)
         }
         // Excel displays booleans as upper-case TRUE/FALSE, centered.
         CellValue::Boolean(b) => centered((if b { "TRUE" } else { "FALSE" }).into()),
@@ -606,17 +622,10 @@ fn inline_string_text(rs: &ooxml_sml::types::RichString) -> String {
     out
 }
 
-/// Render a number raw (the General fallback: no number format; integers print
-/// without a trailing `.0`, e.g. the date serial 45292 stays 45292).
-fn format_number_raw(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e15 {
-        format!("{}", n as i64)
-    } else {
-        // Trim to a stable, terse representation (avoids 0.1+0.2 noise tails).
-        let s = format!("{n}");
-        s
-    }
-}
+/// How many characters a number has in the formula bar, at most: all the 15
+/// digits that Excel keeps of it, but no long row of zeros. Declared: Excel's own
+/// limit was not measured.
+const BAR_CHARS: usize = 20;
 
 /// Explicit row height in points (`@ht`), sml-styling-gated field. The whole
 /// `sml` module compiles only when `sml` (and thus `sml-styling`) is armed, so

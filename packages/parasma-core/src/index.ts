@@ -2033,7 +2033,9 @@ export class Viewer {
 
   /**
    * Formula-bar readout (spreadsheets): the cell at a page coordinate, or null.
-   * `x`/`y` are page logical px (the same space `renderPage` paints).
+   * `x`/`y` are page logical px (the same space `renderPage` paints). `raw` has
+   * all the digits of a number, 15 at most. `display` is the number as formatted,
+   * also where the cell is too narrow and shows fewer digits or `####`.
    *
    * Worker-ready async seam: wraps the synchronous wasm primitive and
    * resolves immediately in-process; in worker mode the transport sits

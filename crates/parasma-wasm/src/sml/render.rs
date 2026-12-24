@@ -29,7 +29,8 @@ use crate::engine::paint::{Painter, RunStyle};
 use crate::engine::transform::Xywh;
 
 use super::blank::blank_format;
-use super::format::{CellFont, CellFormat, VAlign};
+use super::fit;
+use super::format::{CellFont, CellFormat, Narrow, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
 use super::heights::one_line_px;
 use super::merges::Outline;
@@ -515,13 +516,12 @@ struct PlacedLine<'a> {
 enum Cut {
     /// It has room.
     No,
-    /// At the edges of its cell: one that wraps never leaves it.
+    /// At the edges of its cell: one that wraps never leaves it, and nor does
+    /// what is no text ([`fit`]).
     AtCell,
     /// At the first and the last x that a line may take: over the EMPTY cells
     /// next to it (left-aligned text spills right, right-aligned left, centred
     /// both ways), up to the first one with text, or to the edge of the content.
-    /// SIMPLIFICATION: Excel renders #### for numbers wider than their column
-    /// instead of spilling; we spill numbers like text.
     Spill(f64, f64),
 }
 
@@ -563,10 +563,13 @@ fn place_texts<'a>(
             continue;
         }
         let format = page.formats.get(cell.format);
-        // Only text wraps, not a number, a truth value or an error. The side
-        // that a value stands at by itself tells it from them.
-        let wraps = format.wrap && cell.align == HAlign::Left;
-        let (clip_x0, clip_x1) = if wraps {
+        // Only text wraps, or runs over the cells beside it, not a number, a
+        // truth value or an error. The side that a value stands at by itself
+        // tells it from them.
+        let is_text = cell.align == HAlign::Left;
+        let wraps = format.wrap && is_text;
+        let stays = wraps || !is_text && format.narrow != Narrow::Spills;
+        let (clip_x0, clip_x1) = if stays {
             (cell.x, cell.x + cell.w)
         } else {
             let (starts, ends) = &rows[&cell.y.to_bits()];
@@ -581,14 +584,23 @@ fn place_texts<'a>(
             continue;
         }
 
-        let style = cell_run_style(&format.font, font_cache);
-        let ruler = Ruler::new(&format.font, &style.family, font_cache, &faces);
+        let mut style = cell_run_style(&format.font, font_cache);
+        let mut ruler = Ruler::new(&format.font, &style.family, font_cache, &faces);
+        let whole = if is_text {
+            cell.text.get()
+        } else {
+            // As wide as the cell, or what has room on both sides of its middle.
+            let middle = cell.x + cell.w / 2.0;
+            let width = 2.0 * (middle - clip_x0).min(clip_x1 - middle);
+            let (shown, size) = fit::shown(cell, width, format, &ruler);
+            (style.font_pt, ruler.font_pt) = (size, size);
+            shown
+        };
         let (above, below) = ruler.line();
 
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
         let align = format.h_align.unwrap_or(cell.align);
 
-        let whole = cell.text.get();
         let in_full = whole.len() <= SHORT_TEXT || drawn + whole.len() <= FULL_TEXT;
         if in_full {
             drawn += whole.len();
@@ -599,7 +611,11 @@ fn place_texts<'a>(
         let line_h = above + below;
         let room = wraps.then_some(wrap::room(cell.w));
         let (part, lines) = if in_full {
-            (0..whole.len(), page.formats.broken.of(&cell.text, room, &ruler))
+            let lines = match room {
+                Some(room) => page.formats.broken.of(&cell.text, room, &ruler),
+                None => wrap::lines(&whole, None, &ruler).into(),
+            };
+            (0..whole.len(), lines)
         } else if wraps {
             let held = match v_align {
                 VAlign::Top | VAlign::Spread => HAlign::Left,
@@ -633,8 +649,10 @@ fn place_texts<'a>(
                 HAlign::Right => box_x + cell.w - CELL_TEXT_INSET_PX - line.advance,
                 HAlign::Center => box_x + (cell.w - line.advance) / 2.0,
             };
+            // A number can need the margin of its cell.
+            let x = if stays && !wraps { x.min(box_x + cell.w - 1.0 - line.advance).max(box_x + 1.0) } else { x };
             if x < box_x - 0.01 || x + line.advance > box_x + cell.w + 0.01 {
-                cut = if wraps { Cut::AtCell } else { Cut::Spill(origin_x + clip_x0, origin_x + clip_x1) };
+                cut = if stays { Cut::AtCell } else { Cut::Spill(origin_x + clip_x0, origin_x + clip_x1) };
             }
             let text = part.start + line.text.start..part.start + line.text.end;
             placed.push(PlacedLine {

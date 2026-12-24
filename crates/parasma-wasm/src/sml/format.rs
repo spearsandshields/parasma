@@ -87,6 +87,34 @@ pub(crate) struct CellFormat {
     pub(crate) v_align: VAlign,
     /// Whether text is broken into lines inside the cell (§18.8.1 `@wrapText`).
     pub(crate) wrap: bool,
+    pub(crate) narrow: Narrow,
+}
+
+/// What becomes of a number in a cell that is too narrow for it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Narrow {
+    /// Pound signs show in its place (§18.8.30).
+    Pounds,
+    /// It is drawn smaller: "the displayed text in the cell should be shrunk to
+    /// fit the cell width" (§18.8.1 `@shrinkToFit`). So is one with a
+    /// `@textRotation`, which is not turned yet and often stands in a column as
+    /// wide as it is high.
+    Shrinks,
+    /// It runs over the cells beside it, among which it is centred (§18.18.40
+    /// `centerContinuous`).
+    Spills,
+}
+
+impl Narrow {
+    fn read(alignment: &CellAlignment) -> Self {
+        use ooxml_sml::types::HorizontalAlignment as H;
+        let turned = alignment.text_rotation.as_ref().is_some_and(|r| r != "0");
+        match alignment.horizontal_alignment() {
+            _ if turned || alignment.shrink_to_fit == Some(true) => Narrow::Shrinks,
+            Some(H::CenterContinuous) => Narrow::Spills,
+            _ => Narrow::Pounds,
+        }
+    }
 }
 
 impl CellFormat {
@@ -105,7 +133,7 @@ impl CellFormat {
         feed_s: &impl Fn(&mut u64, &str),
         h: &mut u64,
     ) {
-        let CellFormat { num_fmt, font, fill, borders, h_align, v_align, wrap } = self;
+        let CellFormat { num_fmt, font, fill, borders, h_align, v_align, wrap, narrow } = self;
         let CellFont { face: SheetFont { family, size_pt }, bold, italic, strikethrough, color } = &**font;
         feed_s(h, num_fmt.as_ref().map_or("", |f| f.code()));
         byte(h, *bold as u8);
@@ -135,6 +163,9 @@ impl CellFormat {
         byte(h, *v_align as u8);
         if *wrap {
             byte(h, 1);
+        }
+        if *narrow != Narrow::Pounds {
+            byte(h, 2 + *narrow as u8);
         }
     }
 }
@@ -184,6 +215,7 @@ impl CellFormats {
             h_align: xf.alignment().and_then(|a| a.horizontal_alignment()).and_then(halign_from_sml),
             v_align: valign_from_sml(xf.alignment().and_then(|a| a.vertical_alignment())),
             wrap: xf.alignment().is_some_and(wraps),
+            narrow: xf.alignment().map_or(Narrow::Pounds, Narrow::read),
         };
         let xfs = stylesheet.cell_xfs.iter().flat_map(|l| &l.xf);
         let mut list: Vec<_> = xfs.take(MAX_RECORDS).map(&mut format).collect();

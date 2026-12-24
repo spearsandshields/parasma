@@ -17,7 +17,8 @@
 //!  - Elapsed time (`[h]`) shows the time of day in its brackets, `mmmmm` is the
 //!    whole month and `A/P` is `AM` or `PM`. A `m` counts as minutes right after
 //!    the hour or right before the second, with no character between.
-//!  - The 1904 date system, and dates before the first day.
+//!  - The 1904 date system. A date before the first day has no text. Declared,
+//!    not measured in Excel: the standard lets dates run back to the year 1.
 
 use ooxml_sml::workbook::{builtin_format_code, excel_date_to_ymd, excel_datetime_to_ymdhms};
 
@@ -73,9 +74,26 @@ pub(crate) fn cell_text(text: &str) -> &str {
     crate::engine::raw_xml::first_chars(text, MAX_CELL_CHARS)
 }
 
-/// One value through one code, as plain text.
+/// `value` in `format`, or in General without one, as plain text. `None` as in
+/// [`NumberFormat::apply`], with `room` for a number in General.
+pub(crate) fn written(value: &RawValue, format: Option<&NumberFormat>, room: usize) -> Option<String> {
+    match (format, value) {
+        (Some(format), _) => Some(format.apply(value, room)?.text()),
+        (None, RawValue::Number(n)) => general(*n, room),
+        (None, RawValue::Text(text)) => Some(text.to_string()),
+    }
+}
+
+/// `value` in `format` as plain text, to read, to search and to copy. A number
+/// that the format has none for is as in General.
+pub(crate) fn text_of(value: &RawValue, format: &NumberFormat) -> String {
+    let formatted = written(value, Some(format), GENERAL_CHARS);
+    formatted.or_else(|| written(value, None, GENERAL_CHARS)).unwrap_or_default()
+}
+
+/// [`text_of`] for one value and a code.
 pub(crate) fn format_value(value: &RawValue, code: &str) -> String {
-    NumberFormat::parse(code).apply(value).text()
+    text_of(value, &NumberFormat::parse(code))
 }
 
 /// A value as its format shows it, left to right. Declared, not drawn yet: the
@@ -255,6 +273,11 @@ impl NumberFormat {
         self.text_section().is_none_or(|s| matches!(s.tokens[..], [Token::Value | Token::General]))
     }
 
+    /// Whether `n` shows as in General, with or without more around it.
+    pub(crate) fn has_general(&self, n: f64) -> bool {
+        self.pick(n).is_some_and(|(section, _)| section.tokens.contains(&Token::General))
+    }
+
     /// The sections for numbers. A code of one section has it for both.
     fn number_sections(&self) -> &[Section] {
         let texts = usize::from(self.sections.len() > 1 && self.text_section().is_some());
@@ -280,7 +303,10 @@ impl NumberFormat {
         })
     }
 
-    pub(crate) fn apply(&self, value: &RawValue) -> Formatted {
+    /// A number in General has at most `room` characters ([`general`]). `None`
+    /// is for one that the format has no text for, which shows as pound signs
+    /// across the width of the cell.
+    pub(crate) fn apply(&self, value: &RawValue, room: usize) -> Option<Formatted> {
         let mut out = Formatted::default();
         match *value {
             RawValue::Text(text) => match self.text_section() {
@@ -289,35 +315,74 @@ impl NumberFormat {
                 // in a cell is not affected by the format code."
                 None => out.push(text),
             },
-            RawValue::Number(n) if !n.is_finite() => out.push(&general_number(n)),
-            RawValue::Number(n) => match self.pick(n) {
-                Some((section, own_sign)) => {
-                    let dated = section.kind == Kind::Date && -n < END_OF_DATES;
-                    if n < 0.0 && !own_sign && !dated {
-                        out.push("-");
-                    }
-                    section.write_number(n.abs(), &mut out);
-                }
+            RawValue::Number(n) if !n.is_finite() => out.push(&n.to_string()),
+            RawValue::Number(n) => {
                 // "If the cell value does not meet any of the criteria, then
                 // pound signs are displayed across the width of the cell."
-                None => {
-                    out.push("####");
-                    out.parts.push(Part::Fill('#'));
+                let (section, own_sign) = self.pick(n)?;
+                if n < 0.0 && !own_sign {
+                    if section.kind == Kind::Date {
+                        return None;
+                    }
+                    out.push("-");
                 }
-            },
+                section.write_number(n.abs(), room, &mut out)?;
+            }
         }
-        out
+        Some(out)
     }
 }
 
-/// The General form of a number (§18.8.30): integers without `.0`, else the
-/// shortest decimal that reads back as the same number.
-fn general_number(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e15 {
-        format!("{}", n as i64)
-    } else {
-        format!("{n}")
+/// How many characters of a number a cell shows in General, "up to 11 digits
+/// (inc. decimal point)" (§18.8.30). In public files the columns that Excel
+/// fitted to such numbers have the width of 11, not of all digits.
+pub(crate) const GENERAL_CHARS: usize = 11;
+
+/// `n` in General (§18.8.30) with at most `room` characters, not counting a
+/// minus sign: as many digits as that takes, of the 15 that Excel keeps, with an
+/// exponent if more of them show so. `None` if there is no room for one that is
+/// not zero.
+///
+/// Declared, not measured in Excel: a number whose digits all have room has no
+/// exponent, so 0.00001234 shows so. The standard has the exponent for what does
+/// not fit, or shows fewer digits without it. A public list of 70 expected texts
+/// for 11 characters agrees, with 0.000000001 beside 1E-10.
+pub(crate) fn general(n: f64, room: usize) -> Option<String> {
+    if !n.is_finite() {
+        return Some(n.to_string());
     }
+    let sign = if n < 0.0 { "-" } else { "" };
+    let n = n.abs();
+    if n.fract() == 0.0 && n < 1e15 && n < 10_f64.powi(room as i32) {
+        return Some(format!("{sign}{n}"));
+    }
+    // The number times ten to the `shift`, and how many of its digits show.
+    let form = |shift: i32, places: usize| {
+        let (ints, decimals) = decimal(n, shift, places);
+        let decimals = decimals.trim_end_matches('0');
+        let digits = format!("{ints}{decimals}").trim_matches('0').len();
+        let ints = if ints.is_empty() { "0" } else { &ints };
+        (if decimals.is_empty() { ints.to_string() } else { format!("{ints}.{decimals}") }, digits)
+    };
+    let mut power = format!("{n:.14e}").rsplit('e').next().and_then(|e| e.parse::<i32>().ok()).unwrap_or(0);
+    let ints = power.max(0) as usize + 1;
+    let mut best = (String::new(), 0);
+    if ints <= room {
+        best = form(0, room.saturating_sub(ints + 1));
+    }
+    if best.0.len() > room || best.1 < form(-power, 14).1 {
+        let end = |power: i32| format!("E{}{:02}", if power < 0 { '-' } else { '+' }, power.abs());
+        let (mut mantissa, digits) = form(-power, room.saturating_sub(end(power).len() + 2));
+        if mantissa == "10" {
+            power += 1;
+            mantissa.pop();
+        }
+        let scientific = mantissa + &end(power);
+        if scientific.len() <= room && (best.0.len() > room || digits > best.1) {
+            best = (scientific, digits);
+        }
+    }
+    (best.1 > 0 && best.0.len() <= room).then(|| format!("{sign}{}", best.0))
 }
 
 /// Whether `word` (lower case) stands at the start of `chars`, in any case.
@@ -565,14 +630,17 @@ impl Section {
     }
 
     /// `n` is not negative; a sign is written before.
-    fn write_number(&self, n: f64, out: &mut Formatted) {
+    fn write_number(&self, n: f64, room: usize, out: &mut Formatted) -> Option<()> {
         match &self.kind {
-            Kind::Plain => self.write_text(&general_number(n), out),
+            Kind::Plain => self.write_text(&general(n, room)?, out),
             Kind::Number(digits) => self.write_digits(n, digits, out),
-            Kind::Date if n < END_OF_DATES => self.write_date(n, out),
-            // No such day. Declared, not measured: the number shows as it is.
-            Kind::Date => out.push(&general_number(n)),
+            // "Cells formatted with a date or time format and which contain date
+            // or time values which do not meet the requirements specified shall
+            // show the pound sign ("#") across the width of the cell" (§18.8.31).
+            Kind::Date if n >= END_OF_DATES => return None,
+            Kind::Date => self.write_date(n, out),
         }
+        Some(())
     }
 
     fn write_digits(&self, n: f64, digits: &Digits, out: &mut Formatted) {

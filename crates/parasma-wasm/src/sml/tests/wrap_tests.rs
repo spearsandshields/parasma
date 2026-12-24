@@ -142,7 +142,7 @@ fn only_text_wraps() {
     let cells = r#"<c r="A1" s="1"><v>123456789.123</v></c><c r="C1" s="1" t="b"><v>1</v></c><c r="E1" s="1" t="str"><v>123456789 123</v></c>"#;
     for view in views(&sheet(&[r#"wrapText="1" horizontal="left""#], cells, ""), &calibri_font_cache()) {
         let texts: Vec<_> = view.texts.iter().map(|t| t.text.as_str()).collect();
-        assert_eq!(texts, ["123456789.123", "TRUE", "123456", "789 123"]);
+        assert_eq!(texts, ["1.23E+08", "TRUE", "123456", "789 123"]);
     }
 }
 

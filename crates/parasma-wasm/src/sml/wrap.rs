@@ -55,7 +55,7 @@ impl<'r, 'f> Ruler<'r, 'f> {
     /// A character that the font lacks comes from a font of the browser. It is
     /// about as wide as high in the East Asian scripts, and half that in others.
     /// So is each one as long as there is no font at all.
-    fn advances(&self, text: &str, shaped: bool) -> Vec<f64> {
+    pub(super) fn advances(&self, text: &str, shaped: bool) -> Vec<f64> {
         let em = pt_to_px(self.font_pt);
         let guess = |c| if font_slot_class(c) == FontSlot::EastAsia { em } else { em / 2.0 };
         let Some(font) = self.font else {
@@ -275,9 +275,10 @@ const MOST_KEPT: usize = 4093;
 const MOST_KEPT_BYTES: usize = 4 << 20;
 
 impl BrokenLines {
-    /// The [`lines`] of the whole of `text`.
-    pub(super) fn of(&self, text: &CellText, room: Option<f64>, ruler: &Ruler) -> Rc<[Line]> {
-        let (CellText::Plain(text), Some(width)) = (text, room) else { return lines(&text.get(), room, ruler).into() };
+    /// The [`lines`] of the whole of `text` where one has `width` pixels.
+    pub(super) fn of(&self, text: &CellText, width: f64, ruler: &Ruler) -> Rc<[Line]> {
+        let room = Some(width);
+        let CellText::Plain(text) = text else { return lines(&text.get(), room, ruler).into() };
         let by = (ruler.font_id(), ruler.font_pt, width);
         let mut kept = self.0.borrow_mut();
         if kept.places.is_empty() || kept.bytes > MOST_KEPT_BYTES {

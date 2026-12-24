@@ -14,6 +14,7 @@
 
 mod blank_tests;
 mod bounds_tests;
+mod fit_tests;
 mod height_tests;
 mod hidden_tests;
 mod index_tests;
@@ -903,7 +904,7 @@ const RENDERER_GEOMETRY_HASH: u64 = 0x1dcc42e005bcbaf8;
 
 #[cfg(test)]
 mod numfmt_tests {
-    use crate::engine::numfmt::{format_value, resolve_format_code, NumberFormat, Part, RawValue};
+    use crate::engine::numfmt::{format_value, general, resolve_format_code, NumberFormat, Part, RawValue, GENERAL_CHARS};
     use ooxml_sml::workbook::excel_date_to_ymd;
 
     /// Format a numeric value through a format code.
@@ -1187,9 +1188,10 @@ mod numfmt_tests {
             (2065551234.0, phone, "(206) 555-1234"),
             // A colour or a condition alone leaves the number as it is.
             (99.0, "[Red][<=100];[Blue][>100]", "99"),
-            // No section for this number.
-            (5.0, "[<1]0;[>9]0", "####"),
         ]);
+        // No section for this number: pound signs, and in words its own digits.
+        assert_eq!(NumberFormat::parse("[<1]0;[>9]0").apply(&RawValue::Number(5.0), GENERAL_CHARS), None);
+        assert_eq!(fnum(5.0, "[<1]0;[>9]0"), "5");
     }
 
     #[test]
@@ -1229,7 +1231,7 @@ mod numfmt_tests {
             (3.0, "*-0", "3"),
             (1234.5, "#,##0.00_);(#,##0.00)", "1,234.50 "),
         ]);
-        let parts = |n, code: &str| NumberFormat::parse(code).apply(&RawValue::Number(n));
+        let parts = |n, code: &str| NumberFormat::parse(code).apply(&RawValue::Number(n), GENERAL_CHARS).unwrap();
         let text = |s: &str| Part::Text(s.to_string());
         let money = parts(1234.5, &code);
         assert_eq!(money.parts, [Part::Pad('('), text("$"), Part::Fill(' '), text("1,234.50"), Part::Pad(')')]);
@@ -1255,8 +1257,83 @@ mod numfmt_tests {
             }
             format_value(&RawValue::Text("é"), &code);
         }
-        // There is no day after 9999-12-31.
-        all(&[(2958465.0, "yyyy-mm-dd", "9999-12-31"), (2958466.0, "yyyy-mm-dd", "2958466"), (-3e6, "yyyy-mm-dd", "-3000000")]);
+    }
+
+    /// §18.8.31: a value that is no date shows as pound signs. In words it is the
+    /// number.
+    #[test]
+    fn what_is_no_day_has_no_date() {
+        all(&[(2958465.0, "yyyy-mm-dd", "9999-12-31"), (0.25, "h:mm", "6:00"), (-0.25, "h:mm;-h:mm", "-6:00")]);
+        for (n, code, digits) in [(2958466.0, "yyyy-mm-dd", "2958466"), (-3e6, "yyyy-mm-dd", "-3000000"), (-1.0, "m/d/yyyy", "-1"), (-0.25, "h:mm", "-0.25")] {
+            assert_eq!(NumberFormat::parse(code).apply(&RawValue::Number(n), GENERAL_CHARS), None, "{n}");
+            assert_eq!(fnum(n, code), digits);
+        }
+    }
+
+    /// §18.8.30 "up to 11 digits (inc. decimal point)", the sign apart.
+    #[test]
+    fn a_number_in_general_has_eleven_characters() {
+        all(&[
+            (0.1 + 0.2, "General", "0.3"),
+            (1.0 / 3.0, "General", "0.333333333"),
+            (-2.0 / 3.0, "General", "-0.666666667"),
+            (0.9087887802741321, "General", "0.90878878"),
+            (99999999999.0, "General", "99999999999"),
+            (1e11, "General", "1E+11"),
+            (-123456789012.0, "General", "-1.23457E+11"),
+            (1234567.891234, "General", "1234567.891"),
+            (1234567890.12, "General", "1234567890"),
+            (12345678901.5, "General", "12345678902"),
+            (99999999999.7, "General", "1E+11"),
+            (99999.999999999, "General", "100000"),
+            (0.00012345678, "General", "0.000123457"),
+            (0.00001, "General", "0.00001"),
+            (0.00001234, "General", "0.00001234"),
+            (0.0000123456, "General", "1.23456E-05"),
+            (1.23456789e-7, "General", "1.23457E-07"),
+            (9.9999999e-7, "General", "0.000001"),
+            (1e-9, "General", "0.000000001"),
+            (1e-10, "General", "1E-10"),
+            (-1.123459e-10, "General", "-1.12346E-10"),
+            (1e20, "General", "1E+20"),
+            (1.5e300, "General", "1.5E+300"),
+            (9.9999999e99, "General", "1E+100"),
+            (-0.0, "General", "0"),
+            (1.0 / 3.0, "General\" kg\"", "0.333333333 kg"),
+        ]);
+    }
+
+    #[test]
+    fn a_number_in_general_takes_the_room_there_is() {
+        let forms = |n: f64| (1..=11).rev().filter_map(|room| general(n, room)).collect::<Vec<_>>();
+        let mut thirds = forms(1.0 / 3.0);
+        thirds.dedup();
+        assert_eq!(thirds[..3], ["0.333333333", "0.33333333", "0.3333333"]);
+        assert_eq!(thirds.last().unwrap(), "0.3", "never 0");
+        let cases: [(f64, usize, Option<&str>); 13] = [
+            (1234.5678, 8, Some("1234.568")),
+            (1234.5678, 5, Some("1235")),
+            (1234.5678, 4, Some("1235")),
+            (1234.5678, 3, None),
+            (0.000045678, 8, Some("4.57E-05")),
+            (0.00045678, 8, Some("0.000457")),
+            (0.0001, 5, Some("1E-04")),
+            (0.0001, 4, None),
+            (123456789.0, 8, Some("1.23E+08")),
+            (999999999.0, 8, Some("1E+09")),
+            (100000.0, 5, Some("1E+05")),
+            (9.96, 3, Some("10")),
+            (-12.5, 3, Some("-13")),
+        ];
+        for (n, room, shown) in cases {
+            assert_eq!(general(n, room).as_deref(), shown, "{n} in {room}");
+        }
+        for n in [0.0, 5e-324, f64::MAX, -1e15, 123456789012345680.0, 0.1] {
+            for room in 1..30 {
+                let shown = general(n, room);
+                assert!(shown.is_none_or(|s| s.trim_start_matches('-').len() <= room), "{n} in {room}");
+            }
+        }
     }
 }
 
