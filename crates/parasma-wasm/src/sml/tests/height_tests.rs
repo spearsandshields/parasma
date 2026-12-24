@@ -119,9 +119,22 @@ fn a_height_that_the_file_gives_stays() {
     assert_eq!(one(r#"ht="22.5""#), 30.0);
     assert_eq!(one(r#"ht="22.5" customHeight="1""#), 30.0);
     assert_eq!(one(r#"hidden="1""#), 0.0);
+    assert_eq!(height("", r#"<row hidden="1"/>"#, ""), 0.0, "without cells too");
     // §18.3.1.81: rows as high as a height set by hand need not say so.
     assert_eq!(height(r#"<sheetFormatPr defaultRowHeight="18" customHeight="1"/>"#, &row(&cells), ""), 24.0);
     assert_eq!(height(r#"<sheetFormatPr defaultRowHeight="60"/>"#, &row(&cells), ""), 80.0, "never less than the default");
+}
+
+/// Of a row that is there twice the last one counts, and one that no sheet has
+/// does not.
+#[test]
+fn rows_out_of_order_have_their_heights_too() {
+    let end = |rows: &str| {
+        let r = open(STYLES, &format!(r#"<sheetData>{rows}<row r="9"><c r="A9"><v>5</v></c></row></sheetData>"#));
+        views(&r, &calibri_font_cache())[0].texts.iter().find(|t| t.text == "5").expect("the last cell").y
+    };
+    let rows = r#"<row r="7" ht="30"/><row r="2" ht="60"/><row r="4000000000" ht="60"/><row r="4"/><row r="2" ht="45"/>"#;
+    assert!((end(rows) - end("") - 20.0 - 40.0).abs() < 1e-6);
 }
 
 #[test]

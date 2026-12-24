@@ -91,6 +91,8 @@ are held stable regardless.
   heights. Such rows all had the default height, and most of a longer text was
   not to be seen. The sheet prints on more pages then. A row with a height of its
   own keeps it.
+- Spreadsheets: a hidden row without cells takes no room in print either. It was
+  printed as an empty one.
 - Spreadsheets: a title merged over empty columns has its whole width in the grid,
   and stands in the middle of it. It was cut off after the last column with a
   cell of its own. The same goes for rows, and one can scroll to the end of both.
