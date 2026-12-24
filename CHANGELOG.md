@@ -79,7 +79,8 @@ are held stable regardless.
   missing. Printed pages still begin there.
 - Spreadsheets: coloured cells next to each other show no thin lines between
   them or along their edges, at any zoom and wherever the sheet is scrolled to.
-  Gridlines, borders and the frames of merged cells are sharp there too.
+  Gridlines, borders and the frames of merged cells are sharp there too, and
+  medium and thick borders close their corners.
 - Spreadsheets: a cell with the format "wrap text" breaks its text into lines
   inside the cell, and so does one whose text is justified or distributed. The
   text ran over the cells next to it, or was cut off there. Lines that have no

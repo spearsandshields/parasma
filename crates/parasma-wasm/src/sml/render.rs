@@ -827,6 +827,17 @@ fn paint_borders(p: &dyn Painter, (x, y, w, h): Xywh, [left, right, top, bottom]
             p.fill_on_pixels(x0, y0, x1, y1, edge.width_px);
         }
     }
+    for (across, y) in [(top, y), (bottom, y1)] {
+        for (down, x) in [(left, x), (right, x1)] {
+            if let (Some(across), Some(down)) = (across, down) {
+                let width = across.width_px.min(down.width_px);
+                if width > 1.0 {
+                    p.set_fill_style_str(&across.color);
+                    p.fill_on_pixels(x, y, x, y, width);
+                }
+            }
+        }
+    }
 }
 
 /// Fill a box of a sheet in the fill colour, on whole device pixels: one that
@@ -1306,12 +1317,9 @@ fn paint_cell_selection(p: &dyn Painter, cs: &super::select::CellSelPaint, ox: f
     p.set_global_alpha(1.0);
 
     // Range border (thin), and that of the active cell (thick, to tell it apart).
-    let frame = |x: f64, y: f64, x1: f64, y1: f64, width: f64| {
-        for (x0, y0, x1, y1) in [(x, y, x, y1), (x1, y, x1, y1), (x, y, x1, y), (x, y1, x1, y1)] {
-            p.fill_on_pixels(x0, y0, x1, y1, width);
-        }
-    };
-    frame(rx, ry, rx + rw, ry + rh, 1.0);
-    frame(ax, ay, ar, ab, 2.0);
+    for (cells, width_px) in [((rx, ry, rw, rh), 1.0), ((ax, ay, aw, ah), 2.0)] {
+        let side = Some(Edge { width_px, color: SEL_TINT.to_string(), dash: None, ..Default::default() });
+        paint_borders(p, cells, [&side; 4]);
+    }
     p.restore();
 }

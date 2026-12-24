@@ -1254,7 +1254,7 @@ mod tests {
         let canvases = [(1.0, 0.5), (1.25, 0.0), (1.5, -2.25), (2.0, 0.0), (0.4, 7.0)].map(|(s, e)| Mat::scale_translate(s, s, e, 2.0 * e));
         let mut out = Vec::new();
         for m in canvases.into_iter().chain([turned]) {
-            for args in [[0.5, 19.2, 61.5, 38.4, 0.0], [-3.7, 10.0, -3.7, 29.2, 1.0], [12.3, 6.6, 73.3, 6.6, 3.0]] {
+            for args in [[0.5, 19.2, 61.5, 38.4, 0.0], [-3.7, 10.0, -3.7, 29.2, 1.0], [12.3, 6.6, 73.3, 6.6, 3.0], [12.3, 6.6, 12.3, 6.6, 2.0]] {
                 let [x0, y0, x1, y1, width] = args;
                 let (x, y, w, h) = crate::engine::paint::on_pixels(Some(m), x0, y0, x1, y1, width);
                 let list = |of: &[f64]| of.iter().map(|v| json_num(*v)).collect::<Vec<_>>().join(", ");

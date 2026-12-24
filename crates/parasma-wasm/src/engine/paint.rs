@@ -393,8 +393,10 @@ pub(crate) trait Painter {
     /// A `width` above 0 makes it a line from the one point to the other, which
     /// lie on one axis: as many device pixels wide as come closest, at least one.
     /// A line of width 1 lies after its place, one of 2 on both sides of it, and
-    /// one of 3 has one unit before it and two after. It goes as far past its two
-    /// ends, so that lines which meet there close their corner.
+    /// one of 3 has one unit before it and two after. It begins and ends as a line
+    /// of width 1 across it does, so that it does not stick out where it meets
+    /// one. From a point to itself it is a square, which closes the corner of two
+    /// wider lines.
     #[allow(dead_code)] // Only a sheet is drawn so.
     fn fill_on_pixels(&self, x0: f64, y0: f64, x1: f64, y1: f64, width: f64);
 
@@ -597,8 +599,9 @@ pub(crate) fn on_pixels(matrix: Option<Mat>, x0: f64, y0: f64, x1: f64, y1: f64,
     // The same edge of two boxes, worked out two ways, may differ in its last bits.
     let near = |at: f64| (at + 0.5 + 1e-6).floor();
     let axis = |from: f64, to: f64, scale: f64, shift: f64| {
-        let thick = if width > 0.0 { near(width * scale).max(1.0) } else { 0.0 };
-        let before = near((width / 2.0).floor() * scale);
+        let wide = if from == to { width } else { width.min(1.0) };
+        let thick = if width > 0.0 { near(wide * scale).max(1.0) } else { 0.0 };
+        let before = near((wide / 2.0).floor() * scale);
         let start = near(from * scale + shift) - before;
         let end = near(to * scale + shift) - before + thick;
         ((start - shift) / scale, (end - start) / scale)
@@ -1264,12 +1267,14 @@ mod offset_tests {
     }
 
     #[test]
-    fn lines_on_pixels_close_their_corner() {
+    fn a_line_on_pixels_ends_at_the_far_side_of_a_thin_one() {
         let m = Some(Mat::scale_translate(2.0, 2.0, 0.0, 0.0));
         // Down the right side of a box and along its foot, 1 wide and 2 wide.
         assert_eq!(on_pixels(m, 10.0, 0.0, 10.0, 20.0, 1.0), (10.0, 0.0, 1.0, 21.0));
         assert_eq!(on_pixels(m, 0.0, 20.0, 10.0, 20.0, 1.0), (0.0, 20.0, 11.0, 1.0));
-        assert_eq!(on_pixels(m, 10.0, 0.0, 10.0, 20.0, 2.0), (9.0, -1.0, 2.0, 22.0));
+        assert_eq!(on_pixels(m, 10.0, 0.0, 10.0, 20.0, 2.0), (9.0, 0.0, 2.0, 21.0));
+        // And the corner of two wide ones.
+        assert_eq!(on_pixels(m, 10.0, 20.0, 10.0, 20.0, 2.0), (9.0, 19.0, 2.0, 2.0));
         // Turned, it is drawn where it was asked for.
         let turned = Some(Mat { a: 0.0, b: 2.0, c: -2.0, d: 0.0, e: 0.0, f: 0.0 });
         assert_eq!(on_pixels(turned, 1.0, 2.0, 4.0, 6.0, 0.0), (1.0, 2.0, 3.0, 4.0));

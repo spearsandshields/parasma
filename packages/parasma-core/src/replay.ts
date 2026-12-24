@@ -114,8 +114,9 @@ function fillOnPixels(ctx: CanvasRenderingContext2D, m: Matrix, x0: number, y0: 
   const { a, d, e, f } = m.b === 0 && m.c === 0 && m.a > 0 && m.d > 0 ? m : IDENTITY;
   const near = (at: number): number => Math.floor(at + 0.5 + 1e-6);
   const axis = (from: number, to: number, scale: number, shift: number): [number, number] => {
-    const thick = width > 0 ? Math.max(near(width * scale), 1) : 0;
-    const before = near(Math.floor(width / 2) * scale);
+    const wide = from === to ? width : Math.min(width, 1);
+    const thick = width > 0 ? Math.max(near(wide * scale), 1) : 0;
+    const before = near(Math.floor(wide / 2) * scale);
     const start = near(from * scale + shift) - before;
     const end = near(to * scale + shift) - before + thick;
     return [(start - shift) / scale, (end - start) / scale];

@@ -112,14 +112,30 @@ SetGlobalAlpha 0.15
 SetFillStyle "#217346"
 FillOnPixels 6.00 22.33 189.00 82.33 w0.00
 SetGlobalAlpha 1.00
+SetFillStyle "#217346"
 FillOnPixels 6.00 -7.00 6.00 82.33 w1.00
+SetFillStyle "#217346"
 FillOnPixels 189.00 -7.00 189.00 82.33 w1.00
+SetFillStyle "#217346"
 FillOnPixels 6.00 -7.00 189.00 -7.00 w1.00
+SetFillStyle "#217346"
 FillOnPixels 6.00 82.33 189.00 82.33 w1.00
+SetFillStyle "#217346"
 FillOnPixels 6.00 -7.00 6.00 22.33 w2.00
+SetFillStyle "#217346"
 FillOnPixels 189.00 -7.00 189.00 22.33 w2.00
+SetFillStyle "#217346"
 FillOnPixels 6.00 -7.00 189.00 -7.00 w2.00
+SetFillStyle "#217346"
 FillOnPixels 6.00 22.33 189.00 22.33 w2.00
+SetFillStyle "#217346"
+FillOnPixels 6.00 -7.00 6.00 -7.00 w2.00
+SetFillStyle "#217346"
+FillOnPixels 189.00 -7.00 189.00 -7.00 w2.00
+SetFillStyle "#217346"
+FillOnPixels 6.00 22.33 6.00 22.33 w2.00
+SetFillStyle "#217346"
+FillOnPixels 189.00 22.33 189.00 22.33 w2.00
 Restore
 Restore
 SetFillStyle "#f0f0f0"

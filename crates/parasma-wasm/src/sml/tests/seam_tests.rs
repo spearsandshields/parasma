@@ -19,25 +19,24 @@ const PAPER: &str = "#ffffff";
 /// A device pixel that a box covers only in part.
 const SEAM: &str = "a seam";
 
-/// Format 1 is yellow, 2 green, and 3 has a thin blue box. Rows are 19.2 pixels
-/// high.
+/// Format 1 is yellow, 2 green, 3 has a thin blue box, and 4 a medium one. Rows
+/// are 19.2 pixels high.
 fn sheet(xml: &str) -> SmlRenderer {
     let solid = |rgb: &str| format!(r#"<fill><patternFill patternType="solid"><fgColor rgb="{rgb}"/></patternFill></fill>"#);
-    let blue = ["left", "right", "top", "bottom"].map(|s| format!(r#"<{s} style="thin"><color rgb="FF0000FF"/></{s}>"#)).concat();
+    let blue = |style: &str| ["left", "right", "top", "bottom"].map(|s| format!(r#"<{s} style="{style}"><color rgb="FF0000FF"/></{s}>"#)).concat();
+    let (thin, medium) = (blue("thin"), blue("medium"));
     let (yellow, green) = (solid("FFFFFF00"), solid("FF00FF00"));
     let styles = format!(
-        r#"<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill/><fill/>{yellow}{green}</fills><borders><border/><border>{blue}</border></borders><cellXfs><xf/><xf fillId="2"/><xf fillId="3"/><xf borderId="1"/></cellXfs>"#
+        r#"<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill/><fill/>{yellow}{green}</fills><borders><border/><border>{thin}</border><border>{medium}</border></borders><cellXfs><xf/><xf fillId="2"/><xf fillId="3"/><xf borderId="1"/><xf borderId="2"/></cellXfs>"#
     );
     open(&styles, &format!(r#"<sheetFormatPr defaultRowHeight="14.4"/>{xml}"#))
 }
 
-/// The colours that show along a line of device pixels through the grid, each with
-/// how many pixels it has: down the middle of a column, or across the middle of a
-/// row, both counted from 0, on a canvas of `scale` that is scrolled to `scroll`.
-fn colours(r: &SmlRenderer, scale: f64, scroll: (f64, f64), column: Option<usize>, row: usize, pixels: usize) -> Vec<(String, usize)> {
-    let fc = calibri_font_cache();
+/// What the grid fills on a canvas of `scale` that is scrolled to `scroll`, in
+/// device pixels, the last on top.
+fn painted(r: &SmlRenderer, scale: f64, scroll: (f64, f64)) -> Vec<(String, [f64; 4])> {
     let rec = RecordingPainter::new();
-    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 1200.0, 600.0, 1.0, &fc, &HashMap::new(), None, None, None).expect("grid");
+    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, 1200.0, 600.0, 1.0, &calibri_font_cache(), &HashMap::new(), None, None, None).expect("grid");
     let canvas = Some(Mat::scale_translate(scale, scale, 0.0, 0.0));
     let (mut fill, mut boxes) = (String::new(), Vec::new());
     for cmd in rec.take() {
@@ -50,19 +49,36 @@ fn colours(r: &SmlRenderer, scale: f64, scroll: (f64, f64), column: Option<usize
             _ => {}
         }
     }
-    let geom = &r.ensure_geom(0, &fc).expect("geometry").geom;
-    let x = grid::row_gutter_width_for_max_row(geom.max_row) - scroll.0 + (column.unwrap_or(0) as f64 + 0.5) * 61.0;
-    let y = grid::COL_GUTTER_H - scroll.1 + (row as f64 + 0.5) * 19.2;
-    let start = ((x * scale).floor() + 0.5, (y * scale).floor() + 0.5);
+    boxes
+}
+
+/// The device pixel that holds the place `(column, row)` of the grid, both
+/// counted from 0 and in cells: `(1.5, 0.5)` is the middle of B1.
+fn pixel(r: &SmlRenderer, scale: f64, scroll: (f64, f64), (column, row): (f64, f64)) -> (f64, f64) {
+    let geom = &r.ensure_geom(0, &calibri_font_cache()).expect("geometry").geom;
+    let x = grid::row_gutter_width_for_max_row(geom.max_row) - scroll.0 + column * 61.0;
+    let y = grid::COL_GUTTER_H - scroll.1 + row * 19.2;
+    ((x * scale + 1e-6).floor(), (y * scale + 1e-6).floor())
+}
+
+/// The colour of a device pixel. Where a box covers it only in part, what lies
+/// below shows through.
+fn color_of(boxes: &[(String, [f64; 4])], (x, y): (f64, f64)) -> &str {
+    let part = |from: f64, to: f64, at: f64| to.min(at + 1.0) - from.max(at);
+    let covered = |[x0, y0, x1, y1]: [f64; 4]| part(x0, x1, x).min(part(y0, y1, y));
+    let top = boxes.iter().rev().find(|(_, b)| covered(*b) > 1e-6);
+    top.map_or(PAPER, |(color, b)| if covered(*b) > 1.0 - 1e-6 { color } else { SEAM })
+}
+
+/// The colours that show along a line of device pixels through the grid, each with
+/// how many pixels it has: down the middle of a column, or across the middle of a
+/// row, both counted from 0.
+fn colours(r: &SmlRenderer, scale: f64, scroll: (f64, f64), column: Option<usize>, row: usize, pixels: usize) -> Vec<(String, usize)> {
+    let boxes = painted(r, scale, scroll);
+    let (x, y) = pixel(r, scale, scroll, (column.unwrap_or(0) as f64 + 0.5, row as f64 + 0.5));
     let mut shown: Vec<(String, usize)> = Vec::new();
     for k in 0..pixels {
-        let (px, py) = if column.is_some() { (start.0, start.1 + k as f64) } else { (start.0 + k as f64, start.1) };
-        // How much of the pixel a box covers. One that is covered in part lets
-        // what lies below show through.
-        let part = |from: f64, to: f64, at: f64| to.min(at + 0.5) - from.max(at - 0.5);
-        let covered = |[x0, y0, x1, y1]: [f64; 4]| part(x0, x1, px).min(part(y0, y1, py));
-        let top = boxes.iter().rev().find(|(_, b)| covered(*b) > 1e-6);
-        let color = top.map_or(PAPER, |(color, b)| if covered(*b) > 1.0 - 1e-6 { color } else { SEAM });
+        let color = color_of(&boxes, if column.is_some() { (x, y + k as f64) } else { (x + k as f64, y) });
         match shown.last_mut() {
             Some((last, n)) if last == color => *n += 1,
             _ => shown.push((color.to_string(), 1)),
@@ -104,6 +120,31 @@ fn a_border_stands_where_its_cell_ends() {
         let across = colours(&r, scale, scroll, None, 1, (4.0 * 61.0 * scale) as usize);
         assert_eq!(names(&across), [PAPER, YELLOW, BLUE, PAPER, BLUE, GREEN, GRIDLINE, PAPER], "at {scale} from {scroll:?}");
     }
+}
+
+#[test]
+fn a_wide_border_closes_its_corners_and_does_not_pass_a_thin_one() {
+    // At a scale of 1 a medium line lies one pixel on either side of its edge.
+    let around = |r: &SmlRenderer, corner: (f64, f64)| {
+        let (boxes, (x, y)) = (painted(r, 1.0, (0.0, 0.0)), pixel(r, 1.0, (0.0, 0.0), corner));
+        [-2.0, -1.0, 0.0, 1.0].map(|dy| {
+            [-2.0, -1.0, 0.0, 1.0].map(|dx| if color_of(&boxes, (x + dx, y + dy)) == BLUE { '#' } else { '.' }).iter().collect::<String>()
+        })
+    };
+    let boxed = sheet(r#"<sheetData><row r="2"><c r="B2" s="4"/></row></sheetData>"#);
+    assert_eq!(around(&boxed, (1.0, 1.0)), ["....", ".###", ".###", ".##."], "left and top");
+    assert_eq!(around(&boxed, (2.0, 2.0)), [".##.", "###.", "###.", "...."], "right and bottom");
+    // B2 has a medium line at its left, which begins at the thin foot of B1.
+    let side = r#"<border><left style="medium"><color rgb="FF0000FF"/></left></border>"#;
+    let foot = r#"<border><bottom style="thin"><color rgb="FF0000FF"/></bottom></border>"#;
+    let styles = format!(
+        r#"<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><borders><border/>{side}{foot}</borders><cellXfs><xf/><xf borderId="1"/><xf borderId="2"/></cellXfs>"#
+    );
+    let met = open(
+        &styles,
+        r#"<sheetFormatPr defaultRowHeight="14.4"/><sheetData><row r="1"><c r="A1" s="2"/><c r="B1" s="2"/></row><row r="2"><c r="B2" s="1"/></row></sheetData>"#,
+    );
+    assert_eq!(around(&met, (1.0, 1.0)), ["....", "....", "####", ".##."], "where it begins");
 }
 
 #[test]

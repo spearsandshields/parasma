@@ -270,12 +270,14 @@ const EXPECT: Record<string, (args: Arg[]) => Call[]> = {
   OP_CLEAR_LINE_DASH: () => [call("setLineDash", [])],
   OP_FILL_ON_PIXELS: (args) => {
     // On whole numbers already: a box as it is, and a line of width 2 with one
-    // pixel on each side of its place and past each of its ends.
+    // pixel on each side of its place, to the far side of a thin line at its end.
     const [x0, y0, x1, y1, width] = args.map(num) as [number, number, number, number, number];
-    const before = width / 2;
+    const span = (from: number, to: number): [number, number] =>
+      from === to ? [from - width / 2, width] : [from, to - from + Math.min(width, 1)];
+    const [[x, w], [y, h]] = [span(x0, x1), span(y0, y1)];
     const asks = seenTransform ? [] : [call("getTransform")];
     seenTransform = true;
-    return [...asks, call("fillRect", x0 - before, y0 - before, x1 - x0 + width, y1 - y0 + width)];
+    return [...asks, call("fillRect", x, y, w, h)];
   },
   OP_SET_FONT_KERNING: ([on]) => [call("set fontKerning", bool(on) ? "normal" : "none")],
 };

@@ -384,5 +384,5 @@ fn paneless_paint_stream_pinned_merged_fixture_with_selection() {
     if option_env!("PIN").is_some() {
         eprintln!("merged+sel=0x{h:016x}");
     }
-    assert_eq!(h, 0xbde81676041d3074, "pane-less paint stream moved (merged + selection)");
+    assert_eq!(h, 0xdfd0c5fff81d6606, "pane-less paint stream moved (merged + selection)");
 }
