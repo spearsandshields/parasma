@@ -12,6 +12,7 @@ use crate::engine::transform::{Transform, Xywh};
 use crate::wml::border::BorderEdge;
 use crate::wml::floating_table::FloatingTable;
 use crate::wml::linebreak::{Item, LineSegment};
+use crate::wml::page_setup::PageSetup;
 use crate::wml::paragraph::{
     paragraph_gap_parts, space_below, ParagraphCache, ParagraphGap, ParagraphLayout,
 };
@@ -108,11 +109,6 @@ pub(crate) struct PageLayout {
     /// or copied, like the rest of the band.
     pub(crate) header_floats: StoryFloats,
     pub(crate) footer_floats: StoryFloats,
-    /// The frame the page's bands were placed against, kept for the field
-    /// pass, which places a band again once the page count is known. Set on
-    /// every finished page, banded or not; `None` on a page that was never
-    /// finished (an inserted blank parity page).
-    pub(crate) band_frame: Option<crate::wml::float_resolve::PageFrame>,
     pub(crate) anchored_images: Vec<AnchoredImageLayout>,
     pub(crate) positioned_text_boxes: Vec<PositionedTextBox>,
     /// The footnotes the page's text refers to, in its order: what a mark that
@@ -123,22 +119,11 @@ pub(crate) struct PageLayout {
     pub(crate) notes: PlacedStory,
     /// The page's position in the document, 1-based.
     pub(crate) page_number: usize,
-    /// The number the page shows (§17.6.12: its section's restart and
-    /// format).
-    pub(crate) number: i64,
-    pub(crate) number_style: crate::engine::counter::CounterStyle,
-    /// Which of its section's headers and footers the page uses (§17.10.1),
-    /// stamped with its bands. `None` on a page that has no header or footer
-    /// band: the blank page before an odd- or even-page section.
-    pub(crate) hdr_ftr_slot: Option<crate::wml::hdr_ftr::HdrFtrSlot>,
     /// Vertical column separator lines: (x, y_start, y_end) in absolute page px.
     pub(crate) col_separator_lines: Vec<(f64, f64, f64)>,
-    /// Index of the `Section` this page belongs to (§17.6). Used to resolve the
-    /// page's own `PageGeometry` (page size + margins) for paint and the
-    /// `pageSize` API, so a mixed-size multi-section doc renders each section at
-    /// its own dimensions. Defaults to 0 (the single-section / first-section
-    /// case) — every single-section page stamps 0, preserving byte-identity.
-    pub(crate) section_idx: usize,
+    /// What the page has from its section: its number, its header and footer and
+    /// the room they leave.
+    pub(crate) setup: PageSetup,
 }
 
 /// See [`PageLayout::mark`]. The default is an empty page's.
@@ -325,26 +310,7 @@ impl AnchoredImageLayout {
 
 impl PageLayout {
     pub(crate) fn new() -> Self {
-        Self {
-            elements: Vec::new(),
-            header_lines: Vec::new(),
-            footer_lines: Vec::new(),
-            header_rows: Vec::new(),
-            footer_rows: Vec::new(),
-            header_floats: StoryFloats::default(),
-            footer_floats: StoryFloats::default(),
-            band_frame: None,
-            anchored_images: Vec::new(),
-            positioned_text_boxes: Vec::new(),
-            footnote_ids: Vec::new(),
-            notes: PlacedStory::default(),
-            page_number: 0,
-            number: 0,
-            number_style: crate::engine::counter::CounterStyle::Decimal,
-            hdr_ftr_slot: None,
-            col_separator_lines: Vec::new(),
-            section_idx: 0,
-        }
+        Self::default()
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.elements.is_empty() && self.anchored_images.is_empty() && self.positioned_text_boxes.is_empty()

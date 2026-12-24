@@ -123,7 +123,7 @@ use wml::float::{clear_below_floats, first_word_room, min_float_top, pack_lines_
 use wml::float_break::{Arrival, Part, Rest, Standing};
 use wml::float_resolve::{Anchor, FrameCtx, PageFrame};
 use wml::content_walk::{flatten_blocks, FlatBlock};
-use wml::hdr_ftr::{layout_section_hdr_ftr, HdrFtrSlot, LaidOutHdrFtr};
+use wml::hdr_ftr::{layout_section_hdr_ftr, HdrFtrSlot};
 use wml::linebreak::{
     author_color, comment_anchor_name, pack_lines, BreakAfter, LayoutLine, LineEnd, LineSegment,
     OPEN_COMMENT_IDS,
@@ -147,6 +147,7 @@ use wml::page::{
     AnchoredImageLayout, PageElement, PageLayout, PagedTableCell, PagedTableRow, PageMark,
     PlacedDrawing, PlacedStory, PositionedTextBox, StoryFloats,
 };
+use wml::page_setup::PageSetup;
 // Re-export paragraph-cluster symbols at the crate root so the unedited
 // `crate::X` imports in sibling modules keep resolving (canaries):
 // `wml::table` → `layout_paragraph`; `wml::linebreak` →
@@ -1102,79 +1103,13 @@ fn seal_page(scope: &FloatScope, margin_top: f64,
     SealVerdict { pre_register, demote }
 }
 
-/// The top of a page's body band: `band_margin` under the page's header
-/// (`LaidOutHdrFtr::band_height`).
-///
-/// PURE in `(laid_out_hf, geo, section_page_idx)`, which is why it is a free
-/// function and not a closure or a `PageCursor` method: the placement macros
-/// call it while `PageCursor` fields are already mutably borrowed, and a method
-/// on `&self` would borrow the whole cursor.
-fn effective_margin_top(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
-                        section_page_idx: usize) -> f64 {
-    band_margin(geo, true, laid_out_hf.band_height(true, section_page_idx))
-}
-
-/// The bottom of a page's body band, measured up from the page edge:
-/// `band_margin` over the page's footer.
-fn effective_margin_bottom(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
-                           section_page_idx: usize) -> f64 {
-    band_margin(geo, false, laid_out_hf.band_height(false, section_page_idx))
-}
-
-/// The page margin a header (`header`) or footer `height` tall leaves the
-/// body: `w:pgMar/@top` or `@bottom` (§17.6.11), pushed to the band's far
-/// edge when the band is taller than its gap to `@header` or `@footer`
-/// (Word moves the body rather than let the band overlap it). Where the page
-/// has none, the margin stands, also one smaller than that distance (measured
-/// in Word with no header or footer part in the document; a section that has
-/// one, on a page whose own slot is empty, is not measured and does the same).
-/// A negative margin is measured from the page edge whatever the band holds
-/// (§17.6.11), so the text may run under it.
-fn band_margin(geo: &PageGeometry, header: bool, height: Option<f64>) -> f64 {
-    let (margin, band) = if header {
-        (geo.margin_top_px, geo.header_margin_px)
-    } else {
-        (geo.margin_bottom_px, geo.footer_margin_px)
-    };
-    if margin < 0.0 {
-        return -margin;
-    }
-    match height {
-        Some(height) if height > margin - band => band + height,
-        _ => margin,
-    }
-}
-
-/// The frame a page's header and footer and their floats are placed
-/// against: the page's, with its body band. PURE in the same inputs as
-/// `effective_margin_top`, so the floats a page starts with
-/// (`page_exclusions`) are where `finish_page` draws them.
-fn band_frame(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, section_page_idx: usize) -> PageFrame {
-    PageFrame::of(
-        geo,
-        laid_out_hf.page_number(section_page_idx),
-        effective_margin_top(laid_out_hf, geo, section_page_idx),
-        effective_content_height(laid_out_hf, geo, section_page_idx),
-    )
-}
-
 /// What keeps the body's text out of a page before a section sets any on it,
 /// for `FloatScope::start_page`: the floats of the header and footer the page
-/// uses (`Band::body_exclusions`), and those of the sections that ended on it.
+/// uses, and those of the sections that ended on it (`carried_in`).
 /// Empty, and allocation-free, unless there is one that wraps.
-fn page_exclusions(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, section_page_idx: usize,
-                   carried_in: &Option<CarriedBand>) -> Vec<ActiveFloat> {
-    let mut out = carried_in.as_ref().filter(|b| b.page == section_page_idx).map_or_else(Vec::new, |b| b.floats.clone());
-    let header = laid_out_hf.header_for_page(section_page_idx);
-    let footer = laid_out_hf.footer_for_page(section_page_idx);
-    if header.is_some() || footer.is_some() {
-        let frame = band_frame(laid_out_hf, geo, section_page_idx);
-        for (is_header, band) in [(true, header), (false, footer)] {
-            if let Some(band) = band {
-                band.body_exclusions(is_header, geo, frame, &mut out);
-            }
-        }
-    }
+fn page_exclusions(setup: &PageSetup, geo: &PageGeometry, carried_in: Option<&CarriedBand>) -> Vec<ActiveFloat> {
+    let mut out = carried_in.map_or_else(Vec::new, |band| band.floats.clone());
+    setup.body_exclusions(geo, &mut out);
     out
 }
 
@@ -1200,22 +1135,19 @@ impl WmlRenderer {
         }.map(Some)
     }
 
-    /// The heights the header and footer of a section's page take with the
-    /// page's running heads (`heads`), when they move its body band
-    /// (`band_margin`; `LaidOutHdrFtr::next_heights`). Each band whose slot
+    /// What a page that is `setup` has with its running heads (`heads`), when
+    /// they move its body band (`PageSetup::resized_to`). Each band whose slot
     /// holds a running head is laid out as the page is, with the page's
     /// number and section and the page counts at their stored results, which
     /// are all that is known yet.
-    fn running_head_heights(&self, font_cache: &FontCache, sec_idx: usize, laid_out_hf: &LaidOutHdrFtr,
-                            section_page_idx: usize, heads: &wml::running_head::PageHeads)
-                            -> Result<Option<[Option<f64>; 2]>, JsValue> {
-        let section = &self.sections[sec_idx];
-        let slot = laid_out_hf.slot_for_page(section_page_idx);
+    fn resized_for_running_heads(&self, font_cache: &FontCache, setup: &PageSetup, heads: &wml::running_head::PageHeads)
+                                 -> Result<Option<PageSetup>, JsValue> {
+        let section = &self.sections[setup.section_idx];
         let fields = wml::linebreak::PageFields {
-            page: laid_out_hf.page_number(section_page_idx),
-            page_style: section.page_numbering.style,
+            page: setup.number,
+            page_style: setup.number_style,
             pages: None,
-            section: sec_idx + 1,
+            section: setup.section_idx + 1,
             section_pages: None,
         };
         // A band's paragraphs read and leave the open-comment carrier, which
@@ -1223,16 +1155,13 @@ impl WmlRenderer {
         let open = OPEN_COMMENT_IDS.with(|c| c.borrow().clone());
         let mut heights = [None, None];
         for (height, header) in heights.iter_mut().zip([true, false]) {
-            if section.hdr_ftr.holds_running_head(header, slot) {
-                *height = self.page_band(font_cache, sec_idx, header, slot, fields, Some(heads))?
+            if let Some(slot) = setup.slot.filter(|&slot| section.hdr_ftr.holds_running_head(header, slot)) {
+                *height = self.page_band(font_cache, setup.section_idx, header, slot, fields, Some(heads))?
                     .map(|band| band.story.total_height);
             }
         }
         OPEN_COMMENT_IDS.with(|c| *c.borrow_mut() = open);
-        let next = laid_out_hf.next_heights(section_page_idx, heights);
-        let moves = |header: bool, height: Option<f64>| band_margin(&section.geometry, header, height)
-            != band_margin(&section.geometry, header, laid_out_hf.band_height(header, section_page_idx));
-        Ok((moves(true, next[0]) || moves(false, next[1])).then_some(next))
+        Ok(setup.resized_to(&section.geometry, heights))
     }
 }
 
@@ -1442,19 +1371,6 @@ struct ChainLink<'a> {
     above: f64,
     para_top: f64,
     first_line_top: f64,
-}
-
-/// The height of a page's body band — `effective_margin_top`'s rule applied at
-/// both edges, subtracted from the page height. Same purity contract.
-///
-/// Spelled as `page_height - top - bottom`, in that order: the arithmetic is
-/// pinned by the byte-identity oracle and f64 addition is not associative, so
-/// do not regroup it (for example as `page_height - (top + bottom)`).
-fn effective_content_height(laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry,
-                           section_page_idx: usize) -> f64 {
-    geo.height_px
-        - effective_margin_top(laid_out_hf, geo, section_page_idx)
-        - effective_margin_bottom(laid_out_hf, geo, section_page_idx)
 }
 
 /// Discriminates the three `ParaLines` writers — their resume landing pads are
@@ -3026,7 +2942,7 @@ impl Viewer {
     /// The `PageGeometry` for a page's section (§17.6). A mixed-size
     /// multi-section doc renders each section at its own dimensions; this
     /// resolves the geometry for the section a page was stamped with
-    /// (`PageLayout::section_idx`). Falls back to the doc-level `self.page_size`
+    /// (`PageSetup::section_idx`). Falls back to the doc-level `self.page_size`
     /// (= body/last sectPr, or the SML/PML sheet/slide size) when there are no
     /// WML sections or the index is out of range. For a single-section doc `sections[0].geometry` is field-for-field
     /// equal to `self.page_size`, so paint stays byte-identical.
@@ -3049,7 +2965,7 @@ impl Viewer {
             .pages
             .borrow()
             .get(page_idx)
-            .map(|p| p.section_idx)
+            .map(|p| p.setup.section_idx)
             .unwrap_or(0);
         self.page_geometry(section_idx)
     }
@@ -3133,12 +3049,7 @@ impl Viewer {
         // time — the header/footer variant selector (first/even/odd bands can
         // share heights and differ only in content). Underscore-named: read
         // only by the cfg(test) snapshot below.
-        let push_page = |mut finished: PageLayout, _section_page_idx: usize, sec_idx: usize| -> Result<u32, JsValue> {
-            // Stamp the section this page belongs to (§17.6) so paint + the
-            // pageSize API can resolve the page's OWN geometry. Deterministic
-            // per the 'sec loop; rides the page-checkpoint clone. Every
-            // single-section page stamps 0 → byte-identity preserved.
-            finished.section_idx = sec_idx;
+        let push_page = |finished: PageLayout, _section_page_idx: usize| -> Result<u32, JsValue> {
             // Restartability self-test ground truth: snapshot the page AS PUSHED,
             // before the on_page sink and before the post-loop field pass
             // (PAGE/NUMPAGES) mutates it. OPEN_COMMENT_IDS rides along per page — the
@@ -3291,14 +3202,14 @@ impl Viewer {
             drop(page_sizes);
 
             // Text frames stand apart from the text (§17.3.1.11).
-            wml::text_frame::lift(&mut block_caches, content_width, effective_content_height(&laid_out_hf, geo, 0), &self.font_cache);
+            let body_height = laid_out_hf.page_setup(section, sec_idx, 0).frame.body_height;
+            wml::text_frame::lift(&mut block_caches, content_width, body_height, &self.font_cache);
 
             // A floating table with no place on the section's pages stays in the
             // text (§17.4.57).
             for block in &mut block_caches {
                 if let BlockCache::Table(table) = block {
-                    let body = effective_content_height(&laid_out_hf, geo, 0);
-                    table.floating.take_if(|floating| floating.stays_in_text(geo.columns.len(), body, geo.height_px));
+                    table.floating.take_if(|floating| floating.stays_in_text(geo.columns.len(), body_height, geo.height_px));
                 }
             }
 
@@ -3347,8 +3258,8 @@ impl Viewer {
             } else {
                 let numbering = section.page_numbering;
                 let prev = self.pages.borrow().iter().rev()
-                    .find(|p| p.section_idx < sec_idx)
-                    .map(|p| (p.number, p.number_style));
+                    .find(|p| p.setup.section_idx < sec_idx)
+                    .map(|p| (p.setup.number, p.setup.number_style));
                 let next = prev.map_or(1, |(n, _)| n + 1);
                 let mut first = numbering.start.unwrap_or(next);
                 let wrong_parity = match section.break_type {
@@ -3359,9 +3270,8 @@ impl Viewer {
                 if !carried && sec_idx > 0 && wrong_parity {
                     let mut blank = PageLayout::new();
                     blank.page_number = global_page_idx + 1;
-                    blank.number = next;
-                    blank.number_style = prev.map_or(numbering.style, |(_, s)| s);
-                    push_page(blank, 0, sec_idx - 1)?;
+                    blank.setup = PageSetup::blank(sec_idx - 1, next, prev.map_or(numbering.style, |(_, s)| s));
+                    push_page(blank, 0)?;
                     global_page_idx += 1;
                     if numbering.start.is_none() {
                         first += 1;
@@ -3374,6 +3284,7 @@ impl Viewer {
                     (false, _) => first,
                 };
             }
+            current.setup = laid_out_hf.page_setup(section, sec_idx, section_page_idx);
             // What the section before left on the page the two share: this
             // section's columns start below it, and balancing them lays out
             // again only what comes after it.
@@ -3384,6 +3295,11 @@ impl Viewer {
                     mark: current.mark(), height: y_in_page, space: first_space, page: section_page_idx, floats,
                 })
             };
+            // Where this section's columns begin on a page: below the band a
+            // preceding continuous section left on the page the two share
+            // (§17.6.22), else at the top.
+            let band_on = |section_page_idx: usize| carried_in.as_ref().filter(|b| b.page == section_page_idx);
+            let column_top = |section_page_idx: usize| band_on(section_page_idx).map_or(0.0, |b| b.height);
             // Per-page/column float state — the tiered `FloatScope` and the
             // `seal_page` verdict that reads it are module-scope (hoisted out of
             // this loop so a module-scope cursor type can name
@@ -3391,74 +3307,46 @@ impl Viewer {
             // first page starts here, carried in or fresh.
             let mut scope = FloatScope {
                 column_floats: Vec::new(), page_floats: Vec::new(),
-                band_floats: page_exclusions(&laid_out_hf, geo, section_page_idx, &carried_in),
+                band_floats: page_exclusions(&current.setup, geo, band_on(section_page_idx)),
                 page_ids: Vec::new(), block_tops: Vec::new(), left_floats: Vec::new(), tables: Vec::new(), beside: None,
             };
 
             let page_color = w.page_color.as_deref();
-            // Where this section's columns begin on a page: below the band a
-            // preceding continuous section left on the page the two share
-            // (§17.6.22), else at the top.
-            let band_on = |section_page_idx: usize| carried_in.as_ref().filter(|b| b.page == section_page_idx);
-            let column_top = |section_page_idx: usize| band_on(section_page_idx).map_or(0.0, |b| b.height);
-            let finish_page = |current: &mut PageLayout, section_page_idx: &mut usize,
-                               global_page_idx: &mut usize, y_in_page: &mut f64, notes: &mut NoteArea,
-                               laid_out_hf: &LaidOutHdrFtr, geo: &PageGeometry, tables: &[StandingTable]|
-                               -> Result<(), JsValue> {
+            let finish_page = |current: &mut PageLayout, section_page_idx: usize,
+                               global_page_idx: usize, y_in_page: f64, notes: &mut NoteArea,
+                               tables: &[StandingTable]| {
+                let PageFrame { body_top, body_height, .. } = current.setup.frame;
+                let foot = current.setup.foot;
                 // §17.6.23 vertical alignment: move the page's text down by the
                 // given share of the space left below it. Declared: only on
                 // one-column pages without notes, and floating objects keep
                 // their positions.
                 if geo.v_align > 0.0 && geo.columns.len() == 1 && notes.is_empty() {
-                    let top = effective_margin_top(laid_out_hf, geo, *section_page_idx);
-                    let bottom = tables.iter().filter(|t| !t.page_fixed).map(|t| t.bottom - top).fold(*y_in_page, f64::max);
-                    let free = effective_content_height(laid_out_hf, geo, *section_page_idx) - bottom;
+                    let bottom = tables.iter().filter(|t| !t.page_fixed).map(|t| t.bottom - body_top).fold(y_in_page, f64::max);
+                    let free = body_height - bottom;
                     if free > 0.0 {
                         shift_page_body(current, free * geo.v_align, tables);
                     }
                 }
-                notes.finish(&note_book, current, effective_margin_top(laid_out_hf, geo, *section_page_idx) + *y_in_page,
-                    geo.height_px - effective_margin_bottom(laid_out_hf, geo, *section_page_idx));
-                // Stamp the header and footer onto the page, their floats
-                // placed against it. Page-dependent fields keep their cached
-                // text until the page count is known (the post-loop field
+                notes.finish(&note_book, current, body_top + y_in_page, foot);
+                // Page-dependent fields in the header and footer keep their
+                // cached text until the page count is known (the post-loop field
                 // pass places such a band again, in the same frame).
-                let frame = band_frame(laid_out_hf, geo, *section_page_idx);
-                for header in [true, false] {
-                    let band = if header {
-                        laid_out_hf.header_for_page(*section_page_idx)
-                    } else {
-                        laid_out_hf.footer_for_page(*section_page_idx)
-                    };
-                    if let Some(band) = band {
-                        current.set_band(header, band.place(header, geo, frame));
-                    }
-                }
-                current.band_frame = Some(frame);
-                current.page_number = *global_page_idx + 1;
-                current.number = laid_out_hf.page_number(*section_page_idx);
-                current.number_style = section.page_numbering.style;
-                current.hdr_ftr_slot = Some(laid_out_hf.slot_for_page(*section_page_idx));
+                current.place_bands(geo);
+                current.page_number = global_page_idx + 1;
                 resolve_page_auto_colours(current, page_color);
                 // Column separator lines (§17.6.4 w:sep).
                 if geo.col_sep && geo.columns.len() > 1 {
-                    // The band's TOP is `effective_margin_top` — one rule, one
-                    // spelling, now that it is a free fn. The
-                    // BOTTOM is deliberately NOT `y_start + content_height`:
-                    // that is `top + (h - top - bottom)`, and f64 addition is
-                    // not associative, so it is not the pinned `h - bottom`.
                     // The rules span the columns only, below a carried band.
-                    let y_start = effective_margin_top(laid_out_hf, geo, *section_page_idx) + column_top(*section_page_idx);
-                    let y_end = geo.height_px - effective_margin_bottom(laid_out_hf, geo, *section_page_idx);
+                    let y_start = body_top + column_top(section_page_idx);
                     for i in 0..geo.columns.len() - 1 {
                         let col = &geo.columns[i];
                         let next_col = &geo.columns[i + 1];
                         let gutter_mid = col.x_offset_px + col.width_px
                             + (next_col.x_offset_px - col.x_offset_px - col.width_px) / 2.0;
-                        current.col_separator_lines.push((gutter_mid, y_start, y_end));
+                        current.col_separator_lines.push((gutter_mid, y_start, foot));
                     }
                 }
-                Ok(())
             };
 
             // Current column index within the page (0-based). Advances before a new page
@@ -3583,20 +3471,18 @@ impl Viewer {
 
             // What the place of a floating object counts from in the current column,
             // for a paragraph with its top edge at `$para_top` and its first line
-            // at `$line_top` on a page with `$content_height` for its text.
-            macro_rules! frame_here { ($content_height:expr, $para_top:expr, $line_top:expr) => {{
-                let body_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                let content_height: f64 = $content_height;
+            // at `$line_top`.
+            macro_rules! frame_here { ($para_top:expr, $line_top:expr) => {
                 FrameCtx {
-                    page: Some(PageFrame::of(geo, laid_out_hf.page_number(section_page_idx), body_top, content_height)),
+                    page: Some(current.setup.frame),
                     col_x_offset: geo.columns[col_idx].x_offset_px,
                     col_width: geo.columns[col_idx].width_px,
-                    story_top: body_top,
+                    story_top: current.setup.frame.body_top,
                     para_top: $para_top,
                     first_line_top: $line_top,
-                    content_height,
+                    content_height: current.setup.frame.body_height,
                 }
-            }};}
+            };}
 
             // The left edge of the band that holds the rows of table `$table`, block
             // `$block_idx`, in column `$col_idx`, and its width: the column, or the
@@ -3608,7 +3494,7 @@ impl Viewer {
                 let left = match (&$table.floating, resolved_this_page.get(&table_id($block_idx))) {
                     (None, _) => col.x_offset_px + scope.beside.filter(|(block, _)| *block == $block_idx).map_or(0.0, |(_, dx)| dx),
                     (_, Some((_, Placed::Table((x, _))))) => *x,
-                    (Some(floating), _) => floating.left(&frame_here!(effective_content_height(&laid_out_hf, geo, section_page_idx), 0.0, 0.0)),
+                    (Some(floating), _) => floating.left(&frame_here!(0.0, 0.0)),
                 };
                 (left, col.width_px)
             }};}
@@ -3633,23 +3519,22 @@ impl Viewer {
                     part_of!(@on scope.floats().as_ref(), &scope.page_ids, notes, |o: &Standing| !can_relay!()
                         || demotion_ledger.contains(&o.id)
                         || band_on(section_page_idx).zip(o.exclusion.as_ref()).is_some_and(|(b, af)|
-                            af.top() < effective_margin_top(&laid_out_hf, geo, section_page_idx) + b.height),
+                            af.top() < current.setup.frame.body_top + b.height),
                         $cache, $block_idx, $rest, $above, $para_top, $line_top, $text_top)
                 };
                 (@on $floats:expr, $drawn:expr, $notes:expr, $in_vain:expr, $cache:expr, $block_idx:expr, $rest:expr,
                  $above:expr, $para_top:expr, $line_top:expr, $text_top:expr) => {{
-                    let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
                     Arrival {
                         cache: $cache,
                         section_idx: sec_idx,
                         block_idx: $block_idx,
                         rest: $rest,
                         above: $above,
-                        frame: frame_here!(content_height, $para_top, $line_top),
+                        frame: frame_here!($para_top, $line_top),
                         text_top: $text_top,
                         page_w,
                         columns: &geo.columns,
-                        foot: $notes.foot(&note_book, content_height),
+                        foot: $notes.foot(&note_book, current.setup.frame.body_height),
                         floats: $floats,
                         drawn: $drawn,
                         repack: cols_unequal,
@@ -3669,7 +3554,7 @@ impl Viewer {
             // suspend; the sole layout await (yield_to_browser) stays on the
             // ACCEPT path with its layout_gen gen-check intact.
             macro_rules! seal_or_rollback { ($relay:lifetime) => {{
-                let verdict = seal_page(&scope, effective_margin_top(&laid_out_hf, geo, section_page_idx), &demotion_ledger, &page_preset);
+                let verdict = seal_page(&scope, current.setup.frame.body_top, &demotion_ledger, &page_preset);
                 // violations_detected / violation_log are PER-PAGE observability:
                 // count only the FIRST seal of a page (relay_iters == 0). A page's
                 // re-lays keep structurally detecting the same float (the band
@@ -3768,10 +3653,9 @@ impl Viewer {
                 // takes (measured). Declared: a page two sections share
                 // (`band_on`) keeps its stored heights, because the earlier
                 // section's text on it would not move with its band.
-                let resized: Option<[Option<f64>; 2]> = match running_heads.as_ref() {
+                let resized: Option<PageSetup> = match running_heads.as_ref() {
                     Some(heads) if section_running_heads && band_on(section_page_idx).is_none() => {
-                        w.running_head_heights(&self.font_cache, sec_idx, &laid_out_hf, section_page_idx,
-                            &heads.page(&current.elements, heads_seen))?
+                        w.resized_for_running_heads(&self.font_cache, &current.setup, &heads.page(&current.elements, heads_seen))?
                     }
                     _ => None,
                 };
@@ -3872,11 +3756,13 @@ impl Viewer {
                     // restore_checkpoint! resets scope + indices + block
                     // cursor to the page start; preset_injected=false so the loop-
                     // top drain re-injects; continue unwinds to the 'relay top.
-                    if let Some(heights) = resized {
-                        laid_out_hf.set_heights(section_page_idx, heights);
-                    }
-                    if let (Some(lesson), Some(start)) = (lesson, page_ckpt.as_mut()) {
-                        start.notes.learn(lesson);
+                    if let Some(start) = page_ckpt.as_mut() {
+                        if let Some(setup) = resized {
+                            start.current.setup = setup;
+                        }
+                        if let Some(lesson) = lesson {
+                            start.notes.learn(lesson);
+                        }
                     }
                     roll_back!($relay);
                 }
@@ -3923,7 +3809,7 @@ impl Viewer {
             // Take the rest of the notes before it off the page or column that opens at
             // `resume_at`. Does nothing on one that is open.
             macro_rules! open_column { () => {
-                notes.open(&note_book, col_idx, y_in_page, effective_content_height(&laid_out_hf, geo, section_page_idx), note_relays == 0 || !can_relay!(),
+                notes.open(&note_book, col_idx, y_in_page, current.setup.frame.body_height, note_relays == 0 || !can_relay!(),
                     &|| opening(&block_caches, &resume_at, w.suppress_top_spacing))
             };}
 
@@ -3938,7 +3824,8 @@ impl Viewer {
                 let mut in_page: bool = $in_page;
                 loop {
                     if in_page && col_idx + 1 < geo.columns.len() {
-                        notes.leave_column(&note_book, &mut current, geo.height_px - effective_margin_bottom(&laid_out_hf, geo, section_page_idx));
+                        let foot = current.setup.foot;
+                        notes.leave_column(&note_book, &mut current, foot);
                         col_idx += 1;
                         columns_end = columns_end.max(y_in_page);
                         // A column starts where the section's columns do on
@@ -3948,9 +3835,9 @@ impl Viewer {
                         scope.clear_column();
                     } else {
                         seal_or_rollback!($relay);
-                        finish_page(&mut current, &mut section_page_idx, &mut global_page_idx, &mut y_in_page, &mut notes, &laid_out_hf, geo, &scope.tables)?;
+                        finish_page(&mut current, section_page_idx, global_page_idx, y_in_page, &mut notes, &scope.tables);
                         let finished = std::mem::replace(&mut current, PageLayout::new());
-                        push_page(finished, section_page_idx, sec_idx)?;
+                        push_page(finished, section_page_idx)?;
                         yield_to_browser().await;
                         if self.layout_gen.get() != my_gen { return Ok(self.pages.borrow().len() as u32); }
                         // Stop BEFORE the memory wall, at the same page
@@ -3965,10 +3852,11 @@ impl Viewer {
                         global_page_idx += 1;
                         if !goes_on && !notes.has_pages_left() { break; }
                         section_page_idx += 1;
+                        current.setup = laid_out_hf.page_setup(section, sec_idx, section_page_idx);
                         y_in_page = 0.0;
                         col_idx = 0;
                         columns_end = 0.0;
-                        scope.start_page(page_exclusions(&laid_out_hf, geo, section_page_idx, &carried_in));
+                        scope.start_page(page_exclusions(&current.setup, geo, band_on(section_page_idx)));
                         // Unread past the section's text, where only notes follow.
                         #[allow(unused_assignments)]
                         { page_opens_at = resume_at.clone(); }
@@ -4009,7 +3897,7 @@ impl Viewer {
                     // line in the last column, over the margin, unless the band
                     // itself hangs over.
                     let room_below = band_on(section_page_idx).is_none_or(|band| {
-                        current.mark() != band.mark && band.height < notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx))
+                        current.mark() != band.mark && band.height < notes.room(current.setup.frame.body_height)
                     });
                     turn_page!($relay, room_below, true, $rem);
                 }};
@@ -4034,8 +3922,8 @@ impl Viewer {
                     let mut remaining: Vec<Item> = $items;
                     let mut is_first_batch: bool = $first_batch;
                     while !remaining.is_empty() {
-                        let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
-                        let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                        let content_height = current.setup.frame.body_height;
+                        let margin_top = current.setup.frame.body_top;
                         let cur_col = &geo.columns[col_idx];
                         let col_ml = cur_col.x_offset_px;
                         let col_mr = page_w - cur_col.x_offset_px - cur_col.width_px;
@@ -4176,13 +4064,13 @@ impl Viewer {
                         let lh = height.advance;
                         let refs = $cache.refs_of(i..i + 1);
                         if !std::mem::replace(&mut skip_check, false) {
-                        let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                        let content_height = current.setup.frame.body_height;
                         {
                             // margin_top / dleft / dright are loop-invariant within a
-                            // page (effective_margin_top reads only section_page_idx;
+                            // page (the margins are the page's;
                             // bounds derive from geo.columns[col_idx]) — hoisted out of
                             // the former clear loop.
-                            let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                            let margin_top = current.setup.frame.body_top;
                             let cur_col = &geo.columns[col_idx];
                             let dleft = cur_col.x_offset_px + $cache.layout.indent_left_px;
                             let dright = page_w - (page_w - cur_col.x_offset_px - cur_col.width_px)
@@ -4198,7 +4086,7 @@ impl Viewer {
                                     src: ParaLineSrc::EmptyPara });
                         }
                         }
-                        let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                        let margin_top = current.setup.frame.body_top;
                         let cur_col = &geo.columns[col_idx];
                         let col_ml = cur_col.x_offset_px;
                         let col_mr = page_w - cur_col.x_offset_px - cur_col.width_px;
@@ -4225,7 +4113,7 @@ impl Viewer {
                             is_first_line: i == 0,
                             is_last_line: i + 1 == n,
                         }));
-                        notes.take(&note_book, &refs, height, y_in_page, effective_content_height(&laid_out_hf, geo, section_page_idx));
+                        notes.take(&note_book, &refs, height, y_in_page, current.setup.frame.body_height);
                         y_in_page += lh;
                     }
                 }};
@@ -4238,9 +4126,9 @@ impl Viewer {
             macro_rules! repeat_header_rows {
                 ($table:expr, $row_idx:expr, $band:expr) => {{
                     let table = $table;
-                    let room = notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx)) - y_in_page;
+                    let room = notes.room(current.setup.frame.body_height) - y_in_page;
                     if table.repeats_header($row_idx, room) {
-                        let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                        let margin_top = current.setup.frame.body_top;
                         let (band_x, avail) = $band;
                         for (header, row) in table.repeated_header_rows(band_x, avail, margin_top + y_in_page).into_iter().zip(&table.rows) {
                             y_in_page += row.height_px;
@@ -4306,8 +4194,8 @@ impl Viewer {
                         if !is_first {
                             repeat_header_rows!(table, $row_idx, band);
                         }
-                        let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                        let content_height_now = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                        let margin_top = current.setup.frame.body_top;
+                        let content_height_now = current.setup.frame.body_height;
                         // What the borders above and below the fragment leave,
                         // and the notes on the page.
                         let border_above = table.border_above($row_idx);
@@ -4439,7 +4327,7 @@ impl Viewer {
                     col_idx = ck.col_idx;
                     notes = ck.notes.clone();
                     heads_seen = ck.heads_seen;
-                    scope.start_page(page_exclusions(&laid_out_hf, geo, section_page_idx, &carried_in));
+                    scope.start_page(page_exclusions(&current.setup, geo, band_on(section_page_idx)));
                     // Loop-phase carrier seed: the prologues re-ran from empty
                     // and reproduced the build-phase evolution; the snapshot
                     // now overwrites with the PAGE-START state (build state +
@@ -4627,16 +4515,16 @@ impl Viewer {
                         if y_in_page > para_top && !(scope.tables.is_empty() && scope.page_ids.is_empty()) {
                             let mut edge = para_top;
                             let column = &geo.columns[col_idx];
-                            clear_below_floats(&scope.table_floats(), &mut edge, effective_margin_top(&laid_out_hf, geo, section_page_idx),
+                            clear_below_floats(&scope.table_floats(), &mut edge, current.setup.frame.body_top,
                                 cache.height(0..1), column.x_offset_px + cache.layout.indent_left_px,
                                 column.x_offset_px + column.width_px - cache.layout.indent_right_px,
-                                first_word_room(cache.logical()), notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx)), true);
+                                first_word_room(cache.logical()), notes.room(current.setup.frame.body_height), true);
                             y_in_page += edge - para_top;
                             para_top = edge;
                         }
 
                         if !skip_spacing_and_break {
-                            let room = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                            let room = current.setup.frame.body_height;
                             let foot = notes.foot(&note_book, room);
                             let need_break = if cache.layout.keep_lines && foot.is_overrun(whole, y_in_page, &cache.refs_of(0..cache.lines.len())) {
                                 true
@@ -4707,7 +4595,7 @@ impl Viewer {
                             page_preset.retain(|fr| !demotion_ledger.contains(&fr.id));
                             roll_back!('relay);
                         }
-                        let eff_margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                        let eff_margin_top = current.setup.frame.body_top;
                         let dom_left = geo.columns[col_idx].x_offset_px + cache.layout.indent_left_px;
                         let dom_right = geo.columns[col_idx].x_offset_px + geo.columns[col_idx].width_px - cache.layout.indent_right_px;
 
@@ -4825,8 +4713,8 @@ impl Viewer {
                                 &scope.column_floats[floats_before..],
                                 |f| f.spans_full_width(dom_left, dom_right));
                             if reflow_top.is_finite() {
-                                let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                                let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                                let margin_top = current.setup.frame.body_top;
+                                let content_height = current.setup.frame.body_height;
                                 // Pop trailing empty mark lines above the float top.
                                 // Capture the space between each line's paragraph and the
                                 // one below it (§17.3.1.33) so it survives the reflow (the
@@ -5001,7 +4889,7 @@ impl Viewer {
                                 for (pidx, line) in packed.iter().enumerate() {
                                     let height = cache.layout.line_height(
                                         line.max_font_pt, line.max_ascent + line.max_descent, line.drawing_extra);
-                                    let room = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                                    let room = current.setup.frame.body_height;
                                     let refs = [cache.refs_on(line.items.iter(), is_first_batch && pidx == 0)];
                                     let height_here = cache.layout.over_border(height, pidx + 1 == packed.len());
                                     if notes.foot(&note_book, room).is_overrun(height_here, y_in_page, &refs)
@@ -5013,7 +4901,7 @@ impl Viewer {
                                     let cur = &geo.columns[col_idx];
                                     let cml = cur.x_offset_px;
                                     let cmr = page_w - cur.x_offset_px - cur.width_px;
-                                    let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                                    let margin_top = current.setup.frame.body_top;
                                     let lie = if is_first_batch && pidx == 0 { cache.layout.indent_first_line_px } else { 0.0 };
                                     hard = matches!(line.ends_with, BreakAfter::PageBreak | BreakAfter::ColumnBreak)
                                         .then_some(line.ends_with);
@@ -5042,7 +4930,7 @@ impl Viewer {
                                         is_first_line: is_first_batch && pidx == 0,
                                         is_last_line: end.as_last,
                                     }));
-                                    notes.take(&note_book, &refs, height_here, y_in_page, effective_content_height(&laid_out_hf, geo, section_page_idx));
+                                    notes.take(&note_book, &refs, height_here, y_in_page, current.setup.frame.body_height);
                                     y_in_page += lh;
                                     placed += 1;
                                     if ends_page(line.ends_with, col_idx) { notes.break_page(false); }
@@ -5076,7 +4964,7 @@ impl Viewer {
                             let run_handoff = if std::mem::replace(&mut resume_after_break, false) {
                                 true
                             } else {
-                            let room = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                            let room = current.setup.frame.body_height;
                             let should_break = cache.breaks_before(line_idx, y_in_page, notes.foot(&note_book, room)) && !current.is_empty();
 
                             if should_break && cut_line.is_some() {
@@ -5105,7 +4993,7 @@ impl Viewer {
                                 // widow-control + custom tabs) is untouched whenever
                                 // the exclusion set (scope.floats()) is empty, i.e. for all non-float docs.
                                 if !scope.floats().is_empty() {
-                                    let mtop = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                                    let mtop = current.setup.frame.body_top;
                                     let band_top = mtop + y_in_page;
                                     let rem_h = cache.height(line_idx..cache.lines.len()).advance;
                                     if scope.floats().iter().any(|f| f.overlaps_band(band_top, band_top + rem_h)) {
@@ -5119,7 +5007,7 @@ impl Viewer {
                             let col = &geo.columns[col_idx];
                             let col_ml = col.x_offset_px;
                             let col_mr = page_w - col.x_offset_px - col.width_px;
-                            let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                            let margin_top = current.setup.frame.body_top;
                             let is_last_line = cache.line_end(line_idx).as_last;
                             let ascent = cache.layout.ascent(line.max_ascent, line.max_descent, line.drawing_extra);
                             let baseline_y = margin_top + y_in_page + ascent;
@@ -5147,7 +5035,7 @@ impl Viewer {
                             }));
                             let lines = line_idx..line_idx + 1;
                             notes.take(&note_book, &cache.refs_of(lines.clone()), cache.height(lines), y_in_page,
-                                effective_content_height(&laid_out_hf, geo, section_page_idx));
+                                current.setup.frame.body_height);
                             y_in_page += line_height;
 
                             if ends_page(line.ends_with, col_idx) { notes.break_page(false); }
@@ -5253,8 +5141,8 @@ impl Viewer {
                         macro_rules! stand_clear { ($goes_on:expr) => {{
                             let floats = scope.floats();
                             if !floats.is_empty() {
-                                let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                                let bottom = margin_top + notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx));
+                                let margin_top = current.setup.frame.body_top;
+                                let bottom = margin_top + notes.room(current.setup.frame.body_height);
                                 let column = &geo.columns[col_idx];
                                 let (dx, top) = table.clear_of(&floats, (column.x_offset_px, column.width_px), margin_top + y_in_page, bottom);
                                 if $goes_on || top + table.rows.first().map_or(0.0, |row| row.height_px) <= bottom {
@@ -5291,8 +5179,8 @@ impl Viewer {
                             let columns = geo.columns.len();
                             let mut space_above = gap.above_edge;
                             loop {
-                                let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                                let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                                let margin_top = current.setup.frame.body_top;
+                                let content_height = current.setup.frame.body_height;
                                 let room = notes.room(content_height);
                                 let above = y_in_page;
                                 let edge = above + if scope.has_no_text(&current) && above == 0.0 { 0.0 } else { space_above };
@@ -5302,7 +5190,7 @@ impl Viewer {
                                     _ => None,
                                 });
                                 let before = block_idx.checked_sub(1).and_then(|b| Some((b, block_caches[b].floating()?)));
-                                let (at, free) = floating.place(&frame_here!(content_height, edge, edge), columns, &scope.tables, before);
+                                let (at, free) = floating.place(&frame_here!(edge, edge), columns, &scope.tables, before);
                                 let mut at = kept.unwrap_or(at);
                                 anywhere = free;
                                 if columns > 1 && !anywhere && at.1 - margin_top + floating.height() > room {
@@ -5371,10 +5259,7 @@ impl Viewer {
                             let splittable = merges.can_cut(table, row_idx);
                             // How tall the row is here: one that ends a merged
                             // cell depends on what of that is drawn above it.
-                            let page_y = |section_page_idx: usize, y_in_page: f64| {
-                                effective_margin_top(&laid_out_hf, geo, section_page_idx) + y_in_page
-                            };
-                            let mut height_px = merges.height(table, row_idx, page_y(section_page_idx, y_in_page));
+                            let mut height_px = merges.height(table, row_idx, current.setup.frame.body_top + y_in_page);
                             let border_below = table.border_below(row_idx);
                             // The notes it refers to need room under it, and those
                             // of a merged cell depend on that as well.
@@ -5390,7 +5275,7 @@ impl Viewer {
                             // (a row that opens its page is judged below).
                             // The border below the row has to fit as well,
                             // which closes the table where the page ends here.
-                            let page_end = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                            let page_end = current.setup.frame.body_height;
                             let room = notes.room(page_end) - border_below;
                             let remaining = room - y_in_page;
                             let foot = notes.foot(&note_book, page_end);
@@ -5413,14 +5298,14 @@ impl Viewer {
                                 // Whole-row push: row `row_idx` opens the new
                                 // page, and the row above ends this one.
                                 if let Some(above) = row_idx.checked_sub(1) {
-                                    put_merged_boxes(&mut current, notes.take_boxes(&note_book, merges.break_at(table, above, page_y(section_page_idx, y_in_page)),
-                                        y_in_page, page_end));
+                                    let bottom = current.setup.frame.body_top + y_in_page;
+                                    put_merged_boxes(&mut current, notes.take_boxes(&note_book, merges.break_at(table, above, bottom), y_in_page, page_end));
                                     y_in_page += table.border_below(above);
                                 }
                                 overflow_col!('relay, block_idx,
                                     ResumeAt::RowWhole { block: block_idx, next_row: row_idx, merges: merges.clone() });
                                 continues = true;
-                                height_px = merges.height(table, row_idx, page_y(section_page_idx, y_in_page));
+                                height_px = merges.height(table, row_idx, current.setup.frame.body_top + y_in_page);
                                 refs = refs_here(&merges);
                             }
                             }
@@ -5438,7 +5323,7 @@ impl Viewer {
                             // cantSplit row too: the push above is all the
                             // setting can do for it. Judged from the row and the
                             // page alone, so a RowWhole re-entry decides the same.
-                            let page_end = effective_content_height(&laid_out_hf, geo, section_page_idx);
+                            let page_end = current.setup.frame.body_height;
                             let row_here = LineHeight::whole(height_px + border_below);
                             if splittable && !anywhere
                                 && (height_px > notes.room(page_end) - border_below - y_in_page
@@ -5450,7 +5335,7 @@ impl Viewer {
                             notes.take(&note_book, &refs, row_here, y_in_page, page_end);
 
                             let band = table_band!(table, block_idx, col_idx);
-                            let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                            let margin_top = current.setup.frame.body_top;
                             let row_y_top = margin_top + y_in_page;
                             let border_above = table.border_above(row_idx);
                             let mut paged_cells = Vec::new();
@@ -5509,7 +5394,7 @@ impl Viewer {
                         // The text goes on beside a floating table, or beside the last
                         // part of one, from the top of its page.
                         if let Some(floating) = &table.floating {
-                            let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
+                            let margin_top = current.setup.frame.body_top;
                             let left = table_band!(table, block_idx, col_idx).0;
                             let whole = text_goes_on.filter(|&(page, col, _)| (page, col) == (section_page_idx, col_idx));
                             let (top, goes_on_at, first_row) = match whole {
@@ -5578,15 +5463,15 @@ impl Viewer {
                 let (mark, band_height) = band.map_or_else(Default::default, |b| (b.mark, b.height));
                 let top = PageTop {
                     below_band: band.map(|b| b.space),
-                    room: notes.room(effective_content_height(&laid_out_hf, geo, section_page_idx)) - band_height,
+                    room: notes.room(current.setup.frame.body_height) - band_height,
                     suppress_spacing: w.suppress_top_spacing,
                 };
                 let balanced = balance::held(&block_caches, &page_opens_at, &top, content_width, &self.font_cache)
                     .and_then(|held| Some((balance::column_height(&held, num_cols, top.room)?, held)));
                 if let Some((target, held)) = balanced {
-                    let margin_top = effective_margin_top(&laid_out_hf, geo, section_page_idx);
-                    let content_height = effective_content_height(&laid_out_hf, geo, section_page_idx);
-                    let page_frame = PageFrame::of(geo, laid_out_hf.page_number(section_page_idx), margin_top, content_height);
+                    let margin_top = current.setup.frame.body_top;
+                    let content_height = current.setup.frame.body_height;
+                    let page_frame = current.setup.frame;
                     // Declared: a comment range that starts or ends in a text
                     // box here is taken as the page leaves it, as the boxes
                     // are laid out a second time.
@@ -5720,29 +5605,29 @@ impl Viewer {
             let total = pages.len();
             let mut section_pages: HashMap<usize, usize> = HashMap::new();
             for page in pages.iter() {
-                *section_pages.entry(page.section_idx).or_default() += 1;
+                *section_pages.entry(page.setup.section_idx).or_default() += 1;
             }
             let mut seen = None;
             for page in pages.iter_mut() {
+                let PageSetup { section_idx, number, number_style, slot, frame, .. } = page.setup;
                 let fields = wml::linebreak::PageFields {
-                    page: page.number,
-                    page_style: page.number_style,
+                    page: number,
+                    page_style: number_style,
                     pages: Some(total),
-                    section: page.section_idx + 1,
-                    section_pages: Some(section_pages[&page.section_idx]),
+                    section: section_idx + 1,
+                    section_pages: Some(section_pages[&section_idx]),
                 };
                 let heads = running_heads.as_ref().map(|h| h.page(&page.elements, seen));
                 seen = wml::running_head::seen_through(&page.elements, seen);
-                let section = &w.sections[page.section_idx];
+                let section = &w.sections[section_idx];
                 let geo = &section.geometry;
                 for header in [true, false] {
                     let (lines, rows, floats) = page.band(header);
                     let depends = wml::hdr_ftr::band_depends_on_page(lines, rows, floats);
-                    let slot = page.hdr_ftr_slot.filter(|&slot| depends || section.hdr_ftr.holds_running_head(header, slot));
-                    let (Some(slot), Some(frame)) = (slot, page.band_frame) else {
+                    let Some(slot) = slot.filter(|&slot| depends || section.hdr_ftr.holds_running_head(header, slot)) else {
                         continue;
                     };
-                    let Some(band) = w.page_band(&self.font_cache, page.section_idx, header, slot, fields, heads.as_ref())? else {
+                    let Some(band) = w.page_band(&self.font_cache, section_idx, header, slot, fields, heads.as_ref())? else {
                         continue;
                     };
                     page.set_band(header, band.place(header, geo, frame));
@@ -6686,7 +6571,7 @@ impl Viewer {
         // §17.6 — draw this page at ITS section's geometry (page size + margins),
         // so a mixed-size multi-section doc renders each section at its own dims.
         // Single-section: `geo` == `self.page_size` field-for-field (byte-identical).
-        let geo = self.page_geometry(page.section_idx);
+        let geo = self.page_geometry(page.setup.section_idx);
 
         let w = geo.width_px;
         let h = geo.height_px;
@@ -6715,7 +6600,7 @@ impl Viewer {
             // `display` counts the pages of THIS section (§17.6.10). A blank
             // parity page belongs to the section before the break, so the
             // section's first page is the first one carrying its index.
-            let first_of_section = idx == 0 || pages[idx as usize - 1].section_idx != page.section_idx;
+            let first_of_section = idx == 0 || pages[idx as usize - 1].setup.section_idx != page.setup.section_idx;
             let show = match pb.display {
                 ooxml_wml::types::STPageBorderDisplay::AllPages => true,
                 ooxml_wml::types::STPageBorderDisplay::FirstPage => first_of_section,

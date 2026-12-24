@@ -2,10 +2,11 @@
 //! as a story (`wml::story`), and placing it on a page.
 //!
 //! `run_layout_impl` (which stays in `lib.rs`) lays a section's bands out via
-//! `layout_section_hdr_ftr`, then places them on each page with
-//! [`Band::place`]: the lines and table rows in the page's margins, the
-//! floats, the text frames and the floating tables against the page. `render_page` (also in
-//! `lib.rs`) reads the resulting `header_*` and `footer_*` fields of the page.
+//! `layout_section_hdr_ftr`. Each page takes its two from them
+//! (`wml::page_setup`), and [`Band::place`] puts them on it: the lines and
+//! table rows in the page's margins, the floats, the text frames and the
+//! floating tables against the page. `render_page` (also in `lib.rs`) reads the
+//! resulting `header_*` and `footer_*` fields of the page.
 //! The floats that wrap keep the body's text out from the page's start
 //! ([`Band::body_exclusions`]).
 //!
@@ -20,7 +21,7 @@
 //!
 //! A band holding a running head is laid out for its page as the page is
 //! laid out, too, and takes the height the page's head gives it
-//! ([`LaidOutHdrFtr::band_height`]), so the body moves for it on that page.
+//! (`PageSetup::resized_to`), so the body moves for it on that page.
 //! Declared: a band whose height only a page field changes keeps the height
 //! of its stored result.
 
@@ -40,6 +41,7 @@ use crate::wml::linebreak::{with_page_fields, PageFields};
 use crate::wml::loader::{HdrFtrPart, SectionHdrFtr};
 use crate::wml::numbering::NumberingLevelDef;
 use crate::wml::page::{PagedLine, PagedTableRow, PlacedStory, StoryFloats};
+use crate::wml::page_setup::band_margin;
 use crate::wml::render::layout_text_box;
 use crate::wml::section::PageGeometry;
 use crate::wml::story::{layout_story, position_story, StoryCache};
@@ -70,9 +72,6 @@ pub(crate) struct LaidOutHdrFtr {
     /// The displayed number of the section's page at index 0 (§17.6.12), so
     /// page `i` shows `page_base + i`. Set when the section's pages begin.
     pub(crate) page_base: i64,
-    /// The heights of a page's header and footer, by the page's index in the
-    /// section, once its running heads have set them ([`Self::band_height`]).
-    page_heights: Vec<Option<[Option<f64>; 2]>>,
 }
 
 type Bands = [Option<Rc<Band>>; 6];
@@ -132,52 +131,9 @@ impl LaidOutHdrFtr {
             HdrFtrSlot::Default
         }
     }
-    pub(crate) fn header_for_page(&self, section_page_idx: usize) -> Option<&Band> {
-        self.bands[self.slot_for_page(section_page_idx).part_index(true)].as_deref()
-    }
-    pub(crate) fn footer_for_page(&self, section_page_idx: usize) -> Option<&Band> {
-        self.bands[self.slot_for_page(section_page_idx).part_index(false)].as_deref()
-    }
-    /// The height a page's header (`header`) or footer takes: the one its
-    /// running heads set ([`Self::set_heights`]), else its band's, laid out
-    /// with the stored field results. None where the page has no such band,
-    /// which is not one 0 high (`band_margin`).
-    pub(crate) fn band_height(&self, header: bool, section_page_idx: usize) -> Option<f64> {
-        match self.page_heights.get(section_page_idx).copied().flatten() {
-            Some(heights) => heights[usize::from(!header)],
-            None => {
-                let band = if header {
-                    self.header_for_page(section_page_idx)
-                } else {
-                    self.footer_for_page(section_page_idx)
-                };
-                band.map(|b| b.story.total_height)
-            }
-        }
-    }
-    /// Whether running heads have set the heights of a page's bands.
-    pub(crate) fn resized(&self, section_page_idx: usize) -> bool {
-        self.page_heights.get(section_page_idx).is_some_and(Option::is_some)
-    }
-    /// The heights a page's header and footer take once their running heads
-    /// measure `live` (`None` for a band that holds none). The first measure
-    /// stands, above or below the stored result's height; later ones only
-    /// raise it, so a page keeps the room it gave a head, as Word does
-    /// (measured), and the page's heights settle.
-    pub(crate) fn next_heights(&self, section_page_idx: usize, live: [Option<f64>; 2]) -> [Option<f64>; 2] {
-        let first = !self.resized(section_page_idx);
-        let now = [true, false].map(|header| self.band_height(header, section_page_idx));
-        [0, 1].map(|i| match live[i] {
-            Some(h) => Some(now[i].filter(|_| !first).map_or(h, |was| was.max(h))),
-            None => now[i],
-        })
-    }
-    /// Give a page's header and footer the heights `heights`.
-    pub(crate) fn set_heights(&mut self, section_page_idx: usize, heights: [Option<f64>; 2]) {
-        if self.page_heights.len() <= section_page_idx {
-            self.page_heights.resize(section_page_idx + 1, None);
-        }
-        self.page_heights[section_page_idx] = Some(heights);
+    /// The header (`header`) or footer in `slot`, if the section has one.
+    pub(crate) fn band(&self, slot: HdrFtrSlot, header: bool) -> Option<Rc<Band>> {
+        self.bands[slot.part_index(header)].clone()
     }
 }
 
@@ -226,7 +182,7 @@ pub(crate) fn layout_section_hdr_ftr(
         last.0.push((part.clone(), geo.page_box(), laid.clone()));
         *band = Some(laid);
     }
-    Ok(LaidOutHdrFtr { bands, title_pg: hdr_ftr.title_pg, even_odd: hdr_ftr.even_odd, page_base: 1, page_heights: Vec::new() })
+    Ok(LaidOutHdrFtr { bands, title_pg: hdr_ftr.title_pg, even_odd: hdr_ftr.even_odd, page_base: 1 })
 }
 
 /// Whether a band laid out for a page shows something that depends on the
@@ -293,7 +249,7 @@ impl Band {
         )?;
         // The margins the tables count from are the page's own, whatever the
         // header takes of them (`wml::floating_table`).
-        let [above, below] = [true, false].map(|header| crate::band_margin(geo, header, None));
+        let [above, below] = [true, false].map(|header| band_margin(geo, header, None));
         story.set_around_tables(&Host {
             pages: [1, 2].map(|number| Some(PageFrame::of(geo, number, above, geo.height_px - above - below))),
             left: geo.margin_left_px,
@@ -333,7 +289,7 @@ impl Band {
     /// Declared:
     /// - The band's own text wraps around its floating tables and around no
     ///   other float, so those leave the band the height of its text
-    ///   (`effective_margin_top`). Word wraps that text around them too, and a
+    ///   (`band_margin`). Word wraps that text around them too, and a
     ///   band its wrapped text makes taller pushes the body (measured). A float
     ///   on its own does not grow the band in Word either (measured).
     /// - The `column` and `character` bases are the band's text width (not
@@ -562,7 +518,7 @@ mod slot_tests {
     #[test]
     fn even_headers_follow_the_displayed_number() {
         let hf = LaidOutHdrFtr {
-            bands: [const { None }; 6], title_pg: false, even_odd: true, page_base: 2, page_heights: Vec::new(),
+            bands: [const { None }; 6], title_pg: false, even_odd: true, page_base: 2,
         };
         use HdrFtrSlot::{Default, Even, First};
         assert_eq!([0, 1, 2].map(|i| hf.slot_for_page(i)), [Even, Default, Even]);

@@ -39,6 +39,7 @@ pub(crate) mod note_area;
 pub(crate) mod notes;
 pub(crate) mod numbering;
 pub(crate) mod page;
+pub(crate) mod page_setup;
 pub(crate) mod paragraph;
 pub(crate) mod render;
 pub(crate) mod running_head;

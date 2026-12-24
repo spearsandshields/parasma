@@ -26,7 +26,7 @@ use crate::wml::section::PageGeometry;
 /// (§17.6.11, "extra space added to the specified margin") is already inside
 /// the left margin — or the right one under `w:rtlGutter` — exactly as the
 /// text column sees it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct PageFrame {
     pub width: f64,
     pub height: f64,

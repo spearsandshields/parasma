@@ -685,15 +685,12 @@ fn geometry_dump(viewer: &Viewer) -> String {
         //    geometry below; the ITEM stream owns its content/style.)
         //  - `page_number`: the page's 1-based position, `pi + 1` by
         //    construction.
-        //  - `number`/`number_style`/`hdr_ftr_slot`: what a PAGE field shows
-        //    and which header the page uses. Pinned indirectly: the field's
-        //    text enters the ITEM stream and the chosen header's lines the
-        //    LINE stream; the page-numbering fixtures assert them directly.
-        //  - `section_idx`: geometry-carrying (per-section page size/margins),
-        //    pinned INDIRECTLY through every line box it moves; the index
-        //    itself is checked by the section fixtures' targeted asserts.
-        //  - `band_frame`: the frame the bands were placed in, pinned through
-        //    the band floats it places (`header_floats`, `footer_floats`).
+        //  - `setup`: what a PAGE field shows, which header the page uses, its
+        //    section, and the frame its bands are placed in. Pinned
+        //    INDIRECTLY: the field's text enters the ITEM stream, the chosen
+        //    header's lines and floats and every line box the margins move the
+        //    LINE stream. The page-numbering and section fixtures assert the
+        //    number and the section directly.
         let PageLayout {
             elements,
             header_lines,
@@ -702,17 +699,13 @@ fn geometry_dump(viewer: &Viewer) -> String {
             footer_rows,
             header_floats,
             footer_floats,
-            band_frame: _,
             anchored_images,
             positioned_text_boxes,
             footnote_ids,
             notes,
             page_number: _,
-            number: _,
-            number_style: _,
-            hdr_ftr_slot: _,
             col_separator_lines,
-            section_idx: _,
+            setup: _,
         } = page;
         out.push_str(&format!("== page {pi}\n"));
         // Anchored (floating) images + column separators are serialized ONLY
@@ -942,7 +935,7 @@ fn content_dumps(viewer: &Viewer) -> (String, String) {
     // two goldens can never disagree about which lines and items exist.
     let mut glyphs = GlyphStream::default();
     for (pi, page) in pages.iter().enumerate() {
-        let _ = writeln!(out, "== page {pi} num{} sect{}", page.page_number, page.section_idx);
+        let _ = writeln!(out, "== page {pi} num{} sect{}", page.page_number, page.setup.section_idx);
         // `geometry_dump` records an anchored image's BOX; only rel_id and
         // behind_text say WHICH bitmap and in what z-order.
         for ai in &page.anchored_images {
@@ -3834,8 +3827,7 @@ fn restart_dump(page: &super::wml::page::PageLayout, open_ids: &[i64], spi: usiz
     // `slot`: the header/footer slot finish_page stamped (none on a page
     // that has no band, such as a parity blank), which picks the bands the
     // field pass lays out again for the page.
-    let frame = page.band_frame.map(|f| (f.body_top, f.body_height));
-    out.push_str(&format!("P n{} spi{} slot{:?} fr{:?} open{:?}\n", page.page_number, spi, page.hdr_ftr_slot, frame, open_ids));
+    out.push_str(&format!("P n{} spi{} slot{:?} fr{:?} open{:?}\n", page.page_number, spi, page.setup.slot, body_band(page), open_ids));
     for ai in &page.anchored_images {
         out.push_str(&format!(
             "A {} x{:?} y{:?} w{:?} h{:?} bt{}\n",
@@ -3969,7 +3961,7 @@ fn assert_restartable(name: &str, docx: Vec<u8>) -> (Vec<(usize, super::PageChec
     // content and no header/footer slot, and the replay from any earlier
     // checkpoint still re-lays and compares it.
     let parity_blank: Vec<bool> = viewer.push_records.borrow().iter()
-        .map(|r| r.page.is_empty() && r.page.hdr_ftr_slot.is_none() && r.page.header_lines.is_empty() && r.page.footer_lines.is_empty())
+        .map(|r| r.page.is_empty() && r.page.setup.slot.is_none() && r.page.header_lines.is_empty() && r.page.footer_lines.is_empty())
         .collect();
     let covered: std::collections::HashSet<usize> = log.iter().map(|(pi, _)| *pi).collect();
     for pi in 0..recorded.len() {
@@ -6348,12 +6340,12 @@ fn mixed_sections_render_at_their_own_geometry() {
     // (a) the first page belongs to section 0, the last to section 1.
     let first = &pages[0];
     let last = pages.last().unwrap();
-    assert_eq!(first.section_idx, 0, "page 0 must be stamped section 0");
-    assert_eq!(last.section_idx, 1, "the landscape page must be stamped section 1");
+    assert_eq!(first.setup.section_idx, 0, "page 0 must be stamped section 0");
+    assert_eq!(last.setup.section_idx, 1, "the landscape page must be stamped section 1");
 
     // (b) per-section geometry: section 0 portrait, section 1 landscape.
-    let geo0 = viewer.page_geometry(first.section_idx);
-    let geo1 = viewer.page_geometry(last.section_idx);
+    let geo0 = viewer.page_geometry(first.setup.section_idx);
+    let geo1 = viewer.page_geometry(last.setup.section_idx);
     assert!(geo0.width_px < geo0.height_px,
         "section 0 must be portrait (w {} < h {})", geo0.width_px, geo0.height_px);
     assert!(geo1.width_px > geo1.height_px,
@@ -6407,8 +6399,8 @@ fn single_section_geometry_is_inert() {
     let pages = viewer.pages.borrow();
     assert!(pages.len() >= 2, "oracle-flow should paginate to multiple pages");
     for (i, page) in pages.iter().enumerate() {
-        assert_eq!(page.section_idx, 0, "single-section page {i} must stamp section 0");
-        let geo = viewer.page_geometry(page.section_idx);
+        assert_eq!(page.setup.section_idx, 0, "single-section page {i} must stamp section 0");
+        let geo = viewer.page_geometry(page.setup.section_idx);
         assert_eq!(geo.width_px, viewer.page_size.width_px,
             "page {i} width must equal the doc-level page_size (fallback inert)");
         assert_eq!(geo.height_px, viewer.page_size.height_px,
@@ -16809,7 +16801,7 @@ fn a_first_page_border_shows_on_its_sections_first_page() {
         panic!("load_docx failed");
     }
     viewer.run_layout_native().expect("run_layout_native");
-    let sections: Vec<usize> = viewer.pages.borrow().iter().map(|p| p.section_idx).collect();
+    let sections: Vec<usize> = viewer.pages.borrow().iter().map(|p| p.setup.section_idx).collect();
     assert_eq!(sections, [0, 1, 1], "fixture: one page in section one, two in section two");
 
     let bordered: Vec<bool> = (0..3).map(|i| {
@@ -20679,7 +20671,7 @@ fn odd_page_sections_start_on_an_odd_number() {
         let pages = v.pages.borrow();
         assert_eq!(pages.len(), 3, "a blank page pads to page 3");
         assert!(pages[1].elements.is_empty(), "the padding page is blank");
-        assert_eq!((pages[1].section_idx, pages[2].number), (0, 3));
+        assert_eq!((pages[1].setup.section_idx, pages[2].setup.number), (0, 3));
     }
     let v = layout(numbered_docx(&footer, &body, r#"<w:type w:val="oddPage"/><w:pgNumType w:start="1"/>"#));
     assert_eq!(v.pages.borrow().len(), 2, "a restart at 1 is already odd");
@@ -29704,8 +29696,7 @@ const TALL_HEAD: &str = "mmm mmm mmm mmm mmm mmm";
 
 /// The top and the height of a page's body band, as its frame records them.
 fn body_band(page: &PageLayout) -> (f64, f64) {
-    let frame = page.band_frame.expect("a page with a band frame");
-    (frame.body_top, frame.body_height)
+    (page.setup.frame.body_top, page.setup.frame.body_height)
 }
 
 /// The height of a page's header (`header`) or footer lines.
