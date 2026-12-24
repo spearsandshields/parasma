@@ -369,6 +369,9 @@ fn parse_format_scheme(theme_xml: &str) -> Option<Box<CTStyleMatrix>> {
 // ─── Font storage ───────────────────────────────────────────────────────────
 
 pub(crate) struct LoadedFont {
+    /// Tells it from every other font that is or was loaded, also from the one
+    /// it takes the place of. What was measured in it can be kept under this.
+    pub(crate) id: usize,
     data: Vec<u8>,
     index: u32,
     // head/hhea metrics in RAW font units, cached at insert time (the face is
@@ -460,7 +463,9 @@ impl FontCache {
             weight,
             italic,
         };
+        static LOADED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
         self.fonts.insert(key, LoadedFont {
+            id: LOADED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             data, index: 0,
             units_per_em, ascender, descender, line_gap,
             weight, italic,
@@ -1095,6 +1100,25 @@ impl<'f> FaceCache<'f> {
     /// Whether `font` has a glyph for `c`, through this scope's face for it.
     pub(crate) fn has_glyph(&self, font: &'f LoadedFont, c: char) -> bool {
         self.with_face(font, |face| face.glyph_index(c).is_some())
+    }
+
+    /// The advance of each cluster of `text` in `font`, at the byte where it
+    /// begins, and 0 at all other bytes. A character that the font has no glyph
+    /// for has the advance that `missing` gives it.
+    pub(crate) fn advances(&self, text: &str, font: &'f LoadedFont, font_pt: f64, missing: impl Fn(char) -> f64) -> Vec<f64> {
+        let mut buffer = rustybuzz::UnicodeBuffer::new();
+        buffer.push_str(text);
+        let shaped = self.with_face(font, |face| rustybuzz::shape(face, &[], buffer));
+        let scale = pt_to_px(font_pt) / f64::from(font.units_per_em);
+        let mut advances = vec![0.0; text.len()];
+        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+            let at = info.cluster as usize;
+            advances[at] += match text[at..].chars().next() {
+                Some(c) if info.glyph_id == 0 => missing(c),
+                _ => f64::from(pos.x_advance) * scale,
+            };
+        }
+        advances
     }
 
     /// `shape` with explicit kerning and ligature features. The canvas draws

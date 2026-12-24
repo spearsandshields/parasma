@@ -357,10 +357,12 @@ fn stamped_fixture_continuous_geometry_hash_pinned() {
     }
     // PINNED baseline (off the EAGER continuous page — the v2 window path
     // must reproduce it hash-identically; re-pinning = broken equivalence).
+    // Taken anew once, with every box in its place: when the hash began to
+    // count `wrapText`, which the format of B2000 has.
     assert_eq!(a, STAMPED_CI_GEOMETRY_HASH, "stamped fixture geometry drift (0x{a:016x})");
 }
 
-const STAMPED_CI_GEOMETRY_HASH: u64 = 0x5c67c76c1a4459a8;
+const STAMPED_CI_GEOMETRY_HASH: u64 = 0x57867cfe4789dfd9;
 
 // ─── 1M-row perf baseline + fixture writer (explicit, --ignored) ────────────
 

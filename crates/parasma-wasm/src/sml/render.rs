@@ -33,6 +33,7 @@ use super::blank::blank_format;
 use super::format::{CellFont, CellFormat, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, MergeBox, PageCell, SheetPage};
 use super::model::{HAlign, SheetFont};
+use super::wrap::{self, Ruler, SHORT_TEXT};
 
 /// Conventional Excel gridline gray (§18.3.1.88). SIMPLIFICATION: the file
 /// may theme the gridline color (`sheetView@colorId` → palette); we paint the
@@ -75,6 +76,12 @@ fn hidden_boundary_marks(rails: &[f64]) -> Vec<f64> {
 /// keeps text off the rail. SIMPLIFICATION: a fixed inset, not the exact
 /// `cellXfs@indent`.
 const CELL_TEXT_INSET_PX: f64 = 3.0;
+
+/// What of a cell's width its text does not take: "4 pixels of margin padding
+/// (two on each side), plus 1 pixel padding for the gridlines" (§18.3.1.13). A
+/// line that wraps has the rest, so a column as wide as its longest text takes
+/// that on one line.
+const COLUMN_PADDING_PX: f64 = 5.0;
 
 /// White page background so the print-page reads like paper (matches the WML
 /// `render_page` prologue).
@@ -201,7 +208,9 @@ pub(crate) fn paint_sheet_page_clipped(
     // range), so a sparse sheet shows its grid without flooding the whole page.
     if page.show_grid_lines {
         let edges = (origin_x, origin_y, origin_x + page.content_w, origin_y + page.content_h);
-        paint_grid_lines(p, page.col_rails.iter().map(|x| origin_x + x), page.row_rails.iter().map(|y| origin_y + y), edges);
+        let mut xs = page.col_rails.iter().map(|x| origin_x + x);
+        let mut ys = page.row_rails.iter().map(|y| origin_y + y);
+        paint_grid_lines(p, &mut xs, &mut ys, edges);
         paint_merged_ground(p, page.merges.iter().filter(|m| visible(m.x, m.y, m.w, m.h)), origin_x, origin_y);
     }
 
@@ -384,16 +393,17 @@ fn paint_cells(
     font_cache: &FontCache,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
-    let texts = place_texts(page, origin_x, origin_y, cells, (view.x0, view.x1), font_cache);
+    let texts = place_texts(page, origin_x, origin_y, cells, view, font_cache);
     for text in texts.iter().filter(|_| page.show_grid_lines) {
-        if let Some((x0, x1)) = text.spill {
-            let (x0, x1) = (x0.max(text.x), x1.min(text.x + text.advance));
+        if let Cut::Spill(x0, x1) = text.cut {
+            let line = &text.lines[0];
+            let (x0, x1) = (x0.max(line.x), x1.min(line.x + line.advance));
             if x1 > x0 {
                 let y = origin_y + text.cell.y;
                 p.set_fill_style_str(PAGE_BG);
                 fill_box(p, (x0, y, x1 - x0, text.cell.h));
                 // The gridlines above and below the text stay.
-                paint_grid_lines(p, empty(), once(y), (x0, y, x1, y));
+                paint_grid_lines(p, &mut empty(), &mut once(y), (x0, y, x1, y));
             }
         }
     }
@@ -445,21 +455,26 @@ fn paint_cells(
     for text in &texts {
         p.set_font(&font_css(&text.style));
         p.set_fill_style_str(&text.style.color);
-        // Only text that runs over its cell is clipped: clipping fitting text
+        // Only text that has no room in its cell is clipped: clipping fitting text
         // would expose the shaping-vs-canvas font measurement drift as chopped
         // glyph edges at the column rails; such drift appears whenever a cell
         // paints with a family other than the one it was shaped with.
-        if let Some((x0, x1)) = text.spill {
-            p.save();
-            p.begin_path();
-            p.rect(x0, origin_y + text.cell.y, x1 - x0, text.cell.h);
-            p.clip();
-            let r = p.paint_glyph_run(&text.style, &text.text, text.x, text.baseline_y);
-            p.restore();
-            r?;
-        } else {
-            p.paint_glyph_run(&text.style, &text.text, text.x, text.baseline_y)?;
-        }
+        let draw = || text.lines.iter().try_for_each(|l| p.paint_glyph_run(&text.style, &l.text, l.x, l.baseline_y));
+        let (x0, x1) = match text.cut {
+            Cut::No => {
+                draw()?;
+                continue;
+            }
+            Cut::AtCell => (origin_x + text.cell.x, origin_x + text.cell.x + text.cell.w),
+            Cut::Spill(x0, x1) => (x0, x1),
+        };
+        p.save();
+        p.begin_path();
+        p.rect(x0, origin_y + text.cell.y, x1 - x0, text.cell.h);
+        p.clip();
+        let r = draw();
+        p.restore();
+        r?;
     }
 
     // ── Search highlights (full-text search) ─────────────────────────────────
@@ -525,16 +540,31 @@ fn visible_blanks(page: &SheetPage, view: Rect) -> Vec<(Range<usize>, Range<usiz
 struct PlacedText<'a> {
     cell: &'a PageCell,
     style: RunStyle,
-    /// What is drawn of it, all or [`shown_part`].
+    /// One where the cell does not wrap its text. Otherwise those that show.
+    lines: Vec<PlacedLine<'a>>,
+    cut: Cut,
+}
+
+struct PlacedLine<'a> {
+    /// All of it, or [`wrap::shown_part`].
     text: Cow<'a, str>,
     x: f64,
     advance: f64,
     baseline_y: f64,
-    /// For a text that is wider than its cell, the first and the last x that it
-    /// may take: over the EMPTY cells next to it (left-aligned text spills
-    /// right, right-aligned left, centred both ways), up to the first one with
-    /// text, or to the edge of the content.
-    spill: Option<(f64, f64)>,
+}
+
+/// Where a text that has no room in its cell ends.
+enum Cut {
+    /// It has room.
+    No,
+    /// At the edges of its cell: one that wraps never leaves it.
+    AtCell,
+    /// At the first and the last x that a line may take: over the EMPTY cells
+    /// next to it (left-aligned text spills right, right-aligned left, centred
+    /// both ways), up to the first one with text, or to the edge of the content.
+    /// SIMPLIFICATION: Excel renders #### for numbers wider than their column
+    /// instead of spilling; we spill numbers like text.
+    Spill(f64, f64),
 }
 
 /// Place the text of each of `cells` that has one and shows in `view`.
@@ -543,7 +573,7 @@ fn place_texts<'a>(
     origin_x: f64,
     origin_y: f64,
     cells: &'a [PageCell],
-    view: (f64, f64),
+    view: Rect,
     font_cache: &FontCache,
 ) -> Vec<PlacedText<'a>> {
     // One built face per (font, painted slice) instead of one (or two)
@@ -572,46 +602,120 @@ fn place_texts<'a>(
         if cell.text.is_empty() {
             continue;
         }
-        let (starts, ends) = &rows[&cell.y.to_bits()];
-        let before = ends.partition_point(|&end| end <= cell.x + 0.01);
-        let after = starts.partition_point(|&start| start < cell.x + cell.w - 0.01);
-        let clip_x0 = ends[..before].last().map_or(0.0, |end| end.max(0.0));
-        let clip_x1 = starts.get(after).map_or(page.content_w, |start| start.min(page.content_w));
-        if clip_x1 <= view.0 || clip_x0 >= view.1 {
+        let format = page.formats.get(cell.format);
+        // Only text wraps, not a number, a truth value or an error. The side
+        // that a value stands at by itself tells it from them.
+        let wraps = format.wrap && cell.align == HAlign::Left;
+        let (clip_x0, clip_x1) = if wraps {
+            (cell.x, cell.x + cell.w)
+        } else {
+            let (starts, ends) = &rows[&cell.y.to_bits()];
+            let before = ends.partition_point(|&end| end <= cell.x + 0.01);
+            let after = starts.partition_point(|&start| start < cell.x + cell.w - 0.01);
+            (
+                ends[..before].last().map_or(0.0, |end| end.max(0.0)),
+                starts.get(after).map_or(page.content_w, |start| start.min(page.content_w)),
+            )
+        };
+        if clip_x1 <= view.x0 || clip_x0 >= view.x1 {
             continue;
         }
 
-        let format = page.formats.get(cell.format);
         let style = cell_run_style(&format.font, font_cache);
         let metrics_font = font_cache.resolve(&style.family, if style.bold { 700 } else { 400 }, style.italic);
+        let font = metrics_font.or_else(|| font_cache.resolve(&style.family, 400, false));
+        let ruler = Ruler { font, font_pt: style.font_pt, faces: &faces };
+        // The line of the font above and below its baseline, about that of
+        // Calibri as long as the font is not loaded.
+        let (above, below) = match metrics_font.map(|f| fonts::font_metrics(f, style.font_pt)) {
+            Some(m) => (m.line_gap + m.ascent, m.descent),
+            None => (0.95 * pt_to_px(style.font_pt), 0.27 * pt_to_px(style.font_pt)),
+        };
 
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
         let align = format.h_align.unwrap_or(cell.align);
 
         let whole = cell.text.get();
-        let advance = |text: &str| text_advance(text, &style, metrics_font, font_cache, &faces);
-        let (text, advance) = if whole.len() <= SHORT_TEXT || drawn + whole.len() <= FULL_TEXT {
+        let in_full = whole.len() <= SHORT_TEXT || drawn + whole.len() <= FULL_TEXT;
+        if in_full {
             drawn += whole.len();
-            let advance = advance(&whole);
-            (whole, advance)
-        } else {
-            let (x0, x1) = (clip_x0.max(view.0) - cell.x, clip_x1.min(view.1) - cell.x);
-            let reach = match align {
-                HAlign::Left => x1,
-                HAlign::Right => cell.w - x0,
-                HAlign::Center => 2.0 * (cell.w / 2.0 - x0).max(x1 - cell.w / 2.0),
+        }
+        // Of a text that is not read in full, nobody knows how many lines there
+        // are to spread.
+        let v_align = if in_full || format.v_align != VAlign::Spread { format.v_align } else { VAlign::Top };
+        let line_h = above + below;
+        let room = wraps.then_some(cell.w - COLUMN_PADDING_PX);
+        let (part, lines) = if in_full {
+            (0..whole.len(), page.formats.broken.of(&cell.text, room, &ruler))
+        } else if wraps {
+            let held = match v_align {
+                VAlign::Top | VAlign::Spread => HAlign::Left,
+                VAlign::Middle => HAlign::Center,
+                VAlign::Bottom => HAlign::Right,
             };
-            let (part, advance) = shown_part(&whole, align, reach, advance);
-            (part.to_string().into(), advance)
+            // Two lines more, for the ones that are cut off at both ends.
+            let reach = reach(held, cell.h, (view.y0 - cell.y).max(0.0), (view.y1 - cell.y).min(cell.h)) + 2.0 * line_h;
+            wrap::shown_part(&whole, held, room, &ruler, &|lines| lines.len() as f64 * line_h >= reach)
+        } else {
+            let reach = reach(align, cell.w, clip_x0.max(view.x0) - cell.x, clip_x1.min(view.x1) - cell.x);
+            wrap::shown_part(&whole, align, room, &ruler, &|lines| lines[0].advance >= reach)
         };
-        let (x, baseline_y) =
-            place_cell_text(cell, origin_x, origin_y, &style, (align, format.v_align), metrics_font, advance);
-        let left = origin_x + cell.x;
-        let overflows = x < left - 0.01 || x + advance > left + cell.w + 0.01;
-        let spill = overflows.then_some((origin_x + clip_x0, origin_x + clip_x1));
-        texts.push(PlacedText { cell, style, text, x, advance, baseline_y, spill });
+
+        let (top, pitch) = stack_lines(cell.h, line_h, lines.len(), v_align);
+        let foot = top + (lines.len() - 1) as f64 * pitch + line_h;
+        let mut cut = if wraps && (top < -0.01 || foot > cell.h + 0.01) { Cut::AtCell } else { Cut::No };
+        let (box_x, box_y) = (origin_x + cell.x, origin_y + cell.y);
+        let mut placed = Vec::new();
+        for (n, line) in lines.iter().enumerate() {
+            let top = top + n as f64 * pitch;
+            let shows = |from: f64, to: f64| top < to && top + line_h > from;
+            let empty = line.text.is_empty();
+            if wraps && (empty || !shows(0.0, cell.h) || !shows(view.y0 - cell.y, view.y1 - cell.y)) {
+                continue;
+            }
+            let x = match align {
+                HAlign::Left => box_x + CELL_TEXT_INSET_PX,
+                HAlign::Right => box_x + cell.w - CELL_TEXT_INSET_PX - line.advance,
+                HAlign::Center => box_x + (cell.w - line.advance) / 2.0,
+            };
+            if x < box_x - 0.01 || x + line.advance > box_x + cell.w + 0.01 {
+                cut = if wraps { Cut::AtCell } else { Cut::Spill(origin_x + clip_x0, origin_x + clip_x1) };
+            }
+            let text = part.start + line.text.start..part.start + line.text.end;
+            placed.push(PlacedLine {
+                text: match &whole {
+                    Cow::Borrowed(whole) => Cow::Borrowed(&whole[text]),
+                    Cow::Owned(whole) => Cow::Owned(whole[text].to_string()),
+                },
+                x,
+                advance: line.advance,
+                baseline_y: box_y + top + above,
+            });
+        }
+        texts.push(PlacedText { cell, style, lines: placed, cut });
     }
     texts
+}
+
+/// Where the first of `count` lines, each `line` high, begins below the top of a
+/// cell of height `h`, and how far it is from one to the next (§18.8.1
+/// `@vertical`).
+///
+/// Declared, not measured in Excel: the lines touch the edge of the cell, with
+/// no room between them, and are as far apart as the font asks. Of lines that
+/// are higher than their cell the first ones show at the top, the last ones at
+/// the foot, by the alignment. But a single one stands in the middle whatever
+/// the format says. Many such rows only lack a height in the file, and Excel
+/// makes them as high as the font.
+fn stack_lines(h: f64, line: f64, count: usize, align: VAlign) -> (f64, f64) {
+    let room = h - line * count as f64;
+    match align {
+        _ if count == 1 && room <= 0.0 => (room / 2.0, line),
+        VAlign::Spread if count > 1 && room > 0.0 => (0.0, line + room / (count - 1) as f64),
+        VAlign::Top | VAlign::Spread => (0.0, line),
+        VAlign::Middle => (room / 2.0, line),
+        VAlign::Bottom => (room, line),
+    }
 }
 
 /// Paint the two Excel-gray header gutter bands plus their labels.
@@ -644,7 +748,7 @@ fn paint_gutters(
     // ── Gutter separators, along the bottom of the top band and the right of the
     // left one ───────────────────────────────────────────────────────────────
     let edges = (gx, gy, grid_x + page.content_w, grid_y + page.content_h);
-    paint_grid_lines(p, once(grid_x), once(grid_y), edges);
+    paint_grid_lines(p, &mut once(grid_x), &mut once(grid_y), edges);
 
     // ── Hidden-range markers (the Excel heavier boundary rule) ──────────────
     // One heavier stroke in the header gutter at each hidden col/row range
@@ -735,8 +839,8 @@ fn fill_box(p: &dyn Painter, (x, y, w, h): Xywh) {
 /// the other.
 fn paint_grid_lines(
     p: &dyn Painter,
-    xs: impl Iterator<Item = f64>,
-    ys: impl Iterator<Item = f64>,
+    xs: &mut dyn Iterator<Item = f64>,
+    ys: &mut dyn Iterator<Item = f64>,
     (x0, y0, x1, y1): (f64, f64, f64, f64),
 ) {
     p.set_fill_style_str(GRIDLINE_COLOR);
@@ -755,102 +859,25 @@ fn paint_merged_ground<'a>(p: &dyn Painter, merges: impl Iterator<Item = &'a Mer
         let (x, y) = (origin_x + m.x, origin_y + m.y);
         p.set_fill_style_str(PAGE_BG);
         fill_box(p, (x, y, m.w, m.h));
-        paint_grid_lines(p, once(x), once(y), (x, y, x + m.w, y + m.h));
+        paint_grid_lines(p, &mut once(x), &mut once(y), (x, y, x + m.w, y + m.h));
     }
 }
 
 /// How many bytes of text the cells of one paint draw in full, whether it shows
 /// or is cut off at the next cell. A page of a workbook has a few thousand, but
 /// a file can put the longest text there is (32,767 characters) into thousands
-/// of cells. After this many, a cell draws only [`shown_part`] of a long text.
+/// of cells. After this many, a cell draws only
+/// [`wrap::shown_part`] of a long text.
 pub(crate) const FULL_TEXT: usize = 256 * 1024;
 
-/// A text of so many bytes is not long.
-const SHORT_TEXT: usize = 256;
-
-/// The part of a long `text` that a cell shows within `reach` pixels of where
-/// `align` holds it, and its advance: the start of a text on the left, the end
-/// of one on the right. Declared: of a centred text it is the part around the
-/// middle character, which need not be in the middle of the line; and of one
-/// that reads from right to left it is the start as well, where the whole line
-/// would show its end.
-pub(crate) fn shown_part(text: &str, align: HAlign, reach: f64, advance: impl Fn(&str) -> f64) -> (&str, f64) {
-    let boundary = |at: usize| (at..text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(text.len());
-    let mut len = SHORT_TEXT;
-    loop {
-        let rest = text.len().saturating_sub(len);
-        let start = match align {
-            HAlign::Left => 0,
-            HAlign::Right => rest,
-            HAlign::Center => rest / 2,
-        };
-        let part = &text[boundary(start)..boundary(start + len)];
-        let width = advance(part);
-        if width >= reach || rest == 0 {
-            return (part, width);
-        }
-        len *= 4;
+/// How far a text goes that shows from `from` to `to`, both in a cell of `size`
+/// that holds it with `align`, counted from where it is held.
+fn reach(align: HAlign, size: f64, from: f64, to: f64) -> f64 {
+    match align {
+        HAlign::Left => to,
+        HAlign::Right => size - from,
+        HAlign::Center => 2.0 * (size / 2.0 - from).max(to - size / 2.0),
     }
-}
-
-/// The advance of `text`. When the font isn't loaded we fall back to a rough
-/// per-char estimate so alignment still approximates (the painter must not
-/// crash on a missing font).
-fn text_advance<'f>(
-    text: &str,
-    style: &RunStyle,
-    metrics_font: Option<&'f crate::engine::fonts::LoadedFont>,
-    font_cache: &'f FontCache,
-    faces: &FaceCache<'f>,
-) -> f64 {
-    metrics_font
-        .or_else(|| font_cache.resolve(&style.family, 400, false))
-        .and_then(|f| faces.shape(text, f, style.font_pt))
-        .map_or_else(|| estimate_advance(text, style.font_pt), |run| run.total_advance)
-}
-
-/// Place one cell's text of width `advance`: its x per §18 general alignment and
-/// the baseline that puts its line at the top, in the middle or at the foot of
-/// the cell (§18.8.1).
-/// SIMPLIFICATION: Excel renders #### for numbers wider than
-/// their column instead of spilling; we spill numbers like text.
-///
-/// Declared, not measured in Excel: the line touches the edge of the cell, with
-/// no room between them, and the one of a font higher than its cell stands in
-/// the middle whatever the format says. Many such rows only lack a height in
-/// the file, and Excel makes them as high as the font.
-fn place_cell_text(
-    cell: &PageCell,
-    origin_x: f64,
-    origin_y: f64,
-    style: &RunStyle,
-    (align, v_align): (HAlign, VAlign),
-    metrics_font: Option<&crate::engine::fonts::LoadedFont>,
-    advance: f64,
-) -> (f64, f64) {
-    let box_x = origin_x + cell.x;
-    let box_y = origin_y + cell.y;
-
-    let inset = CELL_TEXT_INSET_PX;
-    let text_x = match align {
-        HAlign::Left => box_x + inset,
-        HAlign::Right => box_x + cell.w - inset - advance,
-        HAlign::Center => box_x + (cell.w - advance) / 2.0,
-    };
-
-    // The line of the font above and below its baseline, about that of Calibri
-    // as long as the font is not loaded.
-    let (above, below) = match metrics_font.map(|f| fonts::font_metrics(f, style.font_pt)) {
-        Some(m) => (m.line_gap + m.ascent, m.descent),
-        None => (0.95 * pt_to_px(style.font_pt), 0.27 * pt_to_px(style.font_pt)),
-    };
-    let room = cell.h - above - below;
-    let over = match v_align {
-        VAlign::Top if room > 0.0 => 0.0,
-        VAlign::Bottom if room > 0.0 => room,
-        _ => room / 2.0,
-    };
-    (text_x, box_y + over + above)
 }
 
 /// The `RunStyle` of cell text in `font`. Its face is the one that is loaded
@@ -883,12 +910,6 @@ fn font_css(style: &RunStyle) -> String {
         size = style.font_pt,
         family = style.family,
     )
-}
-
-/// Rough text-advance estimate when no font is loaded (~0.5em per char). Only
-/// used so right/center alignment doesn't collapse to 0 before fonts arrive.
-fn estimate_advance(text: &str, font_pt: f64) -> f64 {
-    text.chars().count() as f64 * pt_to_px(font_pt) * 0.5
 }
 
 // ─── Continuous grid view (virtual scroller) ─────────────────────────────────
@@ -987,7 +1008,7 @@ pub(crate) fn paint_grid_viewport(
     fill_box(p, (0.0, 0.0, view_w, gut_h));
     // Left band: row numbers for the visible bands.
     fill_box(p, (0.0, 0.0, gut_w, view_h));
-    paint_grid_lines(p, once(gut_w), once(gut_h), (0.0, 0.0, view_w, view_h));
+    paint_grid_lines(p, &mut once(gut_w), &mut once(gut_h), (0.0, 0.0, view_w, view_h));
 
     let label_family = fonts::resolve_font_with_fallbacks(&normal_font.family, font_cache);
     p.set_font(&format!("10px {label_family}"));
@@ -1164,8 +1185,9 @@ fn paint_grid_region(
             (ox + page.col_rails.last().copied().unwrap_or(page.content_w)).min(sx.view1),
             (oy + page.row_rails[band1]).min(sy.view1),
         );
-        let columns = page.col_rails.iter().filter(|x| (win_x0 - 1.0..=win_x1 + 1.0).contains(*x));
-        paint_grid_lines(p, columns.map(|x| ox + x), page.row_rails[band0..=band1].iter().map(|y| oy + y), edges);
+        let mut xs = page.col_rails.iter().filter(|x| (win_x0 - 1.0..=win_x1 + 1.0).contains(*x)).map(|x| ox + x);
+        let mut ys = page.row_rails[band0..=band1].iter().map(|y| oy + y);
+        paint_grid_lines(p, &mut xs, &mut ys, edges);
         paint_merged_ground(p, page.merges.iter().filter(|m| m.y + m.h >= win_y0 && m.y <= win_y1), ox, oy);
     }
 

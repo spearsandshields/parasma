@@ -18,18 +18,18 @@ const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 /// A text in a cell: its baseline and its start, from the corner of the first
 /// cell.
 #[derive(Debug, Clone, PartialEq)]
-struct Text {
-    text: String,
+pub(super) struct Text {
+    pub(super) text: String,
     font: String,
     color: String,
-    x: f64,
-    y: f64,
+    pub(super) x: f64,
+    pub(super) y: f64,
 }
 
 /// What a view draws for its cells.
 #[derive(Debug, Default)]
 pub(super) struct Drawn {
-    texts: Vec<Text>,
+    pub(super) texts: Vec<Text>,
     /// The colour of each filled rectangle and its place, from the same corner.
     fills: Vec<(String, (f64, f64, f64, f64))>,
     /// The colour of each line that is not a gridline.

@@ -80,6 +80,11 @@ are held stable regardless.
 - Spreadsheets: coloured cells next to each other show no thin lines between
   them or along their edges, at any zoom and wherever the sheet is scrolled to.
   Gridlines, borders and the frames of merged cells are sharp there too.
+- Spreadsheets: a cell with the format "wrap text" breaks its text into lines
+  inside the cell, and so does one whose text is justified or distributed. The
+  text ran over the cells next to it, or was cut off there. Lines that have no
+  room are cut off at the cell: a row that has no height in the file does not
+  grow yet.
 - Spreadsheets: a long text that runs over the empty cells beside it leaves them
   their colour and their borders. It painted them over, in white or in the colour
   of its own cell.

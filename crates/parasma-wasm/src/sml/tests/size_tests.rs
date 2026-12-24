@@ -206,11 +206,16 @@ fn a_window_full_of_long_texts_draws_what_shows_of_them() {
 
 #[test]
 fn a_long_text_shows_its_start_middle_or_end() {
+    use crate::engine::fonts::FaceCache;
     use crate::sml::model::HAlign;
-    use crate::sml::render::shown_part;
+    use crate::sml::wrap::{shown_part, Ruler};
     let text: String = (0..20_000).map(|i| if i < 10_000 { 'é' } else { 'b' }).collect();
-    let width = |s: &str| s.chars().count() as f64 * 10.0;
-    let part = |align, reach| shown_part(&text, align, reach, width);
+    // Without a font each character is 10 pixels wide.
+    let ruler = Ruler { font: None, font_pt: 15.0, faces: &FaceCache::new() };
+    let part = |align, reach| {
+        let (part, lines) = shown_part(&text, align, None, &ruler, &|lines| lines[0].advance >= reach);
+        (&text[part], lines[0].advance)
+    };
 
     let (start, advance) = part(HAlign::Left, 5000.0);
     assert!(text.starts_with(start) && advance >= 5000.0 && start.len() < 5000);

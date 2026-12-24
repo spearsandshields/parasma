@@ -22,6 +22,7 @@ mod origin_tests;
 mod pane_tests;
 mod perf;
 mod seam_tests;
+mod wrap_tests;
 mod size_tests;
 mod width_tests;
 mod window_tests;

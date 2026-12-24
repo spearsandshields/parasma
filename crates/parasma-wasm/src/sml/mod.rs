@@ -35,6 +35,7 @@ pub(crate) mod render;
 pub(crate) mod select;
 pub(crate) mod shim;
 pub(crate) mod window;
+mod wrap;
 
 #[cfg(test)]
 mod tests;

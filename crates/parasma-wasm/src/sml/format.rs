@@ -12,7 +12,8 @@ use ooxml_sml::ext::{
     BorderExt, BorderPropertiesExt, CellAlignmentExt, FillExt, FontExt, FormatExt, PatternFillExt,
 };
 use ooxml_sml::types::{
-    BooleanProperty, Border, BorderProperties, BorderStyle, Color, Fill, Font, Format, Stylesheet, VerticalAlignment,
+    BooleanProperty, Border, BorderProperties, BorderStyle, CellAlignment, Color, Fill, Font, Format, Stylesheet,
+    VerticalAlignment,
 };
 
 use crate::engine::border::Edge;
@@ -20,6 +21,7 @@ use crate::engine::numfmt::{self, NumberFormat};
 use crate::engine::raw_xml::decode_char_refs;
 
 use super::model::{ColorCtx, HAlign, SheetFont};
+use super::wrap::BrokenLines;
 
 /// The automatic colour of text and of borders, "system color dependent"
 /// (§18.8.3 `@auto`): that of text in a window, black. One that the file does not
@@ -66,6 +68,8 @@ pub(crate) enum VAlign {
     Top,
     Middle,
     Bottom,
+    /// The lines spread over the height.
+    Spread,
 }
 
 /// What an `<xf>` of `cellXfs` (§18.8.45) gives a cell.
@@ -81,6 +85,8 @@ pub(crate) struct CellFormat {
     /// `None` where the value decides ([`super::model::CellModel::align`]).
     pub(crate) h_align: Option<HAlign>,
     pub(crate) v_align: VAlign,
+    /// Whether text is broken into lines inside the cell (§18.8.1 `@wrapText`).
+    pub(crate) wrap: bool,
 }
 
 impl CellFormat {
@@ -99,7 +105,7 @@ impl CellFormat {
         feed_s: &impl Fn(&mut u64, &str),
         h: &mut u64,
     ) {
-        let CellFormat { num_fmt, font, fill, borders, h_align, v_align } = self;
+        let CellFormat { num_fmt, font, fill, borders, h_align, v_align, wrap } = self;
         let CellFont { face: SheetFont { family, size_pt }, bold, italic, strikethrough, color } = &**font;
         feed_s(h, num_fmt.as_ref().map_or("", |f| f.code()));
         byte(h, *bold as u8);
@@ -127,6 +133,9 @@ impl CellFormat {
             None => byte(h, 0),
         }
         byte(h, *v_align as u8);
+        if *wrap {
+            byte(h, 1);
+        }
     }
 }
 
@@ -142,7 +151,11 @@ const MAX_CODES: usize = 1 << 20;
 /// The formats of a workbook, by their place in the file. There is at least
 /// one.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CellFormats(Vec<CellFormat>);
+pub(crate) struct CellFormats {
+    list: Vec<CellFormat>,
+    /// All pages have the formats at hand, and so the lines of texts in them.
+    pub(super) broken: BrokenLines,
+}
 
 impl CellFormats {
     /// Read `cellXfs`. `normal` is the font of the workbook's Normal style.
@@ -167,23 +180,24 @@ impl CellFormats {
             borders: named(&borders, xf.border_id()),
             h_align: xf.alignment().and_then(|a| a.horizontal_alignment()).and_then(halign_from_sml),
             v_align: valign_from_sml(xf.alignment().and_then(|a| a.vertical_alignment())),
+            wrap: xf.alignment().is_some_and(wraps),
         };
         let xfs = stylesheet.cell_xfs.iter().flat_map(|l| &l.xf);
         let mut list: Vec<_> = xfs.take(MAX_RECORDS).map(&mut format).collect();
         if list.is_empty() {
             list.push(format(&Format::default()));
         }
-        CellFormats(list)
+        CellFormats { list, broken: BrokenLines::default() }
     }
 
     /// The place of the format a cell names with `@s`, which is 0 where it
     /// names none (§18.3.1.4), or none that is there.
     pub(crate) fn place(&self, s: Option<u32>) -> u16 {
-        s.filter(|&s| (s as usize) < self.0.len()).and_then(|s| s.try_into().ok()).unwrap_or(0)
+        s.filter(|&s| (s as usize) < self.list.len()).and_then(|s| s.try_into().ok()).unwrap_or(0)
     }
 
     pub(crate) fn get(&self, place: u16) -> &CellFormat {
-        &self.0[usize::from(place)]
+        &self.list[usize::from(place)]
     }
 }
 
@@ -288,7 +302,8 @@ fn border_edge(side: &BorderProperties, colors: &ColorCtx) -> Option<Edge> {
 }
 
 /// §18.8.1, §18.18.40. `None` keeps the side the value has in General
-/// alignment. Declared: so do `fill`, `justify` and `distributed`.
+/// alignment. Declared: so do `fill`, `justify` and `distributed`, and the words
+/// of a line are not spread over its width.
 fn halign_from_sml(h: ooxml_sml::types::HorizontalAlignment) -> Option<HAlign> {
     use ooxml_sml::types::HorizontalAlignment as H;
     match h {
@@ -299,14 +314,27 @@ fn halign_from_sml(h: ooxml_sml::types::HorizontalAlignment) -> Option<HAlign> {
     }
 }
 
-/// §18.18.88: at the foot of the cell where the file says nothing. Text spread
-/// over the height of its cell (`justify`, `distributed`) starts at its top.
-/// Declared, not measured: so does one with a single line.
+/// Whether a cell with this alignment breaks its text into lines. What spreads
+/// the lines of a text does so too, without `@wrapText`: `justify` is about
+/// "each line of the wrapped text in a cell" and `distributed` about "each line
+/// of text inside the cell" (§18.18.40, §18.18.88). Declared, not measured in
+/// Excel.
+fn wraps(alignment: &CellAlignment) -> bool {
+    use ooxml_sml::types::HorizontalAlignment as H;
+    use VerticalAlignment as V;
+    alignment.wrap_text.unwrap_or(false)
+        || matches!(alignment.horizontal_alignment(), Some(H::Justify | H::Distributed))
+        || matches!(alignment.vertical_alignment(), Some(V::Justify | V::Distributed))
+}
+
+/// §18.18.88: at the foot of the cell where the file says nothing. Declared, not
+/// measured: a single line that is to spread over the height stands at the top.
 fn valign_from_sml(v: Option<VerticalAlignment>) -> VAlign {
     use VerticalAlignment as V;
     match v {
         None | Some(V::Bottom) => VAlign::Bottom,
         Some(V::Center) => VAlign::Middle,
-        Some(V::Top | V::Justify | V::Distributed) => VAlign::Top,
+        Some(V::Top) => VAlign::Top,
+        Some(V::Justify | V::Distributed) => VAlign::Spread,
     }
 }
