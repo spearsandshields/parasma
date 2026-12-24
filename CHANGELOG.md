@@ -24,6 +24,8 @@ are held stable regardless.
   thousands shown as `13K`, digits set in groups as in a phone number, optional
   digits (`#.##`), hidden zeros, and text formats such as `"Bob "@`. Fractions
   and exponents show the plain number for now, no longer a broken one.
+- Charts: an axis whose number format has quoted text, such as `"$"#,##0`, shows
+  it. Its labels read `$&quot`.
 - Spreadsheets and charts: 1.005 with two decimals is 1.01, as on paper, not
   1.00, and numbers beyond 19 digits are no longer cut to 9223372036854775807.
 - Documents: search finds the text of footnotes and endnotes too. A match there

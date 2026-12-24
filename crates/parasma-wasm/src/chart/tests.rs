@@ -227,8 +227,10 @@ fn axis_and_category_label_formats() {
     );
     let m = model(&chart_xml(&with_fmt("0%"), ""));
     assert_eq!(m.value_label(0.5, false), "50%");
+    let m = model(&chart_xml(&with_fmt("&quot;$&quot;#,##0_);(&quot;$&quot;#,##0)"), ""));
+    assert_eq!(m.value_label(-1500.0, false), "($1,500)");
 
-    let money = ser(0, 0, "", "", &[(0, "1500000")], 1).replace("<c:formatCode>General</c:formatCode>", r##"<c:formatCode>"$"#,##0</c:formatCode>"##);
+    let money = ser(0, 0, "", "", &[(0, "1500000")], 1).replace("<c:formatCode>General</c:formatCode>", r##"<c:formatCode>&quot;$&quot;#,##0</c:formatCode>"##);
     let m = model(&chart_xml(&bar("col", "clustered", &money, ""), ""));
     assert_eq!(m.value_label(1_500_000.0, false), "$1,500,000", "no axis format: the data's");
 
