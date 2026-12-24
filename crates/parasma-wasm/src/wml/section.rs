@@ -4,8 +4,7 @@
 //! resolved via `wml::border`). Also the section break kind (§17.6.1
 //! `w:type/sectionMark`). Verbatim relocation from `lib.rs`.
 //!
-//! The section *loader* (`build_sections` / `load_section_hdr_ftr` /
-//! `extract_hdr_ftr_rels`) and the `Section`/`SectionHdrFtr` model types live
+//! The section *loader* (`build_sections` / `load_section_hdr_ftr`) and the `Section`/`SectionHdrFtr` model types live
 //! in `wml::loader` — they walk/mutate the parsed doc at load time, and
 //! `SectionHdrFtr` carries header/footer block content (§17.10).
 //!
@@ -131,6 +130,12 @@ pub(crate) struct PageGeometry {
 const MAX_PAGE_DIMENSION_TWIPS: u64 = 31_680;
 
 impl PageGeometry {
+    /// The page's size, its margins, and the places of its header and footer.
+    pub(crate) fn page_box(&self) -> [f64; 8] {
+        [self.width_px, self.height_px, self.margin_top_px, self.margin_right_px,
+         self.margin_bottom_px, self.margin_left_px, self.header_margin_px, self.footer_margin_px]
+    }
+
     pub(crate) fn us_letter() -> Self {
         let margin_px = twips_to_px(DEFAULT_MARGIN_TWIPS);
         let content_w = twips_to_px(DEFAULT_PAGE_WIDTH_TWIPS - 2 * DEFAULT_MARGIN_TWIPS);

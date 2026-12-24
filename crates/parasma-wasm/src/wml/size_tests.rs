@@ -146,3 +146,45 @@ fn a_running_head_is_a_page_of_text_or_two() {
     let items = pages[0].header_lines.iter().flat_map(|l| &l.segments).flat_map(|s| &s.items);
     assert_eq!(items.map(|i| i.text.chars().count()).sum::<usize>(), 10_000);
 }
+
+/// `n` sections on pages of their own that each name the header, but for the
+/// last, which takes it over.
+fn sections_with_the_header(n: usize) -> String {
+    r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr></w:pPr></w:p>"#.repeat(n - 1)
+}
+
+/// How many headers the document has in memory.
+fn headers_in(viewer: &Viewer) -> usize {
+    let LoadedDoc::Wml(doc) = &viewer.loaded else { panic!("a Word document") };
+    let headers = doc.sections.iter().flat_map(|s| &s.hdr_ftr.slots).flatten();
+    headers.map(Rc::as_ptr).collect::<HashSet<_>>().len()
+}
+
+/// A section that names a header has no copy of it, unless text runs from one
+/// text box in it to another: then it has, while the copies are small together.
+#[test]
+fn the_sections_of_a_document_share_their_header() {
+    let text = "<w:p><w:r><w:t>Head</w:t></w:r></w:p>";
+    assert_eq!(headers_in(&open(&sections_with_the_header(20), &[("header", text)])), 1);
+
+    let shape = |id: u8, next: u8, text: &str| format!(
+        r##"<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" id="s{id}" style="position:absolute;width:90pt;height:20pt"><v:textbox style="mso-next-textbox:#s{next}"><w:txbxContent>{text}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"##
+    );
+    let boxes = shape(1, 2, text) + &shape(2, 2, "");
+    assert_eq!(headers_in(&open(&sections_with_the_header(20), &[("header", &boxes)])), 20);
+    let long = format!("{boxes}<!--{}-->", " ".repeat(3 << 20));
+    assert_eq!(headers_in(&open(&sections_with_the_header(20), &[("header", &long)])), 2);
+}
+
+/// A page has the lines of a header that are on it, and some off it.
+#[test]
+fn a_header_taller_than_its_page_is_not_whole_on_each() {
+    let header = "<w:p><w:r><w:t>line</w:t></w:r></w:p>".repeat(1_000);
+    let viewer = open(&sections_with_the_header(4), &[("header", &header)]);
+    viewer.run_layout_native().expect("layout");
+    let pages = viewer.pages.borrow();
+    assert!(pages.len() >= 3);
+    for page in pages.iter() {
+        assert!((50..200).contains(&page.header_lines.len()), "{} lines", page.header_lines.len());
+    }
+}

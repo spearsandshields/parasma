@@ -129,7 +129,7 @@ use wml::linebreak::{
     OPEN_COMMENT_IDS,
 };
 use wml::loader::{
-    build_numbering_lookup, build_sections, extract_core_date, extract_hdr_ftr_rels, extract_note_rels,
+    build_numbering_lookup, build_sections, extract_core_date, extract_note_rels,
     inject_builtin_hdr_ftr_styles, register_default_styles, RelTargets, Section,
 };
 // Re-export so `crate::Item` keeps resolving for `wml::bidi` and `wml::float`
@@ -2592,7 +2592,12 @@ impl Viewer {
             }
         }
 
-        let mut sections = build_sections(&mut doc, &theme_fonts);
+        // Each header, footer and note part has its own .rels namespace, so the ids
+        // of its images, charts and links are prefixed with its path to avoid
+        // collisions with document-level rIds.
+        let (mut images, mut charts) = (self.images.borrow_mut(), self.chart_xml.borrow_mut());
+        let mut targets = RelTargets { images: &mut images, charts: &mut charts, links: &mut links };
+        let mut sections = build_sections(&mut doc, &theme_fonts, &mut targets);
         if sections[0].notes.hides_endnotes {
             endnotes_map.clear();
         }
@@ -2604,18 +2609,9 @@ impl Viewer {
         }
         comment_ranges.publish();
 
-        // Resolve the images, charts and links of header, footer and note parts.
-        // Each has its own .rels namespace, so rIds are prefixed with the part
-        // path to avoid collisions with document-level rIds.
-        {
-            let (mut images, mut charts) = (self.images.borrow_mut(), self.chart_xml.borrow_mut());
-            let mut targets = RelTargets { images: &mut images, charts: &mut charts, links: &mut links };
-            for section in &mut sections {
-                extract_hdr_ftr_rels(&mut doc, &mut section.hdr_ftr, &mut targets);
-            }
-            extract_note_rels(&mut doc, "/footnotes", &mut footnotes_map, &mut targets);
-            extract_note_rels(&mut doc, "/endnotes", &mut endnotes_map, &mut targets);
-        }
+        extract_note_rels(&mut doc, "/footnotes", &mut footnotes_map, &mut targets);
+        extract_note_rels(&mut doc, "/endnotes", &mut endnotes_map, &mut targets);
+        drop((images, charts));
         HYPERLINK_RELS.with(|h| *h.borrow_mut() = links);
 
         // Decode every EMF picture once, now that the body's, the chart
@@ -3229,6 +3225,7 @@ impl Viewer {
         // needs no per-section reset. Written on demote, read by seal_page's
         // demote guard.
         let mut demotion_ledger: HashSet<FloatId> = HashSet::new();
+        let mut last_bands = wml::hdr_ftr::LastBands::default();
 
         'sec: for (sec_idx, section) in w.sections.iter().enumerate() {
             let geo = &section.geometry;
@@ -3254,7 +3251,7 @@ impl Viewer {
             // Layout header/footer content for this section: across the
             // page's text width, whatever its columns (§17.10).
             let mut laid_out_hf = layout_section_hdr_ftr(
-                &section.hdr_ftr, &self.font_cache, geo,
+                &section.hdr_ftr, &mut last_bands, &self.font_cache, geo,
                 &w.style_ctx, w.default_ppr.as_ref(),
                 w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels,
             )?;
@@ -8408,12 +8405,7 @@ impl WmlRenderer {
         let mut walk = |blocks: &[BlockContent]| {
             wml::content_walk::walk_drawn(blocks, &self.theme_fonts, &self.style_ctx, visit)
         };
-        for section in &self.sections {
-            walk(&section.blocks);
-            for blocks in section.hdr_ftr.blocks() {
-                walk(blocks);
-            }
-        }
+        wml::loader::each_text_once(&self.sections, |_, blocks| walk(blocks));
         for note in self.footnotes.values().chain(self.endnotes.values()) {
             walk(&note.block_content);
         }

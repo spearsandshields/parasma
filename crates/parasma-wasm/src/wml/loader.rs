@@ -8,11 +8,11 @@
 //! from `lib.rs`; `load_docx` itself (a `#[wasm_bindgen]` `Viewer` method)
 //! stays in `lib.rs` and calls these via `wml::loader::*`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ooxml_wml::ext::{BodyExt, SectionPropertiesExt};
-use ooxml_wml::types::{BlockContent, FootnoteEndnote, HeaderFooterRef, RunContent, STHdrFtr, STNumberFormat};
+use ooxml_wml::types::{BlockContent, FootnoteEndnote, HeaderFooterRef, RunContent, STNumberFormat};
 
 use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::ImageBytes;
@@ -27,20 +27,21 @@ use crate::wml::section::{PageGeometry, PageNumbering, SectionBreakType};
 
 // ─── Section model ─────────────────────────────────────────────────────────
 
+/// A header or footer part (§17.10). Every section that shows it shares it: a
+/// document of a thousand sections can name one large part in each of them.
+#[derive(Clone)]
+pub(crate) struct HdrFtrPart {
+    pub(crate) blocks: Vec<BlockContent>,
+    /// The size of its XML when one text box in it goes on in another: such a
+    /// part a section needs for itself (`wml::linked::link`).
+    pub(crate) linked_bytes: Option<usize>,
+}
+
 pub(crate) struct SectionHdrFtr {
-    pub(crate) default_header: Option<Vec<BlockContent>>,
-    pub(crate) first_header: Option<Vec<BlockContent>>,
-    pub(crate) even_header: Option<Vec<BlockContent>>,
-    pub(crate) default_footer: Option<Vec<BlockContent>>,
-    pub(crate) first_footer: Option<Vec<BlockContent>>,
-    pub(crate) even_footer: Option<Vec<BlockContent>>,
-    /// Part paths for each loaded header/footer (for resolving part-level rels).
-    pub(crate) part_paths: Vec<String>,
-    /// The part each slot above came from, in the same order (default, first,
-    /// even header; default, first, even footer), so a slot's relationship ids
-    /// (pictures, charts, links) are read against its own part's relationships.
-    pub(crate) slot_parts: [Option<String>; 6],
-    /// Whether each slot, in `slot_parts` order, holds a running head
+    /// The section's headers and footers, by [`HdrFtrSlot::part_index`]:
+    /// default, first and even header, then the three footers.
+    pub(crate) slots: [Option<Rc<HdrFtrPart>>; 6],
+    /// Whether each of `slots` holds a running head
     /// (STYLEREF, §17.16.5.59), which the field pass lays out again for
     /// each page. Marked once the slots are inherited
     /// (`wml::running_head::mark_sections`).
@@ -52,14 +53,7 @@ pub(crate) struct SectionHdrFtr {
 impl SectionHdrFtr {
     /// A section with no headers or footers of its own (yet).
     fn empty(title_pg: bool, even_odd: bool) -> Self {
-        SectionHdrFtr {
-            default_header: None, first_header: None, even_header: None,
-            default_footer: None, first_footer: None, even_footer: None,
-            part_paths: Vec::new(),
-            slot_parts: Default::default(),
-            running_heads: [false; 6],
-            title_pg, even_odd,
-        }
+        SectionHdrFtr { slots: Default::default(), running_heads: [false; 6], title_pg, even_odd }
     }
 }
 
@@ -464,10 +458,14 @@ pub(crate) fn settings_value(settings_xml: &str, name: &str) -> Option<Option<St
     }
 }
 
+/// The document's sections, with their headers and footers, whose pictures,
+/// charts and links go into `targets`.
 pub(crate) fn build_sections<R: std::io::Read + std::io::Seek>(
     doc: &mut ooxml_wml::Document<R>,
     theme: &crate::engine::fonts::ThemeFonts,
+    targets: &mut RelTargets,
 ) -> Vec<Section> {
+    let mut parts = HdrFtrParts::new();
     let even_odd = doc.package_mut().read_part_string("word/settings.xml")
         .is_ok_and(|xml| settings_on_off(&xml, "evenAndOddHeaders"));
     let doc_notes = crate::wml::notes::SectionNotes::from_settings(
@@ -495,7 +493,7 @@ pub(crate) fn build_sections<R: std::io::Read + std::io::Seek>(
             };
             if let Some(sect_pr) = sect_pr {
                 let geometry = PageGeometry::from_sect_pr(sect_pr, theme);
-                let hdr_ftr = load_section_hdr_ftr(doc, &sect_pr.header_footer_refs, sect_pr.has_title_page(), even_odd);
+                let hdr_ftr = load_section_hdr_ftr(doc, &sect_pr.header_footer_refs, sect_pr.has_title_page(), even_odd, &mut parts, targets);
                 let (break_type, page_numbering) = (SectionBreakType::of(sect_pr), PageNumbering::of(sect_pr));
                 let notes = doc_notes.section(sect_pr);
                 sections.push(Section {
@@ -516,7 +514,7 @@ pub(crate) fn build_sections<R: std::io::Read + std::io::Seek>(
     // honored (it was previously hardcoded to NextPage, dropping that type).
     let (geometry, hdr_ftr, break_type, page_numbering, notes) = if let Some(ref sect_pr) = body_sect_pr {
         let geo = PageGeometry::from_sect_pr(sect_pr, theme);
-        let hf = load_section_hdr_ftr(doc, &sect_pr.header_footer_refs, sect_pr.has_title_page(), even_odd);
+        let hf = load_section_hdr_ftr(doc, &sect_pr.header_footer_refs, sect_pr.has_title_page(), even_odd, &mut parts, targets);
         (geo, hf, SectionBreakType::of(sect_pr), PageNumbering::of(sect_pr), doc_notes.section(sect_pr))
     } else {
         (PageGeometry::us_letter(), SectionHdrFtr::empty(false, even_odd),
@@ -543,56 +541,66 @@ pub(crate) fn build_sections<R: std::io::Read + std::io::Seek>(
     sections
 }
 
-pub(crate) fn load_section_hdr_ftr<R: std::io::Read + std::io::Seek>(
+/// Call `f` on the text of each of `sections`, and on that of its headers and
+/// footers, a part that several sections show only once, with the first of them.
+pub(crate) fn each_text_once<'a>(sections: &'a [Section], mut f: impl FnMut(&'a Section, &'a [BlockContent])) {
+    let mut seen: HashSet<*const HdrFtrPart> = HashSet::new();
+    for section in sections {
+        f(section, &section.blocks);
+        for part in section.hdr_ftr.slots.iter().flatten().filter(|part| seen.insert(Rc::as_ptr(part))) {
+            f(section, &part.blocks);
+        }
+    }
+}
+
+/// The header and footer parts that are loaded, by their package paths; `None`
+/// for one that cannot be read.
+type HdrFtrParts = HashMap<String, Option<Rc<HdrFtrPart>>>;
+
+/// The headers and footers that a section's `refs` name, each part read once and
+/// kept in `parts`, with what its own relationships name loaded into `targets`.
+fn load_section_hdr_ftr<R: std::io::Read + std::io::Seek>(
     doc: &mut ooxml_wml::Document<R>,
     refs: &[HeaderFooterRef],
     title_pg: bool,
     even_odd: bool,
+    parts: &mut HdrFtrParts,
+    targets: &mut RelTargets,
 ) -> SectionHdrFtr {
     let mut hf = SectionHdrFtr::empty(title_pg, even_odd);
-
     for r in refs {
-        let hf_rel_id = match r {
-            HeaderFooterRef::HeaderReference(h) => &h.id,
-            HeaderFooterRef::FooterReference(f) => &f.id,
+        let (id, slot) = match r {
+            HeaderFooterRef::HeaderReference(h) => (&h.id, HdrFtrSlot::of(h.r#type).part_index(true)),
+            HeaderFooterRef::FooterReference(f) => (&f.id, HdrFtrSlot::of(f.r#type).part_index(false)),
         };
-        let part = doc.doc_relationships().get(hf_rel_id).map(|rel| document_target(&rel.target));
-        if let Some(path) = &part {
-            if !hf.part_paths.contains(path) {
-                hf.part_paths.push(path.clone());
+        hf.slots[slot] = doc.doc_relationships().get(id).map(|rel| document_target(&rel.target)).and_then(|path| {
+            if let Some(part) = parts.get(&path) {
+                return part.clone();
             }
-        }
-        let slot = match r {
-            HeaderFooterRef::HeaderReference(h) => HdrFtrSlot::of(h.r#type).part_index(true),
-            HeaderFooterRef::FooterReference(f) => HdrFtrSlot::of(f.r#type).part_index(false),
-        };
-        hf.slot_parts[slot] = part;
-
-        match r {
-            HeaderFooterRef::HeaderReference(href) => {
-                let content = doc.get_header(&href.id)
-                    .ok()
-                    .map(|h| h.block_content);
-                match href.r#type {
-                    STHdrFtr::Default => hf.default_header = content,
-                    STHdrFtr::First => hf.first_header = content,
-                    STHdrFtr::Even => hf.even_header = content,
-                }
-            }
-            HeaderFooterRef::FooterReference(fref) => {
-                let content = doc.get_footer(&fref.id)
-                    .ok()
-                    .map(|f| f.block_content);
-                match fref.r#type {
-                    STHdrFtr::Default => hf.default_footer = content,
-                    STHdrFtr::First => hf.first_footer = content,
-                    STHdrFtr::Even => hf.even_footer = content,
-                }
-            }
-        }
+            let part = load_hdr_ftr_part(doc, id, &path, targets).map(Rc::new);
+            parts.insert(path, part.clone());
+            part
+        });
     }
-
     hf
+}
+
+/// Read the header or footer part at `path`, which the main document's
+/// relationship `id` names, and what its relationships name into `targets`. Every
+/// reference in its blocks is rewritten to its part-unique id.
+fn load_hdr_ftr_part<R: std::io::Read + std::io::Seek>(
+    doc: &mut ooxml_wml::Document<R>,
+    id: &str,
+    path: &str,
+    targets: &mut RelTargets,
+) -> Option<HdrFtrPart> {
+    // A header and a footer are read alike (`CT_HdrFtr`).
+    let mut blocks = doc.get_header(id).ok()?.block_content;
+    let remap = targets.load_part(doc, path);
+    rewrite_blocks(&mut blocks, path, &remap);
+    let linked = crate::wml::linked::has_links(&mut blocks);
+    let linked_bytes = linked.then(|| doc.package_mut().read_part(path).map_or(0, |xml| xml.len()));
+    Some(HdrFtrPart { blocks, linked_bytes })
 }
 
 /// The package path of the main document's relationship target `target`.
@@ -605,28 +613,13 @@ fn document_target(target: &str) -> String {
 }
 
 /// Fill each of the 6 hdr/ftr slots this section did NOT define from the
-/// previous (already-resolved) section, per-type (§17.10.1/§17.10.2). Only when
-/// at least one slot is actually inherited do we union the previous section's
-/// `part_paths` (deduped) so the CLONED blocks' relationships still resolve in
-/// extract_hdr_ftr_rels. title_pg (per-section, from this section's own flag)
-/// and even_odd (doc-global) are left untouched.
+/// previous (already-resolved) section, per-type (§17.10.1/§17.10.2). title_pg
+/// (per-section, from this section's own flag) and even_odd (doc-global) are
+/// left untouched.
 fn inherit_hdr_ftr(cur: &mut SectionHdrFtr, prev: &SectionHdrFtr) {
-    let mut inherited = false;
-    macro_rules! carry { ($field:ident, $slot:ident, $header:expr) => {
-        if cur.$field.is_none() {
-            if let Some(b) = &prev.$field {
-                let i = HdrFtrSlot::$slot.part_index($header);
-                cur.$field = Some(b.clone());
-                cur.slot_parts[i] = prev.slot_parts[i].clone();
-                inherited = true;
-            }
-        }
-    }; }
-    carry!(default_header, Default, true); carry!(first_header, First, true); carry!(even_header, Even, true);
-    carry!(default_footer, Default, false); carry!(first_footer, First, false); carry!(even_footer, Even, false);
-    if inherited {
-        for p in &prev.part_paths {
-            if !cur.part_paths.contains(p) { cur.part_paths.push(p.clone()); }
+    for (slot, before) in cur.slots.iter_mut().zip(&prev.slots) {
+        if slot.is_none() {
+            slot.clone_from(before);
         }
     }
 }
@@ -720,36 +713,10 @@ impl RelTargets<'_> {
     }
 }
 
-/// Resolve a section's header and footer parts' relationships against each
-/// part's own `.rels`: load what they name into `targets`, and rewrite every
-/// reference in the slots' blocks to its part-unique id.
-pub(crate) fn extract_hdr_ftr_rels<R: std::io::Read + std::io::Seek>(
-    doc: &mut ooxml_wml::Document<R>,
-    hdr_ftr: &mut SectionHdrFtr,
-    targets: &mut RelTargets,
-) {
-    let remaps: HashMap<String, HashMap<String, String>> =
-        hdr_ftr.part_paths.iter().map(|part| (part.clone(), targets.load_part(doc, part))).collect();
-
-    // Each slot with its own part's ids, not every slot with every part's.
-    let slots = [
-        (&mut hdr_ftr.default_header, HdrFtrSlot::Default, true),
-        (&mut hdr_ftr.first_header, HdrFtrSlot::First, true),
-        (&mut hdr_ftr.even_header, HdrFtrSlot::Even, true),
-        (&mut hdr_ftr.default_footer, HdrFtrSlot::Default, false),
-        (&mut hdr_ftr.first_footer, HdrFtrSlot::First, false),
-        (&mut hdr_ftr.even_footer, HdrFtrSlot::Even, false),
-    ];
-    let no_remap = HashMap::new();
-    for (blocks, slot, header) in slots {
-        let part = hdr_ftr.slot_parts[slot.part_index(header)].as_ref();
-        let (Some(blocks), Some(part)) = (blocks.as_mut(), part) else { continue };
-        rewrite_blocks(blocks, part, remaps.get(part).unwrap_or(&no_remap));
-    }
-}
-
-/// The same for the footnotes or endnotes `notes`, whose part the main document
-/// has a relationship of the type `/footnotes` or `/endnotes`, `rel_type`, to.
+/// Load what the relationships of the footnotes or endnotes `notes` name into
+/// `targets`, and rewrite every reference in them to its part-unique id. The main
+/// document has a relationship of the type `/footnotes` or `/endnotes`,
+/// `rel_type`, to their part.
 pub(crate) fn extract_note_rels<R: std::io::Read + std::io::Seek>(
     doc: &mut ooxml_wml::Document<R>,
     rel_type: &str,
@@ -916,32 +883,26 @@ mod inherit_tests {
         zw.finish().expect("zip finish").into_inner()
     }
 
-    // §17.10.1/§17.10.2 — section 2 omits ALL hdr/ftr refs; post-fix it inherits
-    // section 1's default header+footer (per-type), and section 1's part_paths are
-    // unioned in so the cloned blocks' rels still resolve. Pre-fix (no post-pass)
-    // section 2's slots stay None → the first `is_some()` assert panics.
+    // §17.10.1/§17.10.2 — section 2 omits ALL hdr/ftr refs, and takes section 1's
+    // default header+footer (per-type) over.
     #[test]
     fn section_omitting_refs_inherits_previous_hdr_ftr() {
         let mut doc =
             ooxml_wml::Document::from_reader(Cursor::new(two_section_omitted_ref_docx())).expect("parse");
-        let sections = build_sections(&mut doc, &crate::engine::fonts::ThemeFonts::empty());
+        let mut targets = RelTargets { images: &mut HashMap::new(), charts: &mut HashMap::new(), links: &mut HashMap::new() };
+        let sections = build_sections(&mut doc, &crate::engine::fonts::ThemeFonts::empty(), &mut targets);
         assert_eq!(sections.len(), 2, "two sections expected");
 
-        let hf1 = &sections[1].hdr_ftr;
-        assert!(hf1.default_header.is_some(), "section 2 must INHERIT section 1's default header");
-        assert!(hf1.default_footer.is_some(), "section 2 must INHERIT section 1's default footer");
+        let [hf0, hf1] = [0, 1].map(|i| &sections[i].hdr_ftr);
+        for (header, what) in [(true, "header"), (false, "footer")] {
+            let [own, taken] = [hf0, hf1].map(|hf| hf.slots[HdrFtrSlot::Default.part_index(header)].as_ref());
+            assert!(own.zip(taken).is_some_and(|(own, taken)| Rc::ptr_eq(own, taken)), "section 2 must SHARE section 1's default {what}");
+        }
 
         // Prove the inherited content is section 1's, via ParagraphExt::text().
-        let hdr_text: String = hf1.default_header.as_ref().unwrap().iter()
+        let hdr_text: String = hf1.slot_blocks(true, HdrFtrSlot::Default).unwrap().iter()
             .filter_map(|b| match b { BlockContent::P(p) => Some(p.text()), _ => None })
             .collect();
         assert!(hdr_text.contains("Inherited Header"), "inherited header text mismatch: {hdr_text:?}");
-
-        // part_paths must be unioned so the inherited blocks' rels resolve.
-        assert!(hf1.part_paths.iter().any(|p| p.contains("header1.xml")),
-            "inherited part_paths must include header1.xml: {:?}", hf1.part_paths);
-
-        // Section 1 keeps its OWN refs (unchanged).
-        assert!(sections[0].hdr_ftr.default_header.is_some());
     }
 }

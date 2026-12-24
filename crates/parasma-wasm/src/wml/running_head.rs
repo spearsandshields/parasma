@@ -58,6 +58,8 @@
 //!   (the spec searches back from the field there).
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use ooxml_wml::ext::StyleContext;
 use ooxml_wml::types::{BlockContent, STStyleType};
@@ -65,8 +67,7 @@ use ooxml_wml::types::{BlockContent, STStyleType};
 use crate::engine::raw_xml::first_chars;
 use crate::field::{self, FieldInstruction, TextCase};
 use crate::wml::content_walk;
-use crate::wml::hdr_ftr::HdrFtrSlot;
-use crate::wml::loader::Section;
+use crate::wml::loader::{HdrFtrPart, Section};
 use crate::wml::page::{BlockCache, PageElement};
 use crate::wml::select::{ParaMeta, NOTE_PARAS};
 
@@ -174,23 +175,23 @@ fn instructions(blocks: &[BlockContent], mut each: impl FnMut(&str)) {
 /// and return the paragraph styles the running heads name, each once.
 pub(crate) fn mark_sections(sections: &mut [Section], ctx: &StyleContext) -> Vec<String> {
     let mut styles: Vec<String> = Vec::new();
+    let mut seen: HashMap<*const HdrFtrPart, bool> = HashMap::new();
     for section in sections {
         let hf = &mut section.hdr_ftr;
-        for header in [true, false] {
-            for slot in HdrFtrSlot::ALL {
+        for (part, marked) in hf.slots.iter().zip(&mut hf.running_heads) {
+            let Some(part) = part else { continue };
+            *marked = *seen.entry(Rc::as_ptr(part)).or_insert_with(|| {
                 let mut found = false;
-                if let Some(blocks) = hf.slot_blocks(header, slot) {
-                    instructions(blocks, |instr| {
-                        if let Some(r) = reference(instr, ctx) {
-                            found = true;
-                            if !styles.iter().any(|s| s == r.style) {
-                                styles.push(r.style.to_owned());
-                            }
+                instructions(&part.blocks, |instr| {
+                    if let Some(r) = reference(instr, ctx) {
+                        found = true;
+                        if !styles.iter().any(|s| s == r.style) {
+                            styles.push(r.style.to_owned());
                         }
-                    });
-                }
-                hf.running_heads[slot.part_index(header)] = found;
-            }
+                    }
+                });
+                found
+            });
         }
     }
     styles

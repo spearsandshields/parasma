@@ -25,6 +25,7 @@
 //! of its stored result.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use wasm_bindgen::JsValue;
 
@@ -35,7 +36,7 @@ use crate::engine::fonts::{FontCache, ThemeFonts};
 use crate::wml::float::{build_active_float, ActiveFloat};
 use crate::wml::float_resolve::{Anchor, FrameCtx, PageFrame};
 use crate::wml::linebreak::{with_page_fields, PageFields};
-use crate::wml::loader::SectionHdrFtr;
+use crate::wml::loader::{HdrFtrPart, SectionHdrFtr};
 use crate::wml::numbering::NumberingLevelDef;
 use crate::wml::page::{PagedLine, PagedTableRow, PlacedStory, StoryFloats};
 use crate::wml::render::layout_text_box;
@@ -60,12 +61,8 @@ pub(crate) struct Band {
 }
 
 pub(crate) struct LaidOutHdrFtr {
-    pub(crate) default_header: Option<Band>,
-    pub(crate) first_header: Option<Band>,
-    pub(crate) even_header: Option<Band>,
-    pub(crate) default_footer: Option<Band>,
-    pub(crate) first_footer: Option<Band>,
-    pub(crate) even_footer: Option<Band>,
+    /// The section's headers and footers, in the order of `SectionHdrFtr::slots`.
+    bands: Bands,
     pub(crate) title_pg: bool,
     pub(crate) even_odd: bool,
     /// The displayed number of the section's page at index 0 (§17.6.12), so
@@ -75,6 +72,8 @@ pub(crate) struct LaidOutHdrFtr {
     /// section, once its running heads have set them ([`Self::band_height`]).
     page_heights: Vec<Option<[Option<f64>; 2]>>,
 }
+
+type Bands = [Option<Rc<Band>>; 6];
 
 /// Which of a section's headers and footers a page uses (§17.10.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,8 +92,6 @@ impl HdrFtrSlot {
             STHdrFtr::Even => HdrFtrSlot::Even,
         }
     }
-    /// Every slot, in `index` order.
-    pub(crate) const ALL: [HdrFtrSlot; 3] = [HdrFtrSlot::Default, HdrFtrSlot::First, HdrFtrSlot::Even];
     /// The slot's place in a section's per-slot arrays: default, first, even.
     pub(crate) fn index(self) -> usize {
         match self {
@@ -103,7 +100,7 @@ impl HdrFtrSlot {
             HdrFtrSlot::Even => 2,
         }
     }
-    /// The header's or footer's place in `SectionHdrFtr::slot_parts`, which
+    /// The header's or footer's place in `SectionHdrFtr::slots`, which
     /// holds the three headers, then the three footers.
     pub(crate) fn part_index(self, header: bool) -> usize {
         if header { self.index() } else { 3 + self.index() }
@@ -134,18 +131,10 @@ impl LaidOutHdrFtr {
         }
     }
     pub(crate) fn header_for_page(&self, section_page_idx: usize) -> Option<&Band> {
-        match self.slot_for_page(section_page_idx) {
-            HdrFtrSlot::First => self.first_header.as_ref(),
-            HdrFtrSlot::Even => self.even_header.as_ref(),
-            HdrFtrSlot::Default => self.default_header.as_ref(),
-        }
+        self.bands[self.slot_for_page(section_page_idx).part_index(true)].as_deref()
     }
     pub(crate) fn footer_for_page(&self, section_page_idx: usize) -> Option<&Band> {
-        match self.slot_for_page(section_page_idx) {
-            HdrFtrSlot::First => self.first_footer.as_ref(),
-            HdrFtrSlot::Even => self.even_footer.as_ref(),
-            HdrFtrSlot::Default => self.default_footer.as_ref(),
-        }
+        self.bands[self.slot_for_page(section_page_idx).part_index(false)].as_deref()
     }
     /// The height a page's header (`header`) or footer takes: the one its
     /// running heads set ([`Self::set_heights`]), else its band's, laid out
@@ -192,25 +181,8 @@ impl LaidOutHdrFtr {
 
 impl SectionHdrFtr {
     /// A slot's blocks, header or footer.
-    pub(crate) fn slot_blocks(&self, header: bool, slot: HdrFtrSlot) -> Option<&Vec<BlockContent>> {
-        match (header, slot) {
-            (true, HdrFtrSlot::First) => self.first_header.as_ref(),
-            (true, HdrFtrSlot::Even) => self.even_header.as_ref(),
-            (true, HdrFtrSlot::Default) => self.default_header.as_ref(),
-            (false, HdrFtrSlot::First) => self.first_footer.as_ref(),
-            (false, HdrFtrSlot::Even) => self.even_footer.as_ref(),
-            (false, HdrFtrSlot::Default) => self.default_footer.as_ref(),
-        }
-    }
-    /// The blocks of every slot that has any, the headers' then the footers'.
-    pub(crate) fn blocks(&self) -> impl Iterator<Item = &Vec<BlockContent>> {
-        [true, false].into_iter().flat_map(|header| HdrFtrSlot::ALL.map(|slot| self.slot_blocks(header, slot))).flatten()
-    }
-    /// [`blocks`](Self::blocks), to change.
-    pub(crate) fn blocks_mut(&mut self) -> impl Iterator<Item = &mut Vec<BlockContent>> {
-        let headers = [&mut self.default_header, &mut self.first_header, &mut self.even_header];
-        let footers = [&mut self.default_footer, &mut self.first_footer, &mut self.even_footer];
-        headers.into_iter().chain(footers).flatten()
+    pub(crate) fn slot_blocks(&self, header: bool, slot: HdrFtrSlot) -> Option<&[BlockContent]> {
+        self.slots[slot.part_index(header)].as_ref().map(|part| part.blocks.as_slice())
     }
     /// Whether a slot's header or footer holds a running head (STYLEREF,
     /// §17.16.5.59).
@@ -219,10 +191,17 @@ impl SectionHdrFtr {
     }
 }
 
+/// The bands of the sections before the one that is laid out, each with its part
+/// and its page's box, which are all that a band depends on. A section that shows
+/// the header of the one before it on a page of that size takes its band.
+#[derive(Default)]
+pub(crate) struct LastBands(Vec<(Rc<HdrFtrPart>, [f64; 8], Rc<Band>)>);
+
 // Positional orchestrator args; struct-ification deferred to a dedicated pass.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_section_hdr_ftr(
     hdr_ftr: &SectionHdrFtr,
+    last: &mut LastBands,
     font_cache: &FontCache,
     geo: &PageGeometry,
     style_ctx: &StyleContext,
@@ -231,26 +210,21 @@ pub(crate) fn layout_section_hdr_ftr(
     theme_fonts: &ThemeFonts,
     numbering: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<LaidOutHdrFtr, JsValue> {
-    let lay = |blocks: &Option<Vec<BlockContent>>| -> Result<Option<Band>, JsValue> {
-        match blocks {
-            Some(b) => Ok(Some(Band::lay_out(
-                b, font_cache, geo, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering,
-            )?)),
-            None => Ok(None),
-        }
-    };
-    Ok(LaidOutHdrFtr {
-        default_header: lay(&hdr_ftr.default_header)?,
-        first_header: lay(&hdr_ftr.first_header)?,
-        even_header: lay(&hdr_ftr.even_header)?,
-        default_footer: lay(&hdr_ftr.default_footer)?,
-        first_footer: lay(&hdr_ftr.first_footer)?,
-        even_footer: lay(&hdr_ftr.even_footer)?,
-        title_pg: hdr_ftr.title_pg,
-        even_odd: hdr_ftr.even_odd,
-        page_base: 1,
-        page_heights: Vec::new(),
-    })
+    let before = std::mem::take(&mut last.0);
+    let mut bands = Bands::default();
+    for (band, part) in bands.iter_mut().zip(&hdr_ftr.slots) {
+        let Some(part) = part else { continue };
+        let laid = before.iter().chain(&last.0).find(|(p, page, _)| Rc::ptr_eq(p, part) && *page == geo.page_box());
+        let laid = match laid {
+            Some((.., laid)) => laid.clone(),
+            None => Rc::new(Band::lay_out(
+                &part.blocks, font_cache, geo, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering,
+            )?),
+        };
+        last.0.push((part.clone(), geo.page_box(), laid.clone()));
+        *band = Some(laid);
+    }
+    Ok(LaidOutHdrFtr { bands, title_pg: hdr_ftr.title_pg, even_odd: hdr_ftr.even_odd, page_base: 1, page_heights: Vec::new() })
 }
 
 /// Whether a band laid out for a page shows something that depends on the
@@ -349,8 +323,16 @@ impl Band {
     ///   Word either (measured).
     /// - The `column` and `character` bases are the band's text width (not
     ///   measured).
+    ///
+    /// The lines and rows a page's height or more above or below the page are
+    /// left out: every page keeps its own, and a header of a hundred pages of
+    /// text would cost each of them all that.
     pub(crate) fn place(&self, header: bool, geo: &PageGeometry, page: PageFrame) -> PlacedStory {
-        self.place_into(header, geo, page, None)
+        let mut placed = self.place_into(header, geo, page, None);
+        let near = |top: f64, height: f64| top < 2.0 * geo.height_px && top + height > -geo.height_px;
+        placed.lines.retain(|line| near(line.top(), line.line_height));
+        placed.rows.retain(|row| near(row.y_top, row.height_px));
+        placed
     }
 
     /// Add to `out` what the band's wrapping floats keep out of the body of
@@ -554,9 +536,7 @@ mod slot_tests {
     #[test]
     fn even_headers_follow_the_displayed_number() {
         let hf = LaidOutHdrFtr {
-            default_header: None, first_header: None, even_header: None,
-            default_footer: None, first_footer: None, even_footer: None,
-            title_pg: false, even_odd: true, page_base: 2, page_heights: Vec::new(),
+            bands: [const { None }; 6], title_pg: false, even_odd: true, page_base: 2, page_heights: Vec::new(),
         };
         use HdrFtrSlot::{Default, Even, First};
         assert_eq!([0, 1, 2].map(|i| hf.slot_for_page(i)), [Even, Default, Even]);

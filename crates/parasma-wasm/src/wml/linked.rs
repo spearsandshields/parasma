@@ -57,7 +57,7 @@ use crate::wml::drawing::{
     find_txbx_content_in, BoxContent, ExtractedTextBox, GroupMember, Insets,
 };
 use crate::wml::linebreak::OPEN_COMMENT_IDS;
-use crate::wml::loader::Section;
+use crate::wml::loader::{each_text_once, HdrFtrPart, Section};
 use crate::wml::page::PlacedStory;
 use crate::wml::render::inner_width;
 use crate::wml::story::{position_part, BandEnd, StoryCache, StoryCut};
@@ -436,13 +436,26 @@ fn for_each_shape(blocks: &mut [BlockContent], f: &mut dyn FnMut(&mut RawXmlElem
     });
 }
 
+/// The most XML of headers and footers with linked text boxes that the sections
+/// have copies of. A copy takes some thirty times its XML in memory. A hundred
+/// sections with 80 KB each stay under it; those after it share one copy.
+const MAX_LINKED_BYTES: usize = 8 * 1024 * 1024;
+
+/// Whether a text box in `blocks`, one text, goes on in another one of it.
+pub(crate) fn has_links(blocks: &mut [BlockContent]) -> bool {
+    let mut says = Vec::new();
+    for_each_shape(blocks, &mut |shape| says.push(Says::read(shape)));
+    !chains(&says).is_empty()
+}
+
 /// Find the linked text boxes of a document's `sections`, mark each one's
 /// shape with its [`Link`], and return their chains, which last as long as
 /// the caller keeps them.
 ///
 /// The body is one text, whatever its sections. Each header and footer is one
 /// of its own, and one a section takes over from the section before (§17.10.5)
-/// is another: its boxes can be sized by that section's page.
+/// is another: its boxes can be sized by that section's page. Past
+/// [`MAX_LINKED_BYTES`] it is the same one.
 pub(crate) fn link(
     sections: &mut [Section],
     theme: &ThemeFonts,
@@ -456,20 +469,26 @@ pub(crate) fn link(
             .collect(),
         &mut drafts,
     );
-    for section in sections.iter_mut() {
-        for blocks in section.hdr_ftr.blocks_mut() {
-            link_text(vec![blocks], &mut drafts);
+    let mut linked_bytes = 0;
+    let mut last: HashMap<*const HdrFtrPart, Rc<HdrFtrPart>> = HashMap::new();
+    for part in sections.iter_mut().flat_map(|s| &mut s.hdr_ftr.slots).flatten() {
+        let Some(bytes) = part.linked_bytes else { continue };
+        let read = Rc::as_ptr(part);
+        linked_bytes += bytes;
+        if let Some(linked) = last.get(&read).filter(|_| linked_bytes > MAX_LINKED_BYTES) {
+            *part = linked.clone();
+            continue;
         }
+        link_text(vec![&mut Rc::make_mut(part).blocks], &mut drafts);
+        last.insert(read, part.clone());
     }
     if drafts.is_empty() {
         return Vec::new();
     }
-    for section in sections.iter() {
+    each_text_once(sections, |section, blocks| {
         let _page_sizes = size_against(&section.geometry);
-        for blocks in std::iter::once(&section.blocks).chain(section.hdr_ftr.blocks()) {
-            fill_slots(blocks, theme, styles, &mut drafts);
-        }
-    }
+        fill_slots(blocks, theme, styles, &mut drafts);
+    });
     CHAINS.with(|c| {
         let mut chains = c.borrow_mut();
         chains.retain(|(_, chain)| chain.strong_count() > 0);
