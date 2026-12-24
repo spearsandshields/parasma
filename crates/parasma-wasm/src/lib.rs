@@ -1190,7 +1190,7 @@ impl WmlRenderer {
         let Some(blocks) = section.hdr_ftr.slot_blocks(header, slot) else { return Ok(None) };
         let _page_sizes = wml::vml::size_against(&section.geometry);
         let lay = || wml::hdr_ftr::layout_page_hdr_ftr(
-            blocks, fields, font_cache, &section.geometry,
+            blocks, header, fields, font_cache, &section.geometry,
             &self.style_ctx, self.default_ppr.as_ref(), self.default_tab_stop_px, &self.theme_fonts,
             &self.numbering_levels,
         );
@@ -3310,7 +3310,7 @@ impl Viewer {
                         block_caches.push(BlockCache::Paragraph(cache));
                     }
                     FlatBlock::Table(t) => {
-                        let cache = layout_table(TableHost::Body, &self.font_cache, t, content_width, &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels, &mut list_counters, Some(&mut cap))?;
+                        let cache = layout_table(TableHost::Page, &self.font_cache, t, content_width, &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px, &w.theme_fonts, &w.numbering_levels, &mut list_counters, Some(&mut cap))?;
                         block_caches.push(BlockCache::Table(cache));
                     }
                 }

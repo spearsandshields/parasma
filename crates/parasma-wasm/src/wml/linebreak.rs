@@ -37,6 +37,7 @@ use crate::wml::drawing::{
     extract_drawing_shape, BoxContent, ExtractedTextBox, Room,
     drawing_is_hidden, is_layout_control, own_picture_rel_ids, parse_anchor, picture_style, TextBoxFrame,
 };
+use crate::wml::float::WrappedLine;
 use crate::wml::float_resolve::Anchor;
 use crate::wml::kashida::{self, Join};
 use crate::wml::math::{Display, MathBox, Rank};
@@ -3636,6 +3637,17 @@ impl LayoutLine {
             dropped_space: None,
             display: None,
             splits: 0,
+        }
+    }
+    /// A line whose text `set` holds, as tall as that.
+    pub(crate) fn of(set: &WrappedLine) -> Self {
+        Self {
+            max_ascent: set.max_ascent,
+            max_descent: set.max_descent,
+            max_font_pt: set.max_font_pt,
+            drawing_extra: set.drawing_extra,
+            ends_with: set.ends_with,
+            ..Self::new()
         }
     }
     /// The line's items and the space its wrap dropped: what breaking the

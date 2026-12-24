@@ -8,6 +8,10 @@
 //! That keeps out of the table's box ([`FloatingTable::keeps_out`]). Text that
 //! is on the page already gives way too: the page is laid out again.
 //!
+//! A header or a footer has no page loop. Its text is set around its tables once
+//! ([`set_text_around`]), for all the pages that show it, and it is as tall as
+//! that text.
+//!
 //! MEASURED IN WORD, by page counts, in compatibility modes 14 and 15 alike
 //! where nothing else is said.
 //!
@@ -53,7 +57,21 @@
 //!   puts the later one below the earlier one.
 //! - Two in a row with the same settings stand one below the other.
 //!
+//! In a header or a footer (measured in mode 15):
+//! - Its text stands beside a narrow table, and the header does not grow by it.
+//! - It stands below a table as wide as the text, and the header or footer grows
+//!   by that.
+//!
 //! Declared, not measured:
+//! - In a header or a footer the margin that a table counts from is the page's
+//!   own (§17.6.11), where a tall header leaves less: its text, which decides how
+//!   tall it is, goes around the table. (A picture counts from what is left,
+//!   measured.)
+//! - A footer's text does not give way to a table that the page places, as the
+//!   footer grows up from its last line. The body's text does.
+//! - A table there is not cut, and no place counted from the text sets it above
+//!   the paper. Its text is clear of both places of one that changes sides with
+//!   the page.
 //! - What the table is cut at is the bottom margin. One placed from the page that
 //!   starts below that, and ends on the paper, stands there.
 //! - Where the text that has to give way would take the table along to the next
@@ -69,7 +87,8 @@
 //! - A `w:tblpPr` in a table style does nothing.
 //!
 //! These stay in the text, declared:
-//! - A table in a header, a footer, a note, a text box or another table.
+//! - A table in a note, a text box or another table.
+//! - In a header or a footer, any after its hundredth.
 //! - In columns, one taller than a column. How Word cuts it is not known.
 //! - Before mode 15, one placed from the page that is taller than the paper.
 //! - One with `tblpYSpec` `inline`, as the standard says.
@@ -81,10 +100,13 @@ use std::ops::Range;
 
 use ooxml_wml::types::{CTTblPPr, STHAnchor, STJcTable, STTblOverlap, STVAnchor, STXAlign, STYAlign, TableProperties};
 
+use crate::engine::fonts::FontCache;
 use crate::engine::units::{parse_twips_signed, pt_to_px, twips_to_px};
 use crate::wml::drawing::{Room, WrapInfo, WrapMode, WrapTextSide};
 use crate::wml::float::{ActiveFloat, AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom, WRAP_EPS};
-use crate::wml::float_resolve::{Anchor, FrameCtx};
+use crate::wml::float_resolve::{Anchor, FrameCtx, PageFrame};
+use crate::wml::page::BlockCache;
+use crate::wml::paragraph::{paragraph_gap_parts, space_below};
 use crate::wml::section::ColumnDef;
 #[cfg(doc)]
 use crate::wml::table::TableCache;
@@ -96,9 +118,12 @@ const LEAST_ROOM_PT: f64 = 20.0;
 
 /// What a table's `w:tblpPr` and `w:tblOverlap` ask for.
 pub(crate) struct FloatingTable {
-    anchor: Anchor,
+    pub(crate) anchor: Anchor,
     /// Whether another one may stand over it.
     overlaps: bool,
+    /// Where it stands in a [`Host`], counted from where that one's text starts,
+    /// on an odd page and an even one. In the body the page loop places it.
+    stands: [(f64, f64); 2],
 }
 
 /// A floating table, or the last part of one, on its page.
@@ -177,6 +202,7 @@ impl FloatingTable {
                 text_after: usize::MAX,
             },
             overlaps: props.tbl_overlap.as_ref().is_none_or(|o| o.value != STTblOverlap::Never),
+            stands: [(0.0, 0.0); 2],
         })
     }
 
@@ -203,6 +229,13 @@ impl FloatingTable {
     /// whose pages have `body` px of text on `paper` px.
     pub(crate) fn stays_in_text(&self, columns: usize, body: f64, paper: f64) -> bool {
         columns > 1 && self.height() > body || self.is_lifted(columns) && self.height() > paper
+    }
+
+    /// Where the table's top left corner goes in a [`Host`] whose text starts at
+    /// `(left, top)`.
+    pub(crate) fn stands_at(&self, (left, top): (f64, f64), odd_page: bool) -> (f64, f64) {
+        let (x, y) = self.stands[usize::from(!odd_page)];
+        (left + x, top + y)
     }
 
     /// Whether `other` asks for the same place, so that the two in a row stand
@@ -266,6 +299,97 @@ impl FloatingTable {
             right: x + self.anchor.width_px,
             top: y,
             bottom,
+        }
+    }
+}
+
+/// What has floating tables in its text, other than the body: a header or a
+/// footer.
+pub(crate) struct Host {
+    /// An odd page and an even one, on which `inside` and `outside` are at other
+    /// sides.
+    pub(crate) pages: [PageFrame; 2],
+    /// Where its text starts on them, and how wide that is.
+    pub(crate) left: f64,
+    pub(crate) top: f64,
+    pub(crate) width: f64,
+    /// Whether its text grows up from there, as a footer's does.
+    pub(crate) is_footer: bool,
+}
+
+/// The most tables that float in one [`Host`]; more stay in its text. So the
+/// work for its lines, each of which goes around them all, is no more than that
+/// many times what it was.
+const MOST: usize = 100;
+
+/// Stand the floating tables of `host` in their places, and set the text of its
+/// `blocks` around them.
+pub(crate) fn set_text_around(blocks: &mut [BlockCache], host: &Host, font_cache: &FontCache) {
+    let mut count = 0;
+    for block in blocks.iter_mut() {
+        if let BlockCache::Table(table) = block {
+            table.floating.take_if(|floating| {
+                count += 1;
+                count > MOST || floating.stays_in_text(1, f64::INFINITY, host.pages[0].height)
+            });
+        }
+    }
+    if count == 0 {
+        return;
+    }
+    let column = [ColumnDef { x_offset_px: host.left, width_px: host.width }];
+    let (mut tables, mut floats): (Vec<StandingTable>, Vec<ActiveFloat>) = Default::default();
+    // The first time finds the tables' places. Where one reaches up into the text
+    // above it, that gives way the second time.
+    for placed in [false, true] {
+        let (mut y, mut reaches_up) = (host.top, false);
+        for i in 0..blocks.len() {
+            let (before, rest) = blocks.split_at_mut(i);
+            let Some((block, after)) = rest.split_first_mut() else { break };
+            let above = BlockCache::paragraph_before(before, i);
+            match block {
+                BlockCache::Table(table) => match &mut table.floating {
+                    Some(_) if placed => {}
+                    Some(floating) => {
+                        let gap = BlockCache::first_in_text(after).map_or_else(|| space_below(above), |next| next.gap_above(above).above_edge);
+                        let last = before.last().and_then(BlockCache::floating).map(|last| (i - 1, last));
+                        let mut at = host.pages.map(|page| floating.place(&FrameCtx {
+                            page: Some(page),
+                            col_x_offset: host.left,
+                            col_width: host.width,
+                            story_top: 0.0,
+                            para_top: y + gap,
+                            first_line_top: y + gap,
+                            content_height: page.body_height,
+                        }, 1, &tables, last).0).to_vec();
+                        floating.stands = [at[0], at[1]].map(|(x, top)| (x - host.left, top - host.top));
+                        at.dedup();
+                        for (x, top) in at {
+                            let standing = floating.standing(i, (x, top), top + floating.height(), 0..0, &column);
+                            if !(host.is_footer && floating.page_fixed()) {
+                                reaches_up |= standing.keeps_out.as_ref().is_some_and(|f| f.overlaps_band(host.top, y));
+                                floats.extend(standing.keeps_out.clone());
+                            }
+                            tables.push(standing);
+                        }
+                    }
+                    None => {
+                        y += space_below(above);
+                        let (across, top) = table.clear_of(&floats, (host.left, host.width), y, f64::INFINITY);
+                        table.moved = (across, top - y);
+                        y = top + table.height();
+                    }
+                },
+                BlockCache::Paragraph(paragraph) => {
+                    let gap = paragraph_gap_parts(above, &paragraph.layout);
+                    let first_line = y + gap.total + paragraph.layout.border_reserve_top() + paragraph.frame_room;
+                    y = paragraph.set_around(&floats, (host.left, host.width), y + gap.above_edge, first_line, font_cache)
+                        + paragraph.layout.border_reserve_bottom();
+                }
+            }
+        }
+        if !reaches_up {
+            break;
         }
     }
 }

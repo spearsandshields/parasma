@@ -29,7 +29,8 @@ use crate::wml::paragraph::{
 use crate::wml::render::layout_inline_text_boxes;
 use crate::wml::section::PageGeometry;
 use crate::wml::select::{ParaCapture, ParaLocation};
-use crate::wml::table::{layout_table, OpenMerges};
+use crate::wml::floating_table::{set_text_around, FloatingTable, Host};
+use crate::wml::table::{layout_table, OpenMerges, TableCache};
 use crate::wml::table_grid::TableHost;
 use crate::wml::text_frame::lift;
 
@@ -55,7 +56,8 @@ pub(crate) struct StoryCache {
 /// measured on it.
 ///
 /// `frames_on` is the page of a header or footer, whose framed paragraphs stand
-/// in their frames (`wml::text_frame`). `capture` takes the paragraphs of a story
+/// in their frames (`wml::text_frame`), and whose floating tables stand where
+/// its host sets them ([`StoryCache::set_around_tables`]). `capture` takes the paragraphs of a story
 /// that can be selected, a note.
 #[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
 pub(crate) fn layout_story(
@@ -111,7 +113,7 @@ pub(crate) fn layout_story(
             FlatBlock::Table(t) => {
                 // The body's table layout, at the band's width.
                 let cache = layout_table(
-                    TableHost::Story,
+                    if frames_on.is_some() { TableHost::Page } else { TableHost::Story },
                     font_cache,
                     t,
                     width,
@@ -215,6 +217,7 @@ impl StoryCache {
                 BlockCache::Paragraph(cache) => {
                     total_height += paragraph_gap(prev, &cache.layout) + cache.frame_room;
                     for li in 0..cache.lines.len() {
+                        total_height += cache.room_above(li);
                         total_height += cache.height(li..li + 1).advance;
                     }
                     // Paragraph borders (e.g. the footer's top rule) reserve
@@ -223,15 +226,32 @@ impl StoryCache {
                         cache.layout.border_reserve_top() + cache.layout.border_reserve_bottom();
                     prev = Some(&cache.layout);
                 }
+                // It takes no room in the text (`wml::floating_table`).
+                BlockCache::Table(cache) if cache.floating.is_some() => {}
                 BlockCache::Table(cache) => {
                     // A table is whole (no row breaks inside the band), and has
                     // no space of its own.
-                    total_height += space_below(prev) + cache.height();
+                    total_height += space_below(prev) + cache.moved.1 + cache.height();
                     prev = None;
                 }
             }
         }
         total_height
+    }
+
+    /// Set the story, a header's or a footer's, around its floating tables, on
+    /// the pages `host` stands on.
+    pub(crate) fn set_around_tables(&mut self, host: &Host, font_cache: &FontCache) {
+        set_text_around(&mut self.blocks, host, font_cache);
+        self.total_height = Self::height_of(&self.blocks);
+    }
+
+    /// The tables of the story that stand outside its text, each with its place.
+    pub(crate) fn floating_tables(&self) -> impl Iterator<Item = (&TableCache, &FloatingTable)> {
+        self.blocks.iter().filter_map(|block| match block {
+            BlockCache::Table(table) => Some((table, table.floating.as_deref()?)),
+            BlockCache::Paragraph(_) => None,
+        })
     }
 
     /// Go on from `cut` in a band `width` wide, for which this is laid out,
@@ -269,8 +289,8 @@ impl StoryCache {
 /// band (§17.3.1.13, §17.3.1.12), with the space between them (§17.3.1.33,
 /// less contextual spacing §17.3.1.9) and the first one's space-before at the
 /// top. Tables become `PagedTableRow`s, aligned within the band (§17.4.28),
-/// and the floats their cells hold are placed at the cells. A paragraph's
-/// own floats are placed by `anchors`, in document order with the cells';
+/// and the floats their cells hold are placed at the cells. A table that
+/// floats (`wml::floating_table`) is left to the host. A paragraph's own floats are placed by `anchors`, in document order with the cells';
 /// a host that passes none draws none. Nothing breaks across a page: a row or
 /// line that overruns the band is the host's to clip.
 pub(crate) fn position_story(
@@ -348,6 +368,7 @@ pub(crate) fn position_part(
                 }
                 let n = pc.lines.len();
                 for (li, line) in pc.lines.iter().enumerate().skip(first) {
+                    y += pc.room_above(li);
                     let ascent = pc.layout.ascent(line.max_ascent, line.max_descent, line.drawing_extra);
                     let baseline_y = y + ascent;
                     let height = pc.height(li..li + 1);
@@ -409,8 +430,10 @@ pub(crate) fn position_part(
                 bottom = y;
                 prev = Some(&pc.layout);
             }
+            // Its host draws it ([`StoryCache::floating_tables`]).
+            BlockCache::Table(table) if table.floating.is_some() => {}
             BlockCache::Table(table) => {
-                y += space_below(prev);
+                y += space_below(prev) + table.moved.1;
                 prev = None;
                 let mut merges = if first == 0 {
                     OpenMerges::default()
@@ -438,7 +461,7 @@ pub(crate) fn position_part(
                         });
                         break;
                     }
-                    let x = inset_left + table.row_offset(row, band_width);
+                    let x = inset_left + table.moved.0 + table.row_offset(row, band_width);
                     y = table.place_row(
                         row_idx,
                         x,

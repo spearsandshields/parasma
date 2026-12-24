@@ -43,7 +43,8 @@ are held stable regardless.
 - Documents: a table with text around it stands where the file puts it, and the
   text goes around it, as in Word. It stood in the text like any other table,
   at the left. One without room on its page goes on over the next pages, and
-  the text goes on beside its last part.
+  the text goes on beside its last part. In a header or a footer, such as a
+  letterhead, it no longer pushes the page's text away for its whole height.
 - Documents: a table no longer runs through a floating picture, text box or text
   frame that stands where it starts. It goes below that, or beside it if it has
   the room.

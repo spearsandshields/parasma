@@ -58,6 +58,10 @@ pub(crate) struct TableCache {
     borders_px: Vec<f64>,
     /// §17.4.57 tblpPr: the table's place outside its text, if it has one there.
     pub(crate) floating: Option<Box<FloatingTable>>,
+    /// How far a table in the text of a header or a footer moves, across and
+    /// down, to stand clear of the floating ones there
+    /// (`wml::floating_table::set_text_around`).
+    pub(crate) moved: (f64, f64),
 }
 
 pub(crate) struct TableRowCache {
@@ -349,6 +353,15 @@ impl TableCache {
             merged.put_in(rows, floats.as_deref_mut());
         }
         if row_idx + 1 == self.rows.len() { bottom + self.closing_border() } else { bottom }
+    }
+
+    /// Draw the whole table with its top left corner at `(x, y)`.
+    pub(crate) fn place_whole(&self, (x, mut y): (f64, f64), placed: &mut PlacedStory) {
+        let (mut merges, mut rows) = (OpenMerges::default(), Vec::with_capacity(self.rows.len()));
+        for row_idx in 0..self.rows.len() {
+            y = self.place_row(row_idx, x, y, &mut merges, &mut rows, Some(&mut placed.floats));
+        }
+        placed.rows.append(&mut rows);
     }
 
     /// Whether the header rows are drawn again (§17.4.49) above row `row_idx`
@@ -1811,6 +1824,10 @@ impl TableCache {
                 }
             }
         }
+        let (width, height) = (self.col_widths_px.iter().sum(), self.height());
+        if let Some(floating) = &mut self.floating {
+            floating.set_size(width, height);
+        }
         // §17.4.1 bidiVisual: everything above treats the table as left to
         // right; the cells are then shown right to left, each with its sides
         // swapped. Declared: a float hosted in a cell keeps its unmirrored
@@ -1890,10 +1907,6 @@ pub(crate) fn layout_table(
 ) -> Result<TableCache, JsValue> {
     let (mut cache, draft) = build_table(host, font_cache, table, content_width, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering_levels, list_counters, capture.as_deref_mut())?;
     cache.settle(draft, content_width, font_cache);
-    let (width, height) = (cache.col_widths_px.iter().sum(), cache.height());
-    if let Some(floating) = &mut cache.floating {
-        floating.set_size(width, height);
-    }
     if let Some(cap) = capture {
         cap.tables.insert(cap.location.block(), build_table_meta(&cache));
     }
@@ -1963,7 +1976,7 @@ fn build_table<'a>(
         .unwrap_or(false);
     // §17.4.57 tblpPr. Such a table has no use for its indent.
     let floating = match host {
-        TableHost::Body => FloatingTable::of(props, alignment, rtl, table_mar.left).map(Box::new),
+        TableHost::Page => FloatingTable::of(props, alignment, rtl, table_mar.left).map(Box::new),
         TableHost::Story | TableHost::Cell { .. } => None,
     };
 
@@ -2184,7 +2197,7 @@ fn build_table<'a>(
     // trPr.
     let header_rows = Some(leading_header_rows(&table_rows)).filter(|n| *n < rows.len()).unwrap_or(0);
 
-    let cache = TableCache { col_widths_px, rows, rtl, header_rows, borders_px, floating };
+    let cache = TableCache { col_widths_px, rows, rtl, header_rows, borders_px, floating, moved: (0.0, 0.0) };
     Ok((cache, TableDraft { grid, rows: table_rows, contents, cells: cell_drafts }))
 }
 
@@ -3022,6 +3035,7 @@ mod tests {
             header_rows: 0,
             borders_px: vec![0.0; 3],
             floating: None,
+            moved: (0.0, 0.0),
         };
 
         let meta = build_table_meta(&cache);

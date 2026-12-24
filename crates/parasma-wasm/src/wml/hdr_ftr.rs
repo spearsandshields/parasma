@@ -4,7 +4,7 @@
 //! `run_layout_impl` (which stays in `lib.rs`) lays a section's bands out via
 //! `layout_section_hdr_ftr`, then places them on each page with
 //! [`Band::place`]: the lines and table rows in the page's margins, the
-//! floats and the text frames against the page. `render_page` (also in
+//! floats, the text frames and the floating tables against the page. `render_page` (also in
 //! `lib.rs`) reads the resulting `header_*` and `footer_*` fields of the page.
 //! The floats that wrap keep the body's text out from the page's start
 //! ([`Band::body_exclusions`]).
@@ -35,6 +35,7 @@ use ooxml_wml::types::{BlockContent, STHdrFtr};
 use crate::engine::fonts::{FontCache, ThemeFonts};
 use crate::wml::float::{build_active_float, ActiveFloat};
 use crate::wml::float_resolve::{Anchor, FrameCtx, PageFrame};
+use crate::wml::floating_table::Host;
 use crate::wml::linebreak::{with_page_fields, PageFields};
 use crate::wml::loader::{HdrFtrPart, SectionHdrFtr};
 use crate::wml::numbering::NumberingLevelDef;
@@ -55,8 +56,9 @@ pub(crate) struct Band {
     /// in block order and then anchor order.
     boxes: Vec<PlacedStory>,
     /// Whether a paragraph of the story anchors a float that keeps text out,
-    /// as every wrap mode but `wrapNone` does (§20.4.2.15): only such a band
-    /// can keep text out of a page's body ([`Band::body_exclusions`]).
+    /// as every wrap mode but `wrapNone` does (§20.4.2.15), or a table in it
+    /// floats: only such a band can keep text out of a page's body
+    /// ([`Band::body_exclusions`]).
     wraps: bool,
 }
 
@@ -212,13 +214,13 @@ pub(crate) fn layout_section_hdr_ftr(
 ) -> Result<LaidOutHdrFtr, JsValue> {
     let before = std::mem::take(&mut last.0);
     let mut bands = Bands::default();
-    for (band, part) in bands.iter_mut().zip(&hdr_ftr.slots) {
+    for (slot, (band, part)) in bands.iter_mut().zip(&hdr_ftr.slots).enumerate() {
         let Some(part) = part else { continue };
         let laid = before.iter().chain(&last.0).find(|(p, page, _)| Rc::ptr_eq(p, part) && *page == geo.page_box());
         let laid = match laid {
             Some((.., laid)) => laid.clone(),
             None => Rc::new(Band::lay_out(
-                &part.blocks, font_cache, geo, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering,
+                &part.blocks, slot < 3, font_cache, geo, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering,
             )?),
         };
         last.0.push((part.clone(), geo.page_box(), laid.clone()));
@@ -253,6 +255,7 @@ pub(crate) fn band_depends_on_page(lines: &[PagedLine], rows: &[PagedTableRow], 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_page_hdr_ftr(
     blocks: &[BlockContent],
+    header: bool,
     fields: PageFields,
     font_cache: &FontCache,
     geo: &PageGeometry,
@@ -263,17 +266,18 @@ pub(crate) fn layout_page_hdr_ftr(
     numbering: &HashMap<(i64, i64), NumberingLevelDef>,
 ) -> Result<Band, JsValue> {
     with_page_fields(fields, || {
-        Band::lay_out(blocks, font_cache, geo, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering)
+        Band::lay_out(blocks, header, font_cache, geo, style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering)
     })
 }
 
 impl Band {
-    /// Lay a header's or footer's `blocks` out at the section's text width
-    /// (`layout_story`), and the content of each text box its paragraphs
+    /// Lay the `blocks` of a header (`header`) or a footer out at the section's
+    /// text width (`layout_story`), around its floating tables, and the content of each text box its paragraphs
     /// anchor in its frame (`layout_text_box`), with the document's lists.
     #[allow(clippy::too_many_arguments)] // positional orchestrator args (deferred)
     fn lay_out(
         blocks: &[BlockContent],
+        header: bool,
         font_cache: &FontCache,
         geo: &PageGeometry,
         style_ctx: &StyleContext,
@@ -283,12 +287,22 @@ impl Band {
         numbering: &HashMap<(i64, i64), NumberingLevelDef>,
     ) -> Result<Band, JsValue> {
         crate::wml::linked::begin_pass();
-        let story = layout_story(
+        let mut story = layout_story(
             blocks, font_cache, geo.content_width_px(), style_ctx, default_ppr, default_tab_stop_px, theme_fonts, numbering,
             Some(geo), None,
         )?;
+        // The margins the tables count from are the page's own, whatever the
+        // header takes of them (`wml::floating_table`).
+        let [above, below] = [true, false].map(|header| crate::band_margin(geo, header, None));
+        story.set_around_tables(&Host {
+            pages: [1, 2].map(|number| PageFrame::of(geo, number, above, geo.height_px - above - below)),
+            left: geo.margin_left_px,
+            top: if header { geo.header_margin_px } else { geo.height_px - geo.footer_margin_px },
+            width: geo.content_width_px(),
+            is_footer: !header,
+        }, font_cache);
         let mut boxes = Vec::new();
-        let mut wraps = false;
+        let mut wraps = story.floating_tables().next().is_some();
         for block in &story.blocks {
             let crate::wml::page::BlockCache::Paragraph(pc) = block else { continue };
             wraps |= pc.anchors().any(Anchor::wraps);
@@ -304,8 +318,9 @@ impl Band {
 
     /// Place the band on a page whose frame is `page`: a header (`header`)
     /// from `w:pgMar/@w:header` down, a footer up to `w:pgMar/@w:footer`
-    /// (§17.6.11), its lines and table rows across the text width, and its text
-    /// frames (`wml::text_frame`) and the floats its paragraphs and table cells
+    /// (§17.6.11), its lines and table rows across the text width, its floating
+    /// tables where [`Band::lay_out`] found their places, and its text frames
+    /// (`wml::text_frame`) and the floats its paragraphs and table cells
     /// anchor resolved against the page (§20.4.3.4, §20.4.3.5). A paragraph's
     /// `paragraph` and `line` bases are its top edge and first line in the band,
     /// by the body's rule; the page bases are the page's, `margin` its body band.
@@ -316,11 +331,11 @@ impl Band {
     /// Measured in a header; a footer's is inferred.
     ///
     /// Declared:
-    /// - The band's own text does not wrap around its floats, so the band
-    ///   keeps the height of its text alone (`effective_margin_top`). Word
-    ///   wraps that text too, and a band its wrapped text makes taller pushes
-    ///   the body (measured). A float on its own does not grow the band in
-    ///   Word either (measured).
+    /// - The band's own text wraps around its floating tables and around no
+    ///   other float, so those leave the band the height of its text
+    ///   (`effective_margin_top`). Word wraps that text around them too, and a
+    ///   band its wrapped text makes taller pushes the body (measured). A float
+    ///   on its own does not grow the band in Word either (measured).
     /// - The `column` and `character` bases are the band's text width (not
     ///   measured).
     ///
@@ -361,7 +376,8 @@ impl Band {
             geo.height_px - geo.footer_margin_px - self.story.total_height
         };
         let mut boxes = self.boxes.iter();
-        // The frames' text is drawn last, over the shading of what is beside it.
+        // The frames and the floating tables are drawn last, over the shading of
+        // what is beside them.
         let mut framed = PlacedStory::default();
         let mut place_anchors = |pc: &crate::wml::paragraph::ParagraphCache, edge: f64, first_line: f64, placed: &mut PlacedStory| {
             let ctx = FrameCtx {
@@ -397,6 +413,15 @@ impl Band {
             }
         };
         let mut placed = position_story(&self.story, top, geo.width_px, geo.margin_left_px, geo.margin_right_px, Some(&mut place_anchors));
+        for (table, floating) in self.story.floating_tables() {
+            // One in a footer that the page places does not move with its text.
+            let below = if header || !floating.page_fixed() { 0.0 } else { self.story.total_height };
+            let at = floating.stands_at((geo.margin_left_px, top + below), page.odd_page);
+            if let Some(out) = exclusions.as_deref_mut() {
+                out.extend(body_exclusion(&floating.anchor, at, geo, &page));
+            }
+            table.place_whole(at, &mut framed);
+        }
         placed.append(framed);
         placed
     }
@@ -415,7 +440,8 @@ impl Band {
 /// wrap in one column only). A float beside every column keeps nothing out,
 /// whichever side it lets the text take (not measured).
 ///
-/// A text frame (§17.3.1.11) is one of these floats (declared, not measured).
+/// A text frame (§17.3.1.11) and a floating table (§17.4.57) are such floats too
+/// (declared, not measured).
 fn body_exclusion(anchor: &Anchor, at: (f64, f64), geo: &PageGeometry, page: &PageFrame) -> Option<ActiveFloat> {
     if anchor.is_frame() {
         return exclusion(anchor, at, &geo.columns)

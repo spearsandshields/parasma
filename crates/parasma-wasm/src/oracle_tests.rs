@@ -23529,7 +23529,7 @@ fn body_caches(v: &Viewer, content_width: f64) -> Vec<super::BlockCache> {
             super::BlockCache::Paragraph(cache)
         }
         FlatBlock::Table(table) => super::BlockCache::Table(super::layout_table(
-            super::TableHost::Body,
+            super::TableHost::Page,
             &v.font_cache, table, content_width, &w.style_ctx, w.default_ppr.as_ref(), w.default_tab_stop_px,
             &w.theme_fonts, &w.numbering_levels, &mut counters, None,
         ).expect("layout_table")),
@@ -33280,6 +33280,87 @@ fn only_the_spacing_of_a_line_may_hang_over_a_floating_table() {
         assert_px(top_of(14, text, 300), 80.0, "below it, before mode 15");
         assert_px(top_of(15, text, 225), 75.0, "below a table 15 px down");
     }
+}
+
+/// Where the text of a header or footer starts on its page, and that of its
+/// tables' first cells: `lines` and `rows`, by what they say.
+fn band_places(lines: &[PagedLine], rows: &[PagedTableRow]) -> Vec<(String, f64, f64)> {
+    let start = |l: &PagedLine| (line_text(l), line_item_positions(l).first().map_or(l.content_left, |(_, x, _)| *x), l.top());
+    lines.iter().map(start).chain(rows.iter().map(|row| {
+        let (text, ..) = start(&row.cells[0].lines[0]);
+        (text, row.cells[0].x, row.y_top)
+    })).collect()
+}
+
+/// Check that `places` has each of `want` where that says, to a tenth of a pixel.
+fn assert_stands(places: &[(String, f64, f64)], want: &[(&str, f64, f64)]) {
+    for &(text, x, y) in want {
+        let (_, at_x, at_y) = places.iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("no {text} in {places:?}"));
+        assert_at((*at_x, *at_y), (x, y), text);
+    }
+}
+
+/// The text of a header or footer goes around a floating table there: beside a
+/// narrow one, and below one as wide as the text, which so makes the header or
+/// footer taller. What a header's table reaches into of the body goes around it
+/// as well. Its text starts 48 px from the left, and 48 px down.
+#[test]
+fn the_text_of_a_header_or_footer_goes_around_a_floating_table() {
+    let band = |width: i64| floating_tbl(FROM_TEXT, "", width, 0..3) + &exact_p(&r("", "One")) + &exact_p(&r("", "Two"));
+    let (narrow, wide) = (band(3000), band(8640));
+    let page = |header: &str, footer: &str| layout(in_compat_mode(Some(15), band_docx(header, footer, &story_of_lines(0..3), "")));
+    let header = |v: &Viewer| { let p = &v.pages.borrow()[0]; band_places(&p.header_lines, &p.header_rows) };
+    let footer = |v: &Viewer| { let p = &v.pages.borrow()[0]; band_places(&p.footer_lines, &p.footer_rows) };
+    let body = |v: &Viewer| body_places(v, 0).into_iter().map(|(text, x, y)| (text, x + COLUMN_X, y + COLUMN_Y)).collect::<Vec<_>>();
+
+    let v = page(&narrow, "<w:p/>");
+    assert_stands(&header(&v), &[("R0", 48.0, 48.0), ("One", 248.0, 48.0), ("Two", 248.0, 64.0)]);
+    assert_stands(&body(&v), &[("T0", 248.0, 96.0), ("T1", 48.0, 112.0)]);
+
+    let v = page(&wide, "<w:p/>");
+    assert_stands(&header(&v), &[("R0", 48.0, 48.0), ("One", 48.0, 108.0), ("Two", 48.0, 124.0)]);
+    assert_stands(&body(&v), &[("T0", 48.0, 140.0)]);
+
+    // A footer ends 48 px above the edge of the paper.
+    let v = page("<w:p/>", &narrow);
+    assert_stands(&footer(&v), &[("R0", 48.0, 976.0), ("One", 248.0, 976.0), ("Two", 248.0, 992.0)]);
+    let v = page("<w:p/>", &wide);
+    assert_stands(&footer(&v), &[("R0", 48.0, 916.0), ("One", 48.0, 976.0), ("Two", 48.0, 992.0)]);
+}
+
+/// A floating table in a header stands where its settings say, also above the
+/// header, and the header's text above it in the file gives way.
+#[test]
+fn text_before_a_floating_table_in_a_header_gives_way_to_it() {
+    let table = floating_tbl(r#"w:horzAnchor="margin" w:tblpY="-1440""#, "", 8640, 0..5);
+    let header = exact_p(&r("", "One")) + &table + &exact_p(&r("", "Two"));
+    let v = layout(in_compat_mode(Some(15), band_docx(&header, "<w:p/>", &story_of_lines(0..1), "")));
+    let page = &v.pages.borrow()[0];
+    assert_stands(&band_places(&page.header_lines, &page.header_rows), &[("R0", 48.0, 0.0), ("One", 48.0, 100.0), ("Two", 48.0, 116.0)]);
+}
+
+/// One at the outer edge of its page changes sides from page to page, and the
+/// header's text is clear of it on both.
+#[test]
+fn a_floating_table_in_a_header_changes_sides_with_the_page() {
+    let table = floating_tbl(r#"w:vertAnchor="text" w:horzAnchor="margin" w:tblpXSpec="outside" w:tblpY="1""#, "", 1500, 0..1);
+    let header = table + &exact_p(&r("", "One"));
+    let v = layout(in_compat_mode(Some(15), band_docx(&header, "<w:p/>", &n_pages(2), "")));
+    for (page, x) in v.pages.borrow().iter().zip([524.0, 48.0]) {
+        assert_stands(&band_places(&page.header_lines, &page.header_rows), &[("R0", x, 48.0), ("One", 148.0, 48.0)]);
+    }
+}
+
+/// One in a footer that is placed from the page stands there, wherever the
+/// footer is, and the body goes around it.
+#[test]
+fn a_floating_table_in_a_footer_can_stand_anywhere_on_the_page() {
+    let table = floating_tbl(r#"w:vertAnchor="page" w:horzAnchor="margin" w:tblpY="1800""#, "", 8640, 0..2);
+    let v = layout(in_compat_mode(Some(15), band_docx("<w:p/>", &(table + &exact_p(&r("", "Foot"))), &story_of_lines(0..3), "")));
+    let page = &v.pages.borrow()[0];
+    assert_stands(&band_places(&page.footer_lines, &page.footer_rows), &[("R0", 48.0, 120.0), ("Foot", 48.0, 992.0)]);
+    let body: Vec<f64> = page.elements.iter().map(|el| match el { PageElement::Line(l) => l.top(), PageElement::TableRow(row) => row.y_top }).collect();
+    assert_eq!(body, [96.0, 160.0, 176.0]);
 }
 
 /// What a floating table's place counts from, and which of its settings win.

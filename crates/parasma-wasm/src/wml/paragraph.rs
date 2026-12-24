@@ -39,6 +39,7 @@ use crate::engine::paint::{RunStyle, Underline};
 use crate::engine::units::{pt_to_px, twips_to_px};
 use crate::wml::loader::DEFAULT_PARAGRAPH_STYLE_KEY;
 use crate::wml::border::{resolve_border_edge, BorderEdge};
+use crate::wml::float::{clear_below_floats, first_word_room, pack_lines_around_floats, ActiveFloat, WrappedLine};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::kashida;
 use crate::wml::linebreak::{
@@ -199,6 +200,12 @@ pub(crate) struct ParagraphCache {
     /// (`StoryCache::make_room`). In the body it goes around them as around any
     /// float.
     pub(crate) frame_room: f64,
+    /// Where floating tables are in the way of the paragraph in a table cell, a
+    /// header or a footer ([`set_around`](Self::set_around)): of each line, the
+    /// room above it, and its text, placed from the left edge of the story's.
+    /// `lines` hold no items then, and `logical_items` has them. In the body the
+    /// page loop sets each line where it stands.
+    around: Vec<(f64, Vec<LineSegment>)>,
     pub(crate) footnote_ids: Vec<i64>,
     pub(crate) endnote_ids: Vec<i64>,
     /// The paragraph's fully resolved tab stops (§17.3.1.38 hierarchy merge).
@@ -354,6 +361,7 @@ impl ParagraphCache {
             anchored_text_boxes: Vec::new(),
             frames: Vec::new(),
             frame_room: 0.0,
+            around: Vec::new(),
             footnote_ids: Vec::new(),
             endnote_ids: Vec::new(),
             tab_stops: ResolvedTabStops {
@@ -379,8 +387,75 @@ impl ParagraphCache {
         LineEnd::of(self.lines[li].ends_with, li + 1 == self.lines.len())
     }
 
+    /// How much room floating tables take above line `li`.
+    pub(crate) fn room_above(&self, li: usize) -> f64 {
+        self.around.get(li).map_or(0.0, |(above, _)| *above)
+    }
+
+    /// How tall the paragraph's lines are, with that room.
+    pub(crate) fn text_height(&self) -> f64 {
+        self.height(0..self.lines.len()).advance + self.around.iter().map(|(above, _)| above).sum::<f64>()
+    }
+
+    /// The paragraph's lines, each about `line` tall, broken again between `left`
+    /// and `right` around `floats`, from `y` on, which goes below those that leave
+    /// its first word no room.
+    pub(crate) fn lines_around(
+        &self, floats: &[ActiveFloat], line: LineHeight, y: &mut f64, (left, right): (f64, f64), font_cache: &FontCache,
+    ) -> Vec<WrappedLine> {
+        let items: Vec<Item> = self.logical().cloned().collect();
+        clear_below_floats(floats, y, 0.0, line, left, right, first_word_room(&items), f64::INFINITY, false);
+        pack_lines_around_floats(
+            items, floats, left, right, self.layout.indent_first_line_px, line, *y, self.layout.alignment, self.layout.base_rtl,
+            font_cache, &self.tab_stops,
+        )
+    }
+
+    /// Set the paragraph around `floats`, all of them tables, in a story whose
+    /// text starts at `left` and is `width` wide. The paragraph's top edge is at
+    /// `edge` and its first line at `y`. Returns where its last line ends.
+    pub(crate) fn set_around(
+        &mut self, floats: &[ActiveFloat], (left, width): (f64, f64), edge: f64, y: f64, font_cache: &FontCache,
+    ) -> f64 {
+        let is_clear = |bottom: f64| !floats.iter().any(|f| f.overlaps_band(edge, bottom));
+        if self.around.is_empty() && is_clear(y + self.text_height()) {
+            return y + self.text_height();
+        }
+        let line = self.height(0..1);
+        let left_edge = left + self.layout.indent_left_px;
+        let edges = (left_edge, (left + width - self.layout.indent_right_px).max(left_edge));
+        // One that goes below a table has its own space there too.
+        let mut top = edge;
+        if y > edge {
+            clear_below_floats(floats, &mut top, 0.0, line, edges.0, edges.1, first_word_room(self.logical()), f64::INFINITY, false);
+        }
+        top += y - edge;
+        let set = self.lines_around(floats, line, &mut top, edges, font_cache);
+        let mut above = top - y;
+        if set.iter().all(|line| line.segments.is_empty()) {
+            // It holds nothing but its mark.
+            self.around = vec![(above, self.placed_line(0, width, 0.0, 0.0))];
+            return y + self.text_height();
+        }
+        if self.logical_items.is_none() {
+            self.logical_items = Some(self.logical().cloned().collect());
+        }
+        (self.lines, self.around) = (Vec::new(), Vec::new());
+        for mut line in set {
+            if line.segments.is_empty() {
+                above += line.height(&self.layout).advance;
+                continue;
+            }
+            self.lines.push(LayoutLine::of(&line));
+            line.segments.iter_mut().for_each(|segment| segment.x_start -= left);
+            self.around.push((std::mem::take(&mut above), line.segments));
+        }
+        y + self.text_height()
+    }
+
     /// Line `li` set between the margins of a page, a cell or a box as the
-    /// paragraph's alignment says ([`ParagraphLayout::place_line`]).
+    /// paragraph's alignment says ([`ParagraphLayout::place_line`]), or around
+    /// the floating tables there.
     pub(crate) fn placed_line(
         &self,
         li: usize,
@@ -388,6 +463,10 @@ impl ParagraphCache {
         margin_left_px: f64,
         margin_right_px: f64,
     ) -> Vec<LineSegment> {
+        if let Some((_, segments)) = self.around.get(li) {
+            let moved = |s: &LineSegment| LineSegment { x_start: margin_left_px + s.x_start, ..s.clone() };
+            return segments.iter().map(moved).collect();
+        }
         let indent = if li == 0 {
             self.layout.indent_first_line_px
         } else {
@@ -841,7 +920,7 @@ pub(crate) fn layout_paragraph(
         line.max_font_pt = font_pt;
         lines.push(line);
     }
-    Ok(ParagraphCache { layout, lines, anchored_images, anchored_text_boxes, frames: Vec::new(), frame_room: 0.0, footnote_ids, endnote_ids, tab_stops, para_id, logical_items })
+    Ok(ParagraphCache { layout, lines, anchored_images, anchored_text_boxes, frames: Vec::new(), frame_room: 0.0, around: Vec::new(), footnote_ids, endnote_ids, tab_stops, para_id, logical_items })
 }
 
 /// §17.3.1.29 — the paragraph mark's resolved point size: the mark's direct

@@ -152,9 +152,10 @@ struct SkippedColumns {
 /// What a table is laid out in.
 #[derive(Clone, Copy)]
 pub(crate) enum TableHost {
-    /// The text of the body, where a table can float (`wml::floating_table`).
-    Body,
-    /// The text of a header or footer, a note, or a text box.
+    /// The text of the body, a header or a footer, where a table can float
+    /// (`wml::floating_table`).
+    Page,
+    /// The text of a note or a text box.
     Story,
     /// A cell of another table, itself laid out as fixed or as autofit.
     Cell { fixed: bool },
