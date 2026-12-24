@@ -24,12 +24,16 @@
 //!   fails to read and is left to the parser. Metering the real stream stops at
 //!   the limit, so a refused bomb costs at most [`RATIO_FLOOR`] or the ratio budget of work.
 //!
-//! Cost on an ordinary document is one extra inflate pass over the package.
+//! Cost on an ordinary document is one extra inflate pass over the package, and
+//! one pass over the tags of its parts.
 //! A package that is not a readable zip passes untouched: the format parser
 //! reports its own, more specific error.
 
 use std::fmt;
 use std::io::{self, Cursor, Write};
+
+use quick_xml::events::Event;
+use quick_xml::Reader;
 
 /// Largest accepted inflated-to-compressed ratio for an entry past
 /// [`RATIO_FLOOR`]. Real XML parts compress roughly 5–30×, so 100 leaves margin.
@@ -95,134 +99,84 @@ fn check_with(bytes: &[u8], max_ratio: u64, ratio_floor: u64, max_total: u64) ->
         return Ok(deepest);
     };
     let mut total = 0u64;
+    let mut meter = Meter { part: Vec::new(), limit: 0 };
     for i in 0..archive.len() {
-        let Ok(mut entry) = archive.by_index(i) else {
-            return Ok(deepest);
-        };
+        // An entry that cannot be read fails for the parser too, if it asks for
+        // it. It may not, so the entries after it are checked all the same.
+        let Ok(mut entry) = archive.by_index(i) else { continue };
         let per_entry = entry.compressed_size().saturating_mul(max_ratio).max(ratio_floor);
         let remaining = max_total - total;
-        let mut meter = Meter { inflated: 0, limit: per_entry.min(remaining), nesting: Nesting::default() };
+        meter.part.clear();
+        meter.limit = per_entry.min(remaining);
         let copied = io::copy(&mut entry, &mut meter);
-        if meter.inflated > meter.limit {
+        let inflated = meter.part.len() as u64;
+        if inflated > meter.limit {
             return Err(if meter.limit == remaining && remaining < per_entry {
                 PackageLimit::Total
             } else {
                 PackageLimit::Ratio { part: entry.name().map(|n| n.into_owned()).unwrap_or_default() }
             });
         }
-        deepest = deepest.max(meter.nesting.most);
+        total += inflated;
+        if copied.is_err() {
+            // A corrupt stream, a CRC mismatch, or an entry longer than its declared
+            // size: the parser gets none of it either.
+            continue;
+        }
+        deepest = deepest.max(nesting(&meter.part));
         if deepest > MAX_DEPTH {
             return Err(PackageLimit::Depth { part: entry.name().map(|n| n.into_owned()).unwrap_or_default() });
         }
-        if copied.is_err() {
-            // A corrupt stream, a CRC mismatch, or an entry longer than its declared
-            // size: the read fails. Leave it to the parser, which fails on the same entry.
-            return Ok(deepest);
-        }
-        total += meter.inflated;
     }
     Ok(deepest)
 }
 
-/// A sink that counts bytes and fails once one more byte than `limit` arrives,
-/// which ends the inflate early.
+/// A sink that keeps a part and fails once one more byte than `limit` arrives,
+/// so a bomb is abandoned as soon as it crosses the limit.
 struct Meter {
-    inflated: u64,
+    part: Vec<u8>,
     limit: u64,
-    nesting: Nesting,
 }
 
-/// How deep the elements of a part nest, read from its bytes as they arrive.
+/// How deep the elements of `part` nest, up to one more than [`MAX_DEPTH`].
 ///
-/// It reads markup as the parser does where that is well formed. In any other it
-/// may count too much, not too little: the parser stops at the first error.
-#[derive(Default)]
-struct Nesting {
-    now: usize,
-    most: usize,
-    at: At,
-}
-
-/// Where in a part the reading of its markup is.
-#[derive(Clone, Copy, Default)]
-enum At {
-    /// Before the first byte that is not a space, which is `<` in XML.
-    #[default]
-    Start,
-    /// In a part that is not XML, such as a picture.
-    Binary,
-    Text,
-    /// After a `<`.
-    Markup,
-    /// In a start tag: the quote its value is in, or 0, and the byte before.
-    Tag { quote: u8, last: u8 },
-    /// In anything else up to the next `>`.
-    Other,
-    /// After a `<!`.
-    Declaration,
-    /// In a comment or a CDATA section, whose end is two of this byte and a `>`,
-    /// with so many of them just read.
-    Until(u8, u8),
-}
-
-impl Nesting {
-    fn read(&mut self, bytes: &[u8]) {
-        let mut rest = bytes;
-        while let Some((&byte, after)) = rest.split_first() {
-            rest = after;
-            self.at = match (self.at, byte) {
-                (At::Binary, _) => return,
-                (At::Start, b'<') | (At::Text, b'<') => At::Markup,
-                // A byte order mark can come first.
-                (At::Start, b' ' | b'\t' | b'\r' | b'\n' | 0xEF | 0xBB | 0xBF) => At::Start,
-                (At::Start, _) => At::Binary,
-                (At::Text, _) => {
-                    let Some(next) = rest.iter().position(|&b| b == b'<') else { return };
-                    rest = &rest[next..];
-                    At::Text
-                }
-                (At::Markup, b'/') => {
-                    self.now = self.now.saturating_sub(1);
-                    At::Other
-                }
-                (At::Markup, b'?') => At::Other,
-                (At::Markup, b'!') => At::Declaration,
-                (At::Markup, _) => {
-                    self.now += 1;
-                    self.most = self.most.max(self.now);
-                    if byte == b'>' { At::Text } else { At::Tag { quote: 0, last: byte } }
-                }
-                (At::Tag { quote: 0, last }, b'>') => {
-                    if last == b'/' {
-                        self.now -= 1;
-                    }
-                    At::Text
-                }
-                (At::Tag { quote: 0, .. }, b'"' | b'\'') => At::Tag { quote: byte, last: byte },
-                (At::Tag { quote, .. }, _) if quote == byte => At::Tag { quote: 0, last: byte },
-                (At::Tag { quote, .. }, _) => {
-                    let stops = |&b: &u8| if quote == 0 { matches!(b, b'>' | b'"' | b'\'') } else { b == quote };
-                    rest = &rest[rest.iter().position(stops).unwrap_or(rest.len())..];
-                    At::Tag { quote, last: bytes[bytes.len() - rest.len() - 1] }
-                }
-                (At::Declaration, b'-') => At::Until(b'-', 0),
-                (At::Declaration, b'[') => At::Until(b']', 0),
-                (At::Declaration | At::Other, b'>') => At::Text,
-                (At::Declaration | At::Other, _) => At::Other,
-                (At::Until(_, 2..), b'>') => At::Text,
-                (At::Until(end, n), _) => At::Until(end, if byte == end { n.saturating_add(1) } else { 0 }),
-            };
+/// It is read with the reader that the parsers use, so that both see the same
+/// tags: a tag that only one of them sees could hide the depth from this check.
+/// As some of them do, it lets an end tag close an element of another name.
+///
+/// Any part can be named as one of XML, so all are read. In a picture there are
+/// tags by chance, until one breaks the syntax; those whose name is not text
+/// are no elements that a parser goes into.
+fn nesting(part: &[u8]) -> usize {
+    let mut reader = Reader::from_reader(part);
+    reader.config_mut().check_end_names = false;
+    let is_text = |name: &[u8]| std::str::from_utf8(name).is_ok_and(|name| !name.contains(char::is_control));
+    // Whether each open element counts.
+    let mut open: Vec<bool> = Vec::new();
+    let (mut now, mut most) = (0, 0);
+    while most <= MAX_DEPTH {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let counts = is_text(e.name().as_ref());
+                open.push(counts);
+                now += usize::from(counts);
+                most = most.max(now);
+            }
+            Ok(Event::Empty(e)) => most = most.max(now + usize::from(is_text(e.name().as_ref()))),
+            Ok(Event::End(_)) => now -= usize::from(open.pop() == Some(true)),
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(_) => {}
         }
     }
+    most
 }
 
 impl Write for Meter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.inflated += buf.len() as u64;
-        if self.inflated > self.limit {
+        self.part.extend_from_slice(buf);
+        if self.part.len() as u64 > self.limit {
             return Err(io::Error::other("inflate limit reached"));
         }
-        self.nesting.read(buf);
         Ok(buf.len())
     }
 
@@ -294,25 +248,49 @@ mod tests {
         assert_eq!(check(&bytes), Ok(0), "the read error is left to the parser");
     }
 
-    fn deepest(xml: &str) -> usize {
-        // Any split of the bytes reads the same.
-        let most = [1, 7, usize::MAX].map(|n| {
-            let mut nesting = Nesting::default();
-            xml.as_bytes().chunks(n).for_each(|bytes| nesting.read(bytes));
-            nesting.most
-        });
-        assert!(most.iter().all(|&m| m == most[0]), "{most:?}");
-        most[0]
-    }
-
     #[test]
     fn nesting_is_that_of_the_elements() {
+        let deepest = |xml: &str| nesting(xml.as_bytes());
         assert_eq!(deepest("<?xml version='1.0'?>\n<a><b/><c><d x='1'>1 &lt; 2</d></c></a>"), 3);
         assert_eq!(deepest("\u{FEFF}<a x='/'><b y=\"</a>/>\"><c/><c/></b></a>"), 3);
-        assert_eq!(deepest("<><a><><a>"), 4);
-        assert_eq!(deepest("<a><!-- <b><b><b> -- > --><![CDATA[<b><b> ]] > ]]><!DOCTYPE x><b></b></a>"), 2);
-        assert_eq!(deepest("\u{89}PNG<a><a><a>"), 0);
+        assert_eq!(deepest("<a><!-- <b><b><b> -- > --><![CDATA[<b><b> ]] > ]]><b></b></a>"), 2);
         assert_eq!(deepest(""), 0);
+    }
+
+    /// What the parsers read over must not hide elements that they go into.
+    #[test]
+    fn nothing_hides_how_deep_elements_nest() {
+        for hidden in ["<?x ></a>?>", "<!-- ></a>-->", "<![CDATA[></a>]]>", "<b></c>", "<!DOCTYPE a [<!ENTITY b \"></a>\">]>"] {
+            assert_eq!(nesting(format!("<a>{hidden}").repeat(300).as_bytes()), MAX_DEPTH + 1, "{hidden}");
+        }
+        assert_eq!(nesting(("\u{89}PNG".to_string() + &"<a>".repeat(300)).as_bytes()), MAX_DEPTH + 1);
+    }
+
+    /// The bytes of a picture hold tags by chance.
+    #[test]
+    fn pictures_do_not_nest() {
+        let mut x = 1_u64;
+        for _ in 0..200 {
+            let noise: Vec<u8> = (0..200_000)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    (x >> 32) as u8
+                })
+                .collect();
+            assert!(nesting(&noise) < 20);
+        }
+    }
+
+    /// The parser opens the parts it needs, not the damaged one before them.
+    #[test]
+    fn an_unreadable_entry_does_not_end_the_check() {
+        let deep = "<a>".repeat(300).into_bytes();
+        let mut bytes = package(&[("junk", b"junk-junk".to_vec()), ("word/document.xml", deep)], zip::CompressionMethod::Stored);
+        let at = bytes.windows(9).position(|w| w == b"junk-junk").unwrap();
+        bytes[at] = b'x';
+        assert_eq!(check(&bytes), Err(PackageLimit::Depth { part: "word/document.xml".into() }));
     }
 
     /// The parsers would overflow the stack over it, which ends the test run too.
