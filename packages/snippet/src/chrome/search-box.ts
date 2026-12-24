@@ -220,11 +220,12 @@ export function createSearchBox(deps: SearchBoxDeps): SearchBoxHandle {
     } else {
       // Progressive count: while the streamed loop is still scanning, suffix "+"
       // to mean "more matches are still coming in" (e.g. 1/100+, 1/201+ …); drop it
-      // the instant status flips to "done" for the final exact total. The plugin's
+      // the instant status flips to "done" for the final exact total, unless the
+      // search ended at its limit. The plugin's
       // generation token already cancels a superseded query mid-stream, so a fast
       // typist never stacks scans.
       const n = active != null ? active + 1 : 0;
-      const more = e.status === "searching" ? "+" : "";
+      const more = e.status === "searching" || e.truncated ? "+" : "";
       counter.textContent = `${n}/${total}${more}`;
       counter.removeAttribute("data-state");
     }

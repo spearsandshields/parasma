@@ -10,6 +10,10 @@ are held stable regardless.
 
 ### Fixed
 
+- Spreadsheets: a search of the whole workbook gave each match several times,
+  once for each sheet and each part of a large sheet. It gives each once.
+- Search ends at 100,000 matches. The search box then shows a `+` after the
+  number, and `search:changed` says `truncated`.
 - Spreadsheets: a small workbook could use up the memory of the browser, and of
   the whole computer, when it was opened, searched or copied from. What its
   cells have in common is now kept once, however many cells there are, and a

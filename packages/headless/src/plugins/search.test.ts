@@ -25,7 +25,7 @@ import { createKernel } from "..";
 import { loaderPlugin } from "./loader";
 import { viewportPlugin } from "./viewport";
 import { sheetsPlugin, type SheetInfo } from "./sheets";
-import { searchPlugin } from "./search";
+import { MAX_SEARCH_RESULTS, searchPlugin } from "./search";
 
 type SearchChanged = {
   query: string;
@@ -316,9 +316,27 @@ describe("plugin-search", () => {
     results = (await kernel.exec("search.results")) as SearchMatch[];
     expect(results).toEqual([match(0, "Sheet1"), match(2, "Sheet2"), match(3, "Sheet3")]);
     expect(wasm.searchCalls.map((c) => c.page)).toEqual([0, 2, 3]);
-    expect(wasm.searchCalls.every((c) => c.scope === "workbook")).toBe(true);
+    // Each call is for its own sheet: in workbook scope the engine answers one
+    // call for every sheet, and all matches would come once for each sheet.
+    expect(wasm.searchCalls.every((c) => c.scope === "sheet")).toBe(true);
     expect(lastScope).toBe("workbook");
     un();
+  });
+
+  it("ends at the most matches it keeps, and says so", async () => {
+    const many = Array.from({ length: 60_000 }, () => match(0));
+    const { kernel, wasm } = await bootKernel(3, [], { 0: many, 1: many, 2: many });
+    await kernel.exec("loader.open", docxBytes());
+    let last: { status: string; truncated: boolean } | undefined;
+    kernel.bus.subscribe("search:changed", (e) => (last = e));
+    await kernel.exec("search.query", "foo");
+    await flush();
+    expect((await kernel.exec("search.results")).length).toBe(MAX_SEARCH_RESULTS);
+    expect(wasm.searchCalls.map((c) => c.page)).toEqual([0, 1]);
+    expect(last).toMatchObject({ status: "done", truncated: true });
+
+    await kernel.exec("search.clear");
+    expect(last).toMatchObject({ status: "idle", truncated: false });
   });
 
   it("next/prev wrap around the result set", async () => {

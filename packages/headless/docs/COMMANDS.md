@@ -100,7 +100,7 @@ all three **internally** — it is ONE command, one `exec` round-trip, not three
 | `search.next` / `search.prev` | `() => void` | Wrap-around; emits `search:navigate`. |
 | `search.goto` | `(i: number) => void` | Jump (clamped). |
 | `search.clear` | `() => void` | Esc/clear. |
-| `search.results` | `() => SearchMatch[]` | Live (partial) results. |
+| `search.results` | `() => SearchMatch[]` | Live (partial) results, 100,000 at most (`truncated` in `search:changed`). |
 | `search.active` | `() => number \| null` | Active match index. |
 
 ### `fonts.*` — font lifecycle (2nd XState machine)

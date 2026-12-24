@@ -30,7 +30,7 @@
  * (viewer.sheetInfo()): the ACTIVE sheet in 'sheet' scope (default, Excel's
  * Within:Sheet), or every sheet in 'workbook' scope (Within:Workbook), querying
  * each sheet's representative page (firstPage) — the wasm resolves the sheet from
- * the page idx and (in workbook scope) widens past the active sheet. Flipping back
+ * the page idx, and a call searches that one sheet in either scope. Flipping back
  * to 'sheet' cancels any in-flight workbook scan via the generation bump.
  *
  * Doc switch (loader status → idle/planning/loading) resets the slice to empty
@@ -103,6 +103,8 @@ declare module "../bus" {
       }[];
       activeIdx: number | null;
       status: "idle" | "searching" | "done";
+      /** The search ended at {@link MAX_SEARCH_RESULTS}; there may be more. */
+      truncated: boolean;
       /** The scope the results were produced under ('sheet' = active sheet,
        *  Excel's Within:Sheet — the default; 'workbook' = every sheet). Lets
        *  a consumer render a Within control reactively; always 'sheet' for
@@ -174,6 +176,8 @@ export interface SearchState extends Record<string, unknown> {
   activeIdx: number | null;
   /** Loop status. */
   status: SearchStatus;
+  /** The loop ended at {@link MAX_SEARCH_RESULTS}; there may be more. */
+  truncated: boolean;
 }
 
 const initialState: SearchState = {
@@ -183,6 +187,7 @@ const initialState: SearchState = {
   results: [],
   activeIdx: null,
   status: "idle",
+  truncated: false,
 };
 
 function makeSlice(): StoreSlice<SearchState> {
@@ -197,14 +202,16 @@ function makeSlice(): StoreSlice<SearchState> {
         results: [],
         activeIdx: null,
         status: query === "" ? "idle" : "searching",
+        truncated: false,
       }),
       // Stream a batch of partial results in. If this is the FIRST match of a
       // fresh query, seed the active index to 0 (so the first hit is emphasised).
       appendResults: (s, batch: SearchMatch[]) => {
-        const results = [...s.results, ...batch];
+        const results = [...s.results, ...batch].slice(0, MAX_SEARCH_RESULTS);
         return {
           ...s,
           results,
+          truncated: results.length === MAX_SEARCH_RESULTS,
           activeIdx: s.activeIdx === null && results.length > 0 ? 0 : s.activeIdx,
         };
       },
@@ -219,7 +226,14 @@ function makeSlice(): StoreSlice<SearchState> {
       // Toggle the active match index (next/prev/goto). Caller pre-clamps/wraps.
       setActive: (s, idx: number | null) => ({ ...s, activeIdx: idx }),
       // Clear everything but keep the scope/opts (Esc / clear button).
-      clear: (s) => ({ ...s, query: "", results: [], activeIdx: null, status: "idle" as SearchStatus }),
+      clear: (s) => ({
+        ...s,
+        query: "",
+        results: [],
+        activeIdx: null,
+        status: "idle" as SearchStatus,
+        truncated: false,
+      }),
       // Doc switch: full reset to defaults.
       reset: () => ({ ...initialState }),
     },
@@ -233,6 +247,11 @@ export interface SearchPluginOptions {
 }
 
 const DEFAULT_DEBOUNCE_MS = 150;
+
+/** The most matches a search keeps, and the most the engine names in one call
+ * for a sheet (`MAX_SEARCH_HITS`). A small file can hold the same text in a
+ * million cells, and each match is an object of its own here. */
+export const MAX_SEARCH_RESULTS = 100_000;
 
 /** One event-loop yield between ticks so the loop is cancellable + non-blocking. */
 const yieldTick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -294,6 +313,7 @@ export function searchPlugin(viewer: SearchViewer, options: SearchPluginOptions 
       results: s.results,
       activeIdx: s.activeIdx,
       status: s.status,
+      truncated: s.truncated,
       scope: s.scope,
     });
   };
@@ -404,7 +424,9 @@ export function searchPlugin(viewer: SearchViewer, options: SearchPluginOptions 
     }
 
     const query = state().query;
-    const opts = opaqueOpts();
+    // Each chunk names its sheet, so a call is for that sheet alone. With the
+    // scope 'workbook' the engine would answer each of them for every sheet.
+    const opts: SearchOpts = { ...opaqueOpts(), scope: "sheet" };
 
     for (const c of chunks) {
       // Cancellation check BEFORE the bounded wasm call: a stale loop must not
@@ -422,6 +444,7 @@ export function searchPlugin(viewer: SearchViewer, options: SearchPluginOptions 
         pushHighlight(ctx);
         emitChanged(ctx);
       }
+      if (state().truncated) break;
       // Yield so a newer keystroke/scope can supersede us between windows.
       await yieldTick();
       if (gen !== generation) return;
