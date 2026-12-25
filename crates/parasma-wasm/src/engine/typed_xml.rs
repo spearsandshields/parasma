@@ -38,7 +38,13 @@ pub(crate) fn read_element<T: FromXml>(mut reader: XmlReader<'_>, name: &[u8]) -
 pub(crate) fn parse_as<T: FromXml>(elem: &RawXmlElement) -> Option<T> {
     let mut xml = Vec::new();
     RawXmlStreamReader::new(elem).read_to_end(&mut xml).ok()?;
-    let mut reader = xml_reader(&xml);
+    read_first(&xml)
+}
+
+/// The element that `xml` begins with, as its type, whatever comes after it. `None` when
+/// it does not parse.
+pub(crate) fn read_first<T: FromXml>(xml: &[u8]) -> Option<T> {
+    let mut reader = xml_reader(xml);
     let mut buf = Vec::new();
     match reader.read_event_into(&mut buf).ok()? {
         Event::Start(e) => T::from_xml(&mut reader, &e, false).ok(),
@@ -51,6 +57,14 @@ pub(crate) fn parse_as<T: FromXml>(elem: &RawXmlElement) -> Option<T> {
 mod tests {
     use super::*;
     use ooxml_dml::types::StringData;
+
+    #[test]
+    fn the_first_element_is_read_with_content_or_without() {
+        let count = |xml: &str| read_first::<StringData>(xml.as_bytes()).map(|data| data.pt.len());
+        assert_eq!(count(r#"<c:strCache><c:pt idx="0"><c:v>a</c:v></c:pt></c:strCache><c:strCache/>"#), Some(1));
+        assert_eq!(count(r#"<strCache/><strCache><pt idx="0"><v>a</v></pt></strCache>"#), Some(0));
+        assert_eq!([count("text"), count("</strCache>"), count("")], [None; 3]);
+    }
 
     /// Entities, character data sections, comments and an empty element: what
     /// an element kept raw is written out as again reads the same.

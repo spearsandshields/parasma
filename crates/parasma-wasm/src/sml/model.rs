@@ -15,13 +15,12 @@ use ooxml_sml::ext::{
     // unchecked A1 column parse; `build_rows` uses the bounded one below.
     CellResolveExt, CellValue as Resolved, FontExt, ResolveContext, ResolvedSheet,
 };
-use ooxml_sml::parsers::FromXml;
 use ooxml_sml::types::{Cell, CellType, Font, Format, Row, Stylesheet};
 
 use crate::engine::fonts::{self, FontCache};
 use crate::engine::numfmt::{general, text_of, written, NumberFormat, RawValue, GENERAL_CHARS};
 use crate::engine::raw_xml::{decode_char_refs, first_chars};
-use crate::engine::typed_xml::{read_element, xml_reader};
+use crate::engine::typed_xml::read_first;
 use crate::engine::units::pt_to_px;
 use crate::field::DateTime;
 use crate::repair::xml_scan::find_tag_end;
@@ -29,7 +28,7 @@ use crate::repair::xml_scan::find_tag_end;
 use super::blank::blank_format;
 use super::format::{CellFormat, CellFormats};
 use super::heights::{given, RowHeights};
-use super::index::attr_val;
+use super::index::{attr_val, next_tag, tag_name};
 use super::merges::Merges;
 use super::rules::Rules;
 use super::table::Tables;
@@ -663,66 +662,77 @@ fn resolve_cell(
     date1904: bool,
 ) -> (CellValue, CellText) {
     let value = cell_value(cell, context, strings, date1904);
-    let text = match value {
+    let text = text_of_value(&value, num_fmt);
+    (value, text)
+}
+
+fn text_of_value(value: &CellValue, num_fmt: Option<&Rc<NumberFormat>>) -> CellText {
+    match value {
         // No format writes what is not known, but the cell is not empty.
         CellValue::Unknown => CellText::Plain("".into()),
-        _ => CellText::of(&value, num_fmt),
-    };
-    (value, text)
+        _ => CellText::of(value, num_fmt),
+    }
 }
 
 /// What the cells of the row that `xml` is hold, as [`build_rows`] has it, each with its
 /// column. Those that hold nothing are left out.
 pub(super) fn row_values(xml: &[u8], strings: &[Rc<str>], date1904: bool) -> Vec<(u32, CellValue)> {
-    let Some(row) = read_element::<Row>(xml_reader(xml), b"row") else { return Vec::new() };
-    let mut last = 0;
-    let value = |cell: &Cell| {
-        let col = cell_column(cell.reference.as_deref(), &mut last)?;
-        let value = cell_value(cell, &ResolveContext::default(), strings, date1904);
-        (value != CellValue::Empty).then_some((col, value))
-    };
-    row.cells.iter().filter_map(value).collect()
+    let (mut values, mut from, mut last) = (Vec::new(), 0, 0);
+    while let Some((start, end)) = next_tag(xml, from) {
+        from = end + 1;
+        let tag = &xml[start..from];
+        if tag_name(tag) != (b"c", false) {
+            continue;
+        }
+        let Some(col) = std::str::from_utf8(tag).ok().and_then(|tag| cell_column(attr_val(tag, "r"), &mut last)) else { continue };
+        let read = Some(&xml[start..]).filter(|_| !tag.ends_with(b"/>")).and_then(|cell| read_value(cell, strings, date1904));
+        if let Some((value, rest)) = read {
+            from = from.max(xml.len() - rest.len());
+            values.extend(Some((col, value)).filter(|(_, value)| *value != CellValue::Empty));
+        }
+    }
+    values
 }
 
 /// The text of the cell that `xml` begins with, as [`resolve_cell`] has it, if it
 /// is one that can wrap: no number, truth value or error.
 pub(super) fn wrapped_text(xml: &[u8], strings: &[Rc<str>], num_fmt: Option<&Rc<NumberFormat>>) -> Option<CellText> {
-    let text = |text: Rc<str>| Some(CellText::of(&CellValue::Text(text), num_fmt));
-    match only_value(xml) {
-        Some(("b" | "e", _)) => return None,
-        Some(("n", number)) if number.parse::<f64>().is_ok() => return None,
-        Some(("str" | "inlineStr", value)) => return text(text::read(value)),
-        Some(("s", number)) => {
-            if let Some(shared) = number.parse::<usize>().ok().and_then(|i| strings.get(i)) {
-                return text(shared.clone());
-            }
-        }
-        _ => {}
-    }
-    let mut reader = quick_xml::Reader::from_reader(std::io::Cursor::new(xml));
-    let Ok(quick_xml::events::Event::Start(tag)) = reader.read_event_into(&mut Vec::new()).map(|e| e.into_owned()) else {
-        return None;
-    };
-    let cell = Cell::from_xml(&mut reader, &tag, false).ok()?;
-    let (value, text) = resolve_cell(&cell, &ResolveContext::default(), strings, num_fmt, false);
-    (value.side() == HAlign::Left).then_some(text)
+    let (value, _) = read_value(xml, strings, false)?;
+    (value.side() == HAlign::Left).then(|| text_of_value(&value, num_fmt))
 }
 
-/// The type of the cell that `xml` begins with, and its value, if that is in one
-/// piece and without references. The parser takes some times as long to say the
-/// same, and a sheet can have a million such cells.
-fn only_value(xml: &[u8]) -> Option<(&str, &str)> {
+/// What the cell with content that `xml` begins with holds, as [`cell_value`] has it, and
+/// what comes after the cell, as far as that is known without another look.
+fn read_value<'x>(xml: &'x [u8], strings: &[Rc<str>], date1904: bool) -> Option<(CellValue, &'x [u8])> {
+    let plain = only_value(xml).and_then(|(kind, value, rest)| {
+        let value = match kind {
+            "n" => CellValue::Number(value.parse().ok()?),
+            "s" => CellValue::Text(strings.get(value.parse::<usize>().ok()?)?.clone()),
+            "str" | "inlineStr" => CellValue::Text(text::read(value)),
+            _ => return None,
+        };
+        Some((value, rest))
+    });
+    plain.or_else(|| Some((cell_value(&read_first(xml)?, &ResolveContext::default(), strings, date1904), xml)))
+}
+
+/// The type of the cell that `xml` begins with, its value, if that is in one piece
+/// and without references, and what comes after the cell. The parser takes some
+/// times as long to say the same, and a sheet can have a million such cells.
+fn only_value(xml: &[u8]) -> Option<(&str, &str, &[u8])> {
     let (tag, content) = xml.split_at(find_tag_end(xml)? + 1);
     let kind = attr_val(std::str::from_utf8(tag).ok()?, "t").unwrap_or("n");
     let (start, end): (&[u8], &[u8]) = match kind {
         "inlineStr" => (b"<t", b"</t></is></c>"),
         _ => (b"<v", b"</v></c>"),
     };
-    let content = &content[content.windows(3).position(|at| at.starts_with(start) || at == b"</c")?..];
+    // An `<is>` counts before a value in a cell of any type.
+    let is_there = |at: &[u8]| at.starts_with(start) || at == b"</c" || kind != "inlineStr" && at == b"<is";
+    let content = &content[content.windows(3).position(is_there)?..];
     let value = &content[find_tag_end(content)? + 1..];
     let (value, rest) = value.split_at(value.iter().position(|b| matches!(b, b'<' | b'&'))?);
     let value = std::str::from_utf8(value).ok()?;
-    rest.starts_with(end).then_some((kind, value))
+    Some((kind, value, rest.strip_prefix(end)?))
 }
 
 /// The serial number of a day and time that the file writes in ISO 8601, as a cell of

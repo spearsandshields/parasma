@@ -3,7 +3,8 @@
 
 use crate::engine::fonts::FontCache;
 use crate::field::DateTime;
-use crate::sml::SmlRenderer;
+use crate::sml::model::{self, CellValue};
+use crate::sml::{window, SmlRenderer};
 
 use super::calibri_font_cache;
 use super::look_tests::{views, Drawn, NS};
@@ -197,6 +198,38 @@ fn a_row_that_is_not_on_the_page_is_read_alone() {
     let r = long_sheets(&red("A1:C1000", "S2!$A1=300"));
     let reds: Vec<_> = window(&r, &fc, 260).into_iter().filter(|(_, color)| color == RED).map(|(name, _)| name).collect();
     assert_eq!(reds, ["A300", "B300", "C300"]);
+}
+
+/// It is read without its cells being made, and holds what they do, to the last bit.
+#[test]
+fn a_row_that_is_read_alone_holds_what_its_cells_do() {
+    let cell = |attributes: &str, inside: &str| format!("<c{attributes}>{inside}</c>");
+    let value = |kind: &str, value: &str| cell(&format!(r#" t="{kind}""#), &format!("<v>{value}</v>"));
+    let odd = [
+        value("n", "0.1"), value("n", "1E-5"), value("n", "-0"), value("n", "0.30000000000000004"), value("n", "1e999"), value("n", "NaN"),
+        value("n", " 5 "), value("n", "&#49;2"), value("n", ""), value("n", "5<!-- 6 -->"), value("n", "abc"),
+        value("b", "1"), value("b", "0"), value("e", "#N/A"), value("str", "5"), value("str", ""), value("s", "0"), value("s", "99"),
+        value("d", "2026-12-25"), value("d", "2026-12-25T06:00:00"), value("d", "no day"), value("other", "3"),
+        cell("", "<v>7</v>"), cell(r#" s="1""#, ""), cell("", "<f>A1</f>"), cell("", "<f>A1</f><v>8</v>"), cell("", "<f>A1</f><v/>"), cell(r#" t="str""#, "<f>A1</f>"),
+        cell(r#" t="inlineStr""#, "<is><t>5</t></is>"), cell("", "<is><t>5</t></is><v>6</v>"), cell(r#" t="inlineStr""#, "<v>6</v>"),
+        cell(r#" r="AK2""#, "<v>9</v>"), cell("", "<v>10</v>"), "<c/>".into(), cell("", "<v>11</v><extLst/>"), cell(r#" t='n'"#, "<v >12</v >"),
+    ];
+    let rows = [
+        format!(r#"<row r="1">{}</row>"#, value("n", "1")),
+        format!("<row>{}</row>", odd.concat()),
+        r#"<row r="3" hidden="1"><c r="B3"><v>3</v></c></row><row r="5"/>"#.to_string(),
+    ];
+    for head in ["", r#"<workbookPr date1904="1"/>"#] {
+        let r = workbook(head, &[format!("<sheetData>{}</sheetData>", rows.concat())]);
+        let shown = r.chunk(0, window::chunk_of(1)).expect("rows");
+        for row in shown.iter() {
+            let exact = |col: u32, value: &CellValue| (col, format!("{value:?}"), if let CellValue::Number(number) = value { number.to_bits() } else { 0 });
+            let of_cells: Vec<_> = row.cells.iter().filter(|cell| cell.value != CellValue::Empty).map(|cell| exact(cell.col, &cell.value)).collect();
+            let read = model::row_values(r.indexes[0].row_xml(row.row), &r.shared_strings, r.formats.date1904);
+            assert_eq!(read.iter().map(|(col, value)| exact(*col, value)).collect::<Vec<_>>(), of_cells, "row {}", row.row);
+        }
+        assert!(shown.iter().map(|row| row.cells.len()).sum::<usize>() > 30);
+    }
 }
 
 /// Each cell asks for another row that is long. So many of them are read as the limit allows,
