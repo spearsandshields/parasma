@@ -88,44 +88,52 @@ are held stable regardless.
 - Spreadsheets: where the pictures and charts of a sheet stand in several parts of
   the file, they lie over each other in the same order each time it is opened.
 - Spreadsheets: a range formatted as a table shows its style, on the screen and in
-  print: the coloured header, the stripes, the total row, the first and the last
-  column, with their bold text, their text colours and their lines. It looked like
-  any other cells. This is for the 60 styles that are built into Excel, in the
-  colours of the workbook's theme, and for those that a workbook defines itself, with
-  the width of their stripes and their formats for the corner cells. What a cell has
-  of its own goes before the table's. The stripes go on evenly where rows are hidden.
+  print. It looked like any other cells.
+  - The header, the stripes, the total row, and the first and the last column have their
+    colours, their lines and their bold text.
+  - The 60 table styles that are built into Excel show in the colours of the workbook's
+    theme. Those that a workbook defines itself show too, with stripes of more than one
+    row and formats for the corner cells.
+  - What a cell has of its own goes before the table's style. The stripes go on evenly
+    where rows are hidden.
+  - The styles of pivot tables do not show.
 - Spreadsheets: the header cells of a table with a filter, and those of a sheet's own
   filter, show a small button, with another sign where a filter is set. It says that
   there is a filter and does nothing. It is on the screen only, not in print.
-- Spreadsheets: conditional formatting shows, on the screen and in print, for rules
-  that compare a cell with a value or with another cell, that look for a text in it,
-  that are for blank cells or for errors, and that go by a formula, such as those that
-  colour a whole row by one of its cells, or every other row. A formula can read single
-  cells of any sheet and use 38 functions, among them `AND`, `IF`, `ISBLANK`, `SEARCH`,
-  `MOD`, `ROW` and `TODAY`. Rules that only Excel 2010 and later ones know show as well.
-  A cell that meets a rule has its colours, font, lines and number format, also where it
-  is empty or in a table. The order of the rules counts, and so does "Stop If True".
-  Colour scales show as well, with two or three colours. Their points can be the least and
-  the greatest number, a given one, a percentage, a percentile or a formula. Data bars go
-  by such points too. They show as Excel 2010 and later ones have them, with a plain or a
-  fading colour, a border, other colours for negative numbers, an axis, either direction,
-  and with or without the number. Where the file has only what Excel 2007 knew, they show as
-  that has them. Their gaps, their light end and the dashes of the axis are not Excel's to
-  the pixel. Rules for the greatest or the least numbers of a range show, for so many of
-  them or for so many percent, and those for numbers above or below its average, also by
-  standard deviations. So do the ones for duplicates and for unique values, where two cells
-  are the same that read the same, whatever the case. Unlike in Excel, a `*` in a cell
-  stands only for itself there. Icon sets show an icon beside each number, or in its place:
-  arrows, traffic lights, flags, signs, symbols, ratings and quarters, the stars, triangles
-  and boxes that Excel 2010 added, in either order, and icons that a rule chooses one by one.
-  They are plain drawings that mean what Excel's icons do. Their size, their place and their
-  colours are not Excel's to the pixel. Rules for dates show, from yesterday to next month,
-  counted from the day on which the workbook is opened. Rules show nothing whose formula
-  needs a range of cells, a name, another file or another function, and rules that read a
-  formula whose result the file does not store. Where a scale, a bar, an icon set or a rule
-  with a format cannot be worked out, a weaker one does not show in its place.
-  A search finds a number as the cell's own format writes it, and a copy has it so. A cell
-  is asked for at most 100 rules, the first ones in their order.
+- Spreadsheets: conditional formatting shows, on the screen and in print. All kinds of
+  rules do, also those that only Excel 2010 and later write:
+  - rules that compare a cell with a value or with another cell, that look for a text in
+    it, and that are for blank cells or for errors;
+  - rules that go by a formula, such as one that colours a whole row by one of its cells,
+    or every other row. A formula can read single cells of any sheet and use 38 functions,
+    among them `AND`, `IF`, `ISBLANK`, `SEARCH`, `MOD`, `ROW` and `TODAY`;
+  - rules for dates: yesterday, today, tomorrow, the last 7 days, and the last, this or
+    the next week or month. They count from the day on which the workbook is opened, and
+    a week begins on Sunday;
+  - rules for the greatest or the least numbers of a range, so many of them or so many
+    percent, and for those above or below its average, also by standard deviations;
+  - rules for duplicates and for unique values. Two cells are the same if they read the
+    same, whatever the case;
+  - colour scales, with two or three colours. Their points, like those of data bars and
+    icon sets, can be the least or the greatest number, a given one, a percentage, a
+    percentile or a formula;
+  - data bars, with a plain or a fading colour, a border, other colours for negative
+    numbers, an axis, either direction, and with or without the number;
+  - icon sets, all 20 of them, in either order, beside the number or in its place, and
+    icons that a rule chooses one by one.
+- Spreadsheets: a cell that meets a rule of conditional formatting has its colours, font,
+  lines and number format, also where the cell is empty or in a table. The order of the
+  rules counts, and so does "Stop If True". This is not as in Excel:
+  - A rule does not show if its formula needs a range of cells, a name, another file or a
+    function that is not among the 38, or if it reads a formula whose result the file does
+    not store. A weaker rule does not show in its place, as it could be the wrong one.
+  - The icons are plain drawings that mean what Excel's do. Their size, place and colours
+    are not Excel's to the pixel, and nor are the gaps, the light end and the dashes of
+    the axis of a data bar.
+  - In a rule for duplicates a `*` in a cell stands only for itself.
+  - A cell is asked for at most 100 rules, the first ones in their order.
+  - A search finds a number as the cell's own format writes it, not as that of a rule
+    does, and a copy has it so.
 - Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and
   the first column that the file writes, so the empty ones before them were
   missing. Printed pages still begin there.
