@@ -97,6 +97,8 @@ are held stable regardless.
   text ran over the cells next to it, or was cut off there. The lines are as far
   apart as rows of one line, and closer in a cell that has less room. Lines that
   have no room at all are cut off at the cell.
+- Spreadsheets: a single line of text that is distributed from top to bottom stands in
+  the middle of its cell. It stood at the top.
 - Spreadsheets: a row that has no height in the file is as high as its text needs,
   for lines that wrap and for a larger font, as in Excel. Many programs write no
   heights. Such rows all had the default height, and most of a longer text was

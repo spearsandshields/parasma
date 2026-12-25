@@ -663,7 +663,8 @@ fn place_texts<'a>(
         }
         // Of a text that is not read in full, nobody knows how many lines there
         // are to spread.
-        let v_align = if in_full || format.v_align != VAlign::Spread { format.v_align } else { VAlign::Top };
+        let spreads = matches!(format.v_align, VAlign::Spread | VAlign::SpreadMiddle);
+        let v_align = if in_full || !spreads { format.v_align } else { VAlign::Top };
         let line_h = above + below;
         let room = wraps.then_some(wrap::room(width));
         let (part, lines) = if let Some(pieces) = &pieces {
@@ -676,7 +677,7 @@ fn place_texts<'a>(
             (0..whole.len(), lines)
         } else if wraps {
             let held = match v_align {
-                VAlign::Top | VAlign::Spread => HAlign::Left,
+                VAlign::Top | VAlign::Spread | VAlign::SpreadMiddle => HAlign::Left,
                 VAlign::Middle => HAlign::Center,
                 VAlign::Bottom => HAlign::Right,
             };
@@ -748,8 +749,9 @@ fn stack_lines(h: f64, line: f64, most_apart: f64, count: usize, align: VAlign) 
     let room = h - line - steps * pitch;
     match align {
         _ if count == 1 && room <= 0.0 => (room / 2.0, line),
-        VAlign::Spread if count > 1 && room > 0.0 => (0.0, pitch + room / steps),
-        VAlign::Top | VAlign::Spread => (0.0, pitch),
+        VAlign::SpreadMiddle if count == 1 => (room / 2.0, pitch),
+        VAlign::Spread | VAlign::SpreadMiddle if room > 0.0 && count > 1 => (0.0, pitch + room / steps),
+        VAlign::Top | VAlign::Spread | VAlign::SpreadMiddle => (0.0, pitch),
         VAlign::Middle => (room / 2.0, pitch),
         VAlign::Bottom => (room, pitch),
     }

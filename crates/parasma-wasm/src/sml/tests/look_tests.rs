@@ -239,15 +239,16 @@ fn text_stands_at_the_foot_of_its_cell_unless_the_format_says_otherwise() {
         close(y("11"), 60.0 - below, "bottom");
         close(y("12"), (60.0 - above - below) / 2.0 + above, "center");
         close(y("33"), 125.0 + (above - below) / 2.0, "a row too low for its text");
-        for top in ["13", "14", "15"] {
-            close(y(top), above, "top, and spread over the height");
+        for top in ["13", "14"] {
+            close(y(top), above, "top, and justified over the height");
         }
+        close(y("15"), y("12"), "distributed over the height, as seen in Excel for Mac");
         close(y("overflowing"), 60.0 + (60.0 - above - below) / 2.0 + above, "a text that goes on over empty cells");
         close(y("66"), 130.0 + 40.0 - below, "a merged cell, to its last row");
     }
     // The same order while no font is loaded, inside the cell.
     for view in views(&r, &FontCache::new()) {
-        let [top, middle, bottom] = ["13", "12", "10"].map(|t| view.text(t).y);
+        let [top, middle, bottom] = ["14", "15", "10"].map(|t| view.text(t).y);
         assert!(8.0 < top && top < middle && middle < bottom && bottom < 60.0, "{top} {middle} {bottom}");
     }
 }

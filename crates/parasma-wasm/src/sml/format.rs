@@ -84,8 +84,12 @@ pub(crate) enum VAlign {
     Top,
     Middle,
     Bottom,
-    /// The lines spread over the height.
+    /// The lines spread over the height, and a single one stands at the top
+    /// (`justify`).
     Spread,
+    /// They spread as well, and a single one stands in the middle (`distributed`): seen
+    /// in Excel for Mac, both.
+    SpreadMiddle,
 }
 
 /// What an `<xf>` of `cellXfs` (§18.8.45) gives a cell.
@@ -493,14 +497,14 @@ fn wraps(alignment: &CellAlignment) -> bool {
         || matches!(alignment.vertical_alignment(), Some(V::Justify | V::Distributed))
 }
 
-/// §18.18.88: at the foot of the cell where the file says nothing. Declared, not
-/// measured: a single line that is to spread over the height stands at the top.
+/// §18.18.88: at the foot of the cell where the file says nothing.
 fn valign_from_sml(v: Option<VerticalAlignment>) -> VAlign {
     use VerticalAlignment as V;
     match v {
         None | Some(V::Bottom) => VAlign::Bottom,
         Some(V::Center) => VAlign::Middle,
         Some(V::Top) => VAlign::Top,
-        Some(V::Justify | V::Distributed) => VAlign::Spread,
+        Some(V::Justify) => VAlign::Spread,
+        Some(V::Distributed) => VAlign::SpreadMiddle,
     }
 }
