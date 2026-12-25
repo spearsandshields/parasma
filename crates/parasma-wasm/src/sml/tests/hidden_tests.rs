@@ -259,7 +259,7 @@ fn hidden_cells_emit_no_zero_size_boxes_on_grid_or_print_pages() {
     }
     // Print pages via the eager model path — same rule.
     let m = r.materialize_model(0, &fc).expect("model");
-    for p in grid::paginate(&m, grid::PageBox::default()) {
+    for p in grid::paginate(&m, grid::PageBox::default(), &()) {
         assert!(p.cells.iter().all(|c| c.w > 0.0 && c.h > 0.0), "print page degenerate box");
     }
 }
@@ -441,7 +441,7 @@ fn print_page_paint_skips_labels_and_marks_hidden_ranges_too() {
     let fc = calibri_font_cache();
     let r = hidden_renderer();
     let m = r.materialize_model(0, &fc).expect("model");
-    let pages = grid::paginate(&m, grid::PageBox::default());
+    let pages = grid::paginate(&m, grid::PageBox::default(), &());
     let rec = RecordingPainter::new();
     render::paint_sheet_page(
         &rec,

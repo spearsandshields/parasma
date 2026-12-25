@@ -25,7 +25,7 @@ fn workbook_with(theme: &str, head: &str, sheets: &[(&str, &str)]) -> SmlRendere
         .collect();
     let book = format!(r#"<workbook xmlns="{NS}" xmlns:r="{REL}">{head}<sheets>{listed}</sheets></workbook>"#);
     let parts: Vec<_> = sheets.iter().map(|(_, xml)| format!(r#"<worksheet xmlns="{NS}">{xml}</worksheet>"#)).collect();
-    open(&book, &parts, &[("xl/theme/theme1.xml", theme)])
+    open(&book, STYLES, &parts, &[("xl/theme/theme1.xml", theme)])
 }
 
 fn rel(id: &str, kind: &str, target: &str) -> String {
@@ -36,7 +36,8 @@ fn rels(all: &str) -> String {
     format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{all}</Relationships>"#)
 }
 
-fn open(book: &str, sheets: &[String], others: &[(&str, &str)]) -> SmlRenderer {
+/// A workbook of its part `book`, its style sheet, the parts of its sheets and `others`.
+pub(super) fn open(book: &str, styles: &str, sheets: &[String], others: &[(&str, &str)]) -> SmlRenderer {
     let book_rels: String = (1..=sheets.len())
         .map(|n| rel(&format!("rId{n}"), "worksheet", &format!("worksheets/sheet{n}.xml")))
         .chain([rel("st", "styles", "styles.xml"), rel("th", "theme", "theme/theme1.xml")])
@@ -48,7 +49,7 @@ fn open(book: &str, sheets: &[String], others: &[(&str, &str)]) -> SmlRenderer {
         ("_rels/.rels", ROOT_RELS),
         ("xl/workbook.xml", book),
         ("xl/_rels/workbook.xml.rels", &book_rels),
-        ("xl/styles.xml", STYLES),
+        ("xl/styles.xml", styles),
     ];
     parts.extend(others);
     parts.extend(names.iter().map(String::as_str).zip(sheets.iter().map(String::as_str)));
@@ -113,7 +114,7 @@ fn a_workbook_is_read_by_the_names_without_their_prefix() {
         r#"<x:worksheet xmlns:x="{NS}"><x:sheetPr><x:tabColor rgb="FF00B050"/></x:sheetPr><x:sheetViews><x:sheetView showZeros="0" workbookViewId="0"/></x:sheetViews><x:sheetData/></x:worksheet>"#
     );
     let picture = r#"<xdr:wsDr><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="9525" cy="9525"/><xdr:pic><xdr:blipFill><a:blip r:embed="rId1"/></xdr:blipFill></xdr:pic></xdr:oneCellAnchor></xdr:wsDr>"#;
-    let r = open(&book, &[sheet.clone(), sheet], &[
+    let r = open(&book, STYLES, &[sheet.clone(), sheet], &[
         ("xl/worksheets/_rels/sheet2.xml.rels", &rels(&rel("rId1", "drawing", "../drawings/drawing1.xml"))),
         ("xl/drawings/drawing1.xml", picture),
         ("xl/drawings/_rels/drawing1.xml.rels", &rels(&rel("rId1", "image", "../media/one.png"))),

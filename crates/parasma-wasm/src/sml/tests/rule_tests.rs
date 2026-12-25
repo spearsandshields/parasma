@@ -1,11 +1,11 @@
-//! The rules of a sheet (§18.3.1.10) that compare a cell with constants: which cells meet
-//! them, in which order they count, and what their formats (§18.8.14) give a cell.
+//! The rules of a sheet (§18.3.1.10): which cells meet those that go by what the cell itself
+//! holds, in which order they count, and what their formats (§18.8.14) give a cell.
 
 use std::fmt::Write;
 
 use crate::engine::fonts::FontCache;
 use crate::sml::grid::SheetPage;
-use crate::sml::model::CellValue;
+use crate::sml::reads::Reads;
 use crate::sml::SmlRenderer;
 use crate::SearchOpts;
 
@@ -14,35 +14,44 @@ use super::look_tests::{open, views, Drawn};
 
 /// The size of a cell where the file names none.
 const CELL: (f64, f64) = (61.0, 20.0);
-const PAPER: &str = "#ffffff";
+pub(super) const PAPER: &str = "#ffffff";
 const YELLOW: &str = "#FFFF00";
-const RED: &str = "#FF0000";
-const GREEN: &str = "#00FF00";
+pub(super) const RED: &str = "#FF0000";
+pub(super) const GREEN: &str = "#00FF00";
 
-/// Format 1 has a yellow fill, 2 a thin blue box, and 3 two decimal places. The
-/// differential formats are 0, a red fill, 1, a green fill with blue text, 2, bold text, and
-/// then `dxfs`.
-fn book(dxfs: &str, sheet: &str) -> SmlRenderer {
+/// What a style sheet has. Format 1 has a yellow fill, 2 a thin blue box, and 3 two decimal
+/// places. The differential formats are 0, a red fill, 1, a green fill with blue text, 2, bold
+/// text, and then `dxfs`.
+pub(super) fn styles(dxfs: &str) -> String {
     let box_ = ["left", "right", "top", "bottom"].map(|side| format!(r#"<{side} style="thin"><color rgb="FF0000FF"/></{side}>"#)).concat();
     let fill = |color: &str| format!(r#"<fill><patternFill><bgColor rgb="FF{color}"/></patternFill></fill>"#);
     let first = format!(r#"<dxf>{}</dxf><dxf><font><color rgb="FF0000FF"/></font>{}</dxf><dxf><font><b/></font></dxf>"#, fill("FF0000"), fill("00FF00"));
-    open(
-        &format!(
-            r#"<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill/><fill/><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders><border/><border>{box_}</border></borders><cellXfs><xf/><xf fillId="2"/><xf borderId="1"/><xf numFmtId="2"/></cellXfs><dxfs>{first}{dxfs}</dxfs>"#
-        ),
-        sheet,
+    format!(
+        r#"<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill/><fill/><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders><border/><border>{box_}</border></borders><cellXfs><xf/><xf fillId="2"/><xf borderId="1"/><xf numFmtId="2"/></cellXfs><dxfs>{first}{dxfs}</dxfs>"#
     )
 }
 
+fn book(dxfs: &str, sheet: &str) -> SmlRenderer {
+    open(&styles(dxfs), sheet)
+}
+
 /// A `<conditionalFormatting>` with one rule.
-fn rule(sqref: &str, attributes: &str, formulas: &[&str]) -> String {
+pub(super) fn rule(sqref: &str, attributes: &str, formulas: &[&str]) -> String {
     let formulas: String = formulas.iter().map(|formula| format!("<formula>{formula}</formula>")).collect();
     format!(r#"<conditionalFormatting sqref="{sqref}"><cfRule {attributes}>{formulas}</cfRule></conditionalFormatting>"#)
 }
 
+/// The rules that stand in the part that Excel 2010 added, each block with its cells.
+pub(super) fn newer_rules(blocks: &[(&str, &str)]) -> String {
+    let blocks: String = blocks.iter().map(|(sqref, rules)| format!("<x14:conditionalFormatting>{rules}<xm:sqref>{sqref}</xm:sqref></x14:conditionalFormatting>")).collect();
+    format!(
+        r#"<extLst><ext xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:conditionalFormattings>{blocks}</x14:conditionalFormattings></ext></extLst>"#
+    )
+}
+
 /// The cells from A on that are to be in a row, as the file has them: their type and value, or
 /// what stands in the place of a value from an `<f` on. `None` is not there.
-fn cells(row: usize, contents: &[Option<(&str, &str)>]) -> String {
+pub(super) fn cells(row: usize, contents: &[Option<(&str, &str)>]) -> String {
     let mut xml = format!(r#"<row r="{row}">"#);
     for (column, content) in ('A'..).zip(contents) {
         let Some((kind, content)) = content else { continue };
@@ -57,7 +66,7 @@ fn cells(row: usize, contents: &[Option<(&str, &str)>]) -> String {
 }
 
 /// What shows in a cell, away from its text and its edges.
-fn ground(view: &Drawn, column: u32, row: u32) -> &str {
+pub(super) fn ground(view: &Drawn, column: u32, row: u32) -> &str {
     view.at((f64::from(column) - 0.5) * CELL.0, (f64::from(row) - 0.8) * CELL.1)
 }
 
@@ -83,7 +92,7 @@ fn check(contents: &[Option<(&str, &str)>], rules: &[(&str, &[&str], &str)]) {
     }
 }
 
-fn text(text: &str) -> Option<(&str, &str)> {
+pub(super) fn text(text: &str) -> Option<(&str, &str)> {
     Some(("inlineStr", text))
 }
 
@@ -263,7 +272,6 @@ fn stronger_rules_go_first_and_part_by_part() {
 /// them if it says to stop. What the cell has of its own stays.
 #[test]
 fn a_rule_that_is_not_known_keeps_weaker_ones_from_its_parts() {
-    const X14: &str = r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main""#;
     let unknown = |row: usize, attributes: &str, formula: &str| {
         let all = r#"type="cellIs" operator="equal" priority="8" dxfId="1""#;
         let bold = r#"type="cellIs" operator="equal" priority="9" dxfId="2""#;
@@ -271,11 +279,11 @@ fn a_rule_that_is_not_known_keeps_weaker_ones_from_its_parts() {
         rule(&area, &format!(r#"priority="1" {attributes}"#), &[formula]) + &rule(&area, all, &["5"]) + &rule(&area, bold, &["5"])
     };
     let blocks = [
-        unknown(1, r#"type="expression" dxfId="0""#, "MOD(ROW(),2)=0"),
-        unknown(2, r#"type="cellIs" operator="lessThan" dxfId="0""#, "B2"),
-        unknown(3, r#"type="expression" dxfId="0" stopIfTrue="1""#, "A3&gt;0"),
+        unknown(1, r#"type="expression" dxfId="0""#, "SUM(A1:A2)=0"),
+        unknown(2, r#"type="cellIs" operator="lessThan" dxfId="0""#, "Total"),
+        unknown(3, r#"type="expression" dxfId="0" stopIfTrue="1""#, "MAX(A3)&gt;0"),
         unknown(4, r#"type="somethingNew" dxfId="0""#, "1"),
-        unknown(5, r#"type="containsText" dxfId="0" text="5""#, "NOT(ISERROR(SEARCH(\"5\",B5)))"),
+        unknown(5, r#"type="containsText" dxfId="0" text="5""#, "NOT(ISERROR(SEARCH(Total,A5)))"),
         // These say nothing of a format, whatever Excel draws for them.
         unknown(6, r#"type="colorScale" dxfId="0" stopIfTrue="1""#, "1"),
         unknown(7, r#"type="iconSet" dxfId="0""#, "1"),
@@ -286,10 +294,11 @@ fn a_rule_that_is_not_known_keeps_weaker_ones_from_its_parts() {
         rule("A10", r#"type="uniqueValues" priority="1" dxfId="0" stopIfTrue="1""#, &[]),
         unknown(11, r#"type="iconSet""#, "1"),
         // A line between the cells of a range says nothing of one.
-        unknown(12, r#"type="expression" dxfId="3""#, "1"),
-        format!(
-            r#"<extLst><ext {X14}><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="expression" priority="1"><xm:f>TRUE</xm:f><x14:dxf/></x14:cfRule><x14:cfRule type="cellIs" priority="2" operator="equal"><xm:f>5</xm:f><x14:dxf><font><color rgb="FF123456"/></font></x14:dxf></x14:cfRule><xm:sqref>A11 C3</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>"#
-        ),
+        unknown(12, r#"type="expression" dxfId="3""#, "Total"),
+        newer_rules(&[(
+            "A11 C3",
+            r#"<x14:cfRule type="expression" priority="1"><xm:f>Total</xm:f><x14:dxf/></x14:cfRule><x14:cfRule type="cellIs" priority="2" operator="equal"><xm:f>Total</xm:f><x14:dxf><font><color rgb="FF123456"/></font></x14:dxf></x14:cfRule>"#,
+        )]),
     ];
     let between = ["vertical", "horizontal"].map(|side| format!(r#"<{side} style="thin"/>"#)).concat();
     let looks = looks(&format!("<dxf><border>{between}</border></dxf>"), &blocks.concat(), 12);
@@ -427,17 +436,19 @@ fn the_rules_of_a_page_are_those_of_its_cells() {
     let rules = &r.indexes[0].rules;
     let mut most = 0;
     for (rows, cols) in [((1, 24), (1, 26)), ((5, 9), (4, 12)), ((12, 12), (16, 16))] {
-        let mut walk = rules.walk(rows, cols);
+        let reads = Reads::new(0, &|_| None, &(), false);
+        let mut walk = rules.walk(rows, cols, &reads);
         for row in rows.0..=rows.1 {
             walk.go_to(row);
             for col in cols.0..=cols.1 {
-                let expected = rules.shown_at((row, col), &CellValue::Empty);
-                assert_eq!(walk.shown(col, &CellValue::Empty), expected, "row {row}, column {col}");
-                assert_eq!(walk.on_empty(col).0, expected);
-                assert_eq!(walk.shown_at((row, col), &CellValue::Empty), expected);
+                let expected = rules.shown_at((row, col), &reads);
+                let (shown, last) = walk.shown(col);
+                assert_eq!(shown, expected, "row {row}, column {col}");
+                assert_eq!(walk.shown_at((row, col)), expected);
+                assert!((col..=cols.1).contains(&last), "none beyond the page");
+                assert_eq!(walk.shown(last).0, expected, "row {row}, columns {col} to {last}");
                 most = most.max(expected.len());
             }
-            assert_eq!(walk.on_empty(cols.0).1.min(cols.1), walk.on_empty(cols.0).1, "none beyond the page");
         }
     }
     assert!(most > 5, "{most} over one cell at most");
@@ -456,13 +467,13 @@ fn many_rules_on_one_cell_are_read_and_the_strongest_are_asked() {
 }
 
 /// Reading through long texts for a hundred rules has an end on a page. Rules that only
-/// compare still show after it.
+/// compare numbers still show after it.
 #[test]
 fn long_texts_are_read_for_rules_only_so_far() {
     let fc = calibri_font_cache();
     let blank = " ".repeat(32_000);
-    let rows: String = (1..=15).map(|row| cells(row, &[text(&blank), text("a")])).collect();
-    let compares = rule("B1:B15", r#"type="cellIs" operator="equal" dxfId="0" priority="999""#, &["\"a\""]);
+    let rows: String = (1..=15).map(|row| cells(row, &[text(&blank), Some(("n", "7"))])).collect();
+    let compares = rule("B1:B15", r#"type="cellIs" operator="equal" dxfId="0" priority="999""#, &["7"]);
     for kind in ["containsBlanks", "notContainsText"] {
         let reads: String = (1..=100).map(|n| format!(r#"<cfRule type="{kind}" dxfId="1" priority="{n}" text="z"/>"#)).collect();
         let blocks = format!(r#"<conditionalFormatting sqref="A1:A15">{reads}</conditionalFormatting>{compares}"#);

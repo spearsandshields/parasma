@@ -28,6 +28,7 @@ use super::heights::RowHeights;
 use super::look::Looks;
 use super::merges::{MergeRegion, Merges, Outline, Walk};
 use super::model::{col_run, CellModel, CellText, CellValue, ColRun, ColWidth, RowData, SheetModel, ViewFlags};
+use super::reads::{Book, Reads};
 use super::rules::{RuleWalk, Rules};
 use super::table::Tables;
 
@@ -294,7 +295,7 @@ fn split_col_bands(col_px: &dyn Fn(u32) -> f64, min_col: u32, max_col: u32, usab
 pub(crate) const EMPTY_SHEET_DEFAULT_ROWS: u32 = 25;
 pub(crate) const EMPTY_SHEET_DEFAULT_COLS: u32 = 10;
 
-pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
+pub(crate) fn paginate(model: &SheetModel, page: PageBox, book: &dyn Book) -> Vec<SheetPage> {
     let col_px = |c: u32| col_px(&model.col_runs, model.default_col_width, c, model.mdw);
     let plan = plan_pages(
         PlanInput {
@@ -316,7 +317,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
     // Map the rows for O(1) lookup (last duplicate wins — the HashMap-insert
     // rule the original single-pass paginate applied).
     let rows: std::collections::HashMap<u32, &RowData> = model.rows.iter().map(|rd| (rd.row, rd)).collect();
-    (0..plan.pages.len()).map(|i| fill_plan_page(&plan, i, |r| rows.get(&r).copied())).collect()
+    (0..plan.pages.len()).map(|i| fill_plan_page(&plan, i, |r| rows.get(&r).copied(), book)).collect()
 }
 
 // ─── Grid v2: lazy pagination — plan (metadata math) + per-page fill ─────────
@@ -577,12 +578,13 @@ pub(crate) fn fill_plan_page<'a>(
     plan: &SheetPlan,
     page_no: usize,
     row_at: impl Fn(u32) -> Option<&'a RowData>,
+    book: &dyn Book,
 ) -> SheetPage {
     let pp = &plan.pages[page_no];
     let band = &plan.bands[pp.band];
     let mut page = plan.skeleton_page(page_no);
     page.col_rails = band.col_x.clone();
-    fill_page(&mut page, (pp.r0, pp.r1), 0.0, &plan.heights, &plan.merges, true, row_at);
+    fill_page(&mut page, (pp.r0, pp.r1), 0.0, &plan.heights, &plan.merges, true, row_at, book);
 
     // Anchored pictures intersecting THIS page: the page's absolute
     // window is [band.x0, band.x0+content_w) × [page_y0, page_y0+height);
@@ -627,7 +629,9 @@ pub(crate) fn fill_plan_page<'a>(
 /// were all. The standard does not say what becomes of a region over two pages.
 ///
 /// The rules (§18.3.1.10) that are for the first cell of a region are asked for all of it,
-/// and those for the cells under it are not, as measured in Excel for Mac.
+/// and those for the cells under it are not, as measured in Excel for Mac. They can read any
+/// cell of the `book`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_page<'a>(
     page: &mut SheetPage,
     (r0, r1): (u32, u32),
@@ -636,6 +640,7 @@ pub(crate) fn fill_page<'a>(
     merges: &Merges,
     paper: bool,
     row_at: impl Fn(u32) -> Option<&'a RowData>,
+    book: &dyn Book,
 ) {
     page.row_numbers = (r0..=r1).collect();
     page.row_rails = vec![y];
@@ -671,8 +676,7 @@ pub(crate) fn fill_page<'a>(
         let cells = written(row_at(row));
         let first = cells.get(cells.partition_point(|cell| cell.col < col)).filter(|cell| cell.col == col);
         let (format, _) = format_at(row_at(row), &shown.columns, &shown.formats, col);
-        let ruled = rules.shown_at((row, col), first.map_or(&CellValue::Empty, |cell| &cell.value));
-        let look = looks.of(format, shown.tables.at(row, col), &ruled, (row, col));
+        let look = looks.of(format, shown.tables.at(row, col), &rules.shown_at((row, col)), (row, col));
         let (top, last) = if paper { (row.max(r0), region.max_row.min(r1)) } else { (row, region.max_row) };
         let y = match top.checked_sub(r0) {
             Some(place) => shown.row_rails[place as usize],
@@ -694,7 +698,9 @@ pub(crate) fn fill_page<'a>(
     let mut blanks = Blanks::new(&shown.columns, &shown.formats, (c0, c1));
     let mut cells: Vec<PageCell> = Vec::new();
     let mut looks = Looks::new(&shown.formats, &shown.tables, &shown.rules);
-    let mut rules = shown.rules.walk((r0, r1), (c0, c1));
+    let at_hand = |row| row_at(row);
+    let reads = Reads::new(shown.rules.sheet, &at_hand, book, shown.formats.date1904);
+    let mut rules = shown.rules.walk((r0, r1), (c0, c1), &reads);
     let mut places = vec![Place::Free(None); (c1 + 1 - c0) as usize];
     for (place, &number) in shown.row_numbers.iter().enumerate() {
         places.fill(Place::Free(None));
@@ -714,7 +720,7 @@ pub(crate) fn fill_page<'a>(
                 cells.extend(region_cell(region, &mut looks, &mut rules));
             }
             if let Place::Free(table) = places[(model.col - c0) as usize] {
-                let look = looks.of(model.format, table, &rules.shown(model.col, &model.value), (number, model.col));
+                let look = looks.of(model.format, table, &rules.shown(model.col).0, (number, model.col));
                 let mut cell = cell((number, model.col), Some(model), look, across(model.col, model.col), y, h);
                 if let (Some(cell), Some(last)) = (&mut cell, row.and_then(|row| row.last_of_run(model.col))) {
                     let free = (model.col + 1..=last.min(c1)).take_while(|&col| places[(col - c0) as usize] != Place::Taken).count();
@@ -726,7 +732,7 @@ pub(crate) fn fill_page<'a>(
         while let Some(region) = starts.next_if(|region| region.min_row <= number) {
             cells.extend(region_cell(region, &mut looks, &mut rules));
         }
-        if in_table || rules.show_on_empty() || blanks.show(row) {
+        if in_table || rules.has_any() || blanks.show(row) {
             for model in written(row).iter().filter(|cell| (c0..=c1).contains(&cell.col)) {
                 places[(model.col - c0) as usize] = Place::Taken;
             }
@@ -936,7 +942,7 @@ pub(crate) fn col_letters(mut n: u32) -> String {
 /// with an effectively-infinite page box, so rails/cells/gutter data
 /// are identical to the paged view's first band, just never split.
 pub(crate) fn continuous_page(model: &super::model::SheetModel) -> Option<SheetPage> {
-    paginate(model, PageBox { width: 1.0e12, height: 1.0e12 }).into_iter().next()
+    paginate(model, PageBox { width: 1.0e12, height: 1.0e12 }, &()).into_iter().next()
 }
 
 /// Index range of the row or column bands intersecting the window `[y0, y1)`

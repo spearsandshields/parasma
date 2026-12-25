@@ -2857,11 +2857,17 @@ impl Viewer {
     /// Set the "current time" for DATE/TIME fields, as Unix epoch milliseconds
     /// (UTC). JS passes `Date.now()`; tests pass a fixed value for determinism.
     /// Call before `runLayout`. Without it, DATE/TIME fall back to cached text.
-    /// DATE and TIME show the viewer's local time (§17.16.5.13).
+    /// DATE and TIME show the viewer's local time (§17.16.5.13), and so do `TODAY` and `NOW` in
+    /// the formulas of a workbook (§18.17.7).
     #[wasm_bindgen(js_name = setNow)]
     pub fn set_now(&self, millis: f64) {
         let millis = millis as i64;
-        self.doc_dates.borrow_mut().now = Some(field::DateTime::local_at(millis, local_utc_offset_minutes(millis)));
+        let now = field::DateTime::local_at(millis, local_utc_offset_minutes(millis));
+        self.doc_dates.borrow_mut().now = Some(now);
+        #[cfg(feature = "sml")]
+        if let LoadedDoc::Sml(renderer) = &self.loaded {
+            renderer.set_now(now);
+        }
     }
 
     #[wasm_bindgen(js_name = runLayout)]

@@ -438,6 +438,12 @@ impl SheetIndex {
         (lo, hi)
     }
 
+    /// What the file has for a row, nothing if it does not write it.
+    pub(super) fn row_xml(&self, row: u32) -> &[u8] {
+        let (first, end) = self.entry_range(row, row);
+        self.rows[first..end].first().map_or(&[], |row| &self.xml[row.byte_off as usize..row.byte_end as usize])
+    }
+
     /// Build the synthetic envelope for the entries `[lo, hi)`, which are not
     /// none: the retained XML's own pre-sheetData bytes (the ORIGINAL
     /// `<worksheet>` start tag, namespace/prefix declarations, metadata siblings

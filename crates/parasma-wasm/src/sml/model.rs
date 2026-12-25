@@ -16,11 +16,12 @@ use ooxml_sml::ext::{
     CellResolveExt, CellValue as Resolved, FontExt, ResolveContext, ResolvedSheet,
 };
 use ooxml_sml::parsers::FromXml;
-use ooxml_sml::types::{Cell, CellType, Font, Format, Stylesheet};
+use ooxml_sml::types::{Cell, CellType, Font, Format, Row, Stylesheet};
 
 use crate::engine::fonts::{self, FontCache};
 use crate::engine::numfmt::{general, text_of, written, NumberFormat, RawValue, GENERAL_CHARS};
 use crate::engine::raw_xml::{decode_char_refs, first_chars};
+use crate::engine::typed_xml::{read_element, xml_reader};
 use crate::engine::units::pt_to_px;
 use crate::field::DateTime;
 use crate::repair::xml_scan::find_tag_end;
@@ -610,20 +611,50 @@ pub(crate) fn build_rows(
     rows
 }
 
-/// Resolve a cell's value and display text.
+/// What a cell holds.
 ///
 /// Reads inline strings from `Cell.is` directly (a known pitfall: the resolver's
 /// `<v>`-only path returns Empty for inline-string cells), shared strings from
 /// `strings`, and numbers / booleans / errors via the embedded resolve context,
-/// which also words the error of a shared string that is not there. Text and
-/// numbers are written with the cell's number format, if it has one, else as in
-/// General. How wide the cell is does not matter here ([`super::fit`]).
+/// which also words the error of a shared string that is not there.
 ///
 /// A longer text than Excel lets a cell hold ends there ([`text::read`]), for
 /// everything alike: what is drawn, searched, copied and read out in the
 /// formula bar. Declared: another program's file can hold more, and the rest is
 /// not to be seen here. A readout goes to the page at every move of the mouse,
 /// so its size has to have an end.
+fn cell_value(cell: &Cell, context: &ResolveContext, strings: &[Rc<str>], date1904: bool) -> CellValue {
+    // Inline string (<is>): content lives in Cell.is, NOT <v>. Recover it
+    // regardless of cell_type so the InlineString failure-mode (empty cell) is
+    // avoided.
+    let inline = cell.is.as_ref().map(|rs| text::read_runs(rs));
+    if let Some(inline) = inline.filter(|t| !t.is_empty() || cell.value.is_none()) {
+        return CellValue::Text(inline);
+    }
+    if cell.cell_type == Some(CellType::SharedString) {
+        let index = cell.value.as_deref().and_then(|v| v.parse::<usize>().ok());
+        if let Some(shared) = index.and_then(|i| strings.get(i)) {
+            return CellValue::Text(shared.clone());
+        }
+    }
+
+    match cell.resolved_value(context) {
+        Resolved::Empty if cell.formula.is_some() => CellValue::Unknown,
+        Resolved::Empty => CellValue::Empty,
+        // The parser does not know the type `d`, and hands such a cell over without one.
+        Resolved::String(s) => match date_serial(&s, date1904).filter(|_| cell.cell_type.is_none()) {
+            Some(n) => CellValue::Number(n),
+            None => CellValue::Text(text::read(&s)),
+        },
+        Resolved::Number(n) => CellValue::Number(n),
+        Resolved::Boolean(b) => CellValue::Bool(b),
+        Resolved::Error(e) => CellValue::Error(text::read(&e)),
+    }
+}
+
+/// A cell's value and display text. Text and numbers are written with the
+/// cell's number format, if it has one, else as in General. How wide the cell is
+/// does not matter here ([`super::fit`]).
 fn resolve_cell(
     cell: &Cell,
     context: &ResolveContext,
@@ -631,38 +662,26 @@ fn resolve_cell(
     num_fmt: Option<&Rc<NumberFormat>>,
     date1904: bool,
 ) -> (CellValue, CellText) {
-    let shown = |value: CellValue| {
-        let text = CellText::of(&value, num_fmt);
-        (value, text)
-    };
-    let text = |text: Rc<str>| shown(CellValue::Text(text));
-    // Inline string (<is>): content lives in Cell.is, NOT <v>. Recover it
-    // regardless of cell_type so the InlineString failure-mode (empty cell) is
-    // avoided.
-    let inline = cell.is.as_ref().map(|rs| text::read_runs(rs));
-    if let Some(inline) = inline.filter(|t| !t.is_empty() || cell.value.is_none()) {
-        return text(inline);
-    }
-    if cell.cell_type == Some(CellType::SharedString) {
-        let index = cell.value.as_deref().and_then(|v| v.parse::<usize>().ok());
-        if let Some(shared) = index.and_then(|i| strings.get(i)) {
-            return text(shared.clone());
-        }
-    }
-
-    match cell.resolved_value(context) {
+    let value = cell_value(cell, context, strings, date1904);
+    let text = match value {
         // No format writes what is not known, but the cell is not empty.
-        Resolved::Empty if cell.formula.is_some() => (CellValue::Unknown, CellText::Plain("".into())),
-        Resolved::Empty => shown(CellValue::Empty),
-        // The parser does not know the type `d`, and hands such a cell over without one.
-        Resolved::String(s) => match date_serial(&s, date1904).filter(|_| cell.cell_type.is_none()) {
-            Some(n) => shown(CellValue::Number(n)),
-            None => text(text::read(&s)),
-        },
-        Resolved::Number(n) => shown(CellValue::Number(n)),
-        Resolved::Boolean(b) => shown(CellValue::Bool(b)),
-        Resolved::Error(e) => shown(CellValue::Error(text::read(&e))),
-    }
+        CellValue::Unknown => CellText::Plain("".into()),
+        _ => CellText::of(&value, num_fmt),
+    };
+    (value, text)
+}
+
+/// What the cells of the row that `xml` is hold, as [`build_rows`] has it, each with its
+/// column. Those that hold nothing are left out.
+pub(super) fn row_values(xml: &[u8], strings: &[Rc<str>], date1904: bool) -> Vec<(u32, CellValue)> {
+    let Some(row) = read_element::<Row>(xml_reader(xml), b"row") else { return Vec::new() };
+    let mut last = 0;
+    let value = |cell: &Cell| {
+        let col = cell_column(cell.reference.as_deref(), &mut last)?;
+        let value = cell_value(cell, &ResolveContext::default(), strings, date1904);
+        (value != CellValue::Empty).then_some((col, value))
+    };
+    row.cells.iter().filter_map(value).collect()
 }
 
 /// The text of the cell that `xml` begins with, as [`resolve_cell`] has it, if it
@@ -731,7 +750,7 @@ const BAR_CHARS: usize = 20;
 /// Explicit row height in points (`@ht`), sml-styling-gated field. The whole
 /// `sml` module compiles only when `sml` (and thus `sml-styling`) is armed, so
 /// the field is always present here.
-fn row_height_pt(row: &ooxml_sml::types::Row) -> Option<f64> {
+fn row_height_pt(row: &Row) -> Option<f64> {
     row.height
 }
 
@@ -743,7 +762,7 @@ pub(crate) const HIDDEN_ZERO_EPS: f64 = 0.001;
 /// equivalence `ht="0"` + `customHeight` (how Excel persists a drag-to-zero
 /// row). outlineLevel/collapsed groups need no extra handling — Excel writes
 /// `hidden="1"` on the collapsed members themselves.
-fn row_hidden(row: &ooxml_sml::types::Row) -> bool {
+fn row_hidden(row: &Row) -> bool {
     row.hidden.unwrap_or(false)
         || (row.custom_height.unwrap_or(false)
             && row.height.is_some_and(|h| h.abs() < HIDDEN_ZERO_EPS))

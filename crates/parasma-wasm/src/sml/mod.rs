@@ -31,8 +31,6 @@ mod fill;
 mod filter;
 mod fit;
 pub(crate) mod format;
-// Only its tests use it so far.
-#[cfg_attr(not(test), allow(dead_code))]
 mod formula;
 pub(crate) mod grid;
 pub(crate) mod heights;
@@ -41,6 +39,7 @@ mod look;
 pub(crate) mod merges;
 pub(crate) mod model;
 pub(crate) mod pane;
+mod reads;
 pub(crate) mod render;
 mod rules;
 pub(crate) mod select;
@@ -136,6 +135,10 @@ pub(crate) struct SmlRenderer {
     /// The chunk LRU: materialized row slices keyed (sheet, chunk).
     /// SHARED between the grid view's windows and the lazy paged fills.
     chunks: RefCell<window::ChunkStore>,
+    /// The rows that rules have read besides those of the pages.
+    pub(crate) ruled: RefCell<reads::Kept>,
+    /// The serial number of the time now, once the host has said what it is.
+    now: Cell<Option<f64>>,
     /// Per-sheet lazy print plans (metadata-only page math), built as
     /// `run_layout` streams. Indexed by plan order (skipped sheets absent).
     plans: RefCell<Vec<PlanEntry>>,
@@ -289,8 +292,9 @@ impl SmlRenderer {
             let styles = table_styles::TableStyles::read(wb.styles(), &formats.dxfs, &color_ctx);
             table::read_tables(pkg, &book, styles, &mut indexes);
         }
-        for index in &mut indexes {
-            rules::read_rules(index, &formats, &color_ctx);
+        let names: Vec<_> = indexes.iter().map(|index| index.name.clone()).collect();
+        for (place, index) in indexes.iter_mut().enumerate() {
+            rules::read_rules(index, place, &names, &formats, &color_ctx);
         }
 
         // Anchored pictures + embedded charts — the same shared OPC handle
@@ -318,9 +322,16 @@ impl SmlRenderer {
             page_box: PageBox::default(),
             geoms: RefCell::new(HashMap::new()),
             chunks: RefCell::new(window::ChunkStore::new(window::CHUNK_CAPACITY)),
+            ruled: RefCell::default(),
+            now: Cell::new(None),
             plans: RefCell::new(Vec::new()),
             page_map: RefCell::new(Vec::new()),
         })
+    }
+
+    /// Tell it the time, which formulas can ask for. It is that until it is told again.
+    pub(crate) fn set_now(&self, now: crate::field::DateTime) {
+        self.now.set(Some(model::serial_of(now, self.formats.date1904)));
     }
 
     /// The print-page box (px). The Viewer mirrors this into its shared
@@ -502,6 +513,7 @@ impl SmlRenderer {
             geom: &gs.geom,
             mdw: gs.mdw,
             rows: &rows,
+            book: self,
             formats: &self.formats,
             r0,
             r1,
@@ -786,7 +798,8 @@ impl SmlRenderer {
             return Some((a1, String::new(), String::new()));
         };
         // A rule can give the cell a number format of its own.
-        let ruled = idx.rules.shown_at((row, col), &cm.value);
+        let at_hand = |other| Some(rd).filter(|_| other == row);
+        let ruled = idx.rules.shown_at((row, col), &reads::Reads::new(sheet_idx, &at_hand, self, self.formats.date1904));
         let look = Looks::new(&self.formats, &idx.tables, &idx.rules).of(cm.format, None, &ruled, (row, col));
         Some((a1, cm.value.bar_text().to_string(), cm.text_in(&look, &self.formats).get().into_owned()))
     }
@@ -1086,7 +1099,7 @@ impl SmlRenderer {
     fn plan_page(&self, sheet_idx: usize, plan: &grid::SheetPlan, page_no: usize) -> SheetPage {
         let pp = &plan.pages[page_no];
         let rows = self.rows_view(sheet_idx, pp.r0, pp.r1);
-        grid::fill_plan_page(plan, page_no, |r| rows.lookup(r))
+        grid::fill_plan_page(plan, page_no, |r| rows.lookup(r), self)
     }
 
     /// Materialize sheet `i`'s [`SheetModel`] over its PRINT range (the
@@ -1129,7 +1142,7 @@ impl SmlRenderer {
         let mut out = Vec::new();
         for i in 0..self.indexes.len() {
             if let Some(model) = self.materialize_model(i, font_cache) {
-                out.extend(paginate(&model, self.page_box));
+                out.extend(paginate(&model, self.page_box, self));
             }
         }
         out
@@ -1521,6 +1534,21 @@ impl SmlRenderer {
                 p, page, origin_x, origin_y, page_w, page_h, font_cache, &HashMap::new(), charts, clip, search,
             )
         })
+    }
+}
+
+impl reads::Book for SmlRenderer {
+    fn row_size(&self, sheet: usize, row: u32) -> usize {
+        self.indexes[sheet].row_xml(row).len()
+    }
+
+    fn row_values(&self, sheet: usize, row: u32) -> reads::Values {
+        let read = || model::row_values(self.indexes[sheet].row_xml(row), &self.shared_strings, self.formats.date1904).into();
+        self.ruled.borrow_mut().get_or_read((sheet, row), read)
+    }
+
+    fn now(&self) -> Option<f64> {
+        self.now.get()
     }
 }
 

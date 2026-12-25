@@ -46,6 +46,7 @@ use super::format::CellFormats;
 use super::grid::{fill_page, SheetPage, EMPTY_SHEET_DEFAULT_COLS, EMPTY_SHEET_DEFAULT_ROWS};
 use super::index::{IndexGeom, SheetIndex};
 use super::model::{build_rows, RowData, MAX_ADDRESSABLE_ROW};
+use super::reads::Book;
 
 /// Rows per LRU chunk (the tuning knob — see the module header).
 pub(crate) const CHUNK_ROWS: u32 = 256;
@@ -187,6 +188,7 @@ pub(crate) struct WindowSpec<'a> {
     pub(crate) geom: &'a IndexGeom,
     pub(crate) mdw: f64,
     pub(crate) rows: &'a RowsView,
+    pub(crate) book: &'a dyn Book,
     /// The workbook's formats, which the cells name.
     pub(crate) formats: &'a Rc<CellFormats>,
     /// First/last (inclusive) row to emit rails for.
@@ -239,7 +241,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
     };
     // Base offset closed-form (full range: row_top(min_row) == 0, bit-exact);
     // within-window heights accumulate sequentially (flush's FP order).
-    fill_page(&mut page, (w.r0, w.r1), geom.row_top(w.r0), &geom.heights, &index.merges, false, |r| w.rows.lookup(r));
+    fill_page(&mut page, (w.r0, w.r1), geom.row_top(w.r0), &geom.heights, &index.merges, false, |r| w.rows.lookup(r), w.book);
     // Full content extents (incl. any void extension) — the painter's
     // spill-clip horizon and edge clamps; NOT part of the geometry hash.
     page.content_h = page.content_h.max(page.row_rails.last().copied().unwrap_or(0.0));

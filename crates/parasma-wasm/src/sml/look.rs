@@ -15,7 +15,7 @@ use crate::engine::paint::VertAlign;
 use super::fill::CellFill;
 use super::format::{border_edge, CellBorders, CellFont, CellFormat, CellFormats, NumberFormats, AUTOMATIC};
 use super::model::{face_name, font_size, ColorCtx};
-use super::rules::Rules;
+use super::rules::{Rules, Shown};
 use super::table::{Spot, Tables};
 
 /// Something that a differential format says of the look of a range of cells.
@@ -188,7 +188,7 @@ pub(super) struct Looks<'a> {
     tables: &'a Tables,
     rules: &'a Rules,
     /// By the rules that show.
-    made: HashMap<Vec<u16>, ByFormat>,
+    made: HashMap<Vec<Shown>, ByFormat>,
 }
 
 impl<'a> Looks<'a> {
@@ -198,11 +198,11 @@ impl<'a> Looks<'a> {
 
     /// The look of the cell in a row and a column that has the format at the place
     /// `format`, and the number `table` of the table that it is in, if any. `ruled` are the
-    /// rules that show in it ([`Rules::shown`]).
+    /// rules that show in it.
     ///
     /// Measured in Excel for Mac: a rule goes over the table and over what is the cell's own.
     /// Of several each gives the parts that no stronger one has.
-    pub(super) fn of(&mut self, format: u16, table: Option<u16>, ruled: &[u16], (row, col): (u32, u32)) -> Rc<CellFormat> {
+    pub(super) fn of(&mut self, format: u16, table: Option<u16>, ruled: &[Shown], (row, col): (u32, u32)) -> Rc<CellFormat> {
         let (plain, own) = self.formats.shared(format);
         if table.is_none() && ruled.is_empty() {
             return plain.clone();
@@ -219,9 +219,9 @@ impl<'a> Looks<'a> {
                 }
             }
             let mut closed = 0;
-            for &number in ruled {
-                let (dxf, holds) = self.rules.format(number);
-                if holds {
+            for &(rule, is_met) in ruled {
+                let dxf = self.rules.format(rule);
+                if is_met {
                     look.lay(dxf, [true; 4], &mut closed, |look| &mut look.borders);
                 } else {
                     closed |= dxf.bits();

@@ -15,7 +15,7 @@ use super::format::{CellFormat, CellFormats};
 use super::grid::SheetPage;
 use super::look::Looks;
 use super::model::{CellModel, ColRun, RowData, MAX_ADDRESSABLE_COL};
-use super::rules::RuleWalk;
+use super::rules::{RuleWalk, Shown};
 
 /// The format of the cell of a row in column `col` where the sheet does not
 /// write it, as its place in `formats`, and the last column up to which all have
@@ -70,8 +70,8 @@ pub(crate) struct Blank {
     pub(crate) row_format: Option<u16>,
     /// The number of the table that they are in ([`super::table::Tables`]), if any.
     pub(crate) table: Option<u16>,
-    /// The rules that show in them ([`super::rules::Rules::shown`]).
-    pub(crate) rules: Vec<u16>,
+    /// The rules that show in them.
+    pub(crate) rules: Vec<Shown>,
 }
 
 /// Cells next to each other that look alike: the bands of their columns and of their rows
@@ -135,7 +135,7 @@ impl<'a> Blanks<'a> {
         Blanks { formats, cols, columns_show, found: Vec::new(), last_row: Vec::new() }
     }
 
-    /// Whether `row` can have a cell to add that is in no table and shows no rule: `None` is
+    /// Whether `row` can have a cell to add that is in no table and has no rule: `None` is
     /// a row the sheet does not write.
     pub(crate) fn show(&self, row: Option<&RowData>) -> bool {
         row.and_then(|row| row.format).map_or(self.columns_show, |format| self.formats.get(format).has_ink())
@@ -155,7 +155,7 @@ impl<'a> Blanks<'a> {
                     next = end;
                     continue;
                 };
-                let (rules, last) = rules.on_empty(first);
+                let (rules, last) = rules.shown(first);
                 let cols = (first, last.min(end - 1));
                 next = cols.1 + 1;
                 if !shows && table.is_none() && rules.is_empty() {
@@ -169,7 +169,7 @@ impl<'a> Blanks<'a> {
                     same && blank.rules == rules && blank.rows.1 + 1 == number
                 };
                 let blank = one.filter(goes_on).unwrap_or_else(|| {
-                    self.found.push(Blank { rows: (number, number), cols, row_format, table, rules: rules.to_vec() });
+                    self.found.push(Blank { rows: (number, number), cols, row_format, table, rules });
                     self.found.len() - 1
                 });
                 self.found[blank].rows.1 = number;

@@ -536,7 +536,7 @@ fn lazy_pagination_matches_eager_on_normal_fixtures() {
             m.drawings = r.drawings.get(&m.name).cloned().unwrap_or_default();
             // The model has no lines, so it is given the heights of fitted rows.
             m.heights = r.ensure_geom(i, &fc).expect("geom").geom.heights.clone();
-            eager.extend(grid::paginate(&m, r.page_box()));
+            eager.extend(grid::paginate(&m, r.page_box(), &()));
         }
 
         assert_eq!(lazy.len(), eager.len(), "{what}: lazy vs eager page count");
