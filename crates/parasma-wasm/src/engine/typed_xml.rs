@@ -4,7 +4,7 @@
 //! each such type compiles one more copy of every parser that is reached
 //! through it. The parser crates read the parts of a package from a cursor
 //! over bytes. Everything here reads through that same type, and so adds no
-//! copy: the second one of Word's body alone was 0.9 MB of wasm.
+//! copy: the second one of Word's types alone was 0.7 MB of wasm.
 
 use std::io::{Cursor, Read};
 

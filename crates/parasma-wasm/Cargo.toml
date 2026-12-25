@@ -8,6 +8,18 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
+# How `wasm-opt` finishes the shipped build. The compiler has optimised the code
+# already, so what is left to gain is a smaller download, and that hangs on how
+# well the code compresses: gzip finds what repeats only within 32 KB. With the
+# functions in the order of their names, the generated parsers, the drops and the
+# copies of one generic function stand side by side. The default `-O` also
+# numbers the locals of each function anew (`coalesce-locals`), so that equal
+# code no longer looks equal; `-O1` leaves that out. Against `-O` this is 145 KB
+# less of gzip and 58 KB less of brotli, at the same speed in V8 and
+# JavaScriptCore.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-O1", "--rse", "--vacuum", "--reorder-functions-by-name"]
+
 [features]
 # Debug-only layout-introspection probe. Compiled out of release
 # builds; enable with `wasm-pack build … -- --features debug-probe`.
