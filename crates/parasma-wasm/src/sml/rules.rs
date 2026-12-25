@@ -67,8 +67,8 @@ const MOST_ASKED: usize = 100;
 enum Asks {
     /// This is true of the cells that meet the rule.
     Formula(Formula),
-    Scale(Marks, Scale),
-    Bar(Marks, Bar),
+    /// Each cell with a number shows something by where that stands among these points.
+    Points(Marks, Shows),
     /// Its numbers on one side of this meet the rule.
     Limit(Limit),
     /// A cell that holds something meets the rule if another one in its areas holds the same,
@@ -76,12 +76,19 @@ enum Asks {
     Twice(bool),
 }
 
+/// What a rule with points shows. Of several rules with the same a cell shows the strongest.
+#[derive(Debug, PartialEq)]
+enum Shows {
+    Scale(Scale),
+    Bar(Bar),
+}
+
 impl Asks {
     /// What it goes by of the cells in the areas of its rule.
     fn keeps(&self) -> Keeps {
         match self {
             Asks::Formula(_) => Keeps::Nothing,
-            Asks::Scale(marks, _) | Asks::Bar(marks, _) => marks.keeps(),
+            Asks::Points(marks, _) => marks.keeps(),
             Asks::Limit(_) => Keeps::Numbers,
             Asks::Twice(_) => Keeps::Cells,
         }
@@ -91,7 +98,7 @@ impl Asks {
     fn find(&self, spread: &mut Spread, cells: &dyn Cells) -> Option<Found> {
         Some(match self {
             Asks::Formula(_) => return None,
-            Asks::Scale(marks, _) | Asks::Bar(marks, _) => Found::Points(marks.numbers(spread, cells)),
+            Asks::Points(marks, _) => Found::Points(marks.numbers(spread, cells)),
             Asks::Limit(limit) => Found::Points(limit.ends(spread)),
             Asks::Twice(_) => Found::Twice(spread.twice()),
         })
@@ -136,9 +143,9 @@ pub(crate) enum Says {
 pub(crate) type Shown = (u16, Says);
 
 /// What rules draw in a cell besides its look.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Visual {
-    pub(super) bar: Span,
+    pub(super) bar: Option<Span>,
     /// Whether the value of the cell does not show with it (§18.3.1.28 `@showValue`). Search, a
     /// copy and the formula bar have it all the same.
     pub(super) hides_value: bool,
@@ -153,6 +160,10 @@ pub(super) struct Ruled {
     pub(super) visual: Option<Box<Visual>>,
 }
 
+fn bar_of(rule: &Rule) -> Option<&Bar> {
+    if let Some(Asks::Points(_, Shows::Bar(bar))) = &rule.asks { Some(bar) } else { None }
+}
+
 impl Rules {
     /// The format of the rule at a place.
     pub(super) fn format(&self, place: u16) -> &Dxf {
@@ -161,7 +172,7 @@ impl Rules {
 
     /// What the bars of the rule at a place look like, if it has any.
     pub(super) fn bar(&self, place: u16) -> Option<&Bar> {
-        if let Some(Asks::Bar(_, bar)) = &self.list[usize::from(place)].asks { Some(bar) } else { None }
+        bar_of(&self.list[usize::from(place)])
     }
 
     /// The rules for one cell of the sheet, the strongest first.
@@ -177,7 +188,7 @@ impl Rules {
     /// column up to which that is so in all cells of the row, if they hold nothing.
     fn shown(&self, asked: &[u16], at: (u32, u32), reads: &Reads) -> (Ruled, u32) {
         let (mut shown, mut known, mut last) = (Vec::new(), 0, MAX_ADDRESSABLE_COL);
-        let (mut is_scaled, mut has_bar, mut visual) = (false, false, None);
+        let (mut is_scaled, mut has_bar, mut visual) = (false, false, Visual::default());
         for &place in asked {
             let rule = &self.list[usize::from(place)];
             let (says, same) = match &rule.asks {
@@ -196,21 +207,28 @@ impl Rules {
                     let holds = if value == CellValue::Empty { Some(false) } else { reads.is_twice(place, at).map(|twice| twice == *is_twice) };
                     (met(holds), same)
                 }
-                // A weaker one has nothing left to say.
-                Some(Asks::Scale(..)) if is_scaled => continue,
-                Some(Asks::Bar(..)) if has_bar => continue,
-                Some(Asks::Scale(_, scale)) => {
+                Some(Asks::Points(_, shows)) => {
+                    let is_shown = match shows {
+                        Shows::Scale(_) => &mut is_scaled,
+                        Shows::Bar(_) => &mut has_bar,
+                    };
+                    // A weaker one has nothing left to say.
+                    if *is_shown {
+                        continue;
+                    }
                     let (value, same) = reads.value(self.sheet, at);
                     let placed = placed(&value, || reads.points(place));
-                    is_scaled = placed.is_some();
-                    (placed.map(|known| known.map_or(Says::Unknown, |(points, number)| Says::Ground(scale.color(points, number)))), same)
-                }
-                Some(Asks::Bar(_, bar)) => {
-                    let (value, same) = reads.value(self.sheet, at);
-                    let placed = placed(&value, || reads.points(place));
-                    has_bar = placed.is_some();
-                    visual = placed.flatten().map(|(points, number)| Box::new(Visual { bar: bar.span(place, points, number), hides_value: !bar.shows_value }));
-                    (None, same)
+                    *is_shown = placed.is_some();
+                    let says = match (shows, placed) {
+                        (Shows::Scale(_), Some(None)) => Some(Says::Unknown),
+                        (Shows::Scale(scale), Some(Some((points, number)))) => Some(Says::Ground(scale.color(points, number))),
+                        (Shows::Bar(bar), Some(Some((points, number)))) => {
+                            visual = Visual { bar: Some(bar.span(place, points, number)), hides_value: !bar.shows_value };
+                            None
+                        }
+                        _ => None,
+                    };
+                    (says, same)
                 }
             };
             last = last.min(same);
@@ -224,7 +242,7 @@ impl Rules {
             }
         }
         shown.truncate(known);
-        (Ruled { looks: shown, visual }, last)
+        (Ruled { looks: shown, visual: (visual != Visual::default()).then(|| Box::new(visual)) }, last)
     }
 
     /// What the rules go by of the cells of their sheet, `index`, by one pass over its rows.
@@ -557,7 +575,7 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                             // shows nothing and harms nothing, as other rules that lack something.
                             let Some(scale) = Scale::read(draft.points.len(), &draft.colors) else { continue };
                             let marks = within(Marks::read(&draft.points, (row, col), read));
-                            (Some(Asks::Scale(marks, scale)), false, Rc::new(Dxf::of_scale()))
+                            (Some(Asks::Points(marks, Shows::Scale(scale))), false, Rc::new(Dxf::of_scale()))
                         }
                         // One that lacks its points or a colour shows nothing either. One of the
                         // newer part takes the place of the bar with its id, areas and all, but
@@ -565,18 +583,18 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                         // with that id stands alone, as one whose id leads nowhere.
                         Some("dataBar") => {
                             older = attribute("id").filter(|_| is_newer).and_then(|id| bars.remove(id));
-                            let added_to = older.and_then(|place| if let Some(Asks::Bar(_, bar)) = &found[place].2.asks { Some(bar) } else { None });
+                            let added_to = older.and_then(|place| bar_of(&found[place].2));
                             let bar = draft.bar.filter(|_| draft.points.len() == 2);
                             let Some(bar) = bar.and_then(|tag| Bar::read(tag, &draft.colors, is_newer, added_to, || *from_right)) else { continue };
                             let mut marks = Marks::read(&draft.points, (row, col), read);
                             // Some programs write a point there without its value.
-                            if let (false, Some(Asks::Bar(known, _))) = (marks.are_read(), older.and_then(|place| found[place].2.asks.take())) {
+                            if let (false, Some(Asks::Points(known, _))) = (marks.are_read(), older.and_then(|place| found[place].2.asks.take())) {
                                 marks = known;
                             }
                             if let Some(id) = draft.id.filter(|_| !is_newer) {
                                 bars.insert(id, found.len());
                             }
-                            (Some(Asks::Bar(within(marks), bar)), false, Rc::default())
+                            (Some(Asks::Points(within(marks), Shows::Bar(bar))), false, Rc::default())
                         }
                         kind => {
                             let asks = match kind {

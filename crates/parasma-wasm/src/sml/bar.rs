@@ -144,7 +144,7 @@ impl Bar {
 pub(super) fn paint_bars(p: &dyn Painter, page: &SheetPage, cells: &[&PageCell], view: Rect, (ox, oy): (f64, f64)) {
     let shown = cells.iter().filter(|cell| cell.x < view.x1 && cell.x + cell.w > view.x0);
     let bars = shown.filter_map(|cell| {
-        let span = &cell.visual.as_ref()?.bar;
+        let span = cell.visual.as_ref()?.bar.as_ref()?;
         let bar = page.rules.bar(span.rule)?;
         let room = (cell.w - GRIDLINE_PX - 2.0 * GAP_PX).max(0.0);
         let place = |part: f64| ox + cell.x + GRIDLINE_PX + GAP_PX + room * if bar.from_right { 1.0 - part } else { part };
