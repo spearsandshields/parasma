@@ -19,6 +19,7 @@ mod edge_tests;
 mod fill_tests;
 mod filter_tests;
 mod fit_tests;
+mod formula_tests;
 mod height_tests;
 mod hidden_tests;
 mod index_tests;

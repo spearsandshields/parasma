@@ -22,6 +22,7 @@ use crate::engine::fonts::{self, FontCache};
 use crate::engine::numfmt::{general, text_of, written, NumberFormat, RawValue, GENERAL_CHARS};
 use crate::engine::raw_xml::{decode_char_refs, first_chars};
 use crate::engine::units::pt_to_px;
+use crate::field::DateTime;
 use crate::repair::xml_scan::find_tag_end;
 
 use super::blank::blank_format;
@@ -710,11 +711,16 @@ fn only_value(xml: &[u8]) -> Option<(&str, &str)> {
 /// a second do not count, and a time without a day stays a text.
 fn date_serial(written: &str, date1904: bool) -> Option<f64> {
     let [_, _, _, _, b'-', _, _, b'-', ..] = written.as_bytes() else { return None };
-    let days = crate::field::DateTime::parse_iso8601(written)?.to_epoch_millis() as f64 / 86_400_000.0;
+    Some(serial_of(DateTime::parse_iso8601(written)?, date1904))
+}
+
+/// The serial number of a `time` (§18.17.4.1), in the 1904 date system if `date1904`.
+pub(super) fn serial_of(time: DateTime, date1904: bool) -> f64 {
+    let days = time.to_epoch_millis() as f64 / 86_400_000.0;
     // 1970-01-01 is 25569, and 1904-01-01 is 1462 or 0. The days before March 1900 are
     // one less than by the standard: Excel has a 29 February in that year.
     let serial = days + 25_569.0;
-    Some(serial - if date1904 { 1462.0 } else if serial < 61.0 { 1.0 } else { 0.0 })
+    serial - if date1904 { 1462.0 } else if serial < 61.0 { 1.0 } else { 0.0 }
 }
 
 /// How many characters a number has in the formula bar, at most: all the 15

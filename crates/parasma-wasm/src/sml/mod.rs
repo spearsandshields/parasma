@@ -31,6 +31,9 @@ mod fill;
 mod filter;
 mod fit;
 pub(crate) mod format;
+// Only its tests use it so far.
+#[cfg_attr(not(test), allow(dead_code))]
+mod formula;
 pub(crate) mod grid;
 pub(crate) mod heights;
 pub(crate) mod index;

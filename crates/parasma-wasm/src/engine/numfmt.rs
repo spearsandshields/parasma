@@ -340,7 +340,7 @@ impl NumberFormat {
     /// The format with the dates of a workbook (§18.2.28) or chart (§21.2.2.38) that
     /// has the 1904 date system, if `date1904`.
     pub(crate) fn with_1904(self, date1904: bool) -> Self {
-        NumberFormat { day_0: if date1904 { DAY_0_OF_1904 } else { 0 }, ..self }
+        NumberFormat { day_0: day_0(date1904), ..self }
     }
 
     pub(crate) fn code(&self) -> &str {
@@ -934,13 +934,11 @@ impl Section {
         // Too large a number becomes the largest there is.
         let rounded = (n * (86_400 * parts) as f64).round() as u64;
         let (seconds, part) = (rounded / parts, rounded % parts);
-        let day = u32::try_from(seconds / 86_400).ok()?.checked_add(day_0).filter(|day| *day < END_OF_DATES)?;
+        let day = day_of((seconds / 86_400) as f64, day_0)?;
         let (year, month, date) = date_of(day);
         let (year, month_name) = (u64::from(year), MONTHS[month as usize - 1]);
         let (month, date) = (u64::from(month), u64::from(date));
-        // Day 1 is a Sunday, and with the 29 February 1900 that never was the days of
-        // the week are right from the next day on.
-        let weekday = WEEKDAYS[(day as usize + 6) % 7];
+        let weekday = WEEKDAYS[weekday_of(day)];
         let half_day = self.has(|t| matches!(t, Token::HalfDay(_)));
         self.write(out, &mut |token, s| {
             let count = |unit: &char| seconds / if *unit == 'h' { 3600 } else if *unit == 'M' { 60 } else { 1 };
@@ -1096,11 +1094,29 @@ fn fraction(n: f64, fixed: Option<u32>, places: usize) -> (f64, f64, f64) {
     if top < bottom { (whole, top, bottom) } else { (whole + 1.0, 0.0, bottom) }
 }
 
+/// The first day of a date system in the 1900 one, the 1904 system if `date1904`.
+pub(crate) fn day_0(date1904: bool) -> u32 {
+    if date1904 { DAY_0_OF_1904 } else { 0 }
+}
+
+/// The day of a serial number, in the 1900 system, where `day_0` is the first day of its own.
+/// `None` if it has none.
+pub(crate) fn day_of(serial: f64, day_0: u32) -> Option<u32> {
+    let day = Some(serial).filter(|serial| (0.0..f64::from(END_OF_DATES)).contains(serial))? as u32 + day_0;
+    Some(day).filter(|day| *day < END_OF_DATES)
+}
+
+/// How many days after a Sunday a day is. Day 1 is a Sunday, and with the 29 February 1900 that
+/// never was the days of the week are right from the next day on.
+pub(crate) fn weekday_of(day: u32) -> usize {
+    (day as usize + 6) % 7
+}
+
 /// Year, month and day of a day in the 1900 system, which has a 29 February 1900
 /// and a day 0, as Excel has. The standard's day 0 is 30 December 1899
 /// (§18.17.4.1), so that all days up to that February have other dates there, but the
 /// sheets were made with these.
-fn date_of(day: u32) -> (u32, u32, u32) {
+pub(crate) fn date_of(day: u32) -> (u32, u32, u32) {
     match day {
         0 => return (1900, 1, 0),
         60 => return (1900, 2, 29),
