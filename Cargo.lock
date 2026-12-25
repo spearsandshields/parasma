@@ -317,6 +317,7 @@ dependencies = [
  "ttf-parser",
  "unicode-bidi",
  "unicode-linebreak",
+ "unicode-properties",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

@@ -109,14 +109,13 @@ fn a_number_in_a_wider_font_than_the_files_is_drawn_smaller() {
 
 #[test]
 fn a_number_that_shrinks_or_is_centred_over_cells_is_no_pound_signs() {
-    let xfs = ["shrinkToFit=\"1\"", "textRotation=\"255\"", "horizontal=\"centerContinuous\"", "textRotation=\"0\""];
-    let xfs = xfs.map(|a| format!(r#"<xf numFmtId="4"><alignment {a}/></xf>"#));
+    let xfs = ["shrinkToFit=\"1\"", "horizontal=\"centerContinuous\"", ""].map(|a| format!(r#"<xf numFmtId="4"><alignment {a}/></xf>"#));
     let xfs: Vec<_> = xfs.iter().map(String::as_str).collect();
-    let cells = numbers(&[("A1", 1, "1234567.5"), ("B1", 2, "1234567.5"), ("D1", 3, "1234567.5"), ("F1", 4, "1234567.5"), ("G1", 3, "1234567.5")]);
+    let cells = numbers(&[("A1", 1, "1234567.5"), ("D1", 2, "1234567.5"), ("F1", 3, "1234567.5"), ("G1", 2, "1234567.5")]);
     for view in views(&sheet(40.0, &xfs, &cells, ""), &fonts()) {
         let full = "1,234,567.50";
-        assert_eq!(said(&view.texts), [full, full, full, "#####", "#####"], "one between two others has no more room");
-        assert!((0.0..40.0).contains(&view.texts[0].x) && (40.0..80.0).contains(&view.texts[1].x) && view.texts[2].x < 120.0);
+        assert_eq!(said(&view.texts), [full, full, "#####", "#####"], "one between two others has no more room");
+        assert!((0.0..40.0).contains(&view.texts[0].x) && view.texts[1].x < 120.0);
     }
 }
 
@@ -154,14 +153,13 @@ fn a_text_that_shrinks_stays_in_its_cell() {
     assert!(size == 1.0 && end > 60.0);
 }
 
-/// "Not applicable when a cell contains multiple lines of text" (§18.8.1). Letters
-/// below each other are drawn level as yet, in a column that is as wide as one of them.
+/// "Not applicable when a cell contains multiple lines of text" (§18.8.1).
 #[test]
-fn a_text_that_wraps_or_is_stacked_does_not_shrink() {
-    for other in [r#"wrapText="1""#, r#"vertical="justify""#, r#"textRotation="255""#] {
+fn a_text_that_wraps_does_not_shrink() {
+    for other in [r#"wrapText="1""#, r#"vertical="justify""#] {
         let shown = shrinking(&format!(r#"shrinkToFit="1" {other}"#), &["more than its column has"]);
         assert!(shown.iter().all(|(_, size, _)| *size == 11.0), "{other}: {shown:?}");
-        assert_eq!(shown.len() > 1, !other.starts_with("text"), "{other}");
+        assert!(shown.len() > 1, "{other}");
     }
 }
 

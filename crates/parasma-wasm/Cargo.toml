@@ -190,6 +190,9 @@ quick-xml = "0.39"
 # of the box.
 unicode-linebreak = "0.1"
 unicode-bidi = "0.3"
+# Which characters stay with the letter before them (`sml/wrap.rs`). rustybuzz links it
+# with this feature in every build already, so depending on it directly adds no code.
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 
 # Font parsing + text shaping. Pure Rust, no C deps —
 # cross-compiles cleanly to wasm32-unknown-unknown.

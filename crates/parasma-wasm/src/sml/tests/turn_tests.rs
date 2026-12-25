@@ -6,7 +6,7 @@ use crate::engine::fonts::{font_metrics, FaceCache};
 use crate::engine::numfmt::MAX_CELL_CHARS;
 use crate::engine::transform::{Mat, Xywh};
 use crate::sml::render::FULL_TEXT;
-use crate::sml::wrap::{lines, Ruler};
+use crate::sml::wrap::{lines, Ends, Ruler};
 use crate::sml::SmlRenderer;
 
 use super::calibri_font_cache;
@@ -40,7 +40,7 @@ fn number(at: &str, format: usize, value: &str) -> String {
 fn width(text: &str) -> f64 {
     let (fc, faces) = (calibri_font_cache(), FaceCache::new());
     let ruler = Ruler { font: fc.resolve("Calibri", 400, false), font_pt: 11.0, faces: &faces, scale: 1.0, foot: 0.0 };
-    lines(text, None, &ruler)[0].advance
+    lines(text, Ends::Never, &ruler)[0].advance
 }
 
 /// A line of text on a page.
@@ -392,6 +392,114 @@ fn a_line_under_a_slanted_text_is_drawn_turned() {
     }
 }
 
+/// 255 puts the letters below each other, as far apart as rows of one line. Seen in Excel for
+/// Mac: they are centred over each other, and stand in the middle of their cell without an
+/// alignment.
+#[test]
+fn stacked_letters_stand_below_each_other() {
+    let stacked = r#"textRotation="255""#;
+    let formats = [(0, stacked), (0, r#"textRotation="255" horizontal="left" vertical="top""#), (0, r#"textRotation="255" horizontal="right" vertical="center""#)];
+    let widest = width("W");
+    let cells = text("A1", 1, "Wil") + &text("B1", 2, "Wil") + &text("C1", 3, "Wil");
+    for view in seen(&sheet(&formats, Some(67.5), &cells, "")) {
+        assert_eq!(said(&view), ["W", "i", "l"].repeat(3));
+        for (i, lines) in view.chunks(3).enumerate() {
+            let top = [90.0 - 2.0 * 19.0 - LINE, 0.0, (90.0 - 2.0 * 19.0 - LINE) / 2.0][i];
+            for (n, line) in lines.iter().enumerate() {
+                let one = width(&line.text);
+                let column = [(COLUMN - widest) / 2.0, 3.0, COLUMN - 3.0 - widest][i];
+                let x = COLUMN * i as f64 + column + (widest - one) / 2.0;
+                assert!(near(line.around, (x, top + 19.0 * n as f64, one, LINE)) && line.up == 0.0, "{line:?}");
+            }
+        }
+    }
+}
+
+/// An accent, a joined emoji and a flag are one letter. A blank and a line break are one
+/// each.
+#[test]
+fn what_a_stacked_letter_is() {
+    let shown = |text_of: &str| {
+        let r = sheet(&[(0, r#"textRotation="255""#)], Some(400.0), &text("A1", 1, text_of), "");
+        let [grid, paper] = seen(&r).map(|view| said(&view).join("|"));
+        assert_eq!(grid, paper);
+        grid
+    };
+    assert_eq!(shown("e\u{301}a\u{323}\u{302}o"), "e\u{301}|a\u{323}\u{302}|o");
+    assert_eq!(shown("a\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}b"), "a|\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}|b");
+    assert_eq!(shown("\u{1f44d}\u{1f3fd}\u{2764}\u{fe0f}1\u{fe0f}\u{20e3}"), "\u{1f44d}\u{1f3fd}|\u{2764}\u{fe0f}|1\u{fe0f}\u{20e3}");
+    assert_eq!(shown("\u{1f1e8}\u{1f1ed}\u{1f1eb}\u{1f1f7}"), "\u{1f1e8}\u{1f1ed}|\u{1f1eb}\u{1f1f7}", "two flags");
+    assert_eq!(shown("\u{0e01}\u{0e34}\u{0e19}"), "\u{0e01}\u{0e34}|\u{0e19}", "a vowel of Thai");
+    assert_eq!(shown("\u{1112}\u{1161}\u{11ab}\u{ae00}"), "\u{1112}\u{1161}\u{11ab}|\u{ae00}", "a syllable of Korean in parts, and a whole one");
+    assert_eq!(shown("a b\n\u{301}c&#13;\nd"), "a| |b| |\u{301}|c| |d", "an accent does not go over a line break");
+    assert_eq!(shown("中文"), "中|文");
+}
+
+/// Declared: a number shows in full, and no indent, shrinking or filling does anything.
+#[test]
+fn what_a_stacked_cell_shows() {
+    let formats = [(0, r#"textRotation="255""#), (0, r#"textRotation="255" horizontal="center" indent="2""#), (0, r#"textRotation="255" shrinkToFit="1" horizontal="fill""#)];
+    let cells = number("A1", 1, "-1234") + &text("B1", 2, "ab cd") + &text("C1", 3, "ab") + r#"<c r="D1" s="1" t="b"><v>1</v></c>"#;
+    for view in seen(&sheet(&formats, Some(150.0), &cells, "")) {
+        assert_eq!(said(&view).join(""), "-1,234.00ab cdabTRUE");
+        assert!(view.iter().all(|line| line.size == 11.0), "{view:?}");
+        let middle = |line: &Seen| line.around.0 + line.around.2 / 2.0;
+        assert!(view[..9].iter().all(|line| (middle(line) - COLUMN / 2.0).abs() < 0.02), "{view:?}");
+        assert!(view[9..14].iter().all(|line| (middle(line) - 1.5 * COLUMN).abs() < 0.02), "{view:?}");
+        assert!(view[14..16].iter().all(|line| (line.around.0 - 2.0 * COLUMN - 3.0).abs() < 0.02), "`fill` begins at the left: {view:?}");
+    }
+}
+
+/// Seen in Excel for Mac: in a cell that wraps, each line of the text has a column, and so
+/// has what the row has no room for. They go from the left. Declared: words stay together.
+#[test]
+fn stacked_letters_that_wrap_stand_in_columns() {
+    let columns = |text_of: &str, rest: &str| {
+        let r = sheet(&[(0, &format!(r#"textRotation="255" wrapText="1" {rest}"#))], Some(75.0), &text("A1", 1, text_of), "");
+        let [grid, paper] = seen(&r).map(|view| {
+            let mut columns: Vec<(f64, f64, String)> = Vec::new();
+            for line in &view {
+                let (middle, top) = (line.around.0 + line.around.2 / 2.0, line.around.1);
+                match columns.last_mut() {
+                    Some((x, _, column)) if (*x - middle).abs() < 0.02 => column.push_str(&line.text),
+                    _ => columns.push((middle, top, line.text.clone())),
+                }
+            }
+            columns
+        });
+        assert_eq!(grid.len(), paper.len());
+        grid
+    };
+    let said = |columns: &[(f64, f64, String)]| columns.iter().map(|column| column.2.as_str()).collect::<Vec<_>>().join("|");
+    let two = columns("ab\nabc", r#"vertical="top""#);
+    assert_eq!(said(&two), "ab|abc");
+    let (b, c) = (width("b"), width("b").max(width("a")));
+    assert!((two[0].0 - 3.0 - b / 2.0).abs() < 0.02 && (two[1].0 - 9.0 - b - c / 2.0).abs() < 0.02, "{two:?}");
+    assert!(two[0].1.abs() < 0.02 && two[1].1.abs() < 0.02, "each begins at the top: {two:?}");
+    let foot = columns("ab\nabc", "");
+    assert!((foot[0].1 - foot[1].1 - 19.0).abs() < 0.02, "each ends at the foot: {foot:?}");
+    // The row has room for five letters.
+    assert_eq!(said(&columns("ab cd ef", "")), "ab cd|ef");
+    assert_eq!(said(&columns("abcdefg", "")), "abcde|fg");
+    assert_eq!(said(&columns("ab", "")), "ab");
+    let right = columns("ab\nabc", r#"horizontal="right""#);
+    assert!((right[1].0 + c / 2.0 - COLUMN + 3.0).abs() < 0.02, "aligned as one: {right:?}");
+    assert_eq!(said(&columns(&"MMMMM ".repeat(9), r#"horizontal="right""#)), "MMMMM|MMMMM|MMMMM|MMMMM", "cut at the cell, and held at the left");
+}
+
+#[test]
+fn stacked_letters_without_room_are_cut_at_their_cell() {
+    let formats = [(0, r#"textRotation="255""#), (0, r#"textRotation="255" vertical="top""#)];
+    let word = "incomprehensibilities";
+    for view in seen(&sheet(&formats, Some(67.5), &(text("A1", 1, word) + &text("B1", 2, word)), "")) {
+        let (foot, top): (Vec<_>, Vec<_>) = view.iter().partition(|line| line.around.0 < COLUMN);
+        assert!(word.ends_with(&foot.iter().map(|line| line.text.as_str()).collect::<String>()), "{foot:?}");
+        assert!(word.starts_with(&top.iter().map(|line| line.text.as_str()).collect::<String>()), "{top:?}");
+        assert!(foot.len() == 6 && top.len() == 6, "no more than show: {view:?}");
+        assert!(near(foot[0].cut, (0.0, 0.0, COLUMN, 90.0)) && near(top[0].cut, (COLUMN, 0.0, COLUMN, 90.0)), "{view:?}");
+    }
+}
+
 /// The height of the first row, on the grid and on paper, where the file gives none.
 fn fitted(formats: &[(usize, &str)], cells: &str, rest: &str) -> f64 {
     let xfs: String = formats.iter().map(|(font, a)| format!(r#"<xf numFmtId="4" fontId="{font}"><alignment {a}/></xf>"#)).collect();
@@ -441,6 +549,19 @@ fn a_row_is_as_high_as_its_slanted_text_needs() {
         let (top, foot) = view.iter().fold((f64::MAX, 0.0_f64), |(top, foot), line| (top.min(line.around.1), foot.max(line.around.1 + line.around.3)));
         assert!(top > 0.0 && foot < need("one two three", 2.0, 45.0), "{view:?}");
     }
+}
+
+/// Measured in Excel for Mac: a line for each letter, and 2 points.
+#[test]
+fn a_row_has_a_line_for_each_stacked_letter() {
+    let formats = [(0, r#"textRotation="255""#), (0, r#"textRotation="255" wrapText="1""#)];
+    let high = |lines: f64| (lines * 19.0 + 2.0 / 0.75).ceil();
+    assert_eq!(fitted(&formats, &text("A1", 1, "Wide"), ""), high(4.0));
+    assert_eq!(fitted(&formats, &text("A1", 1, "a b\ncd"), ""), high(6.0), "a blank and a line break have one each");
+    assert_eq!(fitted(&formats, &text("A1", 2, "one\ntwo t"), ""), high(5.0), "in a cell that wraps each line has a column");
+    assert_eq!(fitted(&formats, &number("A1", 1, "12.5"), ""), high(5.0));
+    assert_eq!(fitted(&formats, &text("A1", 1, "e\u{301}"), ""), high(1.0));
+    assert_eq!(fitted(&formats, &text("A1", 1, &"letters".repeat(100)), ""), 546.0);
 }
 
 /// A number is as long as where it is fitted to its cell, so its row does not turn it to
@@ -496,4 +617,16 @@ fn of_very_long_slanted_texts_a_part_is_drawn() {
     let cells: String = ('A'..='J').map(|col| text(&format!("{col}1"), 1, &lines)).collect();
     let [view, _] = seen(&sheet(&[(0, r#"textRotation="45" wrapText="1""#)], Some(67.5), &cells, ""));
     assert!((10..=640).contains(&view.len()), "{}", view.len());
+}
+
+/// The last ones of ten cells with very long texts show the same letters as the first ones.
+#[test]
+fn of_very_long_stacked_texts_the_same_letters_show() {
+    let long: String = "0123456789 ".chars().cycle().take(MAX_CELL_CHARS).collect();
+    for v in ["top", "bottom"] {
+        let cells: String = ('A'..='J').map(|col| text(&format!("{col}1"), 1, long.trim_end())).collect();
+        let [view, _] = seen(&sheet(&[(0, &format!(r#"textRotation="255" vertical="{v}""#))], Some(67.5), &cells, ""));
+        let column = |i: usize| view.iter().filter(|line| (line.around.0 / COLUMN) as usize == i).map(|line| line.text.as_str()).collect::<String>();
+        assert!(column(0).len() == 6 && column(0) == column(9), "{v}: {} and {}", column(0), column(9));
+    }
 }

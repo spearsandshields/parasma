@@ -37,7 +37,7 @@ use crate::engine::numfmt::{formatted, Formatted, Part, RawValue, GENERAL_CHARS}
 use super::format::CellFormat;
 use super::grid::PageCell;
 use super::model::{CellText, CellValue, HAlign};
-use super::wrap::{room, shown_part, Ruler, SHORT_TEXT};
+use super::wrap::{room, shown_part, Ends, Ruler, SHORT_TEXT};
 
 /// The most pound signs or characters of a filling in a cell, more than a window
 /// shows.
@@ -71,7 +71,7 @@ pub(super) fn shown(cell: &PageCell, width: f64, indent: f64, format: &CellForma
     let whole = whole.filter(|whole| whole.with_pads(|c| c).len() <= SHORT_TEXT);
     let (shown, limit) = match whole {
         Some(whole) if wide(&whole, ruler, None) <= within => return (whole, size),
-        Some(whole) if format.shrinks || format.turn != format.turned() => (whole, within.max(1.0)),
+        Some(whole) if format.shrinks => (whole, within.max(1.0)),
         whole => {
             let digit = wide(&Formatted::plain("0".into()), ruler, None).max(0.01);
             let scale = format.font.face.known_digit_px().map_or(1.0, |known| known * ruler.scale / digit);
@@ -117,7 +117,7 @@ const LEAST_PT: f64 = 1.0;
 /// read than has room in the least size.
 pub(super) fn shrunk(text: &str, room: f64, ruler: &Ruler) -> f64 {
     let least = LEAST_PT / ruler.font_pt;
-    let (_, lines) = shown_part(text, HAlign::Left, None, ruler, &|lines| lines[0].advance * least >= room);
+    let (_, lines) = shown_part(text, HAlign::Left, Ends::Never, ruler, &|lines| lines[0].advance * least >= room);
     ruler.font_pt * (room / lines[0].advance).max(least).min(1.0)
 }
 

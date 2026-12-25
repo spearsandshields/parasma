@@ -191,6 +191,11 @@ are held stable regardless.
   over the cells beside it, empty or not, and is cut at its row. A row without a height
   of its own is as high as that needs. Borders and fills stay upright, where Excel
   slants them too.
+- Spreadsheets: a text whose cell puts its letters below each other is drawn so, centred
+  over each other. It was drawn level, over the cells beside it, and a number was made
+  tiny. A letter with an accent is one, and so is an emoji of several parts. In a cell
+  that wraps, each line is a column, and what the row has no room for goes on in the next
+  one. A row without a height of its own has room for all of them.
 - Spreadsheets: "shrink to fit" makes a text smaller until it has room in its cell.
   Only numbers became smaller, and a text ran over the cells next to it.
 - Spreadsheets and charts: numbers show as their format asks in many more

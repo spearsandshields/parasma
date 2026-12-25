@@ -15,7 +15,7 @@ use super::merges::{MergeRegion, Walk};
 use super::fit::whole_of;
 use super::model::{cell_text, col_hidden, CellText, CellValue, ColRun, HAlign, MAX_ADDRESSABLE_ROW};
 use super::turn::Turn;
-use super::wrap::{extent, room, Extent, Ruler};
+use super::wrap::{extent, room, Ends, Extent, Ruler};
 
 /// The height in points that the file gives a row (§18.3.1.73): none at all where
 /// it is hidden, else `@ht`.
@@ -172,7 +172,7 @@ impl<'a> Raisers<'a> {
         if region.is_some_and(|region| region.min_row < region.max_row) {
             return;
         }
-        let reads = self.formats.get(format).wrap || self.formats.get(format).turned().is_some();
+        let reads = self.formats.get(format).wrap || self.formats.get(format).turn.is_some();
         if !reads || region.is_some() || tag.ends_with("/>") {
             return self.add_line(format);
         }
@@ -227,9 +227,8 @@ pub(super) fn one_line_px(line: f64) -> f64 {
 /// that the row's own format counts like an empty cell, and that the format of a
 /// column does not count.
 ///
-/// Of a turned text its length counts, and that of a number or a truth value too
-/// ([`Turn::height`]). Letters below each other count as the level text that they are
-/// drawn as yet.
+/// Of a turned text its length counts, and of one with its letters below each other
+/// their number, for a number or a truth value too ([`Turn::height`]).
 ///
 /// `time` is how many bytes of such text there is time to read ([`extent`]).
 pub(super) fn row_heights(
@@ -259,8 +258,8 @@ pub(super) fn row_heights(
             cell_text(&index.xml[at.get() as usize..end], strings, format.num_fmt.as_ref(), formats.date1904)
         });
         // Only text wraps.
-        let held = held.filter(|(value, _)| format.turned().is_some() || value.side() == HAlign::Left);
-        let turn = format.turned().filter(|_| held.is_some());
+        let held = held.filter(|(value, _)| format.turn.is_some() || value.side() == HAlign::Left);
+        let turn = format.turn.filter(|_| held.is_some());
         let font = held.as_ref().map_or(Cow::Borrowed(&*format.font), |(value, _)| formats.font_for(format, value));
         let look = &mut looks[place][usize::from(matches!(font, Cow::Owned(_)))];
         let (ruler, line) = &*look.get_or_insert_with(|| {
@@ -274,16 +273,18 @@ pub(super) fn row_heights(
             let [before, after] = format.indents(HAlign::Left, || *step);
             // Declared: a turned text that wraps has a line for each of its own. How high
             // its row is does not say yet where else a line ends.
-            let room = match turn {
-                None => Some(room(index.col_px(raiser.col.into(), mdw) - before - after)),
-                Some(_) => (format.wrap && value.side() == HAlign::Left).then_some(f64::INFINITY),
+            let ends = match turn {
+                None => Ends::At(room(index.col_px(raiser.col.into(), mdw) - before - after)),
+                Some(Turn::Stacked) => Ends::Letter { columns: format.wrap },
+                Some(_) if format.wrap && value.side() == HAlign::Left => Ends::At(f64::INFINITY),
+                Some(_) => Ends::Never,
             };
-            let by = Counting { text: 0, font: ruler.font_id(), size: ruler.font_pt, room, turn };
+            let by = Counting { text: 0, font: ruler.font_id(), size: ruler.font_pt, ends, turn };
             counted.or_count(&text, by, || {
                 // A number is as long as where it is fitted to its cell.
                 let shown = matches!(value, CellValue::Number(_)).then(|| whole_of(&value, &text, format)).flatten();
                 let text = shown.as_ref().map_or_else(|| text.get(), |shown| shown.with_pads(|c| c));
-                extent(&text, room, ruler, &|extent| need(extent) >= HIGHEST_PX, &mut time)
+                extent(&text, ends, ruler, &|extent| need(extent) >= HIGHEST_PX, &mut time)
             })
         });
         let need = need(extent).min(HIGHEST_PX) * 0.75;
@@ -310,7 +311,7 @@ struct Counting {
     /// The font and its size.
     font: usize,
     size: f64,
-    room: Option<f64>,
+    ends: Ends,
     /// It says how much of a long text is enough.
     turn: Option<Turn>,
 }
@@ -327,7 +328,7 @@ impl Counted {
         self.0.resize(1 << PLACE_BITS, None);
         let key = Counting { text: text.as_ptr() as usize, ..by };
         // Each multiplication spreads what came before over the upper bits.
-        let mix = [key.text as u64, key.font as u64, key.size.to_bits(), key.room.unwrap_or(0.0).to_bits()]
+        let mix = [key.text as u64, key.font as u64, key.size.to_bits(), key.ends.bits()]
             .into_iter()
             .fold(0u64, |mix, part| (mix.rotate_left(29) ^ part).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let place = (mix >> (64 - PLACE_BITS)) as usize;

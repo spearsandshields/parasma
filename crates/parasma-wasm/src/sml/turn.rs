@@ -17,21 +17,34 @@
 //! edge of the page. So a number that is slanted shows in full, and only the line breaks of
 //! the file end a line, in a cell that wraps.
 //!
+//! Letters below each other are not turned. They are laid out as wrapped text is, with a
+//! letter to a line, and are cut at their cell. As seen in Excel for Mac, they stand centred
+//! over each other in a column that is aligned as one, and a cell that wraps its text has
+//! some of them, from the left ([`columns`](super::wrap::columns)). A blank and a line break
+//! take the place of a letter. Declared: a column begins as far from the one before it as
+//! from the next cell, columns that have no room across are held at the left, and a number
+//! shows all its digits, where Excel for Mac has fewer in a row that is too low, but no pound
+//! signs.
+//!
 //! Declared too: an indent (§18.8.1 `@indent`) does nothing in turned text, a text does not
 //! fill its cell over and over (§18.18.40 `fill`), and the words of a line are not spread
 //! over the height of the cell (§18.18.88 `distributed`), as they are not over the width of
-//! one for level text. The borders and the fill of a cell stay upright whatever its text
-//! does. Letters below each other are drawn level as yet.
+//! one for level text. "Shrink to fit" (§18.8.1 `@shrinkToFit`) is for quarter turned text
+//! alone. The borders and the fill of a cell stay upright whatever its text does.
+
+use std::iter::once;
+use std::ops::Range;
 
 use ooxml_sml::types::CellAlignment;
 
 use crate::cull::Rect;
 use crate::engine::transform::{Mat, Xywh};
+use crate::engine::units::pt_to_px;
 
 use super::format::VAlign;
 use super::model::HAlign;
-use super::render::stack_lines;
-use super::wrap::MARGIN_PX;
+use super::render::{stack_lines, CELL_TEXT_INSET_PX};
+use super::wrap::{self, Line, MARGIN_PX};
 
 /// How a cell turns its text.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,10 +86,11 @@ impl Turn {
     }
 
     /// The side of the cell at which a value stands that stands at `own` in level text, if
-    /// the file has no alignment for it: the same one. The standard has these sides for any
-    /// text (§18.18.40 `general`).
+    /// the file has no alignment for it: the same one, as the standard has these sides for any
+    /// text (§18.18.40 `general`). Letters below each other are in the middle, as seen in
+    /// Excel for Mac.
     pub(super) fn own_side(self, own: HAlign) -> HAlign {
-        own
+        if self == Turn::Stacked { HAlign::Center } else { own }
     }
 
     /// Where a turned text stands in its [`Bed`], if it is at `across` in its cell from left to
@@ -146,9 +160,13 @@ impl Turn {
     /// whose lines have `thick` pixels together, each as much as a row of one line. The length
     /// has the margin that a column has for the same text, as Excel wrote it in public files
     /// for quarter turns.
+    ///
+    /// Letters below each other need 2 points more than their lines, as measured in Excel for
+    /// Mac.
     pub(super) fn height(self, length: f64, thick: f64) -> f64 {
         let (sin, cos) = self.slope();
-        ((length + MARGIN_PX) * sin + thick * cos - 0.01).ceil()
+        let more = if self == Turn::Stacked { pt_to_px(2.0) } else { 0.0 };
+        ((length + MARGIN_PX) * sin + thick * cos + more - 0.01).ceil()
     }
 }
 
@@ -172,6 +190,28 @@ impl Bed {
     pub(super) fn around(&self) -> Xywh {
         self.turn.unwrap_or(Mat::IDENTITY).bounds((self.origin.0 + self.x, self.origin.1 + self.y, self.w, self.h))
     }
+}
+
+/// The columns of a text whose `letters` stand below each other in a cell from `start` on, that
+/// is `across` pixels wide: which of the letters each has, where it begins, and how wide it is.
+/// One has no more than `most` letters ([`wrap::columns`]). If that is not limited, there is
+/// one.
+pub(super) fn columns(text: &str, letters: &[Line], most: usize, (start, across): (f64, f64), align: HAlign) -> Vec<(Range<usize>, f64, f64)> {
+    let of = if most == usize::MAX { once(0..letters.len()).collect() } else { wrap::columns(text, letters, most) };
+    let wide = |column: &Range<usize>| letters[column.clone()].iter().map(|letter| letter.advance).fold(0.0, f64::max) + 2.0 * CELL_TEXT_INSET_PX;
+    let free = across - of.iter().map(wide).sum::<f64>();
+    let first = match align {
+        _ if free < 0.0 && of.len() > 1 => 0.0,
+        HAlign::Left => 0.0,
+        HAlign::Center => free / 2.0,
+        HAlign::Right => free,
+    };
+    let placed = of.into_iter().scan(start + first, |next, column| {
+        let (from, width) = (*next, wide(&column));
+        *next += width;
+        Some((column, from, width))
+    });
+    placed.take_while(|&(_, from, _)| from < start + across).collect()
 }
 
 /// The most lines of a slanted text that show, twice as many as the highest row has room for.

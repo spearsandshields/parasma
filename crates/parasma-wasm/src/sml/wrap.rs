@@ -1,6 +1,6 @@
 //! How wide the text of a cell is, and the lines it takes in a cell that wraps
-//! it (§18.8.1 `@wrapText`). Nothing here draws, so a row can ask how high its
-//! texts are.
+//! it (§18.8.1 `@wrapText`) or puts its letters below each other. Nothing here
+//! draws, so a row can ask how high its texts are.
 //!
 //! The breakers of the other formats do not serve. Word's packs runs of many
 //! styles around tab stops and floats, by rules that were measured in Word. The
@@ -15,6 +15,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use ooxml_sml::types::UnderlineStyle;
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::engine::fonts::{font_metrics, font_slot_class, text_has_complex, FaceCache, FontCache, FontSlot, LoadedFont};
 use crate::engine::paint::{VertAlign, SCRIPT_SCALE, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP};
@@ -154,18 +155,100 @@ pub(super) struct Line {
     pub(super) advance: f64,
 }
 
-/// The lines of `text` where a line has `room` pixels ([`split`]), or its only
-/// line in a cell that does not wrap, where `room` is `None`.
-pub(super) fn lines(text: &str, room: Option<f64>, ruler: &Ruler) -> Vec<Line> {
-    let advances = ruler.advances(text, true);
-    let line = |text: Range<usize>| Line { advance: advances[text.clone()].iter().sum(), text };
-    match room {
-        Some(room) => split(text, room, &ruler.advances(text, false)).into_iter().map(line).collect(),
-        None => vec![line(0..text.len())],
+/// What ends a line of a text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Ends {
+    /// Nothing, in a cell that does not wrap.
+    Never,
+    /// So many pixels that a line has ([`split`]).
+    At(f64),
+    /// Each of its letters ([`letters`]), which stand below each other in one column. Or in
+    /// some `columns` ([`columns`]), in a cell that wraps.
+    Letter { columns: bool },
+}
+
+impl Ends {
+    /// Tells one from others.
+    pub(super) fn bits(self) -> u64 {
+        match self {
+            Ends::Never => 0,
+            Ends::At(room) => room.to_bits(),
+            Ends::Letter { columns } => 1 + u64::from(columns),
+        }
     }
 }
 
-/// How many lines a text takes, and the advance of the longest without kerning.
+/// The lines of `text`, at least one.
+pub(super) fn lines(text: &str, ends: Ends, ruler: &Ruler) -> Vec<Line> {
+    let advances = ruler.advances(text, !matches!(ends, Ends::Letter { .. }));
+    let line = |text: Range<usize>| Line { advance: advances[text.clone()].iter().sum(), text };
+    match ends {
+        Ends::Never => vec![line(0..text.len())],
+        Ends::At(room) => split(text, room, &ruler.advances(text, false)).into_iter().map(line).collect(),
+        Ends::Letter { .. } => {
+            let joins = joins(text) && text.len() <= SHORT_TEXT;
+            let line = |letter: Range<usize>| {
+                let advance = if joins {
+                    // By itself it has another shape than beside the others.
+                    ruler.advances(&text[letter.clone()], true).iter().sum()
+                } else {
+                    // It is as wide as the widest of its characters.
+                    advances[letter.clone()].iter().copied().fold(0.0, f64::max)
+                };
+                Line { text: letter, advance }
+            };
+            letters(text).into_iter().map(line).collect()
+        }
+    }
+}
+
+/// The bytes of each letter of `text`, or of nothing if it has none. A blank is one, and so
+/// is a line break. What stays with the character before it is a part of the letter: an
+/// accent, a joiner and what it joins, the colour of an emoji's skin, the second half of a flag,
+/// the later parts of a Korean syllable. Those are the grapheme clusters of UAX #29.
+/// Declared: a joiner joins any two characters, and what stands before a letter (`Prepend`)
+/// is one of its own.
+fn letters(text: &str) -> Vec<Range<usize>> {
+    let mut letters: Vec<Range<usize>> = Vec::new();
+    let mut before = None;
+    // How many halves of flags stand next to each other here.
+    let mut halves = 0;
+    for (at, c) in text.char_indices() {
+        halves = if matches!(c, '\u{1f1e6}'..='\u{1f1ff}') { halves + 1 } else { 0 };
+        let stays = c.general_category_group() == GeneralCategoryGroup::Mark
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e007f}')
+            || matches!(c, '\u{1160}'..='\u{11ff}' | '\u{ff9e}' | '\u{ff9f}')
+            || before == Some('\u{200d}')
+            || (before, c) == (Some('\r'), '\n')
+            || halves > 0 && halves % 2 == 0;
+        let end = at + c.len_utf8();
+        match letters.last_mut() {
+            Some(letter) if stays && (c == '\n' || !before.is_some_and(is_line_break)) => letter.end = end,
+            _ => letters.push(at..end),
+        }
+        before = Some(c);
+    }
+    if letters.is_empty() {
+        letters.push(0..0);
+    }
+    letters
+}
+
+/// Which of the `letters` of `text` each of its columns has, if one has room for `most`: a
+/// column is a [`split`] line whose letters are all as long as each other. So a line break
+/// begins a new one, and a word goes on in the next one only if it has no room in a whole
+/// one. The last is declared, not seen in Excel.
+pub(super) fn columns(text: &str, letters: &[Line], most: usize) -> Vec<Range<usize>> {
+    let mut advances = vec![0.0; text.len()];
+    for letter in letters.iter().filter(|letter| !letter.text.is_empty()) {
+        advances[letter.text.start] = 1.0;
+    }
+    let before = |at: usize| letters.partition_point(|letter| letter.text.start < at);
+    split(text, most as f64, &advances).into_iter().map(|line| before(line.start)..before(line.end)).collect()
+}
+
+/// How many lines a text takes, and the advance of the longest without kerning. For letters
+/// below each other that is how many the longest column has, and no advance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Extent {
     pub(super) lines: usize,
@@ -178,22 +261,37 @@ pub(super) struct Extent {
 /// `left` is for how much text there is still time, in bytes, and one of a script
 /// whose letters join takes that of [`SHAPING`]. After that the extent is a guess:
 /// each byte takes half as much room as the font is high.
-pub(super) fn extent(text: &str, room: Option<f64>, ruler: &Ruler, enough: &dyn Fn(Extent) -> bool, left: &mut usize) -> Extent {
+pub(super) fn extent(text: &str, ends: Ends, ruler: &Ruler, enough: &dyn Fn(Extent) -> bool, left: &mut usize) -> Extent {
     let mut len = SHORT_TEXT;
     loop {
         let part = &text[..boundary(text, len)];
         let time = part.len() * if joins(part) { SHAPING } else { 1 };
         if time > *left {
             *left = 0;
-            let width = text.len() as f64 * pt_to_px(ruler.font_pt) / 2.0;
-            let lines = room.map_or(1, |room| (width / room).ceil() as usize);
-            return Extent { lines: lines.max(1), length: room.map_or(width, |room| width.min(room)) };
+            let one = pt_to_px(ruler.font_pt) / 2.0;
+            let width = text.len() as f64 * one;
+            return match ends {
+                Ends::Never => Extent { lines: 1, length: width },
+                Ends::At(room) => Extent { lines: ((width / room).ceil() as usize).max(1), length: width.min(room) },
+                Ends::Letter { .. } => Extent { lines: text.len().max(1), length: 0.0 },
+            };
         }
         *left -= time;
-        let advances = ruler.advances(part, false);
-        let lines = room.map_or_else(|| once(0..part.len()).collect(), |room| split(part, room, &advances));
-        let length = lines.iter().map(|line| advances[line.clone()].iter().sum()).fold(0.0, f64::max);
-        let extent = Extent { lines: lines.len(), length };
+        let of_lines = |lines: Vec<Range<usize>>, advances: &[f64]| {
+            let length = lines.iter().map(|line| advances[line.clone()].iter().sum()).fold(0.0, f64::max);
+            Extent { lines: lines.len(), length }
+        };
+        let extent = match ends {
+            Ends::Never => of_lines(once(0..part.len()).collect(), &ruler.advances(part, false)),
+            Ends::At(room) => {
+                let advances = ruler.advances(part, false);
+                of_lines(split(part, room, &advances), &advances)
+            }
+            Ends::Letter { columns } => {
+                let columns = part.split(|c| columns && is_line_break(c));
+                Extent { lines: columns.map(|column| letters(column).len()).max().unwrap_or(1), length: 0.0 }
+            }
+        };
         // The last line of a part can go on after it.
         if part.len() == text.len() || enough(extent) {
             return extent;
@@ -289,7 +387,7 @@ pub(super) const SHORT_TEXT: usize = 256;
 pub(super) fn shown_part(
     text: &str,
     align: HAlign,
-    room: Option<f64>,
+    ends: Ends,
     ruler: &Ruler,
     enough: &dyn Fn(&[Line]) -> bool,
 ) -> (Range<usize>, Rc<[Line]>) {
@@ -302,7 +400,7 @@ pub(super) fn shown_part(
             HAlign::Center => rest / 2,
         };
         let part = boundary(text, start)..boundary(text, start + len);
-        let lines = lines(&text[part.clone()], room, ruler);
+        let lines = lines(&text[part.clone()], ends, ruler);
         if rest == 0 || enough(&lines) {
             return (part, lines.into());
         }
@@ -328,8 +426,8 @@ struct Kept {
 struct Broken {
     /// Kept, so that no other text can take its place in memory.
     text: Rc<str>,
-    /// What else the lines depend on: the font, its size, and the room.
-    by: (usize, f64, f64),
+    /// What else the lines depend on: the font, its size, and what ends a line.
+    by: (usize, f64, Ends),
     lines: Rc<[Line]>,
 }
 
@@ -347,21 +445,20 @@ const MOST_KEPT: usize = 4093;
 const MOST_KEPT_BYTES: usize = 4 << 20;
 
 impl BrokenLines {
-    /// The [`lines`] of the whole of `text` where one has `width` pixels.
-    pub(super) fn of(&self, text: &CellText, width: f64, ruler: &Ruler) -> Rc<[Line]> {
-        let room = Some(width);
-        let CellText::Plain(text) = text else { return lines(&text.get(), room, ruler).into() };
-        let by = (ruler.font_id(), ruler.font_pt, width);
+    /// The [`lines`] of the whole of `text`.
+    pub(super) fn of(&self, text: &CellText, ends: Ends, ruler: &Ruler) -> Rc<[Line]> {
+        let CellText::Plain(text) = text else { return lines(&text.get(), ends, ruler).into() };
+        let by = (ruler.font_id(), ruler.font_pt, ends);
         let mut kept = self.0.borrow_mut();
         if kept.places.is_empty() || kept.bytes > MOST_KEPT_BYTES {
             *kept = Kept { places: std::iter::repeat_with(|| None).take(MOST_KEPT).collect(), bytes: 0 };
         }
-        let place = text.as_ptr() as u64 ^ by.1.to_bits() ^ width.to_bits().rotate_left(16) ^ ((by.0 as u64) << 40);
+        let place = text.as_ptr() as u64 ^ by.1.to_bits() ^ ends.bits().rotate_left(16) ^ ((by.0 as u64) << 40);
         let place = (place % MOST_KEPT as u64) as usize;
         if let Some(broken) = kept.places[place].as_ref().filter(|b| Rc::ptr_eq(&b.text, text) && b.by == by) {
             return broken.lines.clone();
         }
-        let broken = Broken { text: text.clone(), by, lines: lines(text, room, ruler).into() };
+        let broken = Broken { text: text.clone(), by, lines: lines(text, ends, ruler).into() };
         let lines = broken.lines.clone();
         kept.bytes += broken.bytes();
         let before = kept.places[place].replace(broken);

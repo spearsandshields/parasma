@@ -1,7 +1,7 @@
 //! How high a row is that the file gives no height, on the grid and on paper.
 
 use crate::engine::fonts::{FaceCache, FontCache};
-use crate::sml::wrap::{extent, Ruler};
+use crate::sml::wrap::{extent, Ends, Ruler};
 use crate::sml::SmlRenderer;
 
 use super::calibri_font_cache;
@@ -171,7 +171,7 @@ fn a_text_that_nobody_has_time_for_still_has_lines() {
     let faces = FaceCache::new();
     let ruler = Ruler { font: None, font_pt: 15.0, faces: &faces, scale: 1.0, foot: 0.0 };
     let text = "0123456789 ".repeat(100);
-    let count = |mut left: usize, most: usize| (extent(&text, Some(110.0), &ruler, &|extent| extent.lines >= most, &mut left).lines, left);
+    let count = |mut left: usize, most: usize| (extent(&text, Ends::At(110.0), &ruler, &|extent| extent.lines >= most, &mut left).lines, left);
     assert_eq!(count(10_000, 1000), (100, 10_000 - 256 - 1024 - 1100));
     assert_eq!(count(300, 1000), (100, 0));
     assert_eq!(count(10_000, 7), (24, 10_000 - 256));

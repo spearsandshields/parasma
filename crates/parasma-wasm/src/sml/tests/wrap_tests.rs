@@ -5,7 +5,7 @@ use crate::engine::displaylist::DrawCmd;
 use crate::engine::fonts::{FaceCache, FontCache};
 use crate::engine::numfmt::MAX_CELL_CHARS;
 use crate::sml::render::FULL_TEXT;
-use crate::sml::wrap::{lines, Ruler};
+use crate::sml::wrap::{lines, Ends, Ruler};
 use crate::sml::SmlRenderer;
 
 use super::calibri_font_cache;
@@ -41,7 +41,7 @@ fn width(text: &str) -> f64 {
     let fc = calibri_font_cache();
     let faces = FaceCache::new();
     let ruler = Ruler { font: fc.resolve("Calibri", 400, false), font_pt: 11.0, faces: &faces, scale: 1.0, foot: 0.0 };
-    lines(text, None, &ruler)[0].advance
+    lines(text, Ends::Never, &ruler)[0].advance
 }
 
 /// The lines of `text` in Calibri 11 where they have `room` pixels.
@@ -49,7 +49,7 @@ fn broken(text: &str, room: f64) -> Vec<&str> {
     let fc = calibri_font_cache();
     let faces = FaceCache::new();
     let ruler = Ruler { font: fc.resolve("Calibri", 400, false), font_pt: 11.0, faces: &faces, scale: 1.0, foot: 0.0 };
-    lines(text, Some(room), &ruler).into_iter().map(|line| &text[line.text]).collect()
+    lines(text, Ends::At(room), &ruler).into_iter().map(|line| &text[line.text]).collect()
 }
 
 /// Letters that move together do not make room for one more word.

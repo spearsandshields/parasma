@@ -113,11 +113,7 @@ pub(crate) struct CellFormat {
     /// `@shrinkToFit`). A text that wraps is not: "Not applicable when a cell contains
     /// multiple lines of text".
     pub(crate) shrinks: bool,
-    /// §18.8.1 `@textRotation`, `None` for level text. Letters below each other are drawn
-    /// level as yet ([`Self::turned`]), and their column is often as wide as one of them. So a
-    /// number there is drawn smaller, as pound signs would say less. A text runs over the
-    /// cells beside it, and is not shrunk whatever the file asks: it would be too small to
-    /// read.
+    /// §18.8.1 `@textRotation`, `None` for level text.
     pub(crate) turn: Option<Turn>,
 }
 
@@ -143,7 +139,7 @@ impl CellFormat {
     /// `distributed` (§18.18.40). Declared: a turned text has none.
     pub(super) fn indents(&self, side: HAlign, step: impl Fn() -> f64) -> [f64; 2] {
         let both = self.horizontal == HorizontalAlignment::Distributed;
-        let indents = self.indent > 0 && self.turned().is_none();
+        let indents = self.indent > 0 && self.turn.is_none();
         let at = |at| if indents && (both || side == at) { f64::from(self.indent) * step() } else { 0.0 };
         [at(HAlign::Left), at(HAlign::Right)]
     }
@@ -158,12 +154,7 @@ impl CellFormat {
 
     /// Whether the text fills the cell over and over (§18.18.40 `fill`).
     pub(super) fn fills(&self) -> bool {
-        self.horizontal == HorizontalAlignment::Fill && self.turned().is_none()
-    }
-
-    /// The turn that the text is drawn with.
-    pub(super) fn turned(&self) -> Option<Turn> {
-        self.turn.filter(|turn| *turn != Turn::Stacked)
+        self.horizontal == HorizontalAlignment::Fill && self.turn.is_none()
     }
 
     /// Whether an empty cell with this format shows.
@@ -427,7 +418,7 @@ impl CellFormats {
     /// Whether a cell of a format can need a row that is higher than the default.
     pub(super) fn can_raise(&self, place: u16) -> bool {
         let format = self.get(place);
-        format.wrap || format.turned().is_some() || self.is_large(place)
+        format.wrap || format.turn.is_some() || self.is_large(place)
     }
 
     /// Whether [`Self::can_raise`] is so for any format.
