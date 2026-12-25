@@ -98,10 +98,10 @@ same ones.
 ### `search.*` — full-text search engine logic
 | Command | Signature | Notes |
 |---|---|---|
-| `search.query` | `(text: string) => void` | Debounced, generation-guarded chunked loop; streams `search:changed`. |
+| `search.query` | `(text: string) => void` | Debounced, generation-guarded chunked loop; streams `search:changed`. Makes the first match the active one and does not go to it. |
 | `search.setScope` | `(scope: SearchScope) => void` | `"sheet" \| "workbook"` (SML; inert for WML). |
 | `search.opts` | `(opts: { caseSensitive; wholeWord }) => void` | Re-runs the loop. |
-| `search.next` / `search.prev` | `() => void` | Wrap-around; emits `search:navigate`. |
+| `search.next` / `search.prev` | `() => void` | The first step after a query goes to the first match, or with `prev` to the last. Wrap-around; emits `search:navigate`. |
 | `search.goto` | `(i: number) => void` | Jump (clamped). |
 | `search.clear` | `() => void` | Esc/clear. |
 | `search.results` | `() => SearchMatch[]` | Live (partial) results, 100,000 at most (`truncated` in `search:changed`). |

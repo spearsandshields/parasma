@@ -99,7 +99,9 @@ Error taxonomy (three classes, three surfaces):
   reject for now. Download needs no API: you own the bytes you passed to
   `load()` — Blob-URL them.
 - **Search**: `p.commands.search(q)` / `searchNext()` / `searchPrev()`;
-  `p.search` streams `{ query, total, activeIdx, status, scope }`.
+  `p.search` streams `{ query, total, activeIdx, status, scope }`. `search(q)`
+  marks the matches and does not scroll. The first `searchNext()` goes to the
+  first one, and a first `searchPrev()` to the last.
   Spreadsheet scope defaults to the active sheet (Excel's Within:Sheet);
   `p.commands.setSearchScope("workbook")` widens. Reveal and repaint are the
   engine's job. Match geometry stays on the bus (`search:changed`); no-op

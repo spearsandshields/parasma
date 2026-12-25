@@ -64,9 +64,11 @@ export interface ParasmaCommands {
   fitWidth(): void;
   goToPage(n: number): void;
   selectSheet(i: number): void;
-  /** Debounced full-text search; `""` clears query and highlights. */
+  /** Debounced full-text search; `""` clears query and highlights. It does not scroll. */
   search(text: string): void;
+  /** Goes to the first match of a new query, and after that to the next one. */
   searchNext(): void;
+  /** Goes to the last match of a new query, and after that to the one before. */
   searchPrev(): void;
   /** Spreadsheets: widen to 'workbook' or narrow back to 'sheet' (the
    *  default). Restarts the current query against the new scope. */

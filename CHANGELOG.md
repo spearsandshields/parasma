@@ -53,6 +53,9 @@ are held stable regardless.
   100 % did nothing. The pages of a spreadsheet that was zoomed as a grid were not zoomed.
 - Spreadsheets: a search of the whole workbook gave each match several times,
   once for each sheet and each part of a large sheet. It gives each once.
+- Search: the first Enter, or the first click on "next", goes to the first match. It went
+  to the second. "Previous" as the first step goes to the last, and typing alone does not
+  scroll. `search.next`, and `searchNext()` of the Vue and React adapters, do the same.
 - Search ends at 100,000 matches. The search box then shows a `+` after the
   number, and `search:changed` says `truncated`.
 - Spreadsheets: a small workbook could use up the memory of the browser, and of

@@ -149,6 +149,12 @@ function xlsxBytes(): Uint8Array {
   return new Uint8Array([...head, ...needle]);
 }
 
+/** Bytes that core's sniff classifies as PPTX. */
+function pptxBytes(): Uint8Array {
+  const head = [0x50, 0x4b, 0x03, 0x04];
+  return new Uint8Array([...head, ...new TextEncoder().encode("ppt/presentation.xml")]);
+}
+
 /** A plain (non-xlsx) blob → core routes to the docx path (documentKind 'word'). */
 function docxBytes(): Uint8Array {
   return new Uint8Array([1, 2, 3, 4]);
@@ -258,9 +264,9 @@ describe("plugin-search", () => {
 
     const seen: [string | null, number][] = [];
     for (let i = 0; i < 6; i++) {
+      await kernel.exec("search.next");
       const last = wasm.highlightCalls.at(-1)!;
       seen.push([last.activeCellRef, last.activeIndex]);
-      await kernel.exec("search.next");
     }
     expect(seen).toEqual([["A1", 0], ["B5", 0], ["B5", 1], ["B5", 2], ["C9", 0], ["A1", 0]]);
   });
@@ -377,24 +383,50 @@ describe("plugin-search", () => {
     expect(last).toMatchObject({ status: "idle", truncated: false });
   });
 
-  it("next/prev wrap around the result set", async () => {
-    const { kernel } = await bootKernel(3, [], { 0: [match(0)], 1: [match(1)], 2: [match(2)] });
-    await kernel.exec("loader.open", docxBytes());
-    await kernel.exec("search.query", "foo");
-    await flush();
-    expect(await kernel.exec("search.active")).toBe(0);
+  for (const [documentKind, bytes, sheet] of [
+    ["word", docxBytes, null],
+    ["excel", xlsxBytes, "Sheet1"],
+    ["ppt", pptxBytes, null],
+  ] as const) {
+    it(`the first step goes to the first match or to the last, later ones go on: ${documentKind}`, async () => {
+      const found = [match(0, sheet), match(1, sheet), match(2, sheet)];
+      const { kernel, viewer } = await bootKernel(3, sheet ? [SHEETS[0]!] : [], { 0: found });
+      await kernel.exec("loader.open", bytes());
+      expect(viewer.documentKind).toBe(documentKind);
+      kernel.bus.emit("grid:mode-changed", { mode: "grid" });
+      const seen: number[] = [];
+      kernel.bus.subscribe("search:navigate-resolved", ({ target }) => {
+        seen.push((target.kind === "grid" ? target.gridY : target.y) / 100);
+      });
+      const search = async (step: () => Promise<unknown>) => {
+        await step();
+        await flush();
+        expect(await kernel.exec("search.active")).toBe(0);
+        expect(seen.splice(0)).toEqual([]);
+      };
+      const steps = async (...ids: ("search.next" | "search.prev")[]) => {
+        for (const id of ids) {
+          await kernel.exec(id);
+          await flush();
+        }
+        return seen.splice(0);
+      };
 
-    await kernel.exec("search.next");
-    expect(await kernel.exec("search.active")).toBe(1);
-    await kernel.exec("search.next");
-    expect(await kernel.exec("search.active")).toBe(2);
-    // next past the last wraps to the first.
-    await kernel.exec("search.next");
-    expect(await kernel.exec("search.active")).toBe(0);
-    // prev before the first wraps to the last.
-    await kernel.exec("search.prev");
-    expect(await kernel.exec("search.active")).toBe(2);
-  });
+      await search(() => kernel.exec("search.query", "foo"));
+      expect(await steps("search.next", "search.next", "search.next", "search.next", "search.prev")).toEqual([0, 1, 2, 0, 2]);
+      await search(() => kernel.exec("search.query", "food"));
+      expect(await steps("search.prev", "search.prev", "search.next")).toEqual([2, 1, 2]);
+      await search(() => kernel.exec("search.opts", { caseSensitive: true, wholeWord: false }));
+      expect(await steps("search.next", "search.next")).toEqual([0, 1]);
+      await search(() => kernel.exec("search.setScope", "workbook"));
+      expect(await steps("search.next", "search.next")).toEqual([0, 1]);
+      // To have gone to a match by its number is a step too.
+      await search(() => kernel.exec("search.query", "foo"));
+      await kernel.exec("search.goto", 0);
+      await flush();
+      expect(await steps("search.next")).toEqual([0, 1]);
+    });
+  }
 
   it("goto sets the active index and emits search:navigate with {page,y,sheet} + grid coord", async () => {
     const { kernel } = await bootKernel(

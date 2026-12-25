@@ -176,6 +176,9 @@ export interface SearchState extends Record<string, unknown> {
   results: SearchMatch[];
   /** The active match index into `results`, or null when there are none. */
   activeIdx: number | null;
+  /** Whether next, prev or goto went to the active match. The first match of a query is
+   *  active as soon as it is found, and the view stays where it is until then. */
+  visited: boolean;
   /** Loop status. */
   status: SearchStatus;
   /** The loop ended at {@link MAX_SEARCH_RESULTS}; there may be more. */
@@ -188,6 +191,7 @@ const initialState: SearchState = {
   scope: "sheet",
   results: [],
   activeIdx: null,
+  visited: false,
   status: "idle",
   truncated: false,
 };
@@ -203,6 +207,7 @@ function makeSlice(): StoreSlice<SearchState> {
         query,
         results: [],
         activeIdx: null,
+        visited: false,
         status: query === "" ? "idle" : "searching",
         truncated: false,
       }),
@@ -226,13 +231,14 @@ function makeSlice(): StoreSlice<SearchState> {
       // setScope, the in-flight cancel + loop restart is done by the command.
       setOpts: (s, opts: { caseSensitive: boolean; wholeWord: boolean }) => ({ ...s, opts }),
       // Toggle the active match index (next/prev/goto). Caller pre-clamps/wraps.
-      setActive: (s, idx: number | null) => ({ ...s, activeIdx: idx }),
+      setActive: (s, idx: number) => ({ ...s, activeIdx: idx, visited: true }),
       // Clear everything but keep the scope/opts (Esc / clear button).
       clear: (s) => ({
         ...s,
         query: "",
         results: [],
         activeIdx: null,
+        visited: false,
         status: "idle" as SearchStatus,
         truncated: false,
       }),
@@ -541,17 +547,19 @@ export function searchPlugin(viewer: SearchViewer, options: SearchPluginOptions 
           },
         ),
 
-        // search.next() — advance the active match, wrapping past the last to the
-        // first. Emits search:navigate for the consumer's scroll adapter.
+        // search.next() — go to the first match, and after that from one to the next,
+        // wrapping past the last to the first. Emits search:navigate for the
+        // consumer's scroll adapter.
         ctx.commands.register("search.next", () => {
           const s = state();
           if (s.results.length === 0) return;
-          const cur = s.activeIdx ?? -1;
+          const cur = s.visited ? (s.activeIdx ?? -1) : -1;
           const next = (cur + 1) % s.results.length;
           gotoInternal(ctx, next);
         }),
 
-        // search.prev() — step back, wrapping past the first to the last.
+        // search.prev() — step back, wrapping past the first to the last, which is
+        // where the first step of a query goes.
         ctx.commands.register("search.prev", () => {
           const s = state();
           if (s.results.length === 0) return;
