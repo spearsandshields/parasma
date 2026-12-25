@@ -739,7 +739,12 @@ fn scan_rows(b: &mut [u8], span: Range<usize>, raisers: &mut Option<Raisers>) ->
 /// `"1"`/`"true"`; absent or `"0"`/`"false"` → off — the xml_scan discipline,
 /// mirroring `ooxml_xml::ooxml_bool`).
 pub(super) fn attr_bool_on(tag: &str, name: &str) -> bool {
-    matches!(attr_val(tag, name), Some("1") | Some("true"))
+    attr_bool(tag, name, false)
+}
+
+/// The same for one that has the value `unless` where the tag does not name it.
+pub(super) fn attr_bool(tag: &str, name: &str, unless: bool) -> bool {
+    attr_val(tag, name).map_or(unless, |value| matches!(value, "1" | "true"))
 }
 
 /// The value of attribute `name` in a start tag, walking attributes properly

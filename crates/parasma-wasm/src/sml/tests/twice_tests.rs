@@ -3,12 +3,10 @@
 
 use std::time::Instant;
 
-use crate::sml::SmlRenderer;
-
 use super::calibri_font_cache;
 use super::look_tests::open_with;
 use super::rule_tests::{check, newer_rules, rule, styles, text, GREEN, PAPER, RED};
-use super::scale_tests::{block_of_numbers, grounds, known, numbers, sheet, workbook};
+use super::scale_tests::{block_of_numbers, filled, grounds, known, numbers, sheet, workbook};
 
 const TWICE: &str = r#"type="duplicateValues""#;
 const ONCE: &str = r#"type="uniqueValues""#;
@@ -59,13 +57,7 @@ fn the_areas_of_such_a_rule_are_one() {
     assert_eq!(shown("C1 A2"), [PAPER, PAPER, RED, RED, PAPER, PAPER]);
     let hidden = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="900000" hidden="1"><c r="C900000"><v>1</v></c></row></sheetData>"#;
     let r = workbook(&[hidden.to_string() + &rule("A1:XFD1048576", &format!(r#"{TWICE} dxfId="0" priority="1""#), &[])]);
-    assert_eq!(filled(&r, 1, 9), ["A1"]);
-}
-
-/// The cells of some rows that have a fill.
-fn filled(r: &SmlRenderer, first: u32, last: u32) -> Vec<String> {
-    let page = r.window_page(0, &calibri_font_cache(), first, last, 0.0).expect("a window");
-    page.cells.iter().filter(|cell| cell.look.fill.is_some()).map(|cell| cell.ref_a1.clone()).collect()
+    assert_eq!(filled(&r, &calibri_font_cache(), 1, 9), ["A1"]);
 }
 
 /// Such a rule counts with the others by its priority, in whichever part of the file it
@@ -115,7 +107,7 @@ fn a_pass_keeps_only_so_many_cells() {
     let small = many(1, "A1:J2").replace(r#"priority="1""#, r#"priority="998""#);
     let r = block_of_numbers(&(many(most, "A1:J1000") + &rule("A1:L1000", &format!(r#"{ONCE} dxfId="0" priority="0""#), &[]) + &weaker + &small));
     assert_eq!(known(&r).iter().filter(|known| **known).count(), most + 1);
-    assert_eq!(filled(&r, 1, 1), Vec::<String>::new());
+    assert_eq!(filled(&r, &calibri_font_cache(), 1, 1), Vec::<String>::new());
 }
 
 /// The letters of a text are read once, however many cells and rules it is for.
@@ -133,9 +125,7 @@ fn long_texts_in_many_cells_take_no_time() {
     let own: String = (0..100).map(|n| format!(r#"<row><c/><c t="inlineStr"><is><t>{long}-{}</t></is></c></row>"#, n.min(98))).collect();
     let r = open_with(&table, &styles(""), &format!("<sheetData>{shared}{own}</sheetData>{rules}"));
     let before = Instant::now();
-    let page = r.window_page(0, &fc, 1, 6, 0.0).expect("a window");
-    let filled: Vec<_> = page.cells.iter().filter(|cell| cell.look.fill.is_some()).map(|cell| cell.ref_a1.as_str()).collect();
-    assert_eq!(filled, ["A2", "A3", "A4", "A5", "A6"]);
+    assert_eq!(filled(&r, &fc, 1, 6), ["A2", "A3", "A4", "A5", "A6"]);
     assert!(before.elapsed().as_secs() < 20, "{:?}", before.elapsed());
-    assert_eq!(self::filled(&r, 40_095, 40_100), ["B40099", "B40100"]);
+    assert_eq!(filled(&r, &fc, 40_095, 40_100), ["B40099", "B40100"]);
 }

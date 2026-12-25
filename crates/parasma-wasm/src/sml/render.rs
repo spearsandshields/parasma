@@ -49,6 +49,8 @@ use super::wrap::{self, Line, Ruler, SHORT_TEXT};
 /// may theme the gridline color (`sheetView@colorId` → palette); we paint the
 /// canonical light gray.
 const GRIDLINE_COLOR: &str = "#d4d4d4";
+/// How wide one is, at the left of a cell and at its top.
+pub(super) const GRIDLINE_PX: f64 = 1.0;
 
 /// Header gutter (A/B/C column letters + 1/2/3 row numbers) fill — the Excel
 /// light-gray heading band. The separators reuse [`GRIDLINE_COLOR`].
@@ -999,7 +1001,7 @@ fn paint_grid_lines(
 /// A merged region is one cell (§18.3.1.55): the gridlines go from inside it. The
 /// ones at its right and its foot are those of the cells after it.
 fn paint_merged_ground(p: &dyn Painter, cells: &[&PageCell], view: Rect, origin_x: f64, origin_y: f64) {
-    for m in cells.iter().filter(|m| m.merged.is_some() && m.x < view.x1 && m.x + m.w > view.x0) {
+    for m in cells.iter().filter(|m| m.merged.is_some() && m.is_within(view)) {
         let (x, y) = (origin_x + m.x, origin_y + m.y);
         p.set_fill_style_str(PAGE_BG);
         fill_box(p, (x, y, m.w, m.h));

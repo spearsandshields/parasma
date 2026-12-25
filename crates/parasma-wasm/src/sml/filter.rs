@@ -12,7 +12,7 @@ use super::grid::{visible_bands, PageCell, SheetPage};
 use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
 use super::merges::{parse_merge_ref, MergeRegion, Merges};
 use super::model::parse_a1;
-use super::render::frame_box;
+use super::render::{frame_box, GRIDLINE_PX};
 
 /// Whether a filter is set where there is a button, and `None` where there is none.
 type Button = Option<bool>;
@@ -40,6 +40,7 @@ impl Filter {
                 (b"autoFilter", ends) if ends || tag.ends_with("/>") => break,
                 (b"filterColumn", false) => {
                     let place = attr_val(tag, "colId").and_then(|place| place.parse::<u32>().ok());
+                    // A value that is no boolean hides no button.
                     let hides = attr_bool_on(tag, "hiddenButton") || matches!(attr_val(tag, "showButton"), Some("0" | "false"));
                     others.push((cells.min_col.saturating_add(place.unwrap_or(u32::MAX)), (!hides).then_some(false)));
                 }
@@ -129,7 +130,7 @@ impl Filters {
         if filters.list.is_empty() {
             return;
         }
-        for cell in cells.iter().filter(|cell| cell.merged.is_some() && cell.x < view.x1 && cell.x + cell.w > view.x0) {
+        for cell in cells.iter().filter(|cell| cell.merged.is_some() && cell.is_within(view)) {
             let Some(region) = parse_a1(&cell.ref_a1).and_then(|(col, row)| filters.merges.at(row, col)) else { continue };
             let over = filters.within((region.min_row, region.max_row)).iter();
             if let Some(is_set) = over.filter_map(|filter| filter.button((region.min_col, region.max_col))).max() {
@@ -165,8 +166,6 @@ impl Filters {
 const SIDE_PX: f64 = 16.0;
 /// What stays free between the button and the edges of the cell.
 const GAP_PX: f64 = 1.0;
-/// A gridline, at the left of the cell and at its top.
-pub(super) const GRIDLINE_PX: f64 = 1.0;
 /// The smallest side at which the sign can be seen. A cell with room for less has no button.
 const LEAST_SIDE_PX: f64 = 6.0;
 const FACE: &str = "#f3f3f3";

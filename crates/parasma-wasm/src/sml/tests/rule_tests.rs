@@ -15,7 +15,7 @@ use super::look_tests::{open, views, Drawn};
 /// The size of a cell where the file names none.
 const CELL: (f64, f64) = (61.0, 20.0);
 pub(super) const PAPER: &str = "#ffffff";
-const YELLOW: &str = "#FFFF00";
+pub(super) const YELLOW: &str = "#FFFF00";
 pub(super) const RED: &str = "#FF0000";
 pub(super) const GREEN: &str = "#00FF00";
 

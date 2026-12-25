@@ -15,6 +15,7 @@ use crate::sml::SmlRenderer;
 
 use super::color_ctx_tests::THEME1;
 use super::look_tests::{views, Drawn, NS};
+use super::rule_tests::{ground, PAPER, YELLOW};
 use super::{build_xlsx, calibri_font_cache, CONTENT_TYPES, ROOT_RELS, WORKBOOK};
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -25,8 +26,6 @@ const BLACK: &str = "#000000";
 const PALE: &str = "#D9E1F2";
 const SOFT: &str = "#B4C6E7";
 const LIGHT: &str = "#8EA9DB";
-const PAPER: &str = "#ffffff";
-const YELLOW: &str = "#FFFF00";
 /// The size of a cell where the file names none.
 const CELL: (f64, f64) = (61.0, 20.0);
 
@@ -82,11 +81,6 @@ fn open_with(more: &str, sheet: &str, tables: &[&str]) -> SmlRenderer {
 /// A sheet that writes only two cells, with room between them for small tables. A page goes
 /// from the one to the other.
 const FAR: &str = r#"<sheetData><row r="1"><c r="A1"/></row><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
-
-/// What shows in a cell, away from its text and its edges.
-fn ground(view: &Drawn, column: u32, row: u32) -> &str {
-    view.at((f64::from(column) - 0.5) * CELL.0, (f64::from(row) - 0.8) * CELL.1)
-}
 
 /// What shows in the middle of the edge above a cell, and of the one at its left.
 fn edges(view: &Drawn, column: u32, row: u32) -> [&str; 2] {

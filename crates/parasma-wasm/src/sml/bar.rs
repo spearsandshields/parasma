@@ -11,11 +11,10 @@ use crate::cull::Rect;
 use crate::engine::color::mix_hex;
 use crate::engine::paint::Painter;
 
-use super::filter::GRIDLINE_PX;
 use super::grid::{PageCell, SheetPage};
-use super::index::attr_val;
+use super::index::{attr_bool, attr_val};
 use super::points::way;
-use super::render::frame_box;
+use super::render::{frame_box, GRIDLINE_PX};
 
 // How a bar looks. Declared: none of this was measured in Excel. It was chosen to look like its
 // bars from memory, but for the light end.
@@ -80,17 +79,16 @@ impl Bar {
     /// the value does not show. Declared, not measured: a colour that neither names is that of
     /// the numbers from 0 on, a border's that of the bar, and an axis is black.
     pub(super) fn read(tag: &str, colors: &[(&[u8], String)], is_newer: bool, older: Option<&Bar>, is_right_to_left: impl Fn() -> bool) -> Option<Self> {
-        let is_on = |name: &str, unless: bool| attr_val(tag, name).map_or(unless, |value| matches!(value, "1" | "true"));
         let length = |name: &str, unless: u32| f64::from(attr_val(tag, name).and_then(|percent| percent.parse().ok()).unwrap_or(unless).min(100)) / 100.0;
         let color = |name: &[u8]| colors.iter().find(|(of, _)| *of == name).map(|(_, color)| color.clone());
         let both = |color: String, negative: Option<String>| [color.clone(), negative.unwrap_or(color)];
         let fill = color(b"fillColor").or_else(|| color(b"color")).or_else(|| Some(older?.fills[0].clone()))?;
-        let border = is_on("border", false).then(|| color(b"borderColor").unwrap_or_else(|| fill.clone()));
-        let other = |name: &[u8], same: &str, unless: bool| if is_on(same, unless) { None } else { color(name) };
+        let border = attr_bool(tag, "border", false).then(|| color(b"borderColor").unwrap_or_else(|| fill.clone()));
+        let other = |name: &[u8], same: &str, unless: bool| if attr_bool(tag, same, unless) { None } else { color(name) };
         Some(Bar {
             fills: both(fill, other(b"negativeFillColor", "negativeBarColorSameAsPositive", false)),
             borders: border.map(|border| both(border, other(b"negativeBorderColor", "negativeBarBorderColorSameAsPositive", true))),
-            fades: is_on("gradient", true),
+            fades: attr_bool(tag, "gradient", true),
             axis: match attr_val(tag, "axisPosition") {
                 Some("middle") => Axis::Middle,
                 Some("none") => Axis::None,
@@ -104,7 +102,7 @@ impl Bar {
                 Some("rightToLeft") => true,
                 _ => is_right_to_left(),
             },
-            shows_value: is_on("showValue", true) && older.is_none_or(|older| older.shows_value),
+            shows_value: attr_bool(tag, "showValue", true) && older.is_none_or(|older| older.shows_value),
         })
     }
 
@@ -142,7 +140,7 @@ impl Bar {
 /// Draws the bars that `view` shows of a page whose corner is at `(ox, oy)`. `cells` are those
 /// that the page has there.
 pub(super) fn paint_bars(p: &dyn Painter, page: &SheetPage, cells: &[&PageCell], view: Rect, (ox, oy): (f64, f64)) {
-    let shown = cells.iter().filter(|cell| cell.x < view.x1 && cell.x + cell.w > view.x0);
+    let shown = cells.iter().filter(|cell| cell.is_within(view));
     let bars = shown.filter_map(|cell| {
         let span = cell.visual.as_ref()?.bar.as_ref()?;
         let bar = page.rules.bar(span.rule)?;

@@ -73,8 +73,8 @@ fn numbers_on_either_side_of_the_average() {
     ]);
 }
 
-/// The deviation of all numbers, as Excel for Mac has it: that of a sample is 5.24 for the
-/// first five here, and no number is so far from their average.
+/// The deviation of all numbers, as Excel for Mac has it: that of a sample is 4.44 for the
+/// first five here, and the greatest of them, 4.2 over their average, would not meet the rule.
 #[test]
 fn numbers_some_deviations_from_the_average() {
     check_all(&numbers(["10", "10", "17", "18", "19"]), &[

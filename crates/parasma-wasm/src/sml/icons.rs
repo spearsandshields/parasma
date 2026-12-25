@@ -15,12 +15,11 @@ use crate::cull::Rect;
 use crate::engine::paint::Painter;
 use crate::engine::units::pt_to_px;
 
-use super::filter::GRIDLINE_PX;
 use super::formula::compare_numbers;
 use super::grid::PageCell;
-use super::index::{attr_bool_on, attr_val};
+use super::index::{attr_bool, attr_bool_on, attr_val};
 use super::model::HAlign;
-use super::render::stack_lines;
+use super::render::{stack_lines, GRIDLINE_PX};
 
 // How large an icon is, where it stands and its colours. Declared: none of this was measured in
 // Excel. It was chosen to look like its icons from memory and from the pictures of the standard.
@@ -171,7 +170,6 @@ impl Icons {
     /// says nothing of icons that a rule chooses by itself, as they have no order but its own.
     /// Nor does anything go by `@percent`, as each point has a type that says it.
     pub(super) fn read(tag: &str, points: &[(&str, String)], own: &[&str]) -> Option<Self> {
-        let is_on = |tag, name| attr_val(tag, name).is_none() || attr_bool_on(tag, name);
         let icons: Vec<Option<Icon>> = if attr_bool_on(tag, "custom") {
             let chosen = |tag: &&str| match attr_val(tag, "iconSet")? {
                 NO_ICON => Some(None),
@@ -183,8 +181,8 @@ impl Icons {
             if attr_bool_on(tag, "reverse") { icons.rev().collect() } else { icons.collect() }
         };
         let is_full = !points.is_empty() && icons.len() == points.len();
-        let groups = icons.into_iter().zip(points).map(|(icon, (point, _))| (icon, is_on(point, "gte")));
-        is_full.then(|| Icons { groups: groups.collect(), shows_value: is_on(tag, "showValue") })
+        let groups = icons.into_iter().zip(points).map(|(icon, (point, _))| (icon, attr_bool(point, "gte", true)));
+        is_full.then(|| Icons { groups: groups.collect(), shows_value: attr_bool(tag, "showValue", true) })
     }
 
     /// The icon of `number`, if the groups above the lowest one begin at `points`.
@@ -229,7 +227,7 @@ pub(super) fn place(cell: &PageCell) -> Option<(f64, f64, f64)> {
 /// Draws the icons that `view` shows of a page whose corner is at `(ox, oy)`. `cells` are those
 /// that the page has there.
 pub(super) fn paint_icons(p: &dyn Painter, cells: &[&PageCell], view: Rect, (ox, oy): (f64, f64)) {
-    let shown = cells.iter().filter(|cell| cell.x < view.x1 && cell.x + cell.w > view.x0);
+    let shown = cells.iter().filter(|cell| cell.is_within(view));
     let icons: Vec<_> = shown.filter_map(|cell| Some((cell.visual.as_ref()?.icon?, place(cell)?))).collect();
     // Those that look alike together, so that each layer of theirs is one drawing. There are no
     // more kinds than the sets have.

@@ -2850,10 +2850,6 @@ impl Viewer {
         self.images.borrow_mut().clear();
     }
 
-    /// Compute layout for the entire document, streaming `pageReady` events
-    /// to the supplied JS callback as each page becomes available. Yields to
-    /// the browser between pages so the UI stays responsive even on large
-    /// documents. Resolves with the final page count when layout completes.
     /// Set the "current time" for DATE/TIME fields, as Unix epoch milliseconds
     /// (UTC). JS passes `Date.now()`; tests pass a fixed value for determinism.
     /// Call before `runLayout`. Without it, DATE/TIME fall back to cached text.
@@ -2870,6 +2866,10 @@ impl Viewer {
         }
     }
 
+    /// Compute layout for the entire document, streaming `pageReady` events
+    /// to the supplied JS callback as each page becomes available. Yields to
+    /// the browser between pages so the UI stays responsive even on large
+    /// documents. Resolves with the final page count when layout completes.
     #[wasm_bindgen(js_name = runLayout)]
     pub async fn run_layout(&self, on_page_ready: js_sys::Function) -> Result<u32, JsValue> {
         // Per-format dispatch: the Wml arm is the verbatim original;

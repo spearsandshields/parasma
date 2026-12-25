@@ -1,7 +1,7 @@
 //! The rules for the first so many numbers of a range, from either end, and for those on one
 //! side of their average (§18.18.12, `top10` and `aboveAverage`).
 
-use super::index::{attr_bool_on, attr_val};
+use super::index::{attr_bool, attr_bool_on, attr_val};
 use super::model::CellValue;
 use super::points::Points;
 use super::spread::Spread;
@@ -40,7 +40,7 @@ impl Limit {
             Limit { at: At::Rank { rank, is_percent: is_on("percent") }, is_above: !is_on("bottom"), or_at: true }
         } else {
             let deviations = attr_val(tag, "stdDev").and_then(|number| number.parse().ok()).unwrap_or(0);
-            let is_above = attr_val(tag, "aboveAverage").is_none() || is_on("aboveAverage");
+            let is_above = attr_bool(tag, "aboveAverage", true);
             Limit { at: At::Average { deviations }, is_above, or_at: is_on("equalAverage") }
         })
     }

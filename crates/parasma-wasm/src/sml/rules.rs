@@ -405,6 +405,7 @@ impl RuleWalk<'_> {
 }
 
 /// A rule as the file has it, until all of its block is read.
+#[derive(Default)]
 struct Draft<'x> {
     tag: &'x str,
     formulas: Vec<String>,
@@ -555,7 +556,7 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
             (b"conditionalFormattings", false) => is_newer = true,
             (b"conditionalFormatting", false) => sqref = attr_val(tag, "sqref").unwrap_or(""),
             (b"cfRule", false) if found.len() + drafts.len() < MOST_RULES => {
-                drafts.push(Draft { tag, formulas: Vec::new(), points: Vec::new(), colors: Vec::new(), bar: None, id: None, icon_set: None, icons: Vec::new(), dxf: None });
+                drafts.push(Draft { tag, ..Draft::default() });
             }
             (b"formula" | b"f", false) => {
                 let Some(rule) = drafts.last_mut() else { continue };

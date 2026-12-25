@@ -16,6 +16,7 @@
 
 use std::rc::Rc;
 
+use crate::cull::Rect;
 use crate::engine::images::PictureStyle;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::emu_to_px;
@@ -95,6 +96,13 @@ pub(crate) struct PageCell {
     /// box spans the region, and the cells under it are on no page. `None` for a
     /// cell alone, whose format has its borders.
     pub(crate) merged: Option<Box<Outline>>,
+}
+
+impl PageCell {
+    /// Whether `view` has a part of the columns that it is in.
+    pub(super) fn is_within(&self, view: Rect) -> bool {
+        self.x < view.x1 && self.x + self.w > view.x0
+    }
 }
 
 /// One anchored picture projected onto a page, in page-local pixels.
@@ -627,8 +635,8 @@ pub(crate) fn fill_plan_page<'a>(
 /// (§18.3.1.55). On the grid it has its whole size, so that its text stands still
 /// while a part of it is scrolled away. On `paper` a page has the part of it that
 /// lies there, with the fill and the borders of that part. Declared, not measured in
-/// Excel: the text and a data bar are only on the page with the first cell, set as if the
-/// part there were all. The standard does not say what becomes of a region over two pages.
+/// Excel: the text, a data bar and an icon are only on the page with the first cell, set as
+/// if the part there were all. The standard does not say what becomes of a region over two pages.
 ///
 /// The rules (§18.3.1.10) that are for the first cell of a region are asked for all of it,
 /// and those for the cells under it are not, as measured in Excel for Mac. They can read any

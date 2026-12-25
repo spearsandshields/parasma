@@ -7,6 +7,7 @@ use crate::sml::model::{self, CellValue};
 use crate::sml::{window, SmlRenderer};
 
 use super::calibri_font_cache;
+use super::color_ctx_tests::THEME1;
 use super::look_tests::{views, Drawn, NS};
 use super::rule_tests::{cells, ground, newer_rules, rule, styles, text, GREEN, PAPER, RED};
 use super::tab_tests;
@@ -18,7 +19,8 @@ pub(super) fn workbook(head: &str, sheets: &[String]) -> SmlRenderer {
         r#"<workbook xmlns="{NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">{head}<sheets>{listed}</sheets></workbook>"#
     );
     let sheets: Vec<_> = sheets.iter().map(|sheet| format!(r#"<worksheet xmlns="{NS}">{sheet}</worksheet>"#)).collect();
-    tab_tests::open(&book, &format!(r#"<styleSheet xmlns="{NS}">{}</styleSheet>"#, styles("")), &sheets, &[])
+    let styles = format!(r#"<styleSheet xmlns="{NS}">{}</styleSheet>"#, styles(""));
+    tab_tests::open(&book, &styles, &sheets, &[("xl/theme/theme1.xml", THEME1)])
 }
 
 /// A sheet with a number in each of some cells, by their names, and then `more`.

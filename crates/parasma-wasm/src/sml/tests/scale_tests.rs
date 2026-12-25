@@ -10,10 +10,9 @@ use crate::sml::reads::Found;
 use crate::sml::{window, SmlRenderer};
 
 use super::calibri_font_cache;
-use super::color_ctx_tests::THEME1;
-use super::look_tests::{views, NS};
-use super::rule_tests::{cells, ground, newer_rules, rule, styles, text, GREEN, PAPER, RED};
-use super::tab_tests;
+use super::look_tests::views;
+use super::rule_formula_tests;
+use super::rule_tests::{cells, ground, newer_rules, rule, text, GREEN, PAPER, RED};
 
 const LOW: &str = "#F8696B";
 const HIGH: &str = "#63BE7B";
@@ -40,13 +39,7 @@ const ENDS: [(&str, &str); 2] = [("min", "0"), ("max", "0")];
 
 /// A workbook of sheets called S1, S2 and so on.
 pub(super) fn workbook(sheets: &[String]) -> SmlRenderer {
-    let listed: String = (1..=sheets.len()).map(|n| format!(r#"<sheet name="S{n}" sheetId="{n}" r:id="rId{n}"/>"#)).collect();
-    let book = format!(
-        r#"<workbook xmlns="{NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>{listed}</sheets></workbook>"#
-    );
-    let sheets: Vec<_> = sheets.iter().map(|sheet| format!(r#"<worksheet xmlns="{NS}">{sheet}</worksheet>"#)).collect();
-    let styles = format!(r#"<styleSheet xmlns="{NS}">{}</styleSheet>"#, styles(""));
-    tab_tests::open(&book, &styles, &sheets, &[("xl/theme/theme1.xml", THEME1)])
+    rule_formula_tests::workbook("", sheets)
 }
 
 /// A sheet with a row for each of `rows`, and `more` after them.
@@ -275,7 +268,7 @@ fn a_scale_that_cannot_be_worked_out_shows_nothing() {
 }
 
 /// The cells of some rows that have a fill.
-fn filled(r: &SmlRenderer, fc: &FontCache, first: u32, last: u32) -> Vec<String> {
+pub(super) fn filled(r: &SmlRenderer, fc: &FontCache, first: u32, last: u32) -> Vec<String> {
     let page = r.window_page(0, fc, first, last, 0.0).expect("a window");
     page.cells.iter().filter(|cell| cell.look.fill.is_some()).map(|cell| cell.ref_a1.clone()).collect()
 }
