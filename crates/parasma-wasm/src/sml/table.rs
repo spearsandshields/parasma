@@ -173,15 +173,11 @@ pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, co
     for index in indexes {
         let Some(sheet) = book.sheet_part(pkg, index.place) else { continue };
         let mut list: Vec<Table> = Vec::new();
-        // The relationships come in another order each time.
-        let rels = pkg.rels(&sheet);
-        let mut targets: Vec<_> = rels.iter().filter(|rel| rel.relationship_type == REL_TABLE).map(|rel| &rel.target).collect();
-        targets.sort_unstable();
-        for target in targets {
+        for part in pkg.related(&sheet, REL_TABLE) {
             if tables == MOST_TABLES || bytes > MOST_BYTES {
                 break;
             }
-            let Some(xml) = pkg.read_part(&opc::resolve_target(&sheet, target)) else { continue };
+            let Some(xml) = pkg.read_part(&part) else { continue };
             bytes += xml.len();
             let Some(table) = Table::read(&xml, &mut style) else { continue };
             let MergeRegion { min_row, min_col, max_row, max_col } = table.cells;

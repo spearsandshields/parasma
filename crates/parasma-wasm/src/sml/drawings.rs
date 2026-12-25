@@ -128,14 +128,7 @@ pub(crate) fn parse_workbook_drawings(
         let sheet_name = super::model::sheet_name(&sheet.name);
 
         // Sheet rels → drawing part(s) (§18.3.1.36; one per sheet in practice).
-        let drawing_paths: Vec<String> = pkg
-            .rels(&sheet_path)
-            .iter()
-            .filter(|r| r.relationship_type == REL_DRAWING)
-            .map(|r| opc::resolve_target(&sheet_path, &r.target))
-            .collect();
-
-        for drawing_path in drawing_paths {
+        for drawing_path in pkg.related(&sheet_path, REL_DRAWING) {
             let Some(xml) = read_drawing(pkg, &drawing_path).and_then(|xml| String::from_utf8(xml).ok()) else {
                 continue;
             };

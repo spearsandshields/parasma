@@ -85,6 +85,8 @@ are held stable regardless.
 - Spreadsheets: a row or a column that is formatted as a whole shows its colour
   and its borders all the way, on the screen and in print. They were missing
   wherever the file has no cell, for example below the last row with data.
+- Spreadsheets: where the pictures and charts of a sheet stand in several parts of
+  the file, they lie over each other in the same order each time it is opened.
 - Spreadsheets: a range formatted as a table shows its style, on the screen and in
   print: the coloured header, the stripes, the total row, the first and the last
   column, with their bold text, their text colours and their lines. It looked like

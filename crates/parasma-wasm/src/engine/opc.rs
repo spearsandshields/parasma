@@ -111,6 +111,16 @@ impl<'a> OpcPackage<'a> {
         parsed
     }
 
+    /// The parts that `part_path` names by relationships of type `kind`, by
+    /// their names: the relationships come in another order each time.
+    pub(crate) fn related(&mut self, part_path: &str, kind: &str) -> Vec<String> {
+        let rels = self.rels(part_path);
+        let of_kind = rels.iter().filter(|rel| rel.relationship_type == kind);
+        let mut parts: Vec<_> = of_kind.map(|rel| resolve_target(part_path, &rel.target)).collect();
+        parts.sort_unstable();
+        parts
+    }
+
     /// The RAW target of the package's officeDocument relationship (root rels
     /// → `rel_type::OFFICE_DOCUMENT`) — the walk five sites re-spelled. Raw
     /// because the sites disagree on target hygiene (SML trims a leading `/`,

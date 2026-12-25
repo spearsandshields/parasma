@@ -2532,6 +2532,29 @@ mod drawing_tests {
         assert_eq!(window.images.len(), 1, "the picture in the grid");
     }
 
+    /// Relationships come in another order each time a workbook is opened, and
+    /// the last picture lies on top.
+    #[test]
+    fn several_drawing_parts_lie_in_a_fixed_order() {
+        const TYPE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing";
+        let rel = |i: u32| format!(r#"<Relationship Id="rId{i}" Type="{TYPE}" Target="../drawings/drawing{i}.xml"/>"#);
+        let rels = format!("<Relationships>{}</Relationships>", (1..=8).map(rel).collect::<String>());
+        let drawings: Vec<_> = (1..=8)
+            .map(|i| (format!("xl/drawings/drawing{i}.xml"), DRAWING_ONE_CELL.replace("<xdr:row>0<", &format!("<xdr:row>{i}<"))))
+            .collect();
+        let mut parts = vec![
+            ("[Content_Types].xml", CONTENT_TYPES_DRAWING),
+            ("_rels/.rels", ROOT_RELS),
+            ("xl/workbook.xml", WORKBOOK),
+            ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
+            ("xl/worksheets/sheet1.xml", SHEET_WITH_DRAWING),
+            ("xl/worksheets/_rels/sheet1.xml.rels", &rels),
+        ];
+        parts.extend(drawings.iter().map(|(path, xml)| (&**path, &**xml)));
+        let r = super::SmlRenderer::from_xlsx(super::build_xlsx(&parts)).expect("from_xlsx");
+        assert_eq!(r.drawings["Sheet1"].iter().map(|drawing| drawing.from.row).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
     #[test]
     fn two_cell_anchor_lands_on_the_grid_rails() {
         let fc = calibri_font_cache();
