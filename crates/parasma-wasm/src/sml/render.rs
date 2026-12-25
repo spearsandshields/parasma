@@ -42,7 +42,7 @@ use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCe
 use super::icons;
 use super::look::Looks;
 use super::model::{CellValue, HAlign, SheetFont};
-use super::objects::{in_view, PageObject, Shown};
+use super::objects::{in_view, PageObject, Shape, Shown};
 use super::slant;
 use super::turn::{self, Bed, Turn, MOST_SLANTED};
 use super::wrap::{self, Ends, Line, Rulers, SHORT_TEXT};
@@ -105,6 +105,8 @@ pub(super) const PAGE_BG: &str = "#ffffff";
 /// cell on the page is merge-covered. `active_ref` is `Some` ONLY when the active
 /// cell lives on the page being painted (the caller narrows by flat-page index,
 /// mirroring WML's `p == idx` page check).
+///
+/// In the text of a shape it is the words that are painted over, and not the shape.
 pub(crate) struct SearchHighlight<'a> {
     pub needle: &'a str,
     pub opts: crate::SearchOpts,
@@ -116,6 +118,15 @@ pub(crate) struct SearchHighlight<'a> {
     pub active_fill: &'a str,
     /// A1 ref of the focused cell, if it lives on THIS page; else `None`.
     pub active_ref: Option<&'a str>,
+    /// The focused shape, if it is one and not a cell.
+    pub active_shape: Option<&'a Shape>,
+}
+
+impl<'a> SearchHighlight<'a> {
+    /// The colour of a match and how much it covers.
+    pub(super) fn color(&self, is_active: bool) -> (&'a str, f64) {
+        if is_active { (self.active_fill, self.active) } else { (self.fill, self.alpha) }
+    }
 }
 
 /// [`paint_sheet_page_clipped`] without a window.
@@ -222,7 +233,7 @@ pub(crate) fn paint_sheet_page_clipped(
     // its full box on every page it intersects, so the clip shows exactly the
     // slice belonging to this page.
     let view = clip.map_or(whole, |win| Rect { x0: win.x0 - origin_x, x1: win.x1 - origin_x, ..view });
-    let objects = in_view(&page.objects, &view, font_cache);
+    let objects = in_view(&page.objects, &view, font_cache, search);
     if !objects.is_empty() {
         p.save();
         p.begin_path();
@@ -465,9 +476,9 @@ fn paint_cells(
                 if cell.text.is_empty() || !found.finds(&cell.text) {
                     continue;
                 }
-                let is_active = sh.active_ref == Some(cell.ref_a1.as_str());
-                p.set_global_alpha(if is_active { sh.active } else { sh.alpha });
-                p.set_fill_style_str(if is_active { sh.active_fill } else { sh.fill });
+                let (fill, alpha) = sh.color(sh.active_ref == Some(cell.ref_a1.as_str()));
+                p.set_global_alpha(alpha);
+                p.set_fill_style_str(fill);
                 fill_box(p, (origin_x + cell.x, origin_y + cell.y, cell.w, cell.h));
             }
             p.restore();
@@ -1487,7 +1498,7 @@ fn paint_grid_region(
     // ── What is drawn on the sheet, ABOVE the cells and inside the content
     // clip (so it scrolls with the grid and never covers the sticky gutters).
     // One that straddles the freeze boundary paints per quadrant, clipped.
-    let objects = in_view(&page.objects, &view, font_cache);
+    let objects = in_view(&page.objects, &view, font_cache, search);
     paint_objects(p, &objects, (ox, oy), charts);
     // Per-quadrant clipped like everything above.
     outline_selected(p, &objects, (ox, oy), selected_object);
@@ -1510,6 +1521,7 @@ fn paint_grid_region(
 ///
 /// Declared: the ground is grey as in Excel, but not its grey, which is not measured. It
 /// is the same with a dark theme, as the grid is.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_chart_sheet(
     p: &dyn Painter,
     objects: &[PageObject],
@@ -1518,6 +1530,7 @@ pub(crate) fn paint_chart_sheet(
     font_cache: &FontCache,
     charts: &HashMap<String, PartBytes>,
     selected_object: Option<&str>,
+    search: Option<&SearchHighlight>,
 ) {
     p.set_fill_style_str(CHART_SHEET_GROUND);
     p.fill_rect(0.0, 0.0, view_w, view_h);
@@ -1526,7 +1539,7 @@ pub(crate) fn paint_chart_sheet(
         return;
     }
     let origin = (-left, -top);
-    let shown = in_view(objects, &view, font_cache);
+    let shown = in_view(objects, &view, font_cache, search);
     p.save();
     p.begin_path();
     p.rect(view.x0 - left, view.y0 - top, view.x1 - view.x0, view.y1 - view.y0);

@@ -86,7 +86,7 @@ use grid::{paginate, PageBox, SheetPage};
 use index::{IndexGeom, SheetIndex};
 use look::Looks;
 use model::{SheetFont, SheetModel};
-use objects::SheetObject;
+use objects::{FoundShape, PageObject, Shape, SheetObject};
 use runs::RunFonts;
 use shim::SheetWarning;
 use text::CellString;
@@ -162,6 +162,27 @@ pub(crate) struct SmlRenderer {
     /// filled (cells via the chunk LRU) on first paint — the filled `SheetPage`
     /// in `sml_pages` IS the per-page geometry cache (repaints are free).
     page_map: RefCell<Vec<PageSlot>>,
+    /// The shapes that the last search found, and which of them it is at.
+    found_shapes: RefCell<FoundShapes>,
+    active_shape: RefCell<Option<Rc<Shape>>>,
+}
+
+/// The shapes with what was looked for last, by the sheet. A search goes over a sheet in
+/// pieces and comes back to it, and the texts of its shapes are looked through once.
+#[derive(Default)]
+struct FoundShapes {
+    needle: String,
+    opts: crate::SearchOpts,
+    sheets: HashMap<usize, LookedThrough>,
+}
+
+/// The shapes of a sheet as they lay when they were looked through, and what was found.
+type LookedThrough = (Rc<[PageObject]>, Rc<[ShapeHit]>);
+
+/// A shape with what is looked for, and the cell (row, column) that it is found in.
+pub(crate) struct ShapeHit {
+    cell: (u32, u32),
+    found: FoundShape,
 }
 
 /// One sheet's lazy pagination plan + the workbook sheet it belongs to.
@@ -178,11 +199,12 @@ struct PageSlot {
     filled: bool,
 }
 
-/// One matching cell from [`SmlRenderer::search_sheet`] (full-text
+/// One matching cell or shape from [`SmlRenderer::search_sheet`] (full-text
 /// search): the FLAT page index it lives on (into `sml_pages` / the JS page
 /// list), the sheet name (the Excel tab the TS layer selects when navigating
 /// across the workbook), and the cell's PAGE-LOCAL pixel rect (the lib.rs facade
-/// adds page margins + gutters for a viewport coordinate).
+/// adds page margins + gutters for a viewport coordinate). A shape has the cell
+/// that it is found in.
 pub(crate) struct SheetSearchHit {
     pub(crate) flat_page: usize,
     pub(crate) sheet_name: Rc<str>,
@@ -192,9 +214,12 @@ pub(crate) struct SheetSearchHit {
     pub(crate) h: f64,
     /// The cell's A1 ref (e.g. `"C7"`) — the identity the painter uses to pick the
     /// ACTIVE match (windowing/merge-invariant; see `render::SearchHighlight`).
+    /// Several matches with the same one are shapes and, last, the cell
+    /// ([`SmlRenderer::search_at`]).
     pub(crate) ref_a1: String,
     /// CONTENT-space (gutter-exclusive, pre-zoom) grid coordinates of the cell's
-    /// top-left — `IndexGeom::col_left(col)` / `row_top(row)`. These let the
+    /// top-left — `IndexGeom::col_left(col)` / `row_top(row)` — or of the place in
+    /// a shape ([`FoundShape::at`]). These let the
     /// continuous-grid scroller jump to a match: the print-page `x`/`y` above are
     /// laid out on an off-to-the-side print page whose origin has NO relationship
     /// to the continuous grid's content origin, so the grid path must re-source
@@ -360,6 +385,8 @@ impl SmlRenderer {
             now: Cell::new(None),
             plans: RefCell::new(Vec::new()),
             page_map: RefCell::new(Vec::new()),
+            found_shapes: RefCell::default(),
+            active_shape: RefCell::default(),
         })
     }
 
@@ -685,7 +712,7 @@ impl SmlRenderer {
         if self.with_cells(sheet_idx).is_none() {
             let (page, view) = ((geom.content_w, geom.content_h), (scroll_x, scroll_y, view_cw, view_ch));
             crate::chart::with_scheme(self.chart_scheme(), || {
-                render::paint_chart_sheet(p, &geom.objects, page, view, font_cache, charts, selected_object)
+                render::paint_chart_sheet(p, &geom.objects, page, view, font_cache, charts, selected_object, search)
             });
             return Ok(());
         }
@@ -1297,7 +1324,10 @@ impl SmlRenderer {
     /// resolve the page-local rect. `sml_pages`/`ensure_page` are never touched,
     /// so the streamed page vec stays as lazy as before the search.
     ///
-    /// Returns one [`SheetSearchHit`] per matching cell: the FLAT page index
+    /// Returns one [`SheetSearchHit`] per matching cell and shape, row by row; a
+    /// shape is before the cell that it is found in. Declared, and not how Excel
+    /// goes, which looks for the text of shapes only where it is asked to. A hit has
+    /// the FLAT page index
     /// (into the Viewer's `sml_pages` / the JS page list), the sheet name, and
     /// the cell's page-local pixel rect (origin relative to the band; the facade
     /// adds page margins + gutters for a viewport coordinate, exactly as
@@ -1371,7 +1401,17 @@ impl SmlRenderer {
         // half-open `r1` exclusive end → `r1 - 1`).
         let r_lo = row_window.map(|(a, _)| a).unwrap_or(1).max(1);
         let r_hi = row_window.map(|(_, b)| b.saturating_sub(1)).unwrap_or(max_row).min(max_row);
+        let shapes = self.shapes_with(sheet_idx, &gs.geom, needle, opts, font_cache);
+        // Each shape is in one row, so in one window. A chart sheet has no rows and is
+        // looked through at once.
+        let mut shapes = shapes.iter().filter(|shape| max_row == 0 || (r_lo..=r_hi).contains(&shape.cell.0)).peekable();
+        let at_shape = |shape: &ShapeHit| {
+            let (row, col) = shape.cell;
+            let (grid_x, grid_y) = shape.found.at;
+            SheetSearchHit { grid_x, grid_y, ..self.locate_cell(&plan, first_flat_page, &name, row, col, (0.0, 0.0)) }
+        };
         if r_lo > r_hi {
+            out.extend(shapes.take(MAX_SEARCH_HITS).map(at_shape));
             return out;
         }
         let mut chunk_id = window::chunk_of(r_lo);
@@ -1399,43 +1439,92 @@ impl SmlRenderer {
                         // find_matches allocated O(occurrences) per cell just to test
                         // emptiness — pathological on the huge SQL-log cells.
                         if search.finds(&cm.text) {
-                            if out.len() == MAX_SEARCH_HITS {
+                            while let Some(shape) = shapes.next_if(|shape| shape.cell <= (rd.row, cm.col)) {
+                                out.push(at_shape(shape));
+                            }
+                            if out.len() >= MAX_SEARCH_HITS {
+                                out.truncate(MAX_SEARCH_HITS);
                                 return out;
                             }
-                            out.push(self.locate_cell(
-                                &plan, first_flat_page, sheet_idx, &name, rd.row, cm.col, &gs.geom,
-                            ));
+                            let at = (gs.geom.col_left(cm.col), gs.geom.row_top(rd.row));
+                            out.push(self.locate_cell(&plan, first_flat_page, &name, rd.row, cm.col, at));
                         }
                     }
                 }
             }
             chunk_id += 1;
         }
+        out.extend(shapes.map(at_shape));
+        out.truncate(MAX_SEARCH_HITS);
         out
     }
 
+    /// The shapes on the sheet, laid out as in `geom`, whose text has `needle`, by the cell
+    /// that each is found in.
+    fn shapes_with(&self, sheet_idx: usize, geom: &IndexGeom, needle: &str, opts: crate::SearchOpts, font_cache: &FontCache) -> Rc<[ShapeHit]> {
+        if geom.objects.is_empty() {
+            return Rc::default();
+        }
+        let mut last = self.found_shapes.borrow_mut();
+        if last.needle != needle || !last.opts.same_text(&opts) {
+            *last = FoundShapes { needle: needle.to_string(), opts, sheets: HashMap::new() };
+        }
+        if let Some((_, hits)) = last.sheets.get(&sheet_idx).filter(|(objects, _)| Rc::ptr_eq(objects, &geom.objects)) {
+            return hits.clone();
+        }
+        let hits = objects::find(&geom.objects, needle, opts, font_cache).map(|found| {
+            let (x, y) = found.at;
+            let cell = if geom.max_row == 0 { (1, 1) } else { (geom.row_at_y(y), geom.col_at_x(x)) };
+            ShapeHit { cell, found }
+        });
+        let mut hits: Vec<ShapeHit> = hits.collect();
+        hits.sort_by_key(|hit| hit.cell);
+        let hits: Rc<[ShapeHit]> = hits.into();
+        last.sheets.insert(sheet_idx, (geom.objects.clone(), hits.clone()));
+        hits
+    }
+
+    /// Say which match the reader is at: the one with `before` others before it among those
+    /// that [`Self::search_sheet`] finds in the cell `ref_a1`. `None` is at none. Returns
+    /// whether it is a shape.
+    pub(crate) fn search_at(&self, at: Option<(usize, &str, usize)>, needle: &str, opts: crate::SearchOpts, font_cache: &FontCache) -> bool {
+        let shape = at.and_then(|(sheet, ref_a1, before)| {
+            let (col, row) = model::parse_a1(ref_a1)?;
+            let gs = self.ensure_geom(sheet, font_cache)?;
+            let hits = self.shapes_with(sheet, &gs.geom, needle, opts, font_cache);
+            let hit = hits.iter().filter(|hit| hit.cell == (row, col)).nth(before)?;
+            Some(hit.found.shape.clone())
+        });
+        let is_shape = shape.is_some();
+        *self.active_shape.borrow_mut() = shape;
+        is_shape
+    }
+
+    /// The shape that a search is at.
+    pub(crate) fn active_shape(&self) -> Option<Rc<Shape>> {
+        self.active_shape.borrow().clone()
+    }
+
     /// Build the search hit for a matching cell `(row, col)`. The CONTENT-space
-    /// grid coords (`grid_x`/`grid_y`) come straight from `geom` and are always
+    /// grid coords (`grid_x`/`grid_y`) are always
     /// valid — that is what the continuous grid (the SML default view) + the count
     /// use, so a hit is ALWAYS produced. The print-page rect (`flat_page`/x/y/w/h)
     /// is BEST-EFFORT: laid out from the plan page covering this cell's row AND
     /// column band (one off-to-the-side `fill_plan_page` over the chunk LRU); when
     /// the cell has no print page (beyond the print range) those degrade to the
     /// page origin with a zero rect — harmless, since it can't appear in print view.
-    #[allow(clippy::too_many_arguments)]
     fn locate_cell(
         &self,
         plan: &grid::SheetPlan,
         first_flat_page: usize,
-        _sheet_idx: usize,
         sheet_name: &Rc<str>,
         row: u32,
         col: u32,
-        geom: &IndexGeom,
+        (grid_x, grid_y): (f64, f64),
     ) -> SheetSearchHit {
         let target = format!("{}{}", grid::col_letters(col), row);
         // O(1) hit: the print rect is DEFERRED. The count + the grid view (the
-        // SML default) need only grid_x/grid_y (straight from `geom`, below) — they
+        // SML default) need only grid_x/grid_y — they
         // never read x/y/w/h. Laying out a whole print page
         // (`fill_plan_page`, cloning ~25-50 rows of cell strings) PER MATCH just to
         // fill that rect would be O(M·page) — a freeze on a huge dense sheet. Instead
@@ -1453,12 +1542,12 @@ impl SmlRenderer {
             w: 0.0,
             h: 0.0,
             ref_a1: target,
-            // CONTENT-space grid top-left from the row/col rails — the space the
+            // CONTENT-space grid place from the row/col rails — the space the
             // continuous-grid scroller (and `grid_cell_at`) work in, NOT the print
             // page's local origin. Gutter-exclusive (the DOM grid adapter adds the
             // sticky gutter itself). Always valid, independent of the print page.
-            grid_x: geom.col_left(col),
-            grid_y: geom.row_top(row),
+            grid_x,
+            grid_y,
         }
     }
 

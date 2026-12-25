@@ -12,7 +12,7 @@ use crate::sml::objects::{Member, Placed, PlacedShape, What, MAX_IN_VIEW, MAX_OB
 use crate::sml::{render, SmlRenderer};
 
 use super::look_tests::NS;
-use super::{calibri_font_cache, chart_tests::CHART_PART, tab_tests::open, STYLES};
+use super::{calibri_font_cache, chart_tests::CHART_PART, tab_tests::package, STYLES};
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub(super) const THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="T"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2></a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="Major"/></a:majorFont><a:minorFont><a:latin typeface="Minor"/><a:ea typeface="East"/><a:cs typeface="Complex"/></a:minorFont></a:fontScheme><a:fmtScheme name="T"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#;
@@ -25,9 +25,13 @@ const BLUE: &str = "0000ff";
 pub(super) const COL: i64 = 61;
 pub(super) const ROW: i64 = 20;
 
+pub(super) fn drawn(data: &str, anchors: &str) -> SmlRenderer {
+    SmlRenderer::from_xlsx(workbook(data, anchors)).expect("from_xlsx")
+}
+
 /// A workbook of one sheet with `data` in it, on which `anchors` are drawn. `rId1` is a
 /// picture and `rId2` a chart.
-pub(super) fn drawn(data: &str, anchors: &str) -> SmlRenderer {
+pub(super) fn workbook(data: &str, anchors: &str) -> Vec<u8> {
     let sheet = format!(r#"<worksheet xmlns="{NS}" xmlns:r="{REL}">{data}<drawing r:id="rId1"/></worksheet>"#);
     let book = format!(r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#);
     let drawing = format!(
@@ -47,7 +51,7 @@ pub(super) fn drawn(data: &str, anchors: &str) -> SmlRenderer {
         ("xl/media/image1.png", "a picture"),
         ("xl/charts/chart1.xml", CHART_PART),
     ];
-    open(&book, STYLES, &[sheet], &parts)
+    package(&book, STYLES, &[sheet], &parts)
 }
 
 /// The cells A1 and `last`, with a number in each.
@@ -96,7 +100,7 @@ fn rect_in(own: (i64, i64, i64, i64), turn: i64, hex: &str) -> String {
 }
 
 /// A group that lies at `own`, with its members in the space `child`.
-fn group(own: (i64, i64, i64, i64), turn: i64, child: (i64, i64, i64, i64), fill: &str, members: &str) -> String {
+pub(super) fn group(own: (i64, i64, i64, i64), turn: i64, child: (i64, i64, i64, i64), fill: &str, members: &str) -> String {
     let own = emu_box(own.0, own.1, own.2, own.3);
     let child = emu_box(child.0, child.1, child.2, child.3).replace("a:off", "a:chOff").replace("a:ext", "a:chExt");
     format!(

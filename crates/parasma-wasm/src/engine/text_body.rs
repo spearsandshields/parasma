@@ -11,7 +11,7 @@
 //! text (`a:prstTxWarp`), math (`a14:m`) and text from right to left are not read. A word
 //! that is wider than its box is not broken.
 
-// Slides alone look for text and select it yet.
+// Slides alone paint a stack at once and select in it yet.
 #![cfg_attr(not(feature = "pml"), allow(dead_code))]
 
 use std::collections::HashMap;
@@ -26,6 +26,7 @@ use super::fonts::{self, css_font, font_metrics, FaceCache, FontCache, DEFAULT_F
 use super::geom::Insets;
 use super::paint::Painter;
 use super::raw_xml::scan_attr_str;
+use super::transform::Xywh;
 use super::units::{emu_to_px, pt_to_px};
 
 // ─── The theme ─────────────────────────────────────────────────────────────────
@@ -492,7 +493,7 @@ impl BodyRules<'_> {
     /// The runs of `p` that have letters. In a `whole` text a line break is one, as
     /// [`BREAK`], a field is one with the text that it had when the file was saved, and
     /// the line that nothing stands on has an empty one, for its height.
-    fn runs<'p>(&self, p: &'p TextParagraph) -> Vec<(RunProps<'p>, &'p str)> {
+    pub(crate) fn runs<'p>(&self, p: &'p TextParagraph) -> Vec<(RunProps<'p>, &'p str)> {
         let mut runs: Vec<_> = (p.text_run.iter())
             .filter_map(|run| match run {
                 EGTextRun::R(run) => Some((run.r_pr.as_deref(), run.t.as_str())),
@@ -1475,58 +1476,82 @@ pub(crate) fn paint_paragraph_stack(
             paint_run_segments(p, &wr.run, wr.x0, wr.baseline, font_cache, &faces)?;
         }
         // ── Search highlight (full-text search) ──────────────────────────────
-        // Match the paragraph's LOGICAL text, then paint a rect SLICED to the
-        // matched characters within each covered sub-run (run_width_to_byte) —
-        // so the highlight hugs the search TERM, not the whole word (find
-        // standard), painted AFTER the glyphs as a marker. Read-only; reuses the
-        // UTF-8-safe find_matches. The focused (active) match paints hotter — see
-        // the per-match `is_active` swap below (the WML active-emphasis twin).
-        //
-        // The walked logical is BULLET-PREFIXED ("• " / "1. "), but
-        // `search_pml_slide` and `count_paragraph_matches` number matches over
-        // the RAW runs — so the bullet prefix is EXCLUDED here (matched on the
-        // suffix, offsets shifted back) to keep the slide-global active index
-        // in lockstep. Find never matches list numbering (the Word/PowerPoint
-        // standard).
+        // Painted AFTER the glyphs as a marker. The focused (active) match paints
+        // hotter — ALL its boxes together. `global_mi` is the slide-global index
+        // this match was assigned by `search_pml_slide`.
         if let Some(sh) = search {
-            let prefix_len = match (&para.bullet, para.runs.is_empty()) {
-                (Some(b), false) => b.len() + 1, // the "{glyph} " prefix run
-                _ => 0,
-            };
-            let searchable = geom.logical.get(prefix_len..).unwrap_or("");
-            if !sh.needle.is_empty() && !searchable.is_empty() {
-                for (ms, me) in crate::find_matches(searchable, sh.needle, sh.opts) {
-                    let (ms, me) = (ms + prefix_len, me + prefix_len);
-                    // The focused (active) match paints hotter — ALL its sub-run
-                    // rects together. `global_mi` is the slide-global index this
-                    // match was assigned by `search_pml_slide`.
-                    let is_active = sh.active == Some(global_mi);
-                    let (fill, alpha) = if is_active {
-                        (crate::SEARCH_ACTIVE_COLOR, crate::SEARCH_ACTIVE_ALPHA)
-                    } else {
-                        (sh.fill, sh.alpha)
-                    };
-                    for wr in &geom.runs {
-                        if wr.byte_start < me && wr.byte_end > ms {
-                            let rel_start = ms.saturating_sub(wr.byte_start);
-                            let rel_end = me.min(wr.byte_end) - wr.byte_start;
-                            let hx0 = wr.x0 + run_width_to_byte(&wr.run, rel_start, font_cache, &faces);
-                            let hx1 = wr.x0 + run_width_to_byte(&wr.run, rel_end, font_cache, &faces);
-                            if hx1 > hx0 {
-                                p.save();
-                                p.set_global_alpha(alpha);
-                                p.set_fill_style_str(fill);
-                                p.fill_rect(hx0, wr.top, hx1 - hx0, wr.height);
-                                p.restore();
-                            }
-                        }
-                    }
-                    global_mi += 1;
-                }
+            for boxes in found_boxes(para, geom, sh.needle, sh.opts, font_cache, &faces) {
+                let (fill, alpha) = if sh.active == Some(global_mi) {
+                    (crate::SEARCH_ACTIVE_COLOR, crate::SEARCH_ACTIVE_ALPHA)
+                } else {
+                    (sh.fill, sh.alpha)
+                };
+                boxes.into_iter().for_each(|found| paint_found(p, found, fill, alpha));
+                global_mi += 1;
             }
         }
     }
     Ok(global_mi - match_base)
+}
+
+/// The most letters that [`found_boxes`] measures in a paragraph. A place is measured
+/// from the start of its run, and a run that does not wrap can be all of a text.
+/// Declared: the places after them have no box.
+const MOST_MEASURED: usize = 256 * 1024;
+
+/// Every place in `para` that has `needle`, with the boxes that it covers: one in each
+/// piece of a line that it goes through, as wide as the letters that are found.
+/// `walked` is `para` walked.
+///
+/// It is looked for in the text of the runs, as `search_pml_slide` and
+/// [`count_paragraph_matches`] do, so that the places have the same numbers. A bullet or
+/// the number of a list is no part of it, as in Word and PowerPoint.
+pub(crate) fn found_boxes<'f>(
+    para: &BodyParagraph,
+    walked: &WalkPara,
+    needle: &str,
+    opts: crate::SearchOpts,
+    font_cache: &'f FontCache,
+    faces: &FaceCache<'f>,
+) -> Vec<Vec<Xywh>> {
+    let text: String = para.runs.iter().map(|run| run.text.as_str()).collect();
+    let places = crate::find_matches(&text, needle, opts);
+    if places.is_empty() {
+        return Vec::new();
+    }
+    // Where each piece begins in the text. The space that a line would begin with is not
+    // laid out.
+    let mut pieces: Vec<(usize, &WalkRun)> = Vec::with_capacity(walked.runs.len());
+    let mut at = 0;
+    for piece in walked.runs.iter().skip(usize::from(para.bullet.is_some())) {
+        let Some(skipped) = text[at..].find(&piece.run.text) else { break };
+        pieces.push((at + skipped, piece));
+        at += skipped + piece.run.text.len();
+    }
+    let mut left = MOST_MEASURED;
+    let boxes = |(from, to): (usize, usize)| {
+        let first = pieces.partition_point(|(at, piece)| at + piece.run.text.len() <= from);
+        let covered = pieces[first..].iter().take_while(|(at, _)| *at < to);
+        covered
+            .filter_map(|&(at, piece)| {
+                let (from, to) = (from.saturating_sub(at), (to - at).min(piece.run.text.len()));
+                left = left.checked_sub(to)?;
+                let x0 = piece.x0 + run_width_to_byte(&piece.run, from, font_cache, faces);
+                let x1 = piece.x0 + run_width_to_byte(&piece.run, to, font_cache, faces);
+                (x1 > x0).then_some((x0, piece.top, x1 - x0, piece.height))
+            })
+            .collect()
+    };
+    places.into_iter().map(boxes).collect()
+}
+
+/// Lay the colour of a found place over the box `found`.
+pub(crate) fn paint_found(p: &dyn Painter, (x, y, w, h): Xywh, fill: &str, alpha: f64) {
+    p.save();
+    p.set_global_alpha(alpha);
+    p.set_fill_style_str(fill);
+    p.fill_rect(x, y, w, h);
+    p.restore();
 }
 
 #[cfg(test)]

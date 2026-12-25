@@ -54,6 +54,7 @@ fn a_page_records_what_a_canvas_draws() {
             alpha: crate::SEARCH_FILL_ALPHA,
             active: crate::SEARCH_ACTIVE_ALPHA,
             active_fill: crate::SEARCH_ACTIVE_COLOR,
+            active_shape: None,
             active_ref: None,
         };
         render::paint_sheet_page(

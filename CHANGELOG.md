@@ -331,6 +331,12 @@ are held stable regardless.
   says. A text has at most 32,767 letters, and a view of the sheet shows those of the
   topmost 65,536. Not yet: the space between lines and between letters that a file asks
   for.
+- Spreadsheets: a search finds the text in shapes and text boxes too, marks the words and
+  goes to them. A shape is one match, as a cell is, and comes before the cell that it is
+  found in. What the author hid is not found, nor is the text in charts.
+- Spreadsheets: a search goes to a match on another sheet; it opened the sheet and stayed
+  where that was left. In the view of pages it goes to the match as well: after a sheet of
+  several pages it looked for the cell on another sheet, and showed the top of a page.
 - Spreadsheets: a picture or chart that the author hid does not show, and one that is
   not to be printed is not on a page. One that lies at a point of the sheet, not at a
   cell, shows. Pictures in a group stand at their places in it; there was one, over

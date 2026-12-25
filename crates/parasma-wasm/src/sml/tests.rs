@@ -20,6 +20,7 @@ mod chart_sheet_tests;
 mod edge_tests;
 mod fill_tests;
 mod filter_tests;
+mod find_tests;
 mod fit_tests;
 mod formula_tests;
 mod height_tests;

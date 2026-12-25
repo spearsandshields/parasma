@@ -249,6 +249,22 @@ describe("plugin-search", () => {
     expect(last?.activeCellRef).toBe("A0");
   });
 
+  it("tells matches in the same cell apart: a shape and the cell under its corner", async () => {
+    const at = (cellRef: string) => ({ ...match(0, "Sheet1"), cellRef });
+    const { kernel, wasm } = await bootKernel(2, SHEETS, { 0: [at("A1"), at("B5"), at("B5"), at("B5"), at("C9")] });
+    await kernel.exec("loader.open", xlsxBytes());
+    await kernel.exec("search.query", "foo");
+    await flush();
+
+    const seen: [string | null, number][] = [];
+    for (let i = 0; i < 6; i++) {
+      const last = wasm.highlightCalls.at(-1)!;
+      seen.push([last.activeCellRef, last.activeIndex]);
+      await kernel.exec("search.next");
+    }
+    expect(seen).toEqual([["A1", 0], ["B5", 0], ["B5", 1], ["B5", 2], ["C9", 0], ["A1", 0]]);
+  });
+
   it("a superseding query bumps the generation; the STALE loop's results never land", async () => {
     // 4 WML pages; the loop yields a tick BETWEEN pages, so a query landing during
     // that gap supersedes the stale loop before it runs its remaining pages.
@@ -552,7 +568,8 @@ describe("plugin-search", () => {
     // sheets:changed (sticky, emitted by sheets.select) is the pages-mode
     // settle; the select above already fired it, so resolution completes.
     expect(resolved).toEqual([{ kind: "page", page: 2, x: 33, y: 44 }]);
-    expect(wasm.rectCalls).toEqual([{ sheet: 1, cellRef: "A2" }]);
+    // The engine finds the sheet by a page of it.
+    expect(wasm.rectCalls).toEqual([{ sheet: 2, cellRef: "A2" }]);
   });
 
   it("resolved: a supersede mid-settle drops the pending resolution", async () => {

@@ -17,12 +17,13 @@ use crate::engine::paint::{Painter, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP}
 use crate::engine::numfmt::MAX_CELL_CHARS;
 use crate::engine::raw_xml::{child, first_chars};
 use crate::engine::text_body::{
-    self, build_paragraphs_from_inner, color_choice_css, list_style_from, BodyRules, BodyTheme, LevelStyle, ListStyle, TextStyleChain,
-    ThemeFontScheme, VAnchor, WalkRun,
+    self, build_paragraphs_from_inner, color_choice_css, list_style_from, BodyParagraph, BodyRules, BodyTheme, LevelStyle, ListStyle,
+    TextStyleChain, ThemeFontScheme, VAnchor, WalkPara, WalkRun,
 };
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::typed_xml::parse_as;
 use crate::engine::units::pt_to_px;
+use crate::SearchOpts;
 
 /// The most letters that a text has, as many as a cell. Declared: those after them are
 /// left out.
@@ -109,40 +110,85 @@ impl ShapeText {
         text_body::faces_of(&self.body.p, &RULES, &self.chain(style, theme), theme, add);
     }
 
-    /// Lay it in a shape of `size` that turns by `turn`, in whose outline it stands
-    /// `room` in from each side of the frame ([`ShapePaint::text`]).
+    /// Whether one of its paragraphs has `needle`. A line break is no space, as it is
+    /// none in a cell.
+    pub(crate) fn has(&self, needle: &str, opts: SearchOpts) -> bool {
+        self.body.p.iter().any(|p| {
+            let text: String = RULES.runs(p).into_iter().map(|(_, text)| text).collect();
+            crate::find_matches_any(&text, needle, opts)
+        })
+    }
+
+    /// The boxes of the words that hold `needle` when the text is laid as in
+    /// [`Self::lay`], px from the corner of the frame, before the text turns.
+    pub(crate) fn find(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache, (needle, opts): (&str, SearchOpts)) -> Vec<Xywh> {
+        let Walked { paragraphs, walked, by, .. } = self.walk(style, theme, shape, fonts);
+        let faces = FaceCache::new();
+        let found = paragraphs.iter().zip(&walked).flat_map(|(p, walked)| text_body::found_boxes(p, walked, needle, opts, fonts, &faces));
+        found.flatten().map(|(x, y, w, h)| (x + by.0, y + by.1, w, h)).collect()
+    }
+
+    /// Lay it in `shape`.
+    pub(crate) fn lay(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache) -> LaidText {
+        let Walked { walked, at, by, covered, .. } = self.walk(style, theme, shape, fonts);
+        let mut laid = LaidText { words: Vec::new(), lines: Vec::new(), turn: at.turn, cut: at.cut(covered), reach: 0.0 };
+        let frame = (0.0, 0.0, shape.size.0, shape.size.1);
+        laid.reach = past(at.turn.bounds_in(frame, covered), shape.turn.bounds(frame));
+        let faces = FaceCache::new();
+        for run in walked.iter().flat_map(|p| &p.runs) {
+            laid.add(run, by, fonts, &faces);
+        }
+        laid
+    }
+
+    /// Break it into lines and find their place.
     ///
     /// As seen in Excel, a text that is higher than its box runs over its foot, over both
     /// of its ends or over its top, by where it is held (`bodyPr@anchor`).
-    pub(crate) fn lay(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, size: (f64, f64), turn: Transform, room: Insets, fonts: &FontCache) -> LaidText {
+    fn walk(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache) -> Walked {
         let body = Some(&*self.body.body_pr);
         let paragraphs = build_paragraphs_from_inner(&self.body.p, &RULES, &self.chain(style, theme), theme, fonts);
-        let at = TextBox::of(&self.body.body_pr, size, turn, room);
+        let at = TextBox::of(&self.body.body_pr, shape);
         let (x, y, w, h) = at.inner;
         let walked = text_body::walk_paragraph_stack(&paragraphs, x, y, w, text_body::text_wrap(body), fonts);
-        let runs: Vec<WalkRun> = walked.into_iter().flat_map(|p| p.runs).collect();
+        let runs = || walked.iter().flat_map(|p| &p.runs);
 
-        let foot = runs.last().map_or(y, |run| run.top + run.height);
+        let foot = runs().last().map_or(y, |run| run.top + run.height);
         let down = match text_body::text_anchor(body) {
             VAnchor::Top => 0.0,
             VAnchor::Center => (y + h - foot) / 2.0,
             VAnchor::Bottom => y + h - foot,
         };
-        let (near, far) = runs.iter().fold((f64::MAX, f64::MIN), |(near, far), run| (near.min(run.x0), far.max(run.x1)));
+        let (near, far) = runs().fold((f64::MAX, f64::MIN), |(near, far), run| (near.min(run.x0), far.max(run.x1)));
         // The lines are centred together, and not each of them (`bodyPr@anchorCtr`).
         let is_centred = self.body.body_pr.anchor_ctr.unwrap_or(false);
         let right = if is_centred { x + (w - near - far) / 2.0 } else { 0.0 };
 
         let covered = (near + right, y + down, far - near, foot - y);
-        let mut laid = LaidText { words: Vec::new(), lines: Vec::new(), turn: at.turn, cut: at.cut(covered), reach: 0.0 };
-        let frame = (0.0, 0.0, size.0, size.1);
-        laid.reach = past(at.turn.bounds_in(frame, covered), turn.bounds(frame));
-        let faces = FaceCache::new();
-        for run in &runs {
-            laid.add(run, (right, down), fonts, &faces);
-        }
-        laid
+        Walked { paragraphs, walked, at, by: (right, down), covered }
     }
+}
+
+/// The shape that a text stands in.
+pub(crate) struct Holder {
+    pub(crate) size: (f64, f64),
+    pub(crate) turn: Transform,
+    /// How far in from each side of its frame its outline has room for the text
+    /// ([`ShapePaint::text`]).
+    ///
+    /// [`ShapePaint::text`]: crate::engine::shape::ShapePaint::text
+    pub(crate) room: Insets,
+}
+
+/// A text in lines.
+struct Walked {
+    paragraphs: Vec<BodyParagraph>,
+    /// The same with their lines, which still have to move by `by`.
+    walked: Vec<WalkPara>,
+    by: (f64, f64),
+    at: TextBox,
+    /// What the lines cover once they have moved.
+    covered: Xywh,
 }
 
 /// Where a text is laid, px from the corner of the frame of its shape, before it turns
@@ -157,8 +203,7 @@ struct TextBox {
 }
 
 impl TextBox {
-    /// The box in a shape of `size` that turns by `shape_turn`, `room` in from the sides
-    /// of its frame.
+    /// The box in `shape`.
     ///
     /// - An outline that is no rectangle has a smaller one inside it for its text, which
     ///   its definition names (`a:rect`, §20.1.9.22), as seen in Excel. Not seen: that the
@@ -177,7 +222,7 @@ impl TextBox {
     ///   their side.
     /// - Text that is to shrink to its box (`a:normAutofit`) does not.
     /// - A text that ends in an ellipsis where it is cut (`@vertOverflow`) has none.
-    fn of(body: &CTTextBodyProperties, size: (f64, f64), shape_turn: Transform, room: Insets) -> Self {
+    fn of(body: &CTTextBodyProperties, &Holder { size, turn: shape_turn, room }: &Holder) -> Self {
         let upright = body.upright.unwrap_or(false);
         let on_end = upright && shape_turn.on_end();
         let (w, h) = if on_end { (size.1, size.0) } else { size };
@@ -296,13 +341,34 @@ impl LaidText {
 
     /// Paint it in the shape whose frame is `frame`.
     pub(crate) fn paint(&self, p: &dyn Painter, frame: Xywh) -> Result<(), JsValue> {
+        self.inside(p, frame, || self.paint_letters(p, (frame.0, frame.1)))
+    }
+
+    /// Lay the colour of found words over those in `found` ([`ShapeText::find`]).
+    pub(crate) fn paint_found(&self, p: &dyn Painter, frame: Xywh, found: &[Xywh], (fill, alpha): (&str, f64)) -> Result<(), JsValue> {
+        self.inside(p, frame, || {
+            for &(x, y, w, h) in found {
+                text_body::paint_found(p, (frame.0 + x, frame.1 + y, w, h), fill, alpha);
+            }
+            Ok(())
+        })
+    }
+
+    /// The upright box that `found`, one of [`ShapeText::find`], covers on the sheet.
+    pub(crate) fn box_of(&self, frame: Xywh, (x, y, w, h): Xywh) -> Xywh {
+        self.turn.bounds_in(frame, (frame.0 + x, frame.1 + y, w, h))
+    }
+
+    /// Run `draw`, which paints in the shape as if the text did not turn, with its turn and
+    /// cut as it is.
+    fn inside(&self, p: &dyn Painter, frame: Xywh, draw: impl FnOnce() -> Result<(), JsValue>) -> Result<(), JsValue> {
         self.turn.paint(p, frame, || {
-            let Some((x, y, w, h)) = self.cut else { return self.paint_letters(p, (frame.0, frame.1)) };
+            let Some((x, y, w, h)) = self.cut else { return draw() };
             p.save();
             p.begin_path();
             p.rect(frame.0 + x, frame.1 + y, w, h);
             p.clip();
-            let painted = self.paint_letters(p, (frame.0, frame.1));
+            let painted = draw();
             p.restore();
             painted
         })

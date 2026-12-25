@@ -80,8 +80,11 @@ export class DomGridAdapter {
   private chartSize: { width: number; height: number } | null = null;
   private rafPending = false;
   private destroyed = false;
-  /** True while setup() runs — fences paint()'s scroll save (see paint). */
-  private settingUp = false;
+  /** How many setup() runs are under way — fences paint()'s scroll save (see paint). */
+  private settingUp = 0;
+  /** Where scrollToContent() was asked to go while the sheet was still being set up: the
+   *  last setup() goes there instead of leaving the sheet at its remembered place. */
+  private goTo: { x: number; y: number } | null = null;
 
   /**
    * viewer.paintGridViewport() is async (the worker-ready
@@ -272,7 +275,10 @@ export class DomGridAdapter {
         this.chartSheets = new Set(sheets.flatMap(({ kind }, i) => (kind === "chart" ? [i] : [])));
       }),
       this.kernel.bus.subscribe("grid:resetup", ({ sheet }) => {
-        if (sheet !== this.sheet) this.clearSelection();
+        if (sheet !== this.sheet) {
+          this.clearSelection();
+          this.goTo = null;
+        }
         this.sheet = sheet;
         if (this.mode === "grid") this.setup(sheet);
       }),
@@ -487,6 +493,7 @@ export class DomGridAdapter {
     this.pendingZoomAnchor = null;
     this.scope.win.clearTimeout(this.zoomAnchorTimer);
     this.sheet = 0;
+    this.goTo = null;
     this.pane = null;
     this.chartSize = null;
     this.scaleX = 1;
@@ -512,9 +519,16 @@ export class DomGridAdapter {
    * context around it rather than hugging the gutter edge. No-op outside grid
    * mode (Pages mode scrolls via scrollToAnchorPos instead). The active match is
    * marked by the wasm's active-emphasis fill (no separate ring — see below).
+   *
+   * On a sheet that is still being set up (a match on another sheet), the scroll waits
+   * for the end of that: its size, its panes and its remembered place come first.
    */
-  scrollToContent(contentX: number, contentY: number): void {
+  scrollToContent(contentX: number, contentY: number, behavior: ScrollBehavior = "smooth"): void {
     if (this.destroyed || this.mode !== "grid") return;
+    if (this.settingUp > 0) {
+      this.goTo = { x: contentX, y: contentY };
+      return;
+    }
     const z = this.zoom;
     const viewW = this.gridviewEl.clientWidth / z;
     const viewH = this.gridviewEl.clientHeight / z;
@@ -549,7 +563,7 @@ export class DomGridAdapter {
       this.gridviewEl.scrollTo({
         left: ((tx ?? curX) * z) / this.scaleX,
         top: ((ty ?? curY) * z) / this.scaleY,
-        behavior: "smooth",
+        behavior,
       });
     }
     // NOTE: no selection ring here. The wasm active-match emphasis (the brighter
@@ -622,7 +636,7 @@ export class DomGridAdapter {
       // keeps this one store write per frame, not per scroll event. FENCED
       // while a setup is in flight: mid-setup scroll/clamp events must not
       // overwrite the remembered position before setup restores it.
-      if (!this.settingUp) {
+      if (this.settingUp === 0) {
         void this.kernel.exec("grid.saveScroll", { sheet: this.sheet, x: sx, y: sy });
       }
     } finally {
@@ -691,11 +705,16 @@ export class DomGridAdapter {
    */
   private async setup(sheet: number): Promise<void> {
     this.sheet = sheet;
-    this.settingUp = true;
+    this.settingUp++;
     try {
       await this.setupInner(sheet);
     } finally {
-      this.settingUp = false;
+      this.settingUp--;
+    }
+    if (this.goTo && this.settingUp === 0) {
+      const { x, y } = this.goTo;
+      this.goTo = null;
+      this.scrollToContent(x, y, "auto");
     }
     // The post-restore paint (un-fenced) records the restored position. Awaited so
     // setup() resolves after the paint is dispatched. NOTE: if a paint is

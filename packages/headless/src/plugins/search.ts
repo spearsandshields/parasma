@@ -337,24 +337,24 @@ export function searchPlugin(viewer: SearchViewer, options: SearchPluginOptions 
     // is a GLOBAL index into the flattened `results`. Convert by counting earlier
     // results that share the active match's page — results are appended in page
     // order, so that count is the per-page rank the renderer enumerates.
-    let perPageIdx = -1;
+    //
+    // A sheet emphasises by the cell (`cellRef`) and not by a rank on the page, which
+    // drifts under the continuous grid's scroll-windowed cell slice + covered-cell
+    // skips. Shapes can be found in the same cell, so there the rank counts the
+    // matches of that cell. `cellRef` is null for WML/PML, whose rank is the page's.
+    let rank = -1;
     if (active && s.activeIdx !== null) {
-      perPageIdx = 0;
+      rank = 0;
       for (let k = 0; k < s.activeIdx; k++) {
-        if (s.results[k]?.page === active.page) perPageIdx += 1;
+        const earlier = s.results[k];
+        if (earlier?.page === active.page && earlier.cellRef === active.cellRef) rank += 1;
       }
     }
-    // SML active-match identity: the wasm SML paint pass
-    // emphasises by A1 ref, not the per-page index (the index drifts under the
-    // continuous grid's scroll-windowed cell slice + covered-cell skips). Pass the
-    // active match's `cellRef` for SML; `null` for WML/PML (they key on perPageIdx).
-    // This groups by page the SAME way for all three: the active match's `page`
-    // narrows the paint pass, then SML uses `cellRef` / WML+PML use `perPageIdx`.
     viewer.setSearchHighlight(
       s.query,
       opaqueOpts(),
       active ? active.page : -1,
-      perPageIdx,
+      rank,
       active ? active.cellRef : null,
     );
     if (ctx.commands.has("viewport.invalidateVisible")) {
@@ -709,7 +709,7 @@ export function searchPlugin(viewer: SearchViewer, options: SearchPluginOptions 
     // Pages mode: resolve the deferred rect; page origin on null.
     let target = { kind: "page" as const, page: m.page, x: 0, y: 0 };
     if (m.cellRef !== null) {
-      const rect = await viewer.resolveSearchRect(targetIdx, m.cellRef);
+      const rect = await viewer.resolveSearchRect(m.page, m.cellRef);
       if (token !== navToken) return;
       if (rect) target = { kind: "page", page: rect.page, x: rect.x, y: rect.y };
     }

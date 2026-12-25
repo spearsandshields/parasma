@@ -17,7 +17,8 @@ use quick_xml::events::Event;
 use wasm_bindgen::JsValue;
 
 use super::model::{MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
-use super::shape_text::{text_theme, LaidText, ShapeText};
+use super::render::SearchHighlight;
+use super::shape_text::{text_theme, Holder, LaidText, ShapeText};
 use crate::cull::Rect;
 use crate::engine::fonts::{parse_theme_fonts, FontCache, ThemeFonts};
 use crate::engine::images::{draw_picture, ImageCrop, PartBytes, PictureStyle};
@@ -29,6 +30,7 @@ use crate::engine::text_body::BodyTheme;
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::typed_xml::{parse_as, xml_reader};
 use crate::engine::units::{emu_to_px, EMU_PER_PX};
+use crate::SearchOpts;
 
 /// The most objects that a sheet has, those in its groups among them. Each takes about
 /// 2 KB. Declared: those after them are left out.
@@ -359,7 +361,11 @@ pub(crate) struct PlacedShape {
     turn: Transform,
     paint: OnceCell<ShapePaint>,
     text: RefCell<Option<Rc<LaidText>>>,
+    /// What was looked for last in the text, and the boxes that have it.
+    found: RefCell<Option<LastFound>>,
 }
+
+type LastFound = (String, SearchOpts, Rc<[Xywh]>);
 
 /// Whether what they draw is ready makes no difference.
 impl PartialEq for PlacedShape {
@@ -491,7 +497,14 @@ fn put(member: &Member, frame: Xywh, turn: Transform, prints: bool, out: &mut Ve
         }
         What::Chart(key) => (Transform::default(), Placed::Chart(key.clone())),
         What::Shape(shape) => {
-            let shape = PlacedShape { shape: shape.clone(), size: (w, h), turn, paint: OnceCell::new(), text: RefCell::default() };
+            let shape = PlacedShape {
+                shape: shape.clone(),
+                size: (w, h),
+                turn,
+                paint: OnceCell::new(),
+                text: RefCell::default(),
+                found: RefCell::default(),
+            };
             (turn, Placed::Shape(Rc::new(shape)))
         }
         What::Group { space, members } => {
@@ -534,11 +547,15 @@ pub(crate) fn far_corner<'a>(objects: impl IntoIterator<Item = &'a PageObject>) 
 pub(crate) struct Shown<'a> {
     pub(crate) object: &'a PageObject,
     text: Option<Rc<LaidText>>,
+    /// The boxes of the words in the text that a search found.
+    found: Rc<[Xywh]>,
+    /// The colour of the search, and how much of what is below shows through it.
+    mark: (&'a str, f64),
 }
 
 /// Those of `objects` that show in `view`, at most the topmost [`MAX_IN_VIEW`], with at
-/// most [`MAX_LETTERS_IN_VIEW`]. They stay in their order.
-pub(crate) fn in_view<'a>(objects: &'a [PageObject], view: &Rect, fonts: &FontCache) -> Vec<Shown<'a>> {
+/// most [`MAX_LETTERS_IN_VIEW`], and what `search` finds in them. They stay in their order.
+pub(crate) fn in_view<'a>(objects: &'a [PageObject], view: &Rect, fonts: &FontCache, search: Option<&SearchHighlight<'a>>) -> Vec<Shown<'a>> {
     let near = objects.iter().rev().filter(|object| object.shows(view, REACH)).take(MAX_IN_VIEW);
     let mut left = Some(MAX_LETTERS_IN_VIEW);
     let mut seen = Vec::new();
@@ -550,7 +567,13 @@ pub(crate) fn in_view<'a>(objects: &'a [PageObject], view: &Rect, fonts: &FontCa
         }
         let reach = text.as_ref().map_or(0.0, |text| text.reach);
         if object.shows(view, object.ink().max(reach)) {
-            seen.push(Shown { object, text });
+            let (found, mark) = match (&object.what, search) {
+                (Placed::Shape(shape), Some(search)) if text.is_some() => {
+                    (shape.found(search.needle, search.opts, fonts), search.color(search.active_shape.is_some_and(|active| shape.is(active))))
+                }
+                _ => Default::default(),
+            };
+            seen.push(Shown { object, text, found, mark });
         }
     }
     seen.reverse();
@@ -639,7 +662,9 @@ impl Shown<'_> {
                     shape.paint().paint_outline(p, at, filled);
                     Ok(())
                 })?;
-                self.text.as_ref().map_or(Ok(()), |text| text.paint(p, at))
+                let Some(text) = &self.text else { return Ok(()) };
+                text.paint(p, at)?;
+                if self.found.is_empty() { Ok(()) } else { text.paint_found(p, at, &self.found, self.mark) }
             }
         }
     }
@@ -656,6 +681,12 @@ impl PlacedShape {
             ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), self.size, custgeom.as_deref(), self.turn, &scheme)
         })
     }
+
+    /// What its text has to know of it.
+    fn holder(&self) -> Holder {
+        Holder { size: self.size, turn: self.turn, room: self.paint().text }
+    }
+
     /// How many letters its text has.
     fn letters(&self) -> usize {
         self.shape.text.as_ref().map_or(0, |text| text.letters)
@@ -670,9 +701,70 @@ impl PlacedShape {
         if let Some(laid) = &*self.text.borrow() {
             return Some(laid.clone());
         }
-        let laid = Rc::new(text.lay(style.as_ref(), &common.text_theme, self.size, self.turn, self.paint().text, fonts));
+        let laid = Rc::new(text.lay(style.as_ref(), &common.text_theme, &self.holder(), fonts));
         common.count(self, text.letters);
         *self.text.borrow_mut() = Some(laid.clone());
         Some(laid)
     }
+
+    /// Whether it is the shape `shape` of the file.
+    fn is(&self, shape: &Shape) -> bool {
+        *self.shape == *shape
+    }
+
+    /// Whether its text has `needle`.
+    fn has(&self, needle: &str, opts: SearchOpts) -> bool {
+        self.shape.text.as_ref().is_some_and(|text| text.has(needle, opts))
+    }
+
+    /// The boxes in its text that have `needle` ([`ShapeText::find`]). Those of the last
+    /// one asked for are kept, so that a frame does not look for them again.
+    fn found(&self, needle: &str, opts: SearchOpts, fonts: &FontCache) -> Rc<[Xywh]> {
+        if let Some((_, _, boxes)) = self.found.borrow().as_ref().filter(|(last, last_opts, _)| last == needle && last_opts.same_text(&opts)) {
+            return boxes.clone();
+        }
+        let Shape { style, text, common, .. } = &*self.shape;
+        let text = text.as_ref().filter(|text| text.has(needle, opts));
+        let boxes = text.map_or(Vec::new(), |text| text.find(style.as_ref(), &common.text_theme, &self.holder(), fonts, (needle, opts)));
+        let boxes: Rc<[Xywh]> = boxes.into();
+        *self.found.borrow_mut() = Some((needle.to_string(), opts, boxes.clone()));
+        boxes
+    }
+}
+
+// ─── What a search finds ─────────────────────────────────────────────────────
+
+/// A shape whose text has what is looked for.
+pub(crate) struct FoundShape {
+    pub(crate) shape: Rc<Shape>,
+    /// Where it is found on the sheet, px.
+    pub(crate) at: (f64, f64),
+}
+
+/// A shape that is larger than this has a place of its own for what is found in it, px. The
+/// corner of a smaller one is in view together with all of it.
+const LARGE: f64 = 300.0;
+
+/// Those of `objects` whose text has `needle`, each once, as a cell is, in their order. A
+/// shape is found at its corner, and a [`LARGE`] one at the first word that is found in it,
+/// as long as those before have less than [`MAX_LETTERS_IN_VIEW`] letters to lay out.
+///
+/// Declared: the text in a chart is not looked at. What is hidden is not there.
+pub(crate) fn find<'a>(objects: &'a [PageObject], needle: &'a str, opts: SearchOpts, fonts: &'a FontCache) -> impl Iterator<Item = FoundShape> + 'a {
+    let mut left = MAX_LETTERS_IN_VIEW;
+    objects.iter().filter_map(move |object| {
+        let Placed::Shape(shape) = &object.what else { return None };
+        if !shape.has(needle, opts) {
+            return None;
+        }
+        let (mut x, mut y, w, h) = object.bounds();
+        if w.max(h) > LARGE && shape.letters() <= left {
+            left -= shape.letters();
+            let first = shape.found(needle, opts, fonts).first().copied();
+            if let Some((first, text)) = first.zip(shape.text(fonts)) {
+                (x, y, ..) = text.box_of(object.frame, first);
+            }
+        }
+        Some(FoundShape { shape: shape.shape.clone(), at: (x.max(0.0), y.max(0.0)) })
+    })
 }

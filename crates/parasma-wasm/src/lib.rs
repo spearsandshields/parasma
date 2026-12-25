@@ -440,7 +440,7 @@ struct SearchMatch {
 /// Default is case-insensitive substring; toggles mirror Word's Find. `scope`
 /// is the SML Find "Within": active sheet (default) vs whole workbook — inert
 /// for WML (one logical document).
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 struct SearchOpts {
     case_sensitive: bool,
     whole_word: bool,
@@ -451,6 +451,12 @@ struct SearchOpts {
 }
 
 impl SearchOpts {
+    /// Whether the same texts match with `other`, wherever they are looked for.
+    #[cfg(feature = "sml")]
+    fn same_text(&self, other: &Self) -> bool {
+        (self.case_sensitive, self.whole_word) == (other.case_sensitive, other.whole_word)
+    }
+
     /// Parse the JS opts bag (`{ caseSensitive?, wholeWord?, scope? }`) into the
     /// native struct. Absent / non-object → all defaults (case-insensitive,
     /// substring, active-sheet scope). `scope: "workbook"` opts into the
@@ -6158,7 +6164,8 @@ impl Viewer {
                 .dyn_into::<CanvasRenderingContext2d>()?;
             let sq = self.search_query.borrow();
             let active = self.sml_active_cell_for_sheet(sheet as usize);
-            let sh = self.sml_search_highlight(&sq, active.as_deref());
+            let shape = s.active_shape();
+            let sh = self.sml_search_highlight(&sq, active.as_deref(), shape.as_deref());
             // The stored cell selection, but only when it
             // belongs to the sheet being painted (grid view is one sheet).
             let cell_sel = self.cell_selection.get().filter(|c| c.sheet == sheet);
@@ -6311,7 +6318,7 @@ impl Viewer {
         #[cfg(feature = "sml")]
         if let LoadedDoc::Sml(s) = &self.loaded {
             let query = self.search_query.borrow();
-            let active = self.sml_active_cell_for(idx as usize);
+            let (active, shape) = (self.sml_active_cell_for(idx as usize), s.active_shape());
             return s.paint_page(
                 p,
                 idx as usize,
@@ -6321,7 +6328,7 @@ impl Viewer {
                 &self.font_cache,
                 &self.chart_xml.borrow(),
                 clip,
-                self.sml_search_highlight(&query, active.as_deref()).as_ref(),
+                self.sml_search_highlight(&query, active.as_deref(), shape.as_deref()).as_ref(),
             );
         }
         #[cfg(feature = "pml")]
@@ -6979,7 +6986,8 @@ impl Viewer {
     /// ref, e.g. `"C7"`); `None`/`null` for WML & PML, which emphasise via the
     /// `active_index` instead. It is paired with `active_page` (the flat page the
     /// cell lives on) so the SML paint pass narrows to the page being painted —
-    /// mirroring WML's `(page, index)` page check.
+    /// mirroring WML's `(page, index)` page check. Shapes are found in a cell too:
+    /// `active_index` says which of the matches with this ref it is.
     #[wasm_bindgen(js_name = setSearchHighlight)]
     pub fn set_search_highlight(
         &self,
@@ -7003,6 +7011,20 @@ impl Viewer {
             Some(r) if active_page >= 0 => Some((active_page as usize, r)),
             _ => None,
         };
+        #[cfg(feature = "sml")]
+        self.find_active_shape(active_index);
+    }
+
+    /// Tell the sheets which match with its ref the active one is, and forget the cell if
+    /// it is a shape.
+    #[cfg(feature = "sml")]
+    fn find_active_shape(&self, index: i32) {
+        let LoadedDoc::Sml(s) = &self.loaded else { return };
+        let mut active = self.search_active_cell.borrow_mut();
+        let at = active.as_ref().and_then(|(page, cell)| Some((s.sheet_of_flat_page(*page)?, cell.as_str(), usize::try_from(index).ok()?)));
+        if s.search_at(at, &self.search_query.borrow(), self.search_opts.get(), &self.font_cache) {
+            *active = None;
+        }
     }
 
     /// The active cell's A1 ref IF the focused SML match lives on flat page `idx`,
@@ -7032,12 +7054,14 @@ impl Viewer {
 
     /// `idx` is the flat page being painted; `active_ref` is `sml_active_cell_for`'s
     /// result for that page (the caller resolves & holds it so its `&str` outlives
-    /// the borrow). `active_ref = Some` ⇒ that cell on THIS page paints hotter.
+    /// the borrow). `active_ref = Some` ⇒ that cell on THIS page paints hotter, and
+    /// `active_shape` the same for a shape, on every page that it lies on.
     #[cfg(feature = "sml")]
     fn sml_search_highlight<'a>(
         &self,
         query: &'a str,
         active_ref: Option<&'a str>,
+        active_shape: Option<&'a sml::objects::Shape>,
     ) -> Option<sml::render::SearchHighlight<'a>> {
         if query.is_empty() {
             return None;
@@ -7050,6 +7074,7 @@ impl Viewer {
             active: SEARCH_ACTIVE_ALPHA,
             active_fill: SEARCH_ACTIVE_COLOR,
             active_ref,
+            active_shape,
         })
     }
 
@@ -7818,11 +7843,12 @@ impl Viewer {
         // Source the 3 live overlays from engine state on `self`, mirroring the
         // in-process `paint_grid_viewport` path exactly (all RPC-synced to the
         // worker before this record via setSearchHighlight/docSetSelection/
-        // docSetSelectedObject). `sh` borrows `sq` + `active`, so both must outlive
-        // the paint_grid_into call — keep them as named locals.
+        // docSetSelectedObject). `sh` borrows `sq`, `active` + `shape`, so they must
+        // outlive the paint_grid_into call — keep them as named locals.
         let sq = self.search_query.borrow();
         let active = self.sml_active_cell_for_sheet(sheet as usize);
-        let sh = self.sml_search_highlight(&sq, active.as_deref());
+        let shape = s.active_shape();
+        let sh = self.sml_search_highlight(&sq, active.as_deref(), shape.as_deref());
         let cell_sel = self.cell_selection.get().filter(|c| c.sheet == sheet);
         let sel_obj = self.selected_object.borrow();
         let rec = crate::engine::displaylist::RecordingPainter::new();

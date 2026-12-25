@@ -21,7 +21,7 @@ const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relatio
 const LYING: [i64; 6] = [1056, 816, 67, 72, 922, 672];
 
 /// The part of a chart sheet with `setup` in its place.
-fn chart_sheet(setup: &str) -> String {
+pub(super) fn chart_sheet(setup: &str) -> String {
     format!(r#"<?xml version="1.0"?><chartsheet xmlns="{NS}" xmlns:r="{REL}"><sheetPr/><sheetViews><sheetView zoomToFit="1" workbookViewId="0"/></sheetViews>{setup}<drawing r:id="rId1"/></chartsheet>"#)
 }
 
@@ -30,14 +30,14 @@ fn work_sheet(cells: &str) -> String {
 }
 
 /// `what` at a place of its own, px.
-fn at([x, y, w, h]: [i64; 4], what: &str) -> String {
+pub(super) fn at([x, y, w, h]: [i64; 4], what: &str) -> String {
     let [x, y, w, h] = [x, y, w, h].map(|px| px * 9525);
     format!(r#"<xdr:absoluteAnchor><xdr:pos x="{x}" y="{y}"/><xdr:ext cx="{w}" cy="{h}"/>{what}<xdr:clientData/></xdr:absoluteAnchor>"#)
 }
 
 /// A workbook of `sheets` with their attributes, laid out. On each of its chart sheets
 /// `anchors` are drawn.
-fn opened(tab: usize, sheets: &[(&str, String)], anchors: &str) -> Viewer {
+pub(super) fn opened(tab: usize, sheets: &[(&str, String)], anchors: &str) -> Viewer {
     let listed: String = (sheets.iter().zip(1..)).map(|((attributes, _), n)| format!(r#"<sheet name="S{n}" sheetId="{n}" r:id="rId{n}" {attributes}/>"#)).collect();
     let book = format!(r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><bookViews><workbookView activeTab="{tab}"/></bookViews><sheets>{listed}</sheets></workbook>"#);
     let drawing = format!(r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="{REL}">{anchors}</xdr:wsDr>"#);

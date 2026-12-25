@@ -13,7 +13,7 @@ use crate::sml::SmlRenderer;
 use super::object_tests::{between, cells, drawn, emu_box, grid_cmds, marks, paper_cmds, point, shape, solid, COL, RECT, ROW};
 
 /// Arimo under the names that these sheets use.
-fn fonts() -> FontCache {
+pub(super) fn fonts() -> FontCache {
     let mut fc = super::calibri_font_cache();
     let arimo = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/test-fonts/Arimo-Regular.ttf")).expect("test font");
     for name in ["Minor", "Major", "List", "Own", "East"] {
@@ -24,21 +24,21 @@ fn fonts() -> FontCache {
     fc
 }
 
-fn text_body(body: &str, list: &str, paragraphs: &str) -> String {
+pub(super) fn text_body(body: &str, list: &str, paragraphs: &str) -> String {
     format!("<xdr:txBody><a:bodyPr {body}/><a:lstStyle>{list}</a:lstStyle>{paragraphs}</xdr:txBody>")
 }
 
-fn run(props: &str, text: &str) -> String {
+pub(super) fn run(props: &str, text: &str) -> String {
     format!("<a:r><a:rPr {props}/><a:t>{text}</a:t></a:r>")
 }
 
 /// A paragraph for each of `lines`.
-fn paragraphs(lines: &[&str]) -> String {
+pub(super) fn paragraphs(lines: &[&str]) -> String {
     lines.iter().map(|line| format!("<a:p>{}</a:p>", run("", line))).collect()
 }
 
 /// A shape without a fill that holds `text`, a `xdr:txBody`.
-fn holds(text: &str) -> String {
+pub(super) fn holds(text: &str) -> String {
     shape(RECT, text)
 }
 

@@ -580,7 +580,7 @@ export interface CellFragment {
  * One full-text-search match, joined to its on-page position (the async-seam
  * typing over the wasm `searchPage` primitive). A match
  * is a logical hit (WML: a paragraph's logical text spanning soft-wrapped lines;
- * SML: a cell's model string), carrying one rect per display-line-portion so a
+ * SML: a cell's model string, or the text of a shape), carrying one rect per display-line-portion so a
  * multi-line WML match paints as several rects — the same multi-rect shape the
  * comment-highlight core emits (see {@link CommentRect}). `y` is the match's
  * top in layout px within its page, for scroll-to (reuses the bookmark/anchor
@@ -592,6 +592,8 @@ export interface CellFragment {
  * on (invariant under the continuous grid's scroll-windowed cell slice, unlike a
  * bare enumeration index); `gridX`/`gridY` are the cell's top-left in CONTENT
  * space (gutter-exclusive, pre-zoom), for the grid scroller's scroll-to-match.
+ * A shape on a sheet has the cell that its text is found in, and its place there;
+ * so several matches can have one `cellRef`, the shapes first and then the cell.
  * `null`/`0` for WML & PML, which navigate via `page`/`y` instead.
  */
 export interface SearchMatch {
@@ -2562,7 +2564,7 @@ export class Viewer {
    * model or re-laying-out, so a per-keystroke query never invalidates layout.
    * Returns one {@link SearchMatch} per logical hit (WML: a paragraph's logical
    * text, which may span soft-wrapped display lines → multiple rects; SML: a
-   * matching cell's model string). `opts` defaults to case-insensitive substring
+   * matching cell's model string, or a shape's text). `opts` defaults to case-insensitive substring
    * on the active sheet; `scope: "workbook"` (SML only) widens past the active
    * sheet, in which case `idx` is ignored as a sheet selector.
    *
@@ -2630,7 +2632,8 @@ export class Viewer {
    *
    * `activeCellRef` is the SML active-match identity — the focused cell's A1 ref
    * (e.g. `"C7"`), paired with `activePage` so the SML paint pass narrows to the
-   * page it paints. Pass `null` for WML & PML, which emphasise via `activeIndex`.
+   * page it paints. `activeIndex` then counts the matches before it with the same
+   * `cellRef`. Pass `null` for WML & PML, where it counts those on the page.
    *
    * Stays SYNC: a fire-and-forget state set with no wasm READ and no
    * return value, so there is nothing to await — it does not sit on the
