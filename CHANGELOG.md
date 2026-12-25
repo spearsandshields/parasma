@@ -98,16 +98,19 @@ are held stable regardless.
   filter, show a small button, with another sign where a filter is set. It says that
   there is a filter and does nothing. It is on the screen only, not in print.
 - Spreadsheets: conditional formatting shows, on the screen and in print, for rules
-  that compare a cell with a number, a text, or TRUE or FALSE, that look for a text
-  in it, or that are for blank cells or for errors. A cell that meets such a rule
-  has its colours, font, lines and number format, also where it is empty or in a
-  table. The order of the rules counts, and so does "Stop If True". Rules with
-  other formulas, those for the top values, averages, duplicates and dates, and
-  colour scales, data bars and icons still show nothing. Where a rule with a format
-  cannot be worked out, a weaker one does not show in its place. No rule shows at a
-  formula whose result the file does not store. A search finds a
-  number as the cell's own format writes it, and a copy has it so. A cell is asked
-  for at most 100 rules, the first ones in their order.
+  that compare a cell with a value or with another cell, that look for a text in it,
+  that are for blank cells or for errors, and that go by a formula, such as those that
+  colour a whole row by one of its cells, or every other row. A formula can read single
+  cells of any sheet and use 38 functions, among them `AND`, `IF`, `ISBLANK`, `SEARCH`,
+  `MOD`, `ROW` and `TODAY`. Rules that only Excel 2010 and later ones know show as well.
+  A cell that meets a rule has its colours, font, lines and number format, also where it
+  is empty or in a table. The order of the rules counts, and so does "Stop If True".
+  Rules for the top values, averages, duplicates and dates, and colour scales, data bars
+  and icons still show nothing. So do rules whose formula needs a range of cells, a name,
+  another file or another function, and rules that read a formula whose result the file
+  does not store. Where a rule with a format cannot be worked out, a weaker one does not
+  show in its place. A search finds a number as the cell's own format writes it, and a
+  copy has it so. A cell is asked for at most 100 rules, the first ones in their order.
 - Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and
   the first column that the file writes, so the empty ones before them were
   missing. Printed pages still begin there.

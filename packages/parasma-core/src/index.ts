@@ -1709,9 +1709,7 @@ export class Viewer {
    * One spreadsheet's load: abort any prior layout, swap in the
    * workbook via `loadXlsx`, ensure the normal-style font (Calibri) is loaded so
    * cell text shapes, and kick off streaming grid pagination. Mirrors `#doLoad`'s
-   * abort/generation/streaming contract; the WML-only steps (field dates, image
-   * decode, per-run font planning) are skipped — the SML tracer paints cell text
-   * in the single normal font.
+   * abort/generation/streaming contract.
    */
   async #doLoadXlsx(bytes: Uint8Array, gen: number): Promise<DocumentInfo> {
     this.#assertAlive();
@@ -1738,6 +1736,10 @@ export class Viewer {
     // (kills the historical #wasm.loadXlsx bypass). In-process stays synchronous.
     if (this.#engine.capabilities.inProcessDoc) this.#wasm.loadXlsx(bytes);
     else await this.#engine.loadXlsx(bytes);
+    // What the formulas of its rules take for the time now.
+    const now = Date.now();
+    if (this.#engine.capabilities.inProcessDoc) this.#wasm.setNow(now);
+    else await this.#engine.setNow(now);
     this.#pageCount = 0;
     this.#loadComplete = false;
     this.#pageSize = this.#engine.capabilities.inProcessDoc

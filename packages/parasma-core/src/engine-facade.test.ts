@@ -403,5 +403,8 @@ describe("load routing (xlsx/pptx worker-ready, kills the bypass)", () => {
     const info = await worker.load(bytes);
     expect(info.documentKind).toBe("excel");
     expect(t.requests).toContain("loadXlsx"); // RED: the #wasm.loadXlsx bypass persists
+    // The rules of a workbook can ask what day it is, so it is told before any page is made.
+    const order = t.requests.filter((request) => ["loadXlsx", "setNow", "runLayout"].includes(request));
+    expect(order).toEqual(["loadXlsx", "setNow", "runLayout"]);
   });
 });
