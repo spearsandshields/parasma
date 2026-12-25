@@ -3,10 +3,12 @@
 
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::engine::fonts::{FaceCache, FontCache};
 use crate::engine::units::pt_to_px;
+use crate::repair::xml_scan::find_tag_end;
 
 use super::format::CellFormats;
 use super::index::{attr_bool_on, attr_val, SheetIndex};
@@ -120,7 +122,7 @@ impl RowHeights {
 pub(super) struct Raiser {
     row: u32,
     /// The byte of the sheet where the cell begins, if its text counts: one that wraps or
-    /// is turned. Else a line of its font does.
+    /// is turned, or whose runs can need more room than its font. Else a line of its font does.
     text_at: Option<NonZeroU32>,
     col: u16,
     /// Its place in the workbook's formats.
@@ -135,25 +137,33 @@ pub(super) struct Raiser {
 /// - cells in a row with a height in the file, or in a hidden column,
 /// - cells that are merged over several rows.
 ///
-/// Of a cell that is merged within its row only the font counts.
+/// Of a cell that is merged within its row only the font counts, and not that of a run.
 pub(super) struct Raisers<'a> {
     pub(super) found: Vec<Raiser>,
     formats: &'a CellFormats,
+    /// Whether any of them can raise a row.
+    by_format: bool,
+    /// Those of the workbook, or none if the runs of none can raise a row.
+    strings: &'a [CellString],
     columns: &'a [ColRun],
     regions: Walk,
     /// The row, and whether it asks for its height.
     row: (u32, bool),
+    /// The column of the last cell and the byte where it begins, as long as its runs can count.
+    cell: Option<(u32, usize)>,
 }
 
 impl<'a> Raisers<'a> {
-    pub(super) fn new(formats: &'a CellFormats, columns: &'a [ColRun], regions: Vec<MergeRegion>) -> Self {
-        Raisers { found: Vec::new(), formats, columns, regions: Walk::new(regions), row: (0, false) }
+    pub(super) fn new(formats: &'a CellFormats, strings: &'a [CellString], columns: &'a [ColRun], regions: Vec<MergeRegion>) -> Self {
+        let by_format = formats.any_can_raise();
+        Raisers { found: Vec::new(), formats, by_format, strings, columns, regions: Walk::new(regions), row: (0, false), cell: None }
     }
 
     /// The row number `row` begins with the tag `tag`.
     pub(super) fn row(&mut self, row: u32, asks: bool, tag: &str) {
         self.row = (row, asks);
-        if asks && attr_bool_on(tag, "customFormat") {
+        self.cell = None;
+        if asks && self.by_format && attr_bool_on(tag, "customFormat") {
             self.add_line(self.format(tag));
         }
     }
@@ -164,8 +174,12 @@ impl<'a> Raisers<'a> {
 
     /// A cell of the row in column `col` begins with the tag `tag` at the byte `at`.
     pub(super) fn cell(&mut self, col: u32, tag: &str, at: usize) {
+        self.cell = Some((col, at)).filter(|_| self.row.1);
+        if !self.row.1 || !self.by_format {
+            return;
+        }
         let format = self.format(tag);
-        if !self.row.1 || !self.formats.can_raise(format) || col_hidden(self.columns, col) {
+        if !self.formats.can_raise(format) || col_hidden(self.columns, col) {
             return;
         }
         let region = self.regions.over(self.row.0, col);
@@ -176,8 +190,34 @@ impl<'a> Raisers<'a> {
         if !reads || region.is_some() || tag.ends_with("/>") {
             return self.add_line(format);
         }
-        let text_at = NonZeroU32::new(at as u32);
-        self.found.push(Raiser { row: self.row.0, text_at, col: col as u16, format });
+        self.add_text(col, at, format);
+    }
+
+    /// The text of the cell in column `col` that begins at the byte `at` counts.
+    fn add_text(&mut self, col: u32, at: usize, format: u16) {
+        self.cell = None;
+        self.found.push(Raiser { row: self.row.0, text_at: NonZeroU32::new(at as u32), col: col as u16, format });
+    }
+
+    /// A tag inside that cell, of the local name `name`, is at the bytes `tag` of `xml`: its value,
+    /// which can name a string with runs, or what a run of its own says of its font.
+    pub(super) fn inside(&mut self, name: &[u8], xml: &[u8], tag: Range<usize>) {
+        let Some((col, at)) = self.cell else { return };
+        let written = |bytes| std::str::from_utf8(bytes).unwrap_or("");
+        let value = || attr_val(written(&xml[tag.clone()]), "val").unwrap_or("");
+        let cell = || written(&xml[at..find_tag_end(&xml[at..]).map_or(at, |end| at + end + 1)]);
+        let raises = match name {
+            b"v" if !self.strings.is_empty() => {
+                let place = xml[tag.end..].split(|&b| b == b'<').next().and_then(|place| written(place).parse::<usize>().ok());
+                place.and_then(|place| self.strings.get(place)).is_some_and(CellString::raises) && attr_val(cell(), "t") == Some("s")
+            }
+            b"sz" => value().parse().is_ok_and(|size: f64| size > self.formats.normal.face.size_pt),
+            b"vertAlign" => matches!(value(), "superscript" | "subscript"),
+            _ => return,
+        };
+        if raises && !col_hidden(self.columns, col) && self.regions.over(self.row.0, col).is_none() {
+            self.add_text(col, at, self.format(cell()));
+        }
     }
 
     /// One line in the font of `format`. Of several in a family the largest is
@@ -219,9 +259,12 @@ pub(super) fn one_line_px(line: f64) -> f64 {
 ///
 /// A cell needs so many rows of one line as its text takes lines, each as high as the
 /// largest font in it. One line counts only in a font larger than that of the Normal
-/// style, so that no row moves because another font stands in for that. [`Raisers`] says
-/// which cells count. The larger font that a rule (§18.3.1.10) gives a cell does not, as
-/// measured in Excel for Mac, and nor does that of a table's style, which is inferred from it.
+/// style, or with a raised or lowered part, so that no row moves because another font stands
+/// in for that. [`Raisers`] says which cells count.
+///
+/// Measured in Excel for Mac: the font of a cell counts beside those of its runs, also if all of
+/// its text is in smaller ones, and the larger font that a rule (§18.3.1.10) gives a cell does
+/// not. Nor does that of a table's style, which is inferred from it.
 ///
 /// What Excel wrote in public files agrees with all that. Declared, not measured:
 /// that the row's own format counts like an empty cell, and that the format of a
@@ -256,7 +299,7 @@ pub(super) fn row_heights(
         // Only text wraps.
         let held = held.filter(|(value, _)| format.turn.is_some() || value.side() == HAlign::Left);
         let turn = format.turn.filter(|_| held.is_some());
-        let mut in_font = held.as_ref().map(|(value, _)| format.fonts(value)).unwrap_or_default();
+        let mut in_font = held.as_ref().filter(|_| time > 0).map(|(value, _)| format.fonts(value)).unwrap_or_default();
         if in_font.len() > 1 {
             let asking = in_font.len() * FONT_TIME;
             time = time.checked_sub(asking).unwrap_or_else(|| {
@@ -265,13 +308,17 @@ pub(super) fn row_heights(
             });
         }
         let ruler = if in_font.is_empty() { rulers.of(&format.font).1.clone() } else { rulers.of_text(&in_font) };
-        let (above, below) = ruler.line();
-        let line = one_line_px(above + below);
+        let line = ruler.px_of(0..usize::MAX);
         // Only a text wraps, which stands at the left, or in a turned cell where that has it.
         let side = turn.map_or(HAlign::Left, |turn| turn.sides(HAlign::Left, format.v_align).0);
         let indent = format.indents(side, || *step).iter().sum::<f64>();
         let need = |Extent { length, thick, .. }| turn.map_or(thick, |turn| turn.height(length + indent, thick));
-        let extent = held.map_or(Extent { lines: 1, length: 0.0, thick: line }, |(value, text)| {
+        let one_line = Extent { lines: 1, length: 0.0, thick: line };
+        let raises = in_font.len() > 1 && in_font.iter().any(|(_, font)| font.raises(&formats.normal.face))
+            || in_font.iter().any(|(_, font)| font.face.size_pt > formats.normal.face.size_pt);
+        // That of the cell itself, beside runs.
+        let least = if turn.is_none() && formats.is_large(raiser.format) { rulers.of(&format.font).1.px_of(0..0) } else { 0.0 };
+        let extent = held.filter(|_| format.wrap || turn.is_some()).map_or(one_line, |(value, text)| {
             let wraps = format.wrap && value.side() == HAlign::Left;
             let column = index.col_px(raiser.col.into(), mdw);
             let ends = match turn {
@@ -291,8 +338,8 @@ pub(super) fn row_heights(
                 extent(&text, ends, &ruler, &|extent| need(extent) >= HIGHEST_PX, &mut time)
             })
         });
-        let need = need(extent).min(HIGHEST_PX) * 0.75;
-        if (extent.lines > 1 || turn.is_some() || formats.is_large(raiser.format)) && need > index.default_row_height_pt {
+        let need = need(extent).max(least).min(HIGHEST_PX) * 0.75;
+        if (extent.lines > 1 || turn.is_some() || raises || least > 0.0) && need > index.default_row_height_pt {
             match fitted.last_mut() {
                 Some((row, highest)) if *row == raiser.row => *highest = highest.max(need),
                 _ => fitted.push((raiser.row, need)),

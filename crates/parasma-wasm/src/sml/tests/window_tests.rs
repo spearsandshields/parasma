@@ -200,7 +200,7 @@ fn grid_cell_at_resolves_covered_cell_to_its_anchor() {
 fn idx_of(body: &str) -> SheetIndex {
     let xml =
         format!(r#"<worksheet xmlns="{NS}"><sheetData>{body}</sheetData></worksheet>"#);
-    SheetIndex::build("T".into(), xml.into_bytes(), &CellFormats::default()).expect("index build")
+    SheetIndex::build("T".into(), xml.into_bytes(), &CellFormats::default(), &[]).expect("index build")
 }
 
 /// Parse rows via N chunk-aligned envelope slices and via ONE full-range
@@ -269,7 +269,7 @@ fn a_slice_of_rows_leaves_out_what_follows_them() {
         let xml = format!(
             r#"<x:worksheet xmlns:x="{NS}"><x:sheetData><x:row r="1"><x:c r="A1"><x:v>7</x:v></x:c></x:row></x:sheetData>{tail}</x:worksheet>"#
         );
-        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &CellFormats::default()).expect("index");
+        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &CellFormats::default(), &[]).expect("index");
         assert_eq!(&*window::parse_rows_window(&idx, 1, 1, &[], &CellFormats::default())[0].cells[0].value.bar_text(), "7");
         idx.envelope(0, 1)
     };
@@ -291,7 +291,7 @@ fn what_stands_in_a_comment_after_the_sheet_ends_nothing() {
         let xml = format!(
             r#"<?xml version="1.0"?><!-- <a></a> --><x:worksheet xmlns:x="{NS}"><x:sheetData><x:row r="1"><x:c r="A1"><x:v>7</x:v></x:c></x:row></x:sheetData>{before}</x:worksheet>{after}"#
         );
-        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &CellFormats::default()).expect("index");
+        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &CellFormats::default(), &[]).expect("index");
         let rows = window::parse_rows_window(&idx, 1, 1, &[], &CellFormats::default());
         assert_eq!(rows.first().map(|row| &row.cells[0].value), Some(&CellValue::Number(7.0)), "{before:?} {after:?}");
     }
@@ -323,7 +323,7 @@ fn envelope_cdata_quotes_and_prefixed_streams_survive_slicing() {
     let xml = format!(
         r#"<x:worksheet xmlns:x="{NS}"><x:sheetData><x:row r="1"><x:c r="A1" t="n"><x:v>7</x:v></x:c></x:row><x:row><x:c r="A2" t="n"><x:v>8</x:v></x:c></x:row></x:sheetData></x:worksheet>"#
     );
-    let idx = SheetIndex::build("X".into(), xml.into_bytes(), &CellFormats::default()).expect("index");
+    let idx = SheetIndex::build("X".into(), xml.into_bytes(), &CellFormats::default(), &[]).expect("index");
     let rows = window::parse_rows_window(&idx, 2, 2, &[], &formats);
     assert_eq!(rows.len(), 1, "r-less prefixed row sliced alone");
     assert_eq!(rows[0].row, 2, "stamped r on a PREFIXED r-less row");

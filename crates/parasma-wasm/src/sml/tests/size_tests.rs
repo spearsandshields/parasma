@@ -263,10 +263,10 @@ fn two_cells_far_apart_are_not_millions_of_pages() {
 fn a_part_that_is_named_many_times_is_read_a_few_times() {
     let xml = sheet(1, 1, r#"<c r="@"><v>1</v></c>"#, "").into_bytes();
     let names = || (1..=5).map(|i| format!("S{i}").into()).collect();
-    let (sheets, warnings) = index_sheets(names(), |_| Ok(xml.clone()), &Default::default(), xml.len());
+    let (sheets, warnings) = index_sheets(names(), |_| Ok(xml.clone()), &Default::default(), &[], xml.len());
     assert_eq!((sheets.len(), warnings.len()), (3, 2), "one, and copies until the limit is passed");
     let other = |i: usize| sheet(1, 1, &format!(r#"<c r="@"><v>{i}</v></c>"#), "").into_bytes();
-    assert_eq!(index_sheets(names(), |i| Ok(other(i)), &Default::default(), 0).0.len(), 5, "as long, but not the same");
+    assert_eq!(index_sheets(names(), |i| Ok(other(i)), &Default::default(), &[], 0).0.len(), 5, "as long, but not the same");
 
     const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     let pictures = 1..=5;

@@ -9,7 +9,7 @@ use crate::engine::numfmt::{cell_text, MAX_CELL_CHARS};
 
 use super::format::CellFont;
 use super::index::attr_val;
-use super::runs::Run;
+use super::runs::{Run, Runs};
 
 /// The text of a cell: its letters, and its runs, if parts of it have fonts of their own.
 ///
@@ -19,7 +19,7 @@ use super::runs::Run;
 pub(crate) struct CellString {
     pub(super) letters: Rc<str>,
     /// As few bytes as can be where there are none: a workbook can have a million strings.
-    pub(super) runs: Option<Rc<Vec<Run>>>,
+    pub(super) runs: Option<Rc<Runs>>,
 }
 
 impl CellString {
@@ -27,7 +27,7 @@ impl CellString {
     /// and its font. There is at least one.
     pub(super) fn parts<'a>(&'a self, own: &'a Rc<CellFont>) -> Vec<(usize, &'a Rc<CellFont>)> {
         let mut parts: Vec<(usize, &Rc<CellFont>)> = Vec::new();
-        for Run { end, font } in self.runs.iter().flat_map(|runs| runs.iter()) {
+        for Run { end, font } in self.runs.iter().flat_map(|runs| &runs.list) {
             let font = font.as_ref().unwrap_or(own);
             match parts.last_mut() {
                 Some(last) if last.1 == font => last.0 = *end,
@@ -38,6 +38,11 @@ impl CellString {
             parts.push((self.len(), own));
         }
         parts
+    }
+
+    /// Whether a run of it can need a row that is higher than the default.
+    pub(super) fn raises(&self) -> bool {
+        self.runs.as_ref().is_some_and(|runs| runs.raises)
     }
 }
 

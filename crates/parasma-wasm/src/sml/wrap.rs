@@ -47,6 +47,8 @@ pub(super) struct Ruler<'r, 'f> {
     pub(super) scale: f64,
     /// The pixels under the font for an accounting underline ([`Self::rules`]).
     pub(super) foot: f64,
+    /// The pixels above and below its line that raised or lowered text asks for in a row.
+    more: (f64, f64),
     /// Where each part of the text ends, and the ruler for its font. None if all of it is in
     /// one font, that of this one.
     parts: Vec<(usize, Ruler<'r, 'f>)>,
@@ -62,12 +64,18 @@ impl<'r, 'f> Ruler<'r, 'f> {
             UnderlineStyle::DoubleAccounting => 1.0 + SECOND_LINE_PX,
             _ => 0.0,
         };
-        Ruler { scale, foot, ..Self::of(fonts.resolve(family, weight, font.italic), font.face.size_pt * scale, faces) }
+        let script = SCRIPT_ROOM * pt_to_px(font.face.size_pt);
+        let more = match font.vert_align {
+            VertAlign::Superscript => (script, 0.0),
+            VertAlign::Subscript => (0.0, script),
+            VertAlign::Baseline => (0.0, 0.0),
+        };
+        Ruler { scale, foot, more, ..Self::of(fonts.resolve(family, weight, font.italic), font.face.size_pt * scale, faces) }
     }
 
     /// For a `font` as it is.
     pub(super) fn of(font: Option<&'f LoadedFont>, font_pt: f64, faces: &'r FaceCache<'f>) -> Self {
-        Ruler { font, font_pt, faces, scale: 1.0, foot: 0.0, parts: Vec::new() }
+        Ruler { font, font_pt, faces, scale: 1.0, foot: 0.0, more: (0.0, 0.0), parts: Vec::new() }
     }
 
     /// The rulers for the fonts of the text, one after another.
@@ -115,7 +123,7 @@ impl<'r, 'f> Ruler<'r, 'f> {
     /// Tells what it measures from what others do: the fonts, their sizes, and where each ends.
     pub(super) fn look(&self) -> u64 {
         let id = self.font.map_or(0, |font| font.id as u64);
-        let own = [id, self.font_pt.to_bits(), self.scale.to_bits(), self.foot.to_bits()];
+        let own = [id, self.font_pt.to_bits(), self.scale.to_bits(), self.foot.to_bits(), self.more.0.to_bits()];
         mix(own.into_iter().chain(self.parts.iter().flat_map(|(end, ruler)| [*end as u64, ruler.look()])))
     }
 
@@ -129,6 +137,14 @@ impl<'r, 'f> Ruler<'r, 'f> {
     pub(super) fn line_of(&self, text: Range<usize>) -> (f64, f64) {
         let lines = self.over(text).map(|(_, ruler)| ruler.own_line());
         lines.reduce(|line, own| (line.0.max(own.0), line.1.max(own.1))).expect("a text has a font")
+    }
+
+    /// The pixels that a line with the bytes of `text` takes in the height of a row.
+    pub(super) fn px_of(&self, text: Range<usize>) -> f64 {
+        let mixed = !self.parts.is_empty();
+        let lines = self.over(text).map(|(_, ruler)| (ruler.own_line(), if mixed { ruler.more } else { (0.0, 0.0) }));
+        let (above, below) = lines.fold((0.0, 0.0), |line: (f64, f64), (own, more)| (line.0.max(own.0 + more.0), line.1.max(own.1 + more.1)));
+        one_line_px(above + below)
     }
 
     /// The line of the one font that this is for, about that of Calibri as long as the font
@@ -207,6 +223,13 @@ impl<'r, 'f> Ruler<'r, 'f> {
 pub(super) fn mix(parts: impl IntoIterator<Item = u64>) -> u64 {
     parts.into_iter().fold(0, |mix: u64, part| (mix.rotate_left(29) ^ part).wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }
+
+/// How much more than its line a raised or lowered part of a text asks for in a row, as a share
+/// of the size that it has otherwise. Measured in Excel for Mac for the sizes 11, 16, 24 and 36
+/// beside words in the same font: 2 points, 3 or 4, 4, and 7 or 6. Declared, not measured: a cell
+/// whose text is all raised, or lowered, has a row of its line, and one with both has room for
+/// both.
+const SCRIPT_ROOM: f64 = 0.18;
 
 /// The rulers for the fonts of cells, each font looked up once. All of them have to be there as
 /// long as this is.
@@ -432,7 +455,7 @@ pub(super) fn columns(text: &str, letters: &[Line], most: usize) -> Vec<Range<us
 }
 
 /// How many lines a text takes, the advance of the longest without kerning, and the pixels that
-/// they take in the height of a row, each as many as [`one_line_px`] has. For letters below
+/// they take in the height of a row, each as many as [`Ruler::px_of`] has. For letters below
 /// each other those are what the longest column has, and no advance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Extent {
@@ -450,11 +473,11 @@ pub(super) struct Extent {
 /// time of [`FONT_TIME`] bytes.
 pub(super) fn extent(text: &str, ends: Ends, ruler: &Ruler, enough: &dyn Fn(Extent) -> bool, left: &mut usize) -> Extent {
     let mut len = SHORT_TEXT;
-    let highest = line_px(ruler.line());
+    let highest = ruler.px_of(0..usize::MAX);
     // Of the lines that begin so many bytes after the start of the text.
     let thick = |lines: &[Range<usize>], start: usize| match ruler.parts.is_empty() {
         true => lines.len() as f64 * highest,
-        false => lines.iter().map(|line| line_px(ruler.line_of(start + line.start..start + line.end))).sum(),
+        false => lines.iter().map(|line| ruler.px_of(start + line.start..start + line.end)).sum(),
     };
     loop {
         let part = &text[..boundary(text, len)];
@@ -492,11 +515,6 @@ pub(super) fn extent(text: &str, ends: Ends, ruler: &Ruler, enough: &dyn Fn(Exte
         }
         len *= 4;
     }
-}
-
-/// [`one_line_px`] for a line that goes so far above its baseline and below it.
-fn line_px((above, below): (f64, f64)) -> f64 {
-    one_line_px(above + below)
 }
 
 /// How many times longer it takes to shape a text than to add up its letters.
@@ -681,7 +699,9 @@ impl BrokenLines {
         if kept.places.is_empty() || kept.bytes > MOST_KEPT_BYTES {
             *kept = Kept { places: std::iter::repeat_with(|| None).take(MOST_KEPT).collect(), bytes: 0 };
         }
-        let place = (mix([text.as_ptr() as u64, by.0, ends.bits()]) % MOST_KEPT as u64) as usize;
+        // Texts that stand close together in memory, as those of a window do, have no place in common.
+        let place = (text.as_ptr() as u64).wrapping_add(mix([by.0, ends.bits()]));
+        let place = (place % MOST_KEPT as u64) as usize;
         if let Some(broken) = kept.places[place].as_ref().filter(|b| Rc::ptr_eq(&b.text, text) && b.by == by) {
             return broken.lines.clone();
         }

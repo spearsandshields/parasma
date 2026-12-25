@@ -427,3 +427,84 @@ fn a_large_cell_with_a_small_word_has_both() {
         assert!(near(view.texts[1].x, 3.0 + wide("Total", 22.0)) && view.texts[0].y == view.texts[1].y);
     }
 }
+
+/// How many pixels a row with `cells` has that the file gives no height, the same on the grid and
+/// on paper. `strings` are those of the table, and `rest` comes after the rows.
+fn height(strings: &[String], cells: &str, rest: &str) -> f64 {
+    let end = |cells: &str| {
+        let rows = format!(r#"<row r="1">{cells}</row><row r="2">{}</row>"#, cell("H2", 0, &plain("end")));
+        let r = book(strings, &format!("<sheetData>{rows}</sheetData>{rest}"));
+        views(&r, &calibri_font_cache()).map(|view| view.texts.iter().find(|text| text.text == "end").expect("end").y)
+    };
+    let ([there, paper], [alone, blank]) = (end(cells), end(""));
+    assert!(near(there - alone, paper - blank), "{} on the grid, {} on paper", there - alone, paper - blank);
+    (there - alone).round() + ROW
+}
+
+/// The default, and a row of one line in the test font at 11 and at 22 points.
+const ROW: f64 = 20.0;
+const SMALL_LINE: f64 = 19.0;
+const LARGE_LINE: f64 = 36.0;
+
+/// Measured in Excel for Mac, but for a cell that wraps in a larger font, and for merged ones.
+#[test]
+fn a_large_word_makes_its_row_higher() {
+    let large = |text: &str| run(r#"<sz val="22"/>"#, text);
+    let one = |format: usize, runs: &str| height(&[], &cell("A1", format, runs), "");
+    let mixed = run("", "aa ") + &large("BB");
+    assert_eq!(one(0, &mixed), LARGE_LINE);
+    assert_eq!(height(&[mixed.clone()], r#"<c r="A1" t="s"><v>0</v></c>"#, ""), LARGE_LINE, "a string of the table too");
+    assert_eq!(one(0, &large("all of it")), LARGE_LINE);
+    assert_eq!(one(LARGE, &run("", "all of it")), LARGE_LINE, "the font of the cell counts beside its runs");
+    assert_eq!(one(LARGE_WRAPS, &run("", "all of it")), LARGE_LINE, "also where it wraps");
+    assert_eq!(one(0, &(run("", "aa\n") + &large("BB") + &run("", "\ncc"))), LARGE_LINE, "a break makes no line here");
+    assert_eq!(one(0, &(run("<b/>", "aa ") + &run(r#"<sz val="8"/>"#, "bb"))), ROW);
+    assert_eq!(one(FILLS, &mixed), ROW, "it is drawn in one font");
+
+    let two = cell("A1", 0, &mixed) + &cell("B1", 0, &run(r#"<sz val="30"/>"#, "higher"));
+    assert!(height(&[], &two, "") > LARGE_LINE + 10.0, "the highest cell counts");
+    let merged = |area: &str| height(&[], &cell("A1", 0, &mixed), &format!(r#"<mergeCells><mergeCell ref="{area}"/></mergeCells>"#));
+    assert_eq!(merged("A1:B1"), ROW);
+    assert_eq!(merged("A1:A2"), ROW);
+}
+
+/// Measured in Excel for Mac: a raised or lowered word needs more than its line. One that is all
+/// of the text does not here, which is declared.
+#[test]
+fn a_raised_word_makes_its_row_higher() {
+    for script in ["superscript", "subscript"] {
+        let raised = |size: usize, text: &str| run(&format!(r#"<sz val="{size}"/><vertAlign val="{script}"/>"#), text);
+        let one = |format: usize, size: usize| height(&[], &cell("A1", format, &(plain("aa") + &raised(size, "1"))), "");
+        assert_eq!(one(0, 11), ROW + 2.0);
+        assert_eq!(one(LARGE, 22), LARGE_LINE + 5.0);
+        assert_eq!(height(&[], &cell("A1", 0, &raised(11, "1")), ""), ROW);
+    }
+}
+
+/// Measured in Excel for Mac. All of them show then.
+#[test]
+fn each_line_has_the_height_of_its_own_runs() {
+    let runs = run("", "aa\n") + &run(r#"<sz val="22"/>"#, "BB") + &run("", "\ncc");
+    assert_eq!(height(&[], &cell("A1", WRAPS, &runs), ""), 2.0 * SMALL_LINE + LARGE_LINE);
+    let r = book(&[], &format!(r#"<sheetData><row r="1">{}</row></sheetData>"#, cell("A1", WRAPS, &runs)));
+    for view in views(&r, &calibri_font_cache()) {
+        let y: Vec<_> = view.texts.iter().map(|text| text.y).collect();
+        let tops = [0.0, SMALL_LINE, SMALL_LINE + LARGE_LINE];
+        let expected = [11.0, 22.0, 11.0].iter().zip(tops).map(|(size, top)| top + line(*size).0);
+        assert!(expected.zip(&y).all(|(expected, y)| (expected - y).abs() < 0.6), "{y:?}");
+    }
+    // By words: in 22 points one has room in the column, in 11 points two.
+    let words = "abc abc abc abc";
+    assert_eq!(height(&[], &cell("A1", WRAPS, &run(r#"<sz val="22"/>"#, words)), ""), 4.0 * LARGE_LINE);
+    assert_eq!(height(&[], &cell("A1", WRAPS, &run("", words)), ""), 2.0 * SMALL_LINE);
+}
+
+#[test]
+fn turned_and_stacked_runs_have_room_in_their_row() {
+    let runs = |size: usize| run("", "ab") + &run(&format!(r#"<sz val="{size}"/>"#), "cd");
+    let of = |format: usize, size: usize| height(&[], &cell("A1", format, &runs(size)), "");
+    let long = |size: f64| wide("ab", 11.0) + wide("cd", size);
+    assert!((of(UP, 22) - of(UP, 11) - (long(22.0) - long(11.0))).abs() <= 1.0);
+    assert!(of(SLANTED, 22) > of(SLANTED, 11) + 15.0);
+    assert!((of(STACKED, 22) - of(STACKED, 11) - 2.0 * (LARGE_LINE - SMALL_LINE)).abs() <= 1.0);
+}

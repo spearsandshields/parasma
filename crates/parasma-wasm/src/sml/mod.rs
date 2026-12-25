@@ -305,7 +305,8 @@ impl SmlRenderer {
         // sheet whose husk cannot parse even after the <col> repair is dropped
         // with a warning, never failing the workbook (the shim's Layer 1).
         let names: Vec<Rc<str>> = wb.sheet_names().into_iter().map(|s| model::sheet_name(s).into()).collect();
-        let (mut indexes, warnings) = index_sheets(names, |i| wb.sheet_xml(i).map_err(|e| e.to_string()), &formats, MAX_REPEATED_BYTES);
+        let raising = if shared_strings.iter().any(CellString::raises) { &shared_strings[..] } else { &[] };
+        let (mut indexes, warnings) = index_sheets(names, |i| wb.sheet_xml(i).map_err(|e| e.to_string()), &formats, raising, MAX_REPEATED_BYTES);
         if let Some(pkg) = &mut opc_pkg {
             let styles = table_styles::TableStyles::read(wb.styles(), &formats.dxfs, &color_ctx);
             table::read_tables(pkg, &book, styles, &mut indexes);
@@ -1585,11 +1586,13 @@ impl reads::Book for SmlRenderer {
 }
 
 /// Index the sheets called `names`, the XML of each from `sheet_xml`, up to
-/// `most_repeated` bytes of sheets that are the same as an earlier one.
+/// `most_repeated` bytes of sheets that are the same as an earlier one. The rest as
+/// [`SheetIndex::build`] has it.
 fn index_sheets(
     names: Vec<Rc<str>>,
     mut sheet_xml: impl FnMut(usize) -> Result<Vec<u8>, String>,
     formats: &CellFormats,
+    strings: &[CellString],
     most_repeated: usize,
 ) -> (Vec<SheetIndex>, Vec<SheetWarning>) {
     let mut indexes: Vec<SheetIndex> = Vec::with_capacity(names.len());
@@ -1603,7 +1606,7 @@ fn index_sheets(
         let index = if repeated > most_repeated {
             Err("too many sheets have the same content".to_string())
         } else {
-            sheet_xml(sheet).and_then(|xml| SheetIndex::build(name, xml, formats))
+            sheet_xml(sheet).and_then(|xml| SheetIndex::build(name, xml, formats, strings))
         };
         match index {
             Ok(mut index) => {

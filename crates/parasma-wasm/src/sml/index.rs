@@ -65,7 +65,7 @@ use super::merges::{parse_merge_ref, Merges};
 use super::rules::Rules;
 use super::runs::RunFamilies;
 use super::table::Tables;
-use super::text;
+use super::text::{self, CellString};
 use super::model::{
     cell_column, collect_col_runs, frozen_pane, rows_fit, sheet_defaults, ColRun, ColWidth, ViewFlags, MAX_ADDRESSABLE_ROW,
 };
@@ -158,7 +158,9 @@ impl SheetIndex {
     /// Build the index from a sheet's raw (decompressed, possibly
     /// package-repaired) worksheet XML. O(bytes): one span scan + one row
     /// scan + the husk parse (tiny — sheetData is spliced out).
-    pub(crate) fn build(name: Rc<str>, mut xml: Vec<u8>, formats: &CellFormats) -> Result<SheetIndex, String> {
+    ///
+    /// `strings` are those of the workbook, or none if the runs of none can raise a row.
+    pub(crate) fn build(name: Rc<str>, mut xml: Vec<u8>, formats: &CellFormats, strings: &[CellString]) -> Result<SheetIndex, String> {
         let span = find_sheet_data(&xml);
         let (content, husk) = match &span {
             Some(sd) if !sd.self_closing => (
@@ -202,8 +204,7 @@ impl SheetIndex {
         let merges = Rc::new(Merges::of(&rs));
         let pane = frozen_pane(&rs);
 
-        let fits = rows_fit(&rs) && formats.any_can_raise();
-        let mut raisers = fits.then(|| Raisers::new(formats, &col_runs, merges.iter().copied().collect()));
+        let mut raisers = rows_fit(&rs).then(|| Raisers::new(formats, strings, &col_runs, merges.iter().copied().collect()));
         let mut families = RunFamilies::new(&formats.run_fonts);
         let rows = scan_rows(&mut xml, content.clone(), &mut raisers, &mut families);
         let raisers = raisers.map_or(Box::default(), |raisers| raisers.found.into());
@@ -735,6 +736,9 @@ fn scan_rows(b: &mut [u8], span: Range<usize>, raisers: &mut Option<Raisers>, fa
             text::trim(&mut b[..end], at, tag_gt);
         } else {
             families.tag(local, &b[at..=tag_gt]);
+            if let Some(raisers) = raisers {
+                raisers.inside(local, b, at..tag_gt + 1);
+            }
         }
     }
     if let Some(e) = out.last_mut().filter(|e| e.byte_end == 0) {
@@ -823,7 +827,7 @@ mod tests {
     }
 
     fn build(body: &str) -> SheetIndex {
-        SheetIndex::build("T".into(), ws(body), &Default::default()).expect("index build")
+        SheetIndex::build("T".into(), ws(body), &Default::default(), &[]).expect("index build")
     }
 
     #[test]
@@ -888,7 +892,7 @@ mod tests {
         let xml = format!(
             r#"<worksheet xmlns="{NS}"><dimension ref="A1"/><sheetData/></worksheet>"#
         );
-        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &Default::default()).expect("build");
+        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &Default::default(), &[]).expect("build");
         assert!(idx.rows.is_empty());
         assert!(idx.sheet_data.is_empty());
         assert_eq!(idx.used_range_v1, None, "the fork-mirror range of an empty sheet");
@@ -917,7 +921,7 @@ mod tests {
         let xml = format!(
             r#"<worksheet xmlns="{NS}"><dimension ref="B2:D9"/><sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews><sheetFormatPr defaultRowHeight="12" defaultColWidth="11"/><cols><col min="2" max="3" width="14" customWidth="1"/></cols><sheetData><row r="2" ht="20"><c r="B2" t="n"><v>1</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="B2:C3"/></mergeCells></worksheet>"#
         );
-        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &Default::default()).expect("build");
+        let idx = SheetIndex::build("T".into(), xml.into_bytes(), &Default::default(), &[]).expect("build");
         assert_eq!(idx.default_row_height_pt, 12.0);
         assert_eq!(idx.default_col_width, ColWidth::Stored(11.0));
         assert!(!idx.view.grid_lines);

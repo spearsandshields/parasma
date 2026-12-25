@@ -248,6 +248,7 @@ mod tests {
             "S".into(),
             b"<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>".to_vec(),
             &Default::default(),
+            &[],
         )
         .expect("index");
         idx.geom_v2(crate::sml::heights::RowHeights::given(&idx).into(), 7.0, &[], &[])
@@ -256,7 +257,7 @@ mod tests {
     // A geom over a small populated sheet with a couple of merges.
     fn merged_geom() -> (IndexGeom, std::rc::Rc<Merges>) {
         let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:C7"/><sheetData><row r="1"><c r="A1"/></row><row r="7"><c r="C7"/></row></sheetData><mergeCells count="2"><mergeCell ref="A1:C1"/><mergeCell ref="B3:C4"/></mergeCells></worksheet>"#;
-        let idx = crate::sml::index::SheetIndex::build("S".into(), xml.as_bytes().to_vec(), &Default::default())
+        let idx = crate::sml::index::SheetIndex::build("S".into(), xml.as_bytes().to_vec(), &Default::default(), &[])
             .expect("index");
         let merges = idx.merges.clone();
         (idx.geom_v2(crate::sml::heights::RowHeights::given(&idx).into(), 7.0, &[], &[]), merges)

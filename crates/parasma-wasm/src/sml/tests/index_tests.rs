@@ -69,7 +69,7 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
             continue;
         };
         let xml = wb.sheet_xml(wi).expect("sheet_xml");
-        let idx = SheetIndex::build(name.as_str().into(), xml, &Default::default()).expect("index build");
+        let idx = SheetIndex::build(name.as_str().into(), xml, &Default::default(), &[]).expect("index build");
 
         // ── husk metadata == eager model metadata ────────────────────────────
         let mut model = SheetModel::from_resolved(
@@ -287,7 +287,7 @@ fn stamped_ci_index_records_rless_heights_merges_and_distrust_fields() {
     ))
     .expect("open");
     let xml = wb.sheet_xml(0).expect("sheet_xml");
-    let idx = SheetIndex::build("Stamped".into(), xml, &Default::default()).expect("build");
+    let idx = SheetIndex::build("Stamped".into(), xml, &Default::default(), &[]).expect("build");
     let rows = STAMPED_CI_ROWS;
     let half = rows / 2;
 
@@ -331,7 +331,7 @@ fn understating_stamp_keeps_scanned_truth_distinct() {
     <row r="10"><c r="E10" t="n"><v>5</v></c></row>
   </sheetData>
 </worksheet>"#;
-    let idx = SheetIndex::build("S".into(), xml.as_bytes().to_vec(), &Default::default()).expect("build");
+    let idx = SheetIndex::build("S".into(), xml.as_bytes().to_vec(), &Default::default(), &[]).expect("build");
     assert_eq!(idx.stamped_dimension, Some((1, 1, 2, 2)), "the file's (lying) claim");
     assert_eq!(idx.content_bounds, Some((1, 1, 10, 5)), "the scanned truth");
     assert_eq!(idx.used_range_v1, Some((1, 1, 10, 5)), "fork-mirror range (rows-derived)");
@@ -356,7 +356,7 @@ fn sparse_stamp_indexes_present_rows_only_with_closed_form_extent() {
   </sheetData>
 </worksheet>"#
     );
-    let idx = SheetIndex::build("S".into(), xml.into_bytes(), &Default::default()).expect("build");
+    let idx = SheetIndex::build("S".into(), xml.into_bytes(), &Default::default(), &[]).expect("build");
     assert_eq!(idx.rows.len(), 3, "sparse: present rows only");
     assert_eq!(idx.used_range_v1, Some((1, 1, total, 10)));
 
@@ -391,7 +391,7 @@ fn perf_index_stamped_1m() {
     let xml_len = xml.len();
 
     let t = Instant::now();
-    let idx = SheetIndex::build("Stamped".into(), xml, &Default::default()).expect("build");
+    let idx = SheetIndex::build("Stamped".into(), xml, &Default::default(), &[]).expect("build");
     let build_ms = t.elapsed().as_secs_f64() * 1e3;
 
     assert_eq!(idx.rows.len(), STAMPED_1M_ROWS as usize, "all physically-present rows indexed");

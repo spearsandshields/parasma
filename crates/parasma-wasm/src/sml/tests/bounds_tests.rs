@@ -20,7 +20,7 @@ use super::{calibri_font_cache, sst, xlsx_with};
 const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
 fn index_of(sheet_xml: &str) -> SheetIndex {
-    SheetIndex::build("Sheet1".into(), sheet_xml.as_bytes().to_vec(), &Default::default()).expect("index build")
+    SheetIndex::build("Sheet1".into(), sheet_xml.as_bytes().to_vec(), &Default::default(), &[]).expect("index build")
 }
 
 // ─── (1) the RENDERED-cell column entry point ────────────────────────────────

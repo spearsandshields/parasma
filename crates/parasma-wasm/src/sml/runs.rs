@@ -22,6 +22,14 @@ pub(super) struct Run {
     pub(super) font: Option<Rc<CellFont>>,
 }
 
+/// The runs of a text, one after another.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Runs {
+    pub(super) list: Vec<Run>,
+    /// Whether one of them can need a row that is higher than the default.
+    pub(super) raises: bool,
+}
+
 /// The most runs of a text. Declared: one with more is in the font of its cell, all of it.
 /// Every few letters of it have another font than those before them.
 const MOST_RUNS: usize = 1024;
@@ -139,8 +147,12 @@ impl RunFonts {
                 return plain;
             }
         }
-        let is_mixed = runs.iter().any(|run| run.font.is_some());
-        CellString { runs: is_mixed.then(|| Rc::new(runs)), ..plain }
+        let mut fonts = runs.iter().filter_map(|run| run.font.as_ref()).peekable();
+        if fonts.peek().is_none() {
+            return plain;
+        }
+        let raises = fonts.any(|font| font.raises(&self.normal));
+        CellString { runs: Some(Rc::new(Runs { list: runs, raises })), ..plain }
     }
 }
 

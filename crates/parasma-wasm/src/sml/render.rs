@@ -39,7 +39,6 @@ use super::filter::Filters;
 use super::fit;
 use super::format::{CellBorders, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
-use super::heights::one_line_px;
 use super::icons;
 use super::look::Looks;
 use super::model::{CellValue, HAlign, SheetFont};
@@ -874,14 +873,21 @@ fn place_texts<'a>(
         if slanted.is_some() {
             lines = &lines[..lines.len().min(MOST_SLANTED)];
         }
-        // How far each line goes above its baseline and below it, if not all go as far.
+        // A text that is not read in full has more lines than are known, so they keep close
+        // together.
+        let spaced = in_full || slanted.is_some() || in_columns;
+        let most_apart = if spaced { ruler.px_of(0..usize::MAX) } else { line_h };
         let own = ruler.after(part.start);
-        let highs: Vec<_> = lines.iter().filter(|_| in_font.len() > 1).map(|line| own.line_of(line.text.clone())).collect();
+        let high = |line: &Line| {
+            let (above, below) = own.line_of(line.text.clone());
+            High { above, below, most_apart: if spaced { own.px_of(line.text.clone()) } else { above + below } }
+        };
+        let highs: Vec<_> = lines.iter().filter(|_| in_font.len() > 1).map(high).collect();
         if let Some(turn) = slanted {
             width = lines.iter().map(|line| line.advance).fold(0.0, f64::max) + 2.0 * CELL_TEXT_INSET_PX;
             let thick = match highs.split_last() {
-                Some((last, others)) => others.iter().map(|high| one_line_px(high.0 + high.1)).sum::<f64>() + last.0 + last.1,
-                None => (lines.len() - 1) as f64 * one_line_px(line_h) + line_h,
+                Some((last, others)) => others.iter().map(|high| high.most_apart).sum::<f64>() + last.above + last.below,
+                None => (lines.len() - 1) as f64 * most_apart + line_h,
             };
             bed = bed_of(turn, (width, thick));
             let (_, y, _, h) = bed.around(width);
@@ -904,13 +910,10 @@ fn place_texts<'a>(
             }
         }
 
-        // A text that is not read in full has more lines than are known, so they keep close
-        // together.
-        let most_apart = |line: f64| if in_full || slanted.is_some() || in_columns { one_line_px(line) } else { line };
         // Lines that stand below each other have a place across the cell together. Declared: of
         // letters in several sizes a column has as many as if all were as high as the highest.
         let columns = if stacked {
-            let most = if in_columns { (bed.h / most_apart(line_h)).max(1.0) as usize } else { usize::MAX };
+            let most = if in_columns { (bed.h / most_apart).max(1.0) as usize } else { usize::MAX };
             let align = if in_columns && format.horizontal == HorizontalAlignment::General { HAlign::Left } else { align };
             turn::columns(&whole[part.clone()], lines, most, (start, across), align)
         } else {
@@ -929,12 +932,12 @@ fn place_texts<'a>(
         let mut rules = Vec::new();
         for (column, from, width) in columns {
             let (lines, highs) = (&lines[column.clone()], highs.get(column).unwrap_or(&[]));
-            let (top, pitch) = stack_lines(bed.h, line_h, most_apart(line_h), lines.len().max(1), v_align);
-            let tops = stack_uneven(bed.h, highs, most_apart, v_align);
+            let (top, pitch) = stack_lines(bed.h, line_h, most_apart, lines.len().max(1), v_align);
+            let tops = stack_uneven(bed.h, highs, v_align);
             // Where a line begins, and how far it goes above its baseline and below it.
             let stands = |n: usize| match highs {
                 [] => (top + n as f64 * pitch, (above, below)),
-                highs => (tops[n], highs[n]),
+                highs => (tops[n], (highs[n].above, highs[n].below)),
             };
             let (top, last) = (stands(0).0, stands(lines.len().saturating_sub(1)));
             let foot = last.0 + (last.1.0 + last.1.1);
@@ -1018,13 +1021,22 @@ pub(super) fn stack_lines(h: f64, line: f64, most_apart: f64, count: usize, alig
     }
 }
 
-/// Where each line of a text begins, if they are not alike: `highs` is how far each goes above
-/// its baseline and below it. They stand as those of [`stack_lines`] do, each as far from the
-/// next as the two let it be, or `most_apart` for its height, and all share the room alike.
-fn stack_uneven(h: f64, highs: &[(f64, f64)], most_apart: impl Fn(f64) -> f64, align: VAlign) -> Vec<f64> {
-    let heights: Vec<f64> = highs.iter().map(|(above, below)| above + below).collect();
+/// A line of a text whose lines are not alike.
+struct High {
+    /// How far it goes above its baseline and below it.
+    above: f64,
+    below: f64,
+    /// From its top to that of the next one.
+    most_apart: f64,
+}
+
+/// Where each of the lines `highs` of a text begins in a cell `h` pixels high. They stand as those
+/// of [`stack_lines`] do, close together or so far apart that they fill the row that they need.
+/// The room between them is shared alike.
+fn stack_uneven(h: f64, highs: &[High], align: VAlign) -> Vec<f64> {
+    let heights: Vec<f64> = highs.iter().map(|high| high.above + high.below).collect();
     let Some((&last, others)) = heights.split_last() else { return Vec::new() };
-    let apart: f64 = others.iter().map(|&line| most_apart(line) - line).sum::<f64>() / others.len().max(1) as f64;
+    let apart = highs.iter().zip(others).map(|(high, line)| high.most_apart - line).sum::<f64>() / others.len().max(1) as f64;
     // As if all were as high as the last one, in a cell that is as much lower.
     let more: f64 = others.iter().map(|line| line - last).sum();
     let (first, pitch) = stack_lines(h - more, last, last + apart, heights.len(), align);

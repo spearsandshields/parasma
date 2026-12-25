@@ -229,8 +229,9 @@ are held stable regardless.
   as the cell.
 - Spreadsheets: a text whose words have fonts of their own shows them: one word red, one
   bold, one larger, one struck out or raised. All of it was in the font of its cell. It
-  wraps, shrinks, turns and runs over empty cells as other texts do. The page asks for the
-  fonts of such words too. A text that fills its cell over and over, or that a number
+  wraps, shrinks, turns and runs over empty cells as other texts do. A row without a
+  height of its own has room for a large word, and for a raised one. The page asks for
+  the fonts of such words too. A text that fills its cell over and over, or that a number
   format writes, is in one font, as in Excel.
 - Charts: an axis whose number format has quoted text, such as `"$"#,##0`, shows
   it. Its labels read `$&quot`.

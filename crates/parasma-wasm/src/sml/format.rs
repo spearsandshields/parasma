@@ -72,6 +72,14 @@ impl CellFont {
     }
 }
 
+impl CellFont {
+    /// Whether a line with this font for a part of its text can be higher than one in the
+    /// `normal` font, for which the default height of a row is made.
+    pub(super) fn raises(&self, normal: &SheetFont) -> bool {
+        self.face.size_pt > normal.size_pt || self.vert_align != VertAlign::Baseline
+    }
+}
+
 /// Its size is a number always ([`font_size`](super::model::font_size)).
 impl Eq for CellFont {}
 
@@ -297,7 +305,7 @@ pub(crate) struct CellFormats {
     /// [`ColorCtx::indexed`].
     palette: Vec<String>,
     /// The font of the Normal style.
-    normal: Rc<CellFont>,
+    pub(super) normal: Rc<CellFont>,
     pub(super) run_fonts: RunFonts,
     /// The furthest that a cell slants to either side for each pixel up, 0 if none does.
     pub(super) furthest_lean: f64,
