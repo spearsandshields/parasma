@@ -39,7 +39,7 @@ pub(super) fn number(at: &str, format: usize, value: &str) -> String {
 
 fn width(text: &str) -> f64 {
     let (fc, faces) = (calibri_font_cache(), FaceCache::new());
-    let ruler = Ruler { font: fc.resolve("Calibri", 400, false), font_pt: 11.0, faces: &faces, scale: 1.0, foot: 0.0 };
+    let ruler = Ruler::of(fc.resolve("Calibri", 400, false), 11.0, &faces);
     lines(text, Ends::Never, &ruler)[0].advance
 }
 
@@ -50,7 +50,7 @@ pub(super) struct Seen {
     /// Of its font, in points.
     size: f64,
     /// By how many degrees it reads upwards.
-    up: f64,
+    pub(super) up: f64,
     /// The upright box around it, from the corner of the first cell.
     pub(super) around: Xywh,
     /// What it is cut at, from the same corner.

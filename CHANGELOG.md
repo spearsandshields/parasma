@@ -226,8 +226,12 @@ are held stable regardless.
 - Spreadsheets: underlined, struck out, raised and lowered text in a cell looks
   so, a link among it. All four underlines are there: single, double, and the two
   for accounting, which stand below the letters. Under a text these two are as wide
-  as the cell. A text of which only some words are so shows without any of that, as
-  before.
+  as the cell.
+- Spreadsheets: a text whose words have fonts of their own shows them: one word red, one
+  bold, one larger, one struck out or raised. All of it was in the font of its cell. It
+  wraps, shrinks, turns and runs over empty cells as other texts do. The page asks for the
+  fonts of such words too. A text that fills its cell over and over, or that a number
+  format writes, is in one font, as in Excel.
 - Charts: an axis whose number format has quoted text, such as `"$"#,##0`, shows
   it. Its labels read `$&quot`.
 - Spreadsheets: a number that is wider than its cell no longer loses digits or

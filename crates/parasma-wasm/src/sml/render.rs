@@ -14,7 +14,7 @@
 //!    ([`CellValue::side`]); the painter just honors the horizontal placement +
 //!    a small inset.
 
-use std::cell::LazyCell;
+use std::cell::{Cell, LazyCell};
 use std::collections::HashMap;
 use std::iter::once;
 use std::ops::Range;
@@ -45,7 +45,7 @@ use super::look::Looks;
 use super::model::{CellValue, HAlign, SheetFont};
 use super::slant;
 use super::turn::{self, Bed, Turn, MOST_SLANTED};
-use super::wrap::{self, Ends, Line, Ruler, SHORT_TEXT};
+use super::wrap::{self, Ends, Line, Rulers, SHORT_TEXT};
 
 /// Conventional Excel gridline gray (§18.3.1.87). SIMPLIFICATION: the file
 /// may theme the gridline color (`sheetView@colorId` → palette); we paint the
@@ -466,8 +466,22 @@ fn paint_cells(
     // ── Cell text (§18 general alignment) ────────────────────────────────────
     p.set_text_baseline("alphabetic");
     for text in &texts {
-        p.set_font(&text.font);
-        p.set_fill_style_str(text.color);
+        // The styles whose font and whose colour the canvas has. The first is that of all pieces
+        // of most texts.
+        let first = text.lines.first().map_or(0, |line| line.style);
+        let (font, color) = (Cell::new(first), Cell::new(first));
+        p.set_font(&text.styles[first].font);
+        p.set_fill_style_str(text.styles[first].color);
+        let set_font = |style: usize| {
+            if text.styles[font.replace(style)].font != text.styles[style].font {
+                p.set_font(&text.styles[style].font);
+            }
+        };
+        let set_color = |style: usize| {
+            if text.styles[color.replace(style)].color != text.styles[style].color {
+                p.set_fill_style_str(text.styles[style].color);
+            }
+        };
         // Only text that has no room in its cell is clipped: clipping fitting text
         // would expose the shaping-vs-canvas font measurement drift as chopped
         // glyph edges at the column rails; such drift appears whenever a cell
@@ -477,16 +491,23 @@ fn paint_cells(
         let draw = || {
             turn.paint(p, || {
                 for line in text.lines.iter().filter(|line| !line.text.is_empty()) {
+                    set_font(line.style);
+                    set_color(line.style);
                     p.fill_text(&line.text, line.x, line.baseline_y)?;
                 }
-                for &(x0, x1, y) in text.rules.iter().filter(|_| slanted) {
+                for &(x0, x1, y, style) in text.rules.iter().filter(|_| slanted) {
+                    set_color(style);
                     p.fill_rect(x0, y - 0.5, x1 - x0, 1.0);
                 }
                 Ok(())
             })?;
             // The others are drawn with the canvas level again, as the pixels of one that is
-            // turned are not known.
-            for &(x0, x1, y) in text.rules.iter().filter(|_| !slanted) {
+            // turned are not known. It has the colour of before then.
+            if text.turn.is_some() {
+                color.set(first);
+            }
+            for &(x0, x1, y, style) in text.rules.iter().filter(|_| !slanted) {
+                set_color(style);
                 let ((x0, y0), (x1, y1)) = (turn.apply(x0, y), turn.apply(x1, y));
                 if text.turn.is_none() {
                     p.fill_on_pixels(x0, y0 - 0.5, (x1 - 1.0).max(x0), y0 - 0.5, 1.0, 1.0);
@@ -570,23 +591,25 @@ struct PlacedText<'a> {
     cell: &'a PageCell,
     /// Takes the lines and the rules to where they stand, if the text is turned ([`Bed`]).
     turn: Option<Mat>,
-    /// As the canvas takes it ([`fonts::css_font`]).
-    font: String,
-    color: &'a str,
+    /// One for each of the fonts of the text.
+    styles: Vec<Style<'a>>,
     /// Those that show, from the first to the last. One where the cell neither wraps
-    /// its text nor has its letters below each other, or the [`fit::pieces`] of that
-    /// one, from left to right.
+    /// its text nor has its letters below each other. Or the parts of each from left to right:
+    /// the [`fit::pieces`] of one, or those that are in one font.
     lines: Vec<PlacedLine>,
-    /// The lines under and through the text ([`Ruler::rules`]), each from one x to
-    /// another at a y: from the first character of a line to the last. Declared, not
+    /// The lines under and through the text ([`wrap::Ruler::rules`]), each from one x to
+    /// another at a y, and its style: from the first character of a line to the last, or of
+    /// its part in one font. Declared, not
     /// measured in Excel: also under the blanks between them that fill a cell
     /// (§18.8.31 `* `), but not under those at both ends of a number (`_x`).
     ///
     /// An accounting underline of a text is about as wide as its cell, as seen in Excel
     /// for Mac. Declared, not seen: it leaves the margin and the indent of the cell free,
     /// goes on under a text that runs over the cells beside it, is so under each line of
-    /// one that wraps, and is as wide as `TRUE` or an error under those.
-    rules: Vec<(f64, f64, f64)>,
+    /// one that wraps, and is as wide as `TRUE` or an error under those. One of a part of a text
+    /// is as long as that: "underlining under each character" (§18.18.85). Excel for Mac was
+    /// seen to draw none under one word.
+    rules: Vec<(f64, f64, f64, usize)>,
     cut: Cut,
     /// From where to where a slanted text takes the gridlines away, for the height of its
     /// row: between the cells that it runs over, as seen in Excel for Mac. Nothing for others,
@@ -604,9 +627,21 @@ impl PlacedText<'_> {
     }
 }
 
+/// How a part of a text is drawn.
+struct Style<'a> {
+    /// As the canvas takes it ([`fonts::css_font`]).
+    font: String,
+    color: &'a str,
+    /// As [`wrap::Ruler::rules`] has them.
+    drop: f64,
+    rules: Vec<(f64, bool)>,
+}
+
 struct PlacedLine {
     /// All of it, or [`wrap::shown_part`], and empty where nothing fills it.
     text: String,
+    /// The place of its [`Style`].
+    style: usize,
     x: f64,
     advance: f64,
     baseline_y: f64,
@@ -639,6 +674,7 @@ fn place_texts<'a>(
     // One built face per (font, painted slice) instead of one (or two)
     // per cell measured.
     let faces = FaceCache::new();
+    let mut rulers = Rulers::new(font_cache, &faces);
 
     // Per-row occupancy of the cells with a value (geometric: by the y of the row, for a
     // merged one by that of each row under it) — the spill/clip limits for every
@@ -660,6 +696,7 @@ fn place_texts<'a>(
 
     let step = LazyCell::new(|| page.formats.indent_px(font_cache, &faces));
     let mut left = FULL_TEXT;
+    let mut parts_left = MOST_PARTS;
     let mut texts = Vec::new();
     for cell in cells {
         // A zero that is not shown (§18.3.1.87 `@showZeros`) keeps its cell all the
@@ -670,6 +707,7 @@ fn place_texts<'a>(
             continue;
         }
         let format = &*cell.look;
+        let mut in_font = format.fonts(&cell.value);
         // Only text wraps, or runs over the cells beside it, not a number, a
         // truth value or an error.
         let is_text = matches!(cell.value, CellValue::Text(_));
@@ -691,7 +729,8 @@ fn place_texts<'a>(
         let end = cell.x + cell.text_w;
         let (clip_x0, clip_x1) = if let Some(turn) = slanted {
             // No font has lines that are further apart than this.
-            let thick = 3.0 * pt_to_px(format.font.face.size_pt) * if wraps { wrap::most_lines(&cell.value.bar_text(), MOST_SLANTED) } else { 1 } as f64;
+            let largest = in_font.iter().map(|(_, font)| font.face.size_pt).fold(0.0, f64::max);
+            let thick = 3.0 * pt_to_px(largest) * if wraps { wrap::most_lines(&cell.value.bar_text(), MOST_SLANTED) } else { 1 } as f64;
             let far = turn.shown(f64::INFINITY, cell.h + thick) + thick;
             (start - far, end + far)
         } else if stays {
@@ -709,11 +748,13 @@ fn place_texts<'a>(
             continue;
         }
 
-        let cell_font = format.font_for(&cell.value);
-        // The face that is loaded for the family of the file (Carlito for Calibri):
-        // the canvas knows it by that name, and the text is measured in it.
-        let family = fonts::resolve_font_with_fallbacks(&cell_font.face.family, font_cache);
-        let mut ruler = Ruler::new(&cell_font, &family, font_cache, &faces);
+        if in_font.len() > 1 {
+            match parts_left.checked_sub(in_font.len()) {
+                Some(left) => parts_left = left,
+                None => in_font = vec![(usize::MAX, &format.font)],
+            }
+        }
+        let mut ruler = rulers.of_text(&in_font);
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
         let own = cell.value.side();
         let leans = format.lean.is_some();
@@ -752,21 +793,21 @@ fn place_texts<'a>(
             let (shown, size) = fit::shown(cell, width, before + after, format, &ruler);
             ruler.font_pt = size;
             Some(shown)
-        } else if !wraps && cell.value.bar_text().len() <= SHORT_TEXT && (fills || has_parts) {
+        } else if !wraps && in_font.len() == 1 && cell.value.bar_text().len() <= SHORT_TEXT && (fills || has_parts) {
             fit::whole(cell, format)
         } else {
             None
         };
         if shrinks {
             let text = shown.as_ref().map_or_else(|| cell.text.get(), |shown| shown.with_pads(|c| c));
-            ruler.font_pt = fit::shrunk(&text, wrap::room(width), &ruler);
+            ruler.shrink(fit::shrunk(&text, wrap::room(width), &ruler));
         }
         let shown = if fills { shown.map(|shown| fit::filled(shown, inside, &mut left, &ruler)) } else { shown };
         let color = match &shown {
             Some(shown) => shown.color,
             None => format.num_fmt.as_ref().and_then(|f| f.text_color()),
         };
-        let color = color.and_then(|place| page.formats.section_color(place)).unwrap_or(&format.font.color);
+        let color = color.and_then(|place| page.formats.section_color(place));
         // A slanted text has no end that a filling could reach.
         let filled = if slanted.is_some() { 0.0 } else { inside };
         let of_cell = shown.is_none();
@@ -776,7 +817,6 @@ fn place_texts<'a>(
             None => (None, cell.text.get()),
         };
         let (above, below) = ruler.line();
-        let (drop, under) = ruler.rules(&cell_font);
 
         let in_full = whole.len() <= SHORT_TEXT || whole.len() <= left;
         if in_full {
@@ -786,7 +826,9 @@ fn place_texts<'a>(
         // are to spread.
         let spreads = matches!(v_align, VAlign::Spread | VAlign::SpreadMiddle);
         let v_align = if in_full || !spreads { v_align } else { VAlign::Top };
+        // The highest and the lowest line that there can be.
         let line_h = above + below;
+        let least_h = ruler.each().map(|ruler| ruler.line()).map(|(above, below)| above + below).fold(line_h, f64::min);
         let by_line = wraps || stacked;
         let in_columns = wraps && stacked;
         let ends = if stacked {
@@ -797,7 +839,7 @@ fn place_texts<'a>(
             Ends::Never
         };
         let (part, lines) = if let Some(pieces) = &pieces {
-            (0..0, [Line { text: 0..0, advance: pieces.iter().map(|piece| piece.1).sum() }].into())
+            (0..0, [Line { text: 0..0, advance: pieces.iter().map(|piece| piece.1).sum(), parts: Vec::new() }].into())
         } else if in_full {
             let kept = by_line && of_cell;
             let lines = if kept { page.formats.broken.of(&cell.text, ends, &ruler) } else { wrap::lines(&whole, ends, &ruler).into() };
@@ -811,7 +853,7 @@ fn place_texts<'a>(
         } else if in_columns {
             // No column is narrower than its margin, and one more could begin beside the cell.
             let most = (across.min(view.x1 - start) / (2.0 * CELL_TEXT_INSET_PX)).max(0.0) + 1.0;
-            wrap::shown_part(&whole, HAlign::Left, ends, &ruler, &|lines| lines.len() as f64 >= most * (bed.h / line_h + 1.0))
+            wrap::shown_part(&whole, HAlign::Left, ends, &ruler, &|lines| lines.len() as f64 >= most * (bed.h / least_h + 1.0))
         } else if by_line {
             let held = match v_align {
                 VAlign::Top | VAlign::Spread | VAlign::SpreadMiddle => HAlign::Left,
@@ -820,7 +862,7 @@ fn place_texts<'a>(
             };
             // Two lines more, for the ones that are cut off at both ends.
             let reach = reach(held, bed.h, (bed.view.y0 - bed.y).max(0.0), (bed.view.y1 - bed.y).min(bed.h)) + 2.0 * line_h;
-            wrap::shown_part(&whole, held, ends, &ruler, &|lines| lines.len() as f64 * line_h >= reach)
+            wrap::shown_part(&whole, held, ends, &ruler, &|lines| lines.len() as f64 * least_h >= reach)
         } else if turned.is_some() {
             wrap::shown_part(&whole, HAlign::Left, ends, &ruler, &|lines| lines[0].advance > inside)
         } else {
@@ -829,10 +871,19 @@ fn place_texts<'a>(
         };
 
         let (mut lines, mut cut, mut clears) = (&*lines, Cut::No, (0.0, 0.0));
-        if let Some(turn) = slanted {
+        if slanted.is_some() {
             lines = &lines[..lines.len().min(MOST_SLANTED)];
+        }
+        // How far each line goes above its baseline and below it, if not all go as far.
+        let own = ruler.after(part.start);
+        let highs: Vec<_> = lines.iter().filter(|_| in_font.len() > 1).map(|line| own.line_of(line.text.clone())).collect();
+        if let Some(turn) = slanted {
             width = lines.iter().map(|line| line.advance).fold(0.0, f64::max) + 2.0 * CELL_TEXT_INSET_PX;
-            bed = bed_of(turn, (width, (lines.len() - 1) as f64 * one_line_px(line_h) + line_h));
+            let thick = match highs.split_last() {
+                Some((last, others)) => others.iter().map(|high| one_line_px(high.0 + high.1)).sum::<f64>() + last.0 + last.1,
+                None => (lines.len() - 1) as f64 * one_line_px(line_h) + line_h,
+            };
+            bed = bed_of(turn, (width, thick));
             let (_, y, _, h) = bed.around(width);
             // What comes after that is above or below the row.
             let (x, _, w, _) = bed.around(turn.room(cell.h));
@@ -855,10 +906,11 @@ fn place_texts<'a>(
 
         // A text that is not read in full has more lines than are known, so they keep close
         // together.
-        let most_apart = if in_full || slanted.is_some() || in_columns { one_line_px(line_h) } else { line_h };
-        // Lines that stand below each other have a place across the cell together.
+        let most_apart = |line: f64| if in_full || slanted.is_some() || in_columns { one_line_px(line) } else { line };
+        // Lines that stand below each other have a place across the cell together. Declared: of
+        // letters in several sizes a column has as many as if all were as high as the highest.
         let columns = if stacked {
-            let most = if in_columns { (bed.h / most_apart).max(1.0) as usize } else { usize::MAX };
+            let most = if in_columns { (bed.h / most_apart(line_h)).max(1.0) as usize } else { usize::MAX };
             let align = if in_columns && format.horizontal == HorizontalAlignment::General { HAlign::Left } else { align };
             turn::columns(&whole[part.clone()], lines, most, (start, across), align)
         } else {
@@ -867,18 +919,32 @@ fn place_texts<'a>(
         let align = if stacked { HAlign::Center } else { align };
         let (origin_x, origin_y) = bed.origin;
         let (box_x, box_y) = (origin_x + bed.x, origin_y + bed.y);
-        let mut placed = Vec::new();
-        let mut rules: Vec<(f64, f64, f64)> = Vec::new();
+        let styles = in_font.iter().zip(ruler.each()).map(|(&(_, font), ruler)| {
+            let (drop, rules) = ruler.rules(font);
+            let css = fonts::css_font(font.italic, font.bold, ruler.font_pt, &rulers.of(font).0);
+            Style { font: css, color: color.unwrap_or(&font.color), drop, rules }
+        });
+        let styles: Vec<_> = styles.collect();
+        let mut placed: Vec<PlacedLine> = Vec::new();
+        let mut rules = Vec::new();
         for (column, from, width) in columns {
-            let lines = &lines[column];
-            let (top, pitch) = stack_lines(bed.h, line_h, most_apart, lines.len().max(1), v_align);
-            let foot = top + lines.len().saturating_sub(1) as f64 * pitch + line_h;
+            let (lines, highs) = (&lines[column.clone()], highs.get(column).unwrap_or(&[]));
+            let (top, pitch) = stack_lines(bed.h, line_h, most_apart(line_h), lines.len().max(1), v_align);
+            let tops = stack_uneven(bed.h, highs, most_apart, v_align);
+            // Where a line begins, and how far it goes above its baseline and below it.
+            let stands = |n: usize| match highs {
+                [] => (top + n as f64 * pitch, (above, below)),
+                highs => (tops[n], highs[n]),
+            };
+            let (top, last) = (stands(0).0, stands(lines.len().saturating_sub(1)));
+            let foot = last.0 + (last.1.0 + last.1.1);
             if (by_line || turned.is_some()) && (top < -0.01 || foot > bed.h + 0.01) {
                 cut = Cut::AtCell;
             }
             let (left, inside) = (origin_x + from + CELL_TEXT_INSET_PX, width - 2.0 * CELL_TEXT_INSET_PX);
             for (n, line) in lines.iter().enumerate() {
-                let top = top + n as f64 * pitch;
+                let (top, (above, below)) = stands(n);
+                let line_h = above + below;
                 let shows = |from: f64, to: f64| top < to && top + line_h > from;
                 let empty = line.text.is_empty();
                 if by_line && (empty || !shows(0.0, bed.h) || !shows(bed.view.y0 - bed.y, bed.view.y1 - bed.y)) {
@@ -898,24 +964,32 @@ fn place_texts<'a>(
                     cut = if stays { Cut::AtCell } else { Cut::Spill(origin_x + clip_x0, origin_x + clip_x1) };
                 }
                 let baseline_y = box_y + top + above;
-                let text = &whole[part.start + line.text.start..part.start + line.text.end];
+                let text = &whole[part.clone()];
                 let first = placed.len();
                 let mut x = x;
-                for (text, advance) in pieces.take().unwrap_or_else(|| vec![(Some(text.to_string()), line.advance)]) {
-                    placed.extend(text.map(|text| PlacedLine { text: wrap::drawn(&text), x, advance, baseline_y: baseline_y + drop }));
+                let mut add = |text: Option<String>, advance: f64, style: usize| {
+                    placed.extend(text.map(|text| PlacedLine { text, style, x, advance, baseline_y: baseline_y + styles[style].drop }));
                     x += advance;
+                };
+                if let Some(pieces) = pieces.take() {
+                    pieces.into_iter().for_each(|(text, advance)| add(text.map(|text| wrap::drawn(&text)), advance, 0));
+                } else if line.parts.is_empty() {
+                    add(Some(wrap::drawn(&text[line.text.clone()])), line.advance, own.place(line.text.start));
+                } else {
+                    line.parts.iter().for_each(|part| add(Some(part.drawn(text)), part.advance, own.place(part.text.start)));
                 }
-                if let (Some(first), Some(last)) = (placed.get(first), placed.last()) {
+                for alike in placed[first..].chunk_by(|one, next| one.style == next.style) {
+                    let (first, last) = (&alike[0], &alike[alike.len() - 1]);
                     let (x0, x1) = (first.x, last.x + last.advance);
-                    rules.extend(under.iter().filter(|_| x1 > x0).map(|&(under, accounting)| {
-                        let (x0, x1) = if accounting && is_text { (x0.min(left), x1.max(left + inside)) } else { (x0, x1) };
-                        (x0, x1, baseline_y + under)
+                    rules.extend(styles[first.style].rules.iter().filter(|_| x1 > x0).map(|&(under, accounting)| {
+                        let of_cell = accounting && is_text && styles.len() == 1;
+                        let (x0, x1) = if of_cell { (x0.min(left), x1.max(left + inside)) } else { (x0, x1) };
+                        (x0, x1, baseline_y + under, first.style)
                     }));
                 }
             }
         }
-        let font = fonts::css_font(format.font.italic, format.font.bold, ruler.font_pt, &family);
-        texts.push(PlacedText { cell, turn: bed.turn, font, color, lines: placed, rules, cut, clears });
+        texts.push(PlacedText { cell, turn: bed.turn, styles, lines: placed, rules, cut, clears });
     }
     texts
 }
@@ -942,6 +1016,20 @@ pub(super) fn stack_lines(h: f64, line: f64, most_apart: f64, count: usize, alig
         VAlign::Middle => (room / 2.0, pitch),
         VAlign::Bottom => (room, pitch),
     }
+}
+
+/// Where each line of a text begins, if they are not alike: `highs` is how far each goes above
+/// its baseline and below it. They stand as those of [`stack_lines`] do, each as far from the
+/// next as the two let it be, or `most_apart` for its height, and all share the room alike.
+fn stack_uneven(h: f64, highs: &[(f64, f64)], most_apart: impl Fn(f64) -> f64, align: VAlign) -> Vec<f64> {
+    let heights: Vec<f64> = highs.iter().map(|(above, below)| above + below).collect();
+    let Some((&last, others)) = heights.split_last() else { return Vec::new() };
+    let apart: f64 = others.iter().map(|&line| most_apart(line) - line).sum::<f64>() / others.len().max(1) as f64;
+    // As if all were as high as the last one, in a cell that is as much lower.
+    let more: f64 = others.iter().map(|line| line - last).sum();
+    let (first, pitch) = stack_lines(h - more, last, last + apart, heights.len(), align);
+    let tops = heights.iter().scan(first, |top, line| Some(std::mem::replace(top, *top + line + pitch - last)));
+    tops.collect()
 }
 
 /// Paint the two Excel-gray header gutter bands plus their labels.
@@ -1155,6 +1243,10 @@ fn paint_merged_ground(p: &dyn Painter, cells: &[&PageCell], view: Rect, origin_
 /// of cells. After this many, a cell draws only
 /// [`wrap::shown_part`] of a long text.
 pub(crate) const FULL_TEXT: usize = 256 * 1024;
+
+/// How many parts in fonts of their own the texts of one paint have. Declared: a text for which
+/// there are not enough left is in the font of its cell. It takes 1,000 cells with nine each.
+const MOST_PARTS: usize = 8192;
 
 /// How far a text goes that shows from `from` to `to`, both in a cell of `size`
 /// that holds it with `align`, counted from where it is held.

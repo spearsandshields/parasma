@@ -1,12 +1,11 @@
 //! How high each row of a sheet is: as the file says, or as its text needs. The
 //! grid and paper share the list, so that they agree.
 
-use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
-use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache};
+use crate::engine::fonts::{FaceCache, FontCache};
 use crate::engine::units::pt_to_px;
 
 use super::format::CellFormats;
@@ -16,7 +15,7 @@ use super::fit::whole_of;
 use super::model::{cell_text, col_hidden, CellText, CellValue, ColRun, HAlign, MAX_ADDRESSABLE_ROW};
 use super::text::CellString;
 use super::turn::Turn;
-use super::wrap::{extent, room, Ends, Extent, Ruler};
+use super::wrap::{extent, mix, room, Ends, Extent, Rulers, FONT_TIME};
 
 /// The height in points that the file gives a row (§18.3.1.73): none at all where
 /// it is hidden, else `@ht`.
@@ -218,11 +217,11 @@ pub(super) fn one_line_px(line: f64) -> f64 {
 /// height (§18.3.1.81), so this deviates from it, with a reason: Excel fits such
 /// rows when it opens a file, and programs that write one rely on it.
 ///
-/// A cell needs so many rows of one line as its text takes lines. One line counts
-/// only in a font larger than that of the Normal style, so that no row moves
-/// because another font stands in for that. [`Raisers`] says which cells count. The larger
-/// font that a rule (§18.3.1.10) gives a cell does not, as measured in Excel for Mac, and
-/// nor does that of a table's style, which is inferred from it.
+/// A cell needs so many rows of one line as its text takes lines, each as high as the
+/// largest font in it. One line counts only in a font larger than that of the Normal
+/// style, so that no row moves because another font stands in for that. [`Raisers`] says
+/// which cells count. The larger font that a rule (§18.3.1.10) gives a cell does not, as
+/// measured in Excel for Mac, and nor does that of a table's style, which is inferred from it.
 ///
 /// What Excel wrote in public files agrees with all that. Declared, not measured:
 /// that the row's own format counts like an empty cell, and that the format of a
@@ -231,7 +230,8 @@ pub(super) fn one_line_px(line: f64) -> f64 {
 /// Of a turned text its length counts, and of one with its letters below each other
 /// their number, for a number or a truth value too ([`Turn::height`]).
 ///
-/// `time` is how many bytes of such text there is time to read ([`extent`]).
+/// `time` is how many bytes of such text there is time to read ([`extent`]). After that a text
+/// is taken to be in the font of its cell.
 pub(super) fn row_heights(
     index: &SheetIndex,
     mdw: f64,
@@ -241,42 +241,37 @@ pub(super) fn row_heights(
     mut time: usize,
 ) -> RowHeights {
     let faces = FaceCache::new();
-    // Of each format, for texts in its font as it is and in that without its marks.
-    let mut looks: Vec<[Option<(Ruler, f64)>; 2]> = Vec::new();
+    let mut rulers = Rulers::new(fonts, &faces);
     let mut counted = Counted::default();
     // A cell ends before the next one begins, also if nothing closes it.
     let mut ends = index.raisers.iter().filter_map(|raiser| raiser.text_at).skip(1);
     let mut fitted: Vec<(u32, f64)> = Vec::new();
     let step = LazyCell::new(|| formats.indent_px(fonts, &faces));
     for raiser in &index.raisers {
-        let place = usize::from(raiser.format);
         let format = formats.get(raiser.format);
-        if looks.len() <= place {
-            looks.resize_with(place + 1, || [None, None]);
-        }
         let held = raiser.text_at.and_then(|at| {
             let end = ends.next().map_or(index.sheet_data.end, |end| end.get() as usize);
-            cell_text(&index.xml[at.get() as usize..end], strings, format.num_fmt.as_ref(), formats.date1904)
+            cell_text(&index.xml[at.get() as usize..end], strings, format.num_fmt.as_ref(), formats)
         });
         // Only text wraps.
         let held = held.filter(|(value, _)| format.turn.is_some() || value.side() == HAlign::Left);
         let turn = format.turn.filter(|_| held.is_some());
-        let font = held.as_ref().map_or(Cow::Borrowed(&*format.font), |(value, _)| format.font_for(value));
-        let look = &mut looks[place][usize::from(matches!(font, Cow::Owned(_)))];
-        let (ruler, line) = &*look.get_or_insert_with(|| {
-            let family = resolve_font_with_fallbacks(&font.face.family, fonts);
-            let ruler = Ruler::new(&font, &family, fonts, &faces);
-            let (above, below) = ruler.line();
-            (ruler, one_line_px(above + below))
-        });
+        let mut in_font = held.as_ref().map(|(value, _)| format.fonts(value)).unwrap_or_default();
+        if in_font.len() > 1 {
+            let asking = in_font.len() * FONT_TIME;
+            time = time.checked_sub(asking).unwrap_or_else(|| {
+                in_font.clear();
+                0
+            });
+        }
+        let ruler = if in_font.is_empty() { rulers.of(&format.font).1.clone() } else { rulers.of_text(&in_font) };
+        let (above, below) = ruler.line();
+        let line = one_line_px(above + below);
         // Only a text wraps, which stands at the left, or in a turned cell where that has it.
         let side = turn.map_or(HAlign::Left, |turn| turn.sides(HAlign::Left, format.v_align).0);
         let indent = format.indents(side, || *step).iter().sum::<f64>();
-        let need = |extent: Extent| {
-            let thick = extent.lines as f64 * line;
-            turn.map_or(thick, |turn| turn.height(extent.length + indent, thick))
-        };
-        let extent = held.map_or(Extent { lines: 1, length: 0.0 }, |(value, text)| {
+        let need = |Extent { length, thick, .. }| turn.map_or(thick, |turn| turn.height(length + indent, thick));
+        let extent = held.map_or(Extent { lines: 1, length: 0.0, thick: line }, |(value, text)| {
             let wraps = format.wrap && value.side() == HAlign::Left;
             let column = index.col_px(raiser.col.into(), mdw);
             let ends = match turn {
@@ -288,12 +283,12 @@ pub(super) fn row_heights(
                 Some(_) if wraps => Ends::At(f64::INFINITY),
                 Some(_) => Ends::Never,
             };
-            let by = Counting { text: 0, font: ruler.font_id(), size: ruler.font_pt, ends, turn };
+            let by = Counting { text: 0, look: ruler.look(), ends, turn };
             counted.or_count(&text, by, || {
                 // A number is as long as where it is fitted to its cell.
                 let shown = matches!(value, CellValue::Number(_)).then(|| whole_of(&value, &text, format)).flatten();
                 let text = shown.as_ref().map_or_else(|| text.get(), |shown| shown.with_pads(|c| c));
-                extent(&text, ends, ruler, &|extent| need(extent) >= HIGHEST_PX, &mut time)
+                extent(&text, ends, &ruler, &|extent| need(extent) >= HIGHEST_PX, &mut time)
             })
         });
         let need = need(extent).min(HIGHEST_PX) * 0.75;
@@ -317,9 +312,8 @@ struct Counted(Vec<Option<(Counting, Extent)>>);
 struct Counting {
     /// Where the string is in memory.
     text: usize,
-    /// The font and its size.
-    font: usize,
-    size: f64,
+    /// [`Ruler::look`](super::wrap::Ruler::look).
+    look: u64,
     ends: Ends,
     /// It says how much of a long text is enough.
     turn: Option<Turn>,
@@ -336,11 +330,7 @@ impl Counted {
         const PLACE_BITS: u32 = 15;
         self.0.resize(1 << PLACE_BITS, None);
         let key = Counting { text: text.as_ptr() as usize, ..by };
-        // Each multiplication spreads what came before over the upper bits.
-        let mix = [key.text as u64, key.font as u64, key.size.to_bits(), key.ends.bits()]
-            .into_iter()
-            .fold(0u64, |mix, part| (mix.rotate_left(29) ^ part).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let place = (mix >> (64 - PLACE_BITS)) as usize;
+        let place = (mix([key.text as u64, key.look, key.ends.bits()]) >> (64 - PLACE_BITS)) as usize;
         // With two places for each, few push each other out by turns.
         let places = [place, place ^ 1];
         if let Some((_, extent)) = places.iter().filter_map(|&place| self.0[place]).find(|(known, _)| *known == key) {

@@ -112,13 +112,16 @@ pub(super) fn shown(cell: &PageCell, width: f64, indent: f64, format: &CellForma
 /// is the least that one can choose there. A text that is still too long is cut off.
 const LEAST_PT: f64 = 1.0;
 
-/// The size in points in which `text` has room on one line of `room` pixels, as drawn
-/// with the `ruler`: its own, or less (§18.8.1 `@shrinkToFit`). Of a long text no more is
+/// The share of its size in which `text` has room on one line of `room` pixels, as drawn
+/// with the `ruler`: all, or less (§18.8.1 `@shrinkToFit`). Of a long text no more is
 /// read than has room in the least size.
+///
+/// The sizes of a text in several fonts keep their proportion, as seen in Excel for Mac.
+/// Declared: the largest of them has [`LEAST_PT`] at least.
 pub(super) fn shrunk(text: &str, room: f64, ruler: &Ruler) -> f64 {
-    let least = LEAST_PT / ruler.font_pt;
+    let least = LEAST_PT / ruler.largest_pt();
     let (_, lines) = shown_part(text, HAlign::Left, Ends::Never, ruler, &|lines| lines[0].advance * least >= room);
-    ruler.font_pt * (room / lines[0].advance).max(least).min(1.0)
+    (room / lines[0].advance).max(least).min(1.0)
 }
 
 /// `shown` as often as it has room in `room` pixels, and at least once: "The value of

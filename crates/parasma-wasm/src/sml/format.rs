@@ -5,9 +5,9 @@
 //! What several formats name, a font, a set of borders, a number format, is
 //! there once. So a cell costs the same whatever its format holds.
 
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use ooxml_sml::ext::{
@@ -28,6 +28,7 @@ use crate::engine::units::pt_to_px;
 use super::fill::{CellFill, MOST_PATTERNS};
 use super::look::{Dxf, Part};
 use super::model::{normal_xf, section_color, CellValue, ColorCtx, HAlign, SheetFont};
+use super::runs::{theme_faces, RunFonts};
 use super::slant;
 use super::turn::Turn;
 use super::wrap::{BrokenLines, Ruler};
@@ -37,7 +38,7 @@ use super::wrap::{BrokenLines, Ruler};
 /// name is automatic too.
 pub(super) const AUTOMATIC: &str = "#000000";
 
-/// A `<font>` record (§18.8.22).
+/// A `<font>` record (§18.8.22), or what a run says of its font (§18.4.7).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellFont {
     pub(crate) face: SheetFont,
@@ -56,7 +57,7 @@ impl CellFont {
     /// What the record leaves out is as in the `normal` font. Declared, not
     /// measured in Excel: the standard says that a file may leave out a face
     /// and a size, and not what they are then.
-    fn read(font: &Font, normal: &SheetFont, colors: &ColorCtx) -> Self {
+    pub(super) fn read(font: &Font, normal: &SheetFont, colors: &ColorCtx) -> Self {
         let mut read = CellFont {
             face: normal.clone(),
             bold: false,
@@ -68,6 +69,17 @@ impl CellFont {
         };
         Part::of_font(font, colors).for_each(|part| read.set(&part));
         read
+    }
+}
+
+/// Its size is a number always ([`font_size`](super::model::font_size)).
+impl Eq for CellFont {}
+
+impl Hash for CellFont {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let CellFont { face: SheetFont { family, size_pt }, bold, italic, strikethrough, underline, vert_align, color } = self;
+        (family, size_pt.to_bits(), color).hash(state);
+        (bold, italic, strikethrough, *underline as u8, *vert_align as u8).hash(state);
     }
 }
 
@@ -161,22 +173,18 @@ impl CellFormat {
         self.horizontal == HorizontalAlignment::Fill && self.turn.is_none()
     }
 
-    /// The font for a cell with this format that holds `value`.
+    /// The fonts of a cell with this format that holds `value`: where in its text the part with
+    /// each ends, and the font. There is more than one only if runs have fonts of their own.
     ///
-    /// Where parts of a text have fonts of their own, that of the cell is for the
-    /// others, often for the first word alone. Declared: such a text is drawn in one
-    /// font still, that of its cell, but with no line under or through it, and not
-    /// raised or lowered. What is meant for a footnote's number would be on all of
-    /// the note. A string that stands in its cell (`inlineStr`) is not told apart.
-    /// Owned only if the font had such a mark.
-    pub(super) fn font_for<'f>(&'f self, value: &CellValue) -> Cow<'f, CellFont> {
-        let font = &*self.font;
-        let (underline, vert_align) = (UnderlineStyle::None, VertAlign::Baseline);
-        let marked = font.strikethrough || font.underline != underline || font.vert_align != vert_align;
-        if !marked || !matches!(value, CellValue::Text(text) if text.is_mixed) {
-            return Cow::Borrowed(font);
+    /// Seen in Excel for Mac: a text that fills its cell over and over, and one whose number
+    /// format has a part for texts, are in one font, that of the cell. Declared, not seen: a
+    /// format that has `@` alone there leaves a text as it is, and so its fonts.
+    pub(super) fn fonts<'a>(&'a self, value: &'a CellValue) -> Vec<(usize, &'a Rc<CellFont>)> {
+        let keeps = |format: &Rc<NumberFormat>| format.keeps_text() && format.text_color().is_none();
+        match value {
+            CellValue::Text(text) if !self.fills() && self.num_fmt.as_ref().is_none_or(keeps) => text.parts(&self.font),
+            _ => vec![(usize::MAX, &self.font)],
         }
-        Cow::Owned(CellFont { strikethrough: false, underline, vert_align, ..font.clone() })
     }
 
     /// Whether an empty cell with this format shows.
@@ -290,6 +298,7 @@ pub(crate) struct CellFormats {
     palette: Vec<String>,
     /// The font of the Normal style.
     normal: Rc<CellFont>,
+    pub(super) run_fonts: RunFonts,
     /// The furthest that a cell slants to either side for each pixel up, 0 if none does.
     pub(super) furthest_lean: f64,
     /// Whether the dates of the workbook count from 1904 (§18.2.28).
@@ -317,7 +326,10 @@ impl CellFormats {
     /// of the colour, bold text and the fill, and the other parts are inferred from it.
     ///
     /// The dates of the workbook count from 1904 if `date1904` (§18.2.28).
-    pub(crate) fn read(stylesheet: &Stylesheet, normal: &SheetFont, colors: &ColorCtx, date1904: bool) -> Self {
+    ///
+    /// `theme` is the theme part, or nothing.
+    pub(crate) fn read(stylesheet: &Stylesheet, normal: &SheetFont, colors: &ColorCtx, theme: &str, date1904: bool) -> Self {
+        let run_fonts = RunFonts::new(normal, colors, theme_faces(theme));
         let fonts = shared(stylesheet.fonts.as_ref().map(|l| &l.font), |f| Some(Rc::new(CellFont::read(f, normal, colors))));
         let patterns = Cell::new(MOST_PATTERNS);
         let fills = shared(stylesheet.fills.as_ref().map(|l| &l.fill), |f| CellFill::read(f, colors, &patterns).map(Rc::new));
@@ -377,7 +389,7 @@ impl CellFormats {
         let dxfs = stylesheet.dxfs.iter().flat_map(|l| &l.dxf).take(MAX_RECORDS);
         let dxfs = dxfs.map(|dxf| Rc::new(Dxf::read(dxf, colors, &patterns, &mut codes))).collect();
         let furthest_lean = list.iter().filter_map(|(format, _)| format.lean).fold(0.0, |far: f64, lean| far.max(lean.abs()));
-        CellFormats { list, dxfs, furthest_lean, palette: colors.indexed.clone(), normal, date1904, broken: BrokenLines::default() }
+        CellFormats { list, dxfs, furthest_lean, palette: colors.indexed.clone(), normal, run_fonts, date1904, broken: BrokenLines::default() }
     }
 
     /// The place of the format a cell names with `@s`, which is 0 where it
@@ -437,7 +449,7 @@ impl CellFormats {
 #[cfg(test)]
 impl Default for CellFormats {
     fn default() -> Self {
-        Self::read(&Stylesheet::default(), &SheetFont::default(), &ColorCtx::default(), false)
+        Self::read(&Stylesheet::default(), &SheetFont::default(), &ColorCtx::default(), "", false)
     }
 }
 

@@ -46,6 +46,7 @@ mod points;
 mod reads;
 pub(crate) mod render;
 mod rules;
+mod runs;
 mod scale;
 pub(crate) mod select;
 pub(crate) mod shim;
@@ -81,6 +82,7 @@ use grid::{paginate, PageBox, SheetPage};
 use index::{IndexGeom, SheetIndex};
 use look::Looks;
 use model::{SheetFont, SheetModel};
+use runs::RunFonts;
 use shim::SheetWarning;
 use text::CellString;
 
@@ -244,12 +246,17 @@ pub(crate) const MAX_REPEATED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FITTED_BYTES: usize = 64 * 1024 * 1024;
 
 /// Each face that the fonts of `stylesheet` name, those of the formats that rules lay
-/// over cells among them, once, after the one of the `normal` font.
-fn font_families(normal: &SheetFont, stylesheet: &ooxml_sml::types::Stylesheet) -> Vec<String> {
+/// over cells among them, once, after the one of the `normal` font. Then those that only runs
+/// name, of shared strings and of the ones in the `sheets`.
+fn font_families(normal: &SheetFont, stylesheet: &ooxml_sml::types::Stylesheet, runs: &RunFonts, sheets: &[SheetIndex]) -> Vec<String> {
     let of_dxfs = stylesheet.dxfs.iter().flat_map(|l| &l.dxf).filter_map(|dxf| dxf.font.as_deref());
     let named = stylesheet.fonts.iter().flat_map(|l| &l.font).chain(of_dxfs).filter_map(model::face_name);
+    let mut of_runs = runs.families();
+    of_runs.extend(sheets.iter().flat_map(|sheet| &sheet.run_families).cloned());
+    of_runs.sort_unstable();
     let mut seen = HashSet::new();
-    std::iter::once(&*normal.family).chain(named).filter(|n| seen.insert(*n)).map(str::to_string).collect()
+    let all = std::iter::once(&*normal.family).chain(named).chain(of_runs.iter().map(String::as_str));
+    all.filter(|n| seen.insert(*n)).map(str::to_string).collect()
 }
 
 impl SmlRenderer {
@@ -275,8 +282,6 @@ impl SmlRenderer {
             .map_err(|e| JsValue::from_str(&format!("xlsx parse failed: {e}")))?;
 
         let normal_font = SheetFont::normal(wb.styles());
-        let font_families = font_families(&normal_font, wb.styles());
-
         // ONE shared OPC open for the whole load — the theme, SST
         // and drawings self-parses below all read through this
         // handle instead of each re-opening the archive over a fresh copy. An
@@ -287,13 +292,14 @@ impl SmlRenderer {
 
         // Workbook colour context — theme palette via the shared OPC
         // self-parse of the theme part, indexed palette from the stylesheet.
-        let color_ctx = model::ColorCtx::build(parse_workbook_theme(opc_pkg.as_mut(), &book.path), wb.styles());
-        let formats = Rc::new(CellFormats::read(wb.styles(), &normal_font, &color_ctx, book.date1904));
+        let theme = read_theme(opc_pkg.as_mut(), &book.path).unwrap_or_default();
+        let color_ctx = model::ColorCtx::build(theme_colors(&theme), wb.styles());
+        let formats = Rc::new(CellFormats::read(wb.styles(), &normal_font, &color_ctx, &theme, book.date1904));
 
         // Grid v2: shared strings via the shared OPC handle + the fork's
         // generated `SharedStrings` parser (the lazy path never calls
         // `resolved_sheet`, which was the only SST conduit).
-        let shared_strings = parse_workbook_sst(opc_pkg.as_mut(), &book.path);
+        let shared_strings = parse_workbook_sst(opc_pkg.as_mut(), &book.path, &formats.run_fonts);
 
         // Per-sheet lazy index (pre-scan + husk parse). `<col>` containment: a
         // sheet whose husk cannot parse even after the <col> repair is dropped
@@ -308,6 +314,8 @@ impl SmlRenderer {
         for (place, index) in indexes.iter_mut().enumerate() {
             rules::read_rules(index, place, &names, &formats, &color_ctx);
         }
+
+        let font_families = font_families(&normal_font, wb.styles(), &formats.run_fonts, &indexes);
 
         // Anchored pictures + embedded charts — the same shared OPC handle
         // (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
@@ -1039,7 +1047,7 @@ impl SmlRenderer {
     }
 
     /// Every font family the workbook can paint with: the Normal style's plus
-    /// each stylesheet `<font><name>` (per-cell fonts). Feeds the JS
+    /// each stylesheet `<font><name>` (per-cell fonts) and those of runs. Feeds the JS
     /// font plan via `fontFamiliesUsed` so substitutes load BEFORE layout —
     /// without this the xlsx path shaped with estimates and painted a system
     /// fallback.
@@ -1733,8 +1741,8 @@ const REL_SHARED_STRINGS: &str =
 /// package that never opened (`None`) — returns an empty SST (shared-string
 /// cells then render empty — the same failure shape the fork's own loader
 /// has for an unreadable SST part). A string ends where a cell does
-/// ([`text::read_runs`]).
-fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str) -> Vec<CellString> {
+/// ([`RunFonts::read`]).
+fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str, fonts: &RunFonts) -> Vec<CellString> {
     let Some(pkg) = pkg else {
         return Vec::new();
     };
@@ -1762,16 +1770,19 @@ fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str) -> V
     let Some(sst) = parse_root::<ooxml_sml::types::SharedStrings>(&data) else {
         return Vec::new();
     };
-    sst.si
-        .iter()
-        .map(|si| CellString { letters: text::read_runs(si), is_mixed: si.reference.iter().any(|r| r.r_pr.is_some()) })
-        .collect()
+    sst.si.iter().map(|si| fonts.read(si)).collect()
 }
 
-/// Self-parse the workbook's colour theme through the load's SHARED
-/// [`opc::OpcPackage`] (the fork's `Workbook` exposes no theme-part accessor):
-/// go from the workbook part at `wb_path` by its theme rel, and scan the theme XML's
-/// `<a:clrScheme>` (§20.1.6.2) via
+/// The workbook's theme part, through the load's SHARED [`opc::OpcPackage`] (the fork's
+/// `Workbook` exposes no accessor of it): from the workbook part at `wb_path` by its theme
+/// rel, or from the conventional place.
+fn read_theme(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str) -> Option<String> {
+    let pkg = pkg?;
+    let rel = pkg.rels(wb_path).get_by_type(opc::rel_type::THEME).map(|r| opc::resolve_target(wb_path, &r.target));
+    pkg.read_part_string(rel.as_deref().unwrap_or("xl/theme/theme1.xml"))
+}
+
+/// The colours of a theme part, `xml`: a scan of its `<a:clrScheme>` (§20.1.6.2) via
 /// [`crate::engine::color::extract_theme_color_hex`] (handles `srgbClr@val`
 /// AND `sysClr@lastClr`).
 ///
@@ -1781,25 +1792,10 @@ fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str) -> V
 /// `<color theme="0"/>` = background 1 = lt1. Any structural miss (no theme
 /// part, garbled rels, no colour in it) leaves the affected slots EMPTY — those colours then
 /// resolve to `None` (no theme colour), graceful by construction.
-fn parse_workbook_theme(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str) -> [String; 12] {
+fn theme_colors(xml: &str) -> [String; 12] {
     use crate::engine::color::{extract_theme_color_hex, hex_to_rgb};
 
     let mut out: [String; 12] = Default::default();
-    let Some(pkg) = pkg else {
-        return out;
-    };
-
-    // Workbook rels → theme part path (fallback: the conventional location).
-    let theme_path = pkg
-        .rels(wb_path)
-        .get_by_type(opc::rel_type::THEME)
-        .map(|r| opc::resolve_target(wb_path, &r.target))
-        .unwrap_or_else(|| "xl/theme/theme1.xml".to_string());
-
-    let Some(xml) = pkg.read_part_string(&theme_path) else {
-        return out;
-    };
-
     // clrScheme slot names in Excel `color@theme` index order (the swap).
     const SLOTS: [&str; 12] = [
         "lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5",

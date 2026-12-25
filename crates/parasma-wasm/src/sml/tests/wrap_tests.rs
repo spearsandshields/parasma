@@ -40,7 +40,7 @@ fn said(texts: &[Text], left: f64, right: f64) -> Vec<&str> {
 fn width(text: &str) -> f64 {
     let fc = calibri_font_cache();
     let faces = FaceCache::new();
-    let ruler = Ruler { font: fc.resolve("Calibri", 400, false), font_pt: 11.0, faces: &faces, scale: 1.0, foot: 0.0 };
+    let ruler = Ruler::of(fc.resolve("Calibri", 400, false), 11.0, &faces);
     lines(text, Ends::Never, &ruler)[0].advance
 }
 
@@ -48,7 +48,7 @@ fn width(text: &str) -> f64 {
 fn broken(text: &str, room: f64) -> Vec<&str> {
     let fc = calibri_font_cache();
     let faces = FaceCache::new();
-    let ruler = Ruler { font: fc.resolve("Calibri", 400, false), font_pt: 11.0, faces: &faces, scale: 1.0, foot: 0.0 };
+    let ruler = Ruler::of(fc.resolve("Calibri", 400, false), 11.0, &faces);
     lines(text, Ends::At(room), &ruler).into_iter().map(|line| &text[line.text]).collect()
 }
 

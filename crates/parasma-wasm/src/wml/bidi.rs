@@ -4,6 +4,7 @@
 
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 
+use crate::engine::bidi::visual_order;
 use crate::Item;
 
 /// An explicit directional code of UAX #9, what a `w:dir` (§17.3.2.8) or a
@@ -148,31 +149,6 @@ pub(crate) fn carry_explicits(items: &mut [Item]) {
         it.explicit = state;
         state = state.after(&it.text);
     }
-}
-
-/// UAX#9 rule L2 over a per-item embedding-level array → the visual order
-/// (item indices). Reverse contiguous item runs from the highest level down to
-/// the lowest odd level. `bidi_reorder_line` splits items where their level
-/// changes, so each item here has one level.
-pub(crate) fn bidi_l2_order(levels: &[u8]) -> Vec<usize> {
-    let n = levels.len();
-    let mut order: Vec<usize> = (0..n).collect();
-    if n < 2 { return order; }
-    let highest = *levels.iter().max().unwrap();
-    let lowest_odd = levels.iter().copied().filter(|l| l % 2 == 1).min().unwrap_or(highest + 1);
-    let mut level = highest;
-    while level >= lowest_odd && level >= 1 {
-        let mut i = 0;
-        while i < n {
-            if levels[order[i]] >= level {
-                let start = i;
-                while i < n && levels[order[i]] >= level { i += 1; }
-                order[start..i].reverse();
-            } else { i += 1; }
-        }
-        level -= 1;
-    }
-    order
 }
 
 /// Could rule L2 permute this run of items?
@@ -363,7 +339,7 @@ pub(crate) fn bidi_reorder_line(items: &mut Vec<Item>, base_rtl: bool) -> usize 
         })
         .collect();
     items.extend(
-        bidi_l2_order(&levels)
+        visual_order(&levels)
             .into_iter()
             .filter_map(|i| placed[i].take()),
     );

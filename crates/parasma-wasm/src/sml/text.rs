@@ -7,23 +7,44 @@ use ooxml_sml::types::RichString;
 
 use crate::engine::numfmt::{cell_text, MAX_CELL_CHARS};
 
+use super::format::CellFont;
 use super::index::attr_val;
+use super::runs::Run;
 
-/// The text of a cell: its letters, and whether parts of it have fonts of their own
-/// (§18.4.7).
+/// The text of a cell: its letters, and its runs, if parts of it have fonts of their own.
 ///
 /// Two texts with the same letters are the same, whatever their fonts are: the rules of a
 /// sheet, its filters and its formulas compare what a text says.
 #[derive(Debug, Clone)]
 pub(crate) struct CellString {
     pub(super) letters: Rc<str>,
-    pub(super) is_mixed: bool,
+    /// As few bytes as can be where there are none: a workbook can have a million strings.
+    pub(super) runs: Option<Rc<Vec<Run>>>,
+}
+
+impl CellString {
+    /// The parts of it that are in one font each, in a cell with the font `own`: where each ends,
+    /// and its font. There is at least one.
+    pub(super) fn parts<'a>(&'a self, own: &'a Rc<CellFont>) -> Vec<(usize, &'a Rc<CellFont>)> {
+        let mut parts: Vec<(usize, &Rc<CellFont>)> = Vec::new();
+        for Run { end, font } in self.runs.iter().flat_map(|runs| runs.iter()) {
+            let font = font.as_ref().unwrap_or(own);
+            match parts.last_mut() {
+                Some(last) if last.1 == font => last.0 = *end,
+                _ => parts.push((*end, font)),
+            }
+        }
+        if parts.is_empty() {
+            parts.push((self.len(), own));
+        }
+        parts
+    }
 }
 
 impl<T: Into<Rc<str>>> From<T> for CellString {
     /// In one font.
     fn from(letters: T) -> Self {
-        CellString { letters: letters.into(), is_mixed: false }
+        CellString { letters: letters.into(), runs: None }
     }
 }
 
@@ -73,18 +94,25 @@ pub(super) fn read(written: &str) -> Rc<str> {
     cell_text(&String::from_utf16_lossy(&units)).into()
 }
 
-/// The text of a shared or an inline string (§18.4.8, §18.3.1.53): that of its `<t>`
-/// and of its runs, one after another.
-pub(super) fn read_runs(string: &RichString) -> Rc<str> {
+/// The text of a shared or an inline string (§18.4.8, §18.3.1.53): that of its `<t>` and of its
+/// runs, one after another. And where each of them ends, if there are runs. The later ones can do
+/// so after the end of the text, or be missing.
+pub(super) fn read_runs(string: &RichString) -> (Rc<str>, Vec<usize>) {
     let whole = read(string.cell_type.as_deref().unwrap_or_default());
     if string.reference.is_empty() {
-        return whole;
+        return (whole, Vec::new());
     }
     let mut text = whole.to_string();
+    let mut ends = vec![text.len()];
     for run in &string.reference {
+        // A character has four bytes at most, so what comes after is cut off anyway.
+        if text.len() >= 4 * MAX_CELL_CHARS {
+            break;
+        }
         text.push_str(&read(&run.cell_type));
+        ends.push(text.len());
     }
-    cell_text(&text).into()
+    (cell_text(&text).into(), ends)
 }
 
 /// The number of the `_xHHHH_` that `text` begins with.

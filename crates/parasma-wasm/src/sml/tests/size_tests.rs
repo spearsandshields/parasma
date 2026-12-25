@@ -211,7 +211,8 @@ fn a_long_text_shows_its_start_middle_or_end() {
     use crate::sml::wrap::{shown_part, Ends, Ruler};
     let text: String = (0..20_000).map(|i| if i < 10_000 { 'é' } else { 'b' }).collect();
     // Without a font each character is 10 pixels wide.
-    let ruler = Ruler { font: None, font_pt: 15.0, faces: &FaceCache::new(), scale: 1.0, foot: 0.0 };
+    let faces = FaceCache::new();
+    let ruler = Ruler::of(None, 15.0, &faces);
     let part = |align, reach| {
         let (part, lines) = shown_part(&text, align, Ends::Never, &ruler, &|lines| lines[0].advance >= reach);
         (&text[part], lines[0].advance)

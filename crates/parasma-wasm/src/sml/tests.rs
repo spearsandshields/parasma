@@ -37,6 +37,7 @@ mod record_tests;
 mod region_tests;
 mod rule_formula_tests;
 mod rule_tests;
+mod run_tests;
 mod scale_tests;
 mod perf;
 mod seam_tests;
@@ -164,7 +165,7 @@ fn load_model(sheet_xml: &str, strings: &[&str], fc: &FontCache) -> SheetModel {
     let bytes = xlsx_with(sheet_xml, &sst(strings));
     let mut wb = Workbook::from_reader(Cursor::new(bytes)).expect("workbook open");
     let normal = super::model::SheetFont::normal(wb.styles());
-    let formats = CellFormats::read(wb.styles(), &normal, &Default::default(), false).into();
+    let formats = CellFormats::read(wb.styles(), &normal, &Default::default(), "", false).into();
     let (sheets, warnings) = shim::load_sheets_tolerant(&mut wb);
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     let ls = sheets.into_iter().next().expect("one sheet");
@@ -600,7 +601,7 @@ fn malformed_col_missing_min_max_is_tolerated() {
     ));
 
     let normal = super::model::SheetFont::normal(wb.styles());
-    let formats = CellFormats::read(wb.styles(), &normal, &Default::default(), false).into();
+    let formats = CellFormats::read(wb.styles(), &normal, &Default::default(), "", false).into();
     let model = SheetModel::from_resolved(&sheets[0].sheet, &normal, &fc, sheets[0].col_widths_degraded, &formats);
     assert!(model.col_widths_degraded);
     // The cell still renders.
@@ -1405,7 +1406,7 @@ mod style_tests {
         // stylesheet <indexedColors> overlay too (theme slots stay empty —
         // the OPC theme self-parse is covered by the renderer-level tests).
         let colors = super::super::model::ColorCtx::build(Default::default(), wb.styles());
-        let formats = CellFormats::read(wb.styles(), &normal, &colors, false).into();
+        let formats = CellFormats::read(wb.styles(), &normal, &colors, "", false).into();
         let (sheets, _w) = shim::load_sheets_tolerant(&mut wb);
         let ls = sheets.into_iter().next().expect("one sheet");
         SheetModel::from_resolved(&ls.sheet, &normal, fc, ls.col_widths_degraded, &formats)

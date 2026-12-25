@@ -31,6 +31,7 @@ use super::heights::{given, RowHeights};
 use super::index::{attr_val, next_tag, tag_name};
 use super::merges::Merges;
 use super::rules::Rules;
+use super::runs::RunFonts;
 use super::table::Tables;
 use super::text::{self, CellString};
 
@@ -52,7 +53,7 @@ impl Default for SheetFont {
 
 /// The most characters of a name that are read. Excel ends a sheet's name and
 /// the name of a font at 31.
-const MAX_NAME: usize = 255;
+pub(super) const MAX_NAME: usize = 255;
 
 /// The face a font record names. A longer name than there are is a broken
 /// file's and names none: each painted cell would have a copy of it.
@@ -576,7 +577,7 @@ pub(crate) fn build_rows(
             let Some(col) = cell_column(cell.reference.as_deref(), &mut last_col) else { continue };
             let place = formats.place(cell.style_index);
             let format = formats.get(place);
-            let (value, text) = resolve_cell(cell, sheet.context(), strings, format.num_fmt.as_ref(), formats.date1904);
+            let (value, text) = resolve_cell(cell, sheet.context(), strings, format.num_fmt.as_ref(), formats);
             if text.stops() {
                 goes_on = (format.goes_on() && !text.is_empty()).then_some(format.horizontal);
                 runs.extend(goes_on.map(|_| (col, col)));
@@ -623,13 +624,15 @@ pub(crate) fn build_rows(
 /// formula bar. Declared: another program's file can hold more, and the rest is
 /// not to be seen here. A readout goes to the page at every move of the mouse,
 /// so its size has to have an end.
-fn cell_value(cell: &Cell, context: &ResolveContext, strings: &[CellString], date1904: bool) -> CellValue {
+///
+/// The runs of an inline string are read if there are `fonts` to do it.
+fn cell_value(cell: &Cell, context: &ResolveContext, strings: &[CellString], date1904: bool, fonts: Option<&RunFonts>) -> CellValue {
     // Inline string (<is>): content lives in Cell.is, NOT <v>. Recover it
     // regardless of cell_type so the InlineString failure-mode (empty cell) is
     // avoided.
-    let inline = cell.is.as_ref().map(|rs| text::read_runs(rs));
+    let inline = cell.is.as_ref().map(|rs| fonts.map_or_else(|| text::read_runs(rs).0.into(), |fonts| fonts.read(rs)));
     if let Some(inline) = inline.filter(|t| !t.is_empty() || cell.value.is_none()) {
-        return CellValue::Text(inline.into());
+        return CellValue::Text(inline);
     }
     if cell.cell_type == Some(CellType::SharedString) {
         let index = cell.value.as_deref().and_then(|v| v.parse::<usize>().ok());
@@ -660,9 +663,9 @@ fn resolve_cell(
     context: &ResolveContext,
     strings: &[CellString],
     num_fmt: Option<&Rc<NumberFormat>>,
-    date1904: bool,
+    formats: &CellFormats,
 ) -> (CellValue, CellText) {
-    let value = cell_value(cell, context, strings, date1904);
+    let value = cell_value(cell, context, strings, formats.date1904, Some(&formats.run_fonts));
     let text = text_of_value(&value, num_fmt);
     (value, text)
 }
@@ -686,7 +689,7 @@ pub(super) fn row_values(xml: &[u8], strings: &[CellString], date1904: bool) -> 
             continue;
         }
         let Some(col) = std::str::from_utf8(tag).ok().and_then(|tag| cell_column(attr_val(tag, "r"), &mut last)) else { continue };
-        let read = Some(&xml[start..]).filter(|_| !tag.ends_with(b"/>")).and_then(|cell| read_value(cell, strings, date1904));
+        let read = Some(&xml[start..]).filter(|_| !tag.ends_with(b"/>")).and_then(|cell| read_value(cell, strings, date1904, None));
         if let Some((value, rest)) = read {
             from = from.max(xml.len() - rest.len());
             values.extend(Some((col, value)).filter(|(_, value)| *value != CellValue::Empty));
@@ -700,16 +703,16 @@ pub(super) fn cell_text(
     xml: &[u8],
     strings: &[CellString],
     num_fmt: Option<&Rc<NumberFormat>>,
-    date1904: bool,
+    formats: &CellFormats,
 ) -> Option<(CellValue, CellText)> {
-    let (value, _) = read_value(xml, strings, date1904)?;
+    let (value, _) = read_value(xml, strings, formats.date1904, Some(&formats.run_fonts))?;
     let text = text_of_value(&value, num_fmt);
     Some((value, text))
 }
 
 /// What the cell with content that `xml` begins with holds, as [`cell_value`] has it, and
 /// what comes after the cell, as far as that is known without another look.
-fn read_value<'x>(xml: &'x [u8], strings: &[CellString], date1904: bool) -> Option<(CellValue, &'x [u8])> {
+fn read_value<'x>(xml: &'x [u8], strings: &[CellString], date1904: bool, fonts: Option<&RunFonts>) -> Option<(CellValue, &'x [u8])> {
     let plain = only_value(xml).and_then(|(kind, value, rest)| {
         let value = match kind {
             "n" => CellValue::Number(value.parse().ok()?),
@@ -719,7 +722,7 @@ fn read_value<'x>(xml: &'x [u8], strings: &[CellString], date1904: bool) -> Opti
         };
         Some((value, rest))
     });
-    plain.or_else(|| Some((cell_value(&read_first(xml)?, &ResolveContext::default(), strings, date1904), xml)))
+    plain.or_else(|| Some((cell_value(&read_first(xml)?, &ResolveContext::default(), strings, date1904, fonts), xml)))
 }
 
 /// The type of the cell that `xml` begins with, its value, if that is in one piece

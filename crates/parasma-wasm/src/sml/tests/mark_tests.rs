@@ -160,7 +160,8 @@ fn raised_and_lowered_text_is_small_and_off_the_baseline() {
 
 /// A footnote whose number alone is raised: its cell has the font of the number,
 /// and the words have their own (§18.4.4). They are not raised, nor does a line go
-/// under all for one word. Its row is as high as its lines in full size.
+/// under all for one word. Its row is as high as its lines in full size. A note without
+/// fonts of its own has the marks of its cell on all of it.
 #[test]
 fn a_mark_of_the_first_word_is_not_on_the_whole_text() {
     let fc = fonts();
@@ -185,13 +186,17 @@ fn a_mark_of_the_first_word_is_not_on_the_whole_text() {
     ]))
     .expect("from_xlsx");
     for view in views(&r, &fc) {
-        let (mixed, plain): (Vec<_>, Vec<_>) = view.texts.iter().partition(|t| t.font.contains(" 11pt "));
+        let last = view.texts.iter().rposition(|t| t.font.contains(" 11pt ")).expect("words");
+        let (mixed, plain) = view.texts.split_at(last + 1);
         assert!(mixed.len() > plain.len() && !plain.is_empty(), "{:?}", view.texts);
         let words = mixed.iter().map(|t| t.text.trim_end()).collect::<Vec<_>>().join(" ");
         assert_eq!(words, note);
-        assert!(mixed[0].y > 12.0, "its row has room for all lines: {mixed:?}");
-        assert_eq!(view.marks.iter().filter(|(color, _)| color == "#000000").count(), 2 * plain.len());
+        let [number, first, ..] = mixed else { panic!("{mixed:?}") };
+        assert!(number.text == "(1) " && number.font == plain[0].font && number.y < first.y - 3.0, "{mixed:?}");
+        assert!(first.y > 12.0 && mixed[1..].iter().all(|t| t.font.contains(" 11pt ")), "its row has room for all lines: {mixed:?}");
+        // One under and one through the number, and each line of the second note.
+        assert_eq!(view.marks.iter().filter(|(color, _)| color == "#000000").count(), 2 * (1 + plain.len()));
         let below = mixed.iter().map(|t| t.y).fold(0.0, f64::max);
-        assert!(plain[0].y > below && below - mixed[0].y > 15.0 * (mixed.len() - 1) as f64, "{:?}", view.texts);
+        assert!(plain[0].y > below && below - first.y > 15.0 * (mixed.len() - 2) as f64, "{:?}", view.texts);
     }
 }

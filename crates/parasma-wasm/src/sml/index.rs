@@ -63,6 +63,7 @@ use super::grid::{
 use super::filter::Filters;
 use super::merges::{parse_merge_ref, Merges};
 use super::rules::Rules;
+use super::runs::RunFamilies;
 use super::table::Tables;
 use super::text;
 use super::model::{
@@ -112,6 +113,8 @@ pub(crate) struct SheetIndex {
     /// The cells that can make their rows higher than the default, in the same
     /// order. Few sheets have any.
     pub(super) raisers: Box<[Raiser]>,
+    /// What the runs of its inline strings name as their fonts.
+    pub(super) run_families: Vec<String>,
 
     // ── husk-parsed metadata (everything SheetModel reads except rows) ──────
     /// The stamped `<dimension ref>` (§18.3.1.35) — the FILE's claim, kept
@@ -201,7 +204,8 @@ impl SheetIndex {
 
         let fits = rows_fit(&rs) && formats.any_can_raise();
         let mut raisers = fits.then(|| Raisers::new(formats, &col_runs, merges.iter().copied().collect()));
-        let rows = scan_rows(&mut xml, content.clone(), &mut raisers);
+        let mut families = RunFamilies::new(&formats.run_fonts);
+        let rows = scan_rows(&mut xml, content.clone(), &mut raisers, &mut families);
         let raisers = raisers.map_or(Box::default(), |raisers| raisers.found.into());
 
         // ── used_range_v1: the fork's dimensions(), of all rows ─────────────
@@ -257,6 +261,7 @@ impl SheetIndex {
             sheet_data: content,
             rows,
             raisers,
+            run_families: families.found,
             stamped_dimension,
             col_runs,
             default_row_height_pt,
@@ -664,9 +669,10 @@ fn find_sheet_data(b: &[u8]) -> Option<SheetDataSpan> {
 /// The pre-scan row pass: walk the sheetData content span and
 /// record one [`RowEntry`] per `<row>` start tag — `@r` or implied numbering,
 /// byte offsets, `@ht`, and the populated-column bounds from its cells. The
-/// cells of rows without a height go to `raisers` too, if there are any to find.
+/// cells of rows without a height go to `raisers` too, if there are any to find, and the
+/// tags in inline strings to `families`.
 /// White space that is no part of a text goes on the way ([`text::trim`]).
-fn scan_rows(b: &mut [u8], span: Range<usize>, raisers: &mut Option<Raisers>) -> Vec<RowEntry> {
+fn scan_rows(b: &mut [u8], span: Range<usize>, raisers: &mut Option<Raisers>, families: &mut RunFamilies) -> Vec<RowEntry> {
     let mut out: Vec<RowEntry> = Vec::new();
     let mut next_row: u32 = 1;
     let mut last_col = 0;
@@ -727,6 +733,8 @@ fn scan_rows(b: &mut [u8], span: Range<usize>, raisers: &mut Option<Raisers>) ->
             }
         } else if local == b"t" {
             text::trim(&mut b[..end], at, tag_gt);
+        } else {
+            families.tag(local, &b[at..=tag_gt]);
         }
     }
     if let Some(e) = out.last_mut().filter(|e| e.byte_end == 0) {
@@ -868,7 +876,7 @@ mod tests {
         );
         let sd = find_sheet_data(xml.as_bytes()).expect("sheetData located");
         assert!(!sd.self_closing);
-        let rows = scan_rows(&mut xml.clone().into_bytes(), sd.content.clone(), &mut None);
+        let rows = scan_rows(&mut xml.clone().into_bytes(), sd.content.clone(), &mut None, &mut RunFamilies::new(&CellFormats::default().run_fonts));
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].row, rows[0].explicit_r, rows[0].max_col), (1, false, 1));
         assert_eq!((rows[1].row, rows[1].ht_pt), (5, Some(24.0)));

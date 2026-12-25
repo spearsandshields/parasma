@@ -6,6 +6,7 @@
 //! behavior changes, enforced by the oracle snapshot tests (`oracle_tests.rs`)
 //! whose geometry hashes must not drift on a pure move.
 
+pub(crate) mod bidi;
 pub(crate) mod border;
 pub(crate) mod color;
 /// Counter styles (decimal, roman, letters, CJK, Hebrew, …) shared by Word
