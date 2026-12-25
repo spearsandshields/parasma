@@ -453,6 +453,19 @@ fn a_bar_fills_the_shape_of_its_cell() {
     assert_eq!(merged, [(2.0, 2.0, 119.0, 37.0), (124.0, 2.0, 58.0, 17.0), (124.0, 22.0, 58.0, 17.0)]);
 }
 
+/// On paper a merged region that goes on over the edge of a page has its bar where its text is,
+/// on the page with the first cell alone.
+#[test]
+fn a_region_over_two_pages_has_one_bar() {
+    let r = workbook(&[format!(
+        r#"<sheetData><row r="1"><c r="A1"><v>5</v></c></row><row r="80"><c r="B80"><v>5</v></c></row></sheetData><mergeCells><mergeCell ref="A1:A80"/></mergeCells>{}"#,
+        older("A1:B80", 1, "", ENDS, "")
+    )]);
+    let pages = r.paginate_all(&calibri_font_cache());
+    let with_bars = |page: &crate::sml::grid::SheetPage| page.cells.iter().filter(|cell| cell.visual.is_some()).map(|cell| cell.ref_a1.clone()).collect::<Vec<_>>();
+    assert_eq!(pages.iter().map(with_bars).collect::<Vec<_>>(), [["A1"], ["B80"]]);
+}
+
 /// Edges lie on whole pixels at each zoom, and the dashes of an axis go on from cell to cell
 /// however far the grid is scrolled.
 #[test]
