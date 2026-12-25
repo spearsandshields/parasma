@@ -5,7 +5,7 @@
 //! anything else, or stands only in the part of the file that Excel 2010 added, is not
 //! known: whether it is met cannot be said. The cell then shows nothing of what weaker rules
 //! say of the same parts of its look, as that could be the wrong thing, and no weaker rule at
-//! all if the rule has a `stopIfTrue`.
+//! all if the rule has a `stopIfTrue`. In a cell whose value is not known none of them is.
 //!
 //! Colour scales, data bars and icon sets are left out altogether. They have no differential
 //! format, so there is no part of a look that they could keep others from, and Excel gives
@@ -115,6 +115,9 @@ impl Rules {
     /// left of [`MOST_LETTERS`].
     pub(super) fn shown(&self, asked: &[u16], value: &CellValue, letters: &Cell<usize>) -> Vec<u16> {
         let (mut shown, mut met) = (Vec::new(), 0);
+        if *value == CellValue::Unknown {
+            return shown;
+        }
         for &place in asked {
             let rule = &self.list[usize::from(place)];
             if rule.asks.as_ref().is_some_and(|asks| asks.holds(value, letters).is_none_or(|holds| holds == rule.not)) {

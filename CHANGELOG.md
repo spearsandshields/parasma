@@ -101,7 +101,8 @@ are held stable regardless.
   table. The order of the rules counts, and so does "Stop If True". Rules with
   other formulas, those for the top values, averages, duplicates and dates, and
   colour scales, data bars and icons still show nothing. Where a rule with a format
-  cannot be worked out, a weaker one does not show in its place. A search finds a
+  cannot be worked out, a weaker one does not show in its place. No rule shows at a
+  formula whose result the file does not store. A search finds a
   number as the cell's own format writes it, and a copy has it so. A cell is asked
   for at most 100 rules, the first ones in their order.
 - Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and

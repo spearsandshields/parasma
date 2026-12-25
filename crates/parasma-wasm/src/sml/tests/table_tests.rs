@@ -376,20 +376,22 @@ fn a_merged_region_in_a_table_has_the_look_of_its_first_cell_and_no_line_of_the_
     }
 }
 
-/// As Excel for Mac has it, the line aside: a rule goes over the table, part by part.
+/// As Excel for Mac has it, the line aside: a rule goes over the table, part by part. One that
+/// cannot be known to be met leaves the table's look.
 #[test]
 fn a_rule_goes_over_the_table() {
     let rules = ["0", "1"].map(|dxf| {
         format!(r#"<conditionalFormatting sqref="B2:C3"><cfRule type="notContainsErrors" dxfId="{dxf}" priority="1"/></conditionalFormatting>"#)
     });
-    let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="2"><c r="B2" t="str"><v>head</v></c></row><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
+    let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="2"><c r="B2" t="str"><v>head</v></c></row><row r="3"><c r="C3"><f>B2</f></c></row><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
     let r = open(&format!("{sheet}{}", rules.concat()), &[&table(r#"ref="B2:D5""#, r#"name="TableStyleMedium2" showRowStripes="1""#)]);
     for view in views(&r, &calibri_font_cache()) {
         assert_eq!([2, 3, 4].map(|column| ground(&view, column, 2)), [YELLOW, YELLOW, ACCENT], "written or not");
         let head = view.texts.iter().find(|text| text.text == "head").expect("the header");
         assert!(head.color == WHITE && head.font.contains("bold"), "the rest is the table's: {head:?}");
         assert_eq!([2, 3, 4].map(|column| edges(&view, column, 3)[0]), ["#FF0000", "#FF0000", LIGHT], "above row 3");
-        assert_eq!([2, 3, 4].map(|column| edges(&view, column, 4)[0]), ["#FF0000", "#FF0000", LIGHT], "above row 4");
+        assert_eq!([2, 3, 4].map(|column| ground(&view, column, 3)), [YELLOW, PALE, PALE], "a formula without a result in C3");
+        assert_eq!([2, 3, 4].map(|column| edges(&view, column, 4)[0]), ["#FF0000", LIGHT, LIGHT], "above row 4");
     }
 }
 

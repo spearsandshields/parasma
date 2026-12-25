@@ -40,12 +40,17 @@ fn rule(sqref: &str, attributes: &str, formulas: &[&str]) -> String {
     format!(r#"<conditionalFormatting sqref="{sqref}"><cfRule {attributes}>{formulas}</cfRule></conditionalFormatting>"#)
 }
 
-/// The cells from A on that are to be in a row, as the file has them. `None` is not there.
+/// The cells from A on that are to be in a row, as the file has them: their type and value, or
+/// what stands in the place of a value from an `<f` on. `None` is not there.
 fn cells(row: usize, contents: &[Option<(&str, &str)>]) -> String {
     let mut xml = format!(r#"<row r="{row}">"#);
     for (column, content) in ('A'..).zip(contents) {
         let Some((kind, content)) = content else { continue };
-        let content = if *kind == "inlineStr" { format!(r#"<is><t xml:space="preserve">{content}</t></is>"#) } else { format!("<v>{content}</v>") };
+        let content = match *kind {
+            "inlineStr" => format!(r#"<is><t xml:space="preserve">{content}</t></is>"#),
+            _ if content.starts_with("<f") => content.to_string(),
+            _ => format!("<v>{content}</v>"),
+        };
         write!(xml, r#"<c r="{column}{row}" t="{kind}">{content}</c>"#).expect("a string");
     }
     xml + "</row>"
@@ -152,6 +157,43 @@ fn a_text_is_looked_for_in_what_a_cell_reads() {
         // Without a formula there is only `@text`.
         (has, &[], "...#......."),
     ]);
+}
+
+/// Nobody can say whether a formula whose result the file does not store meets a rule. One
+/// that has an empty text for a result does as any empty text.
+#[test]
+fn a_formula_without_a_stored_result_meets_no_rule() {
+    let contents = [
+        Some(("n", "<f>B1</f>")), Some(("str", "<f>B1</f>")), Some(("n", "<f>B1</f><v/>")), Some(("n", "<f>B1</f><v></v>")),
+        Some(("n", r#"<f t="shared" ref="A1:E1" si="0">B1</f>"#)), Some(("n", r#"<f t="shared" si="0"/>"#)),
+        Some(("n", r#"<f t="array" ref="G1">B1</f>"#)), Some(("e", "<f>B1</f>")),
+        Some(("str", "<f>B1</f><v></v>")), None, Some(("n", "<f>B1</f><v>0</v>")),
+    ];
+    let is = |operator: &str| format!(r#"type="cellIs" operator="{operator}""#);
+    let [equal, less, more, other] = &["equal", "lessThan", "greaterThan", "notEqual"].map(is);
+    check(&contents, &[
+        (equal, &["0"], ".........##"),
+        (less, &["50"], ".........##"),
+        (more, &["-1"], "........###"),
+        (other, &["7"], "........###"),
+        (equal, &["\"\""], "........##."),
+        (r#"type="containsBlanks""#, &["LEN(TRIM(A$))=0"], "........##."),
+        (r#"type="notContainsBlanks""#, &["LEN(TRIM(A$))&gt;0"], "..........#"),
+        (r#"type="notContainsErrors""#, &["NOT(ISERROR(A$))"], "........###"),
+        (r#"type="notContainsText""#, &["ISERROR(SEARCH(\"a\",A$))"], "........###"),
+        (r#"type="beginsWith""#, &["LEFT(A$,1)=\"0\""], "..........#"),
+    ]);
+
+    // The rule that says to stop could be met, or the weaker one. Of a merged region it is the
+    // first cell that counts.
+    let stops = rule("A1:D3", r#"type="cellIs" operator="equal" dxfId="2" priority="1" stopIfTrue="1""#, &["7"]);
+    let blocks = stops + &rule("A1:D3", r#"type="notContainsErrors" dxfId="0" priority="2""#, &[]);
+    let sheet = r#"<sheetData><row r="1"><c r="A1"><f>B1</f></c><c r="B1"><f>C1</f><v>5</v></c></row><row r="2"><c r="B2"><f>C1</f></c></row><row r="3"><c r="C3"><v>5</v></c></row></sheetData><mergeCells><mergeCell ref="B2:C3"/></mergeCells>"#;
+    let fc = calibri_font_cache();
+    for view in views(&book("", &format!("{sheet}{blocks}")), &fc) {
+        let row = |row| [1, 2, 3].map(|column| ground(&view, column, row));
+        assert_eq!([row(1), row(2), row(3)], [[PAPER, RED, RED], [RED, PAPER, PAPER], [RED, PAPER, PAPER]]);
+    }
 }
 
 #[test]

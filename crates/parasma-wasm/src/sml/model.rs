@@ -196,13 +196,16 @@ pub(crate) enum CellValue {
     Text(Rc<str>),
     Bool(bool),
     Error(Rc<str>),
+    /// The result of a formula (§18.3.1.40) that the file does not store. Declared: the
+    /// other cells of an array formula have none written in them, and count as [`Self::Empty`].
+    Unknown,
 }
 
 impl CellValue {
     /// The side of its cell at which it stands by itself.
     pub(super) fn side(&self) -> HAlign {
         match self {
-            CellValue::Empty | CellValue::Text(_) => HAlign::Left,
+            CellValue::Empty | CellValue::Text(_) | CellValue::Unknown => HAlign::Left,
             CellValue::Number(_) => HAlign::Right,
             CellValue::Bool(_) | CellValue::Error(_) => HAlign::Center,
         }
@@ -211,7 +214,7 @@ impl CellValue {
     /// What the formula bar says of it: a number with all its digits ([`BAR_CHARS`]).
     pub(crate) fn bar_text(&self) -> Rc<str> {
         match self {
-            CellValue::Empty => "".into(),
+            CellValue::Empty | CellValue::Unknown => "".into(),
             CellValue::Number(n) => general(*n, BAR_CHARS).unwrap_or_default().into(),
             CellValue::Text(text) | CellValue::Error(text) => text.clone(),
             CellValue::Bool(value) => (if *value { "TRUE" } else { "FALSE" }).into(),
@@ -647,8 +650,8 @@ fn resolve_cell(
     }
 
     match cell.resolved_value(context) {
-        // A formula that has no stored result. No format writes it.
-        Resolved::Empty if cell.formula.is_some() => (CellValue::Text("".into()), CellText::Plain("".into())),
+        // No format writes what is not known, but the cell is not empty.
+        Resolved::Empty if cell.formula.is_some() => (CellValue::Unknown, CellText::Plain("".into())),
         Resolved::Empty => shown(CellValue::Empty),
         // The parser does not know the type `d`, and hands such a cell over without one.
         Resolved::String(s) => match date_serial(&s, date1904).filter(|_| cell.cell_type.is_none()) {
