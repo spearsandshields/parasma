@@ -17844,7 +17844,7 @@ fn a_shape_without_text_draws_its_preset_geometry() {
         let v = layout(shape_docx(&p("", &bare_shape(Some("<wp:wrapNone/>"), (200, 100), "", &sp, ""))));
         let fill = the_mark(&v, false, "#ffc000");
         let outline = the_mark(&v, true, "#000000");
-        let want = path_points(&crate::engine::geom::preset_paths(preset, 200.0, 100.0, &[]).expect("a tier-1 preset")[0].cmds, shape_at(&v));
+        let want = path_points(&crate::engine::geom::preset_paths(preset, 200.0, 100.0, &[]).expect("a preset")[0].cmds, shape_at(&v));
         assert!(same_points(&fill.points, &want), "{preset}: filled as the preset: {:?}, want {want:?}", fill.points);
         assert!(same_points(&outline.points, &want), "{preset}: outlined as the preset: {:?}", outline.points);
     }
@@ -24587,7 +24587,7 @@ fn a_shaped_picture_clips_to_its_shape() {
         let Some(DrawCmd::MoveTo { x: mx, y: my }) = path.iter().find(|c| matches!(c, DrawCmd::MoveTo { .. })) else {
             panic!("anchored {anchored}: the clip path opens with a move: {path:?}");
         };
-        assert_eq!((*mx, *my), (x + w.min(h) / 2.0, y), "anchored {anchored}: the corner radius is the guide's, clamped to the frame");
+        assert_eq!((*mx, *my), (x, y + w.min(h) / 2.0), "anchored {anchored}: the corner radius is the guide's, clamped to the frame");
     }
 }
 

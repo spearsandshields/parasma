@@ -18,11 +18,11 @@ use std::collections::HashMap;
 
 use crate::engine::effect::OuterShadow;
 use crate::engine::fonts::FontCache;
-use crate::engine::geom::PathCmd;
+use crate::engine::geom::{connector_path, open_path_ends, PathCmd};
 use crate::engine::images::PictureStyle;
 use crate::engine::shape::{
-    blip_alpha_mod_fix, blip_fill_crop, outer_shadow, shape_line, LineEnds, ShapeFill,
-    ShapeOutline, ShapePaint,
+    blip_alpha_mod_fix, blip_fill_crop, outer_shadow, preset_geometry, shape_line, LineEnds,
+    ShapeFill, ShapeOutline, ShapePaint,
 };
 use crate::engine::text_body::{
     build_paragraphs_from_inner, list_style_from, resolve_scheme_color, text_anchor, text_insets, text_wrap,
@@ -806,7 +806,6 @@ fn build_slide_connector(
     theme: &BodyTheme,
 ) -> Option<SlideConnector> {
     use ooxml_dml::ext::ShapePropertiesExt;
-    use ooxml_dml::types::EGGeometry;
 
     let spr = c.shape_properties.as_ref();
     let (ox, oy) = spr.offset_emu()?;
@@ -823,16 +822,13 @@ fn build_slide_connector(
     // PowerPoint writes a vertical connector: a flat box turned a quarter.
     let Transform { rot, flip_h, flip_v } = Transform::of_xfrm(spr.transform.as_deref());
 
-    let preset = match spr.geometry.as_deref() {
-        Some(EGGeometry::PrstGeom(pg)) => pg.preset.to_string(),
-        _ => "line".to_string(),
-    };
-    let geom = crate::engine::geom::connector_path(&preset, w_px, h_px, flip_h, flip_v);
+    let (preset, adjs) = preset_geometry(spr).unwrap_or_else(|| ("line".to_string(), Vec::new()));
+    let path = connector_path(&preset, &adjs, (w_px, h_px), (flip_h, flip_v));
 
     // No line → no connector (a connector is its line).
     let scheme = |v: &ooxml_dml::types::STSchemeColorVal| resolve_scheme_color(v, theme);
     let line = shape_line(spr, c.style.as_deref(), None, &scheme)?;
-    let LineEnds { head: head_arrow, tail: tail_arrow } = line.ends((geom.head, geom.tail));
+    let LineEnds { head: head_arrow, tail: tail_arrow } = open_path_ends(&path).map(|at| line.ends(at)).unwrap_or_default();
 
     Some(SlideConnector {
         x: emu_to_px(ox),
@@ -840,7 +836,7 @@ fn build_slide_connector(
         w: w_px,
         h: h_px,
         transform: Transform { rot, ..Transform::default() },
-        path: geom.path,
+        path,
         outline: line.outline,
         head_arrow,
         tail_arrow,

@@ -32,13 +32,10 @@ pub(crate) mod numfmt;
 /// `lib.rs`; moving it here deleted the crate's only cross-format lateral
 /// import (pml::select ← wml::select).
 pub(crate) mod fragment;
-/// Preset-geometry path builder — the PathCmd IR is format-agnostic by
-/// design (§20.1 preset geometry is defined once for all three formats;
-/// custGeom + connectors land on the same painter). Every format reaches it
-/// now, which is why the `pml` feature gate and the LAYERING-EXCEPTION it
-/// used to carry are gone: a picture cropped to a shape (`geom::PictureShape`)
-/// clips to the same path a PowerPoint autoshape or a Word shape fills,
-/// and all three formats read one.
+/// The outlines of DrawingML shapes, preset and custom (§20.1.9), as paths:
+/// one reader for all three formats, so a picture cropped to a shape
+/// (`geom::PictureShape`) clips to the same path a PowerPoint or a Word shape
+/// fills.
 pub(crate) mod geom;
 pub(crate) mod images;
 /// Shared OPC package layer: one archive open per byte image + a

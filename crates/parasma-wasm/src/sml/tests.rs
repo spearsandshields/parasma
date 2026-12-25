@@ -2869,7 +2869,7 @@ mod drawing_tests {
             let Some(DrawCmd::MoveTo { x: mx, y: my }) = path.iter().find(|c| matches!(c, DrawCmd::MoveTo { .. })) else {
                 panic!("the clip path opens with a move: {path:?}");
             };
-            assert_eq!((*mx, *my), (x + w.min(h) / 2.0, y), "the corner radius is the guide's, clamped to the frame");
+            assert_eq!((*mx, *my), (x, y + w.min(h) / 2.0), "the corner radius is the guide's, clamped to the frame");
         }
     }
 

@@ -603,7 +603,7 @@ impl TextBoxFrame {
         use crate::engine::shape::{LineEnds, PictureFill};
         use std::fmt::Write;
         let TextBoxFrame { paint, insets, anchor, text_color, transform, text_transform } = self;
-        let ShapePaint { geometry, unknown_preset, fill, outline, ends, shadow } = paint;
+        let ShapePaint { geometry, fill, outline, ends, shadow } = paint;
         let Insets { left, top, right, bottom } = insets;
         let fill_token = match fill {
             None => "-".to_string(),
@@ -627,9 +627,6 @@ impl TextBoxFrame {
         if fill.is_some() || outline.is_some() {
             for path in geometry.iter().flatten() {
                 let _ = write!(out, " geom{}", path.cmds.len());
-            }
-            if let Some(name) = unknown_preset {
-                let _ = write!(out, " unknown{name}");
             }
         }
         if let Some(c) = text_color {

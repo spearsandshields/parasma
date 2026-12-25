@@ -20,7 +20,9 @@ use ooxml_dml::types::{
 };
 
 use crate::engine::effect::{self, OuterShadow};
-use crate::engine::geom::{open_path_ends, preset_paths, trace_path, PathCmd, PathEnd, PictureShape, ShapePath};
+use crate::engine::geom::{
+    open_path_ends, preset_paths, trace_filled, trace_path, trace_stroked, PathCmd, PathEnd, PictureShape, ShapePath,
+};
 use crate::engine::images::{blip_alpha, draw_cropped, ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Transform, Xywh};
@@ -137,15 +139,9 @@ pub(crate) use crate::engine::border::Edge as ShapeOutline;
 pub(crate) struct ShapePaint {
     /// The paths of the shape's preset (§20.1.9.18 `a:prstGeom`) or its
     /// freeform, in SHAPE-LOCAL px (the painter translates to the frame).
-    /// `None` = no `prstGeom` (placeholders without explicit geometry), an
-    /// unparseable custGeom, or an unknown preset: all paint the rectangle
-    /// fallback.
+    /// `None` = no `prstGeom` (placeholders without explicit geometry) or an
+    /// unparseable custGeom: both paint the rectangle fallback.
     pub geometry: Option<Vec<ShapePath>>,
-    /// The preset name when a `prstGeom` was present but NOT in the tier-1
-    /// builder (geometry stayed `None`), or `"custGeom"` for an unparseable
-    /// freeform: the measurable field-gap signal the painter logs under
-    /// debug-probe.
-    pub unknown_preset: Option<String>,
     /// Shape fill (solid, linear gradient, pattern or picture), resolved from
     /// the explicit `spPr` fill or the theme fill its style references.
     pub fill: Option<ShapeFill>,
@@ -191,7 +187,7 @@ impl ShapePaint {
         turn: Transform,
         scheme: SchemeColor,
     ) -> Self {
-        let (geometry, unknown_preset) = shape_geometry(sp_pr, w, h, custgeom);
+        let geometry = shape_geometry(sp_pr, w, h, custgeom);
         let unfilled = geometry.as_ref().is_some_and(|paths| paths.iter().all(|path| path.fill.is_none()));
         let (outline, ends) = match shape_line(sp_pr, style, format, scheme) {
             Some(line) => {
@@ -203,7 +199,6 @@ impl ShapePaint {
         };
         ShapePaint {
             geometry,
-            unknown_preset,
             fill: if unfilled { None } else { shape_fill(sp_pr, style, format, scheme) },
             outline,
             ends,
@@ -253,12 +248,6 @@ impl ShapePaint {
     /// Deviation, declared: a gradient or pattern fill turns with the shape
     /// whatever its `rotWithShape` (§20.1.8.33, §20.1.8.47).
     pub(crate) fn paint_fill(&self, p: &dyn Painter, (x, y, w, h): Xywh) -> bool {
-        #[cfg(feature = "debug-probe")]
-        if let (None, Some(name)) = (&self.geometry, &self.unknown_preset) {
-            crate::console_log(&format!(
-                "shape geom: unknown preset '{name}' → rect fallback"
-            ));
-        }
         let Some(fill) = &self.fill else {
             return false;
         };
@@ -267,8 +256,8 @@ impl ShapePaint {
         }
         let shadow = self.shadow.as_ref();
         let Some(paths) = &self.geometry else {
-            // No prstGeom / unparseable custGeom / unknown preset → the
-            // honest rectangle (solid or box-spanning linear gradient).
+            // No prstGeom / unparseable custGeom → the honest rectangle
+            // (solid or box-spanning linear gradient).
             set_shape_fill_style(p, fill, x, y, w, h);
             let _ = effect::cast(p, shadow, || {
                 p.fill_rect(x, y, w, h);
@@ -276,38 +265,33 @@ impl ShapePaint {
             });
             return true;
         };
-        // The filled paths, each in its shade of the fill, spanning the SHAPE
-        // box (shape-local space after the translate).
-        let filled: Vec<(&ShapePath, f64)> = paths.iter().filter_map(|path| Some((path, path.fill?))).collect();
-        let draw = |paths: &[(&ShapePath, f64)], shade: f64, shadow: Option<&OuterShadow>| {
+        // Each path in its shade of the fill, which spans the SHAPE box
+        // (shape-local space after the translate).
+        let draw = |paths: &[ShapePath], shade: f64, shadow: Option<&OuterShadow>| {
             p.begin_path();
-            for (path, _) in paths {
-                trace_path(p, &path.cmds, AT_SHAPE);
-            }
+            trace_filled(p, paths, AT_SHAPE);
             set_shape_fill_style(p, &fill.shaded(shade), 0.0, 0.0, w, h);
             let _ = effect::cast(p, shadow, || {
                 p.fill();
                 Ok(())
             });
         };
+        let filled = paths.iter().filter(|path| path.fill.is_some()).count();
         p.save();
         let _ = p.translate(x, y);
-        if let [(_, shade)] = filled[..] {
-            draw(&filled, shade, shadow);
-        } else {
-            // Several paths tile the silhouette and hide it, so one fill of
-            // it casts the shadow for all of them; a shadow for each would
-            // darken every shared edge. Declared: it shows through a
-            // translucent fill.
-            if shadow.is_some() {
-                draw(&filled, 1.0, shadow);
-            }
-            for path in &filled {
-                draw(std::slice::from_ref(path), path.1, None);
+        // Several paths tile the silhouette and hide it, so one fill of it
+        // casts the shadow for all of them; a shadow for each would darken
+        // every shared edge. Declared: it shows through a translucent fill.
+        if filled > 1 && shadow.is_some() {
+            draw(paths, 1.0, shadow);
+        }
+        for path in paths {
+            if let Some(shade) = path.fill {
+                draw(std::slice::from_ref(path), shade, shadow.filter(|_| filled == 1));
             }
         }
         p.restore();
-        !filled.is_empty()
+        filled > 0
     }
 
     /// Fill the shape with the picture `pic` in `frame`: its bitmap drawn as
@@ -324,7 +308,7 @@ impl ShapePaint {
         let silhouette = || {
             p.begin_path();
             match &self.geometry {
-                Some(paths) => paths.iter().filter(|path| path.fill.is_some()).for_each(|path| trace_path(p, &path.cmds, (x, y))),
+                Some(paths) => trace_filled(p, paths, (x, y)),
                 None => p.rect(x, y, w, h),
             }
         };
@@ -376,9 +360,7 @@ impl ShapePaint {
                 p.save();
                 let _ = p.translate(x, y);
                 p.begin_path();
-                for path in paths.iter().filter(|path| path.stroke) {
-                    trace_path(p, &path.cmds, AT_SHAPE);
-                }
+                trace_stroked(p, paths, AT_SHAPE);
                 stroke();
                 let ends = [&self.ends.head, &self.ends.tail];
                 if ends.iter().any(|e| e.is_some()) {
@@ -772,10 +754,10 @@ pub(crate) fn line_dash(dash: Option<&ooxml_dml::types::EGLineDashProperties>) -
 /// The preset of a shape's `spPr/prstGeom` (the fork parses `prstGeom@prst`
 /// into the full `STShapeType` enum + `avLst` unconditionally; there is NO
 /// ext-trait accessor for it, so the pub field is read directly) and its
-/// adjust values. Only `gd@fmla="val N"` guides are honoured (covers
-/// PowerPoint's own output); guide FORMULA chains fall back to the preset's
-/// spec default inside `preset_path` — never an error.
-fn preset_geometry(sp_pr: &CTShapeProperties) -> Option<(String, Vec<(String, f64)>)> {
+/// adjust values, those of the form `val N`
+/// ([`adjust_value`](crate::engine::geom::adjust_value)); the preset's own
+/// default stands for any other.
+pub(crate) fn preset_geometry(sp_pr: &CTShapeProperties) -> Option<(String, Vec<(String, f64)>)> {
     use ooxml_dml::types::EGGeometry;
     let EGGeometry::PrstGeom(pg) = sp_pr.geometry.as_deref()? else {
         return None;
@@ -794,38 +776,24 @@ fn preset_geometry(sp_pr: &CTShapeProperties) -> Option<(String, Vec<(String, f6
     Some((pg.preset.to_string(), adj))
 }
 
-/// Resolve a shape's geometry and build its path in shape-local px.
+/// The paths of a shape in its `w_px` by `h_px` box: its `a:custGeom`'s when it
+/// has one, else its preset's. `None` for neither, and for a custGeom that
+/// does not parse, which debug-probe logs.
 ///
-/// Returns `(geometry, unknown_preset)`:
-///  - `(Some(paths), None)` — tier-1 preset or raw custGeom, paths built;
-///  - `(None, Some(name))` — a preset NOT in tier 1, or `"custGeom"` for an
-///    unparseable freeform (the debug-probe field-gap signal); rectangle;
-///  - `(None, None)` — no `prstGeom` and no raw custGeom at all.
-fn shape_geometry(
-    sp_pr: &CTShapeProperties,
-    w_px: f64,
-    h_px: f64,
-    custgeom_xml: Option<&str>,
-) -> (Option<Vec<ShapePath>>, Option<String>) {
-    // A raw-scanned `<a:custGeom>` wins over the parsed geometry, which never
-    // holds the real freeform: the fork mis-parses `<a:moveTo>`/`<a:pt>`, so
-    // the host scans the custGeom from the original bytes and parses its path
-    // here, for the SAME preset painter to fill+stroke. An unparseable /
-    // over-complex custGeom falls through to the rectangle + a debug-probe
-    // signal (`unknown_preset = "custGeom"`).
+/// `custgeom_xml` is the markup because the parsed geometry never holds the
+/// real freeform: the fork mis-parses `<a:moveTo>`/`<a:pt>`, so the host scans
+/// the custGeom from the original bytes.
+fn shape_geometry(sp_pr: &CTShapeProperties, w_px: f64, h_px: f64, custgeom_xml: Option<&str>) -> Option<Vec<ShapePath>> {
     if let Some(xml) = custgeom_xml {
-        match crate::engine::geom::custom_path(xml, w_px, h_px) {
-            Some(paths) => return (Some(paths), None),
-            None => return (None, Some("custGeom".to_string())),
+        let paths = crate::engine::geom::custom_path(xml, w_px, h_px);
+        #[cfg(feature = "debug-probe")]
+        if paths.is_none() {
+            crate::console_log("shape geom: unparseable custGeom → rect fallback");
         }
+        return paths;
     }
-    let Some((preset, adj)) = preset_geometry(sp_pr) else {
-        return (None, None);
-    };
-    match preset_paths(&preset, w_px, h_px, &adj) {
-        Some(paths) => (Some(paths), None),
-        None => (None, Some(preset)),
-    }
+    let (preset, adjs) = preset_geometry(sp_pr)?;
+    preset_paths(&preset, w_px, h_px, &adjs)
 }
 
 /// The shadow a shape casts, turned with it by `turn`: its own effects' when

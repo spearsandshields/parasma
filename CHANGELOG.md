@@ -21,6 +21,13 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents and presentations: every preset shape has its own outline, that of the
+  standard's definitions, and follows all its adjust values. A hundred of them were
+  plain rectangles, among them braces and brackets, banners, scrolls, waves, action
+  buttons, line callouts and most flowchart and equation shapes. Many of the rest
+  were only near it, such as the curved arrows, the five-pointed star and the
+  pentagon. A picture cropped to such a shape is cropped to the same outline.
+- Presentations: an elbow or a curved connector bends where its adjust values say.
 - Documents and presentations: a freeform shape whose points are worked out by
   formulas has its outline. The formulas were not read, so those points stood in
   the top left corner. Each of its paths also has its own fill, lighter or darker

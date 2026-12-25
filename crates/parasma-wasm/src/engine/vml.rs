@@ -227,7 +227,7 @@ impl VmlGeometry {
             ),
             VmlGeometry::Oval => preset_paths("ellipse", w, h, &[]),
             VmlGeometry::Line { reversed: (x, y) } => {
-                let cmds = connector_path("line", w, h, x, y).path;
+                let cmds = connector_path("line", &[], (w, h), (x, y));
                 Some(vec![ShapePath { cmds, fill: None, stroke: true }])
             }
         }
@@ -899,7 +899,6 @@ impl<'a> VmlShape<'a> {
             outline,
             ends,
             shadow: self.shadow.as_ref().and_then(|s| s.cast(size)),
-            ..ShapePaint::default()
         }
     }
 
@@ -1607,7 +1606,7 @@ mod tests {
         );
         assert_eq!(
             path(r#"<v:line from="10pt,20pt" to="0,0"/>"#),
-            Some(vec![ShapePath { cmds: connector_path("line", w, h, true, true).path, fill: None, stroke: true }]),
+            Some(vec![ShapePath { cmds: connector_path("line", &[], (w, h), (true, true)), fill: None, stroke: true }]),
             "back across and up"
         );
         // A straight connector, by number or by Word's shapetype id.
@@ -1818,7 +1817,7 @@ mod tests {
                 r#"<v:line from="0,0" to="100,0" strokeweight="3pt"><v:stroke {stroke}/></v:line>"#
             )
         };
-        let path = connector_path("line", 100.0, 0.0, false, false).path;
+        let path = connector_path("line", &[], (100.0, 0.0), (false, false));
         let (start, end) = open_path_ends(&path).expect("an open line");
         let head = |width, length, at| Some(LineEnd { width, length }.path(at, pt_to_px(3.0)));
         assert_eq!(

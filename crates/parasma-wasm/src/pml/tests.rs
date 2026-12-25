@@ -1102,7 +1102,7 @@ fn a_shaped_slide_picture_clips_to_its_shape() {
     let Some(DrawCmd::MoveTo { x: mx, y: my }) = round.iter().find(|c| matches!(c, DrawCmd::MoveTo { .. })) else {
         panic!("the clip path opens with a move: {round:?}");
     };
-    assert_eq!((*mx, *my), (x + w.min(h) / 2.0, y), "the corner radius is the guide's, clamped to the frame");
+    assert_eq!((*mx, *my), (x, y + w.min(h) / 2.0), "the corner radius is the guide's, clamped to the frame");
 }
 
 // ─── Outer shadow (`a:effectLst/a:outerShdw`, §20.1.8.45) ───────────────────
@@ -3595,9 +3595,8 @@ fn gradfill_schemeclr_stops_resolve_sorted_with_default_angle() {
 
 // ─── Preset-geometry fixture ────────────────────────────────────────────────
 
-// A slide exercising the preset-path builder end-to-end: a filled PIE, a
-// filled rightArrow WITH an explicit avLst adj, a roundRect, and a shape with
-// a preset OUTSIDE tier 1 (mathPlus → rect fallback + unknown_preset signal).
+// A slide exercising the preset paths end-to-end: a filled PIE, a filled
+// rightArrow WITH an explicit avLst adj, a roundRect and a plus sign (mathPlus).
 // All shapes carry explicit fills so the empty-shape skip keeps them (fillRef
 // styling is covered by the style-matrix fixture below).
 const GEOM_SLIDE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -3637,10 +3636,9 @@ fn geom_pptx() -> Vec<u8> {
 /// Preset geometry end-to-end: the fork-parsed `prstGeom` (preset + avLst) flows through
 /// `ShapePaint::of` into a SHAPE-LOCAL PathCmd list on every SlideShape, and
 /// the paths cover non-rect pixels (the native point-in-fill proxy for the
-/// canvas painter — same nonzero rule). The unknown preset stays rect (None)
-/// and reports its name for the debug-probe field-gap log.
+/// canvas painter — same nonzero rule).
 #[test]
-fn preset_geometry_resolves_pie_arrow_roundrect_and_flags_unknown() {
+fn preset_geometry_resolves_pie_arrow_roundrect_and_plus() {
     use crate::engine::fonts::FontCache;
     use crate::engine::geom::testutil::{filled, point_in_path};
     let renderer = PmlRenderer::from_pptx(geom_pptx()).expect("geom pptx loads");
@@ -3658,7 +3656,6 @@ fn preset_geometry_resolves_pie_arrow_roundrect_and_flags_unknown() {
     // pixel a rect would fill (top-right quadrant) is OUTSIDE the path.
     let pie = find("#7030a0");
     let pie_path = &filled(pie.paint.geometry.as_ref().expect("pie geometry resolved"));
-    assert_eq!(pie.paint.unknown_preset, None);
     assert!((pie.w - emu_to_px(914_400)).abs() < 1e-9);
     assert!(
         !point_in_path(pie_path, pie.w * 0.9, pie.h * 0.1),
@@ -3667,7 +3664,7 @@ fn preset_geometry_resolves_pie_arrow_roundrect_and_flags_unknown() {
     assert!(point_in_path(pie_path, pie.w * 0.3, pie.h * 0.7), "wedge body filled");
 
     // rightArrow with avLst adj1=100000 (full-height shaft): the parsed gd
-    // values must reach preset_path — tail corner (0,0) IS in the path (dy =
+    // values must reach preset_paths — tail corner (0,0) IS in the path (dy =
     // h/2), while the head corner stays empty.
     let arrow = find("#4472c4");
     let arrow_path = &filled(arrow.paint.geometry.as_ref().expect("arrow geometry resolved"));
@@ -3686,10 +3683,11 @@ fn preset_geometry_resolves_pie_arrow_roundrect_and_flags_unknown() {
     assert!(!point_in_path(rr_path, 1.0, 1.0), "rounded corner shaved");
     assert!(point_in_path(rr_path, rr.w / 2.0, rr.h / 2.0));
 
-    // Unknown preset (mathPlus, outside tier 1): no path, name surfaced.
-    let unk = find("#70ad47");
-    assert!(unk.paint.geometry.is_none(), "unknown preset paints the rect fallback");
-    assert_eq!(unk.paint.unknown_preset.as_deref(), Some("mathPlus"));
+    // mathPlus: the arms of the cross, and nothing in its corners.
+    let plus = find("#70ad47");
+    let plus_path = &filled(plus.paint.geometry.as_ref().expect("mathPlus geometry resolved"));
+    assert!(point_in_path(plus_path, plus.w / 2.0, plus.h * 0.2), "the upper arm");
+    assert!(!point_in_path(plus_path, plus.w * 0.2, plus.h * 0.2), "no rectangle");
 }
 
 // ─── Style-matrix fills + gradient/pattern shape fills ──────────────────────
@@ -4162,8 +4160,6 @@ fn custgeom_overlay_yields_the_real_freeform_path_not_a_rect() {
         ],
         "the custGeom overlay must apply the real moveTo/lnTo/cubicBezTo/close path"
     );
-    // unknown_preset must be clear (a successful overlay, not the rect signal).
-    assert!(sh.paint.unknown_preset.is_none());
 }
 
 #[test]
@@ -4378,7 +4374,7 @@ fn smartart_diagram_renders_fallback_dsp_shapes() {
     assert_eq!(page.shapes.len(), 2, "two dsp:sp → two slide shapes");
 
     // The roundRect: fill-only, positioned at the frame off, box 2M×2M, and its
-    // geometry is the tier-1 roundRect path (not the rect fallback).
+    // geometry is the roundRect path (not the rect fallback).
     let rr = page
         .shapes
         .iter()
@@ -4388,7 +4384,7 @@ fn smartart_diagram_renders_fallback_dsp_shapes() {
     assert_eq!(rr.y, emu_to_px(2_000_000), "roundRect off y = frame off + child 0");
     assert_eq!(rr.w, emu_to_px(2_000_000), "roundRect box width (scale 1×)");
     assert_eq!(rr.h, emu_to_px(2_000_000));
-    let geo = rr.paint.geometry.as_ref().expect("roundRect built a tier-1 geometry");
+    let geo = rr.paint.geometry.as_ref().expect("roundRect built its geometry");
     // A roundRect path carries arc-rounded corners (the bare rect fallback would
     // be straight MoveTo/LineTo only) — assert it has a curve, proving the dsp:sp
     // prstGeom resolved through the same preset builder.

@@ -12,7 +12,7 @@ use wasm_bindgen::JsValue;
 use crate::engine::border::{Edge, LineStyle};
 use crate::engine::color::parse_dml_pct;
 use crate::engine::effect::{self, OuterShadow};
-use crate::engine::geom::{trace_path, PictureShape};
+use crate::engine::geom::{trace_filled, trace_stroked, PictureShape};
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::emu_to_px;
@@ -287,21 +287,21 @@ pub(crate) fn draw_cropped(p: &dyn Painter, key: &str, frame: Xywh, crop: Option
 pub(crate) fn draw_picture(p: &dyn Painter, key: &str, frame: Xywh, style: Option<&PictureStyle>) -> Result<(), JsValue> {
     let (x, y, w, h) = frame;
     Transform::of_style(style).paint(p, frame, || {
-        let silhouette = style.and_then(|s| s.shape.as_ref()).and_then(|s| s.path(w, h));
+        let silhouette = style.and_then(|s| s.shape.as_ref()).and_then(|s| s.paths(w, h));
         let shadow = style.and_then(|s| s.shadow.as_ref());
-        if let (Some(shadow), Some(path)) = (shadow, &silhouette) {
+        if let (Some(shadow), Some(paths)) = (shadow, &silhouette) {
             effect::cast(p, Some(shadow), || {
                 p.set_fill_style_str("#000000");
                 p.begin_path();
-                trace_path(p, path, (x, y));
+                trace_filled(p, paths, (x, y));
                 p.fill();
                 Ok(())
             })?;
         }
-        if let Some(path) = &silhouette {
+        if let Some(paths) = &silhouette {
             p.save();
             p.begin_path();
-            trace_path(p, path, (x, y));
+            trace_filled(p, paths, (x, y));
             p.clip();
         }
         let alpha = style.map_or(1.0, |s| s.alpha);
@@ -322,9 +322,9 @@ pub(crate) fn draw_picture(p: &dyn Painter, key: &str, frame: Xywh, style: Optio
             p.set_stroke_style_str(&line.color);
             p.set_line_width(line.width_px);
             match &silhouette {
-                Some(path) => {
+                Some(paths) => {
                     p.begin_path();
-                    trace_path(p, path, (x, y));
+                    trace_stroked(p, paths, (x, y));
                     p.stroke();
                 }
                 None => p.stroke_rect(x, y, w, h),
@@ -489,15 +489,15 @@ mod tests {
     fn ellipse_cmds(frame: Xywh) -> [DrawCmd; 3] {
         let (x, y, w, h) = frame;
         [
-            DrawCmd::MoveTo { x: x + w, y: y + h / 2.0 },
+            DrawCmd::MoveTo { x, y: y + h / 2.0 },
             DrawCmd::Ellipse {
                 x: x + w / 2.0,
                 y: y + h / 2.0,
                 rx: w / 2.0,
                 ry: h / 2.0,
                 rotation: 0.0,
-                start: 0.0,
-                end: 360f64.to_radians(),
+                start: 180f64.to_radians(),
+                end: 540f64.to_radians(),
                 anticlockwise: false,
             },
             DrawCmd::ClosePath,
@@ -568,12 +568,12 @@ mod tests {
         );
     }
 
-    /// A preset outside the tier-1 set draws as its whole frame rather than
-    /// as a wrong silhouette: no clip, and the outline stroked as a rectangle.
+    /// A line has no inside to crop a picture to, so the picture draws as its
+    /// whole frame: no clip, and the outline stroked as a rectangle.
     #[test]
-    fn a_picture_cropped_to_an_unbuilt_preset_draws_as_its_frame() {
+    fn a_picture_cropped_to_a_line_draws_as_its_frame() {
         let rec = RecordingPainter::new();
-        let style = shaped("gear9", &[], Transform::default());
+        let style = shaped("line", &[], Transform::default());
         super::draw_picture(&rec, "pic", FRAME, style.as_deref()).unwrap();
         let (x, y, w, h) = FRAME;
         let drawn = rec.take();
@@ -584,7 +584,7 @@ mod tests {
     /// The shape's adjust guides reach its path: `roundRect` with
     /// `a:gd name="adj" fmla="val 50000"` rounds its corners by half the
     /// shortest side instead of the preset's default sixth, so the clip path
-    /// starts further along the top edge. A guide the engine cannot read (a
+    /// starts further down the left edge. A guide the engine cannot read (a
     /// formula, not `val N`) leaves the default standing.
     #[test]
     fn an_adjust_guide_reaches_the_clip_path() {
@@ -599,9 +599,9 @@ mod tests {
             }
         };
         // The shortest side is 100 px, so the radius is clamped to 50 px.
-        assert_eq!(corner_start(&[("adj", "val 50000")]), (x + h / 2.0, y));
+        assert_eq!(corner_start(&[("adj", "val 50000")]), (x, y + h / 2.0));
         let default = corner_start(&[]);
-        assert!((default.0 - (x + 16.667)).abs() < 1e-3, "the preset default: got {default:?}");
+        assert!((default.1 - (y + 16.667)).abs() < 1e-3, "the preset default: got {default:?}");
         assert_eq!(corner_start(&[("adj", "*/ 2 1 3")]), default, "a formula guide falls back to the default");
     }
 
