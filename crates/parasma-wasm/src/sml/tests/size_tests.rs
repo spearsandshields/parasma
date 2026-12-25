@@ -58,15 +58,15 @@ fn cells_share_the_string_they_name() {
     assert_eq!(shared.chars().count(), MAX_CELL_CHARS, "no more than a cell of Excel holds");
 
     let chunk = r.chunk(0, 0).expect("chunk");
-    let in_model = chunk.iter().flat_map(|row| &row.cells).map(|c| (&c.text, &c.raw));
+    let in_model = chunk.iter().flat_map(|row| &row.cells).map(|c| (&c.text, &c.value));
     let window = r.window_page(0, &fc, 1, 100, 0.0).expect("window");
-    let in_window = window.cells.iter().map(|c| (&c.text, &c.raw));
+    let in_window = window.cells.iter().map(|c| (&c.text, &c.value));
     let pages = r.paginate_all(&fc);
-    let on_pages = pages.iter().flat_map(|p| &p.cells).map(|c| (&c.text, &c.raw));
+    let on_pages = pages.iter().flat_map(|p| &p.cells).map(|c| (&c.text, &c.value));
 
     let all: Vec<_> = in_model.chain(in_window).chain(on_pages).collect();
     assert_eq!(all.len(), 300);
-    assert!(all.iter().all(|(text, raw)| Rc::ptr_eq(plain(text), shared) && Rc::ptr_eq(raw, shared)));
+    assert!(all.iter().all(|(text, value)| Rc::ptr_eq(plain(text), shared) && Rc::ptr_eq(&value.bar_text(), shared)));
 
     let (_, raw, shown) = r.grid_cell_at(0, 50.0, 30.0, 0.0, 0.0, &fc).expect("a cell");
     assert_eq!((raw.len(), shown.len()), (MAX_CELL_CHARS, MAX_CELL_CHARS), "the formula bar has the same");
@@ -82,8 +82,8 @@ fn a_text_ends_between_two_characters() {
     let r = open(xlsx_with(&xml, &sst(&[&long])));
     let chunk = r.chunk(0, 0).expect("chunk");
     for cell in &chunk[0].cells {
-        assert_eq!(cell.raw.chars().count(), MAX_CELL_CHARS);
-        assert_eq!(cell.raw.len(), 2 * MAX_CELL_CHARS);
+        assert_eq!(cell.value.bar_text().chars().count(), MAX_CELL_CHARS);
+        assert_eq!(cell.value.bar_text().len(), 2 * MAX_CELL_CHARS);
     }
 }
 
@@ -103,7 +103,7 @@ fn cells_share_a_number_format_and_write_a_long_text_when_it_is_used() {
             };
             assert!(Rc::ptr_eq(format, shared));
         }
-        assert!(row.cells[..2].iter().all(|c| Rc::ptr_eq(&c.raw, &r.shared_strings[0])));
+        assert!(row.cells[..2].iter().all(|c| Rc::ptr_eq(&c.value.bar_text(), &r.shared_strings[0])));
     }
     let shown = first[0].text.get();
     assert!(shown.starts_with("<xxx") && shown.len() == 10_002);

@@ -36,7 +36,7 @@ use crate::engine::numfmt::{formatted, Formatted, Part, RawValue, GENERAL_CHARS}
 
 use super::format::CellFormat;
 use super::grid::PageCell;
-use super::model::HAlign;
+use super::model::{CellValue, HAlign};
 use super::wrap::{room, shown_part, Ruler, SHORT_TEXT};
 
 /// The most pound signs or characters of a filling in a cell, more than a window
@@ -45,17 +45,9 @@ const MOST_SIGNS: usize = 1024;
 
 /// All that `cell` shows if it has the room, in the parts that its `format` asks
 /// for. `None` for a number that the format has no text for.
-///
-/// The number is read from the 15 digits of the formula bar, as many as Excel
-/// keeps.
 pub(super) fn whole(cell: &PageCell, format: &CellFormat) -> Option<Formatted> {
-    let value = match cell.align {
-        HAlign::Left => Some(RawValue::Text(&cell.raw)),
-        HAlign::Right => cell.raw.parse().ok().map(RawValue::Number),
-        HAlign::Center => None,
-    };
-    match (value, &format.num_fmt) {
-        (Some(value), Some(num_fmt)) if num_fmt.has_parts => num_fmt.apply(&value, GENERAL_CHARS),
+    match (cell.value.input(), &format.num_fmt) {
+        (Some(input), Some(num_fmt)) if num_fmt.has_parts => num_fmt.apply(&input.value(), GENERAL_CHARS),
         _ => cell.text.drawn().map(|text| Formatted::plain(text.into_owned())),
     }
 }
@@ -80,8 +72,8 @@ pub(super) fn shown(cell: &PageCell, width: f64, indent: f64, format: &CellForma
             let scale = format.font.face.known_digit_px().map_or(1.0, |known| known * ruler.scale / digit);
             let has = |shown: &Formatted, room: f64| wide(shown, ruler, Some(scale)) <= room + 0.01;
             let shorter = || {
-                let general = |n: f64| format.num_fmt.as_ref().is_none_or(|f| f.has_general(n));
-                let n = cell.raw.parse().ok().filter(|n| cell.align == HAlign::Right && general(*n))?;
+                let CellValue::Number(n) = cell.value else { return None };
+                format.num_fmt.as_ref().is_none_or(|f| f.has_general(n)).then_some(())?;
                 let most = (within / (digit * scale).round().max(1.0)) as usize;
                 let most = most.saturating_sub(usize::from(n < 0.0)).min(GENERAL_CHARS);
                 let formatted = |chars| formatted(&RawValue::Number(n), format.num_fmt.as_deref(), chars);

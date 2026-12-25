@@ -27,7 +27,7 @@ use crate::engine::units::pt_to_px;
 
 use super::fill::{CellFill, MOST_PATTERNS};
 use super::look::Own;
-use super::model::{normal_xf, section_color, ColorCtx, HAlign, SheetFont};
+use super::model::{normal_xf, section_color, CellValue, ColorCtx, HAlign, SheetFont};
 use super::wrap::{BrokenLines, Ruler};
 
 /// The automatic colour of text and of borders, "system color dependent"
@@ -127,7 +127,7 @@ pub(crate) struct CellFormat {
 
 impl CellFormat {
     /// The side of the cell at which a value stands that by itself stands at `own`
-    /// ([`super::model::CellModel::align`]).
+    /// ([`CellValue::side`]).
     ///
     /// Declared: with `justify` and `distributed` it stands where it does by itself,
     /// and the words of a line are not spread over its width.
@@ -366,7 +366,7 @@ impl CellFormats {
         self.mixed.insert(text.as_ptr() as usize);
     }
 
-    /// The font for a cell with `format` that holds `text`.
+    /// The font for a cell with `format` that holds `value`.
     ///
     /// Where parts of a text have fonts of their own, that of the cell is for the
     /// others, often for the first word alone. Declared: such a text is drawn in one
@@ -374,11 +374,11 @@ impl CellFormats {
     /// raised or lowered. What is meant for a footnote's number would be on all of
     /// the note. A string that stands in its cell (`inlineStr`) is not told apart.
     /// Owned only if the font had such a mark.
-    pub(super) fn font_for<'f>(&self, format: &'f CellFormat, text: &str) -> Cow<'f, CellFont> {
+    pub(super) fn font_for<'f>(&self, format: &'f CellFormat, value: &CellValue) -> Cow<'f, CellFont> {
         let font = &*format.font;
         let (underline, vert_align) = (UnderlineStyle::None, VertAlign::Baseline);
         let marked = font.strikethrough || font.underline != underline || font.vert_align != vert_align;
-        if !marked || !self.mixed.contains(&(text.as_ptr() as usize)) {
+        if !marked || !matches!(value, CellValue::Text(text) if self.mixed.contains(&(text.as_ptr() as usize))) {
             return Cow::Borrowed(font);
         }
         Cow::Owned(CellFont { strikethrough: false, underline, vert_align, ..font.clone() })

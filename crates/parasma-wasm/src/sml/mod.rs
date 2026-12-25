@@ -394,7 +394,7 @@ impl SmlRenderer {
             }
         }
         if let Some(c) = hit {
-            return Some((c.ref_a1.clone(), c.raw.to_string(), c.text.get().into_owned()));
+            return Some((c.ref_a1.clone(), c.value.bar_text().to_string(), c.text.get().into_owned()));
         }
         // No materialized cell box — but an in-rail coordinate is still a CELL,
         // just an empty one (same distinction as `grid_cell_at`: only gutter/
@@ -774,7 +774,7 @@ impl SmlRenderer {
         let Some(cm) = rd.cells.iter().find(|c| c.col == col) else {
             return Some((a1, String::new(), String::new()));
         };
-        Some((a1, cm.raw.to_string(), cm.text.get().into_owned()))
+        Some((a1, cm.value.bar_text().to_string(), cm.text.get().into_owned()))
     }
 
     /// Geometry-only grid hit-test for cell selection.

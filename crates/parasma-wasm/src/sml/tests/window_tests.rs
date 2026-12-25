@@ -18,7 +18,7 @@ use crate::engine::fonts::FontCache;
 use crate::sml::format::CellFormats;
 use crate::sml::grid;
 use crate::sml::index::SheetIndex;
-use crate::sml::model::SheetModel;
+use crate::sml::model::{CellValue, SheetModel};
 use crate::sml::window::{self, ChunkStore, CHUNK_ROWS};
 use crate::sml::SmlRenderer;
 
@@ -258,7 +258,7 @@ fn envelope_rless_rows_at_slice_starts_resync_numbering() {
     let rows = window::parse_rows_window(&idx, r0, r1, &ss, &formats);
     let nums: Vec<u32> = rows.iter().map(|r| r.row).collect();
     assert_eq!(nums, vec![257, 258, 259, 260], "slice-start r-less row resynced");
-    assert_eq!(&*rows[0].cells[0].raw, "257", "the right cell content followed");
+    assert_eq!(&*rows[0].cells[0].value.bar_text(), "257", "the right cell content followed");
     assert_sliced_equals_whole(&idx, 260);
 }
 
@@ -271,7 +271,7 @@ fn a_slice_of_rows_leaves_out_what_follows_them() {
             r#"<x:worksheet xmlns:x="{NS}"><x:sheetData><x:row r="1"><x:c r="A1"><x:v>7</x:v></x:c></x:row></x:sheetData>{tail}</x:worksheet>"#
         );
         let idx = SheetIndex::build("T".into(), xml.into_bytes(), &CellFormats::default()).expect("index");
-        assert_eq!(&*window::parse_rows_window(&idx, 1, 1, &[], &CellFormats::default())[0].cells[0].raw, "7");
+        assert_eq!(&*window::parse_rows_window(&idx, 1, 1, &[], &CellFormats::default())[0].cells[0].value.bar_text(), "7");
         idx.envelope(0, 1)
     };
     let merges: String = (2..1002).map(|r| format!(r#"<x:mergeCell ref="A{r}:B{r}"/>"#)).collect();
@@ -294,7 +294,7 @@ fn what_stands_in_a_comment_after_the_sheet_ends_nothing() {
         );
         let idx = SheetIndex::build("T".into(), xml.into_bytes(), &CellFormats::default()).expect("index");
         let rows = window::parse_rows_window(&idx, 1, 1, &[], &CellFormats::default());
-        assert_eq!(rows.first().map(|row| &*row.cells[0].raw), Some("7"), "{before:?} {after:?}");
+        assert_eq!(rows.first().map(|row| &row.cells[0].value), Some(&CellValue::Number(7.0)), "{before:?} {after:?}");
     }
 }
 
@@ -328,7 +328,7 @@ fn envelope_cdata_quotes_and_prefixed_streams_survive_slicing() {
     let rows = window::parse_rows_window(&idx, 2, 2, &[], &formats);
     assert_eq!(rows.len(), 1, "r-less prefixed row sliced alone");
     assert_eq!(rows[0].row, 2, "stamped r on a PREFIXED r-less row");
-    assert_eq!(&*rows[0].cells[0].raw, "8");
+    assert_eq!(&*rows[0].cells[0].value.bar_text(), "8");
 }
 
 // ─── LRU eviction / reparse ──────────────────────────────────────────────────

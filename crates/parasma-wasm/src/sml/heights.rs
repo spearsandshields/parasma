@@ -12,7 +12,7 @@ use crate::engine::units::pt_to_px;
 use super::format::CellFormats;
 use super::index::{attr_bool_on, attr_val, SheetIndex};
 use super::merges::{MergeRegion, Walk};
-use super::model::{col_hidden, wrapped_text, CellText, ColRun, HAlign, MAX_ADDRESSABLE_ROW};
+use super::model::{col_hidden, wrapped_text, CellText, CellValue, ColRun, HAlign, MAX_ADDRESSABLE_ROW};
 use super::wrap::{count_lines, room, Ruler};
 
 /// The height in points that the file gives a row (§18.3.1.73): none at all where
@@ -251,7 +251,7 @@ pub(super) fn row_heights(
             wrapped_text(&index.xml[at.get() as usize..end], strings, format.num_fmt.as_ref())
         });
         let font = match &text {
-            Some(CellText::Plain(text)) => formats.font_for(format, text),
+            Some(CellText::Plain(text)) => formats.font_for(format, &CellValue::Text(text.clone())),
             _ => Cow::Borrowed(&*format.font),
         };
         let look = &mut looks[place][usize::from(matches!(font, Cow::Owned(_)))];

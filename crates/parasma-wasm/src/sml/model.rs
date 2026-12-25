@@ -13,7 +13,7 @@ use std::rc::Rc;
 use ooxml_sml::ext::{
     // NOTE: `CellExt` is deliberately NOT imported — its `column_number()` is the
     // unchecked A1 column parse; `build_rows` uses the bounded one below.
-    CellResolveExt, CellValue, FontExt, ResolveContext, ResolvedSheet,
+    CellResolveExt, CellValue as Resolved, FontExt, ResolveContext, ResolvedSheet,
 };
 use ooxml_sml::parsers::FromXml;
 use ooxml_sml::types::{Cell, CellType, Font, Format, Stylesheet};
@@ -182,6 +182,47 @@ pub(crate) enum HAlign {
     Center,
 }
 
+/// What a cell holds (§18.3.1.4), whatever its format makes of it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CellValue {
+    Empty,
+    Number(f64),
+    /// Shared with the workbook's table where it comes from there.
+    Text(Rc<str>),
+    Bool(bool),
+    Error(Rc<str>),
+}
+
+impl CellValue {
+    /// The side of its cell at which it stands by itself.
+    pub(super) fn side(&self) -> HAlign {
+        match self {
+            CellValue::Empty | CellValue::Text(_) => HAlign::Left,
+            CellValue::Number(_) => HAlign::Right,
+            CellValue::Bool(_) | CellValue::Error(_) => HAlign::Center,
+        }
+    }
+
+    /// What the formula bar says of it: a number with all its digits ([`BAR_CHARS`]).
+    pub(crate) fn bar_text(&self) -> Rc<str> {
+        match self {
+            CellValue::Empty => "".into(),
+            CellValue::Number(n) => general(*n, BAR_CHARS).unwrap_or_default().into(),
+            CellValue::Text(text) | CellValue::Error(text) => text.clone(),
+            CellValue::Bool(value) => (if *value { "TRUE" } else { "FALSE" }).into(),
+        }
+    }
+
+    /// What of it a number format writes, which leaves truth values and errors alone.
+    pub(super) fn input(&self) -> Option<CellInput> {
+        match self {
+            CellValue::Text(text) => Some(CellInput::Text(text.clone())),
+            CellValue::Number(n) => Some(CellInput::Number(*n)),
+            _ => None,
+        }
+    }
+}
+
 /// The text a cell shows.
 ///
 /// Any number of cells can name one string of the workbook's table (§18.4.8)
@@ -202,7 +243,7 @@ pub(crate) enum CellText {
     Formatted(CellInput, Rc<NumberFormat>),
 }
 
-/// What a [`CellText::Formatted`] cell holds.
+/// What a number format is asked to write.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CellInput {
     Text(Rc<str>),
@@ -210,7 +251,7 @@ pub(crate) enum CellInput {
 }
 
 impl CellInput {
-    fn value(&self) -> RawValue<'_> {
+    pub(super) fn value(&self) -> RawValue<'_> {
         match self {
             CellInput::Text(text) => RawValue::Text(text),
             CellInput::Number(n) => RawValue::Number(*n),
@@ -222,17 +263,21 @@ impl CellText {
     /// The most bytes of formatted text that a cell keeps for itself.
     pub(super) const SHORT: usize = 64;
 
-    /// The text of `input` in `format`, or in General without one. `raw` is what
-    /// the cell keeps of it for the formula bar.
-    pub(super) fn of(input: CellInput, raw: &Rc<str>, format: Option<&Rc<NumberFormat>>) -> Self {
-        if matches!(input, CellInput::Text(_)) && format.is_none_or(|f| f.keeps_text()) {
-            return CellText::Plain(raw.clone());
-        }
+    /// The text of `value` in `format`, or in General without one.
+    pub(super) fn of(value: &CellValue, format: Option<&Rc<NumberFormat>>) -> Self {
+        let Some(input) = value.input() else {
+            return if *value == CellValue::Empty { CellText::None } else { CellText::Plain(value.bar_text()) };
+        };
+        let own = match &input {
+            CellInput::Text(text) if format.is_none_or(|f| f.keeps_text()) => return CellText::Plain(text.clone()),
+            CellInput::Text(text) => Some(text),
+            CellInput::Number(_) => None,
+        };
         match (written(&input.value(), format.map(|f| &**f), GENERAL_CHARS), format) {
-            (Some(text), _) if *text == **raw => CellText::Plain(raw.clone()),
+            (Some(text), _) if own.is_some_and(|own| *text == **own) => CellText::Plain(value.bar_text()),
             (Some(text), _) if text.len() <= Self::SHORT => CellText::Plain(text.into()),
             (_, Some(format)) => CellText::Formatted(input, format.clone()),
-            (_, None) => CellText::Plain(raw.clone()),
+            (_, None) => CellText::Plain(value.bar_text()),
         }
     }
 
@@ -294,8 +339,8 @@ impl PartialEq<&str> for CellText {
     }
 }
 
-/// One resolved cell: its 1-based column, the display text, the general
-/// alignment implied by its value kind, and the place of its format.
+/// One resolved cell: its 1-based column, its value, the text it shows of that,
+/// and the place of its format.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellModel {
     /// 1-based column number (parsed from the A1 reference, §18.3.1.35).
@@ -303,14 +348,9 @@ pub(crate) struct CellModel {
     /// What the cell shows: a shared or inline string, or a number run through
     /// its `numFmt` code (§18.8.30) at model-build time.
     pub(crate) text: CellText,
-    /// General horizontal alignment derived from the value kind (an explicit
-    /// `<alignment>` in its format supersedes it at paint).
-    pub(crate) align: HAlign,
+    pub(crate) value: CellValue,
     /// The place of its format in the workbook's [`CellFormats`].
     pub(crate) format: u16,
-    /// The RAW (pre-numFmt) value for the formula-bar readout: a number with all
-    /// its digits ([`BAR_CHARS`]), TRUE/FALSE, or the string itself.
-    pub(crate) raw: Rc<str>,
 }
 
 /// One non-empty row: its 1-based row number plus the sparse list of populated
@@ -512,7 +552,7 @@ pub(crate) fn build_rows(
             let Some(col) = cell_column(cell.reference.as_deref(), &mut last_col) else { continue };
             let place = formats.place(cell.style_index);
             let format = formats.get(place);
-            let (text, raw, align) = resolve_cell(cell, sheet.context(), strings, format.num_fmt.as_ref(), formats.date1904);
+            let (value, text) = resolve_cell(cell, sheet.context(), strings, format.num_fmt.as_ref(), formats.date1904);
             if text.stops() {
                 goes_on = (format.goes_on() && !text.is_empty()).then_some(format.horizontal);
                 runs.extend(goes_on.map(|_| (col, col)));
@@ -531,7 +571,7 @@ pub(crate) fn build_rows(
             if !text.stops() && !format.has_ink() && !hides() {
                 continue;
             }
-            cells.push(CellModel { col, text, align, format: place, raw });
+            cells.push(CellModel { col, text, value, format: place });
         }
         // Height is sml-styling-gated; absent → sheet default at geometry time.
         let height_pt = row_height_pt(row);
@@ -547,8 +587,7 @@ pub(crate) fn build_rows(
     rows
 }
 
-/// Resolve a cell's display text, raw value and general alignment (§18, general
-/// alignment).
+/// Resolve a cell's value and display text.
 ///
 /// Reads inline strings from `Cell.is` directly (a known pitfall: the resolver's
 /// `<v>`-only path returns Empty for inline-string cells), shared strings from
@@ -568,15 +607,12 @@ fn resolve_cell(
     strings: &[Rc<str>],
     num_fmt: Option<&Rc<NumberFormat>>,
     date1904: bool,
-) -> (CellText, Rc<str>, HAlign) {
-    let formatted = |input, raw: Rc<str>, align| (CellText::of(input, &raw, num_fmt), raw, align);
-    let text = |value: Rc<str>| formatted(CellInput::Text(value.clone()), value, HAlign::Left);
-    let centered = |value: Rc<str>| (CellText::Plain(value.clone()), value, HAlign::Center);
-    let number = |n| {
-        // A date code makes 45292 read as 2024-01-01; numbers stay
-        // right-aligned regardless.
-        formatted(CellInput::Number(n), general(n, BAR_CHARS).unwrap_or_default().into(), HAlign::Right)
+) -> (CellValue, CellText) {
+    let shown = |value: CellValue| {
+        let text = CellText::of(&value, num_fmt);
+        (value, text)
     };
+    let text = |text: Rc<str>| shown(CellValue::Text(text));
     // Inline string (<is>): content lives in Cell.is, NOT <v>. Recover it
     // regardless of cell_type so the InlineString failure-mode (empty cell) is
     // avoided.
@@ -592,26 +628,24 @@ fn resolve_cell(
     }
 
     match cell.resolved_value(context) {
-        CellValue::Empty => {
-            let text = if cell.formula.is_some() { CellText::Plain("".into()) } else { CellText::None };
-            (text, "".into(), HAlign::Left)
-        }
+        // A formula that has no stored result. No format writes it.
+        Resolved::Empty if cell.formula.is_some() => (CellValue::Text("".into()), CellText::Plain("".into())),
+        Resolved::Empty => shown(CellValue::Empty),
         // The parser does not know the type `d`, and hands such a cell over without one.
-        CellValue::String(s) => match date_serial(&s, date1904).filter(|_| cell.cell_type.is_none()) {
-            Some(n) => number(n),
+        Resolved::String(s) => match date_serial(&s, date1904).filter(|_| cell.cell_type.is_none()) {
+            Some(n) => shown(CellValue::Number(n)),
             None => text(text::read(&s)),
         },
-        CellValue::Number(n) => number(n),
-        // Excel displays booleans as upper-case TRUE/FALSE, centered.
-        CellValue::Boolean(b) => centered((if b { "TRUE" } else { "FALSE" }).into()),
-        CellValue::Error(e) => centered(text::read(&e)),
+        Resolved::Number(n) => shown(CellValue::Number(n)),
+        Resolved::Boolean(b) => shown(CellValue::Bool(b)),
+        Resolved::Error(e) => shown(CellValue::Error(text::read(&e))),
     }
 }
 
 /// The text of the cell that `xml` begins with, as [`resolve_cell`] has it, if it
 /// is one that can wrap: no number, truth value or error.
 pub(super) fn wrapped_text(xml: &[u8], strings: &[Rc<str>], num_fmt: Option<&Rc<NumberFormat>>) -> Option<CellText> {
-    let text = |text: Rc<str>| Some(CellText::of(CellInput::Text(text.clone()), &text, num_fmt));
+    let text = |text: Rc<str>| Some(CellText::of(&CellValue::Text(text), num_fmt));
     match only_value(xml) {
         Some(("b" | "e", _)) => return None,
         Some(("n", number)) if number.parse::<f64>().is_ok() => return None,
@@ -628,8 +662,8 @@ pub(super) fn wrapped_text(xml: &[u8], strings: &[Rc<str>], num_fmt: Option<&Rc<
         return None;
     };
     let cell = Cell::from_xml(&mut reader, &tag, false).ok()?;
-    let (text, _, align) = resolve_cell(&cell, &ResolveContext::default(), strings, num_fmt, false);
-    (align == HAlign::Left).then_some(text)
+    let (value, text) = resolve_cell(&cell, &ResolveContext::default(), strings, num_fmt, false);
+    (value.side() == HAlign::Left).then_some(text)
 }
 
 /// The type of the cell that `xml` begins with, and its value, if that is in one

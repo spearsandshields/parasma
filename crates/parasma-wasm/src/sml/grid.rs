@@ -26,7 +26,7 @@ use super::format::{CellFormat, CellFormats};
 use super::heights::RowHeights;
 use super::look::Looks;
 use super::merges::{MergeRegion, Merges, Outline, Walk};
-use super::model::{col_run, CellModel, CellText, ColRun, ColWidth, HAlign, RowData, SheetModel, ViewFlags};
+use super::model::{col_run, CellModel, CellText, CellValue, ColRun, ColWidth, RowData, SheetModel, ViewFlags};
 use super::table::Tables;
 
 /// §18.3.1.13: convert a column's CHARACTER-UNIT width to a file `@width`
@@ -81,13 +81,11 @@ pub(crate) struct PageCell {
     /// that have a part in it ([`RowData::runs`]). Declared: a page has the part of
     /// them that lies there, as for a merged region.
     pub(crate) text_w: f64,
-    pub(crate) align: HAlign,
+    pub(crate) value: CellValue,
     /// Its format, with what the style of a table lays over it.
     pub(crate) look: Rc<CellFormat>,
     /// A1-style reference (formula-bar readout / future selection addressing).
     pub(crate) ref_a1: String,
-    /// The raw (pre-numFmt) value (formula-bar readout).
-    pub(crate) raw: Rc<str>,
     /// The border of a merged region (§18.3.1.55), which this is as a whole: its
     /// box spans the region, and the cells under it are on no page. `None` for a
     /// cell alone, whose format has its borders.
@@ -647,10 +645,9 @@ pub(crate) fn fill_page<'a>(
             h,
             text: cell.map_or(CellText::None, |cell| cell.text.clone()),
             text_w: x1 - x0,
-            align: cell.map_or(HAlign::Left, |cell| cell.align),
+            value: cell.map_or(CellValue::Empty, |cell| cell.value.clone()),
             look,
             ref_a1: format!("{}{row}", col_letters(col)),
-            raw: cell.map_or_else(|| "".into(), |cell| cell.raw.clone()),
             merged: None,
         })
     };
@@ -804,7 +801,7 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
             feed_f(&mut h, c.y);
             feed_f(&mut h, c.w);
             feed_f(&mut h, c.h);
-            byte(&mut h, c.align as u8);
+            byte(&mut h, c.value.side() as u8);
             byte(&mut h, c.merged.is_some() as u8);
             feed_s(&mut h, &c.text.get());
             // Fold the cell's look so a change of it is caught by the pinned

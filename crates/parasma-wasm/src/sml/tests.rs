@@ -217,13 +217,13 @@ fn shared_and_inline_strings_and_alignment() {
     let cells = &model.rows[0].cells;
     assert_eq!(cells.len(), 4);
     assert_eq!(cells[0].text, "Hello");
-    assert_eq!(cells[0].align, HAlign::Left); // text → left
+    assert_eq!(cells[0].value.side(), HAlign::Left); // text → left
     assert_eq!(cells[1].text, "Inline"); // inline strings: read Cell.is directly
-    assert_eq!(cells[1].align, HAlign::Left);
+    assert_eq!(cells[1].value.side(), HAlign::Left);
     assert_eq!(cells[2].text, "42");
-    assert_eq!(cells[2].align, HAlign::Right); // number → right
+    assert_eq!(cells[2].value.side(), HAlign::Right); // number → right
     assert_eq!(cells[3].text, "TRUE");
-    assert_eq!(cells[3].align, HAlign::Center); // boolean → center
+    assert_eq!(cells[3].value.side(), HAlign::Center); // boolean → center
 }
 
 #[test]
@@ -788,8 +788,8 @@ fn renderer_from_xlsx_paginates_single_sheet() {
     // General alignment: the shared string is left, the numbers right (§18).
     let hello = p.cells.iter().find(|c| c.text == "Hello").unwrap();
     let n42 = p.cells.iter().find(|c| c.text == "42").unwrap();
-    assert_eq!(hello.align, HAlign::Left);
-    assert_eq!(n42.align, HAlign::Right);
+    assert_eq!(hello.value.side(), HAlign::Left);
+    assert_eq!(n42.value.side(), HAlign::Right);
 }
 
 #[test]
@@ -1620,7 +1620,7 @@ mod style_tests {
         // h:mm:ss (built-in 21): 0.5625 of a day = 13:30:00.
         assert_eq!(text(5), "13:30:00");
         // All numeric → right-aligned (general), no explicit override.
-        assert_eq!(m.rows[0].cells[0].align, HAlign::Right);
+        assert_eq!(m.rows[0].cells[0].value.side(), HAlign::Right);
     }
 
     /// §18.2.28 `@date1904`: the workbook says where its dates count from.

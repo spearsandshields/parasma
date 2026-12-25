@@ -40,7 +40,7 @@ fn shown(r: &SmlRenderer) -> Vec<String> {
 /// The readouts of the cells of the first row, for the formula bar.
 fn raw(r: &SmlRenderer) -> Vec<String> {
     let page = &r.paginate_all(&calibri_font_cache())[0];
-    page.cells.iter().map(|cell| cell.raw.to_string()).collect()
+    page.cells.iter().map(|cell| cell.value.bar_text().to_string()).collect()
 }
 
 #[test]

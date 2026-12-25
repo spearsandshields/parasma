@@ -10,8 +10,9 @@
 //! Spec grounding (ECMA-376 §18):
 //!  - §18.3.1.87  `showGridLines` — the conventional gridline color is a
 //!    deliberate SIMPLIFICATION (the file may theme it).
-//!  - §18 general alignment — the per-cell `HAlign` already encodes it; the
-//!    painter just honors the horizontal placement + a small inset.
+//!  - §18 general alignment — the kind of a cell's value says it
+//!    ([`CellValue::side`]); the painter just honors the horizontal placement +
+//!    a small inset.
 
 use std::cell::LazyCell;
 use std::collections::HashMap;
@@ -38,7 +39,7 @@ use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCe
 use super::heights::one_line_px;
 use super::look::Looks;
 use super::merges::Outline;
-use super::model::{HAlign, SheetFont};
+use super::model::{CellValue, HAlign, SheetFont};
 use super::wrap::{self, Line, Ruler, SHORT_TEXT};
 
 /// Conventional Excel gridline gray (§18.3.1.87). SIMPLIFICATION: the file
@@ -602,15 +603,14 @@ fn place_texts<'a>(
     for cell in cells {
         // A zero that is not shown (§18.3.1.87 `@showZeros`) keeps its cell all the
         // same: no text beside it runs over it.
-        let hidden_zero = !page.view.zeros && cell.align == HAlign::Right && *cell.raw == *"0";
+        let hidden_zero = !page.view.zeros && cell.value == CellValue::Number(0.0);
         if cell.text.is_empty() || hidden_zero {
             continue;
         }
         let format = &*cell.look;
         // Only text wraps, or runs over the cells beside it, not a number, a
-        // truth value or an error. The side that a value stands at by itself
-        // tells it from them.
-        let is_text = cell.align == HAlign::Left;
+        // truth value or an error.
+        let is_text = matches!(cell.value, CellValue::Text(_));
         let wraps = format.wrap && is_text;
         let shrinks = format.shrinks && is_text && !wraps && !format.turned;
         let fills = format.horizontal == HorizontalAlignment::Fill;
@@ -632,13 +632,13 @@ fn place_texts<'a>(
             continue;
         }
 
-        let cell_font = page.formats.font_for(format, &cell.raw);
+        let cell_font = page.formats.font_for(format, &cell.value);
         // The face that is loaded for the family of the file (Carlito for Calibri):
         // the canvas knows it by that name, and the text is measured in it.
         let family = fonts::resolve_font_with_fallbacks(&cell_font.face.family, font_cache);
         let mut ruler = Ruler::new(&cell_font, &family, font_cache, &faces);
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
-        let align = format.side(cell.align);
+        let align = format.side(cell.value.side());
         let [before, after] = format.indents(align, || *step);
         // Where the text may stand, less the inset.
         let (from, width) = (cell.x + before, cell.text_w - before - after);
@@ -652,7 +652,7 @@ fn place_texts<'a>(
             let (shown, size) = fit::shown(cell, width, before + after, format, &ruler);
             ruler.font_pt = size;
             Some(shown)
-        } else if !wraps && cell.raw.len() <= SHORT_TEXT && (fills || has_parts) {
+        } else if !wraps && cell.value.bar_text().len() <= SHORT_TEXT && (fills || has_parts) {
             fit::whole(cell, format)
         } else {
             None
