@@ -94,7 +94,7 @@ pub(super) fn open(styles: &str, sheet: &str) -> SmlRenderer {
         ("xl/workbook.xml", WORKBOOK),
         ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
         ("xl/styles.xml", &styles),
-        ("xl/sharedStrings.xml", &sst(&["plain", &"overflowing ".repeat(8)])),
+        ("xl/sharedStrings.xml", &sst(&["plain", &"overflowing ".repeat(8), ""])),
         ("xl/worksheets/sheet1.xml", &sheet),
     ]))
     .expect("from_xlsx")

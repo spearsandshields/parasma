@@ -628,7 +628,6 @@ pub(crate) fn fill_page<'a>(
     let x = |col: u32| shown.col_rails[(col - c0) as usize];
     let across = |first: u32, last: u32| (x(first), x(last + 1));
 
-    let nothing: Rc<str> = "".into();
     // What is hidden, by a flag or by a height of 0, is not on the page: it draws
     // nothing and is in the way of no text.
     let cell = |(row, col): (u32, u32), cell: Option<&CellModel>, format: u16, (x0, x1): (f64, f64), y: f64, h: f64| {
@@ -637,12 +636,12 @@ pub(crate) fn fill_page<'a>(
             y,
             w: x1 - x0,
             h,
-            text: cell.map_or_else(|| CellText::Plain(nothing.clone()), |cell| cell.text.clone()),
+            text: cell.map_or(CellText::None, |cell| cell.text.clone()),
             text_w: x1 - x0,
             align: cell.map_or(HAlign::Left, |cell| cell.align),
             format,
             ref_a1: format!("{}{row}", col_letters(col)),
-            raw: cell.map_or(&nothing, |cell| &cell.raw).clone(),
+            raw: cell.map_or_else(|| "".into(), |cell| cell.raw.clone()),
             merged: None,
         })
     };
@@ -659,7 +658,7 @@ pub(crate) fn fill_page<'a>(
         let place = across(col.max(c0), region.max_col.min(c1));
         let mut whole = cell((row, col), first, format, place, y, heights.between(top, last + 1))?;
         if paper && (row < r0 || col < c0) {
-            whole.text = CellText::Plain(nothing.clone());
+            whole.text = CellText::None;
         }
         whole.merged = Some(Box::new(Outline::of(region, shown, &row_at)));
         Some(whole)

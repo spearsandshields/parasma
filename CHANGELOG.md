@@ -126,6 +126,8 @@ are held stable regardless.
 - Spreadsheets: a long text that runs over the empty cells beside it leaves them
   their colour and their borders. It painted them over, in white or in the colour
   of its own cell.
+- Spreadsheets: a long text stops at a cell whose formula gives an empty text, and at
+  one that holds an empty text, as in Excel. It ran on over them.
 - Spreadsheets and charts: numbers show as their format asks in many more
   cases. Accounting formats printed their own signs, `_($* 1,234.50_)`. In a cell
   the `$` now stands at the left edge and the digits at the right, and those of

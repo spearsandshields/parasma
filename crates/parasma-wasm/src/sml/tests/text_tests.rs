@@ -83,7 +83,7 @@ fn a_text_loses_the_white_space_at_its_ends_unless_it_asks_to_keep_it() {
     let inline = r#"<c r="H1" t="inlineStr"><is><t> i &amp; j </t></is></c><c r="I1" t="inlineStr"><is><t xml:space='preserve'> k </t></is></c>"#;
     let r = open(&package(strings, &format!(r#"<row r="1">{cells}{inline}</row>"#)));
     // CDATA is not white space, whatever is around it.
-    assert_eq!(raw(&r), ["lead", "  lead", "onetwo", "in\n line", "  c </t>  ", "i & j", " k "]);
+    assert_eq!(raw(&r), ["lead", "  lead", "onetwo", "in\n line", "", "", "  c </t>  ", "i & j", " k "]);
 }
 
 /// Not measured. Such a character is a box in some fonts.

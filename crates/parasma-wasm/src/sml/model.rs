@@ -191,6 +191,12 @@ pub(crate) enum HAlign {
 /// bytes a cell in the file would become thousands here.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CellText {
+    /// The cell has no value, only a format. A text beside it runs over it, as over a
+    /// cell that is not there, and stops at every other one: seen in Excel for Mac at
+    /// an empty text, be it a string or the result of a formula. Declared, not seen: at
+    /// a value that its number format hides too, and at a formula without a stored
+    /// result, as Excel would work out one. Nothing shows there then.
+    None,
     /// Shared with the workbook's table, or short.
     Plain(Rc<str>),
     /// Long, or a number that its format has no text for, and written by the
@@ -234,6 +240,7 @@ impl CellText {
 
     pub(crate) fn get(&self) -> Cow<'_, str> {
         match self {
+            CellText::None => Cow::Borrowed(""),
             CellText::Plain(text) => Cow::Borrowed(text),
             CellText::Formatted(input, format) => Cow::Owned(text_of(&input.value(), format)),
         }
@@ -243,8 +250,8 @@ impl CellText {
     /// format has none for ([`NumberFormat::apply`]).
     pub(super) fn drawn(&self) -> Option<Cow<'_, str>> {
         match self {
-            CellText::Plain(text) => Some(Cow::Borrowed(text)),
             CellText::Formatted(input, format) => written(&input.value(), Some(format), GENERAL_CHARS).map(Cow::Owned),
+            _ => Some(self.get()),
         }
     }
 
@@ -252,12 +259,22 @@ impl CellText {
     pub(crate) fn to_shared(&self) -> Rc<str> {
         match self {
             CellText::Plain(text) => text.clone(),
-            CellText::Formatted(..) => self.get().into(),
+            _ => self.get().into(),
         }
     }
 
+    /// Whether nothing shows: the cell has no value, or that of an empty text.
     pub(crate) fn is_empty(&self) -> bool {
-        matches!(self, CellText::Plain(text) if text.is_empty())
+        match self {
+            CellText::None => true,
+            CellText::Plain(text) => text.is_empty(),
+            CellText::Formatted(..) => false,
+        }
+    }
+
+    /// Whether the cell has a value, so that no text beside it runs over it.
+    pub(super) fn stops(&self) -> bool {
+        !matches!(self, CellText::None)
     }
 
     /// What tells a long text from others: two cells with the same key show the
@@ -267,7 +284,7 @@ impl CellText {
         match self {
             CellText::Plain(text) => (text.len() > Self::SHORT).then(|| (text.as_ptr(), std::ptr::null())),
             CellText::Formatted(CellInput::Text(text), format) => Some((text.as_ptr(), Rc::as_ptr(format))),
-            CellText::Formatted(CellInput::Number(_), _) => None,
+            _ => None,
         }
     }
 }
@@ -495,13 +512,13 @@ pub(crate) fn build_rows(
             let place = formats.place(cell.style_index);
             let format = formats.get(place);
             let (text, raw, align) = resolve_cell(cell, sheet.context(), strings, format.num_fmt.as_ref(), formats.date1904);
-            if !text.is_empty() {
-                goes_on = format.goes_on().then_some(format.horizontal);
+            if text.stops() {
+                goes_on = (format.goes_on() && !text.is_empty()).then_some(format.horizontal);
                 runs.extend(goes_on.map(|_| (col, col)));
             } else if let Some((_, last)) = runs.last_mut().filter(|run| run.1 + 1 == col) {
                 *last += u32::from(goes_on == Some(format.horizontal));
             }
-            // Skip truly-empty cells: they contribute no ink and no
+            // Skip cells without a value: they contribute no ink and no
             // geometry (an empty cell is NOT a zero-width column) — UNLESS
             // their format itself paints ink (a fill or border).
             // Value-less styled cells (`<c r="A12" s="26"/>`) are how Excel
@@ -510,7 +527,7 @@ pub(crate) fn build_rows(
             // dropping them would render the board white. A cell without a
             // look keeps that of its row or column away.
             let hides = || formats.get(blank_format(row_format, col_runs, formats, col).0).has_ink();
-            if text.is_empty() && !format.has_ink() && !hides() {
+            if !text.stops() && !format.has_ink() && !hides() {
                 continue;
             }
             cells.push(CellModel { col, text, align, format: place, raw });
@@ -562,7 +579,8 @@ fn resolve_cell(
     // Inline string (<is>): content lives in Cell.is, NOT <v>. Recover it
     // regardless of cell_type so the InlineString failure-mode (empty cell) is
     // avoided.
-    if let Some(inline) = cell.is.as_ref().map(|rs| text::read_runs(rs)).filter(|t| !t.is_empty()) {
+    let inline = cell.is.as_ref().map(|rs| text::read_runs(rs));
+    if let Some(inline) = inline.filter(|t| !t.is_empty() || cell.value.is_none()) {
         return text(inline);
     }
     if cell.cell_type == Some(CellType::SharedString) {
@@ -573,7 +591,10 @@ fn resolve_cell(
     }
 
     match cell.resolved_value(context) {
-        CellValue::Empty => (CellText::Plain("".into()), "".into(), HAlign::Left),
+        CellValue::Empty => {
+            let text = if cell.formula.is_some() { CellText::Plain("".into()) } else { CellText::None };
+            (text, "".into(), HAlign::Left)
+        }
         // The parser does not know the type `d`, and hands such a cell over without one.
         CellValue::String(s) => match date_serial(&s, date1904).filter(|_| cell.cell_type.is_none()) {
             Some(n) => number(n),

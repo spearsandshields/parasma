@@ -545,7 +545,8 @@ enum Cut {
     AtCell,
     /// At the first and the last x that a line may take: over the EMPTY cells
     /// next to it (left-aligned text spills right, right-aligned left, centred
-    /// both ways), up to the first one with text, or to the edge of the content.
+    /// both ways), up to the first one with a value ([`super::model::CellText::stops`]),
+    /// or to the edge of the content.
     Spill(f64, f64),
 }
 
@@ -562,11 +563,11 @@ fn place_texts<'a>(
     // per cell measured.
     let faces = FaceCache::new();
 
-    // Per-row occupancy of NON-empty cells (geometric: by the y of the row, for a
+    // Per-row occupancy of the cells with a value (geometric: by the y of the row, for a
     // merged one by that of each row under it) — the spill/clip limits for every
     // cell in that row: where they begin and where they end, each in order.
     let mut rows: HashMap<u64, (Vec<f64>, Vec<f64>)> = HashMap::new();
-    for cell in cells.iter().filter(|cell| !cell.text.is_empty()) {
+    for cell in cells.iter().filter(|cell| cell.text.stops()) {
         let below = page.row_rails.partition_point(|&y| y <= cell.y);
         let under = page.row_rails[below..].iter().take_while(|&&y| y < cell.y + cell.h - 0.01);
         for y in once(&cell.y).chain(under) {

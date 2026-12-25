@@ -113,6 +113,7 @@ fn a_text_is_centred_over_the_empty_cells_that_share_its_alignment() {
     assert!(near(over(&(title.clone() + &empty(&["B1", "D1"], 1)), ""), 60.0), "C1 is not written");
     assert!(near(over(&(title.clone() + &empty(&["B1"], 1) + &empty(&["C1"], 2) + &empty(&["D1"], 1)), ""), 60.0), "C1 differs");
     assert!(near(over(&(title.clone() + &empty(&["B1"], 1) + &cell("C1", 1, "x")), ""), 60.0), "C1 has a text");
+    assert!(near(over(&(title.clone() + &empty(&["B1"], 1) + &cell("C1", 1, "") + &empty(&["D1"], 1)), ""), 60.0), "C1 has an empty one");
     let merged = r#"<mergeCells count="1"><mergeCell ref="C1:D1"/></mergeCells>"#;
     assert!(near(over(&(title.clone() + &empty(&["B1", "C1", "D1"], 1)), merged), 60.0), "C1 is merged");
     let number = cell("A1", 1, "12345678") + &empty(&["B1", "C1"], 1);
@@ -130,6 +131,37 @@ fn no_gridline_stands_between_cells_that_share_a_text() {
         let grey: Vec<_> = (1..=5).map(|i| view.at(60.0 * f64::from(i) + 0.5, 10.0) == "#d4d4d4").collect();
         assert_eq!(grey, [false, false, true, true, true]);
         assert!((0..300).all(|x| view.at(f64::from(x) + 0.5, 20.5) == "#d4d4d4"), "the one below all of them stays");
+    }
+}
+
+/// Seen in Excel for Mac: an empty text stops a text that runs over the cells beside it,
+/// and a format alone does not. By inference so does a value that does not show, and a
+/// formula whose result the file does not have.
+#[test]
+fn a_text_ends_at_the_next_cell_that_has_a_value() {
+    let fc = fonts();
+    let long = "a text that is much longer than its column";
+    let beside = [
+        ("", false),
+        (r#"s="4"/>"#, false),
+        (r#"s="4" t="str"/>"#, false),
+        (r#"t="str"><v></v></c>"#, true),
+        (r#"t="str"><f>A9&amp;""</f><v/></c>"#, true),
+        (r#"t="inlineStr"><is><t></t></is></c>"#, true),
+        (r#"t="s"><v>2</v></c>"#, true),
+        (r#"><f>A9</f></c>"#, true),
+        (r#"s="4"><v>5</v></c>"#, true),
+    ];
+    let formats = [(GENERAL, r#"horizontal="left""#), (GENERAL, r#"horizontal="right""#), (GENERAL, r#"horizontal="center""#), (";;;", "")];
+    for (format, [left, right]) in [(1, [false, true]), (2, [true, false]), (3, [true, true])] {
+        for (neighbour, stops) in beside {
+            let next = |at: &str| if neighbour.is_empty() { String::new() } else { format!(r#"<c r="{at}" {neighbour}"#) };
+            let r = sheet(60.0, &formats, &[cell("A1", 0, "x"), next("C1"), cell("D1", format, long), next("E1"), cell("H1", 0, "x")].concat(), "");
+            for view in views(&r, &fc) {
+                let ends = [180.5, 240.5].map(|x| view.at(x, 10.0) == "#d4d4d4");
+                assert_eq!(ends, [stops || !left, stops || !right], "format {format} beside {neighbour}");
+            }
+        }
     }
 }
 
