@@ -26,7 +26,8 @@ use crate::engine::raw_xml::decode_char_refs;
 use crate::engine::units::pt_to_px;
 
 use super::fill::{CellFill, MOST_PATTERNS};
-use super::model::{section_color, ColorCtx, HAlign, SheetFont};
+use super::look::Own;
+use super::model::{normal_xf, section_color, ColorCtx, HAlign, SheetFont};
 use super::wrap::{BrokenLines, Ruler};
 
 /// The automatic colour of text and of borders, "system color dependent"
@@ -102,6 +103,9 @@ pub(crate) struct CellFormat {
     pub(crate) fill: Option<Rc<CellFill>>,
     /// `None` where no side has a border.
     pub(crate) borders: Option<Rc<CellBorders>>,
+    /// The lines of a table's style, where the cell is in one ([`super::look`]). They show
+    /// where neither this cell nor the one beside it has a border of its own.
+    pub(crate) table_lines: Option<Rc<CellBorders>>,
     /// §18.18.40, as the file has it ([`Self::side`]).
     pub(crate) horizontal: HorizontalAlignment,
     /// The steps that a text stands away from its side of the cell (§18.8.1
@@ -156,7 +160,7 @@ impl CellFormat {
 
     /// Whether an empty cell with this format shows.
     pub(crate) fn has_ink(&self) -> bool {
-        self.fill.is_some() || self.borders.is_some()
+        self.fill.is_some() || self.borders.is_some() || self.table_lines.is_some()
     }
 
     /// Fold every field into the geometry hash `h` via the caller's FNV
@@ -169,7 +173,7 @@ impl CellFormat {
         feed_s: &impl Fn(&mut u64, &str),
         h: &mut u64,
     ) {
-        let CellFormat { num_fmt, font, fill, borders, horizontal, indent, v_align, wrap, shrinks, turned } = self;
+        let CellFormat { num_fmt, font, fill, borders, table_lines, horizontal, indent, v_align, wrap, shrinks, turned } = self;
         let CellFont { face: SheetFont { family, size_pt }, bold, italic, strikethrough, underline, vert_align, color } = &**font;
         feed_s(h, num_fmt.as_ref().map_or("", |f| f.code()));
         byte(h, *bold as u8);
@@ -209,6 +213,14 @@ impl CellFormat {
                 None => {}
             }
         }
+        for (side, edge) in table_lines.iter().flat_map(|lines| lines.iter().enumerate()) {
+            if let Some(Edge { width_px, color, style, .. }) = edge {
+                byte(h, 32 + side as u8);
+                feed_f(h, *width_px);
+                feed_s(h, color);
+                byte(h, (*style == LineStyle::Double) as u8);
+            }
+        }
         byte(h, *horizontal as u8);
         byte(h, *v_align as u8);
         if *wrap {
@@ -246,7 +258,7 @@ const MAX_CODES: usize = 1 << 20;
 /// one.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellFormats {
-    list: Vec<CellFormat>,
+    list: Vec<(Rc<CellFormat>, Own)>,
     /// [`ColorCtx::indexed`].
     palette: Vec<String>,
     /// Where the shared strings are in memory whose parts have fonts of their own.
@@ -270,6 +282,12 @@ impl CellFormats {
     /// style (`cellStyleXfs`). The standard has no value for a flag that is not
     /// there, and most programs leave them out of formats they mean to be seen.
     ///
+    /// A part is a format's [`Own`] if it is not that of the Normal style. Measured in
+    /// Excel for Mac: a cell in a table keeps the parts that are its own and takes the
+    /// others from the table's style. The colour of its text is told by how the file
+    /// writes it, not by what it comes to: black as `@rgb` is the cell's own where the
+    /// Normal style has the theme's black. `<b val="0"/>` is as no `<b>` at all.
+    ///
     /// The dates of the workbook count from 1904 if `date1904` (§18.2.28).
     pub(crate) fn read(stylesheet: &Stylesheet, normal: &SheetFont, colors: &ColorCtx, date1904: bool) -> Self {
         let fonts = shared(stylesheet.fonts.as_ref().map(|l| &l.font), |f| Some(Rc::new(CellFont::read(f, normal, colors))));
@@ -286,6 +304,7 @@ impl CellFormats {
                 font: named(&fonts, xf.font_id()).unwrap_or_else(|| normal.clone()),
                 fill: named(&fills, xf.fill_id()),
                 borders: named(&borders, xf.border_id()),
+                table_lines: None,
                 horizontal: alignment.horizontal.unwrap_or(HorizontalAlignment::General),
                 indent: indent(alignment),
                 v_align: valign_from_sml(alignment.vertical_alignment()),
@@ -294,10 +313,27 @@ impl CellFormats {
                 turned: alignment.text_rotation.as_ref().is_some_and(|r| r != "0"),
             }
         };
+        // The colour of text as the file writes it, if the font is there that is to say it.
+        let color = |xf: &Format| {
+            let font = stylesheet.fonts.as_ref()?.font.get(xf.font_id() as usize)?;
+            Some(font.font_color().map(|c| (c.auto, c.indexed, &c.rgb, c.theme, c.tint)))
+        };
+        let no_xf = Format::default();
+        let normal_xf = normal_xf(stylesheet).unwrap_or(&no_xf);
+        let (usual, usual_color) = (format(normal_xf), color(normal_xf).flatten());
+        let mut record = |xf: &Format| {
+            let format = format(xf);
+            let own = Own {
+                color: color(xf).is_some_and(|color| color != usual_color),
+                bold: format.font.bold != usual.font.bold,
+                fill: format.fill != usual.fill,
+            };
+            (Rc::new(format), own)
+        };
         let xfs = stylesheet.cell_xfs.iter().flat_map(|l| &l.xf);
-        let mut list: Vec<_> = xfs.take(MAX_RECORDS).map(&mut format).collect();
+        let mut list: Vec<_> = xfs.take(MAX_RECORDS).map(&mut record).collect();
         if list.is_empty() {
-            list.push(format(&Format::default()));
+            list.push(record(&no_xf));
         }
         CellFormats { list, palette: colors.indexed.clone(), mixed: HashSet::new(), normal, date1904, broken: BrokenLines::default() }
     }
@@ -309,6 +345,11 @@ impl CellFormats {
     }
 
     pub(crate) fn get(&self, place: u16) -> &CellFormat {
+        &self.shared(place).0
+    }
+
+    /// The format, and which of its parts are its own.
+    pub(super) fn shared(&self, place: u16) -> &(Rc<CellFormat>, Own) {
         &self.list[usize::from(place)]
     }
 
@@ -442,15 +483,18 @@ fn cell_borders(border: &Border, colors: &ColorCtx) -> Option<CellBorders> {
     edges.iter().any(Option::is_some).then_some(edges)
 }
 
+fn border_edge(side: &BorderProperties, colors: &ColorCtx) -> Option<Edge> {
+    line(side.border_style()?, colors.or(side.border_color(), AUTOMATIC))
+}
+
 /// One line of a border: how wide it is, and how long its dashes and the gaps between
 /// them are, in the pixels of the pictures in §18.18.3. A double line is two of a pixel
 /// with one between them.
 ///
 /// Declared: the dashes of `slantDashDot` are cut straight. A hair line is as thin as
 /// the screen can draw it, so on a finer one it is thinner than a thin line.
-fn border_edge(side: &BorderProperties, colors: &ColorCtx) -> Option<Edge> {
+pub(super) fn line(style: BorderStyle, color: String) -> Option<Edge> {
     use BorderStyle as B;
-    let style = side.border_style()?;
     let (width_px, dash): (f64, &[f64]) = match style {
         B::None => return None,
         B::Hair => (0.5, &[1.0, 1.0]),
@@ -468,7 +512,7 @@ fn border_edge(side: &BorderProperties, colors: &ColorCtx) -> Option<Edge> {
     };
     let style = if style == B::Double { LineStyle::Double } else { LineStyle::Single };
     let dash = (!dash.is_empty()).then(|| dash.to_vec());
-    Some(Edge { width_px, color: colors.or(side.border_color(), AUTOMATIC), dash, style })
+    Some(Edge { width_px, color, dash, style })
 }
 
 /// [`CellFormat::indent`]. "Only left, right, and distributed horizontal alignments

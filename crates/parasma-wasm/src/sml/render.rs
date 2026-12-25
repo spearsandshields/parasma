@@ -29,13 +29,14 @@ use crate::engine::images::{draw_picture, PartBytes};
 use crate::engine::paint::Painter;
 use crate::engine::transform::Xywh;
 
-use super::blank::blank_format;
+use super::blank::Alike;
 use super::edges::Edges;
 use super::fill::{paint_fills, CellFill};
 use super::fit;
-use super::format::{CellBorders, CellFormat, VAlign};
+use super::format::{CellBorders, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
 use super::heights::one_line_px;
+use super::look::Looks;
 use super::merges::Outline;
 use super::model::{HAlign, SheetFont};
 use super::wrap::{self, Line, Ruler, SHORT_TEXT};
@@ -356,7 +357,8 @@ fn paint_cells(
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
     let texts = place_texts(page, origin_x, origin_y, cells, view, font_cache);
-    let (mut edges, diagonals) = visible_edges(page, view);
+    let blanks = visible_blanks(page, view);
+    let (mut edges, diagonals) = visible_edges(page, view, &blanks);
     for text in &texts {
         let (Some(first), Some(last)) = (text.lines.first(), text.lines.last()) else { continue };
         let (cell, x, y) = (text.cell, origin_x + text.cell.x, origin_y + text.cell.y);
@@ -390,15 +392,18 @@ fn paint_cells(
     // down after the gridlines and before the borders/text.
     let mut fills: Vec<(&CellFill, Xywh)> = Vec::new();
     let mut left = MOST_GRADIENTS;
-    for (cols, rows, format) in visible_blanks(page, view) {
-        let Some(fill) = format.fill.as_deref() else { continue };
+    let (row0, row1) = visible_bands(&page.row_rails, view.y0, view.y1);
+    let (col0, col1) = visible_bands(&page.col_rails, view.x0, view.x1);
+    for (cols, rows, look) in &blanks {
+        let Some(fill) = look.fill.as_deref() else { continue };
+        let (cols, rows) = (cols.start.max(col0)..cols.end.min(col1), rows.start.max(row0)..rows.end.min(row1));
         let mut size = (cols.len(), rows.len());
         if matches!(fill, CellFill::Linear(..)) && size.0 * size.1 <= left {
             left -= size.0 * size.1;
             size = (1, 1);
         }
-        for row in rows.step_by(size.1) {
-            for col in cols.clone().step_by(size.0) {
+        for row in rows.step_by(size.1.max(1)) {
+            for col in cols.clone().step_by(size.0.max(1)) {
                 let (x, y) = (page.col_rails[col], page.row_rails[row]);
                 let (w, h) = (page.col_rails[col + size.0] - x, page.row_rails[row + size.1] - y);
                 if w > 0.0 && h > 0.0 {
@@ -408,7 +413,7 @@ fn paint_cells(
         }
     }
     for cell in cells {
-        if let Some(fill) = page.formats.get(cell.format).fill.as_deref() {
+        if let Some(fill) = cell.look.fill.as_deref() {
             fills.push((fill, (origin_x + cell.x, origin_y + cell.y, cell.w, cell.h)));
         }
     }
@@ -486,28 +491,23 @@ fn paint_cells(
     Ok(())
 }
 
-/// The part of the page's `blanks` that is in `view`, in stretches of one format:
-/// their column bands, their row bands, and that format.
-fn visible_blanks(page: &SheetPage, view: Rect) -> Vec<(Range<usize>, Range<usize>, &CellFormat)> {
-    let (row0, row1) = visible_bands(&page.row_rails, view.y0, view.y1);
-    let (col0, col1) = visible_bands(&page.col_rails, view.x0, view.x1);
-    let band = |col: u32| (col - page.first_col) as usize;
+/// The bands between `rails` that are in a view from one place to another, and those just
+/// outside, whose cells have a part in the edges at its rim.
+fn bands_around(rails: &[f64], from: f64, to: f64) -> Range<usize> {
+    let (first, last) = visible_bands(rails, from - BORDER_REACH, to + BORDER_REACH);
+    first..last
+}
+
+/// The page's `blanks` in and around `view` that show.
+fn visible_blanks(page: &SheetPage, view: Rect) -> Vec<Alike> {
+    let cols = bands_around(&page.col_rails, view.x0, view.x1);
+    let rows = bands_around(&page.row_rails, view.y0, view.y1);
+    let mut looks = Looks::new(&page.formats, &page.tables);
     let mut shown = Vec::new();
     for blank in &page.blanks {
-        let rows = blank.rows.0.max(row0)..row1.min(blank.rows.1 + 1);
-        let mut first = band(blank.cols.0).max(col0);
-        let end = col1.min(band(blank.cols.1) + 1);
-        while !rows.is_empty() && first < end {
-            let (format, last) =
-                blank_format(blank.row_format, &page.columns, &page.formats, page.first_col + first as u32);
-            let next = end.min(band(last) + 1);
-            let format = page.formats.get(format);
-            if format.has_ink() {
-                shown.push((first..next, rows.clone(), format));
-            }
-            first = next;
-        }
+        blank.stretches(page, cols.clone(), rows.clone(), &mut looks, &mut shown);
     }
+    shown.retain(|(.., look)| look.has_ink());
     shown
 }
 
@@ -606,7 +606,7 @@ fn place_texts<'a>(
         if cell.text.is_empty() || hidden_zero {
             continue;
         }
-        let format = page.formats.get(cell.format);
+        let format = &*cell.look;
         // Only text wraps, or runs over the cells beside it, not a number, a
         // truth value or an error. The side that a value stands at by itself
         // tells it from them.
@@ -873,34 +873,34 @@ fn paint_gutters(
 /// How far beside its place a border is drawn (§18.18.3), in pixels.
 pub(super) const BORDER_REACH: f64 = 2.0;
 
-/// The borders of the cells that show in `view`, those of merged regions as a whole,
-/// and the cells and regions with diagonals.
-fn visible_edges(page: &SheetPage, view: Rect) -> (Edges<'_>, Vec<(Xywh, &CellBorders)>) {
-    // The cells just outside have a part in the edges at its rim.
-    let around = |rails: &'_ [f64], from: f64, to: f64| {
-        let (first, last) = visible_bands(rails, from - BORDER_REACH, to + BORDER_REACH);
-        first..(last + 1).min(rails.len())
-    };
+/// The borders of the cells that show in `view`, of `blanks` and those that the sheet
+/// writes, those of merged regions as a whole, and the cells and regions with diagonals.
+/// The lines of tables are among them. Declared: not those of a merged region, as Excel
+/// merges no cells in a table.
+fn visible_edges<'a>(page: &'a SheetPage, view: Rect, blanks: &'a [Alike]) -> (Edges<'a>, Vec<(Xywh, &'a CellBorders)>) {
+    let rails = |rails: &'a [f64], bands: Range<usize>| &rails[bands.start..(bands.end + 1).min(rails.len())];
     let (xs, ys) = (&page.col_rails[..], &page.row_rails[..]);
-    let (cols, rows) = (&xs[around(xs, view.x0, view.x1)], &ys[around(ys, view.y0, view.y1)]);
-    let (mut edges, mut diagonals) = (Edges::new(cols, rows), Vec::new());
+    let (cols, rows) = (rails(xs, bands_around(xs, view.x0, view.x1)), rails(ys, bands_around(ys, view.y0, view.y1)));
+    let (mut edges, mut of_tables, mut diagonals) = (Edges::new(cols, rows), Edges::new(cols, rows), Vec::new());
     let slanted = |borders: &CellBorders| borders[4..].iter().any(Option::is_some);
     let ([x0, .., x1], [y0, .., y1]) = (cols, rows) else { return (edges, diagonals) };
     let area = Rect { x0: *x0, y0: *y0, x1: *x1, y1: *y1 };
-    for (cols, rows, format) in visible_blanks(page, area) {
-        let Some(borders) = &format.borders else { continue };
-        let [left, right, top, bottom, ..] = &**borders;
+    for (cols, rows, look) in blanks {
         let (xs, ys) = (&xs[cols.start..=cols.end], &ys[rows.start..=rows.end]);
         let (x, y, w, h) = (xs[0], ys[0], xs[cols.len()] - xs[0], ys[rows.len()] - ys[0]);
-        // One line along all columns of a row, and one along all rows of a column.
-        for row in ys.windows(2) {
-            edges.add_box((x, row[0], w, row[1] - row[0]), [&None, &None, top, bottom]);
-            if slanted(borders) {
-                diagonals.extend(xs.windows(2).map(|col| ((col[0], row[0], col[1] - col[0], row[1] - row[0]), &**borders)));
+        for (borders, edges) in [(&look.borders, &mut edges), (&look.table_lines, &mut of_tables)] {
+            let Some(borders) = borders else { continue };
+            let [left, right, top, bottom, ..] = &**borders;
+            // One line along all columns of a row, and one along all rows of a column.
+            for row in ys.windows(2) {
+                edges.add_box((x, row[0], w, row[1] - row[0]), [&None, &None, top, bottom]);
+                if slanted(borders) {
+                    diagonals.extend(xs.windows(2).map(|col| ((col[0], row[0], col[1] - col[0], row[1] - row[0]), &**borders)));
+                }
             }
-        }
-        for col in xs.windows(2) {
-            edges.add_box((col[0], y, col[1] - col[0], h), [left, right, &None, &None]);
+            for col in xs.windows(2) {
+                edges.add_box((col[0], y, col[1] - col[0], h), [left, right, &None, &None]);
+            }
         }
     }
     for cell in visible_cells(page, area.y0, area.y1) {
@@ -908,7 +908,7 @@ fn visible_edges(page: &SheetPage, view: Rect) -> (Edges<'_>, Vec<(Xywh, &CellBo
         if x >= area.x1 || x + w <= area.x0 {
             continue;
         }
-        let borders = page.formats.get(cell.format).borders.as_deref();
+        let (borders, lines) = (cell.look.borders.as_deref(), cell.look.table_lines.as_deref());
         if let Some(Outline { down, across }) = cell.merged.as_deref() {
             for part in down {
                 edges.add_box((x, part.from, w, part.to - part.from), [part.edge(0), part.edge(1), &None, &None]);
@@ -916,12 +916,16 @@ fn visible_edges(page: &SheetPage, view: Rect) -> (Edges<'_>, Vec<(Xywh, &CellBo
             for part in across {
                 edges.add_box((part.from, y, part.to - part.from, h), [&None, &None, part.edge(2), part.edge(3)]);
             }
-        } else if let Some([left, right, top, bottom, ..]) = borders {
-            edges.add_box((x, y, w, h), [left, right, top, bottom]);
+        } else {
+            for (borders, edges) in [(borders, &mut edges), (lines, &mut of_tables)] {
+                if let Some([left, right, top, bottom, ..]) = borders {
+                    edges.add_box((x, y, w, h), [left, right, top, bottom]);
+                }
+            }
         }
         diagonals.extend(borders.filter(|borders| slanted(borders)).map(|borders| ((x, y, w, h), borders)));
     }
-    (edges, diagonals)
+    (edges.over(of_tables), diagonals)
 }
 
 /// How many cells of a view show their diagonals.

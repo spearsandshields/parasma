@@ -16,7 +16,7 @@ use ooxml_sml::ext::{
     CellResolveExt, CellValue, FontExt, ResolveContext, ResolvedSheet,
 };
 use ooxml_sml::parsers::FromXml;
-use ooxml_sml::types::{Cell, CellType, Font, Stylesheet};
+use ooxml_sml::types::{Cell, CellType, Font, Format, Stylesheet};
 
 use crate::engine::fonts::{self, FontCache};
 use crate::engine::numfmt::{general, text_of, written, NumberFormat, RawValue, GENERAL_CHARS};
@@ -29,6 +29,7 @@ use super::format::CellFormats;
 use super::heights::{given, RowHeights};
 use super::index::attr_val;
 use super::merges::Merges;
+use super::table::Tables;
 use super::text;
 
 /// The face of a workbook whose style sheet names none.
@@ -65,6 +66,15 @@ pub(crate) fn sheet_name(attribute: &str) -> String {
     first_chars(&text::read(&decode_char_refs(attribute)), MAX_NAME).to_string()
 }
 
+/// The format of the workbook's Normal style: the style with `builtinId="0"`
+/// (§18.8.7) names one of `cellStyleXfs`. In a file without that style it is the
+/// first one there.
+pub(super) fn normal_xf(stylesheet: &Stylesheet) -> Option<&Format> {
+    let styles = stylesheet.cell_styles.as_ref();
+    let normal = styles.and_then(|s| s.cell_style.iter().find(|s| s.builtin_id == Some(0)));
+    stylesheet.cell_style_xfs.as_ref()?.xf.get(normal.map_or(0, |s| s.format_id) as usize)
+}
+
 impl SheetFont {
     /// The face and size of a `<font>` record (§18.8.22), with those of `other`
     /// for what it leaves out.
@@ -78,23 +88,11 @@ impl SheetFont {
     }
 
     /// The font of the workbook's Normal style, the measure of every column
-    /// width (§18.3.1.13 "as rendered in the normal style's font"): the style
-    /// with `builtinId="0"` (§18.8.7) names a format of `cellStyleXfs`, and
-    /// that one a font. A file without that style has its first format there,
-    /// or else the first font of the list. What that font leaves out is as in
-    /// Calibri 11.
+    /// width (§18.3.1.13 "as rendered in the normal style's font"): that of
+    /// its format ([`normal_xf`]), or else the first font of the list. What
+    /// that font leaves out is as in Calibri 11.
     pub(crate) fn normal(stylesheet: &Stylesheet) -> Self {
-        let xf = stylesheet
-            .cell_styles
-            .as_ref()
-            .and_then(|s| s.cell_style.iter().find(|s| s.builtin_id == Some(0)))
-            .map_or(0, |s| s.format_id);
-        let font = stylesheet
-            .cell_style_xfs
-            .as_ref()
-            .and_then(|xfs| xfs.xf.get(xf as usize))
-            .and_then(|xf| xf.font_id)
-            .unwrap_or(0);
+        let font = normal_xf(stylesheet).and_then(|xf| xf.font_id).unwrap_or(0);
         let record = stylesheet.fonts.as_ref().and_then(|fonts| fonts.font.get(font as usize));
         record.map_or_else(Self::default, |font| Self::read(font, &Self::default()))
     }
@@ -399,6 +397,7 @@ pub(crate) struct SheetModel {
     pub(crate) col_widths_degraded: bool,
     /// Merged-cell regions (§18.3.1.55), parsed from `<mergeCells>/<mergeCell>`.
     pub(crate) merges: Rc<Merges>,
+    pub(crate) tables: Rc<Tables>,
     /// Anchored pictures from the sheet's drawing part (§18.3.1.36 +
     /// §20.5). `from_resolved` leaves this EMPTY — the fork's `ResolvedSheet`
     /// carries no drawing data; `SmlRenderer` attaches its OPC-parsed anchors
@@ -459,6 +458,8 @@ impl SheetModel {
             mdw,
             col_widths_degraded,
             merges,
+            // A sheet does not have them: they are in parts of their own.
+            tables: Default::default(),
             drawings: Vec::new(),
             charts: Vec::new(),
         }

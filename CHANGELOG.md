@@ -85,6 +85,13 @@ are held stable regardless.
 - Spreadsheets: a row or a column that is formatted as a whole shows its colour
   and its borders all the way, on the screen and in print. They were missing
   wherever the file has no cell, for example below the last row with data.
+- Spreadsheets: a range formatted as a table shows its style, on the screen and in
+  print: the coloured header, the stripes, the total row, the first and the last
+  column, with their bold text, their text colours and their lines. It looked like
+  any other cells. This is for the 60 styles that are built into Excel, in the
+  colours of the workbook's theme. What a cell has of its own goes before the
+  table's. The stripes go on evenly where rows are hidden. Tables in a style that the
+  workbook defines itself show without it, as before.
 - Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and
   the first column that the file writes, so the empty ones before them were
   missing. Printed pages still begin there.

@@ -61,6 +61,7 @@ use super::grid::{
     EMPTY_SHEET_DEFAULT_ROWS,
 };
 use super::merges::{parse_merge_ref, Merges};
+use super::table::Tables;
 use super::text;
 use super::model::{
     cell_column, collect_col_runs, frozen_pane, rows_fit, sheet_defaults, ColRun, ColWidth, ViewFlags, MAX_ADDRESSABLE_ROW,
@@ -121,6 +122,8 @@ pub(crate) struct SheetIndex {
     /// `sheetPr/tabColor` (§18.3.1.93).
     pub(crate) tab_color: Option<Box<ooxml_sml::types::Color>>,
     pub(crate) merges: Rc<Merges>,
+    /// Set by [`super::table::read_tables`]: they are in parts of their own.
+    pub(crate) tables: Rc<Tables>,
     /// The sheet's FROZEN pane (§18.3.1.66; grid view only). `None` for the
     /// overwhelmingly common pane-less sheet AND for `state="split"` — every
     /// pane consumer is gated on this, so pane-less paths are byte-identical.
@@ -255,6 +258,7 @@ impl SheetIndex {
             view,
             tab_color,
             merges,
+            tables: Default::default(),
             pane,
             col_widths_degraded,
             used_range_v1,
@@ -599,7 +603,7 @@ pub(super) fn next_tag(b: &[u8], mut i: usize) -> Option<(usize, usize)> {
 }
 
 /// The local name in the tag that `b` begins with, and whether it is an end tag.
-fn tag_name(b: &[u8]) -> (&[u8], bool) {
+pub(super) fn tag_name(b: &[u8]) -> (&[u8], bool) {
     let ends = b.starts_with(b"</");
     let name = &b[1 + usize::from(ends)..];
     (local_name(&name[..name_len(name)]), ends)

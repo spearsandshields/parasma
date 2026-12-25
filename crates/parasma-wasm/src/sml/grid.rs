@@ -20,12 +20,14 @@ use crate::engine::images::PictureStyle;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::units::emu_to_px;
 
-use super::blank::{blank_format, format_at, written, Blank, Blanks};
+use super::blank::{format_at, written, Blank, Blanks, Place};
 use super::drawings::SheetDrawing;
-use super::format::CellFormats;
+use super::format::{CellFormat, CellFormats};
 use super::heights::RowHeights;
+use super::look::Looks;
 use super::merges::{MergeRegion, Merges, Outline, Walk};
 use super::model::{col_run, CellModel, CellText, ColRun, ColWidth, HAlign, RowData, SheetModel, ViewFlags};
+use super::table::Tables;
 
 /// §18.3.1.13: convert a column's CHARACTER-UNIT width to a file `@width`
 /// double, given the Maximum Digit Width in pixels:
@@ -80,8 +82,8 @@ pub(crate) struct PageCell {
     /// them that lies there, as for a merged region.
     pub(crate) text_w: f64,
     pub(crate) align: HAlign,
-    /// The place of its format in [`SheetPage::formats`].
-    pub(crate) format: u16,
+    /// Its format, with what the style of a table lays over it.
+    pub(crate) look: Rc<CellFormat>,
     /// A1-style reference (formula-bar readout / future selection addressing).
     pub(crate) ref_a1: String,
     /// The raw (pre-numFmt) value (formula-bar readout).
@@ -166,8 +168,10 @@ pub(crate) struct SheetPage {
     pub(crate) blanks: Vec<Blank>,
     /// The sheet's `<col>` records, which say how `blanks` look.
     pub(crate) columns: Rc<[ColRun]>,
-    /// The workbook's formats, which the cells name.
+    /// The workbook's formats, which `blanks` name.
     pub(crate) formats: Rc<CellFormats>,
+    /// The sheet's tables, which some of `blanks` are in.
+    pub(crate) tables: Rc<Tables>,
     pub(crate) view: ViewFlags,
     /// Total content width / height used on this page (px).
     pub(crate) content_w: f64,
@@ -300,6 +304,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
             drawings: &model.drawings,
             charts: &model.charts,
             merges: model.merges.clone(),
+            tables: model.tables.clone(),
         },
         page,
     );
@@ -333,6 +338,7 @@ pub(crate) struct PlanInput<'a> {
     /// `drawings`, kept separate so pages carry them as `SheetPage::charts`.
     pub(crate) charts: &'a [SheetDrawing],
     pub(crate) merges: Rc<Merges>,
+    pub(crate) tables: Rc<Tables>,
 }
 
 /// The most pages a workbook is laid out into. Two cells in opposite corners of
@@ -372,6 +378,7 @@ pub(crate) struct SheetPlan {
     /// Absolute (content-space) anchored-CHART boxes (embedded charts).
     pub(crate) abs_charts: Vec<PageImage>,
     pub(crate) merges: Rc<Merges>,
+    tables: Rc<Tables>,
     /// Band after band, each with the same [`Self::pages_per_band`] row ranges,
     /// and none after [`MAX_PAGES`].
     pub(crate) pages: Vec<PlanPage>,
@@ -402,6 +409,7 @@ impl SheetPlan {
             blanks: Vec::new(),
             columns: self.columns.clone(),
             formats: self.formats.clone(),
+            tables: self.tables.clone(),
             view: self.view,
             content_w: band.content_w,
             content_h: pp.content_h,
@@ -544,6 +552,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
         abs_images,
         abs_charts,
         merges: input.merges,
+        tables: input.tables,
         pages,
         pages_per_band: ranges.len(),
     }
@@ -630,7 +639,7 @@ pub(crate) fn fill_page<'a>(
 
     // What is hidden, by a flag or by a height of 0, is not on the page: it draws
     // nothing and is in the way of no text.
-    let cell = |(row, col): (u32, u32), cell: Option<&CellModel>, format: u16, (x0, x1): (f64, f64), y: f64, h: f64| {
+    let cell = |(row, col): (u32, u32), cell: Option<&CellModel>, look: Rc<CellFormat>, (x0, x1): (f64, f64), y: f64, h: f64| {
         (x1 > x0 && h > 0.0).then(|| PageCell {
             x: x0,
             y,
@@ -639,15 +648,16 @@ pub(crate) fn fill_page<'a>(
             text: cell.map_or(CellText::None, |cell| cell.text.clone()),
             text_w: x1 - x0,
             align: cell.map_or(HAlign::Left, |cell| cell.align),
-            format,
+            look,
             ref_a1: format!("{}{row}", col_letters(col)),
             raw: cell.map_or_else(|| "".into(), |cell| cell.raw.clone()),
             merged: None,
         })
     };
-    let region_cell = |region: &MergeRegion| {
+    let region_cell = |region: &MergeRegion, looks: &mut Looks| {
         let (row, col) = region.first();
         let (format, _) = format_at(row_at(row), &shown.columns, &shown.formats, col);
+        let look = looks.of(format, shown.tables.at(row, col), (row, col));
         let (top, last) = if paper { (row.max(r0), region.max_row.min(r1)) } else { (row, region.max_row) };
         let y = match top.checked_sub(r0) {
             Some(place) => shown.row_rails[place as usize],
@@ -656,7 +666,7 @@ pub(crate) fn fill_page<'a>(
         let cells = written(row_at(row));
         let first = cells.get(cells.partition_point(|cell| cell.col < col)).filter(|cell| cell.col == col);
         let place = across(col.max(c0), region.max_col.min(c1));
-        let mut whole = cell((row, col), first, format, place, y, heights.between(top, last + 1))?;
+        let mut whole = cell((row, col), first, look, place, y, heights.between(top, last + 1))?;
         if paper && (row < r0 || col < c0) {
             whole.text = CellText::None;
         }
@@ -669,35 +679,42 @@ pub(crate) fn fill_page<'a>(
     let mut starts = regions.iter().peekable();
     let mut blanks = Blanks::new(&shown.columns, &shown.formats, (c0, c1));
     let mut cells: Vec<PageCell> = Vec::new();
-    let mut taken = vec![false; (c1 + 1 - c0) as usize];
+    let mut looks = Looks::new(&shown.formats, &shown.tables);
+    let mut places = vec![Place::Free(None); (c1 + 1 - c0) as usize];
     for (place, &number) in shown.row_numbers.iter().enumerate() {
-        taken.fill(false);
+        places.fill(Place::Free(None));
+        let mut in_table = false;
+        for (table, (first, last)) in shown.tables.over_row(number, (c0, c1)) {
+            places[(first - c0) as usize..=(last - c0) as usize].fill(Place::Free(Some(table)));
+            in_table = true;
+        }
         for region in walk.over_row(number) {
-            taken[(region.min_col.max(c0) - c0) as usize..=(region.max_col.min(c1) - c0) as usize].fill(true);
+            places[(region.min_col.max(c0) - c0) as usize..=(region.max_col.min(c1) - c0) as usize].fill(Place::Taken);
         }
         let row = row_at(number);
         let (y, h) = (shown.row_rails[place], heights.of(number));
         for model in written(row).iter().filter(|cell| (c0..=c1).contains(&cell.col)) {
             while let Some(region) = starts.next_if(|region| region.first() <= (number, model.col)) {
-                cells.extend(region_cell(region));
+                cells.extend(region_cell(region, &mut looks));
             }
-            if !taken[(model.col - c0) as usize] {
-                let mut cell = cell((number, model.col), Some(model), model.format, across(model.col, model.col), y, h);
+            if let Place::Free(table) = places[(model.col - c0) as usize] {
+                let look = looks.of(model.format, table, (number, model.col));
+                let mut cell = cell((number, model.col), Some(model), look, across(model.col, model.col), y, h);
                 if let (Some(cell), Some(last)) = (&mut cell, row.and_then(|row| row.last_of_run(model.col))) {
-                    let free = (model.col + 1..=last.min(c1)).take_while(|&col| !taken[(col - c0) as usize]).count();
+                    let free = (model.col + 1..=last.min(c1)).take_while(|&col| places[(col - c0) as usize] != Place::Taken).count();
                     cell.text_w = x(model.col + 1 + free as u32) - cell.x;
                 }
                 cells.extend(cell);
             }
         }
         while let Some(region) = starts.next_if(|region| region.min_row <= number) {
-            cells.extend(region_cell(region));
+            cells.extend(region_cell(region, &mut looks));
         }
-        if blanks.show(row) {
+        if in_table || blanks.show(row) {
             for model in written(row).iter().filter(|cell| (c0..=c1).contains(&cell.col)) {
-                taken[(model.col - c0) as usize] = true;
+                places[(model.col - c0) as usize] = Place::Taken;
             }
-            blanks.add(place, row.and_then(|row| row.format), &taken);
+            blanks.add(place, row, &places);
         }
     }
     let blanks = blanks.found();
@@ -790,9 +807,9 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
             byte(&mut h, c.align as u8);
             byte(&mut h, c.merged.is_some() as u8);
             feed_s(&mut h, &c.text.get());
-            // Fold the cell's format so a change of it is caught by the pinned
+            // Fold the cell's look so a change of it is caught by the pinned
             // geometry hash (fill/border/font/numfmt drift).
-            p.formats.get(c.format).hash_into(&byte, &feed_f, &feed_s, &mut h);
+            c.look.hash_into(&byte, &feed_f, &feed_s, &mut h);
         }
         // Fold merged regions (§18.3.1.55) once more, with the edges around them.
         byte(&mut h, b'M');
@@ -827,17 +844,17 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
         }
         // Fold the cells that are not written and what they look like, with the
         // same non-empty guard.
+        let mut looks = Looks::new(&p.formats, &p.tables);
         for b in &p.blanks {
             byte(&mut h, b'B');
             feed_f(&mut h, b.rows.0 as f64);
             feed_f(&mut h, b.rows.1 as f64);
-            let mut col = b.cols.0;
-            while col <= b.cols.1 {
-                let (format, last) = blank_format(b.row_format, &p.columns, &p.formats, col);
-                feed_f(&mut h, f64::from(col));
-                feed_f(&mut h, f64::from(last.min(b.cols.1)));
-                p.formats.get(format).hash_into(&byte, &feed_f, &feed_s, &mut h);
-                col = last + 1;
+            let mut stretches = Vec::new();
+            b.stretches(p, 0..usize::MAX, 0..usize::MAX, &mut looks, &mut stretches);
+            for (cols, _, look) in stretches {
+                feed_f(&mut h, f64::from(p.first_col) + cols.start as f64);
+                feed_f(&mut h, f64::from(p.first_col) + cols.end as f64 - 1.0);
+                look.hash_into(&byte, &feed_f, &feed_s, &mut h);
             }
         }
         // Fold anchored-CHART boxes (embedded charts) — same non-empty guard,

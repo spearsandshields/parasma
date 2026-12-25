@@ -34,6 +34,7 @@ mod seam_tests;
 mod wrap_tests;
 mod size_tests;
 mod tab_tests;
+mod table_tests;
 mod text_tests;
 mod view_tests;
 mod width_tests;
@@ -474,6 +475,7 @@ fn gutter_dims_widen_with_row_digit_count() {
         blanks: Vec::new(),
         columns: Default::default(),
         formats: Default::default(),
+        tables: Default::default(),
         view: ALL_SHOWN,
         content_w: 10.0,
         content_h: 20.0,
@@ -827,6 +829,7 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
         blanks: Vec::new(),
         columns: Default::default(),
         formats: Default::default(),
+        tables: Default::default(),
         view: ALL_SHOWN,
         content_w: 0.0,
         content_h: 0.0,
@@ -2193,7 +2196,7 @@ mod color_ctx_tests {
 
         // A1 (xf 1): font theme=0 → lt1 white; fill theme=4 tint=0.6 → accent1
         // 4472C4 lightened 60 % = #B4C6E7 (measured in Excel for Mac).
-        let a1 = pages[0].formats.get(cell("A1").format);
+        let a1 = &*cell("A1").look;
         assert_eq!(a1.font.color, "#FFFFFF");
         assert_eq!(a1.fill.as_deref(), Some(&CellFill::Solid("#B4C6E7".into())));
 
@@ -2201,7 +2204,7 @@ mod color_ctx_tests {
         // dk2 #44546A (no tint). Borders: left theme=9 tint=-0.25 → accent6
         // 70AD47 darkened 25 % = #548235 (Excel's exact swatch value); right
         // indexed=10 → #FF0000; top no colour + bottom auto → automatic, black.
-        let b1 = pages[0].formats.get(cell("B1").format);
+        let b1 = &*cell("B1").look;
         assert_eq!(b1.font.color, "#993300");
         assert_eq!(b1.fill.as_deref(), Some(&CellFill::Solid("#44546A".into())));
         let [left, right, top, bottom, ..] = b1.borders.as_deref().expect("a border");
@@ -2343,7 +2346,7 @@ mod color_ctx_tests {
         let a1 = pages[0].cells.iter().find(|c| c.ref_a1 == "A1").expect("fill-only A1 kept");
         assert!(a1.text.is_empty(), "no text, just ink");
         assert_eq!(
-            pages[0].formats.get(a1.format).fill.as_deref(),
+            a1.look.fill.as_deref(),
             Some(&CellFill::Solid("#B4C7E7".into())),
             "the fill rides onto the page cell"
         );

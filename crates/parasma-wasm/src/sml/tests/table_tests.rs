@@ -1,0 +1,385 @@
+//! Tables (§18.5.1.2) in a built-in style (Annex G): which cells each element of the style
+//! is for, what it gives them, and what of a cell's own goes before that.
+
+use crate::engine::border::{Edge, LineStyle};
+use crate::sml::fill::CellFill;
+use crate::sml::grid::SheetPage;
+use crate::sml::table::TableStyle;
+use crate::sml::table_styles::built_in;
+use crate::sml::SmlRenderer;
+
+use super::color_ctx_tests::THEME1;
+use super::look_tests::{views, Drawn, NS};
+use super::{build_xlsx, calibri_font_cache, CONTENT_TYPES, ROOT_RELS, WORKBOOK};
+
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const ACCENT: &str = "#4472C4";
+const WHITE: &str = "#FFFFFF";
+const BLACK: &str = "#000000";
+/// Accent 1 with a tint of 0.8, 0.6 and 0.4, as in Excel's palette.
+const PALE: &str = "#D9E1F2";
+const SOFT: &str = "#B4C6E7";
+const LIGHT: &str = "#8EA9DB";
+const PAPER: &str = "#ffffff";
+const YELLOW: &str = "#FFFF00";
+/// The size of a cell where the file names none.
+const CELL: (f64, f64) = (61.0, 20.0);
+
+/// The text of format 0 and of the Normal style has the theme's black. Format 1 has a yellow
+/// fill, 2 the same black as a colour of its own, 3 bold text, 4 a thin red box, 5 text of
+/// 14 points, and 6 a font that says it is not bold.
+fn styles() -> String {
+    let font = |parts: &str| format!(r#"<font>{parts}<name val="Calibri"/></font>"#);
+    let black = r#"<sz val="11"/><color theme="1"/>"#;
+    let fonts: String = [black, r#"<sz val="11"/><color rgb="FF000000"/>"#, &format!("<b/>{black}"), r#"<sz val="14"/><color theme="1"/>"#, &format!(r#"<b val="0"/>{black}"#)]
+        .map(font)
+        .concat();
+    let red = ["left", "right", "top", "bottom"].map(|side| format!(r#"<{side} style="thin"><color rgb="FFFF0000"/></{side}>"#)).concat();
+    format!(
+        r#"<styleSheet xmlns="{NS}"><fonts>{fonts}</fonts><fills><fill/><fill/><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders><border/><border>{red}</border></borders><cellStyleXfs><xf fontId="0"/></cellStyleXfs><cellXfs><xf/><xf fillId="2"/><xf fontId="1"/><xf fontId="2"/><xf borderId="1"/><xf fontId="3"/><xf fontId="4"/></cellXfs></styleSheet>"#
+    )
+}
+
+fn table(attributes: &str, style: &str) -> String {
+    format!(r#"<table xmlns="{NS}" id="1" name="T" displayName="T" {attributes}><tableColumns count="1"><tableColumn id="1" name="a"/></tableColumns><tableStyleInfo {style}/></table>"#)
+}
+
+/// A workbook with one sheet. A part of `tables` that is empty is named and not there.
+fn open(sheet: &str, tables: &[&str]) -> SmlRenderer {
+    let rels = |all: &[(&str, String)]| {
+        let all: String = (all.iter().zip(1..)).map(|((kind, target), n)| format!(r#"<Relationship Id="rId{n}" Type="{REL}/{kind}" Target="{target}"/>"#)).collect();
+        format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{all}</Relationships>"#)
+    };
+    let book_rels = rels(&[("worksheet", "worksheets/sheet1.xml".into()), ("styles", "styles.xml".into()), ("theme", "theme/theme1.xml".into())]);
+    let sheet_rels = rels(&(1..=tables.len()).map(|n| ("table", format!("../tables/table{n}.xml"))).collect::<Vec<_>>());
+    let (styles, sheet) = (styles(), format!(r#"<worksheet xmlns="{NS}">{sheet}</worksheet>"#));
+    let names: Vec<_> = (1..=tables.len()).map(|n| format!("xl/tables/table{n}.xml")).collect();
+    let mut parts = vec![
+        ("[Content_Types].xml", CONTENT_TYPES),
+        ("_rels/.rels", ROOT_RELS),
+        ("xl/workbook.xml", WORKBOOK),
+        ("xl/_rels/workbook.xml.rels", &book_rels),
+        ("xl/theme/theme1.xml", THEME1),
+        ("xl/styles.xml", &styles),
+        ("xl/worksheets/sheet1.xml", &sheet),
+        ("xl/worksheets/_rels/sheet1.xml.rels", &sheet_rels),
+    ];
+    parts.extend(names.iter().map(String::as_str).zip(tables.iter().copied()).filter(|(_, xml)| !xml.is_empty()));
+    SmlRenderer::from_xlsx(build_xlsx(&parts)).expect("from_xlsx")
+}
+
+/// A sheet that writes only two cells, with room between them for small tables. A page goes
+/// from the one to the other.
+const FAR: &str = r#"<sheetData><row r="1"><c r="A1"/></row><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
+
+/// What shows in a cell, away from its text and its edges.
+fn ground(view: &Drawn, column: u32, row: u32) -> &str {
+    view.at((f64::from(column) - 0.5) * CELL.0, (f64::from(row) - 0.8) * CELL.1)
+}
+
+/// What shows in the middle of the edge above a cell, and of the one at its left.
+fn edges(view: &Drawn, column: u32, row: u32) -> [&str; 2] {
+    let (x, y) = (f64::from(column - 1) * CELL.0, f64::from(row - 1) * CELL.1);
+    [view.at(x + 30.0, y + 0.5), view.at(x + 0.5, y + 10.0)]
+}
+
+/// For each element of a style, which cells of the first table of a page it is for.
+fn covered(page: &SheetPage, rows: (u32, u32), cols: (u32, u32)) -> [Vec<String>; 9] {
+    std::array::from_fn(|element| {
+        let cell = |row, col| if page.tables.spot(0, row, col)[element].is_some() { '#' } else { '.' };
+        (rows.0..=rows.1).map(|row| (cols.0..=cols.1).map(|col| cell(row, col)).collect()).collect()
+    })
+}
+
+#[test]
+fn each_element_of_a_style_is_for_its_own_cells() {
+    let all = r#"name="TableStyleMedium2" showFirstColumn="1" showLastColumn="1" showRowStripes="1" showColumnStripes="1""#;
+    let hidden = r#"<sheetData><row r="1"><c r="A1"/></row><row r="5" hidden="1"/><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
+    let r = open(hidden, &[&table(r#"ref="B2:F8" totalsRowCount="1""#, all)]);
+    let page = &r.paginate_all(&calibri_font_cache())[0];
+    // The fourth of its rows does not show, so the ones around it are in unlike stripes.
+    let expected: [(&str, [&str; 7]); 9] = [
+        ("whole table", ["#####"; 7]),
+        ("first column stripe", [".....", "#.#.#", "#.#.#", "#.#.#", "#.#.#", "#.#.#", "....."]),
+        ("second column stripe", [".....", ".#.#.", ".#.#.", ".#.#.", ".#.#.", ".#.#.", "....."]),
+        ("first row stripe", [".....", "#####", ".....", "#####", "#####", ".....", "....."]),
+        ("second row stripe", [".....", ".....", "#####", ".....", ".....", "#####", "....."]),
+        ("last column", ["....#"; 7]),
+        ("first column", ["#...."; 7]),
+        ("header row", ["#####", ".....", ".....", ".....", ".....", ".....", "....."]),
+        ("total row", [".....", ".....", ".....", ".....", ".....", ".....", "#####"]),
+    ];
+    for ((element, cells), covered) in expected.into_iter().zip(covered(page, (2, 8), (2, 6))) {
+        assert_eq!(covered, cells, "{element}");
+    }
+
+    let [none, header, stripes] = [
+        r#"name="TableStyleMedium2""#,
+        r#"name="TableStyleMedium2" showRowStripes="0" showFirstColumn="false""#,
+        r#"name="tablestylemedium2" showRowStripes="true""#,
+    ]
+    .map(|style| {
+        let r = open(FAR, &[&table(r#"ref="B2:C4" headerRowCount="0""#, style)]);
+        covered(&r.paginate_all(&calibri_font_cache())[0], (2, 4), (2, 3))
+    });
+    let empty = ["..", "..", ".."];
+    assert_eq!(none[0], ["##", "##", "##"]);
+    assert_eq!(none[1..], [empty; 8], "all switched off, and no header row and no total row");
+    assert_eq!(header, none);
+    assert_eq!(stripes[3], ["##", "..", "##"], "the stripes begin in the first row");
+}
+
+/// Four of the 60, as Annex G has them.
+#[test]
+fn the_built_in_styles_are_those_of_the_standard() {
+    let r = open(FAR, &[]);
+    let colors = r.color_ctx();
+    let edge = |width_px, color: &str, style| Some(Edge { width_px, color: color.into(), dash: None, style });
+    let thin = |color| edge(1.0, color, LineStyle::Single);
+    // Whether it is bold, its text, its fill, and its lines.
+    type Look<'a> = (bool, &'a str, &'a str, [Option<Edge>; 6]);
+    let looks = |style: &TableStyle, expected: [Option<Look>; 9], name: &str| {
+        for (element, (dxf, look)) in style.iter().zip(expected).enumerate() {
+            let have = dxf.as_ref().map(|dxf| {
+                let fill = match dxf.fill.as_deref() {
+                    None => "",
+                    Some(CellFill::Solid(color)) => color,
+                    other => panic!("{other:?}"),
+                };
+                (dxf.bold == Some(true), dxf.color.as_deref().unwrap_or(""), fill, dxf.lines.clone())
+            });
+            assert_eq!(have, look, "{name}, element {element}");
+        }
+    };
+    let none = || [const { None }; 6];
+    let top = |line| [None, None, line, None, None, None];
+    let bottom = |line| [None, None, None, line, None, None];
+    let band = |fill| Some((false, "", fill, none()));
+
+    let grey = "#D9D9D9";
+    looks(
+        &built_in("TableStyleLight1", colors).unwrap(),
+        [
+            Some((false, BLACK, "", [None, None, thin(BLACK), thin(BLACK), None, None])),
+            band(grey),
+            None,
+            band(grey),
+            None,
+            Some((true, BLACK, "", none())),
+            Some((true, BLACK, "", none())),
+            Some((true, BLACK, "", bottom(thin(BLACK)))),
+            Some((true, BLACK, "", top(thin(BLACK)))),
+        ],
+        "Light 1",
+    );
+    let line = || thin(LIGHT);
+    looks(
+        &built_in("TableStyleMedium2", colors).unwrap(),
+        [
+            Some((false, BLACK, "", [line(), line(), line(), line(), None, line()])),
+            band(PALE),
+            None,
+            band(PALE),
+            None,
+            Some((true, BLACK, "", none())),
+            Some((true, BLACK, "", none())),
+            Some((true, WHITE, ACCENT, none())),
+            Some((true, BLACK, "", top(edge(1.0, ACCENT, LineStyle::Double)))),
+        ],
+        "Medium 2",
+    );
+    let thick = || edge(3.0, WHITE, LineStyle::Single);
+    looks(
+        &built_in("TableStyleMedium9", colors).unwrap(),
+        [
+            Some((false, BLACK, PALE, [None, None, None, None, thin(WHITE), thin(WHITE)])),
+            band(SOFT),
+            None,
+            band(SOFT),
+            None,
+            Some((true, WHITE, ACCENT, none())),
+            Some((true, WHITE, ACCENT, none())),
+            Some((true, WHITE, ACCENT, bottom(thick()))),
+            Some((true, WHITE, ACCENT, top(thick()))),
+        ],
+        "Medium 9",
+    );
+    looks(
+        &built_in("TableStyleDark9", colors).unwrap(),
+        [
+            band(PALE),
+            band(SOFT),
+            None,
+            band(SOFT),
+            None,
+            Some((true, BLACK, "", none())),
+            Some((true, BLACK, "", none())),
+            Some((false, WHITE, "#ED7D31", none())),
+            Some((true, BLACK, "", top(edge(1.0, BLACK, LineStyle::Double)))),
+        ],
+        "Dark 9",
+    );
+
+    let names = [("Light", 21), ("Medium", 28), ("Dark", 11)];
+    for (family, count) in names {
+        let there = |n: u32| built_in(&format!("TableStyle{family}{n}"), colors).is_some();
+        assert_eq!((0..40).filter(|&n| there(n)).collect::<Vec<_>>(), (1..=count).collect::<Vec<_>>(), "{family}");
+    }
+    assert_eq!(built_in("tableSTYLEmedium9", colors), built_in("TableStyleMedium9", colors));
+}
+
+#[test]
+fn a_table_shows_its_style_on_the_grid_and_on_paper() {
+    // Only the cells of its fourth row are written.
+    let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="5"><c r="B5"/><c r="C5"/><c r="D5"/></row><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
+    let style = r#"name="TableStyleMedium9" showLastColumn="1" showRowStripes="1""#;
+    let r = open(sheet, &[&table(r#"ref="B2:D6" totalsRowCount="1""#, style)]);
+    for view in views(&r, &calibri_font_cache()) {
+        let rows = [1, 2, 3, 4, 5, 6, 7].map(|row| [1, 2, 3, 4, 5].map(|column| ground(&view, column, row)));
+        assert_eq!(
+            rows,
+            [
+                [PAPER; 5],
+                [PAPER, ACCENT, ACCENT, ACCENT, PAPER],
+                [PAPER, SOFT, SOFT, ACCENT, PAPER],
+                [PAPER, PALE, PALE, ACCENT, PAPER],
+                [PAPER, SOFT, SOFT, ACCENT, PAPER],
+                [PAPER, ACCENT, ACCENT, ACCENT, PAPER],
+                [PAPER; 5],
+            ]
+        );
+        assert_eq!(edges(&view, 3, 4), [WHITE; 2], "between two rows and two columns");
+        assert_eq!(edges(&view, 3, 5), [WHITE; 2], "also of written cells");
+        assert_eq!(view.at(150.0, 41.5), WHITE, "a thick line below the header");
+        assert_eq!(view.at(150.0, 61.5), PALE, "a thin one between rows");
+    }
+}
+
+#[test]
+fn a_part_of_the_cell_s_own_goes_before_that_of_the_table() {
+    let cells = |row: u32| {
+        let cell = |(style, col): (usize, char)| format!(r#"<c r="{col}{row}" s="{style}"><v>{style}</v></c>"#);
+        format!(r#"<row r="{row}">{}</row>"#, ('A'..='G').enumerate().map(cell).collect::<String>())
+    };
+    let r = open(
+        &format!("<sheetData>{}{}</sheetData>", cells(1), cells(2)),
+        &[&table(r#"ref="A1:G3""#, r#"name="TableStyleMedium2" showRowStripes="1""#)],
+    );
+    let look = |page: &SheetPage, at: &str| {
+        let look = &page.cells.iter().find(|cell| cell.ref_a1 == at).expect(at).look;
+        let fill = match look.fill.as_deref() {
+            Some(CellFill::Solid(color)) => color.clone(),
+            other => panic!("{other:?}"),
+        };
+        (look.font.bold, look.font.color.clone(), fill)
+    };
+    let page = &r.paginate_all(&calibri_font_cache())[0];
+    let (bold, plain) = (true, false);
+    let expected = [
+        ("A1", (bold, WHITE, ACCENT), "a plain cell of the header"),
+        ("B1", (bold, WHITE, YELLOW), "its own fill"),
+        ("C1", (bold, BLACK, ACCENT), "its own colour, though it is the same black"),
+        ("D1", (bold, WHITE, ACCENT), "its own bold text"),
+        ("E1", (bold, WHITE, ACCENT), "its own border"),
+        ("F1", (bold, WHITE, ACCENT), "a size of its own"),
+        ("G1", (bold, WHITE, ACCENT), "to say that it is not bold says nothing"),
+        ("A2", (plain, BLACK, PALE), "a plain cell of a stripe"),
+        ("D2", (bold, BLACK, PALE), "bold text where the table has none"),
+    ];
+    for (at, (bold, color, fill), what) in expected {
+        assert_eq!(look(page, at), (bold, color.into(), fill.into()), "{at}: {what}");
+    }
+    let sizes = ["A1", "F1"].map(|at| page.cells.iter().find(|cell| cell.ref_a1 == at).expect(at).look.font.face.size_pt);
+    assert_eq!(sizes, [11.0, 14.0]);
+}
+
+#[test]
+fn the_lines_of_a_table_show_where_no_cell_has_a_border() {
+    let red = "#FF0000";
+    let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="4"><c r="C4" s="4"/></row><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
+    let r = open(sheet, &[&table(r#"ref="B2:D6" totalsRowCount="1""#, r#"name="TableStyleMedium2""#)]);
+    for view in views(&r, &calibri_font_cache()) {
+        assert_eq!(edges(&view, 2, 2), [LIGHT; 2], "around the table");
+        assert_eq!(edges(&view, 5, 5)[1], LIGHT, "at its right, drawn by the cell in it");
+        assert_eq!(edges(&view, 2, 7)[0], LIGHT, "and below it");
+        assert_eq!(edges(&view, 2, 4)[0], LIGHT, "between two rows");
+        assert_ne!(edges(&view, 3, 3)[1], LIGHT, "this style has none between columns");
+        assert_eq!(edges(&view, 3, 4), [red; 2], "a cell's own box, whatever the table has there");
+        assert_eq!(edges(&view, 3, 5)[0], red, "also at its foot, where the cell below has the table's line");
+        let double: Vec<_> = [-1.0, 0.0, 1.0].map(|y| view.at(90.0, 100.5 + y)).into();
+        assert_eq!(double.iter().filter(|&&color| color == ACCENT).count(), 2, "two lines above the total row: {double:?}");
+    }
+}
+
+#[test]
+fn a_sheet_can_have_several_tables() {
+    let green = "#70AD47";
+    let [first, second, over] = [("B2:C4", 2), ("E2:F4", 7), ("C4:D6", 3)]
+        .map(|(cells, number)| table(&format!(r#"ref="{cells}""#), &format!(r#"name="TableStyleMedium{number}""#)));
+    // Many times, as the relationships have no order.
+    for view in (0..20).flat_map(|_| views(&open(FAR, &[&first, &second, &over]), &calibri_font_cache())) {
+        assert_eq!([1, 2, 3, 4, 5, 6, 7].map(|column| ground(&view, column, 2)), [PAPER, ACCENT, ACCENT, PAPER, green, green, PAPER]);
+        assert_eq!(ground(&view, 4, 4), PAPER, "one that shares a cell with the first does not show");
+    }
+}
+
+#[test]
+fn a_part_that_does_not_give_a_table_changes_nothing() {
+    let good = r#"name="TableStyleMedium2""#;
+    let cells = r#"ref="B2:C4""#;
+    let whole = table(cells, good);
+    let cases = [
+        ("no part", String::new()),
+        ("half a part", whole[..whole.len() - 30].into()),
+        ("no XML", "\u{0}\u{1}<<table ref=".into()),
+        ("no range", table("", good)),
+        ("a range that is none", table(r#"ref="B2:C""#, good)),
+        ("a range past the sheet", table(r#"ref="XFE1:XFF2""#, good)),
+        ("no name", table(cells, r#"showRowStripes="1""#)),
+        ("an unknown name", table(cells, r#"name="TableStyleMedium29""#)),
+        ("a name that is not one of a table's style", table(cells, r#"name="PivotStyleLight16""#)),
+        ("no style", whole.replace("tableStyleInfo", "other")),
+    ];
+    for (what, part) in cases {
+        let r = open(FAR, &[&part]);
+        assert!(r.warnings().is_empty(), "{what}");
+        for view in views(&r, &calibri_font_cache()) {
+            assert_eq!([ground(&view, 2, 2), ground(&view, 3, 2)], [PAPER; 2], "{what}");
+        }
+    }
+    // A table that says it has more header rows and total rows than rows.
+    let r = open(FAR, &[&table(r#"ref="B2:C4" headerRowCount="4294967295" totalsRowCount="7""#, good)]);
+    for view in views(&r, &calibri_font_cache()) {
+        assert_eq!([1, 2, 3, 4, 5].map(|row| ground(&view, 2, row)), [PAPER, ACCENT, ACCENT, ACCENT, PAPER]);
+    }
+}
+
+/// Declared: Excel merges no cells in a table, so a file with both is not one of Excel's.
+#[test]
+fn a_merged_region_in_a_table_has_the_look_of_its_first_cell_and_no_line_of_the_table() {
+    let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="14"><c r="I14"><v>1</v></c></row></sheetData><mergeCells><mergeCell ref="B2:C3"/></mergeCells>"#;
+    let r = open(sheet, &[&table(r#"ref="B2:D6""#, r#"name="TableStyleMedium2""#)]);
+    for view in views(&r, &calibri_font_cache()) {
+        assert_eq!([ground(&view, 2, 2), ground(&view, 3, 3), ground(&view, 4, 2)], [ACCENT; 3]);
+        assert_eq!(ground(&view, 4, 3), PAPER);
+        assert_ne!(edges(&view, 2, 2)[1], LIGHT);
+    }
+}
+
+#[test]
+fn a_table_over_all_rows_of_a_sheet_costs_no_more_than_its_view() {
+    let fc = calibri_font_cache();
+    let r = open(FAR, &[&table(r#"ref="A1:XFD1048576" totalsRowCount="1""#, r#"name="TableStyleMedium2" showRowStripes="1""#)]);
+    assert_eq!(r.paginate_all(&fc).len(), 1, "it makes no pages");
+    for (first, last) in [(1, 50), (700_001, 700_050), (1_048_527, 1_048_576)] {
+        let page = r.window_page(0, &fc, first, last, 1200.0).expect("a window");
+        assert!(page.blanks.len() <= 5, "around the two cells: {:?}", page.blanks);
+    }
+    let page = r.window_page(0, &fc, 1_048_570, 1_048_576, 1200.0).expect("a window");
+    let mut looks = crate::sml::look::Looks::new(&page.formats, &page.tables);
+    let mut found = Vec::new();
+    page.blanks[0].stretches(&page, 0..5, 0..7, &mut looks, &mut found);
+    let filled: Vec<_> = found.iter().filter(|(cols, ..)| cols.start == 0).map(|(.., look)| look.fill.is_some()).collect();
+    assert_eq!(filled, [true, false, true, false, true, false, false], "stripes from the second row on, and no total row in one");
+    assert!(found.last().expect("the total row").2.font.bold);
+}

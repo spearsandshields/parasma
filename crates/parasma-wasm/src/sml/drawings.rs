@@ -55,9 +55,6 @@ pub(crate) struct SheetDrawing {
     pub(crate) style: Option<Box<PictureStyle>>,
 }
 
-/// Relationship type of a worksheet part (workbook rels → sheet part).
-const REL_WORKSHEET: &str =
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet";
 /// Relationship type of a drawing part (sheet rels → `xl/drawings/drawingN.xml`).
 const REL_DRAWING: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing";
@@ -111,9 +108,6 @@ pub(crate) fn parse_workbook_drawings(
         return out;
     };
 
-    // Workbook rels: r:id → sheet part path.
-    let wb_rels = pkg.rels(&book.path);
-
     // The keys of the pictures and charts that are in `out`.
     let mut kept: HashSet<String> = HashSet::new();
     let mut media = MediaParts::default();
@@ -130,13 +124,7 @@ pub(crate) fn parse_workbook_drawings(
     };
 
     for (sheet_idx, sheet) in book.sheets.iter().enumerate() {
-        let Some(rel) = wb_rels
-            .iter()
-            .find(|r| r.id == sheet.id && r.relationship_type == REL_WORKSHEET)
-        else {
-            continue;
-        };
-        let sheet_path = opc::resolve_target(&book.path, &rel.target);
+        let Some(sheet_path) = book.sheet_part(pkg, sheet_idx) else { continue };
         let sheet_name = super::model::sheet_name(&sheet.name);
 
         // Sheet rels → drawing part(s) (§18.3.1.36; one per sheet in practice).

@@ -64,6 +64,11 @@ impl RowHeights {
         RowHeights { default_px: pt_to_px(default_pt), own, sums }
     }
 
+    /// The rows that do not show, in order.
+    pub(super) fn hidden(&self) -> impl Iterator<Item = u32> + '_ {
+        self.own.iter().filter(|(_, height)| *height == 0.0).map(|&(row, _)| row)
+    }
+
     /// How many of the rows with a height of their own come before `row`.
     fn own_before(&self, row: u32) -> usize {
         self.own.partition_point(|&(own, _)| own < row)

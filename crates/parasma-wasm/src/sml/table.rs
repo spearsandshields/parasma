@@ -1,0 +1,198 @@
+//! The tables of a sheet (§18.5.1.2) and which cells each part of their styles is for.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::engine::opc;
+
+use super::heights::RowHeights;
+use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
+use super::look::Dxf;
+use super::merges::{parse_merge_ref, MergeRegion};
+use super::model::ColorCtx;
+use super::table_styles;
+use super::WorkbookPart;
+
+/// Relationship type of a table part (sheet rels → `xl/tables/tableN.xml`).
+const REL_TABLE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table";
+
+/// The most tables of a workbook that show their styles, and the most bytes of their parts
+/// that are read. Any number of sheets can lead to one part. Declared: the cells of the
+/// tables after that show their own formats alone.
+const MOST_TABLES: usize = 4096;
+const MOST_BYTES: usize = 64 << 20;
+
+/// The elements of a table style in the order in which they are laid over a cell (§18.8.41):
+/// whole table, first and second column stripe, first and second row stripe, last column,
+/// first column, header row, total row.
+pub(super) type TableStyle = [Option<Dxf>; 9];
+
+/// For each element of a [`TableStyle`] that is for a cell, which sides of the cell are at
+/// the left, the right, the top and the bottom of the cells that the element takes as one
+/// range. Cells for which this is the same get the same from the style.
+pub(super) type Spot = [Option<[bool; 4]>; 9];
+
+/// A table whose style is known.
+#[derive(Debug, Clone, PartialEq)]
+struct Table {
+    cells: MergeRegion,
+    /// How many of its rows are header rows (§18.5.1.2 `@headerRowCount`), and how many
+    /// total rows (`@totalsRowCount`).
+    header: u32,
+    total: u32,
+    // What it shows of its style (§18.5.1.5).
+    first_column: bool,
+    last_column: bool,
+    row_stripes: bool,
+    column_stripes: bool,
+    style: Rc<TableStyle>,
+}
+
+impl Table {
+    /// The table of a part, if `style` knows the name of its style.
+    ///
+    /// Declared: one without a style, or with one that nobody knows, shows none. The
+    /// standard gives it the workbook's default style (§18.5.1.5 `@name`), which in most
+    /// files is not the look that they were left with.
+    fn read(xml: &[u8], mut style: impl FnMut(&str) -> Option<Rc<TableStyle>>) -> Option<Self> {
+        let (mut from, mut table) = (0, "");
+        while let Some((start, end)) = next_tag(xml, from) {
+            from = end + 1;
+            let tag = std::str::from_utf8(&xml[start..from]).ok()?;
+            match tag_name(tag.as_bytes()) {
+                (b"table", false) => table = tag,
+                (b"tableStyleInfo", false) => {
+                    let cells = parse_merge_ref(attr_val(table, "ref")?)?;
+                    let rows = cells.max_row - cells.min_row + 1;
+                    let count = |name| attr_val(table, name).and_then(|count| count.parse::<u32>().ok());
+                    let header = count("headerRowCount").unwrap_or(1).min(rows);
+                    return Some(Table {
+                        cells,
+                        header,
+                        total: count("totalsRowCount").unwrap_or(0).min(rows - header),
+                        first_column: attr_bool_on(tag, "showFirstColumn"),
+                        last_column: attr_bool_on(tag, "showLastColumn"),
+                        row_stripes: attr_bool_on(tag, "showRowStripes"),
+                        column_stripes: attr_bool_on(tag, "showColumnStripes"),
+                        style: style(attr_val(tag, "name")?)?,
+                    });
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// What the style looks at in a cell of the table, on a sheet whose rows `hidden` do
+    /// not show.
+    ///
+    /// Measured in Excel for Mac: which cells each element is for, and that the stripes
+    /// count the rows that show. They begin below the header and end above the total row.
+    ///
+    /// Read in the standard, not seen in Excel: an element draws its outer lines around its
+    /// range and the inner ones in it (§18.8.44, §18.8.25), and each stripe is a range of
+    /// its own. Declared, and not seen either: the range ends with its last row and column
+    /// of the file, whether they show or not, so a hidden one takes its line along. Hidden
+    /// columns count in the stripes.
+    fn spot(&self, hidden: &[u32], row: u32, col: u32) -> Spot {
+        let MergeRegion { min_row, min_col, max_row, max_col } = self.cells;
+        let (rows, cols) = ((min_row, max_row), (min_col, max_col));
+        let data = (min_row + self.header, max_row - self.total);
+        let is_data = data.0 <= row && row <= data.1;
+        let within = |shows: bool, rows: (u32, u32), cols: (u32, u32)| {
+            let in_range = rows.0 <= row && row <= rows.1 && cols.0 <= col && col <= cols.1;
+            (shows && in_range).then_some([col == cols.0, col == cols.1, row == rows.0, row == rows.1])
+        };
+        let second_column = (col - min_col) % 2 == 1;
+        let above = |row: u32| hidden.partition_point(|&hidden| hidden < row);
+        let second_row = is_data && ((row - data.0) as usize - (above(row) - above(data.0))) % 2 == 1;
+        [
+            within(true, rows, cols),
+            within(self.column_stripes && !second_column, data, (col, col)),
+            within(self.column_stripes && second_column, data, (col, col)),
+            within(self.row_stripes && is_data && !second_row, (row, row), cols),
+            within(self.row_stripes && second_row, (row, row), cols),
+            within(self.last_column, rows, (max_col, max_col)),
+            within(self.first_column, rows, (min_col, min_col)),
+            within(true, (min_row, data.0 - 1), cols),
+            within(true, (data.1 + 1, max_row), cols),
+        ]
+    }
+}
+
+/// The tables of a sheet that have a style, by their numbers from 0. No two share a cell.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Tables {
+    list: Vec<Table>,
+    /// The rows of the sheet that do not show, in order.
+    hidden: Vec<u32>,
+}
+
+impl Tables {
+    /// Those that have a cell in `row` and in the columns from the first to the last of
+    /// `cols`, and the columns of each there.
+    pub(super) fn over_row(&self, row: u32, cols: (u32, u32)) -> impl Iterator<Item = (u16, (u32, u32))> + '_ {
+        let over = (0..).zip(&self.list).filter(move |(_, table)| table.cells.meets((row, row), cols));
+        over.map(move |(number, table)| (number, (table.cells.min_col.max(cols.0), table.cells.max_col.min(cols.1))))
+    }
+
+    /// The one that has a cell.
+    pub(super) fn at(&self, row: u32, col: u32) -> Option<u16> {
+        self.over_row(row, (col, col)).next().map(|(number, _)| number)
+    }
+
+    pub(super) fn spot(&self, number: u16, row: u32, col: u32) -> Spot {
+        self.list[usize::from(number)].spot(&self.hidden, row, col)
+    }
+
+    pub(super) fn style(&self, number: u16) -> &TableStyle {
+        &self.list[usize::from(number)].style
+    }
+
+    /// The last column up to which the cells of a row after column `col` of a table are at
+    /// the same [`Spot`] as the one there.
+    pub(super) fn alike_to(&self, number: u16, col: u32) -> u32 {
+        let table = &self.list[usize::from(number)];
+        let MergeRegion { min_col, max_col, .. } = table.cells;
+        if table.column_stripes || col == min_col || col == max_col { col } else { max_col - 1 }
+    }
+}
+
+/// Gives the sheets of `book` that have an index their tables. What cannot be read is no
+/// table. Declared: of two that share a cell the one whose part comes first by its name
+/// counts. The standard does not say, and Excel makes no such tables.
+pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, colors: &ColorCtx, indexes: &mut [SheetIndex]) {
+    let mut styles: HashMap<String, Rc<TableStyle>> = HashMap::new();
+    let mut style = |name: &str| {
+        if !styles.contains_key(name) {
+            styles.insert(name.to_string(), table_styles::built_in(name, colors)?.into());
+        }
+        styles.get(name).cloned()
+    };
+    let (mut tables, mut bytes) = (0, 0);
+    for index in indexes {
+        let Some(sheet) = book.sheet_part(pkg, index.place) else { continue };
+        let mut list: Vec<Table> = Vec::new();
+        // The relationships come in another order each time.
+        let rels = pkg.rels(&sheet);
+        let mut targets: Vec<_> = rels.iter().filter(|rel| rel.relationship_type == REL_TABLE).map(|rel| &rel.target).collect();
+        targets.sort_unstable();
+        for target in targets {
+            if tables == MOST_TABLES || bytes > MOST_BYTES {
+                break;
+            }
+            let Some(xml) = pkg.read_part(&opc::resolve_target(&sheet, target)) else { continue };
+            bytes += xml.len();
+            let Some(table) = Table::read(&xml, &mut style) else { continue };
+            let MergeRegion { min_row, min_col, max_row, max_col } = table.cells;
+            if !list.iter().any(|other| other.cells.meets((min_row, max_row), (min_col, max_col))) {
+                list.push(table);
+                tables += 1;
+            }
+        }
+        if !list.is_empty() {
+            let hidden = RowHeights::new(index.default_row_height_pt, index.given_heights()).hidden().collect();
+            index.tables = Rc::new(Tables { list, hidden });
+        }
+    }
+}

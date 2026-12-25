@@ -33,12 +33,15 @@ pub(crate) mod format;
 pub(crate) mod grid;
 pub(crate) mod heights;
 pub(crate) mod index;
+mod look;
 pub(crate) mod merges;
 pub(crate) mod model;
 pub(crate) mod pane;
 pub(crate) mod render;
 pub(crate) mod select;
 pub(crate) mod shim;
+mod table;
+mod table_styles;
 mod text;
 pub(crate) mod window;
 mod wrap;
@@ -274,7 +277,10 @@ impl SmlRenderer {
         // sheet whose husk cannot parse even after the <col> repair is dropped
         // with a warning, never failing the workbook (the shim's Layer 1).
         let names: Vec<Rc<str>> = wb.sheet_names().into_iter().map(|s| model::sheet_name(s).into()).collect();
-        let (indexes, warnings) = index_sheets(names, |i| wb.sheet_xml(i).map_err(|e| e.to_string()), &formats, MAX_REPEATED_BYTES);
+        let (mut indexes, warnings) = index_sheets(names, |i| wb.sheet_xml(i).map_err(|e| e.to_string()), &formats, MAX_REPEATED_BYTES);
+        if let Some(pkg) = &mut opc_pkg {
+            table::read_tables(pkg, &book, &color_ctx, &mut indexes);
+        }
 
         // Anchored pictures + embedded charts — the same shared OPC handle
         // (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
@@ -1026,6 +1032,7 @@ impl SmlRenderer {
                 drawings,
                 charts,
                 merges: idx.merges.clone(),
+                tables: idx.tables.clone(),
             },
             self.page_box,
         ))
@@ -1093,6 +1100,7 @@ impl SmlRenderer {
             mdw: self.normal_font.digit_px(font_cache),
             col_widths_degraded: idx.col_widths_degraded,
             merges: idx.merges.clone(),
+            tables: idx.tables.clone(),
             drawings: self.drawings.get(&*idx.name).cloned().unwrap_or_default(),
             charts: self.charts.get(&*idx.name).cloned().unwrap_or_default(),
         })
@@ -1608,6 +1616,14 @@ impl WorkbookPart {
         let date1904 = book.workbook_pr.and_then(|pr| pr.date1904).unwrap_or(false);
         WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize, date1904 }
     }
+
+    /// The part of the worksheet at `place` in [`Self::sheets`].
+    fn sheet_part(&self, pkg: &mut opc::OpcPackage<'_>, place: usize) -> Option<String> {
+        let id = &self.sheets.get(place)?.id;
+        let rels = pkg.rels(&self.path);
+        let rel = rels.iter().find(|r| r.id == *id && r.relationship_type == REL_WORKSHEET)?;
+        Some(opc::resolve_target(&self.path, &rel.target))
+    }
 }
 
 /// Read the root element of a part with the fork's generated parser, as the fork
@@ -1627,6 +1643,10 @@ fn parse_root<T: ooxml_sml::parsers::FromXml>(xml: &[u8]) -> Option<T> {
         buf.clear();
     }
 }
+
+/// Relationship type of a worksheet part (workbook rels → `xl/worksheets/sheetN.xml`).
+const REL_WORKSHEET: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet";
 
 /// Relationship type of the shared-strings part (workbook rels →
 /// `xl/sharedStrings.xml`). Not among the fork's `rel_type` consts, so spelled

@@ -10,6 +10,11 @@
 //! have the same line, the light ones first and the heavy ones over them. Declared: a
 //! page settles its edges among its own cells, not with those of the next page.
 //!
+//! The lines of a table's style are settled among themselves and show where no cell has a
+//! border ([`Edges::over`]). Declared, not seen in Excel: a border goes before a heavier
+//! line of the table, also that of the cell beside it, as a cell's own fill goes before the
+//! table's.
+//!
 //! A line down does not show where a text goes over it ([`Edges::open`]).
 
 use crate::engine::border::{Edge, LineStyle};
@@ -95,6 +100,19 @@ impl<'a> Edges<'a> {
             // Of the two cells at an edge, the later one has it at its left or its top.
             *held = if matches!(side, 0 | 2) { heavier(Some(edge), *held) } else { heavier(*held, Some(edge)) };
         }
+    }
+
+    /// These, and the lines of `below` where there are none. Both are between the same
+    /// places.
+    pub(super) fn over(mut self, below: Self) -> Self {
+        for (lines, below) in self.lines.iter_mut().zip(below.lines) {
+            lines.resize(lines.len().max(below.len()), None);
+            for (line, below) in lines.iter_mut().zip(below) {
+                *line = line.or(below);
+            }
+        }
+        self.double |= below.double;
+        self
     }
 
     /// No line down shows between two places from left to right where a text goes from one
