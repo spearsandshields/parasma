@@ -4,11 +4,12 @@
 //!
 //! A [`DrawingReader`] reads the list from a drawing part. [`place`] puts it on a
 //! sheet whose columns and rows have their sizes, and [`in_view`] says which of it
-//! a part of the sheet shows. The grid and paper share all three.
+//! a part of the sheet shows. The grid and paper share all three. [`super::shape_text`]
+//! has the text of the shapes.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use ooxml_dml::types::{CTShapeProperties, EGFillProperties, STSchemeColorVal, ShapeStyle};
 use ooxml_xml::{RawXmlElement, RawXmlNode};
@@ -16,13 +17,15 @@ use quick_xml::events::Event;
 use wasm_bindgen::JsValue;
 
 use super::model::{MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
+use super::shape_text::{text_theme, LaidText, ShapeText};
 use crate::cull::Rect;
-use crate::engine::fonts::ThemeFonts;
+use crate::engine::fonts::{parse_theme_fonts, FontCache, ThemeFonts};
 use crate::engine::images::{draw_picture, ImageCrop, PartBytes, PictureStyle};
 use crate::engine::paint::Painter;
 use crate::engine::raw_shape::{child_space, emu_pair, fill_of, member_is_hidden, pic_style, scheme_hex, typed_sp_pr, xfrm_of};
 use crate::engine::raw_xml::{child, elements, raw_attr, raw_children, xml_local_name};
 use crate::engine::shape::ShapePaint;
+use crate::engine::text_body::BodyTheme;
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::typed_xml::{parse_as, xml_reader};
 use crate::engine::units::{emu_to_px, EMU_PER_PX};
@@ -36,9 +39,19 @@ pub(crate) const MAX_OBJECTS: usize = 100_000;
 pub(crate) const MAX_IN_VIEW: usize = 10_000;
 
 /// How far beyond a view a shape is looked at, px, for what it draws past its frame: half
-/// its line, line ends and a shadow. Only then is it known how far they really reach.
-/// Declared: what reaches further shows only while the frame is nearer than that.
+/// its line, line ends, a shadow and a text that is too large for it. Only then is it
+/// known how far they really reach. Declared: what reaches further shows only while the
+/// frame is nearer than that.
 const REACH: f64 = 256.0;
+
+/// The most letters of shapes that a view draws, those of the topmost first, three times
+/// what a large window has room for. To lay them out takes less than half a second.
+/// Declared: where more of them lie in it, the shapes below have no text.
+pub(crate) const MAX_LETTERS_IN_VIEW: usize = 64 * 1024;
+
+/// How many letters stay laid out. When there are more, all are dropped, and those that
+/// show are laid out again.
+pub(crate) const MAX_LETTERS_LAID: usize = 1024 * 1024;
 
 // ─── What the file has ───────────────────────────────────────────────────────
 
@@ -99,7 +112,37 @@ pub(crate) struct Shape {
     /// Its `a:custGeom`, which the typed properties cannot hold.
     custgeom: Option<String>,
     style: Option<ShapeStyle>,
-    theme: Rc<ThemeFonts>,
+    text: Option<ShapeText>,
+    common: Rc<Common>,
+}
+
+/// What the shapes of a workbook have in common.
+#[derive(Debug)]
+pub(crate) struct Common {
+    theme: ThemeFonts,
+    /// The same theme as a text uses it.
+    text_theme: BodyTheme,
+    /// Those whose text is laid out, and how many letters they have.
+    laid: RefCell<(Vec<Weak<PlacedShape>>, usize)>,
+}
+
+impl Common {
+    /// For a workbook with the theme part `theme`.
+    pub(crate) fn new(theme: &str) -> Rc<Self> {
+        Rc::new(Common { theme: parse_theme_fonts(theme, None), text_theme: text_theme(theme), laid: RefCell::default() })
+    }
+
+    /// Count the `letters` of `shape`, whose text is laid out now. If they are too many
+    /// with those before, these lose theirs.
+    fn count(&self, shape: &Rc<PlacedShape>, letters: usize) {
+        let (shapes, laid) = &mut *self.laid.borrow_mut();
+        if *laid + letters > MAX_LETTERS_LAID {
+            shapes.drain(..).filter_map(|shape| shape.upgrade()).for_each(|shape| drop(shape.text.take()));
+            *laid = 0;
+        }
+        shapes.push(Rc::downgrade(shape));
+        *laid += letters;
+    }
 }
 
 /// Two are equal if they are the same one: its types cannot be compared.
@@ -118,7 +161,7 @@ pub(crate) enum Part {
 
 /// Reads the objects of one sheet.
 pub(crate) struct DrawingReader<'a> {
-    pub(crate) theme: &'a Rc<ThemeFonts>,
+    pub(crate) common: &'a Rc<Common>,
     /// The key for the picture or chart that a relationship id leads to. `None` leaves
     /// the object out.
     pub(crate) key: &'a mut dyn FnMut(Part, &str) -> Option<String>,
@@ -198,7 +241,7 @@ impl DrawingReader<'_> {
             "pic" => {
                 let blip = child(element, "blipFill").and_then(|fill| child(fill, "blip"))?;
                 let key = (self.key)(Part::Picture, raw_attr(blip, "embed")?)?;
-                What::Picture { key, style: pic_style(element, Some(turn), self.theme) }
+                What::Picture { key, style: pic_style(element, Some(turn), &self.common.theme) }
             }
             "graphicFrame" => {
                 let chart = ["graphic", "graphicData", "chart"].iter().try_fold(element, |element, name| child(element, name))?;
@@ -231,8 +274,24 @@ impl DrawingReader<'_> {
             }
         }
         let style = child(element, "style").and_then(parse_as);
-        Shape { sp_pr, custgeom, style, theme: self.theme.clone() }
+        Shape { sp_pr, custgeom, style, text: ShapeText::read(element), common: self.common.clone() }
     }
+}
+
+/// Hands `add` the name of each face that the texts of `objects` ask for.
+pub(crate) fn faces(objects: &[SheetObject], add: &mut dyn FnMut(String)) {
+    fn of_member(member: &Member, add: &mut dyn FnMut(String)) {
+        match &member.what {
+            What::Group { members, .. } => members.iter().for_each(|member| of_member(member, add)),
+            What::Shape(shape) => {
+                if let Some(text) = &shape.text {
+                    text.faces(shape.style.as_ref(), &shape.common.text_theme, add);
+                }
+            }
+            What::Picture { .. } | What::Chart(_) => {}
+        }
+    }
+    objects.iter().for_each(|object| of_member(&object.what, add));
 }
 
 /// Adds `element` to `out`, or what stands in for it if it has alternatives
@@ -299,6 +358,7 @@ pub(crate) struct PlacedShape {
     size: (f64, f64),
     turn: Transform,
     paint: OnceCell<ShapePaint>,
+    text: RefCell<Option<Rc<LaidText>>>,
 }
 
 /// Whether what they draw is ready makes no difference.
@@ -406,7 +466,7 @@ fn put(member: &Member, frame: Xywh, turn: Transform, prints: bool, out: &mut Ve
         }
         What::Chart(key) => (Transform::default(), Placed::Chart(key.clone())),
         What::Shape(shape) => {
-            let shape = PlacedShape { shape: shape.clone(), size: (w, h), turn, paint: OnceCell::new() };
+            let shape = PlacedShape { shape: shape.clone(), size: (w, h), turn, paint: OnceCell::new(), text: RefCell::default() };
             (turn, Placed::Shape(Rc::new(shape)))
         }
         What::Group { space, members } => {
@@ -445,11 +505,29 @@ pub(crate) fn far_corner<'a>(objects: impl IntoIterator<Item = &'a PageObject>) 
     })
 }
 
-/// Those of `objects` that show in `view`, at most the topmost [`MAX_IN_VIEW`]. They
-/// stay in their order.
-pub(crate) fn in_view<'a>(objects: &'a [PageObject], view: &Rect) -> Vec<&'a PageObject> {
+/// An object that shows, and its text if it has one.
+pub(crate) struct Shown<'a> {
+    pub(crate) object: &'a PageObject,
+    text: Option<Rc<LaidText>>,
+}
+
+/// Those of `objects` that show in `view`, at most the topmost [`MAX_IN_VIEW`], with at
+/// most [`MAX_LETTERS_IN_VIEW`]. They stay in their order.
+pub(crate) fn in_view<'a>(objects: &'a [PageObject], view: &Rect, fonts: &FontCache) -> Vec<Shown<'a>> {
     let near = objects.iter().rev().filter(|object| object.shows(view, REACH)).take(MAX_IN_VIEW);
-    let mut seen: Vec<_> = near.filter(|object| object.shows(view, object.ink())).collect();
+    let mut left = Some(MAX_LETTERS_IN_VIEW);
+    let mut seen = Vec::new();
+    for object in near {
+        let mut text = None;
+        if let Placed::Shape(shape) = &object.what {
+            left = left.and_then(|left| left.checked_sub(shape.letters()));
+            text = left.and_then(|_| shape.text(fonts));
+        }
+        let reach = text.as_ref().map_or(0.0, |text| text.reach);
+        if object.shows(view, object.ink().max(reach)) {
+            seen.push(Shown { object, text });
+        }
+    }
     seen.reverse();
     seen
 }
@@ -475,11 +553,12 @@ impl PageObject {
     }
 
     /// Whether a page with the content `page` has it: a shape with what it draws past its
-    /// frame, which can be a little on the next page.
+    /// frame, which can be a little on the next page. How far a text reaches is not known
+    /// before it is laid out, so one that is near is there, and [`in_view`] looks again.
     pub(crate) fn is_on(&self, page: &Rect) -> bool {
         let (x, y, w, h) = self.bounds();
-        match self.what {
-            Placed::Shape(_) => self.shows(page, REACH) && self.shows(page, self.ink()),
+        match &self.what {
+            Placed::Shape(shape) => self.shows(page, REACH) && (shape.letters() > 0 || self.shows(page, self.ink())),
             _ => x < page.x1 && x + w > page.x0 && y < page.y1 && y + h > page.y0,
         }
     }
@@ -491,7 +570,7 @@ impl PageObject {
         view.intersects(x - room, y - room, x + w + room, y + h + room)
     }
 
-    /// How far past its frame it draws.
+    /// How far past its frame it draws, but for its text.
     fn ink(&self) -> f64 {
         match &self.what {
             Placed::Shape(shape) => shape.paint().ink_margin(shape.size),
@@ -511,12 +590,15 @@ impl PageObject {
         }
     }
 
+}
+
+impl Shown<'_> {
     /// Draw it on a sheet whose content begins at `origin`. `charts` has the parts of the
     /// charts by their keys.
     pub(crate) fn paint(&self, p: &dyn Painter, origin: (f64, f64), charts: &HashMap<String, PartBytes>) -> Result<(), JsValue> {
-        let (x, y, w, h) = self.frame;
+        let (x, y, w, h) = self.object.frame;
         let at = (origin.0 + x, origin.1 + y, w, h);
-        match &self.what {
+        match &self.object.what {
             Placed::Picture { key, style } => draw_picture(p, key, at, style.as_deref()),
             // It paints its own ground, white if it says nothing else, so that the grid
             // does not show through.
@@ -526,11 +608,14 @@ impl PageObject {
                 }
                 Ok(())
             }
-            Placed::Shape(shape) => shape.turn.paint(p, at, || {
-                let filled = shape.paint().paint_fill(p, at);
-                shape.paint().paint_outline(p, at, filled);
-                Ok(())
-            }),
+            Placed::Shape(shape) => {
+                shape.turn.paint(p, at, || {
+                    let filled = shape.paint().paint_fill(p, at);
+                    shape.paint().paint_outline(p, at, filled);
+                    Ok(())
+                })?;
+                self.text.as_ref().map_or(Ok(()), |text| text.paint(p, at))
+            }
         }
     }
 }
@@ -539,10 +624,30 @@ impl PlacedShape {
     /// Its outline, fill, line and shadow in its size.
     fn paint(&self) -> &ShapePaint {
         self.paint.get_or_init(|| {
-            let Shape { sp_pr, custgeom, style, theme } = &*self.shape;
+            let Shape { sp_pr, custgeom, style, common, .. } = &*self.shape;
+            let theme = &common.theme;
             let Some(sp_pr) = sp_pr else { return ShapePaint::default() };
             let scheme = |color: &STSchemeColorVal| scheme_hex(theme, color);
             ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), self.size, custgeom.as_deref(), self.turn, &scheme)
         })
+    }
+    /// How many letters its text has.
+    fn letters(&self) -> usize {
+        self.shape.text.as_ref().map_or(0, |text| text.letters)
+    }
+
+    /// Its text in its size, if it has one. It is laid out once and kept
+    /// ([`MAX_LETTERS_LAID`]). With other fonts the sheet is measured anew, and its shapes
+    /// are placed anew with it.
+    pub(crate) fn text(self: &Rc<Self>, fonts: &FontCache) -> Option<Rc<LaidText>> {
+        let Shape { style, text, common, .. } = &*self.shape;
+        let text = text.as_ref()?;
+        if let Some(laid) = &*self.text.borrow() {
+            return Some(laid.clone());
+        }
+        let laid = Rc::new(text.lay(style.as_ref(), &common.text_theme, self.size, self.turn, fonts));
+        common.count(self, text.letters);
+        *self.text.borrow_mut() = Some(laid.clone());
+        Some(laid)
     }
 }

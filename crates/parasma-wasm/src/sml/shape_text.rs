@@ -1,0 +1,321 @@
+//! The text of a shape on a sheet (`xdr:txBody`, §20.5.2.34): what the file says, and
+//! the same laid in the shape, ready to be painted. `engine::text_body` does the reading
+//! and the lines.
+
+use std::rc::Rc;
+
+use ooxml_dml::types::{
+    CTTextBodyProperties, EGTextRun, STFontCollectionIndex, STTextHorzOverflowType, STTextVertOverflowType, STTextVerticalType, ShapeStyle,
+    TextBody,
+};
+use ooxml_xml::RawXmlElement;
+use wasm_bindgen::JsValue;
+
+use crate::engine::fonts::{css_font, FaceCache, FontCache};
+use crate::engine::paint::{Painter, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP};
+use crate::engine::numfmt::MAX_CELL_CHARS;
+use crate::engine::raw_xml::{child, first_chars};
+use crate::engine::text_body::{
+    self, build_paragraphs_from_inner, color_choice_css, list_style_from, BodyRules, BodyTheme, LevelStyle, ListStyle, TextStyleChain,
+    ThemeFontScheme, VAnchor, WalkRun,
+};
+use crate::engine::transform::{Transform, Xywh};
+use crate::engine::typed_xml::parse_as;
+use crate::engine::units::pt_to_px;
+
+/// The most letters that a text has, as many as a cell. Declared: those after them are
+/// left out.
+pub(crate) const MAX_LETTERS: usize = MAX_CELL_CHARS;
+
+/// How a text on a sheet is read. One that names no size has 11 points, as seen in Excel.
+const RULES: BodyRules = BodyRules { default_pt: 11.0, bullets: false, cell: None, whole: true };
+
+/// The theme part `xml` as the texts of a workbook use it. A workbook has no colour
+/// mapping of its own, so that the names of text and background are the first four slots.
+pub(crate) fn text_theme(xml: &str) -> BodyTheme {
+    let mapped = [("tx1", "dk1"), ("bg1", "lt1"), ("tx2", "dk2"), ("bg2", "lt2")];
+    BodyTheme {
+        scheme: crate::engine::fonts::theme_colors(xml),
+        clrmap: mapped.map(|(name, slot)| (name.to_string(), slot.to_string())).into(),
+        fonts: ThemeFontScheme::read(xml),
+    }
+}
+
+/// A text as the file has it.
+///
+/// Deviation, declared: in a shape that is linked to a cell (`xdr:sp@textlink`,
+/// §20.5.2.29) it is the text of the cell when the file was saved. As seen in Excel, it
+/// reads the cell again as it opens the file. The two differ only if a program wrote one
+/// without the other.
+#[derive(Debug)]
+pub(crate) struct ShapeText {
+    body: TextBody,
+    /// How many it has, each line and paragraph after the first counting for one.
+    pub(crate) letters: usize,
+}
+
+impl ShapeText {
+    /// The text of `shape`, `None` if there is nothing to be seen of it.
+    pub(crate) fn read(shape: &RawXmlElement) -> Option<Self> {
+        let mut body: TextBody = parse_as(child(shape, "txBody")?)?;
+        // The first paragraph does not begin after another.
+        let mut left = MAX_LETTERS + 1;
+        let mut blank = true;
+        body.p.retain_mut(|p| {
+            let is_kept = left > 0;
+            left = left.saturating_sub(1);
+            p.text_run.retain_mut(|run| {
+                let text = match run {
+                    EGTextRun::R(run) => &mut run.t,
+                    EGTextRun::Fld(field) => field.t.get_or_insert_default(),
+                    EGTextRun::Br(_) => {
+                        let is_kept = left > 0;
+                        left = left.saturating_sub(1);
+                        return is_kept;
+                    }
+                };
+                text.truncate(first_chars(text, left).len());
+                left -= text.chars().count();
+                blank &= text.trim().is_empty();
+                !text.is_empty()
+            });
+            is_kept
+        });
+        (!blank).then(|| ShapeText { body, letters: MAX_LETTERS - left })
+    }
+
+    /// What it has where its runs say nothing: its own list style, then the font and the
+    /// colour that the style of its shape names (`a:fontRef`, §20.1.4.1.17), and without
+    /// one the minor font of the theme and `tx1`.
+    ///
+    /// The minor font was seen in Excel where nothing names one, and it is not that of
+    /// the Normal style.
+    fn chain(&self, style: Option<&ShapeStyle>, theme: &BodyTheme) -> TextStyleChain {
+        let font = style.map(|style| &*style.font_ref);
+        let major = font.filter(|font| font.idx == STFontCollectionIndex::Major).map(|_| "+mj-lt".to_string());
+        let color = font.and_then(|font| color_choice_css(font.color_choice.as_deref(), theme));
+        let last = LevelStyle {
+            latin: major,
+            color: color.or_else(|| theme.slot_hex("dk1")),
+            ..Default::default()
+        };
+        let own = self.body.lst_style.as_deref().map(|own| list_style_from(own, Some(theme)));
+        TextStyleChain { layers: own.into_iter().chain([ListStyle { def: last, ..Default::default() }]).collect() }
+    }
+
+    /// Hands `add` the name of each face that its letters ask for.
+    pub(crate) fn faces(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, add: impl FnMut(String)) {
+        text_body::faces_of(&self.body.p, &RULES, &self.chain(style, theme), theme, add);
+    }
+
+    /// Lay it in a shape of `size` that turns by `turn`.
+    ///
+    /// As seen in Excel, a text that is higher than its box runs over its foot, over both
+    /// of its ends or over its top, by where it is held (`bodyPr@anchor`).
+    pub(crate) fn lay(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, size: (f64, f64), turn: Transform, fonts: &FontCache) -> LaidText {
+        let body = Some(&*self.body.body_pr);
+        let paragraphs = build_paragraphs_from_inner(&self.body.p, &RULES, &self.chain(style, theme), theme, fonts);
+        let at = TextBox::of(&self.body.body_pr, size, turn);
+        let (x, y, w, h) = at.inner;
+        let walked = text_body::walk_paragraph_stack(&paragraphs, x, y, w, text_body::text_wrap(body), fonts);
+        let runs: Vec<WalkRun> = walked.into_iter().flat_map(|p| p.runs).collect();
+
+        let foot = runs.last().map_or(y, |run| run.top + run.height);
+        let down = match text_body::text_anchor(body) {
+            VAnchor::Top => 0.0,
+            VAnchor::Center => (y + h - foot) / 2.0,
+            VAnchor::Bottom => y + h - foot,
+        };
+        let (near, far) = runs.iter().fold((f64::MAX, f64::MIN), |(near, far), run| (near.min(run.x0), far.max(run.x1)));
+        // The lines are centred together, and not each of them (`bodyPr@anchorCtr`).
+        let is_centred = self.body.body_pr.anchor_ctr.unwrap_or(false);
+        let right = if is_centred { x + (w - near - far) / 2.0 } else { 0.0 };
+
+        let covered = (near + right, y + down, far - near, foot - y);
+        let mut laid = LaidText { words: Vec::new(), lines: Vec::new(), turn: at.turn, cut: at.cut(covered), reach: 0.0 };
+        let frame = (0.0, 0.0, size.0, size.1);
+        laid.reach = past(at.turn.bounds_in(frame, covered), turn.bounds(frame));
+        let faces = FaceCache::new();
+        for run in &runs {
+            laid.add(run, (right, down), fonts, &faces);
+        }
+        laid
+    }
+}
+
+/// Where a text is laid, px from the corner of the frame of its shape, before it turns
+/// about the middle of the frame.
+struct TextBox {
+    /// All of it, and what its insets leave.
+    outer: Xywh,
+    inner: Xywh,
+    turn: Transform,
+    /// Whether a text that is too wide or too high is cut at `outer`.
+    cuts: (bool, bool),
+}
+
+impl TextBox {
+    /// The box in a shape of `size` that turns by `shape_turn`.
+    ///
+    /// - Vertical text (`bodyPr@vert`) is laid in the box stood on its end. Its insets are
+    ///   those of the shape, as seen in Excel.
+    /// - Upright text (`bodyPr@upright`) stands, whatever its shape does. As seen in Excel
+    ///   for a quarter turn, its box is then the one that the shape takes on the sheet.
+    ///   Declared, and not seen: at other angles it is that of the nearest quarter.
+    /// - A flipped shape does not mirror it ([`Transform::text`]).
+    /// - A box that is to fit its text (`a:spAutoFit`) is as large as in the file, as seen
+    ///   in Excel.
+    ///
+    /// Deviations, declared:
+    /// - The box is the frame of the shape. As seen in Excel, an outline that is no
+    ///   rectangle has a smaller one inside it, which its definition names (`a:rect`,
+    ///   §20.1.9.22).
+    /// - East Asian, Mongolian and stacked vertical text is laid as `vert`, its letters on
+    ///   their side.
+    /// - Text that is to shrink to its box (`a:normAutofit`) does not.
+    /// - A text that ends in an ellipsis where it is cut (`@vertOverflow`) has none.
+    fn of(body: &CTTextBodyProperties, size: (f64, f64), shape_turn: Transform) -> Self {
+        let upright = body.upright.unwrap_or(false);
+        let (w, h) = if upright && shape_turn.on_end() { (size.1, size.0) } else { size };
+        let insets = text_body::text_insets(Some(body));
+        let (left, top, right, bottom) = (insets.left, insets.top, insets.right, insets.bottom);
+        let cuts_x = body.horz_overflow == Some(STTextHorzOverflowType::Clip);
+        let cuts_y = matches!(body.vert_overflow, Some(STTextVertOverflowType::Clip | STTextVertOverflowType::Ellipsis));
+        // As one reads it: its size, the insets around it and where it is cut.
+        let (quarter, (w, h), (left, top, right, bottom), cuts) = match body.vert {
+            None | Some(STTextVerticalType::Horz) => (0, (w, h), (left, top, right, bottom), (cuts_x, cuts_y)),
+            Some(STTextVerticalType::Vert270) => (16_200_000, (h, w), (bottom, left, top, right), (cuts_y, cuts_x)),
+            Some(_) => (5_400_000, (h, w), (top, right, bottom, left), (cuts_y, cuts_x)),
+        };
+        let (x, y) = ((size.0 - w) / 2.0, (size.1 - h) / 2.0);
+        let turn = shape_turn.text(body.rot.map(i64::from), upright);
+        TextBox {
+            outer: (x, y, w, h),
+            inner: (x + left, y + top, w - left - right, h - top - bottom),
+            turn: Transform::of(Some(turn.angle() + quarter), false, false),
+            cuts,
+        }
+    }
+
+    /// What a text that covers `covered` is cut to, `None` if nothing of it is cut off.
+    fn cut(&self, covered: Xywh) -> Option<Xywh> {
+        // Room for what letters draw past their own box where nothing cuts them.
+        const FREE: f64 = 100.0;
+        let side = |cuts: bool, (from, len): (f64, f64), (text, text_len): (f64, f64)| {
+            let sticks_out = text < from || text + text_len > from + len;
+            let free = (from.min(text) - FREE, (from + len).max(text + text_len) + FREE);
+            if cuts { (from, from + len, sticks_out) } else { (free.0, free.1, false) }
+        };
+        let ((x, y, w, h), (cx, cy, cw, ch)) = (self.outer, covered);
+        let (x0, x1, over_x) = side(self.cuts.0, (x, w), (cx, cw));
+        let (y0, y1, over_y) = side(self.cuts.1, (y, h), (cy, ch));
+        (over_x || over_y).then_some((x0, y0, x1 - x0, y1 - y0))
+    }
+}
+
+/// How far `inner` reaches past `outer`, on the side where it does most.
+fn past(inner: Xywh, outer: Xywh) -> f64 {
+    let ends = |(x, y, w, h): Xywh| (x, y, x + w, y + h);
+    let ((x0, y0, x1, y1), (left, top, right, bottom)) = (ends(inner), ends(outer));
+    [left - x0, top - y0, x1 - right, y1 - bottom].into_iter().fold(0.0, f64::max)
+}
+
+/// A text laid in its shape, px from the corner of the frame.
+#[derive(Debug)]
+pub(crate) struct LaidText {
+    words: Vec<Word>,
+    /// The lines under and through it.
+    lines: Vec<Line>,
+    /// How it turns about the middle of the frame.
+    turn: Transform,
+    /// What it is cut to, before it turns.
+    cut: Option<Xywh>,
+    /// How far it reaches past the box that its shape takes on the sheet.
+    pub(crate) reach: f64,
+}
+
+#[derive(Debug)]
+struct Word {
+    /// The canvas font and colour, shared with the words before it.
+    font: Rc<str>,
+    color: Rc<str>,
+    x: f64,
+    baseline: f64,
+    text: String,
+}
+
+#[derive(Debug)]
+struct Line {
+    color: Rc<str>,
+    x: f64,
+    y: f64,
+    w: f64,
+}
+
+/// `text`, or the one in `before` if it is the same.
+fn shared(text: &str, before: Option<&Rc<str>>) -> Rc<str> {
+    before.filter(|before| ***before == *text).cloned().unwrap_or_else(|| text.into())
+}
+
+impl LaidText {
+    /// Add `run`, moved by `by`.
+    fn add<'f>(&mut self, run: &WalkRun, by: (f64, f64), fonts: &'f FontCache, faces: &FaceCache<'f>) {
+        let style = &run.run;
+        let color = shared(&style.color, self.words.last().map(|word| &word.color));
+        let (mut x, baseline) = (run.x0 + by.0, run.baseline + by.1);
+        for (text, family) in text_body::run_slot_segments(style) {
+            let advance = text_body::measure_segment_advance(&text, &family, style, fonts, faces);
+            if !text.trim().is_empty() {
+                let font = css_font(style.italic, style.bold, style.font_pt, &family);
+                let font = shared(&font, self.words.last().map(|word| &word.font));
+                self.words.push(Word { font, color: color.clone(), x, baseline, text });
+            }
+            x += advance;
+        }
+        let em = pt_to_px(style.font_pt);
+        let under = (0..style.lines_under).map(|n| em * UNDERLINE_DROP + f64::from(n) * SECOND_LINE_PX);
+        let through = (0..style.lines_through).map(|n| f64::from(n) * SECOND_LINE_PX - em * STRIKE_RISE);
+        for drop in under.chain(through) {
+            let line = Line { color: color.clone(), x: run.x0 + by.0, y: baseline + drop, w: run.x1 - run.x0 };
+            // One that goes on under the next word is one line, without a seam.
+            let ends_here = |before: &&mut Line| before.y == line.y && before.color == line.color && (before.x + before.w - line.x).abs() < 0.01;
+            match self.lines.iter_mut().rev().take(4).find(ends_here) {
+                Some(before) => before.w += line.w,
+                None => self.lines.push(line),
+            }
+        }
+    }
+
+    /// Paint it in the shape whose frame is `frame`.
+    pub(crate) fn paint(&self, p: &dyn Painter, frame: Xywh) -> Result<(), JsValue> {
+        self.turn.paint(p, frame, || {
+            let Some((x, y, w, h)) = self.cut else { return self.paint_letters(p, (frame.0, frame.1)) };
+            p.save();
+            p.begin_path();
+            p.rect(frame.0 + x, frame.1 + y, w, h);
+            p.clip();
+            let painted = self.paint_letters(p, (frame.0, frame.1));
+            p.restore();
+            painted
+        })
+    }
+
+    fn paint_letters(&self, p: &dyn Painter, (left, top): (f64, f64)) -> Result<(), JsValue> {
+        let mut before: Option<&Word> = None;
+        for word in &self.words {
+            if before.is_none_or(|before| before.font != word.font) {
+                p.set_font(&word.font);
+            }
+            if before.is_none_or(|before| before.color != word.color) {
+                p.set_fill_style_str(&word.color);
+            }
+            p.fill_text(&word.text, left + word.x, top + word.baseline)?;
+            before = Some(word);
+        }
+        for line in &self.lines {
+            p.set_fill_style_str(&line.color);
+            p.fill_rect(left + line.x, top + line.y - 0.5, line.w, 1.0);
+        }
+        Ok(())
+    }
+}

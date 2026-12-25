@@ -294,6 +294,13 @@ are held stable regardless.
   covered every picture. A click selects a chart only where no filled shape or picture
   lies over it. One sheet has at most 100,000 of these objects, and one view of it
   shows the topmost 10,000.
+- Spreadsheets: the text in shapes and text boxes shows, on the screen and in print, in
+  the fonts, sizes and colours of its file or theme, with its line breaks, bullets,
+  fields and the lines under and through it. It turns with its shape or stands upright,
+  and one that is too large for its shape runs over it or is cut at it, as the file
+  says. A text has at most 32,767 letters, and a view of the sheet shows those of the
+  topmost 65,536. Not yet: the space between lines and between letters that a file asks
+  for, and the smaller text area of ovals, arrows and other outlines.
 - Spreadsheets: a picture or chart that the author hid does not show, and one that is
   not to be printed is not on a page. One that lies at a point of the sheet, not at a
   cell, shows. Pictures in a group stand at their places in it; there was one, over

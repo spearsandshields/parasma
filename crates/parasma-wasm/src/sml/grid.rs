@@ -419,7 +419,8 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     objects.retain(|object| object.prints);
     // Extend the used range so the pages cover them all — Excel's grid extends past
     // the data under a floating drawing. Incremental right/bottom edges keep this
-    // O(extension), capped at the sheet limits.
+    // O(extension), capped at the sheet limits. Declared: the pages begin at the first
+    // used cell, so what an object has above or left of that is not on paper.
     {
         let (far_x, far_y) = objects::far_corner(&objects);
         let mut right = col_left(max_col + 1);

@@ -764,6 +764,8 @@ fn wrap_run(text: &str, font_pt: f64) -> text_body::BodyRun {
         family_east_asia: "Test".into(),
         family_complex: "Test".into(),
         color: "#000000".into(),
+        lines_under: 0,
+        lines_through: 0,
     }
 }
 
@@ -1779,6 +1781,33 @@ fn tree_deck(content: &str) -> Vec<u8> {
   <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{content}</p:spTree></p:cSld>
 </p:sld>"#
     ))
+}
+
+/// Slides lay their text out with the rules that sheets use, but do not read all of it
+/// yet: a break, a field, a blank paragraph, lines under and through the letters and the
+/// colour of a list style change nothing on them.
+#[test]
+fn a_slide_leaves_out_what_only_sheets_read() {
+    let deck = |list: &str, paragraphs: &str| {
+        let shape = sp_xml("rect", "", GROUP, "TEXT");
+        let (before, rest) = shape.split_once("<a:p>").expect("a paragraph");
+        let (_, after) = rest.split_once("</a:p>").expect("its end");
+        slide_cmds(tree_deck(&format!("{before}<a:lstStyle>{list}</a:lstStyle>{paragraphs}{after}")))
+    };
+    let run = |props: &str, text: &str| format!("<a:r><a:rPr sz=\"1200\" {props}/><a:t>{text}</a:t></a:r>");
+    let plain = deck("", &format!("<a:p>{}{}</a:p><a:p>{}</a:p>", run("", "one"), run("", "two"), run("", "three")));
+    let full = deck(
+        r#"<a:lvl1pPr><a:defRPr><a:solidFill><a:srgbClr val="AA0000"/></a:solidFill></a:defRPr></a:lvl1pPr>"#,
+        &format!(
+            r#"<a:p>{}<a:br/>{}<a:fld id="{{0}}" type="slidenum"><a:t>9</a:t></a:fld></a:p><a:p><a:endParaRPr sz="4000"/></a:p><a:p>{}</a:p>"#,
+            run(r#"u="sng""#, "one"),
+            run(r#"strike="sngStrike""#, "two"),
+            run("", "three")
+        ),
+    );
+    let texts = plain.iter().filter(|cmd| matches!(cmd, crate::engine::displaylist::DrawCmd::FillText { .. })).count();
+    assert_eq!(texts, 3);
+    assert_eq!(full, plain);
 }
 
 /// [`GROUP`] with `attrs`, its child space its own box (as PowerPoint writes
@@ -4022,6 +4051,8 @@ fn run_slot_segments_split_cjk_from_latin() {
         family_east_asia: "noto sans cjk".to_string(),
         family_complex: "carlito".to_string(),
         color: "#000000".to_string(),
+        lines_under: 0,
+        lines_through: 0,
     };
     let segs = text_body::run_slot_segments(&run);
     assert_eq!(
@@ -4051,6 +4082,8 @@ fn cjk_estimate_is_full_width_per_char() {
         family_east_asia: "noto sans cjk".to_string(),
         family_complex: "carlito".to_string(),
         color: "#000000".to_string(),
+        lines_under: 0,
+        lines_through: 0,
     };
     let adv = text_body::measure_run_advance(&run, &FontCache::new(), &crate::engine::fonts::FaceCache::new());
     let em = pt_to_px(18.0);

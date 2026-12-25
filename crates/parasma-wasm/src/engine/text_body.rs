@@ -1,15 +1,25 @@
 //! The text of a drawing (`a:CT_TextBody`, §21.1.2.1): what its paragraphs say, how
-//! they break into lines and how they are painted. Slides and their tables have it.
+//! they break into lines and how they are painted. Slides with their tables have it, and
+//! the shapes on sheets.
 //!
 //! The host brings what is its own: the styles that the text inherits, its box, and
-//! which paragraphs have a bullet that the file does not name.
+//! [`BodyRules`] for the rest.
+//!
+//! Deviations, declared: tabs, the space between lines and paragraphs (`a:lnSpc`,
+//! `a:spcBef`, `a:spcAft`) and between letters (`@spc`), capitals (`@cap`), raised and
+//! lowered text (`@baseline`), marked text (`a:highlight`), columns (`@numCol`), warped
+//! text (`a:prstTxWarp`), math (`a14:m`) and text from right to left are not read. A word
+//! that is wider than its box is not broken.
+
+// Slides alone look for text and select it yet.
+#![cfg_attr(not(feature = "pml"), allow(dead_code))]
 
 use std::collections::HashMap;
 
 use wasm_bindgen::JsValue;
 
-use ooxml_dml::ext::{TextParagraphExt, TextRunExt};
-use ooxml_dml::types::CTTextBodyProperties;
+use ooxml_dml::ext::TextParagraphExt;
+use ooxml_dml::types::{CTTextBodyProperties, EGTextRun, TextCharacterProperties, TextParagraph};
 
 use super::counter;
 use super::fonts::{self, css_font, font_metrics, FaceCache, FontCache, DEFAULT_FONT_FAMILY};
@@ -43,7 +53,7 @@ pub(crate) struct BodyTheme {
 
 impl BodyTheme {
     /// Resolve a scheme slot name (`dk1`/`accent1`/…) to its `#rrggbb` hex.
-    fn slot_hex(&self, slot: &str) -> Option<String> {
+    pub(crate) fn slot_hex(&self, slot: &str) -> Option<String> {
         self.scheme.get(slot).map(|h| format!("#{}", h.to_lowercase()))
     }
 }
@@ -204,6 +214,8 @@ pub(crate) struct LevelStyle {
     pub indent_emu: Option<i64>,
     /// The level's bullet directive.
     pub bullet: Option<BulletSpec>,
+    /// The colour of `defRPr`, resolved.
+    pub color: Option<String>,
 }
 
 impl LevelStyle {
@@ -220,7 +232,15 @@ impl LevelStyle {
         if self.bullet.is_none() {
             self.bullet = other.bullet.clone();
         }
+        if self.color.is_none() {
+            self.color = other.color.clone();
+        }
         self
+    }
+
+    /// Its Latin face, a theme reference resolved.
+    fn face(&self, theme: &BodyTheme) -> Option<String> {
+        self.latin.as_deref().and_then(|name| theme.fonts.resolve_ref(name))
     }
 
     fn is_empty(&self) -> bool {
@@ -230,6 +250,7 @@ impl LevelStyle {
             && self.mar_l_emu.is_none()
             && self.indent_emu.is_none()
             && self.bullet.is_none()
+            && self.color.is_none()
     }
 }
 
@@ -255,8 +276,8 @@ impl ListStyle {
     }
 }
 
-/// Extract a [`LevelStyle`] from one `TextParagraphProperties`.
-pub(crate) fn level_style_from(p: &ooxml_dml::types::TextParagraphProperties) -> LevelStyle {
+/// Extract a [`LevelStyle`] from one `TextParagraphProperties`, its colour in `colors`.
+fn level_style_from(p: &ooxml_dml::types::TextParagraphProperties, colors: Option<&BodyTheme>) -> LevelStyle {
     use ooxml_dml::types::EGTextBullet;
     let def = p.def_r_pr.as_deref();
     let bullet = p.text_bullet.as_deref().map(|b| match b {
@@ -278,16 +299,20 @@ pub(crate) fn level_style_from(p: &ooxml_dml::types::TextParagraphProperties) ->
         mar_l_emu: p.mar_l.map(i64::from),
         indent_emu: p.indent.map(i64::from),
         bullet,
+        color: colors.zip(def).and_then(|(theme, def)| solid_fill_hex(def.fill_properties.as_deref(), theme)),
     }
 }
 
-/// Build a [`ListStyle`] from a fork-parsed `CTTextListStyle`.
-pub(crate) fn list_style_from(ls: &ooxml_dml::types::CTTextListStyle) -> ListStyle {
+/// Build a [`ListStyle`] from a parsed `CTTextListStyle`. Its colours are read if there
+/// is a theme for them, `colors`. Declared: slides give none, and so lose the colours of
+/// their list styles.
+pub(crate) fn list_style_from(ls: &ooxml_dml::types::CTTextListStyle, colors: Option<&BodyTheme>) -> ListStyle {
+    let read = |p: &ooxml_dml::types::TextParagraphProperties| level_style_from(p, colors);
     let lvl = |p: &Option<Box<ooxml_dml::types::TextParagraphProperties>>| {
-        p.as_deref().map(level_style_from).filter(|l| !l.is_empty())
+        p.as_deref().map(read).filter(|l| !l.is_empty())
     };
     ListStyle {
-        def: ls.def_p_pr.as_deref().map(level_style_from).unwrap_or_default(),
+        def: ls.def_p_pr.as_deref().map(read).unwrap_or_default(),
         levels: [
             lvl(&ls.lvl1p_pr),
             lvl(&ls.lvl2p_pr),
@@ -467,6 +492,94 @@ pub(crate) struct BodyRun {
     /// Resolved Complex Script font-slot family (`rPr/cs` chain, §17.3.2.26).
     pub family_complex: String,
     pub color: String,
+    /// How many lines are under it and through it (`rPr@u`, `@strike`), up to two each.
+    pub lines_under: u8,
+    pub lines_through: u8,
+}
+
+/// The text of a line break (`a:br`, §21.1.2.2.1). It is a letter that XML cannot have.
+const BREAK: &str = "\u{b}";
+
+/// The properties of a run (`a:rPr`, §21.1.2.3.9), `None` if it has none.
+type RunProps<'a> = Option<&'a TextCharacterProperties>;
+
+/// What the host of a text decides about how it is read.
+#[derive(Default)]
+pub(crate) struct BodyRules<'a> {
+    /// The size of a run that neither it nor a list style names, points.
+    pub default_pt: f64,
+    /// Whether a paragraph has a bullet for which nothing names one.
+    pub bullets: bool,
+    /// What a cell gets from the style of its table.
+    pub cell: Option<&'a CellTextDefaults>,
+    /// Whether blank paragraphs have their height, and line breaks, fields (`a:fld`) and
+    /// lines under and through the text are there. Declared: slides and their tables
+    /// lose them.
+    pub whole: bool,
+}
+
+impl BodyRules<'_> {
+    /// The runs of `p` that have letters. In a `whole` text a line break is one, as
+    /// [`BREAK`], a field is one with the text that it had when the file was saved, and
+    /// the line that nothing stands on has an empty one, for its height.
+    fn runs<'p>(&self, p: &'p TextParagraph) -> Vec<(RunProps<'p>, &'p str)> {
+        let mut runs: Vec<_> = (p.text_run.iter())
+            .filter_map(|run| match run {
+                EGTextRun::R(run) => Some((run.r_pr.as_deref(), run.t.as_str())),
+                EGTextRun::Br(br) if self.whole => Some((br.r_pr.as_deref(), BREAK)),
+                EGTextRun::Fld(field) if self.whole => Some((field.r_pr.as_deref(), field.t.as_deref()?)),
+                _ => None,
+            })
+            .filter(|(_, text)| !text.is_empty())
+            .collect();
+        if self.whole && runs.last().is_none_or(|&(_, text)| text == BREAK) {
+            let before = runs.last().and_then(|&(props, _)| props);
+            runs.push((p.end_para_r_pr.as_deref().or(before), ""));
+        }
+        runs
+    }
+}
+
+/// How many lines `rPr@u` puts under a text, and `@strike` through it. Declared: of the
+/// kinds of underline (§20.1.10.82) the double one is two lines, and each of the others is
+/// a plain one.
+fn lines_of(props: RunProps) -> (u8, u8) {
+    use ooxml_dml::types::{STTextStrikeType as Strike, STTextUnderlineType as Under};
+    let Some(props) = props else { return (0, 0) };
+    let under = match props.u {
+        None | Some(Under::None) => 0,
+        Some(Under::Dbl) => 2,
+        Some(_) => 1,
+    };
+    let through = match props.strike {
+        None | Some(Strike::NoStrike) => 0,
+        Some(Strike::SngStrike) => 1,
+        Some(Strike::DblStrike) => 2,
+    };
+    (under, through)
+}
+
+/// The faces that the letters of a text ask for, by the names that the file has: those
+/// that [`build_paragraphs_from_inner`] sets it in. The ones for East Asian and complex
+/// scripts are among them only where it has such letters.
+pub(crate) fn faces_of(paragraphs: &[TextParagraph], rules: &BodyRules, chain: &TextStyleChain, theme: &BodyTheme, mut add: impl FnMut(String)) {
+    for p in paragraphs {
+        let latin = chain.level(outline_level(p)).face(theme);
+        for (props, text) in rules.runs(p) {
+            add(run_doc_latin_styled(props, theme, latin.as_deref()));
+            if fonts::text_has_east_asia(text) {
+                add(run_doc_east_asia(props, theme));
+            }
+            if fonts::text_has_complex(text) {
+                add(run_doc_complex(props, theme));
+            }
+        }
+    }
+}
+
+/// The 0-based outline level of a paragraph (`pPr@lvl`, §21.1.2.2.7; absent → 0).
+fn outline_level(p: &TextParagraph) -> usize {
+    p.p_pr.as_ref().and_then(|pr| pr.lvl).unwrap_or(0).clamp(0, 8) as usize
 }
 
 /// Default run colour when a run sets no `solidFill` (near-black, matches the
@@ -485,16 +598,11 @@ pub(crate) struct CellTextDefaults {
     pub bold: bool,
 }
 
-/// The shared paragraph builder threading `is_body_ph` (whether a bullet-less
-/// paragraph should take the default body bullet) and the `chain` (empty
+/// The shared paragraph builder, by the `rules` of the host and the `chain` (empty
 /// for table cells / chain-less callers — then every chain lookup is `None`).
-/// Slide body placeholders pass `true`;
-/// titles, free text boxes, and table cells pass `false`.
 pub(crate) fn build_paragraphs_from_inner(
-    paragraphs: &[ooxml_dml::types::TextParagraph],
-    default_pt: f64,
-    is_body_ph: bool,
-    cell_defaults: Option<&CellTextDefaults>,
+    paragraphs: &[TextParagraph],
+    rules: &BodyRules,
     chain: &TextStyleChain,
     theme: &BodyTheme,
     font_cache: &FontCache,
@@ -504,67 +612,57 @@ pub(crate) fn build_paragraphs_from_inner(
     // body (this call), `@startAt` seeds the first occurrence (§21.1.2.4.1).
     let mut autonum: HashMap<usize, i32> = HashMap::new();
     for p in paragraphs {
-        // The paragraph's 0-based outline level (`pPr@lvl`, §21.1.2.2.7;
-        // absent → 0) selects the chain level to merge.
-        let lvl = p
-            .p_pr
-            .as_ref()
-            .and_then(|pr| pr.lvl)
-            .unwrap_or(0)
-            .clamp(0, 8) as usize;
+        // The paragraph's outline level selects the chain level to merge.
+        let lvl = outline_level(p);
         let ls = chain.level(lvl);
-        // The chain's latin typeface (theme refs resolved) for rPr-less runs.
-        let chain_latin = ls
-            .latin
-            .as_deref()
-            .and_then(|n| theme.fonts.resolve_ref(n))
-            .filter(|s| !s.is_empty());
+        // The chain's latin typeface for rPr-less runs.
+        let chain_latin = ls.face(theme);
         let mut runs = Vec::new();
-        for r in p.runs() {
-            let text = r.text();
-            if text.is_empty() {
-                continue;
-            }
-            // font_size() is hundredths of a point (§ DML sz). Explicit rPr →
+        for (props, text) in rules.runs(p) {
+            // `rPr@sz` is hundredths of a point (§21.1.2.3.9). Explicit rPr →
             // the chain level size → the type-based FINAL fallback.
-            let font_pt = r
-                .font_size()
+            let font_pt = props
+                .and_then(|props| props.sz)
                 .map(|sz| sz as f64 / 100.0)
                 .or(ls.sz_pt)
-                .unwrap_or(default_pt);
+                .unwrap_or(rules.default_pt);
             // Document-level family per font slot (theme refs resolved,
             // chain typeface for rPr-less runs, theme minor fallback),
             // then the substitute chain (font-map aliases + loaded-face
             // check) — mirrors WML's from_resolved.
             let family = fonts::resolve_font_with_fallbacks(
-                &run_doc_latin_styled(r, theme, chain_latin.as_deref()),
+                &run_doc_latin_styled(props, theme, chain_latin.as_deref()),
                 font_cache,
             );
             let family_east_asia =
-                fonts::resolve_font_with_fallbacks(&run_doc_east_asia(r, theme), font_cache);
+                fonts::resolve_font_with_fallbacks(&run_doc_east_asia(props, theme), font_cache);
             let family_complex =
-                fonts::resolve_font_with_fallbacks(&run_doc_complex(r, theme), font_cache);
+                fonts::resolve_font_with_fallbacks(&run_doc_complex(props, theme), font_cache);
             // Bold precedence: explicit `rPr@b` → table-style cell default →
             // the chain level `defRPr@b` → non-bold. Same for colour —
             // `run_color` is `None` when the run has no `solidFill`, so the
-            // cell style's `tcTxStyle` colour fills in (else the bare default;
-            // the chain carries no colour).
-            let bold = run_explicit_bold(r)
-                .or_else(|| cell_defaults.map(|d| d.bold))
+            // cell style's `tcTxStyle` colour fills in, else that of the chain,
+            // else the bare default.
+            let bold = run_explicit_bold(props)
+                .or_else(|| rules.cell.map(|d| d.bold))
                 .or(ls.bold)
                 .unwrap_or(false);
-            let color = run_color(r, theme)
-                .or_else(|| cell_defaults.and_then(|d| d.color.clone()))
+            let color = run_color(props, theme)
+                .or_else(|| rules.cell.and_then(|d| d.color.clone()))
+                .or_else(|| ls.color.clone())
                 .unwrap_or_else(|| DEFAULT_RUN_COLOR.to_string());
+            let (lines_under, lines_through) = if rules.whole { lines_of(props) } else { (0, 0) };
             runs.push(BodyRun {
                 text: text.to_string(),
                 font_pt,
                 bold,
-                italic: run_is_italic(r),
+                italic: props.and_then(|props| props.i).unwrap_or(false),
                 family,
                 family_east_asia,
                 family_complex,
                 color,
+                lines_under,
+                lines_through,
             });
         }
         if !runs.is_empty() {
@@ -590,10 +688,13 @@ pub(crate) fn build_paragraphs_from_inner(
             // shallower level restarts every DEEPER level's counter — a second
             // run of sub-items numbers a. b. again, not c. d.
             autonum.retain(|&k, _| k <= lvl);
+            // A blank paragraph has no bullet, and a number does not count it.
+            let is_blank = runs.iter().all(|run| run.text.is_empty());
+            let bullet = if is_blank { None } else { paragraph_bullet(p, rules.bullets, &ls, lvl, &mut autonum) };
             paras.push(BodyParagraph {
                 runs,
                 align: paragraph_align(p),
-                bullet: paragraph_bullet(p, is_body_ph, &ls, lvl, &mut autonum),
+                bullet,
                 indent_first_px: emu_to_px(mar_l + indent).max(0.0),
                 indent_rest_px: emu_to_px(mar_l).max(0.0),
             });
@@ -606,7 +707,7 @@ pub(crate) fn build_paragraphs_from_inner(
 /// [`ParaAlign`]. Absent → `Left` (the PowerPoint default for explicit text).
 /// `justLow` collapses to `Justify`; `dist`/`thaiDist` (script-specific
 /// distribution) collapse to `Left` (honest — true distribution deferred).
-fn paragraph_align(p: &ooxml_dml::types::TextParagraph) -> ParaAlign {
+fn paragraph_align(p: &TextParagraph) -> ParaAlign {
     use ooxml_dml::types::STTextAlignType;
     match p.alignment() {
         Some(STTextAlignType::Ctr) => ParaAlign::Center,
@@ -638,7 +739,7 @@ const DEFAULT_BODY_BULLET: &str = "\u{2022}";
 /// arrives literally as the 8-char string. We decode numeric/`amp`/`lt`/`gt`/
 /// `quot`/`apos` entities so the painted glyph is the real bullet.
 fn paragraph_bullet(
-    p: &ooxml_dml::types::TextParagraph,
+    p: &TextParagraph,
     is_body_ph: bool,
     ls: &LevelStyle,
     lvl: usize,
@@ -732,39 +833,26 @@ fn format_autonum(scheme: &str, n: i32) -> String {
 /// toggle risk that bites SML does not apply here. The `None` case lets the
 /// table-style cell default fill in (an absent `b` inherits the `tcTxStyle`
 /// bold); a present `b` always wins (the explicit-text override precedence).
-fn run_explicit_bold(r: &ooxml_dml::types::TextRun) -> Option<bool> {
-    r.r_pr.as_ref().and_then(|pr| pr.b)
-}
-
-fn run_is_italic(r: &ooxml_dml::types::TextRun) -> bool {
-    r.is_italic()
+fn run_explicit_bold(props: RunProps) -> Option<bool> {
+    props.and_then(|pr| pr.b)
 }
 
 /// The run's latin typeface (`rPr/latin@typeface`, §21.1.2.3.24) — the font
 /// family slot used for Latin script. May be a `+mj-lt`/`+mn-lt` theme ref or
 /// an empty string; callers resolve via [`ThemeFontScheme::resolve_ref`].
-fn run_latin_family(r: &ooxml_dml::types::TextRun) -> Option<String> {
-    r.r_pr
-        .as_ref()
-        .and_then(|p| p.latin.as_ref())
-        .map(|f| f.typeface.clone())
+fn run_latin_family(props: RunProps) -> Option<String> {
+    props.and_then(|p| p.latin.as_ref()).map(|f| f.typeface.clone())
 }
 
 /// The run's East Asian typeface (`rPr/ea@typeface`, §21.1.2.3.3) — the EA twin
 /// of [`run_latin_family`].
-fn run_ea_family(r: &ooxml_dml::types::TextRun) -> Option<String> {
-    r.r_pr
-        .as_ref()
-        .and_then(|p| p.ea.as_ref())
-        .map(|f| f.typeface.clone())
+fn run_ea_family(props: RunProps) -> Option<String> {
+    props.and_then(|p| p.ea.as_ref()).map(|f| f.typeface.clone())
 }
 
 /// The run's Complex Script typeface (`rPr/cs@typeface`, §21.1.2.3.1).
-fn run_cs_family(r: &ooxml_dml::types::TextRun) -> Option<String> {
-    r.r_pr
-        .as_ref()
-        .and_then(|p| p.cs.as_ref())
-        .map(|f| f.typeface.clone())
+fn run_cs_family(props: RunProps) -> Option<String> {
+    props.and_then(|p| p.cs.as_ref()).map(|f| f.typeface.clone())
 }
 
 /// The run's DOCUMENT-level latin family: explicit `rPr/latin` (theme
@@ -773,19 +861,19 @@ fn run_cs_family(r: &ooxml_dml::types::TextRun) -> Option<String> {
 /// [`run_doc_latin_styled`] to slot the lstStyle/txStyles typeface between the
 /// explicit and minor tiers. This is the name the JS font plan sees (e.g.
 /// `等线`), BEFORE the FontCache substitute chain.
-pub(crate) fn run_doc_latin(r: &ooxml_dml::types::TextRun, theme: &BodyTheme) -> String {
-    run_doc_latin_styled(r, theme, None)
+pub(crate) fn run_doc_latin(props: RunProps, theme: &BodyTheme) -> String {
+    run_doc_latin_styled(props, theme, None)
 }
 
 /// [`run_doc_latin`] with the inheritance-chain typeface: explicit `rPr/latin` (theme
 /// refs resolved) → the chain's `defRPr/latin` (`style_latin`, already
 /// theme-resolved by the caller) → the theme MINOR latin → the engine default.
 fn run_doc_latin_styled(
-    r: &ooxml_dml::types::TextRun,
+    props: RunProps,
     theme: &BodyTheme,
     style_latin: Option<&str>,
 ) -> String {
-    run_latin_family(r)
+    run_latin_family(props)
         .and_then(|n| theme.fonts.resolve_ref(&n))
         .or_else(|| style_latin.map(str::to_owned))
         .or_else(|| theme.fonts.minor_latin.clone().filter(|s| !s.is_empty()))
@@ -799,34 +887,34 @@ fn run_doc_latin_styled(
 /// family (which in those themes IS the CJK-capable face, e.g. 等线). Only a
 /// file with NO theme ea slot at all falls to the engine CJK default
 /// (mirroring WML's `DEFAULT_EAST_ASIA_FAMILY` fallback).
-pub(crate) fn run_doc_east_asia(r: &ooxml_dml::types::TextRun, theme: &BodyTheme) -> String {
-    if let Some(name) = run_ea_family(r) {
+pub(crate) fn run_doc_east_asia(props: RunProps, theme: &BodyTheme) -> String {
+    if let Some(name) = run_ea_family(props) {
         if let Some(resolved) = theme.fonts.resolve_ref(&name) {
             return resolved;
         }
         // Explicit ea present but empty (or a theme ref whose slot is empty):
         // the theme delegates EA to the latin face.
-        return run_doc_latin(r, theme);
+        return run_doc_latin(props, theme);
     }
     match &theme.fonts.minor_ea {
         Some(ea) if !ea.is_empty() => ea.clone(),
-        Some(_) => run_doc_latin(r, theme),
+        Some(_) => run_doc_latin(props, theme),
         None => fonts::DEFAULT_EAST_ASIA_FAMILY.to_string(),
     }
 }
 
 /// The run's DOCUMENT-level Complex Script family (§17.3.2.26 cs slot) — the
 /// cs twin of [`run_doc_east_asia`].
-pub(crate) fn run_doc_complex(r: &ooxml_dml::types::TextRun, theme: &BodyTheme) -> String {
-    if let Some(name) = run_cs_family(r) {
+pub(crate) fn run_doc_complex(props: RunProps, theme: &BodyTheme) -> String {
+    if let Some(name) = run_cs_family(props) {
         if let Some(resolved) = theme.fonts.resolve_ref(&name) {
             return resolved;
         }
-        return run_doc_latin(r, theme);
+        return run_doc_latin(props, theme);
     }
     match &theme.fonts.minor_cs {
         Some(cs) if !cs.is_empty() => cs.clone(),
-        Some(_) => run_doc_latin(r, theme),
+        Some(_) => run_doc_latin(props, theme),
         None => fonts::DEFAULT_COMPLEX_FAMILY.to_string(),
     }
 }
@@ -835,19 +923,18 @@ pub(crate) fn run_doc_complex(r: &ooxml_dml::types::TextRun, theme: &BodyTheme) 
 /// run sets no latin / it resolves empty) — the `font_families()` collector's
 /// per-run latin emission (theme major/minor are seeded separately).
 pub(crate) fn run_explicit_latin(
-    r: &ooxml_dml::types::TextRun,
+    props: RunProps,
     theme: &BodyTheme,
 ) -> Option<String> {
-    run_latin_family(r).and_then(|n| theme.fonts.resolve_ref(&n))
+    run_latin_family(props).and_then(|n| theme.fonts.resolve_ref(&n))
 }
 
 /// The run's explicit `solidFill` colour as `#rrggbb`, if present. Reads
 /// `rPr/fill_properties → solidFill → {srgbClr|schemeClr|sysClr}` — this resolves
 /// `<a:schemeClr>` against the theme (clrMap + scheme + DML transforms) in
 /// addition to the explicit `srgbClr`.
-fn run_color(r: &ooxml_dml::types::TextRun, theme: &BodyTheme) -> Option<String> {
-    let rpr = r.r_pr.as_ref()?;
-    solid_fill_hex(rpr.fill_properties.as_deref(), theme)
+fn run_color(props: RunProps, theme: &BodyTheme) -> Option<String> {
+    solid_fill_hex(props?.fill_properties.as_deref(), theme)
 }
 
 /// Vertical metrics (ascent/line-height px) for a run, used to stack paragraph
@@ -975,7 +1062,7 @@ pub(crate) fn run_width_to_byte<'f>(run: &BodyRun, byte: usize, font_cache: &'f 
 /// (CJK glyphs are full-width, and the canvas system-font fallback paints them
 /// at ~1 em, so the pen stays aligned with what's on screen even before the
 /// CJK face loads) and ~0.5 em/char otherwise (the WML estimate).
-fn measure_segment_advance<'f>(
+pub(crate) fn measure_segment_advance<'f>(
     text: &str,
     family: &str,
     run: &BodyRun,
@@ -1089,8 +1176,8 @@ fn break_units(text: &str, first_overall: bool) -> Vec<BreakUnit> {
 /// units until the next would exceed the line's available width, then breaks at
 /// the last valid opportunity (a run may split across lines, each sub-run
 /// keeping its parent's style). `wrap = None` (or non-positive `avail_w`) emits
-/// a single line of all runs. The bullet prefix (if any) is prepended to the
-/// first line and counts toward its width.
+/// a single line of all runs. A [`BREAK`] ends its line in both. The bullet prefix
+/// (if any) is prepended to the first line and counts toward its width.
 ///
 /// Indent: the first (bullet) line is inset by `para.indent_first_px`
 /// (`marL + indent` — the hanging-bullet position) and wrapped continuation
@@ -1121,16 +1208,8 @@ pub(crate) fn layout_paragraph_lines<'f>(
     let ind_first = para.indent_first_px.clamp(0.0, avail_w.max(0.0));
     let ind_rest = para.indent_rest_px.clamp(0.0, avail_w.max(0.0));
 
-    // No-wrap (or no usable width): one line, all runs (bullet first).
-    if wrap == WrapMode::None || avail_w <= 0.0 {
-        let mut runs = Vec::new();
-        if let Some(b) = bullet_prefix {
-            runs.push(b);
-        }
-        runs.extend(para.runs.iter().cloned());
-        let (ascent, height) = line_metrics(&runs, para, font_cache);
-        return vec![LineLayout { runs, ascent, height, indent: ind_first }];
-    }
+    // No-wrap (or no usable width): a run is not taken apart.
+    let unwrapped = wrap == WrapMode::None || avail_w <= 0.0;
 
     // Greedy fill across all runs. The pen tracks the current line's used width;
     // each run is tokenized into break units that carry their parent style. The
@@ -1159,6 +1238,21 @@ pub(crate) fn layout_paragraph_lines<'f>(
     }
 
     for run in &para.runs {
+        if run.text == BREAK || run.text.is_empty() {
+            // It gives a line its height that has nothing else.
+            if cur.is_empty() {
+                emit(&mut cur, run, "");
+            }
+            if run.text == BREAK {
+                lines.push(std::mem::take(&mut cur));
+                (cur_w, cur_avail, first_unit) = (0.0, avail_w - ind_rest, true);
+            }
+            continue;
+        }
+        if unwrapped {
+            cur.push(run.clone());
+            continue;
+        }
         for unit in break_units(&run.text, first_unit) {
             first_unit = false;
             let mut probe = run.clone();

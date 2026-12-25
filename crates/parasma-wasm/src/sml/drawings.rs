@@ -12,8 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::objects::{DrawingReader, Part, SheetObject, MAX_OBJECTS};
-use crate::engine::fonts::ThemeFonts;
+use super::objects::{Common, DrawingReader, Part, SheetObject, MAX_OBJECTS};
 use crate::engine::images::{ImageBytes, MediaParts, PartBytes};
 use crate::engine::opc;
 
@@ -37,8 +36,8 @@ pub(crate) struct WorkbookDrawings {
 }
 
 /// Walk the sheets of the workbook `book` (through the load's SHARED
-/// [`opc::OpcPackage`] — one open per load) for what is drawn on each, shapes and
-/// picture outlines in the colours and styles of `theme`.
+/// [`opc::OpcPackage`] — one open per load) for what is drawn on each. `common` is what
+/// its shapes share.
 ///
 /// Drawings are keyed by SHEET NAME (not index) because the `<col>` shim may
 /// DROP an unrecoverable sheet — the renderer's `sheets` vec indices then
@@ -50,7 +49,7 @@ pub(crate) struct WorkbookDrawings {
 pub(crate) fn parse_workbook_drawings(
     pkg: Option<&mut opc::OpcPackage<'_>>,
     book: &super::WorkbookPart,
-    theme: &Rc<ThemeFonts>,
+    common: &Rc<Common>,
     most_repeated: usize,
 ) -> WorkbookDrawings {
     let mut out = WorkbookDrawings::default();
@@ -110,7 +109,7 @@ pub(crate) fn parse_workbook_drawings(
                 Some(key)
             };
             let left = MAX_OBJECTS.saturating_sub(objects.len());
-            objects.extend(DrawingReader { theme, key: &mut key, left }.read(&xml));
+            objects.extend(DrawingReader { common, key: &mut key, left }.read(&xml));
         }
         if !objects.is_empty() {
             out.objects.insert(super::model::sheet_name(&sheet.name), objects.into());

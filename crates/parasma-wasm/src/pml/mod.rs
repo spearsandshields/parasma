@@ -478,7 +478,7 @@ impl PmlRenderer {
                 if let Some(own) =
                     sp.text_body.as_deref().and_then(|tb| tb.lst_style.as_deref())
                 {
-                    seed_ls(&text_body::list_style_from(own));
+                    seed_ls(&text_body::list_style_from(own, None));
                 }
             }
         }
@@ -486,7 +486,8 @@ impl PmlRenderer {
             for sp in &sd.shapes {
                 for p in sp.paragraphs() {
                     for r in p.runs() {
-                        if let Some(f) = text_body::run_explicit_latin(r, &self.theme) {
+                        let props = r.r_pr.as_deref();
+                        if let Some(f) = text_body::run_explicit_latin(props, &self.theme) {
                             set.insert(f);
                         }
                         let text = r.text();
@@ -494,10 +495,10 @@ impl PmlRenderer {
                             continue;
                         }
                         if text_has_east_asia(text) {
-                            set.insert(text_body::run_doc_east_asia(r, &self.theme));
+                            set.insert(text_body::run_doc_east_asia(props, &self.theme));
                         }
                         if text_has_complex(text) {
-                            set.insert(text_body::run_doc_complex(r, &self.theme));
+                            set.insert(text_body::run_doc_complex(props, &self.theme));
                         }
                     }
                 }
@@ -1601,10 +1602,11 @@ fn parse_master_styles(xml: &[u8]) -> (LayoutGeom, shape::MasterTextStyles) {
         return Default::default();
     };
     let geom = shape::layout_placeholder_geom(&master.common_slide_data.shape_tree.shape);
+    let read = |styles: &ooxml_dml::types::CTTextListStyle| text_body::list_style_from(styles, None);
     let txs = master.tx_styles.as_deref().map(|t| shape::MasterTextStyles {
-        title: t.title_style.as_deref().map(text_body::list_style_from),
-        body: t.body_style.as_deref().map(text_body::list_style_from),
-        other: t.other_style.as_deref().map(text_body::list_style_from),
+        title: t.title_style.as_deref().map(read),
+        body: t.body_style.as_deref().map(read),
+        other: t.other_style.as_deref().map(read),
     });
     (geom, txs.unwrap_or_default())
 }

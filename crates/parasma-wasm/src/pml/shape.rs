@@ -26,7 +26,7 @@ use crate::engine::shape::{
 };
 use crate::engine::text_body::{
     build_paragraphs_from_inner, list_style_from, resolve_scheme_color, text_anchor, text_insets, text_wrap,
-    BodyParagraph, BodyTheme, CellTextDefaults, ListStyle, TextInsets, TextStyleChain, VAnchor, WrapMode,
+    BodyParagraph, BodyRules, BodyTheme, CellTextDefaults, ListStyle, TextInsets, TextStyleChain, VAnchor, WrapMode,
 };
 use crate::engine::transform::{EmuBox, GroupTransform, Mat, Transform, Xywh};
 use crate::engine::units::emu_to_px;
@@ -409,7 +409,7 @@ pub(crate) fn layout_placeholder_geom(layout_shapes: &[Shape]) -> LayoutGeom {
             .text_body
             .as_deref()
             .and_then(|tb| tb.lst_style.as_deref())
-            .map(list_style_from)
+            .map(|own| list_style_from(own, None))
         {
             if let Some(t) = &ph_type {
                 geom.lst_by_type.entry(t.clone()).or_insert_with(|| ls.clone());
@@ -478,7 +478,7 @@ pub(crate) fn resolve_text_chain(
 ) -> TextStyleChain {
     let mut layers = Vec::new();
     if let Some(own) = sp.text_body.as_deref().and_then(|tb| tb.lst_style.as_deref()) {
-        layers.push(list_style_from(own));
+        layers.push(list_style_from(own, None));
     }
     if sp.is_placeholder() {
         if let Some(l) = layout.resolve_lst(ph_type, ph_idx) {
@@ -871,17 +871,10 @@ fn build_paragraphs(
     // A body-placeholder paragraph whose CHAIN provides no bullet keeps the
     // flat '•' default (the final fallback). Title placeholders never take the
     // default bullet.
-    let is_body_ph = is_body_placeholder(ph_type, sp.is_placeholder());
+    let bullets = is_body_placeholder(ph_type, sp.is_placeholder());
     let chain = resolve_text_chain(sp, ph_type, ph_idx, layout, master_txs);
-    build_paragraphs_from_inner(
-        sp.paragraphs(),
-        default_pt,
-        is_body_ph,
-        None,
-        &chain,
-        theme,
-        font_cache,
-    )
+    let rules = BodyRules { default_pt, bullets, ..Default::default() };
+    build_paragraphs_from_inner(sp.paragraphs(), &rules, &chain, theme, font_cache)
 }
 
 /// True when a shape is a placeholder whose paragraphs default to a bullet: a
@@ -917,17 +910,9 @@ pub(crate) fn build_paragraphs_from_styled(
     font_cache: &FontCache,
 ) -> Vec<BodyParagraph> {
     // Table cells have no placeholder chain (§21.1.3 cell text inherits from
-    // table styles, threaded via `defaults`) — an EMPTY chain reproduces the
-    // pre-#62 behaviour exactly.
-    build_paragraphs_from_inner(
-        paragraphs,
-        default_pt,
-        false,
-        defaults,
-        &TextStyleChain::default(),
-        theme,
-        font_cache,
-    )
+    // table styles, threaded via `defaults`), so theirs is empty.
+    let rules = BodyRules { default_pt, cell: defaults, ..Default::default() };
+    build_paragraphs_from_inner(paragraphs, &rules, &TextStyleChain::default(), theme, font_cache)
 }
 
 /// The CSS colour a line's fill draws it in, through the slide theme (see

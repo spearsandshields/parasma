@@ -51,6 +51,7 @@ mod runs;
 mod scale;
 pub(crate) mod select;
 pub(crate) mod shim;
+mod shape_text;
 mod slant;
 mod spread;
 mod table;
@@ -66,7 +67,7 @@ mod tests;
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::rc::Rc;
 
@@ -244,15 +245,28 @@ const MAX_FITTED_BYTES: usize = 64 * 1024 * 1024;
 
 /// Each face that the fonts of `stylesheet` name, those of the formats that rules lay
 /// over cells among them, once, after the one of the `normal` font. Then those that only runs
-/// name, of shared strings and of the ones in the `sheets`.
-fn font_families(normal: &SheetFont, stylesheet: &ooxml_sml::types::Stylesheet, runs: &RunFonts, sheets: &[SheetIndex]) -> Vec<String> {
+/// name, of shared strings and of the ones in the `sheets`, and the texts of the shapes among
+/// the `drawn` objects.
+fn font_families(
+    normal: &SheetFont,
+    stylesheet: &ooxml_sml::types::Stylesheet,
+    runs: &RunFonts,
+    sheets: &[SheetIndex],
+    drawn: &HashMap<String, Rc<[SheetObject]>>,
+) -> Vec<String> {
     let of_dxfs = stylesheet.dxfs.iter().flat_map(|l| &l.dxf).filter_map(|dxf| dxf.font.as_deref());
     let named = stylesheet.fonts.iter().flat_map(|l| &l.font).chain(of_dxfs).filter_map(model::face_name);
     let mut of_runs = runs.families();
     of_runs.extend(sheets.iter().flat_map(|sheet| &sheet.run_families).cloned());
     of_runs.sort_unstable();
+    let mut of_shapes = BTreeSet::new();
+    for objects in drawn.values() {
+        objects::faces(objects, &mut |face| {
+            of_shapes.insert(face);
+        });
+    }
     let mut seen = HashSet::new();
-    let all = std::iter::once(&*normal.family).chain(named).chain(of_runs.iter().map(String::as_str));
+    let all = std::iter::once(&*normal.family).chain(named).chain(of_runs.iter().chain(&of_shapes).map(String::as_str));
     all.filter(|n| seen.insert(*n)).map(str::to_string).collect()
 }
 
@@ -313,13 +327,12 @@ impl SmlRenderer {
             rules::read_rules(index, place, &names, &formats, &color_ctx);
         }
 
-        let font_families = font_families(&normal_font, wb.styles(), &formats.run_fonts, &indexes);
-
         // Pictures, charts and shapes — the same shared OPC handle
         // (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
-        // in the colours and styles of the workbook theme.
-        let theme = Rc::new(crate::engine::fonts::parse_theme_fonts(&theme, None));
-        let wd = drawings::parse_workbook_drawings(opc_pkg.as_mut(), &book, &theme, MAX_REPEATED_BYTES);
+        // in the colours, styles and fonts of the workbook theme.
+        let wd = drawings::parse_workbook_drawings(opc_pkg.as_mut(), &book, &objects::Common::new(&theme), MAX_REPEATED_BYTES);
+
+        let font_families = font_families(&normal_font, wb.styles(), &formats.run_fonts, &indexes, &wd.objects);
 
         // NOTE: the original bytes are NOT retained — every OPC self-parse
         // (theme, SST, drawings) happens above through the one
@@ -1046,7 +1059,7 @@ impl SmlRenderer {
     }
 
     /// Every font family the workbook can paint with: the Normal style's plus
-    /// each stylesheet `<font><name>` (per-cell fonts) and those of runs. Feeds the JS
+    /// each stylesheet `<font><name>` (per-cell fonts), those of runs and of shapes. Feeds the JS
     /// font plan via `fontFamiliesUsed` so substitutes load BEFORE layout —
     /// without this the xlsx path shaped with estimates and painted a system
     /// fallback.

@@ -42,7 +42,7 @@ use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCe
 use super::icons;
 use super::look::Looks;
 use super::model::{CellValue, HAlign, SheetFont};
-use super::objects::{in_view, PageObject};
+use super::objects::{in_view, Shown};
 use super::slant;
 use super::turn::{self, Bed, Turn, MOST_SLANTED};
 use super::wrap::{self, Ends, Line, Rulers, SHORT_TEXT};
@@ -220,7 +220,7 @@ pub(crate) fn paint_sheet_page_clipped(
     // its full box on every page it intersects, so the clip shows exactly the
     // slice belonging to this page.
     let view = clip.map_or(whole, |win| Rect { x0: win.x0 - origin_x, x1: win.x1 - origin_x, ..view });
-    let objects = in_view(&page.objects, &view);
+    let objects = in_view(&page.objects, &view, font_cache);
     if !objects.is_empty() {
         p.save();
         p.begin_path();
@@ -236,7 +236,7 @@ pub(crate) fn paint_sheet_page_clipped(
 /// Paint `objects`, the lowest first, on a sheet whose content begins at `origin`. One
 /// that fails is not whole, and the others are: a picture that cannot be drawn is no
 /// reason to lose the page.
-fn paint_objects(p: &dyn Painter, objects: &[&PageObject], origin: (f64, f64), charts: &HashMap<String, PartBytes>) {
+fn paint_objects(p: &dyn Painter, objects: &[Shown], origin: (f64, f64), charts: &HashMap<String, PartBytes>) {
     for object in objects {
         let _ = object.paint(p, origin, charts);
     }
@@ -1485,15 +1485,15 @@ fn paint_grid_region(
     // ── What is drawn on the sheet, ABOVE the cells and inside the content
     // clip (so it scrolls with the grid and never covers the sticky gutters).
     // One that straddles the freeze boundary paints per quadrant, clipped.
-    let objects = in_view(&page.objects, &view);
+    let objects = in_view(&page.objects, &view, font_cache);
     paint_objects(p, &objects, (ox, oy), charts);
 
     // ── Selected chart-object OUTLINE (read-only object style) — additive,
     // per-quadrant clipped like everything above; `None` (or a key painted on
     // no chart of this page) emits nothing ⇒ byte-identical render.
     if let Some(key) = selected_object {
-        for chart in objects.iter().filter(|object| object.chart() == Some(key)) {
-            let (x, y, w, h) = chart.frame;
+        for chart in objects.iter().filter(|shown| shown.object.chart() == Some(key)) {
+            let (x, y, w, h) = chart.object.frame;
             p.save();
             p.set_stroke_style_str(OBJECT_OUTLINE_COLOR);
             p.set_line_width(OBJECT_OUTLINE_WIDTH_PX);

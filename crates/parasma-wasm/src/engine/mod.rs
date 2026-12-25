@@ -75,8 +75,8 @@ pub(crate) mod raw_xml;
 /// pictures.
 pub(crate) mod shape;
 /// The text of a drawing: its paragraphs and runs, their lines and paint.
-/// Slides and their tables.
-#[cfg(feature = "pml")]
+/// Slides and their tables, and the shapes on sheets.
+#[cfg(any(feature = "pml", feature = "sml"))]
 pub(crate) mod text_body;
 /// How a drawing turns on its frame (`a:xfrm`): pictures, shapes and their
 /// text, connectors, graphic frames and text boxes in all three formats.

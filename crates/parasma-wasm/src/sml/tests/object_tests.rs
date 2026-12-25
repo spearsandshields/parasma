@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd, Matrix, RecordingPainter};
+use crate::engine::fonts::FontCache;
 use crate::engine::units::EMU_PER_PX;
 use crate::sml::grid::{gutter_dims, SheetPage};
 use crate::sml::objects::{Member, Placed, PlacedShape, What, MAX_IN_VIEW, MAX_OBJECTS};
@@ -14,15 +15,15 @@ use super::look_tests::NS;
 use super::{calibri_font_cache, chart_tests::CHART_PART, tab_tests::open, STYLES};
 
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="T"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2></a:clrScheme><a:fmtScheme name="T"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#;
+const THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="T"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2></a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="Major"/></a:majorFont><a:minorFont><a:latin typeface="Minor"/><a:ea typeface="East"/><a:cs typeface="Complex"/></a:minorFont></a:fontScheme><a:fmtScheme name="T"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#;
 
-const RED: &str = "ff0000";
+pub(super) const RED: &str = "ff0000";
 const GREEN: &str = "00ff00";
 const BLUE: &str = "0000ff";
 
 /// Columns are 61 px wide and rows 20 px high in these sheets.
-const COL: i64 = 61;
-const ROW: i64 = 20;
+pub(super) const COL: i64 = 61;
+pub(super) const ROW: i64 = 20;
 
 /// A workbook of one sheet with `data` in it, on which `anchors` are drawn. `rId1` is a
 /// picture and `rId2` a chart.
@@ -67,7 +68,7 @@ pub(super) fn between((c0, r0): (u32, u32), (c1, r1): (u32, u32), what: &str) ->
     format!("<xdr:twoCellAnchor>{from}{to}{what}<xdr:clientData/></xdr:twoCellAnchor>")
 }
 
-fn emu_box(x: i64, y: i64, w: i64, h: i64) -> String {
+pub(super) fn emu_box(x: i64, y: i64, w: i64, h: i64) -> String {
     let [x, y, w, h] = [x, y, w, h].map(|px| px * EMU_PER_PX as i64);
     format!(r#"<a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/>"#)
 }
@@ -81,7 +82,7 @@ pub(super) fn shape(props: &str, rest: &str) -> String {
     format!(r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr>{props}</xdr:spPr>{rest}</xdr:sp>"#)
 }
 
-const RECT: &str = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+pub(super) const RECT: &str = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
 
 /// A rectangle that is filled with `hex`.
 pub(super) fn rect(hex: &str) -> String {
@@ -117,7 +118,7 @@ fn mark(what: &str, at: [i64; 4]) -> Mark {
 
 /// Every mark in `cmds`, the lowest first, from the corner of the content. The ground of
 /// the sheet itself is white too, and begins before that corner.
-fn marks(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<Mark> {
+pub(super) fn marks(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<Mark> {
     let (mut fill, mut line, mut saved) = (String::new(), String::new(), Vec::new());
     let mut path: Vec<(f64, f64)> = Vec::new();
     let mut out = Vec::new();
@@ -149,15 +150,21 @@ fn marks(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<Mark> {
     out
 }
 
-/// The marks of the part of the grid that begins at `scroll` and is `size` large.
-fn grid_from(r: &mut SmlRenderer, scroll: (f64, f64), size: (f64, f64)) -> Vec<Mark> {
-    let fc = calibri_font_cache();
+/// How the part of the grid is drawn that begins at `scroll` and is `size` large, and
+/// where the corner of its content is.
+pub(super) fn grid_cmds(r: &mut SmlRenderer, scroll: (f64, f64), size: (f64, f64), fc: &FontCache) -> (Vec<DrawCmd>, (f64, f64)) {
     let charts: HashMap<_, _> = r.take_charts().into_iter().collect();
-    let gutters = r.ensure_geom(0, &fc).expect("geometry").geom.gutters();
+    let gutters = r.ensure_geom(0, fc).expect("geometry").geom.gutters();
     let rec = RecordingPainter::new();
     let (w, h) = (gutters.0 + size.0, gutters.1 + size.1);
-    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, w, h, 1.0, &fc, &charts, None, None, None).expect("paint");
-    marks(&rec.take(), (gutters.0 - scroll.0, gutters.1 - scroll.1))
+    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, w, h, 1.0, fc, &charts, None, None, None).expect("paint");
+    (rec.take(), (gutters.0 - scroll.0, gutters.1 - scroll.1))
+}
+
+/// The marks of that part.
+fn grid_from(r: &mut SmlRenderer, scroll: (f64, f64), size: (f64, f64)) -> Vec<Mark> {
+    let (cmds, corner) = grid_cmds(r, scroll, size, &calibri_font_cache());
+    marks(&cmds, corner)
 }
 
 /// The marks of the grid from its corner on.
@@ -165,17 +172,21 @@ fn on_grid(data: &str, anchors: &str) -> Vec<Mark> {
     grid_from(&mut drawn(data, anchors), (0.0, 0.0), (1600.0, 900.0))
 }
 
-/// The marks of each page, from the corner of its content.
-fn on_paper(data: &str, anchors: &str) -> Vec<Vec<Mark>> {
+/// How each page is drawn, and where the corner of its content is.
+pub(super) fn paper_cmds(data: &str, anchors: &str, fc: &FontCache) -> Vec<(Vec<DrawCmd>, (f64, f64))> {
     let mut r = drawn(data, anchors);
-    let fc = calibri_font_cache();
     let charts: HashMap<_, _> = r.take_charts().into_iter().collect();
     let paint = |page: &SheetPage| {
         let rec = RecordingPainter::new();
-        render::paint_sheet_page(&rec, page, 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &charts, None).expect("paint");
-        marks(&rec.take(), gutter_dims(page))
+        render::paint_sheet_page(&rec, page, 0.0, 0.0, 816.0, 1056.0, fc, &HashMap::new(), &charts, None).expect("paint");
+        (rec.take(), gutter_dims(page))
     };
-    r.paginate_all(&fc).iter().map(paint).collect()
+    r.paginate_all(fc).iter().map(paint).collect()
+}
+
+/// The marks of each page, from the corner of its content.
+fn on_paper(data: &str, anchors: &str) -> Vec<Vec<Mark>> {
+    paper_cmds(data, anchors, &calibri_font_cache()).iter().map(|(cmds, corner)| marks(cmds, *corner)).collect()
 }
 
 /// Each kind of anchor (§20.5.2.1, §20.5.2.24, §20.5.2.33), on the grid and on paper.

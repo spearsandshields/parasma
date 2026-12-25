@@ -43,8 +43,8 @@ debug-probe = []
 # GENERATED `SharedStrings::from_xml` (ooxml_sml::parsers — public, the same
 # FromXml machinery `parse_worksheet` drives) because the lazy path never calls
 # `resolved_sheet()` (which was the only SST conduit). It uses the quick-xml
-# dependency below.
-sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout", "dep:ooxml-opc"]
+# dependency below. The text in the shapes on a sheet needs dml-text, as slides do.
+sml = ["ooxml-sml/sml-styling", "ooxml-sml/sml-structure", "ooxml-sml/sml-layout", "dep:ooxml-opc", "ooxml-dml/dml-text"]
 # PowerPoint (PresentationML) renderer. Gates the parserInfo link
 # probe AND the pml/ renderer module. Slide CONTENT (shapes, text bodies, runs)
 # is DrawingML (ECMA-376 §20/§21); the slide envelope is §19. ALL DML text fields
