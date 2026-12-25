@@ -47,6 +47,7 @@ use super::grid::{fill_page, SheetPage, EMPTY_SHEET_DEFAULT_COLS, EMPTY_SHEET_DE
 use super::index::{IndexGeom, SheetIndex};
 use super::model::{build_rows, RowData, MAX_ADDRESSABLE_ROW};
 use super::reads::Book;
+use super::text::CellString;
 
 /// Rows per LRU chunk (the tuning knob — see the module header).
 pub(crate) const CHUNK_ROWS: u32 = 256;
@@ -130,7 +131,7 @@ pub(crate) fn parse_rows_window(
     index: &SheetIndex,
     r0: u32,
     r1: u32,
-    shared_strings: &[Rc<str>],
+    shared_strings: &[CellString],
     formats: &CellFormats,
 ) -> Vec<RowData> {
     let (lo, hi) = index.entry_range(r0, r1);

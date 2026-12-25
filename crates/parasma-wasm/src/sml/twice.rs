@@ -54,7 +54,7 @@ impl Keys {
     pub(super) fn of(&mut self, value: &CellValue) -> u64 {
         // One that no other has a share in is only in this cell, and is gone after the row.
         let kept = match value {
-            CellValue::Text(text) if text.len() > SHORT && Rc::strong_count(text) > 1 => Some(text.as_ptr()),
+            CellValue::Text(text) if text.len() > SHORT && Rc::strong_count(&text.letters) > 1 => Some(text.as_ptr()),
             _ => None,
         };
         kept.map_or_else(|| key(value), |at| *self.0.entry(at).or_insert_with(|| key(value)))

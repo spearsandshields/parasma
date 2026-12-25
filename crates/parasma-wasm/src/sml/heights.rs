@@ -14,6 +14,7 @@ use super::index::{attr_bool_on, attr_val, SheetIndex};
 use super::merges::{MergeRegion, Walk};
 use super::fit::whole_of;
 use super::model::{cell_text, col_hidden, CellText, CellValue, ColRun, HAlign, MAX_ADDRESSABLE_ROW};
+use super::text::CellString;
 use super::turn::Turn;
 use super::wrap::{extent, room, Ends, Extent, Ruler};
 
@@ -234,7 +235,7 @@ pub(super) fn one_line_px(line: f64) -> f64 {
 pub(super) fn row_heights(
     index: &SheetIndex,
     mdw: f64,
-    strings: &[Rc<str>],
+    strings: &[CellString],
     formats: &CellFormats,
     fonts: &FontCache,
     mut time: usize,
@@ -260,7 +261,7 @@ pub(super) fn row_heights(
         // Only text wraps.
         let held = held.filter(|(value, _)| format.turn.is_some() || value.side() == HAlign::Left);
         let turn = format.turn.filter(|_| held.is_some());
-        let font = held.as_ref().map_or(Cow::Borrowed(&*format.font), |(value, _)| formats.font_for(format, value));
+        let font = held.as_ref().map_or(Cow::Borrowed(&*format.font), |(value, _)| format.font_for(value));
         let look = &mut looks[place][usize::from(matches!(font, Cow::Owned(_)))];
         let (ruler, line) = &*look.get_or_insert_with(|| {
             let family = resolve_font_with_fallbacks(&font.face.family, fonts);

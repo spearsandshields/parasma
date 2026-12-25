@@ -6,11 +6,10 @@
 //! Those of hidden rows and those that a merged region covers count as well, as the file has
 //! them. Texts, truth values and errors are no numbers.
 
-use std::rc::Rc;
-
 use super::index::SheetIndex;
 use super::merges::{by_first_row, MergeRegion};
 use super::model::{row_values, CellValue};
+use super::text::CellString;
 use super::twice::{place, Keys, Twice};
 
 /// How many numbers the pass over a sheet looks at, one again for each rule that has it in its
@@ -158,7 +157,7 @@ impl Spread {
 
 /// Goes over the rows of a sheet once. Each of the `areas` is of the rule that has its
 /// [`Spread`] at that place in `spreads`.
-pub(super) fn gather(index: &SheetIndex, strings: &[Rc<str>], date1904: bool, mut areas: Vec<(MergeRegion, u16)>, spreads: &mut [Spread]) {
+pub(super) fn gather(index: &SheetIndex, strings: &[CellString], date1904: bool, mut areas: Vec<(MergeRegion, u16)>, spreads: &mut [Spread]) {
     by_first_row(&mut areas);
     let mut below = areas.into_iter().peekable();
     // Those over the row, by their rules and from left to right.

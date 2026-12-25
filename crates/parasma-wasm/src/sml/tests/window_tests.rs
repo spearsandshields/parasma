@@ -12,13 +12,12 @@
 //! LRU eviction/reparse, the print clip, and dimension-distrust on
 //! the grid extent.
 
-use std::rc::Rc;
-
 use crate::engine::fonts::FontCache;
 use crate::sml::format::CellFormats;
 use crate::sml::grid;
 use crate::sml::index::SheetIndex;
 use crate::sml::model::{CellValue, SheetModel};
+use crate::sml::text::CellString;
 use crate::sml::window::{self, ChunkStore, CHUNK_ROWS};
 use crate::sml::SmlRenderer;
 
@@ -207,7 +206,7 @@ fn idx_of(body: &str) -> SheetIndex {
 /// Parse rows via N chunk-aligned envelope slices and via ONE full-range
 /// envelope; both must equal the same rows (numbering, heights, cells).
 fn assert_sliced_equals_whole(idx: &SheetIndex, max_row: u32) {
-    let ss: Vec<Rc<str>> = vec!["S0".into(), "S1".into()];
+    let ss: Vec<CellString> = vec!["S0".into(), "S1".into()];
     let formats = CellFormats::default();
     let whole = window::parse_rows_window(idx, 1, max_row, &ss, &formats);
     let mut sliced = Vec::new();
@@ -251,7 +250,7 @@ fn envelope_rless_rows_at_slice_starts_resync_numbering() {
         body.push_str(&format!(r#"<row><c r="A{i}" t="n"><v>{i}</v></c></row>"#));
     }
     let idx = idx_of(&body);
-    let ss: Vec<Rc<str>> = vec![];
+    let ss: Vec<CellString> = vec![];
     let formats = CellFormats::default();
     // Chunk 1 alone: rows 257..=260, numbered correctly via the stamped r.
     let (r0, r1) = window::chunk_rows(1);
@@ -310,7 +309,7 @@ fn envelope_cdata_quotes_and_prefixed_streams_survive_slicing() {
     body.push_str(r#"<row r='2' ht='30.75' x="a>b"><c r='C2' t='s'><v>1</v></c></row>"#);
     body.push_str(&format!(r#"<row r="300"><c r="D300" t="s"><v>0</v></c></row>"#));
     let idx = idx_of(&body);
-    let ss: Vec<Rc<str>> = vec!["S0".into(), "S1".into()];
+    let ss: Vec<CellString> = vec!["S0".into(), "S1".into()];
     let formats = CellFormats::default();
     let rows = window::parse_rows_window(&idx, 1, 2, &ss, &formats);
     assert_eq!(rows.len(), 2);

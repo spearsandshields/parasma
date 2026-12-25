@@ -709,7 +709,7 @@ fn place_texts<'a>(
             continue;
         }
 
-        let cell_font = page.formats.font_for(format, &cell.value);
+        let cell_font = format.font_for(&cell.value);
         // The face that is loaded for the family of the file (Carlito for Calibri):
         // the canvas knows it by that name, and the text is measured in it.
         let family = fonts::resolve_font_with_fallbacks(&cell_font.face.family, font_cache);

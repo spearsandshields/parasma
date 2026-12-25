@@ -48,6 +48,7 @@ use super::points::{Marks, Points};
 use super::reads::{AllFound, Book, Found, Reads};
 use super::scale::Scale;
 use super::spread::{gather, Keeps, Room, Size, Spread};
+use super::text::CellString;
 
 /// The most rules of a sheet that are read, the most areas, and the most pairs of the two.
 /// Declared: the later rules and areas show nothing. Of the pairs the weaker rules go without
@@ -266,7 +267,7 @@ impl Rules {
     }
 
     /// What the rules go by of the cells of their sheet, `index`, by one pass over its rows.
-    pub(super) fn find(&self, index: &SheetIndex, strings: &[Rc<str>], book: &dyn Book, date1904: bool) -> AllFound {
+    pub(super) fn find(&self, index: &SheetIndex, strings: &[CellString], book: &dyn Book, date1904: bool) -> AllFound {
         let mut spreads: Vec<_> = self.list.iter().map(|rule| Spread::new(rule.keeps)).collect();
         let needed = |place: u16| !matches!(self.list[usize::from(place)].keeps, Keeps::Nothing | Keeps::TooMuch);
         let areas = self.areas.iter().filter(|(_, place)| needed(*place)).copied().collect();

@@ -1,5 +1,6 @@
 //! What the file has for a text of a cell (`t`, §18.4.12), read as that text.
 
+use std::ops::Deref;
 use std::rc::Rc;
 
 use ooxml_sml::types::RichString;
@@ -7,6 +8,38 @@ use ooxml_sml::types::RichString;
 use crate::engine::numfmt::{cell_text, MAX_CELL_CHARS};
 
 use super::index::attr_val;
+
+/// The text of a cell: its letters, and whether parts of it have fonts of their own
+/// (§18.4.7).
+///
+/// Two texts with the same letters are the same, whatever their fonts are: the rules of a
+/// sheet, its filters and its formulas compare what a text says.
+#[derive(Debug, Clone)]
+pub(crate) struct CellString {
+    pub(super) letters: Rc<str>,
+    pub(super) is_mixed: bool,
+}
+
+impl<T: Into<Rc<str>>> From<T> for CellString {
+    /// In one font.
+    fn from(letters: T) -> Self {
+        CellString { letters: letters.into(), is_mixed: false }
+    }
+}
+
+impl Deref for CellString {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.letters
+    }
+}
+
+impl PartialEq for CellString {
+    fn eq(&self, other: &Self) -> bool {
+        self.letters == other.letters
+    }
+}
 
 /// The text of a cell that the file has as `written`, no longer than one of Excel is
 /// ([`cell_text`]).

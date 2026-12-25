@@ -82,6 +82,7 @@ use index::{IndexGeom, SheetIndex};
 use look::Looks;
 use model::{SheetFont, SheetModel};
 use shim::SheetWarning;
+use text::CellString;
 
 /// The Excel renderer's document-specific state — Grid v2 (the lazy-index
 /// model).
@@ -101,7 +102,7 @@ pub(crate) struct SmlRenderer {
     /// Workbook shared strings (§18.4), self-parsed at load via the fork's
     /// generated `SharedStrings` parser (workbook-global, eager by design:
     /// every window needs it). The cells share them.
-    shared_strings: Vec<Rc<str>>,
+    shared_strings: Vec<CellString>,
     /// The Normal style's font, which column widths count digits of and the
     /// headings of the grid are written in.
     normal_font: SheetFont,
@@ -287,13 +288,12 @@ impl SmlRenderer {
         // Workbook colour context — theme palette via the shared OPC
         // self-parse of the theme part, indexed palette from the stylesheet.
         let color_ctx = model::ColorCtx::build(parse_workbook_theme(opc_pkg.as_mut(), &book.path), wb.styles());
-        let mut formats = CellFormats::read(wb.styles(), &normal_font, &color_ctx, book.date1904);
+        let formats = Rc::new(CellFormats::read(wb.styles(), &normal_font, &color_ctx, book.date1904));
 
         // Grid v2: shared strings via the shared OPC handle + the fork's
         // generated `SharedStrings` parser (the lazy path never calls
         // `resolved_sheet`, which was the only SST conduit).
-        let shared_strings = parse_workbook_sst(opc_pkg.as_mut(), &book.path, &mut formats);
-        let formats = Rc::new(formats);
+        let shared_strings = parse_workbook_sst(opc_pkg.as_mut(), &book.path);
 
         // Per-sheet lazy index (pre-scan + husk parse). `<col>` containment: a
         // sheet whose husk cannot parse even after the <col> repair is dropped
@@ -1733,9 +1733,8 @@ const REL_SHARED_STRINGS: &str =
 /// package that never opened (`None`) — returns an empty SST (shared-string
 /// cells then render empty — the same failure shape the fork's own loader
 /// has for an unreadable SST part). A string ends where a cell does
-/// ([`cell_text`]). The `formats` are told which ones have parts with a font of
-/// their own.
-fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str, formats: &mut CellFormats) -> Vec<Rc<str>> {
+/// ([`text::read_runs`]).
+fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str) -> Vec<CellString> {
     let Some(pkg) = pkg else {
         return Vec::new();
     };
@@ -1765,13 +1764,7 @@ fn parse_workbook_sst(pkg: Option<&mut opc::OpcPackage<'_>>, wb_path: &str, form
     };
     sst.si
         .iter()
-        .map(|si| {
-            let text = text::read_runs(si);
-            if si.reference.iter().any(|r| r.r_pr.is_some()) {
-                formats.mix(&text);
-            }
-            text
-        })
+        .map(|si| CellString { letters: text::read_runs(si), is_mixed: si.reference.iter().any(|r| r.r_pr.is_some()) })
         .collect()
 }
 

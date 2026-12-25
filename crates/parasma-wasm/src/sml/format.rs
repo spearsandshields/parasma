@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use ooxml_sml::ext::{
@@ -161,6 +161,24 @@ impl CellFormat {
         self.horizontal == HorizontalAlignment::Fill && self.turn.is_none()
     }
 
+    /// The font for a cell with this format that holds `value`.
+    ///
+    /// Where parts of a text have fonts of their own, that of the cell is for the
+    /// others, often for the first word alone. Declared: such a text is drawn in one
+    /// font still, that of its cell, but with no line under or through it, and not
+    /// raised or lowered. What is meant for a footnote's number would be on all of
+    /// the note. A string that stands in its cell (`inlineStr`) is not told apart.
+    /// Owned only if the font had such a mark.
+    pub(super) fn font_for<'f>(&'f self, value: &CellValue) -> Cow<'f, CellFont> {
+        let font = &*self.font;
+        let (underline, vert_align) = (UnderlineStyle::None, VertAlign::Baseline);
+        let marked = font.strikethrough || font.underline != underline || font.vert_align != vert_align;
+        if !marked || !matches!(value, CellValue::Text(text) if text.is_mixed) {
+            return Cow::Borrowed(font);
+        }
+        Cow::Owned(CellFont { strikethrough: false, underline, vert_align, ..font.clone() })
+    }
+
     /// Whether an empty cell with this format shows.
     pub(crate) fn has_ink(&self) -> bool {
         self.fill.is_some() || self.borders.is_some() || self.table_lines.is_some()
@@ -270,8 +288,6 @@ pub(crate) struct CellFormats {
     pub(super) dxfs: Vec<Rc<Dxf>>,
     /// [`ColorCtx::indexed`].
     palette: Vec<String>,
-    /// Where the shared strings are in memory whose parts have fonts of their own.
-    mixed: HashSet<usize>,
     /// The font of the Normal style.
     normal: Rc<CellFont>,
     /// The furthest that a cell slants to either side for each pixel up, 0 if none does.
@@ -361,7 +377,7 @@ impl CellFormats {
         let dxfs = stylesheet.dxfs.iter().flat_map(|l| &l.dxf).take(MAX_RECORDS);
         let dxfs = dxfs.map(|dxf| Rc::new(Dxf::read(dxf, colors, &patterns, &mut codes))).collect();
         let furthest_lean = list.iter().filter_map(|(format, _)| format.lean).fold(0.0, |far: f64, lean| far.max(lean.abs()));
-        CellFormats { list, dxfs, furthest_lean, palette: colors.indexed.clone(), mixed: HashSet::new(), normal, date1904, broken: BrokenLines::default() }
+        CellFormats { list, dxfs, furthest_lean, palette: colors.indexed.clone(), normal, date1904, broken: BrokenLines::default() }
     }
 
     /// The place of the format a cell names with `@s`, which is 0 where it
@@ -385,29 +401,6 @@ impl CellFormats {
     /// Declared, not measured in Excel.
     pub(super) fn section_color(&self, place: u8) -> Option<&str> {
         section_color(place, &self.palette)
-    }
-
-    /// Parts of the shared string `text` have fonts of their own (§18.4.7).
-    pub(super) fn mix(&mut self, text: &Rc<str>) {
-        self.mixed.insert(text.as_ptr() as usize);
-    }
-
-    /// The font for a cell with `format` that holds `value`.
-    ///
-    /// Where parts of a text have fonts of their own, that of the cell is for the
-    /// others, often for the first word alone. Declared: such a text is drawn in one
-    /// font still, that of its cell, but with no line under or through it, and not
-    /// raised or lowered. What is meant for a footnote's number would be on all of
-    /// the note. A string that stands in its cell (`inlineStr`) is not told apart.
-    /// Owned only if the font had such a mark.
-    pub(super) fn font_for<'f>(&self, format: &'f CellFormat, value: &CellValue) -> Cow<'f, CellFont> {
-        let font = &*format.font;
-        let (underline, vert_align) = (UnderlineStyle::None, VertAlign::Baseline);
-        let marked = font.strikethrough || font.underline != underline || font.vert_align != vert_align;
-        if !marked || !matches!(value, CellValue::Text(text) if self.mixed.contains(&(text.as_ptr() as usize))) {
-            return Cow::Borrowed(font);
-        }
-        Cow::Owned(CellFont { strikethrough: false, underline, vert_align, ..font.clone() })
     }
 
     /// Whether the font of a format is larger than that of the Normal style, for

@@ -32,7 +32,7 @@ use super::index::{attr_val, next_tag, tag_name};
 use super::merges::Merges;
 use super::rules::Rules;
 use super::table::Tables;
-use super::text;
+use super::text::{self, CellString};
 
 /// The face of a workbook whose style sheet names none.
 pub(crate) const DEFAULT_NORMAL_FONT: &str = "Calibri";
@@ -194,7 +194,7 @@ pub(crate) enum CellValue {
     Empty,
     Number(f64),
     /// Shared with the workbook's table where it comes from there.
-    Text(Rc<str>),
+    Text(CellString),
     Bool(bool),
     Error(Rc<str>),
     /// The result of a formula (§18.3.1.40) that the file does not store. Declared: the
@@ -217,7 +217,8 @@ impl CellValue {
         match self {
             CellValue::Empty | CellValue::Unknown => "".into(),
             CellValue::Number(n) => general(*n, BAR_CHARS).unwrap_or_default().into(),
-            CellValue::Text(text) | CellValue::Error(text) => text.clone(),
+            CellValue::Text(text) => text.letters.clone(),
+            CellValue::Error(text) => text.clone(),
             CellValue::Bool(value) => (if *value { "TRUE" } else { "FALSE" }).into(),
         }
     }
@@ -225,7 +226,7 @@ impl CellValue {
     /// What of it a number format writes, which leaves truth values and errors alone.
     pub(super) fn input(&self) -> Option<CellInput> {
         match self {
-            CellValue::Text(text) => Some(CellInput::Text(text.clone())),
+            CellValue::Text(text) => Some(CellInput::Text(text.letters.clone())),
             CellValue::Number(n) => Some(CellInput::Number(*n)),
             _ => None,
         }
@@ -495,8 +496,8 @@ impl SheetModel {
 
         // Rows + cells (sparse) — the shared row builder, also driven by the
         // Grid-v2 window materializer over synthetic-envelope parses.
-        let strings: Vec<Rc<str>> =
-            sheet.context().shared_strings.iter().map(|s| text::read(s)).collect();
+        let strings: Vec<CellString> =
+            sheet.context().shared_strings.iter().map(|s| text::read(s).into()).collect();
         let col_runs = collect_col_runs(sheet);
         let rows = build_rows(sheet, &strings, formats, &col_runs);
 
@@ -545,7 +546,7 @@ impl SheetModel {
 /// itself is not looked at: it would have to be a copy for each parse.
 pub(crate) fn build_rows(
     sheet: &ResolvedSheet,
-    strings: &[Rc<str>],
+    strings: &[CellString],
     formats: &CellFormats,
     col_runs: &[ColRun],
 ) -> Vec<RowData> {
@@ -622,13 +623,13 @@ pub(crate) fn build_rows(
 /// formula bar. Declared: another program's file can hold more, and the rest is
 /// not to be seen here. A readout goes to the page at every move of the mouse,
 /// so its size has to have an end.
-fn cell_value(cell: &Cell, context: &ResolveContext, strings: &[Rc<str>], date1904: bool) -> CellValue {
+fn cell_value(cell: &Cell, context: &ResolveContext, strings: &[CellString], date1904: bool) -> CellValue {
     // Inline string (<is>): content lives in Cell.is, NOT <v>. Recover it
     // regardless of cell_type so the InlineString failure-mode (empty cell) is
     // avoided.
     let inline = cell.is.as_ref().map(|rs| text::read_runs(rs));
     if let Some(inline) = inline.filter(|t| !t.is_empty() || cell.value.is_none()) {
-        return CellValue::Text(inline);
+        return CellValue::Text(inline.into());
     }
     if cell.cell_type == Some(CellType::SharedString) {
         let index = cell.value.as_deref().and_then(|v| v.parse::<usize>().ok());
@@ -643,7 +644,7 @@ fn cell_value(cell: &Cell, context: &ResolveContext, strings: &[Rc<str>], date19
         // The parser does not know the type `d`, and hands such a cell over without one.
         Resolved::String(s) => match date_serial(&s, date1904).filter(|_| cell.cell_type.is_none()) {
             Some(n) => CellValue::Number(n),
-            None => CellValue::Text(text::read(&s)),
+            None => CellValue::Text(text::read(&s).into()),
         },
         Resolved::Number(n) => CellValue::Number(n),
         Resolved::Boolean(b) => CellValue::Bool(b),
@@ -657,7 +658,7 @@ fn cell_value(cell: &Cell, context: &ResolveContext, strings: &[Rc<str>], date19
 fn resolve_cell(
     cell: &Cell,
     context: &ResolveContext,
-    strings: &[Rc<str>],
+    strings: &[CellString],
     num_fmt: Option<&Rc<NumberFormat>>,
     date1904: bool,
 ) -> (CellValue, CellText) {
@@ -676,7 +677,7 @@ fn text_of_value(value: &CellValue, num_fmt: Option<&Rc<NumberFormat>>) -> CellT
 
 /// What the cells of the row that `xml` is hold, as [`build_rows`] has it, each with its
 /// column. Those that hold nothing are left out.
-pub(super) fn row_values(xml: &[u8], strings: &[Rc<str>], date1904: bool) -> Vec<(u32, CellValue)> {
+pub(super) fn row_values(xml: &[u8], strings: &[CellString], date1904: bool) -> Vec<(u32, CellValue)> {
     let (mut values, mut from, mut last) = (Vec::new(), 0, 0);
     while let Some((start, end)) = next_tag(xml, from) {
         from = end + 1;
@@ -697,7 +698,7 @@ pub(super) fn row_values(xml: &[u8], strings: &[Rc<str>], date1904: bool) -> Vec
 /// What the cell that `xml` begins with holds and its text, as [`resolve_cell`] has them.
 pub(super) fn cell_text(
     xml: &[u8],
-    strings: &[Rc<str>],
+    strings: &[CellString],
     num_fmt: Option<&Rc<NumberFormat>>,
     date1904: bool,
 ) -> Option<(CellValue, CellText)> {
@@ -708,12 +709,12 @@ pub(super) fn cell_text(
 
 /// What the cell with content that `xml` begins with holds, as [`cell_value`] has it, and
 /// what comes after the cell, as far as that is known without another look.
-fn read_value<'x>(xml: &'x [u8], strings: &[Rc<str>], date1904: bool) -> Option<(CellValue, &'x [u8])> {
+fn read_value<'x>(xml: &'x [u8], strings: &[CellString], date1904: bool) -> Option<(CellValue, &'x [u8])> {
     let plain = only_value(xml).and_then(|(kind, value, rest)| {
         let value = match kind {
             "n" => CellValue::Number(value.parse().ok()?),
             "s" => CellValue::Text(strings.get(value.parse::<usize>().ok()?)?.clone()),
-            "str" | "inlineStr" => CellValue::Text(text::read(value)),
+            "str" | "inlineStr" => CellValue::Text(text::read(value).into()),
             _ => return None,
         };
         Some((value, rest))

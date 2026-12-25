@@ -54,7 +54,7 @@ fn plain(text: &CellText) -> &Rc<str> {
 fn cells_share_the_string_they_name() {
     let fc = calibri_font_cache();
     let r = repeated_string(100, 1);
-    let shared = &r.shared_strings[0];
+    let shared = &r.shared_strings[0].letters;
     assert_eq!(shared.chars().count(), MAX_CELL_CHARS, "no more than a cell of Excel holds");
 
     let chunk = r.chunk(0, 0).expect("chunk");
@@ -103,7 +103,7 @@ fn cells_share_a_number_format_and_write_a_long_text_when_it_is_used() {
             };
             assert!(Rc::ptr_eq(format, shared));
         }
-        assert!(row.cells[..2].iter().all(|c| Rc::ptr_eq(&c.value.bar_text(), &r.shared_strings[0])));
+        assert!(row.cells[..2].iter().all(|c| Rc::ptr_eq(&c.value.bar_text(), &r.shared_strings[0].letters)));
     }
     let shown = first[0].text.get();
     assert!(shown.starts_with("<xxx") && shown.len() == 10_002);
@@ -159,7 +159,7 @@ fn a_copy_shares_its_texts_and_ends_at_its_limit() {
         let range = CellRange::new(1, 1, rows, cols);
         let copied = r.extract_cell_range_capped(0, range, &fc, MAX_COPY_ROWS, most).expect("copied");
         let texts: Vec<_> = copied.rows.iter().flatten().filter(|c| !c.display.is_empty()).collect();
-        assert!(texts.iter().all(|c| Rc::ptr_eq(&c.display, &r.shared_strings[0])));
+        assert!(texts.iter().all(|c| Rc::ptr_eq(&c.display, &r.shared_strings[0].letters)));
         assert_eq!(copied.reason, Some("bytes"));
         (copied.row_count, texts.len())
     };
