@@ -45,6 +45,7 @@ mod size_tests;
 mod tab_tests;
 mod table_tests;
 mod text_tests;
+mod turn_tests;
 mod twice_tests;
 mod view_tests;
 mod width_tests;

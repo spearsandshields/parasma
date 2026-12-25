@@ -36,7 +36,7 @@ use crate::engine::numfmt::{formatted, Formatted, Part, RawValue, GENERAL_CHARS}
 
 use super::format::CellFormat;
 use super::grid::PageCell;
-use super::model::{CellValue, HAlign};
+use super::model::{CellText, CellValue, HAlign};
 use super::wrap::{room, shown_part, Ruler, SHORT_TEXT};
 
 /// The most pound signs or characters of a filling in a cell, more than a window
@@ -46,9 +46,14 @@ const MOST_SIGNS: usize = 1024;
 /// All that `cell` shows if it has the room, in the parts that its `format` asks
 /// for. `None` for a number that the format has no text for.
 pub(super) fn whole(cell: &PageCell, format: &CellFormat) -> Option<Formatted> {
-    match (cell.value.input(), &format.num_fmt) {
+    whole_of(&cell.value, &cell.text, format)
+}
+
+/// The same of a cell that holds `value` with the text `text`.
+pub(super) fn whole_of(value: &CellValue, text: &CellText, format: &CellFormat) -> Option<Formatted> {
+    match (value.input(), &format.num_fmt) {
         (Some(input), Some(num_fmt)) if num_fmt.has_parts => num_fmt.apply(&input.value(), GENERAL_CHARS),
-        _ => cell.text.drawn().map(|text| Formatted::plain(text.into_owned())),
+        _ => text.drawn().map(|text| Formatted::plain(text.into_owned())),
     }
 }
 
@@ -66,7 +71,7 @@ pub(super) fn shown(cell: &PageCell, width: f64, indent: f64, format: &CellForma
     let whole = whole.filter(|whole| whole.with_pads(|c| c).len() <= SHORT_TEXT);
     let (shown, limit) = match whole {
         Some(whole) if wide(&whole, ruler, None) <= within => return (whole, size),
-        Some(whole) if format.shrinks || format.turned => (whole, within.max(1.0)),
+        Some(whole) if format.shrinks || format.turn != format.turned() => (whole, within.max(1.0)),
         whole => {
             let digit = wide(&Formatted::plain("0".into()), ruler, None).max(0.01);
             let scale = format.font.face.known_digit_px().map_or(1.0, |known| known * ruler.scale / digit);

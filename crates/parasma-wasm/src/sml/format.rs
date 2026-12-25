@@ -28,6 +28,7 @@ use crate::engine::units::pt_to_px;
 use super::fill::{CellFill, MOST_PATTERNS};
 use super::look::{Dxf, Part};
 use super::model::{normal_xf, section_color, CellValue, ColorCtx, HAlign, SheetFont};
+use super::turn::Turn;
 use super::wrap::{BrokenLines, Ruler};
 
 /// The automatic colour of text and of borders, "system color dependent"
@@ -112,11 +113,12 @@ pub(crate) struct CellFormat {
     /// `@shrinkToFit`). A text that wraps is not: "Not applicable when a cell contains
     /// multiple lines of text".
     pub(crate) shrinks: bool,
-    /// Whether the cell has a `@textRotation` (§18.8.1), which is drawn level as yet.
-    /// Its column is often as wide as its text is high. So a number in it is drawn
-    /// smaller, as pound signs would say less. A text runs over the cells beside it, and
-    /// is not shrunk whatever the file asks: it would be too small to read.
-    pub(crate) turned: bool,
+    /// §18.8.1 `@textRotation`, `None` for level text. Only quarter turns are drawn as yet
+    /// ([`Self::turned`]). The column of another turn is often as wide as its text is high.
+    /// So a number in it is drawn smaller, as pound signs would say less. A text runs over
+    /// the cells beside it, and is not shrunk whatever the file asks: it would be too small
+    /// to read.
+    pub(crate) turn: Option<Turn>,
 }
 
 impl CellFormat {
@@ -138,18 +140,30 @@ impl CellFormat {
     /// The pixels that stay blank at the left and at the right of a value that stands at
     /// `side`, with a `step` of an indent as [`CellFormats::indent_px`] has it: "both the
     /// left and right side of the cell are padded by the indent value" where the text is
-    /// `distributed` (§18.18.40).
+    /// `distributed` (§18.18.40). Declared: a turned text has none.
     pub(super) fn indents(&self, side: HAlign, step: impl Fn() -> f64) -> [f64; 2] {
         let both = self.horizontal == HorizontalAlignment::Distributed;
-        let at = |at| if self.indent > 0 && (both || side == at) { f64::from(self.indent) * step() } else { 0.0 };
+        let indents = self.indent > 0 && self.turned().is_none();
+        let at = |at| if indents && (both || side == at) { f64::from(self.indent) * step() } else { 0.0 };
         [at(HAlign::Left), at(HAlign::Right)]
     }
 
     /// Whether the empty cells after a cell have a part in its text, if they have the
     /// same alignment (§18.18.40). Declared: a text that wraps has its own cell alone,
-    /// the one that its row is as high for.
+    /// the one that its row is as high for. So has a turned one with `fill`, which it
+    /// fills none with.
     pub(super) fn goes_on(&self) -> bool {
-        !self.wrap && matches!(self.horizontal, HorizontalAlignment::CenterContinuous | HorizontalAlignment::Fill)
+        !self.wrap && (self.fills() || self.horizontal == HorizontalAlignment::CenterContinuous)
+    }
+
+    /// Whether the text fills the cell over and over (§18.18.40 `fill`).
+    pub(super) fn fills(&self) -> bool {
+        self.horizontal == HorizontalAlignment::Fill && self.turned().is_none()
+    }
+
+    /// The turn that the text is drawn with.
+    pub(super) fn turned(&self) -> Option<Turn> {
+        self.turn.filter(|turn| turn.is_quarter())
     }
 
     /// Whether an empty cell with this format shows.
@@ -167,7 +181,7 @@ impl CellFormat {
         feed_s: &impl Fn(&mut u64, &str),
         h: &mut u64,
     ) {
-        let CellFormat { num_fmt, font, fill, borders, table_lines, horizontal, indent, v_align, wrap, shrinks, turned } = self;
+        let CellFormat { num_fmt, font, fill, borders, table_lines, horizontal, indent, v_align, wrap, shrinks, turn } = self;
         let CellFont { face: SheetFont { family, size_pt }, bold, italic, strikethrough, underline, vert_align, color } = &**font;
         feed_s(h, num_fmt.as_ref().map_or("", |f| f.code()));
         byte(h, *bold as u8);
@@ -223,8 +237,9 @@ impl CellFormat {
         if *shrinks {
             byte(h, 3);
         }
-        if *turned {
+        if let Some(turn) = turn {
             byte(h, 5);
+            byte(h, if let Turn::By(degrees) = turn { *degrees as u8 } else { 0 });
         }
         if *indent > 0 {
             byte(h, 4);
@@ -307,7 +322,7 @@ impl CellFormats {
                 v_align: valign_from_sml(alignment.vertical_alignment()),
                 wrap: wraps(alignment),
                 shrinks: alignment.shrink_to_fit == Some(true),
-                turned: alignment.text_rotation.as_ref().is_some_and(|r| r != "0"),
+                turn: Turn::read(alignment),
             }
         };
         // The colour of text as the file writes it, if the font is there that is to say it.
@@ -411,7 +426,8 @@ impl CellFormats {
 
     /// Whether a cell of a format can need a row that is higher than the default.
     pub(super) fn can_raise(&self, place: u16) -> bool {
-        self.get(place).wrap || self.is_large(place)
+        let format = self.get(place);
+        format.wrap || format.turned().is_some() || self.is_large(place)
     }
 
     /// Whether [`Self::can_raise`] is so for any format.

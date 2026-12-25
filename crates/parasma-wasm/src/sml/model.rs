@@ -694,11 +694,16 @@ pub(super) fn row_values(xml: &[u8], strings: &[Rc<str>], date1904: bool) -> Vec
     values
 }
 
-/// The text of the cell that `xml` begins with, as [`resolve_cell`] has it, if it
-/// is one that can wrap: no number, truth value or error.
-pub(super) fn wrapped_text(xml: &[u8], strings: &[Rc<str>], num_fmt: Option<&Rc<NumberFormat>>) -> Option<CellText> {
-    let (value, _) = read_value(xml, strings, false)?;
-    (value.side() == HAlign::Left).then(|| text_of_value(&value, num_fmt))
+/// What the cell that `xml` begins with holds and its text, as [`resolve_cell`] has them.
+pub(super) fn cell_text(
+    xml: &[u8],
+    strings: &[Rc<str>],
+    num_fmt: Option<&Rc<NumberFormat>>,
+    date1904: bool,
+) -> Option<(CellValue, CellText)> {
+    let (value, _) = read_value(xml, strings, date1904)?;
+    let text = text_of_value(&value, num_fmt);
+    Some((value, text))
 }
 
 /// What the cell with content that `xml` begins with holds, as [`cell_value`] has it, and

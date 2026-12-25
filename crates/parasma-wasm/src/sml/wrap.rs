@@ -10,6 +10,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::iter::once;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -135,11 +136,14 @@ pub(super) fn drawn(text: &str) -> String {
     out
 }
 
-/// The pixels that a line has in a cell `width` pixels wide. The rest is "4 pixels
-/// of margin padding (two on each side), plus 1 pixel padding for the gridlines"
-/// (§18.3.1.13), so a column as wide as its longest text takes that on one line.
+/// The pixels of a cell that its text does not have: "4 pixels of margin padding (two on
+/// each side), plus 1 pixel padding for the gridlines" (§18.3.1.13).
+pub(super) const MARGIN_PX: f64 = 5.0;
+
+/// The pixels that a line has in a cell `width` pixels wide, so that a column as wide as
+/// its longest text takes that on one line.
 pub(super) fn room(width: f64) -> f64 {
-    width - 5.0
+    width - MARGIN_PX
 }
 
 /// A line of a text: its bytes, without the blanks and the line break at its
@@ -156,18 +160,25 @@ pub(super) fn lines(text: &str, room: Option<f64>, ruler: &Ruler) -> Vec<Line> {
     let advances = ruler.advances(text, true);
     let line = |text: Range<usize>| Line { advance: advances[text.clone()].iter().sum(), text };
     match room {
-        Some(room) => split(text, room, ruler, usize::MAX).into_iter().map(line).collect(),
+        Some(room) => split(text, room, &ruler.advances(text, false)).into_iter().map(line).collect(),
         None => vec![line(0..text.len())],
     }
 }
 
-/// How many lines `text` takes where a line has `room` pixels, and no more than
-/// `most`. Of a long text it reads no more than it needs for so many.
+/// How many lines a text takes, and the advance of the longest without kerning.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Extent {
+    pub(super) lines: usize,
+    pub(super) length: f64,
+}
+
+/// The extent of the [`lines`] of `text`. Of a long text no more is read than is
+/// `enough`.
 ///
 /// `left` is for how much text there is still time, in bytes, and one of a script
-/// whose letters join takes that of [`SHAPING`]. After that the number is a guess:
+/// whose letters join takes that of [`SHAPING`]. After that the extent is a guess:
 /// each byte takes half as much room as the font is high.
-pub(super) fn count_lines(text: &str, room: f64, ruler: &Ruler, most: usize, left: &mut usize) -> usize {
+pub(super) fn extent(text: &str, room: Option<f64>, ruler: &Ruler, enough: &dyn Fn(Extent) -> bool, left: &mut usize) -> Extent {
     let mut len = SHORT_TEXT;
     loop {
         let part = &text[..boundary(text, len)];
@@ -175,13 +186,17 @@ pub(super) fn count_lines(text: &str, room: f64, ruler: &Ruler, most: usize, lef
         if time > *left {
             *left = 0;
             let width = text.len() as f64 * pt_to_px(ruler.font_pt) / 2.0;
-            return ((width / room).ceil() as usize).clamp(1, most.max(1));
+            let lines = room.map_or(1, |room| (width / room).ceil() as usize);
+            return Extent { lines: lines.max(1), length: room.map_or(width, |room| width.min(room)) };
         }
         *left -= time;
-        let count = split(part, room, ruler, most).len();
+        let advances = ruler.advances(part, false);
+        let lines = room.map_or_else(|| once(0..part.len()).collect(), |room| split(part, room, &advances));
+        let length = lines.iter().map(|line| advances[line.clone()].iter().sum()).fold(0.0, f64::max);
+        let extent = Extent { lines: lines.len(), length };
         // The last line of a part can go on after it.
-        if part.len() == text.len() || count >= most {
-            return count;
+        if part.len() == text.len() || enough(extent) {
+            return extent;
         }
         len *= 4;
     }
@@ -195,8 +210,9 @@ fn joins(text: &str) -> bool {
     !text.is_ascii() && text_has_complex(text)
 }
 
-/// Where the lines of `text` are, `most` of them or all, if a line has `room`
-/// pixels: the bytes of each, without the blanks and the line break at its end.
+/// Where the lines of `text` are if a line has `room` pixels: the bytes of each,
+/// without the blanks and the line break at its end. `advances` are those of its
+/// letters without kerning.
 ///
 /// A line ends at a line break of the text, at the last place before the edge
 /// where UAX #14 lets it end, and inside a word only if the word alone has more
@@ -208,8 +224,7 @@ fn joins(text: &str) -> bool {
 /// count without kerning, which takes a hundredth of the time, and a sheet can
 /// ask for the lines of 100,000 texts. The heights that Excel wrote for wrapped
 /// texts in public files agree with that as often as with kerned letters.
-fn split(text: &str, room: f64, ruler: &Ruler, most: usize) -> Vec<Range<usize>> {
-    let advances = ruler.advances(text, false);
+fn split(text: &str, room: f64, advances: &[f64]) -> Vec<Range<usize>> {
     let advance = |part: Range<usize>| advances[part].iter().sum::<f64>();
     let room = room + 0.01;
     let mut lines = Vec::new();
@@ -223,9 +238,6 @@ fn split(text: &str, room: f64, ruler: &Ruler, most: usize) -> Vec<Range<usize>>
     let mut width = 0.0;
     let mut from = 0;
     for (end, _) in unicode_linebreak::linebreaks(text) {
-        if lines.len() >= most {
-            return lines;
-        }
         let word_end = from + text[from..end].trim_end_matches(is_blank).len();
         let word_width = advance(from..word_end);
         if line.start < from && width + word_width > room {

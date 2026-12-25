@@ -53,6 +53,7 @@ mod spread;
 mod table;
 mod table_styles;
 mod text;
+mod turn;
 mod twice;
 pub(crate) mod window;
 mod wrap;
@@ -235,9 +236,9 @@ impl<'a> CellSearch<'a> {
 /// keeps what it reads. Declared: those past this limit are left out.
 pub(crate) const MAX_REPEATED_BYTES: usize = 64 * 1024 * 1024;
 
-/// The most bytes of wrapped text that a workbook has read to find how high its
-/// rows are, about half a second of them. After that the lines of a text are a
-/// guess by its length ([`wrap::count_lines`]).
+/// The most bytes of text that a workbook has read to find how high its rows are,
+/// about half a second of them. After that the extent of a text is a guess by its
+/// length ([`wrap::extent`]).
 const MAX_FITTED_BYTES: usize = 64 * 1024 * 1024;
 
 /// Each face that the fonts of `stylesheet` name, those of the formats that rules lay

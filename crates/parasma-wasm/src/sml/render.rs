@@ -28,7 +28,7 @@ use crate::engine::border::{stroke_styled, wave_span, Edge, EdgeSide};
 use crate::engine::fonts::{self, FaceCache, FontCache};
 use crate::engine::images::{draw_picture, PartBytes};
 use crate::engine::paint::Painter;
-use crate::engine::transform::Xywh;
+use crate::engine::transform::{Mat, Xywh};
 
 use super::bar::paint_bars;
 use super::blank::Alike;
@@ -43,6 +43,7 @@ use super::icons;
 use super::look::Looks;
 use super::merges::Outline;
 use super::model::{CellValue, HAlign, SheetFont};
+use super::turn::Bed;
 use super::wrap::{self, Line, Ruler, SHORT_TEXT};
 
 /// Conventional Excel gridline gray (§18.3.1.87). SIMPLIFICATION: the file
@@ -369,9 +370,13 @@ fn paint_cells(
     for text in &texts {
         let (Some(first), Some(last)) = (text.lines.first(), text.lines.last()) else { continue };
         let (cell, x, y) = (text.cell, origin_x + text.cell.x, origin_y + text.cell.y);
-        let (from, to) = text.within(origin_x);
-        let (mut x0, mut x1) = (from.max(first.x), to.min(last.x + last.advance));
-        edges.open((x0 - origin_x, x1 - origin_x), (cell.y, cell.y + cell.h));
+        // Declared: a turned text crosses no border and no gridline.
+        let (mut x0, mut x1) = (x, x);
+        if text.turn.is_none() {
+            let (from, to) = text.within(origin_x);
+            (x0, x1) = (from.max(first.x), to.min(last.x + last.advance));
+            edges.open((x0 - origin_x, x1 - origin_x), (cell.y, cell.y + cell.h));
+        }
         // Nor are there gridlines in the cells that share a text (§18.18.40), beside it either.
         let shared = cell.text_w > cell.w;
         if shared {
@@ -443,12 +448,21 @@ fn paint_cells(
         // would expose the shaping-vs-canvas font measurement drift as chopped
         // glyph edges at the column rails; such drift appears whenever a cell
         // paints with a family other than the one it was shaped with.
+        let turn = text.turn.unwrap_or(Mat::IDENTITY);
         let draw = || {
-            for line in text.lines.iter().filter(|line| !line.text.is_empty()) {
-                p.fill_text(&line.text, line.x, line.baseline_y)?;
-            }
+            turn.paint(p, || {
+                let mut lines = text.lines.iter().filter(|line| !line.text.is_empty());
+                lines.try_for_each(|line| p.fill_text(&line.text, line.x, line.baseline_y))
+            })?;
+            // The canvas is level again: on one that is turned the pixels are not known.
             for &(x0, x1, y) in &text.rules {
-                p.fill_on_pixels(x0, y - 0.5, (x1 - 1.0).max(x0), y - 0.5, 1.0, 1.0);
+                let ((x0, y0), (x1, y1)) = (turn.apply(x0, y), turn.apply(x1, y));
+                if text.turn.is_none() {
+                    p.fill_on_pixels(x0, y0 - 0.5, (x1 - 1.0).max(x0), y0 - 0.5, 1.0, 1.0);
+                } else {
+                    let (top, foot) = (y0.min(y1), y0.max(y1));
+                    p.fill_on_pixels(x0 - 0.5, top, x0 - 0.5, (foot - 1.0).max(top), 1.0, 1.0);
+                }
             }
             Ok::<_, JsValue>(())
         };
@@ -523,6 +537,8 @@ fn visible_blanks(page: &SheetPage, view: Rect) -> Vec<Alike> {
 /// The text of a cell and where it is drawn (absolute page coordinates).
 struct PlacedText<'a> {
     cell: &'a PageCell,
+    /// Takes the lines and the rules to where they stand, if the text is turned ([`Bed`]).
+    turn: Option<Mat>,
     /// As the canvas takes it ([`fonts::css_font`]).
     font: String,
     color: &'a str,
@@ -621,15 +637,17 @@ fn place_texts<'a>(
         // truth value or an error.
         let is_text = matches!(cell.value, CellValue::Text(_));
         let wraps = format.wrap && is_text;
-        let shrinks = format.shrinks && is_text && !wraps && !format.turned;
-        let fills = format.horizontal == HorizontalAlignment::Fill;
-        let centered = format.horizontal == HorizontalAlignment::CenterContinuous && !format.shrinks && !format.turned;
+        // Declared: a quarter turned text shrinks until it is as long as its cell is high.
+        let turned = format.turned();
+        let shrinks = format.shrinks && is_text && !wraps && format.turn == turned;
+        let fills = format.fills();
+        let centered = format.horizontal == HorizontalAlignment::CenterContinuous && !format.shrinks && format.turn.is_none();
         // What an icon takes of the cell at its left. Declared, not measured in Excel: the text
         // has the rest, and is in the middle of that if it is centred.
         let icon = icons::place(cell);
         let taken = icon.map_or(0.0, |(x, _, size)| x + size - cell.x);
         let (start, across) = (cell.x + taken, cell.text_w - taken);
-        let stays = wraps || shrinks || fills || icon.is_some() || !is_text && !centered;
+        let stays = wraps || shrinks || fills || icon.is_some() || turned.is_some() || !is_text && !centered;
         let end = cell.x + cell.text_w;
         let (clip_x0, clip_x1) = if stays {
             (start, end)
@@ -652,8 +670,20 @@ fn place_texts<'a>(
         let family = fonts::resolve_font_with_fallbacks(&cell_font.face.family, font_cache);
         let mut ruler = Ruler::new(&cell_font, &family, font_cache, &faces);
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
-        let align = format.side(cell.value.side());
+        let own = cell.value.side();
+        let align = format.side(turned.map_or(own, |turn| turn.own_side(own)));
         let [before, after] = format.indents(align, || *step);
+        // From here on a turned text is a level one in its bed.
+        let level = Bed { origin: (origin_x, origin_y), x: cell.x, y: cell.y, w: cell.text_w, h: cell.h, view, turn: None };
+        let (bed, align, v_align) = turned.map_or((level, align, format.v_align), |turn| {
+            let on_page = |(x, y, w, h): Xywh| (origin_x + x, origin_y + y, w, h);
+            let view = (view.x0, view.y0, view.x1 - view.x0, view.y1 - view.y0);
+            let (along, lines) = turn.sides(align, format.v_align);
+            (turn.bed(on_page((start, cell.y, across, cell.h)), on_page(view)), along, lines)
+        });
+        let (start, across, taken, clip_x0, clip_x1) =
+            if turned.is_some() { (0.0, bed.w, 0.0, 0.0, bed.w) } else { (start, across, taken, clip_x0, clip_x1) };
+        let view = bed.view;
         // Where the text may stand, less the inset.
         let (from, width) = (start + before, across - before - after);
         let inside = width - 2.0 * CELL_TEXT_INSET_PX;
@@ -692,8 +722,8 @@ fn place_texts<'a>(
         }
         // Of a text that is not read in full, nobody knows how many lines there
         // are to spread.
-        let spreads = matches!(format.v_align, VAlign::Spread | VAlign::SpreadMiddle);
-        let v_align = if in_full || !spreads { format.v_align } else { VAlign::Top };
+        let spreads = matches!(v_align, VAlign::Spread | VAlign::SpreadMiddle);
+        let v_align = if in_full || !spreads { v_align } else { VAlign::Top };
         let line_h = above + below;
         let room = wraps.then_some(wrap::room(width));
         let (part, lines) = if let Some(pieces) = &pieces {
@@ -711,7 +741,7 @@ fn place_texts<'a>(
                 VAlign::Bottom => HAlign::Right,
             };
             // Two lines more, for the ones that are cut off at both ends.
-            let reach = reach(held, cell.h, (view.y0 - cell.y).max(0.0), (view.y1 - cell.y).min(cell.h)) + 2.0 * line_h;
+            let reach = reach(held, bed.h, (view.y0 - bed.y).max(0.0), (view.y1 - bed.y).min(bed.h)) + 2.0 * line_h;
             wrap::shown_part(&whole, held, room, &ruler, &|lines| lines.len() as f64 * line_h >= reach)
         } else {
             let reach = reach(align, width, clip_x0.max(view.x0) - from, clip_x1.min(view.x1) - from);
@@ -720,10 +750,12 @@ fn place_texts<'a>(
 
         // Such a text has more lines than are known, so they keep close together.
         let most_apart = if in_full { one_line_px(line_h) } else { line_h };
-        let (top, pitch) = stack_lines(cell.h, line_h, most_apart, lines.len(), v_align);
+        let (top, pitch) = stack_lines(bed.h, line_h, most_apart, lines.len(), v_align);
         let foot = top + (lines.len() - 1) as f64 * pitch + line_h;
-        let mut cut = if wraps && (top < -0.01 || foot > cell.h + 0.01) { Cut::AtCell } else { Cut::No };
-        let (box_x, box_y) = (origin_x + cell.x, origin_y + cell.y);
+        let within = wraps || turned.is_some();
+        let mut cut = if within && (top < -0.01 || foot > bed.h + 0.01) { Cut::AtCell } else { Cut::No };
+        let (origin_x, origin_y) = bed.origin;
+        let (box_x, box_y) = (origin_x + bed.x, origin_y + bed.y);
         let mut placed = Vec::new();
         let mut rules: Vec<(f64, f64, f64)> = Vec::new();
         let left = origin_x + from + CELL_TEXT_INSET_PX;
@@ -731,7 +763,7 @@ fn place_texts<'a>(
             let top = top + n as f64 * pitch;
             let shows = |from: f64, to: f64| top < to && top + line_h > from;
             let empty = line.text.is_empty();
-            if wraps && (empty || !shows(0.0, cell.h) || !shows(view.y0 - cell.y, view.y1 - cell.y)) {
+            if wraps && (empty || !shows(0.0, bed.h) || !shows(view.y0 - bed.y, view.y1 - bed.y)) {
                 continue;
             }
             let x = match align {
@@ -739,9 +771,11 @@ fn place_texts<'a>(
                 HAlign::Right => origin_x + from + width - CELL_TEXT_INSET_PX - line.advance,
                 HAlign::Center => origin_x + from + (width - line.advance) / 2.0,
             };
-            // A number can need the margin of its cell.
-            let x = if stays && !wraps && !shrinks { x.min(box_x + cell.text_w - 1.0 - line.advance).max(box_x + taken + 1.0) } else { x };
-            if x < box_x - 0.01 || x + line.advance > box_x + cell.text_w + 0.01 {
+            // A number can need the margin of its cell. Too long a turned text is cut at the
+            // end that its alignment does not hold.
+            let moves = stays && !wraps && !shrinks && (turned.is_none() || !is_text);
+            let x = if moves { x.min(box_x + bed.w - 1.0 - line.advance).max(box_x + taken + 1.0) } else { x };
+            if x < box_x - 0.01 || x + line.advance > box_x + bed.w + 0.01 {
                 cut = if stays { Cut::AtCell } else { Cut::Spill(origin_x + clip_x0, origin_x + clip_x1) };
             }
             let baseline_y = box_y + top + above;
@@ -761,7 +795,7 @@ fn place_texts<'a>(
             }
         }
         let font = fonts::css_font(format.font.italic, format.font.bold, ruler.font_pt, &family);
-        texts.push(PlacedText { cell, font, color, lines: placed, rules, cut });
+        texts.push(PlacedText { cell, turn: bed.turn, font, color, lines: placed, rules, cut });
     }
     texts
 }

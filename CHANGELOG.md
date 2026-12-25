@@ -181,6 +181,11 @@ are held stable regardless.
   border of its cell shows only where the text does not cross it.
 - Spreadsheets: a long text stops at a cell whose formula gives an empty text, and at
   one that holds an empty text, as in Excel. It ran on over them.
+- Spreadsheets: a text that its cell turns upright stands so, on the screen and in
+  print, whether it reads upwards or downwards. It was drawn level, over the cells
+  beside it, and a number was made tiny. Such a text wraps by the height of its cell
+  and is cut at it, a number that is longer than its cell is high shows as `####`,
+  and a row without a height of its own is as high as its turned text is long.
 - Spreadsheets: "shrink to fit" makes a text smaller until it has room in its cell.
   Only numbers became smaller, and a text ran over the cells next to it.
 - Spreadsheets and charts: numbers show as their format asks in many more

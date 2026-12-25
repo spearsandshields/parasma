@@ -1,7 +1,7 @@
 //! How high a row is that the file gives no height, on the grid and on paper.
 
 use crate::engine::fonts::{FaceCache, FontCache};
-use crate::sml::wrap::{count_lines, Ruler};
+use crate::sml::wrap::{extent, Ruler};
 use crate::sml::SmlRenderer;
 
 use super::calibri_font_cache;
@@ -164,14 +164,15 @@ fn rows_are_measured_anew_with_other_fonts() {
     assert_eq!(end(&fc), sheet("", &row(&text), "").grid_extent(0, &fc).expect("extent").1, "as if the font was there from the start");
 }
 
-/// Past the time there is, the lines of a text are a guess by its length.
+/// Past the time there is, the lines of a text are a guess by its length. No more of it is
+/// read than is enough.
 #[test]
 fn a_text_that_nobody_has_time_for_still_has_lines() {
     let faces = FaceCache::new();
     let ruler = Ruler { font: None, font_pt: 15.0, faces: &faces, scale: 1.0, foot: 0.0 };
     let text = "0123456789 ".repeat(100);
-    let count = |mut left: usize| (count_lines(&text, 110.0, &ruler, 1000, &mut left), left);
-    assert_eq!(count(10_000), (100, 10_000 - 256 - 1024 - 1100));
-    assert_eq!(count(300), (100, 0));
-    assert_eq!(count_lines(&text, 110.0, &ruler, 7, &mut 10_000), 7, "no more than are asked for");
+    let count = |mut left: usize, most: usize| (extent(&text, Some(110.0), &ruler, &|extent| extent.lines >= most, &mut left).lines, left);
+    assert_eq!(count(10_000, 1000), (100, 10_000 - 256 - 1024 - 1100));
+    assert_eq!(count(300, 1000), (100, 0));
+    assert_eq!(count(10_000, 7), (24, 10_000 - 256));
 }
