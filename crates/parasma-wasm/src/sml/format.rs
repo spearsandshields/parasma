@@ -28,6 +28,7 @@ use crate::engine::units::pt_to_px;
 use super::fill::{CellFill, MOST_PATTERNS};
 use super::look::{Dxf, Part};
 use super::model::{normal_xf, section_color, CellValue, ColorCtx, HAlign, SheetFont};
+use super::slant;
 use super::turn::Turn;
 use super::wrap::{BrokenLines, Ruler};
 
@@ -115,6 +116,8 @@ pub(crate) struct CellFormat {
     pub(crate) shrinks: bool,
     /// §18.8.1 `@textRotation`, `None` for level text.
     pub(crate) turn: Option<Turn>,
+    /// How far the cell slants with its text, `None` if it stands upright ([`slant::lean`]).
+    pub(crate) lean: Option<f64>,
 }
 
 impl CellFormat {
@@ -173,7 +176,7 @@ impl CellFormat {
         feed_s: &impl Fn(&mut u64, &str),
         h: &mut u64,
     ) {
-        let CellFormat { num_fmt, font, fill, borders, table_lines, horizontal, indent, v_align, wrap, shrinks, turn } = self;
+        let CellFormat { num_fmt, font, fill, borders, table_lines, horizontal, indent, v_align, wrap, shrinks, turn, lean } = self;
         let CellFont { face: SheetFont { family, size_pt }, bold, italic, strikethrough, underline, vert_align, color } = &**font;
         feed_s(h, num_fmt.as_ref().map_or("", |f| f.code()));
         byte(h, *bold as u8);
@@ -233,6 +236,9 @@ impl CellFormat {
             byte(h, 5);
             byte(h, if let Turn::By(degrees) = turn { *degrees as u8 } else { 0 });
         }
+        if lean.is_some() {
+            byte(h, 6);
+        }
         if *indent > 0 {
             byte(h, 4);
             byte(h, *indent);
@@ -268,6 +274,8 @@ pub(crate) struct CellFormats {
     mixed: HashSet<usize>,
     /// The font of the Normal style.
     normal: Rc<CellFont>,
+    /// The furthest that a cell slants to either side for each pixel up, 0 if none does.
+    pub(super) furthest_lean: f64,
     /// Whether the dates of the workbook count from 1904 (§18.2.28).
     pub(super) date1904: bool,
     /// All pages have the formats at hand, and so the lines of texts in them.
@@ -303,18 +311,21 @@ impl CellFormats {
         let not_aligned = CellAlignment::default();
         let mut format = |xf: &Format| {
             let alignment = xf.alignment().unwrap_or(&not_aligned);
+            let borders = named(&borders, xf.border_id());
+            let turn = Turn::read(alignment);
             CellFormat {
                 num_fmt: codes.get(xf.number_format_id()),
                 font: named(&fonts, xf.font_id()).unwrap_or_else(|| normal.clone()),
                 fill: named(&fills, xf.fill_id()),
-                borders: named(&borders, xf.border_id()),
+                lean: slant::lean(turn, borders.as_deref()),
+                borders,
                 table_lines: None,
                 horizontal: alignment.horizontal.unwrap_or(HorizontalAlignment::General),
                 indent: indent(alignment),
                 v_align: valign_from_sml(alignment.vertical_alignment()),
                 wrap: wraps(alignment),
                 shrinks: alignment.shrink_to_fit == Some(true),
-                turn: Turn::read(alignment),
+                turn,
             }
         };
         // The colour of text as the file writes it, if the font is there that is to say it.
@@ -349,7 +360,8 @@ impl CellFormats {
         }
         let dxfs = stylesheet.dxfs.iter().flat_map(|l| &l.dxf).take(MAX_RECORDS);
         let dxfs = dxfs.map(|dxf| Rc::new(Dxf::read(dxf, colors, &patterns, &mut codes))).collect();
-        CellFormats { list, dxfs, palette: colors.indexed.clone(), mixed: HashSet::new(), normal, date1904, broken: BrokenLines::default() }
+        let furthest_lean = list.iter().filter_map(|(format, _)| format.lean).fold(0.0, |far: f64, lean| far.max(lean.abs()));
+        CellFormats { list, dxfs, furthest_lean, palette: colors.indexed.clone(), mixed: HashSet::new(), normal, date1904, broken: BrokenLines::default() }
     }
 
     /// The place of the format a cell names with `@s`, which is 0 where it

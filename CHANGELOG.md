@@ -191,8 +191,10 @@ are held stable regardless.
 - Spreadsheets: a text that its cell slants, by any angle up or down, is slanted. It was
   drawn level, so the headings of narrow columns ran over each other. Such a text runs
   over the cells beside it, empty or not, with no gridlines between them, and is cut at
-  its row. A row without a height of its own is as high as that needs. Borders and fills
-  stay upright, where Excel slants them too.
+  its row. A row without a height of its own is as high as that needs. A cell that has a
+  border as well slants with its text, as in Excel: its lines and its fill lean over the
+  cells beside it, on the screen and in print, and the text stands between the lines. A
+  fill without a border stays upright.
 - Spreadsheets: a text whose cell puts its letters below each other is drawn so, centred
   over each other. It was drawn level, over the cells beside it, and a number was made
   tiny. A letter with an accent is one, and so is an emoji of several parts. In a cell

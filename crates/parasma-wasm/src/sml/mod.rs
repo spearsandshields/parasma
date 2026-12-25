@@ -49,6 +49,7 @@ mod rules;
 mod scale;
 pub(crate) mod select;
 pub(crate) mod shim;
+mod slant;
 mod spread;
 mod table;
 mod table_styles;

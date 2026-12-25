@@ -30,9 +30,10 @@
 //! Declared too: an indent (§18.8.1 `@indent`) is for quarter turned text alone, and so is
 //! "shrink to fit" (`@shrinkToFit`). A turned text does not fill its cell over and over
 //! (§18.18.40 `fill`), and the words of a line are not spread over the height of the cell
-//! (§18.18.88 `distributed`), as they are not over the width of one for level text. The
-//! borders and the fill of a cell stay upright whatever its text does. In Excel for Mac those
-//! of a cell with a slanted text and borders slant with it.
+//! (§18.18.88 `distributed`), as they are not over the width of one for level text.
+//!
+//! A cell with a slanted text can stand slanted too, with its fill and its borders
+//! ([`super::slant`]).
 
 use std::iter::once;
 use std::ops::Range;
@@ -87,20 +88,31 @@ impl Turn {
         }
     }
 
+    /// How far a slanted text goes to the right for each pixel up, or to the left if that is
+    /// negative. `None` for any other.
+    pub(super) fn run(self) -> Option<f64> {
+        match self {
+            Turn::By(degrees) if !self.is_quarter() => Some(f64::from(degrees).to_radians().tan().recip()),
+            _ => None,
+        }
+    }
+
     /// The side of the cell at which a value stands that stands at `own` in level text, if
-    /// the file has no alignment for it.
+    /// the file has no alignment for it. `leans` if the cell is slanted too.
     ///
     /// The standard has the same side for any text: "Text data is left-aligned. Numbers, dates,
     /// and times are rightaligned. Boolean types are centered" (§18.18.40 `general`). This
     /// deviates from it and follows Excel for Mac, as seen there: text and numbers stand at the
     /// right if they are turned upwards, at the left if downwards, and the other way round if
     /// they are slanted. Letters below each other are in the middle. Most headings have no
-    /// alignment, and whoever made the file saw them there.
-    pub(super) fn own_side(self, own: HAlign) -> HAlign {
+    /// alignment, and whoever made the file saw them there. In a cell that is slanted too they
+    /// stand as quarter turned ones do. That was seen of text at 45 degrees up, and the others
+    /// are inferred from it.
+    pub(super) fn own_side(self, own: HAlign, leans: bool) -> HAlign {
         match self {
             _ if own == HAlign::Center => own,
             Turn::Stacked => HAlign::Center,
-            Turn::By(degrees) if (degrees > 0) == self.is_quarter() => HAlign::Right,
+            Turn::By(degrees) if (degrees > 0) == (self.is_quarter() || leans) => HAlign::Right,
             Turn::By(_) => HAlign::Left,
         }
     }
@@ -137,19 +149,37 @@ impl Turn {
     /// `sides` of the cell. If the row is too low for it, only the part counts that the row has
     /// room for, from the start of the text: the rest is cut at the row, and what shows begins
     /// at the cell. Declared: Excel for Mac shows a slightly later part of one at the top.
-    pub(super) fn bed(self, size: (f64, f64), cell: Xywh, sides: (HAlign, VAlign), view: Xywh) -> Bed {
+    ///
+    /// If the cell slants too, by `lean` ([`super::slant::lean`]), the text is parallel to its
+    /// sides and stands between them, at the height that it has in an upright cell: at the one
+    /// side, at the other or in the middle. The side that the letters stand on keeps the distance
+    /// of a level text from its cell, so that none touches the line there. That comes close to
+    /// Excel for Mac. There, of a text at 45 degrees up in cells 36 by 100 pixels large, a centred
+    /// one stood 2 pixels right of one at the left, and one without an alignment 8. Declared: here
+    /// it is 5 and 9.
+    pub(super) fn bed(self, size: (f64, f64), cell: Xywh, sides: (HAlign, VAlign), lean: Option<f64>, view: Xywh) -> Bed {
         let (sin, cos) = self.slope();
         let up = if let Turn::By(1..) = self { sin } else { -sin };
         let turn = Mat { a: cos, b: -up, c: up, d: cos, e: 0.0, f: 0.0 };
         let shown = ((cell.3 - size.1 * cos) / sin).max(0.0).min(size.0);
         let (x, y, w, h) = turn.bounds((0.0, 0.0, shown, size.1));
-        let left = match sides.0 {
+        let at_side = |wide: f64| match sides.0 {
             HAlign::Left => 0.0,
-            HAlign::Center => (cell.2 - w) / 2.0,
-            HAlign::Right => cell.2 - w,
+            HAlign::Center => (cell.2 - wide) / 2.0,
+            HAlign::Right => cell.2 - wide,
         };
         let (top, _) = stack_lines(cell.3, h, h, 1, sides.1);
-        let turn = Mat { e: cell.0 + left - x, f: cell.1 + top - y, ..turn };
+        let f = cell.1 + top - y;
+        let e = match lean {
+            // The corner that the first line begins at is on the left side of the text if it reads
+            // upwards, and on the right one if downwards.
+            Some(run) => {
+                let wide = size.1 / sin + CELL_TEXT_INSET_PX;
+                cell.0 + at_side(wide) + if up > 0.0 { 0.0 } else { wide } + (cell.1 + cell.3 - f) * run
+            }
+            None => cell.0 + at_side(w) - x,
+        };
+        let turn = Mat { e, f, ..turn };
         let (x0, y0, across, down) = turn.inverse().bounds(view);
         let view = Rect { x0, y0, x1: x0 + across, y1: y0 + down };
         Bed { origin: (0.0, 0.0), x: 0.0, y: 0.0, w: size.0, h: size.1, view, turn: Some(turn) }

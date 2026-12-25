@@ -24,7 +24,7 @@ use wasm_bindgen::JsValue;
 use web_sys::ImageBitmap;
 
 use crate::cull::Rect;
-use crate::engine::border::{stroke_styled, wave_span, Edge, EdgeSide};
+use crate::engine::border::{stroke_styled, Edge, EdgeSide};
 use crate::engine::fonts::{self, FaceCache, FontCache};
 use crate::engine::images::{draw_picture, PartBytes};
 use crate::engine::paint::Painter;
@@ -33,7 +33,7 @@ use crate::engine::units::pt_to_px;
 
 use super::bar::paint_bars;
 use super::blank::Alike;
-use super::edges::Edges;
+use super::edges::{dashed_part, has_diagonals, CellEdges, Edges};
 use super::fill::{paint_fills, CellFill};
 use super::filter::Filters;
 use super::fit;
@@ -42,8 +42,8 @@ use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCe
 use super::heights::one_line_px;
 use super::icons;
 use super::look::Looks;
-use super::merges::Outline;
 use super::model::{CellValue, HAlign, SheetFont};
+use super::slant;
 use super::turn::{self, Bed, Turn, MOST_SLANTED};
 use super::wrap::{self, Ends, Line, Ruler, SHORT_TEXT};
 
@@ -92,7 +92,7 @@ pub(super) const CELL_TEXT_INSET_PX: f64 = 3.0;
 
 /// White page background so the print-page reads like paper (matches the WML
 /// `render_page` prologue).
-const PAGE_BG: &str = "#ffffff";
+pub(super) const PAGE_BG: &str = "#ffffff";
 
 /// Search-highlight descriptor for the SML page painter (full-text
 /// search): paints a translucent `fill` rect (at `alpha`) over every cell on the
@@ -225,7 +225,8 @@ pub(crate) fn paint_sheet_page_clipped(
     // Fills (§18.8.20) over gridlines, borders (§18.8.4) over fills, then cell
     // text with §18 overflow semantics — shared with the grid-viewport path.
     // Search highlights are painted inside paint_cells (shared print + grid).
-    paint_cells(p, page, origin_x, origin_y, &cells, view, font_cache, search)?;
+    let far = page.content_w.max(page_w - origin_x);
+    paint_cells(p, page, origin_x, origin_y, &cells, view, far, font_cache, search)?;
 
     // ── Anchored pictures — Excel's drawing layer floats ABOVE the grid ──────
     // Clipped to the page content rect: a picture spanning a page break keeps
@@ -346,7 +347,8 @@ const MOST_GRADIENTS: usize = 4096;
 /// `origin_x`/`origin_y` is the grid content origin (gutter-shifted for the
 /// paged path, scroll-shifted for the viewport). `cells` are the ones to paint;
 /// `page` still supplies `content_w` (the spill clip extent) and the cells that
-/// the sheet does not write. `view` is the part of the content that shows. Excel
+/// the sheet does not write. `view` is the part of the content that shows, and `far`
+/// how far to the right of the origin a cell can go that stands slanted. Excel
 /// paint order is fills → bars → borders → text, so a filled cell hides the grid
 /// beneath it and a border overpaints the fill edge.
 ///
@@ -362,12 +364,15 @@ fn paint_cells(
     origin_y: f64,
     cells: &[&PageCell],
     view: Rect,
+    far: f64,
     font_cache: &FontCache,
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
-    let texts = place_texts(page, origin_x, origin_y, cells, view, font_cache);
+    let texts = place_texts(page, origin_x, origin_y, cells, view, far, font_cache);
     let blanks = visible_blanks(page, view);
-    let (mut edges, diagonals) = visible_edges(page, view, &blanks);
+    let slanted_blanks = slant::blanks(page, view);
+    let slanted = slant::slanted(page, view, cells, &slanted_blanks);
+    let (mut edges, mut diagonals) = visible_edges(page, view, &blanks);
     for text in &texts {
         let (Some(first), Some(last)) = (text.lines.first(), text.lines.last()) else { continue };
         let (cell, x, y) = (text.cell, origin_x + text.cell.x, origin_y + text.cell.y);
@@ -391,9 +396,22 @@ fn paint_cells(
         }
     }
 
+    if !slanted.is_empty() {
+        // On paper, the headings of the rows are left of the cells.
+        let reach = BORDER_REACH;
+        p.save();
+        p.begin_path();
+        p.rect(origin_x - reach, origin_y + view.y0 - reach, far + reach, view.y1 - view.y0 + 2.0 * reach);
+        p.clip();
+    }
+    if page.view.grid_lines {
+        slanted.iter().for_each(|cells| cells.paint_ground(p, (origin_x, origin_y)));
+    }
+
     // Nor does a gridline show between the dashes of a border or the lines of a double
     // one, as in the pictures of §18.18.3.
-    let strokes = edges.strokes();
+    let mut strokes = edges.strokes();
+    strokes.extend(slanted.iter().flat_map(|cells| cells.edges(page).strokes()));
     for stroke in strokes.iter().filter(|stroke| page.view.grid_lines && stroke.is_open()) {
         p.set_fill_style_str(PAGE_BG);
         let ((x0, y0), (x1, y1)) = stroke.ends((origin_x, origin_y), 0.0);
@@ -408,7 +426,7 @@ fn paint_cells(
     let (row0, row1) = visible_bands(&page.row_rails, view.y0, view.y1);
     let (col0, col1) = visible_bands(&page.col_rails, view.x0, view.x1);
     for (cols, rows, look) in &blanks {
-        let Some(fill) = look.fill.as_deref() else { continue };
+        let Some(fill) = look.fill.as_deref().filter(|_| look.lean.is_none()) else { continue };
         let (cols, rows) = (cols.start.max(col0)..cols.end.min(col1), rows.start.max(row0)..rows.end.min(row1));
         let mut size = (cols.len(), rows.len());
         if matches!(fill, CellFill::Linear(..)) && size.0 * size.1 <= left {
@@ -426,19 +444,24 @@ fn paint_cells(
         }
     }
     for cell in cells {
-        if let Some(fill) = cell.look.fill.as_deref() {
+        if let Some(fill) = cell.look.fill.as_deref().filter(|_| cell.look.lean.is_none()) {
             fills.push((fill, (origin_x + cell.x, origin_y + cell.y, cell.w, cell.h)));
         }
     }
     paint_fills(p, (origin_x, origin_y), fills);
+    slanted.iter().for_each(|cells| cells.paint_fills(p, (origin_x, origin_y)));
     paint_bars(p, page, cells, view, (origin_x, origin_y));
     icons::paint_icons(p, cells, view, (origin_x, origin_y));
 
     // ── Cell BORDERS (§18.8.4) — paint OVER the fills ────────────────────────
-    for ((x, y, w, h), borders) in diagonals.into_iter().filter(|((.., w, h), _)| *w > 0.0 && *h > 0.0).take(MOST_DIAGONALS) {
-        paint_diagonals(p, (origin_x + x, origin_y + y, w, h), borders);
+    diagonals.extend(slanted.iter().flat_map(slant::Slanted::diagonals));
+    for ((x, y, w, h), lean, borders) in diagonals.into_iter().filter(|((.., w, h), ..)| *w > 0.0 && *h > 0.0).take(MOST_DIAGONALS) {
+        paint_diagonals(p, (origin_x + x, origin_y + y, w, h), lean, borders);
     }
     edges.paint(p, &strokes, (origin_x, origin_y));
+    if !slanted.is_empty() {
+        p.restore();
+    }
 
     // ── Cell text (§18 general alignment) ────────────────────────────────────
     p.set_text_baseline("alphabetic");
@@ -530,7 +553,7 @@ fn bands_around(rails: &[f64], from: f64, to: f64) -> Range<usize> {
 }
 
 /// The page's `blanks` in and around `view` that show.
-fn visible_blanks(page: &SheetPage, view: Rect) -> Vec<Alike> {
+pub(super) fn visible_blanks(page: &SheetPage, view: Rect) -> Vec<Alike> {
     let cols = bands_around(&page.col_rails, view.x0, view.x1);
     let rows = bands_around(&page.row_rails, view.y0, view.y1);
     let mut looks = Looks::new(&page.formats, &page.tables, &page.rules);
@@ -566,7 +589,8 @@ struct PlacedText<'a> {
     rules: Vec<(f64, f64, f64)>,
     cut: Cut,
     /// From where to where a slanted text takes the gridlines away, for the height of its
-    /// row: between the cells that it runs over, as seen in Excel for Mac. Nothing for others.
+    /// row: between the cells that it runs over, as seen in Excel for Mac. Nothing for others,
+    /// and for one whose cell slants, which does that itself.
     clears: (f64, f64),
 }
 
@@ -609,6 +633,7 @@ fn place_texts<'a>(
     origin_y: f64,
     cells: &[&'a PageCell],
     view: Rect,
+    far: f64,
     font_cache: &FontCache,
 ) -> Vec<PlacedText<'a>> {
     // One built face per (font, painted slice) instead of one (or two)
@@ -691,7 +716,8 @@ fn place_texts<'a>(
         let mut ruler = Ruler::new(&cell_font, &family, font_cache, &faces);
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
         let own = cell.value.side();
-        let side = format.side(format.turn.map_or(own, |turn| turn.own_side(own)));
+        let leans = format.lean.is_some();
+        let side = format.side(format.turn.map_or(own, |turn| turn.own_side(own, leans)));
         // From here on a turned text is a level one in its bed. That of a slanted text is as
         // large as the text, and has no end until that is known.
         let mut bed = Bed { origin: (origin_x, origin_y), x: cell.x, y: cell.y, w: cell.text_w, h: cell.h, view, turn: None };
@@ -700,7 +726,7 @@ fn place_texts<'a>(
         let on_page = (origin_x + start, origin_y + cell.y, across, cell.h);
         let bed_of = |turn: Turn, size| {
             let view = (origin_x + view.x0, origin_y + view.y0, view.x1 - view.x0, view.y1 - view.y0);
-            turn.bed(size, on_page, (side, format.v_align), view)
+            turn.bed(size, on_page, (side, format.v_align), format.lean, view)
         };
         if let Some(turn) = turned {
             (align, v_align) = turn.sides(side, format.v_align);
@@ -813,14 +839,14 @@ fn place_texts<'a>(
             if x > origin_x + view.x1 || x + w < origin_x + view.x0 {
                 continue;
             }
-            let (cell_x, end) = (origin_x + cell.x, origin_x + page.content_w);
+            let (cell_x, end) = (origin_x + cell.x, origin_x + if leans { far } else { page.content_w });
             let within = |from: f64, to: f64, first: f64, last: f64| from > first - 0.01 && to < last + 0.01;
             let low = !within(y, y + h, on_page.1, on_page.1 + cell.h);
             if low || !within(x, x + w, cell_x, cell_x + cell.text_w) {
                 cut = Cut::Spill(origin_x, end);
                 // The gridline at the left of its own cell stays.
                 let first = if x > cell_x - 0.01 { x.max(cell_x + 1.0) } else { x.max(origin_x) };
-                clears = (first, (x + w).min(end));
+                clears = if leans { clears } else { (first, (x + w).min(end)) };
             }
             if low {
                 align = HAlign::Left;
@@ -1018,26 +1044,27 @@ pub(super) const BORDER_REACH: f64 = 2.0;
 /// The borders of the cells that show in `view`, of `blanks` and those that the sheet
 /// writes, those of merged regions as a whole, and the cells and regions with diagonals.
 /// The lines of tables are among them. Declared: not those of a merged region, as Excel
-/// merges no cells in a table.
-fn visible_edges<'a>(page: &'a SheetPage, view: Rect, blanks: &'a [Alike]) -> (Edges<'a>, Vec<(Xywh, &'a CellBorders)>) {
+/// merges no cells in a table. Of a cell that stands slanted only the foot is there.
+fn visible_edges<'a>(page: &'a SheetPage, view: Rect, blanks: &'a [Alike]) -> (Edges<'a>, Vec<Diagonals<'a>>) {
     let rails = |rails: &'a [f64], bands: Range<usize>| &rails[bands.start..(bands.end + 1).min(rails.len())];
     let (xs, ys) = (&page.col_rails[..], &page.row_rails[..]);
     let (cols, rows) = (rails(xs, bands_around(xs, view.x0, view.x1)), rails(ys, bands_around(ys, view.y0, view.y1)));
-    let (mut edges, mut of_tables, mut diagonals) = (Edges::new(cols, rows), Edges::new(cols, rows), Vec::new());
-    let slanted = |borders: &CellBorders| borders[4..].iter().any(Option::is_some);
-    let ([x0, .., x1], [y0, .., y1]) = (cols, rows) else { return (edges, diagonals) };
+    let (mut edges, mut diagonals) = (CellEdges::new(cols, rows), Vec::new());
+    let ([x0, .., x1], [y0, .., y1]) = (cols, rows) else { return (edges.settled(), diagonals) };
     let area = Rect { x0: *x0, y0: *y0, x1: *x1, y1: *y1 };
     for (cols, rows, look) in blanks {
         let (xs, ys) = (&xs[cols.start..=cols.end], &ys[rows.start..=rows.end]);
         let (x, y, w, h) = (xs[0], ys[0], xs[cols.len()] - xs[0], ys[rows.len()] - ys[0]);
-        for (borders, edges) in [(&look.borders, &mut edges), (&look.table_lines, &mut of_tables)] {
+        for (borders, edges) in [(&look.borders, &mut edges.own), (&look.table_lines, &mut edges.of_tables)] {
             let Some(borders) = borders else { continue };
             let [left, right, top, bottom, ..] = &**borders;
+            let upright = look.lean.is_none();
+            let [left, right, top] = [left, right, top].map(|edge| if upright { edge } else { &None });
             // One line along all columns of a row, and one along all rows of a column.
             for row in ys.windows(2) {
                 edges.add_box((x, row[0], w, row[1] - row[0]), [&None, &None, top, bottom]);
-                if slanted(borders) {
-                    diagonals.extend(xs.windows(2).map(|col| ((col[0], row[0], col[1] - col[0], row[1] - row[0]), &**borders)));
+                if upright && has_diagonals(borders) {
+                    diagonals.extend(xs.windows(2).map(|col| ((col[0], row[0], col[1] - col[0], row[1] - row[0]), 0.0, &**borders)));
                 }
             }
             for col in xs.windows(2) {
@@ -1050,49 +1077,34 @@ fn visible_edges<'a>(page: &'a SheetPage, view: Rect, blanks: &'a [Alike]) -> (E
         if x >= area.x1 || x + w <= area.x0 {
             continue;
         }
-        let (borders, lines) = (cell.look.borders.as_deref(), cell.look.table_lines.as_deref());
-        if let Some(Outline { down, across }) = cell.merged.as_deref() {
-            for part in down {
-                edges.add_box((x, part.from, w, part.to - part.from), [part.edge(0), part.edge(1), &None, &None]);
-            }
-            for part in across {
-                edges.add_box((part.from, y, part.to - part.from, h), [&None, &None, part.edge(2), part.edge(3)]);
-            }
-        } else {
-            for (borders, edges) in [(borders, &mut edges), (lines, &mut of_tables)] {
-                if let Some([left, right, top, bottom, ..]) = borders {
-                    edges.add_box((x, y, w, h), [left, right, top, bottom]);
-                }
-            }
-        }
-        diagonals.extend(borders.filter(|borders| slanted(borders)).map(|borders| ((x, y, w, h), borders)));
+        let upright = cell.look.lean.is_none();
+        edges.add((x, y, w, h), &cell.look, cell.merged.as_deref(), [upright, upright, upright, true]);
+        let borders = cell.look.borders.as_deref().filter(|borders| upright && has_diagonals(borders));
+        diagonals.extend(borders.map(|borders| ((x, y, w, h), 0.0, borders)));
     }
-    (edges.over(of_tables), diagonals)
+    (edges.settled(), diagonals)
 }
+
+/// The box of a cell or a region with diagonals, how far beside its foot its upper line is, and
+/// its borders.
+pub(super) type Diagonals<'a> = (Xywh, f64, &'a CellBorders);
 
 /// How many cells of a view show their diagonals.
 const MOST_DIAGONALS: usize = 10_000;
 
 /// Paint the diagonals of a cell or a merged region (§18.8.4) from corner to corner.
 /// Declared: on a page a region has them in the part that lies there.
-fn paint_diagonals(p: &dyn Painter, (x, y, w, h): Xywh, [.., up, down]: &CellBorders) {
-    for (edge, from, to) in [(up, y + h, y), (down, y, y + h)] {
+fn paint_diagonals(p: &dyn Painter, (x, y, w, h): Xywh, lean: f64, [.., up, down]: &CellBorders) {
+    for (edge, a, b) in [(up, (x, y + h), (x + w + lean, y)), (down, (x + lean, y), (x + w, y + h))] {
         let Some(edge) = edge else { continue };
-        let (mut a, mut b) = ((x, from), (x + w, to));
-        if let Some(dash) = &edge.dash {
-            // A region can be as long as the sheet.
-            let len = w.hypot(h);
-            let way = (w / len, (to - from) / len);
-            let (start, len) = wave_span(a, way, len, dash.iter().sum::<f64>() / 2.0);
-            (a, b) = (start, (start.0 + way.0 * len, start.1 + way.1 * len));
-        }
+        let (a, b) = edge.dash.as_ref().map_or((a, b), |dash| dashed_part(a, b, dash));
         stroke_styled(p, edge, EdgeSide::Top, a, b);
     }
 }
 
 /// Fill a box of a sheet in the fill colour, on whole device pixels: one that
 /// ends where another begins leaves nothing between them.
-fn fill_box(p: &dyn Painter, (x, y, w, h): Xywh) {
+pub(super) fn fill_box(p: &dyn Painter, (x, y, w, h): Xywh) {
     p.fill_on_pixels(x, y, x + w, y + h, 0.0, 0.0);
 }
 
@@ -1111,7 +1123,7 @@ pub(super) fn frame_box(p: &dyn Painter, (x0, y0, x1, y1): (f64, f64, f64, f64))
 
 /// Gridlines at `xs` and at `ys`, from one edge of the box `(x0, y0, x1, y1)` to
 /// the other.
-fn paint_grid_lines(
+pub(super) fn paint_grid_lines(
     p: &dyn Painter,
     xs: &mut dyn Iterator<Item = f64>,
     ys: &mut dyn Iterator<Item = f64>,
@@ -1453,7 +1465,7 @@ fn paint_grid_region(
     // Fills (§18.8.20), borders (§18.8.4), then overflow-aware cell text —
     // shared with the paged path. Full rows are present in the visible slice,
     // so per-row occupancy (spill/clip) is exact.
-    paint_cells(p, page, ox, oy, &cells, view, font_cache, search)?;
+    paint_cells(p, page, ox, oy, &cells, view, page.content_w, font_cache, search)?;
     Filters::paint(p, page, &cells, view, (ox, oy));
 
     // ── Anchored pictures — drawn ABOVE the cells, inside the content

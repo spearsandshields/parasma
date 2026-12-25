@@ -14,9 +14,9 @@ use super::look_tests::{drawn, open, painted};
 use super::pane_tests::paint_ops;
 
 /// The width of a column that the file gives none.
-const COLUMN: f64 = 61.0;
+pub(super) const COLUMN: f64 = 61.0;
 /// A line of the test font at 11 points.
-const LINE: f64 = 16.865;
+pub(super) const LINE: f64 = 16.865;
 
 /// A sheet with `cells` in its first row, which has `height` in points, or none of its own.
 /// Each of `formats` is one, from 1 on: a font from `FONTS` and an alignment.
@@ -27,13 +27,13 @@ fn sheet(formats: &[(usize, &str)], height: Option<f64>, cells: &str, rest: &str
     open(&styles, &format!(r#"<sheetData><row r="1" {height}>{cells}</row></sheetData>{rest}"#))
 }
 
-const FONTS: &str = r#"<fonts><font><sz val="11"/><name val="Calibri"/></font><font><u/><sz val="11"/><name val="Calibri"/></font><font><strike/><sz val="11"/><name val="Calibri"/></font><font><vertAlign val="superscript"/><sz val="11"/><name val="Calibri"/></font><font><u val="singleAccounting"/><sz val="11"/><name val="Calibri"/></font></fonts>"#;
+pub(super) const FONTS: &str = r#"<fonts><font><sz val="11"/><name val="Calibri"/></font><font><u/><sz val="11"/><name val="Calibri"/></font><font><strike/><sz val="11"/><name val="Calibri"/></font><font><vertAlign val="superscript"/><sz val="11"/><name val="Calibri"/></font><font><u val="singleAccounting"/><sz val="11"/><name val="Calibri"/></font></fonts>"#;
 
-fn text(at: &str, format: usize, text: &str) -> String {
+pub(super) fn text(at: &str, format: usize, text: &str) -> String {
     format!(r#"<c r="{at}" s="{format}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>"#)
 }
 
-fn number(at: &str, format: usize, value: &str) -> String {
+pub(super) fn number(at: &str, format: usize, value: &str) -> String {
     format!(r#"<c r="{at}" s="{format}"><v>{value}</v></c>"#)
 }
 
@@ -45,20 +45,20 @@ fn width(text: &str) -> f64 {
 
 /// A line of text on a page.
 #[derive(Debug, Clone, PartialEq)]
-struct Seen {
+pub(super) struct Seen {
     text: String,
     /// Of its font, in points.
     size: f64,
     /// By how many degrees it reads upwards.
     up: f64,
     /// The upright box around it, from the corner of the first cell.
-    around: Xywh,
+    pub(super) around: Xywh,
     /// What it is cut at, from the same corner.
-    cut: Xywh,
+    pub(super) cut: Xywh,
 }
 
 /// The lines of text that a sheet draws, on the grid and on its first page.
-fn seen(r: &SmlRenderer) -> [Vec<Seen>; 2] {
+pub(super) fn seen(r: &SmlRenderer) -> [Vec<Seen>; 2] {
     let fc = calibri_font_cache();
     let metrics = font_metrics(fc.resolve("Calibri", 400, false).expect("the font"), 11.0);
     let (above, below) = (metrics.line_gap + metrics.ascent, metrics.descent);
@@ -365,7 +365,7 @@ fn a_slanted_text_runs_over_the_cells_beside_it() {
     }
 }
 
-/// Declared: borders stay under a slanted text, as Excel for Mac slants them.
+/// Declared: the borders of the cells that a slanted text runs over stay.
 #[test]
 fn a_slanted_text_opens_no_border() {
     let styles = format!(r#"{FONTS}<borders><border/><border><left style="thin"><color rgb="FF112233"/></left></border></borders><cellXfs><xf/><xf><alignment textRotation="45"/></xf><xf borderId="1"/></cellXfs>"#);

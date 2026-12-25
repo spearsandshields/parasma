@@ -40,6 +40,7 @@ mod rule_tests;
 mod scale_tests;
 mod perf;
 mod seam_tests;
+mod slant_tests;
 mod wrap_tests;
 mod size_tests;
 mod tab_tests;
