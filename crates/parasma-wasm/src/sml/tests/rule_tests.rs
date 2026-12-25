@@ -154,7 +154,7 @@ fn a_text_is_looked_for_in_what_a_cell_reads() {
         (not_blank, &["LEN(TRIM(A$))&gt;0"], "####.###..#"),
         (error, &["ISERROR(A$)"], ".......#..."),
         (no_error, &["NOT(ISERROR(A$))"], "#######.###"),
-        // Without a formula there is only `@text`.
+        // Without a formula there is only `@text`. Excel for Mac shows no such rule.
         (has, &[], "...#......."),
     ]);
 }
@@ -231,17 +231,18 @@ fn stronger_rules_go_first_and_part_by_part() {
     let blocks = [
         is(1, green, 20, "") + &is(1, red, 10, "") + &is(1, bold, 30, ""),
         is(2, green, 2, "") + &is(2, red, 3, ""),
-        // The first of two in the file.
+        // The first of two in the file, as in Excel for Mac.
         is(3, red, 1, "") + &is(3, green, 1, ""),
         is(4, red, 0, "") + &is(4, green, -1, ""),
         // To stop is for the weaker ones, and only if the rule is met. It needs no format.
         is(5, bold, 1, r#"stopIfTrue="1""#) + &is(5, red, 2, ""),
         rule("A6", r#"type="cellIs" operator="equal" dxfId="2" priority="1" stopIfTrue="1""#, &["6"]) + &is(6, red, 2, ""),
         is(7, "", 1, r#"stopIfTrue="true""#) + &is(7, red, 2, ""),
-        // A format that is not there says nothing.
+        // A format that is not there says nothing, nor does a comparison without a formula.
         is(8, r#"dxfId="77""#, 1, "") + &is(8, red, 2, ""),
+        rule("A9", r#"type="cellIs" operator="equal" dxfId="0" priority="1""#, &[]) + &is(9, bold, 2, ""),
     ];
-    let looks = looks("", &blocks.concat(), 8);
+    let looks = looks("", &blocks.concat(), 9);
     let expected = [
         (RED, "#0000FF", true),
         (GREEN, "#0000FF", false),
@@ -251,6 +252,7 @@ fn stronger_rules_go_first_and_part_by_part() {
         (RED, "#000000", false),
         (YELLOW, "#000000", false),
         (RED, "#000000", false),
+        (YELLOW, "#000000", true),
     ];
     for (row, (look, expected)) in (1..).zip(looks.iter().zip(expected)) {
         assert_eq!((look.0.as_str(), look.1.as_str(), look.2), expected, "row {row}");

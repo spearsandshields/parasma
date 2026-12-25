@@ -416,8 +416,10 @@ impl Draft<'_> {
     /// The text of a rule is that in its formula, as measured in Excel for Mac, where
     /// `@text` said something else. The standard has the formula for rules of the type
     /// `expression` alone (§18.3.1.10), but Excel writes one for each of these. Without one it
-    /// is `@text`. Whether a cell is blank or has an error goes by the type of the rule alone:
-    /// `LEN(TRIM(A1))>0` is not true of an error, and Excel shows the rule there all the same.
+    /// shows no such rule, which was measured too. Here `@text` is looked for then: it says
+    /// plainly what is meant, and the standard asks for no formula. Whether a cell is blank or
+    /// has an error goes by the type of the rule alone: `LEN(TRIM(A1))>0` is not true of an
+    /// error, and Excel shows the rule there all the same.
     fn asks(&self, first: &str) -> Option<(Asks, bool)> {
         let kind = attr_val(self.tag, "type")?;
         let not = kind.starts_with("not");
@@ -485,8 +487,8 @@ fn globs(text: &str) -> Vec<Glob> {
 }
 
 /// Gives a sheet its rules, which stand after its rows. Those with the lowest `@priority` are
-/// the strongest (§18.3.1.10). Declared: of two with the same the one that comes first in the
-/// file is.
+/// the strongest (§18.3.1.10). Of two with the same the one that comes first in the file is, as
+/// measured in Excel for Mac.
 pub(super) fn read_rules(index: &mut SheetIndex, formats: &CellFormats, colors: &ColorCtx) {
     let xml = &index.xml[index.sheet_data.end..];
     // Each rule with its priority and the place of its areas in `blocks`.
