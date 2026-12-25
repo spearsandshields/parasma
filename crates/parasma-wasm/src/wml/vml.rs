@@ -23,7 +23,7 @@ use crate::wml::drawing::{
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::linked::text_box_content;
-use crate::wml::render::FitToText;
+use crate::wml::render::{fitted_size, FitToText};
 use crate::wml::section::PageGeometry;
 
 /// The elements of a `w:pict` or a `w:object`: its VML shapes and
@@ -182,7 +182,7 @@ pub(crate) fn legacy_vml(
             },
         );
         if let Some(fit) = fit.filter(|_| fit_to_text) {
-            size.1 = fit(&content, size, insets);
+            size = fitted_size(fit, &content, size, insets, shape.paint(size).text);
         }
         let text_box = text_box(&shape, content, insets, size);
         return Some((
@@ -351,13 +351,13 @@ fn text_box(
 ) -> ExtractedTextBox {
     let mut text_box = shape_of(shape, size);
     text_box.content = Some(content);
-    text_box.frame.insets = insets;
     text_box.frame.anchor = match shape.style.text_anchor {
         VmlTextAnchor::Top => TextBoxAnchor::Top,
         VmlTextAnchor::Middle => TextBoxAnchor::Center,
         VmlTextAnchor::Bottom => TextBoxAnchor::Bottom,
     };
     text_box.frame.text_transform = text_box.frame.transform.text(None, false);
+    text_box.frame.insets = insets.inside(text_box.frame.text_room(), size.0);
     text_box
 }
 

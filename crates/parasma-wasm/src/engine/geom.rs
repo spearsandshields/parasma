@@ -4,11 +4,12 @@
 //! Both are defined the same way. Adjust values and formulas over the size of
 //! the shape give a list of guides ([`OPERATORS`], [`BUILT_INS`]), and paths
 //! are drawn between points that name them ([`Pen`]). A preset's definition is
-//! a record of a generated table ([`presets`]), run by [`preset_paths`]; a
-//! custom shape's is its markup, read by [`custom_path`]. Either gives a list
-//! of [`ShapePath`]s in SHAPE-LOCAL px (origin = the box's top-left corner)
-//! that knows nothing of a canvas, and [`trace_path`] walks one onto a
-//! painter's current path for its caller to fill, stroke or clip to.
+//! a record of a generated table ([`presets`]), run by [`preset_outline`]; a
+//! custom shape's is its markup, read by [`custom_outline`]. Either gives an
+//! [`Outline`] in SHAPE-LOCAL px (origin = the box's top-left corner): where
+//! the shape's text stands, and a list of [`ShapePath`]s that knows nothing of
+//! a canvas. [`trace_path`] walks one onto a painter's current path for its
+//! caller to fill, stroke or clip to.
 //!
 //! Holes: a path is filled by the canvas's nonzero rule, and an inner outline
 //! runs against its outer one in every preset that has a hole.
@@ -21,6 +22,7 @@ mod presets;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use crate::engine::transform::Mat;
 use crate::engine::units::{emu_to_px, EMU_PER_PX};
 use PathCmd::*;
 
@@ -71,8 +73,17 @@ impl From<Vec<PathCmd>> for ShapePath {
     }
 }
 
+/// What the definition of a shape gives in a box of one size.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Outline {
+    pub paths: Vec<ShapePath>,
+    /// The rectangle its text stands in (`a:rect`, §20.1.9.22): how far in it
+    /// is from each side of the box.
+    pub text: Insets,
+}
+
 /// How far a text stands in from each side of a box, px.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Insets {
     pub(crate) left: f64,
     pub(crate) top: f64,
@@ -87,6 +98,67 @@ impl Insets {
     pub(crate) fn text_default() -> Self {
         let (across, down) = (emu_to_px(91_440), emu_to_px(45_720));
         Insets { left: across, top: down, right: across, bottom: down }
+    }
+
+    /// Those of the text rectangle with the edges `[left, top, right, bottom]`
+    /// in a box of the size `(w, h)`, both in units of `px`.
+    ///
+    /// Deviations, declared: what lies outside of the box is not used, where
+    /// the standard lets a rectangle "extend the text bounding box"; and one
+    /// that is not a pixel wide or high, or is inside out, is the whole box.
+    fn of_text_rect([left, top, right, bottom]: [f64; 4], (w, h): (f64, f64), px: f64) -> Self {
+        let [left, top, right, bottom] = [left, top, w - right, h - bottom].map(|side| side.max(0.0) * px);
+        if w * px - left - right >= 1.0 && h * px - top - bottom >= 1.0 {
+            Insets { left, top, right, bottom }
+        } else {
+            Insets::default()
+        }
+    }
+
+    /// Those of the text rectangle of a shape that `shape` places, for its
+    /// text, which `text` places in the same frame: it does not mirror with the
+    /// shape, and may turn in another way ([`Transform::text`]). The rectangle
+    /// keeps its size, its two sides exchanged if `on_end`, and its middle
+    /// stays where the shape has it, so the text is still in the outline.
+    ///
+    /// Declared: it does not leave the frame for that, as it would in a few
+    /// outlines, and only for a text a quarter turn off its shape.
+    ///
+    /// [`Transform::text`]: crate::engine::transform::Transform::text
+    pub(crate) fn for_text(self, shape: &Mat, text: &Mat, on_end: bool) -> Self {
+        if self == Insets::default() || shape == text {
+            return self;
+        }
+        let turn = text.inverse().compose(shape);
+        let (mut across, mut down) = ((self.left + self.right) / 2.0, (self.top + self.bottom) / 2.0);
+        if on_end {
+            (across, down) = (down, across);
+        }
+        let (x, y) = ((self.left - self.right) / 2.0, (self.top - self.bottom) / 2.0);
+        let x_off = (turn.a * x + turn.c * y).clamp(-across, across);
+        let y_off = (turn.b * x + turn.d * y).clamp(-down, down);
+        Insets { left: across + x_off, top: down + y_off, right: across - x_off, bottom: down - y_off }
+    }
+
+    /// These insets of a text, from the sides of a box `width` px wide in which
+    /// the rectangle for it is `room` in ([`Insets::for_text`]).
+    ///
+    /// Declared: where a rectangle that is not the whole box is as narrow as
+    /// they are, they get narrower and leave a pixel in the middle of it. Text
+    /// in no width at all is not wrapped, and would run far out of the outline.
+    pub(crate) fn inside(self, room: Insets, width: f64) -> Self {
+        let mut all = Insets {
+            left: self.left + room.left,
+            top: self.top + room.top,
+            right: self.right + room.right,
+            bottom: self.bottom + room.bottom,
+        };
+        let over = all.left + all.right + 1.0 - width;
+        if over > 0.0 && room != Insets::default() {
+            all.left -= over / 2.0;
+            all.right -= over / 2.0;
+        }
+        all
     }
 }
 
@@ -414,10 +486,10 @@ impl Pen {
         Some(())
     }
 
-    /// The paths that draw something, `None` when none does.
-    fn finish(mut self) -> Option<Vec<ShapePath>> {
+    /// The outline of the paths that draw something, `None` when none does.
+    fn finish(mut self, text: Insets) -> Option<Outline> {
         self.paths.retain(|p| p.cmds.iter().any(|c| !matches!(c, MoveTo { .. } | Close)));
-        (!self.paths.is_empty()).then_some(self.paths)
+        (!self.paths.is_empty()).then_some(Outline { paths: self.paths, text })
     }
 }
 
@@ -440,28 +512,36 @@ fn ellipse_parameter(deg: f64, rx: f64, ry: f64) -> f64 {
 /// The adjust values the presets have between them.
 const ADJUSTS: [&str; 11] = ["adj", "adj1", "adj2", "adj3", "adj4", "adj5", "adj6", "adj7", "adj8", "hf", "vf"];
 
-/// The paths of the preset `name` (`ST_ShapeType`, §20.1.10.56) in a `w` by
+/// The paths of the preset `name`, of which [`preset_outline`] has the rest.
+pub(crate) fn preset_paths(name: &str, w: f64, h: f64, adjs: &[(String, f64)]) -> Option<Vec<ShapePath>> {
+    preset_outline(name, w, h, adjs).map(|outline| outline.paths)
+}
+
+/// The outline of the preset `name` (`ST_ShapeType`, §20.1.10.56) in a `w` by
 /// `h` px box, with the adjust values `adjs` (`a:avLst`, §20.1.9.5) in place
 /// of its own where they name one. `None` for a name that is no preset.
 ///
 /// Its record in the table is run once from start to end, and no other is
 /// looked at. No preset uses an absolute length, so it is drawn in px.
-pub(crate) fn preset_paths(name: &str, w: f64, h: f64, adjs: &[(String, f64)]) -> Option<Vec<ShapePath>> {
+pub(crate) fn preset_outline(name: &str, w: f64, h: f64, adjs: &[(String, f64)]) -> Option<Outline> {
     const COMMAND: usize = OPERATORS.len();
     const PATH: usize = COMMAND + COMMANDS.len();
+    const ADJUST: usize = PATH + 1;
 
     let at = presets::PRESETS.binary_search_by_key(&name, |(preset, _)| preset).ok()?;
     let mut record = presets::PRESETS[at].1.iter();
     // Its own guides, whose places follow those of the built-in ones.
     let mut guides: Vec<f64> = Vec::new();
     let mut pen = Pen::default();
+    let mut text = Insets::default();
     while let Some(&code) = record.next() {
         let code = usize::from(code);
         let count = match code {
             0..COMMAND => OPERATORS[code].1,
             COMMAND..PATH => COMMANDS[code - COMMAND].2,
             PATH => 3,
-            _ => 2,
+            ADJUST => 2,
+            _ => 4,
         };
         // An operand is a number of 7 bits to the byte, the lowest first: twice
         // the place of a guide, or one more than twice a literal, whose sign is
@@ -485,7 +565,7 @@ pub(crate) fn preset_paths(name: &str, w: f64, h: f64, adjs: &[(String, f64)]) -
                 (_, literal) => -literal - 1.0,
             };
         }
-        let [x, y, z, ..] = operands;
+        let [x, y, z, last, ..] = operands;
         match code {
             0..COMMAND => guides.push(apply(code, [x, y, z])),
             COMMAND..PATH => pen.draw(COMMANDS[code - COMMAND].1, &operands[..count])?,
@@ -494,10 +574,11 @@ pub(crate) fn preset_paths(name: &str, w: f64, h: f64, adjs: &[(String, f64)]) -
                 let paint = z as usize;
                 pen.open((scale(x, w), scale(y, h)), FILL_MODES[paint / 2].1, paint % 2 == 1);
             }
-            _ => guides.push(adjust(ADJUSTS[x as usize], adjs).unwrap_or(y)),
+            ADJUST => guides.push(adjust(ADJUSTS[x as usize], adjs).unwrap_or(y)),
+            _ => text = Insets::of_text_rect([x, y, z, last], (w, h), 1.0),
         }
     }
-    pen.finish()
+    pen.finish(text)
 }
 
 /// The value `adjs` gives the adjust value `name`. The first one is `adj` in
@@ -514,24 +595,28 @@ fn adjust(name: &str, adjs: &[(String, f64)]) -> Option<f64> {
 
 // ─── custom geometry (§20.1.9.8 `a:custGeom`) ────────────────────────────────
 
-/// The paths of the `<a:custGeom>` markup `xml` in a `w_px` by `h_px` box.
+/// The outline of the `<a:custGeom>` markup `xml` in a `w_px` by `h_px` box.
 /// Its guides (`a:avLst`, `a:gdLst`) are evaluated once each, in the order of
-/// the file, in EMU; a path is drawn from its own units (`a:path@w`, `@h`),
-/// or in EMU where it names none. `None` when it draws nothing or a command
-/// is malformed: the caller then draws the shape's rectangle.
+/// the file, in EMU, and so is its text rectangle (`a:rect`, §20.1.9.22), the
+/// whole box where it has none; a path is drawn from its own units
+/// (`a:path@w`, `@h`), or in EMU where it names none. `None` when it draws
+/// nothing or a command is malformed: the caller then draws the shape's
+/// rectangle.
 ///
 /// An operand is a number or the name of a guide defined before it; any other
 /// is 0, as is a guide with no readable formula, so a formula never waits on
 /// another. Not read: `a:path@extrusionOk`, which only a 3-D extrusion needs,
-/// the text rectangle, and the handles and connection sites.
+/// and the handles and connection sites.
 ///
-/// Deviation, declared: a path with no size of its own, in a group that
-/// scales its shapes, is drawn at its unscaled size.
-pub(crate) fn custom_path(xml: &str, w_px: f64, h_px: f64) -> Option<Vec<ShapePath>> {
+/// Deviation, declared: a path with no size of its own, and a number that is
+/// an edge of the text rectangle, in a group that scales its shapes, are drawn
+/// at their unscaled size.
+pub(crate) fn custom_outline(xml: &str, w_px: f64, h_px: f64) -> Option<Outline> {
     use quick_xml::events::Event;
 
     let mut guides = Guides { size: (w_px * EMU_PER_PX, h_px * EMU_PER_PX), named: HashMap::new() };
     let mut pen = Pen::default();
+    let mut text = Insets::default();
     let mut operands: Vec<f64> = Vec::new();
     let mut reader = quick_xml::Reader::from_str(xml);
     reader.config_mut().expand_empty_elements = true;
@@ -543,6 +628,11 @@ pub(crate) fn custom_path(xml: &str, w_px: f64, h_px: f64) -> Option<Vec<ShapePa
                     b"arcTo" => &["wR", "hR", "stAng", "swAng"],
                     b"gd" => {
                         guides.define(attr(&e, "name"), attr(&e, "fmla"));
+                        &[]
+                    }
+                    b"rect" => {
+                        let edges = ["l", "t", "r", "b"].map(|edge| guides.value(attr(&e, edge)));
+                        text = Insets::of_text_rect(edges, guides.size, 1.0 / EMU_PER_PX);
                         &[]
                     }
                     b"path" => {
@@ -567,7 +657,7 @@ pub(crate) fn custom_path(xml: &str, w_px: f64, h_px: f64) -> Option<Vec<ShapePa
             _ => {}
         }
     }
-    pen.finish()
+    pen.finish(text)
 }
 
 /// The guides of a custom shape by name: its own as far as they are defined,
@@ -838,8 +928,8 @@ mod tests {
     }
 
     /// The table has a record for each name of `ST_ShapeType` (§20.1.10.56),
-    /// each decodes to its end, and its outline is finite in every box and
-    /// with every adjust value.
+    /// each decodes to its end, and its outline is finite and its text inside
+    /// the box in every box and with every adjust value.
     #[test]
     fn every_preset_of_the_schema_has_a_finite_outline() {
         for (name, _) in presets::PRESETS {
@@ -847,7 +937,9 @@ mod tests {
             for (w, h) in [(200.0, 120.0), (37.0, 410.0), (1.0, 0.0), (0.0, 0.0), (1e6, 0.5)] {
                 for adjusted in [None, Some(0.0), Some(-1e9), Some(1e9), Some(1e300)] {
                     let adjs: Vec<_> = adjusted.iter().flat_map(|v| ADJUSTS.map(|name| (name.to_owned(), *v))).collect();
-                    let paths = preset_paths(name, w, h, &adjs).unwrap_or_else(|| panic!("{name}"));
+                    let Outline { paths, text } = preset_outline(name, w, h, &adjs).unwrap_or_else(|| panic!("{name}"));
+                    assert!([text.left, text.top, text.right, text.bottom].iter().all(|side| *side >= 0.0), "{name}: {text:?}");
+                    assert!(text.left + text.right <= w && text.top + text.bottom <= h, "{name} in {w} by {h}, {adjusted:?}: {text:?}");
                     let mut points = paths.iter().flat_map(|path| testutil::flatten(&path.cmds)).flatten();
                     assert!(points.all(|(x, y)| x.is_finite() && y.is_finite()), "{name} in {w} by {h}, {adjusted:?}");
                 }
@@ -949,6 +1041,58 @@ mod tests {
         }
     }
 
+    /// The text rectangle of `outline` in a `w` by `h` box: its left, top, right
+    /// and bottom edge, whole px.
+    fn text_rect(outline: &Outline, (w, h): (f64, f64)) -> [i64; 4] {
+        let Insets { left, top, right, bottom } = outline.text;
+        [left, top, w - right, h - bottom].map(|edge| edge.round() as i64)
+    }
+
+    /// The text of a preset stands in the rectangle its definition names, which
+    /// follows the adjust values and the size.
+    #[test]
+    fn the_text_of_a_preset_has_a_rectangle_of_its_own() {
+        for (preset, adjs, size, want) in [
+            ("rect", &[][..], (200.0, 100.0), [0, 0, 200, 100]),
+            ("wedgeRectCallout", &[], (200.0, 100.0), [0, 0, 200, 100]),
+            ("ellipse", &[], (200.0, 100.0), [29, 15, 171, 85]),
+            ("roundRect", &[], (200.0, 100.0), [5, 5, 195, 95]),
+            ("roundRect", &[("adj", 50_000.0)], (200.0, 100.0), [15, 15, 185, 85]),
+            ("triangle", &[], (200.0, 120.0), [50, 60, 150, 120]),
+            ("triangle", &[("adj", 0.0)], (200.0, 120.0), [0, 60, 100, 120]),
+            ("rightArrow", &[], (200.0, 100.0), [0, 25, 175, 75]),
+            ("rightArrow", &[("adj1", 80_000.0)], (200.0, 100.0), [0, 10, 160, 90]),
+            // Three rectangles that the published definitions have wrong or not at all.
+            ("upArrow", &[], (100.0, 200.0), [25, 25, 75, 200]),
+            ("pie", &[], (100.0, 200.0), [15, 29, 85, 171]),
+            ("line", &[], (200.0, 100.0), [0, 0, 200, 100]),
+        ] {
+            assert_eq!(text_rect(&preset_outline(preset, size.0, size.1, &av(adjs)).unwrap(), size), want, "{preset} {adjs:?}");
+        }
+        let shaftless = preset_outline("rightArrow", 200.0, 100.0, &av(&[("adj1", 0.0)])).unwrap();
+        assert_eq!(text_rect(&shaftless, (200.0, 100.0)), [0, 0, 200, 100], "no room at all is the whole box");
+    }
+
+    /// All corners of the text rectangle lie in the outline, or on it. Not so in
+    /// every preset: the standard has them a little outside of a trapezoid, a
+    /// parallelogram, a ribbon, a chevron and the point of a `homePlate`.
+    #[test]
+    fn the_text_rectangle_lies_in_the_outline() {
+        for preset in [
+            "ellipse", "roundRect", "triangle", "rtTriangle", "diamond", "hexagon", "octagon", "plus", "star5",
+            "star12", "sun", "heart", "rightArrow", "leftRightArrow", "upArrow", "downArrow", "quadArrow", "can", "cube",
+            "teardrop", "wedgeEllipseCallout", "rightArrowCallout", "flowChartDecision", "flowChartMerge", "mathPlus",
+        ] {
+            for (w, h) in [(200.0, 100.0), (90.0, 240.0)] {
+                let outline = preset_outline(preset, w, h, &[]).unwrap();
+                let (Insets { left, top, right, bottom }, filled) = (outline.text, testutil::filled(&outline.paths));
+                for (x, y) in [(left + 1.0, top + 1.0), (w - right - 1.0, top + 1.0), (w - right - 1.0, h - bottom - 1.0), (left + 1.0, h - bottom - 1.0)] {
+                    assert!(point_in_path(&filled, x, y), "{preset} in {w} by {h}: {x}, {y}");
+                }
+            }
+        }
+    }
+
     /// Each path of `preset` in a 100 by 100 box: its shade, whether it is
     /// stroked, and whether it covers each of `at`.
     fn faces(preset: &str, at: &[(f64, f64)]) -> Vec<(Option<f64>, bool, Vec<bool>)> {
@@ -972,7 +1116,8 @@ mod tests {
     /// The paths of a custom shape with these guides and paths, in a 200 by
     /// 100 box.
     fn custom(guides: &str, paths: &str) -> Option<Vec<ShapePath>> {
-        custom_path(&format!("<a:custGeom><a:gdLst>{guides}</a:gdLst><a:pathLst>{paths}</a:pathLst></a:custGeom>"), 200.0, 100.0)
+        custom_outline(&format!("<a:custGeom><a:gdLst>{guides}</a:gdLst><a:pathLst>{paths}</a:pathLst></a:custGeom>"), 200.0, 100.0)
+            .map(|outline| outline.paths)
     }
 
     /// The value of `formula` in a 200 by 100 box, in EMU, read where a point
@@ -1074,7 +1219,7 @@ mod tests {
             <a:gdLst><a:gd name="a" fmla="pin 0 adj 50000"/><a:gd name="x1" fmla="*/ ss a 100000"/><a:gd name="x2" fmla="+- r 0 x1"/></a:gdLst>
             <a:pathLst><a:path><a:moveTo><a:pt x="l" y="x1"/></a:moveTo><a:arcTo wR="x1" hR="x1" stAng="cd2" swAng="cd4"/>
             <a:lnTo><a:pt x="x2" y="t"/></a:lnTo><a:lnTo><a:pt x="r" y="b"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
-        let paths = custom_path(xml, 200.0, 100.0).unwrap();
+        let paths = custom_outline(xml, 200.0, 100.0).unwrap().paths;
         assert_eq!(
             paths[0].cmds,
             [
@@ -1121,6 +1266,38 @@ mod tests {
         let oval = format!(r#"<a:path><a:moveTo><a:pt x="l" y="vc"/></a:moveTo>{}{}{}{}<a:close/></a:path>"#, quarter("cd2"), quarter("3cd4"), quarter("0"), quarter("cd4"));
         let cmds = &custom("", &oval).unwrap()[0].cmds;
         assert_eq!(cmds[1..], [Arc { cx: 100.0, cy: 50.0, rx: 100.0, ry: 50.0, start_deg: 180.0, sweep_deg: 360.0 }, Close]);
+    }
+
+    /// The text rectangle of a custom shape (§20.1.9.22) is worked out from its
+    /// guides, in EMU. What of it lies outside of the box is not used, and one
+    /// with no room in it, or none, is the box.
+    #[test]
+    fn a_custom_shape_names_the_rectangle_of_its_text() {
+        let rect = |guides: &str, edges: &str| {
+            let rect = if edges.is_empty() { String::new() } else { format!("<a:rect {edges}/>") };
+            let path = r#"<a:path><a:moveTo><a:pt x="l" y="t"/></a:moveTo><a:lnTo><a:pt x="r" y="b"/></a:lnTo></a:path>"#;
+            let xml = format!("<a:custGeom><a:gdLst>{guides}</a:gdLst>{rect}<a:pathLst>{path}</a:pathLst></a:custGeom>");
+            text_rect(&custom_outline(&xml, 200.0, 100.0).unwrap(), (200.0, 100.0))
+        };
+        let whole = [0, 0, 200, 100];
+        assert_eq!(rect("", ""), whole);
+        assert_eq!(rect("", r#"l="l" t="t" r="r" b="b""#), whole);
+        let guide = r#"<a:gd name="x" fmla="*/ w 1 4"/><a:gd name="y" fmla="+- b 0 95250"/>"#;
+        assert_eq!(rect(guide, r#"l="x" t="190500" r="r" b="y""#), [50, 20, 200, 90]);
+        assert_eq!(rect("", r#"l="-95250" t="190500" r="9999999" b="b""#), [0, 20, 200, 100], "past the box");
+        let nothing = r#"<a:gd name="n" fmla="*/ w h 0"/><a:gd name="far" fmla="val 1e300"/>"#;
+        for edges in [
+            r#"l="r" t="t" r="l" b="b""#,
+            r#"l="hc" t="t" r="hc" b="b""#,
+            r#"l="l" t="t" r="n" b="b""#,
+            r#"l="l" t="t" r="r" b="missing""#,
+            r#"l="far" t="t" r="r" b="b""#,
+            r#"l="l" t="t" r="4000" b="b""#,
+            r#"l="nan" t="inf" r="-inf" b="b b""#,
+            r#"t="t" b="b""#,
+        ] {
+            assert_eq!(rect(nothing, edges), whole, "{edges}");
+        }
     }
 
     #[test]

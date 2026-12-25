@@ -12,6 +12,7 @@ use ooxml_xml::RawXmlElement;
 use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::{css_font, FaceCache, FontCache};
+use crate::engine::geom::Insets;
 use crate::engine::paint::{Painter, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP};
 use crate::engine::numfmt::MAX_CELL_CHARS;
 use crate::engine::raw_xml::{child, first_chars};
@@ -108,14 +109,15 @@ impl ShapeText {
         text_body::faces_of(&self.body.p, &RULES, &self.chain(style, theme), theme, add);
     }
 
-    /// Lay it in a shape of `size` that turns by `turn`.
+    /// Lay it in a shape of `size` that turns by `turn`, in whose outline it stands
+    /// `room` in from each side of the frame ([`ShapePaint::text`]).
     ///
     /// As seen in Excel, a text that is higher than its box runs over its foot, over both
     /// of its ends or over its top, by where it is held (`bodyPr@anchor`).
-    pub(crate) fn lay(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, size: (f64, f64), turn: Transform, fonts: &FontCache) -> LaidText {
+    pub(crate) fn lay(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, size: (f64, f64), turn: Transform, room: Insets, fonts: &FontCache) -> LaidText {
         let body = Some(&*self.body.body_pr);
         let paragraphs = build_paragraphs_from_inner(&self.body.p, &RULES, &self.chain(style, theme), theme, fonts);
-        let at = TextBox::of(&self.body.body_pr, size, turn);
+        let at = TextBox::of(&self.body.body_pr, size, turn, room);
         let (x, y, w, h) = at.inner;
         let walked = text_body::walk_paragraph_stack(&paragraphs, x, y, w, text_body::text_wrap(body), fonts);
         let runs: Vec<WalkRun> = walked.into_iter().flat_map(|p| p.runs).collect();
@@ -146,7 +148,7 @@ impl ShapeText {
 /// Where a text is laid, px from the corner of the frame of its shape, before it turns
 /// about the middle of the frame.
 struct TextBox {
-    /// All of it, and what its insets leave.
+    /// The text rectangle of the outline, and what the insets leave of it.
     outer: Xywh,
     inner: Xywh,
     turn: Transform,
@@ -155,8 +157,12 @@ struct TextBox {
 }
 
 impl TextBox {
-    /// The box in a shape of `size` that turns by `shape_turn`.
+    /// The box in a shape of `size` that turns by `shape_turn`, `room` in from the sides
+    /// of its frame.
     ///
+    /// - An outline that is no rectangle has a smaller one inside it for its text, which
+    ///   its definition names (`a:rect`, §20.1.9.22), as seen in Excel. Not seen: that the
+    ///   text is cut at it.
     /// - Vertical text (`bodyPr@vert`) is laid in the box stood on its end. Its insets are
     ///   those of the shape, as seen in Excel.
     /// - Upright text (`bodyPr@upright`) stands, whatever its shape does. As seen in Excel
@@ -167,31 +173,33 @@ impl TextBox {
     ///   in Excel.
     ///
     /// Deviations, declared:
-    /// - The box is the frame of the shape. As seen in Excel, an outline that is no
-    ///   rectangle has a smaller one inside it, which its definition names (`a:rect`,
-    ///   §20.1.9.22).
     /// - East Asian, Mongolian and stacked vertical text is laid as `vert`, its letters on
     ///   their side.
     /// - Text that is to shrink to its box (`a:normAutofit`) does not.
     /// - A text that ends in an ellipsis where it is cut (`@vertOverflow`) has none.
-    fn of(body: &CTTextBodyProperties, size: (f64, f64), shape_turn: Transform) -> Self {
+    fn of(body: &CTTextBodyProperties, size: (f64, f64), shape_turn: Transform, room: Insets) -> Self {
         let upright = body.upright.unwrap_or(false);
-        let (w, h) = if upright && shape_turn.on_end() { (size.1, size.0) } else { size };
-        let insets = text_body::text_insets(Some(body));
-        let (left, top, right, bottom) = (insets.left, insets.top, insets.right, insets.bottom);
+        let on_end = upright && shape_turn.on_end();
+        let (w, h) = if on_end { (size.1, size.0) } else { size };
+        let turn = shape_turn.text(body.rot.map(i64::from), upright);
+        let frame = (0.0, 0.0, size.0, size.1);
+        let room = room.for_text(&shape_turn.matrix(frame), &turn.matrix(frame), on_end);
         let cuts_x = body.horz_overflow == Some(STTextHorzOverflowType::Clip);
         let cuts_y = matches!(body.vert_overflow, Some(STTextVertOverflowType::Clip | STTextVertOverflowType::Ellipsis));
-        // As one reads it: its size, the insets around it and where it is cut.
-        let (quarter, (w, h), (left, top, right, bottom), cuts) = match body.vert {
-            None | Some(STTextVerticalType::Horz) => (0, (w, h), (left, top, right, bottom), (cuts_x, cuts_y)),
-            Some(STTextVerticalType::Vert270) => (16_200_000, (h, w), (bottom, left, top, right), (cuts_y, cuts_x)),
-            Some(_) => (5_400_000, (h, w), (top, right, bottom, left), (cuts_y, cuts_x)),
+        // As one reads it: its size, what is around it and where it is cut.
+        let (quarter, (w, h), stood, cuts): (_, _, fn(Insets) -> Insets, _) = match body.vert {
+            None | Some(STTextVerticalType::Horz) => (0, (w, h), |i| i, (cuts_x, cuts_y)),
+            Some(STTextVerticalType::Vert270) => {
+                (16_200_000, (h, w), |i| Insets { left: i.bottom, top: i.left, right: i.top, bottom: i.right }, (cuts_y, cuts_x))
+            }
+            Some(_) => (5_400_000, (h, w), |i| Insets { left: i.top, top: i.right, right: i.bottom, bottom: i.left }, (cuts_y, cuts_x)),
         };
-        let (x, y) = ((size.0 - w) / 2.0, (size.1 - h) / 2.0);
-        let turn = shape_turn.text(body.rot.map(i64::from), upright);
+        let inside = |(x, y, w, h): Xywh, i: Insets| (x + i.left, y + i.top, w - i.left - i.right, h - i.top - i.bottom);
+        let frame = ((size.0 - w) / 2.0, (size.1 - h) / 2.0, w, h);
+        let insets = stood(text_body::text_insets(Some(body)));
         TextBox {
-            outer: (x, y, w, h),
-            inner: (x + left, y + top, w - left - right, h - top - bottom),
+            outer: inside(frame, stood(room)),
+            inner: inside(frame, insets.inside(stood(room), w)),
             turn: Transform::of(Some(turn.angle() + quarter), false, false),
             cuts,
         }

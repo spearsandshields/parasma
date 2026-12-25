@@ -823,24 +823,29 @@ impl PmlRenderer {
 // walk the lines in them with `engine::text_body::walk_paragraph_stack`, so their
 // geometry can never drift.
 
-/// The inset text box `(text_x, text_y, text_w)` for a shape's paragraph stack —
-/// the bodyPr insets plus the vertical anchor offset (§21.1.2.1.1). Extracted
-/// verbatim from `render_page_clipped`'s per-shape block so paint + selection
-/// share one formula.
+/// The inset text box `(text_x, text_y, text_w)` for a shape's paragraph stack:
+/// the insets inside the text rectangle of its outline (§20.1.9.22), plus the
+/// vertical anchor offset (§21.1.2.1.1). Paint and selection share it.
+///
+/// Text that is held by its middle or its foot and is too tall for the
+/// rectangle runs over the top of it. Deviation, declared: only as far up as
+/// the inset from the top of the frame, where Excel was seen to let the text of
+/// a rectangle run on.
 pub(crate) fn shape_text_box(sh: &shape::SlideShape, font_cache: &FontCache) -> (f64, f64, f64) {
     let text_x = sh.x + sh.insets.left;
     let text_w = (sh.w - sh.insets.left - sh.insets.right).max(0.0);
-    let avail_h = (sh.h - sh.insets.top - sh.insets.bottom).max(0.0);
+    let avail_h = sh.h - sh.insets.top - sh.insets.bottom;
+    let highest = -sh.paint.text.for_text(&sh.transform, &sh.text_transform, false).top;
     let band_top = sh.y + sh.insets.top;
     let text_y = match sh.anchor {
         VAnchor::Top => band_top,
         VAnchor::Center => {
             let block_h = stack_height(&sh.paragraphs, text_w, sh.wrap, font_cache);
-            band_top + ((avail_h - block_h) / 2.0).max(0.0)
+            band_top + ((avail_h - block_h) / 2.0).max(highest)
         }
         VAnchor::Bottom => {
             let block_h = stack_height(&sh.paragraphs, text_w, sh.wrap, font_cache);
-            band_top + (avail_h - block_h).max(0.0)
+            band_top + (avail_h - block_h).max(highest)
         }
     };
     (text_x, text_y, text_w)

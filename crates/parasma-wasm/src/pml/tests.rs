@@ -1479,10 +1479,11 @@ fn upright_text_stays_upright_in_a_turned_shape() {
     }
 }
 
-/// `flipH="1"` mirrors the geometry left to right in its frame, and leaves
-/// the text exactly as an unflipped shape draws it: never mirrored.
-/// `flipV="1"` mirrors the geometry top to bottom and turns the text half
-/// round. A right triangle shows the mirroring: its right angle moves.
+/// `flipH="1"` mirrors the geometry left to right in its frame, and draws the
+/// text as an unflipped shape does, never mirrored, where the rectangle for it
+/// went: in a right triangle, whose right angle moves, that is a third of its
+/// width away. `flipV="1"` mirrors the geometry top to bottom and turns the
+/// text half round.
 #[test]
 fn a_flipped_shape_mirrors_its_geometry_but_not_its_text() {
     let (x, y, w, h) = shape_frame();
@@ -1491,15 +1492,115 @@ fn a_flipped_shape_mirrors_its_geometry_but_not_its_text() {
     let mirror_h: Vec<_> = upright.path.iter().map(|&(px, py)| (2.0 * x + w - px, py)).collect();
     assert_same_points(&mirrored_h.path, &mirror_h, "flipH: the outline");
     assert_linear(mirrored_h.fill, [-1.0, 0.0, 0.0, 1.0], "flipH: the fill");
-    assert_eq!(mirrored_h.text, upright.text, "flipH: the text is drawn as unflipped");
+    assert_eq!(mirrored_h.text.len(), upright.text.len(), "the same text");
+    for ((text, m, at), (_, _, (ux, uy))) in mirrored_h.text.iter().zip(&upright.text) {
+        assert_linear(*m, UPRIGHT, &format!("flipH: {text}"));
+        assert_point(*at, (ux + w / 3.0, *uy), text);
+    }
 
     let mirrored_v = shape_drawn(turned_shape_deck("rtTriangle", r#"flipV="1""#, ""));
     let mirror_v: Vec<_> = upright.path.iter().map(|&(px, py)| (px, 2.0 * y + h - py)).collect();
     assert_same_points(&mirrored_v.path, &mirror_v, "flipV: the outline");
-    for ((text, m, at), (_, _, at_upright)) in mirrored_v.text.iter().zip(&upright.text) {
+    for ((text, m, at), (_, _, (ux, uy))) in mirrored_v.text.iter().zip(&upright.text) {
         assert_linear(*m, [-1.0, 0.0, 0.0, -1.0], &format!("flipV: {text}"));
-        assert_point(*at, quarter_about((x, y, w, h), quarter_about((x, y, w, h), *at_upright)), text);
+        assert_point(*at, quarter_about((x, y, w, h), quarter_about((x, y, w, h), (ux + w / 3.0, *uy))), text);
     }
+}
+
+/// How far the text of a [`shape_slide`] with `geometry` stands from where a
+/// rectangle has it, both with `xfrm` and `body`.
+fn text_moves_by(geometry: &str, xfrm: &str, body: &str) -> (f64, f64) {
+    let rect = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+    let at = |geometry: &str| shape_drawn(one_slide_deck(&shape_slide("rect", xfrm, body).replace(rect, geometry))).text[0].2;
+    let (from, to) = (at(rect), at(geometry));
+    (to.0 - from.0, to.1 - from.1)
+}
+
+/// The text of a shape stands in the rectangle its outline has for it
+/// (§20.1.9.22), which follows the adjust values, and turns with the shape.
+#[test]
+fn a_text_stands_in_the_rectangle_of_its_outline() {
+    let (.., w, h) = shape_frame();
+    let preset = |name: &str, adj: &str| format!(r#"<a:prstGeom prst="{name}"><a:avLst>{adj}</a:avLst></a:prstGeom>"#);
+    let moves = |geometry: &str, xfrm: &str, body: &str, want: (f64, f64)| {
+        assert_point(text_moves_by(geometry, xfrm, body), want, &format!("{geometry} {xfrm} {body}"));
+    };
+    // A corner of the rectangle in an oval lies on it, at 45 degrees.
+    let (x, y) = ((1.0 - 0.5f64.sqrt()) / 2.0 * w, (1.0 - 0.5f64.sqrt()) / 2.0 * h);
+    let oval = preset("ellipse", "");
+    moves(&oval, "", "", (x, y));
+    moves(&oval, "", r#"lIns="0" tIns="0""#, (x, y));
+    moves(&oval, r#"flipH="1""#, "", (x, y));
+    moves(&oval, r#"flipV="1""#, "", (-x, -y));
+    moves(&oval, r#"rot="5400000""#, "", (-y, x));
+    moves(&oval, r#"rot="5400000""#, r#"upright="1""#, (x, y));
+    moves(&oval, "", r#"rot="5400000""#, (-y, x));
+    // Held by its middle it moves across alone, and by its foot up.
+    moves(&oval, "", r#"anchor="ctr""#, (x, 0.0));
+    moves(&oval, "", r#"anchor="b""#, (x, -y));
+
+    let shaft = |adj1: f64| (h - h * adj1 / 100_000.0) / 2.0;
+    moves(&preset("rightArrow", ""), "", "", (0.0, shaft(50_000.0)));
+    moves(&preset("rightArrow", r#"<a:gd name="adj1" fmla="val 80000"/>"#), "", "", (0.0, shaft(80_000.0)));
+    moves(&preset("wedgeRectCallout", r#"<a:gd name="adj1" fmla="val -90000"/>"#), "", "", (0.0, 0.0));
+
+    let custom = |rect: &str| {
+        let path = r#"<a:pathLst><a:path><a:moveTo><a:pt x="l" y="b"/></a:moveTo><a:lnTo><a:pt x="hc" y="t"/></a:lnTo><a:lnTo><a:pt x="r" y="b"/></a:lnTo><a:close/></a:path></a:pathLst>"#;
+        format!(r#"<a:custGeom><a:gdLst><a:gd name="x" fmla="*/ w 1 4"/></a:gdLst>{rect}{path}</a:custGeom>"#)
+    };
+    moves(&custom(r#"<a:rect l="x" t="vc" r="r" b="b"/>"#), "", "", (w / 4.0, h / 2.0));
+    moves(&custom(r#"<a:rect l="r" t="b" r="l" b="t"/>"#), "", "", (0.0, 0.0));
+    moves(&custom(""), "", "", (0.0, 0.0));
+}
+
+/// Text that is too tall for the rectangle in its outline is still held by its
+/// middle or its foot, over the rectangle and as far up as a plain box holds
+/// it, so no line leaves the shape that a plain box would show in it.
+#[test]
+fn a_text_too_tall_for_its_outline_keeps_its_middle() {
+    let baselines = |geometry: &str, count: usize, anchor: &str| {
+        let paragraph = r#"<a:p><a:r><a:rPr lang="en-US" sz="1200"/><a:t>Turned</a:t></a:r></a:p>"#;
+        let slide = shape_slide(geometry, "", &format!(r#"anchor="{anchor}""#)).replace(paragraph, &paragraph.repeat(count));
+        let drawn = shape_drawn(one_slide_deck(&slide)).text;
+        assert_eq!(drawn.len(), count);
+        drawn.iter().map(|(_, _, at)| at.1).collect::<Vec<_>>()
+    };
+    // One line has room, two have room in the box alone, and four nowhere.
+    for (count, anchor) in [(1, "ctr"), (2, "ctr"), (2, "b"), (4, "ctr"), (4, "b")] {
+        let (oval, plain) = (baselines("ellipse", count, anchor), baselines("rect", count, anchor));
+        let up = if (count, anchor) == (2, "b") { plain[0] - oval[0] } else { 0.0 };
+        assert!((0.0..3.0).contains(&up), "{count} {anchor}: {up}");
+        assert!(oval.iter().zip(&plain).all(|(o, p)| (p - o - up).abs() < 1e-6), "{count} {anchor}: {oval:?} {plain:?}");
+    }
+}
+
+/// Insets that are wider than the rectangle in an outline leave its text in the
+/// middle of it, a word on each line, and do not let it run out in one.
+#[test]
+fn a_text_without_width_in_its_outline_still_wraps() {
+    let (x, _, w, _) = shape_frame();
+    let slide = shape_slide("ellipse", "", r#"lIns="762000" rIns="762000""#)
+        .replace("<a:p><a:r>", r#"<a:p><a:pPr algn="ctr"/><a:r>"#)
+        .replace(">Turned<", ">Turned Turned<");
+    let drawn = shape_drawn(one_slide_deck(&slide)).text;
+    let [(_, _, first), (_, _, second)] = &drawn[..] else { panic!("two lines: {drawn:?}") };
+    // The blank that ends the first line counts in its width.
+    assert!(first.1 < second.1 && (0.0..5.0).contains(&(second.0 - first.0)), "{drawn:?}");
+    let half = x + w / 2.0 - first.0;
+    assert!((10.0..30.0).contains(&half), "half a word is left of the middle: {half}");
+}
+
+/// A click and a drag find the text of an oval where it is drawn.
+#[test]
+fn the_text_of_an_oval_is_hit_where_it_stands() {
+    use crate::engine::fonts::FontCache;
+    use crate::pml::select::hit_test;
+    let fc = FontCache::new();
+    let page = PmlRenderer::from_pptx(turned_shape_deck("ellipse", "", "")).expect("pptx loads").build_pages_for_test(&fc).remove(0);
+    let (x, y) = shape_drawn(turned_shape_deck("ellipse", "", "")).text[0].2;
+    let hit = |x: f64| hit_test(&page, 0, x, y - 4.0, None, &fc).expect("the text is hit").byte;
+    assert_eq!(hit(x + 0.5), 0, "its first letter begins where it is drawn");
+    assert!(hit(x + 30.0) > 1, "and its others follow");
 }
 
 /// A shape that does not turn (`rot="0"`, a whole turn, flips set off, a
@@ -1819,7 +1920,8 @@ fn group_deck(attrs: &str, children: &str) -> Vec<u8> {
 /// A group flipped left to right (`flipH="1"`) mirrors what it holds about
 /// its own centre, inside its own box: an arrow pointing right points left,
 /// on the arrow's mirror image. Its text is not mirrored, only carried to
-/// where the arrow went.
+/// where the arrow went: it now begins behind the tip, a quarter of the
+/// arrow's height in, and not at its tail.
 #[test]
 fn a_flipped_group_mirrors_its_arrow_inside_its_own_box() {
     let arrow = sp_xml("rightArrow", "", CHILD, "Arrow");
@@ -1836,7 +1938,7 @@ fn a_flipped_group_mirrors_its_arrow_inside_its_own_box() {
     let span = |path: &[(f64, f64)]| path.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), p| (l.min(p.0), r.max(p.0)));
     assert_eq!(tip(&upright.path), span(&upright.path).1, "upright, it points right");
     assert_eq!(tip(&flipped.path), span(&flipped.path).0, "flipped, it points left");
-    let moved = mirror(centre(CHILD)).0 - centre(CHILD).0;
+    let moved = mirror(centre(CHILD)).0 - centre(CHILD).0 + CHILD.3 / 4.0;
     assert_eq!(flipped.text.len(), upright.text.len(), "the same text");
     for ((text, m, at), (was, _, at_upright)) in flipped.text.iter().zip(&upright.text) {
         assert_eq!(text, was);
@@ -1903,13 +2005,14 @@ fn a_two_level_nested_group_composes() {
     let land = |(x, y): (f64, f64)| quarter_about(GROUP, (400.0 - x, y));
     assert_same_points(&upright.path, &[(100.0, 100.0), (100.0, 140.0), (200.0, 140.0)], "laid out upright");
     assert_same_points(&nested.path, &upright.path.iter().map(|&p| land(p)).collect::<Vec<_>>(), "the outline");
-    // The text goes where the triangle's centre goes, turned a quarter.
+    // The text goes where the triangle's centre goes, turned a quarter, and
+    // to the other side of the mirrored triangle, a third of its width off.
     let c = centre((100.0, 100.0, 100.0, 40.0));
     let to = land(c);
     assert_eq!(nested.text.len(), upright.text.len(), "the same text");
     for ((text, m, at), (_, _, (ux, uy))) in nested.text.iter().zip(&upright.text) {
         assert_linear(*m, QUARTER_TURN, text);
-        assert_point(*at, (to.0 - (uy - c.1), to.1 + (ux - c.0)), text);
+        assert_point(*at, (to.0 - (uy - c.1), to.1 + (ux - c.0) + 100.0 / 3.0), text);
     }
 }
 

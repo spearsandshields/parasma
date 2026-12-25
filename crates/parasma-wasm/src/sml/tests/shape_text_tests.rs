@@ -268,6 +268,65 @@ fn a_flipped_shape_does_not_mirror_its_text() {
     assert_eq!(text(r#"flipV="1""#).way, (-1, 0), "it is on its head");
 }
 
+/// Where an outline has its own rectangle for a text (§20.1.9.22), the text stands in it,
+/// and goes where the turned or mirrored outline has it.
+#[test]
+fn a_text_stands_in_the_rectangle_of_its_outline() {
+    let (w, h) = BOX;
+    let preset = |name: &str, adj: &str| format!(r#"<a:prstGeom prst="{name}"><a:avLst>{adj}</a:avLst></a:prstGeom>"#);
+    let one_in = |geometry: &str, body: &str, xfrm: &str| {
+        let props = format!("<a:xfrm {xfrm}>{}</a:xfrm>{geometry}", emu_box(0, 0, 10, 10));
+        one(&shape(&props, &text_body(body, "", &paragraphs(&["word"]))))
+    };
+    let moves = |geometry: &str, body: &str, xfrm: &str, want: (f64, f64)| {
+        let (from, to) = (one_in(RECT, body, xfrm), one_in(geometry, body, xfrm));
+        assert_eq!(from.way, to.way);
+        let by = (to.at.0 - from.at.0, to.at.1 - from.at.1);
+        assert!(near(by.0, want.0) && near(by.1, want.1), "{geometry} {body} {xfrm}: {by:?}, not {want:?}");
+    };
+    let corner = (1.0 - 0.5f64.sqrt()) / 2.0;
+    let (x, y) = (corner * w, corner * h);
+    let oval = preset("ellipse", "");
+    moves(&oval, "", "", (x, y));
+    moves(&oval, r#"anchor="ctr""#, "", (x, 0.0));
+    moves(&oval, r#"anchor="b""#, "", (x, -y));
+    moves(&oval, r#"vert="vert""#, "", (-x, y));
+    moves(&oval, r#"vert="vert270""#, "", (x, -y));
+    moves(&preset("rightArrow", ""), "", "", (0.0, h / 4.0));
+    moves(&preset("rightArrow", r#"<a:gd name="adj1" fmla="val 80000"/>"#), "", "", (0.0, h / 10.0));
+    let triangle = preset("rtTriangle", "");
+    moves(&triangle, "", "", (w / 12.0, h * 7.0 / 12.0));
+    moves(&triangle, r#"vert="vert""#, "", (-w * 5.0 / 12.0, h * 7.0 / 12.0));
+    moves(&triangle, "", r#"flipH="1""#, (w * 5.0 / 12.0, h * 7.0 / 12.0));
+    moves(&triangle, "", r#"flipV="1""#, (-w * 5.0 / 12.0, -h * 7.0 / 12.0));
+    // A quarter turn puts the right angle at the top left.
+    moves(&triangle, "", r#"rot="5400000""#, (-w * 7.0 / 12.0, h / 12.0));
+    moves(&triangle, r#"upright="1""#, r#"rot="5400000""#, (w / 12.0, h / 12.0));
+    let path = r#"<a:pathLst><a:path><a:moveTo><a:pt x="l" y="b"/></a:moveTo><a:lnTo><a:pt x="r" y="t"/></a:lnTo></a:path></a:pathLst>"#;
+    let custom = |rect: &str| format!(r#"<a:custGeom><a:gdLst><a:gd name="x" fmla="*/ w 1 4"/></a:gdLst>{rect}{path}</a:custGeom>"#);
+    moves(&custom(r#"<a:rect l="x" t="vc" r="r" b="b"/>"#), "", "", (w / 4.0, h / 2.0));
+    moves(&custom(r#"<a:rect l="r" t="b" r="l" b="t"/>"#), "", "", (0.0, 0.0));
+}
+
+/// Insets that are wider than the rectangle in an outline do not let the text run out of
+/// it in one line. Text that goes down has its room between the top and the foot.
+#[test]
+fn a_text_without_width_in_its_outline_still_wraps() {
+    let oval = r#"<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>"#;
+    let wide = |px: f64| (px * 0.45 * EMU_PER_PX) as i64;
+    for (body, along) in [
+        (format!(r#"lIns="{0}" rIns="{0}""#, wide(BOX.0)), (1, 0)),
+        (format!(r#"vert="vert" tIns="{0}" bIns="{0}""#, wide(BOX.1)), (0, 1)),
+    ] {
+        let seen = seen(&shape(oval, &text_body(&body, "", &paragraphs(&["word word word"]))));
+        let words: Vec<_> = seen.iter().filter(|s| s.text.contains("word")).collect();
+        assert_eq!(words.len(), 3, "{body}: {seen:?}");
+        assert!(words.iter().all(|word| word.way == along), "{body}: {seen:?}");
+        let ahead = |word: &Seen| if along == (1, 0) { word.at.0 } else { word.at.1 };
+        assert!(words.iter().all(|word| near(ahead(word), ahead(words[0]))), "each on its own line, {body}: {seen:?}");
+    }
+}
+
 /// `anchorCtr` centres the lines as one block, and `algn` each of them.
 #[test]
 fn a_block_of_lines_is_centred() {

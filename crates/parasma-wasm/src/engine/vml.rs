@@ -18,7 +18,7 @@ use ooxml_xml::{RawXmlElement, RawXmlNode};
 
 use super::color::{css_color, preset_color, system_color};
 use super::effect::OuterShadow;
-use super::geom::{connector_path, Insets, open_path_ends, preset_paths, ShapePath};
+use super::geom::{connector_path, open_path_ends, preset_outline, Insets, Outline, ShapePath};
 use super::images::{ImageCrop, PictureStyle, RelativeRect};
 use super::raw_xml::{decode_xml_entities, raw_attr, raw_children, xml_local_name};
 use super::shape::{
@@ -192,8 +192,8 @@ pub(crate) struct VmlShape<'a> {
     pub(crate) shadow: Option<VmlShadow>,
 }
 
-/// The outline of a shape, as the shared preset path of its frame draws it
-/// ([`VmlGeometry::paths`]).
+/// The outline of a shape, as the shared preset of its frame draws it
+/// ([`VmlGeometry::outline`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum VmlGeometry {
     /// `v:rect` (Part 4 §19.1.2.16), or a shape whose path is its frame.
@@ -211,24 +211,32 @@ pub(crate) enum VmlGeometry {
 }
 
 impl VmlGeometry {
-    /// The paths in a frame `w` by `h` px, in the frame's own px: the
+    /// The outline in a frame `w` by `h` px, in the frame's own px: the
     /// DrawingML preset of the same outline (`rect`, `roundRect`, `ellipse`;
     /// §20.1.9.18), so a legacy rectangle and a DrawingML one are one path.
     /// A rounded rectangle's `arcsize` a is the preset's `adj` of a × 50,000:
     /// both are fractions of the shorter side, the one of its half.
-    pub(crate) fn paths(self, (w, h): (f64, f64)) -> Option<Vec<ShapePath>> {
+    ///
+    /// Deviation, declared: the text of an oval and of a rounded rectangle
+    /// stands in the text rectangle of the preset too, where Part 4 §19.1.2.14
+    /// (`textboxrect`) names the whole frame for a shape that says nothing.
+    /// Word writes one shape in both forms, and the `textboxrect` it writes for
+    /// others is that of their presets. The attribute itself is not read: Word
+    /// writes it for shapes whose path this reader does not draw, and their
+    /// text stands in the frame that is drawn for them.
+    pub(crate) fn outline(self, (w, h): (f64, f64)) -> Option<Outline> {
         match self {
-            VmlGeometry::Rect => preset_paths("rect", w, h, &[]),
-            VmlGeometry::RoundRect { arcsize } => preset_paths(
+            VmlGeometry::Rect => preset_outline("rect", w, h, &[]),
+            VmlGeometry::RoundRect { arcsize } => preset_outline(
                 "roundRect",
                 w,
                 h,
                 &[("adj".to_owned(), arcsize.clamp(0.0, 1.0) * 50_000.0)],
             ),
-            VmlGeometry::Oval => preset_paths("ellipse", w, h, &[]),
+            VmlGeometry::Oval => preset_outline("ellipse", w, h, &[]),
             VmlGeometry::Line { reversed: (x, y) } => {
                 let cmds = connector_path("line", &[], (w, h), (x, y));
-                Some(vec![ShapePath { cmds, fill: None, stroke: true }])
+                Some(Outline { paths: vec![ShapePath { cmds, fill: None, stroke: true }], text: Insets::default() })
             }
         }
     }
@@ -866,7 +874,7 @@ impl<'a> VmlShape<'a> {
     }
 
     /// The shape's paint in the shared shape model, on a frame `size` px:
-    /// its outline's paths ([`VmlGeometry::paths`]), or the frame's rectangle
+    /// its outline ([`VmlGeometry::outline`]), or the frame's rectangle
     /// when this reader draws no path of it; its fill, which a line does not
     /// take; its line, with the heads its stroke names at the ends of a line
     /// ([`LineEnd`], Part 4 §19.1.2.21: a closed path takes none); and its
@@ -875,7 +883,7 @@ impl<'a> VmlShape<'a> {
     /// Deviation, declared: a fill of any `type` (gradient, pattern, tile,
     /// picture) draws as its colour.
     pub(crate) fn paint(&self, size: (f64, f64)) -> ShapePaint {
-        let geometry = self.geometry.and_then(|g| g.paths(size));
+        let (geometry, text) = self.geometry.and_then(|g| g.outline(size)).map(|Outline { paths, text }| (paths, text)).unzip();
         let line = matches!(self.geometry, Some(VmlGeometry::Line { .. }));
         let outline = self.stroke.on.then(|| ShapeOutline {
             color: self.stroke.color.clone(),
@@ -894,6 +902,7 @@ impl<'a> VmlShape<'a> {
         };
         ShapePaint {
             geometry,
+            text: text.unwrap_or_default(),
             fill: (self.fill.on && !line)
                 .then(|| ShapeFill::Solid(css_color(&self.fill.color, self.fill.opacity))),
             outline,
@@ -1277,6 +1286,7 @@ fn insets(raw: Option<&str>) -> Insets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::geom::preset_paths;
     use crate::engine::shape::ShapeFill;
 
     /// Parse one element (and its subtree) from markup.

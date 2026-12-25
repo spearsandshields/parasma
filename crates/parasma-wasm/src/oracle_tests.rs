@@ -17319,6 +17319,68 @@ fn a_text_box_places_its_text_by_its_margins_and_anchor() {
     assert!(((centre - top) * 2.0 - (bottom - top)).abs() < 1e-6, "centre is halfway to bottom");
 }
 
+/// The text of a Word shape stands inside its margins in the rectangle that its
+/// outline has for it (§20.1.9.22), and wraps at the width of that.
+#[test]
+fn a_word_shape_lays_its_text_in_the_rectangle_of_its_outline() {
+    let (w, h) = (192.0, 48.0);
+    let boxed = |geometry: &str, xfrm: &str, body: &str, text: &str| {
+        let docx = wrapped_text_box_docx("wps", text, "Fallbackbranch");
+        let docx = unzip_replace(docx, "word/document.xml", r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#, geometry);
+        let docx = unzip_replace(docx, "word/document.xml", "<a:xfrm>", &format!("<a:xfrm {xfrm}>"));
+        layout(unzip_replace(docx, "word/document.xml", "<wps:bodyPr/>", &format!("<wps:bodyPr {body}/>")))
+    };
+    let rect = r#"<a:prstGeom prst="rect"/>"#;
+    let moves = |geometry: &str, xfrm: &str, body: &str, (x, y): (f64, f64)| {
+        let at = |geometry: &str| text_box_first_line(&boxed(geometry, xfrm, body, "Inner"));
+        let ((x0, y0), (x1, y1)) = (at(rect), at(geometry));
+        assert!((x1 - x0 - x).abs() < 1e-6 && (y1 - y0 - y).abs() < 1e-6, "{geometry} {xfrm} {body}: by {}, {}, not {x}, {y}", x1 - x0, y1 - y0);
+    };
+    let corner = (1.0 - 0.5f64.sqrt()) / 2.0;
+    let oval = r#"<a:prstGeom prst="ellipse"/>"#;
+    moves(oval, "", "", (corner * w, corner * h));
+    moves(oval, "", r#"lIns="0" tIns="0""#, (corner * w, corner * h));
+    moves(r#"<a:prstGeom prst="rightArrow"/>"#, "", "", (0.0, h / 4.0));
+    moves(r#"<a:prstGeom prst="rightArrow"><a:avLst><a:gd name="adj1" fmla="val 80000"/></a:avLst></a:prstGeom>"#, "", "", (0.0, h / 10.0));
+    // Mirrored, the arrow has its tip at the left, where the text cannot begin.
+    moves(r#"<a:prstGeom prst="rightArrow"/>"#, r#"flipH="1""#, "", (h / 4.0, h / 4.0));
+    let custom = r#"<a:custGeom><a:gdLst><a:gd name="x" fmla="*/ w 1 4"/></a:gdLst><a:rect l="x" t="vc" r="r" b="b"/><a:pathLst><a:path><a:moveTo><a:pt x="l" y="b"/></a:moveTo><a:lnTo><a:pt x="r" y="t"/></a:lnTo></a:path></a:pathLst></a:custGeom>"#;
+    moves(custom, "", "", (w / 4.0, h / 2.0));
+    // Held by its middle, a line that is too tall for the rectangle stays in
+    // the middle of the oval.
+    moves(oval, "", r#"anchor="ctr""#, (corner * w, 0.0));
+    moves(oval, "", r#"anchor="ctr" tIns="100000" bIns="100000""#, (corner * w, 0.0));
+
+    let lines = |geometry: &str| {
+        let v = boxed(geometry, "", "", "words that fit one line");
+        let lines = body_lines(&v).into_iter().flat_map(|l| l.segments.into_iter().flat_map(|s| s.items)).find_map(|it| it.text_box).expect("a text box").lines;
+        lines.iter().map(|l| letters_span(&l.segments[0])).collect::<Vec<_>>()
+    };
+    let (plain, oval) = (lines(rect), lines(oval));
+    assert!(plain.len() < oval.len(), "{plain:?} {oval:?}");
+    assert!(oval.iter().all(|(from, to)| *from >= corner * w && *to <= w - corner * w), "{oval:?}");
+}
+
+/// The text of a legacy oval and of a legacy rounded rectangle stands where that
+/// of the same shape in DrawingML does.
+#[test]
+fn a_legacy_oval_lays_its_text_inside_its_outline() {
+    let at = |element: &str| {
+        let run = vml_box_of_lines(AT_MARGIN, "120pt", "", 1, "").replace("<v:shape type=\"#_x0000_t202\"", &format!("<v:{element}")).replace("</v:shape>", &format!("</v:{}>", element.split(' ').next().unwrap()));
+        let text_box = the_floating_box(&run);
+        assert_px(text_box.height_px, 160.0, element);
+        (text_box.lines[0].segments[0].x_start, text_box.lines[0].baseline_y)
+    };
+    let (x, y) = at("rect");
+    let corner = 1.0 - 0.5f64.sqrt();
+    let (oval_x, oval_y) = at("oval");
+    assert_px(oval_x - x, corner * 200.0, "in the oval");
+    assert_px(oval_y - y, corner * 80.0, "in the oval");
+    let (round_x, round_y) = at(r#"roundrect arcsize="0.25""#);
+    assert_px(round_x - x, corner * 20.0, "between the round corners");
+    assert_px(round_y - y, corner * 20.0, "between the round corners");
+}
+
 #[test]
 fn a_choice_the_engine_cannot_draw_falls_back() {
     let v = layout(wrapped_text_box_docx("wpi", "Chosenbranch", "Fallbackbranch"));
@@ -28344,6 +28406,30 @@ fn a_word_text_box_that_fits_its_text_takes_its_height() {
     near(height(7_620_000, 1, "<a:noAutofit/>"), 800.0, "no autofit, its extent");
 }
 
+/// An oval that fits its text grows until the rectangle for the text in it holds
+/// the lines, and an arrow until its shaft does, with their margins. So it is in
+/// the legacy form.
+#[test]
+fn a_shape_that_fits_its_text_holds_it_inside_its_outline() {
+    let (room, share) = (5.0 * 16.0 + 2.0 * 4.8, 0.5f64.sqrt());
+    let word = |preset: &str, cy| wps_box_of_lines(cy, 5, "<a:spAutoFit/>").replace(r#"prst="rect""#, &format!(r#"prst="{preset}""#));
+    let legacy = |height: &str| vml_box_of_lines(AT_MARGIN, height, FIT, 5, "").replace("v:shape type=\"#_x0000_t202\"", "v:oval").replace("/v:shape", "/v:oval");
+    for (what, run, height) in [
+        ("a low oval", word("ellipse", 152_400), room / share),
+        ("a high oval", word("ellipse", 7_620_000), room / share),
+        ("an arrow", word("rightArrow", 152_400), room * 2.0),
+        ("a low legacy oval", legacy("12pt"), room / share),
+        ("a high legacy oval", legacy("600pt"), room / share),
+    ] {
+        let text_box = the_floating_box(&run);
+        assert_px(text_box.height_px, height, what);
+        let line = |l: &PagedLine| (l.baseline_y - l.ascent, l.baseline_y - l.ascent + l.line_height);
+        let (top, foot) = (line(&text_box.lines[0]).0, line(&text_box.lines[4]).1);
+        assert_px(top, (height - room) / 2.0 + 4.8, what);
+        assert_px(height - foot, top, what);
+    }
+}
+
 // ─── A legacy shape takes its relative size ─────────────────────────────────
 //
 // `mso-width-percent` and `mso-height-percent`, in tenths of a percent, of
@@ -32787,6 +32873,18 @@ fn only_the_last_linked_box_fits_its_text() {
     let heights: Vec<f64> = v.pages.borrow()[0].positioned_text_boxes.iter().map(|tb| tb.height_px).collect();
     assert_px(heights[0], 34.0, "as written");
     assert_px(heights[1], 5.0 * 16.0, "as tall as its five lines");
+}
+
+/// A linked box takes as many lines as the rectangle in its outline holds.
+#[test]
+fn a_linked_story_fills_the_rectangle_of_each_outline() {
+    let story = holds_story(1, &story_of_lines(0..6));
+    let boxes = |preset: &str| {
+        let first = linked_box(true, (200, 66), &story).replace(r#"prst="rect""#, &format!(r#"prst="{preset}""#));
+        box_words(&layout(shape_docx(&(p("", &first) + &p("", &linked_box(true, (200, 100), &continues_story(1, 1)))))))
+    };
+    assert_eq!(boxes("rect"), ["T0 T1 T2 T3", "T4 T5"]);
+    assert_eq!(boxes("ellipse"), ["T0 T1", "T2 T3 T4 T5"]);
 }
 
 /// Each linked box sets its own part of the story at its top, middle or

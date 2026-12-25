@@ -28,7 +28,7 @@ use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
 use crate::wml::page::AnchoredImageLayout;
 use crate::wml::linked::{text_box_content, Link};
-use crate::wml::render::FitToText;
+use crate::wml::render::{fitted_size, FitToText};
 use ooxml_dml::types::{CTShapeProperties, STSchemeColorVal, ShapeStyle};
 use ooxml_wml::ext::DrawingExt;
 use ooxml_wml::types::CTTxbxContent;
@@ -529,7 +529,7 @@ pub(crate) enum TextBoxAnchor {
 }
 
 /// How a text box is drawn around its content: its silhouette, fill,
-/// outline and the shadow it casts, inner margins, the content's vertical
+/// outline and the shadow it casts, how far in its content stands, its vertical
 /// position, and how the box and its text turn. One value, carried whole
 /// from the markup to the paint.
 #[derive(Clone, Debug, PartialEq)]
@@ -537,6 +537,8 @@ pub(crate) struct TextBoxFrame {
     /// Its silhouette, fill, outline and shadow, the shared DrawingML shape
     /// model's; a VML box's fill and line are solid.
     pub(crate) paint: ShapePaint,
+    /// Its inner margins, inside the text rectangle of its outline
+    /// ([`ShapePaint::text`]).
     pub(crate) insets: Insets,
     pub(crate) anchor: TextBoxAnchor,
     /// The colour of text that sets none of its own: a shape style's
@@ -565,6 +567,13 @@ impl Default for TextBoxFrame {
 }
 
 impl TextBoxFrame {
+    /// Where its outline lets its text stand, in the frame as the text lies.
+    pub(crate) fn text_room(&self) -> Insets {
+        // How a frame turns does not depend on where it is.
+        let place = |turn: &Transform| turn.matrix((0.0, 0.0, 0.0, 0.0));
+        self.paint.text.for_text(&place(&self.transform), &place(&self.text_transform), false)
+    }
+
     /// The colour the box's automatic text is read against
     /// (`resolve_auto_text_colour`): its solid fill, or its gradient's first
     /// stop. Declared: a gradient counts as that one colour, and a pattern
@@ -586,7 +595,7 @@ impl TextBoxFrame {
         use crate::engine::shape::{LineEnds, PictureFill};
         use std::fmt::Write;
         let TextBoxFrame { paint, insets, anchor, text_color, transform, text_transform } = self;
-        let ShapePaint { geometry, fill, outline, ends, shadow } = paint;
+        let ShapePaint { geometry, text: _, fill, outline, ends, shadow } = paint;
         let Insets { left, top, right, bottom } = insets;
         let fill_token = match fill {
             None => "-".to_string(),
@@ -634,8 +643,9 @@ impl TextBoxFrame {
 ///
 /// A shape whose `bodyPr` says `a:spAutoFit` (§21.1.2.1.4), that it "should
 /// be auto-fit to fully contain the text", is as tall as `fit` makes its
-/// text box, and keeps its extent where there is no `fit`: the rule a legacy
-/// text box fits its text by ([`fitted_height`](crate::wml::render::fitted_height)),
+/// text box ([`fitted_size`]), and keeps its extent where there is no `fit`:
+/// the rule a legacy text box fits its text by
+/// ([`fitted_height`](crate::wml::render::fitted_height)),
 /// which is measured in Word on that form. Declared, not measured on this
 /// one: Word writes both forms of one text box, and the rule is taken to be
 /// the same box's.
@@ -648,23 +658,20 @@ pub(crate) fn extract_drawing_shape(
     fit: Option<FitToText>,
 ) -> Option<ExtractedTextBox> {
     let (cx, cy) = drawing.extent_emu().unwrap_or((200 * 9525, 100 * 9525));
-    let mut size = (emu_to_px(cx), emu_to_px(cy));
+    let extent = (emu_to_px(cx), emu_to_px(cy));
     let data = ["graphic", "graphicData"].iter().try_fold(holder(drawing)?, |e, name| child(e, name))?;
-    let (content, frame) = if let Some(wsp) = child(data, "wsp") {
+    let (content, (frame, size)) = if let Some(wsp) = child(data, "wsp") {
         let content = text_box_content(wsp, wsp);
-        let body = child(wsp, "bodyPr");
-        let fits = body.is_some_and(|b| child(b, "spAutoFit").is_some());
-        if let (Some(fit), Some(content)) = (fit.filter(|_| fits), &content) {
-            size.1 = fit(content, size, body.map_or_else(Insets::text_default, body_insets));
-        }
-        (content, wsp_frame(wsp, theme, None, None, size))
+        let fit = fit.zip(content.as_ref());
+        let framed = wsp_frame(wsp, theme, None, None, extent, fit);
+        (content, framed)
     } else {
         let root = child(data, "wgp").or_else(|| child(data, "wpc"))?;
         let (members, transform) = group_members(root, theme, (cx, cy));
         // The members stand where the group's turn puts them already, so the
         // turn here only gives the box the group takes.
-        let frame = TextBoxFrame { paint: canvas_paint(root, theme, size), transform, ..TextBoxFrame::default() };
-        (Some(BoxContent::Group(members)), frame)
+        let frame = TextBoxFrame { paint: canvas_paint(root, theme, extent), transform, ..TextBoxFrame::default() };
+        (Some(BoxContent::Group(members)), (frame, extent))
     };
     Some(ExtractedTextBox { content, size, frame })
 }
@@ -769,7 +776,8 @@ fn collect_members<'a>(
             "wsp" => {
                 let Some((b, own)) = child(e, "spPr").and_then(xfrm_of) else { continue };
                 let (at, turn) = place.place(b, own);
-                let frame = Box::new(wsp_frame(e, theme, Some(turn), fill, (at.2, at.3)));
+                let (frame, _) = wsp_frame(e, theme, Some(turn), fill, (at.2, at.3), None);
+                let frame = Box::new(frame);
                 out.push(GroupMember::Shape { at, frame, content: text_box_content(e, e) });
             }
             "pic" => {
@@ -798,12 +806,15 @@ fn collect_members<'a>(
     }
 }
 
-/// The frame of a Word 2010 shape (`wps:wsp`) `size` px big: its silhouette,
+/// The frame of a Word 2010 shape (`wps:wsp`) and the size of it, px: `written`,
+/// or what fits the text it is given to `fit` with, if its `bodyPr` says so
+/// (`a:spAutoFit`, §21.1.2.1.4). Its silhouette,
 /// fill, outline and shadow from its shape properties (`wps:spPr`), and what
 /// they leave out from the theme's styles its own style (`wps:style`) names,
 /// read by the shared [`ShapePaint::of`]; the colour of its text from the
 /// style's font reference (§20.1.4.1.17); and its margins and vertical
-/// position from its `bodyPr`. It turns by `turn`, or by its own `spPr`
+/// position from its `bodyPr`, inside the text rectangle of its outline
+/// (`a:rect`, §20.1.9.22). It turns by `turn`, or by its own `spPr`
 /// transform (`a:xfrm`, §20.1.7.6) alone when `None`, its text further by the
 /// `bodyPr` (`rot` and `upright`, §21.1.2.1.1), as [`Transform::text`] reads
 /// them. `group_fill` is the fill of the group it is in, for an `a:grpFill`.
@@ -817,19 +828,20 @@ fn collect_members<'a>(
 ///   (§20.1.2.2.37) is not read at all.
 /// - A shape with neither a fill nor an outline casts no shadow, where Word
 ///   shadows the text of a shape that is only text.
-/// - Text in a shape that is not a rectangle is laid out in the frame inside
-///   its margins, not in the preset's text rectangle (§20.1.9.22).
+/// - That Word lays text in the text rectangle of the outline is not measured
+///   either. What of a text is too tall for the rectangle is still drawn as far
+///   as the frame.
 /// - `bodyPr` text autofit (`a:normAutofit`, §21.1.2.1.3), which shrinks the
-///   text, is not applied. A shape that fits its text (`a:spAutoFit`) is
-///   given its fitted `size` where its drawing is read
-///   ([`extract_drawing_shape`]); one in a group keeps its own.
+///   text, is not applied. A shape that fits its text keeps its own size in a
+///   group.
 fn wsp_frame(
     wsp: &ooxml_xml::RawXmlElement,
     theme: &ThemeFonts,
     turn: Option<Transform>,
     group_fill: Option<&ooxml_xml::RawXmlElement>,
-    size: (f64, f64),
-) -> TextBoxFrame {
+    written: (f64, f64),
+    fit: Option<(FitToText, &BoxContent)>,
+) -> (TextBoxFrame, (f64, f64)) {
     let (sp_pr, custgeom) = match child(wsp, "spPr") {
         Some(sp_pr) => typed_sp_pr(sp_pr, group_fill),
         None => (Some(CTShapeProperties::default()), None),
@@ -841,14 +853,25 @@ fn wsp_frame(
     let mut frame = TextBoxFrame { transform, text_transform: transform.text(body_rot, upright), ..TextBoxFrame::default() };
     let style = child(wsp, "style").and_then(parse_as::<ShapeStyle>);
     let scheme = |v: &STSchemeColorVal| scheme_hex(theme, v);
-    if let Some(sp_pr) = &sp_pr {
-        frame.paint = ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), size, custgeom.as_deref(), transform, &scheme);
+    let paint = |size| match &sp_pr {
+        Some(sp_pr) => ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), size, custgeom.as_deref(), transform, &scheme),
+        None => ShapePaint::default(),
+    };
+    frame.paint = paint(written);
+    let insets = body.map_or_else(Insets::text_default, body_insets);
+    let fits = body.is_some_and(|b| child(b, "spAutoFit").is_some());
+    let size = match fit.filter(|_| fits) {
+        Some((fit, content)) => fitted_size(fit, content, written, insets, frame.paint.text),
+        None => written,
+    };
+    if size != written {
+        frame.paint = paint(size);
     }
+    frame.insets = insets.inside(frame.text_room(), size.0);
     // Text colour from the style's font reference, whatever the geometry.
     frame.text_color = style.as_ref().and_then(|st| color_css(st.font_ref.color_choice.as_deref(), &scheme));
 
     if let Some(body) = body {
-        frame.insets = body_insets(body);
         // `just` and `dist` spread lines vertically; they are drawn centred.
         frame.anchor = match raw_attr(body, "anchor") {
             Some("ctr" | "just" | "dist") => TextBoxAnchor::Center,
@@ -856,7 +879,7 @@ fn wsp_frame(
             _ => TextBoxAnchor::Top,
         };
     }
-    frame
+    (frame, size)
 }
 
 /// The inner margins a shape's `bodyPr` gives its text (`lIns`, `tIns`,
@@ -1002,7 +1025,7 @@ mod text_box_frame_tests {
 
     /// The frame of a 100 by 50 px shape holding `inner`.
     fn wsp(inner: &str) -> TextBoxFrame {
-        wsp_frame(&raw(&format!("<wps:wsp>{inner}</wps:wsp>")), &theme(), None, None, (100.0, 50.0))
+        wsp_frame(&raw(&format!("<wps:wsp>{inner}</wps:wsp>")), &theme(), None, None, (100.0, 50.0), None).0
     }
 
     fn fill(f: &TextBoxFrame) -> Option<&str> {
@@ -1101,14 +1124,17 @@ mod text_box_frame_tests {
     }
 
     /// A box in a preset that is not a rectangle fills and outlines that
-    /// preset's silhouette (§20.1.9.18); its margins still place its text.
+    /// preset's silhouette (§20.1.9.18); its margins place its text inside the
+    /// preset's text rectangle (§20.1.9.22).
     #[test]
     fn a_text_box_in_an_ellipse_fills_and_outlines_the_ellipse() {
         let f = wsp(r#"<wps:spPr><a:prstGeom prst="ellipse"/><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr><wps:bodyPr lIns="0"/>"#);
         assert_eq!(f.paint.geometry, crate::engine::geom::preset_paths("ellipse", 100.0, 50.0, &[]), "the ellipse, at the frame's size");
         assert_eq!(fill(&f).map(str::to_ascii_lowercase).as_deref(), Some("#ff0000"));
         assert_eq!(line(&f).map(|(c, _)| c.to_ascii_lowercase()).as_deref(), Some("#000000"));
-        assert_eq!(f.insets.left, 0.0, "margins still apply to the text");
+        let corner = (1.0 - 0.5f64.sqrt()) / 2.0;
+        assert!((f.insets.left - 100.0 * corner).abs() < 1e-9, "no margin, in the oval: {:?}", f.insets);
+        assert!((f.insets.top - 50.0 * corner - 4.8).abs() < 1e-9, "the default margin, in the oval: {:?}", f.insets);
     }
 
     #[test]

@@ -221,8 +221,10 @@ pub(crate) struct SlideShape {
     /// paragraph's runs to the inset text-box width; `None` keeps the unwrapped
     /// single-line-per-paragraph layout.
     pub wrap: WrapMode,
-    /// Text-box insets (`bodyPr@lIns/tIns/rIns/bIns`) in CSS px. The wrap width
-    /// is `w - insets.left - insets.right`; the text origin is offset by
+    /// How far in from the sides of the box its text stands: its insets
+    /// (`bodyPr@lIns/tIns/rIns/bIns`) inside the text rectangle of the outline
+    /// ([`ShapePaint::text`]). The wrap width is
+    /// `w - insets.left - insets.right`; the text origin is offset by
     /// `(insets.left, insets.top)`.
     pub insets: Insets,
     /// Where the shape, its geometry, fill and outline, lands once it and the
@@ -757,6 +759,7 @@ pub(crate) fn build_slide_page(
         let frame = (emu_to_px(bx.off_x), emu_to_px(bx.off_y), w_px, h_px);
         let (transform, text_transform) = shape_turn(sp, xform.turn, frame);
         let body = sp.text_body.as_deref().map(|text| &*text.body_pr);
+        let room = paint.text.for_text(&transform, &text_transform, false);
         out.push(SlideShape {
             x: emu_to_px(bx.off_x),
             y: emu_to_px(bx.off_y),
@@ -766,7 +769,7 @@ pub(crate) fn build_slide_page(
             paragraphs,
             anchor: text_anchor(body),
             wrap: text_wrap(body),
-            insets: text_insets(body),
+            insets: text_insets(body).inside(room, w_px),
             transform,
             text_transform,
         });

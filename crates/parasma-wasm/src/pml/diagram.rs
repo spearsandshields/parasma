@@ -24,7 +24,7 @@
 //! slide-space with a [`GroupTransform`] (exactly the group flatten): child
 //! space = the drawing extent (bounding box of all `dsp:sp`, or the frame ext when
 //! they coincide), parent box = the frame `off`/`ext`. Each `dsp:sp` then flows
-//! through the SAME per-shape builder (geometry via `preset_paths` / the raw
+//! through the SAME per-shape builder (geometry via `preset_outline` / the raw
 //! custGeom, schemeClr-resolved fills/outlines, txBody runs) that top-level and
 //! grouped shapes use — no diagram-specific painter.
 

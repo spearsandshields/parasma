@@ -670,7 +670,7 @@ impl PlacedShape {
         if let Some(laid) = &*self.text.borrow() {
             return Some(laid.clone());
         }
-        let laid = Rc::new(text.lay(style.as_ref(), &common.text_theme, self.size, self.turn, fonts));
+        let laid = Rc::new(text.lay(style.as_ref(), &common.text_theme, self.size, self.turn, self.paint().text, fonts));
         common.count(self, text.letters);
         *self.text.borrow_mut() = Some(laid.clone());
         Some(laid)

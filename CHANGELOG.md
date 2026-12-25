@@ -27,6 +27,12 @@ are held stable regardless.
   buttons, line callouts and most flowchart and equation shapes. Many of the rest
   were only near it, such as the curved arrows, the five-pointed star and the
   pentagon. A picture cropped to such a shape is cropped to the same outline.
+- Documents, presentations and spreadsheets: the text in an oval, an arrow, a
+  triangle, a star or any other shape stands inside its outline, in the rectangle
+  that the definition of the shape has for it, which follows the adjust values. It
+  was laid out in the whole box around the shape, so its lines could begin and end
+  outside of the outline. A shape in a document that fits its text grows until that
+  rectangle holds it. In a rectangle, the text is where it was.
 - Presentations: an elbow or a curved connector bends where its adjust values say.
 - Documents and presentations: a freeform shape whose points are worked out by
   formulas has its outline. The formulas were not read, so those points stood in
@@ -324,7 +330,7 @@ are held stable regardless.
   and one that is too large for its shape runs over it or is cut at it, as the file
   says. A text has at most 32,767 letters, and a view of the sheet shows those of the
   topmost 65,536. Not yet: the space between lines and between letters that a file asks
-  for, and the smaller text area of ovals, arrows and other outlines.
+  for.
 - Spreadsheets: a picture or chart that the author hid does not show, and one that is
   not to be printed is not on a page. One that lies at a point of the sheet, not at a
   cell, shows. Pictures in a group stand at their places in it; there was one, over

@@ -21,7 +21,7 @@ use ooxml_dml::types::{
 
 use crate::engine::effect::{self, OuterShadow};
 use crate::engine::geom::{
-    open_path_ends, preset_paths, trace_filled, trace_path, trace_stroked, PathCmd, PathEnd, PictureShape, ShapePath,
+    open_path_ends, preset_outline, trace_filled, trace_path, trace_stroked, Insets, Outline, PathCmd, PathEnd, PictureShape, ShapePath,
 };
 use crate::engine::images::{blip_alpha, draw_cropped, ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::paint::Painter;
@@ -133,8 +133,8 @@ pub(crate) struct LineEnds {
 pub(crate) use crate::engine::border::Edge as ShapeOutline;
 
 /// How a shape is drawn in its frame: its silhouette, its fill, its outline
-/// with its line ends and the shadow it casts, everything but its text and
-/// its turn.
+/// with its line ends and the shadow it casts, everything but its turn and
+/// its text, of which it has the place.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ShapePaint {
     /// The paths of the shape's preset (§20.1.9.18 `a:prstGeom`) or its
@@ -142,6 +142,10 @@ pub(crate) struct ShapePaint {
     /// `None` = no `prstGeom` (placeholders without explicit geometry) or an
     /// unparseable custGeom: both paint the rectangle fallback.
     pub geometry: Option<Vec<ShapePath>>,
+    /// Where its text stands ([`Outline::text`]), as the shape lies: its host
+    /// adds the insets of the text ([`Insets::for_text`]). Zero, the whole
+    /// frame, without a geometry.
+    pub text: Insets,
     /// Shape fill (solid, linear gradient, pattern or picture), resolved from
     /// the explicit `spPr` fill or the theme fill its style references.
     pub fill: Option<ShapeFill>,
@@ -187,7 +191,7 @@ impl ShapePaint {
         turn: Transform,
         scheme: SchemeColor,
     ) -> Self {
-        let geometry = shape_geometry(sp_pr, w, h, custgeom);
+        let (geometry, text) = shape_geometry(sp_pr, w, h, custgeom).map(|Outline { paths, text }| (paths, text)).unzip();
         let unfilled = geometry.as_ref().is_some_and(|paths| paths.iter().all(|path| path.fill.is_none()));
         let (outline, ends) = match shape_line(sp_pr, style, format, scheme) {
             Some(line) => {
@@ -199,6 +203,7 @@ impl ShapePaint {
         };
         ShapePaint {
             geometry,
+            text: text.unwrap_or_default(),
             fill: if unfilled { None } else { shape_fill(sp_pr, style, format, scheme) },
             outline,
             ends,
@@ -776,24 +781,24 @@ pub(crate) fn preset_geometry(sp_pr: &CTShapeProperties) -> Option<(String, Vec<
     Some((pg.preset.to_string(), adj))
 }
 
-/// The paths of a shape in its `w_px` by `h_px` box: its `a:custGeom`'s when it
+/// The outline of a shape in its `w_px` by `h_px` box: its `a:custGeom`'s when it
 /// has one, else its preset's. `None` for neither, and for a custGeom that
 /// does not parse, which debug-probe logs.
 ///
 /// `custgeom_xml` is the markup because the parsed geometry never holds the
 /// real freeform: the fork mis-parses `<a:moveTo>`/`<a:pt>`, so the host scans
 /// the custGeom from the original bytes.
-fn shape_geometry(sp_pr: &CTShapeProperties, w_px: f64, h_px: f64, custgeom_xml: Option<&str>) -> Option<Vec<ShapePath>> {
+fn shape_geometry(sp_pr: &CTShapeProperties, w_px: f64, h_px: f64, custgeom_xml: Option<&str>) -> Option<Outline> {
     if let Some(xml) = custgeom_xml {
-        let paths = crate::engine::geom::custom_path(xml, w_px, h_px);
+        let outline = crate::engine::geom::custom_outline(xml, w_px, h_px);
         #[cfg(feature = "debug-probe")]
-        if paths.is_none() {
+        if outline.is_none() {
             crate::console_log("shape geom: unparseable custGeom → rect fallback");
         }
-        return paths;
+        return outline;
     }
     let (preset, adjs) = preset_geometry(sp_pr)?;
-    preset_paths(&preset, w_px, h_px, &adjs)
+    preset_outline(&preset, w_px, h_px, &adjs)
 }
 
 /// The shadow a shape casts, turned with it by `turn`: its own effects' when

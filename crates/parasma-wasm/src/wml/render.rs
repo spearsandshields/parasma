@@ -316,6 +316,24 @@ fn box_story(
 /// and such a box keeps its written size.
 pub(crate) type FitToText<'a> = &'a dyn Fn(&BoxContent, (f64, f64), Insets) -> f64;
 
+/// The size of a shape that fits its text, from its `written` size, the insets
+/// of its text and where its outline lets the text stand at that size (`room`,
+/// [`Outline::text`](crate::engine::geom::Outline::text)). The rectangle of the
+/// text gets as tall as [`fitted_height`] makes a box, and the shape keeps its
+/// proportion to it: an oval is two fifths taller.
+///
+/// Declared, not measured: that Word does so. The rectangle fits the text
+/// exactly where its sides are shares of the sides of the shape, as in an oval
+/// or a triangle, and where the shape was written as tall as its text needs. In
+/// another one, such as a rounded rectangle that grows, it can be a little
+/// taller or lower than the text.
+pub(crate) fn fitted_size(fit: FitToText, content: &BoxContent, written: (f64, f64), insets: Insets, room: Insets) -> (f64, f64) {
+    let (width, height) = written;
+    let around = room.top + room.bottom;
+    let text = fit(content, written, insets.inside(room, width)) - around;
+    (width, if around > 0.0 { text * height / (height - around) } else { text })
+}
+
 /// How tall a text box written `size` px, what it holds, `raw`, inside its
 /// `insets`, is once it fits its text (Part 4 §19.1.2.22
 /// `mso-fit-shape-to-text`, "the shape stretches to fit the text"; the same
@@ -406,7 +424,10 @@ pub(crate) fn layout_inline_text_boxes(
 /// the margins leave when the frame anchors it to the centre or bottom
 /// (§20.4.2.22). Content taller than that space starts at the top margin, or
 /// overflows upward when bottom-anchored; the paint clips it to the box. Seen in
-/// Word when centred; declared, not measured, at the bottom. A linked box (§20.4.2.34) does so
+/// Word when centred; declared, not measured, at the bottom, and in an outline
+/// with a text rectangle of its own (§20.1.9.22), where centred text too tall for
+/// that keeps its middle until it reaches the top margin of the frame. A linked
+/// box (§20.4.2.34) does so
 /// with its part of the story it shares (`wml::linked`). A group's or a canvas's
 /// members ([`GroupMember`]) stand where they are, each laid out in its own
 /// frame. A text path is fitted to the box ([`fit_text_path`]). A shape that
@@ -472,7 +493,7 @@ pub(crate) fn layout_text_box(
     let room = height_px - ins.top - ins.bottom;
     let shift = ins.top + match frame.anchor {
         TextBoxAnchor::Top => 0.0,
-        TextBoxAnchor::Center => ((room - height) / 2.0).max(0.0),
+        TextBoxAnchor::Center => ((room - height) / 2.0).max(-frame.text_room().top),
         TextBoxAnchor::Bottom => room - height,
     };
     for line in &mut lines {
