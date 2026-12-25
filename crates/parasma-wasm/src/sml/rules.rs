@@ -381,10 +381,19 @@ struct Draft<'x> {
     dxf: Option<Dxf>,
 }
 
+/// This cannot be read, nor can a formula that has it as a value or as an operator.
+const NO_FORMULA: &str = ")";
+
 impl Draft<'_> {
-    /// The formula that is true of the cells that meet the rule. `first` is the name of the
-    /// first cell of the box around all areas of the rule, for which its formulas are
-    /// written, and `is_formula` says whether a text is one.
+    /// The formula that is true of the cells that meet the rule, or one that cannot be read if
+    /// it is not known what the rule asks. `first` is the name of the first cell of the box around
+    /// all areas of the rule, for which its formulas are written, and `is_formula` says whether
+    /// a text is one.
+    ///
+    /// `None` if the rule lacks something that it cannot do without. Measured in Excel for Mac:
+    /// a comparison without a formula shows nothing. Declared, not measured: nor does it keep a
+    /// weaker rule off, and so it is with any other rule that lacks its type, its operator or a
+    /// formula.
     ///
     /// Measured in Excel for Mac: that a rule for a text goes by its formula, where `@text`
     /// said something else. The standard has the formula for rules of the type `expression`
@@ -397,9 +406,11 @@ impl Draft<'_> {
     /// greater one.
     fn asks(&self, first: &str, is_formula: impl Fn(&str) -> bool) -> Option<String> {
         let kind = attr_val(self.tag, "type")?;
-        let operand = |place: usize| Some(self.formulas.get(place)?).filter(|formula| is_formula(formula)).map(|formula| format!("({formula})"));
+        let formula = |place: usize| self.formulas.get(place).filter(|formula| !formula.trim().is_empty()).cloned();
+        // One that is no formula by itself is not to become one in the brackets.
+        let operand = |place: usize| formula(place).map(|formula| if is_formula(&formula) { format!("({formula})") } else { NO_FORMULA.into() });
         Some(match kind {
-            "expression" => self.formulas.first()?.clone(),
+            "expression" => formula(0)?,
             "cellIs" => {
                 let one = operand(0)?;
                 let compared = match attr_val(self.tag, "operator")? {
@@ -414,7 +425,7 @@ impl Draft<'_> {
                         let is_between = format!("OR(AND({first}>={one},{first}<={other}),AND({first}>={other},{first}<={one}))");
                         return Some(if between == "between" { is_between } else { format!("NOT({is_between})") });
                     }
-                    _ => return None,
+                    _ => NO_FORMULA,
                 };
                 format!("{first}{compared}{one}")
             }
@@ -423,8 +434,8 @@ impl Draft<'_> {
             "containsErrors" => format!("ISERROR({first})"),
             "notContainsErrors" => format!("NOT(ISERROR({first}))"),
             "containsText" | "notContainsText" | "beginsWith" | "endsWith" => {
-                if let Some(formula) = self.formulas.first() {
-                    return Some(formula.clone());
+                if let Some(formula) = formula(0) {
+                    return Some(formula);
                 }
                 let text = format!("\"{}\"", decode_char_refs(attr_val(self.tag, "text")?).replace('"', "\"\""));
                 match kind {
@@ -434,7 +445,7 @@ impl Draft<'_> {
                     _ => format!("RIGHT({first},LEN({text}))={text}"),
                 }
             }
-            _ => return None,
+            _ => NO_FORMULA.into(),
         })
     }
 }
@@ -576,8 +587,8 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                                 Some("duplicateValues") => Some(Asks::Twice(true)),
                                 Some("uniqueValues") => Some(Asks::Twice(false)),
                                 _ => {
-                                    let formula = draft.asks(&first, |formula| read(formula).is_some()).and_then(|formula| read(&formula));
-                                    formula.filter(|formula| has_parts(formula.len())).map(Asks::Formula)
+                                    let Some(formula) = draft.asks(&first, |formula| read(formula).is_some()) else { continue };
+                                    read(&formula).filter(|formula| has_parts(formula.len())).map(Asks::Formula)
                                 }
                             };
                             let named = || formats.dxfs.get(attribute("dxfId")?.parse::<usize>().ok()?).cloned();

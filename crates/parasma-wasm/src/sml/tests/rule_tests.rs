@@ -247,11 +247,10 @@ fn stronger_rules_go_first_and_part_by_part() {
         is(5, bold, 1, r#"stopIfTrue="1""#) + &is(5, red, 2, ""),
         rule("A6", r#"type="cellIs" operator="equal" dxfId="2" priority="1" stopIfTrue="1""#, &["6"]) + &is(6, red, 2, ""),
         is(7, "", 1, r#"stopIfTrue="true""#) + &is(7, red, 2, ""),
-        // A format that is not there says nothing, nor does a comparison without a formula.
+        // A format that is not there says nothing.
         is(8, r#"dxfId="77""#, 1, "") + &is(8, red, 2, ""),
-        rule("A9", r#"type="cellIs" operator="equal" dxfId="0" priority="1""#, &[]) + &is(9, bold, 2, ""),
     ];
-    let looks = looks("", &blocks.concat(), 9);
+    let looks = looks("", &blocks.concat(), 8);
     let expected = [
         (RED, "#0000FF", true),
         (GREEN, "#0000FF", false),
@@ -261,11 +260,39 @@ fn stronger_rules_go_first_and_part_by_part() {
         (RED, "#000000", false),
         (YELLOW, "#000000", false),
         (RED, "#000000", false),
-        (YELLOW, "#000000", true),
     ];
     for (row, (look, expected)) in (1..).zip(looks.iter().zip(expected)) {
         assert_eq!((look.0.as_str(), look.1.as_str(), look.2), expected, "row {row}");
     }
+}
+
+/// A rule that lacks what it needs shows nothing, as a comparison without a formula does in
+/// Excel for Mac, and stops no weaker one.
+#[test]
+fn a_rule_that_lacks_something_harms_nothing() {
+    let lacking: [(&str, &[&str]); 9] = [
+        (r#"type="cellIs" operator="equal""#, &[]),
+        (r#"type="cellIs" operator="notEqual""#, &[" "]),
+        (r#"type="cellIs""#, &["5"]),
+        (r#"type="cellIs" operator="between""#, &["1"]),
+        (r#"type="cellIs" operator="notBetween""#, &["", "9"]),
+        (r#"type="expression""#, &[]),
+        (r#"type="containsText""#, &[]),
+        (r#"type="endsWith""#, &[""]),
+        ("", &["TRUE"]),
+    ];
+    let weaker = |row: usize| rule(&format!("A{row}"), r#"type="cellIs" operator="equal" dxfId="1" priority="2""#, &["5"]);
+    let first = r#"dxfId="0" priority="1" stopIfTrue="1""#;
+    let blocks: String = (1..)
+        .zip(lacking)
+        .map(|(row, (attributes, formulas))| rule(&format!("A{row}"), &format!("{first} {attributes}"), formulas) + &weaker(row))
+        .collect();
+    for ((attributes, formulas), look) in lacking.iter().zip(looks("", &blocks, lacking.len())) {
+        assert_eq!(look, (GREEN.to_string(), "#0000FF".to_string(), false), "{attributes} {formulas:?}");
+    }
+    // The text that is meant is enough.
+    let by_text = rule("A1", &format!(r#"{first} type="endsWith" text="5""#), &[]) + &weaker(1);
+    assert_eq!(looks("", &by_text, 1)[0].0, RED);
 }
 
 /// Weaker rules keep off what a rule that is not known would say something about, and all of
