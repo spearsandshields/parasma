@@ -59,6 +59,7 @@ pub(crate) fn text_has_complex(text: &str) -> bool {
 
 // ─── Theme font resolution ──────────────────────────────────────────────────
 
+#[derive(Debug)]
 pub(crate) struct ThemeFonts {
     pub(crate) major_latin: Option<String>,
     pub(crate) minor_latin: Option<String>,

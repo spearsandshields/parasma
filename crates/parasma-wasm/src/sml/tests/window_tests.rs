@@ -56,7 +56,7 @@ pub(super) fn eager_continuous_hash(bytes: Vec<u8>, r: &SmlRenderer, fc: &FontCa
         ls.col_widths_degraded,
         &r.formats,
     );
-    m.drawings = r.drawings.get(&m.name).cloned().unwrap_or_default();
+    m.objects = r.drawings.get(&m.name).cloned().unwrap_or_default();
     let p = grid::continuous_page(&m).expect("continuous page");
     grid::geometry_hash(std::slice::from_ref(&p))
 }
@@ -532,7 +532,7 @@ fn lazy_pagination_matches_eager_on_normal_fixtures() {
                 ls.col_widths_degraded,
                 &r.formats,
             );
-            m.drawings = r.drawings.get(&m.name).cloned().unwrap_or_default();
+            m.objects = r.drawings.get(&m.name).cloned().unwrap_or_default();
             // The model has no lines, so it is given the heights of fitted rows.
             m.heights = r.ensure_geom(i, &fc).expect("geom").geom.heights.clone();
             eager.extend(grid::paginate(&m, r.page_box(), &()));

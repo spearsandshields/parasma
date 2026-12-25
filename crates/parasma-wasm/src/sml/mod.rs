@@ -41,6 +41,7 @@ mod limit;
 mod look;
 pub(crate) mod merges;
 pub(crate) mod model;
+pub(crate) mod objects;
 pub(crate) mod pane;
 mod points;
 mod reads;
@@ -82,6 +83,7 @@ use grid::{paginate, PageBox, SheetPage};
 use index::{IndexGeom, SheetIndex};
 use look::Looks;
 use model::{SheetFont, SheetModel};
+use objects::SheetObject;
 use runs::RunFonts;
 use shim::SheetWarning;
 use text::CellString;
@@ -115,16 +117,11 @@ pub(crate) struct SmlRenderer {
     /// Workbook-level colour resolution context: theme palette (self-parsed
     /// from `xl/theme/theme1.xml`) + effective indexed palette (§18.8.27).
     color_ctx: model::ColorCtx,
-    /// Anchored pictures per SHEET NAME (§18.3.1.36 + §20.5), OPC-parsed
+    /// What is drawn on each sheet, per SHEET NAME (§18.3.1.36 + §20.5), OPC-parsed
     /// at load through the shared package handle (no bytes are retained
     /// afterwards). Keyed by name (not index) because a
     /// dropped sheet shifts `indexes` off workbook order.
-    pub(crate) drawings: HashMap<String, Vec<drawings::SheetDrawing>>,
-    /// Anchored CHARTS per SHEET NAME (embedded charts; same anchor geometry
-    /// as pictures, `image_key` = the sheet-namespaced CHART key
-    /// `chart::sml::{sheetIdx}::{relId}`). Placed/painted like the drawing
-    /// layer but rendered through the SHARED `crate::chart::render_chart`.
-    pub(crate) charts: HashMap<String, Vec<drawings::SheetDrawing>>,
+    pub(crate) drawings: HashMap<String, Rc<[SheetObject]>>,
     /// Picture media bytes collected from the drawing rels at load, keyed by
     /// the sheet-namespaced image key (`sml::{sheetIdx}::{relId}`). The Viewer
     /// drains these into its shared `images` map so the JS decode pipeline
@@ -318,10 +315,11 @@ impl SmlRenderer {
 
         let font_families = font_families(&normal_font, wb.styles(), &formats.run_fonts, &indexes);
 
-        // Anchored pictures + embedded charts — the same shared OPC handle
+        // Pictures, charts and shapes — the same shared OPC handle
         // (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
-        // picture outlines coloured through the workbook theme.
-        let wd = drawings::parse_workbook_drawings(opc_pkg.as_mut(), &book, &color_ctx, MAX_REPEATED_BYTES);
+        // in the colours and styles of the workbook theme.
+        let theme = Rc::new(crate::engine::fonts::parse_theme_fonts(&theme, None));
+        let wd = drawings::parse_workbook_drawings(opc_pkg.as_mut(), &book, &theme, MAX_REPEATED_BYTES);
 
         // NOTE: the original bytes are NOT retained — every OPC self-parse
         // (theme, SST, drawings) happens above through the one
@@ -331,8 +329,7 @@ impl SmlRenderer {
             indexes,
             book,
             shared_strings,
-            drawings: wd.drawings,
-            charts: wd.charts,
+            drawings: wd.objects,
             images: wd.images,
             chart_parts: wd.chart_parts,
             normal_font,
@@ -466,6 +463,11 @@ impl SmlRenderer {
         None
     }
 
+    /// What is drawn on the sheet `idx`.
+    fn drawn_on(&self, idx: &SheetIndex) -> &[SheetObject] {
+        self.drawings.get(&*idx.name).map_or(&[], |objects| objects)
+    }
+
     /// Ensure the closed-form geometry for `sheet_idx`, built on first use after
     /// the start of a layout. Scroll frames and the pages of paper hit the cache.
     pub(crate) fn ensure_geom(&self, sheet_idx: usize, font_cache: &FontCache) -> Option<Rc<GeomState>> {
@@ -474,16 +476,13 @@ impl SmlRenderer {
         }
         let idx = self.indexes.get(sheet_idx)?;
         let mdw = self.normal_font.digit_px(font_cache);
-        let empty = Vec::new();
-        let drawings = self.drawings.get(&*idx.name).unwrap_or(&empty);
-        let charts = self.charts.get(&*idx.name).unwrap_or(&empty);
         // One half is shared out alike, one by the size of the sheets, so that what
         // a sheet gets does not hang on which is seen first.
         let sheets = self.indexes.iter().map(|sheet| sheet.xml.len());
         let half = MAX_FITTED_BYTES as f64 / 2.0;
         let text = half / sheets.len() as f64 + half * idx.xml.len() as f64 / sheets.sum::<usize>() as f64;
         let heights = heights::row_heights(idx, mdw, &self.shared_strings, &self.formats, font_cache, text as usize).into();
-        let g = Rc::new(GeomState { geom: idx.geom_v2(heights, mdw, drawings, charts), mdw });
+        let g = Rc::new(GeomState { geom: idx.geom_v2(heights, mdw, self.drawn_on(idx)), mdw });
         self.geoms.borrow_mut().insert(sheet_idx, g.clone());
         Some(g)
     }
@@ -851,9 +850,10 @@ impl SmlRenderer {
     /// Chart-OBJECT hit-test in the continuous grid (xlsx embedded
     /// charts; the SML arm of `docHitTestObject` beside the `docHitTest` cell
     /// arm — the object/text split). Viewport
-    /// CONTENT-space coords + content scroll offsets → the TOPMOST chart under
-    /// the point (charts paint in document order, so the LAST hit wins) as
-    /// `(chart key, content-space rect x/y/w/h)`. Frozen panes resolve through
+    /// CONTENT-space coords + content scroll offsets → the chart under the point as
+    /// `(chart key, content-space rect x/y/w/h)`, unless something covers it there
+    /// ([`PageObject::takes_click`](objects::PageObject::takes_click)): objects paint in
+    /// document order, so the LAST hit wins. Frozen panes resolve through
     /// the SAME `eff_scroll` quadrant mapping the cell hit-test uses, so a
     /// chart pinned in a frozen band hits at its pinned position. `None` on a
     /// miss / a gutter point / a chart-less sheet (the common case — one empty
@@ -869,7 +869,7 @@ impl SmlRenderer {
     ) -> Option<(String, f64, f64, f64, f64)> {
         let gs = self.ensure_geom(sheet_idx, font_cache)?;
         let geom = &gs.geom;
-        if geom.charts.is_empty() {
+        if geom.objects.iter().all(|object| object.chart().is_none()) {
             return None;
         }
         let (gw, gh) = geom.gutters();
@@ -882,11 +882,9 @@ impl SmlRenderer {
         };
         let x = view_x - gw + scroll_x;
         let y = view_y - gh + scroll_y;
-        geom.charts
-            .iter()
-            .rev() // topmost = last painted
-            .find(|ch| x >= ch.x && x <= ch.x + ch.w && y >= ch.y && y <= ch.y + ch.h)
-            .map(|ch| (ch.key.clone(), ch.x, ch.y, ch.w, ch.h))
+        let topmost = geom.objects.iter().rev().find(|object| object.takes_click(x, y))?;
+        let (x, y, w, h) = topmost.frame;
+        Some((topmost.chart()?.to_string(), x, y, w, h))
     }
 
     /// The DISPLAY px of chart `key` (its content-space anchor box) — the
@@ -897,8 +895,8 @@ impl SmlRenderer {
     pub(crate) fn chart_display_px(&self, key: &str, font_cache: &FontCache) -> Option<(f64, f64)> {
         for i in 0..self.indexes.len() {
             let Some(gs) = self.ensure_geom(i, font_cache) else { continue };
-            if let Some(ch) = gs.geom.charts.iter().find(|c| c.key == key) {
-                return Some((ch.w, ch.h));
+            if let Some(chart) = gs.geom.objects.iter().find(|object| object.chart() == Some(key)) {
+                return Some((chart.frame.2, chart.frame.3));
             }
         }
         None
@@ -1066,9 +1064,6 @@ impl SmlRenderer {
         let idx = self.indexes.get(i)?;
         let dims = window::print_range(idx);
         let gs = self.ensure_geom(i, font_cache)?;
-        let empty = Vec::new();
-        let drawings = self.drawings.get(&*idx.name).unwrap_or(&empty);
-        let charts = self.charts.get(&*idx.name).unwrap_or(&empty);
         let col_px = |c: u32| idx.col_px(c, gs.mdw);
         Some(grid::plan_pages(
             grid::PlanInput {
@@ -1079,8 +1074,7 @@ impl SmlRenderer {
                 heights: gs.geom.heights.clone(),
                 columns: idx.col_runs.clone(),
                 col_px: &col_px,
-                drawings,
-                charts,
+                objects: self.drawn_on(idx),
                 merges: idx.merges.clone(),
                 tables: idx.tables.clone(),
                 rules: idx.rules.clone(),
@@ -1153,8 +1147,7 @@ impl SmlRenderer {
             merges: idx.merges.clone(),
             tables: idx.tables.clone(),
             rules: idx.rules.clone(),
-            drawings: self.drawings.get(&*idx.name).cloned().unwrap_or_default(),
-            charts: self.charts.get(&*idx.name).cloned().unwrap_or_default(),
+            objects: self.drawn_on(idx).into(),
         })
     }
 

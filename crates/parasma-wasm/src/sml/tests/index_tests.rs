@@ -120,12 +120,12 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
         }
 
         // ── closed-form geometry == materialized continuous page ────────────
-        let drawings = r.drawings.get(name).cloned().unwrap_or_default();
+        let objects = r.drawings.get(name).cloned().unwrap_or_default();
         // The model has no lines, so it is given the heights of fitted rows.
         let ri = r.indexes.iter().position(|ix| *ix.name == **name).expect("the sheet");
         model.heights = r.ensure_geom(ri, &fc).expect("geom").geom.heights.clone();
-        let geom = idx.geom(model.heights.clone(), mdw, &drawings);
-        model.drawings = drawings;
+        let geom = idx.geom(model.heights.clone(), mdw, &objects);
+        model.objects = objects;
         let p = crate::sml::grid::continuous_page(&model).expect("continuous page");
         let (gw, gh) = crate::sml::grid::gutter_dims(&p);
         let (ew, eh) = (p.content_w + gw, p.content_h + gh);

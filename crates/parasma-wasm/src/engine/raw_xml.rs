@@ -115,12 +115,22 @@ pub(crate) fn raw_attr<'a>(elem: &'a ooxml_xml::RawXmlElement, name: &str) -> Op
         .map(|(_, v)| v.as_str())
 }
 
-/// The child elements of a raw element with the local name `name`, in order.
-pub(crate) fn raw_children<'a>(elem: &'a ooxml_xml::RawXmlElement, name: &'a str) -> impl Iterator<Item = &'a ooxml_xml::RawXmlElement> {
-    elem.children.iter().filter_map(move |c| match c {
-        ooxml_xml::RawXmlNode::Element(e) if xml_local_name(&e.name) == name => Some(e),
+/// The first child element of `parent` named `name`.
+pub(crate) fn child<'a>(parent: &'a ooxml_xml::RawXmlElement, name: &str) -> Option<&'a ooxml_xml::RawXmlElement> {
+    elements(parent).find(|e| xml_local_name(&e.name) == name)
+}
+
+/// The child elements of `parent`, in order.
+pub(crate) fn elements(parent: &ooxml_xml::RawXmlElement) -> impl Iterator<Item = &ooxml_xml::RawXmlElement> {
+    parent.children.iter().filter_map(|c| match c {
+        ooxml_xml::RawXmlNode::Element(e) => Some(e),
         _ => None,
     })
+}
+
+/// The child elements of a raw element with the local name `name`, in order.
+pub(crate) fn raw_children<'a>(elem: &'a ooxml_xml::RawXmlElement, name: &'a str) -> impl Iterator<Item = &'a ooxml_xml::RawXmlElement> {
+    elements(elem).filter(move |e| xml_local_name(&e.name) == name)
 }
 
 #[cfg(test)]

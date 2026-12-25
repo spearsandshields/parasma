@@ -120,8 +120,8 @@ fn what_stands_on_the_columns_follows_their_width() {
     let gs = r.ensure_geom(0, &fc).expect("geom");
     let geom = &gs.geom;
     assert_eq!(geom.col_rails(), [0.0, 140.0, 175.0, 239.0]);
-    assert_eq!((geom.images[0].x, geom.images[0].w), (141.0, 34.0), "the picture on the grid");
-    assert_eq!(r.paginate_all(&fc)[0].images[0].x, 141.0, "and on paper");
+    assert_eq!((geom.objects[0].frame.0, geom.objects[0].frame.2), (141.0, 34.0), "the picture on the grid");
+    assert_eq!(r.paginate_all(&fc)[0].objects[0].frame.0, 141.0, "and on paper");
     assert_eq!(r.pane_bands(0, &fc).expect("a frozen pane").band_w, 140.0);
     let gutter = grid::row_gutter_width_for_max_row(geom.max_row);
     let col_at = |x: f64| r.grid_hit_test(0, gutter + x, 30.0, 0.0, 0.0, &fc).expect("hit").col;

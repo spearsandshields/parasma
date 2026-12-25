@@ -1,0 +1,488 @@
+//! Shapes, groups, pictures and charts on a sheet (§20.5): where they lie, in which
+//! order, and which of them the grid and paper show.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::engine::displaylist::{landed, transform_at_each_cmd, DrawCmd, Matrix, RecordingPainter};
+use crate::engine::units::EMU_PER_PX;
+use crate::sml::grid::{gutter_dims, SheetPage};
+use crate::sml::objects::{Member, Placed, PlacedShape, What, MAX_IN_VIEW, MAX_OBJECTS};
+use crate::sml::{render, SmlRenderer};
+
+use super::look_tests::NS;
+use super::{calibri_font_cache, chart_tests::CHART_PART, tab_tests::open, STYLES};
+
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="T"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2></a:clrScheme><a:fmtScheme name="T"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#;
+
+const RED: &str = "ff0000";
+const GREEN: &str = "00ff00";
+const BLUE: &str = "0000ff";
+
+/// Columns are 61 px wide and rows 20 px high in these sheets.
+const COL: i64 = 61;
+const ROW: i64 = 20;
+
+/// A workbook of one sheet with `data` in it, on which `anchors` are drawn. `rId1` is a
+/// picture and `rId2` a chart.
+pub(super) fn drawn(data: &str, anchors: &str) -> SmlRenderer {
+    let sheet = format!(r#"<worksheet xmlns="{NS}" xmlns:r="{REL}">{data}<drawing r:id="rId1"/></worksheet>"#);
+    let book = format!(r#"<workbook xmlns="{NS}" xmlns:r="{REL}"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#);
+    let drawing = format!(
+        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="{REL}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{anchors}</xdr:wsDr>"#
+    );
+    let rels = |all: &[(&str, &str)]| {
+        let all: String = (all.iter().zip(1..))
+            .map(|((kind, target), n)| format!(r#"<Relationship Id="rId{n}" Type="{REL}/{kind}" Target="{target}"/>"#))
+            .collect();
+        format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{all}</Relationships>"#)
+    };
+    let parts = [
+        ("xl/theme/theme1.xml", THEME),
+        ("xl/worksheets/_rels/sheet1.xml.rels", &rels(&[("drawing", "../drawings/drawing1.xml")])),
+        ("xl/drawings/drawing1.xml", &drawing),
+        ("xl/drawings/_rels/drawing1.xml.rels", &rels(&[("image", "../media/image1.png"), ("chart", "../charts/chart1.xml")])),
+        ("xl/media/image1.png", "a picture"),
+        ("xl/charts/chart1.xml", CHART_PART),
+    ];
+    open(&book, STYLES, &[sheet], &parts)
+}
+
+/// The cells A1 and `last`, with a number in each.
+pub(super) fn cells(last: &str) -> String {
+    let row = last.trim_start_matches(char::is_alphabetic);
+    let first = if row == "1" { "" } else { r#"<row r="1"><c r="A1"><v>1</v></c></row>"# };
+    format!(r#"<sheetData>{first}<row r="{row}"><c r="{last}"><v>1</v></c></row></sheetData>"#)
+}
+
+pub(super) fn point(name: &str, (col, col_px, row, row_px): (u32, i64, u32, i64)) -> String {
+    let emu = |px: i64| px * EMU_PER_PX as i64;
+    format!("<xdr:{name}><xdr:col>{col}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:{name}>", emu(col_px), emu(row_px))
+}
+
+/// `what` from a cell to another, both by their column and row from 0.
+pub(super) fn between((c0, r0): (u32, u32), (c1, r1): (u32, u32), what: &str) -> String {
+    let (from, to) = (point("from", (c0, 0, r0, 0)), point("to", (c1, 0, r1, 0)));
+    format!("<xdr:twoCellAnchor>{from}{to}{what}<xdr:clientData/></xdr:twoCellAnchor>")
+}
+
+fn emu_box(x: i64, y: i64, w: i64, h: i64) -> String {
+    let [x, y, w, h] = [x, y, w, h].map(|px| px * EMU_PER_PX as i64);
+    format!(r#"<a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/>"#)
+}
+
+pub(super) fn solid(hex: &str) -> String {
+    format!(r#"<a:solidFill><a:srgbClr val="{hex}"/></a:solidFill>"#)
+}
+
+/// A shape whose properties are `props`, with `rest` after them.
+pub(super) fn shape(props: &str, rest: &str) -> String {
+    format!(r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="S"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr>{props}</xdr:spPr>{rest}</xdr:sp>"#)
+}
+
+const RECT: &str = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+
+/// A rectangle that is filled with `hex`.
+pub(super) fn rect(hex: &str) -> String {
+    shape(&format!("{RECT}{}", solid(hex)), "")
+}
+
+/// The same in a group, as large as `own` has it and turned by `turn` degrees.
+fn rect_in(own: (i64, i64, i64, i64), turn: i64, hex: &str) -> String {
+    let (x, y, w, h) = own;
+    shape(&format!(r#"<a:xfrm rot="{}">{}</a:xfrm>{RECT}{}"#, turn * 60_000, emu_box(x, y, w, h), solid(hex)), "")
+}
+
+/// A group that lies at `own`, with its members in the space `child`.
+fn group(own: (i64, i64, i64, i64), turn: i64, child: (i64, i64, i64, i64), fill: &str, members: &str) -> String {
+    let own = emu_box(own.0, own.1, own.2, own.3);
+    let child = emu_box(child.0, child.1, child.2, child.3).replace("a:off", "a:chOff").replace("a:ext", "a:chExt");
+    format!(
+        r#"<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="1" name="G"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm rot="{}">{own}{child}</a:xfrm>{fill}</xdr:grpSpPr>{members}</xdr:grpSp>"#,
+        turn * 60_000
+    )
+}
+
+const PICTURE: &str = r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="3" name="P"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/></xdr:blipFill><xdr:spPr/></xdr:pic>"#;
+const CHART: &str = r#"<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="4" name="C"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId2"/></a:graphicData></a:graphic></xdr:graphicFrame>"#;
+
+/// What is drawn on a sheet and the upright box that it covers: `fill` or `line` and a
+/// colour, `picture`, or `chart` for the white ground of a chart.
+pub(super) type Mark = (String, [i64; 4]);
+
+fn mark(what: &str, at: [i64; 4]) -> Mark {
+    (what.to_string(), at)
+}
+
+/// Every mark in `cmds`, the lowest first, from the corner of the content. The ground of
+/// the sheet itself is white too, and begins before that corner.
+fn marks(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<Mark> {
+    let (mut fill, mut line, mut saved) = (String::new(), String::new(), Vec::new());
+    let mut path: Vec<(f64, f64)> = Vec::new();
+    let mut out = Vec::new();
+    let boxed = |points: &[(f64, f64)]| {
+        let least = |of: fn(&(f64, f64)) -> f64| points.iter().map(of).fold(f64::MAX, f64::min);
+        let most = |of: fn(&(f64, f64)) -> f64| points.iter().map(of).fold(f64::MIN, f64::max);
+        let (x, y) = (least(|p| p.0), least(|p| p.1));
+        [x - corner.0, y - corner.1, most(|p| p.0) - x, most(|p| p.1) - y].map(|px| px.round() as i64)
+    };
+    let ends = |m: &Matrix, x: f64, y: f64, w: f64, h: f64| [(x, y), (x + w, y), (x, y + h), (x + w, y + h)].map(|at| landed(m, at));
+    for (cmd, m) in transform_at_each_cmd(cmds) {
+        match cmd {
+            DrawCmd::Save => saved.push((fill.clone(), line.clone())),
+            DrawCmd::Restore => (fill, line) = saved.pop().unwrap_or_default(),
+            DrawCmd::SetFillStyle(style) => fill.clone_from(style),
+            DrawCmd::SetStrokeStyle(style) => line.clone_from(style),
+            DrawCmd::BeginPath => path.clear(),
+            DrawCmd::MoveTo { x, y } | DrawCmd::LineTo { x, y } | DrawCmd::BezierCurveTo { x, y, .. } => path.push(landed(&m, (*x, *y))),
+            DrawCmd::Rect { x, y, w, h } => path.extend(ends(&m, *x, *y, *w, *h)),
+            DrawCmd::Fill => out.push((format!("fill {fill}"), boxed(&path))),
+            DrawCmd::Stroke => out.push((format!("line {line}"), boxed(&path))),
+            DrawCmd::FillRect { x, y, w, h } if fill == "#FFFFFF" && *x >= corner.0 && *y >= corner.1 => {
+                out.push(("chart".to_string(), boxed(&ends(&m, *x, *y, *w, *h))));
+            }
+            DrawCmd::DrawImage { dx, dy, dw, dh, .. } => out.push(("picture".to_string(), boxed(&ends(&m, *dx, *dy, *dw, *dh)))),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The marks of the part of the grid that begins at `scroll` and is `size` large.
+fn grid_from(r: &mut SmlRenderer, scroll: (f64, f64), size: (f64, f64)) -> Vec<Mark> {
+    let fc = calibri_font_cache();
+    let charts: HashMap<_, _> = r.take_charts().into_iter().collect();
+    let gutters = r.ensure_geom(0, &fc).expect("geometry").geom.gutters();
+    let rec = RecordingPainter::new();
+    let (w, h) = (gutters.0 + size.0, gutters.1 + size.1);
+    r.paint_grid_into(&rec, 0, scroll.0, scroll.1, w, h, 1.0, &fc, &charts, None, None, None).expect("paint");
+    marks(&rec.take(), (gutters.0 - scroll.0, gutters.1 - scroll.1))
+}
+
+/// The marks of the grid from its corner on.
+fn on_grid(data: &str, anchors: &str) -> Vec<Mark> {
+    grid_from(&mut drawn(data, anchors), (0.0, 0.0), (1600.0, 900.0))
+}
+
+/// The marks of each page, from the corner of its content.
+fn on_paper(data: &str, anchors: &str) -> Vec<Vec<Mark>> {
+    let mut r = drawn(data, anchors);
+    let fc = calibri_font_cache();
+    let charts: HashMap<_, _> = r.take_charts().into_iter().collect();
+    let paint = |page: &SheetPage| {
+        let rec = RecordingPainter::new();
+        render::paint_sheet_page(&rec, page, 0.0, 0.0, 816.0, 1056.0, &fc, &HashMap::new(), &charts, None).expect("paint");
+        marks(&rec.take(), gutter_dims(page))
+    };
+    r.paginate_all(&fc).iter().map(paint).collect()
+}
+
+/// Each kind of anchor (§20.5.2.1, §20.5.2.24, §20.5.2.33), on the grid and on paper.
+#[test]
+fn a_shape_lies_where_its_anchor_puts_it() {
+    let (from, to) = (point("from", (1, 5, 1, 2)), point("to", (3, 0, 4, 10)));
+    let two = format!("<xdr:twoCellAnchor>{from}{to}{}<xdr:clientData/></xdr:twoCellAnchor>", rect(RED));
+    let one = format!(r#"<xdr:oneCellAnchor>{from}<xdr:ext cx="952500" cy="476250"/>{}<xdr:clientData/></xdr:oneCellAnchor>"#, rect(GREEN));
+    let at = format!(
+        r#"<xdr:absoluteAnchor><xdr:pos x="952500" y="1905000"/><xdr:ext cx="476250" cy="95250"/>{}<xdr:clientData/></xdr:absoluteAnchor>"#,
+        rect(BLUE)
+    );
+    let lie = [
+        mark("fill #ff0000", [COL + 5, ROW + 2, 2 * COL - 5, 3 * ROW + 8]),
+        mark("fill #00ff00", [COL + 5, ROW + 2, 100, 50]),
+        mark("fill #0000ff", [100, 200, 50, 10]),
+    ];
+    let anchors = [two, one, at].concat();
+    assert_eq!(on_grid(&cells("H20"), &anchors), lie);
+    // Its data makes the paper begin at column B and row 2.
+    let data = r#"<sheetData><row r="2"><c r="B2"><v>1</v></c></row><row r="20"><c r="H20"><v>1</v></c></row></sheetData>"#;
+    let moved = lie.map(|(what, [x, y, w, h])| (what, [x - COL, y - ROW, w, h]));
+    assert_eq!(on_paper(data, &anchors), [moved]);
+}
+
+/// The two cells count, and not the size that the object says it has.
+#[test]
+fn an_anchor_counts_more_than_the_size_of_its_object() {
+    let sized = shape(&format!("<a:xfrm>{}</a:xfrm>{RECT}{}", emu_box(500, 500, 9, 9), solid(RED)), "");
+    assert_eq!(on_grid(&cells("H20"), &between((1, 1), (3, 3), &sized)), [mark("fill #ff0000", [COL, ROW, 2 * COL, 2 * ROW])]);
+}
+
+#[test]
+fn a_line_can_be_flat_and_a_picture_cannot() {
+    let line = format!(r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="1162050" cy="0"/></a:xfrm><a:prstGeom prst="line"/><a:ln w="9525">{}</a:ln>"#, solid(RED));
+    let line = shape(&line, "").replace("xdr:sp>", "xdr:cxnSp>").replace("<xdr:sp ", "<xdr:cxnSp ");
+    let anchors = [between((1, 3), (3, 3), &line), between((1, 5), (3, 5), PICTURE)].concat();
+    assert_eq!(on_grid(&cells("H20"), &anchors), [mark("line #ff0000", [COL, 3 * ROW, 2 * COL, 0])]);
+}
+
+/// The last object of the file is on top, whatever kind it is.
+#[test]
+fn objects_lie_on_each_other_in_the_order_of_the_file() {
+    let all = |whats: [&str; 4]| whats.map(|what| between((1, 1), (4, 9), what)).concat();
+    let kinds = |marks: Vec<Mark>| -> Vec<String> {
+        let ours = |what: &str| ["fill #ff0000", "fill #00ff00", "picture", "chart"].contains(&what);
+        marks.into_iter().map(|(what, _)| what).filter(|what| ours(what)).collect()
+    };
+    let (red, green) = (rect(RED), rect(GREEN));
+    let first = ["fill #ff0000", "picture", "fill #00ff00", "chart"];
+    let second = ["chart", "fill #00ff00", "picture", "fill #ff0000"];
+    let anchors = all([&red, PICTURE, &green, CHART]);
+    assert_eq!(kinds(on_grid(&cells("H20"), &anchors)), first);
+    assert_eq!(kinds(on_paper(&cells("H20"), &anchors).remove(0)), first);
+    let anchors = all([CHART, &green, PICTURE, &red]);
+    assert_eq!(kinds(on_grid(&cells("H20"), &anchors)), second);
+    assert_eq!(kinds(on_paper(&cells("H20"), &anchors).remove(0)), second);
+}
+
+/// `a:chOff` and `a:chExt` (§20.1.7.2, §20.1.7.1) scale the members of a group to its
+/// frame, and a group in a group again.
+#[test]
+fn the_members_of_a_group_lie_in_its_frame() {
+    let inner = group((100, 0, 100, 100), 0, (0, 0, 10, 10), "", &rect_in((5, 0, 5, 5), 0, GREEN));
+    let picture = PICTURE.replace("<xdr:spPr/>", &format!("<xdr:spPr><a:xfrm>{}</a:xfrm></xdr:spPr>", emu_box(0, 50, 100, 50)));
+    let members = [rect_in((0, 0, 100, 50), 0, RED), inner, picture].concat();
+    // 200 x 100 of the file's pixels become 4 columns and 5 rows.
+    let own = (0, 0, 200, 100);
+    let anchors = between((1, 1), (5, 6), &group(own, 0, own, "", &members));
+    let (x, y) = (COL, ROW);
+    let lie = [
+        mark("fill #ff0000", [x, y, 2 * COL, 50]),
+        mark("fill #00ff00", [x + 3 * COL, y, COL, 50]),
+        mark("picture", [x, y + 50, 2 * COL, 50]),
+    ];
+    assert_eq!(on_grid(&cells("H20"), &anchors), lie);
+    assert_eq!(on_paper(&cells("H20"), &anchors), [lie]);
+}
+
+/// Its members turn about the middle of a group (§20.1.7.6), and a chart stays level.
+#[test]
+fn the_members_of_a_turned_group_turn_with_it() {
+    let members = [rect_in((0, 0, 50, 20), 0, RED), CHART.replace(r#"cx="0" cy="0""#, r#"cx="190500" cy="190500""#)].concat();
+    let own = (0, 0, 100, 100);
+    let at = format!(
+        r#"<xdr:absoluteAnchor><xdr:pos x="1905000" y="1905000"/><xdr:ext cx="952500" cy="952500"/>{}<xdr:clientData/></xdr:absoluteAnchor>"#,
+        group(own, 90, own, "", &members)
+    );
+    let seen: Vec<_> = on_grid(&cells("H20"), &at).into_iter().filter(|(what, _)| what == "fill #ff0000" || what == "chart").collect();
+    assert_eq!(seen, [mark("fill #ff0000", [280, 200, 20, 50]), mark("chart", [280, 200, 20, 20])]);
+}
+
+/// The anchor of a shape on its side is the box that it takes there.
+#[test]
+fn a_shape_on_its_side_fills_its_anchor() {
+    let turned = shape(&format!(r#"<a:xfrm rot="5400000">{}</a:xfrm>{RECT}{}"#, emu_box(0, 0, 60, 122), solid(RED)), "");
+    let anchors = between((1, 1), (3, 4), &turned);
+    assert_eq!(on_grid(&cells("H20"), &anchors), [mark("fill #ff0000", [COL, ROW, 2 * COL, 3 * ROW])]);
+}
+
+/// `@hidden` (§20.1.2.2.8) on an object, a group or a member of it.
+#[test]
+fn a_hidden_object_is_not_shown() {
+    let hide = |what: &str| what.replacen("<xdr:cNvPr ", r#"<xdr:cNvPr hidden="1" "#, 1);
+    let own = (0, 0, 10, 10);
+    let in_group = |members: &str| group(own, 0, own, "", members);
+    let whats = [
+        hide(&rect(RED)),
+        hide(PICTURE),
+        hide(CHART),
+        hide(&in_group(&rect_in(own, 0, RED))),
+        in_group(&[hide(&rect_in(own, 0, RED)), rect_in(own, 0, GREEN)].concat()),
+    ];
+    let anchors = whats.map(|what| between((1, 1), (2, 2), &what)).concat();
+    let shown = [mark("fill #00ff00", [COL, ROW, COL, ROW])];
+    assert_eq!(on_grid(&cells("H20"), &anchors), shown);
+    // Nor does one make more pages.
+    let anchors = [anchors, between((1, 1), (2, 200), &hide(&rect(RED)))].concat();
+    assert_eq!(on_paper(&cells("H20"), &anchors), [shown]);
+}
+
+/// `xdr:clientData@fPrintsWithSheet` (§20.5.2.3).
+#[test]
+fn an_object_that_does_not_print_is_on_the_grid_only() {
+    let unprinted = |to, what: &str| between((1, 1), to, what).replace("<xdr:clientData/>", r#"<xdr:clientData fPrintsWithSheet="0"/>"#);
+    let anchors = [unprinted((3, 3), &rect(RED)), unprinted((3, 3), PICTURE), between((1, 1), (3, 3), &rect(GREEN)), unprinted((9, 200), &rect(BLUE))].concat();
+    let at = [COL, ROW, 2 * COL, 2 * ROW];
+    let shown = on_grid(&cells("C3"), &anchors);
+    assert_eq!(shown[..3], [mark("fill #ff0000", at), mark("picture", at), mark("fill #00ff00", at)]);
+    assert_eq!(shown.len(), 4);
+    // It does not make more pages either.
+    assert_eq!(on_paper(&cells("C3"), &anchors), [[mark("fill #00ff00", at)]]);
+}
+
+#[test]
+fn a_shape_past_the_cells_makes_the_printed_area_larger() {
+    let pages = on_paper(&cells("C3"), &between((1, 60), (3, 62), &rect(RED)));
+    assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1]);
+}
+
+/// A shape that a page break or the edge of a pane cuts has its whole frame on both sides.
+#[test]
+fn a_cut_shape_goes_on_after_the_cut() {
+    let anchors = between((1, 40), (3, 60), &rect(RED));
+    let pages = on_paper(&cells("C70"), &anchors);
+    let tops: Vec<_> = pages.iter().map(|marks| (marks.len(), marks[0].1[3])).collect();
+    assert_eq!(tops, [(1, 20 * ROW), (1, 20 * ROW)]);
+    assert!(pages[0][0].1[1] > 0 && pages[1][0].1[1] < 0, "{pages:?}");
+
+    let frozen = format!(
+        r#"<sheetViews><sheetView workbookViewId="0"><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>{}"#,
+        cells("C70")
+    );
+    let mut r = drawn(&frozen, &between((1, 1), (3, 9), &rect(RED)));
+    let seen = grid_from(&mut r, (0.0, 60.0), (800.0, 400.0));
+    // Over the rows that stay it lies as if nothing was scrolled.
+    let mut tops: Vec<_> = seen.iter().map(|mark| mark.1[1]).collect();
+    tops.sort_unstable();
+    assert_eq!(tops, [ROW, ROW + 60], "{seen:?}");
+}
+
+/// A part of a drawing that needs an extension has a stand-in (Part 3 §9.3).
+#[test]
+fn the_fallback_of_an_unknown_object_is_shown() {
+    let either = |choice: &str, fallback: &str| {
+        format!(r#"<mc:AlternateContent><mc:Choice Requires="sle15">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#)
+    };
+    let at = |row: u32, what: &str| between((1, row), (3, row + 2), what);
+    let anchors = [
+        at(1, &either(&rect(BLUE), &rect(RED))),
+        either(&at(4, &rect(BLUE)), &at(4, &rect(GREEN))),
+        either(&at(7, &rect(BLUE)), ""),
+    ];
+    let lie = [mark("fill #ff0000", [COL, ROW, 2 * COL, 2 * ROW]), mark("fill #00ff00", [COL, 4 * ROW, 2 * COL, 2 * ROW])];
+    assert_eq!(on_grid(&cells("H20"), &anchors.concat()), lie);
+}
+
+/// A theme colour (§20.1.2.3.29), and the fill and line that a style takes from the theme
+/// (§20.1.2.2.37).
+#[test]
+fn a_shape_has_the_colours_of_the_theme() {
+    let own = shape(&format!(r#"{RECT}<a:solidFill><a:schemeClr val="accent2"/></a:solidFill>"#), "");
+    let style = r#"<xdr:style><a:lnRef idx="1"><a:schemeClr val="accent2"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"/></xdr:style>"#;
+    let anchors = [between((1, 1), (3, 3), &own), between((1, 4), (3, 6), &shape(RECT, style))].concat();
+    let (first, second) = ([COL, ROW, 2 * COL, 2 * ROW], [COL, 4 * ROW, 2 * COL, 2 * ROW]);
+    assert_eq!(on_grid(&cells("H20"), &anchors), [mark("fill #ED7D31", first), mark("fill #4472C4", second), mark("line #ED7D31", second)]);
+}
+
+/// `a:grpFill` (§20.1.8.35), also through a group that passes it on.
+#[test]
+fn a_member_has_the_fill_of_its_group() {
+    let own = (0, 0, 10, 10);
+    let asks = shape(&format!("<a:xfrm>{}</a:xfrm>{RECT}<a:grpFill/>", emu_box(0, 0, 10, 10)), "");
+    let inner = group(own, 0, own, "<a:grpFill/>", &asks);
+    let anchors = between((1, 1), (2, 2), &group(own, 0, own, &solid(RED), &inner));
+    assert_eq!(on_grid(&cells("H20"), &anchors), [mark("fill #ff0000", [COL, ROW, COL, ROW])]);
+}
+
+#[test]
+fn a_shape_that_a_picture_fills_shows_the_picture() {
+    let filled = shape(&format!(r#"{RECT}<a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#), "");
+    let mut r = drawn(&cells("H20"), &between((1, 1), (3, 3), &filled));
+    let [(key, _)] = &r.take_images()[..] else { panic!("one picture") };
+    assert_eq!(key, "sml::0::rId1");
+    assert_eq!(grid_from(&mut r, (0.0, 0.0), (800.0, 400.0)), [mark("picture", [COL, ROW, 2 * COL, 2 * ROW])]);
+}
+
+/// Rows that are hidden take a shape with them.
+#[test]
+fn a_shape_in_hidden_rows_is_hidden() {
+    let hidden: String = (3..=5).map(|row| format!(r#"<row r="{row}" hidden="1"/>"#)).collect();
+    let data = format!(r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row>{hidden}<row r="20"><c r="H20"><v>1</v></c></row></sheetData>"#);
+    let anchors = [between((1, 2), (3, 4), &rect(RED)), between((1, 1), (3, 6), &rect(GREEN))].concat();
+    let lie = [mark("fill #00ff00", [COL, ROW, 2 * COL, 2 * ROW])];
+    assert_eq!(on_grid(&data, &anchors), lie);
+    assert_eq!(on_paper(&data, &anchors), [lie]);
+}
+
+/// Markup that cannot be read costs only the object that it is in.
+#[test]
+fn an_object_that_cannot_be_read_leaves_the_others() {
+    let deep = |n: usize| format!("{}{}{}", "<xdr:grpSp>".repeat(n), rect(BLUE), "</xdr:grpSp>".repeat(n));
+    let at = |row: u32, what: &str| between((1, row), (3, row + 1), what);
+    let anchors = [
+        at(1, &rect(RED)),
+        at(2, &deep(5000)),
+        at(3, &shape(r#"<a:prstGeom prst="no such outline"/><a:ln w="much"/>"#, "")),
+        at(4, &rect(GREEN)),
+        at(5, &rect(BLUE)).replace("<xdr:row>5</xdr:row>", "<xdr:row>five</xdr:row>"),
+        at(7, "<xdr:unknown/>"),
+        at(9, PICTURE),
+    ];
+    let lie = [mark("fill #ff0000", [COL, ROW, 2 * COL, ROW]), mark("fill #00ff00", [COL, 4 * ROW, 2 * COL, ROW]), mark("picture", [COL, 9 * ROW, 2 * COL, ROW])];
+    assert_eq!(on_grid(&cells("H20"), &anchors.concat()), lie);
+}
+
+/// The key of the chart that a click on the middle of the cells B2 to D9 selects.
+fn clicked(anchors: &str) -> Option<String> {
+    let r = drawn(&cells("H20"), anchors);
+    let fc = calibri_font_cache();
+    let (gut_w, gut_h) = r.ensure_geom(0, &fc).expect("geometry").geom.gutters();
+    r.grid_chart_hit(0, gut_w + 2.5 * COL as f64, gut_h + 5.0 * ROW as f64, 0.0, 0.0, &fc).map(|hit| hit.0)
+}
+
+#[test]
+fn a_click_selects_the_chart_that_is_seen_there() {
+    let at = |what: &str| between((1, 1), (4, 9), what);
+    let chart = Some("chart::sml::0::rId2".to_string());
+    let framed = shape(&format!(r#"{RECT}<a:noFill/><a:ln w="9525">{}</a:ln>"#, solid(RED)), "");
+    assert_eq!(clicked(&[at(&rect(RED)), at(CHART)].concat()), chart);
+    assert_eq!(clicked(&[at(CHART), at(&rect(RED))].concat()), None);
+    assert_eq!(clicked(&[at(CHART), at(PICTURE)].concat()), None);
+    assert_eq!(clicked(&[at(CHART), at(&framed)].concat()), chart, "a frame around it");
+    assert_eq!(clicked(&at(&rect(RED))), None);
+}
+
+/// What a shape draws past its frame shows even if the frame does not.
+#[test]
+fn a_shape_shows_as_far_as_its_line_reaches() {
+    let thick = shape(&format!(r#"{RECT}<a:ln w="381000">{}</a:ln>"#, solid(RED)), "");
+    let mut r = drawn(&cells("H20"), &between((1, 1), (3, 3), &thick));
+    // The frame ends at 183 and 60, and half of the line is 20 px.
+    let mut shows = |x: i64, y: i64| !grid_from(&mut r, (x as f64, y as f64), (100.0, 100.0)).is_empty();
+    assert!(shows(3 * COL + 15, 0));
+    assert!(shows(0, 3 * ROW + 15));
+    assert!(!shows(3 * COL + 45, 0));
+    assert!(!shows(0, 3 * ROW + 45));
+}
+
+/// All parts of the grid, frames and pages have one shape, which is made ready once.
+#[test]
+fn a_shape_is_made_ready_once() {
+    let r = drawn(&cells("C120"), &between((1, 1), (3, 100), &rect(RED)));
+    let fc = calibri_font_cache();
+    let shape_of = |page: &SheetPage| match &page.objects[0].what {
+        Placed::Shape(shape) => shape.clone(),
+        _ => panic!("a shape"),
+    };
+    let same = |shapes: [Rc<PlacedShape>; 2]| Rc::ptr_eq(&shapes[0], &shapes[1]);
+    let window = |r0, r1| shape_of(&r.window_page(0, &fc, r0, r1, 800.0).expect("a window"));
+    assert!(same([window(1, 20), window(40, 60)]), "two views");
+    let pages = r.paginate_all(&fc);
+    assert!(same([shape_of(&pages[0]), shape_of(&pages[1])]), "two pages");
+}
+
+// ─── Limits ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_sheet_has_at_most_so_many_objects() {
+    let own = (0, 0, 10, 10);
+    let members = "<xdr:sp/>".repeat(1000);
+    let anchors = between((1, 1), (2, 2), &group(own, 0, own, "", &members)).repeat(MAX_OBJECTS / 1000 + 1);
+    let r = drawn(&cells("A1"), &anchors);
+    fn count(member: &Member) -> usize {
+        match &member.what {
+            What::Group { members, .. } => 1 + members.iter().map(count).sum::<usize>(),
+            _ => 1,
+        }
+    }
+    assert_eq!(r.drawings["S"].iter().map(|object| count(&object.what)).sum::<usize>(), MAX_OBJECTS);
+}
+
+#[test]
+fn a_view_draws_at_most_so_many_objects_the_topmost() {
+    let pile = [between((1, 1), (3, 3), &rect(BLUE)), between((1, 1), (3, 3), &rect(RED)).repeat(MAX_IN_VIEW)].concat();
+    let elsewhere = between((1, 50), (3, 53), &rect(GREEN));
+    let seen = grid_from(&mut drawn(&cells("H60"), &[&elsewhere, &pile, &elsewhere].map(String::as_str).concat()), (0.0, 0.0), (800.0, 400.0));
+    assert_eq!(seen.len(), MAX_IN_VIEW);
+    assert!(seen.iter().all(|mark| mark.0 == "fill #ff0000"), "the one under them all is left out");
+}

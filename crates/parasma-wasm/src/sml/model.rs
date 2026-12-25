@@ -462,16 +462,12 @@ pub(crate) struct SheetModel {
     pub(crate) merges: Rc<Merges>,
     pub(crate) tables: Rc<Tables>,
     pub(crate) rules: Rc<Rules>,
-    /// Anchored pictures from the sheet's drawing part (§18.3.1.36 +
+    /// What the sheet's drawing part draws on it (§18.3.1.36 +
     /// §20.5). `from_resolved` leaves this EMPTY — the fork's `ResolvedSheet`
-    /// carries no drawing data; `SmlRenderer` attaches its OPC-parsed anchors
+    /// carries no drawing data; `SmlRenderer` attaches what it read through OPC
     /// (matched by sheet name) after the model is built. `paginate` converts
     /// the (col,row,EMU) anchors to pixel boxes on the grid rails.
-    pub(crate) drawings: Vec<super::drawings::SheetDrawing>,
-    /// Anchored CHARTS from the sheet's drawing part (embedded charts) —
-    /// attached exactly like `drawings` (matched by sheet name); `paginate`
-    /// converts them to pixel boxes on the same rails, into `SheetPage::charts`.
-    pub(crate) charts: Vec<super::drawings::SheetDrawing>,
+    pub(crate) objects: Rc<[super::objects::SheetObject]>,
 }
 
 /// Excel's default `baseColWidth` when `sheetFormatPr` declares none
@@ -525,8 +521,7 @@ impl SheetModel {
             // A sheet does not have them: they are in parts of their own.
             tables: Default::default(),
             rules: Default::default(),
-            drawings: Vec::new(),
-            charts: Vec::new(),
+            objects: Rc::default(),
         }
     }
 }

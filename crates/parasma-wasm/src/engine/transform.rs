@@ -344,7 +344,7 @@ impl Transform {
 
 /// The box of a drawing's `a:xfrm` (§20.1.7.6: `a:off`, `a:ext`), EMU, before
 /// it turns.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct EmuBox {
     pub off_x: i64,
     pub off_y: i64,

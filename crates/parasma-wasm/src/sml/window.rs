@@ -234,11 +234,8 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         content_h: geom.content_h,
         first_col: min_col,
         row_numbers: Vec::new(),
-        // Pictures: absolute boxes off the closed-form geom (the painter
-        // culls to the visible window itself).
-        images: geom.images.clone(),
-        // Embedded charts: same absolute-box contract as the pictures.
-        charts: geom.charts.clone(),
+        // Off the closed-form geom (the painter culls to the visible window itself).
+        objects: geom.objects.clone(),
     };
     // Base offset closed-form (full range: row_top(min_row) == 0, bit-exact);
     // within-window heights accumulate sequentially (flush's FP order).

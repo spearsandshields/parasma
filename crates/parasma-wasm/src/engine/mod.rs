@@ -60,13 +60,17 @@ pub(crate) mod repack;
 /// always-compiled `Painter` trait (`set_pattern_fill`) and the display-list
 /// encoder, so it stays here, unconditional.
 pub(crate) mod pattern;
+/// The markup of a drawing that the parser keeps raw: Word's groups and shapes
+/// and all that a sheet draws.
+pub(crate) mod raw_shape;
 /// Markup the parser keeps raw, read by local name, with its entities and
 /// character references decoded.
 pub(crate) mod raw_xml;
 /// A DrawingML shape's geometry, fill, outline, line ends and shadow, read
 /// from its typed shape properties and style, and the paint that draws them
-/// in its frame: Word's shapes, text boxes and pictures and PowerPoint's
-/// shapes, pictures, connectors and table borders.
+/// in its frame: Word's shapes, text boxes and pictures, PowerPoint's
+/// shapes, pictures, connectors and table borders, and Excel's shapes and
+/// pictures.
 pub(crate) mod shape;
 /// How a drawing turns on its frame (`a:xfrm`): pictures, shapes and their
 /// text, connectors, graphic frames and text boxes in all three formats.

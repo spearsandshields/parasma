@@ -26,7 +26,7 @@ use web_sys::ImageBitmap;
 use crate::cull::Rect;
 use crate::engine::border::{stroke_styled, Edge, EdgeSide};
 use crate::engine::fonts::{self, FaceCache, FontCache};
-use crate::engine::images::{draw_picture, PartBytes};
+use crate::engine::images::PartBytes;
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Mat, Xywh};
 use crate::engine::units::pt_to_px;
@@ -42,6 +42,7 @@ use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCe
 use super::icons;
 use super::look::Looks;
 use super::model::{CellValue, HAlign, SheetFont};
+use super::objects::{in_view, PageObject};
 use super::slant;
 use super::turn::{self, Bed, Turn, MOST_SLANTED};
 use super::wrap::{self, Ends, Line, Rulers, SHORT_TEXT};
@@ -147,7 +148,7 @@ pub(crate) fn paint_sheet_page(
 /// survive), NOT per-cell — matching the proven `paint_grid_viewport` template:
 /// keeping whole rows preserves the per-row spill/clip occupancy `paint_cells`
 /// computes (a partial row would break Excel overflow semantics). A merged
-/// cell and an anchored image cull by their own boxes. Gridlines/gutters are O(rails over
+/// cell and what is drawn on the sheet cull by their own boxes. Gridlines/gutters are O(rails over
 /// the page's used range) chrome → painted unconditionally (the rail count is
 /// bounded by the print page, not the whole sheet). The window arrives in
 /// PAGE-LOGICAL px (canvas space); it is shifted into grid-content space by the
@@ -161,7 +162,7 @@ pub(crate) fn paint_sheet_page_clipped(
     page_w: f64,
     page_h: f64,
     font_cache: &FontCache,
-    bitmaps: &HashMap<String, ImageBitmap>,
+    _bitmaps: &HashMap<String, ImageBitmap>,
     charts: &HashMap<String, PartBytes>,
     clip: Option<&Rect>,
     search: Option<&SearchHighlight>,
@@ -189,19 +190,6 @@ pub(crate) fn paint_sheet_page_clipped(
     let origin_x = grid_origin_x;
     let origin_y = grid_origin_y;
 
-    // Cull helper in GRID-CONTENT space: a box at content (cx,cy,cw,ch)
-    // paints at (origin + c), so it is visible iff that placed box intersects
-    // the window. `clip == None` ⇒ always visible (full-page identity).
-    let visible = |cx: f64, cy: f64, cw: f64, ch: f64| -> bool {
-        crate::cull::keep(
-            clip,
-            origin_x + cx,
-            origin_y + cy,
-            origin_x + cx + cw,
-            origin_y + cy + ch,
-        )
-    };
-
     // Cull by ROW BAND (not per-cell): keep WHOLE rows whose y-band
     // intersects the window, so `paint_cells`'s per-row spill/clip occupancy
     // stays exact (a half-row would mis-compute Excel overflow neighbours). The
@@ -227,109 +215,31 @@ pub(crate) fn paint_sheet_page_clipped(
     let far = page.content_w.max(page_w - origin_x);
     paint_cells(p, page, origin_x, origin_y, &cells, view, far, font_cache, search)?;
 
-    // ── Anchored pictures — Excel's drawing layer floats ABOVE the grid ──────
-    // Clipped to the page content rect: a picture spanning a page break keeps
+    // ── What is drawn on the sheet — Excel's drawing layer floats ABOVE the grid ─
+    // Clipped to the page content rect: an object spanning a page break keeps
     // its full box on every page it intersects, so the clip shows exactly the
-    // slice belonging to this page. The image LIST is culled per-box;
-    // the per-image content clip is unchanged.
-    let images_windowed: Vec<super::grid::PageImage>;
-    let images: &[super::grid::PageImage] = match clip {
-        None => &page.images,
-        Some(_) => {
-            images_windowed = page
-                .images
-                .iter()
-                .filter(|im| {
-                    let (x, y, w, h) = im.bounds();
-                    visible(x, y, w, h)
-                })
-                .cloned()
-                .collect();
-            &images_windowed
-        }
-    };
-    paint_page_images_slice(
-        p, images, origin_x, origin_y, page.content_w, page.content_h, bitmaps,
-    );
-
-    // ── Anchored CHARTS (embedded charts) — the same drawing layer, rendered
-    // via the SHARED `crate::chart::render_chart` at the anchored box, clipped
-    // to the page content rect like the pictures. Chart-gated: a chart-less
-    // page emits ZERO extra commands (byte-identical paint stream).
-    let charts_windowed: Vec<super::grid::PageImage>;
-    let page_charts: &[super::grid::PageImage] = match clip {
-        None => &page.charts,
-        Some(_) => {
-            charts_windowed = page
-                .charts
-                .iter()
-                .filter(|ch| visible(ch.x, ch.y, ch.w, ch.h))
-                .cloned()
-                .collect();
-            &charts_windowed
-        }
-    };
-    paint_page_charts_slice(
-        p, page_charts, origin_x, origin_y, page.content_w, page.content_h, charts,
-    );
+    // slice belonging to this page.
+    let view = clip.map_or(whole, |win| Rect { x0: win.x0 - origin_x, x1: win.x1 - origin_x, ..view });
+    let objects = in_view(&page.objects, &view);
+    if !objects.is_empty() {
+        p.save();
+        p.begin_path();
+        p.rect(origin_x, origin_y, page.content_w, page.content_h);
+        p.clip();
+        paint_objects(p, &objects, (origin_x, origin_y), charts);
+        p.restore();
+    }
 
     Ok(())
 }
 
-/// Paint a SLICE of a page's anchored CHARTS at the content origin, clipped to
-/// the content window (the picture-slice contract, chart-painter routed). A
-/// key missing from the chart-XML map (or an unsupported chart) paints nothing
-/// — never a placeholder box over the grid.
-fn paint_page_charts_slice(
-    p: &dyn Painter,
-    page_charts: &[super::grid::PageImage],
-    origin_x: f64,
-    origin_y: f64,
-    clip_w: f64,
-    clip_h: f64,
-    charts: &HashMap<String, PartBytes>,
-) {
-    if page_charts.is_empty() {
-        return;
+/// Paint `objects`, the lowest first, on a sheet whose content begins at `origin`. One
+/// that fails is not whole, and the others are: a picture that cannot be drawn is no
+/// reason to lose the page.
+fn paint_objects(p: &dyn Painter, objects: &[&PageObject], origin: (f64, f64), charts: &HashMap<String, PartBytes>) {
+    for object in objects {
+        let _ = object.paint(p, origin, charts);
     }
-    p.save();
-    p.begin_path();
-    p.rect(origin_x, origin_y, clip_w, clip_h);
-    p.clip();
-    for ch in page_charts {
-        if let Some(xml) = charts.get(&ch.key) {
-            // The chart paints its own chart-area ground (white unless the
-            // chart says otherwise), so the grid does not show through.
-            let _ = crate::chart::render_chart(xml, p, origin_x + ch.x, origin_y + ch.y, ch.w, ch.h);
-        }
-    }
-    p.restore();
-}
-
-/// Paint a SLICE of a page's anchored pictures (the windowed image list,
-/// or `&page.images` for the full page) at the content origin, clipped to the
-/// content window. Same per-image content-clip behaviour as before.
-fn paint_page_images_slice(
-    p: &dyn Painter,
-    images: &[super::grid::PageImage],
-    origin_x: f64,
-    origin_y: f64,
-    clip_w: f64,
-    clip_h: f64,
-    _bitmaps: &HashMap<String, ImageBitmap>,
-) {
-    if images.is_empty() {
-        return;
-    }
-    p.save();
-    p.begin_path();
-    p.rect(origin_x, origin_y, clip_w, clip_h);
-    p.clip();
-    for im in images {
-        let frame = (origin_x + im.x, origin_y + im.y, im.w, im.h);
-        let _ = draw_picture(p, &im.key, frame, im.style.as_deref());
-    }
-    p.restore();
 }
 
 /// The most empty cells of a view that a gradient begins anew in. An area with more
@@ -1518,7 +1428,7 @@ fn paint_sticky_gutters(
 
 /// Paint ONE grid quadrant: the content window `[sx.content0, sx.content1] ×
 /// [sy.content0, sy.content1]` of `page`, clipped to the segment rects, with
-/// the segments' effective scrolls (gridlines → merges → cells → filter buttons → pictures →
+/// the segments' effective scrolls (gridlines → merges → cells → filter buttons → drawings →
 /// cell selection — the exact pane-less content pass, extracted verbatim so a
 /// single-segment call is byte-identical to the pre-pane painter).
 #[allow(clippy::too_many_arguments)]
@@ -1572,53 +1482,22 @@ fn paint_grid_region(
     paint_cells(p, page, ox, oy, &cells, view, page.content_w, font_cache, search)?;
     Filters::paint(p, page, &cells, view, (ox, oy));
 
-    // ── Anchored pictures — drawn ABOVE the cells, inside the content
-    // clip (so they scroll with the grid and never cover the sticky gutters).
-    // Cull to the visible window by the upright box each covers, turned or
-    // not; the continuous page is one band, so the page-local image box +
-    // scroll offset is the viewport position directly.
-    for im in &page.images {
-        let (x, y, w, h) = im.bounds();
-        if y + h < win_y0 || y > win_y1 || x + w < win_x0 || x > win_x1 {
-            continue;
-        }
-        let frame = (ox + im.x, oy + im.y, im.w, im.h);
-        let _ = draw_picture(p, &im.key, frame, im.style.as_deref());
-    }
-
-    // ── Anchored CHARTS (embedded charts) — the same drawing layer, rendered
-    // via the SHARED `crate::chart::render_chart` inside this quadrant's clip
-    // (a chart straddling the freeze boundary paints per quadrant, clipped —
-    // it falls out of the region path). Chart-gated: chart-less sheets emit
-    // ZERO extra commands (the paint-stream pins hold byte-identically).
-    for ch in &page.charts {
-        if ch.y + ch.h < win_y0 || ch.y > win_y1 || ch.x + ch.w < win_x0 || ch.x > win_x1 {
-            continue;
-        }
-        if let Some(xml) = charts.get(&ch.key) {
-            let (x, y) = (ox + ch.x, oy + ch.y);
-            // The chart paints its own chart-area ground (see above).
-            let _ = crate::chart::render_chart(xml, p, x, y, ch.w, ch.h);
-        }
-    }
+    // ── What is drawn on the sheet, ABOVE the cells and inside the content
+    // clip (so it scrolls with the grid and never covers the sticky gutters).
+    // One that straddles the freeze boundary paints per quadrant, clipped.
+    let objects = in_view(&page.objects, &view);
+    paint_objects(p, &objects, (ox, oy), charts);
 
     // ── Selected chart-object OUTLINE (read-only object style) — additive,
     // per-quadrant clipped like everything above; `None` (or a key painted on
     // no chart of this page) emits nothing ⇒ byte-identical render.
     if let Some(key) = selected_object {
-        for ch in &page.charts {
-            if ch.key != key
-                || ch.y + ch.h < win_y0
-                || ch.y > win_y1
-                || ch.x + ch.w < win_x0
-                || ch.x > win_x1
-            {
-                continue;
-            }
+        for chart in objects.iter().filter(|object| object.chart() == Some(key)) {
+            let (x, y, w, h) = chart.frame;
             p.save();
             p.set_stroke_style_str(OBJECT_OUTLINE_COLOR);
             p.set_line_width(OBJECT_OUTLINE_WIDTH_PX);
-            p.stroke_rect(ox + ch.x, oy + ch.y, ch.w, ch.h);
+            p.stroke_rect(ox + x, oy + y, w, h);
             p.restore();
         }
     }

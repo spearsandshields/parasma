@@ -17,18 +17,15 @@
 use std::rc::Rc;
 
 use crate::cull::Rect;
-use crate::engine::images::PictureStyle;
-use crate::engine::transform::{Transform, Xywh};
-use crate::engine::units::emu_to_px;
 
 use super::blank::{format_at, written, Blank, Blanks, Place};
-use super::drawings::SheetDrawing;
 use super::filter::Filters;
 use super::format::{CellFormat, CellFormats};
 use super::heights::RowHeights;
 use super::look::Looks;
 use super::merges::{MergeRegion, Merges, Outline, Walk};
 use super::model::{col_run, CellModel, CellText, CellValue, ColRun, ColWidth, RowData, SheetModel, ViewFlags};
+use super::objects::{self, PageObject, Placed, SheetObject};
 use super::reads::{Book, Reads};
 use super::rules::{Ruled, RuleWalk, Rules, Visual};
 use super::table::Tables;
@@ -105,64 +102,6 @@ impl PageCell {
     }
 }
 
-/// One anchored picture projected onto a page, in page-local pixels.
-/// The box may overhang the page edges (an image spanning a page break keeps
-/// its full box on every page it intersects, offset negative/oversized); the
-/// painter clips to the page content rect. `key` addresses the shared
-/// `image_bitmaps` map (`sml::{sheetIdx}::{relId}`).
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct PageImage {
-    pub(crate) x: f64,
-    pub(crate) y: f64,
-    pub(crate) w: f64,
-    pub(crate) h: f64,
-    pub(crate) key: String,
-    /// A picture's crop, opacity, outline and transform, `None` for one with
-    /// none of them (and for a chart).
-    pub(crate) style: Option<Box<PictureStyle>>,
-}
-
-impl PageImage {
-    /// Where drawing `d` lies on the sheet, given the leading edge of each
-    /// 1-based column (`col_left`) and row (`row_top`). xdr anchors are
-    /// 0-based, so `from.col + 1` is the 1-based column the picture starts
-    /// in. twoCellAnchor size comes from the to-rail (from→to span);
-    /// oneCellAnchor (and a degenerate to-rail) uses the EMU extent.
-    ///
-    /// The picture's frame is that anchor box, unless the picture turns
-    /// between 45° and 135°, or 225° and 315°: the anchor then holds the
-    /// frame turned a quarter, so the frame is the anchor box stood on end
-    /// about its centre. Declared, not measured: no file in the corpus holds
-    /// a turned Excel picture, and the quarter-turned anchor is Office's
-    /// convention for shapes turned near a quarter, assumed for pictures.
-    pub(crate) fn anchored(d: &SheetDrawing, col_left: impl Fn(u32) -> f64, row_top: impl Fn(u32) -> f64) -> Option<Self> {
-        let x0 = col_left(d.from.col + 1) + emu_to_px(d.from.col_off_emu);
-        let y0 = row_top(d.from.row + 1) + emu_to_px(d.from.row_off_emu);
-        let from_to = d.to.map(|t| {
-            (
-                col_left(t.col + 1) + emu_to_px(t.col_off_emu) - x0,
-                row_top(t.row + 1) + emu_to_px(t.row_off_emu) - y0,
-            )
-        });
-        let (w, h) = match from_to {
-            Some((w, h)) if w > 0.0 && h > 0.0 => (w, h),
-            _ => {
-                let (cx, cy) = d.ext_emu?;
-                (emu_to_px(cx), emu_to_px(cy))
-            }
-        };
-        let on_end = Transform::of_style(d.style.as_deref()).on_end();
-        let (x, y, w, h) = if on_end { (x0 + (w - h) / 2.0, y0 + (h - w) / 2.0, h, w) } else { (x0, y0, w, h) };
-        Some(PageImage { x, y, w, h, key: d.image_key.clone(), style: d.style.clone() })
-    }
-
-    /// The upright box the picture covers once it turns: its frame when it
-    /// does not.
-    pub(crate) fn bounds(&self) -> Xywh {
-        Transform::of_style(self.style.as_deref()).bounds((self.x, self.y, self.w, self.h))
-    }
-}
-
 /// One print page of a sheet: the gridline column-x and row-y rails (page-local)
 /// plus the cells that fall on it.
 #[derive(Debug, Clone, PartialEq)]
@@ -201,14 +140,10 @@ pub(crate) struct SheetPage {
     /// to the gaps between `row_rails` (one entry per band, so `row_numbers.len()
     /// == row_rails.len() - 1`). The painter draws these in the left gutter.
     pub(crate) row_numbers: Vec<u32>,
-    /// Anchored pictures intersecting this page, in page-local px. The
-    /// painter draws them LAST (Excel's drawing layer floats above the grid).
-    pub(crate) images: Vec<PageImage>,
-    /// Anchored CHARTS intersecting this page, in page-local px (embedded
-    /// charts). Same box math as `images` (`key` = the chart key into the
-    /// Viewer's shared `chart_xml`); painted in the same drawing layer but via
-    /// the SHARED `crate::chart::render_chart`.
-    pub(crate) charts: Vec<PageImage>,
+    /// What is drawn on it, in page-local px: on the grid all of the sheet, on paper
+    /// what lies on this page. The painter draws it LAST (Excel's drawing layer
+    /// floats above the grid).
+    pub(crate) objects: Rc<[PageObject]>,
 }
 
 /// Print-page box the sheet paginates into (the shared print-page geometry the
@@ -316,8 +251,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox, book: &dyn Book) -> Ve
             heights: model.heights.clone(),
             columns: model.col_runs.clone(),
             col_px: &col_px,
-            drawings: &model.drawings,
-            charts: &model.charts,
+            objects: &model.objects,
             merges: model.merges.clone(),
             tables: model.tables.clone(),
             rules: model.rules.clone(),
@@ -349,10 +283,7 @@ pub(crate) struct PlanInput<'a> {
     pub(crate) columns: Rc<[ColRun]>,
     /// The pixels of a 1-based column ([`col_px`]).
     pub(crate) col_px: &'a dyn Fn(u32) -> f64,
-    pub(crate) drawings: &'a [SheetDrawing],
-    /// Anchored-chart placements (embedded charts) — same anchor geometry as
-    /// `drawings`, kept separate so pages carry them as `SheetPage::charts`.
-    pub(crate) charts: &'a [SheetDrawing],
+    pub(crate) objects: &'a [SheetObject],
     pub(crate) merges: Rc<Merges>,
     pub(crate) tables: Rc<Tables>,
     pub(crate) rules: Rc<Rules>,
@@ -390,10 +321,9 @@ pub(crate) struct SheetPlan {
     pub(crate) view: ViewFlags,
     heights: Rc<RowHeights>,
     pub(crate) bands: Vec<ColBand>,
-    /// Absolute (content-space) anchored-picture boxes.
-    pub(crate) abs_images: Vec<PageImage>,
-    /// Absolute (content-space) anchored-CHART boxes (embedded charts).
-    pub(crate) abs_charts: Vec<PageImage>,
+    /// What paper has of the drawing, in content space (x=0 at the left edge of the
+    /// range's first column, y=0 at the top of its first row).
+    pub(crate) objects: Vec<PageObject>,
     pub(crate) merges: Rc<Merges>,
     tables: Rc<Tables>,
     rules: Rc<Rules>,
@@ -435,8 +365,7 @@ impl SheetPlan {
             content_h: pp.content_h,
             first_col: band.min_col,
             row_numbers: Vec::new(),
-            images: Vec::new(),
-            charts: Vec::new(),
+            objects: Rc::default(),
         }
     }
 }
@@ -462,7 +391,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
         None => (1, 1, EMPTY_SHEET_DEFAULT_ROWS, EMPTY_SHEET_DEFAULT_COLS),
     };
 
-    // ── Anchored pictures → absolute pixel boxes (§20.5.2.33/.24) ────────────
+    // ── What is drawn on the sheet → absolute pixel frames (§20.5) ───────────
     // Grid-absolute coordinates: x=0 at min_col's left edge, y=0 at min_row's
     // top (the rails' origin). `col_left`/`row_top` give a 1-based column/row's
     // leading edge — columns/rows outside the used range fall back to the sheet
@@ -484,28 +413,24 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
             -heights.between(r, min_row)
         }
     };
-    let to_box = |d: &SheetDrawing| PageImage::anchored(d, col_left, row_top);
-    let abs_images: Vec<PageImage> = input.drawings.iter().filter_map(to_box).collect();
-    // Anchored charts: the SAME box math (embedded charts share the picture
-    // anchor geometry); kept separate so pages route them to the chart painter.
-    let abs_charts: Vec<PageImage> = input.charts.iter().filter_map(to_box).collect();
-    // Extend the used range so the grid (rails + pages) covers every picture
-    // AND chart — Excel's grid extends past the data under a floating drawing.
-    // Incremental right/bottom edges keep this O(extension), capped at the
-    // sheet limits.
+    // As in Excel, an object after the last cell makes more pages, but not one that is
+    // hidden or does not print.
+    let mut objects = objects::place(input.objects, min_col, col_px, &row_top);
+    objects.retain(|object| object.prints);
+    // Extend the used range so the pages cover them all — Excel's grid extends past
+    // the data under a floating drawing. Incremental right/bottom edges keep this
+    // O(extension), capped at the sheet limits.
     {
+        let (far_x, far_y) = objects::far_corner(&objects);
         let mut right = col_left(max_col + 1);
+        while right < far_x - 0.01 && max_col < 16_384 {
+            max_col += 1;
+            right += col_px(max_col);
+        }
         let mut bottom = row_top(max_row + 1);
-        for im in abs_images.iter().chain(abs_charts.iter()) {
-            let (x, y, w, h) = im.bounds();
-            while right < x + w - 0.01 && max_col < 16_384 {
-                max_col += 1;
-                right += col_px(max_col);
-            }
-            while bottom < y + h - 0.01 && max_row < 1_048_576 {
-                max_row += 1;
-                bottom += heights.of(max_row);
-            }
+        while bottom < far_y - 0.01 && max_row < 1_048_576 {
+            max_row += 1;
+            bottom += heights.of(max_row);
         }
     }
 
@@ -518,7 +443,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     let usable_w = (page.width - row_gutter_w).max(1.0);
     let mut bands = split_col_bands(col_px, min_col, max_col, usable_w);
     for band in &mut bands {
-        // The band's absolute left edge (picture re-basing): cumulative
+        // The band's absolute left edge (re-basing what is drawn): cumulative
         // width of the columns before the band's first column.
         band.x0 = col_left(band.min_col);
     }
@@ -569,8 +494,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
         view: input.view,
         heights: input.heights,
         bands,
-        abs_images,
-        abs_charts,
+        objects,
         merges: input.merges,
         tables: input.tables,
         rules: input.rules,
@@ -596,34 +520,12 @@ pub(crate) fn fill_plan_page<'a>(
     page.col_rails = band.col_x.clone();
     fill_page(&mut page, (pp.r0, pp.r1), 0.0, &plan.heights, &plan.merges, true, row_at, book);
 
-    // Anchored pictures intersecting THIS page: the page's absolute
-    // window is [band.x0, band.x0+content_w) × [page_y0, page_y0+height);
-    // an intersecting picture keeps its FULL box, re-based to page-local
-    // coordinates (the painter clips at the page content rect, so a
-    // picture spanning a page break shows its correct slice on each page).
-    let page_y0 = pp.y0;
-    let page_y1 = page_y0 + pp.content_h;
-    let band_x1 = band.x0 + band.content_w;
-    let clip_to_page = |abs: &[PageImage]| -> Vec<PageImage> {
-        let mut out: Vec<PageImage> = Vec::new();
-        for im in abs {
-            let (x, y, w, h) = im.bounds();
-            if x < band_x1 && x + w > band.x0 && y < page_y1 && y + h > page_y0 {
-                out.push(PageImage {
-                    x: im.x - band.x0,
-                    y: im.y - page_y0,
-                    w: im.w,
-                    h: im.h,
-                    key: im.key.clone(),
-                    style: im.style.clone(),
-                });
-            }
-        }
-        out
-    };
-    page.images = clip_to_page(&plan.abs_images);
-    // Anchored charts intersecting THIS page — the same re-basing as pictures.
-    page.charts = clip_to_page(&plan.abs_charts);
+    // What lies on THIS page of the drawing: the page's absolute window is
+    // [band.x0, band.x0+content_w) × [y0, y0+content_h). An object keeps its FULL
+    // frame, re-based to page-local coordinates (the painter clips at the page
+    // content rect, so one that spans a page break shows its slice on each page).
+    let window = Rect { x0: band.x0, y0: pp.y0, x1: band.x0 + band.content_w, y1: pp.y0 + pp.content_h };
+    page.objects = plan.objects.iter().filter(|object| object.is_on(&window)).map(|object| object.on_page((window.x0, window.y0))).collect();
     page
 }
 
@@ -868,19 +770,27 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
                 }
             }
         }
-        // Fold anchored-picture boxes so image-anchor drift is caught.
-        // GUARDED on non-empty: pages without drawings hash as if pictures did
-        // not exist, keeping drawing-free pinned baselines (oracle + renderer) valid.
-        if !p.images.is_empty() {
-            byte(&mut h, b'I');
-            for im in &p.images {
-                feed_f(&mut h, im.x);
-                feed_f(&mut h, im.y);
-                feed_f(&mut h, im.w);
-                feed_f(&mut h, im.h);
-                feed_s(&mut h, &im.key);
+        // Fold the frames of what is drawn so anchor drift is caught: here the
+        // pictures, and the charts and shapes further down. GUARDED on non-empty:
+        // pages without one kind hash as if it did not exist, keeping the pinned
+        // baselines (oracle + renderer) valid.
+        let objects = |h: &mut u64, tag: u8| {
+            let mut first = true;
+            for object in p.objects.iter() {
+                let key = match (tag, &object.what) {
+                    (b'I', Placed::Picture { key, .. }) | (b'C', Placed::Chart(key)) => key.as_str(),
+                    (b'S', Placed::Shape(_)) => "",
+                    _ => continue,
+                };
+                if std::mem::take(&mut first) {
+                    byte(h, tag);
+                }
+                let (x, y, width, height) = object.frame;
+                [x, y, width, height].into_iter().for_each(|px| feed_f(h, px));
+                feed_s(h, key);
             }
-        }
+        };
+        objects(&mut h, b'I');
         // Fold the cells that are not written and what they look like, with the
         // same non-empty guard.
         let mut looks = Looks::new(&p.formats, &p.tables, &p.rules);
@@ -896,18 +806,8 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
                 look.hash_into(&byte, &feed_f, &feed_s, &mut h);
             }
         }
-        // Fold anchored-CHART boxes (embedded charts) — same non-empty guard,
-        // so chart-less pages hash exactly as before (pins stay valid).
-        if !p.charts.is_empty() {
-            byte(&mut h, b'C');
-            for im in &p.charts {
-                feed_f(&mut h, im.x);
-                feed_f(&mut h, im.y);
-                feed_f(&mut h, im.w);
-                feed_f(&mut h, im.h);
-                feed_s(&mut h, &im.key);
-            }
-        }
+        objects(&mut h, b'C');
+        objects(&mut h, b'S');
         byte(&mut h, b'\n');
     }
     h

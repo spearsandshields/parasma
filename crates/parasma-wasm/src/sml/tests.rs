@@ -28,6 +28,7 @@ mod index_tests;
 mod limit_tests;
 mod look_tests;
 mod mark_tests;
+mod object_tests;
 mod ops_golden_tests;
 mod origin_tests;
 mod pane_tests;
@@ -496,8 +497,7 @@ fn gutter_dims_widen_with_row_digit_count() {
         content_h: 20.0,
         first_col: 1,
         row_numbers: vec![max_row],
-        images: Vec::new(),
-        charts: Vec::new(),
+        objects: Default::default(),
     };
     // Minimal gutter (col band 13px): 1 digit → floor of 16px (4 + 1*6.5 = 10.5 < 16).
     assert_eq!(grid::gutter_dims(&mk(1)), (16.0, 13.0));
@@ -852,8 +852,7 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
         content_h: 0.0,
         first_col: 1,
         row_numbers: Vec::new(),
-        images: Vec::new(),
-        charts: Vec::new(),
+        objects: Default::default(),
     };
     let pages = vec![mk("Summary"), mk("Data"), mk("Data"), mk("Notes")];
     let spans = grid::sheet_spans(&pages);
@@ -2409,6 +2408,7 @@ mod drawing_tests {
     use std::collections::HashMap;
     use std::io::{Cursor, Write};
 
+    use super::super::objects::{Place, Placed, SheetObject};
     use super::super::{grid, render};
     use super::{calibri_font_cache, sst, DEFAULT_COL_PX, ROOT_RELS, STYLES, WORKBOOK, WORKBOOK_RELS};
     use crate::engine::displaylist::{DrawCmd, RecordingPainter};
@@ -2544,9 +2544,9 @@ mod drawing_tests {
         let pages = r.paginate_all(&fc);
         assert_eq!(&*pages[0].sheet_name, name, "the tab");
         assert_eq!(&*r.search_sheet(0, "x", Default::default(), &fc)[0].sheet_name, name, "a match of a search");
-        assert_eq!(pages[0].images.len(), 1, "the picture on paper");
+        assert_eq!(pages[0].objects.len(), 1, "the picture on paper");
         let window = r.window_page(0, &fc, 1, 3, 0.0).expect("window");
-        assert_eq!(window.images.len(), 1, "the picture in the grid");
+        assert_eq!(window.objects.len(), 1, "the picture in the grid");
     }
 
     /// Relationships come in another order each time a workbook is opened, and
@@ -2569,7 +2569,11 @@ mod drawing_tests {
         ];
         parts.extend(drawings.iter().map(|(path, xml)| (&**path, &**xml)));
         let r = super::SmlRenderer::from_xlsx(super::build_xlsx(&parts)).expect("from_xlsx");
-        assert_eq!(r.drawings["Sheet1"].iter().map(|drawing| drawing.from.row).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7, 8]);
+        let row = |object: &SheetObject| match object.place {
+            Place::Cells { from, .. } => from.row,
+            Place::At { .. } => panic!("an anchor on a cell"),
+        };
+        assert_eq!(r.drawings["Sheet1"].iter().map(row).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
     #[test]
@@ -2591,22 +2595,23 @@ mod drawing_tests {
         // (15pt → 20px), EMU/9525 offsets.
         let pages = r.paginate_all(&fc);
         assert_eq!(pages.len(), 1);
-        assert_eq!(pages[0].images.len(), 1, "one anchored picture on the page");
-        let im = &pages[0].images[0];
-        assert_eq!(im.key, "sml::0::rId1");
+        assert_eq!(pages[0].objects.len(), 1, "one anchored picture on the page");
+        let Placed::Picture { key, .. } = &pages[0].objects[0].what else { panic!("a picture") };
+        assert_eq!(key, "sml::0::rId1");
+        let (x, y, w, h) = pages[0].objects[0].frame;
         let col_w = DEFAULT_COL_PX;
         let row_h = pt_to_px(15.0);
         let (x0, y0) = (col_w + 1.0, row_h + 2.0); // B2 + (9525, 19050) EMU
-        assert!((im.x - x0).abs() < 0.01, "x {} ≠ {x0}", im.x);
-        assert!((im.y - y0).abs() < 0.01, "y {} ≠ {y0}", im.y);
+        assert!((x - x0).abs() < 0.01, "x {x} ≠ {x0}");
+        assert!((y - y0).abs() < 0.01, "y {y} ≠ {y0}");
         // to = C3+(0,0): width spans to col C's left rail, height to row 3's top.
-        assert!((im.w - (2.0 * col_w - x0)).abs() < 0.01, "w {} (col_w {col_w})", im.w);
-        assert!((im.h - (2.0 * row_h - y0)).abs() < 0.01, "h {}", im.h);
+        assert!((w - (2.0 * col_w - x0)).abs() < 0.01, "w {w} (col_w {col_w})");
+        assert!((h - (2.0 * row_h - y0)).abs() < 0.01, "h {h}");
 
         // The geometry hash now folds the image box (drift detection).
         let h1 = grid::geometry_hash(&pages);
         let mut no_img = pages.clone();
-        no_img[0].images.clear();
+        no_img[0].objects = Default::default();
         assert_ne!(h1, grid::geometry_hash(&no_img), "image box folds into the hash");
     }
 
@@ -2616,20 +2621,19 @@ mod drawing_tests {
         let r = super::SmlRenderer::from_xlsx(xlsx_with_drawing(DRAWING_ONE_CELL))
             .expect("from_xlsx");
         let pages = r.paginate_all(&fc);
-        assert_eq!(pages[0].images.len(), 1);
-        let im = &pages[0].images[0];
-        assert!((im.x).abs() < 0.01 && (im.y).abs() < 0.01, "anchored at A1 origin");
-        assert!((im.w - 10.0).abs() < 0.01, "xdr:ext cx=95250 → 10px, got {}", im.w);
-        assert!((im.h - 20.0).abs() < 0.01, "xdr:ext cy=190500 → 20px, got {}", im.h);
+        assert_eq!(pages[0].objects.len(), 1);
+        let (x, y, w, h) = pages[0].objects[0].frame;
+        assert!(x.abs() < 0.01 && y.abs() < 0.01, "anchored at A1 origin");
+        assert!((w - 10.0).abs() < 0.01, "xdr:ext cx=95250 → 10px, got {w}");
+        assert!((h - 20.0).abs() < 0.01, "xdr:ext cy=190500 → 20px, got {h}");
     }
 
     // ─── xdr anchor coordinates are bounded at parse ─────────────────────────
     //
     // `<xdr:col>`/`<xdr:row>` are `ST_ColID`/`ST_RowID` (§20.5.3.1/§20.5.3.3):
-    // `xsd:int` restricted ONLY below (min 0) — no spec maximum — and both
-    // consumers (`grid::paginate`'s `col_left`, `index::geom_for`'s
-    // `col_left_any`/`row_top`) walk per-column/per-row rails up to the anchor.
-    // See `drawings::anchor_point` for the bound and its policy.
+    // `xsd:int` restricted ONLY below (min 0) — no spec maximum — and
+    // `objects::place` walks the columns up to the anchor.
+    // See `objects::anchor_point` for the bound and its policy.
 
     /// `DRAWING_TWO_CELL` with its FROM rail rewritten (col 1 → `col`,
     /// row 1 → `row`; the to rail is col/row 2, so the replaced strings are
@@ -2656,16 +2660,16 @@ mod drawing_tests {
             let r = super::SmlRenderer::from_xlsx(xlsx_with_drawing(&drawing_with_from(col, row)))
                 .expect("from_xlsx");
             let pages = r.paginate_all(&fc);
-            assert!(pages[0].images.is_empty(), "{what}: paged anchor dropped");
+            assert!(pages[0].objects.is_empty(), "{what}: paged anchor dropped");
             let gs = r.ensure_geom(0, &fc).expect("geom");
-            assert!(gs.geom.images.is_empty(), "{what}: continuous-grid anchor dropped");
+            assert!(gs.geom.objects.is_empty(), "{what}: continuous-grid anchor dropped");
             assert!(gs.geom.max_col <= 16_384, "{what}: grid not extended toward the anchor");
         }
     }
 
-    /// `u32::MAX` parses into `AnchorPoint::col`/`row`, and every consumer's
-    /// 0-based→1-based `+ 1` then overflows (debug panic at `index::geom_for`'s
-    /// `to_box`, wrap in release). The parse bound rejects it long before.
+    /// `u32::MAX` parses into `AnchorPoint::col`/`row`, and the step to the next
+    /// column or row then overflows (debug panic in `objects::place`, wrap in
+    /// release). The parse bound rejects it long before.
     #[test]
     fn out_of_grid_anchor_coordinates_do_not_overflow() {
         let fc = calibri_font_cache();
@@ -2674,9 +2678,9 @@ mod drawing_tests {
         {
             let r = super::SmlRenderer::from_xlsx(xlsx_with_drawing(&drawing_with_from(col, row)))
                 .expect("from_xlsx");
-            assert!(r.paginate_all(&fc)[0].images.is_empty(), "{what}: paged anchor dropped");
+            assert!(r.paginate_all(&fc)[0].objects.is_empty(), "{what}: paged anchor dropped");
             let gs = r.ensure_geom(0, &fc).expect("geom");
-            assert!(gs.geom.images.is_empty(), "{what}: continuous-grid anchor dropped");
+            assert!(gs.geom.objects.is_empty(), "{what}: continuous-grid anchor dropped");
         }
     }
 
@@ -2691,9 +2695,10 @@ mod drawing_tests {
         assert_ne!(hostile, DRAWING_TWO_CELL, "to-rail substitution must take");
         let r = super::SmlRenderer::from_xlsx(xlsx_with_drawing(&hostile)).expect("from_xlsx");
         let pages = r.paginate_all(&fc);
-        assert_eq!(pages[0].images.len(), 1, "picture kept on its valid from rail");
+        assert_eq!(pages[0].objects.len(), 1, "picture kept on its valid from rail");
         let ext_px = 999_999.0 / 9525.0;
-        assert!((pages[0].images[0].w - ext_px).abs() < 0.01, "w {} ≠ ext {ext_px}", pages[0].images[0].w);
+        let w = pages[0].objects[0].frame.2;
+        assert!((w - ext_px).abs() < 0.01, "w {w} ≠ ext {ext_px}");
     }
 
     /// The bound's edge, kept: xdr coordinates are 0-based, so col 16 383 /
@@ -2709,8 +2714,9 @@ mod drawing_tests {
         assert!(drawing.contains("<xdr:col>16384</xdr:col>"), "to-rail substitution must take");
         let r = super::SmlRenderer::from_xlsx(xlsx_with_drawing(&drawing)).expect("from_xlsx");
         let gs = r.ensure_geom(0, &fc).expect("geom");
-        assert_eq!(gs.geom.images.len(), 1, "the grid-corner anchor renders");
-        assert!(gs.geom.images[0].w > 0.0 && gs.geom.images[0].h > 0.0, "spans its last cell");
+        assert_eq!(gs.geom.objects.len(), 1, "the grid-corner anchor renders");
+        let (.., w, h) = gs.geom.objects[0].frame;
+        assert!(w > 0.0 && h > 0.0, "spans its last cell");
         // NOT-VACUOUS GUARD. The two assertions above cannot see an off-by-one
         // (`>=` for `>`) regression of the very boundary this test names: a
         // rejected `to` rail still yields ONE image with positive extent — it
@@ -2720,10 +2726,9 @@ mod drawing_tests {
         // grid cells and is therefore WIDER than the raw `ext`.
         let ext_px = 999_999.0 / 9525.0;
         assert!(
-            (gs.geom.images[0].w - ext_px).abs() > 0.01,
-            "w {} collapsed to the ext fallback {ext_px} — the `to` rail was REJECTED, \
-             i.e. the bound is off by one at its own documented edge",
-            gs.geom.images[0].w
+            (w - ext_px).abs() > 0.01,
+            "w {w} collapsed to the ext fallback {ext_px} — the `to` rail was REJECTED, \
+             i.e. the bound is off by one at its own documented edge"
         );
     }
 
@@ -3209,25 +3214,23 @@ mod chart_tests {
         );
         assert!(r.take_charts().is_empty(), "charts drained after take");
 
-        // Placement on the print page: rails box B2→E10, routed to
-        // `SheetPage::charts` (never `images`).
+        // Placement on the print page: rails box B2→E10.
         let pages = r.paginate_all(&fc);
         assert_eq!(pages.len(), 1);
-        assert!(pages[0].images.is_empty());
-        assert_eq!(pages[0].charts.len(), 1);
-        let ch = &pages[0].charts[0];
-        assert_eq!(ch.key, "chart::sml::0::rId1");
+        assert_eq!(pages[0].objects.len(), 1);
+        let ch = &pages[0].objects[0];
+        assert_eq!(ch.chart(), Some("chart::sml::0::rId1"));
         let (x, y, w, h) = expected_box();
-        assert!((ch.x - x).abs() < 0.01, "x {} ≠ {x}", ch.x);
-        assert!((ch.y - y).abs() < 0.01, "y {} ≠ {y}", ch.y);
-        assert!((ch.w - w).abs() < 0.01, "w {} ≠ {w}", ch.w);
-        assert!((ch.h - h).abs() < 0.01, "h {} ≠ {h}", ch.h);
+        assert!((ch.frame.0 - x).abs() < 0.01, "x {} ≠ {x}", ch.frame.0);
+        assert!((ch.frame.1 - y).abs() < 0.01, "y {} ≠ {y}", ch.frame.1);
+        assert!((ch.frame.2 - w).abs() < 0.01, "w {} ≠ {w}", ch.frame.2);
+        assert!((ch.frame.3 - h).abs() < 0.01, "h {} ≠ {h}", ch.frame.3);
 
         // The geometry hash folds the chart box (drift detection), guarded on
         // non-empty (chart-less pages hash as before — the pinned baselines).
         let h1 = grid::geometry_hash(&pages);
         let mut no_chart = pages.clone();
-        no_chart[0].charts.clear();
+        no_chart[0].objects = Default::default();
         assert_ne!(h1, grid::geometry_hash(&no_chart), "chart box folds into the hash");
     }
 
@@ -3495,15 +3498,15 @@ mod chart_tests {
         assert_eq!(data.categories, vec!["Q1", "Q2", "Q3", "Q4"]);
         // Placement: E2 (col 4, row 1 zero-based) → K17, on default rails.
         let gs = r.ensure_geom(0, &fc).expect("geom");
-        assert_eq!(gs.geom.charts.len(), 1);
-        let ch = &gs.geom.charts[0];
+        assert_eq!(gs.geom.objects.len(), 1);
+        let (x, y, w, h) = gs.geom.objects[0].frame;
         let col_w = DEFAULT_COL_PX;
         let row_h = pt_to_px(15.0);
-        assert!((ch.x - 4.0 * col_w).abs() < 0.01, "x {} ≠ {}", ch.x, 4.0 * col_w);
+        assert!((x - 4.0 * col_w).abs() < 0.01, "x {x} ≠ {}", 4.0 * col_w);
         // Row 1 carries ht="18" (the header row), so the chart's top is 18pt.
-        assert!((ch.y - pt_to_px(18.0)).abs() < 0.01, "y {}", ch.y);
-        assert!((ch.w - 6.0 * col_w).abs() < 0.01);
-        assert!((ch.h - 15.0 * row_h).abs() < 0.01, "h {}", ch.h);
+        assert!((y - pt_to_px(18.0)).abs() < 0.01, "y {y}");
+        assert!((w - 6.0 * col_w).abs() < 0.01);
+        assert!((h - 15.0 * row_h).abs() < 0.01, "h {h}");
     }
 
     #[test]

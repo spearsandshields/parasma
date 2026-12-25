@@ -251,7 +251,7 @@ mod tests {
             &[],
         )
         .expect("index");
-        idx.geom_v2(crate::sml::heights::RowHeights::given(&idx).into(), 7.0, &[], &[])
+        idx.geom_v2(crate::sml::heights::RowHeights::given(&idx).into(), 7.0, &[])
     }
 
     // A geom over a small populated sheet with a couple of merges.
@@ -260,7 +260,7 @@ mod tests {
         let idx = crate::sml::index::SheetIndex::build("S".into(), xml.as_bytes().to_vec(), &Default::default(), &[])
             .expect("index");
         let merges = idx.merges.clone();
-        (idx.geom_v2(crate::sml::heights::RowHeights::given(&idx).into(), 7.0, &[], &[]), merges)
+        (idx.geom_v2(crate::sml::heights::RowHeights::given(&idx).into(), 7.0, &[]), merges)
     }
 
     #[test]

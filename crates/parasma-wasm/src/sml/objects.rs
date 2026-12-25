@@ -1,0 +1,544 @@
+//! What is drawn on a sheet (SpreadsheetDrawing, §20.5): pictures, charts, shapes
+//! and groups of them. A sheet has them in one list in the order of the file, and
+//! that is how they lie on each other: the last one is on top.
+//!
+//! A [`DrawingReader`] reads the list from a drawing part. [`place`] puts it on a
+//! sheet whose columns and rows have their sizes, and [`in_view`] says which of it
+//! a part of the sheet shows. The grid and paper share all three.
+
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use ooxml_dml::types::{CTShapeProperties, EGFillProperties, STSchemeColorVal, ShapeStyle};
+use ooxml_xml::{RawXmlElement, RawXmlNode};
+use quick_xml::events::Event;
+use wasm_bindgen::JsValue;
+
+use super::model::{MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
+use crate::cull::Rect;
+use crate::engine::fonts::ThemeFonts;
+use crate::engine::images::{draw_picture, ImageCrop, PartBytes, PictureStyle};
+use crate::engine::paint::Painter;
+use crate::engine::raw_shape::{child_space, emu_pair, fill_of, member_is_hidden, pic_style, scheme_hex, typed_sp_pr, xfrm_of};
+use crate::engine::raw_xml::{child, elements, raw_attr, raw_children, xml_local_name};
+use crate::engine::shape::ShapePaint;
+use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
+use crate::engine::typed_xml::{parse_as, xml_reader};
+use crate::engine::units::{emu_to_px, EMU_PER_PX};
+
+/// The most objects that a sheet has, those in its groups among them. Each takes about
+/// 2 KB. Declared: those after them are left out.
+pub(crate) const MAX_OBJECTS: usize = 100_000;
+
+/// The most objects that a view draws. Declared: where more of them lie in it, it shows
+/// the topmost.
+pub(crate) const MAX_IN_VIEW: usize = 10_000;
+
+/// How far beyond a view a shape is looked at, px, for what it draws past its frame: half
+/// its line, line ends and a shadow. Only then is it known how far they really reach.
+/// Declared: what reaches further shows only while the frame is nearer than that.
+const REACH: f64 = 256.0;
+
+// ─── What the file has ───────────────────────────────────────────────────────
+
+/// A point in a cell (§20.5.2.15, §20.5.2.32): its column and row, from 0, and how far
+/// it is from their edges, EMU.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AnchorPoint {
+    pub(crate) col: u32,
+    pub(crate) col_off: i64,
+    pub(crate) row: u32,
+    pub(crate) row_off: i64,
+}
+
+/// Where an object lies, sizes in EMU.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Place {
+    /// From a point in a cell to another (§20.5.2.33), or as large as `ext` (§20.5.2.24).
+    Cells { from: AnchorPoint, to: Option<AnchorPoint>, ext: Option<(i64, i64)> },
+    /// From a point on the sheet (§20.5.2.1).
+    At { pos: (i64, i64), ext: (i64, i64) },
+}
+
+/// One anchor of a drawing with what it holds.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SheetObject {
+    pub(crate) place: Place,
+    /// Whether paper has it too (`xdr:clientData@fPrintsWithSheet`, §20.5.2.3).
+    pub(crate) prints: bool,
+    pub(crate) what: Member,
+}
+
+/// An object with its own box and turn (`a:xfrm`, §20.1.7.6), which say where it lies
+/// if it is in a group.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Member {
+    own: EmuBox,
+    turn: Transform,
+    pub(crate) what: What,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum What {
+    /// A picture (§20.5.2.25) by the key of its bytes ([`super::drawings::image_key`]).
+    Picture { key: String, style: Option<Box<PictureStyle>> },
+    /// A chart (§20.5.2.16) by the key of its part ([`super::drawings::chart_key`]).
+    Chart(String),
+    /// A shape (§20.5.2.29) or a connector (§20.5.2.13).
+    Shape(Rc<Shape>),
+    /// A group (§20.5.2.17): the space that its members have their boxes in, and they.
+    Group { space: EmuBox, members: Vec<Member> },
+}
+
+/// A shape as the file has it.
+#[derive(Debug)]
+pub(crate) struct Shape {
+    /// `None` where they do not parse. Such a shape has no fill and no line.
+    sp_pr: Option<CTShapeProperties>,
+    /// Its `a:custGeom`, which the typed properties cannot hold.
+    custgeom: Option<String>,
+    style: Option<ShapeStyle>,
+    theme: Rc<ThemeFonts>,
+}
+
+/// Two are equal if they are the same one: its types cannot be compared.
+impl PartialEq for Shape {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+/// What a relationship of a drawing part leads to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Part {
+    Picture,
+    Chart,
+}
+
+/// Reads the objects of one sheet.
+pub(crate) struct DrawingReader<'a> {
+    pub(crate) theme: &'a Rc<ThemeFonts>,
+    /// The key for the picture or chart that a relationship id leads to. `None` leaves
+    /// the object out.
+    pub(crate) key: &'a mut dyn FnMut(Part, &str) -> Option<String>,
+    /// How many objects more the sheet can have.
+    pub(crate) left: usize,
+}
+
+impl DrawingReader<'_> {
+    /// The objects of the drawing part `xml` (`xdr:wsDr`, §20.5.2.35) in its order. An
+    /// anchor that nests deeper than the parser goes is left out.
+    pub(crate) fn read(&mut self, xml: &[u8]) -> Vec<SheetObject> {
+        let mut objects = Vec::new();
+        let mut reader = xml_reader(xml);
+        let (mut buf, mut rest) = (Vec::new(), Vec::new());
+        while let Ok(event) = reader.read_event_into(&mut buf) {
+            match event {
+                Event::Eof => break,
+                Event::Start(e) if e.local_name().as_ref() != b"wsDr" => match RawXmlElement::from_reader(&mut reader, &e) {
+                    Ok(anchor) => self.anchor(&anchor, &mut objects),
+                    Err(_) if reader.read_to_end_into(e.name(), &mut rest).is_ok() => rest.clear(),
+                    Err(_) => break,
+                },
+                _ => {}
+            }
+            buf.clear();
+            if self.left == 0 {
+                break;
+            }
+        }
+        objects
+    }
+
+    fn anchor(&mut self, element: &RawXmlElement, objects: &mut Vec<SheetObject>) {
+        let mut anchors = Vec::new();
+        understood(element, &mut anchors);
+        for anchor in anchors {
+            let ext = child(anchor, "ext").map(|ext| emu_pair(ext, "cx", "cy"));
+            let place = match xml_local_name(&anchor.name) {
+                "twoCellAnchor" | "oneCellAnchor" => child(anchor, "from").and_then(anchor_point).map(|from| {
+                    let to = child(anchor, "to").and_then(anchor_point);
+                    Place::Cells { from, to, ext }
+                }),
+                "absoluteAnchor" => child(anchor, "pos").zip(ext).map(|(pos, ext)| Place::At { pos: emu_pair(pos, "x", "y"), ext }),
+                _ => None,
+            };
+            let Some(place) = place else { continue };
+            let prints = child(anchor, "clientData").and_then(|data| raw_attr(data, "fPrintsWithSheet")).is_none_or(crate::on_off);
+            // An anchor holds one object.
+            let mut held = Vec::new();
+            elements(anchor).for_each(|element| understood(element, &mut held));
+            if let Some(what) = held.into_iter().find_map(|element| self.member(element, None)) {
+                objects.push(SheetObject { place, prints, what });
+            }
+        }
+    }
+
+    /// What `element` draws: nothing if it is hidden, no object, or one that cannot be
+    /// drawn, like a diagram. `group_fill` is the fill that its group gives a member
+    /// that asks for it (`a:grpFill`, §20.1.8.35).
+    fn member(&mut self, element: &RawXmlElement, group_fill: Option<&RawXmlElement>) -> Option<Member> {
+        if self.left == 0 || member_is_hidden(element) {
+            return None;
+        }
+        let name = xml_local_name(&element.name);
+        let props = match name {
+            "grpSp" => child(element, "grpSpPr"),
+            // The transform of a graphic frame is its own child.
+            "graphicFrame" => Some(element),
+            "pic" | "sp" | "cxnSp" => child(element, "spPr"),
+            _ => return None,
+        };
+        self.left -= 1;
+        let turn = props.and_then(|props| child(props, "xfrm")).map(|xfrm| Transform::from_attrs(|name| raw_attr(xfrm, name)));
+        let turn = turn.unwrap_or_default();
+        let own = props.and_then(xfrm_of).map_or(EmuBox { off_x: 0, off_y: 0, ext_cx: 0, ext_cy: 0 }, |(own, _)| own);
+        let what = match name {
+            "pic" => {
+                let blip = child(element, "blipFill").and_then(|fill| child(fill, "blip"))?;
+                let key = (self.key)(Part::Picture, raw_attr(blip, "embed")?)?;
+                What::Picture { key, style: pic_style(element, Some(turn), self.theme) }
+            }
+            "graphicFrame" => {
+                let chart = ["graphic", "graphicData", "chart"].iter().try_fold(element, |element, name| child(element, name))?;
+                What::Chart((self.key)(Part::Chart, raw_attr(chart, "id")?)?)
+            }
+            "grpSp" => {
+                let fill = match props.and_then(fill_of) {
+                    Some(own) if xml_local_name(&own.name) == "grpFill" => group_fill,
+                    own => own,
+                };
+                let mut held = Vec::new();
+                elements(element).for_each(|element| understood(element, &mut held));
+                let members = held.into_iter().filter_map(|element| self.member(element, fill)).collect();
+                What::Group { space: child_space(props, own), members }
+            }
+            _ => What::Shape(Rc::new(self.shape(element, group_fill))),
+        };
+        Some(Member { own, turn, what })
+    }
+
+    fn shape(&mut self, element: &RawXmlElement, group_fill: Option<&RawXmlElement>) -> Shape {
+        let (mut sp_pr, custgeom) = match child(element, "spPr") {
+            Some(sp_pr) => typed_sp_pr(sp_pr, group_fill),
+            None => (Some(CTShapeProperties::default()), None),
+        };
+        // A picture that fills it (§20.1.8.14) is drawn by its key, like any other.
+        if let Some(EGFillProperties::BlipFill(fill)) = sp_pr.as_mut().and_then(|sp_pr| sp_pr.fill_properties.as_deref_mut()) {
+            if let Some(blip) = &mut fill.blip {
+                blip.embed = blip.embed.as_deref().and_then(|id| (self.key)(Part::Picture, id));
+            }
+        }
+        let style = child(element, "style").and_then(parse_as);
+        Shape { sp_pr, custgeom, style, theme: self.theme.clone() }
+    }
+}
+
+/// Adds `element` to `out`, or what stands in for it if it has alternatives
+/// (`mc:AlternateContent`, Part 3 §9.3). All of its choices are extensions that are not
+/// known here, such as slicers and form controls, so that is its fallback.
+fn understood<'a>(element: &'a RawXmlElement, out: &mut Vec<&'a RawXmlElement>) {
+    if xml_local_name(&element.name) != "AlternateContent" {
+        return out.push(element);
+    }
+    raw_children(element, "Fallback").flat_map(elements).for_each(|element| understood(element, out));
+}
+
+/// The point that `xdr:from` or `xdr:to` names, `None` if it is not on a sheet.
+///
+/// ECMA-376 sets no limit: `ST_ColID` (§20.5.3.1) and `ST_RowID` (§20.5.3.3) only have a
+/// lowest value, 0. The limit is that of the references to cells, and such a point is
+/// left out like they are, for the reason that [`MAX_ADDRESSABLE_COL`] gives. A place is
+/// found by going over the columns up to it, so this also keeps that short.
+///
+/// The point can be one past the last column or row, where a picture ends that reaches
+/// the edge of the sheet.
+fn anchor_point(element: &RawXmlElement) -> Option<AnchorPoint> {
+    let text = |name| {
+        child(element, name)?.children.iter().find_map(|node| match node {
+            RawXmlNode::Text(text) => Some(text.trim()),
+            _ => None,
+        })
+    };
+    let index = |name, most| text(name)?.parse().ok().filter(|&i: &u32| i <= most);
+    let offset = |name| text(name).and_then(|text| text.parse().ok()).unwrap_or(0);
+    Some(AnchorPoint {
+        col: index("col", MAX_ADDRESSABLE_COL)?,
+        col_off: offset("colOff"),
+        row: index("row", MAX_ADDRESSABLE_ROW)?,
+        row_off: offset("rowOff"),
+    })
+}
+
+// ─── What lies on a sheet ────────────────────────────────────────────────────
+
+/// An object on a sheet or on a page, px from the corner of its content. One that a page
+/// break or a pane cuts has its whole frame on both sides.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PageObject {
+    /// Where it lies before it turns.
+    pub(crate) frame: Xywh,
+    pub(crate) turn: Transform,
+    pub(crate) prints: bool,
+    pub(crate) what: Placed,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Placed {
+    Picture { key: String, style: Option<Box<PictureStyle>> },
+    Chart(String),
+    /// Shared by the pages and panes that it lies on, so that it is made ready once.
+    Shape(Rc<PlacedShape>),
+}
+
+/// A shape in its size.
+#[derive(Debug)]
+pub(crate) struct PlacedShape {
+    shape: Rc<Shape>,
+    size: (f64, f64),
+    turn: Transform,
+    paint: OnceCell<ShapePaint>,
+}
+
+/// Whether what they draw is ready makes no difference.
+impl PartialEq for PlacedShape {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.shape, self.size, self.turn) == (&other.shape, other.size, other.turn)
+    }
+}
+
+/// Put `objects` on a sheet that begins with column `min_col`, from 1. `col_px` is the
+/// width of a column, and `row_top` how far below the top of the sheet a row begins.
+pub(crate) fn place(objects: &[SheetObject], min_col: u32, col_px: &dyn Fn(u32) -> f64, row_top: &dyn Fn(u32) -> f64) -> Vec<PageObject> {
+    if objects.is_empty() {
+        return Vec::new();
+    }
+    let last = objects.iter().map(|object| match object.place {
+        Place::Cells { from, to, .. } => from.col.max(to.map_or(0, |to| to.col)) + 1,
+        Place::At { .. } => 0,
+    });
+    // The left edges of the columns from 0. The widths are whole pixels, so it makes no
+    // difference from where they are added up.
+    let last = last.chain([min_col]).max().unwrap_or_default().min(MAX_ADDRESSABLE_COL + 1);
+    let mut edges = vec![0.0];
+    let mut x = 0.0;
+    for col in 1..=last {
+        x += col_px(col);
+        edges.push(x);
+    }
+    let origin = edges.get(min_col.saturating_sub(1) as usize).copied().unwrap_or(x);
+    let left = |col: u32| edges[col as usize] - origin;
+    let top = |row: u32| row_top(row + 1);
+
+    let mut out = Vec::with_capacity(objects.len());
+    for object in objects {
+        if let Some(frame) = frame_of(object, &left, &top) {
+            put(&object.what, frame, object.what.turn, object.prints, &mut out);
+        }
+    }
+    out
+}
+
+/// The frame of an object before it turns, `None` if it has no size. `left` and `top`
+/// say where a column and a row begin, both from 0.
+///
+/// As seen in Excel, the point at the end counts and not the size that the object says it
+/// has, and the anchor of an object on its side is the box that it takes there. The frame
+/// is then the anchor stood on end about its middle. A turn by 45° to 135° or by 225° to
+/// 315° counts as one on its side, as with Word's drawings.
+///
+/// Declared, and not seen in Excel:
+/// - An offset that is larger than its cell goes on over the next ones.
+/// - A shape or a group is not there if all columns or all rows under it are hidden. A
+///   picture or a chart is, in its own size.
+fn frame_of(object: &SheetObject, left: &dyn Fn(u32) -> f64, top: &dyn Fn(u32) -> f64) -> Option<Xywh> {
+    let member = &object.what;
+    let px = |(cx, cy): (i64, i64)| (emu_to_px(cx), emu_to_px(cy));
+    let own = (member.own.ext_cx, member.own.ext_cy);
+    let bitmap = matches!(member.what, What::Picture { .. } | What::Chart(_));
+    // A line can be flat, if it says so itself.
+    let has_size = |(w, h): (f64, f64)| {
+        let along = |px: f64, own: i64| px > 0.0 || (!bitmap && px == 0.0 && own == 0);
+        along(w, own.0) && along(h, own.1) && w + h > 0.0
+    };
+    let (x, y, sizes) = match object.place {
+        Place::At { pos, ext } => {
+            let (x, y) = px(pos);
+            (left(0) + x, top(0) + y, [Some(px(ext)), None, None])
+        }
+        Place::Cells { from, to, ext } => {
+            let point = |at: AnchorPoint| (left(at.col) + emu_to_px(at.col_off), top(at.row) + emu_to_px(at.row_off));
+            let (x, y) = point(from);
+            if let (Some(to), false) = (to, bitmap) {
+                let hidden = |edge: &dyn Fn(u32) -> f64, from: u32, to: u32| from <= to && edge(to + 1) <= edge(from);
+                if hidden(left, from.col, to.col) || hidden(top, from.row, to.row) {
+                    return None;
+                }
+            }
+            let span = to.map(point).map(|(right, bottom)| (right - x, bottom - y));
+            (x, y, [span, ext.map(px), Some(px(own))])
+        }
+    };
+    let (w, h) = sizes.into_iter().flatten().find(|&size| has_size(size))?;
+    Some(if member.turn.on_end() { (x + (w - h) / 2.0, y + (h - w) / 2.0, h, w) } else { (x, y, w, h) })
+}
+
+/// Add what `member` draws to `out`, `frame` being where it lies before it turns.
+///
+/// Deviations, declared: a chart does not turn, not even with its group. The shadow of a
+/// picture in a group turns with the picture and not with the group.
+fn put(member: &Member, frame: Xywh, turn: Transform, prints: bool, out: &mut Vec<PageObject>) {
+    let (x, y, w, h) = frame;
+    let (turn, what) = match &member.what {
+        What::Picture { .. } | What::Chart(_) if w <= 0.0 || h <= 0.0 => return,
+        What::Picture { key, style } => {
+            let mut style = style.clone();
+            match &mut style {
+                Some(style) => style.transform = turn,
+                None => style = PictureStyle::of(ImageCrop::default(), 1.0, None, None, turn, None, None),
+            }
+            (turn, Placed::Picture { key: key.clone(), style })
+        }
+        What::Chart(key) => (Transform::default(), Placed::Chart(key.clone())),
+        What::Shape(shape) => {
+            let shape = PlacedShape { shape: shape.clone(), size: (w, h), turn, paint: OnceCell::new() };
+            (turn, Placed::Shape(Rc::new(shape)))
+        }
+        What::Group { space, members } => {
+            let emu = |px: f64| (px * EMU_PER_PX).round() as i64;
+            let own = EmuBox { off_x: 0, off_y: 0, ext_cx: emu(w), ext_cy: emu(h) };
+            if let Some(group) = GroupTransform::IDENTITY.inside(own, *space, turn) {
+                put_members(members, &group, (x, y), prints, out);
+            }
+            return;
+        }
+    };
+    out.push(PageObject { frame, turn, prints, what });
+}
+
+/// [`put`] for the `members` of a group that begins at `corner`.
+fn put_members(members: &[Member], group: &GroupTransform, corner: (f64, f64), prints: bool, out: &mut Vec<PageObject>) {
+    for member in members {
+        if let What::Group { space, members } = &member.what {
+            if let Some(group) = group.inside(member.own, *space, member.turn) {
+                put_members(members, &group, corner, prints, out);
+            }
+            continue;
+        }
+        let ((x, y, w, h), turn) = group.place(member.own, member.turn);
+        if w > 0.0 || h > 0.0 {
+            put(member, (corner.0 + x, corner.1 + y, w, h), turn, prints, out);
+        }
+    }
+}
+
+/// How far right and down `objects` reach.
+pub(crate) fn far_corner<'a>(objects: impl IntoIterator<Item = &'a PageObject>) -> (f64, f64) {
+    objects.into_iter().fold((0.0, 0.0), |(right, bottom), object| {
+        let (x, y, w, h) = object.bounds();
+        (f64::max(right, x + w), f64::max(bottom, y + h))
+    })
+}
+
+/// Those of `objects` that show in `view`, at most the topmost [`MAX_IN_VIEW`]. They
+/// stay in their order.
+pub(crate) fn in_view<'a>(objects: &'a [PageObject], view: &Rect) -> Vec<&'a PageObject> {
+    let near = objects.iter().rev().filter(|object| object.shows(view, REACH)).take(MAX_IN_VIEW);
+    let mut seen: Vec<_> = near.filter(|object| object.shows(view, object.ink())).collect();
+    seen.reverse();
+    seen
+}
+
+impl PageObject {
+    /// The upright box that it covers.
+    pub(crate) fn bounds(&self) -> Xywh {
+        self.turn.bounds(self.frame)
+    }
+
+    /// The key of the chart that it is.
+    pub(crate) fn chart(&self) -> Option<&str> {
+        match &self.what {
+            Placed::Chart(key) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// The same one on a page that begins at `corner`.
+    pub(crate) fn on_page(&self, corner: (f64, f64)) -> Self {
+        let (x, y, w, h) = self.frame;
+        PageObject { frame: (x - corner.0, y - corner.1, w, h), ..self.clone() }
+    }
+
+    /// Whether a page with the content `page` has it: a shape with what it draws past its
+    /// frame, which can be a little on the next page.
+    pub(crate) fn is_on(&self, page: &Rect) -> bool {
+        let (x, y, w, h) = self.bounds();
+        match self.what {
+            Placed::Shape(_) => self.shows(page, REACH) && self.shows(page, self.ink()),
+            _ => x < page.x1 && x + w > page.x0 && y < page.y1 && y + h > page.y0,
+        }
+    }
+
+    /// Whether `view` meets it, a shape with `room` around it.
+    fn shows(&self, view: &Rect, room: f64) -> bool {
+        let (x, y, w, h) = self.bounds();
+        let room = if matches!(self.what, Placed::Shape(_)) { room } else { 0.0 };
+        view.intersects(x - room, y - room, x + w + room, y + h + room)
+    }
+
+    /// How far past its frame it draws.
+    fn ink(&self) -> f64 {
+        match &self.what {
+            Placed::Shape(shape) => shape.paint().ink_margin(shape.size),
+            _ => 0.0,
+        }
+    }
+
+    /// Whether a click at (`x`, `y`) is on it and on nothing below. It is not on a shape
+    /// without a fill: such a frame, line or note on a chart leaves the chart to be
+    /// selected.
+    pub(crate) fn takes_click(&self, x: f64, y: f64) -> bool {
+        let (left, top, w, h) = self.frame;
+        match &self.what {
+            Placed::Chart(_) => x >= left && x <= left + w && y >= top && y <= top + h,
+            Placed::Picture { .. } => self.turn.contains(self.frame, x, y),
+            Placed::Shape(shape) => self.turn.contains(self.frame, x, y) && shape.paint().fill.is_some(),
+        }
+    }
+
+    /// Draw it on a sheet whose content begins at `origin`. `charts` has the parts of the
+    /// charts by their keys.
+    pub(crate) fn paint(&self, p: &dyn Painter, origin: (f64, f64), charts: &HashMap<String, PartBytes>) -> Result<(), JsValue> {
+        let (x, y, w, h) = self.frame;
+        let at = (origin.0 + x, origin.1 + y, w, h);
+        match &self.what {
+            Placed::Picture { key, style } => draw_picture(p, key, at, style.as_deref()),
+            // It paints its own ground, white if it says nothing else, so that the grid
+            // does not show through.
+            Placed::Chart(key) => {
+                if let Some(xml) = charts.get(key) {
+                    crate::chart::render_chart(xml, p, at.0, at.1, w, h);
+                }
+                Ok(())
+            }
+            Placed::Shape(shape) => shape.turn.paint(p, at, || {
+                let filled = shape.paint().paint_fill(p, at);
+                shape.paint().paint_outline(p, at, filled);
+                Ok(())
+            }),
+        }
+    }
+}
+
+impl PlacedShape {
+    /// Its outline, fill, line and shadow in its size.
+    fn paint(&self) -> &ShapePaint {
+        self.paint.get_or_init(|| {
+            let Shape { sp_pr, custgeom, style, theme } = &*self.shape;
+            let Some(sp_pr) = sp_pr else { return ShapePaint::default() };
+            let scheme = |color: &STSchemeColorVal| scheme_hex(theme, color);
+            ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), self.size, custgeom.as_deref(), self.turn, &scheme)
+        })
+    }
+}

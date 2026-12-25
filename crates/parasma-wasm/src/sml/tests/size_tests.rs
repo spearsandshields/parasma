@@ -8,9 +8,10 @@
 use std::rc::Rc;
 
 use crate::engine::displaylist::DrawCmd;
+use crate::engine::fonts::ThemeFonts;
 use crate::engine::numfmt::MAX_CELL_CHARS;
 use crate::engine::opc::OpcPackage;
-use crate::sml::model::{CellText, ColorCtx};
+use crate::sml::model::CellText;
 use crate::sml::select::{CellRange, MAX_COPY_BYTES, MAX_COPY_CELLS, MAX_COPY_ROWS};
 use crate::sml::{drawings, grid, index_sheets, CellSearch, SmlRenderer, WorkbookPart};
 use crate::SearchOpts;
@@ -289,7 +290,7 @@ fn a_part_that_is_named_many_times_is_read_a_few_times() {
     let pictures = |most| {
         let mut package = OpcPackage::open(&bytes);
         let book = WorkbookPart::read(package.as_mut());
-        let images = drawings::parse_workbook_drawings(package.as_mut(), &book, &ColorCtx::default(), most).images;
+        let images = drawings::parse_workbook_drawings(package.as_mut(), &book, &Rc::new(ThemeFonts::empty()), most).images;
         assert!(images.iter().all(|(_, image)| Rc::ptr_eq(&image.data, &images[0].1.data)), "one picture is held once");
         images.len()
     };

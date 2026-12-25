@@ -288,6 +288,16 @@ are held stable regardless.
   in print. A copy, a search and the formula bar still have the 0.
 - Spreadsheets: a sheet whose row and column headings are switched off shows none
   in the grid. Pages still have them.
+- Spreadsheets: shapes, lines and groups are drawn, on the screen and in print, with
+  the fills, lines and shadows of their file or theme. A sheet showed only its
+  pictures and charts. All of them lie on each other in the order of the file: charts
+  covered every picture. A click selects a chart only where no filled shape or picture
+  lies over it. One sheet has at most 100,000 of these objects, and one view of it
+  shows the topmost 10,000.
+- Spreadsheets: a picture or chart that the author hid does not show, and one that is
+  not to be printed is not on a page. One that lies at a point of the sheet, not at a
+  cell, shows. Pictures in a group stand at their places in it; there was one, over
+  the whole group.
 - Spreadsheets: pictures and charts show in a workbook that some programs write
   with a prefix before each name in the file (`<x:sheet>`).
 - Spreadsheets and charts: 1.005 with two decimals is 1.01, as on paper, not

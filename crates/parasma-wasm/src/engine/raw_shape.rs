@@ -1,0 +1,130 @@
+//! The drawing markup that Word's groups and a sheet's drawings share, read from
+//! elements the parser keeps raw: where an object lies and how it turns, whether
+//! it is hidden, its shape properties and the style of a picture. The two spell
+//! their elements with prefixes of their own (`wps:`, `pic:`, `xdr:`) and mean the
+//! same DrawingML types by them (§20.1), so names are compared without prefix.
+
+use ooxml_dml::types::{CTShapeProperties, STSchemeColorVal};
+use ooxml_xml::{RawXmlElement, RawXmlNode};
+
+use crate::engine::fonts::ThemeFonts;
+use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
+use crate::engine::raw_xml::{child, elements, raw_attr, xml_local_name};
+use crate::engine::transform::{EmuBox, Transform};
+use crate::engine::typed_xml::parse_as;
+
+/// Whether an object is hidden: its own non-visual properties say so
+/// (`cNvPr@hidden`, §20.1.2.2.8). Word's shapes have them as a child, its
+/// pictures and all the objects of a sheet in a holder (`pic:nvPicPr`,
+/// `xdr:nvSpPr`). Declared: in a Word group as for a whole drawing
+/// (`wp:docPr@hidden`), and not measured.
+pub(crate) fn member_is_hidden(member: &RawXmlElement) -> bool {
+    let held = || elements(member).filter(|e| xml_local_name(&e.name).starts_with("nv")).find_map(|holder| child(holder, "cNvPr"));
+    child(member, "cNvPr").or_else(held).and_then(|p| raw_attr(p, "hidden")).is_some_and(crate::on_off)
+}
+
+/// The box and the turn of the `xfrm` in `props`: the `a:xfrm` of shape or
+/// group properties (§20.1.7.6, §20.1.7.5), or the `wpg:xfrm` or `xdr:xfrm` of
+/// a graphic frame. `None` without an `a:off` and an `a:ext`.
+pub(crate) fn xfrm_of(props: &RawXmlElement) -> Option<(EmuBox, Transform)> {
+    let xfrm = child(props, "xfrm")?;
+    let ((off_x, off_y), (ext_cx, ext_cy)) = (emu_pair(child(xfrm, "off")?, "x", "y"), emu_pair(child(xfrm, "ext")?, "cx", "cy"));
+    Some((EmuBox { off_x, off_y, ext_cx, ext_cy }, Transform::from_attrs(|name| raw_attr(xfrm, name))))
+}
+
+/// Two EMU attributes of `e`, an absent or unreadable one 0.
+pub(crate) fn emu_pair(e: &RawXmlElement, a: &str, b: &str) -> (i64, i64) {
+    let emu = |name| raw_attr(e, name).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    (emu(a), emu(b))
+}
+
+/// The child space of a group with the properties `props` and the box
+/// `frame` (`a:chOff`, `a:chExt`, §20.1.7.5).
+///
+/// Deviation, declared: the schema makes both optional and the specification
+/// says nothing of a group without them, nor of a child space empty on an
+/// axis, as that of a group of level lines is. The first has a child space
+/// the size of its box that starts at 0, which is how the one producer seen
+/// to leave them out places its members; the second keeps the box's size on
+/// that axis, so nothing scales there. Not measured in Word or Excel.
+pub(crate) fn child_space(props: Option<&RawXmlElement>, frame: EmuBox) -> EmuBox {
+    let xfrm = props.and_then(|p| child(p, "xfrm"));
+    let pair = |name, a, b| xfrm.and_then(|x| child(x, name)).map_or((0, 0), |e| emu_pair(e, a, b));
+    let ((off_x, off_y), (cx, cy)) = (pair("chOff", "x", "y"), pair("chExt", "cx", "cy"));
+    let size = |child: i64, own: i64| if child > 0 { child } else { own.max(1) };
+    EmuBox { off_x, off_y, ext_cx: size(cx, frame.ext_cx), ext_cy: size(cy, frame.ext_cy) }
+}
+
+/// The fill element of a group's properties (§20.1.8), if it has one.
+pub(crate) fn fill_of(props: &RawXmlElement) -> Option<&RawXmlElement> {
+    ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"].iter().find_map(|name| child(props, name))
+}
+
+/// A shape's or picture's shape properties (`wps:spPr`, `pic:spPr`, `xdr:spPr`:
+/// `a:CT_ShapeProperties`, §20.1.2.2.35) as the typed DrawingML the shared
+/// shape model reads, and its `a:custGeom` (§20.1.9.8) as markup. The typed
+/// parser rejects a `custGeom`'s path points, so the `custGeom` comes out
+/// before the parse and its path is read from the markup instead, as a slide
+/// shape's is. A `group_fill` takes the place of an `a:grpFill` (§20.1.8.35).
+/// The properties are `None` when the rest does not parse.
+pub(crate) fn typed_sp_pr(
+    sp_pr: &RawXmlElement,
+    group_fill: Option<&RawXmlElement>,
+) -> (Option<CTShapeProperties>, Option<String>) {
+    let mut rest = sp_pr.clone();
+    let mut custgeom = None;
+    for c in &mut rest.children {
+        match (c, group_fill) {
+            (RawXmlNode::Element(e), Some(fill)) if xml_local_name(&e.name) == "grpFill" => *e = fill.clone(),
+            _ => {}
+        }
+    }
+    rest.children.retain(|c| match c {
+        RawXmlNode::Element(e) if xml_local_name(&e.name) == "custGeom" => {
+            let mut writer = quick_xml::Writer::new(Vec::new());
+            custgeom = e.write_to(&mut writer).ok().and_then(|()| String::from_utf8(writer.into_inner()).ok());
+            false
+        }
+        _ => true,
+    });
+    (parse_as(&rest), custgeom)
+}
+
+/// The base colour of a `schemeClr` value (§20.1.2.3.29) through the
+/// document's theme and colour mapping ([`ThemeFonts::scheme_color`]), as
+/// `#rrggbb`: the scheme callback of the shared shape model. `phClr` has no
+/// colour of its own here.
+pub(crate) fn scheme_hex(theme: &ThemeFonts, val: &STSchemeColorVal) -> Option<String> {
+    theme.scheme_color(&val.to_string()).map(|hex| format!("#{}", hex.trim_start_matches('#')))
+}
+
+/// The style of a picture (`pic:pic`, §20.2.2.5, `xdr:pic`, §20.5.2.25) that
+/// turns by `turn`, or by its own `a:xfrm` alone when `None`: the crop and
+/// opacity of its fill (`blipFill`, §20.2.2.1, §20.5.2.2: the `a:alphaModFix`
+/// effects of its `a:blip`) and what its shape properties (`spPr`) give it, read by the
+/// shared [`crate::engine::shape::picture_style`]. `None` when it sets
+/// nothing drawn here.
+///
+/// Deviations, declared: a picture's style reference (`style`) is not read, so
+/// a theme line or a theme effect alone draws nothing. A hand-drawn silhouette
+/// (`a:custGeom`) draws as the whole rectangle. A tiled fill (`a:tile`) is
+/// drawn stretched.
+pub(crate) fn pic_style(pic: &RawXmlElement, turn: Option<Transform>, theme: &ThemeFonts) -> Option<Box<PictureStyle>> {
+    let sp_pr = child(pic, "spPr").and_then(|sp_pr| typed_sp_pr(sp_pr, None).0);
+    let turn = turn.unwrap_or_else(|| Transform::of_xfrm(sp_pr.as_ref().and_then(|sp| sp.transform.as_deref())));
+    let blip_fill = child(pic, "blipFill");
+    let crop = blip_fill.map_or_else(ImageCrop::default, blip_crop);
+    let effects = blip_fill.and_then(|f| child(f, "blip")).into_iter().flat_map(elements);
+    let alpha_mod_fix = effects.filter(|e| xml_local_name(&e.name) == "alphaModFix").map(|e| raw_attr(e, "amt"));
+    crate::engine::shape::picture_style(sp_pr.as_ref(), turn, crop, alpha_mod_fix, &|v| scheme_hex(theme, v))
+}
+
+/// The crop of a picture's fill (`blipFill`): its `a:srcRect` and its
+/// `a:stretch/a:fillRect`, an absent rectangle being zero.
+fn blip_crop(blip_fill: &RawXmlElement) -> ImageCrop {
+    let rect = |e: Option<&RawXmlElement>| RelativeRect::from_attrs(|name| e.and_then(|e| raw_attr(e, name)));
+    ImageCrop {
+        src: rect(child(blip_fill, "srcRect")),
+        fill: rect(child(blip_fill, "stretch").and_then(|s| child(s, "fillRect"))),
+    }
+}

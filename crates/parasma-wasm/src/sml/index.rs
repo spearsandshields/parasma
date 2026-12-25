@@ -53,15 +53,15 @@ use ooxml_sml::parsers::ParseError;
 
 use crate::repair::xml_scan::find_tag_end;
 
-use super::drawings::SheetDrawing;
 use super::format::CellFormats;
 use super::heights::{given, Raiser, Raisers, RowHeights};
 use super::grid::{
-    row_gutter_width_for_max_row, PageImage, COL_GUTTER_H, EMPTY_SHEET_DEFAULT_COLS,
+    row_gutter_width_for_max_row, COL_GUTTER_H, EMPTY_SHEET_DEFAULT_COLS,
     EMPTY_SHEET_DEFAULT_ROWS,
 };
 use super::filter::Filters;
 use super::merges::{parse_merge_ref, Merges};
+use super::objects::{self, PageObject, SheetObject};
 use super::rules::Rules;
 use super::runs::RunFamilies;
 use super::table::Tables;
@@ -320,10 +320,10 @@ impl SheetIndex {
 
     /// Build the closed-form geometry over the v1-equivalent range.
     /// `mdw` is the measured Maximum Digit Width (§18.3.1.13);
-    /// `drawings` are the sheet's OPC-parsed picture anchors — the used
-    /// range extends under a floating picture exactly as `paginate` extends it.
-    pub(crate) fn geom(&self, heights: Rc<RowHeights>, mdw: f64, drawings: &[SheetDrawing]) -> IndexGeom {
-        self.geom_for(self.v1_range(), heights, mdw, drawings, &[])
+    /// `objects` are what is drawn on the sheet — the used range extends
+    /// under it exactly as `paginate` extends it.
+    pub(crate) fn geom(&self, heights: Rc<RowHeights>, mdw: f64, objects: &[SheetObject]) -> IndexGeom {
+        self.geom_for(self.v1_range(), heights, mdw, objects)
     }
 
     /// The heights that the file gives its rows, in points.
@@ -332,18 +332,10 @@ impl SheetIndex {
     }
 
     /// Build the closed-form geometry over the EFFECTIVE (distrust-union)
-    /// range — the Grid-v2 grid path's geometry. `charts` are
-    /// the sheet's anchored-chart placements (embedded charts) — same anchor
-    /// geometry as pictures, kept SEPARATE so the painter routes them to the
-    /// shared `crate::chart` painter instead of `draw_image`.
-    pub(crate) fn geom_v2(
-        &self,
-        heights: Rc<RowHeights>,
-        mdw: f64,
-        drawings: &[SheetDrawing],
-        charts: &[SheetDrawing],
-    ) -> IndexGeom {
-        self.geom_for(self.effective_range(), heights, mdw, drawings, charts)
+    /// range — the Grid-v2 grid path's geometry. `objects` are what is
+    /// drawn on the sheet.
+    pub(crate) fn geom_v2(&self, heights: Rc<RowHeights>, mdw: f64, objects: &[SheetObject]) -> IndexGeom {
+        self.geom_for(self.effective_range(), heights, mdw, objects)
     }
 
     fn geom_for(
@@ -351,8 +343,7 @@ impl SheetIndex {
         range: (u32, u32, u32, u32),
         heights: Rc<RowHeights>,
         mdw: f64,
-        drawings: &[SheetDrawing],
-        charts: &[SheetDrawing],
+        objects: &[SheetObject],
     ) -> IndexGeom {
         let (min_row, min_col, mut max_row, mut max_col) = range;
 
@@ -365,8 +356,7 @@ impl SheetIndex {
             col_x: vec![0.0],
             content_w: 0.0,
             content_h: 0.0,
-            images: Vec::new(),
-            charts: Vec::new(),
+            objects: Rc::default(),
             headings: self.view.headings,
         };
 
@@ -381,50 +371,23 @@ impl SheetIndex {
             }
         }
 
-        // ── Picture/chart extension — mirrors paginate's loop exactly ────
-        if !drawings.is_empty() || !charts.is_empty() {
-            let col_left_any = |g: &IndexGeom, c: u32| -> f64 {
-                if c >= g.min_col {
-                    if c <= g.max_col + 1 {
-                        g.col_x[(c - g.min_col) as usize]
-                    } else {
-                        // Beyond the rails: continue the same sequential sum.
-                        let mut x = *g.col_x.last().unwrap();
-                        for cc in g.max_col + 1..c {
-                            x += self.col_px(cc, mdw);
-                        }
-                        x
-                    }
-                } else {
-                    -(c..g.min_col).map(|cc| self.col_px(cc, mdw)).sum::<f64>()
-                }
-            };
-            // Absolute anchor boxes (with keys) — paginate's `abs_images`,
-            // through the same `PageImage::anchored`; retained on the geom for
-            // the windowed painter.
-            let to_box = |g: &IndexGeom, d: &SheetDrawing| PageImage::anchored(d, |c| col_left_any(g, c), |r| g.row_top(r));
-            let abs_boxes: Vec<PageImage> =
-                drawings.iter().filter_map(|d| to_box(&geom, d)).collect();
-            let abs_charts: Vec<PageImage> =
-                charts.iter().filter_map(|d| to_box(&geom, d)).collect();
-            let mut right = col_left_any(&geom, max_col + 1);
+        // ── What is drawn on the sheet, and the range under it — mirrors
+        // paginate's loop exactly ────
+        if !objects.is_empty() {
+            let col_px = |col| self.col_px(col, mdw);
+            geom.objects = objects::place(objects, min_col, &col_px, &|row| geom.row_top(row)).into();
+            let (far_x, far_y) = objects::far_corner(&*geom.objects);
+            while *geom.col_x.last().unwrap() < far_x - 0.01 && max_col < 16_384 {
+                max_col += 1;
+                geom.col_x.push(*geom.col_x.last().unwrap() + col_px(max_col));
+            }
             let mut bottom = geom.row_top(max_row + 1);
-            for im in abs_boxes.iter().chain(abs_charts.iter()) {
-                let (x, y, w, h) = im.bounds();
-                while right < x + w - 0.01 && max_col < 16_384 {
-                    max_col += 1;
-                    right += self.col_px(max_col, mdw);
-                    geom.col_x.push(*geom.col_x.last().unwrap() + self.col_px(max_col, mdw));
-                }
-                while bottom < y + h - 0.01 && max_row < 1_048_576 {
-                    max_row += 1;
-                    bottom += geom.heights.of(max_row);
-                }
+            while bottom < far_y - 0.01 && max_row < 1_048_576 {
+                max_row += 1;
+                bottom += geom.heights.of(max_row);
             }
             geom.max_col = max_col;
             geom.max_row = max_row;
-            geom.images = abs_boxes;
-            geom.charts = abs_charts;
         }
 
         geom.content_w = *geom.col_x.last().unwrap();
@@ -502,12 +465,8 @@ pub(crate) struct IndexGeom {
     col_x: Vec<f64>,
     pub(crate) content_w: f64,
     pub(crate) content_h: f64,
-    /// Absolute (content-space) anchored-picture boxes with image keys —
-    /// the windowed painter's `abs_images` equivalent.
-    pub(crate) images: Vec<PageImage>,
-    /// Absolute (content-space) anchored-CHART boxes with chart keys (embedded
-    /// charts) — same box math as `images`, painted via `crate::chart`.
-    pub(crate) charts: Vec<PageImage>,
+    /// What is drawn on the sheet, in content space: every window shares it.
+    pub(crate) objects: Rc<[PageObject]>,
     /// [`ViewFlags::headings`].
     headings: bool,
 }
