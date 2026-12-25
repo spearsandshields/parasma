@@ -249,6 +249,40 @@ fn a_hidden_column_leaves_one_edge_between_the_others() {
     assert_eq!(shown, [PAPER, RED, RED, PAPER, PAPER], "the medium one of D2");
 }
 
+/// Seen in Excel for Mac for a text that runs to the right over the thin border of its
+/// own cell. The rest follows the gridlines, which end there too.
+#[test]
+fn no_border_goes_down_through_a_text_that_crosses_it() {
+    // Box beside box from A to G. The text in D2 is as long as two cells and a part of
+    // a third, the one in D3 has room.
+    let row = |r: u32, words: &str| {
+        let cell = |c| if c == 'D' { format!(r#"<c r="D{r}" s="1" t="str"><v>{words}</v></c>"#) } else { format!(r#"<c r="{c}{r}" s="1"/>"#) };
+        format!(r#"<row r="{r}">{}</row>"#, ('A'..='G').map(cell).collect::<String>())
+    };
+    let rows = row(2, "a text of over two cells") + &row(3, "short");
+    for style in ["thin", "medium", "dashed", "double"] {
+        for (side, crossed) in [("left", [4, 5]), ("right", [2, 3]), ("center", [3, 4])] {
+            let styles = format!(
+                r#"<fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><borders><border/>{}</borders><cellXfs><xf/><xf borderId="1"><alignment horizontal="{side}"/></xf></cellXfs>"#,
+                border(&boxed(style, BLUE), "")
+            );
+            let r = open(&styles, &format!(r#"<sheetFormatPr defaultRowHeight="14.4"/><sheetData>{rows}</sheetData>"#));
+            let boxes = painted(&r, 1.0, (0.0, 0.0));
+            // Whether there is blue in the 25 pixels round a place.
+            let line = |place: (f64, f64)| {
+                let (x, y) = pixel(&r, 1.0, (0.0, 0.0), place);
+                (0..25).any(|i| color_of(&boxes, (x + f64::from(i / 5 - 2), y + f64::from(i % 5 - 2))) == BLUE)
+            };
+            for column in 1..=7 {
+                let at = f64::from(column);
+                assert_eq!(line((at, 1.5)), !crossed.contains(&column), "{style} {side}: line {column} of the long text");
+                assert!(line((at, 2.5)), "{style} {side}: line {column} of the short text");
+                assert!(column == 7 || line((at + 0.5, 1.0)) && line((at + 0.5, 2.0)), "{style} {side}: above and below {column}");
+            }
+        }
+    }
+}
+
 /// The lines that go neither down nor across, as `(from, to)`.
 fn slants(cmds: &[DrawCmd]) -> Vec<((f64, f64), (f64, f64))> {
     let ends = cmds.windows(2).filter_map(|two| match two {

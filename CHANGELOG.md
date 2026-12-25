@@ -126,8 +126,10 @@ are held stable regardless.
   search, and shows its pictures and charts. The tab read "R&amp;D", and they
   were missing. The same went for quotes, "<" and ">" in a name.
 - Spreadsheets: a long text that runs over the empty cells beside it leaves them
-  their colour and their borders. It painted them over, in white or in the colour
-  of its own cell.
+  their colour and the borders above and below it. It painted them over, in white or
+  in the colour of its own cell.
+- Spreadsheets: no border goes down through such a text, as in Excel: the right
+  border of its cell shows only where the text does not cross it.
 - Spreadsheets: a long text stops at a cell whose formula gives an empty text, and at
   one that holds an empty text, as in Excel. It ran on over them.
 - Spreadsheets: "shrink to fit" makes a text smaller until it has room in its cell.

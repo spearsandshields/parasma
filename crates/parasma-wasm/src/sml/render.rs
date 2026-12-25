@@ -341,10 +341,9 @@ const MOST_GRADIENTS: usize = 4096;
 /// beneath it and a border overpaints the fill edge.
 ///
 /// Before all of them, the gridlines go from under the text that runs over the
-/// cells next to it. They are the only thing it takes away: the fills and
-/// borders of those cells are drawn after that, and the text over them.
-/// Declared, not measured in Excel: that a border stays under such a text. The
-/// standard gives the border to its cell, whatever text is drawn there.
+/// cells next to it, and so do the borders that it crosses ([`Edges::open`]). The
+/// fills of those cells and the other borders are drawn after that, and the text
+/// over them.
 #[allow(clippy::too_many_arguments)]
 fn paint_cells(
     p: &dyn Painter,
@@ -357,14 +356,19 @@ fn paint_cells(
     search: Option<&SearchHighlight>,
 ) -> Result<(), JsValue> {
     let texts = place_texts(page, origin_x, origin_y, cells, view, font_cache);
-    for text in texts.iter().filter(|_| page.view.grid_lines) {
+    let (mut edges, diagonals) = visible_edges(page, view);
+    for text in &texts {
+        let (Some(first), Some(last)) = (text.lines.first(), text.lines.last()) else { continue };
         let (cell, x, y) = (text.cell, origin_x + text.cell.x, origin_y + text.cell.y);
-        // Nor are there any in the cells that share a text (§18.18.40), beside it either.
-        let (mut x0, mut x1) = if cell.text_w > cell.w { (x, x + cell.text_w) } else { (f64::INFINITY, 0.0) };
-        if let (Cut::Spill(from, to), Some(first), Some(last)) = (&text.cut, text.lines.first(), text.lines.last()) {
-            (x0, x1) = (x0.min(from.max(first.x)), x1.max(to.min(last.x + last.advance)));
+        let (from, to) = text.within(origin_x);
+        let (mut x0, mut x1) = (from.max(first.x), to.min(last.x + last.advance));
+        edges.open((x0 - origin_x, x1 - origin_x), (cell.y, cell.y + cell.h));
+        // Nor are there gridlines in the cells that share a text (§18.18.40), beside it either.
+        let shared = cell.text_w > cell.w;
+        if shared {
+            (x0, x1) = (x0.min(x), x1.max(x + cell.text_w));
         }
-        if x1 > x0 {
+        if page.view.grid_lines && (shared || matches!(text.cut, Cut::Spill(..))) && x1 > x0 {
             p.set_fill_style_str(PAGE_BG);
             fill_box(p, (x0, y, x1 - x0, cell.h));
             // The gridlines round the text stay.
@@ -374,7 +378,6 @@ fn paint_cells(
 
     // Nor does a gridline show between the dashes of a border or the lines of a double
     // one, as in the pictures of §18.18.3.
-    let (edges, diagonals) = visible_edges(page, view);
     let strokes = edges.strokes();
     for stroke in strokes.iter().filter(|stroke| page.view.grid_lines && stroke.is_open()) {
         p.set_fill_style_str(PAGE_BG);
@@ -435,14 +438,11 @@ fn paint_cells(
             }
             Ok::<_, JsValue>(())
         };
-        let (x0, x1) = match text.cut {
-            Cut::No => {
-                draw()?;
-                continue;
-            }
-            Cut::AtCell => (origin_x + text.cell.x, origin_x + text.cell.x + text.cell.text_w),
-            Cut::Spill(x0, x1) => (x0, x1),
-        };
+        if let Cut::No = text.cut {
+            draw()?;
+            continue;
+        }
+        let (x0, x1) = text.within(origin_x);
         p.save();
         p.begin_path();
         p.rect(x0, origin_y + text.cell.y, x1 - x0, text.cell.h);
@@ -531,6 +531,16 @@ struct PlacedText<'a> {
     /// one that wraps, and is as wide as `TRUE` or an error under those.
     rules: Vec<(f64, f64, f64)>,
     cut: Cut,
+}
+
+impl PlacedText<'_> {
+    /// From where to where the text may be drawn.
+    fn within(&self, origin_x: f64) -> (f64, f64) {
+        match self.cut {
+            Cut::Spill(from, to) => (from, to),
+            _ => (origin_x + self.cell.x, origin_x + self.cell.x + self.cell.text_w),
+        }
+    }
 }
 
 struct PlacedLine {

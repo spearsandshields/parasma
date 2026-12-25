@@ -9,6 +9,8 @@
 //! So the lines of a view are settled first. One stroke then goes along all cells that
 //! have the same line, the light ones first and the heavy ones over them. Declared: a
 //! page settles its edges among its own cells, not with those of the next page.
+//!
+//! A line down does not show where a text goes over it ([`Edges::open`]).
 
 use crate::engine::border::{Edge, LineStyle};
 use crate::engine::paint::Painter;
@@ -20,6 +22,11 @@ const NEAR: f64 = 0.01;
 /// How heavy a line is: as wide as it is drawn, with the gap in a double one.
 fn weight(edge: Option<&Edge>) -> f64 {
     edge.map_or(0.0, |edge| if edge.style == LineStyle::Double { 3.0 } else { edge.width_px })
+}
+
+/// The first of some `rails` that is not before the place `at`.
+fn place(rails: &[f64], at: f64) -> usize {
+    rails.partition_point(|rail| *rail < at - NEAR)
 }
 
 /// The heavier one of two edges, or `one` of two that are as heavy.
@@ -75,7 +82,6 @@ impl<'a> Edges<'a> {
     /// two places along it.
     pub(super) fn add(&mut self, side: usize, at: f64, (from, to): (f64, f64), edge: &'a Option<Edge>) {
         let Some(edge) = edge else { return };
-        let place = |rails: &[f64], at: f64| rails.partition_point(|rail| *rail < at - NEAR);
         let (rails, along) = (&self.rails[side / 2], &self.rails[1 - side / 2]);
         let line = place(rails, at);
         if rails.get(line).is_none_or(|rail| *rail > at + NEAR) {
@@ -88,6 +94,27 @@ impl<'a> Edges<'a> {
         for held in lines[line * along.len()..][..to].iter_mut().skip(place(along, from)) {
             // Of the two cells at an edge, the later one has it at its left or its top.
             *held = if matches!(side, 0 | 2) { heavier(Some(edge), *held) } else { heavier(*held, Some(edge)) };
+        }
+    }
+
+    /// No line down shows between two places from left to right where a text goes from one
+    /// to the other, in the cells between two places from top to bottom.
+    ///
+    /// Seen in Excel for Mac, for the right border of a cell whose text runs over it to
+    /// the right. The borders above and below the text stay. Declared, not seen: that it
+    /// is so for a text that runs to the left, for the borders of the empty cells that a
+    /// text goes over, for all styles of a border, and between cells that share a text
+    /// (§18.18.40 `centerContinuous` and `fill`).
+    pub(super) fn open(&mut self, (x0, x1): (f64, f64), (y0, y1): (f64, f64)) {
+        let [xs, ys] = &self.rails;
+        let to = place(ys, y1).min(ys.len().saturating_sub(1));
+        let rows = place(ys, y0).min(to)..to;
+        for line in place(xs, x0 + 2.0 * NEAR)..place(xs, x1) {
+            let first = line * ys.len();
+            // There are none in a view without borders.
+            if let Some(held) = self.lines[0].get_mut(first + rows.start..first + rows.end) {
+                held.fill(None);
+            }
         }
     }
 

@@ -253,8 +253,8 @@ fn text_stands_at_the_foot_of_its_cell_unless_the_format_says_otherwise() {
     }
 }
 
-/// What stands beside a text that runs over it keeps its fill and its borders.
-/// Only the gridlines are not drawn there.
+/// What stands beside a text that runs over it keeps its fill, and the borders that
+/// the text does not cross.
 #[test]
 fn text_over_the_next_cells_leaves_them_their_fill() {
     let fc = calibri_font_cache();
@@ -274,7 +274,8 @@ fn text_over_the_next_cells_leaves_them_their_fill() {
         let [first, second, third] = [10.0, 30.0, 50.0];
         assert_eq!(view.at(column(1.0) + 0.5, first), "#FFFF00", "where the filled cell begins");
         assert_eq!(view.at(column(1.5), first), "#FFFF00", "in the filled cell");
-        assert_eq!(view.at(column(3.0) + 0.5, first), "#0000FF", "the border of an empty cell");
+        assert_eq!(view.at(column(3.5), 20.5), "#0000FF", "the border of an empty cell, below the text");
+        assert_eq!(view.at(column(3.0) + 0.5, first), "#ffffff", "and none through the text");
         assert_eq!(view.at(column(6.0) + 0.5, first), "#ffffff", "the gridline under the text");
         assert_eq!(view.at(column(6.0), 20.5), "#d4d4d4", "the gridline below the text");
         assert_eq!(view.at(column(11.0) + 0.5, first), "#d4d4d4", "the gridline after the text");
