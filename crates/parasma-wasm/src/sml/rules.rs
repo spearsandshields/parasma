@@ -43,7 +43,7 @@ use super::model::{CellValue, ColorCtx, MAX_ADDRESSABLE_COL, WINDOW};
 use super::points::{Marks, Points, SheetPoints};
 use super::reads::{Book, Reads};
 use super::scale::Scale;
-use super::spread::{gather, Room, Size, Spread};
+use super::spread::{gather, Keeps, Room, Size, Spread};
 
 /// The most rules of a sheet that are read, the most areas, and the most pairs of the two.
 /// Declared: the later rules and areas show nothing. Of the pairs the weaker rules go without
@@ -68,8 +68,20 @@ enum Asks {
 }
 
 impl Asks {
-    fn marks(&self) -> Option<&Marks> {
-        if let Asks::Scale(marks, _) | Asks::Bar(marks, _) = self { Some(marks) } else { None }
+    /// What it goes by of the cells in the areas of its rule.
+    fn keeps(&self) -> Keeps {
+        match self {
+            Asks::Formula(_) => Keeps::Nothing,
+            Asks::Scale(marks, _) | Asks::Bar(marks, _) => marks.keeps(),
+        }
+    }
+
+    /// What it finds in `spread`, which has what it [`Self::keeps`].
+    fn points(&self, spread: &Spread, cells: &dyn Cells) -> Option<Points> {
+        match self {
+            Asks::Formula(_) => None,
+            Asks::Scale(marks, _) | Asks::Bar(marks, _) => Some(marks.numbers(spread, cells)),
+        }
     }
 }
 
@@ -77,6 +89,8 @@ impl Asks {
 struct Rule {
     /// `None` if it is not known.
     asks: Option<Asks>,
+    /// What the pass over the sheet finds out for it.
+    keeps: Keeps,
     /// "No rules with lower priority shall be applied over this rule, when this rule
     /// evaluates to true" (§18.3.1.10 `@stopIfTrue`).
     stops: bool,
@@ -192,14 +206,13 @@ impl Rules {
 
     /// Where the points of the rules are in their sheet, `index`, by one pass over its rows.
     pub(super) fn points(&self, index: &SheetIndex, strings: &[Rc<str>], book: &dyn Book, date1904: bool) -> SheetPoints {
-        let marks: Vec<_> = self.list.iter().map(|rule| rule.asks.as_ref().and_then(Asks::marks)).collect();
-        let mut spreads: Vec<_> = marks.iter().map(|marks| Spread::new(marks.is_some_and(Marks::needs_order))).collect();
-        let needed = |place: u16| marks[usize::from(place)].is_some_and(Marks::needs_spread);
+        let mut spreads: Vec<_> = self.list.iter().map(|rule| Spread::new(rule.keeps)).collect();
+        let needed = |place: u16| !matches!(self.list[usize::from(place)].keeps, Keeps::Nothing | Keeps::TooMuch);
         let areas = self.areas.iter().filter(|(_, place)| needed(*place)).copied().collect();
         gather(index, strings, date1904, areas, &mut spreads);
         // They read the cells that they name by themselves, whatever a page has read.
         let reads = Reads::new(self.sheet, &|_| None, book, date1904);
-        marks.iter().zip(&spreads).map(|(marks, spread)| Some(marks.as_ref()?.numbers(spread, &reads))).collect()
+        self.list.iter().zip(&spreads).map(|(rule, spread)| rule.asks.as_ref()?.points(spread, &reads)).collect()
     }
 
     /// What they make of the cell in a row and a column of the sheet.
@@ -490,21 +503,20 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                         left.is_some()
                     };
                     let mut within = |mut marks: Marks| {
-                        let fits = !marks.needs_spread() || are_all && room.take(*size, marks.needs_order());
-                        if !(has_parts(marks.len()) && fits) {
+                        if !has_parts(marks.len()) {
                             marks.forget();
                         }
                         marks
                     };
                     let mut older = None;
-                    let rule = match attribute("type") {
+                    let (asks, stops, dxf) = match attribute("type") {
                         Some("iconSet") => continue,
                         Some("colorScale") => {
                             // Declared: one without a colour for each of its two or three points
                             // shows nothing and harms nothing, as other rules that lack something.
                             let Some(scale) = Scale::read(draft.points.len(), &draft.colors) else { continue };
                             let marks = within(Marks::read(&draft.points, (row, col), read));
-                            Rule { asks: Some(Asks::Scale(marks, scale)), stops: false, dxf: Rc::new(Dxf::of_scale()) }
+                            (Some(Asks::Scale(marks, scale)), false, Rc::new(Dxf::of_scale()))
                         }
                         // One that lacks its points or a colour shows nothing either. One of the
                         // newer part takes the place of the bar with its id, areas and all, but
@@ -523,18 +535,23 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                             if let Some(id) = draft.id.filter(|_| !is_newer) {
                                 bars.insert(id, found.len());
                             }
-                            Rule { asks: Some(Asks::Bar(within(marks), bar)), stops: false, dxf: Rc::default() }
+                            (Some(Asks::Bar(within(marks), bar)), false, Rc::default())
                         }
                         _ => {
                             let formula = draft.asks(&first, |formula| read(formula).is_some()).and_then(|formula| read(&formula));
                             let named = || formats.dxfs.get(attribute("dxfId")?.parse::<usize>().ok()?).cloned();
-                            Rule {
-                                asks: formula.filter(|formula| has_parts(formula.len())).map(Asks::Formula),
-                                stops: attr_bool_on(draft.tag, "stopIfTrue"),
-                                dxf: draft.dxf.map(Rc::new).or_else(named).unwrap_or_default(),
-                            }
+                            (
+                                formula.filter(|formula| has_parts(formula.len())).map(Asks::Formula),
+                                attr_bool_on(draft.tag, "stopIfTrue"),
+                                draft.dxf.map(Rc::new).or_else(named).unwrap_or_default(),
+                            )
                         }
                     };
+                    let mut keeps = asks.as_ref().map_or(Keeps::Nothing, Asks::keeps);
+                    if keeps != Keeps::Nothing && !(are_all && room.take(*size, keeps)) {
+                        keeps = Keeps::TooMuch;
+                    }
+                    let rule = Rule { asks, keeps, stops, dxf };
                     if let Some(place) = older {
                         found[place] = (found[place].0, blocks.len(), rule);
                         continue;

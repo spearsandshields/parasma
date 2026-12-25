@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::formula::{Cells, Formula};
 use super::model::CellValue;
-use super::spread::Spread;
+use super::spread::{Keeps, Spread};
 
 /// The numbers that the points of a rule are at, from the least to the greatest. If they
 /// cannot be said, what stands in the way: an error or [`CellValue::Unknown`].
@@ -108,14 +108,14 @@ impl Marks {
         self.points.iter().flatten().filter_map(Point::formula).map(Formula::len).sum()
     }
 
-    /// Whether one goes by the numbers of the areas.
-    pub(super) fn needs_spread(&self) -> bool {
-        self.points.iter().flatten().any(|point| !matches!(point, Point::At(_)))
-    }
-
-    /// Whether one goes by the place of a number among all of them ([`Spread::new`]).
-    pub(super) fn needs_order(&self) -> bool {
-        self.points.iter().flatten().any(|point| matches!(point, Point::Percentile(_)))
+    /// What they go by of the cells in the areas.
+    pub(super) fn keeps(&self) -> Keeps {
+        let each = self.points.iter().flatten().map(|point| match point {
+            Point::At(_) => Keeps::Nothing,
+            Point::Percentile(_) => Keeps::Numbers,
+            _ => Keeps::Ends,
+        });
+        each.max().unwrap_or(Keeps::Nothing)
     }
 
     /// Makes them ones that are not known.

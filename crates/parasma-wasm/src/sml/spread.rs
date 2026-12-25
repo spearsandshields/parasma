@@ -20,6 +20,19 @@ use super::model::{row_values, CellValue};
 const MOST_LOOKED_AT: u64 = 1 << 26;
 const MOST_KEPT: u64 = 1 << 23;
 
+/// What the pass finds out for a rule. Each finds out what the ones before it do as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Keeps {
+    /// Nothing, as the rule does not go by the cells of its areas.
+    Nothing,
+    /// The least and the greatest number.
+    Ends,
+    /// All numbers in their order.
+    Numbers,
+    /// Nothing, as the areas are past a limit. What the rule asks for is not known.
+    TooMuch,
+}
+
 /// The bytes of the shortest cell with a number.
 const LEAST_CELL: u64 = "<c><v>0</v></c>".len() as u64;
 
@@ -55,10 +68,9 @@ impl Room {
         Room { looked_at: MOST_LOOKED_AT, kept: MOST_KEPT }
     }
 
-    /// Whether there is enough for areas of this size, which it takes then. `keeps` is as in
-    /// [`Spread::new`].
-    pub(super) fn take(&mut self, size: Size, keeps: bool) -> bool {
-        let kept = if keeps { size.cells } else { 0 };
+    /// Whether there is enough for areas of this size, which it takes then.
+    pub(super) fn take(&mut self, size: Size, keeps: Keeps) -> bool {
+        let kept = if keeps == Keeps::Numbers { size.cells } else { 0 };
         let left = self.looked_at.checked_sub(size.rows + size.cells).zip(self.kept.checked_sub(kept));
         if let Some((looked_at, kept)) = left {
             *self = Room { looked_at, kept };
@@ -74,14 +86,15 @@ pub(super) struct Spread {
     ends: Option<(f64, f64)>,
     /// All of them if they are kept, in order after the pass.
     numbers: Option<Vec<f64>>,
-    /// Whether a formula among the cells has no result in the file.
+    /// Whether there can be cells of which nothing is known: a formula without a result in the
+    /// file, or all of them.
     lacks_one: bool,
 }
 
 impl Spread {
-    /// Nothing yet. `keeps` says whether [`Self::percentile`] will be asked for.
-    pub(super) fn new(keeps: bool) -> Self {
-        Spread { ends: None, numbers: keeps.then(Vec::new), lacks_one: false }
+    /// Nothing yet.
+    pub(super) fn new(keeps: Keeps) -> Self {
+        Spread { ends: None, numbers: (keeps == Keeps::Numbers).then(Vec::new), lacks_one: keeps == Keeps::TooMuch }
     }
 
     fn add(&mut self, value: &CellValue) {
