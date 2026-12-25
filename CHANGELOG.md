@@ -113,7 +113,9 @@ are held stable regardless.
   that has them. Their gaps, their light end and the dashes of the axis are not Excel's to
   the pixel. Rules for the greatest or the least numbers of a range show, for so many of
   them or for so many percent, and those for numbers above or below its average, also by
-  standard deviations. Rules for duplicates and dates, and icons still show nothing. So do
+  standard deviations. So do the ones for duplicates and for unique values, where two cells
+  are the same that read the same, whatever the case. Unlike in Excel, a `*` in a cell
+  stands only for itself there. Rules for dates, and icons still show nothing, nor do
   rules whose formula needs a range of cells, a name, another file or another function, and
   rules that read a formula whose result the file does not store. Where a scale, a bar or a
   rule with a format cannot be worked out, a weaker one does not show in its place. A search

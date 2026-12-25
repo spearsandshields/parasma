@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::engine::fonts::FontCache;
 use crate::field::DateTime;
 use crate::sml::model::CellValue;
+use crate::sml::reads::Found;
 use crate::sml::{window, SmlRenderer};
 
 use super::calibri_font_cache;
@@ -287,21 +288,22 @@ fn the_rows_are_gone_over_once() {
     let rows: String = (1..=20_000).map(|row| format!(r#"<row r="{row}"><c r="A{row}"><v>{row}</v></c><c r="B{row}" t="str"><v>x</v></c></row>"#)).collect();
     let scales = grey("A1:B20000", &ENDS) + &scaled("A1:A9", 2, &[("num", "0"), ("formula", "TODAY()")], &[LOW, HIGH]);
     let r = workbook(&[format!("<sheetData>{rows}</sheetData>{scales}"), sheet(&[], "")]);
-    let known = || r.points.borrow().get(&0).cloned();
+    let known = || r.found.borrow().get(&0).cloned();
+    let points = |points| Some(Found::Points(points));
     let texts = || r.window_page(0, &fc, 30_000, 30_040, 0.0).expect("a window").cells.len();
     assert_eq!((texts(), known()), (0, None), "no number has asked yet");
     assert_eq!(filled(&r, &fc, 1, 2), ["A1", "A2"]);
     let first = known().expect("the points");
-    assert_eq!(first[0], Some(Ok(vec![1.0, 20_000.0])));
+    assert_eq!(first[0], points(Ok(vec![1.0, 20_000.0])));
     for block in 0..80 {
         filled(&r, &fc, 1 + block * 256, 2 + block * 256);
     }
     assert_eq!(r.chunk_count(), window::CHUNK_CAPACITY, "the first rows are gone");
     assert!(Rc::ptr_eq(&first, &known().expect("the points")));
-    assert_eq!(first[1], Some(Err(CellValue::Unknown)), "no one has told the time");
+    assert_eq!(first[1], points(Err(CellValue::Unknown)), "no one has told the time");
     r.set_now(DateTime { year: 2026, month: 12, day: 25, hour: 13, minute: 0, second: 0 });
     filled(&r, &fc, 1, 2);
-    assert_eq!(known().expect("the points")[1], Some(Ok(vec![0.0, 46_381.0])));
+    assert_eq!(known().expect("the points")[1], points(Ok(vec![0.0, 46_381.0])));
 }
 
 /// A sheet of 1,000 rows with ten numbers in each, and `more`.
@@ -310,10 +312,15 @@ pub(super) fn block_of_numbers(more: &str) -> SmlRenderer {
     workbook(&[format!("<sheetData>{}</sheetData>{more}", (1..=1000).map(row).collect::<String>())])
 }
 
-/// Which rules of a sheet that go by its numbers have what they need of them, by their priority.
+/// Which rules of a sheet that go by its cells have what they need of them, by their priority.
+/// Of the cell B2 it can be said then whether it is there twice.
 pub(super) fn known(r: &SmlRenderer) -> Vec<bool> {
     let index = &r.indexes[0];
-    index.rules.points(index, &r.shared_strings, r, false).iter().flatten().map(|points| points.is_ok()).collect()
+    let is_known = |found: &Found| match found {
+        Found::Points(points) => points.is_ok(),
+        Found::Twice(twice) => twice.has((2, 2)).is_some(),
+    };
+    index.rules.find(index, &r.shared_strings, r, false).iter().flatten().map(is_known).collect()
 }
 
 /// `count` scales in a block of their own, the first the strongest.

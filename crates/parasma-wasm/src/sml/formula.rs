@@ -628,7 +628,7 @@ impl Operation {
 }
 
 /// The characters of a text without their case.
-fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
+pub(super) fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
     text.chars().flat_map(crate::fold_char)
 }
 
@@ -668,7 +668,11 @@ fn are_near(a: f64, b: f64) -> bool {
     a != b && (a - b).abs() <= a.abs().max(b.abs()) * 1e-13
 }
 
-fn fifteen_digits(number: f64) -> f64 {
+pub(super) fn fifteen_digits(number: f64) -> f64 {
+    // A whole number that has no more of them, which most are, need not be written.
+    if number.fract() == 0.0 && number.abs() < 1e15 {
+        return number;
+    }
     format!("{number:.14e}").parse().unwrap_or(number)
 }
 

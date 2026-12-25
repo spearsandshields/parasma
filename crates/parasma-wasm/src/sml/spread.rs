@@ -1,34 +1,38 @@
 //! What there is in all cells of the areas of a rule: the least and the greatest number, or all
-//! of them in their order.
+//! of them in their order, or what each cell holds, to see what is there twice.
 //!
 //! One pass over the rows of a sheet gathers that for all rules that ask for it, from the
 //! values that the cells show ([`row_values`]). A cell in two areas of a rule counts once.
 //! Those of hidden rows and those that a merged region covers count as well, as the file has
-//! them. Texts, truth values and errors are no numbers here.
+//! them. Texts, truth values and errors are no numbers.
 
 use std::rc::Rc;
 
 use super::index::SheetIndex;
 use super::merges::{by_first_row, MergeRegion};
 use super::model::{row_values, CellValue};
+use super::twice::{place, Keys, Twice};
 
 /// How many numbers the pass over a sheet looks at, one again for each rule that has it in its
-/// areas, and how many it keeps to put them in order. Each takes a tenth of a second or two
-/// besides reading the rows, and the second 64 MB. Declared: what the later rules of the file
-/// ask for is not known. It goes by the rows and the cells that there can be, before any is
-/// read, so that it does not hang on what was seen first.
+/// areas, and how many it keeps to put them in order, where a cell that is kept by what it holds
+/// counts as two. Each takes a tenth of a second or two besides reading the rows, and the second
+/// 64 MB. Declared: what the later rules of the file ask for is not known. It goes by the rows
+/// and the cells that there can be, before any is read, so that it does not hang on what was
+/// seen first.
 const MOST_LOOKED_AT: u64 = 1 << 26;
 const MOST_KEPT: u64 = 1 << 23;
 
-/// What the pass finds out for a rule. Each finds out what the ones before it do as well.
+/// What the pass finds out for a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Keeps {
     /// Nothing, as the rule does not go by the cells of its areas.
     Nothing,
     /// The least and the greatest number.
     Ends,
-    /// All numbers in their order.
+    /// All numbers in their order, and the ends as well.
     Numbers,
+    /// Which cells hold the same.
+    Cells,
     /// Nothing, as the areas are past a limit. What the rule asks for is not known.
     TooMuch,
 }
@@ -70,7 +74,11 @@ impl Room {
 
     /// Whether there is enough for areas of this size, which it takes then.
     pub(super) fn take(&mut self, size: Size, keeps: Keeps) -> bool {
-        let kept = if keeps == Keeps::Numbers { size.cells } else { 0 };
+        let kept = match keeps {
+            Keeps::Numbers => size.cells,
+            Keeps::Cells => 2 * size.cells,
+            _ => 0,
+        };
         let left = self.looked_at.checked_sub(size.rows + size.cells).zip(self.kept.checked_sub(kept));
         if let Some((looked_at, kept)) = left {
             *self = Room { looked_at, kept };
@@ -79,13 +87,16 @@ impl Room {
     }
 }
 
-/// The numbers in the areas of a rule.
+/// What is in the areas of a rule.
 #[derive(Debug)]
 pub(super) struct Spread {
     /// The least and the greatest, if there are any.
     ends: Option<(f64, f64)>,
     /// All of them if they are kept, in order after the pass.
     numbers: Option<Vec<f64>>,
+    /// All cells that hold something if they are kept, each by what that is ([`Keys`]) and its
+    /// [`place`].
+    cells: Option<Vec<(u64, u64)>>,
     /// Whether there can be cells of which nothing is known: a formula without a result in the
     /// file, or all of them.
     lacks_one: bool,
@@ -94,10 +105,19 @@ pub(super) struct Spread {
 impl Spread {
     /// Nothing yet.
     pub(super) fn new(keeps: Keeps) -> Self {
-        Spread { ends: None, numbers: (keeps == Keeps::Numbers).then(Vec::new), lacks_one: keeps == Keeps::TooMuch }
+        Spread {
+            ends: None,
+            numbers: (keeps == Keeps::Numbers).then(Vec::new),
+            cells: (keeps == Keeps::Cells).then(Vec::new),
+            lacks_one: keeps == Keeps::TooMuch,
+        }
     }
 
-    fn add(&mut self, value: &CellValue) {
+    /// Adds a cell that holds `value`. `cell` is asked for what [`Self::cells`] has of it.
+    fn add(&mut self, value: &CellValue, cell: impl FnOnce() -> (u64, u64)) {
+        if let Some(cells) = self.cells.as_mut().filter(|_| *value != CellValue::Unknown) {
+            cells.push(cell());
+        }
         match value {
             CellValue::Number(number) if number.is_finite() => {
                 let (least, most) = self.ends.unwrap_or((*number, *number));
@@ -129,6 +149,11 @@ impl Spread {
         let [below, above] = [place.floor(), place.ceil()].map(|place| numbers.get(place as usize).copied());
         Some(below? + (above? - below?) * place.fract())
     }
+
+    /// The cells that hold what another one does. They are no longer here after it.
+    pub(super) fn twice(&mut self) -> Twice {
+        Twice::among(self.cells.take().unwrap_or_default(), self.lacks_one)
+    }
 }
 
 /// Goes over the rows of a sheet once. Each of the `areas` is of the rule that has its
@@ -138,6 +163,8 @@ pub(super) fn gather(index: &SheetIndex, strings: &[Rc<str>], date1904: bool, mu
     let mut below = areas.into_iter().peekable();
     // Those over the row, by their rules and from left to right.
     let mut open: Vec<(MergeRegion, u16)> = Vec::new();
+    // The keys of what the cells of the row hold, each once a rule has asked for it.
+    let (mut keys, mut known) = (Keys::default(), Vec::new());
     for row in &index.rows {
         open.retain(|(area, _)| area.max_row >= row.row);
         while let Some((area, rule)) = below.next_if(|(area, _)| area.min_row <= row.row) {
@@ -150,13 +177,17 @@ pub(super) fn gather(index: &SheetIndex, strings: &[Rc<str>], date1904: bool, mu
             continue;
         }
         let values = row_values(&index.xml[row.byte_off as usize..row.byte_end as usize], strings, date1904);
+        known.clear();
+        known.resize(values.len(), None);
         // The rule before, and the last column that has counted for it.
         let mut counted = (0, 0);
         for &(area, rule) in &open {
             let last = if counted.0 == rule { counted.1 } else { 0 };
             let first = values.partition_point(|(col, _)| *col < area.min_col.max(last + 1));
-            let cells = values[first..].iter().take_while(|(col, _)| *col <= area.max_col);
-            cells.for_each(|(_, value)| spreads[usize::from(rule)].add(value));
+            let cells = values[first..].iter().zip(&mut known[first..]).take_while(|((col, _), _)| *col <= area.max_col);
+            for ((col, value), key) in cells {
+                spreads[usize::from(rule)].add(value, || (*key.get_or_insert_with(|| keys.of(value)), place((row.row, *col))));
+            }
             counted = (rule, area.max_col.max(last));
         }
     }

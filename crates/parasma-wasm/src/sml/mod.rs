@@ -52,6 +52,7 @@ mod spread;
 mod table;
 mod table_styles;
 mod text;
+mod twice;
 pub(crate) mod window;
 mod wrap;
 
@@ -142,9 +143,9 @@ pub(crate) struct SmlRenderer {
     chunks: RefCell<window::ChunkStore>,
     /// The rows that rules have read besides those of the pages.
     pub(crate) ruled: RefCell<reads::Kept>,
-    /// Where the points of the rules are, by the sheet, once one has been shown. They
-    /// stay when blocks of rows are let go, as it takes a look at all rows to find them.
-    points: RefCell<HashMap<usize, points::SheetPoints>>,
+    /// What the rules go by of the cells in their areas, by the sheet, once one has been
+    /// asked for it. It stays when blocks of rows are let go, as it takes a look at all rows.
+    found: RefCell<HashMap<usize, reads::AllFound>>,
     /// The serial number of the time now, once the host has said what it is.
     now: Cell<Option<f64>>,
     /// Per-sheet lazy print plans (metadata-only page math), built as
@@ -331,7 +332,7 @@ impl SmlRenderer {
             geoms: RefCell::new(HashMap::new()),
             chunks: RefCell::new(window::ChunkStore::new(window::CHUNK_CAPACITY)),
             ruled: RefCell::default(),
-            points: RefCell::default(),
+            found: RefCell::default(),
             now: Cell::new(None),
             plans: RefCell::new(Vec::new()),
             page_map: RefCell::new(Vec::new()),
@@ -341,7 +342,7 @@ impl SmlRenderer {
     /// Tell it the time, which formulas can ask for. It is that until it is told again.
     pub(crate) fn set_now(&self, now: crate::field::DateTime) {
         self.now.set(Some(model::serial_of(now, self.formats.date1904)));
-        self.points.borrow_mut().clear();
+        self.found.borrow_mut().clear();
     }
 
     /// The print-page box (px). The Viewer mirrors this into its shared
@@ -1557,14 +1558,14 @@ impl reads::Book for SmlRenderer {
         self.ruled.borrow_mut().get_or_read((sheet, row), read)
     }
 
-    fn points(&self, sheet: usize) -> points::SheetPoints {
-        if let Some(points) = self.points.borrow().get(&sheet) {
-            return points.clone();
+    fn found(&self, sheet: usize) -> reads::AllFound {
+        if let Some(found) = self.found.borrow().get(&sheet) {
+            return found.clone();
         }
         let index = &self.indexes[sheet];
-        let points = index.rules.points(index, &self.shared_strings, self, self.formats.date1904);
-        self.points.borrow_mut().insert(sheet, points.clone());
-        points
+        let found = index.rules.find(index, &self.shared_strings, self, self.formats.date1904);
+        self.found.borrow_mut().insert(sheet, found.clone());
+        found
     }
 
     fn now(&self) -> Option<f64> {

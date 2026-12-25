@@ -3,21 +3,22 @@
 //!
 //! Most come down to one formula, which is worked out for each cell that the rule is for
 //! ([`super::formula`]). The rules for the greatest or the least numbers of a range, and for
-//! those above or below its average, go by a limit instead ([`super::limit`]). A colour scale
-//! gives each cell with a number a ground of its own ([`super::scale`]), and has a say in
-//! nothing else. A data bar is drawn in such a cell ([`super::bar`]) and has no say in its look,
-//! so that the ground of a weaker rule shows behind it. Of several scales a cell shows the
-//! strongest one, and so of several bars. Rules that Excel 2010 added in a part of their own are
-//! read as well, and count with the others by their priority. What a bar says there takes the
-//! place of what one in the main part does.
+//! those above or below its average, go by a limit instead ([`super::limit`]), and those for
+//! duplicates by what the other cells hold ([`super::twice`]). A colour scale gives each cell
+//! with a number a ground of its own ([`super::scale`]), and has a say in nothing else. A data
+//! bar is drawn in such a cell ([`super::bar`]) and has no say in its look, so that the ground
+//! of a weaker rule shows behind it. Of several scales a cell shows the strongest one, and so of
+//! several bars. Rules that Excel 2010 added in a part of their own are read as well, and count
+//! with the others by their priority. What a bar says there takes the place of what one in the
+//! main part does.
 //!
-//! Whether a cell meets a rule can be impossible to say. That is so for the rules for what is
-//! there twice, for those that ask for a span of time, and wherever a formula needs something
-//! that is not known. The cell then shows nothing of what weaker rules say of the same parts of
-//! its look, as that could be the wrong thing, and no weaker rule at all if the rule has a
-//! `stopIfTrue`. So it is with a limit that is not known and with a scale that has a point that
-//! is not, in the cells with a number. In the place of such a bar no weaker one is drawn, and
-//! the number shows.
+//! Whether a cell meets a rule can be impossible to say. That is so for the rules that ask for a
+//! span of time, and wherever a formula needs something that is not known. The cell then shows
+//! nothing of what weaker rules say of the same parts of its look, as that could be the wrong
+//! thing, and no weaker rule at all if the rule has a `stopIfTrue`. So it is with a limit that is
+//! not known and with a scale that has a point that is not, in the cells with a number, and with
+//! a rule for duplicates in the cells that could be one. In the place of such a bar no weaker one
+//! is drawn, and the number shows.
 //!
 //! Icon sets are left out altogether. They have no differential format, so there is no part of
 //! a look that they could keep others from. Excel gives them no `stopIfTrue`, and none to a
@@ -43,8 +44,8 @@ use super::limit::Limit;
 use super::look::Dxf;
 use super::merges::{by_first_row, parse_merge_ref, MergeRegion};
 use super::model::{CellValue, ColorCtx, MAX_ADDRESSABLE_COL, WINDOW};
-use super::points::{Marks, Points, SheetPoints};
-use super::reads::{Book, Reads};
+use super::points::{Marks, Points};
+use super::reads::{AllFound, Book, Found, Reads};
 use super::scale::Scale;
 use super::spread::{gather, Keeps, Room, Size, Spread};
 
@@ -70,6 +71,9 @@ enum Asks {
     Bar(Marks, Bar),
     /// Its numbers on one side of this meet the rule.
     Limit(Limit),
+    /// A cell that holds something meets the rule if another one in its areas holds the same,
+    /// or, if this is not set, if none does.
+    Twice(bool),
 }
 
 impl Asks {
@@ -79,16 +83,18 @@ impl Asks {
             Asks::Formula(_) => Keeps::Nothing,
             Asks::Scale(marks, _) | Asks::Bar(marks, _) => marks.keeps(),
             Asks::Limit(_) => Keeps::Numbers,
+            Asks::Twice(_) => Keeps::Cells,
         }
     }
 
     /// What it finds in `spread`, which has what it [`Self::keeps`].
-    fn points(&self, spread: &Spread, cells: &dyn Cells) -> Option<Points> {
-        match self {
-            Asks::Formula(_) => None,
-            Asks::Scale(marks, _) | Asks::Bar(marks, _) => Some(marks.numbers(spread, cells)),
-            Asks::Limit(limit) => Some(limit.ends(spread)),
-        }
+    fn find(&self, spread: &mut Spread, cells: &dyn Cells) -> Option<Found> {
+        Some(match self {
+            Asks::Formula(_) => return None,
+            Asks::Scale(marks, _) | Asks::Bar(marks, _) => Found::Points(marks.numbers(spread, cells)),
+            Asks::Limit(limit) => Found::Points(limit.ends(spread)),
+            Asks::Twice(_) => Found::Twice(spread.twice()),
+        })
     }
 }
 
@@ -185,6 +191,11 @@ impl Rules {
                     let placed = placed(&value, || reads.points(place));
                     (placed.and_then(|known| met(known.map(|(ends, number)| limit.holds(ends, number)))), same)
                 }
+                Some(Asks::Twice(is_twice)) => {
+                    let (value, same) = reads.value(self.sheet, at);
+                    let holds = if value == CellValue::Empty { Some(false) } else { reads.is_twice(place, at).map(|twice| twice == *is_twice) };
+                    (met(holds), same)
+                }
                 // A weaker one has nothing left to say.
                 Some(Asks::Scale(..)) if is_scaled => continue,
                 Some(Asks::Bar(..)) if has_bar => continue,
@@ -216,15 +227,15 @@ impl Rules {
         (Ruled { looks: shown, visual }, last)
     }
 
-    /// Where the points of the rules are in their sheet, `index`, by one pass over its rows.
-    pub(super) fn points(&self, index: &SheetIndex, strings: &[Rc<str>], book: &dyn Book, date1904: bool) -> SheetPoints {
+    /// What the rules go by of the cells of their sheet, `index`, by one pass over its rows.
+    pub(super) fn find(&self, index: &SheetIndex, strings: &[Rc<str>], book: &dyn Book, date1904: bool) -> AllFound {
         let mut spreads: Vec<_> = self.list.iter().map(|rule| Spread::new(rule.keeps)).collect();
         let needed = |place: u16| !matches!(self.list[usize::from(place)].keeps, Keeps::Nothing | Keeps::TooMuch);
         let areas = self.areas.iter().filter(|(_, place)| needed(*place)).copied().collect();
         gather(index, strings, date1904, areas, &mut spreads);
         // They read the cells that they name by themselves, whatever a page has read.
         let reads = Reads::new(self.sheet, &|_| None, book, date1904);
-        self.list.iter().zip(&spreads).map(|(rule, spread)| rule.asks.as_ref()?.points(spread, &reads)).collect()
+        self.list.iter().zip(&mut spreads).map(|(rule, spread)| rule.asks.as_ref()?.find(spread, &reads)).collect()
     }
 
     /// What they make of the cell in a row and a column of the sheet.
@@ -557,12 +568,17 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                             (Some(Asks::Bar(within(marks), bar)), false, Rc::default())
                         }
                         kind => {
-                            let asks = if let Some("top10" | "aboveAverage") = kind {
-                                let Some(limit) = Limit::read(draft.tag) else { continue };
-                                Some(Asks::Limit(limit))
-                            } else {
-                                let formula = draft.asks(&first, |formula| read(formula).is_some()).and_then(|formula| read(&formula));
-                                formula.filter(|formula| has_parts(formula.len())).map(Asks::Formula)
+                            let asks = match kind {
+                                Some("top10" | "aboveAverage") => {
+                                    let Some(limit) = Limit::read(draft.tag) else { continue };
+                                    Some(Asks::Limit(limit))
+                                }
+                                Some("duplicateValues") => Some(Asks::Twice(true)),
+                                Some("uniqueValues") => Some(Asks::Twice(false)),
+                                _ => {
+                                    let formula = draft.asks(&first, |formula| read(formula).is_some()).and_then(|formula| read(&formula));
+                                    formula.filter(|formula| has_parts(formula.len())).map(Asks::Formula)
+                                }
                             };
                             let named = || formats.dxfs.get(attribute("dxfId")?.parse::<usize>().ok()?).cloned();
                             (

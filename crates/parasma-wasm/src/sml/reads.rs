@@ -11,7 +11,8 @@ use std::rc::Rc;
 
 use super::formula::Cells;
 use super::model::{CellValue, RowData, MAX_ADDRESSABLE_COL};
-use super::points::{Points, SheetPoints};
+use super::points::Points;
+use super::twice::Twice;
 
 /// How many steps may go into finding the rules that are for the cells of one page and into
 /// working out their formulas, and how many into reading the letters of texts and the rows
@@ -34,6 +35,16 @@ const MOST_KEPT: usize = 1 << 19;
 /// nothing are left out.
 pub(crate) type Values = Rc<[(u32, CellValue)]>;
 
+/// What a rule goes by of the cells in its areas.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Found {
+    Points(Points),
+    Twice(Twice),
+}
+
+/// That of all rules of a sheet that go by any, each at the place of its rule.
+pub(crate) type AllFound = Rc<[Option<Found>]>;
+
 /// What the rules of a page read of its workbook besides the rows at hand.
 pub(crate) trait Book {
     /// How many bytes the file has for a row of the sheet at a place, 0 if it does not
@@ -42,8 +53,8 @@ pub(crate) trait Book {
 
     fn row_values(&self, sheet: usize, row: u32) -> Values;
 
-    /// Where the points of the rules of a sheet are.
-    fn points(&self, sheet: usize) -> SheetPoints;
+    /// What the rules of a sheet go by.
+    fn found(&self, sheet: usize) -> AllFound;
 
     /// The serial number of the time now, if that is known.
     fn now(&self) -> Option<f64>;
@@ -59,7 +70,7 @@ impl Book for () {
         Rc::default()
     }
 
-    fn points(&self, _: usize) -> SheetPoints {
+    fn found(&self, _: usize) -> AllFound {
         Rc::default()
     }
 
@@ -108,8 +119,8 @@ pub(crate) struct Reads<'a> {
     now: Option<f64>,
     /// The other rows that were asked for, `None` for one that was too much to read.
     others: RefCell<HashMap<(usize, u32), Option<Values>>>,
-    /// Those of the sheet, once a cell has asked for them.
-    points: OnceCell<SheetPoints>,
+    /// What the rules of the sheet go by, once a cell has asked for it.
+    found: OnceCell<AllFound>,
     /// What is left of [`MOST_STEPS`] and of [`MOST_LETTERS`].
     steps: Cell<usize>,
     letters: Cell<usize>,
@@ -124,16 +135,25 @@ impl<'a> Reads<'a> {
             date1904,
             now: book.now(),
             others: RefCell::default(),
-            points: OnceCell::new(),
+            found: OnceCell::new(),
             steps: Cell::new(MOST_STEPS),
             letters: Cell::new(MOST_LETTERS),
         }
     }
 
+    fn found(&self, rule: u16) -> Option<&Found> {
+        self.found.get_or_init(|| self.book.found(self.sheet)).get(usize::from(rule))?.as_ref()
+    }
+
     /// Where the points are of the rule at a place of the sheet.
     pub(crate) fn points(&self, rule: u16) -> &Points {
-        let points = self.points.get_or_init(|| self.book.points(self.sheet)).get(usize::from(rule));
-        points.and_then(Option::as_ref).unwrap_or(&Err(CellValue::Unknown))
+        if let Some(Found::Points(points)) = self.found(rule) { points } else { &Err(CellValue::Unknown) }
+    }
+
+    /// Whether the cell in a row and a column, one that holds something, does so more than once
+    /// in the areas of the rule at a place of the sheet. `None` if that is not known.
+    pub(crate) fn is_twice(&self, rule: u16, at: (u32, u32)) -> Option<bool> {
+        if let Found::Twice(twice) = self.found(rule)? { twice.has(at) } else { None }
     }
 }
 

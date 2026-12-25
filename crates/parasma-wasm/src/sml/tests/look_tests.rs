@@ -86,6 +86,11 @@ fn fonts() -> FontCache {
 }
 
 pub(super) fn open(styles: &str, sheet: &str) -> SmlRenderer {
+    open_with(&["plain", &"overflowing ".repeat(8), ""], styles, sheet)
+}
+
+/// The same with `strings` in the table of the workbook.
+pub(super) fn open_with(strings: &[&str], styles: &str, sheet: &str) -> SmlRenderer {
     let styles = format!(r#"<styleSheet xmlns="{NS}">{styles}</styleSheet>"#);
     let sheet = format!(r#"<worksheet xmlns="{NS}">{sheet}</worksheet>"#);
     SmlRenderer::from_xlsx(build_xlsx(&[
@@ -94,7 +99,7 @@ pub(super) fn open(styles: &str, sheet: &str) -> SmlRenderer {
         ("xl/workbook.xml", WORKBOOK),
         ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
         ("xl/styles.xml", &styles),
-        ("xl/sharedStrings.xml", &sst(&["plain", &"overflowing ".repeat(8), ""])),
+        ("xl/sharedStrings.xml", &sst(strings)),
         ("xl/worksheets/sheet1.xml", &sheet),
     ]))
     .expect("from_xlsx")

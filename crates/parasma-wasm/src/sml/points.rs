@@ -1,8 +1,6 @@
 //! The points that colour scales and data bars go by (§18.3.1.11): what the file says of them,
 //! and the numbers that they are at in the cells of a sheet.
 
-use std::rc::Rc;
-
 use super::formula::{Cells, Formula};
 use super::model::CellValue;
 use super::spread::{Keeps, Spread};
@@ -11,9 +9,6 @@ use super::spread::{Keeps, Spread};
 /// limit is between ([`super::limit::Limit::ends`]). If they cannot be said, what stands in the
 /// way: an error or [`CellValue::Unknown`].
 pub(crate) type Points = Result<Vec<f64>, CellValue>;
-
-/// Those of all rules of a sheet that have points, each at the place of its rule.
-pub(crate) type SheetPoints = Rc<[Option<Points>]>;
 
 /// How far `number` is on the way from the number `from` to another, `to`, that is no less: 0 up
 /// to the first and 1 from the second on, also if both are the same.
