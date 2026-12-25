@@ -371,8 +371,8 @@ fn paint_cells(
     for text in &texts {
         let (Some(first), Some(last)) = (text.lines.first(), text.lines.last()) else { continue };
         let (cell, x, y) = (text.cell, origin_x + text.cell.x, origin_y + text.cell.y);
-        // Declared: a turned text crosses no border and no gridline.
-        let (mut x0, mut x1) = (x, x);
+        // Declared: a turned text crosses no border.
+        let (mut x0, mut x1) = text.clears;
         if text.turn.is_none() {
             let (from, to) = text.within(origin_x);
             (x0, x1) = (from.max(first.x), to.min(last.x + last.advance));
@@ -565,6 +565,9 @@ struct PlacedText<'a> {
     /// one that wraps, and is as wide as `TRUE` or an error under those.
     rules: Vec<(f64, f64, f64)>,
     cut: Cut,
+    /// From where to where a slanted text takes the gridlines away, for the height of its
+    /// row: between the cells that it runs over, as seen in Excel for Mac. Nothing for others.
+    clears: (f64, f64),
 }
 
 impl PlacedText<'_> {
@@ -664,7 +667,7 @@ fn place_texts<'a>(
         let (clip_x0, clip_x1) = if let Some(turn) = slanted {
             // No font has lines that are further apart than this.
             let thick = 3.0 * pt_to_px(format.font.face.size_pt) * if wraps { wrap::most_lines(&cell.value.bar_text(), MOST_SLANTED) } else { 1 } as f64;
-            let far = 2.0 * turn.shown(cell.h, thick);
+            let far = turn.shown(f64::INFINITY, cell.h + thick) + thick;
             (start - far, end + far)
         } else if stays {
             (start, end)
@@ -689,7 +692,6 @@ fn place_texts<'a>(
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
         let own = cell.value.side();
         let side = format.side(format.turn.map_or(own, |turn| turn.own_side(own)));
-        let [before, after] = format.indents(side, || *step);
         // From here on a turned text is a level one in its bed. That of a slanted text is as
         // large as the text, and has no end until that is known.
         let mut bed = Bed { origin: (origin_x, origin_y), x: cell.x, y: cell.y, w: cell.text_w, h: cell.h, view, turn: None };
@@ -705,10 +707,13 @@ fn place_texts<'a>(
             if slanted.is_none() {
                 bed = bed_of(turn, (cell.h, across));
             }
-            (start, across, taken) = (0.0, if slanted.is_some() { f64::INFINITY } else { bed.w }, 0.0);
+            // Only a number is fitted to the height of a slanted cell.
+            let room = if slanted.is_some() && is_text { f64::INFINITY } else { turn.room(cell.h) };
+            (start, across, taken) = (0.0, room, 0.0);
         }
         let (clip_x0, clip_x1) = if turned.is_some() { (0.0, across) } else { (clip_x0, clip_x1) };
         // Where the text may stand, less the inset.
+        let [before, after] = format.indents(align, || *step);
         let (from, mut width) = (start + before, across - before - after);
         let inside = width - 2.0 * CELL_TEXT_INSET_PX;
         let has_parts = format.num_fmt.as_ref().is_some_and(|f| f.has_parts);
@@ -716,8 +721,8 @@ fn place_texts<'a>(
         let shown = if !is_text {
             // As wide as the cell, or what has room on both sides of its middle.
             let middle = start + across / 2.0;
-            // Of a number that is slanted or stacked all shows.
-            let width = if slanted.is_some() || stacked { f64::INFINITY } else { 2.0 * (middle - clip_x0).min(clip_x1 - middle) };
+            // Of a number that is stacked all shows.
+            let width = if stacked { f64::INFINITY } else { 2.0 * (middle - clip_x0).min(clip_x1 - middle) };
             let (shown, size) = fit::shown(cell, width, before + after, format, &ruler);
             ruler.font_pt = size;
             Some(shown)
@@ -772,9 +777,11 @@ fn place_texts<'a>(
             let lines = if kept { page.formats.broken.of(&cell.text, ends, &ruler) } else { wrap::lines(&whole, ends, &ruler).into() };
             (0..whole.len(), lines)
         } else if let Some(turn) = slanted {
-            let most = if wraps { MOST_SLANTED } else { 1 };
-            let reach = most as f64 * turn.shown(cell.h, most as f64 * one_line_px(line_h));
-            wrap::shown_part(&whole, align, ends, &ruler, &|lines| lines.len() > most || lines.iter().map(|line| line.advance).sum::<f64>() >= reach)
+            // As much as one line shows of it, also if that is in some lines. Declared: so one
+            // that is held at its end, in a row that has room for more than the window shows,
+            // has earlier letters there than it would have in full.
+            let reach = turn.shown(view.x1 - view.x0 + on_page.2 + line_h, cell.h + line_h);
+            wrap::shown_part(&whole, HAlign::Left, ends, &ruler, &|lines| lines.len() > MOST_SLANTED || lines.iter().map(|line| line.advance).sum::<f64>() >= reach)
         } else if in_columns {
             // No column is narrower than its margin, and one more could begin beside the cell.
             let most = (across.min(view.x1 - start) / (2.0 * CELL_TEXT_INSET_PX)).max(0.0) + 1.0;
@@ -788,23 +795,35 @@ fn place_texts<'a>(
             // Two lines more, for the ones that are cut off at both ends.
             let reach = reach(held, bed.h, (bed.view.y0 - bed.y).max(0.0), (bed.view.y1 - bed.y).min(bed.h)) + 2.0 * line_h;
             wrap::shown_part(&whole, held, ends, &ruler, &|lines| lines.len() as f64 * line_h >= reach)
+        } else if turned.is_some() {
+            wrap::shown_part(&whole, HAlign::Left, ends, &ruler, &|lines| lines[0].advance > inside)
         } else {
             let reach = reach(align, width, clip_x0.max(bed.view.x0) - from, clip_x1.min(bed.view.x1) - from);
             wrap::shown_part(&whole, align, ends, &ruler, &|lines| lines[0].advance >= reach)
         };
 
-        let (mut lines, mut cut) = (&*lines, Cut::No);
+        let (mut lines, mut cut, mut clears) = (&*lines, Cut::No, (0.0, 0.0));
         if let Some(turn) = slanted {
             lines = &lines[..lines.len().min(MOST_SLANTED)];
             width = lines.iter().map(|line| line.advance).fold(0.0, f64::max) + 2.0 * CELL_TEXT_INSET_PX;
             bed = bed_of(turn, (width, (lines.len() - 1) as f64 * one_line_px(line_h) + line_h));
-            let (x, y, w, h) = bed.around();
+            let (_, y, _, h) = bed.around(width);
+            // What comes after that is above or below the row.
+            let (x, _, w, _) = bed.around(turn.room(cell.h));
             if x > origin_x + view.x1 || x + w < origin_x + view.x0 {
                 continue;
             }
+            let (cell_x, end) = (origin_x + cell.x, origin_x + page.content_w);
             let within = |from: f64, to: f64, first: f64, last: f64| from > first - 0.01 && to < last + 0.01;
-            if !within(x, x + w, origin_x, origin_x + page.content_w) || !within(y, y + h, on_page.1, on_page.1 + cell.h) {
-                cut = Cut::Spill(origin_x, origin_x + page.content_w);
+            let low = !within(y, y + h, on_page.1, on_page.1 + cell.h);
+            if low || !within(x, x + w, cell_x, cell_x + cell.text_w) {
+                cut = Cut::Spill(origin_x, end);
+                // The gridline at the left of its own cell stays.
+                let first = if x > cell_x - 0.01 { x.max(cell_x + 1.0) } else { x.max(origin_x) };
+                clears = (first, (x + w).min(end));
+            }
+            if low {
+                align = HAlign::Left;
             }
         }
 
@@ -841,11 +860,12 @@ fn place_texts<'a>(
                 }
                 let x = match align {
                     HAlign::Left => left,
+                    // Seen in Excel for Mac: the beginning shows.
+                    _ if turned.is_some() && line.advance > inside + 0.01 => left,
                     HAlign::Right => origin_x + from + width - CELL_TEXT_INSET_PX - line.advance,
                     HAlign::Center => origin_x + from + (width - line.advance) / 2.0,
                 };
-                // A number can need the margin of its cell. Too long a turned text is cut at the
-                // end that its alignment does not hold.
+                // A number can need the margin of its cell.
                 let moves = stays && !by_line && !shrinks && (turned.is_none() || !is_text);
                 let x = if moves { x.min(box_x + bed.w - 1.0 - line.advance).max(box_x + taken + 1.0) } else { x };
                 if x < box_x - 0.01 || x + line.advance > box_x + bed.w + 0.01 {
@@ -869,7 +889,7 @@ fn place_texts<'a>(
             }
         }
         let font = fonts::css_font(format.font.italic, format.font.bold, ruler.font_pt, &family);
-        texts.push(PlacedText { cell, turn: bed.turn, font, color, lines: placed, rules, cut });
+        texts.push(PlacedText { cell, turn: bed.turn, font, color, lines: placed, rules, cut, clears });
     }
     texts
 }

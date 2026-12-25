@@ -268,15 +268,23 @@ pub(super) fn row_heights(
             let (above, below) = ruler.line();
             (ruler, one_line_px(above + below))
         });
-        let need = |extent: Extent| turn.map_or(extent.lines as f64 * line, |turn| turn.height(extent.length, extent.lines as f64 * line));
+        // Only a text wraps, which stands at the left, or in a turned cell where that has it.
+        let side = turn.map_or(HAlign::Left, |turn| turn.sides(HAlign::Left, format.v_align).0);
+        let indent = format.indents(side, || *step).iter().sum::<f64>();
+        let need = |extent: Extent| {
+            let thick = extent.lines as f64 * line;
+            turn.map_or(thick, |turn| turn.height(extent.length + indent, thick))
+        };
         let extent = held.map_or(Extent { lines: 1, length: 0.0 }, |(value, text)| {
-            let [before, after] = format.indents(HAlign::Left, || *step);
-            // Declared: a turned text that wraps has a line for each of its own. How high
-            // its row is does not say yet where else a line ends.
+            let wraps = format.wrap && value.side() == HAlign::Left;
+            let column = index.col_px(raiser.col.into(), mdw);
             let ends = match turn {
-                None => Ends::At(room(index.col_px(raiser.col.into(), mdw) - before - after)),
-                Some(Turn::Stacked) => Ends::Letter { columns: format.wrap },
-                Some(_) if format.wrap && value.side() == HAlign::Left => Ends::At(f64::INFINITY),
+                None => Ends::At(room(column - indent)),
+                Some(Turn::Stacked) => Ends::Letter { columns: wraps },
+                // Measured in Excel for Mac: a quarter turned text has as many lines as its
+                // column has room for beside each other, and the row is as low as they allow.
+                Some(turn) if wraps && turn.is_quarter() => Ends::Within(((column / line) as usize).max(1)),
+                Some(_) if wraps => Ends::At(f64::INFINITY),
                 Some(_) => Ends::Never,
             };
             let by = Counting { text: 0, font: ruler.font_id(), size: ruler.font_pt, ends, turn };

@@ -3,19 +3,20 @@
 //! A turned text is laid out as a level one, in a box of its own that is turned into the
 //! cell ([`Bed`]). So it wraps, stands at a side and has lines under it as any other text.
 //!
-//! The standard says by how much a text turns, and nothing of where it stands then. What
-//! Excel does was not seen but for the height of a row, so all rules here are declared,
-//! not measured, and each has one place:
+//! The standard says by how much a text turns, and next to nothing of where it stands then.
+//! So the rules here are those of Excel for Mac, as far as they were seen or measured there,
+//! and each has one place:
 //! - the side of the cell that a value stands at by itself ([`Turn::own_side`]),
 //! - what an alignment is for, across the cell and down it ([`Turn::sides`]),
-//! - the room that a quarter turned number is fitted to, and where a slanted text stands
-//!   ([`Turn::bed`]),
+//! - where the text stands in its cell ([`Turn::bed`]),
+//! - the room that a number is fitted to ([`Turn::room`]),
 //! - how high a row has to be ([`Turn::height`]).
 //!
-//! A quarter turned text is cut at its cell. A slanted one runs over the cells beside it,
-//! empty or not, as the headings of narrow columns need it, and is cut at its row and at the
-//! edge of the page. So a number that is slanted shows in full, and only the line breaks of
-//! the file end a line, in a cell that wraps.
+//! A text that has no room shows its beginning, wherever it is aligned to. A quarter turned one
+//! is cut at its cell. A slanted one runs over the cells beside it, empty or not, and there
+//! are no gridlines between those. It is cut at its row and at the edge of the page.
+//! Declared, not seen: only the line breaks of the file end a line of a slanted text, in a
+//! cell that wraps.
 //!
 //! Letters below each other are not turned. They are laid out as wrapped text is, with a
 //! letter to a line, and are cut at their cell. As seen in Excel for Mac, they stand centred
@@ -26,11 +27,12 @@
 //! shows all its digits, where Excel for Mac has fewer in a row that is too low, but no pound
 //! signs.
 //!
-//! Declared too: an indent (§18.8.1 `@indent`) does nothing in turned text, a text does not
-//! fill its cell over and over (§18.18.40 `fill`), and the words of a line are not spread
-//! over the height of the cell (§18.18.88 `distributed`), as they are not over the width of
-//! one for level text. "Shrink to fit" (§18.8.1 `@shrinkToFit`) is for quarter turned text
-//! alone. The borders and the fill of a cell stay upright whatever its text does.
+//! Declared too: an indent (§18.8.1 `@indent`) is for quarter turned text alone, and so is
+//! "shrink to fit" (`@shrinkToFit`). A turned text does not fill its cell over and over
+//! (§18.18.40 `fill`), and the words of a line are not spread over the height of the cell
+//! (§18.18.88 `distributed`), as they are not over the width of one for level text. The
+//! borders and the fill of a cell stay upright whatever its text does. In Excel for Mac those
+//! of a cell with a slanted text and borders slant with it.
 
 use std::iter::once;
 use std::ops::Range;
@@ -86,11 +88,21 @@ impl Turn {
     }
 
     /// The side of the cell at which a value stands that stands at `own` in level text, if
-    /// the file has no alignment for it: the same one, as the standard has these sides for any
-    /// text (§18.18.40 `general`). Letters below each other are in the middle, as seen in
-    /// Excel for Mac.
+    /// the file has no alignment for it.
+    ///
+    /// The standard has the same side for any text: "Text data is left-aligned. Numbers, dates,
+    /// and times are rightaligned. Boolean types are centered" (§18.18.40 `general`). This
+    /// deviates from it and follows Excel for Mac, as seen there: text and numbers stand at the
+    /// right if they are turned upwards, at the left if downwards, and the other way round if
+    /// they are slanted. Letters below each other are in the middle. Most headings have no
+    /// alignment, and whoever made the file saw them there.
     pub(super) fn own_side(self, own: HAlign) -> HAlign {
-        if self == Turn::Stacked { HAlign::Center } else { own }
+        match self {
+            _ if own == HAlign::Center => own,
+            Turn::Stacked => HAlign::Center,
+            Turn::By(degrees) if (degrees > 0) == self.is_quarter() => HAlign::Right,
+            Turn::By(_) => HAlign::Left,
+        }
     }
 
     /// Where a turned text stands in its [`Bed`], if it is at `across` in its cell from left to
@@ -98,8 +110,8 @@ impl Turn {
     /// to right in text that reads upwards, and from right to left in one that reads
     /// downwards.
     ///
-    /// The bed of a slanted text is as high as its lines, so only the first counts for one: at
-    /// the foot of its cell a text that reads upwards is held at its start.
+    /// The bed of a slanted text is as high as its lines, so only the first counts for one: of
+    /// some lines at the foot of a cell those that read upwards start next to each other.
     pub(super) fn sides(self, across: HAlign, down: VAlign) -> (HAlign, VAlign) {
         let up = matches!(self, Turn::By(1..));
         let along = match down {
@@ -119,25 +131,18 @@ impl Turn {
 
     /// The bed of a text whose cell has the box `cell`, of which `view` shows.
     ///
-    /// That of a quarter turned text is as wide as the cell is high, `size`. So that is the
-    /// room for a number, which has fewer digits or is pound signs if it needs more
-    /// ([`super::fit`]).
+    /// That of a quarter turned text is as wide as the cell is high, `size`.
     ///
     /// That of a slanted text is as large as the text. The upright box around it stands at the
     /// `sides` of the cell. If the row is too low for it, only the part counts that the row has
-    /// room for, from where the text is held ([`Self::sides`]): the rest is cut at the row, and
-    /// what shows begins at the cell.
+    /// room for, from the start of the text: the rest is cut at the row, and what shows begins
+    /// at the cell. Declared: Excel for Mac shows a slightly later part of one at the top.
     pub(super) fn bed(self, size: (f64, f64), cell: Xywh, sides: (HAlign, VAlign), view: Xywh) -> Bed {
         let (sin, cos) = self.slope();
         let up = if let Turn::By(1..) = self { sin } else { -sin };
         let turn = Mat { a: cos, b: -up, c: up, d: cos, e: 0.0, f: 0.0 };
         let shown = ((cell.3 - size.1 * cos) / sin).max(0.0).min(size.0);
-        let from = match self.sides(sides.0, sides.1).0 {
-            HAlign::Left => 0.0,
-            HAlign::Center => (size.0 - shown) / 2.0,
-            HAlign::Right => size.0 - shown,
-        };
-        let (x, y, w, h) = turn.bounds((from, 0.0, shown, size.1));
+        let (x, y, w, h) = turn.bounds((0.0, 0.0, shown, size.1));
         let left = match sides.0 {
             HAlign::Left => 0.0,
             HAlign::Center => (cell.2 - w) / 2.0,
@@ -150,16 +155,26 @@ impl Turn {
         Bed { origin: (0.0, 0.0), x: 0.0, y: 0.0, w: size.0, h: size.1, view, turn: Some(turn) }
     }
 
-    /// How much of a slanted line shows at most in a row `high` pixels high, if its text has
-    /// `thick` pixels from its first line to its last.
-    pub(super) fn shown(self, high: f64, thick: f64) -> f64 {
-        (high + thick) / self.slope().0
+    /// How long a line can be in a cell `high` pixels high. A number has fewer digits or is
+    /// pound signs if it needs more ([`super::fit`]), and its column does not count, as measured
+    /// in Excel for Mac. Declared: how much that is for a slanted one. Excel has two pound signs
+    /// where this has room for three.
+    pub(super) fn room(self, high: f64) -> f64 {
+        high / self.slope().0
+    }
+
+    /// How much of a slanted line shows at most in a box `wide` pixels wide and `high` pixels
+    /// high.
+    pub(super) fn shown(self, wide: f64, high: f64) -> f64 {
+        let (sin, cos) = self.slope();
+        (high / sin).min(wide / cos)
     }
 
     /// The pixels that a row needs for a text whose longest line is `length` pixels long and
     /// whose lines have `thick` pixels together, each as much as a row of one line. The length
     /// has the margin that a column has for the same text, as Excel wrote it in public files
-    /// for quarter turns.
+    /// for quarter turns. Excel for Mac has 2 to 7 points more for 11-point text, as each of its
+    /// letters is a whole number of points wide. For slanted text it differs by less than two.
     ///
     /// Letters below each other need 2 points more than their lines, as measured in Excel for
     /// Mac.
@@ -186,9 +201,9 @@ pub(super) struct Bed {
 }
 
 impl Bed {
-    /// The upright box around the bed on the page.
-    pub(super) fn around(&self) -> Xywh {
-        self.turn.unwrap_or(Mat::IDENTITY).bounds((self.origin.0 + self.x, self.origin.1 + self.y, self.w, self.h))
+    /// The upright box on the page around the first `long` pixels of the bed.
+    pub(super) fn around(&self, long: f64) -> Xywh {
+        self.turn.unwrap_or(Mat::IDENTITY).bounds((self.origin.0 + self.x, self.origin.1 + self.y, self.w.min(long), self.h))
     }
 }
 

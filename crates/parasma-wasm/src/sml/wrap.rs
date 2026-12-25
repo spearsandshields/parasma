@@ -162,6 +162,8 @@ pub(super) enum Ends {
     Never,
     /// So many pixels that a line has ([`split`]).
     At(f64),
+    /// As few pixels as so many lines can do with ([`narrowest`]).
+    Within(usize),
     /// Each of its letters ([`letters`]), which stand below each other in one column. Or in
     /// some `columns` ([`columns`]), in a cell that wraps.
     Letter { columns: bool },
@@ -174,31 +176,42 @@ impl Ends {
             Ends::Never => 0,
             Ends::At(room) => room.to_bits(),
             Ends::Letter { columns } => 1 + u64::from(columns),
+            Ends::Within(lines) => 3 + lines as u64,
         }
     }
 }
 
 /// The lines of `text`, at least one.
 pub(super) fn lines(text: &str, ends: Ends, ruler: &Ruler) -> Vec<Line> {
-    let advances = ruler.advances(text, !matches!(ends, Ends::Letter { .. }));
-    let line = |text: Range<usize>| Line { advance: advances[text.clone()].iter().sum(), text };
+    let of_letters = matches!(ends, Ends::Letter { .. });
+    let advances = ruler.advances(text, !of_letters);
+    let by_itself = of_letters && text.len() <= SHORT_TEXT && joins(text);
+    let line = |line: Range<usize>| {
+        let advance = if by_itself {
+            // A letter has another shape than beside the others.
+            ruler.advances(&text[line.clone()], true).iter().sum()
+        } else if of_letters {
+            // It is as wide as the widest of its characters.
+            advances[line.clone()].iter().copied().fold(0.0, f64::max)
+        } else {
+            advances[line.clone()].iter().sum()
+        };
+        Line { text: line, advance }
+    };
+    let ended = match ends {
+        Ends::At(_) | Ends::Within(_) => ended(text, ends, &ruler.advances(text, false)),
+        Ends::Never | Ends::Letter { .. } => ended(text, ends, &[]),
+    };
+    ended.into_iter().map(line).collect()
+}
+
+/// The bytes of each line of `text`, whose letters have these `advances` without kerning.
+fn ended(text: &str, ends: Ends, advances: &[f64]) -> Vec<Range<usize>> {
     match ends {
-        Ends::Never => vec![line(0..text.len())],
-        Ends::At(room) => split(text, room, &ruler.advances(text, false)).into_iter().map(line).collect(),
-        Ends::Letter { .. } => {
-            let joins = joins(text) && text.len() <= SHORT_TEXT;
-            let line = |letter: Range<usize>| {
-                let advance = if joins {
-                    // By itself it has another shape than beside the others.
-                    ruler.advances(&text[letter.clone()], true).iter().sum()
-                } else {
-                    // It is as wide as the widest of its characters.
-                    advances[letter.clone()].iter().copied().fold(0.0, f64::max)
-                };
-                Line { text: letter, advance }
-            };
-            letters(text).into_iter().map(line).collect()
-        }
+        Ends::Never => once(0..text.len()).collect(),
+        Ends::At(room) => split(text, room, advances),
+        Ends::Within(lines) => split(text, narrowest(text, lines, advances), advances),
+        Ends::Letter { .. } => letters(text),
     }
 }
 
@@ -265,7 +278,7 @@ pub(super) fn extent(text: &str, ends: Ends, ruler: &Ruler, enough: &dyn Fn(Exte
     let mut len = SHORT_TEXT;
     loop {
         let part = &text[..boundary(text, len)];
-        let time = part.len() * if joins(part) { SHAPING } else { 1 };
+        let time = part.len() * if joins(part) { SHAPING } else { 1 } * if let Ends::Within(_) = ends { TRIALS } else { 1 };
         if time > *left {
             *left = 0;
             let one = pt_to_px(ruler.font_pt) / 2.0;
@@ -273,24 +286,19 @@ pub(super) fn extent(text: &str, ends: Ends, ruler: &Ruler, enough: &dyn Fn(Exte
             return match ends {
                 Ends::Never => Extent { lines: 1, length: width },
                 Ends::At(room) => Extent { lines: ((width / room).ceil() as usize).max(1), length: width.min(room) },
+                Ends::Within(lines) => Extent { lines, length: width / lines as f64 },
                 Ends::Letter { .. } => Extent { lines: text.len().max(1), length: 0.0 },
             };
         }
         *left -= time;
-        let of_lines = |lines: Vec<Range<usize>>, advances: &[f64]| {
+        let extent = if let Ends::Letter { columns } = ends {
+            let columns = part.split(|c| columns && is_line_break(c));
+            Extent { lines: columns.map(|column| letters(column).len()).max().unwrap_or(1), length: 0.0 }
+        } else {
+            let advances = ruler.advances(part, false);
+            let lines = ended(part, ends, &advances);
             let length = lines.iter().map(|line| advances[line.clone()].iter().sum()).fold(0.0, f64::max);
             Extent { lines: lines.len(), length }
-        };
-        let extent = match ends {
-            Ends::Never => of_lines(once(0..part.len()).collect(), &ruler.advances(part, false)),
-            Ends::At(room) => {
-                let advances = ruler.advances(part, false);
-                of_lines(split(part, room, &advances), &advances)
-            }
-            Ends::Letter { columns } => {
-                let columns = part.split(|c| columns && is_line_break(c));
-                Extent { lines: columns.map(|column| letters(column).len()).max().unwrap_or(1), length: 0.0 }
-            }
         };
         // The last line of a part can go on after it.
         if part.len() == text.len() || enough(extent) {
@@ -366,6 +374,31 @@ fn split(text: &str, room: f64, advances: &[f64]) -> Vec<Range<usize>> {
     }
     lines.push(line);
     lines
+}
+
+/// How often [`narrowest`] breaks a text, about.
+const TRIALS: usize = 16;
+
+/// The least room, to a pixel, in which `text` takes no more than `lines` lines, or no more
+/// than it has by its own line breaks. No word is broken for it.
+fn narrowest(text: &str, lines: usize, advances: &[f64]) -> f64 {
+    let advance = |part: Range<usize>| advances[part].iter().sum::<f64>();
+    let mut from = 0;
+    let words = unicode_linebreak::linebreaks(text).map(|(end, _)| {
+        let word = from + text[from..end].trim_end_matches(is_blank).len();
+        advance(std::mem::replace(&mut from, end)..word)
+    });
+    let takes = |room: f64| split(text, room, advances).len();
+    let (mut short, mut long) = (words.fold(0.0, f64::max), advance(0..text.len()));
+    let lines = lines.max(takes(long));
+    if takes(short) <= lines {
+        return short;
+    }
+    while long - short > 1.0 {
+        let room = (short + long) / 2.0;
+        *(if takes(room) <= lines { &mut long } else { &mut short }) = room;
+    }
+    long
 }
 
 /// The first place at or after byte `at` of `text` that is between two

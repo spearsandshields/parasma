@@ -136,10 +136,11 @@ impl CellFormat {
     /// The pixels that stay blank at the left and at the right of a value that stands at
     /// `side`, with a `step` of an indent as [`CellFormats::indent_px`] has it: "both the
     /// left and right side of the cell are padded by the indent value" where the text is
-    /// `distributed` (§18.18.40). Declared: a turned text has none.
+    /// `distributed` (§18.18.40). A quarter turned text has it at the side of its bed that it
+    /// is held at: in Excel for Mac the row is higher by it. Any other turned one has none.
     pub(super) fn indents(&self, side: HAlign, step: impl Fn() -> f64) -> [f64; 2] {
         let both = self.horizontal == HorizontalAlignment::Distributed;
-        let indents = self.indent > 0 && self.turn.is_none();
+        let indents = self.indent > 0 && self.turn.is_none_or(Turn::is_quarter);
         let at = |at| if indents && (both || side == at) { f64::from(self.indent) * step() } else { 0.0 };
         [at(HAlign::Left), at(HAlign::Right)]
     }
