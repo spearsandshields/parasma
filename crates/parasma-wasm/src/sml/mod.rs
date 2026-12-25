@@ -39,6 +39,7 @@ mod look;
 pub(crate) mod merges;
 pub(crate) mod model;
 pub(crate) mod pane;
+mod points;
 mod reads;
 pub(crate) mod render;
 mod rules;
@@ -141,7 +142,7 @@ pub(crate) struct SmlRenderer {
     pub(crate) ruled: RefCell<reads::Kept>,
     /// Where the points of the colour scales are, by the sheet, once one has been shown. They
     /// stay when blocks of rows are let go, as it takes a look at all rows to find them.
-    points: RefCell<HashMap<usize, scale::SheetPoints>>,
+    points: RefCell<HashMap<usize, points::SheetPoints>>,
     /// The serial number of the time now, once the host has said what it is.
     now: Cell<Option<f64>>,
     /// Per-sheet lazy print plans (metadata-only page math), built as
@@ -1554,7 +1555,7 @@ impl reads::Book for SmlRenderer {
         self.ruled.borrow_mut().get_or_read((sheet, row), read)
     }
 
-    fn points(&self, sheet: usize) -> scale::SheetPoints {
+    fn points(&self, sheet: usize) -> points::SheetPoints {
         if let Some(points) = self.points.borrow().get(&sheet) {
             return points.clone();
         }

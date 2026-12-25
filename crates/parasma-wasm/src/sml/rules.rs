@@ -24,7 +24,6 @@ use std::rc::Rc;
 
 use ooxml_sml::types::{Color, DifferentialFormat, Stylesheet};
 
-use crate::engine::color::hex_to_rgb;
 use crate::engine::raw_xml::decode_char_refs;
 use crate::engine::typed_xml::{read_element, read_first, xml_reader};
 
@@ -36,8 +35,9 @@ use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
 use super::look::Dxf;
 use super::merges::{by_first_row, parse_merge_ref, MergeRegion};
 use super::model::{CellValue, ColorCtx, MAX_ADDRESSABLE_COL, WINDOW};
+use super::points::{Marks, Points, SheetPoints};
 use super::reads::{Book, Reads};
-use super::scale::{Points, Scale, SheetPoints};
+use super::scale::Scale;
 use super::spread::{gather, Room, Size, Spread};
 
 /// The most rules of a sheet that are read, the most areas, and the most pairs of the two.
@@ -58,12 +58,12 @@ const MOST_ASKED: usize = 100;
 enum Asks {
     /// This is true of the cells that meet the rule.
     Formula(Formula),
-    Scale(Scale),
+    Scale(Marks, Scale),
 }
 
 impl Asks {
-    fn scale(&self) -> Option<&Scale> {
-        if let Asks::Scale(scale) = self { Some(scale) } else { None }
+    fn marks(&self) -> Option<&Marks> {
+        if let Asks::Scale(marks, _) = self { Some(marks) } else { None }
     }
 }
 
@@ -133,8 +133,8 @@ impl Rules {
                     (holds.map_or(Some(Says::Unknown), |holds| holds.then_some(Says::Met)), same)
                 }
                 // A weaker one has nothing left to say.
-                Some(Asks::Scale(_)) if is_scaled => continue,
-                Some(Asks::Scale(scale)) => {
+                Some(Asks::Scale(..)) if is_scaled => continue,
+                Some(Asks::Scale(_, scale)) => {
                     let (value, same) = reads.value(self.sheet, at);
                     (scaled(scale, &value, || reads.points(place)), same)
                 }
@@ -148,7 +148,7 @@ impl Rules {
             if rule.stops {
                 break;
             }
-            is_scaled |= matches!(rule.asks, Some(Asks::Scale(_)));
+            is_scaled |= matches!(rule.asks, Some(Asks::Scale(..)));
         }
         shown.truncate(known);
         (shown, last)
@@ -157,14 +157,14 @@ impl Rules {
     /// Where the points of the scales are in the sheet of the rules, `index`, by one pass over
     /// its rows.
     pub(super) fn points(&self, index: &SheetIndex, strings: &[Rc<str>], book: &dyn Book, date1904: bool) -> SheetPoints {
-        let scales: Vec<_> = self.list.iter().map(|rule| rule.asks.as_ref().and_then(Asks::scale)).collect();
-        let mut spreads: Vec<_> = scales.iter().map(|scale| Spread::new(scale.is_some_and(Scale::needs_order))).collect();
-        let needed = |place: u16| scales[usize::from(place)].is_some_and(Scale::needs_spread);
+        let marks: Vec<_> = self.list.iter().map(|rule| rule.asks.as_ref().and_then(Asks::marks)).collect();
+        let mut spreads: Vec<_> = marks.iter().map(|marks| Spread::new(marks.is_some_and(Marks::needs_order))).collect();
+        let needed = |place: u16| marks[usize::from(place)].is_some_and(Marks::needs_spread);
         let areas = self.areas.iter().filter(|(_, place)| needed(*place)).copied().collect();
         gather(index, strings, date1904, areas, &mut spreads);
         // They read the cells that they name by themselves, whatever a page has read.
         let reads = Reads::new(self.sheet, &|_| None, book, date1904);
-        scales.iter().zip(&spreads).map(|(scale, spread)| Some(scale.as_ref()?.points(spread, &reads))).collect()
+        marks.iter().zip(&spreads).map(|(marks, spread)| Some(marks.as_ref()?.numbers(spread, &reads))).collect()
     }
 
     /// Those that show in the cell in a row and a column of the sheet.
@@ -293,7 +293,7 @@ struct Draft<'x> {
     formulas: Vec<String>,
     /// The points of a scale, each a type and a value, and its colours.
     points: Vec<(&'x str, String)>,
-    colors: Vec<[u8; 3]>,
+    colors: Vec<String>,
     /// The format that stands in the rule itself, as in the part that Excel 2010 added.
     dxf: Option<Dxf>,
 }
@@ -395,8 +395,7 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
             (b"color", false) => {
                 let Some(rule) = drafts.last_mut().filter(|rule| !rule.points.is_empty()) else { continue };
                 let color: Option<Color> = read_first(tag.as_bytes());
-                let (red, green, blue) = hex_to_rgb(&colors.or(color.as_ref(), WINDOW)).unwrap_or_default();
-                rule.colors.push([red, green, blue].map(|channel| channel as u8));
+                rule.colors.push(colors.or(color.as_ref(), WINDOW));
             }
             (b"dxf", false) => dxf_from = Some(start),
             (b"dxf", true) => {
@@ -428,12 +427,13 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                         Some("colorScale") => {
                             // Declared: one without a colour for each of its two or three points
                             // shows nothing and harms nothing, as other rules that lack something.
-                            let Some(mut scale) = Scale::read(&draft.points, draft.colors, (row, col), read) else { continue };
-                            let fits = !scale.needs_spread() || are_all && room.take(*size, scale.needs_order());
-                            if !(has_parts(scale.len()) && fits) {
-                                scale.forget();
+                            let Some(scale) = Scale::read(draft.points.len(), &draft.colors) else { continue };
+                            let mut marks = Marks::read(&draft.points, (row, col), read);
+                            let fits = !marks.needs_spread() || are_all && room.take(*size, marks.needs_order());
+                            if !(has_parts(marks.len()) && fits) {
+                                marks.forget();
                             }
-                            Rule { asks: Some(Asks::Scale(scale)), stops: false, dxf: Rc::new(Dxf::of_scale()) }
+                            Rule { asks: Some(Asks::Scale(marks, scale)), stops: false, dxf: Rc::new(Dxf::of_scale()) }
                         }
                         _ => {
                             let formula = draft.asks(&first, |formula| read(formula).is_some()).and_then(|formula| read(&formula));

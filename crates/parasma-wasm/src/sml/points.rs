@@ -1,0 +1,110 @@
+//! The points that a colour scale goes by (§18.3.1.11): what the file says of them, and the
+//! numbers that they are at in the cells of a sheet.
+
+use std::rc::Rc;
+
+use super::formula::{Cells, Formula};
+use super::model::CellValue;
+use super::spread::Spread;
+
+/// The numbers that the points of a rule are at, from the least to the greatest. If they
+/// cannot be said, what stands in the way: an error or [`CellValue::Unknown`].
+pub(crate) type Points = Result<Vec<f64>, CellValue>;
+
+/// Those of all rules of a sheet that have points, each at the place of its rule.
+pub(crate) type SheetPoints = Rc<[Option<Points>]>;
+
+/// What a point stands at (§18.3.1.11): the least number, the greatest, one that is given, or
+/// so many percent of the way between the two or of all numbers.
+#[derive(Debug, PartialEq)]
+enum Point {
+    Least,
+    Most,
+    At(Formula),
+    Percent(Formula),
+    Percentile(Formula),
+}
+
+impl Point {
+    /// One of the type `kind` (§18.18.13), whose value `read` reads, whatever the type, as a
+    /// formula: Excel writes `$A$1` for a `num` as well. `None` if it is not known.
+    fn read(kind: &str, value: &str, read: impl Fn(&str) -> Option<Formula>) -> Option<Self> {
+        Some(match kind {
+            "min" => Point::Least,
+            "max" => Point::Most,
+            "num" | "formula" => Point::At(read(value)?),
+            "percent" => Point::Percent(read(value)?),
+            "percentile" => Point::Percentile(read(value)?),
+            _ => return None,
+        })
+    }
+
+    fn formula(&self) -> Option<&Formula> {
+        match self {
+            Point::Least | Point::Most => None,
+            Point::At(formula) | Point::Percent(formula) | Point::Percentile(formula) => Some(formula),
+        }
+    }
+
+    /// The number that it is at. `first` is the cell that its formula is written for.
+    fn number(&self, first: (u32, u32), spread: &Spread, cells: &dyn Cells) -> Result<f64, CellValue> {
+        let number = self.formula().map_or(Ok(0.0), |formula| formula.number(first, cells))?;
+        let percent = Some(number).filter(|number| (0.0..=100.0).contains(number));
+        match self {
+            Point::Least => spread.ends().map(|(least, _)| least),
+            Point::Most => spread.ends().map(|(_, most)| most),
+            Point::At(_) => Some(number),
+            Point::Percent(_) => percent.zip(spread.ends()).map(|(percent, (least, most))| least + (most - least) * percent / 100.0),
+            Point::Percentile(_) => percent.and_then(|percent| spread.percentile(percent)),
+        }
+        .ok_or(CellValue::Unknown)
+    }
+}
+
+/// The points of a rule as the file has them.
+#[derive(Debug, PartialEq)]
+pub(super) struct Marks {
+    /// `None` if one of them is not known.
+    points: Option<Vec<Point>>,
+    /// The first cell of the box around all areas of the rule.
+    first: (u32, u32),
+}
+
+impl Marks {
+    /// Those in `points`, each a type and a value.
+    pub(super) fn read(points: &[(&str, String)], first: (u32, u32), read: impl Fn(&str) -> Option<Formula>) -> Self {
+        Marks { points: points.iter().map(|(kind, value)| Point::read(kind, value, &read)).collect(), first }
+    }
+
+    /// How many values and operations their formulas have.
+    pub(super) fn len(&self) -> usize {
+        self.points.iter().flatten().filter_map(Point::formula).map(Formula::len).sum()
+    }
+
+    /// Whether one goes by the numbers of the areas.
+    pub(super) fn needs_spread(&self) -> bool {
+        self.points.iter().flatten().any(|point| !matches!(point, Point::At(_)))
+    }
+
+    /// Whether one goes by the place of a number among all of them ([`Spread::new`]).
+    pub(super) fn needs_order(&self) -> bool {
+        self.points.iter().flatten().any(|point| matches!(point, Point::Percentile(_)))
+    }
+
+    /// Makes them ones that are not known.
+    pub(super) fn forget(&mut self) {
+        self.points = None;
+    }
+
+    /// Where they are.
+    ///
+    /// Measured in Excel for Mac: two points of a scale in the wrong order are taken in the
+    /// right one, and the colours stay as they are. Declared, not measured: so are three, and a
+    /// relative reference in a point is read for the first cell of the areas.
+    pub(super) fn numbers(&self, spread: &Spread, cells: &dyn Cells) -> Points {
+        let points = self.points.as_ref().ok_or(CellValue::Unknown)?;
+        let mut numbers = points.iter().map(|point| point.number(self.first, spread, cells)).collect::<Result<Vec<_>, _>>()?;
+        numbers.sort_by(f64::total_cmp);
+        Ok(numbers)
+    }
+}

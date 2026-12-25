@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use super::formula::Cells;
 use super::model::{CellValue, RowData, MAX_ADDRESSABLE_COL};
-use super::scale::{Points, SheetPoints};
+use super::points::{Points, SheetPoints};
 
 /// How many steps may go into finding the rules that are for the cells of one page and into
 /// working out their formulas, and how many into reading the letters of texts and the rows
