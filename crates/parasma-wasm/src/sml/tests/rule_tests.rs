@@ -315,10 +315,10 @@ fn a_rule_that_is_not_known_keeps_weaker_ones_from_its_parts() {
         unknown(6, r#"type="colorScale" dxfId="0" stopIfTrue="1""#, "1"),
         unknown(7, r#"type="iconSet" dxfId="0""#, "1"),
         // One that a stronger rule stands before takes nothing from that.
-        unknown(8, r#"type="timePeriod" dxfId="0""#, "1").replace(r#"priority="1""#, r#"priority="10""#),
+        unknown(8, r#"type="timePeriod" timePeriod="today" dxfId="0""#, "1").replace(r#"priority="1""#, r#"priority="10""#),
         // Without a format there is nothing to keep off, and with no weaker one it does nothing.
-        unknown(9, r#"type="timePeriod""#, "1"),
-        rule("A10", r#"type="timePeriod" priority="1" dxfId="0" stopIfTrue="1""#, &[]),
+        unknown(9, r#"type="timePeriod" timePeriod="today""#, "1"),
+        rule("A10", r#"type="timePeriod" timePeriod="today" priority="1" dxfId="0" stopIfTrue="1""#, &[]),
         unknown(11, r#"type="iconSet""#, "1"),
         // A line between the cells of a range says nothing of one.
         unknown(12, r#"type="expression" dxfId="3""#, "Total"),

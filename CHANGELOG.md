@@ -119,10 +119,11 @@ are held stable regardless.
   arrows, traffic lights, flags, signs, symbols, ratings and quarters, the stars, triangles
   and boxes that Excel 2010 added, in either order, and icons that a rule chooses one by one.
   They are plain drawings that mean what Excel's icons do. Their size, their place and their
-  colours are not Excel's to the pixel. Rules for dates still show nothing, nor do rules
-  whose formula needs a range of cells, a name, another file or another function, and rules
-  that read a formula whose result the file does not store. Where a scale, a bar, an icon
-  set or a rule with a format cannot be worked out, a weaker one does not show in its place.
+  colours are not Excel's to the pixel. Rules for dates show, from yesterday to next month,
+  counted from the day on which the workbook is opened. Rules show nothing whose formula
+  needs a range of cells, a name, another file or another function, and rules that read a
+  formula whose result the file does not store. Where a scale, a bar, an icon set or a rule
+  with a format cannot be worked out, a weaker one does not show in its place.
   A search finds a number as the cell's own format writes it, and a copy has it so. A cell
   is asked for at most 100 rules, the first ones in their order.
 - Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and

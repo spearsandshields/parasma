@@ -13,13 +13,13 @@
 //! the others by their priority. What a bar says there takes the place of what one in the main
 //! part does.
 //!
-//! Whether a cell meets a rule can be impossible to say. That is so for the rules that ask for a
-//! span of time, and wherever a formula needs something that is not known. The cell then shows
-//! nothing of what weaker rules say of the same parts of its look, as that could be the wrong
-//! thing, and no weaker rule at all if the rule has a `stopIfTrue`. So it is with a limit that is
-//! not known and with a scale that has a point that is not, in the cells with a number, and with
-//! a rule for duplicates in the cells that could be one. In the place of such a bar no weaker one
-//! is drawn, in that of such an icon no weaker icon, and the number shows.
+//! Whether a cell meets a rule can be impossible to say: wherever a formula needs something that
+//! is not known, and for the rules that ask for a date as long as nobody has told what day it is.
+//! The cell then shows nothing of what weaker rules say of the same parts of its look, as that
+//! could be the wrong thing, and no weaker rule at all if the rule has a `stopIfTrue`. So it is
+//! with a limit that is not known and with a scale that has a point that is not, in the cells with
+//! a number, and with a rule for duplicates in the cells that could be one. In the place of such a
+//! bar no weaker one is drawn, in that of such an icon no weaker icon, and the number shows.
 //!
 //! A scale, a bar and an icon set have no `stopIfTrue` in Excel, so theirs is not read.
 
@@ -433,8 +433,8 @@ impl Draft<'_> {
     ///
     /// `None` if the rule lacks something that it cannot do without. Measured in Excel for Mac:
     /// a comparison without a formula shows nothing. Declared, not measured: nor does it keep a
-    /// weaker rule off, and so it is with any other rule that lacks its type, its operator or a
-    /// formula.
+    /// weaker rule off, and so it is with any other rule that lacks its type, its operator, its
+    /// period or a formula.
     ///
     /// Measured in Excel for Mac: that a rule for a text goes by its formula, where `@text`
     /// said something else. The standard has the formula for rules of the type `expression`
@@ -445,6 +445,11 @@ impl Draft<'_> {
     /// and Excel shows the rule there all the same. No comparison is true of an error, not
     /// even that it differs. Of two values that a cell is to lie between, either can be the
     /// greater one.
+    ///
+    /// Measured in Excel for Mac: a week begins on Sunday, the last seven days end with today, and
+    /// the time of day does not count. Any number is a date, whatever its format, as in the
+    /// formula that Excel writes beside a period. Declared, not measured: a rule goes by its
+    /// `@timePeriod` (§18.18.82) alone, also where that formula says something else.
     fn asks(&self, first: &str, is_formula: impl Fn(&str) -> bool) -> Option<String> {
         let kind = attr_val(self.tag, "type")?;
         let formula = |place: usize| self.formulas.get(place).filter(|formula| !formula.trim().is_empty()).cloned();
@@ -484,6 +489,26 @@ impl Draft<'_> {
                     "notContainsText" => format!("ISERROR(SEARCH({text},{first}))"),
                     "beginsWith" => format!("LEFT({first},LEN({text}))={text}"),
                     _ => format!("RIGHT({first},LEN({text}))={text}"),
+                }
+            }
+            "timePeriod" => {
+                // How many days after today the day of the cell is, how many the Sunday of its
+                // week after that of this week, and how many months its month after this one.
+                let days = format!("INT({first})-TODAY()");
+                let weeks = format!("{days}-WEEKDAY({first})+WEEKDAY(TODAY())");
+                let months = format!("12*(YEAR({first})-YEAR(TODAY()))+MONTH({first})-MONTH(TODAY())");
+                match attr_val(self.tag, "timePeriod")? {
+                    "yesterday" => days + "=-1",
+                    "today" => days + "=0",
+                    "tomorrow" => days + "=1",
+                    "last7Days" => format!("ABS({days}+3)<=3"),
+                    "lastWeek" => weeks + "=-7",
+                    "thisWeek" => weeks + "=0",
+                    "nextWeek" => weeks + "=7",
+                    "lastMonth" => months + "=-1",
+                    "thisMonth" => months + "=0",
+                    "nextMonth" => months + "=1",
+                    _ => NO_FORMULA.into(),
                 }
             }
             _ => NO_FORMULA.into(),
