@@ -72,7 +72,7 @@ pub(super) fn ground(view: &Drawn, column: u32, row: u32) -> &str {
 
 /// Checks on the grid and on paper which cells of each row a rule of its own colours.
 /// `rules` has the attributes of each, its formulas and the cells that meet it.
-fn check(contents: &[Option<(&str, &str)>], rules: &[(&str, &[&str], &str)]) {
+pub(super) fn check(contents: &[Option<(&str, &str)>], rules: &[(&str, &[&str], &str)]) {
     let fc = calibri_font_cache();
     let last = ('A'..).nth(contents.len() - 1).expect("a column");
     let mut sheet = String::from("<sheetData>");
@@ -288,7 +288,7 @@ fn a_rule_that_is_not_known_keeps_weaker_ones_from_its_parts() {
         unknown(6, r#"type="colorScale" dxfId="0" stopIfTrue="1""#, "1"),
         unknown(7, r#"type="iconSet" dxfId="0""#, "1"),
         // One that a stronger rule stands before takes nothing from that.
-        unknown(8, r#"type="top10" dxfId="0" rank="1""#, "1").replace(r#"priority="1""#, r#"priority="10""#),
+        unknown(8, r#"type="timePeriod" dxfId="0""#, "1").replace(r#"priority="1""#, r#"priority="10""#),
         // Without a format there is nothing to keep off, and with no weaker one it does nothing.
         unknown(9, r#"type="duplicateValues""#, "1"),
         rule("A10", r#"type="uniqueValues" priority="1" dxfId="0" stopIfTrue="1""#, &[]),

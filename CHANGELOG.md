@@ -111,12 +111,14 @@ are held stable regardless.
   fading colour, a border, other colours for negative numbers, an axis, either direction,
   and with or without the number. Where the file has only what Excel 2007 knew, they show as
   that has them. Their gaps, their light end and the dashes of the axis are not Excel's to
-  the pixel. Rules for the top values, averages, duplicates and dates, and icons still show
-  nothing. So do rules whose formula needs a range of cells, a name, another file or another
-  function, and rules that read a formula whose result the file does not store. Where a
-  scale, a bar or a rule with a format cannot be worked out, a weaker one does not show in
-  its place. A search finds a number as the cell's own format writes it, and a copy has it
-  so. A cell is asked for at most 100 rules, the first ones in their order.
+  the pixel. Rules for the greatest or the least numbers of a range show, for so many of
+  them or for so many percent, and those for numbers above or below its average, also by
+  standard deviations. Rules for duplicates and dates, and icons still show nothing. So do
+  rules whose formula needs a range of cells, a name, another file or another function, and
+  rules that read a formula whose result the file does not store. Where a scale, a bar or a
+  rule with a format cannot be worked out, a weaker one does not show in its place. A search
+  finds a number as the cell's own format writes it, and a copy has it so. A cell is asked
+  for at most 100 rules, the first ones in their order.
 - Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and
   the first column that the file writes, so the empty ones before them were
   missing. Printed pages still begin there.

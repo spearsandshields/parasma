@@ -1,21 +1,23 @@
 //! The rules of a sheet that give cells a look by what they hold (§18.3.1.18): how they are
 //! read, which of them are for a cell, and which of those are met.
 //!
-//! Each comes down to one formula, which is worked out for each cell that the rule is for
-//! ([`super::formula`]). A colour scale gives each cell with a number a ground of its own
-//! instead ([`super::scale`]), and has a say in nothing else. A data bar is drawn in such a
-//! cell ([`super::bar`]) and has no say in its look, so that the ground of a weaker rule shows
-//! behind it. Of several scales a cell shows the strongest one, and so of several bars. Rules
-//! that Excel 2010 added in a part of their own are read as well, and count with the others by
-//! their priority. What a bar says there takes the place of what one in the main part does.
+//! Most come down to one formula, which is worked out for each cell that the rule is for
+//! ([`super::formula`]). The rules for the greatest or the least numbers of a range, and for
+//! those above or below its average, go by a limit instead ([`super::limit`]). A colour scale
+//! gives each cell with a number a ground of its own ([`super::scale`]), and has a say in
+//! nothing else. A data bar is drawn in such a cell ([`super::bar`]) and has no say in its look,
+//! so that the ground of a weaker rule shows behind it. Of several scales a cell shows the
+//! strongest one, and so of several bars. Rules that Excel 2010 added in a part of their own are
+//! read as well, and count with the others by their priority. What a bar says there takes the
+//! place of what one in the main part does.
 //!
-//! Whether a cell meets a rule can be impossible to say. That is so for the rules for the first
-//! ten cells of an area, for those above the average and for the ones that are there twice, for
-//! those that ask for a span of time, and wherever a formula needs something that is not known.
-//! The cell then shows nothing of what weaker rules say of the same parts of its look, as that
-//! could be the wrong thing, and no weaker rule at all if the rule has a `stopIfTrue`. So it is
-//! with a scale that has a point that is not known, in the cells with a number. In the place of
-//! such a bar no weaker one is drawn, and the number shows.
+//! Whether a cell meets a rule can be impossible to say. That is so for the rules for what is
+//! there twice, for those that ask for a span of time, and wherever a formula needs something
+//! that is not known. The cell then shows nothing of what weaker rules say of the same parts of
+//! its look, as that could be the wrong thing, and no weaker rule at all if the rule has a
+//! `stopIfTrue`. So it is with a limit that is not known and with a scale that has a point that
+//! is not, in the cells with a number. In the place of such a bar no weaker one is drawn, and
+//! the number shows.
 //!
 //! Icon sets are left out altogether. They have no differential format, so there is no part of
 //! a look that they could keep others from. Excel gives them no `stopIfTrue`, and none to a
@@ -37,6 +39,7 @@ use super::format::{CellFormats, NumberFormats};
 use super::formula::{Cells, Formula};
 use super::grid::col_letters;
 use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
+use super::limit::Limit;
 use super::look::Dxf;
 use super::merges::{by_first_row, parse_merge_ref, MergeRegion};
 use super::model::{CellValue, ColorCtx, MAX_ADDRESSABLE_COL, WINDOW};
@@ -65,6 +68,8 @@ enum Asks {
     Formula(Formula),
     Scale(Marks, Scale),
     Bar(Marks, Bar),
+    /// Its numbers on one side of this meet the rule.
+    Limit(Limit),
 }
 
 impl Asks {
@@ -73,6 +78,7 @@ impl Asks {
         match self {
             Asks::Formula(_) => Keeps::Nothing,
             Asks::Scale(marks, _) | Asks::Bar(marks, _) => marks.keeps(),
+            Asks::Limit(_) => Keeps::Numbers,
         }
     }
 
@@ -81,6 +87,7 @@ impl Asks {
         match self {
             Asks::Formula(_) => None,
             Asks::Scale(marks, _) | Asks::Bar(marks, _) => Some(marks.numbers(spread, cells)),
+            Asks::Limit(limit) => Some(limit.ends(spread)),
         }
     }
 }
@@ -171,7 +178,12 @@ impl Rules {
                 None => (Some(Says::Unknown), last),
                 Some(Asks::Formula(formula)) => {
                     let (holds, same) = formula.holds(at, reads);
-                    (holds.map_or(Some(Says::Unknown), |holds| holds.then_some(Says::Met)), same)
+                    (met(holds), same)
+                }
+                Some(Asks::Limit(limit)) => {
+                    let (value, same) = reads.value(self.sheet, at);
+                    let placed = placed(&value, || reads.points(place));
+                    (placed.and_then(|known| met(known.map(|(ends, number)| limit.holds(ends, number)))), same)
                 }
                 // A weaker one has nothing left to say.
                 Some(Asks::Scale(..)) if is_scaled => continue,
@@ -229,10 +241,17 @@ impl Rules {
     }
 }
 
-/// The points of a scale or of a bar and the number of a cell that holds `value`, or `None` if
-/// the cell shows nothing of the two. Inside that is `None` if this cannot be known.
+/// What a rule says of a cell that meets it or does not, or if that is not known.
+fn met(holds: Option<bool>) -> Option<Says> {
+    holds.map_or(Some(Says::Unknown), |holds| holds.then_some(Says::Met))
+}
+
+/// The points of a scale or of a bar, or the ends of a limit, and the number of a cell that
+/// holds `value`. `None` if the cell shows nothing of them. Inside that is `None` if this cannot
+/// be known.
 ///
-/// Measured in Excel for Mac, for scales: only a number has a colour, and a truth value is none.
+/// Measured in Excel for Mac, for scales and limits: only a number counts, and a truth value is
+/// none.
 /// Declared: a point with an error does as a formula with one, and the rule says nothing.
 fn placed<'a>(value: &CellValue, points: impl FnOnce() -> &'a Points) -> Option<Option<(&'a [f64], f64)>> {
     match value {
@@ -537,11 +556,17 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                             }
                             (Some(Asks::Bar(within(marks), bar)), false, Rc::default())
                         }
-                        _ => {
-                            let formula = draft.asks(&first, |formula| read(formula).is_some()).and_then(|formula| read(&formula));
+                        kind => {
+                            let asks = if let Some("top10" | "aboveAverage") = kind {
+                                let Some(limit) = Limit::read(draft.tag) else { continue };
+                                Some(Asks::Limit(limit))
+                            } else {
+                                let formula = draft.asks(&first, |formula| read(formula).is_some()).and_then(|formula| read(&formula));
+                                formula.filter(|formula| has_parts(formula.len())).map(Asks::Formula)
+                            };
                             let named = || formats.dxfs.get(attribute("dxfId")?.parse::<usize>().ok()?).cloned();
                             (
-                                formula.filter(|formula| has_parts(formula.len())).map(Asks::Formula),
+                                asks,
                                 attr_bool_on(draft.tag, "stopIfTrue"),
                                 draft.dxf.map(Rc::new).or_else(named).unwrap_or_default(),
                             )

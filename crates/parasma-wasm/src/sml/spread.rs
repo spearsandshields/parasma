@@ -1,5 +1,5 @@
-//! What there is in all cells of the areas of a rule: the least and the greatest number, and
-//! the one at a place among all of them.
+//! What there is in all cells of the areas of a rule: the least and the greatest number, or all
+//! of them in their order.
 //!
 //! One pass over the rows of a sheet gathers that for all rules that ask for it, from the
 //! values that the cells show ([`row_values`]). A cell in two areas of a rule counts once.
@@ -114,12 +114,17 @@ impl Spread {
         self.ends.filter(|_| !self.lacks_one)
     }
 
+    /// All numbers from the least to the greatest, if they are known.
+    pub(super) fn numbers(&self) -> Option<&[f64]> {
+        self.numbers.as_deref().filter(|_| !self.lacks_one)
+    }
+
     /// The number that `percent` of them are below, between two of them if need be.
     ///
     /// Measured in Excel for Mac: the least is at 0 percent, the greatest at 100, and the
     /// others at equal steps between.
     pub(super) fn percentile(&self, percent: f64) -> Option<f64> {
-        let numbers = self.numbers.as_ref().filter(|_| !self.lacks_one)?;
+        let numbers = self.numbers()?;
         let place = numbers.len().checked_sub(1)? as f64 * percent / 100.0;
         let [below, above] = [place.floor(), place.ceil()].map(|place| numbers.get(place as usize).copied());
         Some(below? + (above? - below?) * place.fract())

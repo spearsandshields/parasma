@@ -56,7 +56,7 @@ pub(super) fn sheet(rows: &[&[Option<(&str, &str)>]], more: &str) -> String {
 
 /// The ground of the first cells of the first rows, the same on the grid and on paper.
 #[track_caller]
-fn grounds(r: &SmlRenderer, cols: u32, rows: u32) -> Vec<Vec<String>> {
+pub(super) fn grounds(r: &SmlRenderer, cols: u32, rows: u32) -> Vec<Vec<String>> {
     let fc = calibri_font_cache();
     let [grid, paper] = views(r, &fc).map(|view| -> Vec<Vec<_>> {
         (1..=rows).map(|row| (1..=cols).map(|col| ground(&view, col, row).to_string()).collect()).collect()
@@ -305,13 +305,13 @@ fn the_rows_are_gone_over_once() {
 }
 
 /// A sheet of 1,000 rows with ten numbers in each, and `more`.
-fn block_of_numbers(more: &str) -> SmlRenderer {
+pub(super) fn block_of_numbers(more: &str) -> SmlRenderer {
     let row = |row: u32| format!("<row>{}</row>", (1..=10).map(|col| format!("<c><v>{}</v></c>", row * col)).collect::<String>());
     workbook(&[format!("<sheetData>{}</sheetData>{more}", (1..=1000).map(row).collect::<String>())])
 }
 
-/// Which of the scales of a sheet have their points, by their place in the file.
-fn known(r: &SmlRenderer) -> Vec<bool> {
+/// Which rules of a sheet that go by its numbers have what they need of them, by their priority.
+pub(super) fn known(r: &SmlRenderer) -> Vec<bool> {
     let index = &r.indexes[0];
     index.rules.points(index, &r.shared_strings, r, false).iter().flatten().map(|points| points.is_ok()).collect()
 }

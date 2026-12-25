@@ -7,8 +7,9 @@ use super::formula::{Cells, Formula};
 use super::model::CellValue;
 use super::spread::{Keeps, Spread};
 
-/// The numbers that the points of a rule are at, from the least to the greatest. If they
-/// cannot be said, what stands in the way: an error or [`CellValue::Unknown`].
+/// The numbers that the points of a rule are at, from the least to the greatest, or that its
+/// limit is between ([`super::limit::Limit::ends`]). If they cannot be said, what stands in the
+/// way: an error or [`CellValue::Unknown`].
 pub(crate) type Points = Result<Vec<f64>, CellValue>;
 
 /// Those of all rules of a sheet that have points, each at the place of its rule.
