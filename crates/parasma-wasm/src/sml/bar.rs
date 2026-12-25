@@ -16,15 +16,17 @@ use super::index::{attr_bool, attr_val};
 use super::points::way;
 use super::render::{frame_box, GRIDLINE_PX};
 
-// How a bar looks. Declared: none of this was measured in Excel. It was chosen to look like its
-// bars from memory, but for the light end.
+// How a bar looks. Chosen from memory and compared with the window of Excel for Mac since: lengths,
+// axis, dashes and the light end are as there.
 
 /// What stays free between a bar and the edges of its cell. The gridlines at the left of the
 /// cell and at its top are free besides.
 const GAP_PX: f64 = 1.0;
+/// Seen in Excel for Mac: below a bar a pixel more is free than above it.
+const GAP_BELOW_PX: f64 = 2.0;
 /// How much white is in the light end of a bar that fades, the one where the bar ends. It has
 /// its whole colour where it begins, and is as light as this over any fill. That is how light it
-/// is in a picture of the list of rules in Excel 2007. A cell was not looked at.
+/// is in a picture of the list of rules in Excel 2007, and about what a cell has in Excel for Mac.
 const LIGHT_END: f64 = 0.87;
 /// The axis goes down the whole cell in dashes, each as long as the gap after it.
 const AXIS_PX: f64 = 1.0;
@@ -157,7 +159,7 @@ pub(super) fn paint_bars(p: &dyn Painter, page: &SheetPage, cells: &[&PageCell],
         let Some(bar) = page.rules.bar(rule) else { continue };
         let boxes = alike.iter().filter_map(|((.., from, to), _, cell)| {
             let (from, to) = (f64::from_bits(*from), f64::from_bits(*to));
-            let (y0, y1) = (oy + cell.y + GRIDLINE_PX + GAP_PX, oy + cell.y + cell.h - GAP_PX);
+            let (y0, y1) = (oy + cell.y + GRIDLINE_PX + GAP_PX, oy + cell.y + cell.h - GAP_BELOW_PX);
             (from != to && y0 < y1).then_some((from, to, y0, y1))
         });
 

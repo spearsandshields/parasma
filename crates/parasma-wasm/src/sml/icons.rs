@@ -21,8 +21,9 @@ use super::index::{attr_bool, attr_bool_on, attr_val};
 use super::model::HAlign;
 use super::render::{stack_lines, GRIDLINE_PX};
 
-// How large an icon is, where it stands and its colours. Declared: none of this was measured in
-// Excel. It was chosen to look like its icons from memory and from the pictures of the standard.
+// How large an icon is, where it stands and its colours. Chosen from memory and from the pictures
+// of the standard, and compared with the window of Excel for Mac since: size, place and order are
+// as there. The shapes and colours are ours, and close. `5Arrows` to `5Rating` were not looked at.
 
 /// How wide and high an icon is, in parts of the size of the cell's font: 16 pixels in 11 points.
 const SIZE: f64 = 12.0 / 11.0;
@@ -33,13 +34,15 @@ const GAP_PX: f64 = 1.0;
 const LEAST_PX: f64 = 6.0;
 
 /// So dark that they show on white and differ in how light they are, for a reader who cannot tell
-/// red from green or prints without colours.
+/// red from green or prints without colours. The lightest is for what is empty, as in Excel for
+/// Mac, where it is lighter still.
 pub(super) const COLORS: &[(u8, &str)] = &[
     (b'r', "#D13438"),
     (b'y', "#F5B400"),
     (b'g', "#42AD60"),
     (b'e', "#7F7F7F"),
     (b's', "#C8C8C8"),
+    (b'n', "#DEDEDE"),
     (b'k', "#262626"),
     (b'w', "#FFFFFF"),
     (b'b', "#2B5787"),
@@ -70,9 +73,9 @@ pub(super) const SHAPES: &[(u8, &str)] = &[
     (b'a', "ibpobo"),
     (b'q', "ibpiipbi"),
     // Smaller triangles up and down, and a dash.
-    (b'h', "idoncn"),
-    (b'n', "inodcd"),
-    (b'-', "cgok"),
+    (b'h', "ieolcl"),
+    (b'n', "imofcf"),
+    (b'-', "bgpk"),
     // The case of a light.
     (b'#', "bbpp"),
     // A check mark, a cross and the two parts of an exclamation mark, and all of them again
@@ -98,9 +101,10 @@ pub(super) const SHAPES: &[(u8, &str)] = &[
     (b'6', "jjpp"),
     (b'7', "bbhh"),
     (b'8', "jbph"),
-    // A star, its inside, and the right half of that.
+    // A star and its inside, and the right half of each.
     (b'*', "ibkgpglknpimdpfkbggg"),
     (b'+', "iejhmhkjlmikfmgjehhh"),
+    (b'/', "ibkgpglknpim"),
     (b':', "iejhmhkjlmik"),
 ];
 
@@ -128,9 +132,9 @@ pub(super) const SETS: &[(&str, &str)] = &[
     ("5ArrowsGray", "ed ef es er eu"),
     ("5Quarters", "kowi kowikQ kowikH kowikT ko"),
     ("5Rating", "s1s2s3s4 b1s2s3s4 b1b2s3s4 b1b2b3s4 b1b2b3b4"),
-    ("3Stars", "y*w+ y*w: y*"),
+    ("3Stars", "e*n+ y*e/n: y*"),
     ("3Triangles", "rn y- gh"),
-    ("5Boxes", "s5s6s7s8 b5s6s7s8 b5b6s7s8 b5b6b7s8 b5b6b7b8"),
+    ("5Boxes", "n5n6n7n8 b5n6n7n8 b5b6n7n8 b5b6b7n8 b5b6b7b8"),
 ];
 
 /// What a rule can name in the place of an icon of its own.

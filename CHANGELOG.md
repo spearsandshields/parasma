@@ -130,9 +130,8 @@ are held stable regardless.
   - A rule does not show if its formula needs a range of cells, a name, another file or a
     function that is not among the 38, or if it reads a formula whose result the file does
     not store. A weaker rule does not show in its place, as it could be the wrong one.
-  - The icons are plain drawings that mean what Excel's do. Their size, place and colours
-    are not Excel's to the pixel, and nor are the gaps, the light end and the dashes of
-    the axis of a data bar.
+  - The icons are plain drawings that mean what Excel's do. They have no shades and no
+    outline, and neither they nor the data bars are Excel's to the pixel.
   - In a rule for duplicates a `*` in a cell stands only for itself.
   - A cell is asked for at most 100 rules, the first ones in their order.
   - A search finds a number as the cell's own format writes it, not as that of a rule

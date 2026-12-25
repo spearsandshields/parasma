@@ -123,7 +123,7 @@ fn each_set_has_an_icon_for_each_group() {
         let of = |table: &[(u8, &str)], letter: u8| table.iter().find(|(name, _)| *name == letter).map(|(_, meant)| meant.to_string());
         // Without the colours, but for what of a rating or a star is filled.
         let shapes = |icon: &&str| {
-            icon.as_bytes().chunks(2).map(|layer| (of(SHAPES, layer[1]).expect("a shape"), b"sw".contains(&layer[0]))).collect::<Vec<_>>()
+            icon.as_bytes().chunks(2).map(|layer| (of(SHAPES, layer[1]).expect("a shape"), b"snw".contains(&layer[0]))).collect::<Vec<_>>()
         };
         let shapes: HashSet<_> = icons.iter().map(shapes).collect();
         assert_eq!(shapes.len(), if by_color_alone.contains(name) { 1 } else { icons.len() }, "{name}");
@@ -349,8 +349,8 @@ fn an_icon_is_drawn_from_its_table() {
         };
         cmds.iter().map(write).filter(|text| !text.is_empty()).collect::<Vec<_>>().join(", ")
     };
-    assert_eq!(of("3Triangles", "90"), "#42AD60, from 8 3, 14 13, 2 13");
-    assert_eq!(of("3Triangles", "40"), "#F5B400, box 2 6 14 10");
+    assert_eq!(of("3Triangles", "90"), "#42AD60, from 8 4, 14 11, 2 11");
+    assert_eq!(of("3Triangles", "40"), "#F5B400, box 1 6 15 10");
     assert_eq!(of("3TrafficLights1", "5"), "#D13438, from 8 1, round 8 8 by 7, -90 to 270");
     let quarters = older(r#"iconSet="5Quarters""#, &[THIRDS[0], ("num", "1"), ("num", "2"), ("num", "3"), ("num", "4")]);
     let arcs = |number: &str| {

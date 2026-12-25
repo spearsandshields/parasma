@@ -27,13 +27,13 @@ fn drawn(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<Button> {
     for cmd in cmds {
         match cmd {
             DrawCmd::SetFillStyle(color) => fill = color,
-            DrawCmd::FillOnPixels { x0, x1, y1, width: 0.0, .. } if fill == "#f3f3f3" => {
+            DrawCmd::FillOnPixels { x0, x1, y1, width: 0.0, .. } if fill == "#fafafa" => {
                 found.push(Button { x: x1 - corner.0, y: y1 - corner.1, side: x1 - x0, is_set: false });
             }
             DrawCmd::BeginPath => corners = 0,
             DrawCmd::MoveTo { .. } | DrawCmd::LineTo { .. } => corners += 1,
             // The arrow has three corners, and the funnel more.
-            DrawCmd::Fill if fill == "#444444" => found.last_mut().expect("a button").is_set = corners > 3,
+            DrawCmd::Fill if fill == "#757575" => found.last_mut().expect("a button").is_set = corners > 3,
             _ => {}
         }
     }

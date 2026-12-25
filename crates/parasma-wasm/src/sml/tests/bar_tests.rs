@@ -85,12 +85,12 @@ fn bars(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<((u32, u32), String)> {
                 let start = if x0 < x1 { "" } else { "<" };
                 (fill, fades) = (format!("{start}{}", stops[0].1), true);
             }
-            DrawCmd::FillOnPixels { x0, y0, x1, y1, width: 0.0, ends: 0.0 } if y1 - y0 == HIGH - 3.0 => {
+            DrawCmd::FillOnPixels { x0, y0, x1, y1, width: 0.0, ends: 0.0 } if y1 - y0 == HIGH - 4.0 => {
                 let (cell, from) = place(*x0, *y0);
                 found.push((cell, format!("{from}-{}{}{fill}", place(*x1, *y0).1, if fades { " ~" } else { " " })));
             }
             // The left line of a frame.
-            DrawCmd::FillOnPixels { x0, y0, x1, y1, width: 1.0, ends: 1.0 } if x0 == x1 && y1 - y0 == HIGH - 4.0 => {
+            DrawCmd::FillOnPixels { x0, y0, x1, y1, width: 1.0, ends: 1.0 } if x0 == x1 && y1 - y0 == HIGH - 5.0 => {
                 let cell = place(*x0, *y0).0;
                 let bar = found.iter_mut().rfind(|(at, _)| *at == cell).expect("a frame is around a bar");
                 if !bar.1.contains('[') {
@@ -448,9 +448,9 @@ fn a_bar_fills_the_shape_of_its_cell() {
     let row = |n: u32, attributes: &str| format!(r#"<row r="{n}" {attributes}><c r="A{n}"><v>5</v></c><c r="B{n}"><v>5</v></c><c r="C{n}"><v>5</v></c></row>"#);
     // The second column is 3 pixels wide, which leaves nothing of it, and the third is hidden.
     let rows = row(1, "") + &row(2, r#"ht="60" customHeight="1""#) + &row(3, r#"hidden="1""#) + &row(4, r#"ht="2.25" customHeight="1""#) + &row(5, "");
-    assert_eq!(of(thin, &rows, ""), [(2.0, 2.0, 58.0, 17.0), (2.0, 22.0, 58.0, 77.0), (2.0, 105.0, 58.0, 17.0)]);
+    assert_eq!(of(thin, &rows, ""), [(2.0, 2.0, 58.0, 16.0), (2.0, 22.0, 58.0, 76.0), (2.0, 105.0, 58.0, 16.0)]);
     let merged = of(r#"<col min="9" max="9" width="9"/>"#, &(row(1, "") + &row(2, "")), r#"<mergeCells><mergeCell ref="A1:B2"/></mergeCells>"#);
-    assert_eq!(merged, [(2.0, 2.0, 119.0, 37.0), (124.0, 2.0, 58.0, 17.0), (124.0, 22.0, 58.0, 17.0)]);
+    assert_eq!(merged, [(2.0, 2.0, 119.0, 36.0), (124.0, 2.0, 58.0, 16.0), (124.0, 22.0, 58.0, 16.0)]);
 }
 
 /// On paper a merged region that goes on over the edge of a page has its bar where its text is,

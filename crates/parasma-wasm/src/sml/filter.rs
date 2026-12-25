@@ -158,8 +158,9 @@ impl Filters {
     }
 }
 
-// How a button looks. Declared: neither its size nor its colours nor its signs were measured in
-// Excel. They were chosen for this viewer, to be told apart in a row of the usual height.
+// How a button looks: nearly white with a dark rim and a grey arrow, as seen in Excel for Mac. Its size in
+// a row of the usual height is as there. Declared: in a high row Excel has a larger one, and the
+// sign of a filter that is set was not looked at.
 
 /// The side of a button in pixels, where its cell has the room for it. It stands at the right
 /// and at the foot of the cell, over the text there.
@@ -168,9 +169,9 @@ const SIDE_PX: f64 = 16.0;
 const GAP_PX: f64 = 1.0;
 /// The smallest side at which the sign can be seen. A cell with room for less has no button.
 const LEAST_SIDE_PX: f64 = 6.0;
-const FACE: &str = "#f3f3f3";
-const FRAME: &str = "#a6a6a6";
-const SIGN: &str = "#444444";
+const FACE: &str = "#fafafa";
+const FRAME: &str = "#6b6b6b";
+const SIGN: &str = "#757575";
 /// The corners of the sign, in parts of the side: an arrow down, and a funnel where a filter
 /// is set.
 const ARROW: [(f64, f64); 3] = [(0.25, 0.375), (0.75, 0.375), (0.5, 0.6875)];
