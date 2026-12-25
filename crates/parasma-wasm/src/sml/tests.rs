@@ -17,6 +17,7 @@ mod blank_tests;
 mod bounds_tests;
 mod edge_tests;
 mod fill_tests;
+mod filter_tests;
 mod fit_tests;
 mod height_tests;
 mod hidden_tests;
@@ -478,6 +479,7 @@ fn gutter_dims_widen_with_row_digit_count() {
         formats: Default::default(),
         tables: Default::default(),
         rules: Default::default(),
+        filters: Default::default(),
         view: ALL_SHOWN,
         content_w: 10.0,
         content_h: 20.0,
@@ -833,6 +835,7 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
         formats: Default::default(),
         tables: Default::default(),
         rules: Default::default(),
+        filters: Default::default(),
         view: ALL_SHOWN,
         content_w: 0.0,
         content_h: 0.0,

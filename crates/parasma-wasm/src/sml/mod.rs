@@ -28,6 +28,7 @@ pub(crate) mod blank;
 pub(crate) mod drawings;
 mod edges;
 mod fill;
+mod filter;
 mod fit;
 pub(crate) mod format;
 pub(crate) mod grid;

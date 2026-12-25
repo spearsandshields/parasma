@@ -33,6 +33,7 @@ use crate::engine::transform::Xywh;
 use super::blank::Alike;
 use super::edges::Edges;
 use super::fill::{paint_fills, CellFill};
+use super::filter::Filters;
 use super::fit;
 use super::format::{CellBorders, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
@@ -1247,7 +1248,7 @@ fn paint_sticky_gutters(
 
 /// Paint ONE grid quadrant: the content window `[sx.content0, sx.content1] ×
 /// [sy.content0, sy.content1]` of `page`, clipped to the segment rects, with
-/// the segments' effective scrolls (gridlines → merges → cells → pictures →
+/// the segments' effective scrolls (gridlines → merges → cells → filter buttons → pictures →
 /// cell selection — the exact pane-less content pass, extracted verbatim so a
 /// single-segment call is byte-identical to the pre-pane painter).
 #[allow(clippy::too_many_arguments)]
@@ -1299,6 +1300,7 @@ fn paint_grid_region(
     // shared with the paged path. Full rows are present in the visible slice,
     // so per-row occupancy (spill/clip) is exact.
     paint_cells(p, page, ox, oy, &cells, view, font_cache, search)?;
+    Filters::paint(p, page, &cells, view, (ox, oy));
 
     // ── Anchored pictures — drawn ABOVE the cells, inside the content
     // clip (so they scroll with the grid and never cover the sticky gutters).

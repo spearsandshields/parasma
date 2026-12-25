@@ -60,6 +60,7 @@ use super::grid::{
     row_gutter_width_for_max_row, PageImage, COL_GUTTER_H, EMPTY_SHEET_DEFAULT_COLS,
     EMPTY_SHEET_DEFAULT_ROWS,
 };
+use super::filter::Filters;
 use super::merges::{parse_merge_ref, Merges};
 use super::rules::Rules;
 use super::table::Tables;
@@ -127,6 +128,8 @@ pub(crate) struct SheetIndex {
     pub(crate) tables: Rc<Tables>,
     /// Set by [`super::rules::read_rules`]: they name formats of the workbook.
     pub(crate) rules: Rc<Rules>,
+    /// Set by [`super::table::read_tables`]: some of them are those of tables.
+    pub(crate) filters: Rc<Filters>,
     /// The sheet's FROZEN pane (§18.3.1.66; grid view only). `None` for the
     /// overwhelmingly common pane-less sheet AND for `state="split"` — every
     /// pane consumer is gated on this, so pane-less paths are byte-identical.
@@ -263,6 +266,7 @@ impl SheetIndex {
             merges,
             tables: Default::default(),
             rules: Default::default(),
+            filters: Default::default(),
             pane,
             col_widths_degraded,
             used_range_v1,

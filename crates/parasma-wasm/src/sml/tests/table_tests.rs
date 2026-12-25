@@ -46,12 +46,12 @@ fn styles(more: &str) -> String {
     )
 }
 
-fn table(attributes: &str, style: &str) -> String {
+pub(super) fn table(attributes: &str, style: &str) -> String {
     format!(r#"<table xmlns="{NS}" id="1" name="T" displayName="T" {attributes}><tableColumns count="1"><tableColumn id="1" name="a"/></tableColumns><tableStyleInfo {style}/></table>"#)
 }
 
 /// A workbook with one sheet. A part of `tables` that is empty is named and not there.
-fn open(sheet: &str, tables: &[&str]) -> SmlRenderer {
+pub(super) fn open(sheet: &str, tables: &[&str]) -> SmlRenderer {
     open_with("</dxfs>", sheet, tables)
 }
 

@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use crate::engine::opc;
 
+use super::filter::{Filter, Filters};
 use super::heights::RowHeights;
 use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
 use super::look::Dxf;
@@ -14,9 +15,9 @@ use super::WorkbookPart;
 /// Relationship type of a table part (sheet rels → `xl/tables/tableN.xml`).
 const REL_TABLE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table";
 
-/// The most tables of a workbook that show their styles, and the most bytes of their parts
-/// that are read. Any number of sheets can lead to one part. Declared: the cells of the
-/// tables after that show their own formats alone.
+/// The most tables of a workbook that show their styles and the buttons of their filters, and
+/// the most bytes of their parts that are read. Any number of sheets can lead to one part.
+/// Declared: the cells of the tables after that show their own formats alone.
 const MOST_TABLES: usize = 4096;
 const MOST_BYTES: usize = 64 << 20;
 
@@ -65,42 +66,48 @@ struct Table {
 }
 
 impl Table {
-    /// The table of a part, if `styles` has the style that it names.
+    /// The table of a part, if `styles` has the style that it names, and its filter, if it
+    /// has one. The buttons of that are in the first row, if this is a header row.
     ///
-    /// DEVIATION: one without a style, or with one that nobody knows, shows none, as measured
+    /// DEVIATION: a table without a style, or with one that nobody knows, shows none, as measured
     /// in Excel for Mac. The standard gives it the workbook's default style (§18.5.1.5
     /// `@name`), which in most files is not the look that they were left with.
     ///
     /// Measured there too: the formats that the part itself names for the header, the data
     /// and the total row (§18.5.1.2 `@headerRowDxfId` and its like) do not show. That those of
     /// a column (§18.5.1.3) do not either is inferred from that.
-    fn read(xml: &[u8], styles: &mut TableStyles) -> Option<Self> {
-        let (mut from, mut table) = (0, "");
+    fn read(xml: &[u8], styles: &mut TableStyles) -> (Option<Self>, Option<Filter>) {
+        let (mut from, mut range, mut filter) = (0, None, None);
         while let Some((start, end)) = next_tag(xml, from) {
             from = end + 1;
-            let tag = std::str::from_utf8(&xml[start..from]).ok()?;
-            match tag_name(tag.as_bytes()) {
-                (b"table", false) => table = tag,
-                (b"tableStyleInfo", false) => {
-                    let cells = parse_merge_ref(attr_val(table, "ref")?)?;
-                    let rows = cells.max_row - cells.min_row + 1;
-                    let count = |name| attr_val(table, name).and_then(|count| count.parse::<u32>().ok());
-                    let header = count("headerRowCount").unwrap_or(1).min(rows);
-                    return Some(Table {
+            let Ok(tag) = std::str::from_utf8(&xml[start..from]) else { break };
+            match (tag_name(tag.as_bytes()), range) {
+                ((b"table", false), _) => {
+                    range = attr_val(tag, "ref").and_then(parse_merge_ref).map(|cells| {
+                        let rows = cells.max_row - cells.min_row + 1;
+                        let count = |name| attr_val(tag, name).and_then(|count| count.parse::<u32>().ok());
+                        let header = count("headerRowCount").unwrap_or(1).min(rows);
+                        (cells, header, count("totalsRowCount").unwrap_or(0).min(rows - header))
+                    });
+                }
+                ((b"autoFilter", false), Some((cells, 1.., _))) => filter = Some(Filter::read(&xml[start..], cells)),
+                ((b"tableStyleInfo", false), Some((cells, header, total))) => {
+                    let table = attr_val(tag, "name").and_then(|name| styles.get(name)).map(|style| Table {
                         cells,
                         header,
-                        total: count("totalsRowCount").unwrap_or(0).min(rows - header),
+                        total,
                         first_column: attr_bool_on(tag, "showFirstColumn"),
                         last_column: attr_bool_on(tag, "showLastColumn"),
                         row_stripes: attr_bool_on(tag, "showRowStripes"),
                         column_stripes: attr_bool_on(tag, "showColumnStripes"),
-                        style: styles.get(attr_val(tag, "name")?)?,
+                        style,
                     });
+                    return (table, filter);
                 }
                 _ => {}
             }
         }
-        None
+        (None, filter)
     }
 
     /// What the style looks at in a cell of the table, on a sheet whose rows `hidden` do
@@ -193,30 +200,34 @@ impl Tables {
     }
 }
 
-/// Gives the sheets of `book` that have an index their tables. What cannot be read is no
-/// table. Declared: of two that share a cell the one whose part comes first by its name
-/// counts. The standard does not say, and Excel makes no such tables.
+/// Gives the sheets of `book` that have an index their tables and all their filters. What
+/// cannot be read is no table. Declared: of two that share a cell the one whose part comes
+/// first by its name counts. The standard does not say, and Excel makes no such tables.
 pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, mut styles: TableStyles, indexes: &mut [SheetIndex]) {
     let (mut tables, mut bytes) = (0, 0);
     for index in indexes {
-        let Some(sheet) = book.sheet_part(pkg, index.place) else { continue };
-        let mut list: Vec<Table> = Vec::new();
-        for part in pkg.related(&sheet, REL_TABLE) {
+        let (mut list, mut filters): (Vec<Table>, Vec<Filter>) = Default::default();
+        let parts = book.sheet_part(pkg, index.place).map(|sheet| pkg.related(&sheet, REL_TABLE));
+        for part in parts.into_iter().flatten() {
             if tables == MOST_TABLES || bytes > MOST_BYTES {
                 break;
             }
             let Some(xml) = pkg.read_part(&part) else { continue };
             bytes += xml.len();
-            let Some(table) = Table::read(&xml, &mut styles) else { continue };
-            let MergeRegion { min_row, min_col, max_row, max_col } = table.cells;
-            if !list.iter().any(|other| other.cells.meets((min_row, max_row), (min_col, max_col))) {
-                list.push(table);
-                tables += 1;
-            }
+            let (mut table, mut filter) = Table::read(&xml, &mut styles);
+            table.take_if(|table| {
+                let MergeRegion { min_row, min_col, max_row, max_col } = table.cells;
+                list.iter().any(|other| other.cells.meets((min_row, max_row), (min_col, max_col)))
+            });
+            filter.take_if(|filter| filters.iter().any(|other| other.meets(filter)));
+            tables += usize::from(table.is_some() || filter.is_some());
+            list.extend(table);
+            filters.extend(filter);
         }
         if !list.is_empty() {
             let hidden = RowHeights::new(index.default_row_height_pt, index.given_heights()).hidden().collect();
             index.tables = Rc::new(Tables { list, hidden });
         }
+        Filters::set(index, filters);
     }
 }

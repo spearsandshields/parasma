@@ -22,6 +22,7 @@ use crate::engine::units::emu_to_px;
 
 use super::blank::{format_at, written, Blank, Blanks, Place};
 use super::drawings::SheetDrawing;
+use super::filter::Filters;
 use super::format::{CellFormat, CellFormats};
 use super::heights::RowHeights;
 use super::look::Looks;
@@ -173,6 +174,8 @@ pub(crate) struct SheetPage {
     pub(crate) tables: Rc<Tables>,
     /// Its rules, which show in some of `blanks`.
     pub(crate) rules: Rc<Rules>,
+    /// Its filters, whose buttons the painter draws. Paper has none.
+    pub(crate) filters: Rc<Filters>,
     pub(crate) view: ViewFlags,
     /// Total content width / height used on this page (px).
     pub(crate) content_w: f64,
@@ -415,6 +418,7 @@ impl SheetPlan {
             formats: self.formats.clone(),
             tables: self.tables.clone(),
             rules: self.rules.clone(),
+            filters: Default::default(),
             view: self.view,
             content_w: band.content_w,
             content_h: pp.content_h,

@@ -94,6 +94,9 @@ are held stable regardless.
   colours of the workbook's theme, and for those that a workbook defines itself, with
   the width of their stripes and their formats for the corner cells. What a cell has
   of its own goes before the table's. The stripes go on evenly where rows are hidden.
+- Spreadsheets: the header cells of a table with a filter, and those of a sheet's own
+  filter, show a small button, with another sign where a filter is set. It says that
+  there is a filter and does nothing. It is on the screen only, not in print.
 - Spreadsheets: conditional formatting shows, on the screen and in print, for rules
   that compare a cell with a number, a text, or TRUE or FALSE, that look for a text
   in it, or that are for blank cells or for errors. A cell that meets such a rule
