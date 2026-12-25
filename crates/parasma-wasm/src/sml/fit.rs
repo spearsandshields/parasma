@@ -1,6 +1,6 @@
 //! What a number, a truth value or an error shows in its cell, and above all in
-//! one that is too narrow for it. Text runs over the cells beside it or is cut; a
-//! number that did so would read as another number.
+//! one that is too narrow for it. Text runs over the cells beside it, is cut or is
+//! [`shrunk`]; a number that ran over or was cut would read as another number.
 //!
 //! "The optimal method of display is based on the available cell width. If the
 //! number cannot be displayed using any of these formats in the available width,
@@ -37,7 +37,7 @@ use crate::engine::numfmt::{formatted, Formatted, Part, RawValue, GENERAL_CHARS}
 use super::format::CellFormat;
 use super::grid::PageCell;
 use super::model::HAlign;
-use super::wrap::{room, Ruler, SHORT_TEXT};
+use super::wrap::{room, shown_part, Ruler, SHORT_TEXT};
 
 /// The most pound signs or characters of a filling in a cell, more than a window
 /// shows.
@@ -74,7 +74,7 @@ pub(super) fn shown(cell: &PageCell, width: f64, indent: f64, format: &CellForma
     let whole = whole.filter(|whole| whole.with_pads(|c| c).len() <= SHORT_TEXT);
     let (shown, limit) = match whole {
         Some(whole) if wide(&whole, ruler, None) <= within => return (whole, size),
-        Some(whole) if format.shrinks => (whole, within.max(1.0)),
+        Some(whole) if format.shrinks || format.turned => (whole, within.max(1.0)),
         whole => {
             let digit = wide(&Formatted::plain("0".into()), ruler, None).max(0.01);
             let scale = format.font.face.known_digit_px().map_or(1.0, |known| known * ruler.scale / digit);
@@ -109,6 +109,19 @@ pub(super) fn shown(cell: &PageCell, width: f64, indent: f64, format: &CellForma
     let drawn = wide(&shown, ruler, None);
     let size = if drawn > limit { size * limit / drawn } else { size };
     (shown, size)
+}
+
+/// The least size in points that a text shrinks to. Declared, not measured in Excel: it
+/// is the least that one can choose there. A text that is still too long is cut off.
+const LEAST_PT: f64 = 1.0;
+
+/// The size in points in which `text` has room on one line of `room` pixels, as drawn
+/// with the `ruler`: its own, or less (§18.8.1 `@shrinkToFit`). Of a long text no more is
+/// read than has room in the least size.
+pub(super) fn shrunk(text: &str, room: f64, ruler: &Ruler) -> f64 {
+    let least = LEAST_PT / ruler.font_pt;
+    let (_, lines) = shown_part(text, HAlign::Left, None, ruler, &|lines| lines[0].advance * least >= room);
+    ruler.font_pt * (room / lines[0].advance).max(least).min(1.0)
 }
 
 /// `shown` as often as it has room in `room` pixels, and at least once: "The value of

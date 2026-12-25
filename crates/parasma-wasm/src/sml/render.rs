@@ -540,8 +540,8 @@ struct PlacedLine {
 enum Cut {
     /// It has room.
     No,
-    /// At the edges of its cell: one that wraps never leaves it, and nor does
-    /// what is no text ([`fit`]).
+    /// At the edges of its cell: one that wraps or shrinks never leaves it, and nor
+    /// does what is no text ([`fit`]).
     AtCell,
     /// At the first and the last x that a line may take: over the EMPTY cells
     /// next to it (left-aligned text spills right, right-aligned left, centred
@@ -597,9 +597,10 @@ fn place_texts<'a>(
         // tells it from them.
         let is_text = cell.align == HAlign::Left;
         let wraps = format.wrap && is_text;
+        let shrinks = format.shrinks && is_text && !wraps && !format.turned;
         let fills = format.horizontal == HorizontalAlignment::Fill;
-        let centered = format.horizontal == HorizontalAlignment::CenterContinuous && !format.shrinks;
-        let stays = wraps || fills || !is_text && !centered;
+        let centered = format.horizontal == HorizontalAlignment::CenterContinuous && !format.shrinks && !format.turned;
+        let stays = wraps || shrinks || fills || !is_text && !centered;
         let end = cell.x + cell.text_w;
         let (clip_x0, clip_x1) = if stays {
             (cell.x, end)
@@ -641,6 +642,10 @@ fn place_texts<'a>(
         } else {
             None
         };
+        if shrinks {
+            let text = shown.as_ref().map_or_else(|| cell.text.get(), |shown| shown.with_pads(|c| c));
+            ruler.font_pt = fit::shrunk(&text, wrap::room(width), &ruler);
+        }
         let shown = if fills { shown.map(|shown| fit::filled(shown, inside, &mut left, &ruler)) } else { shown };
         let color = match &shown {
             Some(shown) => shown.color,
@@ -704,7 +709,7 @@ fn place_texts<'a>(
                 HAlign::Center => origin_x + from + (width - line.advance) / 2.0,
             };
             // A number can need the margin of its cell.
-            let x = if stays && !wraps { x.min(box_x + cell.text_w - 1.0 - line.advance).max(box_x + 1.0) } else { x };
+            let x = if stays && !wraps && !shrinks { x.min(box_x + cell.text_w - 1.0 - line.advance).max(box_x + 1.0) } else { x };
             if x < box_x - 0.01 || x + line.advance > box_x + cell.text_w + 0.01 {
                 cut = if stays { Cut::AtCell } else { Cut::Spill(origin_x + clip_x0, origin_x + clip_x1) };
             }

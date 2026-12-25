@@ -106,12 +106,15 @@ pub(crate) struct CellFormat {
     pub(crate) v_align: VAlign,
     /// Whether text is broken into lines inside the cell (§18.8.1 `@wrapText`).
     pub(crate) wrap: bool,
-    /// Whether a number that is too wide for its cell is drawn smaller, where pound
-    /// signs show in place of any other (§18.8.30): "the displayed text in the cell
-    /// should be shrunk to fit the cell width" (§18.8.1 `@shrinkToFit`). So is one
-    /// with a `@textRotation`, which is not turned yet and often stands in a column
-    /// as wide as it is high.
+    /// "The displayed text in the cell should be shrunk to fit the cell width" (§18.8.1
+    /// `@shrinkToFit`). A text that wraps is not: "Not applicable when a cell contains
+    /// multiple lines of text".
     pub(crate) shrinks: bool,
+    /// Whether the cell has a `@textRotation` (§18.8.1), which is drawn level as yet.
+    /// Its column is often as wide as its text is high. So a number in it is drawn
+    /// smaller, as pound signs would say less. A text runs over the cells beside it, and
+    /// is not shrunk whatever the file asks: it would be too small to read.
+    pub(crate) turned: bool,
 }
 
 impl CellFormat {
@@ -162,7 +165,7 @@ impl CellFormat {
         feed_s: &impl Fn(&mut u64, &str),
         h: &mut u64,
     ) {
-        let CellFormat { num_fmt, font, fill, borders, horizontal, indent, v_align, wrap, shrinks } = self;
+        let CellFormat { num_fmt, font, fill, borders, horizontal, indent, v_align, wrap, shrinks, turned } = self;
         let CellFont { face: SheetFont { family, size_pt }, bold, italic, strikethrough, underline, vert_align, color } = &**font;
         feed_s(h, num_fmt.as_ref().map_or("", |f| f.code()));
         byte(h, *bold as u8);
@@ -209,6 +212,9 @@ impl CellFormat {
         }
         if *shrinks {
             byte(h, 3);
+        }
+        if *turned {
+            byte(h, 5);
         }
         if *indent > 0 {
             byte(h, 4);
@@ -280,7 +286,8 @@ impl CellFormats {
                 indent: indent(alignment),
                 v_align: valign_from_sml(alignment.vertical_alignment()),
                 wrap: wraps(alignment),
-                shrinks: shrinks(alignment),
+                shrinks: alignment.shrink_to_fit == Some(true),
+                turned: alignment.text_rotation.as_ref().is_some_and(|r| r != "0"),
             }
         };
         let xfs = stylesheet.cell_xfs.iter().flat_map(|l| &l.xf);
@@ -471,11 +478,6 @@ fn indent(alignment: &CellAlignment) -> u8 {
         Some(H::Center | H::CenterContinuous | H::Fill | H::Justify) => 0,
         _ => alignment.indent.unwrap_or(0).min(255) as u8,
     }
-}
-
-/// [`CellFormat::shrinks`].
-fn shrinks(alignment: &CellAlignment) -> bool {
-    alignment.shrink_to_fit == Some(true) || alignment.text_rotation.as_ref().is_some_and(|r| r != "0")
 }
 
 /// Whether a cell with this alignment breaks its text into lines. What spreads

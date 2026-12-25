@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::engine::displaylist::{DrawCmd, RecordingPainter};
-use crate::engine::fonts::FontCache;
+use crate::engine::fonts::{FaceCache, FontCache};
 use crate::sml::select::CellRange;
 use crate::sml::SmlRenderer;
 use crate::SearchOpts;
@@ -117,6 +117,51 @@ fn a_number_that_shrinks_turns_or_is_centred_over_cells_is_no_pound_signs() {
         let full = "1,234,567.50";
         assert_eq!(said(&view.texts), [full, full, full, "#####", "#####"], "one between two others has no more room");
         assert!((0.0..40.0).contains(&view.texts[0].x) && (40.0..80.0).contains(&view.texts[1].x) && view.texts[2].x < 120.0);
+    }
+}
+
+/// The texts of row 1 in columns 60 pixels wide, all in the format with `alignment`, and
+/// where each ends in the font it is drawn in.
+fn shrinking(alignment: &str, values: &[&str]) -> Vec<(Text, f64, f64)> {
+    let fc = fonts();
+    let format = format!(r#"<xf><alignment {alignment}/></xf>"#);
+    let cells = values.iter().zip(["A1", "B1", "C1", "D1"]).map(|(v, at)| format!(r#"<c r="{at}" s="1" t="str"><v>{v}</v></c>"#));
+    let r = sheet(60.0, &[&format], &cells.collect::<String>(), "");
+    let [grid, paper] = views(&r, &fc).map(|view| view.texts);
+    assert_eq!(grid, paper);
+    let font = fc.resolve("Calibri", 400, false).expect("the font");
+    let measured = grid.into_iter().map(|text| {
+        let size = text.font.split("pt ").next().and_then(|s| s.rsplit(' ').next()).expect("a size").parse().expect("a number");
+        let end = text.x + FaceCache::new().shape(&text.text, font, size).map_or(0.0, |run| run.total_advance);
+        (text, size, end)
+    });
+    measured.collect()
+}
+
+/// "The displayed text in the cell should be shrunk to fit the cell width" (§18.8.1).
+#[test]
+fn a_text_that_shrinks_stays_in_its_cell() {
+    let long = "a text that is much longer than its column";
+    for side in ["left", "right", "center"] {
+        let shown = shrinking(&format!(r#"shrinkToFit="1" horizontal="{side}""#), &["short", long]);
+        let [(short, full, _), (text, size, end)] = &shown[..] else { panic!("two texts: {shown:?}") };
+        assert_eq!((short.text.as_str(), *full), ("short", 11.0));
+        assert!(text.text == long && *size < 4.0, "{text:?}");
+        assert!(text.x >= 61.9 && *end <= 118.1 && end - text.x > 54.9, "it fills the cell: {} to {end}", text.x);
+    }
+    // One of 32,000 characters has a size that a canvas can draw, and is cut off.
+    let (_, size, end) = shrinking(r#"shrinkToFit="1""#, &[&"far too long ".repeat(2500)]).remove(0);
+    assert!(size == 1.0 && end > 60.0);
+}
+
+/// "Not applicable when a cell contains multiple lines of text" (§18.8.1). A turned text
+/// is drawn level as yet, in a column that is as wide as it is high.
+#[test]
+fn a_text_that_wraps_or_turns_does_not_shrink() {
+    for other in [r#"wrapText="1""#, r#"vertical="justify""#, r#"textRotation="90""#] {
+        let shown = shrinking(&format!(r#"shrinkToFit="1" {other}"#), &["more than its column has"]);
+        assert!(shown.iter().all(|(_, size, _)| *size == 11.0), "{other}: {shown:?}");
+        assert_eq!(shown.len() > 1, !other.starts_with("text"), "{other}");
     }
 }
 

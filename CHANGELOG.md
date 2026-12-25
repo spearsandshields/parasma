@@ -128,6 +128,8 @@ are held stable regardless.
   of its own cell.
 - Spreadsheets: a long text stops at a cell whose formula gives an empty text, and at
   one that holds an empty text, as in Excel. It ran on over them.
+- Spreadsheets: "shrink to fit" makes a text smaller until it has room in its cell.
+  Only numbers became smaller, and a text ran over the cells next to it.
 - Spreadsheets and charts: numbers show as their format asks in many more
   cases. Accounting formats printed their own signs, `_($* 1,234.50_)`. In a cell
   the `$` now stands at the left edge and the digits at the right, and those of
