@@ -29,6 +29,7 @@ use crate::engine::fonts::{self, FaceCache, FontCache};
 use crate::engine::images::{draw_picture, PartBytes};
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Mat, Xywh};
+use crate::engine::units::pt_to_px;
 
 use super::bar::paint_bars;
 use super::blank::Alike;
@@ -43,7 +44,7 @@ use super::icons;
 use super::look::Looks;
 use super::merges::Outline;
 use super::model::{CellValue, HAlign, SheetFont};
-use super::turn::Bed;
+use super::turn::{Bed, Turn, MOST_SLANTED};
 use super::wrap::{self, Line, Ruler, SHORT_TEXT};
 
 /// Conventional Excel gridline gray (§18.3.1.87). SIMPLIFICATION: the file
@@ -449,13 +450,20 @@ fn paint_cells(
         // glyph edges at the column rails; such drift appears whenever a cell
         // paints with a family other than the one it was shaped with.
         let turn = text.turn.unwrap_or(Mat::IDENTITY);
+        let slanted = turn.a != 0.0 && turn.b != 0.0;
         let draw = || {
             turn.paint(p, || {
-                let mut lines = text.lines.iter().filter(|line| !line.text.is_empty());
-                lines.try_for_each(|line| p.fill_text(&line.text, line.x, line.baseline_y))
+                for line in text.lines.iter().filter(|line| !line.text.is_empty()) {
+                    p.fill_text(&line.text, line.x, line.baseline_y)?;
+                }
+                for &(x0, x1, y) in text.rules.iter().filter(|_| slanted) {
+                    p.fill_rect(x0, y - 0.5, x1 - x0, 1.0);
+                }
+                Ok(())
             })?;
-            // The canvas is level again: on one that is turned the pixels are not known.
-            for &(x0, x1, y) in &text.rules {
+            // The others are drawn with the canvas level again, as the pixels of one that is
+            // turned are not known.
+            for &(x0, x1, y) in text.rules.iter().filter(|_| !slanted) {
                 let ((x0, y0), (x1, y1)) = (turn.apply(x0, y), turn.apply(x1, y));
                 if text.turn.is_none() {
                     p.fill_on_pixels(x0, y0 - 0.5, (x1 - 1.0).max(x0), y0 - 0.5, 1.0, 1.0);
@@ -637,9 +645,11 @@ fn place_texts<'a>(
         // truth value or an error.
         let is_text = matches!(cell.value, CellValue::Text(_));
         let wraps = format.wrap && is_text;
-        // Declared: a quarter turned text shrinks until it is as long as its cell is high.
         let turned = format.turned();
-        let shrinks = format.shrinks && is_text && !wraps && format.turn == turned;
+        let slanted = turned.filter(|turn| !turn.is_quarter());
+        // Declared: a quarter turned text shrinks until it is as long as its cell is high, and
+        // a slanted one does not, as it runs over the cells beside it.
+        let shrinks = format.shrinks && is_text && !wraps && format.turn == turned && slanted.is_none();
         let fills = format.fills();
         let centered = format.horizontal == HorizontalAlignment::CenterContinuous && !format.shrinks && format.turn.is_none();
         // What an icon takes of the cell at its left. Declared, not measured in Excel: the text
@@ -647,9 +657,14 @@ fn place_texts<'a>(
         let icon = icons::place(cell);
         let taken = icon.map_or(0.0, |(x, _, size)| x + size - cell.x);
         let (start, across) = (cell.x + taken, cell.text_w - taken);
-        let stays = wraps || shrinks || fills || icon.is_some() || turned.is_some() || !is_text && !centered;
+        let stays = slanted.is_none() && (wraps || shrinks || fills || icon.is_some() || turned.is_some() || !is_text && !centered);
         let end = cell.x + cell.text_w;
-        let (clip_x0, clip_x1) = if stays {
+        let (clip_x0, clip_x1) = if let Some(turn) = slanted {
+            // No font has lines that are further apart than this.
+            let thick = 3.0 * pt_to_px(format.font.face.size_pt) * if wraps { wrap::most_lines(&cell.value.bar_text(), MOST_SLANTED) } else { 1 } as f64;
+            let far = 2.0 * turn.shown(cell.h, thick);
+            (start - far, end + far)
+        } else if stays {
             (start, end)
         } else {
             let (starts, ends) = &rows[&cell.y.to_bits()];
@@ -671,28 +686,35 @@ fn place_texts<'a>(
         let mut ruler = Ruler::new(&cell_font, &family, font_cache, &faces);
         // Explicit alignment (§18.8.1) supersedes the value-kind general align.
         let own = cell.value.side();
-        let align = format.side(turned.map_or(own, |turn| turn.own_side(own)));
-        let [before, after] = format.indents(align, || *step);
-        // From here on a turned text is a level one in its bed.
-        let level = Bed { origin: (origin_x, origin_y), x: cell.x, y: cell.y, w: cell.text_w, h: cell.h, view, turn: None };
-        let (bed, align, v_align) = turned.map_or((level, align, format.v_align), |turn| {
-            let on_page = |(x, y, w, h): Xywh| (origin_x + x, origin_y + y, w, h);
-            let view = (view.x0, view.y0, view.x1 - view.x0, view.y1 - view.y0);
-            let (along, lines) = turn.sides(align, format.v_align);
-            (turn.bed(on_page((start, cell.y, across, cell.h)), on_page(view)), along, lines)
-        });
-        let (start, across, taken, clip_x0, clip_x1) =
-            if turned.is_some() { (0.0, bed.w, 0.0, 0.0, bed.w) } else { (start, across, taken, clip_x0, clip_x1) };
-        let view = bed.view;
+        let side = format.side(turned.map_or(own, |turn| turn.own_side(own)));
+        let [before, after] = format.indents(side, || *step);
+        // From here on a turned text is a level one in its bed. That of a slanted text is as
+        // large as the text, and has no end until that is known.
+        let mut bed = Bed { origin: (origin_x, origin_y), x: cell.x, y: cell.y, w: cell.text_w, h: cell.h, view, turn: None };
+        let (mut align, mut v_align) = (side, format.v_align);
+        let (mut start, mut across, mut taken) = (start, across, taken);
+        let on_page = (origin_x + start, origin_y + cell.y, across, cell.h);
+        let bed_of = |turn: Turn, size| {
+            let view = (origin_x + view.x0, origin_y + view.y0, view.x1 - view.x0, view.y1 - view.y0);
+            turn.bed(size, on_page, (side, format.v_align), view)
+        };
+        if let Some(turn) = turned {
+            (align, v_align) = turn.sides(side, format.v_align);
+            if slanted.is_none() {
+                bed = bed_of(turn, (cell.h, across));
+            }
+            (start, across, taken) = (0.0, if slanted.is_some() { f64::INFINITY } else { bed.w }, 0.0);
+        }
+        let (clip_x0, clip_x1) = if turned.is_some() { (0.0, across) } else { (clip_x0, clip_x1) };
         // Where the text may stand, less the inset.
-        let (from, width) = (start + before, across - before - after);
-        let inside = width - 2.0 * CELL_TEXT_INSET_PX;
+        let (from, mut width) = (start + before, across - before - after);
+        let mut inside = width - 2.0 * CELL_TEXT_INSET_PX;
         let has_parts = format.num_fmt.as_ref().is_some_and(|f| f.has_parts);
         // A line whose parts have places of their own, if the format asks for that.
         let shown = if !is_text {
             // As wide as the cell, or what has room on both sides of its middle.
             let middle = start + across / 2.0;
-            let width = 2.0 * (middle - clip_x0).min(clip_x1 - middle);
+            let width = if slanted.is_some() { width } else { 2.0 * (middle - clip_x0).min(clip_x1 - middle) };
             let (shown, size) = fit::shown(cell, width, before + after, format, &ruler);
             ruler.font_pt = size;
             Some(shown)
@@ -711,7 +733,9 @@ fn place_texts<'a>(
             None => format.num_fmt.as_ref().and_then(|f| f.text_color()),
         };
         let color = color.and_then(|place| page.formats.section_color(place)).unwrap_or(&format.font.color);
-        let mut pieces = shown.map(|shown| fit::pieces(shown, inside, &mut left, &ruler));
+        // A slanted text has no end that a filling could reach.
+        let filled = if slanted.is_some() { 0.0 } else { inside };
+        let mut pieces = shown.map(|shown| fit::pieces(shown, filled, &mut left, &ruler));
         let whole = if pieces.is_some() { "".into() } else { cell.text.get() };
         let (above, below) = ruler.line();
         let (drop, under) = ruler.rules(&cell_font);
@@ -734,6 +758,10 @@ fn place_texts<'a>(
                 None => wrap::lines(&whole, None, &ruler).into(),
             };
             (0..whole.len(), lines)
+        } else if let Some(turn) = slanted {
+            let most = if wraps { MOST_SLANTED } else { 1 };
+            let reach = most as f64 * turn.shown(cell.h, most as f64 * one_line_px(line_h));
+            wrap::shown_part(&whole, align, room, &ruler, &|lines| lines.len() > most || lines.iter().map(|line| line.advance).sum::<f64>() >= reach)
         } else if wraps {
             let held = match v_align {
                 VAlign::Top | VAlign::Spread | VAlign::SpreadMiddle => HAlign::Left,
@@ -741,19 +769,37 @@ fn place_texts<'a>(
                 VAlign::Bottom => HAlign::Right,
             };
             // Two lines more, for the ones that are cut off at both ends.
-            let reach = reach(held, bed.h, (view.y0 - bed.y).max(0.0), (view.y1 - bed.y).min(bed.h)) + 2.0 * line_h;
+            let reach = reach(held, bed.h, (bed.view.y0 - bed.y).max(0.0), (bed.view.y1 - bed.y).min(bed.h)) + 2.0 * line_h;
             wrap::shown_part(&whole, held, room, &ruler, &|lines| lines.len() as f64 * line_h >= reach)
         } else {
-            let reach = reach(align, width, clip_x0.max(view.x0) - from, clip_x1.min(view.x1) - from);
+            let reach = reach(align, width, clip_x0.max(bed.view.x0) - from, clip_x1.min(bed.view.x1) - from);
             wrap::shown_part(&whole, align, room, &ruler, &|lines| lines[0].advance >= reach)
         };
 
-        // Such a text has more lines than are known, so they keep close together.
-        let most_apart = if in_full { one_line_px(line_h) } else { line_h };
+        let (mut lines, mut cut) = (&*lines, Cut::No);
+        if let Some(turn) = slanted {
+            lines = &lines[..lines.len().min(MOST_SLANTED)];
+            inside = lines.iter().map(|line| line.advance).fold(0.0, f64::max);
+            width = inside + 2.0 * CELL_TEXT_INSET_PX;
+            bed = bed_of(turn, (width, (lines.len() - 1) as f64 * one_line_px(line_h) + line_h));
+            let (x, y, w, h) = bed.around();
+            if x > origin_x + view.x1 || x + w < origin_x + view.x0 {
+                continue;
+            }
+            let within = |from: f64, to: f64, first: f64, last: f64| from > first - 0.01 && to < last + 0.01;
+            if !within(x, x + w, origin_x, origin_x + page.content_w) || !within(y, y + h, on_page.1, on_page.1 + cell.h) {
+                cut = Cut::Spill(origin_x, origin_x + page.content_w);
+            }
+        }
+
+        // A text that is not read in full has more lines than are known, so they keep close
+        // together.
+        let most_apart = if in_full || slanted.is_some() { one_line_px(line_h) } else { line_h };
         let (top, pitch) = stack_lines(bed.h, line_h, most_apart, lines.len(), v_align);
         let foot = top + (lines.len() - 1) as f64 * pitch + line_h;
-        let within = wraps || turned.is_some();
-        let mut cut = if within && (top < -0.01 || foot > bed.h + 0.01) { Cut::AtCell } else { Cut::No };
+        if (wraps || turned.is_some()) && (top < -0.01 || foot > bed.h + 0.01) {
+            cut = Cut::AtCell;
+        }
         let (origin_x, origin_y) = bed.origin;
         let (box_x, box_y) = (origin_x + bed.x, origin_y + bed.y);
         let mut placed = Vec::new();
@@ -763,7 +809,7 @@ fn place_texts<'a>(
             let top = top + n as f64 * pitch;
             let shows = |from: f64, to: f64| top < to && top + line_h > from;
             let empty = line.text.is_empty();
-            if wraps && (empty || !shows(0.0, bed.h) || !shows(view.y0 - bed.y, view.y1 - bed.y)) {
+            if wraps && (empty || !shows(0.0, bed.h) || !shows(bed.view.y0 - bed.y, bed.view.y1 - bed.y)) {
                 continue;
             }
             let x = match align {

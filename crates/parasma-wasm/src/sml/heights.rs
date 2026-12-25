@@ -228,8 +228,8 @@ pub(super) fn one_line_px(line: f64) -> f64 {
 /// column does not count.
 ///
 /// Of a turned text its length counts, and that of a number or a truth value too
-/// ([`Turn::height`]). Slanted text and letters below each other count as the level
-/// text that they are drawn as yet.
+/// ([`Turn::height`]). Letters below each other count as the level text that they are
+/// drawn as yet.
 ///
 /// `time` is how many bytes of such text there is time to read ([`extent`]).
 pub(super) fn row_heights(
@@ -269,7 +269,7 @@ pub(super) fn row_heights(
             let (above, below) = ruler.line();
             (ruler, one_line_px(above + below))
         });
-        let need = |extent: Extent| turn.map_or(extent.lines as f64 * line, |turn| turn.height(extent.length));
+        let need = |extent: Extent| turn.map_or(extent.lines as f64 * line, |turn| turn.height(extent.length, extent.lines as f64 * line));
         let extent = held.map_or(Extent { lines: 1, length: 0.0 }, |(value, text)| {
             let [before, after] = format.indents(HAlign::Left, || *step);
             // Declared: a turned text that wraps has a line for each of its own. How high

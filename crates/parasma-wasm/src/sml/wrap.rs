@@ -383,6 +383,12 @@ impl Clone for BrokenLines {
     }
 }
 
+/// The most lines that `text` can have if only its own line breaks end one, up to `most`.
+/// A long text is not looked at.
+pub(super) fn most_lines(text: &str, most: usize) -> usize {
+    if text.len() > SHORT_TEXT { most } else { most.min(1 + text.matches(is_line_break).count()) }
+}
+
 /// The characters after which a line must end (UAX #14, the classes BK, CR, LF
 /// and NL).
 fn is_line_break(c: char) -> bool {

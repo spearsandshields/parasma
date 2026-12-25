@@ -113,11 +113,11 @@ pub(crate) struct CellFormat {
     /// `@shrinkToFit`). A text that wraps is not: "Not applicable when a cell contains
     /// multiple lines of text".
     pub(crate) shrinks: bool,
-    /// §18.8.1 `@textRotation`, `None` for level text. Only quarter turns are drawn as yet
-    /// ([`Self::turned`]). The column of another turn is often as wide as its text is high.
-    /// So a number in it is drawn smaller, as pound signs would say less. A text runs over
-    /// the cells beside it, and is not shrunk whatever the file asks: it would be too small
-    /// to read.
+    /// §18.8.1 `@textRotation`, `None` for level text. Letters below each other are drawn
+    /// level as yet ([`Self::turned`]), and their column is often as wide as one of them. So a
+    /// number there is drawn smaller, as pound signs would say less. A text runs over the
+    /// cells beside it, and is not shrunk whatever the file asks: it would be too small to
+    /// read.
     pub(crate) turn: Option<Turn>,
 }
 
@@ -163,7 +163,7 @@ impl CellFormat {
 
     /// The turn that the text is drawn with.
     pub(super) fn turned(&self) -> Option<Turn> {
-        self.turn.filter(|turn| turn.is_quarter())
+        self.turn.filter(|turn| *turn != Turn::Stacked)
     }
 
     /// Whether an empty cell with this format shows.

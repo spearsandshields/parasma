@@ -108,8 +108,8 @@ fn a_number_in_a_wider_font_than_the_files_is_drawn_smaller() {
 }
 
 #[test]
-fn a_number_that_shrinks_slants_or_is_centred_over_cells_is_no_pound_signs() {
-    let xfs = ["shrinkToFit=\"1\"", "textRotation=\"45\"", "horizontal=\"centerContinuous\"", "textRotation=\"0\""];
+fn a_number_that_shrinks_or_is_centred_over_cells_is_no_pound_signs() {
+    let xfs = ["shrinkToFit=\"1\"", "textRotation=\"255\"", "horizontal=\"centerContinuous\"", "textRotation=\"0\""];
     let xfs = xfs.map(|a| format!(r#"<xf numFmtId="4"><alignment {a}/></xf>"#));
     let xfs: Vec<_> = xfs.iter().map(String::as_str).collect();
     let cells = numbers(&[("A1", 1, "1234567.5"), ("B1", 2, "1234567.5"), ("D1", 3, "1234567.5"), ("F1", 4, "1234567.5"), ("G1", 3, "1234567.5")]);
@@ -154,11 +154,11 @@ fn a_text_that_shrinks_stays_in_its_cell() {
     assert!(size == 1.0 && end > 60.0);
 }
 
-/// "Not applicable when a cell contains multiple lines of text" (§18.8.1). A slanted text
-/// is drawn level as yet, in a column that is as wide as it is high.
+/// "Not applicable when a cell contains multiple lines of text" (§18.8.1). Letters
+/// below each other are drawn level as yet, in a column that is as wide as one of them.
 #[test]
-fn a_text_that_wraps_or_slants_does_not_shrink() {
-    for other in [r#"wrapText="1""#, r#"vertical="justify""#, r#"textRotation="45""#] {
+fn a_text_that_wraps_or_is_stacked_does_not_shrink() {
+    for other in [r#"wrapText="1""#, r#"vertical="justify""#, r#"textRotation="255""#] {
         let shown = shrinking(&format!(r#"shrinkToFit="1" {other}"#), &["more than its column has"]);
         assert!(shown.iter().all(|(_, size, _)| *size == 11.0), "{other}: {shown:?}");
         assert_eq!(shown.len() > 1, !other.starts_with("text"), "{other}");

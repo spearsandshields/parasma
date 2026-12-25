@@ -8,13 +8,20 @@
 //! not measured, and each has one place:
 //! - the side of the cell that a value stands at by itself ([`Turn::own_side`]),
 //! - what an alignment is for, across the cell and down it ([`Turn::sides`]),
-//! - the room that a quarter turned number is fitted to ([`Turn::bed`]),
+//! - the room that a quarter turned number is fitted to, and where a slanted text stands
+//!   ([`Turn::bed`]),
 //! - how high a row has to be ([`Turn::height`]).
+//!
+//! A quarter turned text is cut at its cell. A slanted one runs over the cells beside it,
+//! empty or not, as the headings of narrow columns need it, and is cut at its row and at the
+//! edge of the page. So a number that is slanted shows in full, and only the line breaks of
+//! the file end a line, in a cell that wraps.
 //!
 //! Declared too: an indent (§18.8.1 `@indent`) does nothing in turned text, a text does not
 //! fill its cell over and over (§18.18.40 `fill`), and the words of a line are not spread
 //! over the height of the cell (§18.18.88 `distributed`), as they are not over the width of
-//! one for level text. Slanted text and letters below each other are drawn level as yet.
+//! one for level text. The borders and the fill of a cell stay upright whatever its text
+//! does. Letters below each other are drawn level as yet.
 
 use ooxml_sml::types::CellAlignment;
 
@@ -23,6 +30,7 @@ use crate::engine::transform::{Mat, Xywh};
 
 use super::format::VAlign;
 use super::model::HAlign;
+use super::render::stack_lines;
 use super::wrap::MARGIN_PX;
 
 /// How a cell turns its text.
@@ -55,6 +63,15 @@ impl Turn {
         matches!(self, Turn::By(90 | -90))
     }
 
+    /// The sine and the cosine of how far the text is from level, up or down.
+    fn slope(self) -> (f64, f64) {
+        match self {
+            Turn::By(90 | -90) => (1.0, 0.0),
+            Turn::By(degrees) => f64::from(degrees).abs().to_radians().sin_cos(),
+            Turn::Stacked => (0.0, 1.0),
+        }
+    }
+
     /// The side of the cell at which a value stands that stands at `own` in level text, if
     /// the file has no alignment for it: the same one. The standard has these sides for any
     /// text (§18.18.40 `general`).
@@ -62,10 +79,13 @@ impl Turn {
         own
     }
 
-    /// Where a quarter turned text stands in its [`Bed`], if it is at `across` in its cell
-    /// from left to right and at `down` from top to bottom. The two change their roles.
-    /// Lines go from left to right in text that reads upwards, and from right to left in one
-    /// that reads downwards.
+    /// Where a turned text stands in its [`Bed`], if it is at `across` in its cell from left to
+    /// right and at `down` from top to bottom. The two change their roles. Lines go from left
+    /// to right in text that reads upwards, and from right to left in one that reads
+    /// downwards.
+    ///
+    /// The bed of a slanted text is as high as its lines, so only the first counts for one: at
+    /// the foot of its cell a text that reads upwards is held at its start.
     pub(super) fn sides(self, across: HAlign, down: VAlign) -> (HAlign, VAlign) {
         let up = matches!(self, Turn::By(1..));
         let along = match down {
@@ -83,24 +103,52 @@ impl Turn {
         (along, lines)
     }
 
-    /// The bed of a quarter turned text whose cell has the box `cell`, of which `view` shows.
-    /// It is as wide as the cell is high. So that is the room for a number, which has fewer
-    /// digits or is pound signs if it needs more ([`super::fit`]).
-    pub(super) fn bed(self, (x, y, w, h): Xywh, view: Xywh) -> Bed {
-        let turn = match self {
-            Turn::By(1..) => Mat { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: x, f: y + h },
-            _ => Mat { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: x + w, f: y },
+    /// The bed of a text whose cell has the box `cell`, of which `view` shows.
+    ///
+    /// That of a quarter turned text is as wide as the cell is high, `size`. So that is the
+    /// room for a number, which has fewer digits or is pound signs if it needs more
+    /// ([`super::fit`]).
+    ///
+    /// That of a slanted text is as large as the text. The upright box around it stands at the
+    /// `sides` of the cell. If the row is too low for it, only the part counts that the row has
+    /// room for, from where the text is held ([`Self::sides`]): the rest is cut at the row, and
+    /// what shows begins at the cell.
+    pub(super) fn bed(self, size: (f64, f64), cell: Xywh, sides: (HAlign, VAlign), view: Xywh) -> Bed {
+        let (sin, cos) = self.slope();
+        let up = if let Turn::By(1..) = self { sin } else { -sin };
+        let turn = Mat { a: cos, b: -up, c: up, d: cos, e: 0.0, f: 0.0 };
+        let shown = ((cell.3 - size.1 * cos) / sin).max(0.0).min(size.0);
+        let from = match self.sides(sides.0, sides.1).0 {
+            HAlign::Left => 0.0,
+            HAlign::Center => (size.0 - shown) / 2.0,
+            HAlign::Right => size.0 - shown,
         };
+        let (x, y, w, h) = turn.bounds((from, 0.0, shown, size.1));
+        let left = match sides.0 {
+            HAlign::Left => 0.0,
+            HAlign::Center => (cell.2 - w) / 2.0,
+            HAlign::Right => cell.2 - w,
+        };
+        let (top, _) = stack_lines(cell.3, h, h, 1, sides.1);
+        let turn = Mat { e: cell.0 + left - x, f: cell.1 + top - y, ..turn };
         let (x0, y0, across, down) = turn.inverse().bounds(view);
         let view = Rect { x0, y0, x1: x0 + across, y1: y0 + down };
-        Bed { origin: (0.0, 0.0), x: 0.0, y: 0.0, w: h, h: w, view, turn: Some(turn) }
+        Bed { origin: (0.0, 0.0), x: 0.0, y: 0.0, w: size.0, h: size.1, view, turn: Some(turn) }
     }
 
-    /// The pixels that a row needs for a quarter turned text whose longest line is `length`
-    /// pixels long: as much as a column for the same text, as Excel
-    /// wrote it in public files.
-    pub(super) fn height(self, length: f64) -> f64 {
-        (length + MARGIN_PX - 0.01).ceil()
+    /// How much of a slanted line shows at most in a row `high` pixels high, if its text has
+    /// `thick` pixels from its first line to its last.
+    pub(super) fn shown(self, high: f64, thick: f64) -> f64 {
+        (high + thick) / self.slope().0
+    }
+
+    /// The pixels that a row needs for a text whose longest line is `length` pixels long and
+    /// whose lines have `thick` pixels together, each as much as a row of one line. The length
+    /// has the margin that a column has for the same text, as Excel wrote it in public files
+    /// for quarter turns.
+    pub(super) fn height(self, length: f64, thick: f64) -> f64 {
+        let (sin, cos) = self.slope();
+        ((length + MARGIN_PX) * sin + thick * cos - 0.01).ceil()
     }
 }
 
@@ -118,3 +166,15 @@ pub(super) struct Bed {
     /// Takes what is drawn to where it stands on the page, if the text is turned.
     pub(super) turn: Option<Mat>,
 }
+
+impl Bed {
+    /// The upright box around the bed on the page.
+    pub(super) fn around(&self) -> Xywh {
+        self.turn.unwrap_or(Mat::IDENTITY).bounds((self.origin.0 + self.x, self.origin.1 + self.y, self.w, self.h))
+    }
+}
+
+/// The most lines of a slanted text that show, twice as many as the highest row has room for.
+/// Each line begins further to the side than the one before it, so without a limit a cell far
+/// from the window could have one in it.
+pub(super) const MOST_SLANTED: usize = 64;

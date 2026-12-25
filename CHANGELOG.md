@@ -186,6 +186,11 @@ are held stable regardless.
   beside it, and a number was made tiny. Such a text wraps by the height of its cell
   and is cut at it, a number that is longer than its cell is high shows as `####`,
   and a row without a height of its own is as high as its turned text is long.
+- Spreadsheets: a text that its cell slants, by any angle up or down, is slanted. It was
+  drawn level, so the headings of narrow columns ran over each other. Such a text runs
+  over the cells beside it, empty or not, and is cut at its row. A row without a height
+  of its own is as high as that needs. Borders and fills stay upright, where Excel
+  slants them too.
 - Spreadsheets: "shrink to fit" makes a text smaller until it has room in its cell.
   Only numbers became smaller, and a text ran over the cells next to it.
 - Spreadsheets and charts: numbers show as their format asks in many more

@@ -11,6 +11,7 @@ use crate::sml::SmlRenderer;
 
 use super::calibri_font_cache;
 use super::look_tests::{drawn, open, painted};
+use super::pane_tests::paint_ops;
 
 /// The width of a column that the file gives none.
 const COLUMN: f64 = 61.0;
@@ -297,6 +298,100 @@ fn an_icon_takes_its_part_of_the_cell_from_a_turned_number() {
     }
 }
 
+/// The upright box around the turned text is at the sides of the cell, with the margin of a
+/// level text at both ends of the line.
+#[test]
+fn a_slanted_text_stands_where_its_alignment_puts_it() {
+    let sides = ["left", "center", "right"].iter().flat_map(|h| ["top", "center", "bottom"].map(|v| (h, v)));
+    for (turn, up) in [(45, 45.0), (135, -45.0), (1, 1.0), (91, -1.0), (89, 89.0), (179, -89.0), (30, 30.0)] {
+        let formats: Vec<_> = sides.clone().map(|(h, v)| format!(r#"textRotation="{turn}" horizontal="{h}" vertical="{v}""#)).collect();
+        let formats: Vec<_> = formats.iter().map(|a| (0, a.as_str())).collect();
+        let cells: String = ('A'..='I').enumerate().map(|(i, col)| text(&format!("{col}1"), i + 1, "one")).collect();
+        let (sin, cos) = f64::to_radians(up).abs().sin_cos();
+        let (w, h) = ((width("one") + 6.0) * cos + LINE * sin, (width("one") + 6.0) * sin + LINE * cos);
+        for view in seen(&sheet(&formats, Some(67.5), &cells, "")) {
+            assert_eq!(view.len(), 9);
+            for (i, line) in view.iter().enumerate() {
+                let x = COLUMN * i as f64 + [0.0, (COLUMN - w) / 2.0, COLUMN - w][i / 3];
+                let y = [0.0, (90.0 - h) / 2.0, 90.0 - h][i % 3];
+                let around = (x + 3.0 * cos, y + 3.0 * sin, w - 6.0 * cos, h - 6.0 * sin);
+                assert!(near(line.around, around) && (line.up - up).abs() < 1e-6, "{}: {line:?} {around:?}", formats[i].1);
+            }
+        }
+    }
+}
+
+/// It is cut at its row alone, and what shows of it begins at its cell.
+#[test]
+fn a_slanted_text_runs_over_the_cells_beside_it() {
+    let words = "a text that is longer than its row is high and its cell is wide";
+    let formats = [(0, r#"textRotation="45""#), (0, r#"textRotation="135" vertical="top""#), (0, r#"textRotation="45" vertical="top""#)];
+    let cells = text("A1", 1, words) + &number("B1", 0, "5") + &text("D1", 2, words) + &text("G1", 3, words) + &text("Z1", 0, "z");
+    let r = sheet(&formats, Some(67.5), &cells, "");
+    let [grid, _] = seen(&r);
+    assert_eq!(said(&grid), [words, "5", words, words, "z"]);
+    for line in [&grid[0], &grid[2], &grid[3]] {
+        assert!(line.cut.0 <= 0.0 && line.cut.1 == 0.0 && line.cut.2 > 1000.0 && line.cut.3 == 90.0, "{line:?}");
+    }
+    let inset = 3.0 * 0.5_f64.sqrt();
+    let (up, down, end) = (grid[0].around, grid[2].around, grid[3].around);
+    assert!((up.0 - inset).abs() < 0.02 && (up.1 + up.3 - 90.0 + inset).abs() < 0.02, "it starts at the foot of its cell: {up:?}");
+    assert!((down.0 - 3.0 * COLUMN - inset).abs() < 0.02 && (down.1 - inset).abs() < 0.02, "it starts at the top: {down:?}");
+    // Held at the top is held at its end. 90 pixels of the row show as many from left to right.
+    let shown = 90.0;
+    assert!((end.1 - inset).abs() < 0.02 && (end.0 + end.2 - 6.0 * COLUMN - shown + inset).abs() < 0.02, "it ends at the top: {end:?}");
+    // No gridline is painted over.
+    let white = |r: &SmlRenderer| {
+        let (views, corner) = painted(r, &calibri_font_cache());
+        views.map(|cmds| drawn(cmds, corner).marks.iter().filter(|(color, _)| color == "#ffffff").count())
+    };
+    assert_eq!(white(&r), white(&sheet(&formats, Some(67.5), &(number("A1", 0, "5") + &text("Z1", 0, "z")), "")));
+}
+
+/// A column of a window can be left of all that it shows, and the text of its cell not.
+#[test]
+fn a_slanted_text_shows_where_its_cell_does_not() {
+    let words = "a text that is longer than its cell";
+    let rows = format!(r#"<row r="1" ht="300">{}</row>"#, text("A1", 1, words) + &text("Z1", 0, "z"));
+    let xf = r#"<cellXfs><xf/><xf><alignment textRotation="30"/></xf></cellXfs>"#;
+    let r = open(&format!("{FONTS}{xf}"), &format!("<sheetData>{rows}</sheetData>"));
+    let shows = |scroll: f64| {
+        let cmds = paint_ops(&r, &calibri_font_cache(), scroll, 0.0, 400.0, 500.0, None);
+        cmds.iter().any(|cmd| matches!(cmd, DrawCmd::FillText { text, .. } if text == words))
+    };
+    let end = (width(words) + 6.0) * 30_f64.to_radians().cos() + LINE / 2.0;
+    assert!(end > 2.0 * COLUMN && shows(0.0) && shows(end - 5.0) && !shows(end + 5.0));
+}
+
+/// There is no width that a slanted number could be fitted to, so it shows in full. A text
+/// that wraps has a line for each of the file.
+#[test]
+fn what_a_slanted_cell_shows() {
+    let formats = [(0, r#"textRotation="60""#), (0, r#"textRotation="60" wrapText="1""#), (0, r#"textRotation="60" shrinkToFit="1""#)];
+    let cells = number("A1", 1, "123456789") + &text("C1", 2, "one two three four five\nsix") + &text("E1", 1, "one\ntwo") + &text("G1", 3, "one two three four five");
+    for view in seen(&sheet(&formats, Some(30.0), &cells, "")) {
+        assert_eq!(said(&view), ["123,456,789.00", "one two three four five", "six", "one two", "one two three four five"]);
+        assert!(view.iter().all(|line| line.size == 11.0), "{view:?}");
+        // The second line is below the first, across the way that they read.
+        let (sin, cos) = 60_f64.to_radians().sin_cos();
+        let start = |line: &Seen| (line.around.0, line.around.1 + line.around.3);
+        let (first, second) = (start(&view[1]), start(&view[2]));
+        assert!((second.0 - first.0 - 19.0 * sin).abs() < 0.02 && (second.1 - first.1 - 19.0 * cos).abs() < 0.02, "{first:?} {second:?}");
+    }
+}
+
+/// The line under a slanted text slants with it.
+#[test]
+fn a_line_under_a_slanted_text_is_drawn_turned() {
+    let r = sheet(&[(1, r#"textRotation="45""#)], Some(67.5), &text("A1", 1, "one"), "");
+    let (views, _) = painted(&r, &calibri_font_cache());
+    for cmds in views {
+        let rects: Vec<_> = transform_at_each_cmd(&cmds).into_iter().filter(|(_, m)| m[1] != 0.0).collect();
+        let long = |cmd: &DrawCmd| matches!(cmd, DrawCmd::FillRect { w, h, .. } if (w - width("one")).abs() < 0.01 && *h == 1.0);
+        assert_eq!(rects.iter().filter(|(cmd, _)| long(cmd)).count(), 1, "{rects:?}");
+    }
+}
+
 /// The height of the first row, on the grid and on paper, where the file gives none.
 fn fitted(formats: &[(usize, &str)], cells: &str, rest: &str) -> f64 {
     let xfs: String = formats.iter().map(|(font, a)| format!(r#"<xf numFmtId="4" fontId="{font}"><alignment {a}/></xf>"#)).collect();
@@ -326,6 +421,28 @@ fn a_row_is_as_high_as_its_turned_text_is_long() {
     assert_eq!(fitted(&up, &text("A1", 1, words), r#"<mergeCells><mergeCell ref="A1:B1"/></mergeCells>"#), 20.0, "a merged one does not count");
 }
 
+/// As high as the box around the turned lines, each as much as a row of one line.
+#[test]
+fn a_row_is_as_high_as_its_slanted_text_needs() {
+    let need = |words: &str, lines: f64, degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        ((width(words) + 5.0) * sin + 19.0 * lines * cos).ceil()
+    };
+    let turned = |turn: u32, wrap: u32| format!(r#"textRotation="{turn}" wrapText="{wrap}""#);
+    let words = "one two three\nfour five";
+    let (up, down, wraps) = (turned(45, 0), turned(120, 0), turned(45, 1));
+    let formats = [(0, up.as_str()), (0, down.as_str()), (0, wraps.as_str())];
+    assert_eq!(fitted(&formats, &text("A1", 1, words), ""), need("one two three four five", 1.0, 45.0));
+    assert_eq!(fitted(&formats, &text("A1", 2, words), ""), need("one two three four five", 1.0, 30.0));
+    assert_eq!(fitted(&formats, &text("A1", 3, words), ""), need("one two three", 2.0, 45.0));
+    assert_eq!(fitted(&formats, &number("A1", 1, "1234567.5"), ""), need("1,234,567.50", 1.0, 45.0));
+    // The whole text shows in the row that it makes.
+    for view in seen(&sheet(&formats, None, &text("A1", 3, words), "")) {
+        let (top, foot) = view.iter().fold((f64::MAX, 0.0_f64), |(top, foot), line| (top.min(line.around.1), foot.max(line.around.1 + line.around.3)));
+        assert!(top > 0.0 && foot < need("one two three", 2.0, 45.0), "{view:?}");
+    }
+}
+
 /// A number is as long as where it is fitted to its cell, so its row does not turn it to
 /// pound signs.
 #[test]
@@ -353,4 +470,30 @@ fn of_very_long_turned_texts_a_part_is_drawn() {
         let held = |line: &Seen| if v == "top" { line.around.1 } else { line.around.1 + line.around.3 };
         assert!((held(first) - held(last)).abs() < 0.02 && last.around.3 > 90.0, "{} {}", held(first), held(last));
     }
+}
+
+/// No row shows much of a text that is slanted, however long it is, nor many of its lines.
+#[test]
+fn of_very_long_slanted_texts_a_part_is_drawn() {
+    let long = "word ".repeat(MAX_CELL_CHARS / 5);
+    for v in ["top", "center", "bottom"] {
+        let format = format!(r#"textRotation="45" vertical="{v}""#);
+        let cells: String = ('A'..='J').map(|col| text(&format!("{col}1"), 1, &long)).collect();
+        let [view, _] = seen(&sheet(&[(0, &format)], Some(67.5), &cells, ""));
+        let (first, last) = (&view[0], &view[9]);
+        assert!(first.text.len() > 32_000 && last.text.len() < 1024, "{}", last.text.len());
+        // What is held in the row stands at the same place in its cell.
+        let (first, last) = (first.around, last.around);
+        let held = |(x, y, w, h): Xywh| match v {
+            "bottom" => (x, y + h),
+            "top" => (x + w, y),
+            _ => (x + w / 2.0, y + h / 2.0),
+        };
+        let (a, b) = (held(first), held(last));
+        assert!((b.0 - a.0 - 9.0 * COLUMN).abs() < 0.02 && (b.1 - a.1).abs() < 0.02 && last.3 > 90.0, "{v}: {a:?} {b:?}");
+    }
+    let lines = "word\n".repeat(MAX_CELL_CHARS / 5);
+    let cells: String = ('A'..='J').map(|col| text(&format!("{col}1"), 1, &lines)).collect();
+    let [view, _] = seen(&sheet(&[(0, r#"textRotation="45" wrapText="1""#)], Some(67.5), &cells, ""));
+    assert!((10..=640).contains(&view.len()), "{}", view.len());
 }
