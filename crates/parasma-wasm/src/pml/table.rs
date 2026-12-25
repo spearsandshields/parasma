@@ -44,22 +44,20 @@
 //! explicit run text keeps its own colour) — the override precedence. A built-in
 //! GUID not present in the part leaves the table unstyled (the built-in style
 //! table is out of scope). Banding / first-row / etc. apply only when their
-//! tblPr flag is set. Scheme colours resolve through the shared [`SlideTheme`]
+//! tblPr flag is set. Scheme colours resolve through the shared [`BodyTheme`]
 //! schemeClr machinery (tint/lumMod/shade transforms included).
 
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::engine::fonts::FontCache;
 use crate::engine::shape::{line_dash, line_width_px, ShapeOutline};
+use crate::engine::text_body::{color_choice_css, solid_fill_hex, BodyParagraph, BodyTheme, CellTextDefaults};
 use crate::engine::typed_xml::{read_element, xml_reader};
 use crate::engine::units::emu_to_px;
 
 use ooxml_dml::types::{CTTable, CTTableStyleList};
 
-use super::shape::{
-    build_paragraphs_from_styled, color_choice_css, line_fill_hex, solid_fill_hex,
-    CellTextDefaults, SlideParagraph, SlideTheme, BODY_DEFAULT_PT,
-};
+use super::shape::{build_paragraphs_from_styled, line_fill_hex, BODY_DEFAULT_PT};
 
 /// Default cell text inset (EMU) when `tcPr` omits a `marL/R/T/B` (§21.1.3.17 —
 /// PowerPoint's defaults are 0.1in L/R = 91440 EMU, 0.05in T/B = 45720 EMU).
@@ -166,7 +164,7 @@ fn resolve_cell_style(
     c: usize,
     nrows: usize,
     ncols: usize,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
 ) -> ResolvedCellStyle {
     let mut acc = ResolvedCellStyle::default();
 
@@ -241,7 +239,7 @@ fn resolve_cell_style(
 fn overlay_part(
     acc: &mut ResolvedCellStyle,
     part: Option<&ooxml_dml::types::CTTablePartStyle>,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
 ) {
     let Some(part) = part else {
         return;
@@ -294,7 +292,7 @@ fn overlay_part(
 /// `fillRef` (style-matrix indirection) is out of scope → `None`.
 fn part_fill_hex(
     fill: Option<&ooxml_dml::types::EGThemeableFillStyle>,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
 ) -> Option<String> {
     use ooxml_dml::types::EGThemeableFillStyle;
     match fill? {
@@ -309,7 +307,7 @@ fn part_fill_hex(
 /// `None` (no border on that edge).
 fn themeable_line_outline(
     edge: Option<&ooxml_dml::types::CTThemeableLineStyle>,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
 ) -> Option<ShapeOutline> {
     line_to_outline(edge?.line.as_deref(), theme)
 }
@@ -357,7 +355,7 @@ pub(crate) struct TableCell {
     pub text_w: f64,
     /// Vertical anchoring of the text block within the cell (`tcPr@anchor`).
     pub anchor: CellAnchor,
-    pub paragraphs: Vec<SlideParagraph>,
+    pub paragraphs: Vec<BodyParagraph>,
 }
 
 /// Vertical anchoring of a cell's text block (`tcPr@anchor`, §21.1.3.17).
@@ -378,7 +376,7 @@ pub(crate) enum CellAnchor {
 pub(crate) fn build_slide_table(
     item: &TableItem,
     styles: &TableStyles,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
     font_cache: &FontCache,
 ) -> SlideTable {
     use ooxml_dml::TableExt;
@@ -527,7 +525,7 @@ fn parse_coord(s: &str) -> i64 {
 
 /// A cell's solid fill (`tcPr/solidFill/srgbClr`) as `#rrggbb`, if present.
 /// Reuses the shared DML fill→srgbClr extraction. Theme/gradient deferred.
-fn cell_fill(tc: &ooxml_dml::types::CTTableCell, theme: &SlideTheme) -> Option<String> {
+fn cell_fill(tc: &ooxml_dml::types::CTTableCell, theme: &BodyTheme) -> Option<String> {
     let pr = tc.tc_pr.as_deref()?;
     solid_fill_hex(pr.fill_properties.as_deref(), theme)
 }
@@ -538,7 +536,7 @@ fn cell_fill(tc: &ooxml_dml::types::CTTableCell, theme: &SlideTheme) -> Option<S
 /// `None` for that edge.
 fn cell_borders(
     tc: &ooxml_dml::types::CTTableCell,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
 ) -> (
     Option<ShapeOutline>,
     Option<ShapeOutline>,
@@ -562,7 +560,7 @@ fn cell_borders(
 /// A line with no fill drawn here returns `None` (no border drawn).
 fn line_to_outline(
     ln: Option<&ooxml_dml::types::LineProperties>,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
 ) -> Option<ShapeOutline> {
     let ln = ln?;
     let color = line_fill_hex(ln.line_fill_properties.as_deref(), theme)?;
@@ -634,7 +632,7 @@ mod tests {
                 &[(500_000, 2), (700_000, 2)],
             ),
         };
-        let st = build_slide_table(&item, &TableStyles::default(), &SlideTheme::default(), &FontCache::new());
+        let st = build_slide_table(&item, &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
         assert_eq!(st.cells.len(), 4, "2×2 un-merged grid → 4 cells");
 
         // Cell (0,0): x = off_x, y = off_y, w = col0, h = row0.
@@ -662,7 +660,7 @@ mod tests {
             off_y: 0,
             table: build_test_table(&[1_000_000], &[(500_000, 1)]),
         };
-        let st = build_slide_table(&item, &TableStyles::default(), &SlideTheme::default(), &FontCache::new());
+        let st = build_slide_table(&item, &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
         let c = &st.cells[0];
         assert_eq!(c.text_x, c.x + emu_to_px(DEFAULT_MAR_LR_EMU));
         assert_eq!(c.text_y, c.y + emu_to_px(DEFAULT_MAR_TB_EMU));
@@ -686,7 +684,7 @@ mod tests {
             off_y: 0,
             table,
         };
-        let st = build_slide_table(&item, &TableStyles::default(), &SlideTheme::default(), &FontCache::new());
+        let st = build_slide_table(&item, &TableStyles::default(), &BodyTheme::default(), &FontCache::new());
         assert_eq!(st.cells.len(), 1, "only the spanning cell draws a box");
         // The spanning cell covers both columns.
         assert_eq!(st.cells[0].w, emu_to_px(2_000_000));
@@ -710,7 +708,7 @@ mod tests {
         let st = build_slide_table(
             &item,
             &TableStyles::default(),
-            &SlideTheme::default(),
+            &BodyTheme::default(),
             &FontCache::new(),
         );
         assert_eq!(st.cells.len(), 1, "only the spanning cell draws a box");
@@ -726,7 +724,7 @@ mod tests {
         let st = build_slide_table(
             &item,
             &TableStyles::default(),
-            &SlideTheme::default(),
+            &BodyTheme::default(),
             &FontCache::new(),
         );
         assert_eq!(st.cells[0].h, emu_to_px(500_000), "overshoot clamps to the grid");

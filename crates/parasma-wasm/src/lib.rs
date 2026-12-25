@@ -7105,7 +7105,7 @@ impl Viewer {
         &self,
         query: &'a str,
         idx: usize,
-    ) -> Option<pml::PmlSearchHighlight<'a>> {
+    ) -> Option<engine::text_body::BodyHighlight<'a>> {
         if query.is_empty() {
             return None;
         }
@@ -7113,7 +7113,7 @@ impl Viewer {
             Some((p, i)) if p == idx => Some(i),
             _ => None,
         };
-        Some(pml::PmlSearchHighlight {
+        Some(engine::text_body::BodyHighlight {
             needle: query,
             opts: self.search_opts.get(),
             fill: SEARCH_FILL_COLOR,

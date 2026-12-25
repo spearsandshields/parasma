@@ -16,89 +16,23 @@
 
 use std::collections::HashMap;
 
-use crate::engine::counter;
 use crate::engine::effect::OuterShadow;
-use crate::engine::fonts::{self, font_metrics, DEFAULT_FONT_FAMILY, FontCache};
+use crate::engine::fonts::FontCache;
 use crate::engine::geom::PathCmd;
 use crate::engine::images::PictureStyle;
 use crate::engine::shape::{
     blip_alpha_mod_fix, blip_fill_crop, outer_shadow, shape_line, LineEnds, ShapeFill,
     ShapeOutline, ShapePaint,
 };
+use crate::engine::text_body::{
+    build_paragraphs_from_inner, list_style_from, resolve_scheme_color, text_anchor, text_insets, text_wrap,
+    BodyParagraph, BodyTheme, CellTextDefaults, ListStyle, TextInsets, TextStyleChain, VAnchor, WrapMode,
+};
 use crate::engine::transform::{EmuBox, GroupTransform, Mat, Transform, Xywh};
-use crate::engine::units::{emu_to_px, pt_to_px};
+use crate::engine::units::emu_to_px;
 
-use ooxml_dml::ext::{TextParagraphExt, TextRunExt};
 use ooxml_pml::ext::ShapeExt;
 use ooxml_pml::types::Shape;
-
-/// The resolved colour context for a slide: the 12-slot theme `clrScheme`
-/// (§20.1.6.2 — `dk1 lt1 dk2 lt2 accent1-6 hlink folHlink`, each already a
-/// `#rrggbb`/`RRGGBB` hex with `dk1/lt1` sysClr resolved via `lastClr`) plus the
-/// slideMaster `<p:clrMap>` (§19.3.1.6) mapping the placeholder names
-/// `bg1/tx1/bg2/tx2` to scheme slots (possibly SWAPPED). A `<a:schemeClr>`
-/// resolves against this: `bg1/tx1/bg2/tx2` go through `clrmap` first, every
-/// other slot (and `dk1/lt1/dk2/lt2`) reads `scheme` directly. Built once per
-/// presentation in `from_pptx` (single master/theme — per-slide theme override
-/// is a follow-on) and threaded into the colour sites. An empty theme (parse
-/// miss) yields `None` for every `schemeClr` (scheme colours then drop out).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct SlideTheme {
-    /// slot name (`dk1`/`lt1`/`accent1`/…) → `RRGGBB` (no `#`).
-    pub scheme: HashMap<String, String>,
-    /// placeholder name (`bg1`/`tx1`/`bg2`/`tx2`/…) → scheme slot name.
-    pub clrmap: HashMap<String, String>,
-    /// The theme `<a:fontScheme>` typefaces (§20.1.4.1.18). Runs whose
-    /// `rPr` names a `+mj-…`/`+mn-…` theme ref (or no font at all) resolve
-    /// through here.
-    pub fonts: ThemeFontScheme,
-}
-
-/// The six theme fontScheme typefaces (§20.1.4.1.24/.25 majorFont/minorFont ×
-/// latin/ea/cs). Each is `None` when the theme part was missing/garbled, and
-/// `Some("")` when the theme writes an EMPTY typeface (PowerPoint's CJK themes
-/// write `<a:ea typeface=""/>` and delegate EA to the latin face via the
-/// script-supplemental table — we approximate that delegation by falling back
-/// to the latin slot, see [`run_doc_east_asia`]).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ThemeFontScheme {
-    pub major_latin: Option<String>,
-    pub minor_latin: Option<String>,
-    pub major_ea: Option<String>,
-    pub minor_ea: Option<String>,
-    pub major_cs: Option<String>,
-    pub minor_cs: Option<String>,
-}
-
-impl ThemeFontScheme {
-    /// Resolve a DML theme-font reference (`+mj-lt`/`+mn-ea`/… — §20.1.4.1) to
-    /// its typeface, or pass a literal name through. Returns `None` for an
-    /// empty/unfilled slot (callers then apply their slot-specific fallback).
-    pub(crate) fn resolve_ref(&self, name: &str) -> Option<String> {
-        let mapped = match name {
-            "+mj-lt" => self.major_latin.as_deref(),
-            "+mn-lt" => self.minor_latin.as_deref(),
-            "+mj-ea" => self.major_ea.as_deref(),
-            "+mn-ea" => self.minor_ea.as_deref(),
-            "+mj-cs" => self.major_cs.as_deref(),
-            "+mn-cs" => self.minor_cs.as_deref(),
-            other => Some(other),
-        };
-        mapped.filter(|s| !s.is_empty()).map(str::to_owned)
-    }
-}
-
-impl SlideTheme {
-    /// Resolve a scheme slot name (`dk1`/`accent1`/…) to its `#rrggbb` hex.
-    fn slot_hex(&self, slot: &str) -> Option<String> {
-        self.scheme.get(slot).map(|h| format!("#{}", h.to_lowercase()))
-    }
-}
-
-/// Default run colour when a run sets no `solidFill` (near-black, matches the
-/// SML cell-text tone). PowerPoint's true default comes from the theme/txStyles
-/// chain; this constant is the honest final fallback.
-const DEFAULT_RUN_COLOR: &str = "#1f2328";
 
 /// Type-based size FINAL fallback for runs whose `rPr` carries no
 /// explicit `sz` AND whose lstStyle→txStyles chain provides none: titles read
@@ -261,45 +195,6 @@ pub(crate) struct PictureItem {
     pub style: Option<Box<PictureStyle>>,
 }
 
-/// Vertical anchoring of a shape's text block within its box (`bodyPr@anchor`,
-/// §21.1.2.1.1). Absent → top (the DrawingML default); `ctr` → centred; `b` →
-/// bottom. `just`/`dist` collapse to top (no vertical justification).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VAnchor {
-    Top,
-    Center,
-    Bottom,
-}
-
-/// Text wrapping of a shape's text body (`bodyPr@wrap`, §21.1.2.1.1). `square`
-/// (the default when absent) wraps text to the text box (the shape box inset by
-/// the bodyPr insets); `none` lays each paragraph on a single line that may
-/// overflow the box (no wrapping). Table cells always wrap (their
-/// text box is the cell inset by the tcPr margins).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WrapMode {
-    Square,
-    None,
-}
-
-/// The text-box insets (`bodyPr@lIns/tIns/rIns/bIns`, §21.1.2.1.1) in CSS px.
-/// PowerPoint defaults: lIns/rIns = 91440 EMU (~0.1in), tIns/bIns = 45720 EMU
-/// (~0.05in). The available text width is `box_w - left - right`; the text-box
-/// origin is `(box_x + left, box_y + top)`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TextInsets {
-    pub left: f64,
-    pub top: f64,
-    pub right: f64,
-    pub bottom: f64,
-}
-
-/// PowerPoint default body insets in EMU (§21.1.2.1.1).
-pub(crate) const DEFAULT_L_INS_EMU: i64 = 91_440;
-pub(crate) const DEFAULT_T_INS_EMU: i64 = 45_720;
-pub(crate) const DEFAULT_R_INS_EMU: i64 = 91_440;
-pub(crate) const DEFAULT_B_INS_EMU: i64 = 45_720;
-
 /// One positioned shape on a slide. Carries the pixel box (resolved from the
 /// shape's own `a:xfrm`, else the inherited layout-placeholder box, else a
 /// `sldSz`-derived default) plus the laid-out text lines. Its paint (fill,
@@ -317,7 +212,7 @@ pub(crate) struct SlideShape {
     /// Its geometry, fill, outline and shadow, drawn upright in the frame.
     pub paint: ShapePaint,
     /// Text paragraphs, each a list of styled runs. Empty for fill-only shapes.
-    pub paragraphs: Vec<SlideParagraph>,
+    pub paragraphs: Vec<BodyParagraph>,
     /// Vertical anchoring of the text block within the box (`bodyPr@anchor`).
     /// Most slide shapes carry `anchor="ctr"`; the painter offsets the text
     /// stack accordingly (an always-top-anchored stack misplaces captions).
@@ -374,60 +269,6 @@ pub(crate) struct SlideConnector {
     /// The shadow the connector casts (`a:effectLst/a:outerShdw`,
     /// §20.1.8.45), `None` for one that casts none.
     pub shadow: Option<OuterShadow>,
-}
-
-/// Horizontal alignment of a slide paragraph (`pPr@algn`, §21.1.2.2.1).
-/// Resolves left/centre/right/justify; `justLow`/`dist`/`thaiDist` collapse to
-/// the nearest of these (justify→justify, the script-specific ones→left).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ParaAlign {
-    Left,
-    Center,
-    Right,
-    Justify,
-}
-
-/// One paragraph of slide text — a sequence of styled runs, wrapped to the
-/// text box per the shape's `bodyPr@wrap` ([`WrapMode`]; auto-fit is not
-/// applied). It carries horizontal alignment
-/// (`pPr@algn`), an optional bullet, and the first-line / continuation
-/// indents.
-#[derive(Debug, Clone)]
-pub(crate) struct SlideParagraph {
-    pub runs: Vec<SlideRun>,
-    /// Horizontal alignment within the shape box (§21.1.2.2.1). Defaults to
-    /// `Left` when `pPr@algn` is absent.
-    pub align: ParaAlign,
-    /// Bullet text to draw at the first line's start: a `buChar` glyph
-    /// (§21.1.2.4.3) or a FORMATTED `buAutoNum` ordinal (§21.1.2.4.1, e.g.
-    /// "1." / "a)"), resolved through the pPr → lstStyle → txStyles chain
-    /// (inheritance chain). `None` = no bullet.
-    pub bullet: Option<String>,
-    /// First-line left offset in px from the text-box edge — `marL + indent`
-    /// (§21.1.2.2.7 pPr@marL/@indent, the hanging-bullet line), floored at 0.
-    /// 0.0 when the chain provides no indent (the pre-#62 layout).
-    pub indent_first_px: f64,
-    /// Wrapped-continuation-line left offset in px — `marL` (the text edge).
-    pub indent_rest_px: f64,
-}
-
-/// One styled text run.
-#[derive(Debug, Clone)]
-pub(crate) struct SlideRun {
-    pub text: String,
-    pub font_pt: f64,
-    pub bold: bool,
-    pub italic: bool,
-    /// Resolved (substitute-aware) font family for canvas + shaping (the
-    /// latin/ascii slot, §21.1.2.3.24 / §17.3.2.26).
-    pub family: String,
-    /// Resolved East Asian font-slot family (`rPr/ea` → theme `+m?-ea` →
-    /// theme-delegated latin → engine CJK default, §17.3.2.26). CJK
-    /// segments measure AND paint with this face so measured == painted.
-    pub family_east_asia: String,
-    /// Resolved Complex Script font-slot family (`rPr/cs` chain, §17.3.2.26).
-    pub family_complex: String,
-    pub color: String,
 }
 
 /// Flatten a `p:grpSp` group tree into a document-order list of `(Shape,
@@ -586,138 +427,6 @@ pub(crate) fn layout_placeholder_geom(layout_shapes: &[Shape]) -> LayoutGeom {
 
 // ─── The lstStyle → txStyles text-property inheritance chain ─────────────────
 
-/// A resolved bullet directive from a `pPr`/`lvlXpPr` (§21.1.2.4.x): an explicit
-/// suppression (`buNone`, §21.1.2.4.8), a character bullet (`buChar`,
-/// §21.1.2.4.3), or an auto-numbered bullet (`buAutoNum`, §21.1.2.4.1) with its
-/// scheme + `@startAt`.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum BulletSpec {
-    /// `buNone` — the author suppressed the bullet at this level.
-    None,
-    /// `buChar@char`, XML-entity decoded.
-    Char(String),
-    /// `buAutoNum@type` (the scheme token, e.g. `arabicPeriod`) + `@startAt`
-    /// (spec default 1).
-    AutoNum { scheme: String, start_at: i32 },
-}
-
-/// One level's inheritable text properties, extracted from a
-/// `TextParagraphProperties` (a `lvlXpPr`/`defPPr` in a `lstStyle`/`txStyles`
-/// part, or a paragraph's own `pPr`). Every field is `Option` — a `None` falls
-/// through to the next chain layer.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct LevelStyle {
-    /// `defRPr@sz` in points (§21.1.2.3.9 — hundredths of a point in XML).
-    pub sz_pt: Option<f64>,
-    /// `defRPr@b`.
-    pub bold: Option<bool>,
-    /// `defRPr/latin@typeface` (may be a `+mj-lt`/`+mn-lt` theme ref).
-    pub latin: Option<String>,
-    /// `@marL` — the level's left margin (text edge) in EMU (§21.1.2.2.7).
-    pub mar_l_emu: Option<i64>,
-    /// `@indent` — the first-line (bullet) offset relative to `marL`, EMU
-    /// (negative = hanging bullet).
-    pub indent_emu: Option<i64>,
-    /// The level's bullet directive.
-    pub bullet: Option<BulletSpec>,
-}
-
-impl LevelStyle {
-    /// Overlay `other` UNDER `self`: any field `self` leaves `None` takes
-    /// `other`'s value (first-Some-wins chain merge).
-    fn or(mut self, other: &LevelStyle) -> LevelStyle {
-        self.sz_pt = self.sz_pt.or(other.sz_pt);
-        self.bold = self.bold.or(other.bold);
-        if self.latin.is_none() {
-            self.latin = other.latin.clone();
-        }
-        self.mar_l_emu = self.mar_l_emu.or(other.mar_l_emu);
-        self.indent_emu = self.indent_emu.or(other.indent_emu);
-        if self.bullet.is_none() {
-            self.bullet = other.bullet.clone();
-        }
-        self
-    }
-
-    fn is_empty(&self) -> bool {
-        self.sz_pt.is_none()
-            && self.bold.is_none()
-            && self.latin.is_none()
-            && self.mar_l_emu.is_none()
-            && self.indent_emu.is_none()
-            && self.bullet.is_none()
-    }
-}
-
-/// A 9-level list style (`lvl1pPr`..`lvl9pPr` + `defPPr`, §21.1.2.4.12) — one
-/// layer of the text-property inheritance chain (a shape's own `lstStyle`, a layout
-/// placeholder's, or one of the master `txStyles` §19.3.1.52).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ListStyle {
-    /// `defPPr` — the base every level falls through to within this layer.
-    pub def: LevelStyle,
-    /// `lvl1pPr`..`lvl9pPr`, indexed by 0-based level.
-    pub levels: [Option<LevelStyle>; 9],
-}
-
-impl ListStyle {
-    /// This layer's contribution for 0-based level `lvl`: the level entry
-    /// overlaid on the layer's `defPPr`.
-    fn level(&self, lvl: usize) -> LevelStyle {
-        match self.levels.get(lvl).and_then(|l| l.as_ref()) {
-            Some(l) => l.clone().or(&self.def),
-            None => self.def.clone(),
-        }
-    }
-}
-
-/// Extract a [`LevelStyle`] from one `TextParagraphProperties`.
-pub(crate) fn level_style_from(p: &ooxml_dml::types::TextParagraphProperties) -> LevelStyle {
-    use ooxml_dml::types::EGTextBullet;
-    let def = p.def_r_pr.as_deref();
-    let bullet = p.text_bullet.as_deref().map(|b| match b {
-        EGTextBullet::BuNone(_) => BulletSpec::None,
-        EGTextBullet::BuChar(bc) => {
-            BulletSpec::Char(crate::engine::raw_xml::decode_char_refs(&bc.char))
-        }
-        EGTextBullet::BuAutoNum(an) => BulletSpec::AutoNum {
-            scheme: an.r#type.to_string(),
-            start_at: an.start_at.unwrap_or(1),
-        },
-        // Image bullets stay the flat round glyph (a documented floor).
-        EGTextBullet::BuBlip(_) => BulletSpec::Char(DEFAULT_BODY_BULLET.to_string()),
-    });
-    LevelStyle {
-        sz_pt: def.and_then(|d| d.sz).map(|sz| f64::from(sz) / 100.0),
-        bold: def.and_then(|d| d.b),
-        latin: def.and_then(|d| d.latin.as_ref()).map(|f| f.typeface.clone()),
-        mar_l_emu: p.mar_l.map(i64::from),
-        indent_emu: p.indent.map(i64::from),
-        bullet,
-    }
-}
-
-/// Build a [`ListStyle`] from a fork-parsed `CTTextListStyle`.
-pub(crate) fn list_style_from(ls: &ooxml_dml::types::CTTextListStyle) -> ListStyle {
-    let lvl = |p: &Option<Box<ooxml_dml::types::TextParagraphProperties>>| {
-        p.as_deref().map(level_style_from).filter(|l| !l.is_empty())
-    };
-    ListStyle {
-        def: ls.def_p_pr.as_deref().map(level_style_from).unwrap_or_default(),
-        levels: [
-            lvl(&ls.lvl1p_pr),
-            lvl(&ls.lvl2p_pr),
-            lvl(&ls.lvl3p_pr),
-            lvl(&ls.lvl4p_pr),
-            lvl(&ls.lvl5p_pr),
-            lvl(&ls.lvl6p_pr),
-            lvl(&ls.lvl7p_pr),
-            lvl(&ls.lvl8p_pr),
-            lvl(&ls.lvl9p_pr),
-        ],
-    }
-}
-
 /// The slide master's `<p:txStyles>` (§19.3.1.52): the per-role default list
 /// styles rPr-less placeholder text inherits when neither the shape's own
 /// `lstStyle` nor the layout placeholder's provides a value. Parsed once per
@@ -754,28 +463,6 @@ impl MasterTextStyles {
         [self.title.as_ref(), self.body.as_ref(), self.other.as_ref()]
             .into_iter()
             .flatten()
-    }
-}
-
-/// The merged text-property chain for ONE shape, layered weakest-last:
-/// the shape's own `txBody/lstStyle` → the matching LAYOUT placeholder's
-/// `lstStyle` → the master `txStyles` role style. Theme font refs stay
-/// UNresolved here (resolved at use through [`ThemeFontScheme::resolve_ref`]);
-/// the type-based size default remains the caller's FINAL fallback.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct TextStyleChain {
-    layers: Vec<ListStyle>,
-}
-
-impl TextStyleChain {
-    /// The merged properties for 0-based level `lvl`: per-field first-Some
-    /// across the layers (each layer already overlays its level on its defPPr).
-    pub(crate) fn level(&self, lvl: usize) -> LevelStyle {
-        let mut acc = LevelStyle::default();
-        for layer in &self.layers {
-            acc = acc.or(&layer.level(lvl));
-        }
-        acc
     }
 }
 
@@ -825,56 +512,6 @@ pub(crate) fn resolve_master_ph(
     master.resolve(Some(alias), ph_idx)
 }
 
-/// Format an auto-numbered bullet (§21.1.2.4.1) for 1-based ordinal `n` under
-/// `scheme`. The BASIC schemes render faithfully (arabic/alpha/roman ×
-/// period/parenR/parenBoth/plain); every exotic scheme (CJK/thai/hindi/
-/// hebrew/circle…) falls back to `arabicPeriod` — a documented floor.
-pub(crate) fn format_autonum(scheme: &str, n: i32) -> String {
-    // The BASIC §21.1.2.4.1 set: arabic/alpha/roman × Period/ParenR/ParenBoth
-    // (+ arabicPlain). Everything else (CJK/thai/hindi/hebrew/circle…) falls
-    // back to `arabicPeriod` — a documented floor.
-    let known = matches!(
-        scheme,
-        "arabicPeriod"
-            | "arabicParenR"
-            | "arabicParenBoth"
-            | "arabicPlain"
-            | "alphaLcPeriod"
-            | "alphaUcPeriod"
-            | "alphaLcParenR"
-            | "alphaUcParenR"
-            | "alphaLcParenBoth"
-            | "alphaUcParenBoth"
-            | "romanLcPeriod"
-            | "romanUcPeriod"
-            | "romanLcParenR"
-            | "romanUcParenR"
-            | "romanLcParenBoth"
-            | "romanUcParenBoth"
-    );
-    let scheme = if known { scheme } else { "arabicPeriod" };
-    let n = n.max(1);
-    let body = match scheme {
-        // Letters repeat past 26 (§21.1.2.4.1: 27 is aa, 28 bb).
-        s if s.starts_with("alphaLc") => counter::format(n.into(), counter::CounterStyle::LowerLetter),
-        s if s.starts_with("alphaUc") => counter::format(n.into(), counter::CounterStyle::UpperLetter),
-        s if s.starts_with("romanLc") => counter::format(n.into(), counter::CounterStyle::LowerRoman),
-        s if s.starts_with("romanUc") => counter::format(n.into(), counter::CounterStyle::UpperRoman),
-        _ => n.to_string(),
-    };
-    // Suffix family: Period → "n.", ParenR → "n)", ParenBoth → "(n)",
-    // Plain → bare.
-    if scheme.ends_with("ParenBoth") {
-        format!("({body})")
-    } else if scheme.ends_with("ParenR") {
-        format!("{body})")
-    } else if scheme.ends_with("Plain") {
-        body
-    } else {
-        format!("{body}.")
-    }
-}
-
 /// True when a placeholder type renders title-sized text (drives the default
 /// font size and the default-box position when no layout geometry resolves).
 fn is_title_ph(ph_type: Option<&str>) -> bool {
@@ -914,7 +551,7 @@ fn default_ph_box(ph_type: Option<&str>, sld_cx: i64, sld_cy: i64) -> EmuBox {
 pub(crate) fn slide_picture_items(
     pictures: &[ooxml_pml::types::Picture],
     slide_idx: usize,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
 ) -> Vec<PictureItem> {
     use ooxml_pml::ext::PictureExt;
     let mut out = Vec::new();
@@ -946,7 +583,7 @@ pub(crate) fn slide_picture_items(
 /// Deviations, declared: a picture's style reference (`p:style`) is not
 /// read, so a theme line or a theme effect alone draws nothing. A tiled fill
 /// (`a:tile`) is drawn stretched.
-fn picture_style(pic: &ooxml_pml::types::Picture, theme: &SlideTheme) -> Option<Box<PictureStyle>> {
+fn picture_style(pic: &ooxml_pml::types::Picture, theme: &BodyTheme) -> Option<Box<PictureStyle>> {
     let fill = &pic.blip_fill;
     let turn = Transform::of_xfrm(pic.shape_properties.transform.as_deref());
     crate::engine::shape::picture_style(Some(&pic.shape_properties), turn, blip_fill_crop(fill), blip_alpha_mod_fix(fill), &|v| resolve_scheme_color(v, theme))
@@ -1017,7 +654,7 @@ pub(crate) fn build_slide_page(
     sld_cx_emu: i64,
     sld_cy_emu: i64,
     bg: Option<SlideBg>,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
     table_styles: &super::table::TableStyles,
     custgeom_paths: &[Option<String>],
     font_cache: &FontCache,
@@ -1119,6 +756,7 @@ pub(crate) fn build_slide_page(
 
         let frame = (emu_to_px(bx.off_x), emu_to_px(bx.off_y), w_px, h_px);
         let (transform, text_transform) = shape_turn(sp, xform.turn, frame);
+        let body = sp.text_body.as_deref().map(|text| &*text.body_pr);
         out.push(SlideShape {
             x: emu_to_px(bx.off_x),
             y: emu_to_px(bx.off_y),
@@ -1126,9 +764,9 @@ pub(crate) fn build_slide_page(
             h: h_px,
             paint,
             paragraphs,
-            anchor: text_anchor(sp),
-            wrap: text_wrap(sp),
-            insets: text_insets(sp),
+            anchor: text_anchor(body),
+            wrap: text_wrap(body),
+            insets: text_insets(body),
             transform,
             text_transform,
         });
@@ -1165,7 +803,7 @@ pub(crate) fn build_slide_page(
 /// resolves (nothing to stroke) or the box has zero extent (no segment).
 fn build_slide_connector(
     c: &ooxml_pml::types::Connector,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
 ) -> Option<SlideConnector> {
     use ooxml_dml::ext::ShapePropertiesExt;
     use ooxml_dml::types::EGGeometry;
@@ -1211,7 +849,7 @@ fn build_slide_connector(
 }
 
 /// Build the styled paragraph list for a shape's text body. Each `a:p` becomes
-/// one [`SlideParagraph`]; each `a:r` one [`SlideRun`]. An `rPr`-less run's
+/// one [`BodyParagraph`]; each `a:r` one [`BodyRun`]. An `rPr`-less run's
 /// size/bold/font now resolve through the inheritance chain (own `lstStyle` → layout
 /// placeholder `lstStyle` → master `txStyles`, per the paragraph's `pPr@lvl`);
 /// the type-based size default remains the FINAL fallback so an rPr-less run
@@ -1222,9 +860,9 @@ fn build_paragraphs(
     ph_idx: Option<u32>,
     layout: &LayoutGeom,
     master_txs: &MasterTextStyles,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
     font_cache: &FontCache,
-) -> Vec<SlideParagraph> {
+) -> Vec<BodyParagraph> {
     let default_pt = if is_title_ph(ph_type) {
         TITLE_DEFAULT_PT
     } else {
@@ -1275,9 +913,9 @@ pub(crate) fn build_paragraphs_from_styled(
     paragraphs: &[ooxml_dml::types::TextParagraph],
     default_pt: f64,
     defaults: Option<&CellTextDefaults>,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
     font_cache: &FontCache,
-) -> Vec<SlideParagraph> {
+) -> Vec<BodyParagraph> {
     // Table cells have no placeholder chain (§21.1.3 cell text inherits from
     // table styles, threaded via `defaults`) — an EMPTY chain reproduces the
     // pre-#62 behaviour exactly.
@@ -1292,483 +930,13 @@ pub(crate) fn build_paragraphs_from_styled(
     )
 }
 
-/// Resolved table-style text defaults for a cell (§21.1.3 `tcTxStyle`): the
-/// `#rrggbb` colour and bold flag a run inherits when its `rPr` sets neither.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct CellTextDefaults {
-    /// Resolved `tcTxStyle` colour (`schemeClr`/`srgbClr` → `#rrggbb`), or `None`
-    /// when the part set no colour (then the bare `DEFAULT_RUN_COLOR` applies).
-    pub color: Option<String>,
-    /// `tcTxStyle@b="on"` → a run with no explicit `rPr@b` renders bold.
-    pub bold: bool,
-}
-
-/// The shared paragraph builder threading `is_body_ph` (whether a bullet-less
-/// paragraph should take the default body bullet) and the `chain` (empty
-/// for table cells / chain-less callers — then every chain lookup is `None`
-/// and the pre-#62 behaviour holds). Slide body placeholders pass `true`;
-/// titles, free text boxes, and table cells pass `false`.
-fn build_paragraphs_from_inner(
-    paragraphs: &[ooxml_dml::types::TextParagraph],
-    default_pt: f64,
-    is_body_ph: bool,
-    cell_defaults: Option<&CellTextDefaults>,
-    chain: &TextStyleChain,
-    theme: &SlideTheme,
-    font_cache: &FontCache,
-) -> Vec<SlideParagraph> {
-    let mut paras = Vec::new();
-    // buAutoNum counters, keyed by 0-based level — numbering restarts per text
-    // body (this call), `@startAt` seeds the first occurrence (§21.1.2.4.1).
-    let mut autonum: HashMap<usize, i32> = HashMap::new();
-    for p in paragraphs {
-        // The paragraph's 0-based outline level (`pPr@lvl`, §21.1.2.2.7;
-        // absent → 0) selects the chain level to merge.
-        let lvl = p
-            .p_pr
-            .as_ref()
-            .and_then(|pr| pr.lvl)
-            .unwrap_or(0)
-            .clamp(0, 8) as usize;
-        let ls = chain.level(lvl);
-        // The chain's latin typeface (theme refs resolved) for rPr-less runs.
-        let chain_latin = ls
-            .latin
-            .as_deref()
-            .and_then(|n| theme.fonts.resolve_ref(n))
-            .filter(|s| !s.is_empty());
-        let mut runs = Vec::new();
-        for r in p.runs() {
-            let text = r.text();
-            if text.is_empty() {
-                continue;
-            }
-            // font_size() is hundredths of a point (§ DML sz). Explicit rPr →
-            // the chain level size → the type-based FINAL fallback.
-            let font_pt = r
-                .font_size()
-                .map(|sz| sz as f64 / 100.0)
-                .or(ls.sz_pt)
-                .unwrap_or(default_pt);
-            // Document-level family per font slot (theme refs resolved,
-            // chain typeface for rPr-less runs, theme minor fallback),
-            // then the substitute chain (font-map aliases + loaded-face
-            // check) — mirrors WML's from_resolved.
-            let family = fonts::resolve_font_with_fallbacks(
-                &run_doc_latin_styled(r, theme, chain_latin.as_deref()),
-                font_cache,
-            );
-            let family_east_asia =
-                fonts::resolve_font_with_fallbacks(&run_doc_east_asia(r, theme), font_cache);
-            let family_complex =
-                fonts::resolve_font_with_fallbacks(&run_doc_complex(r, theme), font_cache);
-            // Bold precedence: explicit `rPr@b` → table-style cell default →
-            // the chain level `defRPr@b` → non-bold. Same for colour —
-            // `run_color` is `None` when the run has no `solidFill`, so the
-            // cell style's `tcTxStyle` colour fills in (else the bare default;
-            // the chain carries no colour).
-            let bold = run_explicit_bold(r)
-                .or_else(|| cell_defaults.map(|d| d.bold))
-                .or(ls.bold)
-                .unwrap_or(false);
-            let color = run_color(r, theme)
-                .or_else(|| cell_defaults.and_then(|d| d.color.clone()))
-                .unwrap_or_else(|| DEFAULT_RUN_COLOR.to_string());
-            runs.push(SlideRun {
-                text: text.to_string(),
-                font_pt,
-                bold,
-                italic: run_is_italic(r),
-                family,
-                family_east_asia,
-                family_complex,
-                color,
-            });
-        }
-        if !runs.is_empty() {
-            // Indent: explicit pPr@marL/@indent → the chain level →
-            // none (0). `marL` positions the text edge (continuation lines);
-            // `marL + indent` positions the first (bullet) line — the
-            // hanging-bullet layout (§21.1.2.2.7).
-            let mar_l = p
-                .p_pr
-                .as_ref()
-                .and_then(|pr| pr.mar_l)
-                .map(i64::from)
-                .or(ls.mar_l_emu)
-                .unwrap_or(0);
-            let indent = p
-                .p_pr
-                .as_ref()
-                .and_then(|pr| pr.indent)
-                .map(i64::from)
-                .or(ls.indent_emu)
-                .unwrap_or(0);
-            // autoNum restart (§21.1.2.4.1): returning to a
-            // shallower level restarts every DEEPER level's counter — a second
-            // run of sub-items numbers a. b. again, not c. d.
-            autonum.retain(|&k, _| k <= lvl);
-            paras.push(SlideParagraph {
-                runs,
-                align: paragraph_align(p),
-                bullet: paragraph_bullet(p, is_body_ph, &ls, lvl, &mut autonum),
-                indent_first_px: emu_to_px(mar_l + indent).max(0.0),
-                indent_rest_px: emu_to_px(mar_l).max(0.0),
-            });
-        }
-    }
-    paras
-}
-
-/// The paragraph's horizontal alignment (`pPr@algn`, §21.1.2.2.1) mapped to
-/// [`ParaAlign`]. Absent → `Left` (the PowerPoint default for explicit text).
-/// `justLow` collapses to `Justify`; `dist`/`thaiDist` (script-specific
-/// distribution) collapse to `Left` (honest — true distribution deferred).
-fn paragraph_align(p: &ooxml_dml::types::TextParagraph) -> ParaAlign {
-    use ooxml_dml::types::STTextAlignType;
-    match p.alignment() {
-        Some(STTextAlignType::Ctr) => ParaAlign::Center,
-        Some(STTextAlignType::R) => ParaAlign::Right,
-        Some(STTextAlignType::Just) | Some(STTextAlignType::JustLow) => ParaAlign::Justify,
-        _ => ParaAlign::Left,
-    }
-}
-
-/// The default body bullet glyph applied to a body-placeholder paragraph when
-/// NEITHER its explicit `pPr` NOR the lstStyle→txStyles chain provides a
-/// bullet (the flat '•' FINAL fallback).
-const DEFAULT_BODY_BULLET: &str = "\u{2022}";
-
-/// The paragraph's bullet text (§21.1.2.4.x), resolved through the inheritance chain:
-///  - the explicit `pPr` bullet wins (`buChar` → glyph, XML-entity decoded;
-///    `buNone` → suppressed; `buAutoNum` → the formatted ordinal, basic
-///    schemes; `buBlip` → the flat '•' stand-in);
-///  - else the CHAIN level's bullet (`lvlXpPr` from the shape's `lstStyle` →
-///    the layout placeholder's → the master `txStyles`), same semantics;
-///  - else the flat default '•' WHEN the owning shape is a body placeholder
-///    (the pre-chain floor, kept as the FINAL fallback), else `None`.
-///
-/// `buAutoNum` (§21.1.2.4.1) takes the next ordinal from `counters[lvl]`
-/// (seeded by `@startAt`, numbering restarts per text body) and renders it via
-/// [`format_autonum`].
-///
-/// The fork parser keeps attribute values with their XML entities UNDECODED (the
-/// same #59-family risk SML hit on `numFmt@formatCode`), so a `char="&#8226;"`
-/// arrives literally as the 8-char string. We decode numeric/`amp`/`lt`/`gt`/
-/// `quot`/`apos` entities so the painted glyph is the real bullet.
-fn paragraph_bullet(
-    p: &ooxml_dml::types::TextParagraph,
-    is_body_ph: bool,
-    ls: &LevelStyle,
-    lvl: usize,
-    counters: &mut HashMap<usize, i32>,
-) -> Option<String> {
-    use ooxml_dml::types::EGTextBullet;
-    // Explicit pPr bullet → BulletSpec (the same mapping level_style_from uses).
-    let explicit = p
-        .p_pr
-        .as_ref()
-        .and_then(|pr| pr.text_bullet.as_deref())
-        .map(|b| match b {
-            EGTextBullet::BuNone(_) => BulletSpec::None,
-            EGTextBullet::BuChar(bc) => {
-                BulletSpec::Char(crate::engine::raw_xml::decode_char_refs(&bc.char))
-            }
-            EGTextBullet::BuAutoNum(an) => BulletSpec::AutoNum {
-                scheme: an.r#type.to_string(),
-                start_at: an.start_at.unwrap_or(1),
-            },
-            EGTextBullet::BuBlip(_) => BulletSpec::Char(DEFAULT_BODY_BULLET.to_string()),
-        });
-    let spec = explicit.or_else(|| ls.bullet.clone());
-    match spec {
-        // The author (or the chain) suppressed the bullet.
-        Some(BulletSpec::None) => None,
-        Some(BulletSpec::Char(c)) => Some(c),
-        Some(BulletSpec::AutoNum { scheme, start_at }) => {
-            let n = *counters.entry(lvl).or_insert(start_at);
-            counters.insert(lvl, n.saturating_add(1));
-            Some(format_autonum(&scheme, n))
-        }
-        // No bullet anywhere in the chain: body placeholders keep the default
-        // round bullet; titles / free text boxes / table cells do not.
-        None => is_body_ph.then(|| DEFAULT_BODY_BULLET.to_string()),
-    }
-}
-
-/// The run's EXPLICIT bold flag (`rPr@b`), or `None` when the run sets no `b`.
-/// PowerPoint always writes an explicit `b="1"`/`b="0"` value so the val-less-
-/// toggle risk that bites SML does not apply here. The `None` case lets the
-/// table-style cell default fill in (an absent `b` inherits the `tcTxStyle`
-/// bold); a present `b` always wins (the explicit-text override precedence).
-fn run_explicit_bold(r: &ooxml_dml::types::TextRun) -> Option<bool> {
-    r.r_pr.as_ref().and_then(|pr| pr.b)
-}
-
-fn run_is_italic(r: &ooxml_dml::types::TextRun) -> bool {
-    r.is_italic()
-}
-
-/// The run's latin typeface (`rPr/latin@typeface`, §21.1.2.3.24) — the font
-/// family slot used for Latin script. May be a `+mj-lt`/`+mn-lt` theme ref or
-/// an empty string; callers resolve via [`ThemeFontScheme::resolve_ref`].
-fn run_latin_family(r: &ooxml_dml::types::TextRun) -> Option<String> {
-    r.r_pr
-        .as_ref()
-        .and_then(|p| p.latin.as_ref())
-        .map(|f| f.typeface.clone())
-}
-
-/// The run's East Asian typeface (`rPr/ea@typeface`, §21.1.2.3.3) — the EA twin
-/// of [`run_latin_family`].
-fn run_ea_family(r: &ooxml_dml::types::TextRun) -> Option<String> {
-    r.r_pr
-        .as_ref()
-        .and_then(|p| p.ea.as_ref())
-        .map(|f| f.typeface.clone())
-}
-
-/// The run's Complex Script typeface (`rPr/cs@typeface`, §21.1.2.3.1).
-fn run_cs_family(r: &ooxml_dml::types::TextRun) -> Option<String> {
-    r.r_pr
-        .as_ref()
-        .and_then(|p| p.cs.as_ref())
-        .map(|f| f.typeface.clone())
-}
-
-/// The run's DOCUMENT-level latin family: explicit `rPr/latin` (theme
-/// `+mj-lt`/`+mn-lt` refs resolved) → the theme MINOR latin → the engine
-/// default. Chain-aware callers (the paragraph builder) use
-/// [`run_doc_latin_styled`] to slot the lstStyle/txStyles typeface between the
-/// explicit and minor tiers. This is the name the JS font plan sees (e.g.
-/// `等线`), BEFORE the FontCache substitute chain.
-pub(crate) fn run_doc_latin(r: &ooxml_dml::types::TextRun, theme: &SlideTheme) -> String {
-    run_doc_latin_styled(r, theme, None)
-}
-
-/// [`run_doc_latin`] with the inheritance-chain typeface: explicit `rPr/latin` (theme
-/// refs resolved) → the chain's `defRPr/latin` (`style_latin`, already
-/// theme-resolved by the caller) → the theme MINOR latin → the engine default.
-pub(crate) fn run_doc_latin_styled(
-    r: &ooxml_dml::types::TextRun,
-    theme: &SlideTheme,
-    style_latin: Option<&str>,
-) -> String {
-    run_latin_family(r)
-        .and_then(|n| theme.fonts.resolve_ref(&n))
-        .or_else(|| style_latin.map(str::to_owned))
-        .or_else(|| theme.fonts.minor_latin.clone().filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| DEFAULT_FONT_FAMILY.to_string())
-}
-
-/// The run's DOCUMENT-level East Asian family (§17.3.2.26 ea slot):
-/// explicit `rPr/ea` (theme refs resolved) → theme minor ea → fallbacks. An
-/// EMPTY ea typeface (`<a:ea typeface=""/>` — how PowerPoint's CJK themes
-/// delegate EA to the script-supplemental table) falls back to the LATIN slot
-/// family (which in those themes IS the CJK-capable face, e.g. 等线). Only a
-/// deck with NO theme ea slot at all falls to the engine CJK default
-/// (mirroring WML's `DEFAULT_EAST_ASIA_FAMILY` fallback).
-pub(crate) fn run_doc_east_asia(r: &ooxml_dml::types::TextRun, theme: &SlideTheme) -> String {
-    if let Some(name) = run_ea_family(r) {
-        if let Some(resolved) = theme.fonts.resolve_ref(&name) {
-            return resolved;
-        }
-        // Explicit ea present but empty (or a theme ref whose slot is empty):
-        // the theme delegates EA to the latin face.
-        return run_doc_latin(r, theme);
-    }
-    match &theme.fonts.minor_ea {
-        Some(ea) if !ea.is_empty() => ea.clone(),
-        Some(_) => run_doc_latin(r, theme),
-        None => fonts::DEFAULT_EAST_ASIA_FAMILY.to_string(),
-    }
-}
-
-/// The run's DOCUMENT-level Complex Script family (§17.3.2.26 cs slot) — the
-/// cs twin of [`run_doc_east_asia`].
-pub(crate) fn run_doc_complex(r: &ooxml_dml::types::TextRun, theme: &SlideTheme) -> String {
-    if let Some(name) = run_cs_family(r) {
-        if let Some(resolved) = theme.fonts.resolve_ref(&name) {
-            return resolved;
-        }
-        return run_doc_latin(r, theme);
-    }
-    match &theme.fonts.minor_cs {
-        Some(cs) if !cs.is_empty() => cs.clone(),
-        Some(_) => run_doc_latin(r, theme),
-        None => fonts::DEFAULT_COMPLEX_FAMILY.to_string(),
-    }
-}
-
-/// The run's explicit latin name resolved against the theme (`None` when the
-/// run sets no latin / it resolves empty) — the `font_families()` collector's
-/// per-run latin emission (theme major/minor are seeded separately).
-pub(crate) fn run_explicit_latin(
-    r: &ooxml_dml::types::TextRun,
-    theme: &SlideTheme,
-) -> Option<String> {
-    run_latin_family(r).and_then(|n| theme.fonts.resolve_ref(&n))
-}
-
-/// The run's explicit `solidFill` colour as `#rrggbb`, if present. Reads
-/// `rPr/fill_properties → solidFill → {srgbClr|schemeClr|sysClr}` — this resolves
-/// `<a:schemeClr>` against the slide theme (clrMap + scheme + DML transforms) in
-/// addition to the explicit `srgbClr`.
-fn run_color(r: &ooxml_dml::types::TextRun, theme: &SlideTheme) -> Option<String> {
-    let rpr = r.r_pr.as_ref()?;
-    solid_fill_hex(rpr.fill_properties.as_deref(), theme)
-}
-
-/// A shape's vertical text anchor (`txBody/bodyPr@anchor`, §21.1.2.1.1).
-/// Mirrors the table cell's [`super::table::cell_anchor`]; absent/`t`/`just`/
-/// `dist` → top, `ctr` → centre, `b` → bottom.
-fn text_anchor(sp: &Shape) -> VAnchor {
-    use ooxml_dml::types::STTextAnchoringType;
-    match sp.text_body.as_deref().and_then(|tb| tb.body_pr.anchor) {
-        Some(STTextAnchoringType::Ctr) => VAnchor::Center,
-        Some(STTextAnchoringType::B) => VAnchor::Bottom,
-        _ => VAnchor::Top,
-    }
-}
-
-/// A shape's text wrapping (`txBody/bodyPr@wrap`, §21.1.2.1.1). Absent → `square`
-/// (the DrawingML default — text wraps to the text box); `none` → no wrap.
-fn text_wrap(sp: &Shape) -> WrapMode {
-    use ooxml_dml::types::STTextWrappingType;
-    match sp.text_body.as_deref().and_then(|tb| tb.body_pr.wrap) {
-        Some(STTextWrappingType::None) => WrapMode::None,
-        _ => WrapMode::Square,
-    }
-}
-
-/// A shape's text-box insets (`txBody/bodyPr@lIns/tIns/rIns/bIns`, §21.1.2.1.1),
-/// EMU → px, with the PowerPoint defaults when an attribute is absent. The insets
-/// are `STCoordinate32` (String EMU); a non-numeric value falls back to the
-/// default for that edge.
-fn text_insets(sp: &Shape) -> TextInsets {
-    let bp = sp.text_body.as_deref().map(|tb| &tb.body_pr);
-    let coord = |v: &Option<String>, dflt: i64| -> f64 {
-        emu_to_px(v.as_deref().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(dflt))
-    };
-    match bp {
-        Some(bp) => TextInsets {
-            left: coord(&bp.l_ins, DEFAULT_L_INS_EMU),
-            top: coord(&bp.t_ins, DEFAULT_T_INS_EMU),
-            right: coord(&bp.r_ins, DEFAULT_R_INS_EMU),
-            bottom: coord(&bp.b_ins, DEFAULT_B_INS_EMU),
-        },
-        None => TextInsets {
-            left: emu_to_px(DEFAULT_L_INS_EMU),
-            top: emu_to_px(DEFAULT_T_INS_EMU),
-            right: emu_to_px(DEFAULT_R_INS_EMU),
-            bottom: emu_to_px(DEFAULT_B_INS_EMU),
-        },
-    }
-}
-
-/// The CSS colour of an `EGFillProperties` that is a `solidFill` (see
-/// [`color_choice_css`]); gradient and pattern fills return `None`.
-pub(crate) fn solid_fill_hex(
-    fill: Option<&ooxml_dml::types::EGFillProperties>,
-    theme: &SlideTheme,
-) -> Option<String> {
-    use ooxml_dml::types::EGFillProperties;
-    let EGFillProperties::SolidFill(sf) = fill? else {
-        return None;
-    };
-    color_choice_css(sf.color_choice.as_deref(), theme)
-}
-
 /// The CSS colour a line's fill draws it in, through the slide theme (see
 /// [`crate::engine::shape::line_fill_css`]).
 pub(crate) fn line_fill_hex(
     fill: Option<&ooxml_dml::types::EGLineFillProperties>,
-    theme: &SlideTheme,
+    theme: &BodyTheme,
 ) -> Option<String> {
     crate::engine::shape::line_fill_css(fill, &|v| resolve_scheme_color(v, theme))
-}
-
-/// Resolve any `EGColorChoice` as CSS (`#rrggbb`, or `rgba()` when the colour
-/// is translucent), a `schemeClr` through the slide theme (clrMap for
-/// `bg/tx`, the scheme slot otherwise); see
-/// [`crate::engine::shape::color_css`]. `phClr` has no colour of its own
-/// here (style-matrix fills are out of scope).
-pub(crate) fn color_choice_css(
-    choice: Option<&ooxml_dml::types::EGColorChoice>,
-    theme: &SlideTheme,
-) -> Option<String> {
-    crate::engine::shape::color_css(choice, &|v| resolve_scheme_color(v, theme))
-}
-
-/// Resolve a `<a:schemeClr@val>` to a base `#rrggbb` against the slide theme.
-/// `bg1/tx1/bg2/tx2` (and `phClr`) route through the master `<p:clrMap>` to a
-/// scheme slot; every other value reads the scheme slot directly. `dk1/lt1`
-/// resolve through the theme's sysClr `lastClr` (already baked into `scheme`).
-pub(crate) fn resolve_scheme_color(
-    val: &ooxml_dml::types::STSchemeColorVal,
-    theme: &SlideTheme,
-) -> Option<String> {
-    use ooxml_dml::types::STSchemeColorVal as V;
-    // Map the val to a placeholder name (clrMap-routed) or a direct slot name.
-    let via_clrmap = |ph: &str, theme: &SlideTheme| -> Option<String> {
-        let slot = theme.clrmap.get(ph).cloned().unwrap_or_else(|| ph.to_string());
-        theme.slot_hex(&slot)
-    };
-    match val {
-        V::Bg1 => via_clrmap("bg1", theme),
-        V::Tx1 => via_clrmap("tx1", theme),
-        V::Bg2 => via_clrmap("bg2", theme),
-        V::Tx2 => via_clrmap("tx2", theme),
-        V::Dk1 => theme.slot_hex("dk1"),
-        V::Lt1 => theme.slot_hex("lt1"),
-        V::Dk2 => theme.slot_hex("dk2"),
-        V::Lt2 => theme.slot_hex("lt2"),
-        V::Accent1 => theme.slot_hex("accent1"),
-        V::Accent2 => theme.slot_hex("accent2"),
-        V::Accent3 => theme.slot_hex("accent3"),
-        V::Accent4 => theme.slot_hex("accent4"),
-        V::Accent5 => theme.slot_hex("accent5"),
-        V::Accent6 => theme.slot_hex("accent6"),
-        V::Hlink => theme.slot_hex("hlink"),
-        V::FolHlink => theme.slot_hex("folHlink"),
-        // phClr (placeholder/style-matrix colour) is out of scope.
-        V::PhClr => None,
-    }
-}
-
-/// Vertical metrics (ascent/line-height px) for a run, used to stack paragraph
-/// baselines. A run containing East Asian text takes the taller of the latin /
-/// EA faces (the CJK face paints those glyphs, so it drives the line box).
-/// Falls back to a font-pt-proportional estimate when no font is loaded (so
-/// layout is sane before the JS font plan arrives).
-pub(crate) fn run_line_metrics(run: &SlideRun, font_cache: &FontCache) -> (f64, f64) {
-    let weight = if run.bold { 700 } else { 400 };
-    let metrics_for = |family: &str| {
-        font_cache
-            .resolve(family, weight, run.italic)
-            .or_else(|| font_cache.resolve(DEFAULT_FONT_FAMILY, 400, false))
-            .map(|f| font_metrics(f, run.font_pt))
-    };
-    let mut m = metrics_for(&run.family);
-    if run.family_east_asia != run.family && fonts::text_has_east_asia(&run.text) {
-        if let Some(ea) = metrics_for(&run.family_east_asia) {
-            m = Some(match m {
-                Some(l) => crate::engine::fonts::FontMetrics {
-                    ascent: l.ascent.max(ea.ascent),
-                    descent: l.descent.max(ea.descent),
-                    line_gap: l.line_gap.max(ea.line_gap),
-                },
-                None => ea,
-            });
-        }
-    }
-    match m {
-        Some(m) => (m.ascent, m.ascent + m.descent),
-        None => {
-            let px = pt_to_px(run.font_pt);
-            (px * 0.8, px * 1.2)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1801,49 +969,12 @@ mod geom_tests {
         assert!(g.resolve(Some("missing"), Some(7)).is_none());
     }
 
-    /// Pins the bullet-char decode posture (the shared engine decoder):
-    /// named + numeric refs decode; malformed refs emit `&` + rescan.
-    #[test]
-    fn decode_char_refs_handles_numeric_and_named() {
-        use crate::engine::raw_xml::decode_char_refs;
-        assert_eq!(decode_char_refs("&#8226;"), "\u{2022}");
-        assert_eq!(decode_char_refs("&#x2022;"), "\u{2022}");
-        assert_eq!(decode_char_refs("&amp;"), "&");
-        assert_eq!(decode_char_refs("\u{2022}"), "\u{2022}"); // already literal
-        assert_eq!(decode_char_refs("a&unknown;b"), "a&unknown;b");
-        assert_eq!(decode_char_refs("x&y"), "x&y"); // bare amp passthrough
-    }
-
     #[test]
     fn default_box_titles_sit_above_body() {
         let title = default_ph_box(Some("ctrTitle"), 9_144_000, 6_858_000);
         let body = default_ph_box(Some("body"), 9_144_000, 6_858_000);
         assert!(title.off_y < body.off_y, "title band must be above body band");
         assert!(title.off_x > 0 && body.off_x > 0, "both inset from the left edge");
-    }
-
-    #[test]
-    fn format_autonum_basic_schemes() {
-        // §21.1.2.4.1: the basic arabic/alpha/roman × period/paren formats.
-        assert_eq!(format_autonum("arabicPeriod", 1), "1.");
-        assert_eq!(format_autonum("arabicParenR", 2), "2)");
-        assert_eq!(format_autonum("arabicParenBoth", 3), "(3)");
-        assert_eq!(format_autonum("arabicPlain", 4), "4");
-        assert_eq!(format_autonum("alphaLcPeriod", 1), "a.");
-        assert_eq!(format_autonum("alphaLcPeriod", 27), "aa.");
-        assert_eq!(format_autonum("alphaUcParenR", 2), "B)");
-        assert_eq!(format_autonum("romanLcPeriod", 4), "iv.");
-        assert_eq!(format_autonum("romanLcPeriod", 9), "ix.");
-        assert_eq!(format_autonum("romanUcParenBoth", 14), "(XIV)");
-    }
-
-    #[test]
-    fn format_autonum_exotic_falls_back_to_arabic_period() {
-        // Exotic schemes (CJK/circle/thai/…) fall back to arabicPeriod whole —
-        // suffix included (NOT a hybrid of the exotic suffix on an arabic body).
-        assert_eq!(format_autonum("circleNumDbPlain", 3), "3.");
-        assert_eq!(format_autonum("ea1ChsPeriod", 2), "2.");
-        assert_eq!(format_autonum("thaiAlphaParenR", 1), "1.");
     }
 
     #[test]
@@ -1860,30 +991,5 @@ mod geom_tests {
         // A direct type match still wins without aliasing.
         assert_eq!(resolve_master_ph(&m, Some("title"), None).unwrap().off_x, 1);
         assert!(resolve_master_ph(&m, Some("pic"), None).is_none());
-    }
-
-    #[test]
-    fn text_style_chain_merges_first_some_per_field() {
-        // Layer 0 (shape lstStyle) sets size only; layer 1 (master bodyStyle)
-        // sets size+bold+bullet. The merged level takes layer-0's size and
-        // layer-1's bold/bullet (per-field first-Some, weakest-last).
-        let mut l0 = ListStyle::default();
-        l0.levels[0] = Some(LevelStyle { sz_pt: Some(20.0), ..Default::default() });
-        let mut l1 = ListStyle::default();
-        l1.levels[0] = Some(LevelStyle {
-            sz_pt: Some(28.0),
-            bold: Some(true),
-            bullet: Some(BulletSpec::Char("\u{2022}".into())),
-            ..Default::default()
-        });
-        // Level 2 only in the master layer; defPPr backs a missing level.
-        l1.def = LevelStyle { sz_pt: Some(18.0), ..Default::default() };
-        let chain = TextStyleChain { layers: vec![l0, l1] };
-        let lvl0 = chain.level(0);
-        assert_eq!(lvl0.sz_pt, Some(20.0), "shape layer size wins");
-        assert_eq!(lvl0.bold, Some(true), "master bold fills the gap");
-        assert_eq!(lvl0.bullet, Some(BulletSpec::Char("\u{2022}".into())));
-        // A level neither layer defines falls to the master defPPr.
-        assert_eq!(chain.level(4).sz_pt, Some(18.0), "defPPr backs missing levels");
     }
 }

@@ -52,12 +52,16 @@ use std::io::Cursor;
 use wasm_bindgen::JsValue;
 
 use crate::engine::effect;
-use crate::engine::fonts::{css_font, FaceCache, FontCache};
+use crate::engine::fonts::{theme_colors, FontCache};
 use crate::engine::geom::trace_path;
 use crate::engine::images::{plain_path, ImageBytes, MediaParts, PartBytes};
 use crate::engine::opc;
 use crate::engine::paint::Painter;
+use crate::engine::raw_xml::scan_attr_str;
 use crate::engine::shape::{set_linear_gradient_fill_style, stroke_dashed, AT_SHAPE};
+use crate::engine::text_body::{
+    self, count_paragraph_matches, paint_paragraph_stack, stack_height, BodyHighlight, BodyTheme, VAnchor, WrapMode,
+};
 use crate::engine::transform::GroupTransform;
 use crate::engine::typed_xml::{read_element, xml_reader};
 use crate::engine::units::emu_to_px;
@@ -65,27 +69,7 @@ use crate::engine::units::emu_to_px;
 use ooxml_dml::ext::TextParagraphExt;
 use ooxml_pml::ext::{GroupShapeExt, ShapeExt};
 
-use shape::{LayoutGeom, SlidePage, SlideRun};
-
-/// Search-highlight descriptor for the PML slide painter (full-text search)
-/// — the PML twin of `sml::render::SearchHighlight`. Paints a
-/// translucent `fill` rect (at `alpha`) over every painted RUN whose text
-/// matches `needle`/`opts`; the single ACTIVE match (the one next/prev focuses)
-/// gets the hotter `crate::SEARCH_ACTIVE_*` emphasis, mirroring WML.
-///
-/// `active` is the SLIDE-GLOBAL match index of the focused match (`None` when the
-/// active match is on another slide). It is global because `search_pml_slide`
-/// numbers a slide's matches in ONE flat list across all shapes then all table
-/// cells; the paint walk visits shapes/cells one at a time, so it threads a
-/// running counter (the `match_base` arg to `paint_paragraph_stack`) in that same
-/// shapes-then-cells order to recover the global index per match.
-pub(crate) struct PmlSearchHighlight<'a> {
-    pub needle: &'a str,
-    pub opts: crate::SearchOpts,
-    pub fill: &'a str,
-    pub alpha: f64,
-    pub active: Option<usize>,
-}
+use shape::{LayoutGeom, SlidePage};
 
 /// Default slide size in EMU when `p:sldSz` is absent: 9144000 × 6858000, the
 /// 4:3 `screen4x3` size (§19.2.1.39).
@@ -185,7 +169,7 @@ pub(crate) struct PmlRenderer {
     /// fills/text/lines resolve to real theme colours. Default (empty) when the
     /// master/theme parts can't be self-parsed — then `schemeClr` → `None` (scheme
     /// colours drop out).
-    theme: shape::SlideTheme,
+    theme: BodyTheme,
     /// The presentation's parsed table-style table (`ppt/tableStyles.xml`,
     /// §21.1.3.11), self-parsed once (the same OPC route as the theme part).
     /// Threaded into `build_slide_page` → `build_slide_table` so a table's
@@ -473,7 +457,7 @@ impl PmlRenderer {
         // master txStyles + layout placeholder lstStyles + shape lstStyles
         // (theme refs resolved; the `+mj/+mn` common case folds into the seeds
         // above, a LITERAL chain typeface is seeded here).
-        let mut seed_ls = |ls: &shape::ListStyle| {
+        let mut seed_ls = |ls: &text_body::ListStyle| {
             for lvl in std::iter::once(&ls.def)
                 .chain(ls.levels.iter().flatten())
             {
@@ -494,7 +478,7 @@ impl PmlRenderer {
                 if let Some(own) =
                     sp.text_body.as_deref().and_then(|tb| tb.lst_style.as_deref())
                 {
-                    seed_ls(&shape::list_style_from(own));
+                    seed_ls(&text_body::list_style_from(own));
                 }
             }
         }
@@ -502,7 +486,7 @@ impl PmlRenderer {
             for sp in &sd.shapes {
                 for p in sp.paragraphs() {
                     for r in p.runs() {
-                        if let Some(f) = shape::run_explicit_latin(r, &self.theme) {
+                        if let Some(f) = text_body::run_explicit_latin(r, &self.theme) {
                             set.insert(f);
                         }
                         let text = r.text();
@@ -510,10 +494,10 @@ impl PmlRenderer {
                             continue;
                         }
                         if text_has_east_asia(text) {
-                            set.insert(shape::run_doc_east_asia(r, &self.theme));
+                            set.insert(text_body::run_doc_east_asia(r, &self.theme));
                         }
                         if text_has_complex(text) {
-                            set.insert(shape::run_doc_complex(r, &self.theme));
+                            set.insert(text_body::run_doc_complex(r, &self.theme));
                         }
                     }
                 }
@@ -582,7 +566,7 @@ impl PmlRenderer {
     pub(crate) fn chart_scheme(&self) -> impl Fn(&str) -> Option<String> + '_ {
         move |name| {
             let v = name.parse::<ooxml_dml::types::STSchemeColorVal>().ok()?;
-            shape::resolve_scheme_color(&v, &self.theme)
+            text_body::resolve_scheme_color(&v, &self.theme)
         }
     }
 
@@ -602,7 +586,7 @@ impl PmlRenderer {
         chart_xml: &RefCell<std::collections::HashMap<String, PartBytes>>,
         p: &dyn Painter,
         clip: Option<&crate::cull::Rect>,
-        search: Option<&PmlSearchHighlight>,
+        search: Option<&BodyHighlight>,
         selection: Option<&select::PmlSelection>,
         selected_object: Option<&(usize, String)>,
     ) -> Result<(), JsValue> {
@@ -789,7 +773,7 @@ impl PmlRenderer {
                     cell_x,
                     top,
                     cell_w,
-                    shape::WrapMode::Square,
+                    WrapMode::Square,
                     font_cache,
                     search,
                     matched_so_far,
@@ -831,369 +815,12 @@ impl PmlRenderer {
     }
 }
 
-/// One laid-out visual line: the styled sub-runs painted on a single baseline,
-/// plus that line's vertical metrics (tallest run's ascent / natural height)
-/// and its left indent (`marL + indent` for the first/bullet line,
-/// `marL` for wrapped continuations; 0.0 for un-indented paragraphs, the
-/// pre-indent layout). A wrapped paragraph yields several of these; an unwrapped
-/// one yields exactly one (the whole paragraph's runs).
-struct LineLayout {
-    runs: Vec<SlideRun>,
-    ascent: f64,
-    height: f64,
-    /// Left offset in px from the text-box edge (§21.1.2.2.7 marL/indent).
-    indent: f64,
-}
-
-impl LineLayout {
-    /// Total horizontal advance of this line's sub-runs (for alignment).
-    fn advance<'f>(&self, font_cache: &'f FontCache, faces: &FaceCache<'f>) -> f64 {
-        self.runs.iter().map(|r| measure_run_advance(r, font_cache, faces)).sum()
-    }
-}
-
-/// A break unit: a maximal chunk of a run that the greedy line filler treats as
-/// atomic. `breakable_before` marks whether a line break may be inserted BEFORE
-/// this unit (a CJK ideograph, or a Latin word that follows whitespace). The
-/// first unit of a paragraph is never breakable-before.
-struct BreakUnit {
-    text: String,
-    breakable_before: bool,
-}
-
-/// Tokenize a string into greedy break units per a tier-1 UAX#14 + CJK model:
-///   - each East-Asian ideograph is its own unit, breakable before it (CJK text
-///     breaks between any two characters);
-///   - a run of Latin/other text up to and including its trailing spaces is one
-///     unit; a break may occur before a unit that STARTS a new word after
-///     whitespace (don't break mid-word). Leading whitespace attaches to the
-///     following word so trailing spaces never start a line.
-///     `first_overall` suppresses breakable-before on the very first unit so a
-///     paragraph never begins with an empty leading line.
-fn break_units(text: &str, first_overall: bool) -> Vec<BreakUnit> {
-    use crate::engine::fonts::{font_slot_class, FontSlot};
-    let mut units: Vec<BreakUnit> = Vec::new();
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if matches!(font_slot_class(c), FontSlot::EastAsia) {
-            // One ideograph per unit; break allowed before it (unless first).
-            let breakable = !(units.is_empty() && first_overall);
-            units.push(BreakUnit { text: c.to_string(), breakable_before: breakable });
-            i += 1;
-            continue;
-        }
-        // Latin/other word: optional leading whitespace + the word body up to the
-        // next whitespace or CJK boundary, then any trailing whitespace (so the
-        // word and its following spaces stay together — a trailing space never
-        // starts a line). A break may precede this unit whenever it follows a
-        // preceding unit (a real word boundary; the previous unit ended at a
-        // space or a CJK glyph) and it is not the paragraph's first unit.
-        let word_start = i;
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        while i < chars.len()
-            && !chars[i].is_whitespace()
-            && !matches!(font_slot_class(chars[i]), FontSlot::EastAsia)
-        {
-            i += 1;
-        }
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        let unit_text: String = chars[word_start..i].iter().collect();
-        let breakable = !(units.is_empty() && first_overall);
-        units.push(BreakUnit { text: unit_text, breakable_before: breakable });
-    }
-    units
-}
-
-/// Lay out one paragraph into visual lines. `wrap = Square` greedily fills break
-/// units until the next would exceed the line's available width, then breaks at
-/// the last valid opportunity (a run may split across lines, each sub-run
-/// keeping its parent's style). `wrap = None` (or non-positive `avail_w`) emits
-/// a single line of all runs. The bullet prefix (if any) is prepended to the
-/// first line and counts toward its width.
-///
-/// Indent: the first (bullet) line is inset by `para.indent_first_px`
-/// (`marL + indent` — the hanging-bullet position) and wrapped continuation
-/// lines by `para.indent_rest_px` (`marL` — the text edge), each reducing that
-/// line's available width. Un-indented paragraphs (both 0.0) lay out exactly as
-/// before.
-fn layout_paragraph_lines<'f>(
-    para: &shape::SlideParagraph,
-    avail_w: f64,
-    wrap: shape::WrapMode,
-    font_cache: &'f FontCache,
-    faces: &FaceCache<'f>,
-) -> Vec<LineLayout> {
-    // The bullet (char glyph or formatted autoNum ordinal) is drawn as a prefix
-    // run cloned from the first run's style.
-    let bullet_prefix = para
-        .bullet
-        .as_ref()
-        .zip(para.runs.first())
-        .map(|(glyph, r0)| {
-            let mut p = r0.clone();
-            p.text = format!("{glyph} ");
-            p
-        });
-
-    // Clamp the indents so an over-wide authored marL never produces a negative
-    // line box (the line then starts at the box edge and overflows honestly).
-    let ind_first = para.indent_first_px.clamp(0.0, avail_w.max(0.0));
-    let ind_rest = para.indent_rest_px.clamp(0.0, avail_w.max(0.0));
-
-    // No-wrap (or no usable width): one line, all runs (bullet first).
-    if wrap == shape::WrapMode::None || avail_w <= 0.0 {
-        let mut runs = Vec::new();
-        if let Some(b) = bullet_prefix {
-            runs.push(b);
-        }
-        runs.extend(para.runs.iter().cloned());
-        let (ascent, height) = line_metrics(&runs, para, font_cache);
-        return vec![LineLayout { runs, ascent, height, indent: ind_first }];
-    }
-
-    // Greedy fill across all runs. The pen tracks the current line's used width;
-    // each run is tokenized into break units that carry their parent style. The
-    // first line fills `avail_w - ind_first`; continuations `avail_w - ind_rest`.
-    let mut lines: Vec<Vec<SlideRun>> = Vec::new();
-    let mut cur: Vec<SlideRun> = Vec::new();
-    let mut cur_w = 0.0_f64;
-    let mut cur_avail = avail_w - ind_first;
-    let mut first_unit = true;
-
-    // Push a unit's text onto the current line as a sub-run of `style`, merging
-    // with the trailing sub-run when it shares the same style source.
-    let emit = |cur: &mut Vec<SlideRun>, style: &SlideRun, text: &str| {
-        cur.push({
-            let mut r = style.clone();
-            r.text = text.to_string();
-            r
-        });
-    };
-
-    // Seed the line with the bullet prefix (atomic, never broken).
-    if let Some(b) = &bullet_prefix {
-        cur.push(b.clone());
-        cur_w += measure_run_advance(b, font_cache, faces);
-        first_unit = false;
-    }
-
-    for run in &para.runs {
-        for unit in break_units(&run.text, first_unit) {
-            first_unit = false;
-            let mut probe = run.clone();
-            probe.text = unit.text.clone();
-            let uw = measure_run_advance(&probe, font_cache, faces);
-            // Break before this unit when it would overflow AND a break is
-            // permitted here AND the line already has content (never emit an
-            // empty line — an over-long single unit stays put and overflows).
-            if unit.breakable_before && !cur.is_empty() && cur_w + uw > cur_avail {
-                lines.push(std::mem::take(&mut cur));
-                cur_w = 0.0;
-                cur_avail = avail_w - ind_rest;
-                // A word's leading space is dropped at a line start.
-                let trimmed = unit.text.trim_start();
-                if !trimmed.is_empty() {
-                    let mut p = run.clone();
-                    p.text = trimmed.to_string();
-                    let tw = measure_run_advance(&p, font_cache, faces);
-                    emit(&mut cur, run, trimmed);
-                    cur_w += tw;
-                }
-                continue;
-            }
-            emit(&mut cur, run, &unit.text);
-            cur_w += uw;
-        }
-    }
-    if !cur.is_empty() || lines.is_empty() {
-        lines.push(cur);
-    }
-
-    lines
-        .into_iter()
-        .enumerate()
-        .map(|(i, runs)| {
-            let (ascent, height) = line_metrics(&runs, para, font_cache);
-            let indent = if i == 0 { ind_first } else { ind_rest };
-            LineLayout { runs, ascent, height, indent }
-        })
-        .collect()
-}
-
-/// A line's vertical metrics: the tallest sub-run's ascent and natural height.
-/// An empty line (e.g. a blank paragraph) falls back to the paragraph's first
-/// run, else a zero box — so a blank paragraph still advances by one line.
-fn line_metrics(
-    runs: &[SlideRun],
-    para: &shape::SlideParagraph,
-    font_cache: &FontCache,
-) -> (f64, f64) {
-    let from = |rs: &[SlideRun]| {
-        rs.iter()
-            .map(|r| shape::run_line_metrics(r, font_cache))
-            .fold((0.0_f64, 0.0_f64), |(a, h), (ra, rh)| (a.max(ra), h.max(rh)))
-    };
-    if !runs.is_empty() {
-        from(runs)
-    } else {
-        from(&para.runs)
-    }
-}
-
-// Paragraph stacks (shared by slide shapes and table cells — a cell's text is
-// the same DML `TextBody`) stack on baselines from the top of a `box_w`-wide
-// text box, each visual line placed horizontally per its `align`. `wrap =
-// Square` breaks each paragraph's runs into lines that fit `box_w`; `wrap =
-// None` keeps one line per paragraph.
-/// Count the search matches a paragraph list contributes to the slide-global
-/// tally — the SAME per-paragraph `find_matches` over the runs-concatenated
-/// logical text that `search_pml_slide` and `paint_paragraph_stack` use. Needed
-/// so a window-CULLED shape/cell (whose `paint_paragraph_stack` never runs) still
-/// advances the running global match index, keeping it in lockstep with the
-/// (cull-blind) `search_pml_slide` numbering. Returns 0 when no search is active.
-fn count_paragraph_matches(
-    paragraphs: &[shape::SlideParagraph],
-    search: Option<&PmlSearchHighlight>,
-) -> usize {
-    let Some(sh) = search else { return 0 };
-    if sh.needle.is_empty() {
-        return 0;
-    }
-    paragraphs
-        .iter()
-        .map(|para| {
-            let logical: String = para.runs.iter().map(|r| r.text.as_str()).collect();
-            crate::find_matches(&logical, sh.needle, sh.opts).len()
-        })
-        .sum()
-}
-
-/// Paint a paragraph stack and, when `search` is set, the search highlights over
-/// it. `match_base` is the number of slide-global search matches consumed by
-/// EARLIER shapes/cells (in `search_pml_slide`'s shapes-then-cells order), so the
-/// running per-paragraph match ordinal recovers the slide-global index used by
-/// the active-match emphasis. Returns the number of matches this call processed,
-/// so the caller can advance its accumulator for the next shape/cell. (Returns 0
-/// when `search` is `None`.)
-#[allow(clippy::too_many_arguments)]
-fn paint_paragraph_stack(
-    p: &dyn Painter,
-    paragraphs: &[shape::SlideParagraph],
-    box_x: f64,
-    box_y: f64,
-    box_w: f64,
-    wrap: shape::WrapMode,
-    font_cache: &FontCache,
-    search: Option<&PmlSearchHighlight>,
-    match_base: usize,
-) -> Result<usize, JsValue> {
-    // This stack's shaping scope (search-highlight x measurement).
-    let faces = FaceCache::new();
-    // Slide-global running match index: `match_base` + matches seen so far in THIS
-    // call. Incremented once per logical match (per `(ms,me)`), NOT per covered
-    // sub-run — a multi-run match is ONE match in `search_pml_slide`, and all its
-    // rects take the active styling together (the WML invariant).
-    let mut global_mi = match_base;
-    // The line geometry is the SHARED `walk_paragraph_stack`
-    // (the same walk the text-selection reads consume). Paint iterates its
-    // per-sub-run boxes in the identical line/run order, and its x-advance is
-    // `measure_run_advance` — exactly what `paint_run_segments` advances the pen
-    // by — so the glyph draw sequence is byte-identical to a dedicated paint loop.
-    let geoms = walk_paragraph_stack(paragraphs, box_x, box_y, box_w, wrap, font_cache);
-    for (geom, para) in geoms.iter().zip(paragraphs) {
-        // Paint each sub-run's glyphs at its walked left edge + baseline.
-        for wr in &geom.runs {
-            paint_run_segments(p, &wr.run, wr.x0, wr.baseline, font_cache, &faces)?;
-        }
-        // ── Search highlight (full-text search) ──────────────────────────────
-        // Match the paragraph's LOGICAL text, then paint a rect SLICED to the
-        // matched characters within each covered sub-run (run_width_to_byte) —
-        // so the highlight hugs the search TERM, not the whole word (find
-        // standard), painted AFTER the glyphs as a marker. Read-only; reuses the
-        // UTF-8-safe find_matches. The focused (active) match paints hotter — see
-        // the per-match `is_active` swap below (the WML active-emphasis twin).
-        //
-        // The walked logical is BULLET-PREFIXED ("• " / "1. "), but
-        // `search_pml_slide` and `count_paragraph_matches` number matches over
-        // the RAW runs — so the bullet prefix is EXCLUDED here (matched on the
-        // suffix, offsets shifted back) to keep the slide-global active index
-        // in lockstep. Find never matches list numbering (the Word/PowerPoint
-        // standard); #62's real "1." ordinals made this collision likely where
-        // the old '•' glyph rarely did.
-        if let Some(sh) = search {
-            let prefix_len = match (&para.bullet, para.runs.is_empty()) {
-                (Some(b), false) => b.len() + 1, // the "{glyph} " prefix run
-                _ => 0,
-            };
-            let searchable = geom.logical.get(prefix_len..).unwrap_or("");
-            if !sh.needle.is_empty() && !searchable.is_empty() {
-                for (ms, me) in crate::find_matches(searchable, sh.needle, sh.opts) {
-                    let (ms, me) = (ms + prefix_len, me + prefix_len);
-                    // The focused (active) match paints hotter — ALL its sub-run
-                    // rects together. `global_mi` is the slide-global index this
-                    // match was assigned by `search_pml_slide`.
-                    let is_active = sh.active == Some(global_mi);
-                    let (fill, alpha) = if is_active {
-                        (crate::SEARCH_ACTIVE_COLOR, crate::SEARCH_ACTIVE_ALPHA)
-                    } else {
-                        (sh.fill, sh.alpha)
-                    };
-                    for wr in &geom.runs {
-                        if wr.byte_start < me && wr.byte_end > ms {
-                            let rel_start = ms.saturating_sub(wr.byte_start);
-                            let rel_end = me.min(wr.byte_end) - wr.byte_start;
-                            let hx0 = wr.x0 + run_width_to_byte(&wr.run, rel_start, font_cache, &faces);
-                            let hx1 = wr.x0 + run_width_to_byte(&wr.run, rel_end, font_cache, &faces);
-                            if hx1 > hx0 {
-                                p.save();
-                                p.set_global_alpha(alpha);
-                                p.set_fill_style_str(fill);
-                                p.fill_rect(hx0, wr.top, hx1 - hx0, wr.height);
-                                p.restore();
-                            }
-                        }
-                    }
-                    global_mi += 1;
-                }
-            }
-        }
-    }
-    Ok(global_mi - match_base)
-}
-
-/// Total stacked height (px) of a paragraph list once wrapped to `box_w` (the
-/// sum of every visual line's natural height), used to vertically anchor the
-/// text block (shape `bodyPr@anchor` / cell anchor). `wrap = None` collapses to
-/// one line per paragraph (no wrapping).
-fn table_block_height(
-    paragraphs: &[shape::SlideParagraph],
-    box_w: f64,
-    wrap: shape::WrapMode,
-    font_cache: &FontCache,
-) -> f64 {
-    // One shaping scope for the whole cell measurement.
-    let faces = FaceCache::new();
-    paragraphs
-        .iter()
-        .flat_map(|para| layout_paragraph_lines(para, box_w, wrap, font_cache, &faces))
-        .map(|line| line.height)
-        .sum()
-}
-
-// ─── Shared text-box geometry + line walk ────────────────────────────────────
+// ─── Shared text-box geometry ────────────────────────────────────────────────
 //
-// The inset text-box origin/width for a shape or table cell, and the paint-order
-// line walk that yields per-sub-run boxes. BOTH the paint (`render_page_clipped`
-// / `paint_paragraph_stack`) AND the selection reads (`pml::select`) call these,
-// so their geometry can never drift — the byte-identity guarantee (the paint
-// consumes the SAME walk, and the walk's x-advance is `measure_run_advance`,
-// which is exactly what `paint_run_segments` advances the pen by).
+// The inset text-box origin/width for a shape or table cell. BOTH the paint
+// (`render_page_clipped`) AND the selection reads (`pml::select`) call these, and
+// walk the lines in them with `engine::text_body::walk_paragraph_stack`, so their
+// geometry can never drift.
 
 /// The inset text box `(text_x, text_y, text_w)` for a shape's paragraph stack —
 /// the bodyPr insets plus the vertical anchor offset (§21.1.2.1.1). Extracted
@@ -1205,13 +832,13 @@ pub(crate) fn shape_text_box(sh: &shape::SlideShape, font_cache: &FontCache) -> 
     let avail_h = (sh.h - sh.insets.top - sh.insets.bottom).max(0.0);
     let band_top = sh.y + sh.insets.top;
     let text_y = match sh.anchor {
-        shape::VAnchor::Top => band_top,
-        shape::VAnchor::Center => {
-            let block_h = table_block_height(&sh.paragraphs, text_w, sh.wrap, font_cache);
+        VAnchor::Top => band_top,
+        VAnchor::Center => {
+            let block_h = stack_height(&sh.paragraphs, text_w, sh.wrap, font_cache);
             band_top + ((avail_h - block_h) / 2.0).max(0.0)
         }
-        shape::VAnchor::Bottom => {
-            let block_h = table_block_height(&sh.paragraphs, text_w, sh.wrap, font_cache);
+        VAnchor::Bottom => {
+            let block_h = stack_height(&sh.paragraphs, text_w, sh.wrap, font_cache);
             band_top + (avail_h - block_h).max(0.0)
         }
     };
@@ -1224,7 +851,7 @@ pub(crate) fn shape_text_box(sh: &shape::SlideShape, font_cache: &FontCache) -> 
 /// always wraps (`WrapMode::Square`).
 pub(crate) fn cell_text_box(cell: &table::TableCell, font_cache: &FontCache) -> (f64, f64, f64) {
     let block_h =
-        table_block_height(&cell.paragraphs, cell.text_w, shape::WrapMode::Square, font_cache);
+        stack_height(&cell.paragraphs, cell.text_w, WrapMode::Square, font_cache);
     let avail = (cell.h - (cell.text_y - cell.y) - (cell.text_y - cell.y)).max(0.0);
     let top = match cell.anchor {
         table::CellAnchor::Top => cell.text_y,
@@ -1232,90 +859,6 @@ pub(crate) fn cell_text_box(cell: &table::TableCell, font_cache: &FontCache) -> 
         table::CellAnchor::Bottom => cell.text_y + (avail - block_h).max(0.0),
     };
     (cell.text_x, top, cell.text_w)
-}
-
-/// One painted sub-run's geometry + style within a shape/cell text stack — the
-/// shared unit of [`walk_paragraph_stack`]. `byte_start`/`byte_end` index the
-/// paragraph's PAINTED logical text (the run-concatenation the search path and
-/// the selection reads agree on). `x0`/`x1` are the sub-run's left/right edges,
-/// `baseline` its glyph baseline, `top`/`height` its highlight band.
-pub(crate) struct WalkRun {
-    pub(crate) byte_start: usize,
-    pub(crate) byte_end: usize,
-    pub(crate) x0: f64,
-    pub(crate) x1: f64,
-    pub(crate) baseline: f64,
-    pub(crate) top: f64,
-    pub(crate) height: f64,
-    pub(crate) run: SlideRun,
-}
-
-/// One paragraph's walked geometry: its PAINTED logical text (post-wrap,
-/// bullet-prefixed) plus the per-sub-run boxes in paint (line, then run) order.
-pub(crate) struct WalkPara {
-    pub(crate) logical: String,
-    pub(crate) runs: Vec<WalkRun>,
-}
-
-/// Walk a paragraph stack into per-sub-run geometry WITHOUT painting — the
-/// geometry half of `paint_paragraph_stack`, extracted so paint and the
-/// text-selection reads share one line-layout. The x-advance is
-/// `measure_run_advance`, which is EXACTLY what `paint_run_segments` advances the
-/// pen by, so the boxes tile the glyphs pixel-for-pixel. Baseline stacking
-/// mirrors the paint loop verbatim (`+= ascent`, then `+= height − ascent`).
-pub(crate) fn walk_paragraph_stack(
-    paragraphs: &[shape::SlideParagraph],
-    box_x: f64,
-    box_y: f64,
-    box_w: f64,
-    wrap: shape::WrapMode,
-    font_cache: &FontCache,
-) -> Vec<WalkPara> {
-    // One built face per (font, walked stack) instead of one per
-    // greedy-fill probe. PML measures a whole break unit per candidate word, so
-    // this is the format's densest `Face::from_slice` site.
-    let faces = FaceCache::new();
-    let mut out = Vec::with_capacity(paragraphs.len());
-    let mut baseline_y = box_y;
-    for para in paragraphs {
-        let lines = layout_paragraph_lines(para, box_w, wrap, font_cache, &faces);
-        let mut logical = String::new();
-        let mut runs: Vec<WalkRun> = Vec::new();
-        for line in &lines {
-            baseline_y += line.ascent;
-            let line_top = baseline_y - line.ascent;
-            let line_w = line.advance(font_cache, &faces);
-            // Indent: the line box starts at `box_x + line.indent` and is
-            // `box_w - line.indent` wide; alignment places the line within it.
-            // Un-indented lines (indent 0.0) keep the pre-indent geometry.
-            let (line_x, line_avail) = (box_x + line.indent, box_w - line.indent);
-            let mut pen_x = match para.align {
-                shape::ParaAlign::Center => line_x + (line_avail - line_w) / 2.0,
-                shape::ParaAlign::Right => line_x + (line_avail - line_w),
-                shape::ParaAlign::Left | shape::ParaAlign::Justify => line_x,
-            };
-            for run in &line.runs {
-                let run_x0 = pen_x;
-                let run_x1 = pen_x + measure_run_advance(run, font_cache, &faces);
-                pen_x = run_x1;
-                let bs = logical.len();
-                logical.push_str(&run.text);
-                runs.push(WalkRun {
-                    byte_start: bs,
-                    byte_end: logical.len(),
-                    x0: run_x0,
-                    x1: run_x1,
-                    baseline: baseline_y,
-                    top: line_top,
-                    height: line.height,
-                    run: run.clone(),
-                });
-            }
-            baseline_y += line.height - line.ascent;
-        }
-        out.push(WalkPara { logical, runs });
-    }
-    out
 }
 
 /// Stroke a table cell's four edge borders (each an optional line). A border
@@ -1547,125 +1090,6 @@ fn node_contains_table(node: &ooxml_xml::RawXmlNode) -> bool {
 /// 0 on a non-numeric / absent value.
 fn parse_emu(s: &str) -> i64 {
     s.trim().parse::<i64>().unwrap_or(0)
-}
-
-/// Split a run's text into maximal contiguous segments sharing one §17.3.2.26
-/// font slot, pairing each with the run's family for that slot (the PML
-/// twin of `wml/linebreak.rs`'s per-segment slot resolution; PML borrows only
-/// the segmentation, not the line breaker). PML runs carry no `<w:cs/>`/
-/// `<w:rtl/>` equivalent, so step 2 resolves with `run_is_complex = false`
-/// (EastAsia stays EastAsia; a step-1 ComplexScript char folds into the
-/// ascii/default slot per the spec table).
-fn run_slot_segments(run: &SlideRun) -> Vec<(String, String)> {
-    use crate::engine::fonts::{font_slot_class, resolve_font_slot, FontSlot};
-    let mut segs: Vec<(String, FontSlot)> = Vec::new();
-    for c in run.text.chars() {
-        let slot = match resolve_font_slot(font_slot_class(c), false) {
-            FontSlot::EastAsia => FontSlot::EastAsia,
-            FontSlot::ComplexScript => FontSlot::ComplexScript,
-            // Ascii + HighAnsi both use the run's default/latin family.
-            _ => FontSlot::Ascii,
-        };
-        match segs.last_mut() {
-            Some((text, s)) if *s == slot => text.push(c),
-            _ => segs.push((c.to_string(), slot)),
-        }
-    }
-    segs.into_iter()
-        .map(|(text, slot)| {
-            let family = match slot {
-                FontSlot::EastAsia => run.family_east_asia.clone(),
-                FontSlot::ComplexScript => run.family_complex.clone(),
-                _ => run.family.clone(),
-            };
-            (text, family)
-        })
-        .collect()
-}
-
-/// Paint one run as its font-slot segments: each segment sets ITS slot
-/// family on the canvas and advances the pen by the SAME advance the measure
-/// path computes — measured == painted, so a latin run never starts inside the
-/// preceding CJK run's painted glyphs. Returns the advanced pen x.
-fn paint_run_segments<'f>(
-    p: &dyn Painter,
-    run: &SlideRun,
-    mut pen_x: f64,
-    baseline_y: f64,
-    font_cache: &'f FontCache,
-    faces: &FaceCache<'f>,
-) -> Result<f64, JsValue> {
-    for (text, family) in run_slot_segments(run) {
-        let mut seg = run.clone();
-        seg.text = text;
-        seg.family = family;
-        p.set_font(&css_font(seg.italic, seg.bold, seg.font_pt, &seg.family));
-        p.set_fill_style_str(&seg.color);
-        p.fill_text(&seg.text, pen_x, baseline_y)?;
-        pen_x += measure_segment_advance(&seg.text, &seg.family, run, font_cache, faces);
-    }
-    Ok(pen_x)
-}
-
-/// Measure a run's painted advance: the sum of its font-slot segments, each
-/// shaped with its own slot face.
-pub(crate) fn measure_run_advance<'f>(run: &SlideRun, font_cache: &'f FontCache, faces: &FaceCache<'f>) -> f64 {
-    run_slot_segments(run)
-        .iter()
-        .map(|(text, family)| measure_segment_advance(text, family, run, font_cache, faces))
-        .sum()
-}
-
-/// Width (px) from a slide run's left edge to byte offset `byte` within its text
-/// — re-measures a clone truncated to `byte` (the runs aren't pre-shaped here).
-/// Lets the search highlight slice to the matched chars, not the whole word.
-/// `byte` must be a char boundary (search match offsets always are).
-pub(crate) fn run_width_to_byte<'f>(run: &SlideRun, byte: usize, font_cache: &'f FontCache, faces: &FaceCache<'f>) -> f64 {
-    if byte == 0 {
-        return 0.0;
-    }
-    if byte >= run.text.len() {
-        return measure_run_advance(run, font_cache, faces);
-    }
-    let mut prefix = run.clone();
-    prefix.text = run.text[..byte].to_string();
-    measure_run_advance(&prefix, font_cache, faces)
-}
-
-/// Measure one slot-homogeneous segment: shape with the loaded slot face when
-/// available (accurate), else estimate — ~1.0 em/char for East Asian segments
-/// (CJK glyphs are full-width, and the canvas system-font fallback paints them
-/// at ~1 em, so the pen stays aligned with what's on screen even before the
-/// CJK face loads) and ~0.5 em/char otherwise (the WML estimate).
-fn measure_segment_advance<'f>(
-    text: &str,
-    family: &str,
-    run: &SlideRun,
-    font_cache: &'f FontCache,
-    faces: &FaceCache<'f>,
-) -> f64 {
-    use crate::engine::fonts::{font_slot_class, FontSlot};
-    let weight = if run.bold { 700 } else { 400 };
-    if let Some(f) = font_cache
-        .resolve(family, weight, run.italic)
-        .or_else(|| font_cache.resolve(crate::engine::fonts::DEFAULT_FONT_FAMILY, 400, false))
-    {
-        if let Some(shaped) = faces.shape(text, f, run.font_pt) {
-            return shaped.total_advance;
-        }
-    }
-    let em = crate::engine::units::pt_to_px(run.font_pt);
-    let per_char = if text
-        .chars()
-        .next()
-        .map(|c| matches!(font_slot_class(c), FontSlot::EastAsia))
-        .unwrap_or(false)
-    {
-        1.0
-    } else {
-        0.5
-    };
-    text.chars().count() as f64 * em * per_char
 }
 
 // ─── OPC self-parse (sldSz + per-slide layout placeholder geometry) ──────────
@@ -2070,7 +1494,7 @@ fn scan_sld_id_lst(xml: &[u8]) -> Vec<String> {
 /// `<p:txStyles>` per-role list styles (§19.3.1.52 — the master layer of the
 /// text-property chain). A typed-parse miss degrades both to empty (graceful).
 ///
-/// Returns the resolved [`SlideTheme`] (empty on a master/theme miss → every
+/// Returns the resolved [`BodyTheme`] (empty on a master/theme miss → every
 /// `schemeClr` resolves to `None`, so scheme colours drop out), a per-slide bg vec
 /// aligned to `slide_paths`, the master placeholder geometry, and the master
 /// txStyles. A single presentation-level theme/master is used (single
@@ -2079,13 +1503,13 @@ fn parse_opc_theme(
     pkg: Option<&mut opc::OpcPackage<'_>>,
     slide_paths: &[String],
 ) -> (
-    shape::SlideTheme,
+    BodyTheme,
     Vec<Option<shape::SlideBg>>,
     LayoutGeom,
     shape::MasterTextStyles,
 ) {
     let empty = (
-        shape::SlideTheme::default(),
+        BodyTheme::default(),
         vec![None; slide_paths.len()],
         LayoutGeom::default(),
         shape::MasterTextStyles::default(),
@@ -2123,10 +1547,10 @@ fn parse_opc_theme(
         .get_by_type(opc::rel_type::THEME)
         .map(|r| opc::resolve_target(&master_path, &r.target))
         .and_then(|theme_path| pkg.read_part_string(&theme_path));
-    let scheme = theme_xml.as_deref().map(scan_clr_scheme).unwrap_or_default();
-    let fonts = theme_xml.as_deref().map(scan_font_scheme).unwrap_or_default();
+    let scheme = theme_xml.as_deref().map(theme_colors).unwrap_or_default();
+    let fonts = theme_xml.as_deref().map(text_body::ThemeFontScheme::read).unwrap_or_default();
 
-    let theme = shape::SlideTheme { scheme, clrmap, fonts };
+    let theme = BodyTheme { scheme, clrmap, fonts };
 
     // Master bg (theme-aware: a schemeClr master bg resolves now).
     let master_bg = scan_bg_fill(&master_xml, &theme);
@@ -2169,7 +1593,7 @@ fn parse_opc_theme(
 /// (#61/#62) via the generated `SlideMaster::from_xml` — the master twin of
 /// [`parse_layout_geom`] (same reader-entry pattern, root `sldMaster`). The
 /// geometry reuses [`shape::layout_placeholder_geom`] (a master `p:sp` is the
-/// same `Shape` type); the txStyles map to per-role [`shape::ListStyle`]s. A
+/// same `Shape` type); the txStyles map to per-role [`text_body::ListStyle`]s. A
 /// parse miss returns both empty (graceful — placeholders then skip the master
 /// tier and rPr-less runs keep the type-based defaults).
 fn parse_master_styles(xml: &[u8]) -> (LayoutGeom, shape::MasterTextStyles) {
@@ -2178,9 +1602,9 @@ fn parse_master_styles(xml: &[u8]) -> (LayoutGeom, shape::MasterTextStyles) {
     };
     let geom = shape::layout_placeholder_geom(&master.common_slide_data.shape_tree.shape);
     let txs = master.tx_styles.as_deref().map(|t| shape::MasterTextStyles {
-        title: t.title_style.as_deref().map(shape::list_style_from),
-        body: t.body_style.as_deref().map(shape::list_style_from),
-        other: t.other_style.as_deref().map(shape::list_style_from),
+        title: t.title_style.as_deref().map(text_body::list_style_from),
+        body: t.body_style.as_deref().map(text_body::list_style_from),
+        other: t.other_style.as_deref().map(text_body::list_style_from),
     });
     (geom, txs.unwrap_or_default())
 }
@@ -2216,7 +1640,7 @@ fn parse_opc_table_styles(pkg: Option<&mut opc::OpcPackage<'_>>) -> table::Table
 
 /// Resolve a `schemeClr@val` against a freshly-parsed clrMap+scheme, before
 /// its transforms. Used by the background scans. Returns `#rrggbb`.
-fn resolve_scheme_hex(theme: &shape::SlideTheme, val: &str) -> Option<String> {
+fn resolve_scheme_hex(theme: &BodyTheme, val: &str) -> Option<String> {
     use ooxml_dml::types::STSchemeColorVal as V;
     let v = match val {
         "bg1" => V::Bg1,
@@ -2237,7 +1661,7 @@ fn resolve_scheme_hex(theme: &shape::SlideTheme, val: &str) -> Option<String> {
         "folHlink" => V::FolHlink,
         _ => return None,
     };
-    shape::resolve_scheme_color(&v, theme)
+    text_body::resolve_scheme_color(&v, theme)
 }
 
 /// Scan a slide-master `<p:clrMap .../>` (§19.3.1.6) into a `placeholder → slot`
@@ -2262,61 +1686,9 @@ fn scan_clr_map(xml: &str) -> std::collections::HashMap<String, String> {
     map
 }
 
-/// Scan a theme part's `<a:clrScheme>` (§20.1.6.2) into a `slot → RRGGBB` map
-/// for the 12 slots. Reuses [`crate::engine::color::extract_theme_color_hex`]
-/// (handles `srgbClr@val` AND `sysClr@lastClr` → `dk1/lt1` windowText/window).
-/// Identical scan to `engine::fonts::parse_theme_fonts`'s colour loop.
-fn scan_clr_scheme(xml: &str) -> std::collections::HashMap<String, String> {
-    use crate::engine::color::extract_theme_color_hex;
-    let mut colors = std::collections::HashMap::new();
-    let slots = [
-        "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5",
-        "accent6", "hlink", "folHlink",
-    ];
-    for slot in slots {
-        let open = format!("<a:{slot}");
-        if let Some(start) = xml.find(&open) {
-            let chunk = &xml[start..];
-            if let Some(end) = chunk.find(&format!("</a:{slot}")) {
-                if let Some(hex) = extract_theme_color_hex(&chunk[..end]) {
-                    colors.insert(slot.to_string(), hex);
-                }
-            }
-        }
-    }
-    colors
-}
-
-/// Scan a theme part's `<a:fontScheme>` (§20.1.4.1.18) into the six
-/// major/minor × latin/ea/cs typefaces. Raw string scan, mirroring
-/// `scan_clr_scheme`. Unlike the Word theme parse, an attribute
-/// that EXISTS but is empty (`<a:ea typeface=""/>`) is kept as `Some("")` —
-/// the resolution chain distinguishes "theme delegates EA to latin" from "no
-/// theme at all" (see `shape::run_doc_east_asia`).
-fn scan_font_scheme(xml: &str) -> shape::ThemeFontScheme {
-    let scan_slot = |container: &str, tag: &str| -> Option<String> {
-        let start = xml.find(&format!("<a:{container}"))?;
-        let chunk = &xml[start..];
-        let end = chunk
-            .find(&format!("</a:{container}"))
-            .unwrap_or(chunk.len());
-        let chunk = &chunk[..end];
-        let t = chunk.find(&format!("<a:{tag} "))?;
-        scan_attr_str(&chunk[t..], "typeface")
-    };
-    shape::ThemeFontScheme {
-        major_latin: scan_slot("majorFont", "latin"),
-        major_ea: scan_slot("majorFont", "ea"),
-        major_cs: scan_slot("majorFont", "cs"),
-        minor_latin: scan_slot("minorFont", "latin"),
-        minor_ea: scan_slot("minorFont", "ea"),
-        minor_cs: scan_slot("minorFont", "cs"),
-    }
-}
-
 /// A part's `cSld/bg/bgPr/solidFill` colour (§19.3.1.2): its colour element,
 /// a `schemeClr` through the slide theme, with its transforms applied.
-fn scan_bg_solid_fill_with_theme(xml: &str, theme: &shape::SlideTheme) -> Option<String> {
+fn scan_bg_solid_fill_with_theme(xml: &str, theme: &BodyTheme) -> Option<String> {
     let bg_start = xml.find("<p:bg>")?;
     let bg_end = xml[bg_start..].find("</p:bg>").map(|e| bg_start + e)?;
     let bg = &xml[bg_start..bg_end];
@@ -2328,14 +1700,14 @@ fn scan_bg_solid_fill_with_theme(xml: &str, theme: &shape::SlideTheme) -> Option
 
 /// The colour of the first colour element in a scanned chunk of part XML.
 /// Declared: a slide background is drawn opaque, so its alpha is dropped.
-fn resolve_scan_color(chunk: &str, theme: &shape::SlideTheme) -> Option<String> {
+fn resolve_scan_color(chunk: &str, theme: &BodyTheme) -> Option<String> {
     crate::engine::color::resolve_dml_color_xml(chunk, |val| resolve_scheme_hex(theme, val)).map(|(hex, _alpha)| hex)
 }
 
 /// Resolve a slide/layout/master part's `cSld/bg/bgPr` fill to a [`shape::SlideBg`]:
 /// a solid fill (srgbClr or theme-resolved schemeClr) wins, else a gradient
 /// fill. A blip/pattern bg (or no `p:bg`) returns `None` → white default.
-fn scan_bg_fill(xml: &str, theme: &shape::SlideTheme) -> Option<shape::SlideBg> {
+fn scan_bg_fill(xml: &str, theme: &BodyTheme) -> Option<shape::SlideBg> {
     if let Some(hex) = scan_bg_solid_fill_with_theme(xml, theme) {
         return Some(shape::SlideBg::Solid(hex));
     }
@@ -2348,7 +1720,7 @@ fn scan_bg_fill(xml: &str, theme: &shape::SlideTheme) -> Option<shape::SlideBg> 
 /// clockwise from 3-o'clock — §20.1.8.41). No `a:lin` (or an `a:path` radial)
 /// → 45° linear, the top-left → bottom-right approximation (v1). A single
 /// resolvable stop degrades to a solid; zero stops → `None`.
-fn scan_bg_grad_fill(xml: &str, theme: &shape::SlideTheme) -> Option<shape::SlideBg> {
+fn scan_bg_grad_fill(xml: &str, theme: &BodyTheme) -> Option<shape::SlideBg> {
     let bg_start = xml.find("<p:bg>")?;
     let bg_end = xml[bg_start..].find("</p:bg>").map(|e| bg_start + e)?;
     let bg = &xml[bg_start..bg_end];
@@ -2465,14 +1837,6 @@ fn paint_bg_radial(
         p.fill_rect(bx, by, bw, bh);
     }
     Ok(())
-}
-
-/// Read a string attribute `name="…"` out of a single start tag.
-fn scan_attr_str(tag: &str, name: &str) -> Option<String> {
-    let key = format!("{name}=\"");
-    let i = tag.find(&key)? + key.len();
-    let j = tag[i..].find('"')? + i;
-    Some(tag[i..j].to_string())
 }
 
 /// Read an integer attribute `name="…"` out of a single start tag.

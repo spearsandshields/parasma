@@ -329,6 +329,16 @@ pub(crate) fn parse_theme_fonts(xml: &str, bidi_language: Option<&str>) -> Theme
     let script = bidi_language.and_then(language_script);
     let (major_latin, major_bidi) = font_collection(xml, b"majorFont", script);
     let (minor_latin, minor_bidi) = font_collection(xml, b"minorFont", script);
+    let colors = theme_colors(xml);
+    ThemeFonts {
+        major_latin, minor_latin, major_bidi, minor_bidi,
+        colors, mapping: HashMap::new(), format_scheme: parse_format_scheme(xml),
+    }
+}
+
+/// The twelve colours of a theme part (`a:clrScheme`, §20.1.6.2) by their slots, as
+/// `RRGGBB`. A system colour is the one that the file saw last (`@lastClr`).
+pub(crate) fn theme_colors(xml: &str) -> HashMap<String, String> {
     let mut colors = HashMap::new();
     let color_slots = ["dk1", "lt1", "dk2", "lt2",
         "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
@@ -345,10 +355,7 @@ pub(crate) fn parse_theme_fonts(xml: &str, bidi_language: Option<&str>) -> Theme
             }
         }
     }
-    ThemeFonts {
-        major_latin, minor_latin, major_bidi, minor_bidi,
-        colors, mapping: HashMap::new(), format_scheme: parse_format_scheme(xml),
-    }
+    colors
 }
 
 /// The `a:fmtScheme` of a theme part (§20.1.4.1.14), `None` when it has none

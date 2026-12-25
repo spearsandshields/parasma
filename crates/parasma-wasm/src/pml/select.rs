@@ -23,13 +23,13 @@
 //! text/html flavors are shared.
 
 use crate::engine::paint::Painter;
+use crate::engine::text_body::{
+    measure_run_advance, run_width_to_byte, walk_paragraph_stack, BodyParagraph, BodyRun, ParaAlign, WalkPara, WrapMode,
+};
 use crate::engine::transform::Mat;
 
-use super::shape::{ParaAlign, SlidePage};
-use super::{
-    cell_text_box, measure_run_advance, run_width_to_byte, shape_text_box, walk_paragraph_stack,
-    WalkPara,
-};
+use super::shape::SlidePage;
+use super::{cell_text_box, shape_text_box};
 use crate::engine::fonts::{FaceCache, FontCache};
 use crate::engine::fragment::{Block, DocFragment, FragPara, FragRun, SelRect};
 
@@ -105,7 +105,7 @@ fn target_walk<'a>(
     page: &'a SlidePage,
     target: PmlTarget,
     font_cache: &FontCache,
-) -> Option<(Vec<WalkPara>, &'a [super::shape::SlideParagraph], ParaAlign)> {
+) -> Option<(Vec<WalkPara>, &'a [BodyParagraph], ParaAlign)> {
     match target {
         PmlTarget::Shape(si) => {
             let sh = page.shapes.get(si)?;
@@ -127,7 +127,7 @@ fn target_walk<'a>(
                 tx,
                 ty,
                 tw,
-                super::shape::WrapMode::Square,
+                WrapMode::Square,
                 font_cache,
             );
             Some((walks, &cell.paragraphs, cell.paragraphs[0].align))
@@ -156,7 +156,7 @@ fn text_turn(page: &SlidePage, target: PmlTarget) -> Mat {
 /// The runs aren't pre-shaped, so this measures the prefix width to each char
 /// boundary and picks the nearest — O(n²) in run length, but slide runs are
 /// short.
-fn run_x_to_byte(run: &super::shape::SlideRun, x_local: f64, font_cache: &FontCache) -> usize {
+fn run_x_to_byte(run: &BodyRun, x_local: f64, font_cache: &FontCache) -> usize {
     if x_local <= 0.0 || run.text.is_empty() {
         return 0;
     }
@@ -388,7 +388,7 @@ fn align_str(a: ParaAlign) -> String {
 /// Build a `FragRun` from a PML sub-run + its text slice. PML runs carry no
 /// underline/strike/highlight/link/vertAlign in v1, so those default off — the
 /// shared serializers already handle the neutral values.
-fn frag_run(run: &super::shape::SlideRun, text: String) -> FragRun {
+fn frag_run(run: &BodyRun, text: String) -> FragRun {
     FragRun {
         text,
         bold: run.bold,

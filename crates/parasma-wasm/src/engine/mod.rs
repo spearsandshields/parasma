@@ -11,6 +11,8 @@ pub(crate) mod border;
 pub(crate) mod color;
 /// Counter styles (decimal, roman, letters, CJK, Hebrew, …) shared by Word
 /// lists and fields and PowerPoint auto-numbering.
+///
+/// LAYERING-EXCEPTION(counter): Word is its only format by name; slides count the numbers of their lists with it through `engine::text_body`.
 pub(crate) mod counter;
 /// Display-list recording backend: a `Painter` impl that
 /// captures the primitive draw stream as a serializable `Vec<DrawCmd>` instead
@@ -72,6 +74,10 @@ pub(crate) mod raw_xml;
 /// shapes, pictures, connectors and table borders, and Excel's shapes and
 /// pictures.
 pub(crate) mod shape;
+/// The text of a drawing: its paragraphs and runs, their lines and paint.
+/// Slides and their tables.
+#[cfg(feature = "pml")]
+pub(crate) mod text_body;
 /// How a drawing turns on its frame (`a:xfrm`): pictures, shapes and their
 /// text, connectors, graphic frames and text boxes in all three formats.
 pub(crate) mod transform;

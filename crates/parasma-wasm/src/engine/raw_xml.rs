@@ -133,6 +133,14 @@ pub(crate) fn raw_children<'a>(elem: &'a ooxml_xml::RawXmlElement, name: &'a str
     elements(elem).filter(move |e| xml_local_name(&e.name) == name)
 }
 
+/// Read a string attribute `name="…"` out of a single start tag.
+pub(crate) fn scan_attr_str(tag: &str, name: &str) -> Option<String> {
+    let key = format!("{name}=\"");
+    let i = tag.find(&key)? + key.len();
+    let j = tag[i..].find('"')? + i;
+    Some(tag[i..j].to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::decode_xml_entities;

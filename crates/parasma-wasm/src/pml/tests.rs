@@ -23,6 +23,7 @@ use std::io::{Cursor, Write};
 use super::{shape, PmlRenderer};
 use crate::engine::images::PartBytes;
 use crate::engine::shape::ShapeFill;
+use crate::engine::text_body;
 use crate::engine::units::emu_to_px;
 
 // ─── pptx builder ──────────────────────────────────────────────────────────
@@ -703,7 +704,7 @@ fn fills_colors_shape_outline_resolves() {
 fn fills_colors_title_is_center_aligned() {
     // The title paragraph has pPr@algn="ctr".
     use crate::engine::fonts::FontCache;
-    use crate::pml::shape::ParaAlign;
+    use crate::pml::text_body::ParaAlign;
     let renderer = PmlRenderer::from_pptx(fills_colors_pptx()).expect("fills-colors pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let title_para = pages[0]
@@ -720,7 +721,7 @@ fn fills_colors_body_bullets_and_alignment() {
     // Body line one: char bullet, left-aligned. Line two: char bullet, right-
     // aligned, red run colour.
     use crate::engine::fonts::FontCache;
-    use crate::pml::shape::ParaAlign;
+    use crate::pml::text_body::ParaAlign;
     let renderer = PmlRenderer::from_pptx(fills_colors_pptx()).expect("fills-colors pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let body = pages[0]
@@ -753,8 +754,8 @@ fn fills_colors_font_families_empty() {
 /// these tests, so measurement uses the deterministic per-char estimate in
 /// `measure_segment_advance`: ~1.0 em/char for East-Asian glyphs, ~0.5 em/char
 /// for Latin. With `font_pt = 10`, one em (`pt_to_px(10)`) ≈ 13.333 px.
-fn wrap_run(text: &str, font_pt: f64) -> shape::SlideRun {
-    shape::SlideRun {
+fn wrap_run(text: &str, font_pt: f64) -> text_body::BodyRun {
+    text_body::BodyRun {
         text: text.to_string(),
         font_pt,
         bold: false,
@@ -766,10 +767,10 @@ fn wrap_run(text: &str, font_pt: f64) -> shape::SlideRun {
     }
 }
 
-fn wrap_para(text: &str, font_pt: f64) -> shape::SlideParagraph {
-    shape::SlideParagraph {
+fn wrap_para(text: &str, font_pt: f64) -> text_body::BodyParagraph {
+    text_body::BodyParagraph {
         runs: vec![wrap_run(text, font_pt)],
-        align: shape::ParaAlign::Left,
+        align: text_body::ParaAlign::Left,
         bullet: None,
         indent_first_px: 0.0,
         indent_rest_px: 0.0,
@@ -784,15 +785,15 @@ fn wrap_cjk_run_breaks_into_multiple_lines() {
     let fc = FontCache::new();
     let para = wrap_para("文字内容测试", 10.0);
     let avail = 30.0_f64;
-    let lines = super::layout_paragraph_lines(&para, avail, shape::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
+    let lines = text_body::layout_paragraph_lines(&para, avail, text_body::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
     assert!(lines.len() > 1, "narrow CJK caption must wrap to >1 line, got {}", lines.len());
     // Every glyph is preserved across the wrapped lines, in order.
     let joined: String =
         lines.iter().flat_map(|l| l.runs.iter()).map(|r| r.text.clone()).collect();
     assert_eq!(joined, "文字内容测试", "no glyphs lost/reordered by wrapping");
     // The wrap-aware block height is ~ n_lines * the single line height.
-    let line_h = shape::run_line_metrics(&wrap_run("文", 10.0), &fc).1;
-    let block_h = super::table_block_height(&[para], avail, shape::WrapMode::Square, &fc);
+    let line_h = text_body::run_line_metrics(&wrap_run("文", 10.0), &fc).1;
+    let block_h = text_body::stack_height(&[para], avail, text_body::WrapMode::Square, &fc);
     let expected = lines.len() as f64 * line_h;
     assert!((block_h - expected).abs() < 1e-6, "block_h {block_h} ≈ n_lines*line_h {expected}");
 }
@@ -810,7 +811,7 @@ fn wrapped_paragraph_preserves_text_for_search_match_count() {
     let fc = FontCache::new();
     let text = "foo bar foo baz foo qux foo";
     let para = wrap_para(text, 10.0);
-    let lines = super::layout_paragraph_lines(&para, 60.0, shape::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
+    let lines = text_body::layout_paragraph_lines(&para, 60.0, text_body::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
     assert!(lines.len() >= 2, "must wrap to >1 line, got {}", lines.len());
     let painted: String =
         lines.iter().flat_map(|l| l.runs.iter()).map(|r| r.text.as_str()).collect();
@@ -823,7 +824,7 @@ fn wrap_none_keeps_single_line() {
     use crate::engine::fonts::FontCache;
     let fc = FontCache::new();
     let para = wrap_para("文字内容测试", 10.0);
-    let lines = super::layout_paragraph_lines(&para, 30.0, shape::WrapMode::None, &fc, &crate::engine::fonts::FaceCache::new());
+    let lines = text_body::layout_paragraph_lines(&para, 30.0, text_body::WrapMode::None, &fc, &crate::engine::fonts::FaceCache::new());
     assert_eq!(lines.len(), 1, "wrap=none → exactly one line");
     assert_eq!(lines[0].runs.iter().map(|r| r.text.clone()).collect::<String>(), "文字内容测试");
 }
@@ -836,7 +837,7 @@ fn wrap_latin_breaks_at_space_not_mid_word() {
     use crate::engine::fonts::FontCache;
     let fc = FontCache::new();
     let para = wrap_para("alpha beta gamma", 10.0);
-    let lines = super::layout_paragraph_lines(&para, 60.0, shape::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
+    let lines = text_body::layout_paragraph_lines(&para, 60.0, text_body::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
     assert!(lines.len() > 1, "multi-word Latin must wrap, got {}", lines.len());
     // No line's text splits a word: each whitespace-trimmed line is whole words.
     for line in &lines {
@@ -862,8 +863,8 @@ fn wrap_block_is_vertically_centered_for_ctr_anchor() {
     let para = wrap_para("文字内容测试", 10.0);
     let avail = 30.0_f64;
     let box_h = 200.0_f64;
-    let block_h = super::table_block_height(&[para.clone()], avail, shape::WrapMode::Square, &fc);
-    let lines = super::layout_paragraph_lines(&para, avail, shape::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
+    let block_h = text_body::stack_height(&[para.clone()], avail, text_body::WrapMode::Square, &fc);
+    let lines = text_body::layout_paragraph_lines(&para, avail, text_body::WrapMode::Square, &fc, &crate::engine::fonts::FaceCache::new());
     let ascent = lines[0].ascent;
     // The painter offsets text_y by (box_h - block_h)/2 then adds the first
     // line's ascent to reach the baseline.
@@ -3978,7 +3979,7 @@ fn cjk_runs_resolve_theme_and_ea_families() {
         .iter()
         .find(|s| !s.paragraphs.is_empty())
         .expect("text box present");
-    let runs: Vec<&shape::SlideRun> =
+    let runs: Vec<&text_body::BodyRun> =
         shape.paragraphs.iter().flat_map(|p| &p.runs).collect();
     assert_eq!(runs.len(), 3);
 
@@ -4012,7 +4013,7 @@ fn run_slot_segments_split_cjk_from_latin() {
     // The per-slot pen loop's segmentation (the wml/linebreak.rs pattern): a
     // mixed run splits at every CJK↔latin boundary, CJK segments carrying the
     // EA family, latin segments the default family.
-    let run = shape::SlideRun {
+    let run = text_body::BodyRun {
         text: "支持npm下载".to_string(),
         font_pt: 14.0,
         bold: false,
@@ -4022,7 +4023,7 @@ fn run_slot_segments_split_cjk_from_latin() {
         family_complex: "carlito".to_string(),
         color: "#000000".to_string(),
     };
-    let segs = super::run_slot_segments(&run);
+    let segs = text_body::run_slot_segments(&run);
     assert_eq!(
         segs,
         vec![
@@ -4041,7 +4042,7 @@ fn cjk_estimate_is_full_width_per_char() {
     // estimate would start the next run INSIDE the painted CJK glyphs.
     use crate::engine::fonts::FontCache;
     use crate::engine::units::pt_to_px;
-    let run = shape::SlideRun {
+    let run = text_body::BodyRun {
         text: "支持npm下载".to_string(),
         font_pt: 18.0,
         bold: false,
@@ -4051,7 +4052,7 @@ fn cjk_estimate_is_full_width_per_char() {
         family_complex: "carlito".to_string(),
         color: "#000000".to_string(),
     };
-    let adv = super::measure_run_advance(&run, &FontCache::new(), &crate::engine::fonts::FaceCache::new());
+    let adv = text_body::measure_run_advance(&run, &FontCache::new(), &crate::engine::fonts::FaceCache::new());
     let em = pt_to_px(18.0);
     let expected = 4.0 * em * 1.0 + 3.0 * em * 0.5; // 4 CJK chars + "npm"
     assert!(
@@ -4406,7 +4407,7 @@ fn anchor_pptx() -> Vec<u8> {
 #[test]
 fn shape_text_honors_bodypr_vertical_anchor() {
     use crate::engine::fonts::FontCache;
-    use crate::pml::shape::VAnchor;
+    use crate::pml::text_body::VAnchor;
     let renderer = PmlRenderer::from_pptx(anchor_pptx()).expect("anchor pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let find = |t: &str| {
@@ -4509,7 +4510,7 @@ fn search_no_match_and_empty_query_yield_zero() {
 
 #[test]
 fn search_hits_table_cell_text() {
-    // Table cells carry the same SlideParagraph/SlideRun model as shapes, so the
+    // Table cells carry the same BodyParagraph/BodyRun model as shapes, so the
     // run-walk hits cell text too. The table fixture's cells carry "R1C1"-style
     // text (asserted by `table_cell_fill_borders_and_text`).
     use crate::engine::fonts::FontCache;
@@ -4582,7 +4583,7 @@ fn pml_active_index_paint_order_matches_search_order() {
     // Rebuild the paint-walk's slide-global numbering from `count_paragraph_matches`
     // in the SAME shapes-then-cells order the paint walk uses, and record, for each
     // global index, the (container, paragraph, in-paragraph ordinal) it maps to.
-    let sh = super::PmlSearchHighlight {
+    let sh = text_body::BodyHighlight {
         needle,
         opts,
         fill: "#FFE066",
@@ -4591,12 +4592,12 @@ fn pml_active_index_paint_order_matches_search_order() {
     };
     // Per-shape match counts via the paint-walk counter.
     let shape_counts: Vec<usize> =
-        page.shapes.iter().map(|s| super::count_paragraph_matches(&s.paragraphs, Some(&sh))).collect();
+        page.shapes.iter().map(|s| text_body::count_paragraph_matches(&s.paragraphs, Some(&sh))).collect();
     let cell_counts: Vec<usize> = page
         .tables
         .iter()
         .flat_map(|t| t.cells.iter())
-        .map(|c| super::count_paragraph_matches(&c.paragraphs, Some(&sh)))
+        .map(|c| text_body::count_paragraph_matches(&c.paragraphs, Some(&sh)))
         .collect();
 
     // The paint-walk accumulation must sum to the same total as the flat search.
@@ -4634,15 +4635,15 @@ fn pml_active_index_paint_order_matches_search_order() {
 fn paint_search_text_excludes_the_bullet_prefix() {
     use crate::engine::fonts::FontCache;
     let fc = FontCache::new();
-    let para = shape::SlideParagraph {
+    let para = text_body::BodyParagraph {
         runs: vec![wrap_run("1 apple and 1 pear", 10.0)],
-        align: shape::ParaAlign::Left,
+        align: text_body::ParaAlign::Left,
         bullet: Some("1.".to_string()),
         indent_first_px: 0.0,
         indent_rest_px: 0.0,
     };
     let walks =
-        super::walk_paragraph_stack(&[para.clone()], 0.0, 0.0, 10_000.0, shape::WrapMode::Square, &fc);
+        text_body::walk_paragraph_stack(&[para.clone()], 0.0, 0.0, 10_000.0, text_body::WrapMode::Square, &fc);
     assert_eq!(walks[0].logical, "1. 1 apple and 1 pear", "walk logical is bullet-prefixed");
 
     // The paint pass's searchable slice (prefix "{bullet} " stripped).
