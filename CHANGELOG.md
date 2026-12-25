@@ -125,11 +125,11 @@ are held stable regardless.
   - The header, the stripes, the total row, and the first and the last column have their
     colours, their lines and their bold text.
   - The 60 table styles that are built into Excel show in the colours of the workbook's
-    theme. Those that a workbook defines itself show too, with stripes of more than one
-    row and formats for the corner cells.
+    theme, and so do its 84 styles for pivot tables, which a table can name too. Those that
+    a workbook defines itself show as well, with stripes of more than one row and formats
+    for the corner cells.
   - What a cell has of its own goes before the table's style. The stripes go on evenly
     where rows are hidden.
-  - The styles of pivot tables do not show.
 - Spreadsheets: the header cells of a table with a filter, and those of a sheet's own
   filter, show a small button, with another sign where a filter is set. It says that
   there is a filter and does nothing. It is on the screen only, not in print.

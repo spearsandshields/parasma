@@ -21,16 +21,50 @@ const REL_TABLE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/r
 const MOST_TABLES: usize = 4096;
 const MOST_BYTES: usize = 64 << 20;
 
-/// How many elements a table style can have for a table.
-pub(super) const ELEMENTS: usize = 13;
+/// What a table style can have a format for (§18.18.77). Each goes over those before it.
+///
+/// The standard has one order for tables and one for pivot tables (§18.8.41), and this is both.
+/// They differ in one element, `lastColumn`: the last column of a table is below its header,
+/// and the grand total column of a pivot table over nearly all. It has two places here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Element {
+    WholeTable,
+    PageFieldLabels,
+    PageFieldValues,
+    FirstColumnStripe,
+    SecondColumnStripe,
+    FirstRowStripe,
+    SecondRowStripe,
+    LastColumn,
+    FirstColumn,
+    HeaderRow,
+    FirstHeaderCell,
+    FirstSubtotalColumn,
+    SecondSubtotalColumn,
+    ThirdSubtotalColumn,
+    BlankRow,
+    FirstSubtotalRow,
+    SecondSubtotalRow,
+    ThirdSubtotalRow,
+    FirstColumnSubheading,
+    SecondColumnSubheading,
+    ThirdColumnSubheading,
+    FirstRowSubheading,
+    SecondRowSubheading,
+    ThirdRowSubheading,
+    GrandTotalColumn,
+    TotalRow,
+    LastHeaderCell,
+    FirstTotalCell,
+    LastTotalCell,
+}
+
+pub(super) const ELEMENTS: usize = Element::LastTotalCell as usize + 1;
 
 /// A table style (§18.8.40).
 #[derive(Debug, PartialEq)]
 pub(super) struct TableStyle {
-    /// The formats of its elements, each of which goes over those before it (§18.8.41): whole
-    /// table, first and second column stripe, first and second row stripe, last column,
-    /// first column, header row, total row, first and last header cell, first and last total
-    /// cell.
+    /// The formats of its [`Element`]s.
     pub(super) looks: [Option<Rc<Dxf>>; ELEMENTS],
     /// How many columns or rows each of the four stripes has (§18.8.41 `@size`), one or more.
     pub(super) stripes: [u32; 4],
@@ -144,21 +178,25 @@ impl Table {
         let bands = |stripe: Option<[bool; 2]>| stripe.map(|[top, bottom]| [col == min_col, col == max_col, top, bottom || row == data.1]);
         let (header, total) = ((min_row, data.0 - 1), (data.1 + 1, max_row));
         let (first, last) = ((min_col, min_col), (max_col, max_col));
-        [
-            within(true, rows, cols),
-            columns(first_columns),
-            columns(second_columns),
-            bands(first_rows),
-            bands(second_rows),
-            within(self.last_column, rows, last),
-            within(self.first_column, rows, first),
-            within(true, header, cols),
-            within(true, total, cols),
-            within(self.first_column, header, first),
-            within(self.last_column, header, last),
-            within(self.first_column, total, first),
-            within(self.last_column, total, last),
-        ]
+        let mut spot = [None; ELEMENTS];
+        for (element, sides) in [
+            (Element::WholeTable, within(true, rows, cols)),
+            (Element::FirstColumnStripe, columns(first_columns)),
+            (Element::SecondColumnStripe, columns(second_columns)),
+            (Element::FirstRowStripe, bands(first_rows)),
+            (Element::SecondRowStripe, bands(second_rows)),
+            (Element::LastColumn, within(self.last_column, rows, last)),
+            (Element::FirstColumn, within(self.first_column, rows, first)),
+            (Element::HeaderRow, within(true, header, cols)),
+            (Element::TotalRow, within(true, total, cols)),
+            (Element::FirstHeaderCell, within(self.first_column, header, first)),
+            (Element::LastHeaderCell, within(self.last_column, header, last)),
+            (Element::FirstTotalCell, within(self.first_column, total, first)),
+            (Element::LastTotalCell, within(self.last_column, total, last)),
+        ] {
+            spot[element as usize] = sides;
+        }
+        spot
     }
 }
 

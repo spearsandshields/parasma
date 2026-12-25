@@ -1,6 +1,6 @@
 //! Tables (§18.5.1.2) in a built-in style (Annex G) and in one of the workbook (§18.8.40):
 //! which cells each element of the style is for, what it gives them, and what of a cell's own
-//! goes before that.
+//! goes before that. The built-in styles of pivot tables are here too.
 
 use ooxml_sml::types::UnderlineStyle;
 
@@ -9,9 +9,11 @@ use crate::engine::paint::VertAlign;
 use crate::sml::fill::CellFill;
 use crate::sml::grid::SheetPage;
 use crate::sml::look::Part;
-use crate::sml::table::{TableStyle, ELEMENTS};
+use crate::sml::table::{Element, TableStyle};
 use crate::sml::table_styles::built_in;
 use crate::sml::SmlRenderer;
+
+use crate::sml::model::ColorCtx;
 
 use super::color_ctx_tests::THEME1;
 use super::look_tests::{views, Drawn, NS};
@@ -88,10 +90,17 @@ fn edges(view: &Drawn, column: u32, row: u32) -> [&str; 2] {
     [view.at(x + 30.0, y + 0.5), view.at(x + 0.5, y + 10.0)]
 }
 
-/// For each element of a style, which cells of the first table of a page it is for.
-fn covered(page: &SheetPage, rows: (u32, u32), cols: (u32, u32)) -> [Vec<String>; ELEMENTS] {
-    std::array::from_fn(|element| {
-        let cell = |row, col| if page.tables.spot(0, row, col)[element].is_some() { '#' } else { '.' };
+/// The elements of a style that are for tables, from the weakest on (§18.8.41).
+const OF_TABLES: [Element; 13] = [
+    Element::WholeTable, Element::FirstColumnStripe, Element::SecondColumnStripe, Element::FirstRowStripe, Element::SecondRowStripe,
+    Element::LastColumn, Element::FirstColumn, Element::HeaderRow, Element::TotalRow,
+    Element::FirstHeaderCell, Element::LastHeaderCell, Element::FirstTotalCell, Element::LastTotalCell,
+];
+
+/// For each of them, which cells of the first table of a page it is for.
+fn covered(page: &SheetPage, rows: (u32, u32), cols: (u32, u32)) -> [Vec<String>; OF_TABLES.len()] {
+    OF_TABLES.map(|element| {
+        let cell = |row, col| if page.tables.spot(0, row, col)[element as usize].is_some() { '#' } else { '.' };
         (rows.0..=rows.1).map(|row| (cols.0..=cols.1).map(|col| cell(row, col)).collect()).collect()
     })
 }
@@ -103,7 +112,7 @@ fn each_element_of_a_style_is_for_its_own_cells() {
     let r = open(hidden, &[&table(r#"ref="B2:F8" totalsRowCount="1""#, all)]);
     let page = &r.paginate_all(&calibri_font_cache())[0];
     // The fourth of its rows does not show, so the ones around it are in unlike stripes.
-    let expected: [(&str, [&str; 7]); ELEMENTS] = [
+    let expected: [(&str, [&str; 7]); OF_TABLES.len()] = [
         ("whole table", ["#####"; 7]),
         ("first column stripe", [".....", "#.#.#", "#.#.#", "#.#.#", "#.#.#", "#.#.#", "....."]),
         ("second column stripe", [".....", ".#.#.", ".#.#.", ".#.#.", ".#.#.", ".#.#.", "....."]),
@@ -133,9 +142,43 @@ fn each_element_of_a_style_is_for_its_own_cells() {
     });
     let empty = ["..", "..", ".."];
     assert_eq!(none[0], ["##", "##", "##"]);
-    assert_eq!(none[1..], [empty; ELEMENTS - 1], "all switched off, and no header row and no total row");
+    assert_eq!(none[1..], [empty; OF_TABLES.len() - 1], "all switched off, and no header row and no total row");
     assert_eq!(header, none);
     assert_eq!(stripes[3], ["##", "..", "##"], "the stripes begin in the first row");
+}
+
+/// What an element of a style gives: whether it is bold, its text, its fill, and its lines.
+type Look<'a> = (bool, &'a str, &'a str, [Option<Edge>; 6]);
+
+fn look_of<'a>(style: &'a TableStyle, element: Element) -> Option<Look<'a>> {
+    let dxf = style.looks[element as usize].as_ref()?;
+    let mut look: Look = (false, "", "", [const { None }; 6]);
+    for part in &dxf.0 {
+        match part {
+            Part::Bold(on) => look.0 = *on,
+            Part::Color(color) => look.1 = color,
+            Part::Fill(Some(fill)) => match &**fill {
+                CellFill::Solid(color) => look.2 = color,
+                other => panic!("{other:?}"),
+            },
+            Part::Line(place, edge) => look.3[*place] = Some(edge.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+    Some(look)
+}
+
+fn edge(width_px: f64, color: &str, style: LineStyle) -> Option<Edge> {
+    Some(Edge { width_px, color: color.into(), dash: None, style })
+}
+
+fn thin(color: &str) -> Option<Edge> {
+    edge(1.0, color, LineStyle::Single)
+}
+
+/// How many built-in styles there are of each family.
+fn there(family: &str, colors: &ColorCtx) -> Vec<u32> {
+    (0..40).filter(|n| built_in(&format!("{family}{n}"), colors).is_some()).collect()
 }
 
 /// Four of the 60, as Annex G has them.
@@ -143,32 +186,12 @@ fn each_element_of_a_style_is_for_its_own_cells() {
 fn the_built_in_styles_are_those_of_the_standard() {
     let r = open(FAR, &[]);
     let colors = r.color_ctx();
-    let edge = |width_px, color: &str, style| Some(Edge { width_px, color: color.into(), dash: None, style });
-    let thin = |color| edge(1.0, color, LineStyle::Single);
-    // Whether it is bold, its text, its fill, and its lines.
-    type Look<'a> = (bool, &'a str, &'a str, [Option<Edge>; 6]);
     let none = || [const { None }; 6];
     let looks = |style: &TableStyle, expected: [Option<Look>; 9], name: &str| {
-        for (element, (dxf, look)) in style.looks.iter().zip(expected).enumerate() {
-            let have = dxf.as_ref().map(|dxf| {
-                let mut have: Look = (false, "", "", none());
-                for part in &dxf.0 {
-                    match part {
-                        Part::Bold(on) => have.0 = *on,
-                        Part::Color(color) => have.1 = color,
-                        Part::Fill(Some(fill)) => match &**fill {
-                            CellFill::Solid(color) => have.2 = color,
-                            other => panic!("{other:?}"),
-                        },
-                        Part::Line(place, edge) => have.3[*place] = Some(edge.clone()),
-                        other => panic!("{other:?}"),
-                    }
-                }
-                have
-            });
-            assert_eq!(have, look, "{name}, element {element}");
+        for (element, look) in OF_TABLES.into_iter().zip(expected) {
+            assert_eq!(look_of(style, element), look, "{name}, {element:?}");
         }
-        assert!(style.looks[9..].iter().all(Option::is_none), "{name}, the corner cells");
+        assert!(OF_TABLES[9..].iter().all(|element| look_of(style, *element).is_none()), "{name}, the corner cells");
     };
     let top = |line| [None, None, line, None, None, None];
     let bottom = |line| [None, None, None, line, None, None];
@@ -240,10 +263,70 @@ fn the_built_in_styles_are_those_of_the_standard() {
 
     let names = [("Light", 21), ("Medium", 28), ("Dark", 11)];
     for (family, count) in names {
-        let there = |n: u32| built_in(&format!("TableStyle{family}{n}"), colors).is_some();
-        assert_eq!((0..40).filter(|&n| there(n)).collect::<Vec<_>>(), (1..=count).collect::<Vec<_>>(), "{family}");
+        assert_eq!(there(&format!("TableStyle{family}"), colors), (1..=count).collect::<Vec<_>>(), "{family}");
     }
     assert_eq!(built_in("tableSTYLEmedium9", colors), built_in("TableStyleMedium9", colors));
+    for name in ["", "9", "TableStyle", "TableStyleMedium", "TableStyleMedium09", "TableStyleMedium+9", "TableStyleMedium9 ", "TableStyleMédium9"] {
+        assert_eq!(built_in(name, colors), None, "{name}");
+    }
+}
+
+/// Four of the 84 of pivot tables: the usual one, and those that the standard's file has unlike
+/// their neighbours.
+#[test]
+fn the_built_in_styles_of_pivot_tables_are_those_of_the_standard() {
+    use Element::*;
+    let r = open(FAR, &[]);
+    let colors = r.color_ctx();
+    let say = |name: &str, element: Element| {
+        let style = built_in(name, colors).expect(name);
+        let Some((bold, text, fill, lines)) = look_of(&style, element) else { return String::new() };
+        let mut said = vec![(if bold { "bold" } else { "" }).into(), text.into(), if fill.is_empty() { String::new() } else { format!("on {fill}") }];
+        for (side, line) in ["left", "right", "top", "bottom", "down", "across"].iter().zip(lines) {
+            said.extend(line.map(|line| format!("{side} {} {}", line.width_px, line.color)));
+        }
+        said.retain(|word| !word.is_empty());
+        said.join(", ")
+    };
+    let cases = [
+        ("PivotStyleLight16", WholeTable, ""),
+        ("PivotStyleLight16", PageFieldLabels, "on #D9E1F2, bottom 1 #8EA9DB"),
+        ("PivotStyleLight16", PageFieldValues, "on #D9E1F2, bottom 1 #8EA9DB"),
+        ("PivotStyleLight16", FirstColumnStripe, "on #D9D9D9, left 1 #BFBFBF, right 1 #BFBFBF"),
+        ("PivotStyleLight16", FirstRowStripe, "on #D9D9D9"),
+        ("PivotStyleLight16", HeaderRow, "bold, #000000, on #D9E1F2, bottom 1 #8EA9DB"),
+        ("PivotStyleLight16", FirstSubtotalColumn, "on #D9D9D9"),
+        ("PivotStyleLight16", FirstSubtotalRow, "bold, #000000, top 1 #4472C4, bottom 1 #4472C4"),
+        ("PivotStyleLight16", SecondSubtotalRow, "bold, #000000"),
+        ("PivotStyleLight16", FirstRowSubheading, "bold, #000000, bottom 1 #8EA9DB"),
+        ("PivotStyleLight16", GrandTotalColumn, ""),
+        ("PivotStyleLight16", TotalRow, "bold, #000000, on #D9E1F2, top 1 #8EA9DB"),
+        // The second and the first of six that are else alike but for the accent.
+        ("PivotStyleLight3", SecondSubtotalRow, "bold, #ED7D31"),
+        ("PivotStyleLight2", SecondSubtotalRow, "#4472C4"),
+        ("PivotStyleMedium9", HeaderRow, "bold, #FFFFFF, on #4472C4, top 2 #305496"),
+        ("PivotStyleMedium9", FirstSubtotalColumn, "bold, #000000, left 2 #B4C6E7, right 2 #B4C6E7, top 2 #B4C6E7, bottom 2 #B4C6E7"),
+        // A single line of it is in an accent.
+        ("PivotStyleDark15", WholeTable, "#D9D9D9, on #8C8C8C"),
+        ("PivotStyleDark15", FirstColumnSubheading, "bottom 1 #A6A6A6"),
+        ("PivotStyleDark15", FirstRowSubheading, "bold, #FFFFFF, on #808080, bottom 1 #D9E1F2"),
+    ];
+    for (name, element, expected) in cases {
+        assert_eq!(say(name, element), expected, "{name}, {element:?}");
+    }
+    for family in ["PivotStyleLight", "PivotStyleMedium", "PivotStyleDark"] {
+        assert_eq!(there(family, colors), (1..=28).collect::<Vec<_>>(), "{family}");
+    }
+}
+
+/// As Excel for Mac has it: the elements that both kinds of tables have.
+#[test]
+fn a_table_can_have_a_style_of_pivot_tables() {
+    let r = open(FAR, &[&table(r#"ref="B2:D6" totalsRowCount="1""#, r#"name="PivotStyleLight16" showFirstColumn="1" showRowStripes="1""#)]);
+    for view in views(&r, &calibri_font_cache()) {
+        assert_eq!([1, 2, 3, 4, 5, 6, 7].map(|row| ground(&view, 3, row)), [PAPER, PALE, "#D9D9D9", PAPER, "#D9D9D9", PALE, PAPER]);
+        assert_eq!([3, 6].map(|row| edges(&view, 3, row)[0]), [LIGHT; 2], "below the header and above the total row");
+    }
 }
 
 #[test]
@@ -432,8 +515,7 @@ fn a_table_finds_its_style_by_its_name() {
         ("No format", PAPER),
         ("Twice", "#000006"),
         ("Mine", PAPER),
-        // Excel shows a built-in style of pivot tables too.
-        ("PivotStyleLight16", PAPER),
+        ("PivotStyleLight16", PALE),
     ];
     for (name, expected) in cases {
         for view in views(&open_with(&more, FAR, &[&table(r#"ref="B2:C4""#, &format!(r#"name="{name}""#))]), &calibri_font_cache()) {
@@ -520,7 +602,6 @@ fn a_part_that_does_not_give_a_table_changes_nothing() {
         ("a range past the sheet", table(r#"ref="XFE1:XFF2""#, good)),
         ("no name", table(cells, r#"showRowStripes="1""#)),
         ("an unknown name", table(cells, r#"name="TableStyleMedium29""#)),
-        ("a built-in style of pivot tables", table(cells, r#"name="PivotStyleLight16""#)),
         ("no style", whole.replace("tableStyleInfo", "other")),
     ];
     for (what, part) in cases {
