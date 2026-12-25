@@ -53,21 +53,30 @@ pub(crate) enum PathCmd {
     Close,
 }
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use crate::engine::units::EMU_PER_PX;
 use PathCmd::*;
 
-/// One shaded interior face of a 3-D preset (cube/can/bevel). `path` is a
-/// closed contour in the SAME shape-local px space as [`preset_path`]; `shade`
-/// is a lightness MULTIPLIER applied to the shape's solid base fill in HSL
-/// space (`>1` lightens toward white, `<1` darkens toward black, `1.0` = base).
-/// The painter fills the faces in list order (painter's algorithm) with the
-/// shaded base colour, THEN strokes the silhouette outline from [`preset_path`].
-/// Faces only render when the shape has a SOLID base fill (a gradient/none has
-/// no single colour to shade — the painter then falls back to the flat
-/// silhouette). See [`preset_faces`].
+/// One path of a shape (`a:path`, §20.1.9.15), in shape-local px. A shape
+/// draws its paths in order, each with its own share of the shape's fill and
+/// line: a `cube` fills three faces and strokes a fourth path round them.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ShadedFace {
-    pub path: Vec<PathCmd>,
-    pub shade: f64,
+pub(crate) struct ShapePath {
+    pub cmds: Vec<PathCmd>,
+    /// The shade of the shape's fill it is filled with (`a:path@fill`): its
+    /// luminance as a multiple of the fill's; `None` for no fill.
+    pub fill: Option<f64>,
+    /// Whether the shape's line is drawn along it (`a:path@stroke`).
+    pub stroke: bool,
+}
+
+/// A path with the shape's own fill and line.
+impl From<Vec<PathCmd>> for ShapePath {
+    fn from(cmds: Vec<PathCmd>) -> Self {
+        ShapePath { cmds, fill: Some(1.0), stroke: true }
+    }
 }
 
 // ─── painting the IR ────────────────────────────────────────────────────────
@@ -206,8 +215,20 @@ fn deg(v: f64) -> f64 {
 /// Point on an axis-aligned ellipse at `deg` degrees (0° = 3 o'clock, y-down
 /// clockwise) — where `Arc` starts/ends, for exact `MoveTo`/`LineTo` joins.
 fn ell_pt(cx: f64, cy: f64, rx: f64, ry: f64, deg: f64) -> (f64, f64) {
-    let r = deg.to_radians();
-    (cx + rx * r.cos(), cy + ry * r.sin())
+    let (sin, cos) = sin_cos(deg);
+    (cx + rx * cos, cy + ry * sin)
+}
+
+/// The sine and cosine of `deg` degrees, exact at each quarter turn, where
+/// most arcs of a shape begin and end.
+fn sin_cos(deg: f64) -> (f64, f64) {
+    match deg.rem_euclid(360.0) {
+        0.0 => (0.0, 1.0),
+        90.0 => (1.0, 0.0),
+        180.0 => (0.0, -1.0),
+        270.0 => (-1.0, 0.0),
+        _ => deg.to_radians().sin_cos(),
+    }
 }
 
 /// Close a clockwise polygon from a vertex list (dedupes consecutive equal
@@ -799,20 +820,25 @@ pub(crate) fn preset_path(preset: &str, w: f64, h: f64, adjs: &[(String, f64)]) 
     })
 }
 
-// ─── 3-D per-face shading (the cube/can/bevel interior facets) ───────────────
+// ─── the paths of a preset ───────────────────────────────────────────────────
 
-/// The shaded interior faces for a 3-D preset (`cube`/`can`/`bevel`) in a
-/// `w × h` px box, or `None` for any other preset (the painter then fills the
-/// flat silhouette from [`preset_path`]). Each [`ShadedFace`] carries a
-/// shade-multiplier the painter applies to the shape's SOLID base fill, in
-/// painter's-algorithm order (later faces draw over earlier). The silhouette
-/// outline from [`preset_path`] is still stroked on top — these faces only
-/// replace the single flat geometry FILL.
-///
-/// Calibrated to PowerPoint's rendering (brown cube / green can / blue
-/// bevel): the lit faces (cube top, can lid, bevel top+left) lighten ~1.25×,
-/// the shaded faces (cube right, bevel bottom+right) darken ~0.75×.
-pub(crate) fn preset_faces(preset: &str, w: f64, h: f64, adjs: &[(String, f64)]) -> Option<Vec<ShadedFace>> {
+/// The paths of `preset` in a `w` by `h` box: its [`preset_path`] filled and
+/// stroked, a line's stroked only, and round the faces of a 3-D preset
+/// ([`preset_faces`]) stroked only too.
+pub(crate) fn preset_paths(preset: &str, w: f64, h: f64, adjs: &[(String, f64)]) -> Option<Vec<ShapePath>> {
+    let mut outline = ShapePath::from(preset_path(preset, w, h, adjs)?);
+    let mut paths = preset_faces(preset, w, h, adjs).unwrap_or_default();
+    if !paths.is_empty() || is_line_preset(preset) {
+        outline.fill = None;
+    }
+    paths.push(outline);
+    Some(paths)
+}
+
+/// The filled faces of a 3-D preset (`cube`, `can`, `bevel`), in the order
+/// they are painted, `None` for any other preset.
+fn preset_faces(preset: &str, w: f64, h: f64, adjs: &[(String, f64)]) -> Option<Vec<ShapePath>> {
+    let face = |cmds, shade| ShapePath { cmds, fill: Some(shade), stroke: false };
     let ss = w.min(h);
     let a = |name: &str, alt: &str, d: f64| adj(adjs, name, alt, d);
 
@@ -844,9 +870,9 @@ pub(crate) fn preset_faces(preset: &str, w: f64, h: f64, adjs: &[(String, f64)])
                 (w - off, h),
             ]);
             vec![
-                ShadedFace { path: front, shade: 1.0 },
-                ShadedFace { path: top, shade: 1.25 },
-                ShadedFace { path: right, shade: 0.75 },
+                face(front, 1.0),
+                face(top, 1.25),
+                face(right, 0.75),
             ]
         }
         "can" | "flowChartMagneticDisk" => {
@@ -872,8 +898,8 @@ pub(crate) fn preset_faces(preset: &str, w: f64, h: f64, adjs: &[(String, f64)])
                 Close,
             ];
             vec![
-                ShadedFace { path: body, shade: 1.0 },
-                ShadedFace { path: lid, shade: 1.2 },
+                face(body, 1.0),
+                face(lid, 1.2),
             ]
         }
         "bevel" => {
@@ -889,241 +915,287 @@ pub(crate) fn preset_faces(preset: &str, w: f64, h: f64, adjs: &[(String, f64)])
             // Paint base + lit facets + shaded facets; the center fills last so it
             // reads as the flat top of the button.
             vec![
-                ShadedFace { path: top, shade: 1.2 },
-                ShadedFace { path: left, shade: 1.2 },
-                ShadedFace { path: bottom, shade: 0.8 },
-                ShadedFace { path: right, shade: 0.8 },
-                ShadedFace { path: center, shade: 1.0 },
+                face(top, 1.2),
+                face(left, 1.2),
+                face(bottom, 0.8),
+                face(right, 0.8),
+                face(center, 1.0),
             ]
         }
         _ => return None,
     })
 }
 
+// ─── guide formulas (§20.1.9.11 `a:gd@fmla`) ────────────────────────────────
+
+/// An operator of a guide formula: its name, the number of operands it takes
+/// and what it makes of them. An angle is in 60000ths of a degree
+/// (`ST_Angle`, §20.1.10.3).
+type Operator = (&'static str, usize, fn(f64, f64, f64) -> f64);
+
+/// Every operator of a guide formula.
+const OPERATORS: [Operator; 17] = [
+    ("*/", 3, |x, y, z| x * y / z),
+    ("+-", 3, |x, y, z| x + y - z),
+    ("+/", 3, |x, y, z| (x + y) / z),
+    ("?:", 3, |x, y, z| if x > 0.0 { y } else { z }),
+    ("abs", 1, |x, _, _| x.abs()),
+    ("at2", 2, |x, y, _| y.atan2(x).to_degrees() * 60_000.0),
+    ("cat2", 3, |x, y, z| x * z.atan2(y).cos()),
+    ("cos", 2, |x, y, _| x * sin_cos(y / 60_000.0).1),
+    ("max", 2, |x, y, _| x.max(y)),
+    ("min", 2, |x, y, _| x.min(y)),
+    ("mod", 3, |x, y, z| (x * x + y * y + z * z).sqrt()),
+    ("pin", 3, |x, y, z| if y < x { x } else if y > z { z } else { y }),
+    ("sat2", 3, |x, y, z| x * z.atan2(y).sin()),
+    ("sin", 2, |x, y, _| x * sin_cos(y / 60_000.0).0),
+    ("sqrt", 1, |x, _, _| x.sqrt()),
+    ("tan", 2, |x, y, _| x * (y / 60_000.0).to_radians().tan()),
+    ("val", 1, |x, _, _| x),
+];
+
+/// The value of the operator `op` of [`OPERATORS`] on `x`, `y` and `z`.
+/// Always a number: a division by zero, the root of a negative and an
+/// overflow are 0.
+fn apply(op: usize, [x, y, z]: [f64; 3]) -> f64 {
+    let value = OPERATORS[op].2(x, y, z);
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// The guides every shape has without defining them, in a `w` by `h` box
+/// (§20.1.10.56).
+///
+/// Beyond the standard's list: `ssd3` to `ssd12`, `wd12`, `wd32`, `hd10`,
+/// `hd12` and `hd32`, some of which its own preset definitions use.
+fn built_ins(w: f64, h: f64) -> [(&'static str, f64); 43] {
+    let (ss, ls) = (w.min(h), w.max(h));
+    [
+        ("w", w), ("h", h), ("ss", ss), ("ls", ls),
+        ("l", 0.0), ("t", 0.0), ("r", w), ("b", h), ("hc", w / 2.0), ("vc", h / 2.0),
+        ("wd2", w / 2.0), ("wd3", w / 3.0), ("wd4", w / 4.0), ("wd5", w / 5.0), ("wd6", w / 6.0),
+        ("wd8", w / 8.0), ("wd10", w / 10.0), ("wd12", w / 12.0), ("wd32", w / 32.0),
+        ("hd2", h / 2.0), ("hd3", h / 3.0), ("hd4", h / 4.0), ("hd5", h / 5.0), ("hd6", h / 6.0),
+        ("hd8", h / 8.0), ("hd10", h / 10.0), ("hd12", h / 12.0), ("hd32", h / 32.0),
+        ("ssd2", ss / 2.0), ("ssd3", ss / 3.0), ("ssd4", ss / 4.0), ("ssd5", ss / 5.0), ("ssd6", ss / 6.0),
+        ("ssd8", ss / 8.0), ("ssd16", ss / 16.0), ("ssd32", ss / 32.0),
+        ("cd2", 10_800_000.0), ("cd4", 5_400_000.0), ("cd8", 2_700_000.0), ("3cd4", 16_200_000.0),
+        ("3cd8", 8_100_000.0), ("5cd8", 13_500_000.0), ("7cd8", 18_900_000.0),
+    ]
+}
+
+// ─── drawing the paths of a shape (§20.1.9.15 `a:path`) ─────────────────────
+
+/// The commands of a path, each with the number of operands it takes: the
+/// coordinates of its points, or an arc's radii, start angle and sweep.
+const COMMANDS: [(&str, usize); 6] =
+    [("moveTo", 2), ("lnTo", 2), ("cubicBezTo", 6), ("quadBezTo", 4), ("arcTo", 4), ("close", 0)];
+
+/// How a path is filled (`ST_PathFillMode`, §20.1.10.37), as [`ShapePath::fill`].
+///
+/// The standard gives no amounts. These are calibrated to PowerPoint's
+/// rendering of a cube, a can and a bevel, where a lit face has about 1.25
+/// times the luminance of the fill and a shaded one about 0.75. The standard's
+/// own pictures (§20.1.10.56) differ, most for `lighten` and `darken`: they
+/// mix the fill with white or black, 20 % of it for the `Less` modes and 40 %
+/// for the others.
+const FILL_MODES: [(&str, Option<f64>); 6] = [
+    ("norm", Some(1.0)),
+    ("none", None),
+    ("lighten", Some(1.2)),
+    ("lightenLess", Some(1.25)),
+    ("darken", Some(0.8)),
+    ("darkenLess", Some(0.75)),
+];
+
+/// The farthest a path may reach from its shape's box, px. It keeps every sum
+/// a path is drawn with finite, whatever its file says.
+const FARTHEST_PX: f64 = 1e7;
+
+/// Draws a shape's paths, command by command, from their own units into the
+/// shape's box in px.
+#[derive(Default)]
+struct Pen {
+    paths: Vec<ShapePath>,
+    /// Px to a unit of the open path, across and down.
+    scale: (f64, f64),
+    /// The current point and the start of its sub-path, px.
+    at: (f64, f64),
+    start: (f64, f64),
+}
+
+impl Pen {
+    /// Begin a path whose units are `scale` px.
+    fn open(&mut self, scale: (f64, f64), fill: Option<f64>, stroke: bool) {
+        self.paths.push(ShapePath { cmds: Vec::new(), fill, stroke });
+        self.scale = scale;
+        (self.at, self.start) = Default::default();
+    }
+
+    /// Draw the command `name` of [`COMMANDS`] with its operands. `None` for
+    /// an unknown command, a wrong number of operands or no open path.
+    fn draw(&mut self, name: &str, operands: &[f64]) -> Option<()> {
+        let px = |v: f64, scale: f64| {
+            let v = v * scale;
+            if v.is_nan() { 0.0 } else { v.clamp(-FARTHEST_PX, FARTHEST_PX) }
+        };
+        let (sx, sy) = self.scale;
+        let cmds = &mut self.paths.last_mut()?.cmds;
+        let cmd = match (name, operands) {
+            ("moveTo", &[x, y]) => MoveTo { x: px(x, sx), y: px(y, sy) },
+            ("lnTo", &[x, y]) => LineTo { x: px(x, sx), y: px(y, sy) },
+            ("cubicBezTo", &[x1, y1, x2, y2, x, y]) => {
+                Cubic { x1: px(x1, sx), y1: px(y1, sy), x2: px(x2, sx), y2: px(y2, sy), x: px(x, sx), y: px(y, sy) }
+            }
+            ("quadBezTo", &[x1, y1, x, y]) => Quad { x1: px(x1, sx), y1: px(y1, sy), x: px(x, sx), y: px(y, sy) },
+            ("close", []) => Close,
+            ("arcTo", &[wr, hr, start, sweep]) => {
+                let (rx, ry) = (px(wr, sx).max(0.0), px(hr, sy).max(0.0));
+                let from = ellipse_parameter(start / 60_000.0, wr, hr);
+                let to = ellipse_parameter(start / 60_000.0 + (sweep / 60_000.0).clamp(-360.0, 360.0), wr, hr);
+                let (dx, dy) = ell_pt(0.0, 0.0, rx, ry, from);
+                let (cx, cy) = (self.at.0 - dx, self.at.1 - dy);
+                self.at = ell_pt(cx, cy, rx, ry, to);
+                // One ellipse drawn in arcs that follow on is one arc.
+                if let Some(Arc { rx: last_rx, ry: last_ry, start_deg, sweep_deg, .. }) = cmds.last_mut() {
+                    let whole = *sweep_deg + to - from;
+                    if (*last_rx, *last_ry) == (rx, ry)
+                        && (from - *start_deg - *sweep_deg) % 360.0 == 0.0
+                        && whole.abs() <= 360.0
+                        && whole.abs() > sweep_deg.abs()
+                    {
+                        *sweep_deg = whole;
+                        return Some(());
+                    }
+                }
+                cmds.push(Arc { cx, cy, rx, ry, start_deg: from, sweep_deg: to - from });
+                return Some(());
+            }
+            _ => return None,
+        };
+        match cmd {
+            MoveTo { x, y } => (self.at, self.start) = ((x, y), (x, y)),
+            LineTo { x, y } | Cubic { x, y, .. } | Quad { x, y, .. } => self.at = (x, y),
+            _ => self.at = self.start,
+        }
+        cmds.push(cmd);
+        Some(())
+    }
+
+    /// The paths that draw something, `None` when none does.
+    fn finish(mut self) -> Option<Vec<ShapePath>> {
+        self.paths.retain(|p| p.cmds.iter().any(|c| !matches!(c, MoveTo { .. } | Close)));
+        (!self.paths.is_empty()).then_some(self.paths)
+    }
+}
+
+/// Where the point that lies in direction `deg` from the centre of an ellipse
+/// of radii `rx` and `ry` sits on it, as the angle [`Arc`] counts in: the
+/// ellipse's parameter, turning with `deg` through every full turn. The
+/// `stAng` and `swAng` of an `a:arcTo` (§20.1.9.4) are directions: only so do
+/// the standard's own outlines close (`cloud`, `moon`, `gear6`).
+fn ellipse_parameter(deg: f64, rx: f64, ry: f64) -> f64 {
+    if rx == ry || deg % 90.0 == 0.0 {
+        return deg;
+    }
+    let (sin, cos) = sin_cos(deg);
+    let t = (rx * sin).atan2(ry * cos).to_degrees();
+    t + ((deg - t) / 360.0).round() * 360.0
+}
+
 // ─── custom geometry (§20.1.9.8 `a:custGeom`) ────────────────────────────────
 
-/// Parse one shape's `<a:custGeom>` markup into the SAME [`PathCmd`] IR the
-/// preset builder emits, scaled from each `<a:path w h>`'s own coordinate space
-/// into the shape's `w_px × h_px` box (origin = box top-left — identical to
-/// `preset_path` output, so the existing preset painter fills+strokes it unchanged).
+/// The paths of the `<a:custGeom>` markup `xml` in a `w_px` by `h_px` box.
+/// Its guides (`a:avLst`, `a:gdLst`) are evaluated once each, in the order of
+/// the file, in EMU; a path is drawn from its own units (`a:path@w`, `@h`),
+/// or in EMU where it names none. `None` when it draws nothing or a command
+/// is malformed: the caller then draws the shape's rectangle.
 ///
-/// The path-command grammar (§20.1.9): `<a:moveTo><a:pt x y/>` → [`MoveTo`];
-/// `<a:lnTo><a:pt/>` → [`LineTo`]; `<a:cubicBezTo>` (3×`<a:pt/>`) → [`Cubic`];
-/// `<a:quadBezTo>` (2×`<a:pt/>`) → [`Quad`]; `<a:arcTo wR hR stAng swAng/>` →
-/// [`Arc`] (centre derived from the current point — see [`arc_to`]);
-/// `<a:close/>` → [`Close`]. Multiple `<a:path>` elements are sub-paths and are
-/// concatenated (a hole's reversed winding empties via the painter's nonzero
-/// rule, fill-equivalent to evenodd for disjoint nested contours).
+/// An operand is a number or the name of a guide defined before it; any other
+/// is 0, as is a guide with no readable formula, so a formula never waits on
+/// another. Not read: `a:path@extrusionOk`, which only a 3-D extrusion needs,
+/// the text rectangle, and the handles and connection sites.
 ///
-/// `xml` is the raw `<a:custGeom>…</a:custGeom>` slice (numeric coordinates, no
-/// entity decoding needed). Returns `None` if no usable path command was parsed
-/// (caller keeps the rect fallback + a debug-probe log). An UNKNOWN/garbled
-/// command aborts the parse (→ `None`) rather than emitting a half path.
-pub(crate) fn custom_path(xml: &str, w_px: f64, h_px: f64) -> Option<Vec<PathCmd>> {
+/// Deviation, declared: a path with no size of its own, in a group that
+/// scales its shapes, is drawn at its unscaled size.
+pub(crate) fn custom_path(xml: &str, w_px: f64, h_px: f64) -> Option<Vec<ShapePath>> {
     use quick_xml::events::Event;
-    use quick_xml::Reader;
 
-    let mut reader = Reader::from_str(xml);
-    let mut buf = Vec::new();
-
-    // Per-`<a:path>` scale: path-local coords (w×h, EMU-ish but unitless here)
-    // → shape box px. Updated at each `<a:path>` open; the pre-path default
-    // (1:1) is replaced before any command emits.
-    let mut sx = 1.0f64;
-    let mut sy = 1.0f64;
-
-    let mut out: Vec<PathCmd> = Vec::new();
-    // The cursor for `arcTo` centre derivation (last emitted endpoint, in px).
-    let mut cur = (0.0f64, 0.0f64);
-    // Pending child `<a:pt>` coords for the multi-point commands.
-    let mut pts: Vec<(f64, f64)> = Vec::new();
-    // Which command we are currently inside (so a child `<a:pt>` knows its role).
-    let mut cmd: Option<CustCmd> = None;
-    // The `<a:arcTo>` attributes (it carries no child `<a:pt>`).
-    let mut aborted = false;
-
-    // Two exit conditions (reader Err and `Event::Eof`); a `while let` would only
-    // express the first, so the explicit loop is kept.
-    #[allow(clippy::while_let_loop)]
-    loop {
-        let ev = match reader.read_event_into(&mut buf) {
-            Ok(e) => e,
-            Err(_) => break,
-        };
-        match ev {
-            Event::Eof => break,
-            Event::Start(e) | Event::Empty(e) => {
-                let local = e.local_name();
-                match local.as_ref() {
+    let mut guides = Guides { built_in: built_ins(w_px * EMU_PER_PX, h_px * EMU_PER_PX), named: HashMap::new() };
+    let mut pen = Pen::default();
+    let mut operands: Vec<f64> = Vec::new();
+    let mut reader = quick_xml::Reader::from_str(xml);
+    reader.config_mut().expand_empty_elements = true;
+    while let Ok(event) = reader.read_event() {
+        match event {
+            Event::Start(e) => {
+                let coordinates: &[&str] = match e.local_name().as_ref() {
+                    b"pt" => &["x", "y"],
+                    b"arcTo" => &["wR", "hR", "stAng", "swAng"],
+                    b"gd" => {
+                        guides.define(attr(&e, "name"), attr(&e, "fmla"));
+                        &[]
+                    }
                     b"path" => {
-                        let (mut pw, mut ph) = (0.0, 0.0);
-                        for a in e.attributes().flatten() {
-                            match a.key.as_ref() {
-                                b"w" => pw = attr_f64(&a),
-                                b"h" => ph = attr_f64(&a),
-                                _ => {}
-                            }
-                        }
-                        sx = if pw > 0.0 { w_px / pw } else { w_px };
-                        sy = if ph > 0.0 { h_px / ph } else { h_px };
+                        let scale = |size, px| number(attr(&e, size)).filter(|own| *own > 0.0).map_or(1.0 / EMU_PER_PX, |own| px / own);
+                        let fill = FILL_MODES.iter().find(|(mode, _)| *mode == attr(&e, "fill")).map_or(Some(1.0), |(_, fill)| *fill);
+                        pen.open((scale("w", w_px), scale("h", h_px)), fill, !matches!(attr(&e, "stroke"), "0" | "false"));
+                        &[]
                     }
-                    b"moveTo" => {
-                        cmd = Some(CustCmd::Move);
-                        pts.clear();
-                    }
-                    b"lnTo" => {
-                        cmd = Some(CustCmd::Line);
-                        pts.clear();
-                    }
-                    b"cubicBezTo" => {
-                        cmd = Some(CustCmd::Cubic);
-                        pts.clear();
-                    }
-                    b"quadBezTo" => {
-                        cmd = Some(CustCmd::Quad);
-                        pts.clear();
-                    }
-                    b"close" => {
-                        out.push(Close);
-                    }
-                    b"arcTo" => {
-                        // arcTo carries its params as attributes (no child pt).
-                        let (mut wr, mut hr, mut st, mut sw) = (0.0, 0.0, 0.0, 0.0);
-                        for a in e.attributes().flatten() {
-                            match a.key.as_ref() {
-                                b"wR" => wr = attr_f64(&a),
-                                b"hR" => hr = attr_f64(&a),
-                                b"stAng" => st = attr_f64(&a),
-                                b"swAng" => sw = attr_f64(&a),
-                                _ => {}
-                            }
-                        }
-                        if let Some(a) = arc_to(cur, wr * sx, hr * sy, st, sw) {
-                            // Update the cursor to the arc end for any follow-on.
-                            cur = arc_end(&a);
-                            out.push(a);
-                        }
-                    }
-                    b"pt" => {
-                        let (mut x, mut y) = (0.0, 0.0);
-                        for a in e.attributes().flatten() {
-                            match a.key.as_ref() {
-                                b"x" => x = attr_f64(&a),
-                                b"y" => y = attr_f64(&a),
-                                _ => {}
-                            }
-                        }
-                        pts.push((x * sx, y * sy));
-                    }
-                    _ => {}
+                    _ => &[],
+                };
+                if e.local_name().as_ref() != b"pt" {
+                    operands.clear();
                 }
+                operands.extend(coordinates.iter().map(|name| guides.value(attr(&e, name))));
             }
             Event::End(e) => {
-                let local = e.local_name();
-                match (local.as_ref(), cmd) {
-                    (b"moveTo", Some(CustCmd::Move)) => {
-                        if let Some(&(x, y)) = pts.first() {
-                            out.push(MoveTo { x, y });
-                            cur = (x, y);
-                        }
-                        cmd = None;
-                    }
-                    (b"lnTo", Some(CustCmd::Line)) => {
-                        if let Some(&(x, y)) = pts.first() {
-                            out.push(LineTo { x, y });
-                            cur = (x, y);
-                        }
-                        cmd = None;
-                    }
-                    (b"cubicBezTo", Some(CustCmd::Cubic)) => {
-                        if pts.len() >= 3 {
-                            let (x1, y1) = pts[0];
-                            let (x2, y2) = pts[1];
-                            let (x, y) = pts[2];
-                            out.push(Cubic { x1, y1, x2, y2, x, y });
-                            cur = (x, y);
-                        } else {
-                            aborted = true;
-                        }
-                        cmd = None;
-                    }
-                    (b"quadBezTo", Some(CustCmd::Quad)) => {
-                        if pts.len() >= 2 {
-                            let (x1, y1) = pts[0];
-                            let (x, y) = pts[1];
-                            out.push(Quad { x1, y1, x, y });
-                            cur = (x, y);
-                        } else {
-                            aborted = true;
-                        }
-                        cmd = None;
-                    }
-                    _ => {}
+                if let Some((command, _)) = COMMANDS.iter().find(|(name, _)| name.as_bytes() == e.local_name().as_ref()) {
+                    pen.draw(command, &operands)?;
                 }
             }
+            Event::Eof => break,
             _ => {}
         }
-        buf.clear();
-        if aborted {
-            return None;
-        }
+    }
+    pen.finish()
+}
+
+/// The guides of a custom shape by name: those every shape has, and its own
+/// as far as they are defined.
+struct Guides {
+    built_in: [(&'static str, f64); 43],
+    named: HashMap<String, f64>,
+}
+
+impl Guides {
+    /// The value of an operand: a number, or the guide of that name, or 0.
+    fn value(&self, operand: &str) -> f64 {
+        let built_in = || self.built_in.iter().find(|(name, _)| *name == operand).map(|(_, v)| *v);
+        number(operand).or_else(|| self.named.get(operand).copied()).or_else(built_in).unwrap_or(0.0)
     }
 
-    // Need at least a MoveTo + one drawing command to be a real path.
-    let drew = out
-        .iter()
-        .any(|c| matches!(c, LineTo { .. } | Cubic { .. } | Quad { .. } | Arc { .. }));
-    if drew {
-        Some(out)
-    } else {
-        None
+    /// Evaluate the guide `name` from its formula (`a:gd`, §20.1.9.11), 0
+    /// for one with an unknown operator.
+    fn define(&mut self, name: &str, formula: &str) {
+        let mut words = formula.split_ascii_whitespace();
+        let op = words.next().and_then(|word| OPERATORS.iter().position(|(name, ..)| *name == word));
+        let mut operands = [0.0; 3];
+        operands.iter_mut().zip(words).for_each(|(slot, word)| *slot = self.value(word));
+        self.named.insert(name.to_owned(), op.map_or(0.0, |op| apply(op, operands)));
     }
 }
 
-#[derive(Clone, Copy)]
-enum CustCmd {
-    Move,
-    Line,
-    Cubic,
-    Quad,
-}
-
-/// Parse an attribute value as f64 (custGeom coords/radii/angles are integers
-/// but we keep f64 throughout). Garbled → 0.0 (graceful, never an error).
-fn attr_f64(a: &quick_xml::events::attributes::Attribute) -> f64 {
-    std::str::from_utf8(&a.value)
-        .ok()
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(0.0)
-}
-
-/// `<a:arcTo>` (§20.1.9.4): a relative elliptical arc whose START is the path's
-/// current point. `wr`/`hr` are the (already px-scaled) radii; `st_ang`/`sw_ang`
-/// are in 60000ths of a degree. The spec derives the arc CENTRE from the start
-/// point and start angle: `centre = start - (wr·cos st, hr·sin st)`. We emit an
-/// [`Arc`] in the same degree convention the painter uses (0° = 3 o'clock,
-/// positive = clockwise, y-down). Returns `None` for a degenerate (zero-radius)
-/// arc.
-fn arc_to(start: (f64, f64), wr: f64, hr: f64, st_ang: f64, sw_ang: f64) -> Option<PathCmd> {
-    if wr <= 0.0 && hr <= 0.0 {
-        return None;
+/// The attribute `name` of `e` as its file spells it, empty when it has none.
+fn attr<'e>(e: &'e quick_xml::events::BytesStart<'_>, name: &str) -> &'e str {
+    match e.try_get_attribute(name).ok().flatten().map(|a| a.value) {
+        Some(Cow::Borrowed(value)) => std::str::from_utf8(value).unwrap_or_default(),
+        _ => "",
     }
-    let st = st_ang / 60_000.0;
-    let sw = sw_ang / 60_000.0;
-    let r = st.to_radians();
-    let cx = start.0 - wr * r.cos();
-    let cy = start.1 - hr * r.sin();
-    Some(Arc { cx, cy, rx: wr, ry: hr, start_deg: st, sweep_deg: sw })
 }
 
-/// End point of an [`Arc`] (start_deg + sweep_deg on the ellipse) — the cursor
-/// after an `arcTo`, so a following command joins correctly.
-fn arc_end(a: &PathCmd) -> (f64, f64) {
-    if let Arc { cx, cy, rx, ry, start_deg, sweep_deg } = *a {
-        ell_pt(cx, cy, rx, ry, start_deg + sweep_deg)
-    } else {
-        (0.0, 0.0)
-    }
+/// `text` as a finite number.
+fn number(text: &str) -> Option<f64> {
+    text.trim().parse().ok().filter(|v: &f64| v.is_finite())
 }
 
 /// Clockwise sweep (degrees, in `(0, 360]`) from `st` to `en` — OOXML pie/arc
@@ -1796,7 +1868,12 @@ pub(crate) mod testutil {
     //! Native pixel-proxy: flatten a PathCmd list to polylines and answer
     //! point-in-fill queries with the NONZERO winding rule — the native twin
     //! of what the canvas painter does, so geometry tests need no browser.
-    use super::PathCmd;
+    use super::{PathCmd, ShapePath};
+
+    /// Every filled path of a shape as one.
+    pub(crate) fn filled(paths: &[ShapePath]) -> Vec<PathCmd> {
+        paths.iter().filter(|p| p.fill.is_some()).flat_map(|p| p.cmds.clone()).collect()
+    }
 
     /// Flatten to closed polylines (one per subpath). Arcs sample every 3°,
     /// curves at 24 segments.
@@ -2110,73 +2187,26 @@ mod tests {
 
     // ── 3-D per-face shading (cube/can/bevel) ────────────────────────────────
 
-    #[test]
-    fn cube_has_three_faces_lit_top_shaded_right() {
-        let faces = preset_faces("cube", 100.0, 100.0, &[]).expect("cube has faces");
-        assert_eq!(faces.len(), 3, "front + top + right");
-        // Order is front (base), top (lighter), right (darker).
-        assert!((faces[0].shade - 1.0).abs() < 1e-9, "front = base");
-        assert!(faces[1].shade > 1.0, "top lit (lighter)");
-        assert!(faces[2].shade < 1.0, "right shaded (darker)");
-        // The three faces tile the silhouette without leaving the front empty:
-        // a point low-left is in the front face, the top strip is in the top
-        // face, the right strip in the right face. off = ss*0.25 = 25.
-        assert!(point_in_path(&faces[0].path, 10.0, 90.0), "front low-left");
-        assert!(point_in_path(&faces[1].path, 50.0, 5.0), "top strip");
-        assert!(point_in_path(&faces[2].path, 95.0, 50.0), "right strip");
-        // The top-right cut corner of the silhouette is outside the front face.
-        assert!(!point_in_path(&faces[0].path, 95.0, 5.0), "front excludes top-right");
+    /// Each path of `preset` in a 100 by 100 box: its shade, whether it is
+    /// stroked, and whether it covers each of `at`.
+    fn faces(preset: &str, at: &[(f64, f64)]) -> Vec<(Option<f64>, bool, Vec<bool>)> {
+        let paths = preset_paths(preset, 100.0, 100.0, &[]).unwrap();
+        paths.iter().map(|p| (p.fill, p.stroke, at.iter().map(|&(x, y)| point_in_path(&p.cmds, x, y)).collect())).collect()
     }
 
     #[test]
-    fn can_has_body_plus_lighter_lid() {
-        let faces = preset_faces("can", 100.0, 120.0, &[]).expect("can has faces");
-        assert_eq!(faces.len(), 2, "body + lid");
-        assert!((faces[0].shade - 1.0).abs() < 1e-9, "body = base");
-        assert!(faces[1].shade > 1.0, "lid lit (lighter)");
-        // ey = ss*0.25 = 25, ry = 12.5: the lid ellipse sits at the top, the body
-        // fills the trunk below it.
-        assert!(point_in_path(&faces[1].path, 50.0, 12.5), "lid centre");
-        assert!(point_in_path(&faces[0].path, 50.0, 100.0), "body trunk");
-    }
-
-    #[test]
-    fn bevel_has_center_plus_four_facets() {
-        let faces = preset_faces("bevel", 100.0, 100.0, &[]).expect("bevel has faces");
-        assert_eq!(faces.len(), 5, "4 facets + center");
-        // Exactly one face is the un-shaded center (shade 1.0); two are lit
-        // (>1, top+left), two shaded (<1, bottom+right).
-        let center = faces.iter().filter(|f| (f.shade - 1.0).abs() < 1e-9).count();
-        let lit = faces.iter().filter(|f| f.shade > 1.0).count();
-        let shaded = faces.iter().filter(|f| f.shade < 1.0).count();
-        assert_eq!((center, lit, shaded), (1, 2, 2));
-        // b = ss*0.125 = 12.5: the inner rect (center) fills the middle.
-        let c = faces.iter().find(|f| (f.shade - 1.0).abs() < 1e-9).unwrap();
-        assert!(point_in_path(&c.path, 50.0, 50.0), "center is the inner rect");
-        assert!(!point_in_path(&c.path, 2.0, 50.0), "center excludes left facet");
-    }
-
-    #[test]
-    fn non_3d_preset_has_no_faces() {
-        assert!(preset_faces("rect", 100.0, 100.0, &[]).is_none());
-        assert!(preset_faces("plus", 100.0, 100.0, &[]).is_none());
-        assert!(preset_faces("donut", 100.0, 100.0, &[]).is_none());
-    }
-
-    #[cfg(feature = "pml")]
-    #[test]
-    fn cube_faces_shade_to_distinct_colours_the_painter_path() {
-        // The painter shades each face's path with the shape's solid base colour:
-        // the three cube faces must resolve to THREE distinct hex strings (a flat
-        // single-colour fill would collapse to one) — front, lighter, darker.
-        let base = "#C0712E";
-        let faces = preset_faces("cube", 100.0, 100.0, &[]).unwrap();
-        let cols: Vec<String> = faces
-            .iter()
-            .map(|f| crate::engine::color::shade_hex(base, f.shade))
-            .collect();
-        assert_eq!(cols.len(), 3);
-        assert!(cols[0] != cols[1] && cols[1] != cols[2] && cols[0] != cols[2], "{cols:?}");
+    fn a_solid_fills_its_faces_in_shades_and_strokes_their_outline() {
+        let cube = faces("cube", &[(10.0, 90.0), (50.0, 5.0), (95.0, 50.0)]);
+        assert_eq!(cube[0], (Some(1.0), false, vec![true, false, false]), "the front");
+        assert_eq!(cube[1], (Some(1.25), false, vec![false, true, false]), "the top, lighter");
+        assert_eq!(cube[2], (Some(0.75), false, vec![false, false, true]), "the side, darker");
+        assert_eq!((cube[3].0, cube[3].1), (None, true), "the line round them");
+        let can = faces("can", &[(50.0, 12.0), (50.0, 90.0)]);
+        assert_eq!(can[0].0, Some(1.0));
+        assert!(can[0].2[1], "the body");
+        assert_eq!(can[1], (Some(1.2), false, vec![true, false]), "the lid, lighter");
+        let flat = faces("plus", &[(50.0, 50.0)]);
+        assert_eq!(flat, [(Some(1.0), true, vec![true])], "a flat preset is one path");
     }
 
     #[test]
@@ -2244,71 +2274,165 @@ mod tests {
         assert!(!point_in_path(&p, 99.0, 99.0), "folded corner cut");
     }
 
+    /// The paths of a custom shape with these guides and paths, in a 200 by
+    /// 100 box.
+    fn custom(guides: &str, paths: &str) -> Option<Vec<ShapePath>> {
+        custom_path(&format!("<a:custGeom><a:gdLst>{guides}</a:gdLst><a:pathLst>{paths}</a:pathLst></a:custGeom>"), 200.0, 100.0)
+    }
+
+    /// The value of `formula` in a 200 by 100 box, in EMU, read where a point
+    /// of a path in EMU takes it.
+    fn value(formula: &str) -> f64 {
+        let guide = format!(r#"<a:gd name="g" fmla="{formula}"/>"#);
+        let paths = custom(&guide, r#"<a:path><a:lnTo><a:pt x="g" y="0"/></a:lnTo></a:path>"#).unwrap();
+        match paths[0].cmds[..] {
+            [LineTo { x, .. }] => x * EMU_PER_PX,
+            ref other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
-    fn custom_path_parses_movelinecubicclose_in_order_and_scales() {
-        // path-local 100×100 → shape box 200×100: sx=2, sy=1.
-        let xml = r#"<a:custGeom><a:pathLst><a:path w="100" h="100">
-            <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
-            <a:lnTo><a:pt x="100" y="0"/></a:lnTo>
-            <a:cubicBezTo><a:pt x="100" y="50"/><a:pt x="50" y="100"/><a:pt x="0" y="100"/></a:cubicBezTo>
-            <a:close/>
-        </a:path></a:pathLst></a:custGeom>"#;
-        let p = custom_path(xml, 200.0, 100.0).unwrap();
+    fn a_formula_applies_each_operator_of_the_standard() {
+        for (formula, want) in [
+            ("*/ 7 6 3", 14.0),
+            ("+- 7 6 3", 10.0),
+            ("+/ 7 5 3", 4.0),
+            ("?: 1 6 3", 6.0),
+            ("?: 0 6 3", 3.0),
+            ("abs -7", 7.0),
+            ("at2 5 5", 2_700_000.0),
+            ("cat2 10 3 4", 6.0),
+            ("cos 10 3600000", 5.0),
+            ("max 7 6", 7.0),
+            ("min 7 6", 6.0),
+            ("mod 2 3 6", 7.0),
+            ("pin 1 0 3", 1.0),
+            ("pin 1 2 3", 2.0),
+            ("pin 1 9 3", 3.0),
+            ("sat2 10 3 4", 8.0),
+            ("sin 10 1800000", 5.0),
+            ("sqrt 49", 7.0),
+            ("tan 7 2700000", 7.0),
+            ("val 7", 7.0),
+        ] {
+            assert!((value(formula) - want).abs() < 1e-6, "{formula}: {}, not {want}", value(formula));
+        }
+        let tested = "*/ +- +/ ?: abs at2 cat2 cos max min mod pin sat2 sin sqrt tan val";
+        assert!(OPERATORS.iter().map(|(name, ..)| *name).eq(tested.split(' ')), "each operator is tested");
+    }
+
+    #[test]
+    fn a_formula_reads_the_guides_every_shape_has() {
+        for (name, px) in [("w", 200.0), ("h", 100.0), ("ss", 100.0), ("ls", 200.0), ("r", 200.0), ("b", 100.0), ("t", 0.0), ("hc", 100.0), ("vc", 50.0), ("wd4", 50.0), ("hd5", 20.0), ("ssd8", 12.5)] {
+            assert!((value(&format!("val {name}")) - px * EMU_PER_PX).abs() < 1e-6, "{name}");
+        }
+        for (name, degrees) in [("cd2", 180.0), ("cd4", 90.0), ("cd8", 45.0), ("3cd4", 270.0), ("3cd8", 135.0), ("5cd8", 225.0), ("7cd8", 315.0)] {
+            assert!((value(&format!("val {name}")) - degrees * 60_000.0).abs() < 1e-6, "{name}");
+        }
+        assert!(built_ins(200.0, 100.0).iter().enumerate().all(|(i, a)| built_ins(200.0, 100.0)[..i].iter().all(|b| a.0 != b.0)), "each name once");
+    }
+
+    /// A guide that divides by zero, takes a root that does not exist, runs
+    /// past the largest number, or names a guide that comes later, is missing
+    /// or is itself, is 0.
+    #[test]
+    fn a_guide_without_a_value_is_zero() {
+        for formula in ["*/ w h 0", "+/ 1 1 0", "sqrt -1", "*/ 1e308 1e308 1", "val inf", "val NaN", "val g", "val later", "+- nowhere 0 0", "tan inf 1", "", "frob 1 2 3", "*/"] {
+            assert_eq!(value(formula), 0.0, "{formula:?}");
+        }
+        let later = custom(r#"<a:gd name="x1" fmla="val x2"/><a:gd name="x2" fmla="val w"/><a:gd name="x3" fmla="+- x2 0 x1"/>"#, r#"<a:path><a:lnTo><a:pt x="x1" y="x3"/></a:lnTo></a:path>"#);
+        assert_eq!(later.unwrap()[0].cmds, [LineTo { x: 0.0, y: 200.0 }], "evaluated once each, in the order of the file");
+    }
+
+    #[test]
+    fn a_hundred_thousand_guides_are_evaluated_once_each() {
+        let mut guides = String::from(r#"<a:gd name="g0" fmla="val 0"/>"#);
+        for i in 1..=100_000 {
+            guides += &format!(r#"<a:gd name="g{i}" fmla="+- g{} 1 0"/>"#, i - 1);
+        }
+        let paths = custom(&guides, r#"<a:path w="200000" h="1"><a:lnTo><a:pt x="g100000" y="0"/></a:lnTo></a:path>"#);
+        assert_eq!(paths.unwrap()[0].cmds, [LineTo { x: 100.0, y: 0.0 }]);
+    }
+
+    /// However far a file sends a point or an arc, the path stays finite and
+    /// near enough to draw.
+    #[test]
+    fn a_huge_point_or_arc_is_bounded() {
+        let huge = r#"<a:path w="1e-300" h="1">
+            <a:moveTo><a:pt x="1e300" y="-1e300"/></a:moveTo>
+            <a:arcTo wR="1e300" hR="1" stAng="1e300" swAng="1e300"/>
+            <a:arcTo wR="-5" hR="1e300" stAng="77" swAng="-99999999999999"/>
+            <a:cubicBezTo><a:pt x="1e300" y="0"/><a:pt x="0" y="1e300"/><a:pt x="inf" y="nan"/></a:cubicBezTo>
+        </a:path>"#;
+        for sub in testutil::flatten(&custom("", huge).unwrap()[0].cmds) {
+            assert!(sub.iter().all(|(x, y)| x.abs() < 1e9 && y.abs() < 1e9), "{sub:?}");
+        }
+        let turns = custom("", r#"<a:path w="2" h="1"><a:arcTo wR="1" hR="1" stAng="0" swAng="99999999999999"/></a:path>"#).unwrap();
+        assert!(matches!(turns[0].cmds[..], [Arc { sweep_deg: 360.0, .. }]), "one turn at most: {turns:?}");
+    }
+
+    /// A box with one round corner, its radius worked out from an adjust value
+    /// and the size of the box.
+    #[test]
+    fn a_custom_shape_draws_from_its_formulas() {
+        let xml = r#"<a:custGeom><a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst>
+            <a:gdLst><a:gd name="a" fmla="pin 0 adj 50000"/><a:gd name="x1" fmla="*/ ss a 100000"/><a:gd name="x2" fmla="+- r 0 x1"/></a:gdLst>
+            <a:pathLst><a:path><a:moveTo><a:pt x="l" y="x1"/></a:moveTo><a:arcTo wR="x1" hR="x1" stAng="cd2" swAng="cd4"/>
+            <a:lnTo><a:pt x="x2" y="t"/></a:lnTo><a:lnTo><a:pt x="r" y="b"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
+        let paths = custom_path(xml, 200.0, 100.0).unwrap();
         assert_eq!(
-            p,
-            vec![
-                MoveTo { x: 0.0, y: 0.0 },
-                LineTo { x: 200.0, y: 0.0 },
-                Cubic { x1: 200.0, y1: 50.0, x2: 100.0, y2: 100.0, x: 0.0, y: 100.0 },
+            paths[0].cmds,
+            [
+                MoveTo { x: 0.0, y: 25.0 },
+                Arc { cx: 25.0, cy: 25.0, rx: 25.0, ry: 25.0, start_deg: 180.0, sweep_deg: 90.0 },
+                LineTo { x: 175.0, y: 0.0 },
+                LineTo { x: 200.0, y: 100.0 },
                 Close,
             ]
         );
     }
 
+    /// A path is scaled from its own size to the box, across and down, and
+    /// each path has its own fill and line.
     #[test]
-    fn custom_path_paints_non_rect_pixels() {
-        // A right triangle (TL, TR, BL) in a 100×100 box: the bottom-RIGHT corner
-        // is OUTSIDE the path (a rect fallback would fill it), the body inside.
-        let xml = r#"<a:custGeom><a:pathLst><a:path w="100" h="100">
-            <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
-            <a:lnTo><a:pt x="100" y="0"/></a:lnTo>
-            <a:lnTo><a:pt x="0" y="100"/></a:lnTo>
-            <a:close/>
-        </a:path></a:pathLst></a:custGeom>"#;
-        let p = custom_path(xml, 100.0, 100.0).unwrap();
-        assert!(point_in_path(&p, 10.0, 10.0), "near TL filled");
-        assert!(!point_in_path(&p, 95.0, 95.0), "bottom-right corner empty (not a rect)");
+    fn a_custom_path_has_its_own_size_fill_and_line() {
+        let square = |attrs: &str| {
+            format!(r#"<a:path w="100" h="50"{attrs}><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:quadBezTo><a:pt x="100" y="0"/><a:pt x="100" y="50"/></a:quadBezTo><a:close/></a:path>"#)
+        };
+        let paths = custom("", &(square("") + &square(r#" fill="none""#) + &square(r#" fill="darkenLess" stroke="0""#) + &square(r#" fill="lighten" stroke="false" extrusionOk="0""#))).unwrap();
+        assert_eq!(paths[0].cmds, [MoveTo { x: 0.0, y: 0.0 }, Quad { x1: 200.0, y1: 0.0, x: 200.0, y: 100.0 }, Close]);
+        let wears: Vec<_> = paths.iter().map(|p| (p.fill, p.stroke)).collect();
+        assert_eq!(wears, [(Some(1.0), true), (None, true), (Some(0.75), false), (Some(1.2), false)]);
+    }
+
+    /// An arc's angles are directions from the centre of its ellipse
+    /// (§20.1.9.4), so on an ellipse twice as wide as high the point at 45°
+    /// is as far across from the centre as it is down. After a `close` the
+    /// path goes on from where it began.
+    #[test]
+    fn an_arc_runs_between_directions_and_a_close_goes_back() {
+        let arc = r#"<a:path w="200" h="100"><a:moveTo><a:pt x="200" y="50"/></a:moveTo><a:arcTo wR="100" hR="50" stAng="0" swAng="cd8"/><a:close/><a:arcTo wR="10" hR="10" stAng="0" swAng="cd2"/></a:path>"#;
+        let cmds = &custom("", arc).unwrap()[0].cmds;
+        let outline = testutil::flatten(cmds);
+        let (x, y) = *outline[0].last().unwrap();
+        assert!((x - 100.0 - (y - 50.0)).abs() < 1e-9 && x > 120.0, "{x}, {y}");
+        assert!(matches!(cmds[3], Arc { cx: 190.0, cy: 50.0, .. }), "{:?}", cmds[3]);
+    }
+
+    /// An ellipse drawn in quarters is one arc.
+    #[test]
+    fn arcs_that_follow_on_round_one_ellipse_are_one() {
+        let quarter = |start: &str| format!(r#"<a:arcTo wR="wd2" hR="hd2" stAng="{start}" swAng="cd4"/>"#);
+        let oval = format!(r#"<a:path><a:moveTo><a:pt x="l" y="vc"/></a:moveTo>{}{}{}{}<a:close/></a:path>"#, quarter("cd2"), quarter("3cd4"), quarter("0"), quarter("cd4"));
+        let cmds = &custom("", &oval).unwrap()[0].cmds;
+        assert_eq!(cmds[1..], [Arc { cx: 100.0, cy: 50.0, rx: 100.0, ry: 50.0, start_deg: 180.0, sweep_deg: 360.0 }, Close]);
     }
 
     #[test]
-    fn custom_path_quad_and_multiple_subpaths_concatenate() {
-        let xml = r#"<a:custGeom><a:pathLst>
-            <a:path w="100" h="100">
-              <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
-              <a:quadBezTo><a:pt x="50" y="0"/><a:pt x="100" y="50"/></a:quadBezTo>
-              <a:close/>
-            </a:path>
-            <a:path w="100" h="100">
-              <a:moveTo><a:pt x="20" y="20"/></a:moveTo>
-              <a:lnTo><a:pt x="80" y="80"/></a:lnTo>
-            </a:path>
-        </a:pathLst></a:custGeom>"#;
-        let p = custom_path(xml, 100.0, 100.0).unwrap();
-        // two MoveTo (one per sub-path), a Quad, a LineTo.
-        assert_eq!(p.iter().filter(|c| matches!(c, MoveTo { .. })).count(), 2);
-        assert!(p.contains(&Quad { x1: 50.0, y1: 0.0, x: 100.0, y: 50.0 }));
-        assert!(p.contains(&LineTo { x: 80.0, y: 80.0 }));
-    }
-
-    #[test]
-    fn custom_path_no_drawing_command_is_none() {
-        // A lone moveTo (no line/curve/arc) is not a paintable path.
-        let xml = r#"<a:custGeom><a:pathLst><a:path w="100" h="100">
-            <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
-        </a:path></a:pathLst></a:custGeom>"#;
-        assert!(custom_path(xml, 100.0, 100.0).is_none());
-        // garbage / no pathLst → None too.
-        assert!(custom_path("<a:custGeom/>", 100.0, 100.0).is_none());
+    fn a_custom_shape_that_draws_nothing_or_is_malformed_has_no_paths() {
+        assert!(custom("", r#"<a:path><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:close/></a:path>"#).is_none());
+        assert!(custom("", "").is_none());
+        assert!(custom("", r#"<a:path><a:cubicBezTo><a:pt x="1" y="1"/></a:cubicBezTo></a:path>"#).is_none(), "a curve short of points");
     }
 
     #[test]

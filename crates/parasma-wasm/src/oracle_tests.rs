@@ -17844,7 +17844,7 @@ fn a_shape_without_text_draws_its_preset_geometry() {
         let v = layout(shape_docx(&p("", &bare_shape(Some("<wp:wrapNone/>"), (200, 100), "", &sp, ""))));
         let fill = the_mark(&v, false, "#ffc000");
         let outline = the_mark(&v, true, "#000000");
-        let want = path_points(&crate::engine::geom::preset_path(preset, 200.0, 100.0, &[]).expect("a tier-1 preset"), shape_at(&v));
+        let want = path_points(&crate::engine::geom::preset_paths(preset, 200.0, 100.0, &[]).expect("a tier-1 preset")[0].cmds, shape_at(&v));
         assert!(same_points(&fill.points, &want), "{preset}: filled as the preset: {:?}, want {want:?}", fill.points);
         assert!(same_points(&outline.points, &want), "{preset}: outlined as the preset: {:?}", outline.points);
     }
@@ -29004,7 +29004,7 @@ fn preset_fill_path(name: &str, adj: &[(String, f64)], frame: (f64, f64, f64, f6
     use crate::engine::shape::{ShapeFill, ShapePaint};
     let rec = crate::engine::displaylist::RecordingPainter::new();
     let paint = ShapePaint {
-        geometry: crate::engine::geom::preset_path(name, frame.2, frame.3, adj),
+        geometry: crate::engine::geom::preset_paths(name, frame.2, frame.3, adj),
         fill: Some(ShapeFill::Solid("#ff0000".into())),
         ..ShapePaint::default()
     };

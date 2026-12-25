@@ -3642,7 +3642,7 @@ fn geom_pptx() -> Vec<u8> {
 #[test]
 fn preset_geometry_resolves_pie_arrow_roundrect_and_flags_unknown() {
     use crate::engine::fonts::FontCache;
-    use crate::engine::geom::testutil::point_in_path;
+    use crate::engine::geom::testutil::{filled, point_in_path};
     let renderer = PmlRenderer::from_pptx(geom_pptx()).expect("geom pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     assert_eq!(pages.len(), 1);
@@ -3657,7 +3657,7 @@ fn preset_geometry_resolves_pie_arrow_roundrect_and_flags_unknown() {
     // PIE (914400 EMU square = 96×96 px): default 0°→270° wedge — the corner
     // pixel a rect would fill (top-right quadrant) is OUTSIDE the path.
     let pie = find("#7030a0");
-    let pie_path = pie.paint.geometry.as_ref().expect("pie geometry resolved");
+    let pie_path = &filled(pie.paint.geometry.as_ref().expect("pie geometry resolved"));
     assert_eq!(pie.paint.unknown_preset, None);
     assert!((pie.w - emu_to_px(914_400)).abs() < 1e-9);
     assert!(
@@ -3670,7 +3670,7 @@ fn preset_geometry_resolves_pie_arrow_roundrect_and_flags_unknown() {
     // values must reach preset_path — tail corner (0,0) IS in the path (dy =
     // h/2), while the head corner stays empty.
     let arrow = find("#4472c4");
-    let arrow_path = arrow.paint.geometry.as_ref().expect("arrow geometry resolved");
+    let arrow_path = &filled(arrow.paint.geometry.as_ref().expect("arrow geometry resolved"));
     assert!(
         point_in_path(arrow_path, 1.0, 1.0),
         "adj1=100000 widens the shaft to the full height (avLst parsed)"
@@ -3682,7 +3682,7 @@ fn preset_geometry_resolves_pie_arrow_roundrect_and_flags_unknown() {
 
     // roundRect: corner pixel shaved by the default-radius arc.
     let rr = find("#ed7d31");
-    let rr_path = rr.paint.geometry.as_ref().expect("roundRect geometry resolved");
+    let rr_path = &filled(rr.paint.geometry.as_ref().expect("roundRect geometry resolved"));
     assert!(!point_in_path(rr_path, 1.0, 1.0), "rounded corner shaved");
     assert!(point_in_path(rr_path, rr.w / 2.0, rr.h / 2.0));
 
@@ -4153,8 +4153,8 @@ fn custgeom_overlay_yields_the_real_freeform_path_not_a_rect() {
         .expect("the freeform shape must carry overlaid geometry, not a rect fallback");
     // Exact PathCmd sequence: 100×100 path → 100×100 px box (1:1 scale).
     assert_eq!(
-        sh.paint.geometry.as_deref().unwrap(),
-        &[
+        sh.paint.geometry.as_deref().unwrap()[0].cmds,
+        [
             MoveTo { x: 0.0, y: 0.0 },
             LineTo { x: 100.0, y: 0.0 },
             Cubic { x1: 100.0, y1: 50.0, x2: 50.0, y2: 100.0, x: 0.0, y: 100.0 },
@@ -4169,7 +4169,7 @@ fn custgeom_overlay_yields_the_real_freeform_path_not_a_rect() {
 #[test]
 fn custgeom_overlay_paints_non_rect_pixels() {
     use crate::engine::fonts::FontCache;
-    use crate::engine::geom::testutil::point_in_path;
+    use crate::engine::geom::testutil::{filled, point_in_path};
     let renderer = PmlRenderer::from_pptx(custgeom_pptx()).expect("custGeom pptx must load");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let sh = pages[0]
@@ -4177,7 +4177,7 @@ fn custgeom_overlay_paints_non_rect_pixels() {
         .iter()
         .find(|s| s.paint.geometry.is_some())
         .expect("overlaid geometry");
-    let cmds = sh.paint.geometry.as_deref().unwrap();
+    let cmds = &filled(sh.paint.geometry.as_deref().unwrap());
     // The path covers the top-left bulk; the FAR top-right corner is outside the
     // curved hypotenuse — a rect fallback would have filled it (proves the
     // freeform actually replaced the placeholder rect).
@@ -4393,7 +4393,7 @@ fn smartart_diagram_renders_fallback_dsp_shapes() {
     // be straight MoveTo/LineTo only) — assert it has a curve, proving the dsp:sp
     // prstGeom resolved through the same preset builder.
     assert!(
-        geo.iter().any(|c| matches!(c, PathCmd::Arc { .. } | PathCmd::Cubic { .. } | PathCmd::Quad { .. })),
+        geo[0].cmds.iter().any(|c| matches!(c, PathCmd::Arc { .. } | PathCmd::Cubic { .. } | PathCmd::Quad { .. })),
         "roundRect geometry has a rounded corner curve, proving prstGeom resolved"
     );
 

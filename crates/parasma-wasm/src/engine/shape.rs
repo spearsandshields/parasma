@@ -9,6 +9,8 @@
 //! result under its own turn of the frame, its fill and its outline as two
 //! calls so it can set its text between them or after them.
 
+use std::borrow::Cow;
+
 use wasm_bindgen::JsValue;
 
 use ooxml_dml::types::{
@@ -18,10 +20,7 @@ use ooxml_dml::types::{
 };
 
 use crate::engine::effect::{self, OuterShadow};
-use crate::engine::geom::{
-    is_line_preset, open_path_ends, preset_path, trace_path, PathCmd, PathEnd, PictureShape,
-    ShadedFace,
-};
+use crate::engine::geom::{open_path_ends, preset_paths, trace_path, PathCmd, PathEnd, PictureShape, ShapePath};
 use crate::engine::images::{blip_alpha, draw_cropped, ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::paint::Painter;
 use crate::engine::transform::{Transform, Xywh};
@@ -74,6 +73,27 @@ pub(crate) enum ShapeFill {
     Picture(PictureFill),
 }
 
+impl ShapeFill {
+    /// This fill as a path of the shade `shade` wears it ([`ShapePath::fill`]).
+    ///
+    /// Deviation, declared: a translucent colour and a picture are not shaded.
+    fn shaded(&self, shade: f64) -> Cow<'_, ShapeFill> {
+        if shade == 1.0 {
+            return Cow::Borrowed(self);
+        }
+        let shaded = |color: &String| crate::engine::color::shade_hex(color, shade);
+        Cow::Owned(match self {
+            ShapeFill::Solid(color) => ShapeFill::Solid(shaded(color)),
+            ShapeFill::Gradient { stops, angle_deg } => ShapeFill::Gradient {
+                stops: stops.iter().map(|(at, color)| (*at, shaded(color))).collect(),
+                angle_deg: *angle_deg,
+            },
+            ShapeFill::Pattern { prst, fg, bg } => ShapeFill::Pattern { prst: prst.clone(), fg: shaded(fg), bg: shaded(bg) },
+            ShapeFill::Picture(_) => return Cow::Borrowed(self),
+        })
+    }
+}
+
 /// A picture a shape is filled with (`a:blipFill`, §20.1.8.14).
 ///
 /// Deviations, declared: a tiled fill (`a:tile`, §20.1.8.58) is drawn
@@ -115,19 +135,12 @@ pub(crate) use crate::engine::border::Edge as ShapeOutline;
 /// its turn.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ShapePaint {
-    /// The shape's preset-geometry path (§20.1.9.18 `a:prstGeom` → tier-1
-    /// `preset_path`), or its freeform path, in SHAPE-LOCAL px (the painter
-    /// translates to the frame). `None` = no `prstGeom` (placeholders without
-    /// explicit geometry), an unparseable custGeom, or an unknown preset —
-    /// all paint the rectangle fallback.
-    pub geometry: Option<Vec<PathCmd>>,
-    /// The 3-D per-face shaded interior regions (cube/can/bevel presets), in the
-    /// same shape-local px space as [`Self::geometry`]. `Some` only for those
-    /// presets; the painter, when this is present AND the base fill is solid,
-    /// fills each face with its shade-multiplied base colour (painter's order)
-    /// instead of the single flat geometry fill, then strokes the silhouette.
-    /// A gradient/none base fill falls back to the flat silhouette.
-    pub faces: Option<Vec<ShadedFace>>,
+    /// The paths of the shape's preset (§20.1.9.18 `a:prstGeom`) or its
+    /// freeform, in SHAPE-LOCAL px (the painter translates to the frame).
+    /// `None` = no `prstGeom` (placeholders without explicit geometry), an
+    /// unparseable custGeom, or an unknown preset: all paint the rectangle
+    /// fallback.
+    pub geometry: Option<Vec<ShapePath>>,
     /// The preset name when a `prstGeom` was present but NOT in the tier-1
     /// builder (geometry stayed `None`), or `"custGeom"` for an unparseable
     /// freeform: the measurable field-gap signal the painter logs under
@@ -159,16 +172,16 @@ impl ShapePaint {
     /// geometry, which cannot hold it (see [`shape_geometry`]). `turn` is how
     /// the shape turns on its frame, which turns its shadow with it.
     ///
-    /// A line or connector preset (§20.1.9.18) is its open path and takes no
-    /// fill, as its preset definition draws it with `fill="none"`. A
-    /// silhouette that does not close, a line's or a freeform's, draws the
-    /// line's end decorations (`a:headEnd`, `a:tailEnd`) at its ends
+    /// A shape none of whose paths is filled (`a:path@fill`), as a line's is
+    /// not, takes no fill. When the last path its line is drawn along does
+    /// not close, a line's or a freeform's, the line's end decorations
+    /// (`a:headEnd`, `a:tailEnd`) stand at that path's ends
     /// ([`open_path_ends`]), sized by its outline's width.
     ///
-    /// Deviations, declared: a closed silhouette draws no end decorations
-    /// whatever its line says, nor does one that starts or ends in an arc
-    /// (the `arc` preset, a freeform's `a:arcTo`). The line is not shortened
-    /// under its decorations.
+    /// Deviations, declared: a closed path draws no end decorations whatever
+    /// its line says, nor does one that starts or ends in an arc (the `arc`
+    /// preset, a freeform's `a:arcTo`). The line is not shortened under its
+    /// decorations.
     pub(crate) fn of(
         sp_pr: &CTShapeProperties,
         style: Option<&ShapeStyle>,
@@ -179,19 +192,19 @@ impl ShapePaint {
         scheme: SchemeColor,
     ) -> Self {
         let (geometry, unknown_preset) = shape_geometry(sp_pr, w, h, custgeom);
-        let line = custgeom.is_none() && preset_geometry(sp_pr).is_some_and(|(preset, _)| is_line_preset(&preset));
+        let unfilled = geometry.as_ref().is_some_and(|paths| paths.iter().all(|path| path.fill.is_none()));
         let (outline, ends) = match shape_line(sp_pr, style, format, scheme) {
             Some(line) => {
-                let ends = geometry.as_deref().and_then(open_path_ends).map(|at| line.ends(at));
+                let lined = geometry.iter().flatten().rfind(|path| path.stroke);
+                let ends = lined.and_then(|path| open_path_ends(&path.cmds)).map(|at| line.ends(at));
                 (Some(line.outline), ends.unwrap_or_default())
             }
             None => (None, LineEnds::default()),
         };
         ShapePaint {
             geometry,
-            faces: shape_faces(sp_pr, w, h, custgeom),
             unknown_preset,
-            fill: if line { None } else { shape_fill(sp_pr, style, format, scheme) },
+            fill: if unfilled { None } else { shape_fill(sp_pr, style, format, scheme) },
             outline,
             ends,
             shadow: shape_shadow(sp_pr, style, format, scheme, turn),
@@ -214,8 +227,8 @@ impl ShapePaint {
         pen.max(ends) + shadow
     }
 
-    /// The solid fill hex when the fill is [`ShapeFill::Solid`] (`None` for a
-    /// gradient/no fill) — the painter's fast path + the test pin surface.
+    /// The colour of a [`ShapeFill::Solid`] fill, `None` for any other.
+    #[cfg(test)]
     pub(crate) fn solid_fill_hex(&self) -> Option<&str> {
         match &self.fill {
             Some(ShapeFill::Solid(h)) => Some(h.as_str()),
@@ -231,11 +244,11 @@ impl ShapePaint {
     ///
     /// The shadow is cast ONCE, by the draw that paints what the shape IS:
     /// its fill, or its outline when it has no fill, or one pass of its
-    /// silhouette when 3-D faces tile it. Declared: where §20.1.8.26 shadows
-    /// the shape composited, a filled AND outlined shape's shadow is the
-    /// outline's outer half too narrow, because a second shadow would darken
-    /// the first where they meet and land inside the shape; and a shape that
-    /// is only text casts none.
+    /// silhouette when several paths are filled. Declared: where §20.1.8.26
+    /// shadows the shape composited, a filled AND outlined shape's shadow is
+    /// the outline's outer half too narrow, because a second shadow would
+    /// darken the first where they meet and land inside the shape; and a
+    /// shape that is only text casts none.
     ///
     /// Deviation, declared: a gradient or pattern fill turns with the shape
     /// whatever its `rotWithShape` (§20.1.8.33, §20.1.8.47).
@@ -246,79 +259,55 @@ impl ShapePaint {
                 "shape geom: unknown preset '{name}' → rect fallback"
             ));
         }
-        if self.fill.is_none() {
+        let Some(fill) = &self.fill else {
             return false;
-        }
-        if let Some(ShapeFill::Picture(pic)) = &self.fill {
+        };
+        if let ShapeFill::Picture(pic) = fill {
             return self.paint_picture(p, pic, (x, y, w, h));
         }
         let shadow = self.shadow.as_ref();
-        let Some(cmds) = &self.geometry else {
+        let Some(paths) = &self.geometry else {
             // No prstGeom / unparseable custGeom / unknown preset → the
             // honest rectangle (solid or box-spanning linear gradient).
-            let filled = set_shape_fill_style(p, &self.fill, x, y, w, h);
-            if filled {
-                let _ = effect::cast(p, shadow, || {
-                    p.fill_rect(x, y, w, h);
-                    Ok(())
-                });
-            }
-            return filled;
+            set_shape_fill_style(p, fill, x, y, w, h);
+            let _ = effect::cast(p, shadow, || {
+                p.fill_rect(x, y, w, h);
+                Ok(())
+            });
+            return true;
         };
-        // The geometry's path (§20.1.9.18). Commands are shape-local px;
-        // save/translate puts them at the box. Holes (donut/frame) carry
-        // reversed-winding inner contours, so the default nonzero fill leaves
-        // them empty.
-        p.save();
-        let _ = p.translate(x, y);
-        // A 3-D preset (cube/can/bevel) with a SOLID base fill paints its
-        // per-face shaded regions (painter's order) instead of the single flat
-        // geometry fill — each face's base colour scaled by its shade
-        // multiplier. A gradient base fill has no single colour to shade, so
-        // it falls through to the flat silhouette fill. Declared: a
-        // translucent base (an `rgba()` fill) is not shaded; every face draws
-        // the base colour.
-        let painted_faces = match (&self.faces, self.solid_fill_hex()) {
-            (Some(faces), Some(base)) if !faces.is_empty() => {
-                // The faces tile the silhouette opaquely and hide it, so one
-                // silhouette fill in the base colour casts the shadow for all
-                // of them; a shadow per face would darken every shared edge.
-                if let Some(s) = shadow {
-                    let _ = effect::cast(p, Some(s), || {
-                        p.begin_path();
-                        trace_path(p, cmds, AT_SHAPE);
-                        p.set_fill_style_str(base);
-                        p.fill();
-                        Ok(())
-                    });
-                }
-                for face in faces {
-                    p.begin_path();
-                    trace_path(p, &face.path, AT_SHAPE);
-                    let hex = crate::engine::color::shade_hex(base, face.shade);
-                    p.set_fill_style_str(&hex);
-                    p.fill();
-                }
-                true
-            }
-            _ => false,
-        };
-        // Solid → fillStyle string; gradient → a canvas linear gradient
-        // spanning the SHAPE box (shape-local space after the translate).
-        // Gradient-surface miss → first stop as a solid.
-        let filled = !painted_faces && {
+        // The filled paths, each in its shade of the fill, spanning the SHAPE
+        // box (shape-local space after the translate).
+        let filled: Vec<(&ShapePath, f64)> = paths.iter().filter_map(|path| Some((path, path.fill?))).collect();
+        let draw = |paths: &[(&ShapePath, f64)], shade: f64, shadow: Option<&OuterShadow>| {
             p.begin_path();
-            trace_path(p, cmds, AT_SHAPE);
-            set_shape_fill_style(p, &self.fill, 0.0, 0.0, w, h)
-        };
-        if filled {
+            for (path, _) in paths {
+                trace_path(p, &path.cmds, AT_SHAPE);
+            }
+            set_shape_fill_style(p, &fill.shaded(shade), 0.0, 0.0, w, h);
             let _ = effect::cast(p, shadow, || {
                 p.fill();
                 Ok(())
             });
+        };
+        p.save();
+        let _ = p.translate(x, y);
+        if let [(_, shade)] = filled[..] {
+            draw(&filled, shade, shadow);
+        } else {
+            // Several paths tile the silhouette and hide it, so one fill of
+            // it casts the shadow for all of them; a shadow for each would
+            // darken every shared edge. Declared: it shows through a
+            // translucent fill.
+            if shadow.is_some() {
+                draw(&filled, 1.0, shadow);
+            }
+            for path in &filled {
+                draw(std::slice::from_ref(path), path.1, None);
+            }
         }
         p.restore();
-        painted_faces || filled
+        !filled.is_empty()
     }
 
     /// Fill the shape with the picture `pic` in `frame`: its bitmap drawn as
@@ -335,7 +324,7 @@ impl ShapePaint {
         let silhouette = || {
             p.begin_path();
             match &self.geometry {
-                Some(cmds) => trace_path(p, cmds, (x, y)),
+                Some(paths) => paths.iter().filter(|path| path.fill.is_some()).for_each(|path| trace_path(p, &path.cmds, (x, y))),
                 None => p.rect(x, y, w, h),
             }
         };
@@ -383,11 +372,13 @@ impl ShapePaint {
             });
         };
         match &self.geometry {
-            Some(cmds) => {
+            Some(paths) => {
                 p.save();
                 let _ = p.translate(x, y);
                 p.begin_path();
-                trace_path(p, cmds, AT_SHAPE);
+                for path in paths.iter().filter(|path| path.stroke) {
+                    trace_path(p, &path.cmds, AT_SHAPE);
+                }
                 stroke();
                 let ends = [&self.ends.head, &self.ends.tail];
                 if ends.iter().any(|e| e.is_some()) {
@@ -806,7 +797,7 @@ fn preset_geometry(sp_pr: &CTShapeProperties) -> Option<(String, Vec<(String, f6
 /// Resolve a shape's geometry and build its path in shape-local px.
 ///
 /// Returns `(geometry, unknown_preset)`:
-///  - `(Some(path), None)` — tier-1 preset or raw custGeom, path built;
+///  - `(Some(paths), None)` — tier-1 preset or raw custGeom, paths built;
 ///  - `(None, Some(name))` — a preset NOT in tier 1, or `"custGeom"` for an
 ///    unparseable freeform (the debug-probe field-gap signal); rectangle;
 ///  - `(None, None)` — no `prstGeom` and no raw custGeom at all.
@@ -815,7 +806,7 @@ fn shape_geometry(
     w_px: f64,
     h_px: f64,
     custgeom_xml: Option<&str>,
-) -> (Option<Vec<PathCmd>>, Option<String>) {
+) -> (Option<Vec<ShapePath>>, Option<String>) {
     // A raw-scanned `<a:custGeom>` wins over the parsed geometry, which never
     // holds the real freeform: the fork mis-parses `<a:moveTo>`/`<a:pt>`, so
     // the host scans the custGeom from the original bytes and parses its path
@@ -824,35 +815,17 @@ fn shape_geometry(
     // signal (`unknown_preset = "custGeom"`).
     if let Some(xml) = custgeom_xml {
         match crate::engine::geom::custom_path(xml, w_px, h_px) {
-            Some(path) => return (Some(path), None),
+            Some(paths) => return (Some(paths), None),
             None => return (None, Some("custGeom".to_string())),
         }
     }
     let Some((preset, adj)) = preset_geometry(sp_pr) else {
         return (None, None);
     };
-    match preset_path(&preset, w_px, h_px, &adj) {
-        Some(path) => (Some(path), None),
+    match preset_paths(&preset, w_px, h_px, &adj) {
+        Some(paths) => (Some(paths), None),
         None => (None, Some(preset)),
     }
-}
-
-/// The 3-D per-face shaded regions for a shape whose `prstGeom` is a
-/// cube/can/bevel (else `None`). Reads the SAME preset name + `avLst` guides as
-/// [`shape_geometry`]; a custGeom shape never has preset faces (its silhouette
-/// is freeform). The painter shades each face against the shape's solid base
-/// fill — see [`ShapePaint::faces`].
-fn shape_faces(
-    sp_pr: &CTShapeProperties,
-    w_px: f64,
-    h_px: f64,
-    custgeom_xml: Option<&str>,
-) -> Option<Vec<ShadedFace>> {
-    if custgeom_xml.is_some() {
-        return None;
-    }
-    let (preset, adj) = preset_geometry(sp_pr)?;
-    crate::engine::geom::preset_faces(&preset, w_px, h_px, &adj)
 }
 
 /// The shadow a shape casts, turned with it by `turn`: its own effects' when
@@ -977,29 +950,25 @@ fn line_end(e: &CTLineEndProperties) -> Option<LineEnd> {
 /// Set the `fillStyle` for a shape fill: a solid sets the colour string; a
 /// gradient builds a linear gradient spanning the `(x, y, w, h)` box (falling
 /// back to the first stop as a solid on a surface miss); a pattern rasterises a
-/// tile (falling back to the 50/50 fg/bg blend). Returns `false` when there is
-/// no fill to paint this way: none, or a picture.
+/// tile (falling back to the 50/50 fg/bg blend). A picture sets none: it draws
+/// by its own paint ([`ShapePaint::paint_picture`]).
 fn set_shape_fill_style(
     p: &dyn Painter,
-    fill: &Option<ShapeFill>,
+    fill: &ShapeFill,
     x: f64,
     y: f64,
     w: f64,
     h: f64,
-) -> bool {
+) {
     match fill {
-        Some(ShapeFill::Solid(hex)) => {
-            p.set_fill_style_str(hex);
-            true
-        }
-        Some(ShapeFill::Gradient { stops, angle_deg }) => {
+        ShapeFill::Solid(hex) => p.set_fill_style_str(hex),
+        ShapeFill::Gradient { stops, angle_deg } => {
             if set_linear_gradient_fill_style(p, x, y, w, h, stops, *angle_deg).is_err() {
                 let hex = stops.first().map(|(_, h)| h.as_str()).unwrap_or("#ffffff");
                 p.set_fill_style_str(hex);
             }
-            true
         }
-        Some(ShapeFill::Pattern { prst, fg, bg }) => {
+        ShapeFill::Pattern { prst, fg, bg } => {
             // TWO distinct misses, both degrading to the 50/50 fg/bg blend:
             //   1. UNMAPPED preset — decided HERE (before any `set_pattern_fill`),
             //      so both backends emit a plain solid fill (byte-identical). The
@@ -1016,10 +985,8 @@ fn set_shape_fill_style(
                         .unwrap_or_else(|_| p.set_fill_style_str(&blend_hex_50(fg, bg)));
                 }
             }
-            true
         }
-        // A picture draws by its own paint (`ShapePaint::paint_picture`).
-        Some(ShapeFill::Picture(_)) | None => false,
+        ShapeFill::Picture(_) => {}
     }
 }
 
@@ -1167,7 +1134,7 @@ mod line_tests {
         let ends = r#"<a:headEnd type="oval"/><a:tailEnd type="triangle" w="lg" len="lg"/>"#;
         let p = paint(&format!(r#"<a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill>{ends}</a:ln>"#), None);
         assert_eq!(p.fill, None, "a line takes no fill");
-        assert_eq!(p.geometry, Some(vec![PathCmd::MoveTo { x: 0.0, y: 0.0 }, PathCmd::LineTo { x: 200.0, y: 100.0 }]));
+        assert_eq!(p.geometry.unwrap()[0].cmds, [PathCmd::MoveTo { x: 0.0, y: 0.0 }, PathCmd::LineTo { x: 200.0, y: 100.0 }]);
         let tip = |end: &Option<Vec<PathCmd>>| match end.as_deref() {
             Some([PathCmd::MoveTo { x, y }, ..]) => (*x, *y),
             other => panic!("an arrowhead: {other:?}"),

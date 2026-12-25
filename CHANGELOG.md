@@ -21,6 +21,13 @@ are held stable regardless.
 
 ### Fixed
 
+- Documents and presentations: a freeform shape whose points are worked out by
+  formulas has its outline. The formulas were not read, so those points stood in
+  the top left corner. Each of its paths also has its own fill, lighter or darker
+  than the shape's or none, and its own line or none, and an arc of an ellipse
+  ends where the file says.
+- Documents and presentations: the lighter and darker faces of a cube, a can and a
+  bevel are there with a gradient or a pattern as well as with one colour.
 - Pages keep to the zoom that the toolbar shows. After a file that was zoomed, the pages
   of the next one could have the old zoom while the toolbar said 100 %, and choosing
   100 % did nothing. The pages of a spreadsheet that was zoomed as a grid were not zoomed.

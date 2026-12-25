@@ -1044,7 +1044,7 @@ fn paint_check_box(p: &dyn Painter, checked: bool, x: f64, baseline_y: f64, styl
         ]);
     }
     let paint = ShapePaint {
-        geometry: Some(path),
+        geometry: Some(vec![path.into()]),
         outline: Some(ShapeOutline { color: style.color.clone(), width_px: em / 16.0, ..Default::default() }),
         ..Default::default()
     };

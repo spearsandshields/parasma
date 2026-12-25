@@ -18,7 +18,7 @@ use ooxml_xml::{RawXmlElement, RawXmlNode};
 
 use super::color::{css_color, preset_color, system_color};
 use super::effect::OuterShadow;
-use super::geom::{connector_path, open_path_ends, preset_path, PathCmd};
+use super::geom::{connector_path, open_path_ends, preset_paths, ShapePath};
 use super::images::{ImageCrop, PictureStyle, RelativeRect};
 use super::raw_xml::{decode_xml_entities, raw_attr, raw_children, xml_local_name};
 use super::shape::{
@@ -193,7 +193,7 @@ pub(crate) struct VmlShape<'a> {
 }
 
 /// The outline of a shape, as the shared preset path of its frame draws it
-/// ([`VmlGeometry::path`]).
+/// ([`VmlGeometry::paths`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum VmlGeometry {
     /// `v:rect` (Part 4 §19.1.2.16), or a shape whose path is its frame.
@@ -211,22 +211,25 @@ pub(crate) enum VmlGeometry {
 }
 
 impl VmlGeometry {
-    /// The path in a frame `w` by `h` px, in the frame's own px: the
+    /// The paths in a frame `w` by `h` px, in the frame's own px: the
     /// DrawingML preset of the same outline (`rect`, `roundRect`, `ellipse`;
     /// §20.1.9.18), so a legacy rectangle and a DrawingML one are one path.
     /// A rounded rectangle's `arcsize` a is the preset's `adj` of a × 50,000:
     /// both are fractions of the shorter side, the one of its half.
-    pub(crate) fn path(self, (w, h): (f64, f64)) -> Option<Vec<PathCmd>> {
+    pub(crate) fn paths(self, (w, h): (f64, f64)) -> Option<Vec<ShapePath>> {
         match self {
-            VmlGeometry::Rect => preset_path("rect", w, h, &[]),
-            VmlGeometry::RoundRect { arcsize } => preset_path(
+            VmlGeometry::Rect => preset_paths("rect", w, h, &[]),
+            VmlGeometry::RoundRect { arcsize } => preset_paths(
                 "roundRect",
                 w,
                 h,
                 &[("adj".to_owned(), arcsize.clamp(0.0, 1.0) * 50_000.0)],
             ),
-            VmlGeometry::Oval => preset_path("ellipse", w, h, &[]),
-            VmlGeometry::Line { reversed: (x, y) } => Some(connector_path("line", w, h, x, y).path),
+            VmlGeometry::Oval => preset_paths("ellipse", w, h, &[]),
+            VmlGeometry::Line { reversed: (x, y) } => {
+                let cmds = connector_path("line", w, h, x, y).path;
+                Some(vec![ShapePath { cmds, fill: None, stroke: true }])
+            }
         }
     }
 }
@@ -863,7 +866,7 @@ impl<'a> VmlShape<'a> {
     }
 
     /// The shape's paint in the shared shape model, on a frame `size` px:
-    /// its outline's path ([`VmlGeometry::path`]), or the frame's rectangle
+    /// its outline's paths ([`VmlGeometry::paths`]), or the frame's rectangle
     /// when this reader draws no path of it; its fill, which a line does not
     /// take; its line, with the heads its stroke names at the ends of a line
     /// ([`LineEnd`], Part 4 §19.1.2.21: a closed path takes none); and its
@@ -872,14 +875,14 @@ impl<'a> VmlShape<'a> {
     /// Deviation, declared: a fill of any `type` (gradient, pattern, tile,
     /// picture) draws as its colour.
     pub(crate) fn paint(&self, size: (f64, f64)) -> ShapePaint {
-        let geometry = self.geometry.and_then(|g| g.path(size));
+        let geometry = self.geometry.and_then(|g| g.paths(size));
         let line = matches!(self.geometry, Some(VmlGeometry::Line { .. }));
         let outline = self.stroke.on.then(|| ShapeOutline {
             color: self.stroke.color.clone(),
             width_px: self.stroke.width_px,
             ..ShapeOutline::default()
         });
-        let ends = match (geometry.as_deref().and_then(open_path_ends), &outline) {
+        let ends = match (geometry.iter().flatten().find_map(|path| open_path_ends(&path.cmds)), &outline) {
             (Some((start, end)), Some(outline)) => {
                 let head = |e: Option<LineEnd>, at| Some(e?.path(at, outline.width_px));
                 LineEnds {
@@ -1566,7 +1569,7 @@ mod tests {
             let line = paint.outline.as_ref().expect("a line");
             assert_eq!(line.color, "#000000");
             assert!(close(line.width_px, 10.0 / 3.0));
-            assert_eq!(paint.geometry, preset_path("rect", 40.0, 30.0, &[]));
+            assert_eq!(paint.geometry, preset_paths("rect", 40.0, 30.0, &[]));
         });
         shape_with(&[], r#"<v:rect filled="f" stroked="f"/>"#, |s| {
             let paint = s.paint((40.0, 30.0));
@@ -1586,35 +1589,35 @@ mod tests {
         let (w, h) = (120.0, 80.0);
         let path = |shape: &str| shape_with(&[], shape, |s| s.paint((w, h)).geometry);
         let adj = |a: f64| [("adj".to_owned(), a)];
-        assert_eq!(path("<v:rect/>"), preset_path("rect", w, h, &[]));
+        assert_eq!(path("<v:rect/>"), preset_paths("rect", w, h, &[]));
         assert_eq!(
             path("<v:roundrect/>"),
-            preset_path("roundRect", w, h, &adj(10_000.0)),
+            preset_paths("roundRect", w, h, &adj(10_000.0)),
             "arcsize 0.2"
         );
         assert_eq!(
             path(r#"<v:roundrect arcsize="2637f"/>"#),
-            preset_path("roundRect", w, h, &adj(2637.0 / 65536.0 * 50_000.0)),
+            preset_paths("roundRect", w, h, &adj(2637.0 / 65536.0 * 50_000.0)),
             "a 16.16 arcsize"
         );
-        assert_eq!(path("<v:oval/>"), preset_path("ellipse", w, h, &[]));
+        assert_eq!(path("<v:oval/>"), preset_paths("ellipse", w, h, &[]));
         assert_eq!(
             path("<v:line/>"),
-            Some(connector_path("line", w, h, false, false).path)
+            preset_paths("line", w, h, &[])
         );
         assert_eq!(
             path(r#"<v:line from="10pt,20pt" to="0,0"/>"#),
-            Some(connector_path("line", w, h, true, true).path),
+            Some(vec![ShapePath { cmds: connector_path("line", w, h, true, true).path, fill: None, stroke: true }]),
             "back across and up"
         );
         // A straight connector, by number or by Word's shapetype id.
         assert_eq!(
             path(r#"<v:shape o:spt="32"/>"#),
-            preset_path("straightConnector1", w, h, &[])
+            preset_paths("straightConnector1", w, h, &[])
         );
         assert_eq!(
             path(r##"<v:shape type="#_x0000_t32"/>"##),
-            preset_path("straightConnector1", w, h, &[])
+            preset_paths("straightConnector1", w, h, &[])
         );
     }
 

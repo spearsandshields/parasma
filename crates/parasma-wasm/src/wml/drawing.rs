@@ -603,7 +603,7 @@ impl TextBoxFrame {
         use crate::engine::shape::{LineEnds, PictureFill};
         use std::fmt::Write;
         let TextBoxFrame { paint, insets, anchor, text_color, transform, text_transform } = self;
-        let ShapePaint { geometry, faces, unknown_preset, fill, outline, ends, shadow } = paint;
+        let ShapePaint { geometry, unknown_preset, fill, outline, ends, shadow } = paint;
         let Insets { left, top, right, bottom } = insets;
         let fill_token = match fill {
             None => "-".to_string(),
@@ -625,11 +625,8 @@ impl TextBoxFrame {
             let _ = write!(out, " ends{}{}", u8::from(head.is_some()), u8::from(tail.is_some()));
         }
         if fill.is_some() || outline.is_some() {
-            if let Some(g) = geometry {
-                let _ = write!(out, " geom{}", g.len());
-            }
-            if let Some(f) = faces {
-                let _ = write!(out, " faces{}", f.len());
+            for path in geometry.iter().flatten() {
+                let _ = write!(out, " geom{}", path.cmds.len());
             }
             if let Some(name) = unknown_preset {
                 let _ = write!(out, " unknown{name}");
@@ -1128,7 +1125,7 @@ mod text_box_frame_tests {
     #[test]
     fn a_text_box_in_an_ellipse_fills_and_outlines_the_ellipse() {
         let f = wsp(r#"<wps:spPr><a:prstGeom prst="ellipse"/><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr><wps:bodyPr lIns="0"/>"#);
-        assert_eq!(f.paint.geometry, crate::engine::geom::preset_path("ellipse", 100.0, 50.0, &[]), "the ellipse, at the frame's size");
+        assert_eq!(f.paint.geometry, crate::engine::geom::preset_paths("ellipse", 100.0, 50.0, &[]), "the ellipse, at the frame's size");
         assert_eq!(fill(&f).map(str::to_ascii_lowercase).as_deref(), Some("#ff0000"));
         assert_eq!(line(&f).map(|(c, _)| c.to_ascii_lowercase()).as_deref(), Some("#000000"));
         assert_eq!(f.insets.left, 0.0, "margins still apply to the text");
@@ -1138,7 +1135,7 @@ mod text_box_frame_tests {
     fn a_rounded_text_box_draws_rounded_corners() {
         use crate::engine::geom::PathCmd;
         let f = wsp(r#"<wps:spPr><a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst></a:prstGeom><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr>"#);
-        let path = f.paint.geometry.expect("a rounded rectangle");
+        let path = &f.paint.geometry.expect("a rounded rectangle")[0].cmds;
         let arcs = path.iter().filter(|c| matches!(c, PathCmd::Arc { .. })).count();
         assert_eq!(arcs, 4, "four rounded corners: {path:?}");
         assert!(path.iter().any(|c| matches!(c, PathCmd::Arc { rx, .. } if (rx - 12.5).abs() < 1e-9)), "the radius is a quarter of the short side: {path:?}");
@@ -1169,7 +1166,7 @@ mod text_box_frame_tests {
         let sp_pr = format!(r#"<wps:spPr>{cust}<a:solidFill><a:srgbClr val="00B050"/></a:solidFill></wps:spPr>"#);
         assert!(raw(&sp_pr).parse_as::<CTShapeProperties>().is_err(), "the typed parse alone fails on the custGeom");
         let f = wsp(&sp_pr);
-        let path = f.paint.geometry.as_deref().expect("the freeform path");
+        let path = &f.paint.geometry.as_deref().expect("the freeform path")[0].cmds;
         assert_eq!(path[..3], [PathCmd::MoveTo { x: 0.0, y: 50.0 }, PathCmd::LineTo { x: 50.0, y: 0.0 }, PathCmd::LineTo { x: 100.0, y: 50.0 }], "scaled to 100 by 50 px");
         assert_eq!(fill(&f).map(str::to_ascii_lowercase).as_deref(), Some("#00b050"), "the rest parsed");
     }
