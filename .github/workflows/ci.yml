@@ -26,7 +26,7 @@ env:
   CARGO_TERM_COLOR: always
   # gzip-transfer ceiling for the shipped (sml, pml, emf) wasm. It catches an
   # accidental bloat regression, not a deliberate feature, so it moves when
-  # planned features need the room. Measured 2,065,407 bytes on 2026-12-24, on
+  # planned features need the room. Measured 1,849,943 bytes on 2026-12-24, on
   # a development machine.
   WASM_GZIP_BUDGET: 2100000
 

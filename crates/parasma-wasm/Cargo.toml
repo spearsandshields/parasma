@@ -15,7 +15,7 @@ crate-type = ["cdylib"]
 # copies of one generic function stand side by side. The default `-O` also
 # numbers the locals of each function anew (`coalesce-locals`), so that equal
 # code no longer looks equal; `-O1` leaves that out. Against `-O` this is 145 KB
-# less of gzip and 58 KB less of brotli, at the same speed in V8 and
+# less of gzip and 57 KB less of brotli, at the same speed in V8 and
 # JavaScriptCore.
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = ["-O1", "--rse", "--vacuum", "--reorder-functions-by-name"]
