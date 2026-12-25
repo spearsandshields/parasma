@@ -85,6 +85,7 @@ use crate::engine::fonts::{
 };
 use crate::engine::paint::{Painter, RunStyle};
 use crate::engine::raw_xml::{raw_attr, raw_children};
+use crate::engine::typed_xml::parse_as;
 use crate::engine::units::{parse_twips, pt_to_px, twips_to_px};
 use crate::wml::linebreak::{text_line, BreakAfter, Item};
 use crate::wml::loader::settings_value;
@@ -365,7 +366,7 @@ fn word_run(word: Option<&WordProperties>, text: String) -> Run {
         text: Some(text),
         ..Default::default()
     };
-    let r_pr = word.and_then(|word| word.parse_as::<RunProperties>().ok());
+    let r_pr = word.and_then(|word| parse_as::<RunProperties>(word));
     Run {
         r_pr: r_pr.map(Box::new),
         run_content: vec![RunContent::T(Box::new(text))],
@@ -1714,7 +1715,7 @@ fn equations(node: &ooxml_wml::RawXmlNode, default: Option<Jc>, lone: bool) -> V
 /// The zone an `<m:oMath>` holds. One the parser refuses, because it nests
 /// deeper than anything can lay out, is empty.
 fn parse_zone(elem: &ooxml_wml::RawXmlElement) -> MathZone {
-    elem.parse_as().unwrap_or_default()
+    parse_as(elem).unwrap_or_default()
 }
 
 /// Local name of a possibly-namespaced element name (`m:oMath` -> `oMath`).

@@ -18,6 +18,7 @@ use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::{ImageCrop, PictureStyle, RelativeRect};
 use crate::engine::shape::{color_css, ShapeFill, ShapePaint};
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
+use crate::engine::typed_xml::parse_as;
 use crate::engine::units::emu_to_px;
 use crate::engine::vml::VmlTextPath;
 use crate::engine::raw_xml::{raw_attr, xml_local_name};
@@ -909,7 +910,7 @@ fn wsp_frame(
     let body_rot = body.and_then(|b| raw_attr(b, "rot")).and_then(|v| v.trim().parse().ok());
     let upright = body.and_then(|b| raw_attr(b, "upright")).is_some_and(|v| matches!(v.trim(), "1" | "true"));
     let mut frame = TextBoxFrame { transform, text_transform: transform.text(body_rot, upright), ..TextBoxFrame::default() };
-    let style = child(wsp, "style").and_then(|st| st.parse_as::<ShapeStyle>().ok());
+    let style = child(wsp, "style").and_then(parse_as::<ShapeStyle>);
     let scheme = |v: &STSchemeColorVal| scheme_hex(theme, v);
     if let Some(sp_pr) = &sp_pr {
         frame.paint = ShapePaint::of(sp_pr, style.as_ref(), theme.format_scheme.as_deref(), size, custgeom.as_deref(), transform, &scheme);
@@ -971,7 +972,7 @@ fn typed_sp_pr(
         }
         _ => true,
     });
-    (rest.parse_as::<CTShapeProperties>().ok(), custgeom)
+    (parse_as(&rest), custgeom)
 }
 
 /// The base colour of a `schemeClr` value (§20.1.2.3.29) through the
@@ -1034,7 +1035,7 @@ fn blip_crop(blip_fill: &ooxml_xml::RawXmlElement) -> ImageCrop {
 pub(crate) fn find_txbx_content_in(elem: &ooxml_xml::RawXmlElement) -> Option<CTTxbxContent> {
     let ln = xml_local_name(&elem.name);
     if ln == "txbxContent" {
-        return elem.parse_as::<CTTxbxContent>().ok();
+        return parse_as(elem);
     }
     for child in &elem.children {
         let ooxml_xml::RawXmlNode::Element(ref e) = child else { continue };

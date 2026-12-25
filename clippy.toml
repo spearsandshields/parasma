@@ -1,0 +1,3 @@
+disallowed-methods = [
+  { path = "ooxml_xml::RawXmlElement::parse_as", reason = "it compiles a second copy of every generated parser it reaches; use engine::typed_xml::parse_as" },
+]

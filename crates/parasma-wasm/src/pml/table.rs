@@ -51,9 +51,10 @@
 
 use crate::engine::fonts::FontCache;
 use crate::engine::shape::{line_dash, line_width_px, ShapeOutline};
+use crate::engine::typed_xml::{read_element, xml_reader};
 use crate::engine::units::emu_to_px;
 
-use ooxml_dml::types::CTTable;
+use ooxml_dml::types::{CTTable, CTTableStyleList};
 
 use super::shape::{
     build_paragraphs_from_styled, color_choice_css, line_fill_hex, solid_fill_hex,
@@ -95,32 +96,11 @@ impl TableStyles {
 /// `xmlns:a` namespace prefix is irrelevant — the fork parser keys on
 /// `local_name()`, exactly like the diagram `dsp:` self-parse.
 pub(crate) fn parse_table_styles(xml: &str) -> TableStyles {
-    use ooxml_dml::parsers::FromXml;
-    use ooxml_dml::types::CTTableStyleList;
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
-
-    let mut reader = Reader::from_str(xml);
+    let mut reader = xml_reader(xml.as_bytes());
     reader.config_mut().check_end_names = false;
-    let mut buf = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) if e.local_name().as_ref() == b"tblStyleLst" => {
-                if let Ok(list) = CTTableStyleList::from_xml(&mut reader, &e, false) {
-                    let by_id = list
-                        .tbl_style
-                        .into_iter()
-                        .map(|s| (s.style_id.clone(), s))
-                        .collect();
-                    return TableStyles { by_id };
-                }
-                return TableStyles::default();
-            }
-            Ok(Event::Eof) | Err(_) => return TableStyles::default(),
-            _ => {}
-        }
-        buf.clear();
-    }
+    let list: Option<CTTableStyleList> = read_element(reader, b"tblStyleLst");
+    let by_id = list.into_iter().flat_map(|l| l.tbl_style).map(|s| (s.style_id.clone(), s)).collect();
+    TableStyles { by_id }
 }
 
 /// The `<a:tblPr>` part-application flags (§21.1.3.15) — which conditional table-

@@ -30,6 +30,7 @@
 
 use crate::engine::opc;
 use crate::engine::transform::GroupTransform;
+use crate::engine::typed_xml::{read_element, xml_reader};
 
 use ooxml_pml::types::Shape;
 
@@ -249,24 +250,10 @@ fn attr_i64(s: &str, needle: &str) -> Option<i64> {
 /// it carries no placeholder/media — the shape draws purely from its `spPr` +
 /// `txBody`). Returns `None` on a parse error (the shape is dropped — graceful).
 fn parse_dsp_shape(span: &str) -> Option<Shape> {
-    use ooxml_pml::parsers::FromXml;
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
-
     let patched = inject_nv_pr(span);
-    let mut reader = Reader::from_str(&patched);
+    let mut reader = xml_reader(patched.as_bytes());
     reader.config_mut().check_end_names = false;
-    let mut buf = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) if e.local_name().as_ref() == b"sp" => {
-                return Shape::from_xml(&mut reader, &e, false).ok();
-            }
-            Ok(Event::Eof) | Err(_) => return None,
-            _ => {}
-        }
-        buf.clear();
-    }
+    read_element(reader, b"sp")
 }
 
 /// Insert a synthetic empty `<p:nvPr/>` just before the `nvSpPr` close tag so the

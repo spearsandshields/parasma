@@ -59,6 +59,7 @@ use crate::engine::opc;
 use crate::engine::paint::Painter;
 use crate::engine::shape::{set_linear_gradient_fill_style, stroke_dashed, AT_SHAPE};
 use crate::engine::transform::GroupTransform;
+use crate::engine::typed_xml::{read_element, xml_reader};
 use crate::engine::units::emu_to_px;
 
 use ooxml_dml::ext::TextParagraphExt;
@@ -2003,32 +2004,12 @@ fn extract_custgeom(sp_xml: &str) -> Option<String> {
 }
 
 /// Parse a slide-layout part's XML into a [`LayoutGeom`] via the generated
-/// `SlideLayout::from_xml`, walking `cSld/spTree` placeholders. Mirrors the
-/// fork's `parse_slide_xml` reader-entry pattern (find the root element, hand the
-/// start tag to the generated parser). Returns `None` on a parse error (caller
-/// treats as empty geom — graceful, like the fork's layout tolerance).
+/// `SlideLayout` parser, walking `cSld/spTree` placeholders. Returns `None` on
+/// a parse error (caller treats as empty geom — graceful, like the fork's layout
+/// tolerance).
 fn parse_layout_geom(xml: &[u8]) -> Option<LayoutGeom> {
-    use ooxml_pml::parsers::FromXml;
-    use ooxml_pml::types::SlideLayout;
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
-
-    let mut reader = Reader::from_reader(Cursor::new(xml));
-    let mut buf = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e))
-                if e.local_name().as_ref() == b"sldLayout" => {
-                    let layout = SlideLayout::from_xml(&mut reader, &e, false).ok()?;
-                    let shapes = &layout.common_slide_data.shape_tree.shape;
-                    return Some(shape::layout_placeholder_geom(shapes));
-                }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-        buf.clear();
-    }
-    None
+    let layout: ooxml_pml::types::SlideLayout = read_element(xml_reader(xml), b"sldLayout")?;
+    Some(shape::layout_placeholder_geom(&layout.common_slide_data.shape_tree.shape))
 }
 
 /// Scan `<p:sldSz cx="…" cy="…">` (§19.2.1.39) out of the presentation part. A
@@ -2192,40 +2173,16 @@ fn parse_opc_theme(
 /// parse miss returns both empty (graceful — placeholders then skip the master
 /// tier and rPr-less runs keep the type-based defaults).
 fn parse_master_styles(xml: &[u8]) -> (LayoutGeom, shape::MasterTextStyles) {
-    use ooxml_pml::parsers::FromXml;
-    use ooxml_pml::types::SlideMaster;
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
-
-    let mut reader = Reader::from_reader(Cursor::new(xml));
-    let mut buf = Vec::new();
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e))
-                if e.local_name().as_ref() == b"sldMaster" => {
-                    let Ok(master) = SlideMaster::from_xml(&mut reader, &e, false) else {
-                        break;
-                    };
-                    let geom = shape::layout_placeholder_geom(
-                        &master.common_slide_data.shape_tree.shape,
-                    );
-                    let txs = master
-                        .tx_styles
-                        .as_deref()
-                        .map(|t| shape::MasterTextStyles {
-                            title: t.title_style.as_deref().map(shape::list_style_from),
-                            body: t.body_style.as_deref().map(shape::list_style_from),
-                            other: t.other_style.as_deref().map(shape::list_style_from),
-                        })
-                        .unwrap_or_default();
-                    return (geom, txs);
-                }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-        buf.clear();
-    }
-    (LayoutGeom::default(), shape::MasterTextStyles::default())
+    let Some(master) = read_element::<ooxml_pml::types::SlideMaster>(xml_reader(xml), b"sldMaster") else {
+        return Default::default();
+    };
+    let geom = shape::layout_placeholder_geom(&master.common_slide_data.shape_tree.shape);
+    let txs = master.tx_styles.as_deref().map(|t| shape::MasterTextStyles {
+        title: t.title_style.as_deref().map(shape::list_style_from),
+        body: t.body_style.as_deref().map(shape::list_style_from),
+        other: t.other_style.as_deref().map(shape::list_style_from),
+    });
+    (geom, txs.unwrap_or_default())
 }
 
 /// Self-parse `ppt/tableStyles.xml` into a [`table::TableStyles`] lookup (see

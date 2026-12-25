@@ -70,6 +70,9 @@ pub(crate) mod shape;
 /// How a drawing turns on its frame (`a:xfrm`): pictures, shapes and their
 /// text, connectors, graphic frames and text boxes in all three formats.
 pub(crate) mod transform;
+/// Markup read as the parser crates' generated types, all of it through the one
+/// reader type those crates use themselves.
+pub(crate) mod typed_xml;
 pub(crate) mod units;
 /// VML (ECMA-376 Part 4 §19.1), the drawing markup of Word's legacy shapes,
 /// pictures and watermarks and of Excel's comment boxes.
