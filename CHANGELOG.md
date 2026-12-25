@@ -115,12 +115,16 @@ are held stable regardless.
   them or for so many percent, and those for numbers above or below its average, also by
   standard deviations. So do the ones for duplicates and for unique values, where two cells
   are the same that read the same, whatever the case. Unlike in Excel, a `*` in a cell
-  stands only for itself there. Rules for dates, and icons still show nothing, nor do
-  rules whose formula needs a range of cells, a name, another file or another function, and
-  rules that read a formula whose result the file does not store. Where a scale, a bar or a
-  rule with a format cannot be worked out, a weaker one does not show in its place. A search
-  finds a number as the cell's own format writes it, and a copy has it so. A cell is asked
-  for at most 100 rules, the first ones in their order.
+  stands only for itself there. Icon sets show an icon beside each number, or in its place:
+  arrows, traffic lights, flags, signs, symbols, ratings and quarters, the stars, triangles
+  and boxes that Excel 2010 added, in either order, and icons that a rule chooses one by one.
+  They are plain drawings that mean what Excel's icons do. Their size, their place and their
+  colours are not Excel's to the pixel. Rules for dates still show nothing, nor do rules
+  whose formula needs a range of cells, a name, another file or another function, and rules
+  that read a formula whose result the file does not store. Where a scale, a bar, an icon
+  set or a rule with a format cannot be worked out, a weaker one does not show in its place.
+  A search finds a number as the cell's own format writes it, and a copy has it so. A cell
+  is asked for at most 100 rules, the first ones in their order.
 - Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and
   the first column that the file writes, so the empty ones before them were
   missing. Printed pages still begin there.

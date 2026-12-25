@@ -23,6 +23,7 @@ mod fit_tests;
 mod formula_tests;
 mod height_tests;
 mod hidden_tests;
+mod icon_tests;
 mod index_tests;
 mod limit_tests;
 mod look_tests;

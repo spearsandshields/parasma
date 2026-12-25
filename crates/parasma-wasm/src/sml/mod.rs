@@ -35,6 +35,7 @@ pub(crate) mod format;
 mod formula;
 pub(crate) mod grid;
 pub(crate) mod heights;
+mod icons;
 pub(crate) mod index;
 mod limit;
 mod look;

@@ -1,13 +1,14 @@
-//! The points that colour scales and data bars go by (§18.3.1.11): what the file says of them,
-//! and the numbers that they are at in the cells of a sheet.
+//! The points that colour scales, data bars and icon sets go by (§18.3.1.11): what the file says
+//! of them, and the numbers that they are at in the cells of a sheet.
 
 use super::formula::{Cells, Formula};
+use super::index::attr_val;
 use super::model::CellValue;
 use super::spread::{Keeps, Spread};
 
-/// The numbers that the points of a rule are at, from the least to the greatest, or that its
-/// limit is between ([`super::limit::Limit::ends`]). If they cannot be said, what stands in the
-/// way: an error or [`CellValue::Unknown`].
+/// The numbers that the points of a rule are at, or that its limit is between
+/// ([`super::limit::Limit::ends`]). If they cannot be said, what stands in the way: an error or
+/// [`CellValue::Unknown`].
 pub(crate) type Points = Result<Vec<f64>, CellValue>;
 
 /// How far `number` is on the way from the number `from` to another, `to`, that is no less: 0 up
@@ -89,9 +90,9 @@ pub(super) struct Marks {
 }
 
 impl Marks {
-    /// Those in `points`, each a type and a value.
+    /// Those in `points`, each a tag and a value.
     pub(super) fn read(points: &[(&str, String)], first: (u32, u32), read: impl Fn(&str) -> Option<Formula>) -> Self {
-        Marks { points: points.iter().map(|(kind, value)| Point::read(kind, value, &read)).collect(), first }
+        Marks { points: points.iter().map(|(tag, value)| Point::read(attr_val(tag, "type")?, value, &read)).collect(), first }
     }
 
     /// Whether all of them could be read.
@@ -119,16 +120,10 @@ impl Marks {
         self.points = None;
     }
 
-    /// Where they are.
-    ///
-    /// Measured in Excel for Mac: two points of a scale in the wrong order are taken in the
-    /// right one, and the colours stay as they are. Declared, not measured: so are three, and
-    /// those of a bar, and a relative reference in a point is read for the first cell of the
-    /// areas.
+    /// Where they are, in the order of the file. Declared, not measured in Excel: a relative
+    /// reference in a point is read for the first cell of the areas.
     pub(super) fn numbers(&self, spread: &Spread, cells: &dyn Cells) -> Points {
         let points = self.points.as_ref().ok_or(CellValue::Unknown)?;
-        let mut numbers = points.iter().map(|point| point.number(self.first, spread, cells)).collect::<Result<Vec<_>, _>>()?;
-        numbers.sort_by(f64::total_cmp);
-        Ok(numbers)
+        points.iter().map(|point| point.number(self.first, spread, cells)).collect()
     }
 }

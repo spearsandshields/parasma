@@ -658,7 +658,7 @@ fn compare(one: &CellValue, other: &CellValue) -> Ordering {
 }
 
 /// By their first 15 digits, as many as Excel has: 1.1 - 1 is 0.1, as measured.
-fn compare_numbers(a: f64, b: f64) -> Ordering {
+pub(super) fn compare_numbers(a: f64, b: f64) -> Ordering {
     let digits = |n: f64| if are_near(a, b) { fifteen_digits(n) } else { n };
     digits(a).partial_cmp(&digits(b)).unwrap_or(Ordering::Equal)
 }

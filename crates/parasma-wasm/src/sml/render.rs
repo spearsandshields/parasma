@@ -39,6 +39,7 @@ use super::fit;
 use super::format::{CellBorders, VAlign};
 use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCell, SheetPage};
 use super::heights::one_line_px;
+use super::icons;
 use super::look::Looks;
 use super::merges::Outline;
 use super::model::{CellValue, HAlign, SheetFont};
@@ -423,6 +424,7 @@ fn paint_cells(
     }
     paint_fills(p, (origin_x, origin_y), fills);
     paint_bars(p, page, cells, view, (origin_x, origin_y));
+    icons::paint_icons(p, cells, view, (origin_x, origin_y));
 
     // ── Cell BORDERS (§18.8.4) — paint OVER the fills ────────────────────────
     for ((x, y, w, h), borders) in diagonals.into_iter().filter(|((.., w, h), _)| *w > 0.0 && *h > 0.0).take(MOST_DIAGONALS) {
@@ -606,7 +608,7 @@ fn place_texts<'a>(
     let mut texts = Vec::new();
     for cell in cells {
         // A zero that is not shown (§18.3.1.87 `@showZeros`) keeps its cell all the
-        // same, and so does a number with a bar alone: no text beside it runs over it.
+        // same, and so does a number with a bar or an icon alone: no text beside it runs over it.
         let hidden_zero = !page.view.zeros && cell.value == CellValue::Number(0.0);
         let hides = hidden_zero || cell.visual.as_ref().is_some_and(|visual| visual.hides_value);
         if cell.text.is_empty() || hides {
@@ -620,10 +622,15 @@ fn place_texts<'a>(
         let shrinks = format.shrinks && is_text && !wraps && !format.turned;
         let fills = format.horizontal == HorizontalAlignment::Fill;
         let centered = format.horizontal == HorizontalAlignment::CenterContinuous && !format.shrinks && !format.turned;
-        let stays = wraps || shrinks || fills || !is_text && !centered;
+        // What an icon takes of the cell at its left. Declared, not measured in Excel: the text
+        // has the rest, and is in the middle of that if it is centred.
+        let icon = icons::place(cell);
+        let taken = icon.map_or(0.0, |(x, _, size)| x + size - cell.x);
+        let (start, across) = (cell.x + taken, cell.text_w - taken);
+        let stays = wraps || shrinks || fills || icon.is_some() || !is_text && !centered;
         let end = cell.x + cell.text_w;
         let (clip_x0, clip_x1) = if stays {
-            (cell.x, end)
+            (start, end)
         } else {
             let (starts, ends) = &rows[&cell.y.to_bits()];
             let before = ends.partition_point(|&end| end <= cell.x + 0.01);
@@ -646,13 +653,13 @@ fn place_texts<'a>(
         let align = format.side(cell.value.side());
         let [before, after] = format.indents(align, || *step);
         // Where the text may stand, less the inset.
-        let (from, width) = (cell.x + before, cell.text_w - before - after);
+        let (from, width) = (start + before, across - before - after);
         let inside = width - 2.0 * CELL_TEXT_INSET_PX;
         let has_parts = format.num_fmt.as_ref().is_some_and(|f| f.has_parts);
         // A line whose parts have places of their own, if the format asks for that.
         let shown = if !is_text {
             // As wide as the cell, or what has room on both sides of its middle.
-            let middle = cell.x + cell.text_w / 2.0;
+            let middle = start + across / 2.0;
             let width = 2.0 * (middle - clip_x0).min(clip_x1 - middle);
             let (shown, size) = fit::shown(cell, width, before + after, format, &ruler);
             ruler.font_pt = size;
@@ -731,7 +738,7 @@ fn place_texts<'a>(
                 HAlign::Center => origin_x + from + (width - line.advance) / 2.0,
             };
             // A number can need the margin of its cell.
-            let x = if stays && !wraps && !shrinks { x.min(box_x + cell.text_w - 1.0 - line.advance).max(box_x + 1.0) } else { x };
+            let x = if stays && !wraps && !shrinks { x.min(box_x + cell.text_w - 1.0 - line.advance).max(box_x + taken + 1.0) } else { x };
             if x < box_x - 0.01 || x + line.advance > box_x + cell.text_w + 0.01 {
                 cut = if stays { Cut::AtCell } else { Cut::Spill(origin_x + clip_x0, origin_x + clip_x1) };
             }
@@ -767,7 +774,7 @@ fn place_texts<'a>(
 /// that is as high as they need. Of lines that are higher than their cell the first
 /// ones show at the top, the last ones at the foot, by the alignment. But a single
 /// one stands in the middle whatever the format says.
-fn stack_lines(h: f64, line: f64, most_apart: f64, count: usize, align: VAlign) -> (f64, f64) {
+pub(super) fn stack_lines(h: f64, line: f64, most_apart: f64, count: usize, align: VAlign) -> (f64, f64) {
     let steps = (count - 1) as f64;
     let pitch = if count > 1 { ((h - line) / steps).min(most_apart).max(line) } else { line };
     let room = h - line - steps * pitch;
