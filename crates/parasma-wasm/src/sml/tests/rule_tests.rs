@@ -447,7 +447,7 @@ fn the_rules_of_a_page_are_those_of_its_cells() {
                 assert_eq!(walk.shown_at((row, col)), expected);
                 assert!((col..=cols.1).contains(&last), "none beyond the page");
                 assert_eq!(walk.shown(last).0, expected, "row {row}, columns {col} to {last}");
-                most = most.max(expected.len());
+                most = most.max(expected.looks.len());
             }
         }
     }

@@ -30,6 +30,7 @@ use crate::engine::images::{draw_picture, PartBytes};
 use crate::engine::paint::Painter;
 use crate::engine::transform::Xywh;
 
+use super::bar::paint_bars;
 use super::blank::Alike;
 use super::edges::Edges;
 use super::fill::{paint_fills, CellFill};
@@ -331,7 +332,8 @@ fn paint_page_images_slice(
 const MOST_GRADIENTS: usize = 4096;
 
 /// Paint the cell layer of a sheet page — fills (§18.8.20) over the
-/// gridlines, per-edge borders (§18.8.4) over the fills, then per-cell styled
+/// gridlines, data bars (§18.3.1.28) and then per-edge borders (§18.8.4) over the
+/// fills, then per-cell styled
 /// text with Excel overflow/clip semantics (§18 general alignment). Shared by
 /// the paged [`paint_sheet_page`] and the virtualised [`paint_grid_viewport`];
 /// the only per-caller difference is the content origin.
@@ -340,7 +342,7 @@ const MOST_GRADIENTS: usize = 4096;
 /// paged path, scroll-shifted for the viewport). `cells` are the ones to paint;
 /// `page` still supplies `content_w` (the spill clip extent) and the cells that
 /// the sheet does not write. `view` is the part of the content that shows. Excel
-/// paint order is fills → borders → text, so a filled cell hides the grid
+/// paint order is fills → bars → borders → text, so a filled cell hides the grid
 /// beneath it and a border overpaints the fill edge.
 ///
 /// Before all of them, the gridlines go from under the text that runs over the
@@ -420,6 +422,7 @@ fn paint_cells(
         }
     }
     paint_fills(p, (origin_x, origin_y), fills);
+    paint_bars(p, page, cells, view, (origin_x, origin_y));
 
     // ── Cell BORDERS (§18.8.4) — paint OVER the fills ────────────────────────
     for ((x, y, w, h), borders) in diagonals.into_iter().filter(|((.., w, h), _)| *w > 0.0 && *h > 0.0).take(MOST_DIAGONALS) {
@@ -603,9 +606,10 @@ fn place_texts<'a>(
     let mut texts = Vec::new();
     for cell in cells {
         // A zero that is not shown (§18.3.1.87 `@showZeros`) keeps its cell all the
-        // same: no text beside it runs over it.
+        // same, and so does a number with a bar alone: no text beside it runs over it.
         let hidden_zero = !page.view.zeros && cell.value == CellValue::Number(0.0);
-        if cell.text.is_empty() || hidden_zero {
+        let hides = hidden_zero || cell.visual.as_ref().is_some_and(|visual| visual.hides_value);
+        if cell.text.is_empty() || hides {
             continue;
         }
         let format = &*cell.look;
@@ -953,6 +957,19 @@ fn paint_diagonals(p: &dyn Painter, (x, y, w, h): Xywh, [.., up, down]: &CellBor
 /// ends where another begins leaves nothing between them.
 fn fill_box(p: &dyn Painter, (x, y, w, h): Xywh) {
     p.fill_on_pixels(x, y, x + w, y + h, 0.0, 0.0);
+}
+
+/// Frame a box from `(x0, y0)` to `(x1, y1)` in the fill colour, with lines a pixel wide that
+/// lie in it.
+pub(super) fn frame_box(p: &dyn Painter, (x0, y0, x1, y1): (f64, f64, f64, f64)) {
+    // A line lies after its place.
+    let (right, foot) = ((x1 - 1.0).max(x0), (y1 - 1.0).max(y0));
+    for x in [x0, right] {
+        p.fill_on_pixels(x, y0, x, foot, 1.0, 1.0);
+    }
+    for y in [y0, foot] {
+        p.fill_on_pixels(x0, y, right, y, 1.0, 1.0);
+    }
 }
 
 /// Gridlines at `xs` and at `ys`, from one edge of the box `(x0, y0, x1, y1)` to

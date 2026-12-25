@@ -15,7 +15,7 @@ use super::format::{CellFormat, CellFormats};
 use super::grid::SheetPage;
 use super::look::Looks;
 use super::model::{CellModel, ColRun, RowData, MAX_ADDRESSABLE_COL};
-use super::rules::{RuleWalk, Shown};
+use super::rules::{Ruled, RuleWalk, Shown};
 
 /// The format of the cell of a row in column `col` where the sheet does not
 /// write it, as its place in `formats`, and the last column up to which all have
@@ -155,7 +155,8 @@ impl<'a> Blanks<'a> {
                     next = end;
                     continue;
                 };
-                let (rules, last) = rules.shown(first);
+                // What rules draw besides goes by a number, which these do not have.
+                let (Ruled { looks: rules, .. }, last) = rules.shown(first);
                 let cols = (first, last.min(end - 1));
                 next = cols.1 + 1;
                 if !shows && table.is_none() && rules.is_empty() {

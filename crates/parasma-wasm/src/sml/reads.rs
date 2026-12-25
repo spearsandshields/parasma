@@ -42,7 +42,7 @@ pub(crate) trait Book {
 
     fn row_values(&self, sheet: usize, row: u32) -> Values;
 
-    /// Where the points of the colour scales of a sheet are.
+    /// Where the points of the rules of a sheet are.
     fn points(&self, sheet: usize) -> SheetPoints;
 
     /// The serial number of the time now, if that is known.
@@ -130,7 +130,7 @@ impl<'a> Reads<'a> {
         }
     }
 
-    /// Where the points are of the scale that is the rule at a place of the sheet.
+    /// Where the points are of the rule at a place of the sheet.
     pub(crate) fn points(&self, rule: u16) -> &Points {
         let points = self.points.get_or_init(|| self.book.points(self.sheet)).get(usize::from(rule));
         points.and_then(Option::as_ref).unwrap_or(&Err(CellValue::Unknown))

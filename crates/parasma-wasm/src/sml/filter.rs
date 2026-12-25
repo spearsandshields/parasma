@@ -12,6 +12,7 @@ use super::grid::{visible_bands, PageCell, SheetPage};
 use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
 use super::merges::{parse_merge_ref, MergeRegion, Merges};
 use super::model::parse_a1;
+use super::render::frame_box;
 
 /// Whether a filter is set where there is a button, and `None` where there is none.
 type Button = Option<bool>;
@@ -165,7 +166,7 @@ const SIDE_PX: f64 = 16.0;
 /// What stays free between the button and the edges of the cell.
 const GAP_PX: f64 = 1.0;
 /// A gridline, at the left of the cell and at its top.
-const GRIDLINE_PX: f64 = 1.0;
+pub(super) const GRIDLINE_PX: f64 = 1.0;
 /// The smallest side at which the sign can be seen. A cell with room for less has no button.
 const LEAST_SIDE_PX: f64 = 6.0;
 const FACE: &str = "#f3f3f3";
@@ -189,13 +190,7 @@ fn paint_button(p: &dyn Painter, (x, y, w, h): Xywh, is_set: bool) {
     p.set_fill_style_str(FACE);
     p.fill_on_pixels(x0, y0, x1, y1, 0.0, 0.0);
     p.set_fill_style_str(FRAME);
-    // A line lies after its place.
-    for x in [x0, x1 - 1.0] {
-        p.fill_on_pixels(x, y0, x, y1 - 1.0, 1.0, 1.0);
-    }
-    for y in [y0, y1 - 1.0] {
-        p.fill_on_pixels(x0, y, x1 - 1.0, y, 1.0, 1.0);
-    }
+    frame_box(p, (x0, y0, x1, y1));
     p.set_fill_style_str(SIGN);
     p.begin_path();
     let corners: &[(f64, f64)] = if is_set { &FUNNEL } else { &ARROW };

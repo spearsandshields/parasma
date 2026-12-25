@@ -24,6 +24,7 @@
 
 #![cfg_attr(not(test), allow(dead_code))]
 
+mod bar;
 pub(crate) mod blank;
 pub(crate) mod drawings;
 mod edges;
@@ -140,7 +141,7 @@ pub(crate) struct SmlRenderer {
     chunks: RefCell<window::ChunkStore>,
     /// The rows that rules have read besides those of the pages.
     pub(crate) ruled: RefCell<reads::Kept>,
-    /// Where the points of the colour scales are, by the sheet, once one has been shown. They
+    /// Where the points of the rules are, by the sheet, once one has been shown. They
     /// stay when blocks of rows are let go, as it takes a look at all rows to find them.
     points: RefCell<HashMap<usize, points::SheetPoints>>,
     /// The serial number of the time now, once the host has said what it is.
@@ -808,7 +809,7 @@ impl SmlRenderer {
         // A rule can give the cell a number format of its own.
         let at_hand = |other| Some(rd).filter(|_| other == row);
         let ruled = idx.rules.shown_at((row, col), &reads::Reads::new(sheet_idx, &at_hand, self, self.formats.date1904));
-        let look = Looks::new(&self.formats, &idx.tables, &idx.rules).of(cm.format, None, &ruled, (row, col));
+        let look = Looks::new(&self.formats, &idx.tables, &idx.rules).of(cm.format, None, &ruled.looks, (row, col));
         Some((a1, cm.value.bar_text().to_string(), cm.text_in(&look, &self.formats).get().into_owned()))
     }
 

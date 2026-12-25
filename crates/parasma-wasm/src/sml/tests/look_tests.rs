@@ -100,15 +100,22 @@ pub(super) fn open(styles: &str, sheet: &str) -> SmlRenderer {
     .expect("from_xlsx")
 }
 
-/// The first sheet on the grid, and its first page on paper.
-pub(super) fn views(r: &SmlRenderer, fc: &FontCache) -> [Drawn; 2] {
+/// What the first sheet draws on the grid, and its first page on paper, and where the first cell
+/// begins.
+pub(super) fn painted(r: &SmlRenderer, fc: &FontCache) -> ([Vec<DrawCmd>; 2], (f64, f64)) {
     let page = &r.paginate_all(fc)[0];
     let corner = grid::gutter_dims(page);
     let (on_grid, on_paper) = (RecordingPainter::new(), RecordingPainter::new());
     r.paint_grid_into(&on_grid, 0, 0.0, 0.0, 1200.0, 600.0, 1.0, fc, &HashMap::new(), None, None, None).expect("grid");
     render::paint_sheet_page(&on_paper, page, 0.0, 0.0, 816.0, 1056.0, fc, &HashMap::new(), &HashMap::new(), None)
         .expect("paper");
-    [drawn(on_grid.take(), corner), drawn(on_paper.take(), corner)]
+    ([on_grid.take(), on_paper.take()], corner)
+}
+
+/// The same as [`Drawn`] has it.
+pub(super) fn views(r: &SmlRenderer, fc: &FontCache) -> [Drawn; 2] {
+    let (views, corner) = painted(r, fc);
+    views.map(|cmds| drawn(cmds, corner))
 }
 
 /// Style lists with `xfs` for `cellXfs`: font 0 is Calibri 11, font 1 Arial 14 in

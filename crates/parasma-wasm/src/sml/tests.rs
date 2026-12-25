@@ -13,6 +13,7 @@
 //!  - §18.3.1.87  showGridLines default true.
 
 mod align_tests;
+mod bar_tests;
 mod blank_tests;
 mod bounds_tests;
 mod edge_tests;

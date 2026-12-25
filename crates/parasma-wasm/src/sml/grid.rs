@@ -29,7 +29,7 @@ use super::look::Looks;
 use super::merges::{MergeRegion, Merges, Outline, Walk};
 use super::model::{col_run, CellModel, CellText, CellValue, ColRun, ColWidth, RowData, SheetModel, ViewFlags};
 use super::reads::{Book, Reads};
-use super::rules::{RuleWalk, Rules};
+use super::rules::{Ruled, RuleWalk, Rules, Visual};
 use super::table::Tables;
 
 /// §18.3.1.13: convert a column's CHARACTER-UNIT width to a file `@width`
@@ -87,6 +87,8 @@ pub(crate) struct PageCell {
     pub(crate) value: CellValue,
     /// Its format, with what the style of a table and rules lay over it.
     pub(crate) look: Rc<CellFormat>,
+    /// What rules draw in it, over its fill and under its text.
+    pub(crate) visual: Option<Box<Visual>>,
     /// A1-style reference (formula-bar readout / future selection addressing).
     pub(crate) ref_a1: String,
     /// The border of a merged region (§18.3.1.55), which this is as a whole: its
@@ -625,8 +627,8 @@ pub(crate) fn fill_plan_page<'a>(
 /// (§18.3.1.55). On the grid it has its whole size, so that its text stands still
 /// while a part of it is scrolled away. On `paper` a page has the part of it that
 /// lies there, with the fill and the borders of that part. Declared, not measured in
-/// Excel: the text is only on the page with the first cell, set as if the part there
-/// were all. The standard does not say what becomes of a region over two pages.
+/// Excel: the text and a data bar are only on the page with the first cell, set as if the
+/// part there were all. The standard does not say what becomes of a region over two pages.
 ///
 /// The rules (§18.3.1.10) that are for the first cell of a region are asked for all of it,
 /// and those for the cells under it are not, as measured in Excel for Mac. They can read any
@@ -657,7 +659,7 @@ pub(crate) fn fill_page<'a>(
 
     // What is hidden, by a flag or by a height of 0, is not on the page: it draws
     // nothing and is in the way of no text.
-    let cell = |(row, col): (u32, u32), cell: Option<&CellModel>, look: Rc<CellFormat>, (x0, x1): (f64, f64), y: f64, h: f64| {
+    let cell = |(row, col): (u32, u32), cell: Option<&CellModel>, look: Rc<CellFormat>, visual: Option<Box<Visual>>, (x0, x1): (f64, f64), y: f64, h: f64| {
         (x1 > x0 && h > 0.0).then(|| PageCell {
             x: x0,
             y,
@@ -667,6 +669,7 @@ pub(crate) fn fill_page<'a>(
             text_w: x1 - x0,
             value: cell.map_or(CellValue::Empty, |cell| cell.value.clone()),
             look,
+            visual,
             ref_a1: format!("{}{row}", col_letters(col)),
             merged: None,
         })
@@ -676,7 +679,8 @@ pub(crate) fn fill_page<'a>(
         let cells = written(row_at(row));
         let first = cells.get(cells.partition_point(|cell| cell.col < col)).filter(|cell| cell.col == col);
         let (format, _) = format_at(row_at(row), &shown.columns, &shown.formats, col);
-        let look = looks.of(format, shown.tables.at(row, col), &rules.shown_at((row, col)), (row, col));
+        let Ruled { looks: ruled, visual } = rules.shown_at((row, col));
+        let look = looks.of(format, shown.tables.at(row, col), &ruled, (row, col));
         let (top, last) = if paper { (row.max(r0), region.max_row.min(r1)) } else { (row, region.max_row) };
         let y = match top.checked_sub(r0) {
             Some(place) => shown.row_rails[place as usize],
@@ -684,9 +688,10 @@ pub(crate) fn fill_page<'a>(
         };
         let place = across(col.max(c0), region.max_col.min(c1));
         let outline = Outline::of(region, shown, &row_at, &look.ruled_lines(shown.formats.get(format)));
-        let mut whole = cell((row, col), first, look, place, y, heights.between(top, last + 1))?;
+        let mut whole = cell((row, col), first, look, visual, place, y, heights.between(top, last + 1))?;
         if paper && (row < r0 || col < c0) {
             whole.text = CellText::None;
+            whole.visual = None;
         }
         whole.merged = Some(Box::new(outline));
         Some(whole)
@@ -720,8 +725,9 @@ pub(crate) fn fill_page<'a>(
                 cells.extend(region_cell(region, &mut looks, &mut rules));
             }
             if let Place::Free(table) = places[(model.col - c0) as usize] {
-                let look = looks.of(model.format, table, &rules.shown(model.col).0, (number, model.col));
-                let mut cell = cell((number, model.col), Some(model), look, across(model.col, model.col), y, h);
+                let Ruled { looks: ruled, visual } = rules.shown(model.col).0;
+                let look = looks.of(model.format, table, &ruled, (number, model.col));
+                let mut cell = cell((number, model.col), Some(model), look, visual, across(model.col, model.col), y, h);
                 if let (Some(cell), Some(last)) = (&mut cell, row.and_then(|row| row.last_of_run(model.col))) {
                     let free = (model.col + 1..=last.min(c1)).take_while(|&col| places[(col - c0) as usize] != Place::Taken).count();
                     cell.text_w = x(model.col + 1 + free as u32) - cell.x;
@@ -832,6 +838,9 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
             // Fold the cell's look so a change of it is caught by the pinned
             // geometry hash (fill/border/font/numfmt drift).
             c.look.hash_into(&byte, &feed_f, &feed_s, &mut h);
+            if let Some(visual) = &c.visual {
+                feed_s(&mut h, &format!("{visual:?}"));
+            }
         }
         // Fold merged regions (§18.3.1.55) once more, with the edges around them.
         byte(&mut h, b'M');

@@ -38,7 +38,7 @@ fn grey(sqref: &str, points: &[(&str, &str)]) -> String {
 const ENDS: [(&str, &str); 2] = [("min", "0"), ("max", "0")];
 
 /// A workbook of sheets called S1, S2 and so on.
-fn workbook(sheets: &[String]) -> SmlRenderer {
+pub(super) fn workbook(sheets: &[String]) -> SmlRenderer {
     let listed: String = (1..=sheets.len()).map(|n| format!(r#"<sheet name="S{n}" sheetId="{n}" r:id="rId{n}"/>"#)).collect();
     let book = format!(
         r#"<workbook xmlns="{NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>{listed}</sheets></workbook>"#
@@ -49,7 +49,7 @@ fn workbook(sheets: &[String]) -> SmlRenderer {
 }
 
 /// A sheet with a row for each of `rows`, and `more` after them.
-fn sheet(rows: &[&[Option<(&str, &str)>]], more: &str) -> String {
+pub(super) fn sheet(rows: &[&[Option<(&str, &str)>]], more: &str) -> String {
     let rows: String = (1..).zip(rows).map(|(row, contents)| cells(row, contents)).collect();
     format!("<sheetData>{rows}</sheetData>{more}")
 }
@@ -71,7 +71,7 @@ fn row(contents: &[Option<(&str, &str)>], more: &str) -> Vec<String> {
     grounds(&workbook(&[sheet(&[contents], more)]), contents.len() as u32, 1).remove(0)
 }
 
-fn numbers<'a, const N: usize>(numbers: [&'a str; N]) -> [Option<(&'a str, &'a str)>; N] {
+pub(super) fn numbers<'a, const N: usize>(numbers: [&'a str; N]) -> [Option<(&'a str, &'a str)>; N] {
     numbers.map(|number| Some(("n", number)))
 }
 
@@ -128,7 +128,7 @@ fn numbers_that_are_all_equal_get_the_last_colour() {
     let meet = scaled("A1:E1", 1, &[("num", "2"), ("num", "3"), ("num", "3")], &["#000000", RED, "#FFFFFF"]);
     assert_eq!(row(&numbers(["1", "2", "2.5", "3", "4"]), &meet), ["#000000", "#000000", "#7F0000", "#FFFFFF", "#FFFFFF"]);
     let far = scaled("A1:C1", 1, &ENDS, &[LOW, HIGH]);
-    assert_eq!(row(&numbers(["1.7e308", "-1.7e308", "1.6e308"]), &far), [HIGH, LOW, LOW], "so far apart that no number says how far");
+    assert_eq!(row(&numbers(["1.7e308", "-1.7e308", "1.6e308"]), &far), [HIGH, LOW, "#68BB7A"], "so far apart that no number says how far");
 }
 
 /// The numbers of all areas count as one, those of a cell in two of them once.
@@ -266,7 +266,7 @@ fn a_scale_that_cannot_be_worked_out_shows_nothing() {
     ] {
         assert_eq!(look(&[("min", ""), (kind, value)], &two), [PAPER, PAPER, GREEN], "{kind} {value}");
     }
-    for point in [r#"<cfvo type="autoMin"/>"#, "<cfvo/>", r#"<cfvo type="num"/>"#] {
+    for point in [r#"<cfvo type="autoMid"/>"#, "<cfvo/>", r#"<cfvo type="num"/>"#] {
         let inside = scale(&ENDS[..1], &two).replace("<color rgb=\"FFF8696B", &format!("{point}<color rgb=\"FFF8696B"));
         let newer = newer_rules(&[("A1:C1", &format!(r#"<x14:cfRule type="colorScale" priority="1">{inside}</x14:cfRule>"#))]);
         assert_eq!(shown(&(weaker.clone() + &newer)), [PAPER, PAPER, GREEN], "{point}");

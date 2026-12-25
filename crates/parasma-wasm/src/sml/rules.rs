@@ -3,22 +3,26 @@
 //!
 //! Each comes down to one formula, which is worked out for each cell that the rule is for
 //! ([`super::formula`]). A colour scale gives each cell with a number a ground of its own
-//! instead ([`super::scale`]), and has a say in nothing else. Rules that Excel 2010 added in a
-//! part of their own are read as well, and count with the others by their priority.
+//! instead ([`super::scale`]), and has a say in nothing else. A data bar is drawn in such a
+//! cell ([`super::bar`]) and has no say in its look, so that the ground of a weaker rule shows
+//! behind it. Of several scales a cell shows the strongest one, and so of several bars. Rules
+//! that Excel 2010 added in a part of their own are read as well, and count with the others by
+//! their priority. What a bar says there takes the place of what one in the main part does.
 //!
 //! Whether a cell meets a rule can be impossible to say. That is so for the rules for the first
 //! ten cells of an area, for those above the average and for the ones that are there twice, for
 //! those that ask for a span of time, and wherever a formula needs something that is not known.
 //! The cell then shows nothing of what weaker rules say of the same parts of its look, as that
 //! could be the wrong thing, and no weaker rule at all if the rule has a `stopIfTrue`. So it is
-//! with a scale that has a point that is not known, in the cells with a number.
+//! with a scale that has a point that is not known, in the cells with a number. In the place of
+//! such a bar no weaker one is drawn, and the number shows.
 //!
-//! Data bars and icon sets are left out altogether. They have no differential format, so there
-//! is no part of a look that they could keep others from. Excel gives them no `stopIfTrue`, and
-//! none to a scale either.
+//! Icon sets are left out altogether. They have no differential format, so there is no part of
+//! a look that they could keep others from. Excel gives them no `stopIfTrue`, and none to a
+//! scale or a bar either.
 
 use std::cell::{Cell, LazyCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::iter::Peekable;
 use std::rc::Rc;
 
@@ -27,6 +31,7 @@ use ooxml_sml::types::{Color, DifferentialFormat, Stylesheet};
 use crate::engine::raw_xml::decode_char_refs;
 use crate::engine::typed_xml::{read_element, read_first, xml_reader};
 
+use super::bar::{Bar, Span};
 use super::fill::MOST_PATTERNS;
 use super::format::{CellFormats, NumberFormats};
 use super::formula::{Cells, Formula};
@@ -59,11 +64,12 @@ enum Asks {
     /// This is true of the cells that meet the rule.
     Formula(Formula),
     Scale(Marks, Scale),
+    Bar(Marks, Bar),
 }
 
 impl Asks {
     fn marks(&self) -> Option<&Marks> {
-        if let Asks::Scale(marks, _) = self { Some(marks) } else { None }
+        if let Asks::Scale(marks, _) | Asks::Bar(marks, _) = self { Some(marks) } else { None }
     }
 }
 
@@ -102,10 +108,33 @@ pub(crate) enum Says {
 /// A rule that has a say in the look of a cell, by its place, and what it says.
 pub(crate) type Shown = (u16, Says);
 
+/// What rules draw in a cell besides its look.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Visual {
+    pub(super) bar: Span,
+    /// Whether the value of the cell does not show with it (§18.3.1.28 `@showValue`). Search, a
+    /// copy and the formula bar have it all the same.
+    pub(super) hides_value: bool,
+}
+
+/// What the rules of a sheet make of a cell.
+#[derive(Debug, PartialEq)]
+pub(super) struct Ruled {
+    /// Those with a say in its look, the strongest first: what they say is known, or they are
+    /// stronger than one of which it is.
+    pub(super) looks: Vec<Shown>,
+    pub(super) visual: Option<Box<Visual>>,
+}
+
 impl Rules {
     /// The format of the rule at a place.
     pub(super) fn format(&self, place: u16) -> &Dxf {
         &self.list[usize::from(place)].dxf
+    }
+
+    /// What the bars of the rule at a place look like, if it has any.
+    pub(super) fn bar(&self, place: u16) -> Option<&Bar> {
+        if let Some(Asks::Bar(_, bar)) = &self.list[usize::from(place)].asks { Some(bar) } else { None }
     }
 
     /// The rules for one cell of the sheet, the strongest first.
@@ -117,13 +146,11 @@ impl Rules {
         over
     }
 
-    /// Those of the rules `asked` that have a say in the look of the cell in a row and a
-    /// column, `at`: what they say is known, or they are stronger than one of which it is. With
-    /// them goes the last column up to which that is so in all cells of the row, if they hold
-    /// nothing.
-    fn shown(&self, asked: &[u16], at: (u32, u32), reads: &Reads) -> (Vec<Shown>, u32) {
+    /// What the rules `asked` make of the cell in a row and a column, `at`. With it goes the last
+    /// column up to which that is so in all cells of the row, if they hold nothing.
+    fn shown(&self, asked: &[u16], at: (u32, u32), reads: &Reads) -> (Ruled, u32) {
         let (mut shown, mut known, mut last) = (Vec::new(), 0, MAX_ADDRESSABLE_COL);
-        let mut is_scaled = false;
+        let (mut is_scaled, mut has_bar, mut visual) = (false, false, None);
         for &place in asked {
             let rule = &self.list[usize::from(place)];
             let (says, same) = match &rule.asks {
@@ -134,9 +161,19 @@ impl Rules {
                 }
                 // A weaker one has nothing left to say.
                 Some(Asks::Scale(..)) if is_scaled => continue,
+                Some(Asks::Bar(..)) if has_bar => continue,
                 Some(Asks::Scale(_, scale)) => {
                     let (value, same) = reads.value(self.sheet, at);
-                    (scaled(scale, &value, || reads.points(place)), same)
+                    let placed = placed(&value, || reads.points(place));
+                    is_scaled = placed.is_some();
+                    (placed.map(|known| known.map_or(Says::Unknown, |(points, number)| Says::Ground(scale.color(points, number)))), same)
+                }
+                Some(Asks::Bar(_, bar)) => {
+                    let (value, same) = reads.value(self.sheet, at);
+                    let placed = placed(&value, || reads.points(place));
+                    has_bar = placed.is_some();
+                    visual = placed.flatten().map(|(points, number)| Box::new(Visual { bar: bar.span(place, points, number), hides_value: !bar.shows_value }));
+                    (None, same)
                 }
             };
             last = last.min(same);
@@ -148,14 +185,12 @@ impl Rules {
             if rule.stops {
                 break;
             }
-            is_scaled |= matches!(rule.asks, Some(Asks::Scale(..)));
         }
         shown.truncate(known);
-        (shown, last)
+        (Ruled { looks: shown, visual }, last)
     }
 
-    /// Where the points of the scales are in the sheet of the rules, `index`, by one pass over
-    /// its rows.
+    /// Where the points of the rules are in their sheet, `index`, by one pass over its rows.
     pub(super) fn points(&self, index: &SheetIndex, strings: &[Rc<str>], book: &dyn Book, date1904: bool) -> SheetPoints {
         let marks: Vec<_> = self.list.iter().map(|rule| rule.asks.as_ref().and_then(Asks::marks)).collect();
         let mut spreads: Vec<_> = marks.iter().map(|marks| Spread::new(marks.is_some_and(Marks::needs_order))).collect();
@@ -167,8 +202,8 @@ impl Rules {
         marks.iter().zip(&spreads).map(|(marks, spread)| Some(marks.as_ref()?.numbers(spread, &reads))).collect()
     }
 
-    /// Those that show in the cell in a row and a column of the sheet.
-    pub(super) fn shown_at(&self, at: (u32, u32), reads: &Reads) -> Vec<Shown> {
+    /// What they make of the cell in a row and a column of the sheet.
+    pub(super) fn shown_at(&self, at: (u32, u32), reads: &Reads) -> Ruled {
         self.shown(&self.over(at), at, reads).0
     }
 
@@ -181,18 +216,19 @@ impl Rules {
     }
 }
 
-/// What `scale` says of a cell that holds `value`, if its points are at `points`.
+/// The points of a scale or of a bar and the number of a cell that holds `value`, or `None` if
+/// the cell shows nothing of the two. Inside that is `None` if this cannot be known.
 ///
-/// Measured in Excel for Mac: only a number has a colour, and a truth value is none. Declared:
-/// a point with an error does as a formula with one, and the scale says nothing.
-fn scaled<'a>(scale: &Scale, value: &CellValue, points: impl FnOnce() -> &'a Points) -> Option<Says> {
+/// Measured in Excel for Mac, for scales: only a number has a colour, and a truth value is none.
+/// Declared: a point with an error does as a formula with one, and the rule says nothing.
+fn placed<'a>(value: &CellValue, points: impl FnOnce() -> &'a Points) -> Option<Option<(&'a [f64], f64)>> {
     match value {
         CellValue::Number(number) if number.is_finite() => match points() {
-            Ok(points) => Some(Says::Ground(scale.color(points, *number))),
+            Ok(points) => Some(Some((points, *number))),
             Err(CellValue::Error(_)) => None,
-            Err(_) => Some(Says::Unknown),
+            Err(_) => Some(None),
         },
-        CellValue::Unknown => Some(Says::Unknown),
+        CellValue::Unknown => Some(None),
         _ => None,
     }
 }
@@ -267,16 +303,16 @@ impl RuleWalk<'_> {
         }
     }
 
-    /// The rules that show in the cell of the row in a column of the page. With them goes the
-    /// last column of the page up to which they do in all cells, if they hold nothing.
-    pub(super) fn shown(&self, col: u32) -> (Vec<Shown>, u32) {
+    /// What the rules make of the cell of the row in a column of the page. With it goes the last
+    /// column of the page up to which that is so in all cells, if they hold nothing.
+    pub(super) fn shown(&self, col: u32) -> (Ruled, u32) {
         let stretch = &self.stretches[self.stretches.partition_point(|stretch| stretch.last < col)];
         let (shown, last) = self.rules.shown(&stretch.asked, (self.row, col), self.reads);
         (shown, last.min(stretch.last))
     }
 
-    /// Those that show in any cell of the sheet.
-    pub(super) fn shown_at(&mut self, at: (u32, u32)) -> Vec<Shown> {
+    /// What they make of any cell of the sheet.
+    pub(super) fn shown_at(&mut self, at: (u32, u32)) -> Ruled {
         self.spend(self.rules.areas.len());
         self.rules.shown_at(at, self.reads)
     }
@@ -291,9 +327,13 @@ impl RuleWalk<'_> {
 struct Draft<'x> {
     tag: &'x str,
     formulas: Vec<String>,
-    /// The points of a scale, each a type and a value, and its colours.
+    /// The points of a scale or a bar, each a type and a value, and its colours, each with the
+    /// name of its element.
     points: Vec<(&'x str, String)>,
-    colors: Vec<String>,
+    colors: Vec<(&'x [u8], String)>,
+    /// The tag of a bar, and the id by which the newer part of the file adds to it.
+    bar: Option<&'x str>,
+    id: Option<&'x str>,
     /// The format that stands in the rule itself, as in the part that Excel 2010 added.
     dxf: Option<Dxf>,
 }
@@ -356,6 +396,20 @@ impl Draft<'_> {
     }
 }
 
+/// Whether the first column of a sheet is the one at its right, by its first view (§18.3.1.87
+/// `@rightToLeft`). `head` is what stands before its rows. Declared: the grid and paper show
+/// that column at the left all the same, and only data bars go by this.
+fn is_right_to_left(head: &[u8]) -> bool {
+    let mut from = 0;
+    while let Some((start, end)) = next_tag(head, from) {
+        from = end + 1;
+        if tag_name(&head[start..from]) == (b"sheetView", false) {
+            return std::str::from_utf8(&head[start..from]).is_ok_and(|tag| attr_bool_on(tag, "rightToLeft"));
+        }
+    }
+    false
+}
+
 /// Gives a sheet its rules, which stand after its rows. Those with the lowest `@priority` are
 /// the strongest (§18.3.1.10). Of two with the same the one that comes first in the file is, as
 /// measured in Excel for Mac. The sheet is at the place `own` among those called `sheets`.
@@ -365,6 +419,9 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
     let mut found: Vec<(i32, usize, Rule)> = Vec::new();
     let mut blocks: Vec<Vec<MergeRegion>> = Vec::new();
     let (mut drafts, mut sqref): (Vec<Draft>, _) = (Vec::new(), "");
+    // The places in `found` of the bars of the main part, by their ids.
+    let (mut bars, mut is_newer): (HashMap<&str, usize>, _) = (HashMap::new(), false);
+    let from_right = LazyCell::new(|| is_right_to_left(&index.xml[..index.sheet_data.start]));
     let (mut from, mut dxf_from, mut areas_left, mut parts_left) = (0, None, MOST_AREAS, MOST_PARTS);
     let (no_styles, patterns) = (Stylesheet::default(), Cell::new(MOST_PATTERNS));
     let mut codes = NumberFormats::new(&no_styles, formats.date1904);
@@ -374,9 +431,11 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
         let Ok(tag) = std::str::from_utf8(&xml[start..from]) else { continue };
         let content = || xml[from..].split(|&byte| byte == b'<').next().and_then(|text| std::str::from_utf8(text).ok()).unwrap_or("");
         match tag_name(tag.as_bytes()) {
+            // Around all rules of the part that Excel 2010 added.
+            (b"conditionalFormattings", false) => is_newer = true,
             (b"conditionalFormatting", false) => sqref = attr_val(tag, "sqref").unwrap_or(""),
             (b"cfRule", false) if found.len() + drafts.len() < MOST_RULES => {
-                drafts.push(Draft { tag, formulas: Vec::new(), points: Vec::new(), colors: Vec::new(), dxf: None });
+                drafts.push(Draft { tag, formulas: Vec::new(), points: Vec::new(), colors: Vec::new(), bar: None, id: None, dxf: None });
             }
             (b"formula" | b"f", false) => {
                 let Some(rule) = drafts.last_mut() else { continue };
@@ -392,10 +451,18 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                 rule.points.push((attr_val(tag, "type").unwrap_or(""), decode_char_refs(attr_val(tag, "val").unwrap_or(""))));
             }
             // Not one of a format, which a rule with points has none of.
-            (b"color", false) => {
+            (name @ (b"color" | b"fillColor" | b"negativeFillColor" | b"borderColor" | b"negativeBorderColor" | b"axisColor"), false) => {
                 let Some(rule) = drafts.last_mut().filter(|rule| !rule.points.is_empty()) else { continue };
                 let color: Option<Color> = read_first(tag.as_bytes());
-                rule.colors.push(colors.or(color.as_ref(), WINDOW));
+                rule.colors.push((name, colors.or(color.as_ref(), WINDOW)));
+            }
+            (b"dataBar", false) => {
+                let Some(rule) = drafts.last_mut() else { continue };
+                rule.bar = Some(tag);
+            }
+            (b"id", false) => {
+                let Some(rule) = drafts.last_mut() else { continue };
+                rule.id = Some(content().trim());
             }
             (b"dxf", false) => dxf_from = Some(start),
             (b"dxf", true) => {
@@ -422,18 +489,41 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                         parts_left = left.unwrap_or(parts_left);
                         left.is_some()
                     };
+                    let mut within = |mut marks: Marks| {
+                        let fits = !marks.needs_spread() || are_all && room.take(*size, marks.needs_order());
+                        if !(has_parts(marks.len()) && fits) {
+                            marks.forget();
+                        }
+                        marks
+                    };
+                    let mut older = None;
                     let rule = match attribute("type") {
-                        Some("dataBar" | "iconSet") => continue,
+                        Some("iconSet") => continue,
                         Some("colorScale") => {
                             // Declared: one without a colour for each of its two or three points
                             // shows nothing and harms nothing, as other rules that lack something.
                             let Some(scale) = Scale::read(draft.points.len(), &draft.colors) else { continue };
-                            let mut marks = Marks::read(&draft.points, (row, col), read);
-                            let fits = !marks.needs_spread() || are_all && room.take(*size, marks.needs_order());
-                            if !(has_parts(marks.len()) && fits) {
-                                marks.forget();
-                            }
+                            let marks = within(Marks::read(&draft.points, (row, col), read));
                             Rule { asks: Some(Asks::Scale(marks, scale)), stops: false, dxf: Rc::new(Dxf::of_scale()) }
+                        }
+                        // One that lacks its points or a colour shows nothing either. One of the
+                        // newer part takes the place of the bar with its id, areas and all, but
+                        // keeps the priority of that. Declared: the first one does, and any other
+                        // with that id stands alone, as one whose id leads nowhere.
+                        Some("dataBar") => {
+                            older = attribute("id").filter(|_| is_newer).and_then(|id| bars.remove(id));
+                            let added_to = older.and_then(|place| if let Some(Asks::Bar(_, bar)) = &found[place].2.asks { Some(bar) } else { None });
+                            let bar = draft.bar.filter(|_| draft.points.len() == 2);
+                            let Some(bar) = bar.and_then(|tag| Bar::read(tag, &draft.colors, is_newer, added_to, || *from_right)) else { continue };
+                            let mut marks = Marks::read(&draft.points, (row, col), read);
+                            // Some programs write a point there without its value.
+                            if let (false, Some(Asks::Bar(known, _))) = (marks.are_read(), older.and_then(|place| found[place].2.asks.take())) {
+                                marks = known;
+                            }
+                            if let Some(id) = draft.id.filter(|_| !is_newer) {
+                                bars.insert(id, found.len());
+                            }
+                            Rule { asks: Some(Asks::Bar(within(marks), bar)), stops: false, dxf: Rc::default() }
                         }
                         _ => {
                             let formula = draft.asks(&first, |formula| read(formula).is_some()).and_then(|formula| read(&formula));
@@ -445,6 +535,10 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                             }
                         }
                     };
+                    if let Some(place) = older {
+                        found[place] = (found[place].0, blocks.len(), rule);
+                        continue;
+                    }
                     let priority = attribute("priority").and_then(|priority| priority.parse().ok()).unwrap_or(i32::MAX);
                     found.push((priority, blocks.len(), rule));
                 }
