@@ -94,6 +94,7 @@ function fakeKernel(): { kernel: Kernel; emit: (id: string, payload: unknown) =>
 
 const sheet = (name: string, more: object = {}) => ({
   name,
+  kind: "cells",
   firstPage: 0,
   pageCount: 1,
   maxRow: 10,

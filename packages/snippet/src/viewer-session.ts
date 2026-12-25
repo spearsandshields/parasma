@@ -40,7 +40,7 @@ export interface ParasmaViewState {
 }
 
 /** One sheet of a workbook. */
-export type ParasmaSheet = Pick<SheetInfo, "name" | "pageCount" | "state" | "tabColor">;
+export type ParasmaSheet = Pick<SheetInfo, "name" | "kind" | "pageCount" | "state" | "tabColor">;
 
 /** The counter shape (the "3 / 17" search box): `activeIdx` is 0-based and
  *  null while nothing is active. Full match geometry (rects, cell refs) stays
@@ -114,7 +114,8 @@ export interface ViewerSnapshot {
   readonly zoom: number;
   readonly theme: "light" | "dark" | null;
   /** Every sheet, hidden ones too: a tab strip leaves out those whose `state` is not
-   *  "visible", but for the active one. `tabColor` is `#RRGGBB`, or null. */
+   *  "visible", but for the active one. `tabColor` is `#RRGGBB`, or null. `kind` is
+   *  "chart" for a chart sheet, which has no cells. */
   readonly sheets: ReadonlyArray<ParasmaSheet>;
   /** A place in `sheets`. A workbook opens on the sheet that it was saved on. */
   readonly activeSheet: number;
@@ -250,7 +251,7 @@ export function createViewerSession(options: ViewerSessionOptions = {}): ViewerS
       h.kernel.bus.subscribe("loadComplete", (n) => set({ pageCount: n })),
       h.kernel.bus.subscribe("sheets:changed", ({ sheets, active }) =>
         set({
-          sheets: sheets.map(({ name, pageCount, state, tabColor }) => ({ name, pageCount, state, tabColor })),
+          sheets: sheets.map(({ name, kind, pageCount, state, tabColor }) => ({ name, kind, pageCount, state, tabColor })),
           activeSheet: active,
           cell: null,
         }),

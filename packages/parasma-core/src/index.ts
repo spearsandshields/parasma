@@ -637,7 +637,7 @@ export interface DocumentInfo {
   /**
    * Spreadsheets only: the sheet that the workbook opens on, by its place in
    * {@link Viewer.sheetInfo}. It is the one that the workbook was saved on, or the
-   * first visible one where that is hidden or no worksheet.
+   * first visible one where that is hidden or cannot be read.
    */
   activeSheet?: number;
 }
@@ -651,10 +651,13 @@ export type SheetState = "visible" | "hidden" | "veryHidden";
 /** One sheet of a workbook, and its pages. */
 export interface SheetInfo {
   name: string;
+  /** `"chart"` for a chart sheet: a chart as large as its one page, without cells. An
+   *  older wasm build leaves these sheets out: all that it has are `"cells"`. */
+  kind: "cells" | "chart";
   /** Pages `[firstPage, firstPage + pageCount)` of the page list are this sheet's. */
   firstPage: number;
   pageCount: number;
-  /** Its last row, counted from 1; 0 with an older wasm build. */
+  /** Its last row, counted from 1; 0 for a chart sheet and with an older wasm build. */
   maxRow: number;
   /** A hidden sheet is in the list all the same, so that the places in it are
    *  the sheet numbers that every other call takes. */
@@ -2079,8 +2082,8 @@ export class Viewer {
 
   /**
    * The sheets of a workbook with their pages, for a sheet-tab UI, in the order of
-   * the workbook. The empty and the hidden ones are among them; a sheet that is no
-   * worksheet (a chart sheet) is not. Complete once the layout is. Empty `[]` for
+   * the workbook. The empty and the hidden ones and the chart sheets are among them;
+   * one that cannot be read is not. Complete once the layout is. Empty `[]` for
    * the docx-only wasm build (no `sheetInfo` export) or a non-spreadsheet document.
    *
    * Worker-ready async seam: wraps the synchronous wasm primitive, resolving
@@ -2096,8 +2099,8 @@ export class Viewer {
     const r = this.#engine.sheetInfo();
     const raw = r instanceof Promise ? await r : r;
     // An older wasm build knows less of a sheet: with maxRow 0 a search takes it in
-    // one piece, and every sheet counts as visible.
-    return raw.map((s) => ({ ...s, maxRow: s.maxRow ?? 0, state: s.state ?? "visible", tabColor: s.tabColor ?? null }));
+    // one piece, and every sheet counts as visible and has cells.
+    return raw.map((s) => ({ ...s, kind: s.kind ?? "cells", maxRow: s.maxRow ?? 0, state: s.state ?? "visible", tabColor: s.tabColor ?? null }));
   }
 
   /**
@@ -2195,8 +2198,8 @@ export class Viewer {
   /**
    * Page dimensions for page `idx` (§17.6). Per-page: a mixed-size
    * multi-section doc reports each section's own geometry (a landscape section
-   * is wider than tall). A doc whose pages all share a size returns the same
-   * dims for every idx. `idx` defaults to 0, whose size is also cached on
+   * is wider than tall), and so does each chart sheet of a workbook. A doc whose
+   * pages all share a size returns the same dims for every idx. `idx` defaults to 0, whose size is also cached on
    * {@link DocumentInfo.pageSize}. Throws if no document is loaded.
    *
    * Worker-ready async seam: page 0 resolves from cached state;

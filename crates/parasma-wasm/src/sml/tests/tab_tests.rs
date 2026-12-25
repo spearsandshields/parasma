@@ -28,22 +28,28 @@ fn workbook_with(theme: &str, head: &str, sheets: &[(&str, &str)]) -> SmlRendere
     open(&book, STYLES, &parts, &[("xl/theme/theme1.xml", theme)])
 }
 
-fn rel(id: &str, kind: &str, target: &str) -> String {
+pub(super) fn rel(id: &str, kind: &str, target: &str) -> String {
     format!(r#"<Relationship Id="{id}" Type="{REL}/{kind}" Target="{target}"/>"#)
 }
 
-fn rels(all: &str) -> String {
+pub(super) fn rels(all: &str) -> String {
     format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{all}</Relationships>"#)
 }
 
 /// A workbook of its part `book`, its style sheet, the parts of its sheets and `others`.
 pub(super) fn open(book: &str, styles: &str, sheets: &[String], others: &[(&str, &str)]) -> SmlRenderer {
-    let book_rels: String = (1..=sheets.len())
-        .map(|n| rel(&format!("rId{n}"), "worksheet", &format!("worksheets/sheet{n}.xml")))
+    SmlRenderer::from_xlsx(package(book, styles, sheets, others)).expect("from_xlsx")
+}
+
+/// Its file. The root element of a sheet says which kind of a sheet it is.
+pub(super) fn package(book: &str, styles: &str, sheets: &[String], others: &[(&str, &str)]) -> Vec<u8> {
+    let kinds = sheets.iter().map(|xml| ["chartsheet", "dialogsheet"].into_iter().find(|kind| xml.contains(&format!("<{kind}"))).unwrap_or("worksheet"));
+    let names: Vec<_> = kinds.clone().zip(1..).map(|(kind, n)| format!("xl/{kind}s/sheet{n}.xml")).collect();
+    let book_rels: String = (kinds.zip(&names).zip(1..))
+        .map(|((kind, name), n)| rel(&format!("rId{n}"), kind, name.trim_start_matches("xl/")))
         .chain([rel("st", "styles", "styles.xml"), rel("th", "theme", "theme/theme1.xml")])
         .collect();
     let book_rels = rels(&book_rels);
-    let names: Vec<_> = (1..=sheets.len()).map(|n| format!("xl/worksheets/sheet{n}.xml")).collect();
     let mut parts = vec![
         ("[Content_Types].xml", CONTENT_TYPES),
         ("_rels/.rels", ROOT_RELS),
@@ -53,7 +59,7 @@ pub(super) fn open(book: &str, styles: &str, sheets: &[String], others: &[(&str,
     ];
     parts.extend(others);
     parts.extend(names.iter().map(String::as_str).zip(sheets.iter().map(String::as_str)));
-    SmlRenderer::from_xlsx(build_xlsx(&parts)).expect("from_xlsx")
+    build_xlsx(&parts)
 }
 
 fn saved_on(tab: &str) -> String {
@@ -94,7 +100,7 @@ fn a_workbook_of_hidden_sheets_opens_all_the_same() {
 
 #[test]
 fn a_sheet_that_is_left_out_does_not_shift_the_others() {
-    // The first part is no worksheet, as with a chart sheet: `activeTab` counts it.
+    // The first part has no cells and is no chart sheet: `activeTab` counts it.
     let sheets = [("", "<drawing/>"), ("hidden", EMPTY), ("", EMPTY), ("", EMPTY)];
     let r = workbook(&saved_on("3"), &sheets);
     assert!(matches!(r.warnings(), [SheetWarning::SheetDropped { sheet: 0, .. }]));

@@ -201,7 +201,7 @@ describe("useParasma", () => {
     expect(p.truncatedAt.value).toBe(812);
     fake.cellEmit({ ref: "B2", raw: "", display: "" });
     expect(p.cell.value).toEqual({ ref: "B2", raw: "", display: "" });
-    const sheet = { name: "S1", pageCount: 2, state: "visible", tabColor: "#00B050" };
+    const sheet = { name: "S1", kind: "chart", pageCount: 2, state: "visible", tabColor: "#00B050" };
     fake.busEmit("sheets:changed", { sheets: [{ ...sheet, firstPage: 0, maxRow: 9 }], active: 0 });
     expect(p.sheets.value).toEqual([sheet]);
     expect(p.cell.value).toBe(null); // sheet switch clears the cell feed

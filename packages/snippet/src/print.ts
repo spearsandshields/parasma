@@ -127,14 +127,17 @@ export function domPrintPorts(
       try {
         const idoc = iframe.contentDocument!;
         idoc.open();
-        // @page sized to the first page (mixed page sizes print scaled-to-fit
-        // — a recorded floor, rare in practice). break-after paginates.
+        // @page sized to the first page. Pages of another size, such as the chart
+        // sheets of a workbook, print scaled to fit it (a recorded floor), in the
+        // height too, or a standing page would go on over a second lying one.
+        // break-after paginates.
         // Write the FULL skeleton and close before touching `body`: a write of
         // head-only content leaves `idoc.body` null until the parser sees body
         // content (measured live — appendChild on null).
         idoc.write(
           `<!doctype html><style>@page{size:${firstSize.widthPx}px ${firstSize.heightPx}px;margin:0}` +
-            `html,body{margin:0}img{display:block;width:100%;break-after:page}` +
+            `html,body{margin:0}` +
+            `img{display:block;width:100%;max-height:100vh;object-fit:contain;break-after:page}` +
             `img:last-child{break-after:auto}</style><body></body>`,
         );
         idoc.close();

@@ -160,7 +160,7 @@ describe("useParasma", () => {
     expect(p.status).toBe("ready");
     await act(async () => fakes[0].emit("pageChange", 2));
     expect(p.currentPage).toBe(2);
-    const sheet = { name: "S1", pageCount: 4, state: "visible", tabColor: "#00B050" };
+    const sheet = { name: "S1", kind: "chart", pageCount: 4, state: "visible", tabColor: "#00B050" };
     await act(async () =>
       fakes[0].busEmit("sheets:changed", { sheets: [{ ...sheet, firstPage: 0, maxRow: 9 }], active: 0 }),
     );

@@ -11,11 +11,11 @@ are held stable regardless.
 ### Added
 
 - Spreadsheets: `sheetInfo()` says of each sheet whether the workbook hides it
-  (`state`) and the colour of its tab (`tabColor`), and what a load gives has the
-  sheet that the workbook opens on (`activeSheet`). `sheets.list`,
-  `sheets:changed` and the `sheets` of the Vue and React adapters have the first
-  two as well. Hidden sheets stay in these lists, so the numbers of the others do
-  not change. An app that draws its own tabs takes those of `sheetTabs()` from
+  (`state`), the colour of its tab (`tabColor`) and whether it is a sheet of cells
+  or a chart sheet (`kind`), and what a load gives has the sheet that the workbook
+  opens on (`activeSheet`). `sheets.list`, `sheets:changed` and the `sheets` of the
+  Vue and React adapters have the first three as well. Hidden sheets stay in these
+  lists, so the numbers of the others do not change. An app that draws its own tabs takes those of `sheetTabs()` from
   `@parasma/headless`: the visible sheets, and the active one even if it is
   hidden.
 
@@ -281,6 +281,14 @@ are held stable regardless.
 - Spreadsheets: a workbook opens on the sheet that it was saved on. It opened on
   the first one. It also stays on its sheet when fonts arrive late, and an app can
   ask for a sheet as soon as the file is loaded: it had to wait for the last page.
+- Spreadsheets: a chart sheet has its tab, its colour and its place among the others.
+  It was missing, so that such a workbook could open on the wrong sheet, or not at all.
+  As in Excel, its chart is as large as the printed page inside its margins, in the grid
+  view in the middle of the window, and it can be selected and copied. The sheets after
+  it have higher numbers than before. The zoom is the reader's, also where the file asks
+  for a chart as large as the window. Its header and footer do not show.
+- Print: a page that has another shape than the first one, such as a standing page after
+  a chart sheet, is made smaller to fit the paper. It ran on over a second page.
 - Spreadsheets: a sheet that the author has hidden has no tab, and a search of the
   whole workbook leaves it out, as it does hidden rows and columns. An app can still
   open such a sheet. It has a tab while it is shown.

@@ -552,7 +552,7 @@ fn lazy_pagination_matches_eager_on_normal_fixtures() {
 /// Poll an async future to completion with a no-op waker — the native
 /// `yield_to_browser` is immediately ready, so `run_layout` never suspends
 /// (the lib.rs `run_layout_native` precedent).
-fn poll_ready<F: std::future::Future>(fut: F) -> F::Output {
+pub(super) fn poll_ready<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
     fn raw() -> RawWaker {
         fn no_op(_: *const ()) {}

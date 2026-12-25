@@ -3,9 +3,9 @@
 //! that is how they lie on each other: the last one is on top.
 //!
 //! A [`DrawingReader`] reads the list from a drawing part. [`place`] puts it on a
-//! sheet whose columns and rows have their sizes, and [`in_view`] says which of it
-//! a part of the sheet shows. The grid and paper share all three. [`super::shape_text`]
-//! has the text of the shapes.
+//! sheet whose columns and rows have their sizes, [`place_on_page`] on one that has a
+//! page instead, and [`in_view`] says which of it a part of the sheet shows. The grid
+//! and paper share them all. [`super::shape_text`] has the text of the shapes.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -393,6 +393,33 @@ pub(crate) fn place(objects: &[SheetObject], col_px: &dyn Fn(u32) -> f64, row_to
     let mut out = Vec::with_capacity(objects.len());
     for object in objects {
         if let Some(frame) = frame_of(object, &left, &top) {
+            put(&object.what, frame, object.what.turn, object.prints, &mut out);
+        }
+    }
+    out
+}
+
+/// Put `objects` on the page of a chart sheet, which has `room` for them inside its margins.
+///
+/// The chart takes all of it: see [`super::chart_sheet`]. Declared, and not seen in Excel:
+/// - Several charts take it together, and share it as they share the box around them.
+/// - What else is on the page keeps its place and its share of that box. The text of a
+///   shape keeps its size.
+/// - An anchor that names cells counts them as 64 by 20 pixels, for the sheet has none.
+pub(crate) fn place_on_page(objects: &[SheetObject], room: (f64, f64)) -> Vec<PageObject> {
+    let page = (0.0, 0.0, room.0, room.1);
+    let frame = |object| frame_of(object, &|col| f64::from(col) * 64.0, &|row| f64::from(row) * 20.0);
+    let is_chart = |object: &&SheetObject| matches!(object.what.what, What::Chart(_));
+    let charts = objects.iter().filter(is_chart).filter_map(frame);
+    let ends = charts.map(|(x, y, w, h)| (x, y, x + w, y + h));
+    let around = ends.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+    let (x0, y0, x1, y1) = around.unwrap_or(page);
+    let (across, down) = (room.0 / (x1 - x0), room.1 / (y1 - y0));
+
+    let mut out = Vec::with_capacity(objects.len());
+    for object in objects {
+        let own = frame(object).map(|(x, y, w, h)| ((x - x0) * across, (y - y0) * down, w * across, h * down));
+        if let Some(frame) = own.or_else(|| is_chart(&object).then_some(page)) {
             put(&object.what, frame, object.what.turn, object.prints, &mut out);
         }
     }

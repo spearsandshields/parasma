@@ -107,7 +107,7 @@ async function bootKernel(pages: number, sheets: SheetInfo[] = [], opensOn = 0) 
 
 const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-const VISIBLE = { maxRow: 0, state: "visible", tabColor: null } as const;
+const VISIBLE = { kind: "cells", maxRow: 0, state: "visible", tabColor: null } as const;
 const SHEETS: SheetInfo[] = [
   { name: "Sheet1", firstPage: 0, pageCount: 2, ...VISIBLE },
   { name: "Sheet2", firstPage: 2, pageCount: 1, ...VISIBLE },

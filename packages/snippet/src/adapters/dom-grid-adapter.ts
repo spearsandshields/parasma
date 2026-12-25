@@ -72,6 +72,12 @@ export class DomGridAdapter {
    * the adapter only needs the band sizes for the search scroll-target math.
    */
   private pane: { bandW: number; bandH: number } | null = null;
+  /** The numbers of the sheets that are chart sheets (mirrored off 'sheets:changed'). They
+   *  are known once the layout is complete: until then, for a frame or two, a chart sheet
+   *  that the workbook opens on lies at the corner. */
+  private chartSheets = new Set<number>();
+  /** How large the active sheet is (CONTENT px) if it is a chart sheet. */
+  private chartSize: { width: number; height: number } | null = null;
   private rafPending = false;
   private destroyed = false;
   /** True while setup() runs — fences paint()'s scroll save (see paint). */
@@ -149,9 +155,23 @@ export class DomGridAdapter {
    * scroll-scale (identity while uncapped), visual → content via ÷zoom.
    */
   private contentScroll(): { sx: number; sy: number } {
+    return this.toContent(this.gridviewEl.scrollLeft, this.gridviewEl.scrollTop);
+  }
+
+  /**
+   * {@link contentScroll} for any DOM scroll position. A chart sheet that is smaller than
+   * the window lies in the middle of it, as in Excel: the content then begins before its
+   * own corner, at an offset below 0. Paint and hit test take the same one, so the engine
+   * knows nothing of it.
+   */
+  private toContent(domX: number, domY: number): { sx: number; sy: number } {
+    const before = (window: number, size = window): number =>
+      snapLenToDevice(Math.max(0, window - size * this.zoom) / 2, this.scope.dpr());
+    const left = this.chartSize ? before(this.gridviewEl.clientWidth, this.chartSize.width) : 0;
+    const top = this.chartSize ? before(this.gridviewEl.clientHeight, this.chartSize.height) : 0;
     return {
-      sx: (this.gridviewEl.scrollLeft * this.scaleX) / this.zoom,
-      sy: (this.gridviewEl.scrollTop * this.scaleY) / this.zoom,
+      sx: (domX * this.scaleX - left) / this.zoom,
+      sy: (domY * this.scaleY - top) / this.zoom,
     };
   }
 
@@ -248,6 +268,9 @@ export class DomGridAdapter {
         this.viewerEl.style.display = showGrid ? "none" : "";
         if (!showGrid) this.clearSelection();
       }),
+      this.kernel.bus.subscribe("sheets:changed", ({ sheets }) => {
+        this.chartSheets = new Set(sheets.flatMap(({ kind }, i) => (kind === "chart" ? [i] : [])));
+      }),
       this.kernel.bus.subscribe("grid:resetup", ({ sheet }) => {
         if (sheet !== this.sheet) this.clearSelection();
         this.sheet = sheet;
@@ -298,18 +321,20 @@ export class DomGridAdapter {
           return;
         }
         if (gesturing) {
-          if (scale > this.zoom) {
+          if (scale > this.zoom && !this.chartSize) {
             // Zoom IN: CSS-scale the last crisp bitmap UP — it grows to cover the
             // viewport (no gap) and isn't re-rasterized (no gridline flicker).
             // Capture the base scale on the first such tick of the burst.
             if (this.gestureBaseScale === 0) this.gestureBaseScale = this.zoom;
             this.zoom = scale;
             this.applyGestureScale();
-          } else if (scale < this.zoom) {
+          } else if (scale !== this.zoom) {
             // Zoom OUT: scaling the viewport-sized bitmap DOWN would reveal white
             // margins (it has no content beyond the viewport it rendered). Repaint
             // crisp instead — no gap, and the per-frame flicker is negligible at
             // the lower zoom a zoom-out heads toward. Clears any active CSS-scale.
+            // A chart sheet does so both ways: it stays in the middle of the window,
+            // so it does not grow from the cursor, and it has no gridlines to flicker.
             this.gestureBaseScale = 0;
             this.zoom = scale;
             void this.setup(this.sheet);
@@ -463,6 +488,7 @@ export class DomGridAdapter {
     this.scope.win.clearTimeout(this.zoomAnchorTimer);
     this.sheet = 0;
     this.pane = null;
+    this.chartSize = null;
     this.scaleX = 1;
     this.scaleY = 1;
     // Zero the backing store + collapse the spacer: removes the stale bitmap AND
@@ -581,8 +607,7 @@ export class DomGridAdapter {
       // whole device px. ≤0.5 device px off true scroll = no perceptible jump.
       const domX = snapLenToDevice(this.gridviewEl.scrollLeft, dpr);
       const domY = snapLenToDevice(this.gridviewEl.scrollTop, dpr);
-      const sx = (domX * this.scaleX) / this.zoom;
-      const sy = (domY * this.scaleY) / this.zoom;
+      const { sx, sy } = this.toContent(domX, domY);
       const vw = this.gridviewEl.clientWidth;
       const vh = this.gridviewEl.clientHeight;
       // Drop the gesture tier's CSS scale, if any: this paint is crisp.
@@ -705,9 +730,12 @@ export class DomGridAdapter {
     const z = this.zoom;
     const vw = this.gridviewEl.clientWidth;
     const vh = this.gridviewEl.clientHeight;
-    // Kill-the-void + over-scroll: logical (VISUAL-space) scroll extent.
-    const logicalW = Math.max(extent.width * z, vw) + Math.ceil(vw / 2);
-    const logicalH = Math.max(extent.height * z, vh) + Math.ceil(vh / 2);
+    this.chartSize = this.chartSheets.has(sheet) ? extent : null;
+    // Kill-the-void + over-scroll: logical (VISUAL-space) scroll extent. A chart sheet
+    // ends where its page does, and one that fits the window does not scroll.
+    const over = this.chartSize ? 0 : 0.5;
+    const logicalW = Math.max(extent.width * z, vw) + Math.ceil(vw * over);
+    const logicalH = Math.max(extent.height * z, vh) + Math.ceil(vh * over);
     // Browser spacer cap + scroll-scale (identity while uncapped).
     const spacerW = Math.min(Math.ceil(logicalW), DomGridAdapter.SPACER_MAX);
     const spacerH = Math.min(Math.ceil(logicalH), DomGridAdapter.SPACER_MAX);

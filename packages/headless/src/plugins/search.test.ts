@@ -174,9 +174,9 @@ async function bootKernel(
 }
 
 const SHEETS: SheetInfo[] = [
-  { name: "Sheet1", firstPage: 0, pageCount: 2, maxRow: 0, state: "visible", tabColor: null },
-  { name: "Sheet2", firstPage: 2, pageCount: 1, maxRow: 0, state: "visible", tabColor: null },
-  { name: "Sheet3", firstPage: 3, pageCount: 3, maxRow: 0, state: "visible", tabColor: null },
+  { name: "Sheet1", kind: "cells", firstPage: 0, pageCount: 2, maxRow: 0, state: "visible", tabColor: null },
+  { name: "Sheet2", kind: "cells", firstPage: 2, pageCount: 1, maxRow: 0, state: "visible", tabColor: null },
+  { name: "Sheet3", kind: "cells", firstPage: 3, pageCount: 3, maxRow: 0, state: "visible", tabColor: null },
 ];
 
 /** Run the debounce + the whole chunked loop to completion under fake timers. */

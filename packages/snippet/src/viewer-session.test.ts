@@ -67,8 +67,8 @@ describe("createViewerSession", () => {
     const f = fakeHandle();
     s.connect(f.h, el);
     const [a, b] = [
-      { name: "A", pageCount: 1, state: "hidden", tabColor: null },
-      { name: "B", pageCount: 2, state: "visible", tabColor: "#FF0000" },
+      { name: "A", kind: "cells", pageCount: 1, state: "hidden", tabColor: null },
+      { name: "B", kind: "chart", pageCount: 2, state: "visible", tabColor: "#FF0000" },
     ];
     const pages = { firstPage: 0, maxRow: 9 };
     f.busEmit("sheets:changed", { active: 1, sheets: [{ ...a, ...pages }, { ...b, ...pages }] });

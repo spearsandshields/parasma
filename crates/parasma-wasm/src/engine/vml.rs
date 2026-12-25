@@ -25,7 +25,7 @@ use super::shape::{
     EndSize, LineEnd, LineEnds, ShapeFill, ShapeOutline, ShapePaint, DEFAULT_OUTLINE_PX,
 };
 use super::transform::Transform;
-use super::units::{emu_to_px, pt_to_px, EMU_PER_PX};
+use super::units::{emu_to_px, length_px, pt_to_px, EMU_PER_PX};
 
 /// The shapetypes a shape may name by its `type` (Part 4 §19.1.2.20): the
 /// ones it is given, by id, then Word's standard one for a `#_x0000_tN`
@@ -1209,32 +1209,6 @@ const SYSTEM_COLORS: [(&str, &str); 28] = [
     ("windowFrame", "windowFrame"),
     ("windowText", "windowText"),
 ];
-
-/// A length (Part 4 §19.1.2.19), px: a number with `cm`, `mm`, `in`, `pt`,
-/// `pc` or `px`, a bare number being px.
-///
-/// Declared: `em` and `ex`, which need the font, a percentage, which needs
-/// the size of what holds the shape, and `auto` read as no length.
-fn length_px(s: &str) -> Option<f64> {
-    let s = s.trim();
-    let at = s
-        .find(|c: char| c.is_ascii_alphabetic() || c == '%')
-        .unwrap_or(s.len());
-    let n: f64 = s[..at]
-        .trim()
-        .parse()
-        .ok()
-        .filter(|n: &f64| n.is_finite())?;
-    match &s[at..] {
-        "" | "px" => Some(n),
-        "pt" => Some(pt_to_px(n)),
-        "pc" => Some(pt_to_px(n * 12.0)),
-        "in" => Some(n * 96.0),
-        "cm" => Some(n * 96.0 / 2.54),
-        "mm" => Some(n * 96.0 / 25.4),
-        _ => None,
-    }
-}
 
 /// A line's weight (Part 4 §19.1.2.19 `strokeweight`, §19.1.2.21 `weight`),
 /// px: a length, a bare number being EMU.

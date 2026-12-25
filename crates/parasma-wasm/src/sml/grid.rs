@@ -19,6 +19,7 @@ use std::rc::Rc;
 use crate::cull::Rect;
 
 use super::blank::{format_at, written, Blank, Blanks, Place};
+use super::chart_sheet::ChartPage;
 use super::filter::Filters;
 use super::format::{CellFormat, CellFormats};
 use super::heights::RowHeights;
@@ -289,6 +290,26 @@ pub(crate) struct PlanInput<'a> {
     pub(crate) rules: Rc<Rules>,
 }
 
+impl PlanInput<'_> {
+    /// The plan with these bands, objects that print and pages.
+    fn plan(self, bands: Vec<ColBand>, objects: Vec<PageObject>, pages: Vec<PlanPage>, pages_per_band: usize) -> SheetPlan {
+        SheetPlan {
+            name: self.name,
+            formats: self.formats,
+            columns: self.columns,
+            view: self.view,
+            heights: self.heights,
+            bands,
+            objects,
+            merges: self.merges,
+            tables: self.tables,
+            rules: self.rules,
+            pages,
+            pages_per_band,
+        }
+    }
+}
+
 /// The most pages a workbook is laid out into. Two cells in opposite corners of
 /// a sheet are 27 million, each with a record here and one in the page around
 /// the viewer. The grid shows the whole sheet either way. Declared: what would
@@ -380,7 +401,16 @@ impl SheetPlan {
 /// page.height` accumulation the original single-pass paginate ran, so
 /// boundaries are bit-identical); column bands from the §18.3.1.13 col runs;
 /// the drawing extension from the anchor metadata. No cell is touched.
+///
+/// A chart sheet has the one page that its file asks for, whatever `page` is.
 pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
+    if let Some(ChartPage { room: (_, _, content_w, content_h), .. }) = input.view.chart {
+        let mut objects = objects::place_on_page(input.objects, (content_w, content_h));
+        objects.retain(|object| object.prints);
+        let band = ColBand { min_col: 1, max_col: 0, col_x: vec![0.0], content_w, x0: 0.0 };
+        let page = PlanPage { band: 0, r0: 1, r1: 0, y0: 0.0, content_h };
+        return input.plan(vec![band], objects, vec![page], 1);
+    }
     // An EMPTY sheet (no populated rows → `dims` None, §18.3.1.35)
     // synthesizes a default used range instead of yielding zero pages. Zero
     // pages would mean the sheet never appeared in `sheet_spans` — its tab would
@@ -484,20 +514,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
         .take(MAX_PAGES)
         .collect();
 
-    SheetPlan {
-        name: input.name,
-        formats: input.formats,
-        columns: input.columns,
-        view: input.view,
-        heights: input.heights,
-        bands,
-        objects,
-        merges: input.merges,
-        tables: input.tables,
-        rules: input.rules,
-        pages,
-        pages_per_band: ranges.len(),
-    }
+    input.plan(bands, objects, pages, ranges.len())
 }
 
 /// Materialize ONE planned page into a full `SheetPage` — the original
@@ -514,8 +531,10 @@ pub(crate) fn fill_plan_page<'a>(
     let pp = &plan.pages[page_no];
     let band = &plan.bands[pp.band];
     let mut page = plan.skeleton_page(page_no);
-    page.col_rails = band.col_x.clone();
-    fill_page(&mut page, (pp.r0, pp.r1), 0.0, &plan.heights, &plan.merges, true, row_at, book);
+    if plan.view.chart.is_none() {
+        page.col_rails = band.col_x.clone();
+        fill_page(&mut page, (pp.r0, pp.r1), 0.0, &plan.heights, &plan.merges, true, row_at, book);
+    }
 
     // What lies on THIS page of the drawing: the page's absolute window is
     // [band.x0, band.x0+content_w) × [y0, y0+content_h). An object keeps its FULL
@@ -816,8 +835,11 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
 /// TOP gutter holds A/B/C column letters at a fixed Excel-like height. Pure
 /// (no web-sys) so BOTH `render::paint_sheet_page` and `SmlRenderer::cell_at`
 /// derive the same origin shift from the borrowed page — there is exactly one
-/// place the gutter geometry is defined.
+/// place the gutter geometry is defined. A chart sheet has none.
 pub(crate) fn gutter_dims(page: &SheetPage) -> (f64, f64) {
+    if page.view.chart.is_some() {
+        return (0.0, 0.0);
+    }
     let max_row = page.row_numbers.iter().copied().max().unwrap_or(1);
     (row_gutter_width_for_max_row(max_row), COL_GUTTER_H)
 }

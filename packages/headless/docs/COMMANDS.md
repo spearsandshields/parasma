@@ -57,7 +57,7 @@ all three **internally** — it is ONE command, one `exec` round-trip, not three
 ### `sheets.*` — Excel sheet model (empty for non-spreadsheets)
 | Command | Signature | Notes |
 |---|---|---|
-| `sheets.list` | `() => SheetInfo[]` | `[{ name, firstPage, pageCount, maxRow, state, tabColor }]`: every sheet, hidden ones too, so a place in the list is a sheet number. |
+| `sheets.list` | `() => SheetInfo[]` | `[{ name, kind, firstPage, pageCount, maxRow, state, tabColor }]`: every sheet, hidden ones and chart sheets (`kind: "chart"`) too, so a place in the list is a sheet number. |
 | `sheets.active` | `() => number` | Active sheet index. A workbook opens on the sheet it was saved on, or on the first visible one. |
 | `sheets.select` | `(idx: number) => void` | Switch active sheet, to a hidden one too; emits `sheets:changed`. Before the layout is complete it says where to open. |
 

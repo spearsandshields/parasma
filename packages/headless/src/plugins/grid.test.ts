@@ -103,8 +103,8 @@ function docxBytes(): Uint8Array {
 }
 
 const SHEETS: SheetInfo[] = [
-  { name: "Sheet1", firstPage: 0, pageCount: 2, maxRow: 0, state: "visible", tabColor: null },
-  { name: "Sheet2", firstPage: 2, pageCount: 1, maxRow: 0, state: "visible", tabColor: null },
+  { name: "Sheet1", kind: "cells", firstPage: 0, pageCount: 2, maxRow: 0, state: "visible", tabColor: null },
+  { name: "Sheet2", kind: "cells", firstPage: 2, pageCount: 1, maxRow: 0, state: "visible", tabColor: null },
 ];
 
 async function bootKernel(pages: number, sheets: SheetInfo[] = [], opensOn = 0) {

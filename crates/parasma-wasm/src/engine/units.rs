@@ -1,5 +1,5 @@
-//! Measurement-unit conversions (format-agnostic): twips, points and EMU →
-//! CSS pixels at 96 DPI. Moved verbatim from `lib.rs`.
+//! Measurement-unit conversions (format-agnostic): twips, points, EMU and lengths
+//! with a unit → CSS pixels at 96 DPI.
 
 // English Metric Units: 914400 EMU = 1 inch = 96 CSS pixels at 96 DPI.
 // 1 EMU = 96 / 914400 = 1 / 9525 px.
@@ -30,4 +30,24 @@ pub(crate) fn twips_to_px(twips: i64) -> f64 {
 
 pub(crate) fn emu_to_px(emu: i64) -> f64 {
     emu as f64 / EMU_PER_PX
+}
+
+/// A length with its unit, px: one of DrawingML and SpreadsheetML (`ST_UniversalMeasure`,
+/// §22.9.2.15) or of VML (Part 4 §19.1.2.19), where a bare number is px.
+///
+/// Declared: `em` and `ex`, which need the font, a percentage, which needs the size of
+/// what holds the shape, and `auto` read as no length.
+pub(crate) fn length_px(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let at = s.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(s.len());
+    let n: f64 = s[..at].trim().parse().ok().filter(|n: &f64| n.is_finite())?;
+    match &s[at..] {
+        "" | "px" => Some(n),
+        "pt" => Some(pt_to_px(n)),
+        "pc" | "pi" => Some(pt_to_px(n * 12.0)),
+        "in" => Some(n * 96.0),
+        "cm" => Some(n * 96.0 / 2.54),
+        "mm" => Some(n * 96.0 / 25.4),
+        _ => None,
+    }
 }

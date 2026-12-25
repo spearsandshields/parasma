@@ -2590,7 +2590,7 @@ impl Viewer {
         for (key, xml) in renderer.take_charts() {
             self.chart_xml.borrow_mut().insert(key, xml);
         }
-        // The SML print-page box → shared page_size (not yet per-sheet).
+        // The SML print-page box → shared page_size. A chart sheet has its own (`chart_page`).
         let pb = renderer.page_box();
         let mut geo = PageGeometry::us_letter();
         geo.width_px = pb.width;
@@ -2963,6 +2963,18 @@ impl Viewer {
             .map(|p| p.setup.section_idx)
             .unwrap_or(0);
         self.page_geometry(section_idx)
+    }
+
+    /// What `pageSize` says, in a form that a native test can read.
+    fn page_px(&self, page_idx: usize) -> (f64, f64) {
+        #[cfg(feature = "sml")]
+        if let LoadedDoc::Sml(s) = &self.loaded {
+            if let Some(page) = s.chart_page(page_idx) {
+                return page.paper;
+            }
+        }
+        let geo = self.page_geometry_at(page_idx);
+        (geo.width_px, geo.height_px)
     }
 
     /// The entire streaming pagination loop, generic over the page-ready sink
@@ -6064,7 +6076,7 @@ impl Viewer {
     }
 
     /// What a sheet-tab strip needs of each sheet, in the order of the workbook:
-    /// `[{name, firstPage, pageCount, maxRow, state, tabColor}]`, from the pages of
+    /// `[{name, kind, firstPage, pageCount, maxRow, state, tabColor}]`, from the pages of
     /// `sml_pages` laid out so far. A sheet's pages follow each other, and every
     /// sheet has at least one, an empty or a hidden one too: so the place in this
     /// list is the sheet number that all other exports take. A UI shows the pages of
@@ -6073,7 +6085,8 @@ impl Viewer {
     /// Hidden sheets are in the list, so the numbers never shift. What to do with
     /// them is for the UI to say: `state` is `"visible"`, `"hidden"` or
     /// `"veryHidden"` (§18.18.68). `tabColor` is `#RRGGBB` or null (§18.3.1.93), and
-    /// `maxRow` the sheet's last row, by which a long sheet is searched in parts.
+    /// `maxRow` the sheet's last row, by which a long sheet is searched in parts. `kind`
+    /// is `"cells"`, or `"chart"` for a chart sheet (§18.3.1.12): one page and no rows.
     #[cfg(feature = "sml")]
     #[wasm_bindgen(js_name = sheetInfo)]
     pub fn sheet_info(&self) -> JsValue {
@@ -6085,6 +6098,7 @@ impl Viewer {
                 let max_row = s.ensure_geom(sheet, &self.font_cache).map_or(0, |gs| gs.geom.max_row);
                 let obj = js_sys::Object::new();
                 js_set(&obj, "name", &(&*span.name).into());
+                js_set(&obj, "kind", &(if s.chart_page(span.first_page).is_some() { "chart" } else { "cells" }).into());
                 js_set(&obj, "firstPage", &(span.first_page as f64).into());
                 js_set(&obj, "pageCount", &(span.page_count as f64).into());
                 js_set(&obj, "maxRow", &max_row.into());
@@ -6240,20 +6254,21 @@ impl Viewer {
     /// page's section geometry (§17.6), falling back to the shared `page_size`
     /// (SML/PML, or an out-of-range index) — so a mixed-size multi-section WML
     /// doc reports each section's own dimensions, while a doc whose pages all
-    /// share a size returns identical numbers for every idx.
+    /// share a size returns identical numbers for every idx. The page of a chart
+    /// sheet has the size that its own file asks for.
     #[wasm_bindgen(js_name = pageSize)]
     pub fn page_size_js(&self, idx: u32) -> JsValue {
-        let geo = self.page_geometry_at(idx as usize);
+        let (width, height) = self.page_px(idx as usize);
         let obj = js_sys::Object::new();
         let _ = js_sys::Reflect::set(
             &obj,
             &JsValue::from_str("widthPx"),
-            &JsValue::from_f64(geo.width_px),
+            &JsValue::from_f64(width),
         );
         let _ = js_sys::Reflect::set(
             &obj,
             &JsValue::from_str("heightPx"),
-            &JsValue::from_f64(geo.height_px),
+            &JsValue::from_f64(height),
         );
         obj.into()
     }

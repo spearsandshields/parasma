@@ -42,7 +42,7 @@ use super::grid::{col_letters, gutter_dims, visible_bands, visible_cells, PageCe
 use super::icons;
 use super::look::Looks;
 use super::model::{CellValue, HAlign, SheetFont};
-use super::objects::{in_view, Shown};
+use super::objects::{in_view, PageObject, Shown};
 use super::slant;
 use super::turn::{self, Bed, Turn, MOST_SLANTED};
 use super::wrap::{self, Ends, Line, Rulers, SHORT_TEXT};
@@ -185,7 +185,9 @@ pub(crate) fn paint_sheet_page_clipped(
     let (row_gutter_w, col_gutter_h) = gutter_dims(page);
     let grid_origin_x = origin_x + row_gutter_w;
     let grid_origin_y = origin_y + col_gutter_h;
-    paint_gutters(p, page, origin_x, origin_y, row_gutter_w, col_gutter_h);
+    if col_gutter_h > 0.0 {
+        paint_gutters(p, page, origin_x, origin_y, row_gutter_w, col_gutter_h);
+    }
     // From here on the grid paints at the gutter-shifted origin.
     let origin_x = grid_origin_x;
     let origin_y = grid_origin_y;
@@ -1487,20 +1489,8 @@ fn paint_grid_region(
     // One that straddles the freeze boundary paints per quadrant, clipped.
     let objects = in_view(&page.objects, &view, font_cache);
     paint_objects(p, &objects, (ox, oy), charts);
-
-    // ── Selected chart-object OUTLINE (read-only object style) — additive,
-    // per-quadrant clipped like everything above; `None` (or a key painted on
-    // no chart of this page) emits nothing ⇒ byte-identical render.
-    if let Some(key) = selected_object {
-        for chart in objects.iter().filter(|shown| shown.object.chart() == Some(key)) {
-            let (x, y, w, h) = chart.object.frame;
-            p.save();
-            p.set_stroke_style_str(OBJECT_OUTLINE_COLOR);
-            p.set_line_width(OBJECT_OUTLINE_WIDTH_PX);
-            p.stroke_rect(ox + x, oy + y, w, h);
-            p.restore();
-        }
-    }
+    // Per-quadrant clipped like everything above.
+    outline_selected(p, &objects, (ox, oy), selected_object);
 
     // ── Cell selection — additive, inside the content clip.
     // Fires ONLY when a selection is set, so a no-selection render is byte-
@@ -1512,6 +1502,57 @@ fn paint_grid_region(
     p.restore(); // content clip
 
     Ok(())
+}
+
+/// Paint what a `view` of a chart sheet shows, which begins at its first two numbers and
+/// is as large as the others: the sheet's page inside its margins, `page` large, and the
+/// ground around it.
+///
+/// Declared: the ground is grey as in Excel, but not its grey, which is not measured. It
+/// is the same with a dark theme, as the grid is.
+pub(crate) fn paint_chart_sheet(
+    p: &dyn Painter,
+    objects: &[PageObject],
+    page: (f64, f64),
+    (left, top, view_w, view_h): Xywh,
+    font_cache: &FontCache,
+    charts: &HashMap<String, PartBytes>,
+    selected_object: Option<&str>,
+) {
+    p.set_fill_style_str(CHART_SHEET_GROUND);
+    p.fill_rect(0.0, 0.0, view_w, view_h);
+    let view = Rect { x0: left.max(0.0), y0: top.max(0.0), x1: page.0.min(left + view_w), y1: page.1.min(top + view_h) };
+    if view.x0 >= view.x1 || view.y0 >= view.y1 {
+        return;
+    }
+    let origin = (-left, -top);
+    let shown = in_view(objects, &view, font_cache);
+    p.save();
+    p.begin_path();
+    p.rect(view.x0 - left, view.y0 - top, view.x1 - view.x0, view.y1 - view.y0);
+    p.clip();
+    p.set_fill_style_str(PAGE_BG);
+    p.fill_rect(view.x0 - left, view.y0 - top, view.x1 - view.x0, view.y1 - view.y0);
+    paint_objects(p, &shown, origin, charts);
+    p.restore();
+    // The chart is as large as the page, and so the line around it is half outside.
+    outline_selected(p, &shown, origin, selected_object);
+}
+
+const CHART_SHEET_GROUND: &str = "#d0d0d0";
+
+/// Outline the chart that is selected, if it is one of `shown` (read-only object style).
+/// Nothing else is painted for it, so without one the render is byte-identical.
+fn outline_selected(p: &dyn Painter, shown: &[Shown], origin: (f64, f64), selected_object: Option<&str>) {
+    let Some(key) = selected_object else { return };
+    for chart in shown.iter().filter(|shown| shown.object.chart() == Some(key)) {
+        let (x, y, w, h) = chart.object.frame;
+        p.save();
+        p.set_stroke_style_str(OBJECT_OUTLINE_COLOR);
+        p.set_line_width(OBJECT_OUTLINE_WIDTH_PX);
+        p.stroke_rect(origin.0 + x, origin.1 + y, w, h);
+        p.restore();
+    }
 }
 
 /// The selected-object outline (read-only, no handles).

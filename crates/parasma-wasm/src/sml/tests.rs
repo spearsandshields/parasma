@@ -16,6 +16,7 @@ mod align_tests;
 mod bar_tests;
 mod blank_tests;
 mod bounds_tests;
+mod chart_sheet_tests;
 mod edge_tests;
 mod fill_tests;
 mod filter_tests;
@@ -68,7 +69,7 @@ use super::SmlRenderer;
 use crate::engine::fonts::FontCache;
 
 /// The view of a sheet that says nothing of it.
-const ALL_SHOWN: ViewFlags = ViewFlags { grid_lines: true, zeros: true, headings: true };
+const ALL_SHOWN: ViewFlags = ViewFlags { grid_lines: true, zeros: true, headings: true, chart: None };
 
 // ─── xlsx builder ────────────────────────────────────────────────────────────
 

@@ -26,6 +26,7 @@ use crate::field::DateTime;
 use crate::repair::xml_scan::find_tag_end;
 
 use super::blank::blank_format;
+use super::chart_sheet::ChartPage;
 use super::format::{CellFormat, CellFormats};
 use super::heights::{given, RowHeights};
 use super::index::{attr_val, next_tag, tag_name};
@@ -987,6 +988,8 @@ pub(crate) struct ViewFlags {
     /// `@showRowColHeaders`. On the grid alone: whether paper has them is for
     /// `printOptions@headings` (§18.3.1.70) to say, which is not read yet.
     pub(crate) headings: bool,
+    /// The page of a chart sheet, which has this instead of cells.
+    pub(crate) chart: Option<ChartPage>,
 }
 
 impl ViewFlags {
@@ -996,7 +999,12 @@ impl ViewFlags {
             grid_lines: view.and_then(|v| v.show_grid_lines).unwrap_or(true),
             zeros: view.and_then(|v| v.show_zeros).unwrap_or(true),
             headings: view.and_then(|v| v.show_row_col_headers).unwrap_or(true),
+            chart: None,
         }
+    }
+
+    pub(super) fn of_chart(page: ChartPage) -> Self {
+        ViewFlags { grid_lines: false, zeros: true, headings: false, chart: Some(page) }
     }
 }
 

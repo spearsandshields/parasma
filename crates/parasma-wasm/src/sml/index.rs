@@ -53,6 +53,7 @@ use ooxml_sml::parsers::ParseError;
 
 use crate::repair::xml_scan::find_tag_end;
 
+use super::chart_sheet::{self, ChartPage};
 use super::format::CellFormats;
 use super::heights::{given, Raiser, Raisers, RowHeights};
 use super::grid::{
@@ -162,6 +163,8 @@ impl SheetIndex {
     /// `strings` are those of the workbook, or none if the runs of none can raise a row.
     pub(crate) fn build(name: Rc<str>, mut xml: Vec<u8>, formats: &CellFormats, strings: &[CellString]) -> Result<SheetIndex, String> {
         let span = find_sheet_data(&xml);
+        let chart_sheet = if span.is_none() { chart_sheet::as_worksheet(&xml) } else { None };
+        let is_chart_sheet = chart_sheet.is_some();
         let (content, husk) = match &span {
             Some(sd) if !sd.self_closing => (
                 sd.content.clone(),
@@ -171,7 +174,7 @@ impl SheetIndex {
                 [&xml[..sd.content.start], &xml[sd.content.end..]].concat(),
             ),
             // Self-closing or absent sheetData: the XML already IS the husk.
-            _ => (0..0, xml.clone()),
+            _ => (0..0, chart_sheet.unwrap_or_else(|| xml.clone())),
         };
 
         // Husk parse through the EXISTING fork seam; a MissingAttribute routes
@@ -197,12 +200,13 @@ impl SheetIndex {
         // Reuse the model's metadata extractors verbatim over a husk-backed
         // ResolvedSheet (no shared strings needed — the husk has no cells).
         let tab_color = worksheet.sheet_properties.as_ref().and_then(|p| p.tab_color.clone());
+        let chart = is_chart_sheet.then(|| ChartPage::of(&worksheet));
         let rs = ResolvedSheet::new(name.to_string(), worksheet, Vec::new());
         let col_runs = collect_col_runs(&rs);
         let (default_row_height_pt, default_col_width) = sheet_defaults(&rs);
-        let view = ViewFlags::of(&rs);
+        let view = chart.map_or_else(|| ViewFlags::of(&rs), ViewFlags::of_chart);
         let merges = Rc::new(Merges::of(&rs));
-        let pane = frozen_pane(&rs);
+        let pane = frozen_pane(&rs).filter(|_| chart.is_none());
 
         let mut raisers = rows_fit(&rs).then(|| Raisers::new(formats, strings, &col_runs, merges.iter().copied().collect()));
         let mut families = RunFamilies::new(&formats.run_fonts);
@@ -321,8 +325,13 @@ impl SheetIndex {
     /// Build the closed-form geometry over the [`Self::effective_range`].
     /// `mdw` is the measured Maximum Digit Width (§18.3.1.13);
     /// `objects` are what is drawn on the sheet — the range extends
-    /// under it exactly as `plan_pages` extends it.
+    /// under it exactly as `plan_pages` extends it. A chart sheet has no rows and no columns,
+    /// and what the margins leave of its page is all that shows.
     pub(crate) fn geom(&self, heights: Rc<RowHeights>, mdw: f64, objects: &[SheetObject]) -> IndexGeom {
+        if let Some(ChartPage { room: (_, _, content_w, content_h), .. }) = self.view.chart {
+            let objects = objects::place_on_page(objects, (content_w, content_h)).into();
+            return IndexGeom { min_row: 1, max_row: 0, min_col: 1, max_col: 0, heights, col_x: vec![0.0], content_w, content_h, objects, headings: false };
+        }
         let (min_row, min_col, mut max_row, mut max_col) = self.effective_range();
 
         let mut geom = IndexGeom {

@@ -83,7 +83,8 @@ export interface UseParasmaReturn {
   zoom: Ref<number>;
   theme: Ref<"light" | "dark" | null>;
   /** Every sheet, hidden ones too: a tab strip leaves out those whose `state` is not
-   *  "visible", but for the active one. `tabColor` is `#RRGGBB`, or null. */
+   *  "visible", but for the active one. `tabColor` is `#RRGGBB`, or null. `kind` is
+   *  "chart" for a chart sheet, which has no cells. */
   sheets: ShallowRef<ReadonlyArray<ParasmaSheet>>;
   /** A place in `sheets`. A workbook opens on the sheet that it was saved on. */
   activeSheet: Ref<number>;

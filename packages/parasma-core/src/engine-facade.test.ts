@@ -231,7 +231,7 @@ describe("what a workbook says of its sheets", () => {
   ];
 
   it("goes through both engine arms", async () => {
-    const sheet = { name: "A", firstPage: 0, pageCount: 1, maxRow: 3, state: "hidden", tabColor: "#FF0000" };
+    const sheet = { name: "A", kind: "chart", firstPage: 0, pageCount: 1, maxRow: 3, state: "hidden", tabColor: "#FF0000" };
     const wasm = () => Object.assign(new FakeWasm(), { sheets: [sheet], activeSheet: () => 2 });
     for (const viewer of both(wasm)) {
       expect((await viewer.load(xlsx)).activeSheet).toBe(2);
@@ -243,7 +243,7 @@ describe("what a workbook says of its sheets", () => {
     const sheet = { name: "A", firstPage: 0, pageCount: 1 };
     for (const viewer of both(() => Object.assign(new FakeWasm(), { sheets: [sheet] }))) {
       expect((await viewer.load(xlsx)).activeSheet).toBe(0);
-      expect(await viewer.sheetInfo()).toEqual([{ ...sheet, maxRow: 0, state: "visible", tabColor: null }]);
+      expect(await viewer.sheetInfo()).toEqual([{ ...sheet, kind: "cells", maxRow: 0, state: "visible", tabColor: null }]);
     }
   });
 

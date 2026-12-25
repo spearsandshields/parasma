@@ -26,6 +26,7 @@
 
 mod bar;
 pub(crate) mod blank;
+mod chart_sheet;
 pub(crate) mod drawings;
 mod edges;
 mod fill;
@@ -79,6 +80,7 @@ use crate::engine::images::{ImageBytes, PartBytes};
 use crate::engine::opc;
 use crate::repair::strict::downgrade_strict_package;
 
+use chart_sheet::ChartPage;
 use format::CellFormats;
 use grid::{paginate, PageBox, SheetPage};
 use index::{IndexGeom, SheetIndex};
@@ -386,9 +388,9 @@ impl SmlRenderer {
     }
 
     /// The sheet that the workbook opens on: the one that it was saved on (§18.2.30
-    /// `@activeTab`), and the first one that can be seen where that one is hidden or
-    /// is none that is shown here (a chart sheet, or past the last). Something has to
-    /// show: a workbook that hides every sheet opens on the saved one or the first.
+    /// `@activeTab`), and the first one that can be seen where that one is hidden, cannot
+    /// be read or is past the last. Something has to show: a workbook that hides every
+    /// sheet opens on the saved one or the first.
     pub(crate) fn active_sheet(&self) -> usize {
         let saved = self.indexes.iter().position(|index| index.place == self.book.active_tab);
         let seen = |&i: &usize| self.sheet_state(i) == SheetState::Visible;
@@ -476,6 +478,24 @@ impl SmlRenderer {
         None
     }
 
+    /// The index of a sheet that has cells: not that of a chart sheet.
+    fn with_cells(&self, sheet_idx: usize) -> Option<&SheetIndex> {
+        self.indexes.get(sheet_idx).filter(|index| index.view.chart.is_none())
+    }
+
+    /// The page of its own that page `idx` of the document is laid out on. Only a chart
+    /// sheet has one, and the others share [`Self::page_box`]. Page 0 is that of the first
+    /// sheet before it is laid out, too.
+    pub(crate) fn chart_page(&self, idx: usize) -> Option<ChartPage> {
+        let plan = self.page_map.borrow().get(idx).map(|slot| slot.plan);
+        let sheet = match plan {
+            Some(plan) => self.plans.borrow()[plan].sheet_idx,
+            None if idx == 0 => 0,
+            None => return None,
+        };
+        self.indexes.get(sheet)?.view.chart
+    }
+
     /// What is drawn on the sheet `idx`.
     fn drawn_on(&self, idx: &SheetIndex) -> &[SheetObject] {
         self.drawings.get(&*idx.name).map_or(&[], |objects| objects)
@@ -539,8 +559,8 @@ impl SmlRenderer {
         r1: u32,
         extend_to_x: f64,
     ) -> Option<SheetPage> {
+        let idx = self.with_cells(sheet_idx)?;
         let gs = self.ensure_geom(sheet_idx, font_cache)?;
-        let idx = self.indexes.get(sheet_idx)?;
         let fetch_hi = r1.min(gs.geom.max_row);
         let rows = self.rows_view(sheet_idx, r0, fetch_hi.max(r0));
         Some(window::build_window_page(&window::WindowSpec {
@@ -656,18 +676,25 @@ impl SmlRenderer {
             return Ok(());
         };
         let geom = &gs.geom;
-        // Cell selection — build the content-space selection paint geometry
-        // (byte-identical render when `cell_sel` is None). Merge expansion is
-        // applied inside `cell_sel_paint`.
-        let csp = cell_sel.and_then(|sel| {
-            self.indexes.get(sheet_idx).map(|idx| select::cell_sel_paint(geom, &idx.merges, &sel))
-        });
         // Defensive clamp (an undefined/0 from a stale JS caller must not wedge
         // the paint in an infinite-window state).
         let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
         // Viewport dims in CONTENT space: at 50% zoom an 800px canvas shows
         // 1600 content px (more rows/cols), at 150% it shows ~533 (fewer).
         let (view_cw, view_ch) = (view_w / zoom, view_h / zoom);
+        if self.with_cells(sheet_idx).is_none() {
+            let (page, view) = ((geom.content_w, geom.content_h), (scroll_x, scroll_y, view_cw, view_ch));
+            crate::chart::with_scheme(self.chart_scheme(), || {
+                render::paint_chart_sheet(p, &geom.objects, page, view, font_cache, charts, selected_object)
+            });
+            return Ok(());
+        }
+        // Cell selection — build the content-space selection paint geometry
+        // (byte-identical render when `cell_sel` is None). Merge expansion is
+        // applied inside `cell_sel_paint`.
+        let csp = cell_sel.and_then(|sel| {
+            self.indexes.get(sheet_idx).map(|idx| select::cell_sel_paint(geom, &idx.merges, &sel))
+        });
         // The cells just outside have a part in the borders at the rim of the window.
         let reach = render::BORDER_REACH;
         let (r0, r1, win_x1) = grid_window(geom, scroll_x + reach, scroll_y - reach, view_cw, view_ch + 2.0 * reach);
@@ -790,6 +817,7 @@ impl SmlRenderer {
         scroll_y: f64,
         font_cache: &FontCache,
     ) -> Option<(String, String, String)> {
+        let idx = self.with_cells(sheet_idx)?;
         let gs = self.ensure_geom(sheet_idx, font_cache)?;
         let geom = &gs.geom;
         let (gw, gh) = geom.gutters();
@@ -811,7 +839,6 @@ impl SmlRenderer {
         let (mut row, mut col) = (geom.row_at_y(y), geom.col_at_x(x));
         // A covered cell of a merge resolves to the region's anchor (§18.3.1.55
         // — v1's expanded anchor box covered the whole region).
-        let idx = self.indexes.get(sheet_idx)?;
         if let Some(region) = idx.merges.at(row, col) {
             (row, col) = region.first();
         }
@@ -852,9 +879,9 @@ impl SmlRenderer {
         scroll_y: f64,
         font_cache: &FontCache,
     ) -> Option<select::GridHit> {
+        let idx = self.with_cells(sheet_idx)?;
         let pane = self.pane_bands(sheet_idx, font_cache);
         let gs = self.ensure_geom(sheet_idx, font_cache)?;
-        let idx = self.indexes.get(sheet_idx)?;
         Some(select::grid_hit_test(
             &gs.geom, &idx.merges, pane.as_ref(), view_x, view_y, scroll_x, scroll_y,
         ))
@@ -921,7 +948,7 @@ impl SmlRenderer {
     /// rows, 1% populated" case). An empty sheet falls back to the effective range
     /// (a real default grid), so a header click always yields a sane rect.
     pub(crate) fn content_bounds(&self, sheet_idx: usize) -> Option<(u32, u32, u32, u32)> {
-        let idx = self.indexes.get(sheet_idx)?;
+        let idx = self.with_cells(sheet_idx)?;
         Some(idx.content_bounds.unwrap_or_else(|| idx.effective_range()))
     }
 
@@ -964,7 +991,7 @@ impl SmlRenderer {
         // ensure_geom is not strictly needed for the walk, but a missing sheet is
         // the same None as every other accessor (and keeps the LRU warm/shared).
         let _ = self.ensure_geom(sheet_idx, font_cache)?;
-        let idx = self.indexes.get(sheet_idx)?;
+        let idx = self.with_cells(sheet_idx)?;
         let rng = select::expand_for_merges(sel, &idx.merges);
         let (r0, c0, r1, c1) = (rng.r0, rng.c0, rng.r1, rng.c1);
 
@@ -1538,18 +1565,19 @@ impl SmlRenderer {
         self.chunks.borrow().len()
     }
 
-    /// Paint page `idx` of the streamed `sml_pages`, which is `page_size` large and
-    /// has its content at `origin`: all of it, or the rows and the drawings that
-    /// show in `clip` ([`render::paint_sheet_page_clipped`]). A page without cells
-    /// yet gets them here, from the blocks of rows that the grid reads too.
+    /// Paint page `idx` of the streamed `sml_pages`: all of it, or the rows and the
+    /// drawings that show in `clip` ([`render::paint_sheet_page_clipped`]). It is
+    /// `page_size` large and has its content at `origin`, but for a [`Self::chart_page`].
+    /// A page without cells yet gets them here, from the blocks of rows that the grid
+    /// reads too.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn paint_page(
         &self,
         p: &dyn crate::engine::paint::Painter,
         idx: usize,
         sml_pages: &RefCell<Vec<SheetPage>>,
-        (origin_x, origin_y): (f64, f64),
-        (page_w, page_h): (f64, f64),
+        origin: (f64, f64),
+        page_size: (f64, f64),
         font_cache: &FontCache,
         charts: &HashMap<String, PartBytes>,
         clip: Option<&crate::cull::Rect>,
@@ -1558,6 +1586,8 @@ impl SmlRenderer {
         self.ensure_page(idx, sml_pages);
         let pages = sml_pages.borrow();
         let page = pages.get(idx).ok_or_else(|| JsValue::from_str("page index out of range"))?;
+        let own = page.view.chart.map(|page| ((page.room.0, page.room.1), page.paper));
+        let ((origin_x, origin_y), (page_w, page_h)) = own.unwrap_or((origin, page_size));
         crate::chart::with_scheme(self.chart_scheme(), || {
             render::paint_sheet_page_clipped(
                 p, page, origin_x, origin_y, page_w, page_h, font_cache, &HashMap::new(), charts, clip, search,
@@ -1673,8 +1703,8 @@ pub(crate) fn grid_window(
 pub(crate) struct WorkbookPart {
     path: String,
     /// Every sheet it lists (§18.2.20), in the order of the fork's `sheet_names`,
-    /// which comes from the same parser. Of these, one that is no worksheet or cannot
-    /// be read has no [`SheetIndex`]: see [`SheetIndex::place`].
+    /// which comes from the same parser. Of these, one that has neither cells nor a chart
+    /// (a dialog sheet) or cannot be read has no [`SheetIndex`]: see [`SheetIndex::place`].
     sheets: Vec<ooxml_sml::types::Sheet>,
     /// The place in `sheets` of the one that it was saved on (§18.2.30 `@activeTab`).
     /// A workbook has a view for each of its windows, and the first one counts here.
@@ -1702,11 +1732,11 @@ impl WorkbookPart {
         WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize, date1904 }
     }
 
-    /// The part of the worksheet at `place` in [`Self::sheets`].
+    /// The part of the sheet at `place` in [`Self::sheets`], with cells or with a chart.
     fn sheet_part(&self, pkg: &mut opc::OpcPackage<'_>, place: usize) -> Option<String> {
         let id = &self.sheets.get(place)?.id;
         let rels = pkg.rels(&self.path);
-        let rel = rels.iter().find(|r| r.id == *id && r.relationship_type == REL_WORKSHEET)?;
+        let rel = rels.iter().find(|r| r.id == *id && [REL_WORKSHEET, REL_CHARTSHEET].contains(&&*r.relationship_type))?;
         Some(opc::resolve_target(&self.path, &rel.target))
     }
 }
@@ -1732,6 +1762,10 @@ fn parse_root<T: ooxml_sml::parsers::FromXml>(xml: &[u8]) -> Option<T> {
 /// Relationship type of a worksheet part (workbook rels → `xl/worksheets/sheetN.xml`).
 const REL_WORKSHEET: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet";
+
+/// Relationship type of a chart sheet part (workbook rels → `xl/chartsheets/sheetN.xml`).
+const REL_CHARTSHEET: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet";
 
 /// Relationship type of the shared-strings part (workbook rels →
 /// `xl/sharedStrings.xml`). Not among the fork's `rel_type` consts, so spelled
