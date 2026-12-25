@@ -282,7 +282,8 @@ impl SmlRenderer {
         let names: Vec<Rc<str>> = wb.sheet_names().into_iter().map(|s| model::sheet_name(s).into()).collect();
         let (mut indexes, warnings) = index_sheets(names, |i| wb.sheet_xml(i).map_err(|e| e.to_string()), &formats, MAX_REPEATED_BYTES);
         if let Some(pkg) = &mut opc_pkg {
-            table::read_tables(pkg, &book, &color_ctx, &mut indexes);
+            let styles = table_styles::TableStyles::read(wb.styles(), &formats.dxfs, &color_ctx);
+            table::read_tables(pkg, &book, styles, &mut indexes);
         }
         for index in &mut indexes {
             rules::read_rules(index, &formats, &color_ctx);

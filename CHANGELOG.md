@@ -91,9 +91,9 @@ are held stable regardless.
   print: the coloured header, the stripes, the total row, the first and the last
   column, with their bold text, their text colours and their lines. It looked like
   any other cells. This is for the 60 styles that are built into Excel, in the
-  colours of the workbook's theme. What a cell has of its own goes before the
-  table's. The stripes go on evenly where rows are hidden. Tables in a style that the
-  workbook defines itself show without it, as before.
+  colours of the workbook's theme, and for those that a workbook defines itself, with
+  the width of their stripes and their formats for the corner cells. What a cell has
+  of its own goes before the table's. The stripes go on evenly where rows are hidden.
 - Spreadsheets: conditional formatting shows, on the screen and in print, for rules
   that compare a cell with a number, a text, or TRUE or FALSE, that look for a text
   in it, or that are for blank cells or for errors. A cell that meets such a rule

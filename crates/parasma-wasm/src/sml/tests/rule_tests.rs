@@ -285,14 +285,17 @@ fn a_rule_that_is_not_known_keeps_weaker_ones_from_its_parts() {
         unknown(9, r#"type="duplicateValues""#, "1"),
         rule("A10", r#"type="uniqueValues" priority="1" dxfId="0" stopIfTrue="1""#, &[]),
         unknown(11, r#"type="iconSet""#, "1"),
+        // A line between the cells of a range says nothing of one.
+        unknown(12, r#"type="expression" dxfId="3""#, "1"),
         format!(
             r#"<extLst><ext {X14}><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="expression" priority="1"><xm:f>TRUE</xm:f><x14:dxf/></x14:cfRule><x14:cfRule type="cellIs" priority="2" operator="equal"><xm:f>5</xm:f><x14:dxf><font><color rgb="FF123456"/></font></x14:dxf></x14:cfRule><xm:sqref>A11 C3</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>"#
         ),
     ];
-    let looks = looks("", &blocks.concat(), 11);
+    let between = ["vertical", "horizontal"].map(|side| format!(r#"<{side} style="thin"/>"#)).concat();
+    let looks = looks(&format!("<dxf><border>{between}</border></dxf>"), &blocks.concat(), 12);
     let (kept, all) = ((YELLOW, "#0000FF", true), (GREEN, "#0000FF", true));
     let nothing = (YELLOW, "#000000", false);
-    let expected = [kept, kept, nothing, kept, kept, all, all, all, all, nothing, (GREEN, "#000000", true)];
+    let expected = [kept, kept, nothing, kept, kept, all, all, all, all, nothing, (GREEN, "#000000", true), all];
     for (row, (look, expected)) in (1..).zip(looks.iter().zip(expected)) {
         assert_eq!((look.0.as_str(), look.1.as_str(), look.2), expected, "row {row}");
     }

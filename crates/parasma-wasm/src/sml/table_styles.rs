@@ -1,15 +1,97 @@
-//! The built-in table styles, which "shall be supported by applications that implement
-//! table styles" (§18.8.40). A file names them and does not have them; Annex G does.
+//! The table styles that a table can name: those that the workbook defines, and the built-in
+//! ones, which "shall be supported by applications that implement table styles" (§18.8.40). A
+//! file names these and does not have them; Annex G does.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use ooxml_sml::types::{BorderStyle, Color};
+use ooxml_sml::types::{BorderStyle, Color, STTableStyleType, Stylesheet, TableStyleElement};
+
+use crate::engine::raw_xml::decode_char_refs;
 
 use super::fill::CellFill;
-use super::format::line;
+use super::format::{line, MAX_RECORDS};
 use super::look::{Dxf, Part};
 use super::model::ColorCtx;
-use super::table::TableStyle;
+use super::table::{TableStyle, ELEMENTS};
+
+/// The table styles of a workbook, by their names in lower case, as measured in Excel for
+/// Mac: "tablestylemedium2" is a name of Medium 2.
+pub(super) struct TableStyles<'a> {
+    /// Those of the workbook, and the built-in ones that were asked for.
+    named: HashMap<String, Rc<TableStyle>>,
+    colors: &'a ColorCtx,
+}
+
+impl<'a> TableStyles<'a> {
+    /// `dxfs` are the differential formats of the workbook. Declared: of two styles with one
+    /// name the first counts.
+    ///
+    /// A table can name any of them. `@pivot` and `@table` only say in which lists an
+    /// application shows a style (§18.8.40). In Excel for Mac even a table with a built-in
+    /// style of pivot tables (Annex G too) shows that. DEVIATION: those are not known here,
+    /// and such a table shows none.
+    pub(super) fn read(stylesheet: &Stylesheet, dxfs: &[Rc<Dxf>], colors: &'a ColorCtx) -> Self {
+        let mut named = HashMap::new();
+        for style in stylesheet.table_styles.iter().flat_map(|l| &l.table_style).take(MAX_RECORDS) {
+            // A built-in style can be "written on the tableStyle record" with no elements.
+            if !style.table_style_element.is_empty() {
+                let made = || Rc::new(TableStyle::of(&style.table_style_element, dxfs));
+                named.entry(decode_char_refs(&style.name).to_lowercase()).or_insert_with(made);
+            }
+        }
+        TableStyles { named, colors }
+    }
+
+    /// The style that `name` means, as a file writes it. One of the workbook goes before a
+    /// built-in one.
+    pub(super) fn get(&mut self, name: &str) -> Option<Rc<TableStyle>> {
+        let name = decode_char_refs(name).to_lowercase();
+        if let Some(style) = self.named.get(&name) {
+            return Some(style.clone());
+        }
+        let style = Rc::new(built_in(&name, self.colors)?);
+        self.named.insert(name, style.clone());
+        Some(style)
+    }
+}
+
+impl TableStyle {
+    /// One that a workbook defines. An element that names a format that is not there says
+    /// nothing, but a stripe is still as wide as it says. Declared: of two elements of one
+    /// type the last counts, and a stripe of no rows or columns has one.
+    fn of(elements: &[TableStyleElement], dxfs: &[Rc<Dxf>]) -> Self {
+        use STTableStyleType as T;
+        let mut style = TableStyle { looks: Default::default(), stripes: [1; 4] };
+        for element in elements {
+            let place = match element.r#type {
+                T::WholeTable => 0,
+                T::FirstColumnStripe => 1,
+                T::SecondColumnStripe => 2,
+                T::FirstRowStripe => 3,
+                T::SecondRowStripe => 4,
+                T::LastColumn => 5,
+                T::FirstColumn => 6,
+                T::HeaderRow => 7,
+                T::TotalRow => 8,
+                T::FirstHeaderCell => 9,
+                T::LastHeaderCell => 10,
+                T::FirstTotalCell => 11,
+                T::LastTotalCell => 12,
+                // The others are for pivot tables.
+                _ => continue,
+            };
+            style.looks[place] = element.dxf_id.and_then(|id| dxfs.get(id as usize)).cloned();
+            if let Some(size) = place.checked_sub(1).and_then(|stripe| style.stripes.get_mut(stripe)) {
+                *size = element.size.unwrap_or(1).clamp(1, MOST_IN_STRIPE);
+            }
+        }
+        style
+    }
+}
+
+/// A stripe over all rows of a sheet.
+const MOST_IN_STRIPE: u32 = 1 << 20;
 
 /// The 60 styles, from Light 1 to Dark 11: those that differ in the accent alone are one.
 ///
@@ -86,7 +168,7 @@ pub(super) fn built_in(name: &str, colors: &ColorCtx) -> Option<TableStyle> {
         colors.resolve(&Color { theme: Some(place as u32), tint: Some(tint), ..Color::default() })
     };
     let elements = next() | next() << 8;
-    Some(std::array::from_fn(|element| {
+    let looks: [_; ELEMENTS] = std::array::from_fn(|element| {
         (elements >> element & 1 == 1).then(|| {
             let has = next();
             let mut parts = Vec::new();
@@ -107,7 +189,8 @@ pub(super) fn built_in(name: &str, colors: &ColorCtx) -> Option<TableStyle> {
                     (0..6).filter(|side| kind >> side & 1 == 1).map(|side| Part::Line(side, edge.clone()))
                 }));
             }
-            Dxf(parts)
+            Rc::new(Dxf(parts))
         })
-    }))
+    });
+    Some(TableStyle { looks, stripes: [1; 4] })
 }

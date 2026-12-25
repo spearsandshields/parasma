@@ -44,21 +44,30 @@ impl Part {
     pub(super) const COLOR: u32 = 1 << 4;
     pub(super) const BOLD: u32 = 1 << 5;
     pub(super) const FILL: u32 = 1 << 6;
+    pub(super) const ITALIC: u32 = 1 << 7;
+    pub(super) const STRIKETHROUGH: u32 = 1 << 8;
+    pub(super) const UNDERLINE: u32 = 1 << 9;
+    pub(super) const VERT_ALIGN: u32 = 1 << 10;
+    pub(super) const FAMILY: u32 = 1 << 11;
+    pub(super) const SIZE: u32 = 1 << 12;
+    pub(super) const NUM_FMT: u32 = 1 << 13;
 
-    /// The bit of what this is about in a cell that is a range of its own.
+    /// The bit of what this is about in a cell that is a range of its own. No line is between
+    /// the cells of such a range.
     fn bit(&self) -> u32 {
         match self {
             Part::Color(_) => Part::COLOR,
             Part::Bold(_) => Part::BOLD,
             Part::Fill(_) => Part::FILL,
-            Part::Italic(_) => 1 << 7,
-            Part::Strikethrough(_) => 1 << 8,
-            Part::Underline(_) => 1 << 9,
-            Part::VertAlign(_) => 1 << 10,
-            Part::Family(_) => 1 << 11,
-            Part::Size(_) => 1 << 12,
-            Part::NumFmt(_) => 1 << 13,
-            Part::Line(side, _) => 1 << side,
+            Part::Italic(_) => Part::ITALIC,
+            Part::Strikethrough(_) => Part::STRIKETHROUGH,
+            Part::Underline(_) => Part::UNDERLINE,
+            Part::VertAlign(_) => Part::VERT_ALIGN,
+            Part::Family(_) => Part::FAMILY,
+            Part::Size(_) => Part::SIZE,
+            Part::NumFmt(_) => Part::NUM_FMT,
+            Part::Line(side @ 0..4, _) => 1 << side,
+            Part::Line(..) => 0,
         }
     }
 
@@ -96,7 +105,7 @@ impl Dxf {
     /// A record of the file. `patterns` is as in [`CellFill::read`].
     ///
     /// Measured in Excel for Mac: a rule gives a cell the face and the size of its font, and
-    /// a number format of its own.
+    /// a number format of its own. That a table's style does too is inferred.
     ///
     /// Declared: a side of the border without a line says nothing, as such a format is "on
     /// top of or in addition to" the one below (§18.8.15). What Excel makes of it was not
@@ -108,7 +117,8 @@ impl Dxf {
         parts.extend(dxf.fill.as_ref().and_then(|fill| CellFill::read_dxf(fill, colors, patterns)).map(|fill| Part::Fill(fill.map(Rc::new))));
         if let Some(border) = &dxf.border {
             let sides = [border.left_border(), border.right_border(), border.top_border(), border.bottom_border()];
-            parts.extend(sides.into_iter().enumerate().filter_map(|(side, line)| Some(Part::Line(side, border_edge(line?, colors)?))));
+            let lines = sides.into_iter().chain([border.vertical.as_deref(), border.horizontal.as_deref()]);
+            parts.extend(lines.enumerate().filter_map(|(place, line)| Some(Part::Line(place, border_edge(line?, colors)?))));
         }
         Dxf(parts)
     }
@@ -202,7 +212,7 @@ impl<'a> Looks<'a> {
             let mut look = CellFormat::clone(plain);
             if let Some((number, spot)) = place {
                 let mut closed = *own;
-                for (dxf, rim) in self.tables.style(number).iter().zip(spot).rev() {
+                for (dxf, rim) in self.tables.style(number).looks.iter().zip(spot).rev() {
                     if let (Some(dxf), Some(rim)) = (dxf, rim) {
                         look.lay(dxf, rim, &mut closed, |look| &mut look.table_lines);
                     }

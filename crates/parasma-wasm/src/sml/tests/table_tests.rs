@@ -1,11 +1,15 @@
-//! Tables (§18.5.1.2) in a built-in style (Annex G): which cells each element of the style
-//! is for, what it gives them, and what of a cell's own goes before that.
+//! Tables (§18.5.1.2) in a built-in style (Annex G) and in one of the workbook (§18.8.40):
+//! which cells each element of the style is for, what it gives them, and what of a cell's own
+//! goes before that.
+
+use ooxml_sml::types::UnderlineStyle;
 
 use crate::engine::border::{Edge, LineStyle};
+use crate::engine::paint::VertAlign;
 use crate::sml::fill::CellFill;
 use crate::sml::grid::SheetPage;
 use crate::sml::look::Part;
-use crate::sml::table::TableStyle;
+use crate::sml::table::{TableStyle, ELEMENTS};
 use crate::sml::table_styles::built_in;
 use crate::sml::SmlRenderer;
 
@@ -29,8 +33,8 @@ const CELL: (f64, f64) = (61.0, 20.0);
 /// The text of format 0 and of the Normal style has the theme's black. Format 1 has a yellow
 /// fill, 2 the same black as a colour of its own, 3 bold text, 4 a thin red box, 5 text of
 /// 14 points, and 6 a font that says it is not bold. A rule can give a cell a yellow fill (0)
-/// or a thin red line below it (1).
-fn styles() -> String {
+/// or a thin red line below it (1). `more` stands after them.
+fn styles(more: &str) -> String {
     let font = |parts: &str| format!(r#"<font>{parts}<name val="Calibri"/></font>"#);
     let black = r#"<sz val="11"/><color theme="1"/>"#;
     let fonts: String = [black, r#"<sz val="11"/><color rgb="FF000000"/>"#, &format!("<b/>{black}"), r#"<sz val="14"/><color theme="1"/>"#, &format!(r#"<b val="0"/>{black}"#)]
@@ -38,7 +42,7 @@ fn styles() -> String {
         .concat();
     let red = ["left", "right", "top", "bottom"].map(|side| format!(r#"<{side} style="thin"><color rgb="FFFF0000"/></{side}>"#)).concat();
     format!(
-        r#"<styleSheet xmlns="{NS}"><fonts>{fonts}</fonts><fills><fill/><fill/><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders><border/><border>{red}</border></borders><cellStyleXfs><xf fontId="0"/></cellStyleXfs><cellXfs><xf/><xf fillId="2"/><xf fontId="1"/><xf fontId="2"/><xf borderId="1"/><xf fontId="3"/><xf fontId="4"/></cellXfs><dxfs><dxf><fill><patternFill><bgColor rgb="FFFFFF00"/></patternFill></fill></dxf><dxf><border><bottom style="thin"><color rgb="FFFF0000"/></bottom></border></dxf></dxfs></styleSheet>"#
+        r#"<styleSheet xmlns="{NS}"><fonts>{fonts}</fonts><fills><fill/><fill/><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders><border/><border>{red}</border></borders><cellStyleXfs><xf fontId="0"/></cellStyleXfs><cellXfs><xf/><xf fillId="2"/><xf fontId="1"/><xf fontId="2"/><xf borderId="1"/><xf fontId="3"/><xf fontId="4"/></cellXfs><dxfs><dxf><fill><patternFill><bgColor rgb="FFFFFF00"/></patternFill></fill></dxf><dxf><border><bottom style="thin"><color rgb="FFFF0000"/></bottom></border></dxf>{more}</styleSheet>"#
     )
 }
 
@@ -48,13 +52,18 @@ fn table(attributes: &str, style: &str) -> String {
 
 /// A workbook with one sheet. A part of `tables` that is empty is named and not there.
 fn open(sheet: &str, tables: &[&str]) -> SmlRenderer {
+    open_with("</dxfs>", sheet, tables)
+}
+
+/// One whose [`styles`] have `more`.
+fn open_with(more: &str, sheet: &str, tables: &[&str]) -> SmlRenderer {
     let rels = |all: &[(&str, String)]| {
         let all: String = (all.iter().zip(1..)).map(|((kind, target), n)| format!(r#"<Relationship Id="rId{n}" Type="{REL}/{kind}" Target="{target}"/>"#)).collect();
         format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{all}</Relationships>"#)
     };
     let book_rels = rels(&[("worksheet", "worksheets/sheet1.xml".into()), ("styles", "styles.xml".into()), ("theme", "theme/theme1.xml".into())]);
     let sheet_rels = rels(&(1..=tables.len()).map(|n| ("table", format!("../tables/table{n}.xml"))).collect::<Vec<_>>());
-    let (styles, sheet) = (styles(), format!(r#"<worksheet xmlns="{NS}">{sheet}</worksheet>"#));
+    let (styles, sheet) = (styles(more), format!(r#"<worksheet xmlns="{NS}">{sheet}</worksheet>"#));
     let names: Vec<_> = (1..=tables.len()).map(|n| format!("xl/tables/table{n}.xml")).collect();
     let mut parts = vec![
         ("[Content_Types].xml", CONTENT_TYPES),
@@ -86,7 +95,7 @@ fn edges(view: &Drawn, column: u32, row: u32) -> [&str; 2] {
 }
 
 /// For each element of a style, which cells of the first table of a page it is for.
-fn covered(page: &SheetPage, rows: (u32, u32), cols: (u32, u32)) -> [Vec<String>; 9] {
+fn covered(page: &SheetPage, rows: (u32, u32), cols: (u32, u32)) -> [Vec<String>; ELEMENTS] {
     std::array::from_fn(|element| {
         let cell = |row, col| if page.tables.spot(0, row, col)[element].is_some() { '#' } else { '.' };
         (rows.0..=rows.1).map(|row| (cols.0..=cols.1).map(|col| cell(row, col)).collect()).collect()
@@ -100,7 +109,7 @@ fn each_element_of_a_style_is_for_its_own_cells() {
     let r = open(hidden, &[&table(r#"ref="B2:F8" totalsRowCount="1""#, all)]);
     let page = &r.paginate_all(&calibri_font_cache())[0];
     // The fourth of its rows does not show, so the ones around it are in unlike stripes.
-    let expected: [(&str, [&str; 7]); 9] = [
+    let expected: [(&str, [&str; 7]); ELEMENTS] = [
         ("whole table", ["#####"; 7]),
         ("first column stripe", [".....", "#.#.#", "#.#.#", "#.#.#", "#.#.#", "#.#.#", "....."]),
         ("second column stripe", [".....", ".#.#.", ".#.#.", ".#.#.", ".#.#.", ".#.#.", "....."]),
@@ -110,6 +119,10 @@ fn each_element_of_a_style_is_for_its_own_cells() {
         ("first column", ["#...."; 7]),
         ("header row", ["#####", ".....", ".....", ".....", ".....", ".....", "....."]),
         ("total row", [".....", ".....", ".....", ".....", ".....", ".....", "#####"]),
+        ("first header cell", ["#....", ".....", ".....", ".....", ".....", ".....", "....."]),
+        ("last header cell", ["....#", ".....", ".....", ".....", ".....", ".....", "....."]),
+        ("first total cell", [".....", ".....", ".....", ".....", ".....", ".....", "#...."]),
+        ("last total cell", [".....", ".....", ".....", ".....", ".....", ".....", "....#"]),
     ];
     for ((element, cells), covered) in expected.into_iter().zip(covered(page, (2, 8), (2, 6))) {
         assert_eq!(covered, cells, "{element}");
@@ -126,7 +139,7 @@ fn each_element_of_a_style_is_for_its_own_cells() {
     });
     let empty = ["..", "..", ".."];
     assert_eq!(none[0], ["##", "##", "##"]);
-    assert_eq!(none[1..], [empty; 8], "all switched off, and no header row and no total row");
+    assert_eq!(none[1..], [empty; ELEMENTS - 1], "all switched off, and no header row and no total row");
     assert_eq!(header, none);
     assert_eq!(stripes[3], ["##", "..", "##"], "the stripes begin in the first row");
 }
@@ -142,7 +155,7 @@ fn the_built_in_styles_are_those_of_the_standard() {
     type Look<'a> = (bool, &'a str, &'a str, [Option<Edge>; 6]);
     let none = || [const { None }; 6];
     let looks = |style: &TableStyle, expected: [Option<Look>; 9], name: &str| {
-        for (element, (dxf, look)) in style.iter().zip(expected).enumerate() {
+        for (element, (dxf, look)) in style.looks.iter().zip(expected).enumerate() {
             let have = dxf.as_ref().map(|dxf| {
                 let mut have: Look = (false, "", "", none());
                 for part in &dxf.0 {
@@ -161,6 +174,7 @@ fn the_built_in_styles_are_those_of_the_standard() {
             });
             assert_eq!(have, look, "{name}, element {element}");
         }
+        assert!(style.looks[9..].iter().all(Option::is_none), "{name}, the corner cells");
     };
     let top = |line| [None, None, line, None, None, None];
     let bottom = |line| [None, None, None, line, None, None];
@@ -303,6 +317,171 @@ fn a_part_of_the_cell_s_own_goes_before_that_of_the_table() {
     assert_eq!(sizes, [11.0, 14.0]);
 }
 
+/// The end of a style sheet whose differential formats from 2 on are `dxfs`, with a table
+/// style for each of `styles`: its attributes, and the type and the other attributes of each
+/// of its elements.
+fn custom(dxfs: &[String], styles: &[(&str, &[(&str, &str)])]) -> String {
+    let element = |(kind, more): &(&str, &str)| format!(r#"<tableStyleElement type="{kind}" {more}/>"#);
+    let style = |(attributes, elements): &(&str, &[(&str, &str)])| {
+        format!("<tableStyle {attributes}>{}</tableStyle>", elements.iter().map(element).collect::<String>())
+    };
+    let dxfs: String = dxfs.iter().map(|dxf| format!("<dxf>{dxf}</dxf>")).collect();
+    format!("{dxfs}</dxfs><tableStyles>{}</tableStyles>", styles.iter().map(style).collect::<String>())
+}
+
+/// Format 2 + n fills a cell with the colour n.
+fn fills() -> Vec<String> {
+    (0..13).map(|n| format!(r#"<fill><patternFill><bgColor rgb="FF0000{n:02X}"/></patternFill></fill>"#)).collect()
+}
+
+/// The [`fills`] that show in the first cells of each row, a letter for each colour.
+fn letters(view: &Drawn, rows: u32, columns: u32) -> Vec<String> {
+    let letter = |column, row| match ground(view, column, row).strip_prefix("#0000") {
+        Some(n) => char::from(b'a' + u8::from_str_radix(n, 16).expect("a colour")),
+        None => '.',
+    };
+    (1..=rows).map(|row| (1..=columns).map(|column| letter(column, row)).collect()).collect()
+}
+
+const ALL_ON: &str = r#"showFirstColumn="1" showLastColumn="1" showRowStripes="1" showColumnStripes="1""#;
+
+/// As Excel for Mac has it: the corner cells go over the header and the total row, those over
+/// the first and the last column, and rows over columns.
+#[test]
+fn a_style_of_the_workbook_shows_all_its_elements() {
+    let kinds = [
+        "wholeTable", "firstColumnStripe", "secondColumnStripe", "firstRowStripe", "secondRowStripe", "lastColumn", "firstColumn",
+        "headerRow", "totalRow", "firstHeaderCell", "lastHeaderCell", "firstTotalCell", "lastTotalCell",
+    ];
+    let named: Vec<_> = (2..15).map(|n| format!(r#"dxfId="{n}""#)).collect();
+    let all: Vec<(&str, &str)> = kinds.into_iter().zip(named.iter().map(String::as_str)).collect();
+    let but = |without: &[usize]| all.iter().enumerate().filter(|(n, _)| !without.contains(n)).map(|(_, &element)| element).collect::<Vec<_>>();
+    let (no_rows, reversed) = (but(&[3, 4]), all.iter().rev().copied().collect::<Vec<_>>());
+    let more = custom(&fills(), &[(r#"name="All""#, &all), (r#"name="No rows""#, &no_rows), (r#"name="Reversed""#, &reversed)]);
+    let at = r#"ref="A1:E6" totalsRowCount="1""#;
+    let cases = [
+        (format!(r#"name="All" {ALL_ON}"#), ["jhhhk", "gdddf", "geeef", "gdddf", "geeef", "liiim"]),
+        (format!(r#"name="Reversed" {ALL_ON}"#), ["jhhhk", "gdddf", "geeef", "gdddf", "geeef", "liiim"]),
+        (format!(r#"name="No rows" {ALL_ON}"#), ["jhhhk", "gcbcf", "gcbcf", "gcbcf", "gcbcf", "liiim"]),
+        (r#"name="All" showFirstColumn="1""#.into(), ["jhhhh", "gaaaa", "gaaaa", "gaaaa", "gaaaa", "liiii"]),
+        (r#"name="All" showLastColumn="1""#.into(), ["hhhhk", "aaaaf", "aaaaf", "aaaaf", "aaaaf", "iiiim"]),
+        (r#"name="All""#.into(), ["hhhhh", "aaaaa", "aaaaa", "aaaaa", "aaaaa", "iiiii"]),
+    ];
+    for (style, expected) in cases {
+        for view in views(&open_with(&more, FAR, &[&table(at, &style)]), &calibri_font_cache()) {
+            assert_eq!(letters(&view, 6, 5), expected, "{style}");
+        }
+    }
+}
+
+/// As in Excel for Mac, but for the sizes that no program writes. A stripe has as many rows
+/// that show as it says, also where nothing says how it looks.
+#[test]
+fn stripes_are_as_wide_as_the_style_says() {
+    let of = |name: &'static str, first: &'static str, second: &'static str| (name, first, second);
+    let cases = [
+        of("firstRowStripe secondRowStripe", r#"size="2" dxfId="2""#, r#"dxfId="3""#),
+        of("firstRowStripe secondRowStripe", r#"size="1" dxfId="2""#, r#"size="3" dxfId="3""#),
+        of("firstRowStripe secondRowStripe", r#"size="2" dxfId="2""#, r#"size="2" dxfId="99""#),
+        of("firstRowStripe secondRowStripe", r#"size="0" dxfId="2""#, r#"size="4294967295""#),
+        of("firstColumnStripe secondColumnStripe", r#"size="2" dxfId="2""#, r#"size="1" dxfId="3""#),
+        of("firstColumnStripe secondColumnStripe", r#"size="4294967295" dxfId="2""#, r#"size="4294967295" dxfId="3""#),
+    ];
+    let expected = [
+        ["....", "aaaa", "aaaa", "....", "bbbb", "aaaa", "aaaa", "bbbb"],
+        ["....", "aaaa", "bbbb", "....", "bbbb", "bbbb", "aaaa", "bbbb"],
+        ["....", "aaaa", "aaaa", "....", "....", "....", "aaaa", "aaaa"],
+        ["....", "aaaa", "....", "....", "....", "....", "....", "...."],
+        ["....", "aaba", "aaba", "....", "aaba", "aaba", "aaba", "aaba"],
+        ["....", "aaaa", "aaaa", "....", "aaaa", "aaaa", "aaaa", "aaaa"],
+    ];
+    let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="4" hidden="1"/><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
+    for ((kinds, first, second), expected) in cases.into_iter().zip(expected) {
+        let kinds = kinds.split_once(' ').expect("two");
+        let more = custom(&fills(), &[(r#"name="Bands""#, &[(kinds.0, first), (kinds.1, second)])]);
+        let style = r#"name="Bands" showRowStripes="1" showColumnStripes="1""#;
+        let page = &open_with(&more, sheet, &[&table(r#"ref="A1:D8""#, style)]).paginate_all(&calibri_font_cache())[0];
+        let mut looks = crate::sml::look::Looks::new(&page.formats, &page.tables, &page.rules);
+        let mut letter = |row, col| match looks.of(0, Some(0), &[], (row, col)).fill.as_deref() {
+            Some(CellFill::Solid(color)) => char::from(b'a' + color.as_bytes()[6] - b'0'),
+            _ => '.',
+        };
+        for (row, expected) in (1..).zip(expected).filter(|(row, _)| *row != 4) {
+            assert_eq!((1..=4).map(|col| letter(row, col)).collect::<String>(), expected, "row {row}: {kinds:?} {first} {second}");
+        }
+    }
+}
+
+/// As Excel for Mac finds a style: without case, one of the workbook before a built-in one,
+/// and whatever the list that it is for.
+#[test]
+fn a_table_finds_its_style_by_its_name() {
+    let red: &[_] = &[("wholeTable", r#"dxfId="2""#)];
+    let more = custom(
+        &fills(),
+        &[
+            (r#"name="Mine &amp; Öffis""#, red),
+            (r#"name="mine &amp; öffis""#, &[("wholeTable", r#"dxfId="3""#)]),
+            (r#"name="TableStyleMedium2""#, &[("wholeTable", r#"dxfId="4""#)]),
+            (r#"name="TableStyleMedium9""#, &[]),
+            (r#"name="Of pivots" pivot="1" table="0""#, &[("wholeTable", r#"dxfId="5""#), ("pageFieldValues", r#"dxfId="6""#), ("blankRow", r#"dxfId="6""#)]),
+            (r#"name="No format""#, &[("wholeTable", r#"dxfId="77""#), ("headerRow", "")]),
+            (r#"name="Twice""#, &[("headerRow", r#"dxfId="7""#), ("headerRow", r#"dxfId="8""#)]),
+        ],
+    );
+    let cases = [
+        ("MINE &#38; ÖFFIS", "#000000"),
+        ("tableStyleMEDIUM2", "#000002"),
+        ("TableStyleMedium9", ACCENT),
+        ("tableStyleMedium3", "#ED7D31"),
+        ("of pivots", "#000003"),
+        ("No format", PAPER),
+        ("Twice", "#000006"),
+        ("Mine", PAPER),
+        // Excel shows a built-in style of pivot tables too.
+        ("PivotStyleLight16", PAPER),
+    ];
+    for (name, expected) in cases {
+        for view in views(&open_with(&more, FAR, &[&table(r#"ref="B2:C4""#, &format!(r#"name="{name}""#))]), &calibri_font_cache()) {
+            assert_eq!(ground(&view, 2, 2), expected, "{name}");
+        }
+    }
+}
+
+/// The colour, bold text and the fill were seen in Excel for Mac, the others are as those.
+#[test]
+fn a_style_of_the_workbook_can_change_every_part_that_is_not_the_cell_s_own() {
+    let all = r#"<font><b/><i/><strike/><u val="double"/><vertAlign val="superscript"/><sz val="20"/><color rgb="FF0070C0"/><name val="Arial"/></font><numFmt numFmtId="200" formatCode="0.00"/>"#;
+    let more = custom(&[all.into()], &[(r#"name="Look""#, &[("wholeTable", r#"dxfId="2""#)])]);
+    let sheet = r#"<sheetData><row r="1"><c r="A1"><v>7</v></c><c r="B1" s="5"><v>7</v></c><c r="C1" s="3"><v>7</v></c></row></sheetData>"#;
+    let page = &open_with(&more, sheet, &[&table(r#"ref="A1:C2""#, r#"name="Look""#)]).paginate_all(&calibri_font_cache())[0];
+    let looks: Vec<_> = page.cells.iter().map(|cell| (&cell.text, &*cell.look.font)).collect();
+    assert_eq!(looks.len(), 3);
+    for (text, font) in &looks {
+        assert_eq!(text.get(), "7.00");
+        assert!(font.bold && font.italic && font.strikethrough, "{font:?}");
+        assert_eq!((font.underline, font.vert_align), (UnderlineStyle::Double, VertAlign::Superscript));
+        assert_eq!((font.color.as_str(), font.face.family.as_str()), ("#0070C0", "Arial"));
+    }
+    assert_eq!([0, 1, 2].map(|n| looks[n].1.face.size_pt), [20.0, 14.0, 20.0], "14 points of its own");
+}
+
+#[test]
+fn the_lines_of_a_style_of_the_workbook_go_around_and_between_its_cells() {
+    let line = |side: &str, color: &str| format!(r#"<{side} style="thin"><color rgb="FF{color}"/></{side}>"#);
+    let whole = [("left", "0000AA"), ("right", "0000BB"), ("top", "0000CC"), ("bottom", "0000DD"), ("vertical", "0000EE"), ("horizontal", "0000FF")];
+    let whole: String = whole.iter().map(|(side, color)| line(side, color)).collect();
+    let band = line("top", "AA0000") + &line("bottom", "BB0000") + &line("horizontal", "CC0000");
+    let dxfs = [whole, band].map(|lines| format!("<border>{lines}</border>"));
+    let more = custom(&dxfs, &[(r#"name="Lines""#, &[("wholeTable", r#"dxfId="2""#), ("secondRowStripe", r#"size="2" dxfId="3""#)])]);
+    let r = open_with(&more, FAR, &[&table(r#"ref="B2:C6" headerRowCount="0""#, r#"name="Lines" showRowStripes="1""#)]);
+    for view in views(&r, &calibri_font_cache()) {
+        let above = [2, 3, 4, 5, 6, 7].map(|row| edges(&view, 2, row)[0]);
+        assert_eq!(above, ["#0000CC", "#AA0000", "#CC0000", "#0000FF", "#AA0000", "#BB0000"], "stripes of two rows from the second and from the last on");
+        assert_eq!([2, 3, 4].map(|column| edges(&view, column, 2)[1]), ["#0000AA", "#0000EE", "#0000BB"]);
+    }
+}
+
 #[test]
 fn the_lines_of_a_table_show_where_no_cell_has_a_border() {
     let red = "#FF0000";
@@ -347,7 +526,7 @@ fn a_part_that_does_not_give_a_table_changes_nothing() {
         ("a range past the sheet", table(r#"ref="XFE1:XFF2""#, good)),
         ("no name", table(cells, r#"showRowStripes="1""#)),
         ("an unknown name", table(cells, r#"name="TableStyleMedium29""#)),
-        ("a name that is not one of a table's style", table(cells, r#"name="PivotStyleLight16""#)),
+        ("a built-in style of pivot tables", table(cells, r#"name="PivotStyleLight16""#)),
         ("no style", whole.replace("tableStyleInfo", "other")),
     ];
     for (what, part) in cases {

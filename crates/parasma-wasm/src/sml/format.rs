@@ -241,7 +241,7 @@ impl CellFormat {
 
 /// The most formats, fonts, fills, borders and differential formats that are read, each. Excel has
 /// 65,490 cell formats at most. What names a later one names none that is there.
-const MAX_RECORDS: usize = 1 << 16;
+pub(super) const MAX_RECORDS: usize = 1 << 16;
 
 /// The most bytes of number format codes that are read. A code can take thirty
 /// times its length, and each format can name a long one of its own. A number
@@ -282,7 +282,8 @@ impl CellFormats {
     /// as in the Normal style. Measured in Excel for Mac: a cell in a table keeps them and
     /// takes the others from the table's style. The colour of its text is told by how the file
     /// writes it, not by what it comes to: black as `@rgb` is the cell's own where the
-    /// Normal style has the theme's black. `<b val="0"/>` is as no `<b>` at all.
+    /// Normal style has the theme's black. `<b val="0"/>` is as no `<b>` at all. That was seen
+    /// of the colour, bold text and the fill, and the other parts are inferred from it.
     ///
     /// The dates of the workbook count from 1904 if `date1904` (§18.2.28).
     pub(crate) fn read(stylesheet: &Stylesheet, normal: &SheetFont, colors: &ColorCtx, date1904: bool) -> Self {
@@ -319,9 +320,17 @@ impl CellFormats {
         let (usual, usual_color) = (format(normal_xf), color(normal_xf).flatten());
         let mut record = |xf: &Format| {
             let format = format(xf);
+            let (font, usual_font) = (&format.font, &usual.font);
             let own = [
                 (Part::COLOR, color(xf).is_some_and(|color| color != usual_color)),
-                (Part::BOLD, format.font.bold != usual.font.bold),
+                (Part::BOLD, font.bold != usual_font.bold),
+                (Part::ITALIC, font.italic != usual_font.italic),
+                (Part::STRIKETHROUGH, font.strikethrough != usual_font.strikethrough),
+                (Part::UNDERLINE, font.underline != usual_font.underline),
+                (Part::VERT_ALIGN, font.vert_align != usual_font.vert_align),
+                (Part::FAMILY, font.face.family != usual_font.face.family),
+                (Part::SIZE, font.face.size_pt != usual_font.face.size_pt),
+                (Part::NUM_FMT, format.num_fmt != usual.num_fmt),
                 (Part::FILL, format.fill != usual.fill),
             ];
             (Rc::new(format), own.into_iter().filter(|(_, is_own)| *is_own).map(|(bit, _)| bit).sum())

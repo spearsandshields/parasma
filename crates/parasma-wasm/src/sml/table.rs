@@ -1,6 +1,5 @@
 //! The tables of a sheet (§18.5.1.2) and which cells each part of their styles is for.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::engine::opc;
@@ -9,8 +8,7 @@ use super::heights::RowHeights;
 use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
 use super::look::Dxf;
 use super::merges::{parse_merge_ref, MergeRegion};
-use super::model::ColorCtx;
-use super::table_styles;
+use super::table_styles::TableStyles;
 use super::WorkbookPart;
 
 /// Relationship type of a table part (sheet rels → `xl/tables/tableN.xml`).
@@ -22,15 +20,33 @@ const REL_TABLE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/r
 const MOST_TABLES: usize = 4096;
 const MOST_BYTES: usize = 64 << 20;
 
-/// The elements of a table style, each of which goes over those before it (§18.8.41): whole
-/// table, first and second column stripe, first and second row stripe, last column,
-/// first column, header row, total row.
-pub(super) type TableStyle = [Option<Dxf>; 9];
+/// How many elements a table style can have for a table.
+pub(super) const ELEMENTS: usize = 13;
+
+/// A table style (§18.8.40).
+#[derive(Debug, PartialEq)]
+pub(super) struct TableStyle {
+    /// The formats of its elements, each of which goes over those before it (§18.8.41): whole
+    /// table, first and second column stripe, first and second row stripe, last column,
+    /// first column, header row, total row, first and last header cell, first and last total
+    /// cell.
+    pub(super) looks: [Option<Rc<Dxf>>; ELEMENTS],
+    /// How many columns or rows each of the four stripes has (§18.8.41 `@size`), one or more.
+    pub(super) stripes: [u32; 4],
+}
 
 /// For each element of a [`TableStyle`] that is for a cell, which sides of the cell are at
 /// the left, the right, the top and the bottom of the cells that the element takes as one
 /// range. Cells for which this is the same get the same from the style.
-pub(super) type Spot = [Option<[bool; 4]>; 9];
+pub(super) type Spot = [Option<[bool; 4]>; ELEMENTS];
+
+/// For each of two stripes in turn, of the sizes given, whether the place `at` is the first
+/// one in it and the last, if it is in it at all.
+fn stripes(at: u32, first: u32, second: u32) -> [Option<[bool; 2]>; 2] {
+    let at = at % (first + second);
+    let within = |from: u32, to: u32| (from <= at && at < to).then_some([at == from, at + 1 == to]);
+    [within(0, first), within(first, first + second)]
+}
 
 /// A table whose style is known.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,12 +65,16 @@ struct Table {
 }
 
 impl Table {
-    /// The table of a part, if `style` knows the name of its style.
+    /// The table of a part, if `styles` has the style that it names.
     ///
-    /// Declared: one without a style, or with one that nobody knows, shows none. The
-    /// standard gives it the workbook's default style (§18.5.1.5 `@name`), which in most
-    /// files is not the look that they were left with.
-    fn read(xml: &[u8], mut style: impl FnMut(&str) -> Option<Rc<TableStyle>>) -> Option<Self> {
+    /// DEVIATION: one without a style, or with one that nobody knows, shows none, as measured
+    /// in Excel for Mac. The standard gives it the workbook's default style (§18.5.1.5
+    /// `@name`), which in most files is not the look that they were left with.
+    ///
+    /// Measured there too: the formats that the part itself names for the header, the data
+    /// and the total row (§18.5.1.2 `@headerRowDxfId` and its like) do not show. That those of
+    /// a column (§18.5.1.3) do not either is inferred from that.
+    fn read(xml: &[u8], styles: &mut TableStyles) -> Option<Self> {
         let (mut from, mut table) = (0, "");
         while let Some((start, end)) = next_tag(xml, from) {
             from = end + 1;
@@ -74,7 +94,7 @@ impl Table {
                         last_column: attr_bool_on(tag, "showLastColumn"),
                         row_stripes: attr_bool_on(tag, "showRowStripes"),
                         column_stripes: attr_bool_on(tag, "showColumnStripes"),
-                        style: style(attr_val(tag, "name")?)?,
+                        style: styles.get(attr_val(tag, "name")?)?,
                     });
                 }
                 _ => {}
@@ -87,7 +107,9 @@ impl Table {
     /// not show.
     ///
     /// Measured in Excel for Mac: which cells each element is for, and that the stripes
-    /// count the rows that show. They begin below the header and end above the total row.
+    /// count the rows that show. They begin below the header and end above the total row. The
+    /// elements for a corner cell are for none where the table does not show its first or
+    /// last column in a way of its own.
     ///
     /// Read in the standard, not seen in Excel: an element draws its outer lines around its
     /// range and the inner ones in it (§18.8.44, §18.8.25), and each stripe is a range of
@@ -103,19 +125,32 @@ impl Table {
             let in_range = rows.0 <= row && row <= rows.1 && cols.0 <= col && col <= cols.1;
             (shows && in_range).then_some([col == cols.0, col == cols.1, row == rows.0, row == rows.1])
         };
-        let second_column = (col - min_col) % 2 == 1;
-        let above = |row: u32| hidden.partition_point(|&hidden| hidden < row);
-        let second_row = is_data && ((row - data.0) as usize - (above(row) - above(data.0))) % 2 == 1;
+        let sizes = self.style.stripes;
+        let [first_columns, second_columns] = if self.column_stripes && is_data { stripes(col - min_col, sizes[0], sizes[1]) } else { [None; 2] };
+        let [first_rows, second_rows] = if self.row_stripes && is_data {
+            let above = |row: u32| hidden.partition_point(|&hidden| hidden < row) as u32;
+            stripes(row - data.0 - (above(row) - above(data.0)), sizes[2], sizes[3])
+        } else {
+            [None; 2]
+        };
+        let columns = |stripe: Option<[bool; 2]>| stripe.map(|[left, right]| [left, right || col == max_col, row == data.0, row == data.1]);
+        let bands = |stripe: Option<[bool; 2]>| stripe.map(|[top, bottom]| [col == min_col, col == max_col, top, bottom || row == data.1]);
+        let (header, total) = ((min_row, data.0 - 1), (data.1 + 1, max_row));
+        let (first, last) = ((min_col, min_col), (max_col, max_col));
         [
             within(true, rows, cols),
-            within(self.column_stripes && !second_column, data, (col, col)),
-            within(self.column_stripes && second_column, data, (col, col)),
-            within(self.row_stripes && is_data && !second_row, (row, row), cols),
-            within(self.row_stripes && second_row, (row, row), cols),
-            within(self.last_column, rows, (max_col, max_col)),
-            within(self.first_column, rows, (min_col, min_col)),
-            within(true, (min_row, data.0 - 1), cols),
-            within(true, (data.1 + 1, max_row), cols),
+            columns(first_columns),
+            columns(second_columns),
+            bands(first_rows),
+            bands(second_rows),
+            within(self.last_column, rows, last),
+            within(self.first_column, rows, first),
+            within(true, header, cols),
+            within(true, total, cols),
+            within(self.first_column, header, first),
+            within(self.last_column, header, last),
+            within(self.first_column, total, first),
+            within(self.last_column, total, last),
         ]
     }
 }
@@ -161,14 +196,7 @@ impl Tables {
 /// Gives the sheets of `book` that have an index their tables. What cannot be read is no
 /// table. Declared: of two that share a cell the one whose part comes first by its name
 /// counts. The standard does not say, and Excel makes no such tables.
-pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, colors: &ColorCtx, indexes: &mut [SheetIndex]) {
-    let mut styles: HashMap<String, Rc<TableStyle>> = HashMap::new();
-    let mut style = |name: &str| {
-        if !styles.contains_key(name) {
-            styles.insert(name.to_string(), table_styles::built_in(name, colors)?.into());
-        }
-        styles.get(name).cloned()
-    };
+pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, mut styles: TableStyles, indexes: &mut [SheetIndex]) {
     let (mut tables, mut bytes) = (0, 0);
     for index in indexes {
         let Some(sheet) = book.sheet_part(pkg, index.place) else { continue };
@@ -179,7 +207,7 @@ pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, co
             }
             let Some(xml) = pkg.read_part(&part) else { continue };
             bytes += xml.len();
-            let Some(table) = Table::read(&xml, &mut style) else { continue };
+            let Some(table) = Table::read(&xml, &mut styles) else { continue };
             let MergeRegion { min_row, min_col, max_row, max_col } = table.cells;
             if !list.iter().any(|other| other.cells.meets((min_row, max_row), (min_col, max_col))) {
                 list.push(table);
