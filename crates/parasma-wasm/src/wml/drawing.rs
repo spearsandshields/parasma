@@ -17,6 +17,7 @@
 use crate::engine::fonts::ThemeFonts;
 use crate::engine::images::{ImageCrop, PictureStyle};
 use crate::engine::shape::{color_css, ShapeFill, ShapePaint};
+use crate::engine::geom::Insets;
 use crate::engine::transform::{EmuBox, GroupTransform, Transform, Xywh};
 use crate::engine::typed_xml::parse_as;
 use crate::engine::units::emu_to_px;
@@ -527,24 +528,6 @@ pub(crate) enum TextBoxAnchor {
     Bottom,
 }
 
-/// A text box's inner margins, px.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Insets {
-    pub(crate) left: f64,
-    pub(crate) top: f64,
-    pub(crate) right: f64,
-    pub(crate) bottom: f64,
-}
-
-impl Insets {
-    /// 0.1 inch left and right, 0.05 inch top and bottom: the default of both
-    /// DrawingML (`bodyPr` lIns/tIns/rIns/bIns, §20.4.2.22, §21.1.2.1.1) and VML
-    /// (`v:textbox@inset`, Part 4 §19.1.2.22).
-    pub(crate) fn default_px() -> Self {
-        Insets { left: emu_to_px(91_440), top: emu_to_px(45_720), right: emu_to_px(91_440), bottom: emu_to_px(45_720) }
-    }
-}
-
 /// How a text box is drawn around its content: its silhouette, fill,
 /// outline and the shadow it casts, inner margins, the content's vertical
 /// position, and how the box and its text turn. One value, carried whole
@@ -572,7 +555,7 @@ impl Default for TextBoxFrame {
     fn default() -> Self {
         TextBoxFrame {
             paint: ShapePaint::default(),
-            insets: Insets::default_px(),
+            insets: Insets::text_default(),
             anchor: TextBoxAnchor::Top,
             text_color: None,
             transform: Transform::default(),
@@ -672,7 +655,7 @@ pub(crate) fn extract_drawing_shape(
         let body = child(wsp, "bodyPr");
         let fits = body.is_some_and(|b| child(b, "spAutoFit").is_some());
         if let (Some(fit), Some(content)) = (fit.filter(|_| fits), &content) {
-            size.1 = fit(content, size, body.map_or_else(Insets::default_px, body_insets));
+            size.1 = fit(content, size, body.map_or_else(Insets::text_default, body_insets));
         }
         (content, wsp_frame(wsp, theme, None, None, size))
     } else {
@@ -882,7 +865,7 @@ fn body_insets(body: &ooxml_xml::RawXmlElement) -> Insets {
     let emu = |name: &str, default: f64| {
         raw_attr(body, name).and_then(|v| v.parse::<i64>().ok()).map_or(default, emu_to_px)
     };
-    let d = Insets::default_px();
+    let d = Insets::text_default();
     Insets {
         left: emu("lIns", d.left),
         top: emu("tIns", d.top),
@@ -1033,7 +1016,7 @@ mod text_box_frame_tests {
     #[test]
     fn no_body_properties_means_the_spec_defaults() {
         let f = wsp("<wps:spPr/>");
-        assert_eq!(f.insets, Insets::default_px());
+        assert_eq!(f.insets, Insets::text_default());
         assert_eq!(f.anchor, TextBoxAnchor::Top);
         assert!((f.insets.left - 9.6).abs() < 1e-9 && (f.insets.top - 4.8).abs() < 1e-9, "0.1 and 0.05 inch");
     }

@@ -48,14 +48,13 @@ use ooxml_xml::{RawXmlElement, RawXmlNode};
 use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::{FontCache, ThemeFonts};
+use crate::engine::geom::Insets;
 use crate::engine::raw_xml::{raw_attr, raw_children, xml_local_name};
 use crate::engine::vml::next_textbox;
 use crate::wml::content_walk::{
     drawn_boxes, for_each_content_mut, paragraph_runs, run_is_hidden, walk_drawn, ContentMut,
 };
-use crate::wml::drawing::{
-    find_txbx_content_in, BoxContent, ExtractedTextBox, GroupMember, Insets,
-};
+use crate::wml::drawing::{find_txbx_content_in, BoxContent, ExtractedTextBox, GroupMember};
 use crate::wml::linebreak::OPEN_COMMENT_IDS;
 use crate::wml::loader::{each_text_once, HdrFtrPart, Section};
 use crate::wml::page::PlacedStory;

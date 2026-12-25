@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use crate::engine::effect::OuterShadow;
 use crate::engine::fonts::FontCache;
-use crate::engine::geom::{connector_path, open_path_ends, PathCmd};
+use crate::engine::geom::{connector_path, open_path_ends, Insets, PathCmd};
 use crate::engine::images::PictureStyle;
 use crate::engine::shape::{
     blip_alpha_mod_fix, blip_fill_crop, outer_shadow, preset_geometry, shape_line, LineEnds,
@@ -26,7 +26,7 @@ use crate::engine::shape::{
 };
 use crate::engine::text_body::{
     build_paragraphs_from_inner, list_style_from, resolve_scheme_color, text_anchor, text_insets, text_wrap,
-    BodyParagraph, BodyRules, BodyTheme, CellTextDefaults, ListStyle, TextInsets, TextStyleChain, VAnchor, WrapMode,
+    BodyParagraph, BodyRules, BodyTheme, CellTextDefaults, ListStyle, TextStyleChain, VAnchor, WrapMode,
 };
 use crate::engine::transform::{EmuBox, GroupTransform, Mat, Transform, Xywh};
 use crate::engine::units::emu_to_px;
@@ -224,7 +224,7 @@ pub(crate) struct SlideShape {
     /// Text-box insets (`bodyPr@lIns/tIns/rIns/bIns`) in CSS px. The wrap width
     /// is `w - insets.left - insets.right`; the text origin is offset by
     /// `(insets.left, insets.top)`.
-    pub insets: TextInsets,
+    pub insets: Insets,
     /// Where the shape, its geometry, fill and outline, lands once it and the
     /// groups holding it turn: drawn upright in its frame, then placed.
     pub transform: Mat,

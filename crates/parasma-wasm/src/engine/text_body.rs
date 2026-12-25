@@ -23,6 +23,7 @@ use ooxml_dml::types::{CTTextBodyProperties, EGTextRun, TextCharacterProperties,
 
 use super::counter;
 use super::fonts::{self, css_font, font_metrics, FaceCache, FontCache, DEFAULT_FONT_FAMILY};
+use super::geom::Insets;
 use super::paint::Painter;
 use super::raw_xml::scan_attr_str;
 use super::units::{emu_to_px, pt_to_px};
@@ -372,27 +373,6 @@ pub(crate) enum WrapMode {
     None,
 }
 
-/// The text-box insets (`bodyPr@lIns/tIns/rIns/bIns`, §21.1.2.1.1) in CSS px.
-/// PowerPoint defaults: lIns/rIns = 91440 EMU (~0.1in), tIns/bIns = 45720 EMU
-/// (~0.05in). The available text width is `box_w - left - right`; the text-box
-/// origin is `(box_x + left, box_y + top)`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TextInsets {
-    pub left: f64,
-    pub top: f64,
-    pub right: f64,
-    pub bottom: f64,
-}
-
-/// PowerPoint default body insets in EMU (§21.1.2.1.1).
-const DEFAULT_L_INS_EMU: i64 = 91_440;
-
-const DEFAULT_T_INS_EMU: i64 = 45_720;
-
-const DEFAULT_R_INS_EMU: i64 = 91_440;
-
-const DEFAULT_B_INS_EMU: i64 = 45_720;
-
 /// A shape's vertical text anchor (`txBody/bodyPr@anchor`, §21.1.2.1.1):
 /// absent/`t`/`just`/`dist` → top, `ctr` → centre, `b` → bottom.
 pub(crate) fn text_anchor(body: Option<&CTTextBodyProperties>) -> VAnchor {
@@ -414,27 +394,17 @@ pub(crate) fn text_wrap(body: Option<&CTTextBodyProperties>) -> WrapMode {
     }
 }
 
-/// A shape's text-box insets (`txBody/bodyPr@lIns/tIns/rIns/bIns`, §21.1.2.1.1),
-/// EMU → px, with the PowerPoint defaults when an attribute is absent. The insets
-/// are `STCoordinate32` (String EMU); a non-numeric value falls back to the
-/// default for that edge.
-pub(crate) fn text_insets(body: Option<&CTTextBodyProperties>) -> TextInsets {
-    let coord = |v: &Option<String>, dflt: i64| -> f64 {
-        emu_to_px(v.as_deref().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(dflt))
-    };
-    match body {
-        Some(body) => TextInsets {
-            left: coord(&body.l_ins, DEFAULT_L_INS_EMU),
-            top: coord(&body.t_ins, DEFAULT_T_INS_EMU),
-            right: coord(&body.r_ins, DEFAULT_R_INS_EMU),
-            bottom: coord(&body.b_ins, DEFAULT_B_INS_EMU),
-        },
-        None => TextInsets {
-            left: emu_to_px(DEFAULT_L_INS_EMU),
-            top: emu_to_px(DEFAULT_T_INS_EMU),
-            right: emu_to_px(DEFAULT_R_INS_EMU),
-            bottom: emu_to_px(DEFAULT_B_INS_EMU),
-        },
+/// The insets of a shape's text (`txBody/bodyPr@lIns/tIns/rIns/bIns`, §21.1.2.1.1); one
+/// that is absent or no number is its default.
+pub(crate) fn text_insets(body: Option<&CTTextBodyProperties>) -> Insets {
+    let default = Insets::text_default();
+    let Some(body) = body else { return default };
+    let px = |own: &Option<String>, default| own.as_deref().and_then(|own| own.trim().parse().ok()).map_or(default, emu_to_px);
+    Insets {
+        left: px(&body.l_ins, default.left),
+        top: px(&body.t_ins, default.top),
+        right: px(&body.r_ins, default.right),
+        bottom: px(&body.b_ins, default.bottom),
     }
 }
 

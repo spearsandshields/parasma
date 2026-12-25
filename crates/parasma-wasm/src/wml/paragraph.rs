@@ -49,7 +49,8 @@ use crate::wml::linebreak::{
 };
 use crate::wml::math;
 use crate::wml::note_area::Foot;
-use crate::wml::drawing::{BoxContent, Insets, Room};
+use crate::engine::geom::Insets;
+use crate::wml::drawing::{BoxContent, Room};
 use crate::wml::numbering::{NumberingLevelDef, NumberingMarker};
 use crate::wml::render::fitted_height;
 use crate::wml::text_frame::{FrameProps, TextFrame};

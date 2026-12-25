@@ -25,13 +25,14 @@ use ooxml_wml::types::CTTxbxContent;
 use crate::chart;
 use crate::engine::border::{stroke_styled, wave_span, EdgeSide};
 use crate::engine::fonts::{resolve_font_with_fallbacks, FaceCache, FontCache, ShapedRun, ThemeFonts, DEFAULT_FONT_FAMILY};
+use crate::engine::geom::Insets;
 use crate::engine::images::{draw_picture, PartBytes, PictureStyle};
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{
     GlyphFeatures, Kerning, Painter, RunStyle, Underline, SECOND_LINE_PX, STRIKE_RISE, UNDERLINE_DROP,
 };
 use crate::engine::units::pt_to_px;
-use crate::wml::drawing::{is_layout_control, BoxContent, GroupMember, Insets, TextBoxAnchor, TextBoxFrame};
+use crate::wml::drawing::{is_layout_control, BoxContent, GroupMember, TextBoxAnchor, TextBoxFrame};
 use crate::wml::linked::Part;
 use crate::wml::linebreak::{measure_item_text, DrawnMark, Item, PageFields, CHAR_START_SENTINEL, OPEN_COMMENT_IDS};
 use crate::wml::numbering::NumberingLevelDef;

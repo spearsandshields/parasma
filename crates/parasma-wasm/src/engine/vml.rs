@@ -18,14 +18,14 @@ use ooxml_xml::{RawXmlElement, RawXmlNode};
 
 use super::color::{css_color, preset_color, system_color};
 use super::effect::OuterShadow;
-use super::geom::{connector_path, open_path_ends, preset_paths, ShapePath};
+use super::geom::{connector_path, Insets, open_path_ends, preset_paths, ShapePath};
 use super::images::{ImageCrop, PictureStyle, RelativeRect};
 use super::raw_xml::{decode_xml_entities, raw_attr, raw_children, xml_local_name};
 use super::shape::{
     EndSize, LineEnd, LineEnds, ShapeFill, ShapeOutline, ShapePaint, DEFAULT_OUTLINE_PX,
 };
 use super::transform::Transform;
-use super::units::{emu_to_px, length_px, pt_to_px, EMU_PER_PX};
+use super::units::{length_px, pt_to_px, EMU_PER_PX};
 
 /// The shapetypes a shape may name by its `type` (Part 4 §19.1.2.20): the
 /// ones it is given, by id, then Word's standard one for a `#_x0000_tN`
@@ -364,8 +364,8 @@ impl VmlRule {
 /// picture; or what it is, a horizontal rule; or nothing but its outline.
 pub(crate) enum VmlKind<'a> {
     /// `v:textbox` (Part 4 §19.1.2.22) holding a story, its `txbxContent`
-    /// (§14.9.1), which the format reads; its inner margins, px: left, top,
-    /// right, bottom; and whether its style says `mso-fit-shape-to-text`,
+    /// (§14.9.1), which the format reads; its inner margins;
+    /// and whether its style says `mso-fit-shape-to-text`,
     /// that the shape stretches to fit its text, which the format lays out
     /// to know how far. A `v:textbox` holding no story, as Word writes one
     /// on a plain shape, makes no text box: the shape is what else it holds or
@@ -373,7 +373,7 @@ pub(crate) enum VmlKind<'a> {
     /// the format gives an empty story before it is read here.
     TextBox {
         story: &'a RawXmlElement,
-        insets: [f64; 4],
+        insets: Insets,
         fit_to_text: bool,
     },
     /// `v:textpath` (§19.1.2.23) on a plain-text WordArt shape, as in Word's
@@ -1254,23 +1254,24 @@ fn truth(s: &str) -> Option<bool> {
     }
 }
 
-/// `v:textbox@inset` (Part 4 §19.1.2.22), px: left, top, right and bottom,
+/// `v:textbox@inset` (Part 4 §19.1.2.22): left, top, right and bottom,
 /// separated by commas, or else by spaces. One missing or unread is its
-/// default, 0.1 in across and 0.05 in down.
-fn insets(raw: Option<&str>) -> [f64; 4] {
-    let mut insets = [91_440, 45_720, 91_440, 45_720].map(emu_to_px);
-    let Some(raw) = raw else { return insets };
+/// default.
+fn insets(raw: Option<&str>) -> Insets {
+    let default = Insets::text_default();
+    let raw = raw.unwrap_or_default();
     let values: Vec<&str> = if raw.contains(',') {
         raw.split(',').map(str::trim).collect()
     } else {
         raw.split_whitespace().collect()
     };
-    for (inset, value) in insets.iter_mut().zip(values) {
-        if let Some(px) = length_px(value) {
-            *inset = px;
-        }
+    let px = |at: usize, default| values.get(at).and_then(|v| length_px(v)).unwrap_or(default);
+    Insets {
+        left: px(0, default.left),
+        top: px(1, default.top),
+        right: px(2, default.right),
+        bottom: px(3, default.bottom),
     }
-    insets
 }
 
 #[cfg(test)]
@@ -1953,7 +1954,7 @@ mod tests {
                 &[],
                 &format!("<v:shape><v:textbox{attr}><w:txbxContent/></v:textbox></v:shape>"),
                 |s| match s.kind {
-                    VmlKind::TextBox { insets, .. } => insets,
+                    VmlKind::TextBox { insets: Insets { left, top, right, bottom }, .. } => [left, top, right, bottom],
                     _ => panic!("a text box"),
                 },
             )

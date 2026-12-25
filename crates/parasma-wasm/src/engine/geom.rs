@@ -21,7 +21,7 @@ mod presets;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::engine::units::EMU_PER_PX;
+use crate::engine::units::{emu_to_px, EMU_PER_PX};
 use PathCmd::*;
 
 /// One path command in shape-local px. The painter maps these 1:1 onto canvas
@@ -68,6 +68,25 @@ pub(crate) struct ShapePath {
 impl From<Vec<PathCmd>> for ShapePath {
     fn from(cmds: Vec<PathCmd>) -> Self {
         ShapePath { cmds, fill: Some(1.0), stroke: true }
+    }
+}
+
+/// How far a text stands in from each side of a box, px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Insets {
+    pub(crate) left: f64,
+    pub(crate) top: f64,
+    pub(crate) right: f64,
+    pub(crate) bottom: f64,
+}
+
+impl Insets {
+    /// Those of a text that names none: 0.1 inch at the left and the right, 0.05 inch at
+    /// the top and the bottom, in DrawingML (`bodyPr@lIns`, `@tIns`, `@rIns`, `@bIns`,
+    /// §21.1.2.1.1) and in VML (`v:textbox@inset`, Part 4 §19.1.2.22).
+    pub(crate) fn text_default() -> Self {
+        let (across, down) = (emu_to_px(91_440), emu_to_px(45_720));
+        Insets { left: across, top: down, right: across, bottom: down }
     }
 }
 

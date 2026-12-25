@@ -9,6 +9,7 @@
 use ooxml_wml::types::RunContent;
 use ooxml_xml::{PositionedNode, RawXmlElement, RawXmlNode};
 
+use crate::engine::geom::Insets;
 use crate::engine::images::PictureStyle;
 use crate::engine::raw_xml::{raw_attr, xml_local_name};
 use crate::engine::units::{parse_twips, twips_to_px};
@@ -17,8 +18,7 @@ use crate::engine::vml::{
     VmlStyle, VmlTextAnchor, VmlTextPath, VmlVBase,
 };
 use crate::wml::drawing::{
-    BoxContent, ExtractedTextBox, Insets, Room, TextBoxAnchor, TextBoxFrame, WrapInfo, WrapMode,
-    WrapTextSide,
+    BoxContent, ExtractedTextBox, Room, TextBoxAnchor, TextBoxFrame, WrapInfo, WrapMode, WrapTextSide,
 };
 use crate::wml::float::{AnchorAlign, AnchorHRelFrom, AnchorPos, AnchorVRelFrom};
 use crate::wml::float_resolve::Anchor;
@@ -169,17 +169,11 @@ pub(crate) fn legacy_vml(
     }
     if let VmlKind::TextBox {
         story,
-        insets: [left, top, right, bottom],
+        insets,
         fit_to_text,
     } = shape.kind
     {
         let content = text_box_content(elem, story)?;
-        let insets = Insets {
-            left,
-            top,
-            right,
-            bottom,
-        };
         let mut size = relative_size(
             &shape.style,
             match shape.style.size {
