@@ -52,7 +52,7 @@ fn an_unmappable_strict_uri_returns_the_error_instead_of_recursing() {
     let mut archive = super::strict::Archive::new(std::io::Cursor::new(&pkg[..])).expect("a package");
     assert!(super::strict::looks_strict(&mut archive), "fixture must take the Strict branch");
     assert!(super::strict::downgrade_strict_package(&pkg).is_none(), "nothing mappable => no rewrite");
-    assert!(super::wml_pgmar::load_docx_tolerant(pkg).is_err());
+    assert!(super::wml_pgmar::load_docx_tolerant(&pkg, &Default::default()).is_err());
 }
 
 /// An unterminated start tag ends the scan: the remainder is copied through
@@ -184,7 +184,8 @@ fn gutterless_docx_fails_strict_but_loads_tolerant() {
     );
 
     // The tolerant loader recovers it (injects gutter=0, re-parses).
-    let doc = super::load_docx_tolerant(bad).expect("tolerant load recovers gutter-less docx");
+    let repaired = Default::default();
+    let doc = super::load_docx_tolerant(&bad, &repaired).expect("tolerant load recovers gutter-less docx");
     // The recovered document has a body (the parse fully succeeded).
     assert!(doc.gen_doc().body.is_some());
 }
@@ -194,7 +195,8 @@ fn valid_docx_loads_unchanged_via_tolerant_path() {
     // A fully-valid docx parses on the FIRST attempt — the happy path is never
     // touched (the repair would be a no-op anyway, but it is never reached).
     let good = minimal_docx(true);
-    let doc = super::load_docx_tolerant(good).expect("valid docx loads");
+    let repaired = Default::default();
+    let doc = super::load_docx_tolerant(&good, &repaired).expect("valid docx loads");
     assert!(doc.gen_doc().body.is_some());
 }
 
@@ -457,7 +459,7 @@ mod wml_strict_e2e {
     fn strict_package_loads_via_downgrade() {
         let bytes = strict_docx("<w:p><w:r><w:t>Strict body</w:t></w:r></w:p>");
         assert!(
-            load_docx_tolerant(bytes).is_ok(),
+            load_docx_tolerant(&bytes, &Default::default()).is_ok(),
             "a valid ISO Strict package must load through the RULE-6 downgrade"
         );
     }
@@ -468,7 +470,7 @@ mod wml_strict_e2e {
         // re-enter the pipeline once and RULE 5 finishes the job.
         let bytes = strict_docx("<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>");
         assert!(
-            load_docx_tolerant(bytes).is_ok(),
+            load_docx_tolerant(&bytes, &Default::default()).is_ok(),
             "strict + malformed table must load (RULE 6 then RULE 5)"
         );
     }
@@ -484,7 +486,7 @@ mod wml_strict_e2e {
             ("_rels/.rels", empty_rels.as_bytes().to_vec()),
             ("word/document.xml", b"<w:document/>".to_vec()),
         ]);
-        assert!(load_docx_tolerant(bytes).is_err());
+        assert!(load_docx_tolerant(&bytes, &Default::default()).is_err());
     }
 }
 
@@ -561,7 +563,7 @@ mod wml_nesting {
         ]);
         let bytes = crate::repair::checked_docx(bytes).expect("within the limits once cut");
         assert!(
-            crate::repair::load_docx_tolerant(bytes).is_ok(),
+            crate::repair::load_docx_tolerant(&bytes, &Default::default()).is_ok(),
             "a beyond-cap nested docx must load via RULE 7 truncation"
         );
     }

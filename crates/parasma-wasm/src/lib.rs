@@ -167,7 +167,6 @@ use engine::paint::{GlyphFeatures, Kerning, RunStyle, Underline, VertAlign};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
 
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -749,10 +748,6 @@ fn find_matches_any(haystack: &str, needle: &str, opts: SearchOpts) -> bool {
 /// from the parsed package that only WML layout/render reads. Field docs are
 /// verbatim from the pre-split `Viewer`.
 pub(crate) struct WmlRenderer {
-    // Retained: owns the parsed package the renderer was built from (kept alive
-    // for future on-demand re-reads; not read on the current layout path).
-    #[allow(dead_code)]
-    doc: ooxml_wml::Document<Cursor<Vec<u8>>>,
     sections: Vec<Section>,
     /// The page colour (§17.2.1 `w:background`), drawn under everything on
     /// every page; `None` is white. Declared: the background's fill drawing
@@ -2258,7 +2253,8 @@ impl Viewer {
         // parser runs, so the text boxes and shapes Word 2010+ writes inside it
         // reach every reader as ordinary content.
         let bytes = wml::markup_compat::resolve_package(bytes);
-        let mut doc = repair::load_docx_tolerant(bytes)
+        let repaired = repair::RepairedDocx::default();
+        let mut doc = repair::load_docx_tolerant(&bytes, &repaired)
             .map_err(|e| JsValue::from_str(&format!("docx parse error: {e}")))?;
         self.page_size = PageGeometry::from_doc(&doc);
         let settings = doc.package_mut().read_part_string("word/settings.xml").unwrap_or_default();
@@ -2532,7 +2528,6 @@ impl Viewer {
         });
 
         self.loaded = LoadedDoc::Wml(WmlRenderer {
-            doc,
             sections,
             page_color,
             default_tab_stop_px,

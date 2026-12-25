@@ -93,7 +93,7 @@ mod wml_malformed;
 // RULE 2 — WML pgMar gutter (always compiled; the docx path is never feature-
 // gated).
 mod wml_pgmar;
-pub(crate) use wml_pgmar::load_docx_tolerant;
+pub(crate) use wml_pgmar::{load_docx_tolerant, RepairedDocx};
 // Re-exported only for the repair test battery (unused by the lib itself).
 #[cfg(test)]
 pub(crate) use wml_pgmar::repair_pgmar_attrs as wml_pgmar_attrs;

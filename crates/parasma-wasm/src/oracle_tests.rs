@@ -10159,7 +10159,7 @@ fn math_nested_without_end_is_refused() {
     assert!(math_text(&nested(64)).contains('x'));
     assert_eq!(math_text(&nested(65)), "");
     let endless = math_docx(&format!("<w:p><m:oMath>{}</m:oMath></w:p>", nested(50_000)));
-    assert!(crate::repair::load_docx_tolerant(endless).is_err());
+    assert!(crate::repair::load_docx_tolerant(&endless, &Default::default()).is_err());
 }
 
 /// A run of math text.
@@ -11652,7 +11652,7 @@ fn probe_open_arbitrary_docx() {
         }
     };
     let guard_ms = t0.elapsed().as_millis();
-    if let Err(e) = crate::repair::load_docx_tolerant(bytes.clone()) {
+    if let Err(e) = crate::repair::load_docx_tolerant(&bytes, &Default::default()) {
         println!("PROBE_PARSE_ERR {e}");
         return;
     }
@@ -18486,7 +18486,7 @@ fn probe_content_survival() {
             // Parse through the same passes `load_docx` runs, first: its own
             // error path needs a browser to report and aborts natively.
             let resolved = crate::wml::markup_compat::resolve_package(bytes.clone());
-            if crate::repair::load_docx_tolerant(resolved).is_err() {
+            if crate::repair::load_docx_tolerant(&resolved, &Default::default()).is_err() {
                 return "PARSEFAIL";
             }
             let mut viewer = Viewer::new().unwrap_or_else(|_| panic!("Viewer::new failed"));

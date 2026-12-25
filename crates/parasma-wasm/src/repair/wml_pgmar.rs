@@ -17,6 +17,7 @@
 //! injected 0 matches Word's rendering. Removed once the fork codegen is lenient (with
 //! the default applied at use-time so an editor round-trips absence faithfully).
 
+use std::cell::OnceCell;
 use std::io::Cursor;
 
 use ooxml_wml::Document;
@@ -39,15 +40,17 @@ const PGMAR_REQUIRED: [&str; 7] = [
 /// Try to load a `.docx` from `bytes`, falling back to the pgMar repair on a
 /// missing-attribute parse failure. The happy path (valid file) parses on the
 /// FIRST attempt and never touches the repair. On a missing-attribute failure we
-/// repair `word/document.xml`'s `<w:pgMar>` and re-parse ONCE; if the repaired
-/// bytes are byte-identical to the original (no deficient pgMar found) we do NOT
-/// retry, so the original error is returned unchanged (never masking an
-/// unrelated parse bug).
-pub(crate) fn load_docx_tolerant(
-    bytes: Vec<u8>,
-) -> Result<Document<Cursor<Vec<u8>>>, ooxml_wml::Error> {
-    let first = Document::from_reader(Cursor::new(bytes.clone()));
-    let err = match first {
+/// repair `word/document.xml`'s `<w:pgMar>` and re-parse ONCE; if no deficient
+/// pgMar is found we do NOT retry, so the original error is returned unchanged
+/// (never masking an unrelated parse bug).
+///
+/// The document reads its parts from `bytes`, or from the repaired package
+/// that is then in `repaired`.
+pub(crate) fn load_docx_tolerant<'a>(
+    bytes: &'a [u8],
+    repaired: &'a RepairedDocx,
+) -> Result<Document<Cursor<&'a [u8]>>, ooxml_wml::Error> {
+    let err = match Document::from_reader(Cursor::new(bytes)) {
         Ok(doc) => return Ok(doc),
         Err(e) => e,
     };
@@ -61,9 +64,9 @@ pub(crate) fn load_docx_tolerant(
     // unless it changed some part: a second pass finds only the URIs the first
     // could not map, changes nothing, and gives the original error.
     if is_missing_main_relationship(&err) {
-        return match super::strict::downgrade_strict_package(&bytes) {
-            Some(downgraded) => load_docx_tolerant(downgraded),
-            None => Err(err),
+        return match (super::strict::downgrade_strict_package(bytes), repaired.downgraded.get()) {
+            (Some(package), None) => load_docx_tolerant(repaired.downgraded.get_or_init(|| package), repaired),
+            _ => Err(err),
         };
     }
 
@@ -75,15 +78,18 @@ pub(crate) fn load_docx_tolerant(
     }
 
     // Resolve + repair word/document.xml, rebuild the package, re-parse once.
-    let Some(repaired) = repair_package(&bytes) else {
-        return Err(err);
-    };
-    if repaired == bytes {
-        // Nothing was deficient (the failure was elsewhere) — keep the original
-        // error rather than re-parsing identical bytes.
-        return Err(err);
+    match repair_package(bytes) {
+        Some(package) => Document::from_reader(Cursor::new(repaired.completed.get_or_init(|| package).as_slice())),
+        None => Err(err),
     }
-    Document::from_reader(Cursor::new(repaired))
+}
+
+/// The packages [`load_docx_tolerant`] writes: one downgraded from ISO Strict,
+/// and one with its missing attributes, which can be made from the first.
+#[derive(Default)]
+pub(crate) struct RepairedDocx {
+    downgraded: OnceCell<Vec<u8>>,
+    completed: OnceCell<Vec<u8>>,
 }
 
 /// `true` when `err` is the strict missing-required-attribute failure. The
@@ -102,8 +108,9 @@ fn is_missing_main_relationship(err: &ooxml_wml::Error) -> bool {
 /// Open the `.docx` bytes, locate `word/document.xml` (via the root rels'
 /// office-document relationship, falling back to the conventional path), inject
 /// the missing `<w:pgMar>` attrs, and rebuild the package with only that part
-/// rewritten. `None` on any structural read error or if the document part can't
-/// be found/read (caller keeps the original failure).
+/// rewritten. `None` on any structural read error, if the document part can't
+/// be found/read, or if nothing in it was deficient, so that the failure was
+/// elsewhere (caller keeps the original failure).
 fn repair_package(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
     let doc_path = office_document_path(&mut archive)
@@ -114,7 +121,7 @@ fn repair_package(bytes: &[u8]) -> Option<Vec<u8>> {
     let repaired_xml =
         super::wml_malformed::normalize_malformed_wml(&repair_pgmar_attrs(&doc_xml));
     if repaired_xml == doc_xml {
-        return Some(bytes.to_vec()); // signals "nothing deficient found"
+        return None;
     }
     replace_parts(bytes, &[(doc_path, repaired_xml)])
 }

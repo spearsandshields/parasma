@@ -1760,13 +1760,13 @@ fn resolve_chart_xml(
 /// again — parsed every slide part TWICE. Measured on a 200-slide synthetic
 /// deck: 20.2 ms for the probe+re-parse pair against 9.3 ms for one parse, i.e.
 /// 10.9 ms (24% of the whole load) spent producing a value that was dropped. It
-/// also held three copies of the deck bytes at once (caller + two `Cursor`
-/// owners); now two.
+/// also held three copies of the deck bytes at once; now the caller's is the
+/// only one.
 ///
 /// Returns the repaired bytes as well, if it was those that parsed.
 fn parse_presentation_tolerant(bytes: &[u8]) -> Result<(Vec<ooxml_pml::Slide>, Option<Vec<u8>>), JsValue> {
     // First attempt on the original bytes.
-    let first_err = match load_slides(bytes.to_vec()) {
+    let first_err = match load_slides(bytes) {
         Ok(slides) => return Ok((slides, None)),
         Err(e) => e,
     };
@@ -1784,7 +1784,7 @@ fn parse_presentation_tolerant(bytes: &[u8]) -> Result<(Vec<ooxml_pml::Slide>, O
     let Some(repaired) = crate::repair::load_pptx_tolerant(bytes) else {
         return Err(JsValue::from_str(&format!("pptx parse failed: {first_err}")));
     };
-    match load_slides(repaired.clone()) {
+    match load_slides(&repaired) {
         Ok(slides) => Ok((slides, Some(repaired))),
         Err(e) => Err(crate::repair::pml_custgeom_error(e)),
     }
@@ -1840,9 +1840,9 @@ thread_local! {
 
 /// Build a `Presentation` over `bytes` and parse every slide. A missing-attribute
 /// slide-parse failure surfaces here, where [`parse_presentation_tolerant`]'s
-/// dispatch can react to it. The `Presentation` (and its owning copy of the deck
-/// bytes) is dropped on return — the slides are owned values.
-fn load_slides(bytes: Vec<u8>) -> Result<Vec<ooxml_pml::Slide>, ooxml_pml::Error> {
+/// dispatch can react to it. The `Presentation` is dropped on return — the
+/// slides are owned values.
+fn load_slides(bytes: &[u8]) -> Result<Vec<ooxml_pml::Slide>, ooxml_pml::Error> {
     #[cfg(test)]
     SLIDE_PARSE_COUNT.with(|c| c.set(c.get() + 1));
     ooxml_pml::Presentation::from_reader(Cursor::new(bytes))?.slides()
