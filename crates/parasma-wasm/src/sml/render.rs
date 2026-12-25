@@ -503,7 +503,7 @@ fn bands_around(rails: &[f64], from: f64, to: f64) -> Range<usize> {
 fn visible_blanks(page: &SheetPage, view: Rect) -> Vec<Alike> {
     let cols = bands_around(&page.col_rails, view.x0, view.x1);
     let rows = bands_around(&page.row_rails, view.y0, view.y1);
-    let mut looks = Looks::new(&page.formats, &page.tables);
+    let mut looks = Looks::new(&page.formats, &page.tables, &page.rules);
     let mut shown = Vec::new();
     for blank in &page.blanks {
         blank.stretches(page, cols.clone(), rows.clone(), &mut looks, &mut shown);

@@ -94,6 +94,16 @@ are held stable regardless.
   colours of the workbook's theme. What a cell has of its own goes before the
   table's. The stripes go on evenly where rows are hidden. Tables in a style that the
   workbook defines itself show without it, as before.
+- Spreadsheets: conditional formatting shows, on the screen and in print, for rules
+  that compare a cell with a number, a text, or TRUE or FALSE, that look for a text
+  in it, or that are for blank cells or for errors. A cell that meets such a rule
+  has its colours, font, lines and number format, also where it is empty or in a
+  table. The order of the rules counts, and so does "Stop If True". Rules with
+  other formulas, those for the top values, averages, duplicates and dates, and
+  colour scales, data bars and icons still show nothing. Where a rule with a format
+  cannot be worked out, a weaker one does not show in its place. A search finds a
+  number as the cell's own format writes it, and a copy has it so. A cell is asked
+  for at most 100 rules, the first ones in their order.
 - Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and
   the first column that the file writes, so the empty ones before them were
   missing. Printed pages still begin there.

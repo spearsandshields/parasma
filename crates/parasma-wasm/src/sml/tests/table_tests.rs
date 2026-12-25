@@ -4,6 +4,7 @@
 use crate::engine::border::{Edge, LineStyle};
 use crate::sml::fill::CellFill;
 use crate::sml::grid::SheetPage;
+use crate::sml::look::Part;
 use crate::sml::table::TableStyle;
 use crate::sml::table_styles::built_in;
 use crate::sml::SmlRenderer;
@@ -27,7 +28,8 @@ const CELL: (f64, f64) = (61.0, 20.0);
 
 /// The text of format 0 and of the Normal style has the theme's black. Format 1 has a yellow
 /// fill, 2 the same black as a colour of its own, 3 bold text, 4 a thin red box, 5 text of
-/// 14 points, and 6 a font that says it is not bold.
+/// 14 points, and 6 a font that says it is not bold. A rule can give a cell a yellow fill (0)
+/// or a thin red line below it (1).
 fn styles() -> String {
     let font = |parts: &str| format!(r#"<font>{parts}<name val="Calibri"/></font>"#);
     let black = r#"<sz val="11"/><color theme="1"/>"#;
@@ -36,7 +38,7 @@ fn styles() -> String {
         .concat();
     let red = ["left", "right", "top", "bottom"].map(|side| format!(r#"<{side} style="thin"><color rgb="FFFF0000"/></{side}>"#)).concat();
     format!(
-        r#"<styleSheet xmlns="{NS}"><fonts>{fonts}</fonts><fills><fill/><fill/><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders><border/><border>{red}</border></borders><cellStyleXfs><xf fontId="0"/></cellStyleXfs><cellXfs><xf/><xf fillId="2"/><xf fontId="1"/><xf fontId="2"/><xf borderId="1"/><xf fontId="3"/><xf fontId="4"/></cellXfs></styleSheet>"#
+        r#"<styleSheet xmlns="{NS}"><fonts>{fonts}</fonts><fills><fill/><fill/><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders><border/><border>{red}</border></borders><cellStyleXfs><xf fontId="0"/></cellStyleXfs><cellXfs><xf/><xf fillId="2"/><xf fontId="1"/><xf fontId="2"/><xf borderId="1"/><xf fontId="3"/><xf fontId="4"/></cellXfs><dxfs><dxf><fill><patternFill><bgColor rgb="FFFFFF00"/></patternFill></fill></dxf><dxf><border><bottom style="thin"><color rgb="FFFF0000"/></bottom></border></dxf></dxfs></styleSheet>"#
     )
 }
 
@@ -138,20 +140,28 @@ fn the_built_in_styles_are_those_of_the_standard() {
     let thin = |color| edge(1.0, color, LineStyle::Single);
     // Whether it is bold, its text, its fill, and its lines.
     type Look<'a> = (bool, &'a str, &'a str, [Option<Edge>; 6]);
+    let none = || [const { None }; 6];
     let looks = |style: &TableStyle, expected: [Option<Look>; 9], name: &str| {
         for (element, (dxf, look)) in style.iter().zip(expected).enumerate() {
             let have = dxf.as_ref().map(|dxf| {
-                let fill = match dxf.fill.as_deref() {
-                    None => "",
-                    Some(CellFill::Solid(color)) => color,
-                    other => panic!("{other:?}"),
-                };
-                (dxf.bold == Some(true), dxf.color.as_deref().unwrap_or(""), fill, dxf.lines.clone())
+                let mut have: Look = (false, "", "", none());
+                for part in &dxf.0 {
+                    match part {
+                        Part::Bold(on) => have.0 = *on,
+                        Part::Color(color) => have.1 = color,
+                        Part::Fill(Some(fill)) => match &**fill {
+                            CellFill::Solid(color) => have.2 = color,
+                            other => panic!("{other:?}"),
+                        },
+                        Part::Line(place, edge) => have.3[*place] = Some(edge.clone()),
+                        other => panic!("{other:?}"),
+                    }
+                }
+                have
             });
             assert_eq!(have, look, "{name}, element {element}");
         }
     };
-    let none = || [const { None }; 6];
     let top = |line| [None, None, line, None, None, None];
     let bottom = |line| [None, None, None, line, None, None];
     let band = |fill| Some((false, "", fill, none()));
@@ -366,6 +376,23 @@ fn a_merged_region_in_a_table_has_the_look_of_its_first_cell_and_no_line_of_the_
     }
 }
 
+/// As Excel for Mac has it, the line aside: a rule goes over the table, part by part.
+#[test]
+fn a_rule_goes_over_the_table() {
+    let rules = ["0", "1"].map(|dxf| {
+        format!(r#"<conditionalFormatting sqref="B2:C3"><cfRule type="notContainsErrors" dxfId="{dxf}" priority="1"/></conditionalFormatting>"#)
+    });
+    let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="2"><c r="B2" t="str"><v>head</v></c></row><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
+    let r = open(&format!("{sheet}{}", rules.concat()), &[&table(r#"ref="B2:D5""#, r#"name="TableStyleMedium2" showRowStripes="1""#)]);
+    for view in views(&r, &calibri_font_cache()) {
+        assert_eq!([2, 3, 4].map(|column| ground(&view, column, 2)), [YELLOW, YELLOW, ACCENT], "written or not");
+        let head = view.texts.iter().find(|text| text.text == "head").expect("the header");
+        assert!(head.color == WHITE && head.font.contains("bold"), "the rest is the table's: {head:?}");
+        assert_eq!([2, 3, 4].map(|column| edges(&view, column, 3)[0]), ["#FF0000", "#FF0000", LIGHT], "above row 3");
+        assert_eq!([2, 3, 4].map(|column| edges(&view, column, 4)[0]), ["#FF0000", "#FF0000", LIGHT], "above row 4");
+    }
+}
+
 #[test]
 fn a_table_over_all_rows_of_a_sheet_costs_no_more_than_its_view() {
     let fc = calibri_font_cache();
@@ -376,7 +403,7 @@ fn a_table_over_all_rows_of_a_sheet_costs_no_more_than_its_view() {
         assert!(page.blanks.len() <= 5, "around the two cells: {:?}", page.blanks);
     }
     let page = r.window_page(0, &fc, 1_048_570, 1_048_576, 1200.0).expect("a window");
-    let mut looks = crate::sml::look::Looks::new(&page.formats, &page.tables);
+    let mut looks = crate::sml::look::Looks::new(&page.formats, &page.tables, &page.rules);
     let mut found = Vec::new();
     page.blanks[0].stretches(&page, 0..5, 0..7, &mut looks, &mut found);
     let filled: Vec<_> = found.iter().filter(|(cols, ..)| cols.start == 0).map(|(.., look)| look.fill.is_some()).collect();

@@ -208,6 +208,9 @@ impl Open {
 /// last one the right edge. In public files that it wrote, all cells along a side
 /// have the edge, or none. Declared, not measured in Excel: a box that a program
 /// gives to the first cell alone shows only as far as that cell goes.
+///
+/// The lines of a rule (§18.3.1.10) that the first cell meets go around the region, which is
+/// one cell. Declared, not seen in Excel.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Outline {
     /// The left and the right side, from top to bottom.
@@ -218,8 +221,14 @@ pub(crate) struct Outline {
 
 impl Outline {
     /// The border around `region` on `page`, which has its rows and columns
-    /// already. `row_at` gives the rows of the sheet.
-    pub(crate) fn of<'a>(region: &MergeRegion, page: &SheetPage, row_at: &impl Fn(u32) -> Option<&'a RowData>) -> Self {
+    /// already. `row_at` gives the rows of the sheet, and `ruled` has the lines of rules at
+    /// the sides of the region.
+    pub(crate) fn of<'a>(
+        region: &MergeRegion,
+        page: &SheetPage,
+        row_at: &impl Fn(u32) -> Option<&'a RowData>,
+        ruled: &[Option<Edge>; 4],
+    ) -> Self {
         let (first_row, first_col) = (page.row_numbers[0], page.first_col);
         let last_row = first_row + page.row_numbers.len() as u32 - 1;
         let last_col = first_col + page.col_rails.len() as u32 - 2;
@@ -229,7 +238,13 @@ impl Outline {
             let on_page = (first_row..=last_row).contains(&row) && (first_col..=last_col).contains(&col);
             on_page.then(|| format_at(row_at(row), &page.columns, &page.formats, col))
         };
-        let borders = |look: Option<(u16, u32)>| page.formats.get(look?.0).borders.clone();
+        let borders = |look: Option<(u16, u32)>| {
+            let mut borders = page.formats.get(look?.0).borders.clone();
+            for (side, line) in ruled.iter().enumerate().filter(|(_, line)| line.is_some()) {
+                Rc::make_mut(borders.get_or_insert_default())[side].clone_from(line);
+            }
+            borders
+        };
 
         let mut down = Vec::new();
         for row in region.min_row.max(first_row)..=region.max_row.min(last_row) {

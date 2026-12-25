@@ -14,8 +14,8 @@ use ooxml_sml::ext::{
     BorderExt, BorderPropertiesExt, CellAlignmentExt, FontExt, FormatExt,
 };
 use ooxml_sml::types::{
-    BooleanProperty, Border, BorderProperties, BorderStyle, CellAlignment, Font, Format,
-    HorizontalAlignment, Stylesheet, UnderlineStyle, VerticalAlignRun, VerticalAlignment,
+    Border, BorderProperties, BorderStyle, CellAlignment, Font, Format, HorizontalAlignment,
+    Stylesheet, UnderlineStyle, VerticalAlignment,
 };
 
 use crate::engine::border::{Edge, LineStyle};
@@ -26,7 +26,7 @@ use crate::engine::raw_xml::decode_char_refs;
 use crate::engine::units::pt_to_px;
 
 use super::fill::{CellFill, MOST_PATTERNS};
-use super::look::Own;
+use super::look::{Dxf, Part};
 use super::model::{normal_xf, section_color, CellValue, ColorCtx, HAlign, SheetFont};
 use super::wrap::{BrokenLines, Ruler};
 
@@ -54,24 +54,18 @@ impl CellFont {
     /// What the record leaves out is as in the `normal` font. Declared, not
     /// measured in Excel: the standard says that a file may leave out a face
     /// and a size, and not what they are then.
-    ///
-    /// §18.8.2: `<b/>` without `@val` means bold. The parser's own `is_bold`
-    /// takes it for the opposite.
     fn read(font: &Font, normal: &SheetFont, colors: &ColorCtx) -> Self {
-        let on = |prop: &Option<Box<BooleanProperty>>| prop.as_ref().is_some_and(|p| p.value.unwrap_or(true));
-        CellFont {
-            face: SheetFont::read(font, normal),
-            bold: on(&font.b),
-            italic: on(&font.i),
-            strikethrough: on(&font.strike),
-            underline: font.u.as_ref().map_or(UnderlineStyle::None, |u| u.value.unwrap_or(UnderlineStyle::Single)),
-            vert_align: match font.vert_align.as_ref().map(|v| v.value) {
-                Some(VerticalAlignRun::Superscript) => VertAlign::Superscript,
-                Some(VerticalAlignRun::Subscript) => VertAlign::Subscript,
-                _ => VertAlign::Baseline,
-            },
-            color: colors.or(font.font_color(), AUTOMATIC),
-        }
+        let mut read = CellFont {
+            face: normal.clone(),
+            bold: false,
+            italic: false,
+            strikethrough: false,
+            underline: UnderlineStyle::None,
+            vert_align: VertAlign::Baseline,
+            color: AUTOMATIC.to_string(),
+        };
+        Part::of_font(font, colors).for_each(|part| read.set(&part));
+        read
     }
 }
 
@@ -245,7 +239,7 @@ impl CellFormat {
     }
 }
 
-/// The most formats, fonts, fills and borders that are read, each. Excel has
+/// The most formats, fonts, fills, borders and differential formats that are read, each. Excel has
 /// 65,490 cell formats at most. What names a later one names none that is there.
 const MAX_RECORDS: usize = 1 << 16;
 
@@ -258,7 +252,9 @@ const MAX_CODES: usize = 1 << 20;
 /// one.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CellFormats {
-    list: Vec<(Rc<CellFormat>, Own)>,
+    list: Vec<(Rc<CellFormat>, u32)>,
+    /// The differential formats (§18.8.15), which the rules of the sheets name.
+    pub(super) dxfs: Vec<Rc<Dxf>>,
     /// [`ColorCtx::indexed`].
     palette: Vec<String>,
     /// Where the shared strings are in memory whose parts have fonts of their own.
@@ -282,9 +278,9 @@ impl CellFormats {
     /// style (`cellStyleXfs`). The standard has no value for a flag that is not
     /// there, and most programs leave them out of formats they mean to be seen.
     ///
-    /// A part is a format's [`Own`] if it is not that of the Normal style. Measured in
-    /// Excel for Mac: a cell in a table keeps the parts that are its own and takes the
-    /// others from the table's style. The colour of its text is told by how the file
+    /// With each goes which of its parts are its own ([`Self::shared`]): those that are not
+    /// as in the Normal style. Measured in Excel for Mac: a cell in a table keeps them and
+    /// takes the others from the table's style. The colour of its text is told by how the file
     /// writes it, not by what it comes to: black as `@rgb` is the cell's own where the
     /// Normal style has the theme's black. `<b val="0"/>` is as no `<b>` at all.
     ///
@@ -323,19 +319,21 @@ impl CellFormats {
         let (usual, usual_color) = (format(normal_xf), color(normal_xf).flatten());
         let mut record = |xf: &Format| {
             let format = format(xf);
-            let own = Own {
-                color: color(xf).is_some_and(|color| color != usual_color),
-                bold: format.font.bold != usual.font.bold,
-                fill: format.fill != usual.fill,
-            };
-            (Rc::new(format), own)
+            let own = [
+                (Part::COLOR, color(xf).is_some_and(|color| color != usual_color)),
+                (Part::BOLD, format.font.bold != usual.font.bold),
+                (Part::FILL, format.fill != usual.fill),
+            ];
+            (Rc::new(format), own.into_iter().filter(|(_, is_own)| *is_own).map(|(bit, _)| bit).sum())
         };
         let xfs = stylesheet.cell_xfs.iter().flat_map(|l| &l.xf);
         let mut list: Vec<_> = xfs.take(MAX_RECORDS).map(&mut record).collect();
         if list.is_empty() {
             list.push(record(&no_xf));
         }
-        CellFormats { list, palette: colors.indexed.clone(), mixed: HashSet::new(), normal, date1904, broken: BrokenLines::default() }
+        let dxfs = stylesheet.dxfs.iter().flat_map(|l| &l.dxf).take(MAX_RECORDS);
+        let dxfs = dxfs.map(|dxf| Rc::new(Dxf::read(dxf, colors, &patterns, &mut codes))).collect();
+        CellFormats { list, dxfs, palette: colors.indexed.clone(), mixed: HashSet::new(), normal, date1904, broken: BrokenLines::default() }
     }
 
     /// The place of the format a cell names with `@s`, which is 0 where it
@@ -348,8 +346,8 @@ impl CellFormats {
         &self.shared(place).0
     }
 
-    /// The format, and which of its parts are its own.
-    pub(super) fn shared(&self, place: u16) -> &(Rc<CellFormat>, Own) {
+    /// The format, and the bits ([`Part`]) of what in it is its own.
+    pub(super) fn shared(&self, place: u16) -> &(Rc<CellFormat>, u32) {
         &self.list[usize::from(place)]
     }
 
@@ -433,23 +431,23 @@ fn named<U: ?Sized>(records: &[Option<Rc<U>>], id: u32) -> Option<Rc<U>> {
 
 /// The number formats of a workbook, each read when a cell format first names
 /// it.
-struct NumberFormats<'a> {
+pub(super) struct NumberFormats<'a> {
     /// The codes of the file by `numFmtId` (§18.8.30), the first where two have
     /// the same.
     codes: HashMap<u32, &'a str>,
-    read: HashMap<u32, Option<Rc<NumberFormat>>>,
+    by_id: HashMap<u32, Option<Rc<NumberFormat>>>,
     /// How many bytes of codes are still read ([`MAX_CODES`]).
     left: usize,
     date1904: bool,
 }
 
 impl<'a> NumberFormats<'a> {
-    fn new(stylesheet: &'a Stylesheet, date1904: bool) -> Self {
+    pub(super) fn new(stylesheet: &'a Stylesheet, date1904: bool) -> Self {
         let mut codes = HashMap::new();
         for nf in stylesheet.num_fmts.iter().flat_map(|l| &l.num_fmt) {
             codes.entry(nf.number_format_id).or_insert(nf.format_code.as_str());
         }
-        NumberFormats { codes, read: HashMap::new(), left: MAX_CODES, date1904 }
+        NumberFormats { codes, by_id: HashMap::new(), left: MAX_CODES, date1904 }
     }
 
     /// `None` for General, and for an id that has no code.
@@ -457,19 +455,22 @@ impl<'a> NumberFormats<'a> {
         if id == 0 {
             return None;
         }
-        if let Some(read) = self.read.get(&id) {
+        if let Some(read) = self.by_id.get(&id) {
             return read.clone();
         }
         let code = numfmt::resolve_format_code(id, self.codes.get(&id).map(|code| (id, *code)));
-        let format = code.filter(|code| code.len() <= self.left).map(|code| {
-            self.left -= code.len();
-            // The parser hands an attribute over as the file has it, a quote as
-            // `&quot;` and perhaps a euro sign as `&#8364;`. Both end in the
-            // character that parts the sections.
-            Rc::new(NumberFormat::parse(&decode_char_refs(&code)).with_1904(self.date1904))
-        });
-        self.read.insert(id, format.clone());
+        let format = code.and_then(|code| self.read(&code));
+        self.by_id.insert(id, format.clone());
         format
+    }
+
+    /// The one with a `code` as the parser hands it over, unless it is too long to be read.
+    ///
+    /// That is the attribute as the file has it, a quote as `&quot;` and perhaps a euro sign
+    /// as `&#8364;`. Both end in the character that parts the sections.
+    pub(super) fn read(&mut self, code: &str) -> Option<Rc<NumberFormat>> {
+        self.left = self.left.checked_sub(code.len())?;
+        Some(Rc::new(NumberFormat::parse(&decode_char_refs(code)).with_1904(self.date1904)))
     }
 }
 
@@ -483,7 +484,7 @@ fn cell_borders(border: &Border, colors: &ColorCtx) -> Option<CellBorders> {
     edges.iter().any(Option::is_some).then_some(edges)
 }
 
-fn border_edge(side: &BorderProperties, colors: &ColorCtx) -> Option<Edge> {
+pub(super) fn border_edge(side: &BorderProperties, colors: &ColorCtx) -> Option<Edge> {
     line(side.border_style()?, colors.or(side.border_color(), AUTOMATIC))
 }
 

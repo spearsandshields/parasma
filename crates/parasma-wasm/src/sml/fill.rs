@@ -94,6 +94,23 @@ impl CellFill {
         Some(if left > 0 { fill } else { CellFill::Solid(fill.flat().into_owned()) })
     }
 
+    /// That of a differential format (§18.8.14): `None` if it says nothing of the fill, and
+    /// `Some(None)` if it takes the cell's away.
+    ///
+    /// Measured in Excel for Mac, as the standard does not tell these from the fills of cells
+    /// (§18.8.20): one without `@patternType` is solid, and a solid one is of `bgColor`, where
+    /// a cell's is of `fgColor`. Without that colour it says nothing. A written `none` leaves
+    /// the cell without a fill, whatever colours it names. A pattern is read as in a cell.
+    pub(super) fn read_dxf(fill: &Fill, colors: &ColorCtx, patterns: &Cell<usize>) -> Option<Option<Self>> {
+        match fill.pattern_fill() {
+            Some(pattern) if matches!(pattern.pattern_type(), None | Some(PatternType::Solid)) => {
+                Some(Some(CellFill::Solid(colors.or(Some(pattern.background_color()?), WINDOW))))
+            }
+            Some(_) => Some(Self::read(fill, colors, patterns)),
+            None => Self::read(fill, colors, patterns).map(Some),
+        }
+    }
+
     /// §18.8.24. Declared: one that goes out from a rectangle in the cell (`path`) is
     /// drawn in one colour, [`Self::flat`].
     fn gradient(gradient: &GradientFill, colors: &ColorCtx) -> Option<Self> {

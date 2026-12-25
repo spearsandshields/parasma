@@ -5,8 +5,8 @@
 //! (§18.3.1.73, §18.3.1.13) and writes none of its cells. They are kept and
 //! drawn as rectangles, so that a view costs no more than the cells written in
 //! it and the `<col>` records over it, however far the format reaches. Those in a
-//! table (§18.5.1.2) take their look from its style as well. It is made for the
-//! cells in view alone.
+//! table (§18.5.1.2) take their look from its style as well, and a rule (§18.3.1.10)
+//! can be met by a cell that holds nothing. It is made for the cells in view alone.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -15,6 +15,7 @@ use super::format::{CellFormat, CellFormats};
 use super::grid::SheetPage;
 use super::look::Looks;
 use super::model::{CellModel, ColRun, RowData, MAX_ADDRESSABLE_COL};
+use super::rules::RuleWalk;
 
 /// The format of the cell of a row in column `col` where the sheet does not
 /// write it, as its place in `formats`, and the last column up to which all have
@@ -69,6 +70,8 @@ pub(crate) struct Blank {
     pub(crate) row_format: Option<u16>,
     /// The number of the table that they are in ([`super::table::Tables`]), if any.
     pub(crate) table: Option<u16>,
+    /// The rules that show in them ([`super::rules::Rules::shown`]).
+    pub(crate) rules: Vec<u16>,
 }
 
 /// Cells next to each other that look alike: the bands of their columns and of their rows
@@ -94,7 +97,7 @@ impl Blank {
                 }
                 let cols = next..end.min(band(last) + 1);
                 next = cols.end;
-                found.push((cols, row..row + step, looks.of(format, self.table, (page.row_numbers[row], col))));
+                found.push((cols, row..row + step, looks.of(format, self.table, &self.rules, (page.row_numbers[row], col))));
             }
         }
     }
@@ -132,37 +135,46 @@ impl<'a> Blanks<'a> {
         Blanks { formats, cols, columns_show, found: Vec::new(), last_row: Vec::new() }
     }
 
-    /// Whether `row` can have a cell to add that is in no table: `None` is a row the sheet
-    /// does not write.
+    /// Whether `row` can have a cell to add that is in no table and shows no rule: `None` is
+    /// a row the sheet does not write.
     pub(crate) fn show(&self, row: Option<&RowData>) -> bool {
         row.and_then(|row| row.format).map_or(self.columns_show, |format| self.formats.get(format).has_ink())
     }
 
     /// Add cells of `row`, which is number `number` of the page and has `places` at its
-    /// columns: those that are free.
-    pub(crate) fn add(&mut self, number: usize, row: Option<&RowData>, places: &[Place]) {
+    /// columns, and `rules` for its cells: those that are free.
+    pub(super) fn add(&mut self, number: usize, row: Option<&RowData>, places: &[Place], rules: &RuleWalk) {
         let above = std::mem::take(&mut self.last_row);
         let (row_format, shows) = (row.and_then(|row| row.format), self.show(row));
         let mut next = self.cols.0;
         for same in places.chunk_by(|a, b| a == b) {
-            let cols = (next, next + same.len() as u32 - 1);
-            next = cols.1 + 1;
-            let table = match same[0] {
-                Place::Free(table) if shows || table.is_some() => table,
-                _ => continue,
-            };
-            // The same cells of the row above are one rectangle with these.
-            let one = above.binary_search_by_key(&cols.0, |&blank| self.found[blank].cols.0).ok().map(|i| above[i]);
-            let goes_on = |blank: &usize| {
-                let blank = &self.found[*blank];
-                (blank.cols, blank.row_format, blank.table) == (cols, row_format, table) && blank.rows.1 + 1 == number
-            };
-            let blank = one.filter(goes_on).unwrap_or_else(|| {
-                self.found.push(Blank { rows: (number, number), cols, row_format, table });
-                self.found.len() - 1
-            });
-            self.found[blank].rows.1 = number;
-            self.last_row.push(blank);
+            let end = next + same.len() as u32;
+            while next < end {
+                let first = next;
+                let Place::Free(table) = same[0] else {
+                    next = end;
+                    continue;
+                };
+                let (rules, last) = rules.on_empty(first);
+                let cols = (first, last.min(end - 1));
+                next = cols.1 + 1;
+                if !shows && table.is_none() && rules.is_empty() {
+                    continue;
+                }
+                // The same cells of the row above are one rectangle with these.
+                let one = above.binary_search_by_key(&cols.0, |&blank| self.found[blank].cols.0).ok().map(|i| above[i]);
+                let goes_on = |blank: &usize| {
+                    let blank = &self.found[*blank];
+                    let same = (blank.cols, blank.row_format, blank.table) == (cols, row_format, table);
+                    same && blank.rules == rules && blank.rows.1 + 1 == number
+                };
+                let blank = one.filter(goes_on).unwrap_or_else(|| {
+                    self.found.push(Blank { rows: (number, number), cols, row_format, table, rules: rules.to_vec() });
+                    self.found.len() - 1
+                });
+                self.found[blank].rows.1 = number;
+                self.last_row.push(blank);
+            }
         }
     }
 

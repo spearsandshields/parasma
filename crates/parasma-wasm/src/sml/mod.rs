@@ -38,6 +38,7 @@ pub(crate) mod merges;
 pub(crate) mod model;
 pub(crate) mod pane;
 pub(crate) mod render;
+mod rules;
 pub(crate) mod select;
 pub(crate) mod shim;
 mod table;
@@ -66,6 +67,7 @@ use crate::repair::strict::downgrade_strict_package;
 use format::CellFormats;
 use grid::{paginate, PageBox, SheetPage};
 use index::{IndexGeom, SheetIndex};
+use look::Looks;
 use model::{SheetFont, SheetModel};
 use shim::SheetWarning;
 
@@ -221,10 +223,11 @@ pub(crate) const MAX_REPEATED_BYTES: usize = 64 * 1024 * 1024;
 /// guess by its length ([`wrap::count_lines`]).
 const MAX_FITTED_BYTES: usize = 64 * 1024 * 1024;
 
-/// Each face that the fonts of `stylesheet` name, once, after the one of the
-/// `normal` font.
+/// Each face that the fonts of `stylesheet` name, those of the formats that rules lay
+/// over cells among them, once, after the one of the `normal` font.
 fn font_families(normal: &SheetFont, stylesheet: &ooxml_sml::types::Stylesheet) -> Vec<String> {
-    let named = stylesheet.fonts.iter().flat_map(|l| &l.font).filter_map(model::face_name);
+    let of_dxfs = stylesheet.dxfs.iter().flat_map(|l| &l.dxf).filter_map(|dxf| dxf.font.as_deref());
+    let named = stylesheet.fonts.iter().flat_map(|l| &l.font).chain(of_dxfs).filter_map(model::face_name);
     let mut seen = HashSet::new();
     std::iter::once(&*normal.family).chain(named).filter(|n| seen.insert(*n)).map(str::to_string).collect()
 }
@@ -280,6 +283,9 @@ impl SmlRenderer {
         let (mut indexes, warnings) = index_sheets(names, |i| wb.sheet_xml(i).map_err(|e| e.to_string()), &formats, MAX_REPEATED_BYTES);
         if let Some(pkg) = &mut opc_pkg {
             table::read_tables(pkg, &book, &color_ctx, &mut indexes);
+        }
+        for index in &mut indexes {
+            rules::read_rules(index, &formats, &color_ctx);
         }
 
         // Anchored pictures + embedded charts — the same shared OPC handle
@@ -774,7 +780,10 @@ impl SmlRenderer {
         let Some(cm) = rd.cells.iter().find(|c| c.col == col) else {
             return Some((a1, String::new(), String::new()));
         };
-        Some((a1, cm.value.bar_text().to_string(), cm.text.get().into_owned()))
+        // A rule can give the cell a number format of its own.
+        let ruled = idx.rules.shown_at((row, col), &cm.value);
+        let look = Looks::new(&self.formats, &idx.tables, &idx.rules).of(cm.format, None, &ruled, (row, col));
+        Some((a1, cm.value.bar_text().to_string(), cm.text_in(&look, &self.formats).get().into_owned()))
     }
 
     /// Geometry-only grid hit-test for cell selection.
@@ -1033,6 +1042,7 @@ impl SmlRenderer {
                 charts,
                 merges: idx.merges.clone(),
                 tables: idx.tables.clone(),
+                rules: idx.rules.clone(),
             },
             self.page_box,
         ))
@@ -1101,6 +1111,7 @@ impl SmlRenderer {
             col_widths_degraded: idx.col_widths_degraded,
             merges: idx.merges.clone(),
             tables: idx.tables.clone(),
+            rules: idx.rules.clone(),
             drawings: self.drawings.get(&*idx.name).cloned().unwrap_or_default(),
             charts: self.charts.get(&*idx.name).cloned().unwrap_or_default(),
         })

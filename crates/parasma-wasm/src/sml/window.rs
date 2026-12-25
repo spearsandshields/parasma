@@ -225,6 +225,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         columns: index.col_runs.clone(),
         formats: w.formats.clone(),
         tables: index.tables.clone(),
+        rules: index.rules.clone(),
         view: index.view,
         content_h: geom.content_h,
         first_col: min_col,
@@ -255,7 +256,8 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
 /// understating stamp never cuts content. A sheet with present-but-valueless
 /// rows clips to a default blank grid; a fully-empty sheet returns `None`
 /// (paginate's empty-sheet synthesis). Declared: a table (§18.5.1.2) does not extend
-/// the range, so on paper its rows after the last one with a value are not there.
+/// the range, so on paper its rows after the last one with a value are not there. Nor does
+/// a rule (§18.3.1.10) that empty cells meet.
 pub(crate) fn print_range(index: &SheetIndex) -> Option<(u32, u32, u32, u32)> {
     let v1 = index.used_range_v1?;
 

@@ -7,7 +7,7 @@ use ooxml_sml::types::{BorderStyle, Color};
 
 use super::fill::CellFill;
 use super::format::line;
-use super::look::Dxf;
+use super::look::{Dxf, Part};
 use super::model::ColorCtx;
 use super::table::TableStyle;
 
@@ -16,8 +16,9 @@ use super::table::TableStyle;
 /// Two bytes say which elements of a [`TableStyle`] there are, the first in the lowest bit.
 /// Each that is there begins with a byte: 1 for bold, 2 for a colour of text, 4 for a fill,
 /// and from the fourth bit on how many kinds of lines it has. The colour of the text and that
-/// of the fill follow, and two bytes for each kind of line: the lines of [`Dxf::lines`] that
-/// it is, in the lower six bits, and thin, medium, thick or double, then its colour.
+/// of the fill follow, and two bytes for each kind of line: which of the six it is
+/// ([`Part::Line`]), a bit for each, and in the upper two bits thin, medium, thick or double,
+/// then its colour.
 ///
 /// A colour is light 1, dark 1, the accent, or the one after it, in the upper four bits, and
 /// a place in [`TINTS`].
@@ -88,22 +89,25 @@ pub(super) fn built_in(name: &str, colors: &ColorCtx) -> Option<TableStyle> {
     Some(std::array::from_fn(|element| {
         (elements >> element & 1 == 1).then(|| {
             let has = next();
-            let mut dxf = Dxf { bold: (has & 1 != 0).then_some(true), ..Dxf::default() };
+            let mut parts = Vec::new();
+            if has & 1 != 0 {
+                parts.push(Part::Bold(true));
+            }
             if has & 2 != 0 {
-                dxf.color = color(next());
+                parts.extend(color(next()).map(Part::Color));
             }
             if has & 4 != 0 {
-                dxf.fill = color(next()).map(|color| Rc::new(CellFill::Solid(color)));
+                parts.extend(color(next()).map(|color| Part::Fill(Some(Rc::new(CellFill::Solid(color))))));
             }
             for _ in 0..has >> 3 {
                 let kind = next();
                 let style = [BorderStyle::Thin, BorderStyle::Medium, BorderStyle::Thick, BorderStyle::Double][kind >> 6];
                 let edge = color(next()).and_then(|color| line(style, color));
-                for side in (0..6).filter(|side| kind >> side & 1 == 1) {
-                    dxf.lines[side].clone_from(&edge);
-                }
+                parts.extend(edge.iter().flat_map(|edge| {
+                    (0..6).filter(|side| kind >> side & 1 == 1).map(|side| Part::Line(side, edge.clone()))
+                }));
             }
-            dxf
+            Dxf(parts)
         })
     }))
 }

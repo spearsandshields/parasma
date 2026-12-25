@@ -25,10 +25,11 @@ use crate::engine::units::pt_to_px;
 use crate::repair::xml_scan::find_tag_end;
 
 use super::blank::blank_format;
-use super::format::CellFormats;
+use super::format::{CellFormat, CellFormats};
 use super::heights::{given, RowHeights};
 use super::index::attr_val;
 use super::merges::Merges;
+use super::rules::Rules;
 use super::table::Tables;
 use super::text;
 
@@ -58,6 +59,12 @@ pub(super) fn face_name(font: &Font) -> Option<&str> {
     font.font_name().map(str::trim).filter(|name| !name.is_empty() && name.len() <= MAX_NAME)
 }
 
+/// The size of a font record in points. Excel takes sizes from 1 to 409; any other is a
+/// broken file's.
+pub(super) fn font_size(font: &Font) -> Option<f64> {
+    font.font_size().filter(|size| (1.0..=409.0).contains(size))
+}
+
 /// The name of a sheet as its author wrote it, from its `<sheet name=…>`
 /// (§18.2.19), which spells `&` as `&amp;` and a line break as `_x000a_`, as in a file
 /// that Excel wrote. Its start alone is kept: each page and each match of a search
@@ -79,11 +86,9 @@ impl SheetFont {
     /// The face and size of a `<font>` record (§18.8.22), with those of `other`
     /// for what it leaves out.
     pub(super) fn read(font: &Font, other: &Self) -> Self {
-        // Excel takes sizes from 1 to 409; any other is a broken file's.
-        let size = font.font_size().filter(|s| (1.0..=409.0).contains(s));
         SheetFont {
             family: face_name(font).unwrap_or(&other.family).to_string(),
-            size_pt: size.unwrap_or(other.size_pt),
+            size_pt: font_size(font).unwrap_or(other.size_pt),
         }
     }
 
@@ -353,6 +358,18 @@ pub(crate) struct CellModel {
     pub(crate) format: u16,
 }
 
+impl CellModel {
+    /// The text it shows in `look`, which can have the number format of a rule. Declared: a
+    /// search and a copy have the text in the format of the cell.
+    pub(super) fn text_in(&self, look: &CellFormat, formats: &CellFormats) -> CellText {
+        let own = formats.get(self.format);
+        if look.num_fmt.as_ref().map(Rc::as_ptr) == own.num_fmt.as_ref().map(Rc::as_ptr) {
+            return self.text.clone();
+        }
+        CellText::of(&self.value, look.num_fmt.as_ref())
+    }
+}
+
 /// One non-empty row: its 1-based row number plus the sparse list of populated
 /// cells (missing cells are simply absent — empty, never zero-width, §18.3.1.35).
 #[derive(Debug, Clone, PartialEq)]
@@ -438,6 +455,7 @@ pub(crate) struct SheetModel {
     /// Merged-cell regions (§18.3.1.55), parsed from `<mergeCells>/<mergeCell>`.
     pub(crate) merges: Rc<Merges>,
     pub(crate) tables: Rc<Tables>,
+    pub(crate) rules: Rc<Rules>,
     /// Anchored pictures from the sheet's drawing part (§18.3.1.36 +
     /// §20.5). `from_resolved` leaves this EMPTY — the fork's `ResolvedSheet`
     /// carries no drawing data; `SmlRenderer` attaches its OPC-parsed anchors
@@ -500,6 +518,7 @@ impl SheetModel {
             merges,
             // A sheet does not have them: they are in parts of their own.
             tables: Default::default(),
+            rules: Default::default(),
             drawings: Vec::new(),
             charts: Vec::new(),
         }

@@ -216,7 +216,8 @@ pub(super) fn one_line_px(line: f64) -> f64 {
 ///
 /// A cell needs so many rows of one line as its text takes lines. One line counts
 /// only in a font larger than that of the Normal style, so that no row moves
-/// because another font stands in for that. [`Raisers`] says which cells count.
+/// because another font stands in for that. [`Raisers`] says which cells count. The larger
+/// font that a rule (§18.3.1.10) gives a cell does not, as measured in Excel for Mac.
 ///
 /// What Excel wrote in public files agrees with all that. Declared, not measured:
 /// that the row's own format counts like an empty cell, that the format of a

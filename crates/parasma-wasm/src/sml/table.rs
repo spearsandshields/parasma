@@ -22,8 +22,8 @@ const REL_TABLE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/r
 const MOST_TABLES: usize = 4096;
 const MOST_BYTES: usize = 64 << 20;
 
-/// The elements of a table style in the order in which they are laid over a cell (§18.8.41):
-/// whole table, first and second column stripe, first and second row stripe, last column,
+/// The elements of a table style, each of which goes over those before it (§18.8.41): whole
+/// table, first and second column stripe, first and second row stripe, last column,
 /// first column, header row, total row.
 pub(super) type TableStyle = [Option<Dxf>; 9];
 

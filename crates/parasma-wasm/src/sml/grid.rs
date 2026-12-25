@@ -27,6 +27,7 @@ use super::heights::RowHeights;
 use super::look::Looks;
 use super::merges::{MergeRegion, Merges, Outline, Walk};
 use super::model::{col_run, CellModel, CellText, CellValue, ColRun, ColWidth, RowData, SheetModel, ViewFlags};
+use super::rules::{RuleWalk, Rules};
 use super::table::Tables;
 
 /// §18.3.1.13: convert a column's CHARACTER-UNIT width to a file `@width`
@@ -82,7 +83,7 @@ pub(crate) struct PageCell {
     /// them that lies there, as for a merged region.
     pub(crate) text_w: f64,
     pub(crate) value: CellValue,
-    /// Its format, with what the style of a table lays over it.
+    /// Its format, with what the style of a table and rules lay over it.
     pub(crate) look: Rc<CellFormat>,
     /// A1-style reference (formula-bar readout / future selection addressing).
     pub(crate) ref_a1: String,
@@ -170,6 +171,8 @@ pub(crate) struct SheetPage {
     pub(crate) formats: Rc<CellFormats>,
     /// The sheet's tables, which some of `blanks` are in.
     pub(crate) tables: Rc<Tables>,
+    /// Its rules, which show in some of `blanks`.
+    pub(crate) rules: Rc<Rules>,
     pub(crate) view: ViewFlags,
     /// Total content width / height used on this page (px).
     pub(crate) content_w: f64,
@@ -303,6 +306,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox) -> Vec<SheetPage> {
             charts: &model.charts,
             merges: model.merges.clone(),
             tables: model.tables.clone(),
+            rules: model.rules.clone(),
         },
         page,
     );
@@ -337,6 +341,7 @@ pub(crate) struct PlanInput<'a> {
     pub(crate) charts: &'a [SheetDrawing],
     pub(crate) merges: Rc<Merges>,
     pub(crate) tables: Rc<Tables>,
+    pub(crate) rules: Rc<Rules>,
 }
 
 /// The most pages a workbook is laid out into. Two cells in opposite corners of
@@ -377,6 +382,7 @@ pub(crate) struct SheetPlan {
     pub(crate) abs_charts: Vec<PageImage>,
     pub(crate) merges: Rc<Merges>,
     tables: Rc<Tables>,
+    rules: Rc<Rules>,
     /// Band after band, each with the same [`Self::pages_per_band`] row ranges,
     /// and none after [`MAX_PAGES`].
     pub(crate) pages: Vec<PlanPage>,
@@ -408,6 +414,7 @@ impl SheetPlan {
             columns: self.columns.clone(),
             formats: self.formats.clone(),
             tables: self.tables.clone(),
+            rules: self.rules.clone(),
             view: self.view,
             content_w: band.content_w,
             content_h: pp.content_h,
@@ -551,6 +558,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
         abs_charts,
         merges: input.merges,
         tables: input.tables,
+        rules: input.rules,
         pages,
         pages_per_band: ranges.len(),
     }
@@ -613,6 +621,9 @@ pub(crate) fn fill_plan_page<'a>(
 /// lies there, with the fill and the borders of that part. Declared, not measured in
 /// Excel: the text is only on the page with the first cell, set as if the part there
 /// were all. The standard does not say what becomes of a region over two pages.
+///
+/// The rules (§18.3.1.10) that are for the first cell of a region are asked for all of it,
+/// and those for the cells under it are not, as measured in Excel for Mac.
 pub(crate) fn fill_page<'a>(
     page: &mut SheetPage,
     (r0, r1): (u32, u32),
@@ -643,7 +654,7 @@ pub(crate) fn fill_page<'a>(
             y,
             w: x1 - x0,
             h,
-            text: cell.map_or(CellText::None, |cell| cell.text.clone()),
+            text: cell.map_or(CellText::None, |cell| cell.text_in(&look, &shown.formats)),
             text_w: x1 - x0,
             value: cell.map_or(CellValue::Empty, |cell| cell.value.clone()),
             look,
@@ -651,23 +662,25 @@ pub(crate) fn fill_page<'a>(
             merged: None,
         })
     };
-    let region_cell = |region: &MergeRegion, looks: &mut Looks| {
+    let region_cell = |region: &MergeRegion, looks: &mut Looks, rules: &mut RuleWalk| {
         let (row, col) = region.first();
+        let cells = written(row_at(row));
+        let first = cells.get(cells.partition_point(|cell| cell.col < col)).filter(|cell| cell.col == col);
         let (format, _) = format_at(row_at(row), &shown.columns, &shown.formats, col);
-        let look = looks.of(format, shown.tables.at(row, col), (row, col));
+        let ruled = rules.shown_at((row, col), first.map_or(&CellValue::Empty, |cell| &cell.value));
+        let look = looks.of(format, shown.tables.at(row, col), &ruled, (row, col));
         let (top, last) = if paper { (row.max(r0), region.max_row.min(r1)) } else { (row, region.max_row) };
         let y = match top.checked_sub(r0) {
             Some(place) => shown.row_rails[place as usize],
             None => shown.row_rails[0] - heights.between(top, r0),
         };
-        let cells = written(row_at(row));
-        let first = cells.get(cells.partition_point(|cell| cell.col < col)).filter(|cell| cell.col == col);
         let place = across(col.max(c0), region.max_col.min(c1));
+        let outline = Outline::of(region, shown, &row_at, &look.ruled_lines(shown.formats.get(format)));
         let mut whole = cell((row, col), first, look, place, y, heights.between(top, last + 1))?;
         if paper && (row < r0 || col < c0) {
             whole.text = CellText::None;
         }
-        whole.merged = Some(Box::new(Outline::of(region, shown, &row_at)));
+        whole.merged = Some(Box::new(outline));
         Some(whole)
     };
 
@@ -676,7 +689,8 @@ pub(crate) fn fill_page<'a>(
     let mut starts = regions.iter().peekable();
     let mut blanks = Blanks::new(&shown.columns, &shown.formats, (c0, c1));
     let mut cells: Vec<PageCell> = Vec::new();
-    let mut looks = Looks::new(&shown.formats, &shown.tables);
+    let mut looks = Looks::new(&shown.formats, &shown.tables, &shown.rules);
+    let mut rules = shown.rules.walk((r0, r1), (c0, c1));
     let mut places = vec![Place::Free(None); (c1 + 1 - c0) as usize];
     for (place, &number) in shown.row_numbers.iter().enumerate() {
         places.fill(Place::Free(None));
@@ -688,14 +702,15 @@ pub(crate) fn fill_page<'a>(
         for region in walk.over_row(number) {
             places[(region.min_col.max(c0) - c0) as usize..=(region.max_col.min(c1) - c0) as usize].fill(Place::Taken);
         }
+        rules.go_to(number);
         let row = row_at(number);
         let (y, h) = (shown.row_rails[place], heights.of(number));
         for model in written(row).iter().filter(|cell| (c0..=c1).contains(&cell.col)) {
             while let Some(region) = starts.next_if(|region| region.first() <= (number, model.col)) {
-                cells.extend(region_cell(region, &mut looks));
+                cells.extend(region_cell(region, &mut looks, &mut rules));
             }
             if let Place::Free(table) = places[(model.col - c0) as usize] {
-                let look = looks.of(model.format, table, (number, model.col));
+                let look = looks.of(model.format, table, &rules.shown(model.col, &model.value), (number, model.col));
                 let mut cell = cell((number, model.col), Some(model), look, across(model.col, model.col), y, h);
                 if let (Some(cell), Some(last)) = (&mut cell, row.and_then(|row| row.last_of_run(model.col))) {
                     let free = (model.col + 1..=last.min(c1)).take_while(|&col| places[(col - c0) as usize] != Place::Taken).count();
@@ -705,13 +720,13 @@ pub(crate) fn fill_page<'a>(
             }
         }
         while let Some(region) = starts.next_if(|region| region.min_row <= number) {
-            cells.extend(region_cell(region, &mut looks));
+            cells.extend(region_cell(region, &mut looks, &mut rules));
         }
-        if in_table || blanks.show(row) {
+        if in_table || rules.show_on_empty() || blanks.show(row) {
             for model in written(row).iter().filter(|cell| (c0..=c1).contains(&cell.col)) {
                 places[(model.col - c0) as usize] = Place::Taken;
             }
-            blanks.add(place, row, &places);
+            blanks.add(place, row, &places, &rules);
         }
     }
     let blanks = blanks.found();
@@ -841,7 +856,7 @@ pub(crate) fn geometry_hash(pages: &[SheetPage]) -> u64 {
         }
         // Fold the cells that are not written and what they look like, with the
         // same non-empty guard.
-        let mut looks = Looks::new(&p.formats, &p.tables);
+        let mut looks = Looks::new(&p.formats, &p.tables, &p.rules);
         for b in &p.blanks {
             byte(&mut h, b'B');
             feed_f(&mut h, b.rows.0 as f64);
