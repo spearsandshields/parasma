@@ -284,7 +284,7 @@ fn a_rule_that_is_not_known_keeps_weaker_ones_from_its_parts() {
         unknown(3, r#"type="expression" dxfId="0" stopIfTrue="1""#, "MAX(A3)&gt;0"),
         unknown(4, r#"type="somethingNew" dxfId="0""#, "1"),
         unknown(5, r#"type="containsText" dxfId="0" text="5""#, "NOT(ISERROR(SEARCH(Total,A5)))"),
-        // These say nothing of a format, whatever Excel draws for them.
+        // A scale without points is none, and icons say nothing of a format.
         unknown(6, r#"type="colorScale" dxfId="0" stopIfTrue="1""#, "1"),
         unknown(7, r#"type="iconSet" dxfId="0""#, "1"),
         // One that a stronger rule stands before takes nothing from that.

@@ -206,7 +206,7 @@ pub(crate) fn hex_to_rgb(hex: &str) -> Option<(f64, f64, f64)> {
     Some((r, g, b))
 }
 
-fn rgb_hex(r: f64, g: f64, b: f64) -> String {
+pub(crate) fn rgb_hex(r: f64, g: f64, b: f64) -> String {
     let ch = |v: f64| v.round().clamp(0.0, 255.0) as u8;
     format!("#{:02X}{:02X}{:02X}", ch(r), ch(g), ch(b))
 }

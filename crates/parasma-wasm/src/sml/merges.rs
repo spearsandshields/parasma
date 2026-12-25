@@ -44,6 +44,11 @@ impl MergeRegion {
     }
 }
 
+/// Puts areas, each with the place of what they are of, in the order of their first rows.
+pub(super) fn by_first_row(areas: &mut [(MergeRegion, u16)]) {
+    areas.sort_by_key(|(area, _)| area.min_row);
+}
+
 /// Parse an A1 range reference (`"A1:C1"`, §18.18.62) into a normalised
 /// [`MergeRegion`]. A bare single-cell ref (`"B4"`) yields a 1×1 region. Returns
 /// `None` when either endpoint fails to parse (col letters + row digits).

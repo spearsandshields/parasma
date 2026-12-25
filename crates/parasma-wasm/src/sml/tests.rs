@@ -33,6 +33,7 @@ mod record_tests;
 mod region_tests;
 mod rule_formula_tests;
 mod rule_tests;
+mod scale_tests;
 mod perf;
 mod seam_tests;
 mod wrap_tests;

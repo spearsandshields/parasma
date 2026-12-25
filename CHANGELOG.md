@@ -105,12 +105,14 @@ are held stable regardless.
   `MOD`, `ROW` and `TODAY`. Rules that only Excel 2010 and later ones know show as well.
   A cell that meets a rule has its colours, font, lines and number format, also where it
   is empty or in a table. The order of the rules counts, and so does "Stop If True".
-  Rules for the top values, averages, duplicates and dates, and colour scales, data bars
-  and icons still show nothing. So do rules whose formula needs a range of cells, a name,
-  another file or another function, and rules that read a formula whose result the file
-  does not store. Where a rule with a format cannot be worked out, a weaker one does not
-  show in its place. A search finds a number as the cell's own format writes it, and a
-  copy has it so. A cell is asked for at most 100 rules, the first ones in their order.
+  Colour scales show as well, with two or three colours. Their points can be the least and
+  the greatest number, a given one, a percentage, a percentile or a formula. Rules for the
+  top values, averages, duplicates and dates, and data bars and icons still show nothing.
+  So do rules whose formula needs a range of cells, a name, another file or another
+  function, and rules that read a formula whose result the file does not store. Where a
+  scale or a rule with a format cannot be worked out, a weaker one does not show in its
+  place. A search finds a number as the cell's own format writes it, and a copy has it
+  so. A cell is asked for at most 100 rules, the first ones in their order.
 - Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and
   the first column that the file writes, so the empty ones before them were
   missing. Printed pages still begin there.

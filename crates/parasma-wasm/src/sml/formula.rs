@@ -232,16 +232,33 @@ impl Formula {
         self.0.len()
     }
 
-    /// Whether it is true in the cell in a row and a column, and `None` if that is not known.
-    /// With it goes the last column up to which that is so in all cells of the row, if they
-    /// hold nothing.
+    /// Whether it is true in the cell in a row and a column, `at`, and `None` if that is not
+    /// known. With it goes the last column up to which that is so in all cells of the row, if
+    /// they hold nothing.
     ///
     /// Measured in Excel for Mac: a number is true unless it is 0, and of the texts only
     /// `TRUE` is.
-    pub(super) fn holds(&self, (row, col): (u32, u32), cells: &dyn Cells) -> (Option<bool>, u32) {
+    pub(super) fn holds(&self, at: (u32, u32), cells: &dyn Cells) -> (Option<bool>, u32) {
+        let (value, last) = self.value(at, cells);
+        let holds = match truth(&value) {
+            Ok(holds) => Some(holds),
+            Err(Error(_)) => Some(false),
+            Err(_) => None,
+        };
+        (holds, last)
+    }
+
+    /// The number that it comes to in the cell in a row and a column, `at`. If there is none,
+    /// the error, or that it is not known.
+    pub(super) fn number(&self, at: (u32, u32), cells: &dyn Cells) -> Result<f64, CellValue> {
+        number(&self.value(at, cells).0)
+    }
+
+    /// What it comes to, with the last column as in [`Self::holds`].
+    fn value(&self, (row, col): (u32, u32), cells: &dyn Cells) -> (CellValue, u32) {
         let mut last = MAX_ADDRESSABLE_COL;
         if !cells.spend(self.len(), 0) {
-            return (None, last);
+            return (Unknown, last);
         }
         let mut stack: Vec<Operand> = Vec::with_capacity(self.len().min(16));
         for part in &self.0 {
@@ -267,12 +284,7 @@ impl Formula {
             };
             stack.push(operand);
         }
-        let holds = match stack.pop().map(|operand| truth(&operand.value)) {
-            Some(Ok(holds)) => Some(holds),
-            Some(Err(Error(_))) => Some(false),
-            _ => None,
-        };
-        (holds, last)
+        (stack.pop().map_or(Unknown, |operand| operand.value), last)
     }
 }
 

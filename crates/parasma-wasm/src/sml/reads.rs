@@ -5,12 +5,13 @@
 //! the last ones ([`Kept`]) for the next frame. They have a place of their own there, so that
 //! a rule cannot drive out the rows that the pages themselves are made of.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::formula::Cells;
 use super::model::{CellValue, RowData, MAX_ADDRESSABLE_COL};
+use super::scale::{Points, SheetPoints};
 
 /// How many steps may go into finding the rules that are for the cells of one page and into
 /// working out their formulas, and how many into reading the letters of texts and the rows
@@ -41,6 +42,9 @@ pub(crate) trait Book {
 
     fn row_values(&self, sheet: usize, row: u32) -> Values;
 
+    /// Where the points of the colour scales of a sheet are.
+    fn points(&self, sheet: usize) -> SheetPoints;
+
     /// The serial number of the time now, if that is known.
     fn now(&self) -> Option<f64>;
 }
@@ -52,6 +56,10 @@ impl Book for () {
     }
 
     fn row_values(&self, _: usize, _: u32) -> Values {
+        Rc::default()
+    }
+
+    fn points(&self, _: usize) -> SheetPoints {
         Rc::default()
     }
 
@@ -100,6 +108,8 @@ pub(crate) struct Reads<'a> {
     now: Option<f64>,
     /// The other rows that were asked for, `None` for one that was too much to read.
     others: RefCell<HashMap<(usize, u32), Option<Values>>>,
+    /// Those of the sheet, once a cell has asked for them.
+    points: OnceCell<SheetPoints>,
     /// What is left of [`MOST_STEPS`] and of [`MOST_LETTERS`].
     steps: Cell<usize>,
     letters: Cell<usize>,
@@ -114,9 +124,16 @@ impl<'a> Reads<'a> {
             date1904,
             now: book.now(),
             others: RefCell::default(),
+            points: OnceCell::new(),
             steps: Cell::new(MOST_STEPS),
             letters: Cell::new(MOST_LETTERS),
         }
+    }
+
+    /// Where the points are of the scale that is the rule at a place of the sheet.
+    pub(crate) fn points(&self, rule: u16) -> &Points {
+        let points = self.points.get_or_init(|| self.book.points(self.sheet)).get(usize::from(rule));
+        points.and_then(Option::as_ref).unwrap_or(&Err(CellValue::Unknown))
     }
 }
 

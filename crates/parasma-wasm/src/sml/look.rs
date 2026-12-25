@@ -9,13 +9,14 @@ use ooxml_sml::ext::BorderExt;
 use ooxml_sml::types::{BooleanProperty, DifferentialFormat, Font, UnderlineStyle, VerticalAlignRun};
 
 use crate::engine::border::Edge;
+use crate::engine::color::rgb_hex;
 use crate::engine::numfmt::NumberFormat;
 use crate::engine::paint::VertAlign;
 
 use super::fill::CellFill;
 use super::format::{border_edge, CellBorders, CellFont, CellFormat, CellFormats, NumberFormats, AUTOMATIC};
 use super::model::{face_name, font_size, ColorCtx};
-use super::rules::{Rules, Shown};
+use super::rules::{Rules, Says, Shown};
 use super::table::{Spot, Tables};
 
 /// Something that a differential format says of the look of a range of cells.
@@ -123,6 +124,11 @@ impl Dxf {
         Dxf(parts)
     }
 
+    /// What a colour scale can say: the fill of a cell.
+    pub(super) fn of_scale() -> Self {
+        Dxf(vec![Part::Fill(None)])
+    }
+
     /// The bits of what it has a part for.
     fn bits(&self) -> u32 {
         self.0.iter().fold(0, |bits, part| bits | part.bit())
@@ -219,12 +225,16 @@ impl<'a> Looks<'a> {
                 }
             }
             let mut closed = 0;
-            for &(rule, is_met) in ruled {
+            for &(rule, says) in ruled {
                 let dxf = self.rules.format(rule);
-                if is_met {
-                    look.lay(dxf, [true; 4], &mut closed, |look| &mut look.borders);
-                } else {
-                    closed |= dxf.bits();
+                let mut lay = |dxf: &Dxf| look.lay(dxf, [true; 4], &mut closed, |look| &mut look.borders);
+                match says {
+                    Says::Met => lay(dxf),
+                    Says::Ground(color) => {
+                        let [red, green, blue] = color.map(f64::from);
+                        lay(&Dxf(vec![Part::Fill(Some(Rc::new(CellFill::Solid(rgb_hex(red, green, blue)))))]));
+                    }
+                    Says::Unknown => closed |= dxf.bits(),
                 }
             }
             Rc::new(look)

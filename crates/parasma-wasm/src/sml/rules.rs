@@ -2,29 +2,31 @@
 //! read, which of them are for a cell, and which of those are met.
 //!
 //! Each comes down to one formula, which is worked out for each cell that the rule is for
-//! ([`super::formula`]). Those that Excel 2010 added in a part of their own are read as well,
-//! and count with the others by their priority.
+//! ([`super::formula`]). A colour scale gives each cell with a number a ground of its own
+//! instead ([`super::scale`]), and has a say in nothing else. Rules that Excel 2010 added in a
+//! part of their own are read as well, and count with the others by their priority.
 //!
-//! Whether a cell meets a rule can be impossible to say. That is so for the rules that go by
-//! all cells of an area, which are for the first ten, for those above the average and for the
-//! ones that are there twice, for those that ask for a span of time, and wherever a formula
-//! needs something that is not known. The cell then shows nothing of what weaker rules say of
-//! the same parts of its look, as that could be the wrong thing, and no weaker rule at all if
-//! the rule has a `stopIfTrue`.
+//! Whether a cell meets a rule can be impossible to say. That is so for the rules for the first
+//! ten cells of an area, for those above the average and for the ones that are there twice, for
+//! those that ask for a span of time, and wherever a formula needs something that is not known.
+//! The cell then shows nothing of what weaker rules say of the same parts of its look, as that
+//! could be the wrong thing, and no weaker rule at all if the rule has a `stopIfTrue`. So it is
+//! with a scale that has a point that is not known, in the cells with a number.
 //!
-//! Colour scales, data bars and icon sets are left out altogether. They have no differential
-//! format, so there is no part of a look that they could keep others from, and Excel gives
-//! them no `stopIfTrue`.
+//! Data bars and icon sets are left out altogether. They have no differential format, so there
+//! is no part of a look that they could keep others from. Excel gives them no `stopIfTrue`, and
+//! none to a scale either.
 
-use std::cell::Cell;
+use std::cell::{Cell, LazyCell};
 use std::collections::BTreeMap;
 use std::iter::Peekable;
 use std::rc::Rc;
 
-use ooxml_sml::types::{DifferentialFormat, Stylesheet};
+use ooxml_sml::types::{Color, DifferentialFormat, Stylesheet};
 
+use crate::engine::color::hex_to_rgb;
 use crate::engine::raw_xml::decode_char_refs;
-use crate::engine::typed_xml::{read_element, xml_reader};
+use crate::engine::typed_xml::{read_element, read_first, xml_reader};
 
 use super::fill::MOST_PATTERNS;
 use super::format::{CellFormats, NumberFormats};
@@ -32,17 +34,20 @@ use super::formula::{Cells, Formula};
 use super::grid::col_letters;
 use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
 use super::look::Dxf;
-use super::merges::{parse_merge_ref, MergeRegion};
-use super::model::{ColorCtx, MAX_ADDRESSABLE_COL};
-use super::reads::Reads;
+use super::merges::{by_first_row, parse_merge_ref, MergeRegion};
+use super::model::{CellValue, ColorCtx, MAX_ADDRESSABLE_COL, WINDOW};
+use super::reads::{Book, Reads};
+use super::scale::{Points, Scale, SheetPoints};
+use super::spread::{gather, Room, Size, Spread};
 
 /// The most rules of a sheet that are read, the most areas, and the most pairs of the two.
-/// Declared: the later rules and areas show nothing, and nor do the weaker rules in theirs.
+/// Declared: the later rules and areas show nothing. Of the pairs the weaker rules go without
+/// theirs, a rule with all of them or with none.
 const MOST_RULES: usize = 16_384;
 const MOST_AREAS: usize = 65_536;
 
-/// The most values and operations that the formulas of a sheet have in all. Declared: whether
-/// the later rules are met is not known.
+/// The most values and operations that the formulas of a sheet have in all. Declared: what the
+/// later rules say is not known.
 const MOST_PARTS: usize = 1 << 18;
 
 /// The most rules that one cell is asked for, the strongest ones. Declared: the others show
@@ -50,9 +55,22 @@ const MOST_PARTS: usize = 1 << 18;
 const MOST_ASKED: usize = 100;
 
 #[derive(Debug, PartialEq)]
+enum Asks {
+    /// This is true of the cells that meet the rule.
+    Formula(Formula),
+    Scale(Scale),
+}
+
+impl Asks {
+    fn scale(&self) -> Option<&Scale> {
+        if let Asks::Scale(scale) = self { Some(scale) } else { None }
+    }
+}
+
+#[derive(Debug, PartialEq)]
 struct Rule {
-    /// The formula that is true of the cells that meet the rule, `None` if it is not known.
-    asks: Option<Formula>,
+    /// `None` if it is not known.
+    asks: Option<Asks>,
     /// "No rules with lower priority shall be applied over this rule, when this rule
     /// evaluates to true" (§18.3.1.10 `@stopIfTrue`).
     stops: bool,
@@ -70,9 +88,19 @@ pub(crate) struct Rules {
     areas: Vec<(MergeRegion, u16)>,
 }
 
-/// A rule that has a say in the look of a cell, by its place, and whether it is known that the
-/// cell meets it. If not, it only keeps weaker ones off.
-pub(crate) type Shown = (u16, bool);
+/// What a rule says of a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Says {
+    /// That it has the format of the rule.
+    Met,
+    /// That its ground has this colour, in red, green and blue.
+    Ground([u8; 3]),
+    /// This cannot be known. It only keeps weaker rules off.
+    Unknown,
+}
+
+/// A rule that has a say in the look of a cell, by its place, and what it says.
+pub(crate) type Shown = (u16, Says);
 
 impl Rules {
     /// The format of the rule at a place.
@@ -90,28 +118,53 @@ impl Rules {
     }
 
     /// Those of the rules `asked` that have a say in the look of the cell in a row and a
-    /// column, `at`: they are met, or not known and stronger than one that is met. With them
-    /// goes the last column up to which that is so in all cells of the row, if they hold
+    /// column, `at`: what they say is known, or they are stronger than one of which it is. With
+    /// them goes the last column up to which that is so in all cells of the row, if they hold
     /// nothing.
-    fn shown(&self, asked: &[u16], at: (u32, u32), cells: &dyn Cells) -> (Vec<Shown>, u32) {
-        let (mut shown, mut met, mut last) = (Vec::new(), 0, MAX_ADDRESSABLE_COL);
+    fn shown(&self, asked: &[u16], at: (u32, u32), reads: &Reads) -> (Vec<Shown>, u32) {
+        let (mut shown, mut known, mut last) = (Vec::new(), 0, MAX_ADDRESSABLE_COL);
+        let mut is_scaled = false;
         for &place in asked {
             let rule = &self.list[usize::from(place)];
-            let (holds, same) = rule.asks.as_ref().map_or((None, last), |asks| asks.holds(at, cells));
+            let (says, same) = match &rule.asks {
+                None => (Some(Says::Unknown), last),
+                Some(Asks::Formula(formula)) => {
+                    let (holds, same) = formula.holds(at, reads);
+                    (holds.map_or(Some(Says::Unknown), |holds| holds.then_some(Says::Met)), same)
+                }
+                // A weaker one has nothing left to say.
+                Some(Asks::Scale(_)) if is_scaled => continue,
+                Some(Asks::Scale(scale)) => {
+                    let (value, same) = reads.value(self.sheet, at);
+                    (scaled(scale, &value, || reads.points(place)), same)
+                }
+            };
             last = last.min(same);
-            if holds == Some(false) {
-                continue;
-            }
-            shown.push((place, holds.is_some()));
-            if holds.is_some() {
-                met = shown.len();
+            let Some(says) = says else { continue };
+            shown.push((place, says));
+            if says != Says::Unknown {
+                known = shown.len();
             }
             if rule.stops {
                 break;
             }
+            is_scaled |= matches!(rule.asks, Some(Asks::Scale(_)));
         }
-        shown.truncate(met);
+        shown.truncate(known);
         (shown, last)
+    }
+
+    /// Where the points of the scales are in the sheet of the rules, `index`, by one pass over
+    /// its rows.
+    pub(super) fn points(&self, index: &SheetIndex, strings: &[Rc<str>], book: &dyn Book, date1904: bool) -> SheetPoints {
+        let scales: Vec<_> = self.list.iter().map(|rule| rule.asks.as_ref().and_then(Asks::scale)).collect();
+        let mut spreads: Vec<_> = scales.iter().map(|scale| Spread::new(scale.is_some_and(Scale::needs_order))).collect();
+        let needed = |place: u16| scales[usize::from(place)].is_some_and(Scale::needs_spread);
+        let areas = self.areas.iter().filter(|(_, place)| needed(*place)).copied().collect();
+        gather(index, strings, date1904, areas, &mut spreads);
+        // They read the cells that they name by themselves, whatever a page has read.
+        let reads = Reads::new(self.sheet, &|_| None, book, date1904);
+        scales.iter().zip(&spreads).map(|(scale, spread)| Some(scale.as_ref()?.points(spread, &reads))).collect()
     }
 
     /// Those that show in the cell in a row and a column of the sheet.
@@ -122,9 +175,25 @@ impl Rules {
     /// For the rows and columns of a page, given by the first and the last.
     pub(super) fn walk<'a>(&'a self, rows: (u32, u32), cols: (u32, u32), reads: &'a Reads<'a>) -> RuleWalk<'a> {
         let mut below: Vec<_> = self.areas.iter().filter(|(area, _)| area.meets(rows, cols)).copied().collect();
-        below.sort_by_key(|(area, _)| area.min_row);
+        by_first_row(&mut below);
         let none = Stretch { last: cols.1, asked: Vec::new() };
         RuleWalk { rules: self, reads, cols, below: below.into_iter().peekable(), open: Vec::new(), row: rows.0, stretches: vec![none] }
+    }
+}
+
+/// What `scale` says of a cell that holds `value`, if its points are at `points`.
+///
+/// Measured in Excel for Mac: only a number has a colour, and a truth value is none. Declared:
+/// a point with an error does as a formula with one, and the scale says nothing.
+fn scaled<'a>(scale: &Scale, value: &CellValue, points: impl FnOnce() -> &'a Points) -> Option<Says> {
+    match value {
+        CellValue::Number(number) if number.is_finite() => match points() {
+            Ok(points) => Some(Says::Ground(scale.color(points, *number))),
+            Err(CellValue::Error(_)) => None,
+            Err(_) => Some(Says::Unknown),
+        },
+        CellValue::Unknown => Some(Says::Unknown),
+        _ => None,
     }
 }
 
@@ -222,6 +291,9 @@ impl RuleWalk<'_> {
 struct Draft<'x> {
     tag: &'x str,
     formulas: Vec<String>,
+    /// The points of a scale, each a type and a value, and its colours.
+    points: Vec<(&'x str, String)>,
+    colors: Vec<[u8; 3]>,
     /// The format that stands in the rule itself, as in the part that Excel 2010 added.
     dxf: Option<Dxf>,
 }
@@ -296,6 +368,7 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
     let (mut from, mut dxf_from, mut areas_left, mut parts_left) = (0, None, MOST_AREAS, MOST_PARTS);
     let (no_styles, patterns) = (Stylesheet::default(), Cell::new(MOST_PATTERNS));
     let mut codes = NumberFormats::new(&no_styles, formats.date1904);
+    let mut room = Room::new();
     while let Some((start, end)) = next_tag(xml, from) {
         from = end + 1;
         let Ok(tag) = std::str::from_utf8(&xml[start..from]) else { continue };
@@ -303,11 +376,27 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
         match tag_name(tag.as_bytes()) {
             (b"conditionalFormatting", false) => sqref = attr_val(tag, "sqref").unwrap_or(""),
             (b"cfRule", false) if found.len() + drafts.len() < MOST_RULES => {
-                drafts.push(Draft { tag, formulas: Vec::new(), dxf: None });
+                drafts.push(Draft { tag, formulas: Vec::new(), points: Vec::new(), colors: Vec::new(), dxf: None });
             }
             (b"formula" | b"f", false) => {
                 let Some(rule) = drafts.last_mut() else { continue };
-                rule.formulas.push(decode_char_refs(content()));
+                let formula = decode_char_refs(content());
+                // The value of a point stands inside it in the part that Excel 2010 added.
+                match rule.points.last_mut() {
+                    Some((_, value)) => *value = formula,
+                    None => rule.formulas.push(formula),
+                }
+            }
+            (b"cfvo", false) => {
+                let Some(rule) = drafts.last_mut() else { continue };
+                rule.points.push((attr_val(tag, "type").unwrap_or(""), decode_char_refs(attr_val(tag, "val").unwrap_or(""))));
+            }
+            // Not one of a format, which a rule with points has none of.
+            (b"color", false) => {
+                let Some(rule) = drafts.last_mut().filter(|rule| !rule.points.is_empty()) else { continue };
+                let color: Option<Color> = read_first(tag.as_bytes());
+                let (red, green, blue) = hex_to_rgb(&colors.or(color.as_ref(), WINDOW)).unwrap_or_default();
+                rule.colors.push([red, green, blue].map(|channel| channel as u8));
             }
             (b"dxf", false) => dxf_from = Some(start),
             (b"dxf", true) => {
@@ -320,24 +409,41 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
             // The areas come after the rules in the part that Excel 2010 added.
             (b"sqref", false) => sqref = content(),
             (b"conditionalFormatting", true) => {
-                let areas: Vec<_> = sqref.split_whitespace().filter_map(parse_merge_ref).take(areas_left).collect();
+                let mut named = sqref.split_whitespace().filter_map(parse_merge_ref);
+                let areas: Vec<_> = named.by_ref().take(areas_left).collect();
                 areas_left -= areas.len();
+                let (are_all, size) = (named.next().is_none(), LazyCell::new(|| Size::of(index, &areas)));
                 let row = areas.iter().map(|area| area.min_row).min().unwrap_or(1);
                 let col = areas.iter().map(|area| area.min_col).min().unwrap_or(1);
                 let (first, read) = (format!("{}{row}", col_letters(col)), |formula: &str| Formula::read(formula, own, (row, col), sheets));
                 for draft in drafts.drain(..) {
                     let attribute = |name| attr_val(draft.tag, name);
-                    if matches!(attribute("type"), Some("colorScale" | "dataBar" | "iconSet")) {
-                        continue;
-                    }
-                    let asks = draft.asks(&first, |formula| read(formula).is_some()).and_then(|formula| read(&formula));
-                    let left = asks.as_ref().and_then(|asks| parts_left.checked_sub(asks.len()));
-                    parts_left = left.unwrap_or(parts_left);
-                    let named = || formats.dxfs.get(attribute("dxfId")?.parse::<usize>().ok()?).cloned();
-                    let rule = Rule {
-                        asks: asks.filter(|_| left.is_some()),
-                        stops: attr_bool_on(draft.tag, "stopIfTrue"),
-                        dxf: draft.dxf.map(Rc::new).or_else(named).unwrap_or_default(),
+                    let mut has_parts = |parts: usize| {
+                        let left = parts_left.checked_sub(parts);
+                        parts_left = left.unwrap_or(parts_left);
+                        left.is_some()
+                    };
+                    let rule = match attribute("type") {
+                        Some("dataBar" | "iconSet") => continue,
+                        Some("colorScale") => {
+                            // Declared: one without a colour for each of its two or three points
+                            // shows nothing and harms nothing, as other rules that lack something.
+                            let Some(mut scale) = Scale::read(&draft.points, draft.colors, (row, col), read) else { continue };
+                            let fits = !scale.needs_spread() || are_all && room.take(*size, scale.needs_order());
+                            if !(has_parts(scale.len()) && fits) {
+                                scale.forget();
+                            }
+                            Rule { asks: Some(Asks::Scale(scale)), stops: false, dxf: Rc::new(Dxf::of_scale()) }
+                        }
+                        _ => {
+                            let formula = draft.asks(&first, |formula| read(formula).is_some()).and_then(|formula| read(&formula));
+                            let named = || formats.dxfs.get(attribute("dxfId")?.parse::<usize>().ok()?).cloned();
+                            Rule {
+                                asks: formula.filter(|formula| has_parts(formula.len())).map(Asks::Formula),
+                                stops: attr_bool_on(draft.tag, "stopIfTrue"),
+                                dxf: draft.dxf.map(Rc::new).or_else(named).unwrap_or_default(),
+                            }
+                        }
                     };
                     let priority = attribute("priority").and_then(|priority| priority.parse().ok()).unwrap_or(i32::MAX);
                     found.push((priority, blocks.len(), rule));
@@ -351,7 +457,13 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
         return;
     }
     found.sort_by_key(|(priority, ..)| *priority);
+    let mut pairs = 0;
+    let fits = |(_, block, _): &&(i32, usize, Rule)| {
+        pairs += blocks[*block].len();
+        pairs <= MOST_AREAS
+    };
+    found.truncate(found.iter().take_while(fits).count());
     let areas = (0..).zip(&found).flat_map(|(place, (_, block, _))| blocks[*block].iter().map(move |area| (*area, place)));
-    let areas = areas.take(MOST_AREAS).collect();
+    let areas = areas.collect();
     index.rules = Rc::new(Rules { sheet: own, list: found.into_iter().map(|(.., rule)| rule).collect(), areas });
 }
