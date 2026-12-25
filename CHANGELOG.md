@@ -155,8 +155,9 @@ are held stable regardless.
 - Spreadsheets and charts: a negative number that rounds to zero is `0`, not `-0`.
 - Spreadsheets: underlined, struck out, raised and lowered text in a cell looks
   so, a link among it. All four underlines are there: single, double, and the two
-  for accounting, which stand below the letters. A text of which only some words
-  are so shows without any of that, as before.
+  for accounting, which stand below the letters. Under a text these two are as wide
+  as the cell. A text of which only some words are so shows without any of that, as
+  before.
 - Charts: an axis whose number format has quoted text, such as `"$"#,##0`, shows
   it. Its labels read `$&quot`.
 - Spreadsheets: a number that is wider than its cell no longer loses digits or

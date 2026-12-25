@@ -66,26 +66,28 @@ impl<'r, 'f> Ruler<'r, 'f> {
     }
 
     /// How far below the baseline of a line its text stands, and the lines under and
-    /// through it that `font` asks for, each a pixel thick.
+    /// through it that `font` asks for, each a pixel thick and whether it is an
+    /// accounting one.
     ///
     /// A single and a double underline are "drawn through the descenders of
     /// characters such as g and p", the accounting ones "under the descenders"
     /// (§18.18.85). These stand below all that the font may draw, so the text makes
     /// room for them at the foot of its cell. Strike goes "through the horizontal
     /// middle of the text" (§18.4.10).
-    pub(super) fn rules(&self, font: &CellFont) -> (f64, Vec<f64>) {
+    pub(super) fn rules(&self, font: &CellFont) -> (f64, Vec<(f64, bool)>) {
         let em = pt_to_px(self.font_pt);
         let drop = -em * font.vert_align.rise();
-        let under = if self.foot > 0.0 { self.line().1 - self.foot + 0.5 } else { drop + em * UNDERLINE_DROP };
+        let accounting = self.foot > 0.0;
+        let under = if accounting { self.line().1 - self.foot + 0.5 } else { drop + em * UNDERLINE_DROP };
         let mut rules = Vec::new();
         if font.underline != UnderlineStyle::None {
-            rules.push(under);
+            rules.push((under, accounting));
         }
         if matches!(font.underline, UnderlineStyle::Double | UnderlineStyle::DoubleAccounting) {
-            rules.push(under + SECOND_LINE_PX);
+            rules.push((under + SECOND_LINE_PX, accounting));
         }
         if font.strikethrough {
-            rules.push(drop - em * STRIKE_RISE);
+            rules.push((drop - em * STRIKE_RISE, false));
         }
         (drop, rules)
     }

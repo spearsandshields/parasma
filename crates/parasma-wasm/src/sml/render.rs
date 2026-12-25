@@ -524,6 +524,11 @@ struct PlacedText<'a> {
     /// another at a y: from the first character of a line to the last. Declared, not
     /// measured in Excel: also under the blanks between them that fill a cell
     /// (§18.8.31 `* `), but not under those at both ends of a number (`_x`).
+    ///
+    /// An accounting underline of a text is about as wide as its cell, as seen in Excel
+    /// for Mac. Declared, not seen: it leaves the margin and the indent of the cell free,
+    /// goes on under a text that runs over the cells beside it, is so under each line of
+    /// one that wraps, and is as wide as `TRUE` or an error under those.
     rules: Vec<(f64, f64, f64)>,
     cut: Cut,
 }
@@ -697,6 +702,7 @@ fn place_texts<'a>(
         let (box_x, box_y) = (origin_x + cell.x, origin_y + cell.y);
         let mut placed = Vec::new();
         let mut rules: Vec<(f64, f64, f64)> = Vec::new();
+        let left = origin_x + from + CELL_TEXT_INSET_PX;
         for (n, line) in lines.iter().enumerate() {
             let top = top + n as f64 * pitch;
             let shows = |from: f64, to: f64| top < to && top + line_h > from;
@@ -705,7 +711,7 @@ fn place_texts<'a>(
                 continue;
             }
             let x = match align {
-                HAlign::Left => origin_x + from + CELL_TEXT_INSET_PX,
+                HAlign::Left => left,
                 HAlign::Right => origin_x + from + width - CELL_TEXT_INSET_PX - line.advance,
                 HAlign::Center => origin_x + from + (width - line.advance) / 2.0,
             };
@@ -724,7 +730,10 @@ fn place_texts<'a>(
             }
             if let (Some(first), Some(last)) = (placed.get(first), placed.last()) {
                 let (x0, x1) = (first.x, last.x + last.advance);
-                rules.extend(under.iter().filter(|_| x1 > x0).map(|under| (x0, x1, baseline_y + under)));
+                rules.extend(under.iter().filter(|_| x1 > x0).map(|&(under, accounting)| {
+                    let (x0, x1) = if accounting && is_text { (x0.min(left), x1.max(left + inside)) } else { (x0, x1) };
+                    (x0, x1, baseline_y + under)
+                }));
             }
         }
         let font = fonts::css_font(format.font.italic, format.font.bold, ruler.font_pt, &family);

@@ -66,8 +66,9 @@ fn lines_stand_where_the_standard_has_them() {
     let m = font_metrics(fc.resolve("Calibri", 400, false).expect("the font"), 11.0);
     let lines = |s: usize| {
         let (texts, lines) = drawn(80.0, ">", &format!(r#"ht="30">{}"#, cell("A1", s, "gap")), "", &fc);
+        let long = if matches!(s, 3 | 4) { 74.0 } else { wide("gap", 11.0, &fc).round() };
         for &(x, _, w, h) in &lines {
-            assert_eq!((x, w, h), (3.0, wide("gap", 11.0, &fc).round(), 1.0), "as long as the text");
+            assert_eq!((x, w, h), (3.0, long, 1.0), "as long as the text, those for accounting as the cell");
         }
         (texts[0].y, lines.into_iter().map(|line| line.1).collect::<Vec<_>>())
     };
@@ -84,6 +85,22 @@ fn lines_stand_where_the_standard_has_them() {
     let (base, strike) = lines(5);
     assert!(strike.len() == 1 && near(strike[0], base - STRIKE_RISE * EM), "{base} {strike:?}");
     assert_eq!(lines(9).1, [0.0; 0]);
+}
+
+/// Seen in Excel for Mac for a text in its cell. A number has it from its sign to its
+/// last digit, and a text over other cells under all of it, which was not seen.
+#[test]
+fn an_accounting_underline_of_a_text_is_as_long_as_its_cell() {
+    let fc = fonts();
+    let line = |xf: &str, value: &str| {
+        let (_, lines) = drawn(80.0, xf, &format!(r#"ht="30">{}"#, cell("A1", 3, value)), "", &fc);
+        (lines[0].0, lines[0].0 + lines[0].2)
+    };
+    assert_eq!(line(r#"><alignment horizontal="right"/>"#, "gap"), (3.0, 77.0));
+    assert_eq!(line(r#"><alignment horizontal="center"/>"#, "gap"), (3.0, 77.0));
+    assert_eq!(line(">", "12"), (77.0 - wide("12", 11.0, &fc).round(), 77.0));
+    let long = "a text for more cells than one";
+    assert_eq!(line(">", long), (3.0, 3.0 + wide(long, 11.0, &fc).round()));
 }
 
 /// Each line of a text has its own, and no blank at its end.
