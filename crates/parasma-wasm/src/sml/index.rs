@@ -214,7 +214,7 @@ impl SheetIndex {
         // EXCLUDED from both range folds below. `<row @r>` (§18.3.1.73) is a bare
         // integer — the one worksheet coordinate that never passes through an A1
         // parse — and the fork folds it raw, so `<row r="4000000000">` propagates
-        // into `v1_range`/`effective_range`/`print_range`/`paginate`, each of
+        // into `effective_range`/`print_range`/`paginate`, each of
         // which walks `min_row..=max_row` one row at a time. The row is DROPPED,
         // not snapped to the last grid row: snapping would invent a million rows
         // of pagination out of one bogus attribute. Its `RowEntry` is kept so the
@@ -291,23 +291,18 @@ impl SheetIndex {
         super::grid::col_px(&self.col_runs, self.default_col_width, col, mdw)
     }
 
-    /// The v1-equivalent base range with the empty-sheet synthesis applied —
-    /// exactly what `paginate` consumes as `model.dimensions` today.
-    pub(crate) fn v1_range(&self) -> (u32, u32, u32, u32) {
-        self.used_range_v1
-            .unwrap_or((1, 1, EMPTY_SHEET_DEFAULT_ROWS, EMPTY_SHEET_DEFAULT_COLS))
-    }
-
     /// The range of the grid: from A1, as every sheet begins there, however far on
     /// its first cell is, to the last row and column that anything claims
-    /// (dimension-distrust): the v1-equivalent range, the stamped `<dimension>`
+    /// (dimension-distrust): the rows of the file and their cells, or a default
+    /// blank grid where it has none, the stamped `<dimension>`
     /// (the scrollbar honors the stamp — extent fidelity, NO trimming), the
     /// scanned content bounds (an understating stamp never cuts content off) and
     /// the merged regions, whose cells past the first need not be written
     /// (§18.3.1.55: a title over empty columns is one cell).
     /// If NOTHING bounds the columns, the empty-sheet default width applies.
     pub(crate) fn effective_range(&self) -> (u32, u32, u32, u32) {
-        let (_, _, mut max_row, mut max_col) = self.v1_range();
+        let (_, _, mut max_row, mut max_col) =
+            self.used_range_v1.unwrap_or((1, 1, EMPTY_SHEET_DEFAULT_ROWS, EMPTY_SHEET_DEFAULT_COLS));
         let claimed = [self.stamped_dimension, self.content_bounds].into_iter().flatten().map(|(_, _, row, col)| (row, col));
         for (row, col) in claimed.chain(self.merges.iter().map(|m| (m.max_row, m.max_col))) {
             (max_row, max_col) = (max_row.max(row), max_col.max(col));
@@ -318,34 +313,17 @@ impl SheetIndex {
         (1, 1, max_row, max_col)
     }
 
-    /// Build the closed-form geometry over the v1-equivalent range.
-    /// `mdw` is the measured Maximum Digit Width (§18.3.1.13);
-    /// `objects` are what is drawn on the sheet — the used range extends
-    /// under it exactly as `paginate` extends it.
-    pub(crate) fn geom(&self, heights: Rc<RowHeights>, mdw: f64, objects: &[SheetObject]) -> IndexGeom {
-        self.geom_for(self.v1_range(), heights, mdw, objects)
-    }
-
     /// The heights that the file gives its rows, in points.
     pub(super) fn given_heights(&self) -> impl Iterator<Item = (u32, f64)> + '_ {
         self.rows.iter().filter_map(|row| Some((row.row, given(row.hidden, row.ht_pt)?)))
     }
 
-    /// Build the closed-form geometry over the EFFECTIVE (distrust-union)
-    /// range — the Grid-v2 grid path's geometry. `objects` are what is
-    /// drawn on the sheet.
-    pub(crate) fn geom_v2(&self, heights: Rc<RowHeights>, mdw: f64, objects: &[SheetObject]) -> IndexGeom {
-        self.geom_for(self.effective_range(), heights, mdw, objects)
-    }
-
-    fn geom_for(
-        &self,
-        range: (u32, u32, u32, u32),
-        heights: Rc<RowHeights>,
-        mdw: f64,
-        objects: &[SheetObject],
-    ) -> IndexGeom {
-        let (min_row, min_col, mut max_row, mut max_col) = range;
+    /// Build the closed-form geometry over the [`Self::effective_range`].
+    /// `mdw` is the measured Maximum Digit Width (§18.3.1.13);
+    /// `objects` are what is drawn on the sheet — the range extends
+    /// under it exactly as `plan_pages` extends it.
+    pub(crate) fn geom(&self, heights: Rc<RowHeights>, mdw: f64, objects: &[SheetObject]) -> IndexGeom {
+        let (min_row, min_col, mut max_row, mut max_col) = self.effective_range();
 
         let mut geom = IndexGeom {
             min_row,
@@ -363,19 +341,17 @@ impl SheetIndex {
         // Column rails: flat prefix over the (≤16,384-wide) range — a flat
         // rails vec is cheap at this width. Sequential accumulation
         // in the same order as `split_col_bands`, so the sums are FP-identical.
-        if min_col != u32::MAX && min_col <= max_col {
-            let mut x = 0.0;
-            for c in min_col..=max_col {
-                x += self.col_px(c, mdw);
-                geom.col_x.push(x);
-            }
+        let mut x = 0.0;
+        for c in min_col..=max_col {
+            x += self.col_px(c, mdw);
+            geom.col_x.push(x);
         }
 
         // ── What is drawn on the sheet, and the range under it — mirrors
         // paginate's loop exactly ────
         if !objects.is_empty() {
             let col_px = |col| self.col_px(col, mdw);
-            geom.objects = objects::place(objects, min_col, &col_px, &|row| geom.row_top(row)).into();
+            geom.objects = objects::place(objects, &col_px, &|row| geom.row_top(row)).into();
             let (far_x, far_y) = objects::far_corner(&*geom.objects);
             while *geom.col_x.last().unwrap() < far_x - 0.01 && max_col < 16_384 {
                 max_col += 1;

@@ -251,8 +251,8 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
 /// The PRINT-mode pagination range (the default, with no toggle):
 /// the v1 used range CLIPPED to the value-bearing extent — content cells ∪
 /// custom-height rows ∪ merge regions (drawings extend inside `paginate`
-/// itself, exactly as v1). The top-left keeps v1's corner (leading empty rows
-/// print as in v1 — pin safety); only trailing void is clipped. Dimension-distrust: content
+/// itself, exactly as v1). The top-left is where the first of them is, though the pages
+/// begin at A1; only trailing void is clipped. Dimension-distrust: content
 /// beyond the explicit-row range (r-less tails) EXTENDS the range — an
 /// understating stamp never cuts content. A sheet with present-but-valueless
 /// rows clips to a default blank grid; a fully-empty sheet returns `None`

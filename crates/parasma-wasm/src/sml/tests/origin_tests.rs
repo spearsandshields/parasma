@@ -1,5 +1,5 @@
-//! The grid begins at A1, however far on the first cell of a sheet is, and goes
-//! as far as its cells do, merged ones too.
+//! The grid and the printed pages begin at A1, however far on the first cell of a
+//! sheet is, and go as far as its cells do, merged ones too.
 
 use std::collections::HashMap;
 
@@ -10,6 +10,7 @@ use crate::SearchOpts;
 
 use super::calibri_font_cache;
 use super::look_tests::{drawn, open, views};
+use super::window_tests::run_layout_native;
 
 /// Its first cell is C5, "plain". Column A is 35 pixels wide and yellow, B is
 /// hidden, and C is 61 wide. Row 2 is 40 pixels high, 3 is hidden, and the
@@ -61,6 +62,47 @@ fn the_rows_and_columns_before_the_first_cell_are_there() {
     assert_eq!(at(5.0, 5.0), ("A1".into(), "".into(), "".into()));
     assert_eq!(at(40.0, 85.0).0, "C5");
     assert_eq!(r.grid_extent(0, &fc), Some((corner.0 + 35.0 + 6.0 * 61.0, corner.1 + 40.0 + 37.0 * 20.0 + 20.0)));
+}
+
+#[test]
+fn paper_has_the_rows_and_columns_before_the_first_cell_too() {
+    let r = sheet("");
+    let fc = calibri_font_cache();
+    let [grid, paper] = views(&r, &fc);
+    assert_eq!(paper.texts[0], grid.texts[0], "the first cell");
+    assert_eq!(paper.at(17.0, 30.0), "#FFFF00", "a column's own format");
+}
+
+/// Of a sheet with one cell, in `row` and `col`: the number of its pages, the one that a
+/// search says the cell is on, counted from 0, and the first cell of that page.
+fn page_of_a_cell(row: u32, col: u32) -> (u32, usize, String) {
+    let name = |row: u32, col: u32| format!("{}{row}", grid::col_letters(col));
+    let cell = name(row, col);
+    let r = open("", &format!(r#"<sheetData><row r="{row}"><c r="{cell}" t="s"><v>0</v></c></row></sheetData>"#));
+    let fc = calibri_font_cache();
+    let (count, pages) = run_layout_native(&r, &fc);
+    let found = r.search_sheet(0, "plain", SearchOpts::default(), &fc)[0].flat_page;
+    r.ensure_page(found, &pages);
+    let page = &pages.borrow()[found];
+    assert!(page.cells.iter().any(|there| there.ref_a1 == cell), "{cell} is there");
+    assert_eq!(r.locate_cell_rect(0, row, col, &fc).expect("a place on paper").0, found);
+    (count, found, name(page.row_numbers[0], page.first_col))
+}
+
+/// Pages have 52 rows and 13 columns here.
+#[test]
+fn empty_pages_come_before_a_cell_that_is_far_on() {
+    assert_eq!(page_of_a_cell(52, 13), (1, 0, "A1".into()));
+    assert_eq!(page_of_a_cell(53, 13), (2, 1, "A53".into()));
+    assert_eq!(page_of_a_cell(53, 14), (4, 3, "N53".into()), "the pages below A1 come before those beside it");
+}
+
+#[test]
+fn a_million_empty_pages_do_not() {
+    assert_eq!(page_of_a_cell(52_001, 1), (1_001, 1_000, "A52001".into()));
+    assert_eq!(page_of_a_cell(52_053, 1), (1, 0, "A52053".into()));
+    // The page of the last cell begins where it would after all the others.
+    assert_eq!(page_of_a_cell(1_048_576, 16_384), (1, 0, grid::col_letters(1_260 * 13 + 1) + "1048529"));
 }
 
 #[test]

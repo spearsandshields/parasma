@@ -495,7 +495,7 @@ impl SmlRenderer {
         let half = MAX_FITTED_BYTES as f64 / 2.0;
         let text = half / sheets.len() as f64 + half * idx.xml.len() as f64 / sheets.sum::<usize>() as f64;
         let heights = heights::row_heights(idx, mdw, &self.shared_strings, &self.formats, font_cache, text as usize).into();
-        let g = Rc::new(GeomState { geom: idx.geom_v2(heights, mdw, self.drawn_on(idx)), mdw });
+        let g = Rc::new(GeomState { geom: idx.geom(heights, mdw, self.drawn_on(idx)), mdw });
         self.geoms.borrow_mut().insert(sheet_idx, g.clone());
         Some(g)
     }

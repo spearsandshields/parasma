@@ -205,11 +205,10 @@ fn a_shape_lies_where_its_anchor_puts_it() {
         mark("fill #0000ff", [100, 200, 50, 10]),
     ];
     let anchors = [two, one, at].concat();
-    assert_eq!(on_grid(&cells("H20"), &anchors), lie);
-    // Its data makes the paper begin at column B and row 2.
-    let data = r#"<sheetData><row r="2"><c r="B2"><v>1</v></c></row><row r="20"><c r="H20"><v>1</v></c></row></sheetData>"#;
-    let moved = lie.map(|(what, [x, y, w, h])| (what, [x - COL, y - ROW, w, h]));
-    assert_eq!(on_paper(data, &anchors), [moved]);
+    // Both begin at A1, wherever the first cell is: here it is to the right of them all.
+    let data = r#"<sheetData><row r="19"><c r="F19"><v>1</v></c></row><row r="20"><c r="H20"><v>1</v></c></row></sheetData>"#;
+    assert_eq!(on_grid(data, &anchors), lie);
+    assert_eq!(on_paper(data, &anchors), [lie]);
 }
 
 /// `what` from a point in a cell to another.
@@ -344,8 +343,10 @@ fn an_object_that_does_not_print_is_on_the_grid_only() {
 
 #[test]
 fn a_shape_past_the_cells_makes_the_printed_area_larger() {
-    let pages = on_paper(&cells("C3"), &between((1, 60), (3, 62), &rect(RED)));
-    assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1]);
+    let marks = |data: &str, row| -> Vec<usize> { on_paper(data, &between((1, row), (3, row + 2), &rect(RED))).iter().map(Vec::len).collect() };
+    assert_eq!(marks(&cells("C3"), 60), [0, 1]);
+    assert_eq!(marks("<sheetData/>", 60), [0, 1]);
+    assert_eq!(marks("<sheetData/>", 1_000_000), [1], "not after 19,000 empty pages");
 }
 
 /// A shape that a page break or the edge of a pane cuts has its whole frame on both sides.

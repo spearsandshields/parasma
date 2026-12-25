@@ -136,9 +136,11 @@ are held stable regardless.
   - A cell is asked for at most 100 rules, the first ones in their order.
   - A search finds a number as the cell's own format writes it, not as that of a rule
     does, and a copy has it so.
-- Spreadsheets: the grid begins at A1, as in Excel. It began at the first row and
-  the first column that the file writes, so the empty ones before them were
-  missing. Printed pages still begin there.
+- Spreadsheets: the grid and the printed pages begin at A1, as in Excel. They began
+  at the first row and the first column that the file writes, so the empty ones
+  before them were missing, and in print also what pictures, charts and shapes have
+  there. Where more than 1,000 empty pages would come first, the pages begin with
+  the first that has something on it.
 - Spreadsheets: coloured cells next to each other show no thin lines between
   them or along their edges, at any zoom and wherever the sheet is scrolled to.
   Gridlines, borders and the frames of merged cells are sharp there too, and

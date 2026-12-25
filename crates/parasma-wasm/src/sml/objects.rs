@@ -368,9 +368,9 @@ impl PartialEq for PlacedShape {
     }
 }
 
-/// Put `objects` on a sheet that begins with column `min_col`, from 1. `col_px` is the
-/// width of a column, and `row_top` how far below the top of the sheet a row begins.
-pub(crate) fn place(objects: &[SheetObject], min_col: u32, col_px: &dyn Fn(u32) -> f64, row_top: &dyn Fn(u32) -> f64) -> Vec<PageObject> {
+/// Put `objects` on their sheet, which begins at A1. `col_px` is the width of a column,
+/// and `row_top` how far below the top of the sheet a row begins, both from 1.
+pub(crate) fn place(objects: &[SheetObject], col_px: &dyn Fn(u32) -> f64, row_top: &dyn Fn(u32) -> f64) -> Vec<PageObject> {
     if objects.is_empty() {
         return Vec::new();
     }
@@ -379,17 +379,15 @@ pub(crate) fn place(objects: &[SheetObject], min_col: u32, col_px: &dyn Fn(u32) 
         Place::Cells { from, to, .. } => from.col.max(to.map_or(0, |to| to.col)) + 1,
         Place::At { .. } => 0,
     });
-    // The left edges of the columns from 0. The widths are whole pixels, so it makes no
-    // difference from where they are added up.
-    let last = last.chain([min_col]).max().unwrap_or_default().min(MAX_ADDRESSABLE_COL + 1);
+    // The left edges of the columns from 0.
+    let last = last.max().unwrap_or_default().min(MAX_ADDRESSABLE_COL + 1);
     let mut edges = vec![0.0];
     let mut x = 0.0;
     for col in 1..=last {
         x += col_px(col);
         edges.push(x);
     }
-    let origin = edges.get(min_col.saturating_sub(1) as usize).copied().unwrap_or(x);
-    let left = |col: u32| edges[col as usize] - origin;
+    let left = |col: u32| edges[col as usize];
     let top = |row: u32| row_top(row + 1);
 
     let mut out = Vec::with_capacity(objects.len());

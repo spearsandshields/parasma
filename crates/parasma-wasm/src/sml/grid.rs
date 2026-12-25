@@ -131,8 +131,7 @@ pub(crate) struct SheetPage {
     pub(crate) content_w: f64,
     pub(crate) content_h: f64,
     /// 1-based column number of the page's FIRST column rail (header gutters).
-    /// Under wide-sheet column tiling this is the band's start column (the
-    /// used range's `min_col` for the first band). The painter
+    /// Under wide-sheet column tiling this is the band's start column. The painter
     /// derives each column-letter label as `col_letters(first_col + k)` for the
     /// k-th rail span.
     pub(crate) first_col: u32,
@@ -168,7 +167,7 @@ impl Default for PageBox {
 /// One column band of a wide sheet (column tiling): a contiguous run of
 /// columns `band_min_col..=band_max_col` that fits one print-page width, with
 /// band-LOCAL x rails restarting at 0 (so each band paints from its own left
-/// edge). `plan_pages` walks the used range greedily filling bands to the
+/// edge). `plan_pages` walks the columns greedily filling bands to the
 /// usable page width, then emits all row-chunks of one band before the next
 /// (downThenOver, §18.3.1.63 default).
 pub(crate) struct ColBand {
@@ -184,7 +183,7 @@ pub(crate) struct ColBand {
     pub(crate) x0: f64,
 }
 
-/// Greedily split `min_col..=max_col` into column bands that each fit the usable
+/// Greedily split the columns `1..=max_col` into column bands that each fit the usable
 /// page width. Mirrors the row loop's single-oversized guard: a column
 /// wider than the whole usable width still gets its own band rather than
 /// producing a zero-column band. `usable_w` is the page content width after the
@@ -192,12 +191,13 @@ pub(crate) struct ColBand {
 /// applied at paint time, so — exactly like the height path which uses the bare
 /// `PageBox.height` — they are NOT subtracted here. `col_px` is the §18.3.1.13
 /// pixel width of a 1-based column ([`col_px`]).
-fn split_col_bands(col_px: &dyn Fn(u32) -> f64, min_col: u32, max_col: u32, usable_w: f64) -> Vec<ColBand> {
+fn split_col_bands(col_px: &dyn Fn(u32) -> f64, max_col: u32, usable_w: f64) -> Vec<ColBand> {
     let mut bands: Vec<ColBand> = Vec::new();
-    let mut band_min = min_col;
+    let mut band_min = 1;
     let mut col_x: Vec<f64> = vec![0.0];
-    let mut x = 0.0;
-    for c in min_col..=max_col {
+    // The left edge of the band, and how wide it is so far.
+    let (mut x0, mut x) = (0.0, 0.0);
+    for c in 1..=max_col {
         let cw = col_px(c);
         // Start a new band when adding this column would overflow the usable
         // width AND the band already holds at least one column (a single
@@ -206,32 +206,21 @@ fn split_col_bands(col_px: &dyn Fn(u32) -> f64, min_col: u32, max_col: u32, usab
             bands.push(ColBand {
                 min_col: band_min,
                 max_col: c - 1,
-                col_x: col_x.clone(),
+                col_x: std::mem::replace(&mut col_x, vec![0.0]),
                 content_w: x,
-                x0: 0.0,
+                x0,
             });
             band_min = c;
-            col_x = vec![0.0];
+            x0 += x;
             x = 0.0;
         }
         x += cw;
         col_x.push(x);
     }
-    bands.push(ColBand { min_col: band_min, max_col, col_x, content_w: x, x0: 0.0 });
+    bands.push(ColBand { min_col: band_min, max_col, col_x, content_w: x, x0 });
     bands
 }
 
-/// Lay a sheet out into print pages.
-///
-/// Splits the used range (§18.3.1.35) into column BANDS that each fit one
-/// print-page width (tiling), then walks each band column-by-column for x
-/// rails and row-by-row for y rails, paginating whenever the next row would
-/// overflow the page height. Page order is downThenOver (§18.3.1.63
-/// `pageSetup@pageOrder`, ST_PageOrder §18.18.51, DEFAULT): ALL row-chunks of
-/// band 1 (top-to-bottom) precede band 2's, etc. `pageOrder` itself is fixed to
-/// the default for v1 (no `pageSetup` parse). Missing rows/cells are EMPTY — they
-/// still occupy a default-height rail so the grid stays aligned (a sparse sheet
-/// is not a collapsed sheet), but only across the used range.
 /// Synthesized used range for an EMPTY sheet: enough rows/columns to read
 /// as a blank spreadsheet grid while fitting one default print page (10 default
 /// 8-char columns ≈ 610px wide, 25 default 15pt rows ≈ 500px tall).
@@ -240,6 +229,17 @@ fn split_col_bands(col_px: &dyn Fn(u32) -> f64, min_col: u32, max_col: u32, usab
 pub(crate) const EMPTY_SHEET_DEFAULT_ROWS: u32 = 25;
 pub(crate) const EMPTY_SHEET_DEFAULT_COLS: u32 = 10;
 
+/// Lay a sheet out into print pages.
+///
+/// Splits the sheet, from A1 to the end of its used range (§18.3.1.35), into
+/// column BANDS that each fit one print-page width (tiling), then walks each
+/// band column-by-column for x rails and row-by-row for y rails, paginating
+/// whenever the next row would overflow the page height. Page order is
+/// downThenOver (§18.3.1.63 `pageSetup@pageOrder`, ST_PageOrder §18.18.51,
+/// DEFAULT): ALL row-chunks of band 1 (top-to-bottom) precede band 2's, etc.
+/// `pageOrder` itself is fixed to the default for v1 (no `pageSetup` parse).
+/// Missing rows/cells are EMPTY — they still occupy a default-height rail so the
+/// grid stays aligned (a sparse sheet is not a collapsed sheet).
 pub(crate) fn paginate(model: &SheetModel, page: PageBox, book: &dyn Book) -> Vec<SheetPage> {
     let col_px = |c: u32| col_px(&model.col_runs, model.default_col_width, c, model.mdw);
     let plan = plan_pages(
@@ -295,6 +295,10 @@ pub(crate) struct PlanInput<'a> {
 /// print after the last of these pages is not to be seen as a page.
 pub(crate) const MAX_PAGES: usize = 500_000;
 
+/// The most empty pages before what a sheet has first. A cell in the last row and
+/// column comes after 28 million of them.
+const MAX_PAGES_BEFORE: usize = 1_000;
+
 /// One planned print page: a column band + an inclusive row range. Pure
 /// numbers — the cells materialize on first paint, through the chunk
 /// path, when the page becomes visible.
@@ -305,8 +309,7 @@ pub(crate) struct PlanPage {
     pub(crate) r0: u32,
     pub(crate) r1: u32,
     /// Absolute content-y of `r0`'s top edge (the flush `row_top` FP order:
-    /// the same sequential height accumulation from the used range's first
-    /// row).
+    /// the same sequential height accumulation from the first row).
     pub(crate) y0: f64,
     /// Page content height (the sequential sum of the page's row heights).
     pub(crate) content_h: f64,
@@ -321,8 +324,7 @@ pub(crate) struct SheetPlan {
     pub(crate) view: ViewFlags,
     heights: Rc<RowHeights>,
     pub(crate) bands: Vec<ColBand>,
-    /// What paper has of the drawing, in content space (x=0 at the left edge of the
-    /// range's first column, y=0 at the top of its first row).
+    /// What paper has of the drawing, in content space (0, 0 is the corner of A1).
     pub(crate) objects: Vec<PageObject>,
     pub(crate) merges: Rc<Merges>,
     tables: Rc<Tables>,
@@ -386,41 +388,27 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     // gives the sheet a page + tab, matching Excel's empty-grid presentation.
     // `continuous_page` routes through here too, so the grid view gets the same
     // synthesized extent.
-    let (min_row, min_col, mut max_row, mut max_col) = match input.dims {
-        Some(d) => d,
-        None => (1, 1, EMPTY_SHEET_DEFAULT_ROWS, EMPTY_SHEET_DEFAULT_COLS),
-    };
+    let (_, _, max_row, max_col) =
+        input.dims.unwrap_or((1, 1, EMPTY_SHEET_DEFAULT_ROWS, EMPTY_SHEET_DEFAULT_COLS));
+    // A file can have a row 0, which is not on the sheet, and nothing else.
+    let (mut max_row, mut max_col) = (max_row.max(1), max_col.max(1));
 
     // ── What is drawn on the sheet → absolute pixel frames (§20.5) ───────────
-    // Grid-absolute coordinates: x=0 at min_col's left edge, y=0 at min_row's
-    // top (the rails' origin). `col_left`/`row_top` give a 1-based column/row's
-    // leading edge — columns/rows outside the used range fall back to the sheet
-    // defaults, exactly like the band/rail walk below, so an anchor beyond the
-    // data range still lands where Excel puts it.
+    // Grid-absolute coordinates: (0, 0) is the corner of A1. `col_left`/`row_top`
+    // give a 1-based column/row's leading edge — columns/rows outside the used
+    // range fall back to the sheet defaults, exactly like the band/rail walk
+    // below, so an anchor beyond the data range still lands where Excel puts it.
     let col_px = input.col_px;
     let heights = &input.heights;
-    let col_left = |c: u32| -> f64 {
-        if c >= min_col {
-            (min_col..c).map(col_px).sum()
-        } else {
-            -(c..min_col).map(col_px).sum::<f64>()
-        }
-    };
-    let row_top = |r: u32| -> f64 {
-        if r >= min_row {
-            heights.between(min_row, r)
-        } else {
-            -heights.between(r, min_row)
-        }
-    };
+    let col_left = |c: u32| -> f64 { (1..c).map(col_px).sum() };
+    let row_top = |r: u32| heights.between(1, r);
     // As in Excel, an object after the last cell makes more pages, but not one that is
     // hidden or does not print.
-    let mut objects = objects::place(input.objects, min_col, col_px, &row_top);
+    let mut objects = objects::place(input.objects, col_px, &row_top);
     objects.retain(|object| object.prints);
     // Extend the used range so the pages cover them all — Excel's grid extends past
     // the data under a floating drawing. Incremental right/bottom edges keep this
-    // O(extension), capped at the sheet limits. Declared: the pages begin at the first
-    // used cell, so what an object has above or left of that is not on paper.
+    // O(extension), capped at the sheet limits.
     {
         let (far_x, far_y) = objects::far_corner(&objects);
         let mut right = col_left(max_col + 1);
@@ -442,12 +430,7 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     // page-independent (max_row across the sheet), so it is computed once here.
     let row_gutter_w = row_gutter_width_for_max_row(max_row);
     let usable_w = (page.width - row_gutter_w).max(1.0);
-    let mut bands = split_col_bands(col_px, min_col, max_col, usable_w);
-    for band in &mut bands {
-        // The band's absolute left edge (re-basing what is drawn): cumulative
-        // width of the columns before the band's first column.
-        band.x0 = col_left(band.min_col);
-    }
+    let mut bands = split_col_bands(col_px, max_col, usable_w);
 
     // ── The row walk (§18.3.1.63): page row-ranges from heights alone ────────
     // EXACT mirror of the original row loop: rows accumulate `used += h` and a
@@ -457,12 +440,12 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
     // re-walked identically per band).
     let mut ranges: Vec<(u32, u32, f64, f64)> = Vec::new(); // (r0, r1, y0, content_h)
     {
-        let mut start = min_row;
+        let mut start = 1;
         let mut used = 0.0;
         let mut y_start = 0.0;
         // Running absolute y, which is `row_top(r)` at row r.
         let mut y_abs = 0.0;
-        for (r, h) in (min_row..=max_row).zip(heights.from(min_row)) {
+        for (r, h) in (1..=max_row).zip(heights.from(1)) {
             // Paginate: if adding this row overflows the page (and the page
             // already has at least one row), close it first. A single oversized
             // row still gets its own page rather than looping forever.
@@ -475,8 +458,21 @@ pub(crate) fn plan_pages(input: PlanInput, page: PageBox) -> SheetPlan {
             used += h;
             y_abs += h;
         }
-        if min_row <= max_row {
-            ranges.push((start, max_row, y_start, used));
+        ranges.push((start, max_row, y_start, used));
+    }
+
+    // The pages begin at A1, as in Excel, however far on the first cell is. Declared:
+    // - What is empty before it is on paper as empty pages. Excel leaves some of them out.
+    // - More than MAX_PAGES_BEFORE of them are left out, all together, and the pages begin
+    //   with those that have the first column and the first row of what the sheet has.
+    let cell = input.dims.map(|(row, col, ..)| (col_left(col.min(max_col)), row_top(row.clamp(1, max_row))));
+    let corners = objects.iter().map(PageObject::bounds).map(|(x, y, ..)| (x, y)).chain(cell);
+    if let Some((x, y)) = corners.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))) {
+        let across = bands.iter().take(bands.len() - 1).take_while(|band| band.x0 + band.content_w < x + 0.01).count();
+        let down = ranges.iter().take(ranges.len() - 1).take_while(|(_, _, y0, height)| y0 + height < y + 0.01).count();
+        if across * ranges.len() + (bands.len() - across) * down > MAX_PAGES_BEFORE {
+            bands.drain(..across);
+            ranges.drain(..down);
         }
     }
 

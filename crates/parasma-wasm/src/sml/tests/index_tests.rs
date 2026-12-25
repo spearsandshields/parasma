@@ -132,11 +132,6 @@ fn assert_index_equivalent(bytes: Vec<u8>, exact: bool) -> usize {
         let (iw, ih) = geom.extent_px();
         assert_px(iw, ew, &format!("{name}: extent width"));
         assert_px(ih, eh, &format!("{name}: extent height"));
-        // The v2 renderer extent (geom_v2: v1 ∪ stamp ∪ content) must agree on
-        // these truthful fixtures (stamp == content by construction).
-        let (vw, vh) = r.grid_extent(ri, &fc).expect("grid_extent");
-        assert_px(vw, ew, &format!("{name}: v2 extent width"));
-        assert_px(vh, eh, &format!("{name}: v2 extent height"));
 
         {
             let p = &p;

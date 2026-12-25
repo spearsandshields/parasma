@@ -440,10 +440,9 @@ fn oracle_geometry_hash_deterministic() {
 
 #[test]
 fn gutter_labels_first_col_and_row_numbers_on_sparse_sheet() {
-    // A sparse sheet whose used range starts at C2 (not A1): the page's
-    // `first_col` must be the used-range min_col (3 = "C"), and `row_numbers`
-    // must list every row band on the page in order (2,3,4 here), so the gutter
-    // painter labels columns C,D,E and rows 2,3,4 — NOT A,B,C / 1,2,3.
+    // A sparse sheet whose used range starts at C2: the page begins at A1 all the
+    // same, so `first_col` is 1 and `row_numbers` lists every row band on the page
+    // in order, and the gutter painter labels columns A to E and rows 1 to 4.
     let fc = calibri_font_cache();
     let sheet = r#"<?xml version="1.0"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -459,18 +458,14 @@ fn gutter_labels_first_col_and_row_numbers_on_sparse_sheet() {
     assert_eq!(pages.len(), 1);
     let p = &pages[0];
 
-    // first_col = min_col = column C = 3.
-    assert_eq!(p.first_col, 3, "first_col is the used-range start column (C)");
-    assert_eq!(grid::col_letters(p.first_col), "C");
-    // Three rail spans → three column letters C, D, E.
-    assert_eq!(p.col_rails.len(), 4, "3 columns + right edge");
+    assert_eq!(p.col_rails.len(), 6, "5 columns + right edge");
     let letters: Vec<String> = (0..p.col_rails.len() - 1)
         .map(|k| grid::col_letters(p.first_col + k as u32))
         .collect();
-    assert_eq!(letters, vec!["C", "D", "E"]);
+    assert_eq!(letters, vec!["A", "B", "C", "D", "E"]);
 
     // row_numbers is one-per-band, parallel to the row_rails gaps.
-    assert_eq!(p.row_numbers, vec![2, 3, 4]);
+    assert_eq!(p.row_numbers, vec![1, 2, 3, 4]);
     assert_eq!(
         p.row_numbers.len(),
         p.row_rails.len() - 1,

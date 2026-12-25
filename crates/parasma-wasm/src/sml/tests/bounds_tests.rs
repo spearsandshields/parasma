@@ -105,7 +105,6 @@ fn unaddressable_rows_drop_out_of_every_range() {
 
     assert_eq!(idx.used_range_v1, Some((1, 1, 3, 2)), "v1 used range excludes the off-grid row");
     assert_eq!(idx.content_bounds, Some((1, 1, 3, 2)), "content bounds exclude it too");
-    assert_eq!(idx.v1_range(), (1, 1, 3, 2));
     assert_eq!(idx.effective_range(), (1, 1, 3, 2));
     // The `@ht` fold in print_range is the one site that folds a RAW scanned row
     // number: DROP (max_row stays 3), never snap (which would give 1 048 576).
@@ -164,7 +163,6 @@ fn the_addressable_corner_is_admitted_unchanged() {
     assert_eq!(idx.rows[1].row, MAX_ADDRESSABLE_ROW);
     assert_eq!(idx.used_range_v1, Some(full));
     assert_eq!(idx.content_bounds, Some(full));
-    assert_eq!(idx.v1_range(), full);
     assert_eq!(idx.effective_range(), full);
     assert_eq!(window::print_range(&idx), Some(full));
 

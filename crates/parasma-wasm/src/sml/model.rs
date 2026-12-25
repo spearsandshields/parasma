@@ -845,7 +845,7 @@ pub(crate) fn col_hidden(runs: &[ColRun], col: u32) -> bool {
 /// So this is a documented **implementation limit**, chosen for Excel
 /// compatibility, not a conformance bound. It exists because Parasma's column
 /// model is a DENSE rail array — `IndexGeom::col_x` holds one `f64` per column
-/// in the range, and `split_col_bands`/`geom_for` walk it one column at a time —
+/// in the range, and `split_col_bands`/`SheetIndex::geom` walk it one column at a time —
 /// so the addressable extent is exactly what the renderer can materialize. A
 /// document-supplied `"ZZZZZZ1"` (column 321 272 406, schema-valid text) asks
 /// for ~2.5 GB of rails; `"AATYHWUU1"` overflows `u32` outright.
