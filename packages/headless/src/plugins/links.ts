@@ -22,20 +22,19 @@
  * NO LINK, never as a link the consumer must know to block. The plugin stays
  * pure: it would need window/DOM knowledge to activate, which it must not have.
  *
- * The link CURSOR (pointer over a link rect) is NOT here — that is rule 1 of
- * plugin-cursor (cursor.resolve). plugin-links owns the CLICK only; both plugins
- * independently read the shared public `viewer.linkRects` hit-test (cursor for
- * the cursor shape, links for the activation target) — the outputs differ, so it
- * is the shared hit-test, not duplicated decision logic.
+ * The link CURSOR (pointer over a link) is NOT here — that is rule 1 of
+ * plugin-cursor (cursor.resolve). plugin-links owns the CLICK; {@link readTarget}
+ * is the one rule of what is a link, and both ask it.
  *
- * deps: NONE. linkRects guards documentKind in core (returns [] off-document /
- * for non-link kinds), and bookmarkPosition is read on demand, so the decision
+ * deps: NONE. The engine knows the kind of its document, and bookmarkPosition is
+ * read on demand, so the decision
  * needs no loader cache, no documentKind, and no viewport runtime state. (The
  * content coords the caller passes come from the consumer's content-coord source
  * — the same one the cursor applier uses — not a runtime plugin dependency.)
  */
 
 import { sanitizeHref } from "./flavors/sanitize";
+import type { BookmarkPosition, DocLoc } from "@parasma/core";
 import type { Plugin } from "../registry";
 import type { KernelContext } from "../kernel-context";
 import type { LinksViewer } from "./ports";
@@ -54,34 +53,61 @@ declare module "../commands" {
 
 /** Content-coordinate query for `links.linkAt` (layout px, already unscaled). */
 export interface LinkQuery {
-  /** 0-based page index. */
+  /** 0-based page index, or with the scroll offsets the index of a sheet. */
   page: number;
   /** X in layout px within the page (caller divides client offset by zoom scale). */
   x: number;
   /** Y in layout px within the page. */
   y: number;
+  /** Both present: the point is one of the view of a sheet's grid, whose content is
+   *  scrolled so far (see `DocLoc`). */
+  scrollX?: number;
+  scrollY?: number;
 }
 
 /**
  * The pure decision returned by `links.linkAt`:
  *  - a `url` variant carrying the external href, or
- *  - an `anchor` variant carrying the bookmark name + its RESOLVED {page,y}, or
+ *  - an `anchor` variant carrying the name of the place (a bookmark, `slide:2`,
+ *    `'My Sheet'!A1:B2`) + where it is, {page,y} and for cells their `sheet`, or
  *  - `null` for no link (miss, or a dead bookmark that resolves to nothing).
  */
 export type LinkDecision =
   | { kind: "url"; href: string }
-  | { kind: "anchor"; name: string; page: number; y: number }
+  | ({ kind: "anchor"; name: string } & BookmarkPosition)
   | null;
 
-/** Inclusive-bounds hit-test — the SAME helper shape plugin-cursor uses. */
-function contains(r: { x: number; y: number; w: number; h: number }, x: number, y: number): boolean {
-  return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+/**
+ * What the target of a link says (`LinkRect.target`): the address that we would open, or
+ * the name of a place in the document. `null` for one that we refuse, which is no link:
+ * it has no hand and a click on it does nothing.
+ *
+ * An address goes THROUGH the same allowlist the clipboard flavor uses
+ * ({http,https,mailto,tel}, C0 control chars rejected, scheme-less rejected). An
+ * earlier version returned the href RAW while only the clipboard sanitized — so a
+ * crafted `javascript:` target, or an External rel carrying a relative target that
+ * `window.open` resolves against the HOST's origin, reached the consumer unfiltered.
+ */
+export function readTarget(
+  target: string,
+): { kind: "url"; href: string } | { kind: "anchor"; name: string } | null {
+  if (target.startsWith("url:")) {
+    const href = sanitizeHref(target.slice(4));
+    return href ? { kind: "url", href } : null;
+  }
+  return target.startsWith("anchor:") ? { kind: "anchor", name: target.slice(7) } : null;
 }
+
+/** The surface that a query is about, as the engine takes it. */
+export const surfaceOf = ({ page, scrollX, scrollY }: LinkQuery): DocLoc => ({
+  surface: page,
+  ...(scrollX !== undefined && scrollY !== undefined ? { scrollX, scrollY } : {}),
+});
 
 /**
  * The links plugin. Construct with the SAME Viewer the consumer renders into
  * (mirrors cursorPlugin(viewer) / viewportPlugin(viewer)) so it can read the live
- * `viewer.linkRects` / `viewer.bookmarkPosition` on demand.
+ * `viewer.linkAt` / `viewer.bookmarkPosition` on demand.
  */
 export function linksPlugin(viewer: LinksViewer): Plugin {
   const unsubs: Array<() => void> = [];
@@ -89,45 +115,21 @@ export function linksPlugin(viewer: LinksViewer): Plugin {
     id: "links",
 
     initialize(ctx: KernelContext) {
-      // The single PURE decision. Now async: the Viewer hit-tests (linkRects,
+      // The single PURE decision. Now async: the Viewer reads (linkAt,
       // bookmarkPosition) are worker-ready seams — awaited internally so
       // links.linkAt stays ONE command (a click tolerates the microtask hop).
       unsubs.push(
         ctx.commands.register("links.linkAt", async (q: LinkQuery): Promise<LinkDecision> => {
-        const { page, x, y } = q;
+        const target = await viewer.linkAt(surfaceOf(q), q.x, q.y);
+        const link = target === null ? null : readTarget(target);
+        if (link?.kind !== "anchor") return link;
 
-        // First rect under (x,y) wins — same inclusive contains as cursor.
-        const hit = (await viewer.linkRects(page)).find((r) => contains(r, x, y));
-        if (!hit) return null;
-
-        const { target } = hit;
-
-        // External link: "url:<href>" → the url variant, THROUGH the same
-        // allowlist the clipboard flavor uses ({http,https,mailto,tel}, C0
-        // control chars rejected, scheme-less rejected). An earlier version
-        // returned the href RAW while only the clipboard sanitized — so a
-        // crafted `javascript:` target, or an External rel carrying a relative
-        // target that `window.open` resolves against the HOST's origin, reached
-        // the consumer unfiltered. `null` (no link) is the correct answer for a
-        // target we will not navigate to: a rejected link is not a link.
-        if (target.startsWith("url:")) {
-          const href = sanitizeHref(target.slice(4));
-          return href ? { kind: "url", href } : null;
-        }
-
-        // Internal link: "anchor:<bookmark>" → resolve the bookmark to {page,y}
-        // HERE (single place for link-decision logic — the consumer no longer
-        // round-trips bookmarkPosition). A dead bookmark (null) is a no-op: we
-        // return null rather than an anchor with no target.
-        if (target.startsWith("anchor:")) {
-          const name = target.slice(7);
-          const pos = await viewer.bookmarkPosition(name);
-          if (!pos) return null;
-          return { kind: "anchor", name, page: pos.page, y: pos.y };
-        }
-
-        // Unknown target prefix → no decision.
-        return null;
+        // Internal link → resolve the place HERE (single place for link-decision
+        // logic — the consumer no longer round-trips bookmarkPosition). A dead
+        // bookmark (null) is a no-op: we return null rather than an anchor with
+        // no target.
+        const pos = await viewer.bookmarkPosition(link.name);
+        return pos && { ...link, ...pos };
       }),
       );
     },

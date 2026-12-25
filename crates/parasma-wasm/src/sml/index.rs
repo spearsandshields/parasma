@@ -56,6 +56,7 @@ use crate::repair::xml_scan::find_tag_end;
 use super::chart_sheet::{self, ChartPage};
 use super::format::CellFormats;
 use super::heights::{given, Raiser, Raisers, RowHeights};
+use super::links::CellLinks;
 use super::grid::{
     row_gutter_width_for_max_row, COL_GUTTER_H, EMPTY_SHEET_DEFAULT_COLS,
     EMPTY_SHEET_DEFAULT_ROWS,
@@ -134,6 +135,9 @@ pub(crate) struct SheetIndex {
     pub(crate) rules: Rc<Rules>,
     /// Set by [`super::table::read_tables`]: some of them are those of tables.
     pub(crate) filters: Rc<Filters>,
+    /// The targets of them set by [`CellLinks::read_targets`]: they are in the sheet's
+    /// relationships.
+    pub(crate) links: CellLinks,
     /// The sheet's FROZEN pane (§18.3.1.66; grid view only). `None` for the
     /// overwhelmingly common pane-less sheet AND for `state="split"` — every
     /// pane consumer is gated on this, so pane-less paths are byte-identical.
@@ -277,6 +281,7 @@ impl SheetIndex {
             tables: Default::default(),
             rules: Default::default(),
             filters: Default::default(),
+            links: Default::default(),
             pane,
             col_widths_degraded,
             used_range_v1,

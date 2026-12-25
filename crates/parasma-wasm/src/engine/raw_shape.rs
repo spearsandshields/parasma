@@ -13,14 +13,25 @@ use crate::engine::raw_xml::{child, elements, raw_attr, xml_local_name};
 use crate::engine::transform::{EmuBox, Transform};
 use crate::engine::typed_xml::parse_as;
 
-/// Whether an object is hidden: its own non-visual properties say so
-/// (`cNvPr@hidden`, §20.1.2.2.8). Word's shapes have them as a child, its
-/// pictures and all the objects of a sheet in a holder (`pic:nvPicPr`,
-/// `xdr:nvSpPr`). Declared: in a Word group as for a whole drawing
-/// (`wp:docPr@hidden`), and not measured.
-pub(crate) fn member_is_hidden(member: &RawXmlElement) -> bool {
+/// The non-visual properties of an object (`cNvPr`, §20.1.2.2.8). Word's shapes
+/// have them as a child, its pictures and all the objects of a sheet in a holder
+/// (`pic:nvPicPr`, `xdr:nvSpPr`).
+fn own_props(member: &RawXmlElement) -> Option<&RawXmlElement> {
     let held = || elements(member).filter(|e| xml_local_name(&e.name).starts_with("nv")).find_map(|holder| child(holder, "cNvPr"));
-    child(member, "cNvPr").or_else(held).and_then(|p| raw_attr(p, "hidden")).is_some_and(crate::on_off)
+    child(member, "cNvPr").or_else(held)
+}
+
+/// Whether an object is hidden: its own non-visual properties say so (`@hidden`).
+/// Declared: in a Word group as for a whole drawing (`wp:docPr@hidden`), and not
+/// measured.
+pub(crate) fn member_is_hidden(member: &RawXmlElement) -> bool {
+    own_props(member).and_then(|p| raw_attr(p, "hidden")).is_some_and(crate::on_off)
+}
+
+/// The id of the relationship that a click on an object follows (`a:hlinkClick`,
+/// §20.1.2.2.23).
+pub(crate) fn member_link(member: &RawXmlElement) -> Option<&str> {
+    raw_attr(child(own_props(member)?, "hlinkClick")?, "id")
 }
 
 /// The box and the turn of the `xfrm` in `props`: the `a:xfrm` of shape or

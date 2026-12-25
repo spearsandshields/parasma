@@ -13,9 +13,9 @@
  *
  * PRIORITY (first hit wins, content coords already unscaled by the caller):
  *   0. hand mode   — tool mode === "hand"                    → "grab"
- *   1. hyperlink   — viewer.linkRects(page) contains (x,y)   → "pointer"
+ *   1. hyperlink   — one that a click follows is at (x,y)    → "pointer"
  *   2. comment     — viewer.commentRects(page) contains (x,y) → "pointer"
- *   3. excel cell  — documentKind === "excel" AND cellAt hit  → "cell"
+ *   3. excel cell  — documentKind === "excel" AND a cell hit  → "cell"
  *   4. else                                                    → "" (DOM default)
  *
  * Rule 0 (hand mode): when the tool mode is "hand" the whole page
@@ -36,10 +36,10 @@
  * `documentKind` in a closure var, so the cell-branch kind check stays a
  * synchronous closure read (no cross-plugin round-trip).
  *
- * resolve() itself is ASYNC: the three Viewer hit-tests (linkRects,
- * commentRects, cellAt) are worker-ready async seams. They are awaited INTERNALLY
- * so cursor.resolve remains ONE command (one kernel.exec round-trip) — the
- * consumer's pointermove applier `await`s a single resolve, not three reads.
+ * resolve() itself is ASYNC: the Viewer hit-tests (linkRects or linkAt,
+ * commentRects, cellAt or gridCellAt) are worker-ready async seams. They are
+ * awaited INTERNALLY so cursor.resolve remains ONE command (one kernel.exec
+ * round-trip) — the consumer's pointermove applier `await`s a single resolve.
  *
  * deps: ["loader"] — two-phase boot guarantees loader.initialize() (which emits
  * loader:loaded) runs before cursor.initialize().
@@ -48,6 +48,7 @@
 import type { DocumentInfo, DocumentKind } from "@parasma/core";
 import type { Plugin } from "../registry";
 import type { KernelContext } from "../kernel-context";
+import { readTarget, surfaceOf, type LinkQuery } from "./links";
 import type { CursorViewer } from "./ports";
 
 /**
@@ -62,15 +63,8 @@ declare module "../commands" {
   }
 }
 
-/** Content-coordinate query for `cursor.resolve` (layout px, already unscaled). */
-export interface CursorQuery {
-  /** 0-based page index. */
-  page: number;
-  /** X in layout px within the page (caller divides client offset by zoom scale). */
-  x: number;
-  /** Y in layout px within the page. */
-  y: number;
-}
+/** Content-coordinate query for `cursor.resolve`: the point that a click would ask about. */
+export type CursorQuery = LinkQuery;
 
 /** Inclusive-bounds hit-test (both edges count as inside). */
 function contains(r: { x: number; y: number; w: number; h: number }, x: number, y: number): boolean {
@@ -80,13 +74,13 @@ function contains(r: { x: number; y: number; w: number; h: number }, x: number, 
 /**
  * The cursor plugin. Construct with the SAME Viewer the consumer renders into
  * (mirrors viewportPlugin(viewer) / loaderPlugin(viewer)) so it can read the
- * live `viewer.linkRects/commentRects/cellAt` hit-tests on demand.
+ * live hit-tests of {@link CursorViewer} on demand.
  */
 export function cursorPlugin(viewer: CursorViewer): Plugin {
   const unsubs: Array<() => void> = [];
   // Cached document kind, sourced from plugin-loader's `loader:loaded` event
-  // (replay-safe). null until the first document loads. Only the cell branch
-  // needs it — linkRects/commentRects already guard kind internally in core.
+  // (replay-safe). null until the first document loads. The link branch needs it to
+  // know who has the links, and the cell branch.
   let documentKind: DocumentKind | null = null;
   // Effective tool mode, cached off `tool:mode-changed` (default "select"
   // until plugin-tool first emits). Hand mode overrides the
@@ -102,11 +96,12 @@ export function cursorPlugin(viewer: CursorViewer): Plugin {
   // hover and reuse it for every later hover on that page in the SAME generation
   // — so after the first hover a worker-mode hover costs ZERO RPC. The cache is
   // invalidated (generation bumped, map cleared) on the load/layout bus signals
-  // wired in initialize(). cellAt stays UNcached — it is position-dependent
-  // (a different (x,y) is a genuinely different query) and excel-only.
+  // wired in initialize(). linkAt and cellAt stay UNcached — they are
+  // position-dependent (a different (x,y) is a genuinely different query). A sheet
+  // can have a link on each of its cells, so sheets and slides give no list of them.
   //
-  // DECISION-UNCHANGED: on a miss we store exactly the array the Viewer returns;
-  // on a hit we return that same array; contains() is unchanged. So for any
+  // DECISION-UNCHANGED: on a hit we return the array that we stored on the miss;
+  // contains() is unchanged. So for any
   // (page,x,y) the same rects yield the same `.some(contains)` → the SAME cursor
   // keyword in in-process, worker, and pre-cache. This is a pure read-through.
   function pageRectCache<T>(fetch: (p: number) => Promise<T[]>) {
@@ -132,11 +127,22 @@ export function cursorPlugin(viewer: CursorViewer): Plugin {
       },
     };
   }
-  const linkCache = pageRectCache((p: number) => viewer.linkRects(p));
+  const linkCache = pageRectCache(async (p: number) =>
+    (await viewer.linkRects(p)).filter((r) => readTarget(r.target)),
+  );
   const commentCache = pageRectCache((p: number) => viewer.commentRects(p));
   const invalidateCaches = (): void => {
     linkCache.invalidate();
     commentCache.invalidate();
+  };
+
+  /** Whether a click at `q` follows a link. */
+  const isLink = async (q: CursorQuery): Promise<boolean> => {
+    if (documentKind === "excel" || documentKind === "ppt") {
+      const target = await viewer.linkAt(surfaceOf(q), q.x, q.y);
+      return target !== null && readTarget(target) !== null;
+    }
+    return (await linkCache.get(q.page)).some((r) => contains(r, q.x, q.y));
   };
 
   return {
@@ -184,28 +190,34 @@ export function cursorPlugin(viewer: CursorViewer): Plugin {
         ctx.bus.subscribe("loadComplete", () => invalidateCaches()),
       );
 
-      // The single PURE decision. The three Viewer hit-test reads are async
+      // The single PURE decision. The Viewer hit-test reads are async
       // seams (in worker mode the RPC transport goes UNDER each read, leaving
       // this command shape unchanged). They are
       // awaited INTERNALLY here so cursor.resolve stays ONE command (one
-      // kernel.exec round-trip), not three: a single async command, not a fan-out.
+      // kernel.exec round-trip): a single async command, not a fan-out.
       unsubs.push(
         ctx.commands.register("cursor.resolve", async (q: CursorQuery): Promise<string> => {
-        const { page, x, y } = q;
+        const { page, x, y, scrollX, scrollY } = q;
 
         // 0. Hand mode → grab, overriding every per-hit affordance below.
         if (toolMode === "hand") return "grab";
 
-        // 1. Hyperlink → pointer. (linkRects guards kind internally.) Read via the
-        //    per-generation cache — first hover fetches, later hovers reuse.
-        if ((await linkCache.get(page)).some((r) => contains(r, x, y))) return "pointer";
+        // 1. Hyperlink → pointer. In Word via the per-generation cache — first
+        //    hover fetches, later hovers reuse.
+        if (await isLink(q)) return "pointer";
 
         // 2. Comment range → pointer. (commentRects returns [] for non-word.)
         if ((await commentCache.get(page)).some((r) => contains(r, x, y))) return "pointer";
 
         // 3. Excel cell → cell. Needs documentKind (cellAt is the docx-only-build
         // / non-spreadsheet no-op otherwise, but the kind guard keeps it cheap).
-        if (documentKind === "excel" && (await viewer.cellAt(page, x, y)) != null) return "cell";
+        if (documentKind === "excel") {
+          const cell =
+            scrollX !== undefined && scrollY !== undefined
+              ? await viewer.gridCellAt(page, x, y, scrollX, scrollY)
+              : await viewer.cellAt(page, x, y);
+          if (cell) return "cell";
+        }
 
         // SEAM (plugin-selection): when a selectable-text hover
         // hit-test is added, it goes HERE → return "text". Deferred —

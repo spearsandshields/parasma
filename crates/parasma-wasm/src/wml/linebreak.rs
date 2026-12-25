@@ -28,6 +28,7 @@ use crate::engine::fonts::{
     FaceCache, FontCache, FontSlot, LoadedFont, ShapedRun, ThemeFonts, DEFAULT_FONT_PT,
 };
 use crate::engine::images::PictureStyle;
+use crate::engine::link::link_target;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{RunStyle, Underline, VertAlign};
 use crate::engine::units::{emu_to_px, pt_to_px};
@@ -2966,17 +2967,6 @@ impl FieldFrame<'_> {
             Shown::CheckBox(check_box) => RunEntry { check_box: Some(*check_box), text_override: Some(String::new()), ..entry },
         })
     }
-}
-
-/// The most bytes of a link's target. Every link on a page goes to the page
-/// that shows it with its target, and a server takes no longer address (8 KB
-/// is where the common ones stop). A bookmark's name has 40 characters.
-const MAX_LINK: usize = 8_192;
-
-/// A link in the form items carry: `kind` is `url` or `anchor`. `None` past
-/// [`MAX_LINK`]: its text is then no link.
-pub(crate) fn link_target(kind: &str, target: &str) -> Option<Rc<str>> {
-    (target.len() <= MAX_LINK).then(|| format!("{kind}:{target}").into())
 }
 
 fn link_of_field(link: field::FieldLink) -> Option<Rc<str>> {

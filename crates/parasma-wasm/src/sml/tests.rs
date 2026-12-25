@@ -28,6 +28,7 @@ mod hidden_tests;
 mod icon_tests;
 mod index_tests;
 mod limit_tests;
+mod link_tests;
 mod look_tests;
 mod mark_tests;
 mod object_tests;

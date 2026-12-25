@@ -15,6 +15,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::engine::effect::OuterShadow;
 use crate::engine::fonts::FontCache;
@@ -31,6 +32,7 @@ use crate::engine::text_body::{
 use crate::engine::transform::{EmuBox, GroupTransform, Mat, Transform, Xywh};
 use crate::engine::units::emu_to_px;
 
+use ooxml_dml::types::CTHyperlink;
 use ooxml_pml::ext::ShapeExt;
 use ooxml_pml::types::Shape;
 
@@ -169,6 +171,8 @@ pub(crate) struct SlidePicture {
     /// Its crop, opacity, outline and transform, `None` for a picture with
     /// none of them.
     pub style: Option<Box<PictureStyle>>,
+    /// Where a click on it goes ([`super::links`]).
+    pub link: Option<Rc<str>>,
 }
 
 impl SlidePicture {
@@ -193,6 +197,7 @@ pub(crate) struct PictureItem {
     pub ext_cy: i64,
     pub image_key: String,
     pub style: Option<Box<PictureStyle>>,
+    pub link: Option<Rc<str>>,
 }
 
 /// One positioned shape on a slide. Carries the pixel box (resolved from the
@@ -233,6 +238,9 @@ pub(crate) struct SlideShape {
     /// Where its text, drawn upright in the same frame, lands: with the
     /// shape, never mirrored ([`Transform::text`]).
     pub text_transform: Mat,
+    /// Where a click on it goes ([`super::links`]), but for the words in it that have a
+    /// link of their own.
+    pub link: Option<Rc<str>>,
 }
 
 impl SlideShape {
@@ -549,11 +557,12 @@ fn default_ph_box(ph_type: Option<&str>, sld_cx: i64, sld_cy: i64) -> EmuBox {
 /// [`PictureItem`] keyed by `pml::{slide_idx}::{relId}`, its style's colours
 /// through `theme`. Pictures missing the xfrm box or the embed rel id are
 /// dropped (nothing to draw). The same `Picture` type as a slide layout's, so
-/// `PictureExt` works directly.
+/// `PictureExt` works directly. `link` says where a link leads.
 pub(crate) fn slide_picture_items(
     pictures: &[ooxml_pml::types::Picture],
     slide_idx: usize,
     theme: &BodyTheme,
+    link: &dyn Fn(&CTHyperlink) -> Option<Rc<str>>,
 ) -> Vec<PictureItem> {
     use ooxml_pml::ext::PictureExt;
     let mut out = Vec::new();
@@ -570,6 +579,7 @@ pub(crate) fn slide_picture_items(
             ext_cy: cy,
             image_key: image_key(slide_idx, rel),
             style: picture_style(pic, theme),
+            link: pic.non_visual_picture_properties.c_nv_pr.hlink_click.as_deref().and_then(link),
         });
     }
     out
@@ -670,6 +680,7 @@ pub(crate) fn build_slide_page(
             h: emu_to_px(p.ext_cy),
             image_key: p.image_key.clone(),
             style: p.style.clone(),
+            link: p.link.clone(),
         })
         .collect();
 
@@ -772,6 +783,7 @@ pub(crate) fn build_slide_page(
             insets: text_insets(body).inside(room, w_px),
             transform,
             text_transform,
+            link: sp.non_visual_properties.c_nv_pr.hlink_click.as_ref().and_then(|click| Some(click.id.as_deref()?.into())),
         });
     }
 

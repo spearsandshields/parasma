@@ -45,17 +45,20 @@ import type { Viewer } from "@parasma/core";
 export type LoaderViewer = Pick<Viewer, "load" | "on">;
 
 /**
- * @public The Viewer surface {@link cursorPlugin} needs: the three hit-tests it
- * resolves a cursor keyword from. A fake implementing exactly these three drives
+ * @public The Viewer surface {@link cursorPlugin} needs: the hit-tests it
+ * resolves a cursor keyword from. A fake implementing exactly these drives
  * the plugin in a unit test (no `as unknown as Viewer`).
  */
-export type CursorViewer = Pick<Viewer, "linkRects" | "commentRects" | "cellAt">;
+export type CursorViewer = Pick<
+  Viewer,
+  "linkRects" | "linkAt" | "commentRects" | "cellAt" | "gridCellAt"
+>;
 
 /**
  * @public The Viewer surface {@link linksPlugin} needs: the link hit-test plus
  * the bookmark resolve for an internal-anchor decision.
  */
-export type LinksViewer = Pick<Viewer, "linkRects" | "bookmarkPosition">;
+export type LinksViewer = Pick<Viewer, "linkAt" | "bookmarkPosition">;
 
 /**
  * @public The Viewer surface {@link viewportPlugin} needs: the single

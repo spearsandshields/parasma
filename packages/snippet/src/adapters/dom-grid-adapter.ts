@@ -17,8 +17,10 @@
  * extent (native-scrollbar trick), and the rAF-coalesced scroll/ResizeObserver.
  */
 
-import type { Kernel } from "@parasma/headless";
-import type { Viewer } from "@parasma/core";
+import type { Kernel, LinkDecision, LinkQuery } from "@parasma/headless";
+import type { SheetPlace, Viewer } from "@parasma/core";
+import { createHoverThrottle } from "../hover-throttle";
+import { followsLink } from "../link-click";
 import type { RootScope } from "../root-scope";
 import { snapLenToDevice } from "./device-pixels";
 
@@ -43,6 +45,8 @@ export interface DomGridAdapterOptions {
   viewerEl: HTMLElement;
   /** Single selection source: a grid cell was selected (or null = cleared). */
   onCellSelect?: (cell: GridCell | null) => void;
+  /** A click: what the link there leads to, which is for the caller to follow. */
+  onLink?: (link: LinkDecision) => void;
 }
 
 export class DomGridAdapter {
@@ -54,6 +58,7 @@ export class DomGridAdapter {
   private readonly gridSpacerEl: HTMLElement;
   private readonly viewerEl: HTMLElement;
   private readonly onCellSelect?: (cell: GridCell | null) => void;
+  private readonly onLink?: (link: LinkDecision) => void;
 
   /** The current mode (mirrored off 'grid:mode-changed'). */
   private mode: "grid" | "pages" = "pages";
@@ -85,6 +90,16 @@ export class DomGridAdapter {
   /** Where scrollToContent() was asked to go while the sheet was still being set up: the
    *  last setup() goes there instead of leaving the sheet at its remembered place. */
   private goTo: { x: number; y: number } | null = null;
+  /** The cells of another sheet that a link leads to, until that sheet is shown. */
+  private place: SheetPlace | null = null;
+  /** The pointer-down that a click may belong to. */
+  private downAt: MouseEvent | null = null;
+  /** The cursor over the grid. The point is asked for as the sheet is scrolled then. */
+  private readonly hover = createHoverThrottle(
+    (_sheet, cx, cy) => this.kernel.exec("cursor.resolve", this.pointQuery(cx, cy)),
+    requestAnimationFrame,
+    cancelAnimationFrame,
+  );
 
   /**
    * viewer.paintGridViewport() is async (the worker-ready
@@ -245,6 +260,7 @@ export class DomGridAdapter {
     this.gridSpacerEl = opts.gridSpacerEl;
     this.viewerEl = opts.viewerEl;
     this.onCellSelect = opts.onCellSelect;
+    this.onLink = opts.onLink;
 
     this.gridviewEl.addEventListener("scroll", this.onScroll, {
       passive: true,
@@ -281,6 +297,9 @@ export class DomGridAdapter {
         }
         this.sheet = sheet;
         if (this.mode === "grid") this.setup(sheet);
+        const place = this.place;
+        this.place = null;
+        if (place?.index === sheet) this.goToPlace(place);
       }),
       this.kernel.paint.onPaintIntent((intent) => {
         if (intent.tag === "grid-viewport") this.scheduleRepaint();
@@ -375,6 +394,7 @@ export class DomGridAdapter {
     this.gridCanvasEl.addEventListener("pointermove", this.onCanvasMove);
     this.gridCanvasEl.addEventListener("pointerup", this.onCanvasEnd);
     this.gridCanvasEl.addEventListener("pointercancel", this.onCanvasEnd);
+    this.gridCanvasEl.addEventListener("click", this.onCanvasClick);
   }
 
   /** pointer-down: anchor a cell range (or shift-extend / header select). */
@@ -384,6 +404,7 @@ export class DomGridAdapter {
     const cx = ev.clientX - r.left;
     const cy = ev.clientY - r.top;
     const q = this.cellQuery(cx, cy);
+    this.downAt = ev;
     if (ev.shiftKey) {
       void this.kernel.exec("selection.extendTo", q);
     } else {
@@ -408,10 +429,37 @@ export class DomGridAdapter {
       void this.kernel.exec("selection.drag", this.cellQuery(cx, cy));
       return;
     }
-    void this.cellAt(cx, cy).then((cell) => {
-      this.gridCanvasEl.style.cursor = cell ? "cell" : "";
-    });
+    this.hover.schedule({ pageEl: this.gridCanvasEl, idx: this.sheet, x: cx, y: cy });
   };
+
+  /** click: follow the link there. The pointer-down before it has selected the cell. */
+  private readonly onCanvasClick = (ev: MouseEvent): void => {
+    if (this.mode !== "grid" || this.toolMode !== "select" || ev.shiftKey) return;
+    if (!followsLink(this.downAt, ev)) return;
+    const r = this.gridCanvasEl.getBoundingClientRect();
+    void this.kernel
+      .exec("links.linkAt", this.pointQuery(ev.clientX - r.left, ev.clientY - r.top))
+      .then((link) => {
+        if (!this.destroyed) this.onLink?.(link);
+      });
+  };
+
+  /**
+   * Go to the cells that a link leads to: show their sheet, select them and scroll to
+   * them. On another sheet that waits for `grid:resetup`, which clears the selection.
+   */
+  goToPlace(place: SheetPlace): void {
+    if (this.destroyed || this.mode !== "grid") return;
+    if (place.index !== this.sheet) {
+      this.place = place;
+      void this.kernel.exec("sheets.select", place.index);
+      return;
+    }
+    if (!place.range) return; // a chart sheet shows all of itself
+    void this.kernel.exec("selection.selectCells", { sheet: place.index, range: place.range });
+    this.onCellSelect?.(place.cell ?? null);
+    this.scrollToContent(place.gridX, place.gridY);
+  }
 
   /** pointer-up / pointer-cancel: end the drag (shared identity → removable). */
   private readonly onCanvasEnd = (ev: PointerEvent): void => {
@@ -440,6 +488,12 @@ export class DomGridAdapter {
       x: cx / this.zoom,
       y: cy / this.zoom,
     };
+  }
+
+  /** The same point as `cursor.resolve` and `links.linkAt` take it. */
+  private pointQuery(cx: number, cy: number): LinkQuery {
+    const { loc, x, y } = this.cellQuery(cx, cy);
+    return { page: loc.surface, x, y, scrollX: loc.scrollX, scrollY: loc.scrollY };
   }
 
   /**
@@ -494,6 +548,8 @@ export class DomGridAdapter {
     this.scope.win.clearTimeout(this.zoomAnchorTimer);
     this.sheet = 0;
     this.goTo = null;
+    this.place = null;
+    this.hover.cancel();
     this.pane = null;
     this.chartSize = null;
     this.scaleX = 1;
@@ -813,12 +869,14 @@ export class DomGridAdapter {
     this.resizeObserver.disconnect();
     for (const u of this.unsubs.splice(0)) u();
     this.gridviewEl.removeEventListener("scroll", this.onScroll);
-    // The 4 gridCanvas pointer listeners (onCanvasEnd registered for BOTH
+    // The gridCanvas pointer and click listeners (onCanvasEnd registered for BOTH
     // pointerup + pointercancel — one identity, two removes).
     this.gridCanvasEl.removeEventListener("pointerdown", this.onCanvasDown);
     this.gridCanvasEl.removeEventListener("pointermove", this.onCanvasMove);
     this.gridCanvasEl.removeEventListener("pointerup", this.onCanvasEnd);
     this.gridCanvasEl.removeEventListener("pointercancel", this.onCanvasEnd);
+    this.gridCanvasEl.removeEventListener("click", this.onCanvasClick);
+    this.hover.cancel();
     // The 200ms zoom-anchor debounce (clear() drops it too).
     this.scope.win.clearTimeout(this.zoomAnchorTimer);
   }

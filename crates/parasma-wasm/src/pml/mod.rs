@@ -37,6 +37,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub(crate) mod diagram;
+pub(crate) mod links;
 pub(crate) mod select;
 pub(crate) mod shape;
 pub(crate) mod table;
@@ -266,8 +267,14 @@ impl PmlRenderer {
             .into_iter()
             .enumerate()
             .map(|(i, s)| {
-                let pictures = shape::slide_picture_items(s.pictures(), i, &theme);
-                let tables = slide_table_items(&s);
+                let rels = match (&mut opc_pkg, slide_paths.get(i)) {
+                    (Some(pkg), Some(path)) => pkg.rels(path),
+                    _ => Default::default(),
+                };
+                let links = links::SlideLinks { rels, slides: &slide_paths, place: i };
+                let pictures = shape::slide_picture_items(s.pictures(), i, &theme, &|click| links.of(click));
+                let mut tables = slide_table_items(&s);
+                tables.iter_mut().for_each(|item| links.settle_table(&mut item.table));
                 let charts = slide_chart_items(&s, i);
                 // The slide part path comes from our OPC walk (the fork's
                 // `slide_path()` is `pub(crate)`); `parse_opc_geometry` returns
@@ -303,6 +310,7 @@ impl PmlRenderer {
                 // (the painter's z-order floor — group clusters draw above the
                 // slide bg; exact spTree interleaving is not modelled).
                 let (mut shapes, mut shape_transforms) = collect_slide_shapes(&s);
+                shapes.iter_mut().for_each(|shape| links.settle_shape(shape));
                 // SmartArt diagram graphicFrames render via their pre-rendered
                 // DrawingML fallback (`ppt/diagrams/drawingN.xml`). Each `dsp:sp`
                 // becomes a `Shape` positioned by a frame-translate transform and
@@ -315,7 +323,9 @@ impl PmlRenderer {
                 if let Some(slide_path) = slide_paths.get(i) {
                     // Reads through the SHARED effective package (an earlier
                     // version re-opened the whole archive once per slide here).
-                    for ds in diagram::slide_diagram_shapes(opc_pkg.as_mut(), slide_path) {
+                    for mut ds in diagram::slide_diagram_shapes(opc_pkg.as_mut(), slide_path) {
+                        // The ids of its links are those of another part.
+                        links::settle(&mut ds.shape, &|_| None);
                         shapes.push(ds.shape);
                         shape_transforms.push(ds.transform);
                         diagram_custgeoms.push(ds.custgeom);

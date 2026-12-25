@@ -21,7 +21,7 @@ use crate::engine::vml::names_imagedata_rel;
 use crate::field;
 use crate::wml::content_walk::ContentMut;
 use crate::wml::hdr_ftr::HdrFtrSlot;
-use crate::wml::linebreak::link_target;
+use crate::engine::link::link_to;
 use crate::wml::numbering::{MarkerRunOverrides, NumberingLevelDef, PictureBullet, LEVELS};
 use crate::wml::section::{PageGeometry, PageNumbering, SectionBreakType};
 
@@ -667,13 +667,13 @@ fn load_image<R: std::io::Read + std::io::Seek>(
     }
 }
 
-/// The link target ([`link_target`]) of a relationship that is an external
+/// The link ([`link_to`]) of a relationship that is an external
 /// hyperlink (§17.16.22), else `None`. Per OPC (ECMA-376 Part 2) an absent TargetMode is
 /// Internal, and an Internal target is a package part path resolved relative
 /// to its part: reporting it as a URL misled consumers into treating
 /// "attachedPart.xml" (or worse) as a navigable href.
 pub(crate) fn external_link(rel_type: &str, external: bool, target: &str) -> Option<Rc<str>> {
-    (rel_type.contains("/hyperlink") && external).then(|| link_target("url", target)).flatten()
+    (rel_type.contains("/hyperlink") && external).then(|| link_to(Some(target), None)).flatten()
 }
 
 /// Where a document keeps what the relationships of its parts name: the pictures

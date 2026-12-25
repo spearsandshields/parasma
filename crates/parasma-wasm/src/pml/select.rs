@@ -22,6 +22,8 @@
 //! PML-specific text serializer), so the TS text/plain +
 //! text/html flavors are shared.
 
+use std::rc::Rc;
+
 use crate::engine::paint::Painter;
 use crate::engine::text_body::{
     measure_run_advance, run_width_to_byte, walk_paragraph_stack, BodyParagraph, BodyRun, ParaAlign, WalkPara, WrapMode,
@@ -178,6 +180,14 @@ fn run_x_to_byte(run: &BodyRun, x_local: f64, font_cache: &FontCache) -> usize {
         }
     }
     best_b
+}
+
+/// The link of the words at a point of the slide, in the text of `target`.
+pub(crate) fn link_at(page: &SlidePage, target: PmlTarget, (x, y): (f64, f64), font_cache: &FontCache) -> Option<Rc<str>> {
+    let (walks, ..) = target_walk(page, target, font_cache)?;
+    let (x, y) = text_turn(page, target).inverse().apply(x, y);
+    let mut runs = walks.iter().flat_map(|p| &p.runs);
+    runs.find(|run| in_box((run.x0, run.top, run.x1 - run.x0, run.height), x, y))?.run.link.clone()
 }
 
 // ─── Hit-test (text) ────────────────────────────────────────────────────────

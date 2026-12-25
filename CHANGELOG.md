@@ -18,6 +18,13 @@ are held stable regardless.
   lists, so the numbers of the others do not change. An app that draws its own tabs takes those of `sheetTabs()` from
   `@parasma/headless`: the visible sheets, and the active one even if it is
   hidden.
+- Spreadsheets and presentations: `linkActivate` comes for a click on a link here too. An
+  `anchor` that leads to cells says which ones and where they are (`sheet`), and one that
+  leads to a slide is called `slide:2`. In `@parasma/core`, `linkAt()` has the link at a
+  point of any document, where `linkRects()` lists those of a Word page, and
+  `bookmarkPosition()` finds such places as well. A stand-in for the viewer that a test
+  gives to `linksPlugin` or `cursorPlugin` needs `linkAt()` now. `selection.selectCells`
+  selects cells by their numbers.
 
 ### Fixed
 
@@ -337,6 +344,19 @@ are held stable regardless.
 - Spreadsheets: a search goes to a match on another sheet; it opened the sheet and stayed
   where that was left. In the view of pages it goes to the match as well: after a sheet of
   several pages it looked for the cell on another sheet, and showed the top of a page.
+- Spreadsheets: links work. A click on a cell, a shape, a picture or words in a shape that
+  have a link opens it in a new tab, or goes to the cells or the defined name in the
+  workbook that it leads to: their sheet shows, and they are selected and in view. The
+  pointer is a hand over a link, in the grid and on the pages. The click selects the cell
+  as well, and a drag only selects. As in documents, only web, mail and telephone links
+  open; one to a file, to a hidden sheet or to a name that is not there is no link. Not
+  yet: links that the formula `HYPERLINK` makes, and the tip of a link.
+- Presentations: links on shapes, pictures and words work, those to a web or mail address
+  and those to another slide. Links that run a program or a macro do nothing.
+- A drag that ends on a link no longer follows it, nor does the second click of a double
+  click, and the pointer is no hand over a link that is refused.
+- Documents: a web address with several parts after its `?` opens as it was written. The
+  `&` between them reached the browser as `&amp;`.
 - Spreadsheets: a picture or chart that the author hid does not show, and one that is
   not to be printed is not on a page. One that lies at a point of the sheet, not at a
   cell, shows. Pictures in a group stand at their places in it; there was one, over

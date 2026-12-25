@@ -12,7 +12,7 @@
  * (no selectable-text hit-test yet). Asserted explicitly below.
  */
 import { describe, it, expect } from "vitest";
-import type { DocumentInfo, DocumentKind } from "@parasma/core";
+import type { DocLoc, DocumentInfo, DocumentKind } from "@parasma/core";
 import { createKernel } from "../kernel";
 import type { Plugin } from "../registry";
 import type { KernelContext } from "../kernel-context";
@@ -24,6 +24,8 @@ type Rect = { x: number; y: number; w: number; h: number };
 /** A stub Viewer exposing only the hit-tests cursor.resolve reads. */
 interface StubConfig {
   links?: Rect[];
+  /** Where they all lead, a web address if it is not given. */
+  target?: string;
   comments?: Rect[];
   /** When set, cellAt returns a cell for any (x,y) inside this rect. */
   cellRect?: Rect | null;
@@ -32,7 +34,7 @@ interface StubConfig {
 /**
  * The port testability demo: the fake is typed as the narrow
  * {@link CursorViewer} port with NO `as unknown as Viewer` double cast — it
- * implements exactly the three hit-tests the port names, and the plugin factory
+ * implements exactly the hit-tests the port names, and the plugin factory
  * (now `cursorPlugin(v: CursorViewer)`) accepts it structurally. Removing a Pick
  * key from CursorViewer would make cursor.ts stop type-checking; dropping a
  * method here would make this fake stop satisfying the port. Zero-loss is
@@ -41,17 +43,21 @@ interface StubConfig {
 function stubViewer(cfg: StubConfig): CursorViewer {
   const inside = (r: Rect, x: number, y: number) =>
     x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+  const target = cfg.target ?? "url:https://x";
+  const cellIn = (x: number, y: number) =>
+    Promise.resolve(
+      cfg.cellRect && inside(cfg.cellRect, x, y) ? { ref: "A1", raw: "1", display: "1" } : null,
+    );
   return {
     linkRects: (_idx: number) =>
-      Promise.resolve((cfg.links ?? []).map((r) => ({ ...r, target: "url:https://x" }))),
+      Promise.resolve((cfg.links ?? []).map((r) => ({ ...r, target }))),
+    // The grid of a sheet: a point of its view is one of its content further down.
+    linkAt: ({ scrollX = 0, scrollY = 0 }: DocLoc, x: number, y: number) =>
+      Promise.resolve(cfg.links?.some((r) => inside(r, x + scrollX, y + scrollY)) ? target : null),
     commentRects: (_idx: number) =>
       Promise.resolve((cfg.comments ?? []).map((r) => ({ ...r, ids: [1], color: "#abcdef" }))),
-    cellAt: (_p: number, x: number, y: number) =>
-      Promise.resolve(
-        cfg.cellRect && inside(cfg.cellRect, x, y)
-          ? { ref: "A1", raw: "1", display: "1" }
-          : null,
-      ),
+    cellAt: (_p: number, x: number, y: number) => cellIn(x, y),
+    gridCellAt: (_s: number, x: number, y: number, sx: number, sy: number) => cellIn(x + sx, y + sy),
   };
 }
 
@@ -106,6 +112,7 @@ function countingViewer(initial: StubConfig): CountingViewer {
       counts.link++;
       return Promise.resolve(links.map((r) => ({ ...r, target: "url:https://x" })));
     },
+    linkAt: () => Promise.resolve(null),
     commentRects: (_idx: number) => {
       counts.comment++;
       return Promise.resolve(comments.map((r) => ({ ...r, ids: [1], color: "#abcdef" })));
@@ -114,6 +121,7 @@ function countingViewer(initial: StubConfig): CountingViewer {
       counts.cell++;
       return Promise.resolve(cellRect && inside(cellRect, x, y) ? { ref: "A1", raw: "1", display: "1" } : null);
     },
+    gridCellAt: () => Promise.resolve(null),
   };
   return { viewer, counts, setLinks: (r) => { links = r; }, setComments: (r) => { comments = r; } };
 }
@@ -183,11 +191,13 @@ describe("plugin-cursor per-generation rect cache", () => {
     const viewer: CursorViewer = {
       linkRects: () => {
         calls++;
-        if (calls === 1) return gate.then((rs) => rs.map((r) => ({ ...r, target: "url:x" })));
+        if (calls === 1) return gate.then((rs) => rs.map((r) => ({ ...r, target: "url:https://x" })));
         return Promise.resolve([]);
       },
+      linkAt: () => Promise.resolve(null),
       commentRects: () => Promise.resolve([]),
       cellAt: () => Promise.resolve(null),
+      gridCellAt: () => Promise.resolve(null),
     };
     const kernel = await bootWith(viewer);
     // Resolve #1's linkRects fetch is now pending on `gate`.
@@ -229,6 +239,25 @@ describe("plugin-cursor", () => {
   it("returns 'pointer' over a hyperlink rect", async () => {
     const kernel = await boot({ links: [{ x: 10, y: 10, w: 50, h: 20 }] });
     expect(await resolve(kernel, 20, 15)).toBe("pointer");
+  });
+
+  it.each(["word", "excel", "ppt"] as const)("has no hand over a link that is refused (%s)", async (kind) => {
+    const links = [{ x: 10, y: 10, w: 50, h: 20 }];
+    const at = async (target: string) => resolve(await boot({ links, target }, kind), 20, 15);
+    expect(await at("url:https://example.com")).toBe("pointer");
+    expect(await at("url:javascript:alert(1)")).toBe("");
+    expect(await at("url:file:///etc/passwd")).toBe("");
+    expect(await at("url:other.xlsx")).toBe("");
+  });
+
+  it("knows the cells and links of a grid that is scrolled", async () => {
+    const kernel = await boot(
+      { links: [{ x: 0, y: 500, w: 60, h: 20 }], cellRect: { x: 0, y: 0, w: 600, h: 900 } },
+      "excel",
+    );
+    const inGrid = (y: number) =>
+      kernel.exec("cursor.resolve", { page: 0, x: 30, y, scrollX: 0, scrollY: 400 });
+    expect([await inGrid(110), await inGrid(50), await inGrid(600)]).toEqual(["pointer", "cell", ""]);
   });
 
   it("returns 'pointer' over a comment range (word doc)", async () => {

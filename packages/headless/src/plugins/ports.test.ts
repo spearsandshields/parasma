@@ -47,11 +47,13 @@ const _fontsFromViewer: FontsViewer = null as unknown as Viewer;
 // (2) A minimal fake implementing exactly the Pick keys satisfies the port.
 const _cursorFake: CursorViewer = {
   linkRects: () => Promise.resolve([]),
+  linkAt: () => Promise.resolve(null),
   commentRects: () => Promise.resolve([]),
   cellAt: () => Promise.resolve(null),
+  gridCellAt: () => Promise.resolve(null),
 };
 const _linksFake: LinksViewer = {
-  linkRects: () => Promise.resolve([]),
+  linkAt: () => Promise.resolve(null),
   bookmarkPosition: () => Promise.resolve(null),
 };
 const _loaderFake: LoaderViewer = {

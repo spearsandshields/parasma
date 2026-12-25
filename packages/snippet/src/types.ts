@@ -217,7 +217,7 @@ export interface SnippetEventMap {
   themeChange: [Theme];
   /**
    * A link was activated. Fires for BOTH kinds — `url` (external) and
-   * `anchor` (in-document bookmark) — so a consumer can observe navigation it
+   * `anchor` (a place in the document) — so a consumer can observe navigation it
    * has no intention of blocking. The viewer performs the default navigation
    * after the event UNLESS a listener called `preventDefault()`.
    *

@@ -57,8 +57,9 @@ pub(crate) struct ShapeText {
 }
 
 impl ShapeText {
-    /// The text of `shape`, `None` if there is nothing to be seen of it.
-    pub(crate) fn read(shape: &RawXmlElement) -> Option<Self> {
+    /// The text of `shape`, `None` if there is nothing to be seen of it. `link` has the link
+    /// that a relationship id leads to.
+    pub(crate) fn read(shape: &RawXmlElement, link: &dyn Fn(&str) -> Option<Rc<str>>) -> Option<Self> {
         let mut body: TextBody = parse_as(child(shape, "txBody")?)?;
         // The first paragraph does not begin after another.
         let mut left = MAX_LETTERS + 1;
@@ -83,7 +84,11 @@ impl ShapeText {
             });
             is_kept
         });
-        (!blank).then(|| ShapeText { body, letters: MAX_LETTERS - left })
+        if blank {
+            return None;
+        }
+        text_body::settle_links(&mut body.p, &|click| link(click.id.as_deref()?));
+        Some(ShapeText { body, letters: MAX_LETTERS - left })
     }
 
     /// What it has where its runs say nothing: its own list style, then the font and the
@@ -131,7 +136,7 @@ impl ShapeText {
     /// Lay it in `shape`.
     pub(crate) fn lay(&self, style: Option<&ShapeStyle>, theme: &BodyTheme, shape: &Holder, fonts: &FontCache) -> LaidText {
         let Walked { walked, at, by, covered, .. } = self.walk(style, theme, shape, fonts);
-        let mut laid = LaidText { words: Vec::new(), lines: Vec::new(), turn: at.turn, cut: at.cut(covered), reach: 0.0 };
+        let mut laid = LaidText { words: Vec::new(), lines: Vec::new(), links: Vec::new(), turn: at.turn, cut: at.cut(covered), reach: 0.0 };
         let frame = (0.0, 0.0, shape.size.0, shape.size.1);
         laid.reach = past(at.turn.bounds_in(frame, covered), shape.turn.bounds(frame));
         let faces = FaceCache::new();
@@ -279,6 +284,8 @@ pub(crate) struct LaidText {
     words: Vec<Word>,
     /// The lines under and through it.
     lines: Vec<Line>,
+    /// The boxes of the words that are a link.
+    links: Vec<(Xywh, Rc<str>)>,
     /// How it turns about the middle of the frame.
     turn: Transform,
     /// What it is cut to, before it turns.
@@ -325,6 +332,8 @@ impl LaidText {
             }
             x += advance;
         }
+        let link = style.link.iter().map(|link| ((run.x0 + by.0, run.top + by.1, run.x1 - run.x0, run.height), link.clone()));
+        self.links.extend(link);
         let em = pt_to_px(style.font_pt);
         let under = (0..style.lines_under).map(|n| em * UNDERLINE_DROP + f64::from(n) * SECOND_LINE_PX);
         let through = (0..style.lines_through).map(|n| f64::from(n) * SECOND_LINE_PX - em * STRIKE_RISE);
@@ -357,6 +366,17 @@ impl LaidText {
     /// The upright box that `found`, one of [`ShapeText::find`], covers on the sheet.
     pub(crate) fn box_of(&self, frame: Xywh, (x, y, w, h): Xywh) -> Xywh {
         self.turn.bounds_in(frame, (frame.0 + x, frame.1 + y, w, h))
+    }
+
+    /// The link of the words at the point (`x`, `y`) of the sheet.
+    pub(crate) fn link_at(&self, frame: Xywh, (x, y): (f64, f64)) -> Option<Rc<str>> {
+        let (x, y) = self.turn.matrix(frame).inverse().apply(x, y);
+        let has = |(left, top, w, h): Xywh| {
+            let (left, top) = (frame.0 + left, frame.1 + top);
+            x >= left && x < left + w && y >= top && y < top + h
+        };
+        let is_cut_off = self.cut.is_some_and(|cut| !has(cut));
+        self.links.iter().filter(|_| !is_cut_off).find(|(words, _)| has(*words)).map(|(_, link)| link.clone())
     }
 
     /// Run `draw`, which paints in the shape as if the text did not turn, with its turn and

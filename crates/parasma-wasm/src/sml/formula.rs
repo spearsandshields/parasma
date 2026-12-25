@@ -304,7 +304,7 @@ fn word(rest: &str) -> (&str, &str) {
 
 /// What stands between the quote that `rest` begins with and the next one, and what comes
 /// after it. Two of them are one that is part of it.
-fn quoted(rest: &str) -> Option<(String, &str)> {
+pub(super) fn quoted(rest: &str) -> Option<(String, &str)> {
     let quote = rest.chars().next()?;
     let mut inside = String::new();
     let mut chars = rest[1..].char_indices().peekable();

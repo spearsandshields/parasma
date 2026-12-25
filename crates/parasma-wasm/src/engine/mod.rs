@@ -38,6 +38,8 @@ pub(crate) mod fragment;
 /// fills.
 pub(crate) mod geom;
 pub(crate) mod images;
+/// The links of texts, cells and objects as they go to the host.
+pub(crate) mod link;
 /// Shared OPC package layer: one archive open per byte image + a
 /// parse-once `.rels` cache + the ONE rel-target resolver, replacing the 11
 /// per-site fork `Package::open(bytes.to_vec())` spellings in sml/ and pml/.

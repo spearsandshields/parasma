@@ -15,11 +15,12 @@
 #![cfg_attr(not(feature = "pml"), allow(dead_code))]
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use wasm_bindgen::JsValue;
 
 use ooxml_dml::ext::TextParagraphExt;
-use ooxml_dml::types::{CTTextBodyProperties, EGTextRun, TextCharacterProperties, TextParagraph};
+use ooxml_dml::types::{CTHyperlink, CTTextBodyProperties, EGTextRun, TextCharacterProperties, TextParagraph};
 
 use super::counter;
 use super::fonts::{self, css_font, font_metrics, FaceCache, FontCache, DEFAULT_FONT_FAMILY};
@@ -466,6 +467,8 @@ pub(crate) struct BodyRun {
     /// How many lines are under it and through it (`rPr@u`, `@strike`), up to two each.
     pub lines_under: u8,
     pub lines_through: u8,
+    /// Where a click on it goes, as [`settle_links`] has put it.
+    pub link: Option<Rc<str>>,
 }
 
 /// The text of a line break (`a:br`, §21.1.2.2.1). It is a letter that XML cannot have.
@@ -569,6 +572,24 @@ pub(crate) struct CellTextDefaults {
     pub bold: bool,
 }
 
+/// Puts where the links of the runs of `paragraphs` lead (`a:hlinkClick`, §21.1.2.3.5) in the
+/// place of the ids of their relationships, which mean nothing without the part that they
+/// are in. `link` says where, and a run for which it does not has no link.
+pub(crate) fn settle_links(paragraphs: &mut [TextParagraph], link: &dyn Fn(&CTHyperlink) -> Option<Rc<str>>) {
+    for run in paragraphs.iter_mut().flat_map(|p| &mut p.text_run) {
+        let props = match run {
+            EGTextRun::R(run) => &mut run.r_pr,
+            EGTextRun::Br(line_break) => &mut line_break.r_pr,
+            EGTextRun::Fld(field) => &mut field.r_pr,
+        };
+        let Some(props) = props.as_mut().filter(|props| props.hlink_click.is_some()) else { continue };
+        props.hlink_click = props.hlink_click.take().and_then(|mut click| {
+            click.id = Some(link(&click)?.to_string());
+            Some(click)
+        });
+    }
+}
+
 /// The shared paragraph builder, by the `rules` of the host and the `chain` (empty
 /// for table cells / chain-less callers — then every chain lookup is `None`).
 pub(crate) fn build_paragraphs_from_inner(
@@ -634,6 +655,7 @@ pub(crate) fn build_paragraphs_from_inner(
                 color,
                 lines_under,
                 lines_through,
+                link: props.and_then(|props| Some(props.hlink_click.as_ref()?.id.as_deref()?.into())),
             });
         }
         if !runs.is_empty() {

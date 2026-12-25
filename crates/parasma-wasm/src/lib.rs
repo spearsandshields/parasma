@@ -5686,6 +5686,16 @@ fn js_set(obj: &js_sys::Object, key: &str, val: &JsValue) {
     let _ = js_sys::Reflect::set(obj, &JsValue::from_str(key), val);
 }
 
+/// What the formula bar says of a cell, as `{ref, raw, display}`.
+#[cfg(feature = "sml")]
+fn readout_js((cell, raw, display): (String, String, String)) -> JsValue {
+    let obj = js_sys::Object::new();
+    js_set(&obj, "ref", &cell.into());
+    js_set(&obj, "raw", &raw.into());
+    js_set(&obj, "display", &display.into());
+    obj.into()
+}
+
 fn js_opt_str(s: &Option<impl AsRef<str>>) -> JsValue {
     match s {
         Some(v) => JsValue::from_str(v.as_ref()),
@@ -6068,14 +6078,8 @@ impl Viewer {
         if let LoadedDoc::Sml(s) = &self.loaded {
             let (cx, cy) = (x - self.page_size.margin_left_px, y - self.page_size.margin_top_px);
             s.ensure_page(page as usize, &self.sml_pages); // fill before the hit-test
-            if let Some((r, raw, display)) =
-                sml::SmlRenderer::cell_at(&self.sml_pages, page as usize, cx, cy)
-            {
-                let obj = js_sys::Object::new();
-                let _ = js_sys::Reflect::set(&obj, &"ref".into(), &r.into());
-                let _ = js_sys::Reflect::set(&obj, &"raw".into(), &raw.into());
-                let _ = js_sys::Reflect::set(&obj, &"display".into(), &display.into());
-                return obj.into();
+            if let Some(readout) = sml::SmlRenderer::cell_at(&self.sml_pages, page as usize, cx, cy) {
+                return readout_js(readout);
             }
         }
         JsValue::NULL
@@ -6185,14 +6189,8 @@ impl Viewer {
     #[wasm_bindgen(js_name = gridCellAt)]
     pub fn grid_cell_at(&self, sheet: u32, x: f64, y: f64, scroll_x: f64, scroll_y: f64) -> JsValue {
         if let LoadedDoc::Sml(s) = &self.loaded {
-            if let Some((r, raw, display)) =
-                s.grid_cell_at(sheet as usize, x, y, scroll_x, scroll_y, &self.font_cache)
-            {
-                let obj = js_sys::Object::new();
-                let _ = js_sys::Reflect::set(&obj, &"ref".into(), &r.into());
-                let _ = js_sys::Reflect::set(&obj, &"raw".into(), &raw.into());
-                let _ = js_sys::Reflect::set(&obj, &"display".into(), &display.into());
-                return obj.into();
+            if let Some(readout) = s.grid_cell_at(sheet as usize, x, y, scroll_x, scroll_y, &self.font_cache) {
+                return readout_js(readout);
             }
         }
         JsValue::NULL
@@ -7569,11 +7567,57 @@ impl Viewer {
         }
     }
 
-    /// Resolve an internal anchor (bookmark name) to its on-screen position.
-    /// Returns `{ page, y }` (page index + the bookmark line's top in layout px)
-    /// for the JS scroll-to-anchor handler, or `null` if the name is unknown.
+    /// A place in a workbook as [`Self::bookmark_position`] gives it.
+    #[cfg(feature = "sml")]
+    fn place_js(&self, place: &sml::links::Located) -> JsValue {
+        let (page, x, y) = place.on_page;
+        let sheet = js_sys::Object::new();
+        js_set(&sheet, "index", &(place.goal.sheet as f64).into());
+        if let Some(cells) = place.goal.cells {
+            let range = js_sys::Object::new();
+            for (key, at) in [("r0", cells.min_row), ("c0", cells.min_col), ("r1", cells.max_row), ("c1", cells.max_col)] {
+                js_set(&range, key, &at.into());
+            }
+            js_set(&sheet, "range", &range);
+        }
+        js_set(&sheet, "gridX", &place.in_grid.0.into());
+        js_set(&sheet, "gridY", &place.in_grid.1.into());
+        if let Some(cell) = &place.cell {
+            js_set(&sheet, "cell", &readout_js(cell.clone()));
+        }
+        let o = js_sys::Object::new();
+        js_set(&o, "page", &(page as f64).into());
+        js_set(&o, "x", &(self.page_size.margin_left_px + x).into());
+        js_set(&o, "y", &(self.page_size.margin_top_px + y).into());
+        js_set(&o, "sheet", &sheet);
+        o.into()
+    }
+
+    /// Resolve an internal anchor to its on-screen position, for the JS scroll-to-anchor
+    /// handler: `{ page, y }` (page index and the place's top in layout px), or `null` if
+    /// there is no such place. `name` is a bookmark of a text, the `slide:N` of a slide
+    /// (from 1), or in a workbook what a link can name: `'My Sheet'!A1:B2`, or a defined
+    /// name. That of a workbook has more: `x`, and `sheet: { index, range?, gridX, gridY,
+    /// cell? }` with the cells, their corner in the grid (content-space, pre-zoom), and what
+    /// the formula bar says of the first one.
     #[wasm_bindgen(js_name = bookmarkPosition)]
     pub fn bookmark_position(&self, name: &str) -> JsValue {
+        match &self.loaded {
+            #[cfg(feature = "sml")]
+            LoadedDoc::Sml(s) => {
+                let place = s.place_of(0, name).and_then(|goal| s.locate(goal, &self.font_cache));
+                return place.map_or(JsValue::NULL, |place| self.place_js(&place));
+            }
+            #[cfg(feature = "pml")]
+            LoadedDoc::Pml(_) => {
+                let Some(slide) = pml::links::slide_named(name, self.pml_pages.borrow().len()) else { return JsValue::NULL };
+                let o = js_sys::Object::new();
+                js_set(&o, "page", &(slide as f64).into());
+                js_set(&o, "y", &0.0.into());
+                return o.into();
+            }
+            _ => {}
+        }
         let pages = self.pages.borrow();
         for (pi, page) in pages.iter().enumerate() {
             if let Some(y) = bookmark_page_y(page, name) {

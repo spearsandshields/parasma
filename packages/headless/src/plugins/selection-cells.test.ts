@@ -253,6 +253,16 @@ describe("plugin-selection — SML cells arm", () => {
     expect(wasm.setCellCalls.at(-1)).toBeNull();
   });
 
+  it("selects the cells that a link leads to, whatever the click before it still asks", async () => {
+    const { kernel, wasm } = await boot();
+    const events = captureChanges(kernel);
+    const click = kernel.exec("selection.begin", q(2, 3));
+    await kernel.exec("selection.selectCells", { sheet: 0, range: { r0: 5, c0: 1, r1: 9, c1: 3 } });
+    await click;
+    expect(wasm.setCellCalls.at(-1)).toEqual(cells(0, 5, 1, 9, 3, 5, 1));
+    expect(events.at(-1)).toMatchObject({ kind: "cells", range: { r0: 5, c0: 1, r1: 9, c1: 3 } });
+  });
+
   it("is inert in hand mode", async () => {
     const { kernel, wasm } = await boot();
     kernel.bus.emit("tool:mode-changed", { mode: "hand" });

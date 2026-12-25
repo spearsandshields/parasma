@@ -98,6 +98,12 @@ type CellReadout = { ref: string; raw: string; display: string };
 type GridExtent = { width: number; height: number };
 type SearchRectResolved = { page: number; x: number; y: number; w: number; h: number };
 
+/** The target of the first of `rects` with the point in it, its edges included. */
+function linkUnder(rects: LinkRect[], x: number, y: number): string | null {
+  const hit = rects.find((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
+  return hit?.target ?? null;
+}
+
 /**
  * The NOT-SUPPORTED policy — the LOUD failure for anything a partial impl
  * genuinely cannot serve. Public (`@public`) so a consumer can `instanceof` it.
@@ -188,6 +194,7 @@ export interface EngineFacade {
   gridContentBounds(sheet: number): import("./index.js").CellRange | null | Promise<import("./index.js").CellRange | null>;
   gridPaneInfo(sheet: number): GridPaneInfo | null | Promise<GridPaneInfo | null>;
   linkRects(idx: number): LinkRect[] | Promise<LinkRect[]>;
+  linkAt(loc: DocLoc, x: number, y: number): Promise<string | null>;
   bookmarkPosition(name: string): BookmarkPosition | null | Promise<BookmarkPosition | null>;
   comments(): Comment[] | Promise<Comment[]>;
   commentRects(idx: number): CommentRect[] | Promise<CommentRect[]>;
@@ -359,6 +366,11 @@ export class InProcessEngine implements EngineFacade, LocalPaintEngine {
   }
   linkRects(idx: number): LinkRect[] {
     return this.#wasm.linkRects(idx) as LinkRect[];
+  }
+  async linkAt(loc: DocLoc, x: number, y: number): Promise<string | null> {
+    const fn = this.#w().docLinkAt;
+    if (typeof fn !== "function") return linkUnder(this.linkRects(loc.surface), x, y); // stale build
+    return (fn.apply(this.#wasm, [loc, x, y]) as string | null) ?? null;
   }
   bookmarkPosition(name: string): BookmarkPosition | null {
     return (this.#wasm.bookmarkPosition(name) as BookmarkPosition | null) ?? null;
@@ -589,6 +601,13 @@ export class RemoteEngine implements EngineFacade {
   }
   async linkRects(idx: number): Promise<LinkRect[]> {
     return ((await this.#t.request("linkRects", [idx])) as LinkRect[]) ?? [];
+  }
+  async linkAt(loc: DocLoc, x: number, y: number): Promise<string | null> {
+    try {
+      return ((await this.#t.request("docLinkAt", [loc, x, y])) as string | null) ?? null;
+    } catch {
+      return linkUnder(await this.linkRects(loc.surface), x, y); // stale worker
+    }
   }
   async bookmarkPosition(name: string): Promise<BookmarkPosition | null> {
     return ((await this.#t.request("bookmarkPosition", [name])) as BookmarkPosition | null) ?? null;

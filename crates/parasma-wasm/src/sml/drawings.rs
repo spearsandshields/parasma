@@ -12,8 +12,10 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use super::links::REL_HYPERLINK;
 use super::objects::{Common, DrawingReader, Part, SheetObject, MAX_OBJECTS};
 use crate::engine::images::{ImageBytes, MediaParts, PartBytes};
+use crate::engine::link::link_to;
 use crate::engine::opc;
 
 /// Relationship type of a drawing part (sheet rels → `xl/drawings/drawingN.xml`).
@@ -108,8 +110,12 @@ pub(crate) fn parse_workbook_drawings(
                 kept.insert(key.clone());
                 Some(key)
             };
+            let link = |id: &str| {
+                let rel = rels.get(id).filter(|rel| rel.relationship_type == REL_HYPERLINK)?;
+                link_to(Some(&rel.target), None)
+            };
             let left = MAX_OBJECTS.saturating_sub(objects.len());
-            objects.extend(DrawingReader { common, key: &mut key, left }.read(&xml));
+            objects.extend(DrawingReader { common, key: &mut key, link: &link, left }.read(&xml));
         }
         if !objects.is_empty() {
             out.objects.insert(super::model::sheet_name(&sheet.name), objects.into());

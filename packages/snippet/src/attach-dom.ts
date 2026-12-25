@@ -17,7 +17,7 @@
  * SIDE-EFFECT-FREE / BARREL-FREE: imports no chrome, no snippet barrel, no
  * @fontsource, and registers no custom element.
  */
-import { ZOOM_MIN, ZOOM_MAX, type Kernel } from "@parasma/headless";
+import { ZOOM_MIN, ZOOM_MAX, type Kernel, type LinkDecision } from "@parasma/headless";
 import type { Viewer, DocumentKind, DocumentInfo } from "@parasma/core";
 
 import { DomViewportAdapter } from "./adapters/dom-viewport-adapter";
@@ -30,6 +30,7 @@ import { el } from "./dom";
 import { icon } from "./chrome/icons";
 import { createFanout } from "./fanout";
 import { createHoverThrottle } from "./hover-throttle";
+import { followsLink } from "./link-click";
 import { createPageSensor } from "./page-sense";
 import type { RootScope } from "./root-scope";
 import type { AttachDomOptions, DevHooks, DomBinding, LinkActivateEvent } from "./types";
@@ -169,6 +170,7 @@ export function attachDom(
     gridSpacerEl,
     viewerEl,
     onCellSelect: (cell) => fanCell(cell),
+    onLink: follow,
   });
 
   const selectionAdapter = new DomSelectionAdapter({
@@ -535,7 +537,45 @@ export function attachDom(
     cancelAnimationFrame,
   );
 
+  // ── Following a link (a page's, or the grid's) ──────────────────────────────
+  function follow(d: LinkDecision): void {
+    if (!d) return;
+    // Announce, then navigate unless a listener vetoed. The veto is
+    // synchronous because `window.open` needs the click's transient user
+    // activation — see LinkActivateEvent. `linkAt` is async, but a fast
+    // command resolves well inside the activation window; a human-speed
+    // dialog does not, which is why a consumer that wants one prevents
+    // first and opens the link itself.
+    let prevented = false;
+    const ev: LinkActivateEvent = {
+      ...d,
+      preventDefault() {
+        prevented = true;
+      },
+      get defaultPrevented() {
+        return prevented;
+      },
+    };
+    opts.emitLinkActivate?.(ev);
+    if (prevented) return;
+    if (d.kind === "url") {
+      // `noreferrer` as well as `noopener`: without it the embedder's URL leaks
+      // to the destination in the Referer header.
+      scope.win.open(d.href, "_blank", "noopener,noreferrer");
+    } else if (d.sheet && gridMode === "grid") {
+      gridAdapter.goToPlace(d.sheet);
+    } else {
+      // The pages of another sheet are hidden until it is the active one.
+      if (d.sheet && d.sheet.index !== activeSheet) {
+        void kernel.exec("sheets.select", d.sheet.index);
+      }
+      scrollToAnchorPos(d.page, d.y, d.x);
+      if (d.sheet) fanCell(d.sheet.cell ?? null);
+    }
+  }
+
   // ── Per-page hit-test wiring ────────────────────────────────────────────────
+  let downAt: MouseEvent | null = null;
   function wirePageWindow(idx: number, pageEl: HTMLElement): void {
     if (pageEl.dataset.psWired) return;
     pageEl.dataset.psWired = "1";
@@ -557,33 +597,13 @@ export function attachDom(
         fanComment(ids[0]);
       });
     });
+    pageEl.addEventListener("pointerdown", (ev) => {
+      downAt = ev;
+    });
     pageEl.addEventListener("click", (ev) => {
+      if (!followsLink(downAt, ev)) return;
       const { x, y } = logical(ev);
-      void kernel.exec("links.linkAt", { page: idx, x, y }).then((d) => {
-        if (!d) return;
-        // Announce, then navigate unless a listener vetoed. The veto is
-        // synchronous because `window.open` needs the click's transient user
-        // activation — see LinkActivateEvent. `linkAt` is async, but a fast
-        // command resolves well inside the activation window; a human-speed
-        // dialog does not, which is why a consumer that wants one prevents
-        // first and opens the link itself.
-        let prevented = false;
-        const ev: LinkActivateEvent = {
-          ...d,
-          preventDefault() {
-            prevented = true;
-          },
-          get defaultPrevented() {
-            return prevented;
-          },
-        };
-        opts.emitLinkActivate?.(ev);
-        if (prevented) return;
-        // `noreferrer` as well as `noopener`: without it the embedder's URL leaks
-        // to the destination in the Referer header.
-        if (d.kind === "url") scope.win.open(d.href, "_blank", "noopener,noreferrer");
-        else scrollToAnchorPos(d.page, d.y);
-      });
+      void kernel.exec("links.linkAt", { page: idx, x, y }).then(follow);
     });
     pageEl.addEventListener("pointermove", (ev) => {
       const { x, y } = logical(ev);

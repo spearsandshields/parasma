@@ -13,15 +13,15 @@ Plugins never reach each other by import — only through these two channels:
 handler may be a sync or async function — `exec` awaits it either way. Every command that
 **reads** from the core `Viewer` now `await`s a `Promise`-returning Viewer method
 (`pageCount()`, `pageSize()`, `cellAt()`, `sheetInfo()`, `gridExtent()`, `gridCellAt()`,
-`linkRects()`, `bookmarkPosition()`, `comments()`, `commentRects()`, `searchPage()`).
+`linkRects()`, `linkAt()`, `bookmarkPosition()`, `comments()`, `commentRects()`, `searchPage()`).
 These are **worker-ready seams**: in-process they resolve immediately; a worker RPC
 transport slots UNDER the seam, leaving every command shape and every consumer
 call site unchanged. **Consumers must already `await kernel.exec(...)`** — there is no
 sync read path. The only token guarding document version is the internal `#loadGeneration`
 in core (and `plugin-search`'s own generation token); it is never a public command parameter.
 
-`cursor.resolve` does three Viewer reads (linkRects + commentRects + cellAt) and awaits
-all three **internally** — it is ONE command, one `exec` round-trip, not three.
+`cursor.resolve` does up to three Viewer reads (the link, the comments and the cell there)
+and awaits them **internally** — it is ONE command, one `exec` round-trip, not three.
 
 ---
 
@@ -80,12 +80,12 @@ same ones.
 ### `cursor.*` — single-owner page-cursor decision (pure)
 | Command | Signature | Notes |
 |---|---|---|
-| `cursor.resolve` | `(q: CursorQuery) => Promise<string>` | CSS cursor keyword by priority: link/comment → `"pointer"`, excel cell → `"cell"`, else `""`. Awaits 3 Viewer reads internally — ONE round-trip. |
+| `cursor.resolve` | `(q: CursorQuery) => Promise<string>` | CSS cursor keyword by priority: link/comment → `"pointer"`, excel cell → `"cell"`, else `""`. The query is that of `links.linkAt`. |
 
 ### `links.*` — link/anchor click decision (pure)
 | Command | Signature | Notes |
 |---|---|---|
-| `links.linkAt` | `(q: LinkQuery) => Promise<LinkDecision>` | `{ kind:"url"; href } \| { kind:"anchor"; name; page; y } \| null`. Bookmark resolved internally. |
+| `links.linkAt` | `(q: LinkQuery) => Promise<LinkDecision>` | `{ kind:"url"; href } \| { kind:"anchor"; name; page; y; x?; sheet? } \| null`. The place is resolved internally; `sheet` is there for cells of a workbook. `page` is a page, or with `scrollX` and `scrollY` in the query the sheet whose grid shows. A refused address is `null`. |
 
 ### `comments.*` — Word comment model + highlight↔card (empty for non-Word)
 | Command | Signature | Notes |

@@ -76,6 +76,7 @@ declare module "../commands" {
     "selection.selectWord": (q: SelectionQuery) => Promise<void>;
     "selection.selectParagraph": (q: SelectionQuery) => Promise<void>;
     "selection.extendTo": (q: SelectionQuery) => Promise<void>;
+    "selection.selectCells": (cells: { sheet: number; range: CellRange }) => void;
     "selection.menuAt": (q: MenuQuery) => Promise<void>;
     "selection.closeMenu": () => void;
     "selection.end": () => void;
@@ -940,6 +941,17 @@ export function selectionPlugin(
         const s = state();
         if (s.kind === "text") viewer.setSelection({ kind: "text", start: s.anchor, end: s.focus });
         emitChanged(ctx);
+      }),
+
+      // selection.selectCells({sheet, range}) — the cells that a link leads to. The first
+      // one is the active cell. Any gesture that is still being resolved is superseded.
+      ctx.commands.register("selection.selectCells", ({ sheet, range }): void => {
+        if (toolMode !== "select") return;
+        gestureSeq += 1;
+        const anchor = { row: range.r0, col: range.c0 };
+        const focus = { row: range.r1, col: range.c1 };
+        store.dispatch("cellSelectRange", { sheet, anchor, focus, active: anchor });
+        pushCells(ctx);
       }),
 
       // selection.menuAt(query) — right-click. If the click point is OUTSIDE

@@ -39,6 +39,7 @@ pub(crate) mod heights;
 mod icons;
 pub(crate) mod index;
 mod limit;
+pub(crate) mod links;
 mod look;
 pub(crate) mod merges;
 pub(crate) mod model;
@@ -84,6 +85,7 @@ use chart_sheet::ChartPage;
 use format::CellFormats;
 use grid::{paginate, PageBox, SheetPage};
 use index::{IndexGeom, SheetIndex};
+use links::{CellLinks, Goal};
 use look::Looks;
 use model::{SheetFont, SheetModel};
 use objects::{FoundShape, PageObject, Shape, SheetObject};
@@ -165,6 +167,9 @@ pub(crate) struct SmlRenderer {
     /// The shapes that the last search found, and which of them it is at.
     found_shapes: RefCell<FoundShapes>,
     active_shape: RefCell<Option<Rc<Shape>>>,
+    /// The last place that was asked for, by the sheet and what names it there: a pointer
+    /// stays over a link for a while, and a workbook can define a million names.
+    last_place: RefCell<Option<(usize, String, Option<Goal>)>>,
 }
 
 /// The shapes with what was looked for last, by the sheet. A search goes over a sheet in
@@ -348,6 +353,7 @@ impl SmlRenderer {
         if let Some(pkg) = &mut opc_pkg {
             let styles = table_styles::TableStyles::read(wb.styles(), &formats.dxfs, &color_ctx);
             table::read_tables(pkg, &book, styles, &mut indexes);
+            CellLinks::read_targets(pkg, &book, &mut indexes);
         }
         let names: Vec<_> = indexes.iter().map(|index| index.name.clone()).collect();
         for (place, index) in indexes.iter_mut().enumerate() {
@@ -387,6 +393,7 @@ impl SmlRenderer {
             page_map: RefCell::new(Vec::new()),
             found_shapes: RefCell::default(),
             active_shape: RefCell::default(),
+            last_place: RefCell::default(),
         })
     }
 
@@ -844,26 +851,27 @@ impl SmlRenderer {
         scroll_y: f64,
         font_cache: &FontCache,
     ) -> Option<(String, String, String)> {
-        let idx = self.with_cells(sheet_idx)?;
         let gs = self.ensure_geom(sheet_idx, font_cache)?;
-        let geom = &gs.geom;
+        let at = self.grid_point(sheet_idx, &gs.geom, (view_x, view_y), (scroll_x, scroll_y), font_cache)?;
+        self.readout(sheet_idx, grid_cell(&gs.geom, at)?)
+    }
+
+    /// The content of the grid that shows at a point of its view, `None` on its headings. A
+    /// point in a frozen band shows what is there whatever is scrolled along its axis: the
+    /// mapping that the selection hit-test has too.
+    fn grid_point(&self, sheet_idx: usize, geom: &IndexGeom, view: (f64, f64), scroll: (f64, f64), font_cache: &FontCache) -> Option<(f64, f64)> {
         let (gw, gh) = geom.gutters();
-        if view_x < gw || view_y < gh {
+        if view.0 < gw || view.1 < gh {
             return None;
         }
-        // Frozen panes: a point inside a pinned band resolves with ZERO scroll
-        // along the frozen axis (the shared quadrant mapping — the same
-        // `eff_scroll` the selection hit-test uses; pane-less = identity).
-        let (scroll_x, scroll_y) = match self.pane_bands(sheet_idx, font_cache) {
-            Some(b) => b.eff_scroll(view_x - gw, view_y - gh, scroll_x, scroll_y),
-            None => (scroll_x, scroll_y),
-        };
-        let x = view_x - gw + scroll_x;
-        let y = view_y - gh + scroll_y;
-        if x < 0.0 || y < 0.0 || x > geom.content_w || y > geom.content_h {
-            return None;
-        }
-        let (mut row, mut col) = (geom.row_at_y(y), geom.col_at_x(x));
+        let (x, y) = (view.0 - gw, view.1 - gh);
+        let (left, top) = self.pane_bands(sheet_idx, font_cache).map_or(scroll, |bands| bands.eff_scroll(x, y, scroll.0, scroll.1));
+        Some((x + left, y + top))
+    }
+
+    /// What the formula bar says of a cell: its reference, its value and its text.
+    pub(crate) fn readout(&self, sheet_idx: usize, (mut row, mut col): (u32, u32)) -> Option<(String, String, String)> {
+        let idx = self.with_cells(sheet_idx)?;
         // A covered cell of a merge resolves to the region's anchor (§18.3.1.55
         // — v1's expanded anchor box covered the whole region).
         if let Some(region) = idx.merges.at(row, col) {
@@ -939,19 +947,47 @@ impl SmlRenderer {
         if geom.objects.iter().all(|object| object.chart().is_none()) {
             return None;
         }
-        let (gw, gh) = geom.gutters();
-        if view_x < gw || view_y < gh {
-            return None;
-        }
-        let (scroll_x, scroll_y) = match self.pane_bands(sheet_idx, font_cache) {
-            Some(b) => b.eff_scroll(view_x - gw, view_y - gh, scroll_x, scroll_y),
-            None => (scroll_x, scroll_y),
-        };
-        let x = view_x - gw + scroll_x;
-        let y = view_y - gh + scroll_y;
+        let (x, y) = self.grid_point(sheet_idx, geom, (view_x, view_y), (scroll_x, scroll_y), font_cache)?;
         let topmost = geom.objects.iter().rev().find(|object| object.takes_click(x, y))?;
         let (x, y, w, h) = topmost.frame;
         Some((topmost.chart()?.to_string(), x, y, w, h))
+    }
+
+    /// The link that a click on the grid follows, by the point in its view and how far the
+    /// content is scrolled: that of the words, the shape or the picture there, else that of
+    /// the cell if no object covers it.
+    pub(crate) fn grid_link_at(&self, sheet_idx: usize, view: (f64, f64), scroll: (f64, f64), font_cache: &FontCache) -> Option<Rc<str>> {
+        let gs = self.ensure_geom(sheet_idx, font_cache)?;
+        let at = self.grid_point(sheet_idx, &gs.geom, view, scroll, font_cache)?;
+        match objects::link_at(&gs.geom.objects, at, font_cache) {
+            Some(link) => self.settled(sheet_idx, link?),
+            None => self.link_of_cell(sheet_idx, grid_cell(&gs.geom, at)?),
+        }
+    }
+
+    /// [`Self::grid_link_at`] for a point of page `page_idx`, whose content begins at
+    /// `origin` but for a [`Self::chart_page`].
+    pub(crate) fn page_link_at(&self, page_idx: usize, sml_pages: &RefCell<Vec<SheetPage>>, origin: (f64, f64), at: (f64, f64), font_cache: &FontCache) -> Option<Rc<str>> {
+        self.ensure_page(page_idx, sml_pages);
+        let sheet_idx = self.plans.borrow()[self.page_map.borrow().get(page_idx)?.plan].sheet_idx;
+        let (x, y) = {
+            let pages = sml_pages.borrow();
+            let page = pages.get(page_idx)?;
+            let origin = page.view.chart.map_or(origin, |page| (page.room.0, page.room.1));
+            let (x, y) = (at.0 - origin.0, at.1 - origin.1);
+            let (gw, gh) = grid::gutter_dims(page);
+            let on_grid = (x - gw, y - gh);
+            if on_grid.0 < 0.0 || on_grid.1 < 0.0 || on_grid.0 > page.content_w || on_grid.1 > page.content_h {
+                return None;
+            }
+            if let Some(link) = objects::link_at(&page.objects, on_grid, font_cache) {
+                return self.settled(sheet_idx, link?);
+            }
+            (x, y)
+        };
+        let (cell, ..) = Self::cell_at(sml_pages, page_idx, x, y)?;
+        let (col, row) = model::parse_a1(&cell)?;
+        self.link_of_cell(sheet_idx, (row, col))
     }
 
     /// The DISPLAY px of chart `key` (its content-space anchor box) — the
@@ -1380,18 +1416,7 @@ impl SmlRenderer {
                 None => return out,
             },
         };
-        let first_flat_page: usize = {
-            let plans = self.plans.borrow();
-            if plans.is_empty() {
-                0
-            } else {
-                plans
-                    .iter()
-                    .take_while(|e| e.sheet_idx != sheet_idx)
-                    .map(|e| e.plan.pages.len())
-                    .sum()
-            }
-        };
+        let first_flat_page = self.first_page(sheet_idx);
         // Walk the sheet's chunks (the SAME LRU paint uses) and substring-match
         // each resolved cell string. Only chunks that actually contain rows are
         // parsed (sparse-safe); other sheets are never touched.
@@ -1573,24 +1598,24 @@ impl SmlRenderer {
             Some(p) => p,
             None => Rc::new(self.sheet_plan(sheet_idx, font_cache)?),
         };
-        let first_flat_page: usize = {
-            let plans = self.plans.borrow();
-            if plans.is_empty() {
-                0
-            } else {
-                plans
-                    .iter()
-                    .take_while(|e| e.sheet_idx != sheet_idx)
-                    .map(|e| e.plan.pages.len())
-                    .sum()
-            }
-        };
+        let first_flat_page = self.first_page(sheet_idx);
         let target = format!("{}{}", grid::col_letters(col), row);
         let page_no = plan.page_of(row, col)?;
         let page = self.plan_page(sheet_idx, &plan, page_no);
-        let cell = page.cells.iter().find(|c| c.ref_a1 == target)?;
+        let written = page.cells.iter().find(|c| c.ref_a1 == target).map(|c| (c.x, c.y, c.w, c.h));
+        // One that the sheet does not write is where its column and its row are.
+        let (x, y, w, h) = written.or_else(|| {
+            let (i, j) = (col.checked_sub(page.first_col)? as usize, page.row_numbers.iter().position(|&r| r == row)?);
+            let (x, y) = (page.col_rails.get(i..=i + 1)?, page.row_rails.get(j..=j + 1)?);
+            Some((x[0], y[0], x[1] - x[0], y[1] - y[0]))
+        })?;
         let (gut_w, gut_h) = grid::gutter_dims(&page);
-        Some((first_flat_page + page_no, gut_w + cell.x, gut_h + cell.y, cell.w, cell.h))
+        Some((first_flat_page + page_no, gut_w + x, gut_h + y, w, h))
+    }
+
+    /// The first of the pages of the document that are those of the sheet, 0 before a layout.
+    fn first_page(&self, sheet_idx: usize) -> usize {
+        self.plans.borrow().iter().take_while(|e| e.sheet_idx != sheet_idx).map(|e| e.plan.pages.len()).sum()
     }
 
     /// The sheet index that flat page `flat_page` belongs to, using the same
@@ -1754,6 +1779,12 @@ fn index_sheets(
     (indexes, warnings)
 }
 
+/// The cell at a point of the content of the grid, `None` outside of it.
+fn grid_cell(geom: &IndexGeom, (x, y): (f64, f64)) -> Option<(u32, u32)> {
+    let is_on_it = (0.0..=geom.content_w).contains(&x) && (0.0..=geom.content_h).contains(&y);
+    is_on_it.then(|| (geom.row_at_y(y), geom.col_at_x(x)))
+}
+
 /// The window a content-space viewport covers: `(r0, r1, win_x1)` — first/last
 /// row to materialize rails for, and the content-x the kill-the-void column
 /// extension must reach. Pure closed-form math off the index geometry (no
@@ -1800,6 +1831,9 @@ pub(crate) struct WorkbookPart {
     active_tab: usize,
     /// Whether its dates count from 1904 (§18.2.28 `@date1904`).
     date1904: bool,
+    /// The markup that comes after the list of sheets, the names that the workbook
+    /// defines (§18.2.6) among it. Only a link asks for them.
+    after_sheets: Box<[u8]>,
 }
 
 impl WorkbookPart {
@@ -1808,17 +1842,17 @@ impl WorkbookPart {
         // What the root relationships say, or the usual place.
         let path = pkg.office_document_target();
         let path = path.map_or("xl/workbook.xml".to_string(), |t| t.trim_start_matches('/').to_string());
-        let book = pkg.read_part(&path).and_then(|xml| {
-            // Only as far as the list of sheets, if its end is found as it is mostly
-            // written: the names that a workbook defines come after it, and there can
-            // be hundreds of thousands. The parser takes a part that ends early.
-            let sheets_end = xml.windows(9).position(|tag| tag == b"</sheets>");
-            parse_root::<ooxml_sml::types::Workbook>(&xml[..sheets_end.unwrap_or(xml.len())])
-        });
+        let xml = pkg.read_part(&path).unwrap_or_default();
+        // Only as far as the list of sheets, if its end is found as it is mostly
+        // written: the names that a workbook defines come after it, and there can
+        // be hundreds of thousands. The parser takes a part that ends early.
+        let sheets_end = xml.windows(9).position(|tag| tag == b"</sheets>");
+        let book = parse_root::<ooxml_sml::types::Workbook>(&xml[..sheets_end.unwrap_or(xml.len())]);
+        let after_sheets = xml[sheets_end.unwrap_or(0)..].into();
         let Some(book) = book else { return WorkbookPart { path, ..Self::default() } };
         let active_tab = book.book_views.and_then(|views| views.workbook_view.first()?.active_tab);
         let date1904 = book.workbook_pr.and_then(|pr| pr.date1904).unwrap_or(false);
-        WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize, date1904 }
+        WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize, date1904, after_sheets }
     }
 
     /// The part of the sheet at `place` in [`Self::sheets`], with cells or with a chart.

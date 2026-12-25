@@ -19,7 +19,8 @@
 //!   (§18.3.1.66 quadrant mapping, `sml/pane.rs`). An SML doc IGNORES a
 //!   scroll-less loc (returns null/[]): the grid is the sole selectable SML
 //!   surface, which preserves the legacy behavior where WML-shaped probes
-//!   no-op'd on a spreadsheet. WML/PML ignore scroll offsets. `clamp`
+//!   no-op'd on a spreadsheet. Only `docLinkAt` takes one, for a point of a page,
+//!   as the printed pages of a sheet have its links too. WML/PML ignore scroll offsets. `clamp`
 //!   (`{targetKind, targetA, targetB}`) is the PML drag clamp — resolve within
 //!   that shape/cell (a drag never escapes its anchor target). `within`
 //!   (`{para, byte}`) is the WML one — resolve within the text that this position
@@ -53,10 +54,13 @@
 //! declared v1 deferral; the grid ignores it) — same behavior as the legacy
 //! exports, now documented in one place.
 
+use std::rc::Rc;
+
 use wasm_bindgen::prelude::*;
 
 use crate::engine::fragment::DocFragment;
 use crate::wml::select::{extract_range_impl, hit_test_impl, word_bounds, Granularity, TextPos, ANY_TEXT, NOTE_PARAS};
+use crate::wml::page::LinkRect;
 use crate::{js_set, LoadedDoc, Viewer};
 
 // ─── Parsed wire types ───────────────────────────────────────────────────────
@@ -241,6 +245,27 @@ fn object_hit_js(surface: usize, kind: &str, key: &str, x: f64, y: f64, w: f64, 
 //     natively testable — the JsValue shells below only parse + delegate) ─────
 
 impl Viewer {
+    /// The link at a point of a surface ([`Viewer::doc_link_at`]).
+    pub(crate) fn link_under(&self, surface: usize, scroll: Option<(f64, f64)>, (x, y): (f64, f64)) -> Option<Rc<str>> {
+        match (&self.loaded, scroll) {
+            (LoadedDoc::Wml(_), _) => {
+                let rects = self.pages.borrow().get(surface)?.link_rects();
+                let has = |r: &LinkRect| (r.x..=r.x + r.w).contains(&x) && (r.y..=r.y + r.h).contains(&y);
+                rects.into_iter().find(has).map(|r| r.target)
+            }
+            #[cfg(feature = "sml")]
+            (LoadedDoc::Sml(s), Some(scroll)) => s.grid_link_at(surface, (x, y), scroll, &self.font_cache),
+            #[cfg(feature = "sml")]
+            (LoadedDoc::Sml(s), None) => {
+                let margins = (self.page_size.margin_left_px, self.page_size.margin_top_px);
+                s.page_link_at(surface, &self.sml_pages, margins, (x, y), &self.font_cache)
+            }
+            #[cfg(feature = "pml")]
+            (LoadedDoc::Pml(_), _) => crate::pml::links::link_at(self.pml_pages.borrow().get(surface)?, (x, y), &self.font_cache),
+            _ => None,
+        }
+    }
+
     /// Run `f` on the logical text of paragraph `para`, the document's or a note's.
     fn on_paragraph<T>(&self, para: u32, f: impl FnOnce(&str) -> T) -> T {
         let (text, notes) = (self.para_meta.borrow(), self.note_text.borrow());
@@ -469,6 +494,17 @@ impl Viewer {
             }
             _ => JsValue::NULL,
         }
+    }
+
+    /// The link that a click at a point of the `loc`-addressed surface follows, `"url:…"` or
+    /// `"anchor:…"` as in `linkRects`, or null. On a sheet, `loc` with scroll offsets is a
+    /// point of the grid's view, and without them one of a page, whose index `surface` is
+    /// then. The target of a `url:` is as the file has it: whether to open it is for the
+    /// caller to say.
+    #[wasm_bindgen(js_name = docLinkAt)]
+    pub fn doc_link_at(&self, loc: JsValue, x: f64, y: f64) -> JsValue {
+        let link = parse_loc(&loc).and_then(|loc| self.link_under(loc.surface, loc.scroll, (x, y)));
+        link.map_or(JsValue::NULL, |link| JsValue::from_str(&link))
     }
 
     /// Unified selection rects: the highlight rectangles (layout px) a

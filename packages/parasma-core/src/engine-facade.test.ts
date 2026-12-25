@@ -205,6 +205,27 @@ describe("tier-1 interface conformance (both impls satisfy the facade)", () => {
     // RED: a dropped/inverted branch makes Remote return a different shape.
   });
 
+  it("linkAt asks the engine, and an engine without it answers from the rects of the page", async () => {
+    class LinkWasm extends FakeWasm {
+      docLinkAt(loc: { surface: number }, x: number, y: number): string | null {
+        return x < 100 ? `anchor:${loc.surface}/${x}/${y}` : null;
+      }
+    }
+    const arms = (w: () => FakeWasm) => [
+      new InProcessEngine(w() as never),
+      new RemoteEngine(new MockTransport(w())),
+    ];
+    for (const engine of arms(() => new LinkWasm())) {
+      expect(await engine.linkAt({ surface: 2 }, 7, 8)).toBe("anchor:2/7/8");
+      expect(await engine.linkAt({ surface: 2 }, 107, 8)).toBeNull();
+    }
+    // Its rect goes from 3 to 13 on page 3, both edges included.
+    for (const stale of arms(() => new FakeWasm())) {
+      expect(await stale.linkAt({ surface: 3 }, 13, 10)).toBe("url:https://x");
+      expect(await stale.linkAt({ surface: 3 }, 14, 10)).toBeNull();
+    }
+  });
+
   it("imageRefs — InProcess forwards the local wasm array verbatim; Remote round-trips it", async () => {
     const beLocal = new FakeWasm();
     const beRemote = new FakeWasm();

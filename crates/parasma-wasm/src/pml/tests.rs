@@ -18,6 +18,8 @@
 //! carries title + body placeholders WITH a:xfrm so the placeholder
 //! inheritance floor has geometry to inherit.
 
+mod link_tests;
+
 use std::io::{Cursor, Write};
 
 use super::{shape, PmlRenderer};
@@ -766,6 +768,7 @@ fn wrap_run(text: &str, font_pt: f64) -> text_body::BodyRun {
         color: "#000000".into(),
         lines_under: 0,
         lines_through: 0,
+        link: None,
     }
 }
 
@@ -4154,6 +4157,7 @@ fn run_slot_segments_split_cjk_from_latin() {
         color: "#000000".to_string(),
         lines_under: 0,
         lines_through: 0,
+        link: None,
     };
     let segs = text_body::run_slot_segments(&run);
     assert_eq!(
@@ -4185,6 +4189,7 @@ fn cjk_estimate_is_full_width_per_char() {
         color: "#000000".to_string(),
         lines_under: 0,
         lines_through: 0,
+        link: None,
     };
     let adv = text_body::measure_run_advance(&run, &FontCache::new(), &crate::engine::fonts::FaceCache::new());
     let em = pt_to_px(18.0);

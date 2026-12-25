@@ -182,11 +182,29 @@ export interface LinkRect {
   target: string;
 }
 
+/** Where a place that a link names is: a bookmark, a slide, or cells of a workbook. */
 export interface BookmarkPosition {
   /** 0-based page index containing the bookmark. */
   page: number;
   /** Top of the bookmark's line, in layout px within the page. */
   y: number;
+  /** Its left edge, for a place in a workbook. */
+  x?: number;
+  /** For a place in a workbook: where it is in its sheet. */
+  sheet?: SheetPlace;
+}
+
+/** Cells of a workbook, or a chart sheet, as a link leads to them. */
+export interface SheetPlace {
+  /** 0-based sheet index. */
+  index: number;
+  /** The cells. A chart sheet has none. */
+  range?: CellRange;
+  /** Their corner in the grid, CONTENT-space (gutter-exclusive, pre-zoom). */
+  gridX: number;
+  gridY: number;
+  /** What the formula bar says of the first one. */
+  cell?: { ref: string; raw: string; display: string };
 }
 
 /**
@@ -2498,7 +2516,8 @@ export class Viewer {
   }
 
   /**
-   * Clickable hyperlink rectangles on page `idx`, in layout px. Each is
+   * Clickable hyperlink rectangles on page `idx` of a Word document, in layout px
+   * (`[]` for the others, which {@link linkAt} answers for). Each is
    * `{ x, y, w, h, target }` where target is `"url:<href>"` (external) or
    * `"anchor:<bookmark>"` (internal). Consumers hit-test pointer events
    * against these (translating from CSS px) and open / scroll accordingly.
@@ -2512,10 +2531,27 @@ export class Viewer {
   }
 
   /**
-   * Resolve an internal anchor (bookmark name) to its on-screen position:
-   * `{ page, y }` where `page` is the 0-based page index and `y` is the
-   * bookmark line's top in layout px. Returns `null` for an unknown name.
-   * Consumers use this to scroll a clicked `anchor:` link into view.
+   * The link that a click at a point follows, in the form of
+   * {@link LinkRect.target}, or `null`: that of the words, the shape, the picture or
+   * the cell on top there. `loc` is a page or a slide, or with its scroll offsets the
+   * grid of a sheet. An address is as the file has it: see `sanitizeHref` of
+   * `@parasma/headless` before opening one.
+   *
+   * Worker-ready async seam. A wasm build that does not have it yet answers from
+   * {@link linkRects}, which only a Word document has. `@public`
+   */
+  async linkAt(loc: DocLoc, x: number, y: number): Promise<string | null> {
+    this.#assertAlive();
+    return this.#engine.linkAt(loc, x, y);
+  }
+
+  /**
+   * Resolve an internal anchor to its on-screen position: `{ page, y }` where
+   * `page` is the 0-based page index and `y` is the place's top in layout px.
+   * The name is that of a bookmark, `slide:2`, or in a workbook what a link can
+   * name (`'My Sheet'!A1:B2`, a defined name); see {@link BookmarkPosition}.
+   * Returns `null` for an unknown name. Consumers use this to scroll a clicked
+   * `anchor:` link into view.
    *
    * Worker-ready async seam: wraps the synchronous wasm primitive,
    * resolving immediately in-process. `@public`
