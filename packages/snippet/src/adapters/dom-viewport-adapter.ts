@@ -993,6 +993,9 @@ export class DomViewportAdapter {
   setScale(scale: number, gesturing: boolean): void {
     const size = this.cachedPageSize;
     if (!size) {
+      // No page has a size yet: the document is new, or a spreadsheet that shows its grid. The
+      // pages take the scale when they are laid out. It is not told again, as it has not changed.
+      this.currentScale = scale;
       this.zoomLatch = this.zoomAnchor = this.gestureAnchor = null;
       return;
     }

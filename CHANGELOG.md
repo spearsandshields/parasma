@@ -21,6 +21,9 @@ are held stable regardless.
 
 ### Fixed
 
+- Pages keep to the zoom that the toolbar shows. After a file that was zoomed, the pages
+  of the next one could have the old zoom while the toolbar said 100 %, and choosing
+  100 % did nothing. The pages of a spreadsheet that was zoomed as a grid were not zoomed.
 - Spreadsheets: a search of the whole workbook gave each match several times,
   once for each sheet and each part of a large sheet. It gives each once.
 - Search ends at 100,000 matches. The search box then shows a `+` after the
