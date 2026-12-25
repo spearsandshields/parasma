@@ -201,6 +201,27 @@ fn a_shape_lies_where_its_anchor_puts_it() {
     assert_eq!(on_paper(data, &anchors), [moved]);
 }
 
+/// `what` from a point in a cell to another.
+fn from_to(from: (u32, i64, u32, i64), to: (u32, i64, u32, i64), what: &str) -> String {
+    format!("<xdr:twoCellAnchor>{}{}{what}<xdr:clientData/></xdr:twoCellAnchor>", point("from", from), point("to", to))
+}
+
+/// An offset ends at the edge of its column or row, for all kinds of objects. One before
+/// the cell counts.
+#[test]
+fn an_offset_does_not_leave_its_cell() {
+    let anchors = [
+        from_to((1, 90, 1, 25), (3, 500, 4, 100), &rect(RED)),
+        from_to((1, 90, 1, 25), (3, 500, 4, 100), PICTURE),
+        from_to((2, -20, 2, -5), (3, -1, 3, -2), &rect(GREEN)),
+    ];
+    let clamped = [2 * COL, 2 * ROW, 2 * COL, 3 * ROW];
+    let back = [2 * COL - 20, 2 * ROW - 5, COL + 19, ROW + 3];
+    let lie = [mark("fill #ff0000", clamped), mark("picture", clamped), mark("fill #00ff00", back)];
+    assert_eq!(on_grid(&cells("H20"), &anchors.concat()), lie);
+    assert_eq!(on_paper(&cells("H20"), &anchors.concat()), [lie]);
+}
+
 /// The two cells count, and not the size that the object says it has.
 #[test]
 fn an_anchor_counts_more_than_the_size_of_its_object() {
@@ -383,13 +404,20 @@ fn a_shape_that_a_picture_fills_shows_the_picture() {
     assert_eq!(grid_from(&mut r, (0.0, 0.0), (800.0, 400.0)), [mark("picture", [COL, ROW, 2 * COL, 2 * ROW])]);
 }
 
-/// Rows that are hidden take a shape with them.
+/// Rows that are hidden take a shape with them, and an offset in one is 0.
 #[test]
 fn a_shape_in_hidden_rows_is_hidden() {
     let hidden: String = (3..=5).map(|row| format!(r#"<row r="{row}" hidden="1"/>"#)).collect();
     let data = format!(r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row>{hidden}<row r="20"><c r="H20"><v>1</v></c></row></sheetData>"#);
-    let anchors = [between((1, 2), (3, 4), &rect(RED)), between((1, 1), (3, 6), &rect(GREEN))].concat();
-    let lie = [mark("fill #00ff00", [COL, ROW, 2 * COL, 2 * ROW])];
+    let tall = shape(&format!("<a:xfrm>{}</a:xfrm>{RECT}{}", emu_box(0, 0, 50, 50), solid(RED)), "");
+    let anchors = [
+        between((1, 2), (3, 4), &tall),
+        from_to((1, 0, 3, 7), (3, 0, 5, 0), &tall),
+        between((1, 1), (3, 6), &rect(GREEN)),
+        from_to((1, 0, 1, 0), (3, 0, 3, 15), &rect(BLUE)),
+    ];
+    let anchors = anchors.concat();
+    let lie = [mark("fill #00ff00", [COL, ROW, 2 * COL, 2 * ROW]), mark("fill #0000ff", [COL, ROW, 2 * COL, ROW])];
     assert_eq!(on_grid(&data, &anchors), lie);
     assert_eq!(on_paper(&data, &anchors), [lie]);
 }

@@ -298,6 +298,10 @@ are held stable regardless.
   not to be printed is not on a page. One that lies at a point of the sheet, not at a
   cell, shows. Pictures in a group stand at their places in it; there was one, over
   the whole group.
+- Spreadsheets: a picture or chart that the file places further than its cell reaches
+  ends at the edge of that cell, as in Excel. It went on over the next ones, so one on
+  a hidden row or column, or on one that was made smaller, was too large or too far
+  down.
 - Spreadsheets: pictures and charts show in a workbook that some programs write
   with a prefix before each name in the file (`<x:sheet>`).
 - Spreadsheets and charts: 1.005 with two decimals is 1.01, as on paper, not

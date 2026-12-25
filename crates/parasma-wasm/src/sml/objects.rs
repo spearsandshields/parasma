@@ -315,6 +315,7 @@ pub(crate) fn place(objects: &[SheetObject], min_col: u32, col_px: &dyn Fn(u32) 
         return Vec::new();
     }
     let last = objects.iter().map(|object| match object.place {
+        // The right edge of the column counts too.
         Place::Cells { from, to, .. } => from.col.max(to.map_or(0, |to| to.col)) + 1,
         Place::At { .. } => 0,
     });
@@ -343,15 +344,16 @@ pub(crate) fn place(objects: &[SheetObject], min_col: u32, col_px: &dyn Fn(u32) 
 /// The frame of an object before it turns, `None` if it has no size. `left` and `top`
 /// say where a column and a row begin, both from 0.
 ///
-/// As seen in Excel, the point at the end counts and not the size that the object says it
-/// has, and the anchor of an object on its side is the box that it takes there. The frame
-/// is then the anchor stood on end about its middle. A turn by 45° to 135° or by 225° to
-/// 315° counts as one on its side, as with Word's drawings.
+/// As seen in Excel:
+/// - An offset that is larger than its cell ends at the edge of the cell, and so it is 0 in
+///   a hidden one. One that is less than 0 counts.
+/// - The point at the end counts, and not the size that the object says it has.
+/// - The anchor of an object on its side is the box that it takes there, and so its frame
+///   is the anchor stood on end about its middle. A turn by 45° to 135° or by 225° to
+///   315° counts as one on its side, as with Word's drawings.
 ///
-/// Declared, and not seen in Excel:
-/// - An offset that is larger than its cell goes on over the next ones.
-/// - A shape or a group is not there if all columns or all rows under it are hidden. A
-///   picture or a chart is, in its own size.
+/// Declared, and not seen in Excel: a shape or a group is not there if hidden columns or
+/// rows leave nothing of its anchor. A picture or a chart is, in its own size.
 fn frame_of(object: &SheetObject, left: &dyn Fn(u32) -> f64, top: &dyn Fn(u32) -> f64) -> Option<Xywh> {
     let member = &object.what;
     let px = |(cx, cy): (i64, i64)| (emu_to_px(cx), emu_to_px(cy));
@@ -368,15 +370,17 @@ fn frame_of(object: &SheetObject, left: &dyn Fn(u32) -> f64, top: &dyn Fn(u32) -
             (left(0) + x, top(0) + y, [Some(px(ext)), None, None])
         }
         Place::Cells { from, to, ext } => {
-            let point = |at: AnchorPoint| (left(at.col) + emu_to_px(at.col_off), top(at.row) + emu_to_px(at.row_off));
+            let within = |edge: &dyn Fn(u32) -> f64, cell: u32, off: i64| (edge(cell) + emu_to_px(off)).min(edge(cell + 1));
+            let point = |at: AnchorPoint| (within(left, at.col, at.col_off), within(top, at.row, at.row_off));
             let (x, y) = point(from);
-            if let (Some(to), false) = (to, bitmap) {
-                let hidden = |edge: &dyn Fn(u32) -> f64, from: u32, to: u32| from <= to && edge(to + 1) <= edge(from);
-                if hidden(left, from.col, to.col) || hidden(top, from.row, to.row) {
+            let span = to.map(point).map(|(right, bottom)| (right - x, bottom - y));
+            if let (Some(to), Some((w, h)), false) = (to, span, bitmap) {
+                let gone_x = w <= 0.0 && (from.col, from.col_off) < (to.col, to.col_off);
+                let gone_y = h <= 0.0 && (from.row, from.row_off) < (to.row, to.row_off);
+                if gone_x || gone_y {
                     return None;
                 }
             }
-            let span = to.map(point).map(|(right, bottom)| (right - x, bottom - y));
             (x, y, [span, ext.map(px), Some(px(own))])
         }
     };
