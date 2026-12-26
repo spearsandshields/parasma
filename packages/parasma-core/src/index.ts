@@ -26,7 +26,7 @@ import {
   type LocalPaintEngine,
   type ImageRef,
 } from "./engine.js";
-import { planEmfRaster, type EmfRasterEntry } from "./emf-raster-policy.js";
+import { EMF_DOCUMENT_PIXELS, EMF_IDLE_MS, planEmfRaster, type EmfRasterEntry } from "./emf-raster-policy.js";
 import { decodePictures } from "./image-decode.js";
 import { forgetClosedPictures } from "./recolor.js";
 
@@ -1092,11 +1092,14 @@ export class Viewer {
    * resolution) under the same key, exactly like ordinary raster images, so
    * both paint paths blit it with zero paint-path changes. This map holds only
    * the per-key resolution/lifecycle state {@link planEmfRaster} consults
-   * (entries mutated in place — the plan runs per draw per frame). Cleared
+   * (entries mutated in place — the plan runs per draw per frame), the one that
+   * was drawn longest ago first. Cleared
    * wherever {@link #imageBitmaps} resets (the three per-format load arms +
    * {@link #releaseDocument}); the bitmaps close with that same reset loop.
    */
   #emfRaster = new Map<string, EmfRasterEntry>();
+  /** The pixels of the rasters in {@link #imageBitmaps} and of those that are being made. */
+  #emfPixels = 0;
   /**
    * Retained ORIGINAL embedded image bytes keyed by
    * relId, for the clipboard `<img>` data-URL (untouched originals). `bytes` is
@@ -2446,8 +2449,42 @@ export class Viewer {
    * sidecar entry (this runs per EMF draw per replayed frame).
    */
   #noteEmfDraw(key: string, reqPxW: number, reqPxH: number): void {
-    const plan = planEmfRaster(this.#emfRaster.get(key), reqPxW, reqPxH);
+    const entry = this.#emfRaster.get(key);
+    if (entry) {
+      entry.drawnAt = performance.now();
+      this.#emfRaster.delete(key);
+      this.#emfRaster.set(key, entry);
+    }
+    const wanted = planEmfRaster(entry, reqPxW, reqPxH);
+    const plan = wanted && planEmfRaster(entry, reqPxW, reqPxH, this.#emfRoom(key, wanted.pxW * wanted.pxH));
     if (plan) void this.#rasterizeEmf(key, plan.pxW, plan.pxH);
+  }
+
+  /**
+   * How many pixels a raster of `key` can have that is to have `wanted`: half of what the
+   * document has left, with those of the raster that it takes the place of. Closes rasters that
+   * were not drawn for a while until that is enough.
+   */
+  #emfRoom(key: string, wanted: number): number {
+    const own = this.#emfPixelsOf(key);
+    const room = () => (EMF_DOCUMENT_PIXELS - this.#emfPixels + own) / 2;
+    for (const [idle, { drawnAt, inFlightPxW }] of this.#emfRaster) {
+      if (room() >= wanted || performance.now() - drawnAt < EMF_IDLE_MS) break;
+      if (inFlightPxW > 0) continue;
+      if (this.#localPaint && !this.#localPaint.dropImageBitmap(idle)) break;
+      this.#emfPixels -= this.#emfPixelsOf(idle);
+      this.#imageBitmaps.get(idle)?.close?.();
+      forgetClosedPictures();
+      this.#imageBitmaps.delete(idle);
+      this.#emfRaster.delete(idle);
+    }
+    return room();
+  }
+
+  /** The pixels of the raster that is registered under `key`. */
+  #emfPixelsOf(key: string): number {
+    const raster = this.#imageBitmaps.get(key);
+    return raster ? raster.width * raster.height : 0;
   }
 
   /**
@@ -2492,10 +2529,11 @@ export class Viewer {
     const gen = this.#loadGeneration;
     let entry = this.#emfRaster.get(key);
     if (!entry) {
-      entry = { pxW: 0, pxH: 0, complete: false, inFlightPxW: 0, pendingReraster: false };
+      entry = { pxW: 0, pxH: 0, complete: false, inFlightPxW: 0, pendingReraster: false, drawnAt: performance.now() };
       this.#emfRaster.set(key, entry);
     }
     entry.inFlightPxW = Math.max(entry.inFlightPxW, pxW);
+    this.#emfPixels += pxW * pxH;
     // Rel ids are xsd:ID (no ':'), so the prefix strip is unambiguous.
     const rel = key.startsWith("emf-pic:") ? key.slice("emf-pic:".length) : key;
     const completeAtStart = this.#localPaint ? this.#emfBlitsComplete(rel) : true;
@@ -2510,6 +2548,7 @@ export class Viewer {
     }
     // Clear the in-flight marker unless a LARGER raster is still airborne.
     if (entry.inFlightPxW <= pxW) entry.inFlightPxW = 0;
+    if (!bm || pxW < entry.pxW) this.#emfPixels -= pxW * pxH;
     if (!bm) return; // cannot serve — keep placeholder / stale bitmap
     if (pxW < entry.pxW) {
       // Monotonic guard: a smaller raster landing after a larger one already
@@ -2518,6 +2557,7 @@ export class Viewer {
       bm.close?.();
       return;
     }
+    this.#emfPixels -= this.#emfPixelsOf(key);
     this.#imageBitmaps.get(key)?.close?.();
     forgetClosedPictures();
     this.#imageBitmaps.set(key, bm);
@@ -3207,6 +3247,7 @@ export class Viewer {
     // the loop above. In-flight rasterizeEmf resolutions drop via the
     // generation guard in #rasterizeEmf.
     this.#emfRaster.clear();
+    this.#emfPixels = 0;
     this.#imageBytes.clear(); // the retained originals
   }
 
@@ -3498,7 +3539,9 @@ export class Viewer {
     if (stale()) return { changed: false };
     // The rasters of EMF pictures have their text in the fonts of before. Each
     // shows until the next paint has made it anew.
-    this.#emfRaster.clear();
+    for (const [key, { drawnAt }] of this.#emfRaster) {
+      this.#emfRaster.set(key, { pxW: 0, pxH: 0, complete: false, inFlightPxW: 0, pendingReraster: false, drawnAt });
+    }
 
     // Fresh layout over the SAME loaded document (run_layout clears pages at
     // entry). Announce the refresh BEFORE kicking layout so the fonts:refreshed

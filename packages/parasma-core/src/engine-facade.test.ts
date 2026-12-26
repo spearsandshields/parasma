@@ -382,6 +382,68 @@ describe("worker-mode grid paint (record + replay, NOT unsupported)", () => {
     }
   });
 
+  it.each(["the page", "a worker"])("the metafiles of a document stay within a gigabyte, in %s", async (where) => {
+    vi.stubGlobal("performance", { now: () => now });
+    let now = 0;
+    // What the pictures take that are not closed, and the one that a drawing finds for a key.
+    let pixels = 0;
+    const kept = new Map<string, { width: number }>();
+    const bitmap = (width: number, height: number) => {
+      pixels += width * height;
+      return { width, height, close() { pixels -= this.width * this.height; this.width = this.height = 0; } };
+    };
+    vi.stubGlobal("OffscreenCanvas", class {
+      constructor(public width: number, public height: number) {}
+      getContext = () => ({});
+      transferToImageBitmap = () => bitmap(this.width, this.height);
+    });
+    let shown: string[] = [];
+    const wasm = Object.assign(new FakeWasm(), {
+      renderPage: () => undefined,
+      renderPageDisplayList: () => ({ opcodes: new Float64Array(shown.flatMap((_, i) => [34, i, 0, 0, 800, 1000])), strings: shown }),
+      takeEmfPaintRequests: () => shown.map((key) => ({ key, dw: 800, dh: 1000 })),
+      setImageBitmap: (key: string, picture: { width: number }) => void kept.set(key, picture),
+      dropImageBitmap: (key: string) => void kept.delete(key),
+      renderEmfToCanvas: () => true,
+      rasterizeEmf: (_key: string, w: number, h: number) => bitmap(w, h),
+    });
+    const drawn = new Map<string, number>();
+    const context = { getTransform: () => ({ a: 2 }), drawImage: (picture: { width: number }) => void drawn.set("last", picture.width) };
+    const ctx = new Proxy({}, { get: (_, name) => context[name as keyof typeof context] ?? (() => undefined) });
+    const canvas = { getContext: () => ctx } as unknown as HTMLCanvasElement;
+    // A bitmap comes from a worker as it is, not as a copy.
+    const worker = new MockTransport(wasm);
+    const request = worker.request.bind(worker);
+    worker.request = (method, args) => (method === "rasterizeEmf" ? Promise.resolve(wasm.rasterizeEmf(...(args as [string, number, number]))) : request(method, args));
+    const viewer = where === "the page" ? inProcViewer(wasm) : workerViewer(worker);
+    /** Draws a page with the pictures `keys` until it stays as it is, and gives how wide the last one is. */
+    const width = async (...keys: string[]) => {
+      shown = keys.map((key) => `emf-pic:${key}`);
+      for (let made = -1; made !== rasters; ) {
+        made = rasters;
+        await viewer.renderPage(0, canvas);
+        await new Promise((done) => setTimeout(done, 5));
+      }
+      now += 3000;
+      return where === "the page" ? kept.get(shown.at(-1)!)?.width : drawn.get("last");
+    };
+    let rasters = 0;
+    viewer.on("imageReady", () => void rasters++);
+    try {
+      // A long document: each page has a picture of 2,400 by 3,000, and so has the first when
+      // the reader comes back to it.
+      for (let page = 0; page < 100; page++) expect(await width(`page${page}`)).toBe(2400);
+      expect(await width("page0")).toBe(2400);
+      expect(pixels).toBeLessThan(2 ** 28);
+      // A page with 300 of them. The last ones have a pixel each.
+      await width(...Array.from({ length: 300 }, (_, i) => `one${i}`));
+      expect(pixels).toBeLessThan(2 ** 28 + 300);
+      expect(rasters).toBe(101 + 300);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("recordGridViewport round-trips both arms; a non-SML wasm returns an empty list", async () => {
     // InProcess arm forwards to the wasm export.
     const w = new FakeWasm();

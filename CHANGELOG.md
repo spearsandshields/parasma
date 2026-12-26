@@ -183,6 +183,10 @@ are held stable regardless.
 - Presentations: a slide with a text of millions of words could hold up the page for
   minutes. A slide now shows the first 262,144 letters of its texts, and its layout and
   its master as many.
+- EMF and WMF pictures: a small file with hundreds of them could take many gigabytes, and a
+  long document kept each one that was ever shown. Together they now take 1 GB at most.
+  Those that were not shown for a while are drawn again when the reader comes back to
+  them. Where one page alone has more, the last ones are not sharp.
 - Large files open faster in Chrome, the more so the more memory they need. The browser
   is asked for memory in larger steps.
 - Charts: a small file could use up the memory of the browser through a chart

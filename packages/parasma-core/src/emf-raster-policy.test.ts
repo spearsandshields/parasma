@@ -19,6 +19,7 @@ const entry = (over: Partial<EmfRasterEntry> = {}): EmfRasterEntry => ({
   complete: true,
   inFlightPxW: 0,
   pendingReraster: false,
+  drawnAt: 0,
   ...over,
 });
 

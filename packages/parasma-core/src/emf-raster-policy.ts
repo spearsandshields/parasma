@@ -12,7 +12,8 @@
  *  - upgrades carry ×{@link EMF_UPGRADE_FACTOR} headroom so a settled zoom
  *    rarely needs a second pass, and the SAME factor is the hysteresis band
  *    (≤1.5× soft upscale tolerated — no thrash);
- *  - per-raster pixel budget {@link EMF_PIXEL_BUDGET} (aspect-preserving
+ *  - per-raster pixel budget {@link EMF_PIXEL_BUDGET}, or less where the document
+ *    has less left of {@link EMF_DOCUMENT_PIXELS} (aspect-preserving
  *    clamp); at the wall the policy degrades to soft gracefully and NEVER
  *    re-rasters (with float-jitter slack, see {@link EMF_WALL_SLACK_PX});
  *  - one raster in flight per key (`inFlightPxW` dedup).
@@ -23,9 +24,20 @@
  * actually planned.
  */
 
-/** Per-raster pixel budget (~16MP). Per-PIC, not global — a doc with many
- *  distinct EMFs can sum above this (global-budget eviction is a follow-on). */
+/** Per-raster pixel budget (~16MP). */
 export const EMF_PIXEL_BUDGET = 16 * 1024 * 1024;
+
+/**
+ * The pixels of all the rasters that a document has at a time: 1 GiB, 34 whole Letter pages
+ * on a screen of two device pixels. Those that were not drawn for {@link EMF_IDLE_MS} make
+ * room for others and are made anew when they are drawn again. Declared: where all are being
+ * drawn, each has at most half of what is left, so that those after the first few dozen of
+ * such a size are not sharp.
+ */
+export const EMF_DOCUMENT_PIXELS = 2 ** 28;
+
+/** Without it, two pictures on the screen could take the room from each other for ever. */
+export const EMF_IDLE_MS = 2000;
 
 /** Raster headroom AND hysteresis band (fixed decision: 1.5×). */
 export const EMF_UPGRADE_FACTOR = 1.5;
@@ -58,20 +70,24 @@ export interface EmfRasterEntry {
    *  consumes it with one follow-up re-raster (the arrival itself cannot,
    *  the in-flight dedup would swallow it). */
   pendingReraster: boolean;
+  /** When a paint drew it last, by `performance.now()`. */
+  drawnAt: number;
 }
 
-/** Aspect-preserving clamp of a planned raster to {@link EMF_PIXEL_BUDGET}. */
-export function budgetClamp(pxW: number, pxH: number): { pxW: number; pxH: number } {
+/** Aspect-preserving clamp of a planned raster to {@link EMF_PIXEL_BUDGET}, or to `room`
+ *  pixels if there are fewer. */
+export function budgetClamp(pxW: number, pxH: number, room = EMF_PIXEL_BUDGET): { pxW: number; pxH: number } {
   const area = pxW * pxH;
-  if (area <= EMF_PIXEL_BUDGET) return { pxW, pxH };
-  const s = Math.sqrt(EMF_PIXEL_BUDGET / area);
+  const most = Math.max(0, Math.min(EMF_PIXEL_BUDGET, room));
+  if (area <= most) return { pxW, pxH };
+  const s = Math.sqrt(most / area);
   return { pxW: Math.max(1, Math.floor(pxW * s)), pxH: Math.max(1, Math.floor(pxH * s)) };
 }
 
 /**
  * Decide whether one painted request `(reqPxW, reqPxH)` (device px) warrants
- * a raster for `entry` (null/undefined = never rastered). Returns the planned
- * raster size, or `null` for "keep blitting what's registered" (which may be
+ * a raster for `entry` (null/undefined = never rastered), which may have `room`
+ * pixels. Returns the planned raster size, or `null` for "keep blitting what's registered" (which may be
  * nothing yet if a first raster is in flight — the replay draws the standard
  * placeholder for that beat).
  */
@@ -79,6 +95,7 @@ export function planEmfRaster(
   entry: EmfRasterEntry | null | undefined,
   reqPxW: number,
   reqPxH: number,
+  room = EMF_PIXEL_BUDGET,
 ): { pxW: number; pxH: number } | null {
   // NaN/degenerate rejection (`!(x > 0)` admits-NaN-as-false, the engine-side
   // guard pattern): a zero/NaN request plans nothing.
@@ -90,7 +107,7 @@ export function planEmfRaster(
     if (reqPxW <= entry.pxW * EMF_UPGRADE_FACTOR) return null;
   }
   // (1) target = req × 1.5 headroom (ALSO on the first raster), budget-clamped.
-  const target = budgetClamp(Math.ceil(reqPxW * EMF_UPGRADE_FACTOR), Math.ceil(reqPxH * EMF_UPGRADE_FACTOR));
+  const target = budgetClamp(Math.ceil(reqPxW * EMF_UPGRADE_FACTOR), Math.ceil(reqPxH * EMF_UPGRADE_FACTOR), room);
   if (!entry) return target; // (2) first need
   // (5a) at the wall: the cached bitmap already IS the clamped target (± float
   // jitter slack) — degrade to soft gracefully, never re-raster in a loop.

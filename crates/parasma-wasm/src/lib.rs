@@ -2827,6 +2827,12 @@ impl Viewer {
         self.image_bitmaps.borrow_mut().insert(rel_id, bitmap);
     }
 
+    /// Forget the bitmap that [`Self::set_image_bitmap`] stored for `rel_id`.
+    #[wasm_bindgen(js_name = dropImageBitmap)]
+    pub fn drop_image_bitmap(&self, rel_id: String) {
+        self.image_bitmaps.borrow_mut().remove(&rel_id);
+    }
+
     /// Drop the raw image bytes from WASM memory. Called by JS once all
     /// bitmaps have been decoded — after that point only the GPU-backed
     /// `ImageBitmap` handles are needed for rendering.

@@ -255,6 +255,8 @@ export interface LocalPaintEngine {
   paintGridViewport(sheet: number, canvas: HTMLCanvasElement, scrollX: number, scrollY: number, viewW: number, viewH: number, zoom: number): void;
   renderChartToCanvas(key: string, ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, wPx: number, hPx: number, scale: number): boolean;
   setImageBitmap(relId: string, bitmap: ImageBitmap): void;
+  /** Forget the bitmap of `relId`, which is about to be closed. `false` if it could not. */
+  dropImageBitmap(relId: string): boolean;
   /** Drain the wasm-side per-paint EMF paint-request log (`[{ key:
    *  "emf-pic:{rel}", dw, dh }]`, PAGE-LOGICAL px). In-process only — the
    *  Viewer drains synchronously after each local paint (worker mode detects
@@ -528,6 +530,12 @@ export class InProcessEngine implements EngineFacade, LocalPaintEngine {
   }
   setImageBitmap(relId: string, bitmap: ImageBitmap): void {
     this.#wasm.setImageBitmap(relId, bitmap);
+  }
+  dropImageBitmap(relId: string): boolean {
+    const fn = this.#w().dropImageBitmap;
+    if (typeof fn !== "function") return false; // stale build
+    fn.apply(this.#wasm, [relId]);
+    return true;
   }
   takeEmfPaintRequests(): Array<{ key: string; dw: number; dh: number }> {
     const fn = this.#w().takeEmfPaintRequests;

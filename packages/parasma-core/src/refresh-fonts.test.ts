@@ -226,7 +226,7 @@ describe("viewer.refreshFonts() — the re-resolve pipeline", () => {
     });
     vi.stubGlobal("OffscreenCanvas", class {
       getContext = () => ({});
-      transferToImageBitmap = () => ({ close: () => undefined });
+      transferToImageBitmap = () => ({ width: 90, height: 120, close: () => undefined });
     });
     const canvas = { getContext: () => ({}) } as unknown as HTMLCanvasElement;
     const viewer = makeViewer(wasm);

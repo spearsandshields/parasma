@@ -128,6 +128,10 @@ discount it when reading raw output.
   heavy), so hygiene rather than a leak — but it pressures the same tab the
   budget defends and neither system sees the other. Deferred whole to a future
   font-strategy design.
+- **The bitmaps of a document are outside the wasm budget too, and have limits of their
+  own**, in pixels of four bytes: its pictures 2 GiB (`image-decode.ts`), and the
+  rasters of its EMF and WMF pictures 1 GiB (`EMF_DOCUMENT_PIXELS`). The rasters that were
+  not drawn for two seconds make room for others.
 - **The budget is only looked at between paragraphs.** One is laid out as a
   whole, so it has a limit of its own: 524,288 items and 4 MiB of text, which
   take up to 0.4 GB. A single huge allocation between checks (e.g. a giant
@@ -136,7 +140,8 @@ discount it when reading raw output.
   (code-verified): the grid default is chunk-LRU-bounded; SML pages view
   materializes on demand and grows only as far as the user scrolls; PML
   materializes the whole deck at parse, before any loop a check could live
-  in. Re-open on evidence, not speculation.
+  in. What a slide is laid out to is small, and its texts have a limit
+  (`pml::tree::MAX_LETTERS`). Re-open on evidence, not speculation.
 - **An OOM trap does not fire `enginePanic`.** `handle_alloc_error` bypasses
   the panic hook, so an allocation-failure death surfaces as a `RuntimeError`
   at the JS call site, not the formatted terminal event. Routing it into the
