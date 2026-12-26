@@ -155,9 +155,9 @@ pub(crate) struct SheetIndex {
 }
 
 impl SheetIndex {
-    /// Build the index from a sheet's raw (decompressed, possibly
-    /// package-repaired) worksheet XML. O(bytes): one span scan + one row
-    /// scan + the husk parse (tiny — sheetData is spliced out).
+    /// Build the index from a sheet's raw (decompressed) XML. O(bytes): one
+    /// span scan + one row scan + the husk parse (tiny — sheetData is spliced
+    /// out).
     ///
     /// `strings` are those of the workbook, or none if the runs of none can raise a row.
     pub(crate) fn build(name: Rc<str>, mut xml: Vec<u8>, formats: &CellFormats, strings: &[CellString]) -> Result<SheetIndex, String> {

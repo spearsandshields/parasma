@@ -333,7 +333,7 @@ enum LoadedDoc {
     None,
     Wml(WmlRenderer),
     /// Excel (SpreadsheetML). The renderer owns the workbook +
-    /// tolerant-loaded sheets; its paginated pages live in the Viewer's shared
+    /// indexed sheets; its paginated pages live in the Viewer's shared
     /// `sml_pages` (borrowed shared state — the renderer holds no
     /// back-reference to `Viewer`).
     #[cfg(feature = "sml")]

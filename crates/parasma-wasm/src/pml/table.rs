@@ -6,8 +6,8 @@
 //! (§21.1.3.2), and its rows at least as high as `a:tr@h` does (§21.1.3.18): a row grows until the
 //! text of its cells has room, and those below it move down, as in PowerPoint.
 //!
-//! Declared: a table without `gridCol@w` or `tr@h`, which the schema asks for, is not read. A
-//! text whose letters run past the side of its cell is not cut off there (`tcPr@horzOverflow`).
+//! Declared: a text whose letters run past the side of its cell is not cut off there
+//! (`tcPr@horzOverflow`).
 
 use std::ops::Range;
 use std::rc::Rc;
