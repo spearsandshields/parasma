@@ -49,6 +49,7 @@ pub(crate) mod objects;
 pub(crate) mod pane;
 mod pivot;
 mod points;
+mod prints;
 mod reads;
 pub(crate) mod render;
 mod rules;
@@ -355,6 +356,10 @@ impl SmlRenderer {
         table::read_tables(pkg, &book, table_styles, &mut indexes);
         CellLinks::read_targets(pkg, &book, &mut indexes);
         notes::Notes::read(pkg, &book, &mut indexes, &|string| formats.run_fonts.read(string), MAX_REPEATED_BYTES);
+        let mut prints = prints::Prints::read(&book.after_sheets);
+        for index in &mut indexes {
+            index.prints = prints.remove(&index.place).unwrap_or_default().into();
+        }
         let names: Vec<_> = indexes.iter().map(|index| index.name.clone()).collect();
         for (place, index) in indexes.iter_mut().enumerate() {
             if let Some(from) = rules::read_rules(index, place, &names, &formats, &color_ctx) {
@@ -475,8 +480,7 @@ impl SmlRenderer {
         // cell box. A click inside the gutter bands lands at negative x/y and
         // matches nothing (no cell box has a negative origin).
         let (row_gutter_w, col_gutter_h) = grid::gutter_dims(page);
-        let x = x - row_gutter_w;
-        let y = y - col_gutter_h;
+        let (page, (x, y)) = page.part_at((x - row_gutter_w, y - col_gutter_h));
         // Last match wins: merged anchors are pushed with expanded extents and
         // should win over any overlap ambiguity at the rails.
         let mut hit = None;
@@ -566,19 +570,18 @@ impl SmlRenderer {
         }))
     }
 
-    /// The chunks covering rows `[r0, r1]` plus the anchor chunks of any merge
-    /// region intersecting the window from above (the anchor outside the
+    /// The chunks covering each `[r0, r1]` of `ranges` of rows plus the anchor chunks of any
+    /// merge region intersecting the window from above (the anchor outside the
     /// materialized window must still paint).
-    fn rows_view(&self, sheet_idx: usize, r0: u32, r1: u32) -> window::RowsView {
-        let mut ids: Vec<u32> = (window::chunk_of(r0)..=window::chunk_of(r1)).collect();
-        if let Some(idx) = self.indexes.get(sheet_idx) {
-            for m in idx.merges.within((r0, r0), (1, model::MAX_ADDRESSABLE_COL)) {
-                let id = window::chunk_of(m.min_row);
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
+    fn rows_view(&self, sheet_idx: usize, ranges: impl IntoIterator<Item = (u32, u32)>) -> window::RowsView {
+        let mut ids: Vec<u32> = Vec::new();
+        for (r0, r1) in ranges {
+            ids.extend(window::chunk_of(r0)..=window::chunk_of(r1));
+            let anchors = self.indexes.get(sheet_idx).map(|idx| idx.merges.within((r0, r0), (1, model::MAX_ADDRESSABLE_COL)));
+            ids.extend(anchors.iter().flatten().map(|m| window::chunk_of(m.min_row)));
         }
+        let mut seen = HashSet::new();
+        ids.retain(|id| seen.insert(*id));
         let chunks = ids.into_iter().filter_map(|id| self.chunk(sheet_idx, id)).collect();
         window::RowsView::new(chunks)
     }
@@ -597,7 +600,7 @@ impl SmlRenderer {
         let idx = self.with_cells(sheet_idx)?;
         let gs = self.ensure_geom(sheet_idx, font_cache)?;
         let fetch_hi = r1.min(gs.geom.max_row);
-        let rows = self.rows_view(sheet_idx, r0, fetch_hi.max(r0));
+        let rows = self.rows_view(sheet_idx, [(r0, fetch_hi.max(r0))]);
         Some(window::build_window_page(&window::WindowSpec {
             index: idx,
             geom: &gs.geom,
@@ -975,11 +978,12 @@ impl SmlRenderer {
             let origin = page.view.chart.map_or(origin, |page| (page.room.0, page.room.1));
             let (x, y) = (at.0 - origin.0, at.1 - origin.1);
             let (gw, gh) = grid::gutter_dims(page);
-            let on_grid = (x - gw, y - gh);
-            if on_grid.0 < 0.0 || on_grid.1 < 0.0 || on_grid.0 > page.content_w || on_grid.1 > page.content_h {
+            let (on_grid, size) = ((x - gw, y - gh), page.size());
+            if on_grid.0 < 0.0 || on_grid.1 < 0.0 || on_grid.0 > size.0 || on_grid.1 > size.1 {
                 return None;
             }
-            if let Some(link) = objects::link_at(&page.objects, on_grid, font_cache) {
+            let (part, at) = page.part_at(on_grid);
+            if let Some(link) = objects::link_at(&part.objects, at, font_cache) {
                 return self.settled(sheet_idx, link?);
             }
             (x, y)
@@ -1158,7 +1162,8 @@ impl SmlRenderer {
 
     /// Compute sheet `i`'s lazy pagination PLAN — pure metadata math off the
     /// [`SheetIndex`] (the heights of the grid, col runs, the §18.3.1.63 downThenOver walk over numbers): NO cell
-    /// parsing. The plan's range is the value-bearing print clip; its
+    /// parsing. The plan's range is the value-bearing print clip, or the areas that the
+    /// workbook names; its
     /// page boundaries are identical to the eager `paginate`'s because BOTH
     /// run [`grid::plan_pages`] over the same heights (`print_range` folds
     /// every `@ht` row into the clip, so the exception set is the model's).
@@ -1181,6 +1186,7 @@ impl SmlRenderer {
                 tables: idx.tables.clone(),
                 rules: idx.rules.clone(),
                 sparks: idx.sparks.clone(),
+                prints: idx.prints.clone(),
             },
             self.page_box,
         ))
@@ -1218,7 +1224,7 @@ impl SmlRenderer {
     /// Page `page_no` of the sheet's `plan` with its cells.
     fn plan_page(&self, sheet_idx: usize, plan: &grid::SheetPlan, page_no: usize) -> SheetPage {
         let pp = &plan.pages[page_no];
-        let rows = self.rows_view(sheet_idx, pp.r0, pp.r1);
+        let rows = self.rows_view(sheet_idx, [(pp.r0, pp.r1)].into_iter().chain(plan.title_rows(page_no)));
         grid::fill_plan_page(plan, page_no, |r| rows.lookup(r), self)
     }
 
@@ -1232,8 +1238,9 @@ impl SmlRenderer {
     pub(crate) fn materialize_model(&self, i: usize, font_cache: &FontCache) -> Option<SheetModel> {
         let idx = self.indexes.get(i)?;
         let dims = window::print_range(idx);
-        let rows = match dims {
-            Some((r0, _, r1, _)) => window::parse_rows_window(idx, r0, r1, &self.shared_strings, &self.formats),
+        // What is printed can go past what has a value.
+        let rows = match dims.map(|(r0, _, r1, _)| if idx.prints.areas.is_empty() { (r0, r1) } else { (1, model::MAX_ADDRESSABLE_ROW) }) {
+            Some((r0, r1)) => window::parse_rows_window(idx, r0, r1, &self.shared_strings, &self.formats),
             None => Vec::new(),
         };
         Some(SheetModel {
@@ -1250,6 +1257,7 @@ impl SmlRenderer {
             tables: idx.tables.clone(),
             rules: idx.rules.clone(),
             sparks: idx.sparks.clone(),
+            prints: idx.prints.clone(),
             objects: self.drawn_on(idx).into(),
         })
     }
@@ -1610,7 +1618,7 @@ impl SmlRenderer {
             Some((x[0], y[0], x[1] - x[0], y[1] - y[0]))
         })?;
         let (gut_w, gut_h) = grid::gutter_dims(&page);
-        Some((first_flat_page + page_no, gut_w + x, gut_h + y, w, h))
+        Some((first_flat_page + page_no, gut_w + page.own_at.0 + x, gut_h + page.own_at.1 + y, w, h))
     }
 
     /// The first of the pages of the document that are those of the sheet, 0 before a layout.
@@ -1831,7 +1839,7 @@ pub(crate) struct WorkbookPart {
     /// Whether its dates count from 1904 (§18.2.28 `@date1904`).
     date1904: bool,
     /// The markup that comes after the list of sheets, the names that the workbook
-    /// defines (§18.2.6) among it. Only a link asks for them.
+    /// defines (§18.2.6) among it ([`links::defined_names`]).
     after_sheets: Box<[u8]>,
 }
 

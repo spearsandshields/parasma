@@ -58,6 +58,7 @@ use super::grid::{
 use super::filter::Filters;
 use super::merges::{parse_merge_ref, Merges};
 use super::notes::Notes;
+use super::prints::Prints;
 use super::objects::{self, PageObject, SheetObject};
 use super::rules::Rules;
 use super::spark::Sparks;
@@ -138,6 +139,8 @@ pub(crate) struct SheetIndex {
     pub(crate) links: CellLinks,
     /// Set by [`Notes::read`]: they are in parts of their own.
     pub(crate) notes: Rc<Notes>,
+    /// Set by `SmlRenderer::from_xlsx`: its workbook says it.
+    pub(crate) prints: Rc<Prints>,
     /// The sheet's FROZEN pane (§18.3.1.66; grid view only). `None` for the
     /// overwhelmingly common pane-less sheet AND for `state="split"` — every
     /// pane consumer is gated on this, so pane-less paths are byte-identical.
@@ -272,6 +275,7 @@ impl SheetIndex {
             filters: Default::default(),
             links: Default::default(),
             notes: Default::default(),
+            prints: Default::default(),
             pane,
             used_range_v1,
             content_bounds: cb,

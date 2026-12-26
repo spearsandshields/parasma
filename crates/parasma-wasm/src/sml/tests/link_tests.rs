@@ -82,6 +82,13 @@ fn at_px(viewer: &Viewer, sheet: usize, (x, y): (i64, i64)) -> Option<String> {
     viewer.link_under(sheet, Some((0.0, 0.0)), (left + x as f64, top + y as f64)).map(|link| link.to_string())
 }
 
+/// The link at a point of a page, from the corner of its cells.
+fn on_paper(viewer: &Viewer, page: usize, (x, y): (i64, i64)) -> Option<String> {
+    let headings = gutter_dims(&viewer.sml_pages.borrow()[page]);
+    let (left, top) = (viewer.page_size.margin_left_px + headings.0, viewer.page_size.margin_top_px + headings.1);
+    viewer.link_under(page, None, (left + x as f64, top + y as f64)).map(|link| link.to_string())
+}
+
 /// The link of a cell, by a point in it.
 fn on_cell(viewer: &Viewer, sheet: usize, cell: &str) -> Option<String> {
     let (col, row) = parse_a1(cell).expect("a cell");
@@ -142,14 +149,22 @@ fn a_printed_page_has_the_links_of_its_cells_and_shapes() {
     let anchors = between((4, 4), (6, 6), &with_link("web", &solid(RED)));
     let rest = r#"<hyperlinks><hyperlink ref="A1:H30" r:id="mail"/></hyperlinks><drawing r:id="rId1"/>"#;
     let viewer = opened(&[(r#"name="S""#, sheet("", rest))], "", &anchors);
-    let on_page = |x: i64, y: i64| {
-        let headings = gutter_dims(&viewer.sml_pages.borrow()[0]);
-        let (left, top) = (viewer.page_size.margin_left_px + headings.0, viewer.page_size.margin_top_px + headings.1);
-        viewer.link_under(0, None, (left + x as f64, top + y as f64)).map(|link| link.to_string())
-    };
+    let on_page = |x: i64, y: i64| on_paper(&viewer, 0, (x, y));
     assert_eq!(on_page(9, 9), is("url:mailto:a@a.test"));
     assert_eq!(on_page(5 * COL, 5 * ROW), is("url:https://a.test/?x=1&y=2"));
     assert_eq!([on_page(-5, 9), on_page(9, 31 * ROW)], [None, None], "beside the cells");
+}
+
+#[test]
+fn a_title_that_a_page_repeats_has_its_links() {
+    let anchors = between((7, 0), (8, 1), &with_link("run", &solid(RED)));
+    let rest = r#"<hyperlinks><hyperlink ref="G1" r:id="web"/><hyperlink ref="G20" r:id="mail"/></hyperlinks><drawing r:id="rId1"/>"#;
+    let names = r#"<definedName name="_xlnm.Print_Area" localSheetId="0">S!$A$1:$B$2,S!$G$20:$H$30</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">S!$1:$2</definedName>"#;
+    let viewer = opened(&[(r#"name="S""#, sheet("", rest))], names, &anchors);
+    let on_page = |x: i64, y: i64| on_paper(&viewer, 1, (x, y));
+    assert_eq!([on_page(9, 9), on_page(9, 2 * ROW + 9)], [is("url:https://a.test/?x=1&y=2"), is("url:mailto:a@a.test")]);
+    assert_eq!(on_page(COL + 9, 9), is("url:https://run.test/"), "a shape on it");
+    assert_eq!([on_page(9, ROW + 9), on_page(9, 13 * ROW + 9)], [None, None]);
 }
 
 // ─── Places ──────────────────────────────────────────────────────────────────
@@ -174,7 +189,7 @@ fn places(places: &[&str]) -> Viewer {
         ("Near", r#"localSheetId="1""#, "'My Sheet'!$D$4"),
         ("Other", "", "=Far"),
         ("Two", "", "One!$A$1:$A$2,One!$C$1"),
-        ("_xlnm.Print_Area", r#"localSheetId="1""#, "'My Sheet'!$A$1:$B$9"),
+        ("_xlnm.Print_Area", r#"localSheetId="1""#, "'My Sheet'!$A$1:$H$30"),
         ("Rate", "", "0.19"),
         ("Moving", "", "OFFSET(One!$A$1,1,1)"),
         ("Lost", "", "#REF!"),
@@ -233,7 +248,7 @@ fn a_link_leads_to_what_a_defined_name_stands_for() {
         ("'Bob''s &amp; Al'!Near", Some("'My Sheet'!A1")),
         ("Other", Some("'My Sheet'!F200:G201")),
         ("Two", Some("'One'!A1:A2")),
-        ("'My Sheet'!Print_Area", Some("'My Sheet'!A1:B9")),
+        ("'My Sheet'!Print_Area", Some("'My Sheet'!A1:H30")),
         ("Rate", None),
         ("Moving", None),
         ("Lost", None),

@@ -1,6 +1,6 @@
 /**
- * Print pipeline (word/pptx; spreadsheets rejected upstream — Excel print
- * ranges are deferred work).
+ * Print pipeline (word/pptx; spreadsheets rejected upstream — their page
+ * setup is deferred work).
  *
  * MEMORY MODEL (the whole point): pages are
  * rasterized SEQUENTIALLY through ONE working canvas whose backing store is

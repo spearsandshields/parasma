@@ -325,6 +325,11 @@ are held stable regardless.
   before them were missing, and in print also what pictures, charts and shapes have
   there. Where more than 1,000 empty pages would come first, the pages begin with
   the first that has something on it.
+- Spreadsheets: where a workbook says which areas of a sheet are printed, the Pages view
+  shows these alone, each from a page of its own on, and the rows and columns that it
+  repeats on every page are on every page. All of the sheet was there, and its headings
+  on the first page only. An area that a formula works out, as with `OFFSET`, does not
+  count. The Grid view shows the whole sheet, as before.
 - Spreadsheets: coloured cells next to each other show no thin lines between
   them or along their edges, at any zoom and wherever the sheet is scrolled to.
   Gridlines, borders and the frames of merged cells are sharp there too, and

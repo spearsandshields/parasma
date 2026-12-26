@@ -41,6 +41,7 @@ mod pane_tests;
 mod part_tests;
 mod period_tests;
 mod pivot_tests;
+mod print_tests;
 mod record_tests;
 mod region_tests;
 mod rule_formula_tests;
@@ -502,6 +503,8 @@ fn gutter_dims_widen_with_row_digit_count() {
         first_col: 1,
         row_numbers: vec![max_row],
         objects: Default::default(),
+        titles: Vec::new(),
+        own_at: (0.0, 0.0),
     };
     // Minimal gutter (col band 13px): 1 digit → floor of 16px (4 + 1*6.5 = 10.5 < 16).
     assert_eq!(grid::gutter_dims(&mk(1)), (16.0, 13.0));
@@ -802,6 +805,8 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
         first_col: 1,
         row_numbers: Vec::new(),
         objects: Default::default(),
+        titles: Vec::new(),
+        own_at: (0.0, 0.0),
     };
     let pages = vec![mk("Summary"), mk("Data"), mk("Data"), mk("Notes")];
     let spans = grid::sheet_spans(&pages);

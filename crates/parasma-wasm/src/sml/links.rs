@@ -223,15 +223,7 @@ impl WorkbookPart {
     /// that is defined for that sheet goes before one for all (§18.2.5 `@localSheetId`).
     fn stands_for(&self, name: &str, place: usize) -> Option<String> {
         let mut for_all = None;
-        let mut at = 0;
-        while let Some((start, end)) = next_tag(&self.after_sheets, at) {
-            at = end + 1;
-            match tag_name(&self.after_sheets[start..]) {
-                (b"definedName", false) => {}
-                (b"definedNames", true) => break,
-                _ => continue,
-            }
-            let Ok(tag) = std::str::from_utf8(&self.after_sheets[start..=end]) else { continue };
+        for (tag, at) in defined_names(&self.after_sheets) {
             let own = attr_val(tag, "name").map(decode_char_refs);
             // Those that Excel gives by itself, such as a print area, have a prefix that
             // no reader sees (§18.2.5).
@@ -240,8 +232,7 @@ impl WorkbookPart {
             if !is_it || sheet.is_some_and(|sheet| sheet.parse() != Ok(place)) {
                 continue;
             }
-            let text = self.after_sheets[at..].split(|&b| b == b'<').next().and_then(|text| std::str::from_utf8(text).ok());
-            let text = text.map(decode_char_refs);
+            let text = text_of_name(&self.after_sheets, at);
             if sheet.is_some() {
                 return text;
             }
@@ -249,6 +240,29 @@ impl WorkbookPart {
         }
         for_all
     }
+}
+
+/// The names in the markup after the sheets of a workbook (§18.2.6): the tag of each, and where
+/// the text begins that it stands for ([`text_of_name`]).
+pub(super) fn defined_names(xml: &[u8]) -> impl Iterator<Item = (&str, usize)> {
+    let mut at = 0;
+    std::iter::from_fn(move || loop {
+        let (start, end) = next_tag(xml, at)?;
+        at = end + 1;
+        match tag_name(&xml[start..]) {
+            (b"definedName", false) => {}
+            (b"definedNames", true) => return None,
+            _ => continue,
+        }
+        if let Ok(tag) = std::str::from_utf8(&xml[start..=end]) {
+            return Some((tag, at));
+        }
+    })
+}
+
+pub(super) fn text_of_name(xml: &[u8], at: usize) -> Option<String> {
+    let text = xml[at..].split(|&b| b == b'<').next().and_then(|text| std::str::from_utf8(text).ok());
+    text.map(decode_char_refs)
 }
 
 /// `text` with the bytes that it has as `%20`, `None` if it has none or they are no text.

@@ -23,7 +23,7 @@ use CellValue::{Bool, Empty, Error, Number, Text, Unknown};
 use Operation::*;
 
 /// The longest formula that is read. Excel takes none that is longer.
-const LONGEST: usize = 8192;
+pub(super) const LONGEST: usize = 8192;
 
 /// The most characters of a text in a formula, as in Excel.
 const MOST_IN_TEXT: usize = 255;

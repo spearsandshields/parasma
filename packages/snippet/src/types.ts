@@ -565,7 +565,7 @@ export interface HeadlessViewerHandle {
    *  place on a slide, or its cell, which is selected. STABLE. */
   goToComment(comment: CommentPlace): void;
   /**
-   * Print the document (word/pptx; spreadsheets reject — print ranges are
+   * Print the document (word/pptx; spreadsheets reject — their page setup is
    * deferred). Rasterizes pages sequentially (one live canvas — the memory
    * model), presents them in a hidden same-origin iframe and opens the print
    * dialog; the consumer's app needs no `@media print` rules. Emits

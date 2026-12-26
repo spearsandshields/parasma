@@ -461,6 +461,7 @@ pub(crate) struct SheetModel {
     pub(crate) tables: Rc<Tables>,
     pub(crate) rules: Rc<Rules>,
     pub(crate) sparks: Rc<Sparks>,
+    pub(crate) prints: Rc<super::prints::Prints>,
     /// What the sheet's drawing part draws on it (§18.3.1.36 +
     /// §20.5). `from_resolved` leaves this EMPTY — the fork's `ResolvedSheet`
     /// carries no drawing data; `SmlRenderer` attaches what it read through OPC
@@ -519,6 +520,7 @@ impl SheetModel {
             tables: Default::default(),
             rules: Default::default(),
             sparks: Default::default(),
+            prints: Default::default(),
             objects: Rc::default(),
         }
     }

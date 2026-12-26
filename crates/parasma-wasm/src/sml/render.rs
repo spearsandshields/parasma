@@ -203,10 +203,32 @@ pub(crate) fn paint_sheet_page_clipped(
     if col_gutter_h > 0.0 {
         paint_gutters(p, page, origin_x, origin_y, row_gutter_w, col_gutter_h);
     }
-    // From here on the grid paints at the gutter-shifted origin.
-    let origin_x = grid_origin_x;
-    let origin_y = grid_origin_y;
+    // From here on the grid paints at the gutter-shifted origin, the titles after the
+    // page's own cells.
+    let own_x = grid_origin_x + page.own_at.0;
+    for (at, part) in page.parts() {
+        let origin = (grid_origin_x + at.0, grid_origin_y + at.1);
+        // What stands slanted can go on to the edge of the paper, or to the page's own cells.
+        let far = if origin.0 < own_x { part.content_w } else { part.content_w.max(page_w - origin.0) };
+        paint_part(p, part, origin, far, font_cache, charts, clip, search)?;
+    }
+    Ok(())
+}
 
+/// Paint the own cells of a page, or a part of its titles, with the first cell at `origin`, and
+/// what is drawn on them. `far` is as in [`paint_cells`], the others as in
+/// [`paint_sheet_page_clipped`].
+#[allow(clippy::too_many_arguments)]
+fn paint_part(
+    p: &dyn Painter,
+    page: &SheetPage,
+    (origin_x, origin_y): (f64, f64),
+    far: f64,
+    font_cache: &FontCache,
+    charts: &ChartPaint,
+    clip: Option<&Rect>,
+    search: Option<&SearchHighlight>,
+) -> Result<(), JsValue> {
     // Cull by ROW BAND (not per-cell): keep WHOLE rows whose y-band
     // intersects the window, so `paint_cells`'s per-row spill/clip occupancy
     // stays exact (a half-row would mis-compute Excel overflow neighbours). The
@@ -229,7 +251,6 @@ pub(crate) fn paint_sheet_page_clipped(
     // Fills (§18.8.20) over gridlines, borders (§18.8.4) over fills, then cell
     // text with §18 overflow semantics — shared with the grid-viewport path.
     // Search highlights are painted inside paint_cells (shared print + grid).
-    let far = page.content_w.max(page_w - origin_x);
     paint_cells(p, page, origin_x, origin_y, &cells, view, far, font_cache, search)?;
 
     // ── What is drawn on the sheet — Excel's drawing layer floats ABOVE the grid ─
@@ -1005,7 +1026,8 @@ fn stack_uneven(h: f64, highs: &[High], align: VAlign) -> Vec<f64> {
 /// band and the TOP column-letter band. The grid content sits at
 /// `(gx + row_gutter_w, gy + col_gutter_h)`. Column letters (`col_letters(
 /// first_col + k)`) are centered over each col-rail span; row numbers
-/// (`page.row_numbers[i]`) are right-aligned in the left band over each row band.
+/// (`page.row_numbers[i]`) are right-aligned in the left band over each row band. Those of
+/// the page's titles come before them.
 /// The TOP-LEFT corner (the gutter intersection) is filled but unlabeled, like
 /// Excel's select-all box.
 fn paint_gutters(
@@ -1018,31 +1040,36 @@ fn paint_gutters(
 ) {
     let grid_x = gx + row_gutter_w;
     let grid_y = gy + col_gutter_h;
+    let (content_w, content_h) = page.size();
+    // The parts at the top have the columns, and those at the left the rows.
+    let across = || page.parts().filter(|(at, _)| at.1 == 0.0).map(|(at, part)| (grid_x + at.0, part));
+    let down = || page.parts().filter(|(at, _)| at.0 == 0.0).map(|(at, part)| (grid_y + at.1, part));
 
     // ── Gutter band fills ────────────────────────────────────────────────────
     p.set_fill_style_str(GUTTER_FILL);
     // Top band (column letters): spans the corner + the grid content width.
-    fill_box(p, (gx, gy, row_gutter_w + page.content_w, col_gutter_h));
+    fill_box(p, (gx, gy, row_gutter_w + content_w, col_gutter_h));
     // Left band (row numbers): below the corner, down the grid content height.
-    fill_box(p, (gx, grid_y, row_gutter_w, page.content_h));
+    fill_box(p, (gx, grid_y, row_gutter_w, content_h));
 
     // ── Gutter separators, along the bottom of the top band and the right of the
     // left one ───────────────────────────────────────────────────────────────
-    let edges = (gx, gy, grid_x + page.content_w, grid_y + page.content_h);
+    let edges = (gx, gy, grid_x + content_w, grid_y + content_h);
     paint_grid_lines(p, &mut once(grid_x), &mut once(grid_y), edges);
 
     // ── Hidden-range markers (the Excel heavier boundary rule) ──────────────
     // One heavier stroke in the header gutter at each hidden col/row range
     // boundary. Geometry-driven (zero-size rail spans) — hidden-less pages
     // emit NOTHING here, keeping the paint stream byte-identical.
-    let col_marks = hidden_boundary_marks(&page.col_rails);
-    let row_marks = hidden_boundary_marks(&page.row_rails);
+    let marks = |from: f64, rails: &[f64]| hidden_boundary_marks(rails).into_iter().map(move |rail| from + rail);
+    let col_marks: Vec<f64> = across().flat_map(|(x, part)| marks(x, &part.col_rails)).collect();
+    let row_marks: Vec<f64> = down().flat_map(|(y, part)| marks(y, &part.row_rails)).collect();
     if !col_marks.is_empty() || !row_marks.is_empty() {
         p.set_fill_style_str(HIDDEN_MARKER_COLOR);
-        for x in col_marks.iter().map(|x| grid_x + x) {
+        for x in col_marks {
             p.fill_on_pixels(x, gy, x, gy + col_gutter_h, HIDDEN_MARKER_WIDTH_PX, 1.0);
         }
-        for y in row_marks.iter().map(|y| grid_y + y) {
+        for y in row_marks {
             p.fill_on_pixels(gx, y, gx + row_gutter_w, y, HIDDEN_MARKER_WIDTH_PX, 1.0);
         }
     }
@@ -1058,7 +1085,7 @@ fn paint_gutters(
     // the grid origin). `col_rails` has n+1 entries; n spans → n letters.
     p.set_text_align("center");
     let letter_y = gy + col_gutter_h / 2.0;
-    for k in 0..page.col_rails.len().saturating_sub(1) {
+    for (grid_x, page, k) in across().flat_map(|(x, part)| (0..part.col_rails.len().saturating_sub(1)).map(move |k| (x, part, k))) {
         let x0 = grid_x + page.col_rails[k];
         let x1 = grid_x + page.col_rails[k + 1];
         // A HIDDEN column's span is zero-width — its letter skips (like Excel).
@@ -1074,9 +1101,9 @@ fn paint_gutters(
     // row band (parallel to the gaps between row_rails).
     p.set_text_align("right");
     let label_x = grid_x - 2.0;
-    for (i, rn) in page.row_numbers.iter().enumerate() {
+    for (grid_y, page, i, rn) in down().flat_map(|(y, part)| part.row_numbers.iter().enumerate().map(move |(i, rn)| (y, part, i, rn))) {
         if i + 1 >= page.row_rails.len() {
-            break;
+            continue;
         }
         let y0 = grid_y + page.row_rails[i];
         let y1 = grid_y + page.row_rails[i + 1];

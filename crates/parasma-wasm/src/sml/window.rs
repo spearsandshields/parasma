@@ -224,6 +224,8 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         row_numbers: Vec::new(),
         // Off the closed-form geom (the painter culls to the visible window itself).
         objects: geom.objects.clone(),
+        titles: Vec::new(),
+        own_at: (0.0, 0.0),
     };
     // Base offset closed-form (full range: row_top(min_row) == 0, bit-exact);
     // within-window heights accumulate sequentially (flush's FP order).
