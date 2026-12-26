@@ -332,11 +332,12 @@ fn page_fields_count_as_tables_of_the_workbook() {
     assert_eq!(shown_after(16), ["....."; 3]);
 }
 
+/// As in a table.
 #[test]
-fn the_rows_that_do_not_show_count_in_the_stripes() {
+fn the_rows_that_do_not_show_do_not_count_in_the_stripes() {
     let sheet = r#"<sheetData><row r="1"><c r="A1"/></row><row r="5" hidden="1"/><row r="14"><c r="I14"><v>1</v></c></row></sheetData>"#;
     let r = open("rs", sheet, &[("pivotTable", &usual(&style(r#"showRowStripes="1""#)))]);
-    let expected = [".....", ".....", ".....", ".rrrr", ".rrrr", ".ssss", ".rrrr"];
+    let expected = [".....", ".....", ".....", ".rrrr", ".ssss", ".rrrr", ".ssss"];
     assert_eq!(seen(&r, 7, 5), expected, "the rows 1 to 4 and 6 to 8");
 }
 

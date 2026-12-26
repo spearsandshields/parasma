@@ -283,7 +283,7 @@ impl Tables {
         let Area { cells, style, of } = &self.list[usize::from(number)];
         match of {
             Of::Table(table) => table.spot(*cells, style.stripes, &self.hidden, row, col),
-            Of::PivotTable(pivot) => pivot.spot(*cells, style.stripes, row, col),
+            Of::PivotTable(pivot) => pivot.spot(*cells, style.stripes, &self.hidden, row, col),
             Of::PageFields => page_spot(*cells, row, col),
         }
     }

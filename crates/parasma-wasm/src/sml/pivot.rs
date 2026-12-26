@@ -328,19 +328,19 @@ impl Pivot {
         self.row_fields.iter().any(|field| !field.outline)
     }
 
-    /// What the style looks at in a cell of the pivot table, which has the cells `cells`. The
-    /// stripes of the style have these `sizes`.
+    /// What the style looks at in a cell of the pivot table, which has the cells `cells`, on a
+    /// sheet whose rows `hidden` do not show. The stripes of the style have these `sizes`.
     ///
     /// The standard names the elements (§18.18.77) and says which goes over which (§18.8.41), but
     /// not which cells each is for. That is as its pictures of the built-in styles have it: one
-    /// field on columns and two on rows, in the compact form.
+    /// field on columns and two on rows, in the compact form. Measured in Excel for Mac: the row
+    /// stripes count the rows that show, as those of a table do.
     ///
     /// Declared, since it is in no picture and was not seen in Excel: the first column has all
-    /// columns of labels and their header too. All rows count in the stripes, also those that do
-    /// not show. Where the row fields have columns of their own, a subheading and a subtotal
-    /// begin in that of their field, and an item with another one right of it in its row is a
-    /// subheading in its own cell alone.
-    pub(super) fn spot(&self, cells: MergeRegion, sizes: [u32; 4], row: u32, col: u32) -> Spot {
+    /// columns of labels and their header too. Where the row fields have columns of their own, a
+    /// subheading and a subtotal begin in that of their field, and an item with another one right
+    /// of it in its row is a subheading in its own cell alone.
+    pub(super) fn spot(&self, cells: MergeRegion, sizes: [u32; 4], hidden: &[u32], row: u32, col: u32) -> Spot {
         let MergeRegion { min_row, min_col, max_row, max_col } = cells;
         let (rows, cols) = ((min_row, max_row), (min_col, max_col));
         let (header, data) = ((min_row, self.first_row - 1), (self.first_row, max_row));
@@ -351,7 +351,7 @@ impl Pivot {
             at.column_stripes(sizes, data, values);
         }
         if self.row_stripes {
-            at.row_stripes(sizes, &[], data, cols);
+            at.row_stripes(sizes, hidden, data, cols);
         }
         if self.row_headers {
             at.range(FirstColumn, rows, labels);

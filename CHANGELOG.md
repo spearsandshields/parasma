@@ -134,7 +134,7 @@ are held stable regardless.
   block of plain cells.
   - Its header, its subheadings, subtotals and grand totals and its page fields have their
     colours, their lines and their bold text, in the compact, the outline and the tabular
-    form.
+    form. Its stripes go on evenly where rows are hidden.
   - All 84 styles that are built into Excel show, and those that a workbook defines itself.
   - Gridlines run through it in the tabular form only, as in Excel.
   - The plus and minus signs in front of its items do not show, and neither does a pivot
