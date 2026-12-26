@@ -33,7 +33,10 @@ pub fn render_chart(
     let Some(model) = ChartModel::from_chart_space(&chart_space) else {
         return false;
     };
+    // Its labels are aligned in ways of their own, which are none of the text's after it.
+    p.save();
     model.paint(p, x, y, width, height);
+    p.restore();
     true
 }
 

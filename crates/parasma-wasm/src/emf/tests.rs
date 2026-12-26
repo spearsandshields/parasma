@@ -223,6 +223,7 @@ impl Painter for RecordingPainter {
         self.push(Op::ClearLineDash);
     }
     fn set_font_kerning(&self, _on: bool) {}
+    fn leave_missing_images(&self, _on: bool) {}
 }
 
 // ── EMF byte writer ─────────────────────────────────────────────────────────

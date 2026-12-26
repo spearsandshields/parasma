@@ -19,6 +19,7 @@
 
 mod deck_tests;
 mod link_tests;
+mod object_tests;
 mod text_tests;
 
 use std::io::{Cursor, Write};
@@ -423,7 +424,7 @@ fn picture_object_hit_key_round_trips_through_the_image_store() {
     let mut renderer = PmlRenderer::from_pptx(picture_pptx()).expect("picture pptx loads");
     let fc = crate::engine::fonts::FontCache::new();
     let page = renderer.build_pages_for_test(&fc).into_iter().next().expect("one page");
-    let pic = page.pictures.first().expect("a picture on the slide").clone();
+    let pic = page.pictures()[0].clone();
     let hit = crate::pml::select::hit_test_object(&page, pic.x + pic.w / 2.0, pic.y + pic.h / 2.0)
         .expect("a picture object hit at the box centre");
     let keys: std::collections::HashSet<String> =
@@ -483,8 +484,8 @@ fn title_placeholder_inherits_layout_xfrm() {
 
     // Find the title shape by its run text.
     let title = page
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "Hello Title"))
         .expect("title shape with 'Hello Title' run");
     assert_eq!(title.x, emu_to_px(685_800), "title inherits layout off x");
@@ -515,8 +516,8 @@ fn body_placeholder_inherits_idx_keyed_xfrm() {
     let page = &pages[0];
 
     let body = page
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "First bullet"))
         .expect("body shape with 'First bullet' run");
     assert_eq!(body.x, emu_to_px(685_800), "body inherits layout off x");
@@ -544,8 +545,8 @@ fn title_run_solid_fill_color_resolves() {
     let fc = FontCache::new();
     let pages = renderer.build_pages_for_test(&fc);
     let run = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .flat_map(|s| &s.paragraphs)
         .flat_map(|p| &p.runs)
         .find(|r| r.text == "Hello Title")
@@ -566,8 +567,8 @@ fn group_shapes_flatten_to_mapped_absolute_boxes() {
     let page = &pages[0];
 
     let by_text = |t: &str| {
-        page.shapes
-            .iter()
+        page.shapes()
+            .into_iter()
             .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == t))
             .unwrap_or_else(|| panic!("shape with run '{t}' must be present"))
     };
@@ -604,7 +605,7 @@ fn group_shapes_flatten_to_mapped_absolute_boxes() {
     assert_eq!(n1.h, emu_to_px(1_000_000));
 
     // All four shapes present (no group descendants dropped).
-    assert_eq!(page.shapes.len(), 4, "1 top-level + 2 group + 1 nested = 4");
+    assert_eq!(page.shapes().len(), 4, "1 top-level + 2 group + 1 nested = 4");
 }
 
 #[test]
@@ -634,16 +635,16 @@ fn generated_fixture_loads_from_disk() {
     assert_eq!(renderer.slide_count(), 1);
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let title = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "Hello Title"))
         .expect("title shape");
     assert_eq!(title.x, emu_to_px(685_800));
     assert_eq!(title.y, emu_to_px(457_200));
     // The non-placeholder boxed-caption rect uses its OWN xfrm + a solid fill.
     let boxed = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paint.solid_fill_hex() == Some("#2563eb"))
         .expect("boxed rect with own fill");
     assert_eq!(boxed.x, emu_to_px(685_800));
@@ -660,8 +661,8 @@ fn fills_colors_distinct_shape_fills_resolve() {
     let renderer = PmlRenderer::from_pptx(fills_colors_pptx()).expect("fills-colors pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let fills: std::collections::HashSet<&str> = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .filter_map(|s| s.paint.solid_fill_hex())
         .collect();
     assert!(fills.contains("#2563eb"), "blue rect fill");
@@ -678,8 +679,8 @@ fn fills_colors_shape_outline_resolves() {
     let renderer = PmlRenderer::from_pptx(fills_colors_pptx()).expect("fills-colors pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let outlined: Vec<_> = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .filter(|s| s.paint.outline.is_some())
         .collect();
     assert_eq!(outlined.len(), 1, "only the green rect is outlined");
@@ -698,8 +699,8 @@ fn fills_colors_title_is_center_aligned() {
     let renderer = PmlRenderer::from_pptx(fills_colors_pptx()).expect("fills-colors pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let title_para = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .flat_map(|s| &s.paragraphs)
         .find(|p| p.runs.iter().any(|r| r.text == "Fills and Colours"))
         .expect("title paragraph");
@@ -715,8 +716,8 @@ fn fills_colors_body_bullets_and_alignment() {
     let renderer = PmlRenderer::from_pptx(fills_colors_pptx()).expect("fills-colors pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let body = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text.contains("Bulleted")))
         .expect("body shape");
     assert_eq!(body.paragraphs.len(), 2, "two bulleted body lines");
@@ -743,8 +744,8 @@ fn picture_xfrm_box_and_namespaced_key() {
     let renderer = PmlRenderer::from_pptx(picture_pptx()).expect("picture pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].pictures.len(), 1, "one p:pic on the slide");
-    let pic = &pages[0].pictures[0];
+    assert_eq!(pages[0].pictures().len(), 1, "one p:pic on the slide");
+    let pic = &pages[0].pictures()[0];
     assert_eq!(pic.x, emu_to_px(1_828_800), "picture off x EMU → px");
     assert_eq!(pic.y, emu_to_px(1_371_600), "picture off y EMU → px");
     assert_eq!(pic.w, emu_to_px(3_657_600), "picture ext cx EMU → px");
@@ -784,7 +785,7 @@ fn picture_without_xfrm_or_embed_is_dropped() {
 </p:sld>"#;
     let renderer = PmlRenderer::from_pptx(picture_deck(NOXFRM_SLIDE)).expect("noxfrm picture pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    assert!(pages[0].pictures.is_empty(), "pic with no xfrm box is dropped");
+    assert!(pages[0].pictures().is_empty(), "pic with no xfrm box is dropped");
 }
 
 // ─── Picture crop (`a:srcRect`, §20.1.8.55) and outline (`a:ln`, §20.1.2.2.24) ─
@@ -2188,8 +2189,8 @@ fn table_grid_rails_and_cell_boxes() {
     let renderer = PmlRenderer::from_pptx(table_pptx()).expect("table pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].tables.len(), 1, "one table on the slide");
-    let cells = &pages[0].tables[0].cells;
+    assert_eq!(pages[0].tables().len(), 1, "one table on the slide");
+    let cells = &pages[0].tables()[0].cells;
     assert_eq!(cells.len(), 4, "2×2 un-merged grid → 4 cell boxes");
 
     // Cell (0,0): origin = frame off, w = col0, h = row0.
@@ -2214,7 +2215,7 @@ fn table_cell_fill_borders_and_text() {
     use crate::engine::units::emu_to_px;
     let renderer = PmlRenderer::from_pptx(table_pptx()).expect("table pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    let cells = &pages[0].tables[0].cells;
+    let cells = &pages[0].tables()[0].cells;
 
     let header = &cells[0];
     assert_eq!(header.fill_hex.as_deref(), Some("#ddeeff"), "header cell solid fill");
@@ -2290,7 +2291,7 @@ fn dashed_cell_border_carries_the_dash_array() {
     ]);
     let renderer = PmlRenderer::from_pptx(bytes).expect("dashed table pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    let cell = &pages[0].tables[0].cells[0];
+    let cell = &pages[0].tables()[0].cells[0];
     let b = cell.border_b.as_ref().expect("bottom border present");
     let dash = b.dash.as_ref().expect("prstDash val=\"dash\" → a dash array");
     assert_eq!(
@@ -2349,7 +2350,7 @@ fn combined_gridspan_rowspan_dash_deck() {
     ]);
     let renderer = PmlRenderer::from_pptx(bytes).expect("merged dash pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    let cells = &pages[0].tables[0].cells;
+    let cells = &pages[0].tables()[0].cells;
     assert_eq!(cells.len(), 1, "only the anchor survives (3 continuations skipped)");
     let c = &cells[0];
     // 2438400 EMU / 9525 = 256 px wide (both cols); 685800 / 9525 = 72 px tall (both rows).
@@ -2396,7 +2397,7 @@ fn malformed_table_missing_grid_w_is_dropped() {
     let renderer = PmlRenderer::from_pptx(bytes).expect("deck with malformed table still loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     assert!(
-        pages[0].tables.is_empty(),
+        pages[0].tables().is_empty(),
         "a table missing the strict gridCol @w is dropped whole, not repaired"
     );
 }
@@ -2418,8 +2419,8 @@ fn generated_tables_fixture_loads_from_disk() {
     };
     let renderer = PmlRenderer::from_pptx(bytes).expect("generated tables pptx must load");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    assert_eq!(pages[0].tables.len(), 1, "one table on the slide");
-    let cells = &pages[0].tables[0].cells;
+    assert_eq!(pages[0].tables().len(), 1, "one table on the slide");
+    let cells = &pages[0].tables()[0].cells;
     assert_eq!(cells.len(), 9, "3×3 grid → 9 cell boxes");
     // The header row carries the deep-blue fill (#1e3a8a) + bold white text.
     let header = &cells[0];
@@ -2533,7 +2534,7 @@ fn table_style_resolves_green_header_first_col_banding_and_white_bold_text() {
     use crate::engine::fonts::FontCache;
     let renderer = PmlRenderer::from_pptx(styled_table_pptx()).expect("styled table pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    let cells = &pages[0].tables[0].cells;
+    let cells = &pages[0].tables()[0].cells;
     assert_eq!(cells.len(), 6, "2×3 grid → 6 cells");
 
     // cells are row-major: [0]=(0,0) [1]=(0,1) [2]=(1,0) [3]=(1,1) [4]=(2,0) [5]=(2,1).
@@ -2590,7 +2591,7 @@ fn table_style_bands_are_pale_tints_of_the_accent() {
         ("ppt/slides/_rels/slide1.xml.rels", SLIDE_RELS),
     ]);
     let pages = PmlRenderer::from_pptx(pptx).expect("pptx loads").build_pages_for_test(&FontCache::new());
-    let cells = &pages[0].tables[0].cells;
+    let cells = &pages[0].tables()[0].cells;
     assert_eq!(cells[0].fill_hex.as_deref(), Some("#70ad47"), "header: accent 6");
     // Row 1 is the first body row: band1H, accent 6 at tint 40 %.
     assert_eq!(cells[2].fill_hex.as_deref(), Some("#D5E3CF"));
@@ -2607,7 +2608,7 @@ fn table_with_no_style_part_renders_unstyled() {
     use crate::engine::fonts::FontCache;
     let renderer = PmlRenderer::from_pptx(table_pptx()).expect("table pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    let cells = &pages[0].tables[0].cells;
+    let cells = &pages[0].tables()[0].cells;
     assert_eq!(cells[0].fill_hex.as_deref(), Some("#ddeeff"), "explicit fill unchanged");
     assert!(cells[1].fill_hex.is_none(), "no style part → plain cell stays fill-less");
 }
@@ -2648,7 +2649,7 @@ fn a_paragraph_has_the_bullet_that_something_names() {
     ]);
     let renderer = PmlRenderer::from_pptx(bytes).expect("bullet pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    let body = &pages[0].shapes[0];
+    let body = &pages[0].shapes()[0];
     assert_eq!(body.paragraphs.len(), 3);
     let bullets: Vec<_> = body.paragraphs.iter().map(bullet).collect();
     assert_eq!(bullets, [None, Some("\u{25BA}"), None]);
@@ -2788,8 +2789,8 @@ fn ctr_title_inherits_master_xfrm_when_layout_has_no_match() {
     let renderer = PmlRenderer::from_pptx(master_inherit_pptx()).expect("deck loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let title = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "Master Title"))
         .expect("title shape");
     assert_eq!(title.x, emu_to_px(500_000), "title inherits MASTER off x");
@@ -2800,8 +2801,8 @@ fn ctr_title_inherits_master_xfrm_when_layout_has_no_match() {
     // The LAYOUT still beats the master where it matches (§19.7.10 order):
     // the body placeholder takes the layout box, not the master's.
     let body = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "Level one"))
         .expect("body shape");
     assert_eq!(body.x, emu_to_px(685_800), "body keeps the LAYOUT box");
@@ -2818,8 +2819,8 @@ fn txstyles_sizes_bold_and_bullets_inherit_by_level() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
 
     let title_run = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .flat_map(|s| &s.paragraphs)
         .flat_map(|p| &p.runs)
         .find(|r| r.text == "Master Title")
@@ -2828,8 +2829,8 @@ fn txstyles_sizes_bold_and_bullets_inherit_by_level() {
     assert!(title_run.bold, "titleStyle defRPr b=1 → bold");
 
     let body = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "Level one"))
         .expect("body shape");
     let p0 = &body.paragraphs[0];
@@ -2844,8 +2845,8 @@ fn txstyles_sizes_bold_and_bullets_inherit_by_level() {
 
     // The title's list style has buNone.
     let title = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "Master Title"))
         .unwrap();
     assert!(title.paragraphs[0].bullet.is_none());
@@ -2860,8 +2861,8 @@ fn txstyles_indents_apply_per_level() {
     let renderer = PmlRenderer::from_pptx(master_inherit_pptx()).expect("deck loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let body = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "Level one"))
         .expect("body shape");
     let p0 = &body.paragraphs[0];
@@ -2926,8 +2927,8 @@ fn autonum_bullets_number_restart_and_start_at() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
 
     let body = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "One"))
         .expect("body shape");
     let bullets: Vec<&str> =
@@ -2937,8 +2938,8 @@ fn autonum_bullets_number_restart_and_start_at() {
     assert_eq!(bullets, vec!["1.", "2.", "a)", "3.", "1."]);
 
     let boxed = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "Five"))
         .expect("second text box");
     let bullets2: Vec<&str> =
@@ -3044,8 +3045,8 @@ fn chart_xfrm_box_and_namespaced_key() {
     let renderer = PmlRenderer::from_pptx(chart_pptx()).expect("chart pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].charts.len(), 1, "one chart on the slide");
-    let ch = &pages[0].charts[0];
+    assert_eq!(pages[0].charts().len(), 1, "one chart on the slide");
+    let ch = &pages[0].charts()[0];
     assert_eq!(ch.x, emu_to_px(914_400), "chart off x EMU → px");
     assert_eq!(ch.y, emu_to_px(914_400), "chart off y EMU → px");
     assert_eq!(ch.w, emu_to_px(5_486_400), "chart ext cx EMU → px");
@@ -3081,8 +3082,8 @@ fn a_chart_inside_a_group_is_drawn_through_the_group_transform() {
     ]);
     let mut renderer = PmlRenderer::from_pptx(pptx).expect("pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    assert_eq!(pages[0].charts.len(), 1, "the grouped chart is drawn");
-    let ch = &pages[0].charts[0];
+    assert_eq!(pages[0].charts().len(), 1, "the grouped chart is drawn");
+    let ch = &pages[0].charts()[0];
     assert!((ch.x - emu_to_px(457_200)).abs() < 0.01 && (ch.w - emu_to_px(2_743_200)).abs() < 0.01, "half scale: {} {}", ch.x, ch.w);
     assert!(renderer.take_charts().iter().any(|(k, _)| k == "chart::pml::0::rId2"), "its XML is loaded");
 }
@@ -3128,7 +3129,7 @@ fn generated_chart_fixture_loads_from_disk() {
     };
     let mut renderer = PmlRenderer::from_pptx(bytes).expect("generated chart pptx must load");
     let pages = renderer.build_pages_for_test(&FontCache::new());
-    assert_eq!(pages[0].charts.len(), 1, "one chart on the slide");
+    assert_eq!(pages[0].charts().len(), 1, "one chart on the slide");
     let charts = renderer.take_charts();
     assert_eq!(charts.len(), 1, "chart part XML collected");
     assert!(
@@ -3253,7 +3254,7 @@ fn shape_fills_keep_transparency_and_hue_offsets() {
         ("ppt/slides/_rels/slide1.xml.rels", SLIDE_RELS),
     ]);
     let pages = PmlRenderer::from_pptx(pptx).expect("pptx loads").build_pages_for_test(&FontCache::new());
-    let fills: Vec<_> = pages[0].shapes.iter().filter_map(|s| s.paint.solid_fill_hex()).collect();
+    let fills: Vec<_> = pages[0].shapes().into_iter().filter_map(|s| s.paint.solid_fill_hex()).collect();
     assert!(fills.contains(&"rgba(68,114,196,0.500)"), "accent 1 at 50 % opacity: {fills:?}");
     // accent 1 (hue 219°) turned back 180° to an orange: the complement.
     assert!(fills.contains(&"#C49644"), "hue offset applied: {fills:?}");
@@ -3265,9 +3266,9 @@ fn schemeclr_shape_fill_resolves_to_theme_color() {
     let renderer = PmlRenderer::from_pptx(theme_pptx()).expect("theme pptx must load");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     // accent1 (4472C4) on the first rect — None here would paint it invisible.
-    let r1 = pages[0].shapes.iter().find(|s| s.paint.solid_fill_hex() == Some("#4472c4"));
+    let r1 = pages[0].shapes().into_iter().find(|s| s.paint.solid_fill_hex() == Some("#4472c4"));
     assert!(r1.is_some(), "bare schemeClr accent1 fill resolves to #4472c4; got {:?}",
-        pages[0].shapes.iter().map(|s| s.paint.fill.clone()).collect::<Vec<_>>());
+        pages[0].shapes().into_iter().map(|s| s.paint.fill.clone()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -3277,9 +3278,9 @@ fn schemeclr_lummod_darkens_the_fill() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
     // accent1 + lumMod 50% → the naive-HSL darkened blue #203864 (matches the
     // engine::color unit test).
-    let r2 = pages[0].shapes.iter().find(|s| s.paint.solid_fill_hex() == Some("#203864"));
+    let r2 = pages[0].shapes().into_iter().find(|s| s.paint.solid_fill_hex() == Some("#203864"));
     assert!(r2.is_some(), "schemeClr accent1 + lumMod 50% resolves to #203864; got {:?}",
-        pages[0].shapes.iter().map(|s| s.paint.fill.clone()).collect::<Vec<_>>());
+        pages[0].shapes().into_iter().map(|s| s.paint.fill.clone()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -3289,8 +3290,8 @@ fn schemeclr_run_color_resolves_via_clrmap() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
     // tx1 → clrMap tx1=dk1 → sysClr windowText lastClr 000000 → #000000.
     let run = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .flat_map(|s| s.paragraphs.iter())
         .flat_map(|p| p.runs.iter())
         .find(|r| r.text == "Themed")
@@ -3392,8 +3393,8 @@ fn gradfill_background_resolves_stops_and_angle() {
     );
     // The white (bg1 → lt1) title run is untouched by the gradient — it still resolves.
     let run = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .flat_map(|s| s.paragraphs.iter())
         .flat_map(|p| p.runs.iter())
         .find(|r| r.text == "White title")
@@ -3513,8 +3514,8 @@ fn preset_geometry_resolves_pie_arrow_roundrect_and_plus() {
     assert_eq!(pages.len(), 1);
     let find = |fill: &str| {
         pages[0]
-            .shapes
-            .iter()
+            .shapes()
+            .into_iter()
             .find(|s| s.paint.solid_fill_hex() == Some(fill))
             .unwrap_or_else(|| panic!("shape with fill {fill} present"))
     };
@@ -3639,8 +3640,8 @@ fn style_ref_only_shape_renders_with_accent_fill_and_outline() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
     assert_eq!(pages.len(), 1);
     let arrow = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paint.solid_fill_hex() == Some("#4472c4"))
         .expect("style-ref-only shape kept and filled with fillRef accent1");
     assert!(arrow.paint.geometry.is_some(), "rightArrow geometry resolved");
@@ -3656,8 +3657,8 @@ fn gradfill_shape_resolves_sorted_stops_and_angle() {
     let renderer = PmlRenderer::from_pptx(style_fill_pptx()).expect("style pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let grad = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| matches!(s.paint.fill, Some(ShapeFill::Gradient { .. })))
         .expect("gradFill shape present");
     assert_eq!(
@@ -3682,23 +3683,23 @@ fn pattfill_tier1_makes_a_pattern_and_nofill_beats_style_fillref() {
     let renderer = PmlRenderer::from_pptx(style_fill_pptx()).expect("style pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     assert!(
-        pages[0].shapes.iter().any(|s| matches!(
+        pages[0].shapes().into_iter().any(|s| matches!(
             &s.paint.fill,
             Some(ShapeFill::Pattern { prst, fg, bg })
                 if prst == "pct5" && fg == "#ff0000" && bg == "#0000ff"
         )),
         "pct5 pattFill → a real Pattern with resolved fg/bg, got fills {:?}",
-        pages[0].shapes.iter().map(|s| s.paint.fill.clone()).collect::<Vec<_>>()
+        pages[0].shapes().into_iter().map(|s| s.paint.fill.clone()).collect::<Vec<_>>()
     );
     // An UNMAPPED preset (sphere) still falls back to the 50/50 blend
     // (#FF0000 + #0000FF → #7f007f) so the shape never silently vanishes.
     assert!(
-        pages[0].shapes.iter().any(|s| s.paint.solid_fill_hex() == Some("#7f007f")),
+        pages[0].shapes().into_iter().any(|s| s.paint.solid_fill_hex() == Some("#7f007f")),
         "unmapped 'sphere' pattFill → 50/50 blend fallback"
     );
     let nofill = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paint.outline.as_ref().is_some_and(|o| o.color == "#70ad47"))
         .expect("noFill shape kept via its lnRef outline (accent6)");
     assert!(nofill.paint.fill.is_none(), "explicit noFill beats the style fillRef");
@@ -3713,8 +3714,8 @@ fn prstdash_threads_a_dash_array_onto_the_outline() {
     let renderer = PmlRenderer::from_pptx(style_fill_pptx()).expect("style pptx loads");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let dashed = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paint.outline.as_ref().and_then(|o| o.dash.as_ref()).is_some())
         .expect("the dashDot-outlined shape carries a dash array");
     assert_eq!(
@@ -3725,8 +3726,8 @@ fn prstdash_threads_a_dash_array_onto_the_outline() {
     // a shape WITHOUT a prstDash stays solid (dash == None).
     assert!(
         pages[0]
-            .shapes
-            .iter()
+            .shapes()
+            .into_iter()
             .any(|s| s.paint.outline.as_ref().is_some_and(|o| o.dash.is_none())),
         "non-dashed outlines stay solid (dash None)"
     );
@@ -3865,8 +3866,8 @@ fn cjk_runs_resolve_theme_and_ea_families() {
     let fc = cjk_font_cache();
     let pages = renderer.build_pages_for_test(&fc);
     let shape = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| !s.paragraphs.is_empty())
         .expect("text box present");
     let runs: Vec<&text_body::BodyRun> =
@@ -3946,8 +3947,8 @@ fn custgeom_yields_the_real_freeform_path_not_a_rect() {
     let page = &pages[0];
     // The freeform shape (id=2) is the only content shape.
     let sh = page
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paint.geometry.is_some())
         .expect("the freeform shape must carry its geometry, not a rect fallback");
     // Exact PathCmd sequence: 100×100 path → 100×100 px box (1:1 scale).
@@ -3970,8 +3971,8 @@ fn custgeom_paints_non_rect_pixels() {
     let renderer = PmlRenderer::from_pptx(custgeom_pptx()).expect("custGeom pptx must load");
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let sh = pages[0]
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paint.geometry.is_some())
         .expect("a geometry");
     let cmds = &filled(sh.paint.geometry.as_deref().unwrap());
@@ -3997,10 +3998,10 @@ fn connectors_produce_dashed_line_with_arrowheads() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let page = &pages[0];
 
-    assert_eq!(page.connectors.len(), 2, "both cxnSp walked into the page");
+    assert_eq!(page.connectors().len(), 2, "both cxnSp walked into the page");
 
     // Plain connector: solid red, full-width horizontal line, no arrowheads.
-    let plain = &page.connectors[0];
+    let plain = &page.connectors()[0];
     assert_eq!(plain.x, emu_to_px(0));
     assert_eq!(plain.y, emu_to_px(900_000));
     assert_eq!(plain.outline.color, "#c00000");
@@ -4014,7 +4015,7 @@ fn connectors_produce_dashed_line_with_arrowheads() {
 
     // Arrow connector: dashed black, BOTH a head (triangle) and a tail (arrow)
     // arrowhead. Each arrowhead is a closed triangle (3 corners + Close).
-    let arrow = &page.connectors[1];
+    let arrow = &page.connectors()[1];
     assert_eq!(arrow.outline.color, "#111111");
     assert!(arrow.outline.dash.is_some(), "prstDash=dash → a dash pattern");
     let head = arrow.head_arrow.as_deref().expect("headEnd triangle");
@@ -4172,13 +4173,13 @@ fn smartart_diagram_renders_fallback_dsp_shapes() {
     let page = &pages[0];
 
     // Exactly the two dsp:sp became shapes (the frame itself contributes none).
-    assert_eq!(page.shapes.len(), 2, "two dsp:sp → two slide shapes");
+    assert_eq!(page.shapes().len(), 2, "two dsp:sp → two slide shapes");
 
     // The roundRect: fill-only, positioned at the frame off, box 2M×2M, and its
     // geometry is the roundRect path (not the rect fallback).
     let rr = page
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paint.solid_fill_hex() == Some("#c0504d"))
         .expect("roundRect dsp:sp present with its srgb fill");
     assert_eq!(rr.x, emu_to_px(1_000_000), "roundRect off x = frame off + child 0");
@@ -4196,8 +4197,8 @@ fn smartart_diagram_renders_fallback_dsp_shapes() {
 
     // The ellipse: green fill, the "NodeText" run, translated by the frame off.
     let el = page
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == "NodeText"))
         .expect("ellipse dsp:sp present with its text run");
     assert_eq!(el.paint.solid_fill_hex(), Some("#00b050"), "ellipse green fill resolved");
@@ -4242,8 +4243,8 @@ fn shape_text_honors_bodypr_vertical_anchor() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
     let find = |t: &str| {
         pages[0]
-            .shapes
-            .iter()
+            .shapes()
+            .into_iter()
             .find(|s| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text == t))
             .unwrap_or_else(|| panic!("shape with run {t}"))
     };
@@ -4271,13 +4272,13 @@ fn pml_slide_match_count(
     // Per-PARAGRAPH logical text (runs concatenated) — the granularity the live
     // arm + the paint pass both use, so a multi-word phrase spanning runs is found
     // and count == paint.
-    for sh in &page.shapes {
+    for sh in &page.shapes() {
         for para in &sh.paragraphs {
             let ptext: String = para.runs.iter().map(|r| r.text.as_str()).collect();
             n += crate::find_matches(&ptext, query, opts).len();
         }
     }
-    for tbl in &page.tables {
+    for tbl in &page.tables() {
         for cell in &tbl.cells {
             for para in &cell.paragraphs {
                 let ptext: String = para.runs.iter().map(|r| r.text.as_str()).collect();
@@ -4350,7 +4351,7 @@ fn search_hits_table_cell_text() {
     let opts = crate::SearchOpts::default();
 
     // Whatever the first cell's first run text is, searching it must hit ≥1.
-    let needle = page.tables[0].cells[0].paragraphs[0].runs[0].text.clone();
+    let needle = page.tables()[0].cells[0].paragraphs[0].runs[0].text.clone();
     assert!(!needle.is_empty(), "fixture cell has text to search");
     assert!(pml_slide_match_count(page, &needle, opts) > 0, "cell text is searchable");
 }
@@ -4366,10 +4367,10 @@ fn search_does_not_mutate_the_page_model() {
     let opts = crate::SearchOpts::default();
 
     let before_boxes: Vec<(f64, f64, f64, f64)> =
-        page.shapes.iter().map(|s| (s.x, s.y, s.w, s.h)).collect();
+        page.shapes().into_iter().map(|s| (s.x, s.y, s.w, s.h)).collect();
     let before_texts: Vec<String> = page
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .flat_map(|s| s.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.text.clone())))
         .collect();
 
@@ -4378,82 +4379,15 @@ fn search_does_not_mutate_the_page_model() {
     let _ = pml_slide_match_count(page, "missing", opts);
 
     let after_boxes: Vec<(f64, f64, f64, f64)> =
-        page.shapes.iter().map(|s| (s.x, s.y, s.w, s.h)).collect();
+        page.shapes().into_iter().map(|s| (s.x, s.y, s.w, s.h)).collect();
     let after_texts: Vec<String> = page
-        .shapes
-        .iter()
+        .shapes()
+        .into_iter()
         .flat_map(|s| s.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.text.clone())))
         .collect();
 
     assert_eq!(before_boxes, after_boxes, "search mutated no shape box");
     assert_eq!(before_texts, after_texts, "search mutated no run text");
-}
-
-/// The ACTIVE-match ordering guarantee. `search_pml_slide` numbers a slide's
-/// matches as ONE flat list (all shapes' paragraphs, THEN all table cells'); the
-/// paint walk visits shapes/cells one at a time and threads a running counter
-/// (`count_places` for each shape/cell, in that exact order) to
-/// recover each match's slide-global index. This test pins that the paint-order
-/// accumulation lands the focused match at the SAME index the flat search list
-/// assigns — i.e. paint match order == search match order. If they diverged, the
-/// hotter active swipe would land on the WRONG occurrence.
-#[test]
-fn pml_active_index_paint_order_matches_search_order() {
-    use crate::engine::fonts::FontCache;
-    use crate::engine::text_lines::{count_places, BodyHighlight};
-    // "bullet" occurs twice (First bullet, Second bullet) — two distinct global
-    // indices. The minimal deck lays them out as separate paragraphs in one shape.
-    let renderer = PmlRenderer::from_pptx(minimal_pptx()).expect("minimal pptx must load");
-    let page = &renderer.build_pages_for_test(&FontCache::new())[0];
-    let opts = crate::SearchOpts::default();
-    let needle = "bullet";
-
-    let total = pml_slide_match_count(page, needle, opts);
-    assert_eq!(total, 2, "fixture has two 'bullet' matches");
-
-    // Rebuild the paint-walk's slide-global numbering from `count_places`
-    // in the SAME shapes-then-cells order the paint walk uses, and record, for each
-    // global index, the (container, paragraph, in-paragraph ordinal) it maps to.
-    let sh = BodyHighlight {
-        needle,
-        opts,
-        fill: "#FFE066",
-        alpha: 0.40,
-        active: None,
-    };
-    // Per-shape match counts via the paint-walk counter.
-    let shape_counts: Vec<usize> =
-        page.shapes.iter().map(|s| count_places(&s.paragraphs, Some(&sh))).collect();
-    let cell_counts: Vec<usize> = page
-        .tables
-        .iter()
-        .flat_map(|t| t.cells.iter())
-        .map(|c| count_places(&c.paragraphs, Some(&sh)))
-        .collect();
-
-    // The paint-walk accumulation must sum to the same total as the flat search.
-    let walk_total: usize = shape_counts.iter().chain(cell_counts.iter()).sum();
-    assert_eq!(
-        walk_total, total,
-        "paint-walk per-shape/cell counter sums to the same total as search_pml_slide"
-    );
-
-    // And the running prefix (the `match_base` each shape/cell would receive) is
-    // monotone and contiguous — so each global index belongs to exactly one
-    // container, with no gap or overlap. This is the invariant that makes
-    // `sh.active == Some(global_mi)` select the right occurrence.
-    let mut base = 0usize;
-    let mut bases = Vec::new();
-    for c in shape_counts.iter().chain(cell_counts.iter()) {
-        bases.push(base);
-        base += c;
-    }
-    assert!(bases.windows(2).all(|w| w[0] <= w[1]), "match bases are monotone: {bases:?}");
-    assert_eq!(base, total, "final running base == total match count (contiguous numbering)");
-
-    // The two matches occupy global indices 0 and 1 (both in the body shape's two
-    // bullet paragraphs) — exactly the indices `search_pml_slide` emits.
-    assert_eq!(walk_total, 2, "global indices 0 and 1 are both reachable");
 }
 
 /// The lines of a slide (`p:cxnSp`, §19.3.1.19) stay on it: those of the three slides are
@@ -4466,22 +4400,22 @@ fn multi_slide_connectors_stay_with_their_own_slide() {
     let pages = renderer.build_pages_for_test(&FontCache::new());
     assert_eq!(pages.len(), 3, "three slides");
 
-    assert!(pages[0].connectors.is_empty(), "slide 1 authors no cxnSp");
+    assert!(pages[0].connectors().is_empty(), "slide 1 authors no cxnSp");
 
-    assert_eq!(pages[1].connectors.len(), 2, "slide 2 authors both cxnSp");
+    assert_eq!(pages[1].connectors().len(), 2, "slide 2 authors both cxnSp");
     assert_eq!(
-        pages[1].connectors[0].outline.color,
+        pages[1].connectors()[0].outline.color,
         "#c00000",
         "slide 2's plain connector keeps its own red stroke"
     );
     assert!(
-        pages[1].connectors[1].outline.dash.is_some(),
+        pages[1].connectors()[1].outline.dash.is_some(),
         "slide 2's arrow connector keeps its prstDash"
     );
 
-    assert_eq!(pages[2].connectors.len(), 1, "slide 3 authors one cxnSp");
+    assert_eq!(pages[2].connectors().len(), 1, "slide 3 authors one cxnSp");
     assert_eq!(
-        pages[2].connectors[0].outline.color,
+        pages[2].connectors()[0].outline.color,
         "#00b0f0",
         "slide 3's connector keeps the colour authored on SLIDE 3"
     );

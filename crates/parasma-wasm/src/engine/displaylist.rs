@@ -96,6 +96,7 @@ pub(crate) enum DrawCmd {
     /// fractions of the bitmap's size, resolved to pixels at replay.
     DrawImageCrop { key: String, sx: f64, sy: f64, sw: f64, sh: f64, dx: f64, dy: f64, dw: f64, dh: f64 },
     PatternOnPixels { x0: f64, y0: f64, x1: f64, y1: f64, x: f64, y: f64, size: f64 },
+    LeaveMissingImages(bool),
 }
 
 /// An ordered list of draw commands for one render (page / window / grid slice).
@@ -312,6 +313,8 @@ pub(crate) const OP_DASH_ON_PIXELS: f64 = 43.0;
 /// `x0, y0, x1, y1, x, y, size`: a box in the pattern that was set last, with a corner of
 /// its tiles at `(x, y)`, on whole device pixels.
 pub(crate) const OP_PATTERN_ON_PIXELS: f64 = 44.0;
+/// 1 = from here on, an image that is not there has no placeholder; 0 = it has one.
+pub(crate) const OP_LEAVE_MISSING_IMAGES: f64 = 45.0;
 // pattern-tile sub-tags (module-private; discriminate the count-prefixed prims).
 const TILE_LINE: f64 = 0.0;
 const TILE_DOT: f64 = 1.0;
@@ -446,6 +449,7 @@ pub(crate) fn encode_display_list(list: &DisplayList) -> (Vec<f64>, Vec<String>)
                 ops.push(OP_SET_FONT_KERNING);
                 ops.push(if *on { 1.0 } else { 0.0 });
             }
+            DrawCmd::LeaveMissingImages(on) => ops.extend_from_slice(&[OP_LEAVE_MISSING_IMAGES, f64::from(u8::from(*on))]),
             DrawCmd::DrawImageCrop { key, sx, sy, sw, sh, dx, dy, dw, dh } => {
                 ops.extend_from_slice(&[OP_DRAW_IMAGE_CROP, s!(key), *sx, *sy, *sw, *sh, *dx, *dy, *dw, *dh])
             }
@@ -704,6 +708,9 @@ impl Painter for RecordingPainter {
     fn set_font_kerning(&self, on: bool) {
         self.push(DrawCmd::SetFontKerning(on));
     }
+    fn leave_missing_images(&self, on: bool) {
+        self.push(DrawCmd::LeaveMissingImages(on));
+    }
 }
 
 #[cfg(test)]
@@ -885,6 +892,7 @@ mod tests {
                 OP_SET_LINE_DASH => DrawCmd::SetLineDash((0..a!() as usize).map(|_| a!()).collect()),
                 OP_CLEAR_LINE_DASH => DrawCmd::ClearLineDash,
                 OP_SET_FONT_KERNING => DrawCmd::SetFontKerning(a!() != 0.0),
+                OP_LEAVE_MISSING_IMAGES => DrawCmd::LeaveMissingImages(a!() != 0.0),
                 OP_DRAW_IMAGE_CROP => DrawCmd::DrawImageCrop {
                     key: st(a!()), sx: a!(), sy: a!(), sw: a!(), sh: a!(), dx: a!(), dy: a!(), dw: a!(), dh: a!(),
                 },
@@ -1096,6 +1104,7 @@ mod tests {
             ],
             DrawCmd::ClearLineDash => [DrawCmd::ClearLineDash],
             DrawCmd::SetFontKerning(_) => [DrawCmd::SetFontKerning(true), DrawCmd::SetFontKerning(false)],
+            DrawCmd::LeaveMissingImages(_) => [DrawCmd::LeaveMissingImages(true), DrawCmd::LeaveMissingImages(false)],
             DrawCmd::DrawImageCrop { .. } => [
                 DrawCmd::DrawImageCrop {
                     key: "rId7".into(), sx: 0.25, sy: 0.125, sw: 0.5, sh: 0.625, dx: -3.5, dy: 4.25, dw: 80.75, dh: 60.5,
@@ -1249,6 +1258,7 @@ mod tests {
             }
             DrawCmd::ClearLineDash => ("OP_CLEAR_LINE_DASH", OP_CLEAR_LINE_DASH, vec![]),
             DrawCmd::SetFontKerning(on) => ("OP_SET_FONT_KERNING", OP_SET_FONT_KERNING, vec![B(*on)]),
+            DrawCmd::LeaveMissingImages(on) => ("OP_LEAVE_MISSING_IMAGES", OP_LEAVE_MISSING_IMAGES, vec![B(*on)]),
             DrawCmd::DrawImageCrop { key, sx, sy, sw, sh, dx, dy, dw, dh } => (
                 "OP_DRAW_IMAGE_CROP",
                 OP_DRAW_IMAGE_CROP,

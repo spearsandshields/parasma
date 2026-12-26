@@ -15,9 +15,11 @@ use quick_xml::events::Event;
 
 use super::links::SlideLinks;
 use super::shape::{chart_key, image_key};
-use crate::engine::images::{is_metafile, ImageBytes, MediaParts, PartBytes};
+use crate::engine::images::{ImageBytes, MediaParts, PartBytes};
 use crate::engine::opc::{resolve_target, OpcPackage};
-use crate::engine::raw_shape::{child_space, fill_of, group_fill, key_picture, member_click, shape_props, space_in, xfrm_of};
+use crate::engine::raw_shape::{
+    box_and_turn, child_space, fill_of, group_fill, key_picture, member_click, member_is_hidden, shape_props, space_in, xfrm_of,
+};
 use crate::engine::raw_xml::{child, elements, raw_attr, raw_children, understood, xml_local_name};
 use crate::engine::shape::{GroupFill, ShapeProps};
 use crate::engine::text_body::settle_links;
@@ -70,6 +72,9 @@ pub(crate) struct Sp {
     pub(crate) props: ShapeProps,
     pub(crate) style: Option<ShapeStyle>,
     pub(crate) body: Option<Body>,
+    /// The box that a shape of a diagram has for its text, and how that turns in it
+    /// (`dsp:txXfrm`, MS-ODRAWXML).
+    pub(crate) text_box: Option<(EmuBox, Transform)>,
     /// Where a click on it goes ([`super::links`]).
     pub(crate) link: Option<Rc<str>>,
 }
@@ -97,22 +102,9 @@ pub(crate) enum What {
     Chart(String, EmuBox, Transform),
 }
 
-/// What holds an object, in the order in which they are drawn.
-///
-/// Declared: a slide lays its objects over each other in the order of the file, and here
-/// those of a group or a diagram lie over all that the slide holds itself. The pictures,
-/// lines and tables in a group are not read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Holder {
-    Slide,
-    Group,
-    Diagram,
-}
-
 /// An object, and where its groups put it.
 #[derive(Debug, Clone)]
 pub(crate) struct Item {
-    pub(crate) holder: Holder,
     pub(crate) group: GroupTransform,
     pub(crate) what: What,
 }
@@ -135,6 +127,7 @@ pub(super) struct Part {
     pub(super) clr_map_ovr: Option<RawXmlElement>,
     /// `p:txStyles` (§19.3.1.52) of a master.
     pub(super) tx_styles: Option<RawXmlElement>,
+    /// Its objects, each over those before it, as the file has them (§19.3.1.45).
     pub(super) items: Vec<Item>,
 }
 
@@ -185,6 +178,13 @@ impl<'a> Files<'a> {
         self.sizes.insert(path.to_string(), bytes.len());
         Some(bytes)
     }
+
+    /// Whether the deck can have one object more, which it has then.
+    fn takes_one(&mut self) -> bool {
+        let has_room = self.left > 0;
+        self.left -= usize::from(has_room);
+        has_room
+    }
 }
 
 /// Reads the objects of one part of the package.
@@ -202,7 +202,6 @@ pub(super) struct Reader<'a, 'b> {
 
 /// What an object takes from the groups that it is in.
 struct Held {
-    holder: Holder,
     group: GroupTransform,
     fill: Option<Rc<GroupFill>>,
 }
@@ -216,7 +215,7 @@ impl<'b> Reader<'_, 'b> {
     /// The slide, the layout or the master `xml`, `None` if it cannot be read as one.
     pub(super) fn part(mut self, xml: &[u8]) -> Option<Part> {
         let mut part = Part::default();
-        let on_slide = Held { holder: Holder::Slide, group: GroupTransform::IDENTITY, fill: None };
+        let on_slide = Held { group: GroupTransform::IDENTITY, fill: None };
         each_element(xml, &["sld", "sldLayout", "sldMaster"], &["cSld", "spTree"], &mut |element| match xml_local_name(&element.name) {
             "bg" => part.bg = self.background(&element),
             "clrMap" => part.clr_map = Some(element),
@@ -227,7 +226,6 @@ impl<'b> Reader<'_, 'b> {
             _ if self.slide.is_none() && placeholder(&element).is_none() => {}
             _ => self.object(&element, &on_slide),
         })?;
-        self.items.sort_by_key(|item| item.holder);
         part.items = self.items;
         Some(part)
     }
@@ -252,18 +250,16 @@ impl<'b> Reader<'_, 'b> {
         key
     }
 
-    /// The same for a picture that fills. Declared: a metafile fills nothing, as the paint
-    /// of a fill has no more than its placeholder for it, which would hide the text that is
-    /// under the shape.
+    /// The same for a picture that fills.
     pub(super) fn fill_picture(&mut self, id: &str) -> Option<String> {
-        let part = resolve_target(self.path, &self.rels.get(id)?.target);
-        (!is_metafile(&part)).then(|| self.picture(id))
+        self.rels.get(id)?;
+        Some(self.picture(id))
     }
 
     /// The key of the chart `id`, whose part is kept.
     fn chart(&mut self, id: &str) -> Option<String> {
         let rel = self.rels.get(id)?;
-        let key = chart_key(self.slide?, id);
+        let key = chart_key(&self.keys, id);
         let Files { pkg, media, charts, keys, .. } = &mut *self.files;
         if keys.insert(key.clone()) {
             let part = resolve_target(self.path, &rel.target);
@@ -279,31 +275,23 @@ impl<'b> Reader<'_, 'b> {
     fn object(&mut self, element: &RawXmlElement, held: &Held) {
         let mut found = Vec::new();
         understood(element, &mut found);
-        for element in found {
-            let name = xml_local_name(&element.name);
-            let is_read = match name {
-                "sp" | "graphicFrame" | "grpSp" => true,
-                "cxnSp" | "pic" => held.holder == Holder::Slide,
-                _ => false,
-            };
-            if !is_read || self.files.left == 0 {
-                continue;
+        for element in found.into_iter().filter(|element| !member_is_hidden(element)) {
+            match xml_local_name(&element.name) {
+                "grpSp" => self.group(element, held),
+                "graphicFrame" => self.frame(element, held),
+                "sp" => self.add(held, |reader| Some(What::Shape(Box::new(reader.shape(element, held))))),
+                "cxnSp" => self.add(held, |reader| Some(What::Line(Box::new(reader.shape(element, held))))),
+                "pic" => self.add(held, |reader| reader.pic(element).map(|pic| What::Picture(Box::new(pic)))),
+                _ => {}
             }
-            self.files.left -= 1;
-            let what = match name {
-                "grpSp" => {
-                    self.group(element, held);
-                    continue;
-                }
-                "graphicFrame" => {
-                    self.frame(element, held);
-                    continue;
-                }
-                "pic" => self.pic(element).map(|pic| What::Picture(Box::new(pic))),
-                "cxnSp" => Some(What::Line(Box::new(self.shape(element, held)))),
-                _ => Some(What::Shape(Box::new(self.shape(element, held)))),
-            };
-            self.items.extend(what.map(|what| Item { holder: held.holder, group: held.group, what }));
+        }
+    }
+
+    /// Adds the object that `read` gives, if the deck can have one more.
+    fn add(&mut self, held: &Held, read: impl FnOnce(&mut Self) -> Option<What>) {
+        if self.files.takes_one() {
+            let what = read(self);
+            self.items.extend(what.map(|what| Item { group: held.group, what }));
         }
     }
 
@@ -313,7 +301,6 @@ impl<'b> Reader<'_, 'b> {
         let props = child(element, "grpSpPr");
         let inner = props.and_then(xfrm_of).and_then(|(own, turn)| held.group.inside(own, child_space(props, own), turn));
         let inside = Held {
-            holder: held.holder.max(Holder::Group),
             group: inner.unwrap_or(held.group),
             fill: group_fill(props, held.fill.as_ref(), &mut |id| self.fill_picture(id)),
         };
@@ -332,6 +319,7 @@ impl<'b> Reader<'_, 'b> {
             props,
             style: child(element, "style").and_then(parse_as),
             body: child(element, "txBody").map(|body| self.body(body)),
+            text_box: child(element, "txXfrm").and_then(box_and_turn),
             link: self.click(element),
         }
     }
@@ -360,23 +348,32 @@ impl<'b> Reader<'_, 'b> {
         })
     }
 
-    /// What a graphic frame holds (`p:graphicFrame`, §19.3.1.21): a table, a chart or a
-    /// diagram.
+    /// What a graphic frame holds (`p:graphicFrame`, §19.3.1.21): a table, a chart, a
+    /// diagram or an embedded object (`p:oleObj`, §19.3.2.4), which shows the picture that
+    /// its program has made of it.
+    ///
+    /// Declared: the picture of an object that has it in a drawing of the older kind
+    /// (`p:oleObj@spid`, Part 4) is not shown.
     fn frame(&mut self, element: &RawXmlElement, held: &Held) {
-        let nowhere = EmuBox { off_x: 0, off_y: 0, ext_cx: 0, ext_cy: 0 };
-        let (at, turn) = xfrm_of(element).unwrap_or((nowhere, Transform::default()));
+        let own = xfrm_of(element);
+        let (at, turn) = own.unwrap_or((EmuBox { off_x: 0, off_y: 0, ext_cx: 0, ext_cy: 0 }, Transform::default()));
+        let mut found = Vec::new();
         let data = child(element, "graphic").and_then(|graphic| child(graphic, "graphicData"));
-        for inner in data.into_iter().flat_map(elements) {
-            let what = match xml_local_name(&inner.name) {
-                "tbl" if held.holder == Holder::Slide => self.table(inner).map(|table| What::Table(Box::new(table), at)),
-                "chart" => raw_attr(inner, "id").and_then(|id| self.chart(id)).map(|key| What::Chart(key, at, turn)),
+        data.into_iter().flat_map(elements).for_each(|inner| understood(inner, &mut found));
+        for inner in found {
+            match xml_local_name(&inner.name) {
+                "tbl" => self.add(held, |reader| Some(What::Table(Box::new(reader.table(inner)?), at))),
+                "chart" => self.add(held, |reader| Some(What::Chart(reader.chart(raw_attr(inner, "id")?)?, at, turn))),
+                "oleObj" => self.add(held, |reader| {
+                    let pic = reader.pic(child(inner, "pic")?)?;
+                    // The frame says where the object is.
+                    Some(What::Picture(Box::new(Pic { own: own.map(|(at, _)| at).or(pic.own), ..pic })))
+                }),
                 "relIds" => {
                     self.diagram(inner, at, &held.group);
-                    None
                 }
-                _ => None,
-            };
-            self.items.extend(what.map(|what| Item { holder: held.holder, group: held.group, what }));
+                _ => {}
+            }
         }
     }
 
@@ -391,8 +388,7 @@ impl<'b> Reader<'_, 'b> {
     /// The shapes of a diagram whose parts `rel_ids` names (`dgm:relIds`, §21.4.2.22), laid
     /// over its frame `at`. They are those that the program which saved the deck has drawn
     /// (`dsp:drawing`, MS-ODRAWXML). Declared: a diagram without such a drawing is not
-    /// laid out, so it is empty, and groups in the drawing are not read, nor the boxes that
-    /// some of its texts have for themselves (`dsp:txXfrm`).
+    /// laid out, so it is empty, and groups in the drawing are not read.
     fn diagram(&mut self, rel_ids: &RawXmlElement, at: EmuBox, group: &GroupTransform) -> Option<()> {
         let data = resolve_target(self.path, &self.rels.get(raw_attr(rel_ids, "dm")?)?.target);
         // The drawing is a relationship of the slide, which the data name.
@@ -413,7 +409,7 @@ impl<'b> Reader<'_, 'b> {
 
         // Its pictures and links are those of its own relationships.
         let mut reader = Reader { keys: path.clone(), ..Reader::of(self.files, &path, self.slide) };
-        let held = Held { holder: Holder::Diagram, group, fill: None };
+        let held = Held { group, fill: None };
         shapes.iter().for_each(|shape| reader.object(shape, &held));
         let items = reader.items;
         self.items.extend(items);

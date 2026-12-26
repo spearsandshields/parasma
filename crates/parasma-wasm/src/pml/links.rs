@@ -6,8 +6,8 @@
 //! jumps to another slide are followed. All others are no link: those that run a program
 //! or a macro, that open a file or another presentation, and that end or start a show.
 //!
-//! Declared: a link on a group, on a line, on a table or on a chart is not read, nor is
-//! one that a pointer only has to pass over (`a:hlinkHover`, `a:hlinkMouseOver`).
+//! Declared: a link on a group, on a line, on a table, on a chart or on an embedded object
+//! is not read, nor is one that a pointer only has to pass over (`a:hlinkHover`, `a:hlinkMouseOver`).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -16,7 +16,7 @@ use ooxml_dml::types::CTHyperlink;
 use ooxml_opc::Relationships;
 
 use super::select::{self, PmlTarget};
-use super::shape::SlidePage;
+use super::shape::{SlideObject, SlidePage};
 use super::REL_SLIDE;
 use crate::engine::fonts::FontCache;
 use crate::engine::link::{link_target, link_to};
@@ -65,27 +65,31 @@ pub(crate) fn slide_named(name: &str, slides: usize) -> Option<usize> {
 }
 
 /// The link that a click at a point of a slide follows, by what lies on top there: that of
-/// the words, else that of the shape or picture. One that has none covers those below.
+/// the words, else that of the shape or picture. One that has none covers those below, but
+/// for a shape without a fill, and a line.
 pub(crate) fn link_at(page: &SlidePage, (x, y): (f64, f64), fonts: &FontCache) -> Option<Rc<str>> {
-    if page.charts.iter().any(|chart| chart.transform.contains(chart.frame(), x, y)) {
-        return None;
-    }
     let words = |text: &[BodyParagraph], target| {
         let has_links = text.iter().flat_map(|p| &p.runs).any(|run| run.link.is_some());
         has_links.then(|| select::link_at(page, target, (x, y), fonts)).flatten()
     };
-    for (table, on_it) in page.tables.iter().enumerate().rev() {
-        let under = |cell: &super::table::TableCell| x >= cell.x && x < cell.x + cell.w && y >= cell.y && y < cell.y + cell.h;
-        if let Some(cell) = on_it.cells.iter().position(under) {
-            return words(&on_it.cells[cell].paragraphs, PmlTarget::TableCell { table, cell });
+    for (at, object) in page.objects.iter().enumerate().rev() {
+        match object {
+            SlideObject::Shape(shape) => {
+                let is_there = shape.transform.contains(shape.frame(), x, y);
+                let link = words(&shape.paragraphs, PmlTarget::Shape(at)).or_else(|| shape.link.clone().filter(|_| is_there));
+                if link.is_some() || (is_there && shape.paint.fill.is_some()) {
+                    return link;
+                }
+            }
+            SlideObject::Table(table) => {
+                if let Some(cell) = table.cell_at(x, y) {
+                    return words(&table.cells[cell].paragraphs, PmlTarget::TableCell { table: at, cell });
+                }
+            }
+            SlideObject::Picture(picture) if picture.transform().contains(picture.frame(), x, y) => return picture.link.clone(),
+            SlideObject::Chart(chart) if chart.transform.contains(chart.frame(), x, y) => return None,
+            _ => {}
         }
     }
-    for (i, shape) in page.shapes.iter().enumerate().rev() {
-        let is_there = shape.transform.contains(shape.frame(), x, y);
-        let link = words(&shape.paragraphs, PmlTarget::Shape(i)).or_else(|| shape.link.clone().filter(|_| is_there));
-        if link.is_some() || (is_there && shape.paint.fill.is_some()) {
-            return link;
-        }
-    }
-    page.pictures.iter().rev().find(|picture| picture.transform().contains(picture.frame(), x, y))?.link.clone()
+    None
 }

@@ -212,16 +212,10 @@ fn substitute_item_text(line: &mut PagedLine, font_cache: &FontCache, text_of: i
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-/// Paint one picture, inline or floating, into its frame: a metafile's
-/// raster, a chart, or a bitmap, the raster and the bitmap through
-/// [`draw_picture`] with their crop, opacity and outline.
-///
-/// The rel of an EMF or WMF picture draws under the synthetic `emf-pic:{rel}` key and
-/// logs the drawn footprint; the TS adapter rasterizes it off the hot path and
-/// registers the bitmap under that key (a miss draws the grey placeholder, as
-/// any image does before it decodes). A chart that can't be drawn shows the
-/// fallback picture its part carries (stored under the same key), else the
-/// placeholder.
+/// Paint one picture, inline or floating, into its frame: a chart, or a
+/// bitmap or a metafile through [`draw_picture`] with its crop, opacity and
+/// outline. A chart that can't be drawn shows the fallback picture its part
+/// carries (stored under the same key), else the placeholder.
 pub(crate) fn paint_picture(
     p: &dyn Painter,
     key: &str,
@@ -229,10 +223,6 @@ pub(crate) fn paint_picture(
     style: Option<&PictureStyle>,
     charts: &HashMap<String, PartBytes>,
 ) -> Result<(), JsValue> {
-    #[cfg(feature = "emf")]
-    if let Some(drawn) = crate::emf::draw(p, key, frame, style) {
-        return drawn;
-    }
     // A chart is not a `pic:pic`: it draws itself, and its style holds only
     // how the groups that hold it turn it.
     let (x, y, w, h) = frame;

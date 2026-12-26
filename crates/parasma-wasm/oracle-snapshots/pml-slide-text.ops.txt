@@ -1,7 +1,6 @@
 SetFillStyle "#ffffff"
 FillRect 0.00 0.00 960.00 720.00
 SetTextBaseline "alphabetic"
-SetTextBaseline "alphabetic"
 SetFont "normal bold 18pt \"Calibri\", -apple-system, BlinkMacSystemFont, sans-serif"
 SetFillStyle "#000000"
 FillText 221.97 76.14 "Byte"

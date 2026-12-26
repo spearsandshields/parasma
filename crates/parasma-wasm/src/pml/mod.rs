@@ -44,21 +44,22 @@ pub(crate) mod tests;
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use wasm_bindgen::JsValue;
 
 use crate::engine::effect;
 use crate::engine::fonts::FontCache;
 use crate::engine::geom::trace_path;
-use crate::engine::images::{ImageBytes, PartBytes};
+use crate::engine::images::{draw_picture, ImageBytes, PartBytes};
 use crate::engine::paint::Painter;
 use crate::engine::shape::{set_shape_fill_style, stroke_dashed, ShapeFill, ShapePaint, AT_SHAPE};
 use crate::engine::text_body;
 use crate::engine::text_lines::{count_places, lay, paint_text, BodyHighlight};
+use crate::engine::transform::Xywh;
 use crate::engine::units::emu_to_px;
 
-use shape::SlidePage;
+use shape::{SlideConnector, SlideObject, SlidePage};
 
 /// Default slide size in EMU when `p:sldSz` is absent: 9144000 × 6858000, the
 /// 4:3 `screen4x3` size (§19.2.1.39).
@@ -106,8 +107,8 @@ impl PmlRenderer {
         std::mem::take(&mut self.images)
     }
 
-    /// The raw chart part XML collected at load, keyed by slide-namespaced chart
-    /// key (`chart::pml::{slideIdx}::{relId}`). The Viewer drains these into its
+    /// The raw chart part XML collected at load, by the keys of the charts
+    /// ([`shape::chart_key`]). The Viewer drains these into its
     /// shared `chart_xml` map so `render_page_clipped` can feed the bytes to the shared
     /// `crate::chart::render_chart`. Returns owned pairs (the renderer keeps none).
     pub(crate) fn take_charts(&mut self) -> Vec<(String, PartBytes)> {
@@ -197,20 +198,16 @@ impl PmlRenderer {
         }
     }
 
-    /// Paint slide page `idx`: its background, then its shapes in their order.
-    /// `clip == None` is the whole slide. With a window each positioned item
-    /// (picture / shape / table cell / chart) is culled by the upright box it
-    /// covers, turned or not, ∩ `win` (`crate::cull::keep`), so the item walk is
-    /// O(visible). The slide background fill is O(1) chrome → unconditional. A
-    /// connector's stroke and arrowheads reach past its box, so connectors paint
-    /// UNCONDITIONALLY for v1 (a path-bbox cull is a follow-on).
+    /// Paint slide page `idx`: its background, then its objects in their order.
+    /// `clip == None` is the whole slide. With a window, an object outside of it
+    /// is left out ([`Self::paint_object`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_page_clipped(
         &self,
         idx: usize,
         pml_pages: &RefCell<Vec<SlidePage>>,
         font_cache: &FontCache,
-        chart_xml: &RefCell<std::collections::HashMap<String, PartBytes>>,
+        chart_xml: &RefCell<HashMap<String, PartBytes>>,
         p: &dyn Painter,
         clip: Option<&crate::cull::Rect>,
         search: Option<&BodyHighlight>,
@@ -255,138 +252,12 @@ impl PmlRenderer {
         }
         p.set_text_baseline("alphabetic");
 
-        // Pictures first (behind the placeholder shapes, §19.3.1.37 `p:pic`),
-        // cropped, faded, outlined and turned by their style, and culled by the
-        // upright box they cover once turned. The painter resolves the
-        // slide-namespaced image key: a decoded `ImageBitmap` draws at the
-        // picture's box, a miss draws the shared grey placeholder (the canvas
-        // backend does the lookup; the recorder records the key + the
-        // main-thread replay resolves it).
-        for pic in &page.pictures {
-            let (x, y, w, h) = pic.transform().bounds(pic.frame());
-            if !crate::cull::keep(clip, x, y, x + w, y + h) {
-                continue;
-            }
-            let _ = crate::engine::images::draw_picture(p, &pic.image_key, pic.frame(), pic.style.as_deref());
-        }
-        p.set_text_baseline("alphabetic");
-
-        // Running slide-global search-match counter, advanced in `search_pml_slide`
-        // order (all shapes' paragraphs, then all table cells') so the active-match
-        // emphasis can recover each match's global index. Advanced even for CULLED
-        // shapes/cells (via `count_places`) so the index never drifts.
-        let mut matched_so_far: usize = 0;
-        for sh in &page.shapes {
-            // Windowed cull: skip a shape whose box and whose text, which can be larger,
-            // miss the window, each as it lies once turned. The culled shape's matches
-            // still advance the global counter (cull-blind numbering in
-            // search_pml_slide).
-            let meets_window = [(sh.transform, sh.frame()), (sh.text_transform, sh.covers)].iter().any(|(turn, covers)| {
-                let (x, y, w, h) = turn.bounds(*covers);
-                crate::cull::keep(clip, x, y, x + w, y + h)
-            });
-            if !meets_window {
-                matched_so_far += count_places(&sh.paragraphs, search);
-                continue;
-            }
-            // The geometry, its fill and its outline turn with the shape
-            // (`a:xfrm`, §20.1.7.6): drawn upright under the shape's turn,
-            // the outline over the fill and both under the text.
-            sh.transform.paint(p, || {
-                let filled = sh.paint.paint_fill(p, sh.frame());
-                sh.paint.paint_outline(p, sh.frame(), filled);
-                Ok(())
-            })?;
-
-            // The text is laid upright in the frame and drawn under its own turn.
-            //
-            // Deviation, declared: text turned by `bodyPr@rot`, or held upright
-            // in a turned shape, is laid out across the unturned frame, not
-            // re-wrapped to the box it then stands in; not measured.
-            let laid = lay(&sh.paragraphs, &sh.room, font_cache);
-            matched_so_far += sh.text_transform.paint(p, || paint_text(p, &laid, font_cache, search, matched_so_far))?;
-        }
-
-        // Connectors (§19.3.1.19 `p:cxnSp`) paint after the shapes: stroke
-        // the connector path (with its dash), then fill the head/tail
-        // arrowhead triangles with the SAME line colour. Each is shape-local px
-        // at the connector box, so save/translate like a shape, under the
-        // box's turn.
-        //
-        // A connector IS its line, so the line and its arrowheads all cast its
-        // shadow (§20.1.8.45). Declared: canvas casts one per draw where
-        // §20.1.8.26 shadows the connector composited, so the shadow darkens
-        // slightly where an arrowhead overlaps the line's end.
-        for cn in &page.connectors {
-            let _ = cn.transform.paint(p, (cn.x, cn.y, cn.w, cn.h), || {
-                p.save();
-                let _ = p.translate(cn.x, cn.y);
-                let _ = effect::cast(p, cn.shadow.as_ref(), || {
-                    p.begin_path();
-                    trace_path(p, &cn.path, AT_SHAPE);
-                    p.set_stroke_style_str(&cn.outline.color);
-                    p.set_line_width(cn.outline.width_px);
-                    stroke_dashed(p, &cn.outline, || p.stroke());
-                    // Arrowheads: filled triangles in the line colour.
-                    p.set_fill_style_str(&cn.outline.color);
-                    for head in [&cn.head_arrow, &cn.tail_arrow].into_iter().flatten() {
-                        p.begin_path();
-                        trace_path(p, head, AT_SHAPE);
-                        p.fill();
-                    }
-                    Ok(())
-                });
-                p.restore();
-                Ok(())
-            });
-        }
-
-        // Tables paint after the placeholder shapes (the z-order floor). Each cell:
-        // solid fill → 4 solid borders → inset text (DML/Excel paint order).
-        for tbl in &page.tables {
-            for cell in &tbl.cells {
-                // Windowed cull per cell: a table is a grid of independently-boxed
-                // cells, each with a text that can be larger. A culled cell's
-                // matches still advance the global counter (cull-blind numbering).
-                let covers = [(cell.x, cell.y, cell.w, cell.h), cell.covers];
-                if !covers.iter().any(|&(x, y, w, h)| crate::cull::keep(clip, x, y, x + w, y + h)) {
-                    matched_so_far += count_places(&cell.paragraphs, search);
-                    continue;
-                }
-                if let Some(fill) = &cell.fill_hex {
-                    p.set_fill_style_str(fill);
-                    p.fill_rect(cell.x, cell.y, cell.w, cell.h);
-                }
-                // Four edge borders, each a solid stroke along the cell edge.
-                paint_cell_edges(p, cell);
-
-                let laid = lay(&cell.paragraphs, &cell.room, font_cache);
-                matched_so_far += paint_text(p, &laid, font_cache, search, matched_so_far)?;
-            }
-        }
-
-        // Charts paint with the tables (after the placeholder shapes — the
-        // z-order floor). The raw chart part XML is the standard DML
-        // `c:chartSpace` (§21.2), so the SHARED `crate::chart::render_chart`
-        // renders it AS-IS at the graphicFrame box. A chart whose bytes are
-        // missing / unparseable / has empty series draws nothing (render_chart
-        // returns false — honest, no placeholder box).
-        {
-            let charts = chart_xml.borrow();
-            for ch in &page.charts {
-                let (x, y, w, h) = ch.transform.bounds(ch.frame());
-                if !crate::cull::keep(clip, x, y, x + w, y + h) {
-                    continue;
-                }
-                if let Some(bytes) = charts.get(&ch.chart_key) {
-                    let _ = ch.transform.paint(p, || {
-                        crate::chart::with_scheme(self.chart_scheme(idx), || {
-                            crate::chart::render_chart(bytes, p, ch.x, ch.y, ch.w, ch.h)
-                        });
-                        Ok(())
-                    });
-                }
-            }
+        // Each object over those before it. A search numbers its matches in the same order
+        // (`search_pml_slide`), those of what lies outside the window among them.
+        let paint = ObjectPaint { p, clip, fonts: font_cache, charts: &chart_xml.borrow(), search, slide: idx };
+        let mut matched_so_far = 0;
+        for object in &page.objects {
+            matched_so_far += self.paint_object(&paint, object, matched_so_far)?;
         }
 
         // Selection overlay — the ADDITIVE selection passes, painted LAST so they
@@ -397,6 +268,124 @@ impl PmlRenderer {
         select::paint_object_outline_pass(p, page, idx, selected_object);
         Ok(())
     }
+
+    /// Paints `object`, or nothing of it where it misses the window, each part of it by the
+    /// upright box that it covers once turned. Gives the number of matches in it.
+    fn paint_object(&self, paint: &ObjectPaint, object: &SlideObject, matched_so_far: usize) -> Result<usize, JsValue> {
+        let &ObjectPaint { p, clip, fonts, charts, search, slide } = paint;
+        let shows = |(x, y, w, h): Xywh| crate::cull::keep(clip, x, y, x + w, y + h);
+        match object {
+            // Cropped, faded, outlined and turned by its style. One without a bitmap is a
+            // grey box.
+            SlideObject::Picture(pic) => {
+                if shows(pic.transform().bounds(pic.frame())) {
+                    let _ = draw_picture(p, &pic.image_key, pic.frame(), pic.style.as_deref());
+                }
+                Ok(0)
+            }
+            SlideObject::Shape(sh) => {
+                // Its text can be larger than its box.
+                if !shows(sh.transform.bounds(sh.frame())) && !shows(sh.text_transform.bounds(sh.covers)) {
+                    return Ok(count_places(&sh.paragraphs, search));
+                }
+                // The geometry, its fill and its outline turn with the shape
+                // (`a:xfrm`, §20.1.7.6): drawn upright under the shape's turn,
+                // the outline over the fill and both under the text.
+                sh.transform.paint(p, || {
+                    let filled = sh.paint.paint_fill(p, sh.frame());
+                    sh.paint.paint_outline(p, sh.frame(), filled);
+                    Ok(())
+                })?;
+
+                // The text is laid upright in the frame and drawn under its own turn.
+                //
+                // Deviation, declared: text turned by `bodyPr@rot`, or held upright
+                // in a turned shape, is laid out across the unturned frame, not
+                // re-wrapped to the box it then stands in; not measured.
+                let laid = lay(&sh.paragraphs, &sh.room, fonts);
+                sh.text_transform.paint(p, || paint_text(p, &laid, fonts, search, matched_so_far))
+            }
+            // Its stroke and its arrowheads reach past its box, so it is painted wherever
+            // the window is.
+            SlideObject::Line(line) => {
+                paint_line(p, line);
+                Ok(0)
+            }
+            // Each cell for itself: its fill, its edges, then its text, which can be larger
+            // than the cell.
+            SlideObject::Table(table) => {
+                let mut matched = 0;
+                for cell in &table.cells {
+                    if !shows((cell.x, cell.y, cell.w, cell.h)) && !shows(cell.covers) {
+                        matched += count_places(&cell.paragraphs, search);
+                        continue;
+                    }
+                    if let Some(fill) = &cell.fill_hex {
+                        p.set_fill_style_str(fill);
+                        p.fill_rect(cell.x, cell.y, cell.w, cell.h);
+                    }
+                    paint_cell_edges(p, cell);
+                    let laid = lay(&cell.paragraphs, &cell.room, fonts);
+                    matched += paint_text(p, &laid, fonts, search, matched_so_far + matched)?;
+                }
+                Ok(matched)
+            }
+            // The part of a chart is the same in all formats (§21.2). One that cannot be
+            // read, or has no series, draws nothing.
+            SlideObject::Chart(chart) => {
+                let part = charts.get(&chart.chart_key).filter(|_| shows(chart.transform.bounds(chart.frame())));
+                if let Some(part) = part {
+                    let _ = chart.transform.paint(p, || {
+                        let (x, y, w, h) = chart.frame();
+                        crate::chart::with_scheme(self.chart_scheme(slide), || crate::chart::render_chart(part, p, x, y, w, h));
+                        Ok(())
+                    });
+                }
+                Ok(0)
+            }
+        }
+    }
+}
+
+/// What [`PmlRenderer::paint_object`] paints with, on the slide `slide`.
+struct ObjectPaint<'a> {
+    p: &'a dyn Painter,
+    clip: Option<&'a crate::cull::Rect>,
+    fonts: &'a FontCache,
+    charts: &'a HashMap<String, PartBytes>,
+    search: Option<&'a BodyHighlight<'a>>,
+    slide: usize,
+}
+
+/// Paints a connector (`p:cxnSp`, §19.3.1.19): strokes its path with its dash, then fills the
+/// arrowheads at its ends in the same colour. Each is in px from the corner of its box, under
+/// the turn of that.
+///
+/// A connector IS its line, so the line and its arrowheads all cast its shadow
+/// (§20.1.8.45). Declared: canvas casts one per draw where §20.1.8.26 shadows the
+/// connector composited, so the shadow darkens slightly where an arrowhead overlaps the
+/// line's end.
+fn paint_line(p: &dyn Painter, line: &SlideConnector) {
+    let _ = line.transform.paint(p, (line.x, line.y, line.w, line.h), || {
+        p.save();
+        let _ = p.translate(line.x, line.y);
+        let _ = effect::cast(p, line.shadow.as_ref(), || {
+            p.begin_path();
+            trace_path(p, &line.path, AT_SHAPE);
+            p.set_stroke_style_str(&line.outline.color);
+            p.set_line_width(line.outline.width_px);
+            stroke_dashed(p, &line.outline, || p.stroke());
+            p.set_fill_style_str(&line.outline.color);
+            for head in [&line.head_arrow, &line.tail_arrow].into_iter().flatten() {
+                p.begin_path();
+                trace_path(p, head, AT_SHAPE);
+                p.fill();
+            }
+            Ok(())
+        });
+        p.restore();
+        Ok(())
+    });
 }
 
 /// Stroke a table cell's four edge borders (each an optional line). A border

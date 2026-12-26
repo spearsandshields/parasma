@@ -322,6 +322,13 @@ pub(crate) struct SlideTable {
     pub cells: Vec<TableCell>,
 }
 
+impl SlideTable {
+    /// The cell at a point of the slide, by its place in `cells`.
+    pub(super) fn cell_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.cells.iter().position(|cell| x >= cell.x && x < cell.x + cell.w && y >= cell.y && y < cell.y + cell.h)
+    }
+}
+
 /// One laid-out table cell: its pixel box, optional solid fill, four optional
 /// solid borders, and the inset text paragraphs. Cells that are merge
 /// continuations (`hMerge`/`vMerge`) are skipped at build time (the spanning

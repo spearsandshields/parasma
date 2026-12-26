@@ -4,8 +4,8 @@ use wasm_bindgen::JsValue;
 
 use crate::engine::fonts::{font_metrics, resolve_font_with_fallbacks, FontCache, MATH_FAMILY};
 use crate::engine::paint::Painter;
+use crate::engine::symbol_font::SymbolFont;
 use crate::engine::transform::Mat;
-use crate::wml::symbol_font::SymbolFont;
 
 use super::dc::{Dc, HAlign, VBaseline};
 use super::records::{EmrText, LogFont, PointL, ETO_CLIPPED, ETO_GLYPH_INDEX, ETO_OPAQUE};

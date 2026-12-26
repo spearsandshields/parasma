@@ -74,9 +74,7 @@ pub(crate) mod raw_xml;
 /// pictures.
 pub(crate) mod shape;
 /// Text in Symbol, Wingdings and their like, as the Unicode characters that
-/// those fonts draw: Word's, and that of drawings.
-///
-/// LAYERING-EXCEPTION(symbol_font): Word is its only format by name; slides and sheets show the signs in their drawings with it through `engine::text_body`.
+/// those fonts draw: Word's, and that of drawings and metafiles.
 pub(crate) mod symbol_font;
 /// The text of a drawing: its paragraphs and runs. Slides and their tables,
 /// and the shapes on sheets.

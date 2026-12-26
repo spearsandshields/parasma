@@ -78,7 +78,7 @@ impl Parts {
 pub(super) const MAP: &str = r#"bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2""#;
 pub(super) const DARK: &str = r#"bg1="dk1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent2" accent2="accent1""#;
 
-fn slide(objects: &str, after: &str) -> String {
+pub(super) fn slide(objects: &str, after: &str) -> String {
     format!(r#"<p:sld {NAMES}><p:cSld><p:spTree>{objects}</p:spTree></p:cSld>{after}</p:sld>"#)
 }
 
@@ -87,24 +87,24 @@ fn scheme(name: &str) -> String {
 }
 
 /// A shape with the shape properties `props` after its box and the text `text`.
-fn shape(props: &str, text: &str) -> String {
+pub(super) fn shape(props: &str, text: &str) -> String {
     format!(
         r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm>{props}</p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"#
     )
 }
 
 fn fills(page: &SlidePage) -> Vec<Option<&str>> {
-    page.shapes.iter().map(|shape| shape.paint.solid_fill_hex()).collect()
+    page.shapes().into_iter().map(|shape| shape.paint.solid_fill_hex()).collect()
 }
 
 /// The texts of each slide of the deck.
 fn texts(pages: &[SlidePage]) -> Vec<String> {
-    let text = |page: &SlidePage| page.shapes.iter().flat_map(|shape| &shape.paragraphs).flat_map(|p| &p.runs).map(|run| run.text.as_str()).collect();
+    let text = |page: &SlidePage| page.shapes().into_iter().flat_map(|shape| &shape.paragraphs).flat_map(|p| &p.runs).map(|run| run.text.as_str()).collect();
     pages.iter().map(text).collect()
 }
 
 /// What each slide of the deck draws.
-fn drawn(parts: &Parts) -> Vec<Vec<DrawCmd>> {
+pub(super) fn drawn(parts: &Parts) -> Vec<Vec<DrawCmd>> {
     let mut deck = parts.load();
     let (fonts, charts) = (FontCache::new(), RefCell::new(deck.take_charts().into_iter().collect()));
     let pages = RefCell::new(deck.build_pages_for_test(&fonts));
@@ -146,7 +146,7 @@ fn a_slide_and_a_layout_have_colour_maps_of_their_own() {
         let deck = Parts::default().presentation(&["slide1"], &["slide1"]).master(1, "112233", MAP, on_layout);
         let xml = with_background(&slide(&shape(&scheme("bg1"), "x"), on_slide), &format!("<p:bg><p:bgPr>{}</p:bgPr></p:bg>", scheme("tx1")));
         let page = deck.part("ppt/slides/slide1.xml", &xml, &[("l", "slideLayout", "../slideLayouts/slideLayout1.xml")]).pages().remove(0);
-        (page.bg.clone(), page.shapes[0].paint.solid_fill_hex().map(str::to_owned))
+        (page.bg.clone(), page.shapes()[0].paint.solid_fill_hex().map(str::to_owned))
     };
     let dark = (solid("#ffffff"), Some("#000000".to_string()));
     let light = (solid("#000000"), Some("#ffffff".to_string()));
@@ -190,7 +190,7 @@ fn a_chart_has_the_theme_of_its_slide() {
     let has = |slide: usize, color: &str| slides[slide].iter().any(|cmd| matches!(cmd, DrawCmd::SetFillStyle(css) if css.eq_ignore_ascii_case(color)));
     assert_eq!([has(0, "#112233"), has(0, "#ed7d31")], [true, false]);
     assert_eq!([has(1, "#445566"), has(1, "#ed7d31")], [false, true], "through the mapping of its master");
-    assert_eq!((slide_of_chart(&chart_key(12, "rId3")), slide_of_chart("chart::rId3")), (Some(12), None));
+    assert_eq!((slide_of_chart(&chart_key("12", "rId3")), slide_of_chart("chart::rId3")), (Some(12), None));
 }
 
 // ─── The styles of a theme ──────────────────────────────────────────────────
@@ -214,7 +214,7 @@ fn by_reference(idx: u32, color: &str) -> String {
     format!(r#"<p:bg><p:bgRef idx="{idx}"><a:schemeClr val="{color}"/></p:bgRef></p:bg>"#)
 }
 
-fn with_background(xml: &str, bg: &str) -> String {
+pub(super) fn with_background(xml: &str, bg: &str) -> String {
     xml.replace("<p:spTree", &format!("{bg}<p:spTree"))
 }
 
@@ -272,13 +272,13 @@ fn a_shape_has_the_styles_of_the_theme() {
     let line = format!(r#"<p:cxnSp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="0"/></a:xfrm><a:prstGeom prst="line"/></p:spPr>{}</p:cxnSp>"#, style(0));
     let deck = Parts::default().presentation(&["slide1"], &["slide1"]).master(1, "112233", MAP, "").slide("slide1", 1, &(object(2) + &object(3) + &line));
     let page = styled(deck, STYLES).pages().remove(0);
-    let [gradient, picture] = &page.shapes[..] else { panic!("two shapes") };
+    let [gradient, picture] = &page.shapes()[..] else { panic!("two shapes") };
     assert!(matches!(&gradient.paint.fill, Some(ShapeFill::Gradient { stops, .. }) if stops[0].1 == "#112233"));
     assert!(matches!(&picture.paint.fill, Some(ShapeFill::Picture(_))));
     let outline = gradient.paint.outline.as_ref().expect("a line");
     assert_eq!((outline.color.as_str(), outline.width_px), ("#ed7d31", 2.0));
     assert_eq!(gradient.paint.shadow.as_ref().map(|shadow| (shadow.dx, shadow.color.as_str())), Some((1.0, "#112233")));
-    let line = &page.connectors[0];
+    let line = &page.connectors()[0];
     assert_eq!((line.outline.color.as_str(), line.outline.width_px, line.shadow.is_some()), ("#ed7d31", 2.0, true));
 }
 
@@ -403,32 +403,6 @@ fn a_picture_fills_a_shape_and_a_background() {
     assert_eq!(boxes, [(key.clone(), 0.0, 0.0, 960.0, 720.0), (key, 0.0, 0.0, 96.0, 96.0)]);
 }
 
-/// The paint of a fill has only a grey box for a metafile, which would hide the text under
-/// the shape.
-#[test]
-fn a_metafile_fills_nothing() {
-    let fill = r#"<a:blipFill><a:blip r:embed="i"/></a:blipFill>"#;
-    let filled = |props: &str| shape(props, "").replace("<p:txBody>", r#"<p:style><a:lnRef idx="0"/><a:fillRef idx="3"><a:srgbClr val="445566"/></a:fillRef><a:effectRef idx="0"/><a:fontRef idx="minor"/></p:style><p:txBody>"#);
-    let objects = filled(&format!(r#"<a:prstGeom prst="rect"/>{fill}"#)) + &filled(r#"<a:prstGeom prst="rect"/>"#);
-    for (file, is_drawn) in [("a.emf", false), ("a.WMF", false), ("a.png", true)] {
-        let target = format!("../media/{file}");
-        let xml = with_background(&slide(&objects, ""), &format!("<p:bg><p:bgPr>{fill}</p:bgPr></p:bg>"));
-        let mut deck = styled(Parts::default().presentation(&["slide1"], &["slide1"]).master(1, "112233", MAP, ""), STYLES);
-        deck.0.iter_mut().filter(|(name, _)| name.ends_with("theme1.xml.rels")).for_each(|(_, rels)| *rels = rels.replace("theme.png", file));
-        let page = deck
-            .part("ppt/slides/slide1.xml", &xml, &[("l", "slideLayout", "../slideLayouts/slideLayout1.xml"), ("i", "image", &target)])
-            .part(&format!("ppt/media/{file}"), "", &[])
-            .pages()
-            .remove(0);
-        let is_picture = |fill: &Option<ShapeFill>| matches!(fill, Some(ShapeFill::Picture(_)));
-        let [own, by_style] = &page.shapes[..] else { panic!("two shapes") };
-        assert_eq!([is_picture(&page.bg), is_picture(&own.paint.fill), is_picture(&by_style.paint.fill)], [is_drawn; 3], "{file}");
-        if !is_drawn {
-            assert_eq!([&page.bg, &own.paint.fill, &by_style.paint.fill], [&None, &None, &solid("#445566")], "{file}");
-        }
-    }
-}
-
 /// §20.1.8.35: the members of a group share its fill, which spans the group.
 #[test]
 fn a_group_fills_its_members() {
@@ -454,7 +428,7 @@ fn the_fonts_of_a_table_are_loaded() {
 // ─── Diagrams ───────────────────────────────────────────────────────────────
 
 /// A deck whose slides have `frames` times the diagram whose drawing has `shapes`.
-fn diagram(slides: &[&str], frames: usize, shapes: &str) -> Parts {
+pub(super) fn diagram(slides: &[&str], frames: usize, shapes: &str) -> Parts {
     let frame = r#"<p:graphicFrame><p:xfrm><a:off x="914400" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm><a:graphic><a:graphicData><dgm:relIds xmlns:dgm="d" r:dm="data"/></a:graphicData></a:graphic></p:graphicFrame>"#;
     let drawing = format!(r#"<dsp:drawing xmlns:dsp="s" {NAMES}><dsp:spTree>{}</dsp:spTree></dsp:drawing>"#, shapes.replace("p:", "dsp:"));
     let deck = Parts::default()
@@ -476,9 +450,9 @@ fn the_pictures_and_links_of_a_diagram_are_its_own() {
     let images: Vec<String> = loaded.take_images().into_iter().map(|(key, _)| key).collect();
     assert_eq!(images, ["pml::ppt/diagrams/drawing1.xml::i"]);
     let page = loaded.build_pages_for_test(&FontCache::new()).remove(0);
-    assert!(matches!(&page.shapes[0].paint.fill, Some(ShapeFill::Picture(_))));
-    assert_eq!(page.shapes[0].x, 96.0, "in the frame of the diagram");
-    let links: Vec<_> = page.shapes.iter().map(|shape| shape.link.as_deref()).collect();
+    assert!(matches!(&page.shapes()[0].paint.fill, Some(ShapeFill::Picture(_))));
+    assert_eq!(page.shapes()[0].x, 96.0, "in the frame of the diagram");
+    let links: Vec<_> = page.shapes().into_iter().map(|shape| shape.link.as_deref()).collect();
     assert_eq!(links, [None, Some("url:https://a.test/"), Some("anchor:slide:1")]);
 }
 
@@ -502,7 +476,7 @@ fn a_part_is_not_read_again_and_again() {
     assert_eq!(texts(&deck.pages())[12], "slide2", "one that is new is read");
 
     let deck = diagram(&["slide1"], 12, &(shape("", "x") + &megabyte));
-    assert_eq!(deck.pages()[0].shapes.len(), 8);
+    assert_eq!(deck.pages()[0].shapes().len(), 8);
 }
 
 /// The objects past the most that a deck has are left out, on any slide.
@@ -510,7 +484,7 @@ fn a_part_is_not_read_again_and_again() {
 fn a_deck_has_so_many_objects_at_most() {
     let shown = |others: usize| {
         let deck = Parts::default().presentation(&["slide1", "slide2"], &["slide1", "slide2"]).master(1, "112233", MAP, "");
-        texts(&deck.slide("slide1", 1, &"<p:grpSp/>".repeat(others)).slide("slide2", 1, &shape("", "last")).pages()).remove(1)
+        texts(&deck.slide("slide1", 1, &"<p:pic/>".repeat(others)).slide("slide2", 1, &shape("", "last")).pages()).remove(1)
     };
     assert_eq!([MAX_OBJECTS - 1, MAX_OBJECTS].map(shown), ["last", ""]);
 }

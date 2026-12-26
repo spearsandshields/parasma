@@ -488,6 +488,11 @@ pub(crate) trait Painter {
     #[allow(clippy::too_many_arguments)]
     fn draw_image_crop(&self, key: &str, sx: f64, sy: f64, sw: f64, sh: f64, dx: f64, dy: f64, dw: f64, dh: f64) -> Result<(), JsValue>;
 
+    /// From here on (`on`), an image that is not there leaves its place empty: one that only
+    /// fills or decorates, whose placeholder would hide what is under it. `save` and `restore`
+    /// do not scope it.
+    fn leave_missing_images(&self, on: bool);
+
     // ── worker-gating query (no recording equivalent) ───────────────────────────--
     /// Width of `text` under the currently-set font. A SYNC browser query with no
     /// recording equivalent: the recording backend returns 0.0, and a caller
@@ -625,6 +630,8 @@ pub(crate) struct CanvasPainter<'a> {
     pattern_cache: RefCell<HashMap<String, JsValue>>,
     /// What [`CanvasPainter::matrix`] read, until the transform changes.
     matrix: Cell<Option<Mat>>,
+    /// Whether an image that is not there has no placeholder.
+    leaves_missing: Cell<bool>,
 }
 
 /// `matrix`, if it neither turns nor mirrors what is drawn.
@@ -691,7 +698,11 @@ pub(crate) fn on_pixels(matrix: Option<Mat>, x0: f64, y0: f64, x1: f64, y1: f64,
 
 impl<'a> CanvasPainter<'a> {
     pub(crate) fn new(ctx: &'a CanvasRenderingContext2d, images: &'a HashMap<String, ImageBitmap>) -> Self {
-        Self { ctx, images, pattern_cache: RefCell::new(HashMap::new()), matrix: Cell::new(None) }
+        Self { ctx, images, pattern_cache: RefCell::new(HashMap::new()), matrix: Cell::new(None), leaves_missing: Cell::new(false) }
+    }
+
+    fn missing_image(&self, x: f64, y: f64, w: f64, h: f64) -> Result<(), JsValue> {
+        if self.leaves_missing.get() { Ok(()) } else { super::images::draw_image_placeholder(self, x, y, w, h) }
     }
 
     /// `value`, a length in the coordinates the caller draws in, in the device
@@ -921,7 +932,7 @@ impl Painter for CanvasPainter<'_> {
             Some(bm) => self
                 .ctx
                 .draw_image_with_image_bitmap_and_dw_and_dh(bm, dx, dy, dw, dh),
-            None => super::images::draw_image_placeholder(self, dx, dy, dw, dh),
+            None => self.missing_image(dx, dy, dw, dh),
         }
     }
     fn draw_image_crop(&self, key: &str, sx: f64, sy: f64, sw: f64, sh: f64, dx: f64, dy: f64, dw: f64, dh: f64) -> Result<(), JsValue> {
@@ -932,8 +943,11 @@ impl Painter for CanvasPainter<'_> {
                     bm, sx * w, sy * h, sw * w, sh * h, dx, dy, dw, dh,
                 )
             }
-            None => super::images::draw_image_placeholder(self, dx, dy, dw, dh),
+            None => self.missing_image(dx, dy, dw, dh),
         }
+    }
+    fn leave_missing_images(&self, on: bool) {
+        self.leaves_missing.set(on);
     }
     fn measure_text_width(&self, text: &str) -> f64 {
         self.ctx.measure_text(text).map(|m| m.width()).unwrap_or(0.0)
@@ -1298,6 +1312,9 @@ impl Painter for OffsetPainter<'_> {
         // The source is in bitmap fractions, not page coords: only the dest moves.
         self.inner.draw_image_crop(key, sx, sy, sw, sh, self.ax(dx), self.ay(dy), dw, dh)
     }
+    fn leave_missing_images(&self, on: bool) {
+        self.inner.leave_missing_images(on);
+    }
     fn measure_text_width(&self, text: &str) -> f64 {
         self.inner.measure_text_width(text)
     }
@@ -1551,6 +1568,7 @@ mod offset_tests {
         fn draw_image_crop(&self, _key: &str, _sx: f64, _sy: f64, _sw: f64, _sh: f64, dx: f64, dy: f64, dw: f64, dh: f64) -> Result<(), JsValue> {
             super::super::images::draw_image_placeholder(self, dx, dy, dw, dh)
         }
+        fn leave_missing_images(&self, _on: bool) {}
         fn measure_text_width(&self, _t: &str) -> f64 {
             0.0
         }

@@ -26,17 +26,16 @@ use std::rc::Rc;
 
 use crate::engine::paint::Painter;
 use crate::engine::text_body::{BodyParagraph, BodyRun, ParaAlign, BREAK};
-use crate::engine::text_lines::{lay, Laid};
+use crate::engine::text_lines::{lay, Laid, Room};
 use crate::engine::transform::Mat;
 
-use super::shape::SlidePage;
+use super::shape::{SlideObject, SlidePage, SlidePicture};
 use crate::engine::fonts::FontCache;
 use crate::engine::fragment::{Block, DocFragment, FragList, FragPara, FragRun, SelRect};
 
 /// The one target a PML text selection is clamped to (one shape or cell). A `Shape`
-/// indexes `SlidePage.shapes`; a `TableCell` indexes `SlidePage.tables[table]`
-/// then `.cells[cell]` (a flat cell index — merges are deferred in PML render,
-/// so cell indices are stable within a loaded deck).
+/// and the `table` of a `TableCell` are places in `SlidePage.objects`, and `cell` is
+/// one in the cells of that table, which are the same as long as the deck is loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PmlTarget {
     Shape(usize),
@@ -45,7 +44,7 @@ pub(crate) enum PmlTarget {
 
 impl PmlTarget {
     /// Wire encoding `(kind, a, b)` for the scalar wasm exports: kind 0 = shape
-    /// (`a` = shape idx), 1 = tableCell (`a` = table idx, `b` = cell idx).
+    /// (`a` = its place), 1 = tableCell (`a` = that of the table, `b` = that of the cell).
     pub(crate) fn to_wire(self) -> (i32, u32, u32) {
         match self {
             PmlTarget::Shape(s) => (0, s as u32, 0),
@@ -116,23 +115,27 @@ impl PmlSelection {
 
 // ─── Text-box geometry for a target ─────────────────────────────────────────
 
-/// The paragraphs of `target`, `None` if there is no such target or it has no text.
-fn target_text(page: &SlidePage, target: PmlTarget) -> Option<&[BodyParagraph]> {
-    let paragraphs = match target {
-        PmlTarget::Shape(si) => &page.shapes.get(si)?.paragraphs,
-        PmlTarget::TableCell { table, cell } => &page.tables.get(table)?.cells.get(cell)?.paragraphs,
+/// The paragraphs of `target`, where they are laid, and where they land then: the text of
+/// a shape turns, that of a cell does not. `None` if there is no such target or it has no
+/// text.
+fn target_text(page: &SlidePage, target: PmlTarget) -> Option<(&[BodyParagraph], &Room, Mat)> {
+    let (paragraphs, room, turn) = match target {
+        PmlTarget::Shape(at) => match page.objects.get(at)? {
+            SlideObject::Shape(shape) => (&shape.paragraphs, &shape.room, shape.text_transform),
+            _ => return None,
+        },
+        PmlTarget::TableCell { table, cell } => match page.objects.get(table)? {
+            SlideObject::Table(table) => table.cells.get(cell).map(|cell| (&cell.paragraphs, &cell.room, Mat::IDENTITY))?,
+            _ => return None,
+        },
     };
-    (!paragraphs.is_empty()).then_some(paragraphs)
+    (!paragraphs.is_empty()).then_some((paragraphs, room, turn))
 }
 
 /// The same in the lines that the paint draws.
-fn laid_text<'a>(page: &'a SlidePage, target: PmlTarget, fonts: &FontCache) -> Option<Laid<'a>> {
-    let paragraphs = target_text(page, target)?;
-    let room = match target {
-        PmlTarget::Shape(si) => &page.shapes[si].room,
-        PmlTarget::TableCell { table, cell } => &page.tables[table].cells[cell].room,
-    };
-    Some(lay(paragraphs, room, fonts))
+fn laid_text<'a>(page: &'a SlidePage, target: PmlTarget, fonts: &FontCache) -> Option<(Laid<'a>, Mat)> {
+    let (paragraphs, room, turn) = target_text(page, target)?;
+    Some((lay(paragraphs, room, fonts), turn))
 }
 
 /// True when `(x, y)` lies inside a box.
@@ -140,29 +143,19 @@ fn in_box(bx: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
     x >= bx.0 && x < bx.0 + bx.2 && y >= bx.1 && y < bx.1 + bx.3
 }
 
-/// Where a target's text, walked upright, lands on the slide: a shape's
-/// text where it lands; a table cell's text does not move.
-fn text_turn(page: &SlidePage, target: PmlTarget) -> Mat {
-    match target {
-        PmlTarget::Shape(si) => page.shapes.get(si).map_or(Mat::IDENTITY, |sh| sh.text_transform),
-        PmlTarget::TableCell { .. } => Mat::IDENTITY,
-    }
-}
-
 /// The link of the words at a point of the slide, in the text of `target`.
 pub(crate) fn link_at(page: &SlidePage, target: PmlTarget, (x, y): (f64, f64), font_cache: &FontCache) -> Option<Rc<str>> {
-    let (x, y) = text_turn(page, target).inverse().apply(x, y);
-    let links = laid_text(page, target, font_cache)?.links();
-    links.into_iter().find(|(words, _)| in_box(*words, x, y)).map(|(_, link)| link)
+    let (laid, turn) = laid_text(page, target, font_cache)?;
+    let (x, y) = turn.inverse().apply(x, y);
+    laid.links().into_iter().find(|(words, _)| in_box(*words, x, y)).map(|(_, link)| link)
 }
 
 // ─── Hit-test (text) ────────────────────────────────────────────────────────
 
 /// PML text hit-test. When `clamp` is `Some(target)` the point is
 /// resolved WITHIN that target regardless of where it lands (the drag-clamp — a
-/// drag started in a shape stays in it). When `clamp` is `None` the TOPMOST text
-/// target under the point wins (tables paint above shapes, so tables are probed
-/// first; each in reverse z-order). Returns `None` when no text target is hit
+/// drag started in a shape stays in it). When `clamp` is `None` it is the text that
+/// lies on top there ([`on_top`]). Returns `None` when no text target is hit
 /// (a bare click on empty slide background — the plugin then clears).
 pub(crate) fn hit_test(
     page: &SlidePage,
@@ -174,39 +167,60 @@ pub(crate) fn hit_test(
 ) -> Option<PmlPos> {
     let target = match clamp {
         Some(t) => t,
-        None => topmost_text_target(page, x, y)?,
+        None => match on_top(page, x, y)? {
+            OnTop::Text(target) => target,
+            OnTop::Picture(_) => return None,
+        },
     };
     // The text is laid upright: resolve the point where it lies on the
     // upright text.
-    let point = text_turn(page, target).inverse().apply(x, y);
-    let (para, byte) = laid_text(page, target, font_cache)?.byte_at(point, font_cache);
+    let (laid, turn) = laid_text(page, target, font_cache)?;
+    let (para, byte) = laid.byte_at(turn.inverse().apply(x, y), font_cache);
     Some(PmlPos { slide, target, para, byte })
 }
 
-/// The topmost text target under `(x, y)` in paint z-order (tables above shapes;
-/// each format reverse-scanned so a later-drawn overlapping item wins). A target
-/// qualifies only when its box, turned as it is drawn, contains the point AND
-/// it carries text. The text of a shape can be larger than its box, and is there, too.
-fn topmost_text_target(page: &SlidePage, x: f64, y: f64) -> Option<PmlTarget> {
-    for (ti, tbl) in page.tables.iter().enumerate().rev() {
-        for (ci, cell) in tbl.cells.iter().enumerate() {
-            if !cell.paragraphs.is_empty()
-                && in_box((cell.x, cell.y, cell.w, cell.h), x, y)
-            {
-                return Some(PmlTarget::TableCell { table: ti, cell: ci });
+/// What a click can take hold of on a slide.
+enum OnTop<'a> {
+    Text(PmlTarget),
+    Picture(&'a SlidePicture),
+}
+
+/// What lies on top at the point `(x, y)`, each object as it is drawn, turned or not.
+///
+/// A text is there where its lines are, which can be outside of its box. The rest of its box
+/// is there only over what nothing else is on: an empty part of a text box does not take a
+/// click from the picture under it. A shape that is filled covers what lies under it, and so
+/// does a chart, while one with only an outline, and a line, cover nothing.
+fn on_top(page: &SlidePage, x: f64, y: f64) -> Option<OnTop<'_>> {
+    let mut boxed = None;
+    for (at, object) in page.objects.iter().enumerate().rev() {
+        let (target, is_inside, is_on_text, is_filled) = match object {
+            SlideObject::Picture(pic) if pic.transform().contains(pic.frame(), x, y) => return Some(OnTop::Picture(pic)),
+            SlideObject::Chart(chart) if chart.transform.contains(chart.frame(), x, y) => break,
+            SlideObject::Shape(shape) => {
+                let is_on_text = !shape.paragraphs.is_empty() && shape.text_transform.contains(shape.covers, x, y);
+                let target = (!shape.paragraphs.is_empty()).then_some(PmlTarget::Shape(at));
+                (target, shape.transform.contains(shape.frame(), x, y), is_on_text, shape.paint.fill.is_some())
+            }
+            SlideObject::Table(table) => {
+                let Some(cell) = table.cell_at(x, y) else { continue };
+                let on_it = &table.cells[cell];
+                let has_text = !on_it.paragraphs.is_empty();
+                (has_text.then_some(PmlTarget::TableCell { table: at, cell }), true, has_text && in_box(on_it.covers, x, y), on_it.fill_hex.is_some())
+            }
+            _ => continue,
+        };
+        if is_on_text {
+            return target.map(OnTop::Text);
+        }
+        if is_inside {
+            boxed = boxed.or(target);
+            if is_filled {
+                break;
             }
         }
     }
-    for (si, sh) in page.shapes.iter().enumerate().rev() {
-        let has_point = || {
-            let (x_in, y_in) = sh.text_transform.inverse().apply(x, y);
-            sh.transform.contains(sh.frame(), x, y) || in_box(sh.covers, x_in, y_in)
-        };
-        if !sh.paragraphs.is_empty() && has_point() {
-            return Some(PmlTarget::Shape(si));
-        }
-    }
-    None
+    boxed.map(OnTop::Text)
 }
 
 // ─── Selection rects ────────────────────────────────────────────────────────
@@ -219,8 +233,8 @@ pub(crate) fn selection_rects(
     sel: &PmlSelection,
     font_cache: &FontCache,
 ) -> Vec<SelRect> {
-    let turn = text_turn(page, sel.target);
-    upright_selection_rects(page, sel, font_cache)
+    let Some((rects, turn)) = upright_selection_rects(page, sel, font_cache) else { return Vec::new() };
+    rects
         .into_iter()
         .map(|r| {
             let (x, y, w, h) = turn.bounds((r.x, r.y, r.w, r.h));
@@ -230,16 +244,13 @@ pub(crate) fn selection_rects(
 }
 
 /// The highlight rects of a stored selection, one for each line that it covers something of,
-/// on the text as it is laid upright (page-absolute px before the text turns). A collapsed
-/// selection yields no rects (byte-identical no-op).
-fn upright_selection_rects(page: &SlidePage, sel: &PmlSelection, font_cache: &FontCache) -> Vec<SelRect> {
-    if sel.is_collapsed() {
-        return Vec::new();
-    }
-    let Some(laid) = laid_text(page, sel.target, font_cache) else { return Vec::new() };
+/// on the text as it is laid upright (page-absolute px before the text turns), and how the
+/// text turns. A collapsed selection yields no rects (byte-identical no-op).
+fn upright_selection_rects(page: &SlidePage, sel: &PmlSelection, font_cache: &FontCache) -> Option<(Vec<SelRect>, Mat)> {
+    let (laid, turn) = laid_text(page, sel.target, font_cache).filter(|_| !sel.is_collapsed())?;
     let covered = laid.paragraphs.iter().enumerate().filter_map(|(n, p)| Some((n, sel.bytes_of(n, &p.of.text())?)));
     let boxes = covered.flat_map(|(n, bytes)| laid.boxes(n, &bytes, font_cache));
-    boxes.map(|(x, y, w, h)| SelRect { x, y, w, h }).collect()
+    Some((boxes.map(|(x, y, w, h)| SelRect { x, y, w, h }).collect(), turn))
 }
 
 // ─── Extraction (reuses the shared engine::fragment::DocFragment) ───────────
@@ -294,7 +305,7 @@ fn frag_list(p: &BodyParagraph) -> Option<FragList> {
 /// paragraph emits a runs-empty `FragPara`. Reuses the shared `DocFragment`
 /// (NO PML-specific text serializer), so text/plain + text/html are shared.
 pub(crate) fn extract_range(page: &SlidePage, sel: &PmlSelection) -> DocFragment {
-    let paragraphs = target_text(page, sel.target).unwrap_or_default();
+    let paragraphs = target_text(page, sel.target).map(|(paragraphs, ..)| paragraphs).unwrap_or_default();
     let copied = paragraphs.iter().enumerate().filter_map(|(n, p)| {
         let covered = sel.bytes_of(n, &p.text())?;
         let mut at = 0;
@@ -319,11 +330,9 @@ pub(crate) struct PmlObjectHit {
     pub(crate) rect: SelRect,
 }
 
-/// Topmost picture under `(x, y)`, where it draws, turned or not (pictures
-/// paint behind shapes; reverse insertion so a later-drawn overlapping picture
-/// wins). A NEW READ. `None` when no picture is hit.
+/// The picture that lies on top at `(x, y)` ([`on_top`]). `None` when no picture is hit.
 pub(crate) fn hit_test_object(page: &SlidePage, x: f64, y: f64) -> Option<PmlObjectHit> {
-    let pic = page.pictures.iter().rev().find(|pic| pic.transform().contains(pic.frame(), x, y))?;
+    let OnTop::Picture(pic) = on_top(page, x, y)? else { return None };
     let (x, y, w, h) = pic.transform().bounds(pic.frame());
     Some(PmlObjectHit { key: pic.image_key.clone(), rect: SelRect { x, y, w, h } })
 }
@@ -352,14 +361,11 @@ pub(crate) fn paint_selection_pass(
     if sel.slide != slide {
         return;
     }
-    let rects = upright_selection_rects(page, sel, font_cache);
-    if rects.is_empty() {
-        return;
-    }
+    let Some((rects, turn)) = upright_selection_rects(page, sel, font_cache).filter(|(rects, _)| !rects.is_empty()) else { return };
     p.save();
     p.set_global_alpha(SELECTION_FILL_ALPHA);
     p.set_fill_style_str(SELECTION_FILL_COLOR);
-    let _ = text_turn(page, sel.target).paint(p, || {
+    let _ = turn.paint(p, || {
         for r in &rects {
             p.fill_rect(r.x, r.y, r.w, r.h);
         }
@@ -383,7 +389,11 @@ pub(crate) fn paint_object_outline_pass(
     }
     // Every placement of `key` on this slide (a picture reused under several
     // placements outlines each), stroked on its frame, turned with it.
-    let mut pictures = page.pictures.iter().filter(|pic| pic.image_key == *key).peekable();
+    let pictures = page.objects.iter().filter_map(|object| match object {
+        SlideObject::Picture(pic) if pic.image_key == *key => Some(pic),
+        _ => None,
+    });
+    let mut pictures = pictures.peekable();
     if pictures.peek().is_none() {
         return;
     }
@@ -416,8 +426,8 @@ mod tests {
     }
 
     fn shape_with_text<'a>(page: &'a SlidePage, needle: &str) -> (usize, &'a super::super::shape::SlideShape) {
-        page.shapes
-            .iter()
+        page.shapes()
+            .into_iter()
             .enumerate()
             .find(|(_, s)| s.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.text.contains(needle)))
             .expect("shape with needle")

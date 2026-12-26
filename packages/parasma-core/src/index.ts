@@ -358,8 +358,9 @@ export interface ChartCopyData {
 /**
  * A PML text position. Clamped to ONE target: a
  * shape or a table cell on one slide. The `(targetKind, targetA, targetB)`
- * triple is the opaque wire the engine round-trips (kind 0 = shape[A], 1 =
- * tableCell[table=A, cell=B]); TS never interprets it, only echoes it back.
+ * triple is the opaque wire the engine round-trips (kind 0 = the shape that is
+ * object A of the slide, 1 = cell B of the table that is object A); TS never
+ * interprets it, only echoes it back.
  */
 export interface PmlTargetRef {
   targetKind: number;

@@ -2629,10 +2629,11 @@ impl Viewer {
         for (key, img) in renderer.take_images() {
             self.images.borrow_mut().insert(key, img);
         }
+        #[cfg(feature = "emf")]
+        self.read_metafiles();
         // Drain the renderer's chart part XML into the shared `chart_xml` map so
         // the slide paint can feed it to the shared `crate::chart::render_chart`
-        // (the WML chart registry, extended to slide-namespaced keys
-        // `chart::pml::{slideIdx}::{relId}`).
+        // (the WML chart registry, extended to the keys of `pml::shape::chart_key`).
         for (key, xml) in renderer.take_charts() {
             self.chart_xml.borrow_mut().insert(key, xml);
         }
@@ -2702,6 +2703,7 @@ impl Viewer {
         #[cfg(feature = "pml")]
         if let LoadedDoc::Pml(p) = &self.loaded {
             let mut v = p.font_families();
+            v.extend(families);
             v.push(DEFAULT_FONT_FAMILY.to_string());
             return v;
         }
@@ -6357,6 +6359,8 @@ impl Viewer {
         }
         #[cfg(feature = "pml")]
         if let LoadedDoc::Pml(s) = &self.loaded {
+            #[cfg(feature = "emf")]
+            emf::set_active(&self.emf_pics.borrow());
             return s.render_page_clipped(
                 idx as usize,
                 &self.pml_pages,
@@ -7209,8 +7213,8 @@ impl Viewer {
     }
 
     /// PML arm of `search_page` (full-text search). Walks slide `idx`'s
-    /// shapes (+ table cells) → paragraphs → runs, reusing `find_matches` for
-    /// the case/whole-word/UTF-8 logic. Emits one `SearchMatch` per match so the
+    /// objects, the shapes and the table cells among them, → paragraphs → runs,
+    /// reusing `find_matches` for the case/whole-word/UTF-8 logic. Emits one `SearchMatch` per match so the
     /// per-slide count is right; v1 rects are the SHAPE/CELL text-box bbox (not
     /// per-line/per-glyph), which is fine because navigation only consumes the
     /// match `y` to scroll the slide into view. READ-ONLY over the page model —
@@ -7245,18 +7249,14 @@ impl Viewer {
         // Match each PARAGRAPH's logical text (its runs concatenated), NOT each
         // run alone — so a phrase spanning runs/formatting is found, and the count
         // matches the paint pass (which highlights per-paragraph logical text too).
-        for sh in &page.shapes {
-            let (x, y, w, h) = sh.text_transform.bounds(sh.room.frame);
-            for para in &sh.paragraphs {
-                emit(x, y, w, h, &para.text());
-            }
-        }
-        for tbl in &page.tables {
-            for cell in &tbl.cells {
-                let (x, y, w, h) = cell.room.frame;
-                for para in &cell.paragraphs {
-                    emit(x, y, w, h, &para.text());
-                }
+        let mut find = |(x, y, w, h): (f64, f64, f64, f64), paragraphs: &[engine::text_body::BodyParagraph]| {
+            paragraphs.iter().for_each(|para| emit(x, y, w, h, &para.text()));
+        };
+        for object in &page.objects {
+            match object {
+                pml::shape::SlideObject::Shape(sh) => find(sh.text_transform.bounds(sh.room.frame), &sh.paragraphs),
+                pml::shape::SlideObject::Table(table) => table.cells.iter().for_each(|cell| find(cell.room.frame, &cell.paragraphs)),
+                _ => {}
             }
         }
         out

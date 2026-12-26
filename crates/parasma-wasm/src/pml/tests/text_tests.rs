@@ -48,7 +48,7 @@ impl Texts<'_> {
 
     /// The first shape of the slide.
     fn shape(&self) -> SlideShape {
-        self.page().shapes.remove(0)
+        self.page().shapes()[0].clone()
     }
 
     /// Its first paragraph.
@@ -145,7 +145,7 @@ fn each_kind_of_text_has_its_own_style() {
     let kinds = [r#"type="ctrTitle""#, r#"type="title""#, BODY, r#"type="subTitle" idx="1""#, r#"idx="7""#, r#"type="ftr" idx="11""#, r#"type="sldNum" idx="12""#, ""];
     let slide: String = kinds.iter().map(|ph| text(ph, "", "", "", HI)).collect();
     let page = Texts { default: &default, styles: &styles, slide: &slide, ..Default::default() }.page();
-    let sizes: Vec<f64> = page.shapes.iter().map(|shape| shape.paragraphs[0].runs[0].font_pt).collect();
+    let sizes: Vec<f64> = page.shapes().into_iter().map(|shape| shape.paragraphs[0].runs[0].font_pt).collect();
     assert_eq!(sizes, [40.0, 40.0, 20.0, 20.0, 20.0, 10.0, 10.0, 16.0]);
 }
 
@@ -201,7 +201,7 @@ fn a_text_without_a_colour_has_that_of_the_theme() {
     let slide = text("", &box_at(0), "", "", HI);
     assert_eq!(Texts { slide: &slide, ..Default::default() }.paragraph().runs[0].color, "#000000");
     let dark = Parts::default().presentation(&["slide1"], &["slide1"]).master(1, "112233", super::deck_tests::DARK, "").slide("slide1", 1, &slide);
-    assert_eq!(dark.pages()[0].shapes[0].paragraphs[0].runs[0].color, "#ffffff");
+    assert_eq!(dark.pages()[0].shapes()[0].paragraphs[0].runs[0].color, "#ffffff");
 }
 
 /// §21.1.2.3.5: a link has the colour of the theme for links, whatever its run says, unless it
@@ -228,7 +228,7 @@ fn a_cell_takes_from_the_presentation() {
     };
     let run = |list: &str| {
         let page = Texts { default: &default, slide: &table(list), ..Default::default() }.page();
-        let run = &page.tables[0].cells[0].paragraphs[0].runs[0];
+        let run = &page.tables()[0].cells[0].paragraphs[0].runs[0];
         (run.font_pt, run.color.clone())
     };
     assert_eq!(run(""), (14.0, "#445566".to_string()));
@@ -244,8 +244,8 @@ fn a_placeholder_looks_as_its_layout_says() {
     let picture = r#"<p:pic><p:nvPicPr><p:cNvPr id="4" name="P"/><p:cNvPicPr/><p:nvPr><p:ph type="pic" idx="13"/></p:nvPr></p:nvPicPr><p:blipFill><a:blip r:embed="p"/></p:blipFill><p:spPr/></p:pic>"#;
     let slide = [text(r#"type="pic" idx="13""#, "", "", "", HI), picture.to_string()].concat();
     let page = Texts { layout: &layout, slide: &slide, rels: &[("p", "image", "../media/image1.png")], ..Default::default() }.page();
-    assert_eq!((page.shapes[0].x, page.shapes[0].paint.solid_fill_hex()), (emu_to_px(300_000), Some("#aabbcc")));
-    assert_eq!((page.pictures[0].x, page.pictures[0].w), (emu_to_px(300_000), 96.0));
+    assert_eq!((page.shapes()[0].x, page.shapes()[0].paint.solid_fill_hex()), (emu_to_px(300_000), Some("#aabbcc")));
+    assert_eq!((page.pictures()[0].x, page.pictures()[0].w), (emu_to_px(300_000), 96.0));
 }
 
 // ─── How its lines stand ────────────────────────────────────────────────────
@@ -329,7 +329,7 @@ fn blank_lines_have_their_height() {
     let heights: Vec<f64> = lines(&shape).iter().map(|line| line[1] / pt_to_px(1.2)).collect();
     assert_eq!(heights.iter().map(|pt| pt.round()).collect::<Vec<_>>(), [12.0, 12.0, 40.0, 12.0]);
     let blank = wide("", "", "", "<a:p/><a:p><a:br/></a:p>");
-    assert!(Texts { slide: &blank, ..Default::default() }.page().shapes.is_empty(), "nothing to draw");
+    assert!(Texts { slide: &blank, ..Default::default() }.page().shapes().is_empty(), "nothing to draw");
 }
 
 /// As measured in PowerPoint: one that is held in the middle runs over both ends of its box, and
@@ -433,7 +433,7 @@ fn a_field_shows_the_number_of_its_slide() {
         let rels = [("s1", "slide", "slides/slide1.xml"), ("s2", "slide", "slides/slide2.xml")];
         let deck = Parts::default().part("", "", &[("rId1", "officeDocument", "ppt/presentation.xml")]).part("ppt/presentation.xml", &xml, &rels);
         let deck = deck.master(1, "112233", MAP, "").slide("slide1", 1, &slide).slide("slide2", 1, &slide);
-        deck.pages().iter().map(|page| page.shapes[0].paragraphs.iter().map(|p| p.text()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>()
+        deck.pages().iter().map(|page| page.shapes()[0].paragraphs.iter().map(|p| p.text()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>()
     };
     assert_eq!(numbers(""), ["1 saved", "2 saved"]);
     assert_eq!(numbers(r#"firstSlideNum="0""#), ["0 saved", "1 saved"]);
@@ -525,12 +525,12 @@ fn a_copy_has_what_was_typed() {
 #[test]
 fn a_click_finds_the_letter_that_is_there() {
     let (page, fonts) = (list_of_all(), FontCache::new());
-    let turn = page.shapes[0].text_transform;
+    let turn = page.shapes()[0].text_transform;
     let mut seen = 0;
-    for (n, p) in page.shapes[0].paragraphs.iter().enumerate() {
+    for (n, p) in page.shapes()[0].paragraphs.iter().enumerate() {
         for (at, c) in p.text().char_indices() {
             let letter = part((n, at), (n, at + c.len_utf8()));
-            let laid = lay(&page.shapes[0].paragraphs, &page.shapes[0].room, &fonts);
+            let laid = lay(&page.shapes()[0].paragraphs, &page.shapes()[0].room, &fonts);
             let Some(&(x, y, w, h)) = laid.boxes(n, &(at..letter.end_byte), &fonts).first() else { continue };
             let (x, y) = turn.apply(x + w * 0.2, y + h / 2.0);
             let hit = select::hit_test(&page, 0, x, y, None, &fonts).expect("a letter");
@@ -554,5 +554,5 @@ fn a_text_outside_its_box_is_there() {
     let hit = select::hit_test(&page, 0, 1.0, 180.0, None, &fonts).expect("the last line");
     assert_eq!((hit.para, hit.byte), (4, 0));
     assert!(select::hit_test(&page, 0, 500.0, 180.0, None, &fonts).is_none(), "beside it");
-    assert!(page.shapes[0].covers.3 > 190.0);
+    assert!(page.shapes()[0].covers.3 > 190.0);
 }

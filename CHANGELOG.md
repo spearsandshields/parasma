@@ -395,8 +395,26 @@ are held stable regardless.
   slides shows them by their numbers.
 - Presentations: a picture fills the shape or the background of the slide that it is for,
   and the members of a group that take the fill of their group have it. Nothing was there.
-  A picture that repeats as tiles is stretched, and an EMF or WMF picture does not fill
-  yet. The pictures and links in a diagram are its own; it could show those of the slide.
+  A picture that repeats as tiles is stretched. The pictures and links in a diagram are its
+  own; it could show those of the slide.
+- Presentations: the objects of a slide lie over each other as in PowerPoint. All pictures
+  lay under all shapes, those under all lines, and tables and charts on top, so that a
+  photo could hide behind the box it should cover. A click, a link and a selection go by
+  the same order: words over a picture can be selected, and a filled shape or a picture
+  covers what is under it. A search goes through the objects in this order, too.
+- Presentations: pictures, lines and tables in a group show, moved, scaled, turned and
+  mirrored with it. They were missing. Objects that the author hid no longer show.
+- Presentations: an equation, a workbook or another embedded object shows the picture that
+  the file has of it. Nothing was there. An object does not open.
+- Presentations: EMF and WMF pictures are drawn, also where one fills a shape or the
+  background, and are as sharp as the zoom asks for. A placeholder stood in their place.
+- Presentations: the text in a diagram stands where its shape has room for it, and upright
+  where the shape is turned.
+- Documents, presentations and spreadsheets: a text that is drawn after a chart stands in
+  its place. The first lines after one could stand too high, or too far to the left.
+- Documents and spreadsheets: an EMF or WMF picture that fills a shape is drawn. A
+  placeholder stood in its place. A picture that cannot be drawn fills nothing now, and
+  what is under the shape can be read.
 - Presentations: a shape, a line or a background that takes its look from a style of the
   theme has that look: the gradient or the picture, the width and the dashes of the line,
   and the shadow. A shape had one plain colour and no shadow, a line had the width that

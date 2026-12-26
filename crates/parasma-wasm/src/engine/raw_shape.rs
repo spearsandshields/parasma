@@ -40,7 +40,11 @@ pub(crate) fn member_click(member: &RawXmlElement) -> Option<&RawXmlElement> {
 /// group properties (§20.1.7.6, §20.1.7.5), or the `wpg:xfrm` or `xdr:xfrm` of
 /// a graphic frame. `None` without an `a:off` and an `a:ext`.
 pub(crate) fn xfrm_of(props: &RawXmlElement) -> Option<(EmuBox, Transform)> {
-    let xfrm = child(props, "xfrm")?;
+    box_and_turn(child(props, "xfrm")?)
+}
+
+/// The same of an element that is one itself, whatever its name is.
+pub(crate) fn box_and_turn(xfrm: &RawXmlElement) -> Option<(EmuBox, Transform)> {
     let ((off_x, off_y), (ext_cx, ext_cy)) = (emu_pair(child(xfrm, "off")?, "x", "y"), emu_pair(child(xfrm, "ext")?, "cx", "cy"));
     Some((EmuBox { off_x, off_y, ext_cx, ext_cy }, Transform::from_attrs(|name| raw_attr(xfrm, name))))
 }

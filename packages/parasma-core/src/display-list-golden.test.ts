@@ -315,6 +315,8 @@ const EXPECT: Record<string, (args: Arg[]) => Call[]> = {
     ];
   },
   OP_SET_FONT_KERNING: ([on]) => [call("set fontKerning", bool(on) ? "normal" : "none")],
+  // It draws nothing itself; what it does to a missing image is told below.
+  OP_LEAVE_MISSING_IMAGES: () => [],
 };
 
 const runReplay = (stream: number[]): void =>
@@ -392,6 +394,18 @@ describe("display-list wire golden", () => {
       const laid = log.find((c) => c.op === "transform")?.args;
       expect(laid, `${JSON.stringify(args)} under ${JSON.stringify(matrix)}`).toEqual([across, 0, 0, down, left, top]);
     }
+  });
+
+  it("draws no placeholder for a missing image where the list says so, and draws one that is there", () => {
+    const missing = [replay.OP_DRAW_IMAGE, 0, 1, 2, 3, 4];
+    const cropped = [replay.OP_DRAW_IMAGE_CROP, 0, 0, 0, 1, 1, 1, 2, 3, 4];
+    const there = [replay.OP_DRAW_IMAGE, 1, 5, 6, 7, 8];
+    const [key, bitmap] = [...IMAGES][0]!;
+    log = [];
+    const leave = (on: number): number[] => [replay.OP_LEAVE_MISSING_IMAGES, on];
+    const stream = [...leave(1), ...missing, ...cropped, ...there, ...leave(0), ...missing];
+    replayDisplayList(makeCtx(), Float64Array.from(stream), ["not there", key], IMAGES);
+    expect(log).toEqual([call("drawImage", bitmap, 5, 6, 7, 8), ...placeholder(1, 2, 3, 4)]);
   });
 
   it("ends on a frame boundary exactly at the end of the stream", () => {

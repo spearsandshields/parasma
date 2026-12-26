@@ -566,8 +566,8 @@ pub(crate) struct BodyHighlight<'a> {
     pub fill: &'a str,
     pub alpha: f64,
     /// Which of the places on the slide is the one that the search is at, `None` if it is on
-    /// another one. They are counted through all shapes and then through all cells, as
-    /// `search_pml_slide` does.
+    /// another one. They are counted through its objects in their order, as `search_pml_slide`
+    /// does.
     pub active: Option<usize>,
 }
 

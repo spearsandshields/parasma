@@ -345,6 +345,9 @@ impl ShapePaint {
     /// picture, as for a picture cropped to a shape
     /// ([`draw_picture`](crate::engine::images::draw_picture)).
     ///
+    /// A picture that is not there fills nothing: a placeholder would hide what is under the
+    /// shape.
+    ///
     /// Deviation, declared: that shadow pass is opaque black under the
     /// bitmap, so a translucent picture fill shows it through.
     fn paint_picture(&self, p: &dyn Painter, pic: &PictureFill, frame: Xywh) -> bool {
@@ -370,7 +373,9 @@ impl ShapePaint {
         if pic.alpha < 1.0 {
             p.set_global_alpha(pic.alpha);
         }
+        p.leave_missing_images(true);
         let _ = draw_cropped(p, &pic.key, frame, pic.crop.as_ref());
+        p.leave_missing_images(false);
         p.restore();
         true
     }

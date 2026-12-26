@@ -42,11 +42,6 @@ fn mime_from_path(path: &str) -> String {
     .to_string()
 }
 
-/// Whether the picture at `path` is a metafile (EMF, WMF), which no page decodes as a bitmap.
-pub(crate) fn is_metafile(path: &str) -> bool {
-    matches!(mime_from_path(path).as_str(), "image/x-emf" | "image/x-wmf")
-}
-
 /// `path` with its `.`, `..` and empty segments resolved.
 pub(crate) fn plain_path(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
@@ -255,16 +250,23 @@ pub(crate) fn blip_alpha<'a>(alpha_mod_fix: impl IntoIterator<Item = Option<&'a 
         .fold(1.0, |alpha, amt| (alpha * amt).clamp(0.0, 1.0))
 }
 
-/// Draw bitmap `key` into `frame`: whole, or the part `crop` keeps where
+/// Draw picture `key` into `frame`: whole, or the part `crop` keeps where
 /// [`crop_draw`] places it, and nothing when it keeps none.
+///
+/// Of a metafile it is the bitmap that the page makes of it (`emf::bitmap_of`), at the size
+/// that the whole picture has where only a part of it shows, so that the part is as sharp.
 pub(crate) fn draw_cropped(p: &dyn Painter, key: &str, frame: Xywh, crop: Option<&ImageCrop>) -> Result<(), JsValue> {
-    let (x, y, w, h) = frame;
-    match crop {
-        None => p.draw_image(key, x, y, w, h),
-        Some(crop) => match crop_draw(frame, crop) {
-            Some(((sx, sy, sw, sh), (dx, dy, dw, dh))) => p.draw_image_crop(key, sx, sy, sw, sh, dx, dy, dw, dh),
-            None => Ok(()),
-        },
+    let part = match crop.map(|crop| crop_draw(frame, crop)) {
+        Some(None) => return Ok(()),
+        part => part.flatten(),
+    };
+    #[cfg(feature = "emf")]
+    let bitmap = crate::emf::bitmap_of(key, part.map_or((frame.2, frame.3), |((_, _, sw, sh), (_, _, dw, dh))| (dw / sw, dh / sh)));
+    #[cfg(feature = "emf")]
+    let key = bitmap.as_deref().unwrap_or(key);
+    match part {
+        None => p.draw_image(key, frame.0, frame.1, frame.2, frame.3),
+        Some(((sx, sy, sw, sh), (dx, dy, dw, dh))) => p.draw_image_crop(key, sx, sy, sw, sh, dx, dy, dw, dh),
     }
 }
 

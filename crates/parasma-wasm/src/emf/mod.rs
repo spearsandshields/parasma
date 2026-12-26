@@ -25,10 +25,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use wasm_bindgen::JsValue;
-
-use crate::engine::images::{crop_draw, draw_picture, PictureStyle};
-use crate::engine::paint::Painter;
 use crate::engine::transform::Xywh;
 
 use reader::Cursor;
@@ -284,7 +280,7 @@ fn join(records: &mut [EmrRecord], hdr: &mut BlitHeader, blits: &mut Vec<EmfBlit
 // ── live-render dispatch (thread-local registry) ────────────────────────────
 //
 // The Viewer sets the active pictures before painting a page (parse-once cache →
-// cheap `Rc` clones here) so that [`draw`] can dispatch the rel of a metafile WITHOUT a new
+// cheap `Rc` clones here) so that [`bitmap_of`] can dispatch the rel of a metafile WITHOUT a new
 // parameter through every render function. Populated per page or grid render; overwritten each
 // time so it never goes stale across documents.
 //
@@ -333,22 +329,13 @@ pub(crate) fn active_rel(rel_id: &str) -> Option<String> {
     ACTIVE.with(|a| a.borrow().get(rel_id).map(|pic| pic.rel.clone()))
 }
 
-/// Draws the picture `key` in `frame` if it is an active metafile, and gives `None` if it is
-/// not.
-pub(crate) fn draw(p: &dyn Painter, key: &str, frame: Xywh, style: Option<&PictureStyle>) -> Option<Result<(), JsValue>> {
+/// The name of the bitmap that stands for the picture `key` if it is an active metafile. The
+/// page is asked to make it for a picture of the size `(w, h)`; the worker's replay asks for
+/// the same size.
+pub(crate) fn bitmap_of(key: &str, (w, h): (f64, f64)) -> Option<String> {
     let rel = active_rel(key)?;
-    // A cropped raster is asked for at the size the WHOLE picture draws
-    // at this scale, so the part shown is as sharp as an uncropped
-    // picture; none is asked for when none of it shows. The worker replay
-    // reports the same size.
-    let whole = match style.and_then(|s| s.crop.as_ref()) {
-        None => Some((frame.2, frame.3)),
-        Some(crop) => crop_draw(frame, crop).map(|((_, _, sw, sh), (_, _, dw, dh))| (dw / sw, dh / sh)),
-    };
-    if let Some((rw, rh)) = whole {
-        note_request(&rel, rw, rh);
-    }
-    Some(draw_picture(p, &pic_key(&rel), frame, style))
+    note_request(&rel, w, h);
+    Some(pic_key(&rel))
 }
 
 /// Log one EMF draw request: the picture's drawn footprint `(dw, dh)` in

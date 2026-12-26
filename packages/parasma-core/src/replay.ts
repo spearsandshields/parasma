@@ -72,6 +72,8 @@ export const OP_FILL_ON_PIXELS = 42;
 export const OP_DASH_ON_PIXELS = 43;
 /** `x0, y0, x1, y1, x, y, size`: a box in the pattern that was set last, on whole device pixels. */
 export const OP_PATTERN_ON_PIXELS = 44;
+/** 1 = from here on, an image that is not there has no placeholder; 0 = it has one. */
+export const OP_LEAVE_MISSING_IMAGES = 45;
 // pattern-tile sub-tags (mirror engine/displaylist.rs TILE_LINE / TILE_DOT).
 export const TILE_LINE = 0;
 export const TILE_DOT = 1;
@@ -319,6 +321,7 @@ export function replayDisplayList(
   const patternCache = new Map<string, CanvasPattern | null>();
   // The context's transform, asked for once until the list changes it.
   let matrix: Matrix | undefined;
+  let leavesMissing = false;
   while (i < n) {
     const op = opcodes[i++];
     switch (op) {
@@ -457,7 +460,7 @@ export function replayDisplayList(
         if (onImageDraw && key.startsWith("emf-pic:")) onImageDraw(key, dw, dh);
         const bm = images.get(key);
         if (bm) ctx.drawImage(bm, dx, dy, dw, dh);
-        else drawImagePlaceholder(ctx, dx, dy, dw, dh);
+        else if (!leavesMissing) drawImagePlaceholder(ctx, dx, dy, dw, dh);
         break;
       }
       case OP_DRAW_IMAGE_CROP: {
@@ -476,7 +479,7 @@ export function replayDisplayList(
         if (onImageDraw && key.startsWith("emf-pic:")) onImageDraw(key, dw / sw, dh / sh);
         const bm = images.get(key);
         if (bm) ctx.drawImage(bm, sx * bm.width, sy * bm.height, sw * bm.width, sh * bm.height, dx, dy, dw, dh);
-        else drawImagePlaceholder(ctx, dx, dy, dw, dh);
+        else if (!leavesMissing) drawImagePlaceholder(ctx, dx, dy, dw, dh);
         break;
       }
       case OP_SET_LINEAR_GRADIENT: {
@@ -542,6 +545,9 @@ export function replayDisplayList(
         // Ignored where the property is unsupported (it is then never kerned
         // or always kerned by the browser's own default).
         ctx.fontKerning = next() !== 0 ? "normal" : "none";
+        break;
+      case OP_LEAVE_MISSING_IMAGES:
+        leavesMissing = next() !== 0;
         break;
       default:
         throw new Error(`replayDisplayList: unknown opcode ${op} at ${i - 1}`);
