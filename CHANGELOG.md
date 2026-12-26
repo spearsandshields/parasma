@@ -36,9 +36,28 @@ are held stable regardless.
   comments panel by itself gives `createCommentsPanel` a `reveal` function in place of
   `scrollToAnchor`. A stand-in for the viewer that a test gives to `commentsPlugin` needs
   `gridCommentAt()` now.
+- Presentations: the notes of the speaker can be read. A deck that has some has a button
+  "Notes" in the toolbar. It opens a panel beside the slides with the notes of the slide in
+  view, which goes with the reader from slide to slide, and whose text can be selected and
+  copied. The search does not look into the notes. In `@parasma/core`, `slideNotes()` has
+  those of a slide, as a text and as paragraphs, and `hasSlideNotes()` says whether there
+  are any. `@parasma/headless` has a `notesPlugin` with the commands `notes.of` and
+  `notes.available` and the event `notes:changed`, and `links.resolve` for a link in such a
+  text. An app that builds its own interface has the panel as `createNotesPanel` of
+  `@parasma/snippet/chrome`, and `follow()` of the DOM binding for its links. The notes of a
+  slide have at most a million characters and ten thousand paragraphs.
+- Presentations: the comments on slides are in the comments panel, with their replies, both
+  the older kind and the newer one with threads. A click on one goes to its place on the
+  slide. In `@parasma/core`, `comments()` has them, with the slide as their `page` and their
+  place on it as `anchorX` and `anchorY`. The first 100,000 of a deck are read.
+- Presentations: a hidden slide says so in its label and is paler. It stays in its place among
+  the others, and in print it is as the others are. `load()` of `@parasma/core` gives the
+  hidden ones as `hiddenSlides`.
 
 ### Fixed
 
+- The page in view stays in view when a window or a panel changes the room for the pages and
+  they are fitted to it again. It could be the one before.
 - Documents and presentations: every preset shape has its own outline, that of the
   standard's definitions, and follows all its adjust values. A hundred of them were
   plain rectangles, among them braces and brackets, banners, scrolls, waves, action

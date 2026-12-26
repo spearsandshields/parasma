@@ -129,12 +129,14 @@ function makeHarness(pageNav?: boolean) {
     activeElement: () => activeEl,
   } as unknown as RootScope;
 
+  const toggled: string[] = [];
   const toolbar = createToolbar({
     kernel,
     scope,
     computeFit: () => 1,
     pageNav,
     onToggleComments: () => {},
+    onToggleNotes: () => void toggled.push("notes"),
     onToggleTheme: () => {},
     onToggleFullscreen: () => {},
     onPrint: () => {},
@@ -149,7 +151,7 @@ function makeHarness(pageNav?: boolean) {
   const setActive = (el: unknown): void => {
     activeEl = el;
   };
-  return { toolbar, exec, echo, nInput, nextBtn, liveSubs, setActive };
+  return { toolbar, exec, echo, nInput, nextBtn, liveSubs, setActive, toggled };
 }
 
 // el()/flash() reach for the GLOBAL document at call time (node env has none).
@@ -244,5 +246,22 @@ describe("toolbar — pure current-page consumer", () => {
     const defRoot = def.toolbar.root as unknown as FakeEl;
     def.toolbar.setDocument("word", 5, "DOCX");
     expect(find(defRoot, (n) => n.classes.has("ps-nav"))!.style.display).toBe("");
+  });
+
+  it("has a button for the notes only as long as the document has some", () => {
+    const { toolbar, toggled } = makeHarness();
+    const root = toolbar.root as unknown as FakeEl;
+    const button = find(root, (n) => n.title === "" && n.getAttribute("title") === "Speaker notes")!;
+    const isThere = () => find(root, (n) => n.children.includes(button))!.style.display !== "none";
+    toolbar.setDocument("ppt", 5, "PPTX");
+    expect(isThere()).toBe(false);
+    toolbar.setNotesAvailable(true);
+    expect(isThere()).toBe(true);
+    button.dispatch("click");
+    expect(toggled).toEqual(["notes"]);
+    toolbar.setNotesOpen(true);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    toolbar.setDocument("ppt", 3, "PPTX");
+    expect(isThere()).toBe(false);
   });
 });

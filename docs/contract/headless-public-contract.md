@@ -26,9 +26,9 @@ viewer on the same page) depends on:
 - **Event bus contract** — `Bus`, `BusEventMap`, `BusHandler`, `ReplayPolicy`.
 - **Teardown** — `runTeardown`, `TeardownStep` (the ordered Promise-returning spine
   of a viewer handle's `destroy()`).
-- **The 13 plugin factories** + their state/query/option types (`loaderPlugin`,
+- **The 14 plugin factories** + their state/query/option types (`loaderPlugin`,
   `viewportPlugin`, `zoomPlugin`, `cursorPlugin`, `linksPlugin`, `sheetsPlugin`,
-  `gridPlugin`, `commentsPlugin`, `searchPlugin`, `selectionPlugin`, `toolPlugin`,
+  `gridPlugin`, `commentsPlugin`, `notesPlugin`, `searchPlugin`, `selectionPlugin`, `toolPlugin`,
   `clipboardPlugin`, `fontsPlugin`, plus `ZOOM_MIN`/`ZOOM_MAX` and `sheetTabs`, which
   says which sheets of a workbook have a tab).
 - **Narrow plugin PORTS** — `LoaderViewer`, `CursorViewer`, `LinksViewer`. Each is a

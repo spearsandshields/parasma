@@ -1,4 +1,4 @@
-//! Rebuild a package in memory with some of its parts replaced.
+//! Rebuild a package in memory with some of its parts replaced or left out.
 //!
 //! A ZIP writer for that and nothing else (APPNOTE 6.3): replaced parts are
 //! stored uncompressed, as the result is parsed at once and dropped, and every
@@ -15,13 +15,27 @@ use zip::CompressionMethod;
 /// leading slash. `None` where the package can not be read, holds an encrypted
 /// entry, or has more in it than a ZIP without the 64-bit extension can say.
 pub(crate) fn replace_parts(original: &[u8], replacements: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
+    rebuild(original, Vec::with_capacity(original.len()), &|_| true, replacements)
+}
+
+/// The package `original` with only the entries whose names `keeps` takes. `None` as above.
+#[cfg(feature = "pml")]
+pub(crate) fn keep_parts(original: &[u8], keeps: &dyn Fn(&str) -> bool) -> Option<Vec<u8>> {
+    rebuild(original, Vec::new(), keeps, &[])
+}
+
+fn rebuild(original: &[u8], mut out: Vec<u8>, keeps: &dyn Fn(&str) -> bool, replacements: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
     let mut archive = zip::ZipArchive::new(Cursor::new(original)).ok()?;
-    let mut out = Vec::with_capacity(original.len());
     let mut directory = Vec::new();
-    let entries = u16::try_from(archive.len()).ok().filter(|&n| n < u16::MAX)?;
+    let mut entries: u16 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index_raw(i).ok()?;
         let name = entry.name().ok()?.into_owned();
+        if !keeps(&name) {
+            continue;
+        }
+        // One less than there are numbers: the last one points to the 64-bit extension.
+        entries = entries.checked_add(1).filter(|&n| n < u16::MAX)?;
         let at = u32::try_from(out.len()).ok()?;
         let new = replacements.iter().find(|(part, _)| *part == name).map(|(_, bytes)| bytes);
         let (method, crc, size) = match new {
@@ -138,6 +152,20 @@ mod tests {
         assert!(want[2].2 < 200, "the picture stays compressed");
         // The parsers read by local headers too, so those have to agree.
         assert_eq!(entries(&replace_parts(&rebuilt, &[]).unwrap()), want);
+    }
+
+    #[test]
+    #[cfg(feature = "pml")]
+    fn the_parts_that_are_not_kept_are_gone() {
+        let original = package(&[
+            ("a.xml", &b"letters ".repeat(500), CompressionMethod::Deflated),
+            ("media/large.png", &b"picture ".repeat(500), CompressionMethod::Stored),
+            ("b.xml", b"<b/>", CompressionMethod::Stored),
+        ]);
+        let kept = keep_parts(&original, &|name| name.ends_with(".xml")).unwrap();
+        let [first, _, last] = entries(&original).try_into().unwrap();
+        assert_eq!(entries(&kept), [first, last]);
+        assert!(kept.len() < 500);
     }
 
     #[test]

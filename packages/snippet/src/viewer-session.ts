@@ -21,7 +21,7 @@
 import { sniffKind, UnsupportedFormatError, type Comment, type DocumentKind } from "@parasma/core";
 import type { SearchScope, SheetInfo, ToolMode } from "@parasma/headless";
 import type { PrintOptions } from "./print";
-import type { FormulaCell, HeadlessViewerHandle } from "./types";
+import type { CommentPlace, FormulaCell, HeadlessViewerHandle } from "./types";
 
 /** The machine-grade load status. Transitions (documented contract):
  *  idle → loading (load() called) → ready (load resolved; pages may still
@@ -80,7 +80,7 @@ export interface ParasmaCommands {
   scrollToAnchorPos(page: number, y: number, x?: number): void;
   /** Bring what one of `comments` is about into view: its line, or its cell, which is
    *  selected. */
-  goToComment(comment: Pick<Comment, "page" | "anchorY" | "cell">): void;
+  goToComment(comment: CommentPlace): void;
   /** The select↔hand tool pair (text selection vs drag-to-pan; space-hold
    *  pan works in either mode). */
   setTool(mode: ToolMode): void;

@@ -18,7 +18,7 @@
  * @fontsource, and registers no custom element.
  */
 import { ZOOM_MIN, ZOOM_MAX, type Kernel, type LinkDecision } from "@parasma/headless";
-import type { BookmarkPosition, Comment, Viewer, DocumentKind, DocumentInfo } from "@parasma/core";
+import type { BookmarkPosition, Viewer, DocumentKind, DocumentInfo } from "@parasma/core";
 
 import { DomViewportAdapter } from "./adapters/dom-viewport-adapter";
 import { DomGridAdapter } from "./adapters/dom-grid-adapter";
@@ -33,7 +33,7 @@ import { createHoverThrottle } from "./hover-throttle";
 import { followsLink } from "./link-click";
 import { createPageSensor } from "./page-sense";
 import type { RootScope } from "./root-scope";
-import type { AttachDomOptions, CellHover, DevHooks, DomBinding, LinkActivateEvent } from "./types";
+import type { AttachDomOptions, CellHover, CommentPlace, DevHooks, DomBinding, LinkActivateEvent } from "./types";
 import type { FormulaCell } from "./types";
 
 const NOOP_HOOKS: DevHooks = { log() {}, mark() {}, markLoadStart() {}, refresh() {} };
@@ -334,11 +334,24 @@ export function attachDom(
       void kernel.exec("zoom.fitMode").then((mode) => {
         if (mode !== "width" && mode !== "page") return;
         const scale = computeFit(mode);
-        void kernel.exec("zoom.fit", { scale, mode });
+        const putBack = holdPage();
+        void kernel.exec("zoom.fit", { scale, mode }).then(putBack);
       });
     });
   });
   refitObserver.observe(viewerEl);
+  /** Gives what brings the page in view back to its place in the window, once that and the
+   *  pages above it have another size. */
+  function holdPage(): () => void {
+    const page = pagesContainer.querySelector<HTMLElement>(`.page[data-page="${sensor.current()}"]`);
+    if (!page) return () => {};
+    const [top, height] = [page.offsetTop - viewerEl.scrollTop, page.offsetHeight];
+    return () => {
+      if (page.offsetHeight === height) return;
+      const now = top > 0 ? top : (top * page.offsetHeight) / height;
+      viewerEl.scrollTo({ top: page.offsetTop - now, behavior: "instant" });
+    };
+  }
 
   // ── Loader/fonts status → stage tier + dev hook (CORE half) ──────────────────
   busUnsubs.push(
@@ -544,7 +557,7 @@ export function attachDom(
     cancelAnimationFrame,
   );
 
-  // ── Following a link (a page's, or the grid's) ──────────────────────────────
+  // ── Following a link (a page's, the grid's, or that of a chrome panel) ───────────────
   function follow(d: LinkDecision): void {
     if (!d) return;
     // Announce, then navigate unless a listener vetoed. The veto is
@@ -583,9 +596,13 @@ export function attachDom(
     if (sheet) fanCell(sheet.cell ?? null);
   }
 
-  function goToComment({ page, anchorY, cell }: Pick<Comment, "page" | "anchorY" | "cell">): void {
+  function goToComment({ page, anchorX, anchorY, cell }: CommentPlace): void {
     const name = cell && currentSheets[cell.sheet]?.name;
-    if (!cell || name === undefined) return scrollToAnchorPos(page, anchorY);
+    if (!cell || name === undefined) {
+      // Of a slide, all that there is room for above the place.
+      const y = anchorX === undefined ? anchorY : Math.max(0, anchorY - (viewerEl.clientHeight * 0.75) / currentScale);
+      return scrollToAnchorPos(page, y, anchorX);
+    }
     const place = `'${name.replaceAll("'", "''")}'!${cell.ref}`;
     const token = loadToken;
     void viewer.bookmarkPosition(place).then((at) => {
@@ -675,6 +692,7 @@ export function attachDom(
     computeFit,
     scrollToAnchorPos,
     goToComment,
+    follow,
     currentPage,
     pageCount: () => lastPageCount,
     getScale: () => currentScale,
@@ -700,6 +718,8 @@ export function attachDom(
       currentKind = info.documentKind;
       currentName = name;
       lastPageSize = info.pageSize;
+      viewportAdapter.setHiddenPages(info.hiddenSlides ?? []);
+      stage.dataset.kind = info.documentKind;
     },
     destroy() {
       viewerEl.removeEventListener("wheel", onViewerWheel);

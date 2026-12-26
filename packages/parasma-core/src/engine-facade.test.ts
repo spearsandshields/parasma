@@ -273,6 +273,45 @@ describe("what a workbook says of its sheets", () => {
   });
 });
 
+describe("what people wrote to the slides of a deck", () => {
+  const pptx = new TextEncoder().encode("PK\u0003\u0004ppt/presentation.xml");
+  const both = (wasm: () => object): Viewer[] => [
+    inProcViewer(wasm() as FakeWasm),
+    workerViewer(new MockTransport(wasm()), new FakeWasm()),
+  ];
+  const para = (...texts: string[]) => ({ kind: "para", para: { runs: texts.map((text) => ({ text })), level: 0 } });
+
+  it("goes through both engine arms", async () => {
+    const blocks = [para("one ", "word"), para(), para("line\nbreak")];
+    const deck = () =>
+      Object.assign(new FakeWasm(), {
+        hiddenSlides: () => [1],
+        hasSlideNotes: () => true,
+        slideNotes: (idx: number) => (idx === 2 ? { blocks } : null),
+      });
+    for (const viewer of both(deck)) {
+      expect((await viewer.load(pptx)).hiddenSlides).toEqual([1]);
+      expect(await viewer.hasSlideNotes()).toBe(true);
+      expect(await viewer.slideNotes(0)).toBeNull();
+      expect(await viewer.slideNotes(2)).toEqual({ text: "one word\n\nline\nbreak", blocks });
+      expect(await viewer.comments()).toHaveLength(1);
+    }
+  });
+
+  it("is nothing with an older engine, and in any other document", async () => {
+    for (const viewer of both(() => new FakeWasm())) {
+      expect((await viewer.load(pptx)).hiddenSlides).toEqual([]);
+      expect(await viewer.hasSlideNotes()).toBe(false);
+      expect(await viewer.slideNotes(0)).toBeNull();
+    }
+    const deck = Object.assign(new FakeWasm(), { hasSlideNotes: () => true, slideNotes: () => ({ blocks: [] }) });
+    const viewer = inProcViewer(deck);
+    expect(await viewer.load(new Uint8Array([1, 2, 3]))).not.toHaveProperty("hiddenSlides");
+    expect(await viewer.hasSlideNotes()).toBe(false);
+    expect(await viewer.slideNotes(0)).toBeNull();
+  });
+});
+
 describe("mode-conformance (Viewer in-process vs worker, tier-1 equivalence)", () => {
   it("linkRects / hitTest are equal in both modes (the latent-read correctness gain)", async () => {
     const local = inProcViewer(new FakeWasm());

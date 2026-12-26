@@ -14,7 +14,7 @@ handler may be a sync or async function — `exec` awaits it either way. Every c
 **reads** from the core `Viewer` now `await`s a `Promise`-returning Viewer method
 (`pageCount()`, `pageSize()`, `cellAt()`, `sheetInfo()`, `gridExtent()`, `gridCellAt()`,
 `linkRects()`, `linkAt()`, `bookmarkPosition()`, `comments()`, `commentRects()`,
-`gridCommentAt()`, `searchPage()`).
+`gridCommentAt()`, `hasSlideNotes()`, `slideNotes()`, `searchPage()`).
 These are **worker-ready seams**: in-process they resolve immediately; a worker RPC
 transport slots UNDER the seam, leaving every command shape and every consumer
 call site unchanged. **Consumers must already `await kernel.exec(...)`** — there is no
@@ -87,15 +87,22 @@ same ones.
 | Command | Signature | Notes |
 |---|---|---|
 | `links.linkAt` | `(q: LinkQuery) => Promise<LinkDecision>` | `{ kind:"url"; href } \| { kind:"anchor"; name; page; y; x?; sheet? } \| null`. The place is resolved internally; `sheet` is there for cells of a workbook. `page` is a page, or with `scrollX` and `scrollY` in the query the sheet whose grid shows. A refused address is `null`. |
+| `links.resolve` | `(target: string) => Promise<LinkDecision>` | The same for a link that is not on a page, by its target (`url:…` or `anchor:…`), such as the `link` of a run in the notes of a slide. |
 
-### `comments.*` — comment model + highlight↔card (Word, and the notes and threads of a workbook; empty for a deck)
+### `comments.*` — comment model + highlight↔card (Word, the notes and threads of a workbook, and the comments on slides)
 | Command | Signature | Notes |
 |---|---|---|
-| `comments.list` | `() => Comment[]` | Built on `loadComplete`. One of a workbook has a `cell` (`{ sheet, ref }`), and an answer in a thread has the id of the comment it `answers`. |
+| `comments.list` | `() => Comment[]` | Built on `loadComplete`. One of a workbook has a `cell` (`{ sheet, ref }`), one of a slide has the slide as its `page` and `anchorX` and `anchorY` for its place on it, and an answer in a thread has the id of the comment it `answers`. |
 | `comments.at` | `(q: CommentAtQuery) => Promise<number[]>` | Async; comment ids whose rects cover (x,y). With `scrollX` and `scrollY` in the query, `page` is the sheet whose grid shows, and the ids are those of the cell there. |
 | `comments.ofCell` | `(q: CommentAtQuery) => Promise<CommentsOfCell \| null>` | Async; the comments of the cell under a point of the grid, and where that cell is in its view. |
 | `comments.focused` | `() => number \| null` | Focused id. |
 | `comments.focus` | `(id: number) => void` | Focus; emits `comments:changed`. |
+
+### `notes.*` — the speaker notes of a presentation
+| Command | Signature | Notes |
+|---|---|---|
+| `notes.available` | `() => boolean` | Whether any slide has notes. Asked on `loadComplete`; `false` for other documents. |
+| `notes.of` | `(page: number) => Promise<SlideNotes \| null>` | Async; the notes of the slide `page` from 0, read when they are asked for: `{ text, blocks }`, where the blocks are those of a `DocFragment` and each paragraph has its `level`. A link that must not be followed is not in it. For the others see `links.resolve`. |
 
 ### `search.*` — full-text search engine logic
 | Command | Signature | Notes |
@@ -124,7 +131,7 @@ TSDoc + replay policy). Summary by replay policy:
 ### Sticky — `"latest"` (a late subscriber replays the last payload)
 `loadComplete` · `loader:loaded` · `loader:status-changed` · `loader:load-started` ·
 `fonts:status-changed` · `fonts:ready` · `zoom:changed` · `sheets:changed` ·
-`grid:mode-changed` · `grid:resetup` · `comments:changed` · `search:changed`
+`grid:mode-changed` · `grid:resetup` · `comments:changed` · `notes:changed` · `search:changed`
 
 ### Accumulating — `"accumulate"` (replays every retained payload, in order)
 `pageReady` (one per page index laid out — mirrors the Viewer's per-index catch-up)

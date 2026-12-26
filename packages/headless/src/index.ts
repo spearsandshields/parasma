@@ -7,7 +7,7 @@
  * The barrel is TIERED into two clearly-bannered sections:
  *
  *   • @public   — the blessed contract a BYO-chrome consumer depends on: the
- *                 Kernel, the 13 plugin factories + their state/query/option
+ *                 Kernel, the 14 plugin factories + their state/query/option
  *                 types, KernelContext, the narrow plugin PORTS, the clipboard
  *                 flavor serializers, DocumentInfo, and the ordered-teardown
  *                 primitive.
@@ -46,7 +46,7 @@ export type { Bus, BusEventMap, BusHandler, ReplayPolicy } from "./bus";
 export { runTeardown } from "./teardown";
 export type { TeardownStep } from "./teardown";
 
-// ── The 13 plugin factories + their public state/query/option types ──────────
+// ── The 14 plugin factories + their public state/query/option types ──────────
 export { loaderPlugin } from "./plugins/loader";
 export type { LoaderStatus } from "./plugins/loader";
 
@@ -69,6 +69,8 @@ export type { GridState, GridMode, GridCellQuery } from "./plugins/grid";
 
 export { commentsPlugin } from "./plugins/comments";
 export type { CommentsState, CommentAtQuery, CommentsOfCell } from "./plugins/comments";
+
+export { notesPlugin } from "./plugins/notes";
 
 export { searchPlugin } from "./plugins/search";
 export type {

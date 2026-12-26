@@ -542,8 +542,8 @@
   min-height: 0;
   display: flex;
   /* `clip`, NOT `hidden`: the stage is a fixed frame, never a scroll surface
-   * (the .ps-viewer child owns scrolling). The closed .ps-comments drawer parks
-   * itself one full width off the right edge (translateX(100%)), so the stage's
+   * (the .ps-viewer child owns scrolling). A closed drawer (.ps-comments, .ps-notes)
+   * parks itself one full width off the right edge (translateX(100%)), so the stage's
    * scrollWidth exceeds its clientWidth. `overflow: hidden` clips that but leaves
    * the box a SCROLL CONTAINER — Firefox/Zen then scrolls it horizontally on a
    * descendant focus / scrollIntoView (the explorer's revealActivePath), shoving
@@ -602,6 +602,14 @@
 }
 .ps-pages .page canvas {
   display: block;
+}
+/* A slide that a show passes over is paler, and what is white in it is grey. Its canvas is as
+ * every other. */
+.ps-pages .page[data-hidden] {
+  background: #d4d4d4;
+}
+.ps-pages .page[data-hidden] canvas {
+  opacity: 0.45;
 }
 .ps-pages .page-num {
   position: absolute;
@@ -776,8 +784,9 @@
   background: var(--ps-inset);
 }
 
-/* ── Comments drawer ─────────────────────────────────────────────────────── */
-.ps-comments {
+/* ── Comments and notes drawers ──────────────────────────────────────────── */
+.ps-comments,
+.ps-notes {
   position: absolute;
   top: 0;
   right: 0;
@@ -789,23 +798,33 @@
   flex-direction: column;
   transform: translateX(100%);
   opacity: 0;
-  /* Hidden once it is closed, so that Tab does not go through its cards. */
+  /* Hidden once it is closed, so that Tab does not go through it. */
   visibility: hidden;
   transition: transform 0.24s cubic-bezier(0.2, 0.7, 0.2, 1), opacity 0.24s ease, visibility 0.24s;
   z-index: 8;
   box-shadow: var(--ps-shadow);
 }
-.ps-comments[data-open="1"] {
+.ps-comments[data-open="1"],
+.ps-notes[data-open="1"] {
   transform: translateX(0);
   opacity: 1;
   visibility: visible;
 }
-/* A sheet stands beside the drawer where there is room, so that the cells which that goes to
- * are not under it. */
-.ps-stage:has(> .ps-comments[data-open="1"]) .ps-gridview {
+/* A sheet, and a slide, stands beside the drawer where there is room, so that the places which
+ * that goes to, or speaks of, are not under it. */
+.ps-stage:has(> .ps-comments[data-open="1"]) .ps-gridview,
+.ps-stage[data-kind="ppt"]:has(> :is(.ps-comments, .ps-notes)[data-open="1"]) .ps-viewer {
   margin-right: clamp(0px, 100% - 400px, 320px);
 }
-.ps-comments-head {
+/* Room below the last slide, so that each of them comes to the top, where the page in view is,
+ * and its notes with it. */
+.ps-stage:has(> .ps-notes[data-open="1"]) .ps-viewer::after {
+  content: "";
+  display: block;
+  height: calc(100% - 200px);
+}
+.ps-comments-head,
+.ps-notes-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -824,6 +843,46 @@
   display: flex;
   flex-direction: column;
   gap: var(--ps-s2);
+}
+/* The notes of the slide in view: a text to read, select and copy. */
+.ps-notes-text {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: var(--ps-s4);
+  font-family: var(--ps-font-ui);
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--ps-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.ps-notes-text:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: -2px;
+}
+.ps-notes-line {
+  padding-inline-start: calc(var(--ps-level, 0) * 1.4em);
+}
+/* The lines of a paragraph in a list begin where its first word does. */
+.ps-notes-line[data-list] {
+  padding-inline-start: calc((var(--ps-level, 0) + 1) * 1.4em);
+  text-indent: -1.4em;
+}
+.ps-notes-mark {
+  display: inline-block;
+  min-width: 1.4em;
+  text-indent: 0;
+  color: var(--ps-text-muted);
+}
+.ps-notes-text a {
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.ps-notes-none {
+  color: var(--ps-text-muted);
 }
 .ps-card {
   padding: var(--ps-s3);
@@ -1697,6 +1756,7 @@
 .ps-gridview,
 .ps-tabs,
 .ps-comments-list,
+.ps-notes-text,
 .ps-explorer-tree,
 .ps-dev-body {
   scrollbar-width: thin;
@@ -1706,6 +1766,7 @@
 .ps-gridview::-webkit-scrollbar,
 .ps-tabs::-webkit-scrollbar,
 .ps-comments-list::-webkit-scrollbar,
+.ps-notes-text::-webkit-scrollbar,
 .ps-explorer-tree::-webkit-scrollbar,
 .ps-dev-body::-webkit-scrollbar {
   width: 8px;
@@ -1715,6 +1776,7 @@
 .ps-gridview::-webkit-scrollbar-thumb,
 .ps-tabs::-webkit-scrollbar-thumb,
 .ps-comments-list::-webkit-scrollbar-thumb,
+.ps-notes-text::-webkit-scrollbar-thumb,
 .ps-explorer-tree::-webkit-scrollbar-thumb,
 .ps-dev-body::-webkit-scrollbar-thumb {
   background: var(--ps-hairline-strong);
@@ -1724,6 +1786,7 @@
 .ps-gridview::-webkit-scrollbar-track,
 .ps-tabs::-webkit-scrollbar-track,
 .ps-comments-list::-webkit-scrollbar-track,
+.ps-notes-text::-webkit-scrollbar-track,
 .ps-explorer-tree::-webkit-scrollbar-track,
 .ps-dev-body::-webkit-scrollbar-track {
   background: transparent;

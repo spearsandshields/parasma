@@ -2,10 +2,12 @@
  * plugin-links — the SINGLE OWNER of the link/anchor CLICK DECISION.
  *
  * A DOM-free, store-less PURE-DECISION plugin (mirrors plugin-cursor): it holds
- * no slice and never touches the DOM, window, or canvas. It exposes ONE query
- * command, `links.linkAt({page,x,y}) => LinkDecision`, that maps a CONTENT
+ * no slice and never touches the DOM, window, or canvas. Its query command
+ * `links.linkAt({page,x,y}) => LinkDecision` maps a CONTENT
  * coordinate to what a click there would activate — an external url, an internal
  * anchor (with its bookmark already resolved to a {page,y} target), or nothing.
+ * `links.resolve(target)` does so for a link that is not on a page, such as one in the
+ * notes of a slide.
  *
  * Plugin DECIDES; consumer APPLIES. The CONSUMER (e.g. @parasma/snippet) owns the single
  * `click` applier: it maps the click event → page + content-coord (dividing by
@@ -48,6 +50,7 @@ import type { LinksViewer } from "./ports";
 declare module "../commands" {
   interface CommandMap {
     "links.linkAt": (q: LinkQuery) => Promise<LinkDecision>;
+    "links.resolve": (target: string) => Promise<LinkDecision>;
   }
 }
 
@@ -66,7 +69,7 @@ export interface LinkQuery {
 }
 
 /**
- * The pure decision returned by `links.linkAt`:
+ * The pure decision returned by `links.linkAt` and `links.resolve`:
  *  - a `url` variant carrying the external href, or
  *  - an `anchor` variant carrying the name of the place (a bookmark, `slide:2`,
  *    `'My Sheet'!A1:B2`) + where it is, {page,y} and for cells their `sheet`, or
@@ -115,13 +118,10 @@ export function linksPlugin(viewer: LinksViewer): Plugin {
     id: "links",
 
     initialize(ctx: KernelContext) {
-      // The single PURE decision. Now async: the Viewer reads (linkAt,
-      // bookmarkPosition) are worker-ready seams — awaited internally so
-      // links.linkAt stays ONE command (a click tolerates the microtask hop).
-      unsubs.push(
-        ctx.commands.register("links.linkAt", async (q: LinkQuery): Promise<LinkDecision> => {
-        const target = await viewer.linkAt(surfaceOf(q), q.x, q.y);
-        const link = target === null ? null : readTarget(target);
+      // The single PURE decision. Async, as the Viewer reads (linkAt, bookmarkPosition)
+      // are worker-ready seams; they are awaited here so that a click is one command.
+      const resolve = async (target: string): Promise<LinkDecision> => {
+        const link = readTarget(target);
         if (link?.kind !== "anchor") return link;
 
         // Internal link → resolve the place HERE (single place for link-decision
@@ -130,7 +130,13 @@ export function linksPlugin(viewer: LinksViewer): Plugin {
         // no target.
         const pos = await viewer.bookmarkPosition(link.name);
         return pos && { ...link, ...pos };
-      }),
+      };
+      unsubs.push(
+        ctx.commands.register("links.resolve", resolve),
+        ctx.commands.register("links.linkAt", async (q: LinkQuery): Promise<LinkDecision> => {
+          const target = await viewer.linkAt(surfaceOf(q), q.x, q.y);
+          return target === null ? null : resolve(target);
+        }),
       );
     },
 

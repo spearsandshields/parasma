@@ -22,6 +22,7 @@
  *   - {@link SheetsViewer}    → sheetsPlugin    (the sheet model read)
  *   - {@link GridViewer}      → gridPlugin      (extent + cell/pane hit-tests)
  *   - {@link CommentsViewer}  → commentsPlugin  (comment model + rect hit-test)
+ *   - {@link NotesViewer}     → notesPlugin     (the notes of one slide)
  *   - {@link SearchViewer}    → searchPlugin    (page/sheet iteration + highlight)
  *   - {@link SelectionViewer} → selectionPlugin (the full hit-test/set/clear surface)
  *   - {@link ClipboardViewer} → clipboardPlugin (extract + image/chart seams)
@@ -83,6 +84,12 @@ export type GridViewer = Pick<Viewer, "gridExtent" | "gridCellAt" | "gridPaneInf
  * read + the per-page comment-rect hit-test.
  */
 export type CommentsViewer = Pick<Viewer, "comments" | "commentRects" | "gridCommentAt">;
+
+/**
+ * @public The Viewer surface {@link notesPlugin} needs: whether a presentation has notes of
+ * its speaker, and those of one slide.
+ */
+export type NotesViewer = Pick<Viewer, "hasSlideNotes" | "slideNotes">;
 
 /**
  * @public The Viewer surface {@link searchPlugin} needs: the SML/WML iteration

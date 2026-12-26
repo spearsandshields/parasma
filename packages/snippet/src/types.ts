@@ -266,6 +266,9 @@ export interface SnippetEventMap {
 
 export type SnippetEvent = keyof SnippetEventMap;
 
+/** Where in the document a comment is. */
+export type CommentPlace = Pick<Comment, "page" | "anchorX" | "anchorY" | "cell">;
+
 /** The comments of a cell, and where that is in the window: CSS px as in a `DOMRect`. */
 export interface CellHover {
   comments: Comment[];
@@ -378,8 +381,12 @@ export interface DomBinding {
   onCommentFocus(cb: (id: number) => void): () => void;
   /** Subscribe to the comments of the cell under the pointer. */
   onCommentHover(cb: (at: CellHover | null) => void): () => void;
-  /** Bring what a comment is about into view: the line of a text, or the cell, which is selected. */
-  goToComment(comment: Pick<Comment, "page" | "anchorY" | "cell">): void;
+  /** Bring what a comment is about into view: the line of a text, its place on a slide, or the
+   *  cell, which is selected. */
+  goToComment(comment: CommentPlace): void;
+  /** Follow a link, as a click on a page does: the `linkActivate` event first, then its place
+   *  or, in a new tab, its address. For links outside of the pages (`links.resolve`). */
+  follow(link: LinkDecision): void;
   /** Capture the current scroll anchor (topmost page + in-page fraction). */
   captureScrollAnchor(): { page: number; frac: number } | null;
   /** Restore a captured scroll anchor. */
@@ -554,9 +561,9 @@ export interface HeadlessViewerHandle {
   scrollToGridContent(contentX: number, contentY: number): void;
   /** Smooth-scroll a page-space anchor into view (paged modes). STABLE. */
   scrollToAnchorPos(page: number, y: number, x?: number): void;
-  /** Bring what a comment of `comments:changed` is about into view: its line in a text, or
-   *  its cell, which is selected. STABLE. */
-  goToComment(comment: Pick<Comment, "page" | "anchorY" | "cell">): void;
+  /** Bring what a comment of `comments:changed` is about into view: its line in a text, its
+   *  place on a slide, or its cell, which is selected. STABLE. */
+  goToComment(comment: CommentPlace): void;
   /**
    * Print the document (word/pptx; spreadsheets reject — print ranges are
    * deferred). Rasterizes pages sequentially (one live canvas — the memory

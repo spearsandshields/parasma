@@ -2,7 +2,7 @@
  * @parasma/snippet — the batteries-included drop-in viewer tier.
  *
  * Layers: @parasma/core (engine) → @parasma/headless (plugins) → @parasma/snippet
- * (default UI). Composes the 13 headless plugins + the DOM adapters behind a
+ * (default UI). Composes the 14 headless plugins + the DOM adapters behind a
  * polished, format-aware default chrome with a toggleable developer instrument.
  *
  *   import { mountViewer } from "@parasma/snippet";

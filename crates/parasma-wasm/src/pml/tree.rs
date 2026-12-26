@@ -130,6 +130,8 @@ pub(super) struct Part {
     pub(super) tx_styles: Option<RawXmlElement>,
     /// `@showMasterSp` of a layout (§19.3.1.39) or a slide (§19.3.1.38), if it is off.
     pub(super) hides_master: bool,
+    /// `@show` of a slide, the same.
+    pub(super) is_hidden: bool,
     /// The placeholders of a layout or a master, which draw nothing. The slides take their
     /// places and styles.
     pub(super) places: Vec<Sp>,
@@ -230,8 +232,8 @@ impl<'b> Reader<'_, 'b> {
             "txStyles" => part.tx_styles = Some(element),
             _ => self.object(&element, &on_slide),
         })?;
-        let hides_master = raw_attr(&root, "showMasterSp").is_some_and(|shows| !crate::on_off(shows));
-        Some(Part { hides_master, places: self.places, items: self.items, ..part })
+        let is_off = |name| raw_attr(&root, name).is_some_and(|shows| !crate::on_off(shows));
+        Some(Part { hides_master: is_off("showMasterSp"), is_hidden: is_off("show"), places: self.places, items: self.items, ..part })
     }
 
     fn background(&mut self, element: &RawXmlElement) -> Option<Bg> {
@@ -462,9 +464,13 @@ fn drawing_id(data: &[u8]) -> Option<String> {
     }
 }
 
-/// Which placeholder an object is (`p:nvPr/p:ph`).
+/// Which placeholder an object is.
 fn placeholder(element: &RawXmlElement) -> Option<Ph> {
-    let nv = elements(element).find(|e| xml_local_name(&e.name).starts_with("nv"))?;
+    ph_of(elements(element).find(|e| xml_local_name(&e.name).starts_with("nv"))?)
+}
+
+/// Which placeholder the object with the properties `nv` is (`p:nvPr/p:ph`).
+pub(super) fn ph_of(nv: &RawXmlElement) -> Option<Ph> {
     let ph = child(child(nv, "nvPr")?, "ph")?;
     Some(Ph { kind: raw_attr(ph, "type").map(str::to_owned), idx: raw_attr(ph, "idx").and_then(|idx| idx.trim().parse().ok()).unwrap_or(0) })
 }

@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::rc::Rc;
 
-use ooxml_opc::{Package, Relationships};
+use ooxml_opc::{rels_path_for, Package, Relationships};
 
 /// The fork's shared relationship-type URIs (`OFFICE_DOCUMENT`, `THEME`,
 /// `CHART`, …) — re-exported so the format modules stop re-spelling them.
@@ -89,7 +89,10 @@ impl<'a> OpcPackage<'a> {
         if let Some(cached) = self.rels.get(part_path) {
             return cached.clone();
         }
-        let parsed = Rc::new(self.pkg.read_part_relationships(part_path).unwrap_or_default());
+        // By the name, and not by the parser's own call for it, which goes through the names of
+        // all parts first: a deck with 20,000 slides asks 20,000 times.
+        let xml = self.read_part(&rels_path_for(part_path));
+        let parsed = Rc::new(xml.and_then(|xml| Relationships::parse(&xml[..]).ok()).unwrap_or_default());
         self.rels.insert(part_path.to_string(), parsed.clone());
         parsed
     }

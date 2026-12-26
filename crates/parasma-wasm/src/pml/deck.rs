@@ -9,6 +9,7 @@ use ooxml_dml::types::{CTStyleMatrix, CTTextListStyle};
 use ooxml_pml::types::CTSlideMasterTextStyles;
 use ooxml_xml::RawXmlElement;
 
+use super::notes::Written;
 use super::table_styles::TableStyles;
 use super::tree::{each_element, Bg, Files, Item, Part, Reader, Sp};
 use super::{DEFAULT_SLD_CX_EMU, DEFAULT_SLD_CY_EMU, REL_SLIDE};
@@ -38,6 +39,7 @@ pub(super) struct Deck {
     pub(super) table_styles: TableStyles,
     /// The slides that are blank because they cannot be read, from 0.
     pub(super) unread: Vec<usize>,
+    pub(super) written: Option<Written>,
 }
 
 /// A master (`p:sldMaster`, §19.3.1.42), as far as its slides take from it.
@@ -79,6 +81,8 @@ pub(super) struct Slide {
     /// What a field with the number of the slide shows (`a:fld` of the type `slidenum`,
     /// §21.1.2.2.4).
     pub(super) number: String,
+    /// Whether a show passes over it (`@show`).
+    pub(super) is_hidden: bool,
     hides_master: bool,
 }
 
@@ -119,16 +123,16 @@ impl Deck {
         // `p:presentation@firstSlideNum` (§19.2.1.26).
         let first: i64 = raw_attr(&root, "firstSlideNum").and_then(|n| n.trim().parse::<i32>().ok()).unwrap_or(1).into();
 
-        let slides = slide_parts(&mut files.pkg, &path, &ids);
-        files.count = slides.len();
-        for (place, part) in slides.iter().enumerate() {
+        let parts = slide_parts(&mut files.pkg, &path, &ids);
+        files.count = parts.len();
+        for (place, part) in parts.iter().enumerate() {
             files.slides.entry(part.clone()).or_insert(place);
         }
         let table_styles = files.pkg.related(&path, REL_TABLE_STYLES).into_iter().next().unwrap_or_else(|| "ppt/tableStyles.xml".to_string());
         let table_styles = files.pkg.read_part_string(&table_styles).map(|xml| TableStyles::read(&xml)).unwrap_or_default();
 
         let mut unread = Vec::new();
-        let slides = slides.iter().enumerate().map(|(place, path)| {
+        let slides = parts.iter().enumerate().map(|(place, path)| {
             made.slide(&mut files, path, place).unwrap_or_else(|| {
                 unread.push(place);
                 Slide::default()
@@ -136,7 +140,8 @@ impl Deck {
         });
         let slides = slides.zip(first..).map(|(slide, number)| Slide { number: number.to_string(), ..slide });
         let slides = slides.collect();
-        Some(Deck { size, slides, images: files.images, charts: files.charts, table_styles, unread })
+        let written = Written::find(&mut files, bytes, &path, &parts);
+        Some(Deck { size, slides, images: files.images, charts: files.charts, table_styles, unread, written })
     }
 }
 
@@ -185,8 +190,8 @@ impl Made {
             Some(Bg::Style(style)) => style_fill(style, layout.master.format.as_deref(), &scheme),
             None => None,
         };
-        let hides_master = part.hides_master;
-        Some(Slide { items: part.items, theme, bg, layout, default_text: self.default_text.clone(), number: String::new(), hides_master })
+        let Part { items, is_hidden, hides_master, .. } = part;
+        Some(Slide { items, theme, bg, layout, default_text: self.default_text.clone(), number: String::new(), is_hidden, hides_master })
     }
 
     fn layout(&mut self, files: &mut Files, path: String) -> Rc<Layout> {

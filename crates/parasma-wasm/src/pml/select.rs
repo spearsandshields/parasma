@@ -299,6 +299,12 @@ fn frag_list(p: &BodyParagraph) -> Option<FragList> {
     Some(FragList { ordered, num_id: ordered.into(), level, value: value.into(), fmt: fmt.to_string(), marker: bullet.run.shown() })
 }
 
+/// All of `p`, as it is copied.
+pub(super) fn whole_paragraph(p: &BodyParagraph) -> FragPara {
+    let runs = p.runs.iter().filter(|run| !run.text.is_empty()).map(|run| frag_run(run, &run.text)).collect();
+    FragPara { runs, alignment: align_str(p.align), dir: "ltr", list: frag_list(p) }
+}
+
 /// Extract the LOGICAL-order `DocFragment` for a stored selection over its
 /// target (one shape/cell). Each covered paragraph becomes a
 /// `Block::Para` with the runs that are covered of it. A blank covered

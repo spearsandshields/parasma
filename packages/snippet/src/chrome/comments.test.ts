@@ -8,98 +8,15 @@ import type { Kernel } from "@parasma/headless";
 import type { RootScope } from "../root-scope";
 import { createCommentBox } from "./comment-box";
 import { createCommentsPanel } from "./comments-panel";
-
-type Listener = (ev: Record<string, unknown>) => void;
-
-class Target {
-  listeners = new Map<string, Set<Listener>>();
-  addEventListener(type: string, cb: Listener): void {
-    this.listeners.set(type, (this.listeners.get(type) ?? new Set()).add(cb));
-  }
-  removeEventListener(type: string, cb: Listener): void {
-    this.listeners.get(type)?.delete(cb);
-  }
-  fire(type: string, ev: Record<string, unknown> = {}): void {
-    for (const cb of [...(this.listeners.get(type) ?? [])]) cb({ preventDefault() {}, ...ev });
-  }
-}
-
-let focused: El | null = null;
-
-class El extends Target {
-  className = "";
-  nodes: (El | string)[] = [];
-  parent: El | null = null;
-  attrs = new Map<string, string>();
-  style: Record<string, string> = {};
-  hidden = false;
-  tabIndex = -1;
-  scrollTop = 0;
-  offsetWidth = 200;
-  offsetHeight = 100;
-  box = { left: 0, top: 0, width: 0, height: 0 };
-  get children(): El[] {
-    return this.nodes.filter((n) => n instanceof El);
-  }
-  get childElementCount(): number {
-    return this.children.length;
-  }
-  get dataset(): Record<string, string | undefined> {
-    return { id: this.attrs.get("data-id") };
-  }
-  get textContent(): string {
-    return this.nodes.map((n) => (typeof n === "string" ? n : n.textContent)).join("");
-  }
-  set textContent(text: string) {
-    this.nodes = [text];
-  }
-  setAttribute(name: string, value: string): void {
-    this.attrs.set(name, value);
-  }
-  getAttribute(name: string): string | null {
-    return this.attrs.get(name) ?? null;
-  }
-  removeAttribute(name: string): void {
-    this.attrs.delete(name);
-  }
-  toggleAttribute(name: string, on: boolean): void {
-    if (on) this.attrs.set(name, "");
-    else this.attrs.delete(name);
-  }
-  append(...nodes: (El | string)[]): void {
-    for (const node of nodes) {
-      if (node instanceof El) node.parent = this;
-      this.nodes.push(node);
-    }
-  }
-  replaceChildren(...nodes: (El | string)[]): void {
-    this.nodes = [];
-    this.append(...nodes);
-  }
-  remove(): void {
-    if (this.parent) this.parent.nodes = this.parent.nodes.filter((n) => n !== this);
-    this.parent = null;
-  }
-  querySelectorAll(selector: string): El[] {
-    const own = this.children.filter((c) => `.${c.className}` === selector);
-    return [...own, ...this.children.flatMap((c) => c.querySelectorAll(selector))];
-  }
-  getBoundingClientRect(): El["box"] {
-    return this.box;
-  }
-  scrollIntoView(): void {}
-  focus(): void {
-    focused = this;
-  }
-}
+import { El, installDocument, keyboard, removeDocument, Target, type Listener } from "./fake-dom";
 
 beforeEach(() => {
   vi.useFakeTimers();
-  (globalThis as { document?: unknown }).document = { createElement: () => new El(), createTextNode: (text: string) => text };
+  installDocument();
 });
 afterEach(() => {
   vi.useRealTimers();
-  delete (globalThis as { document?: unknown }).document;
+  removeDocument();
 });
 
 const comment = (id: number, more: Partial<Comment> = {}): Comment => ({
@@ -245,7 +162,7 @@ it("makes no cards while it is closed, and then two hundred at a time", () => {
   const more = () => root.querySelectorAll(".ps-btn");
   more()[0]!.fire("click");
   expect(cards()).toHaveLength(400);
-  expect(focused, "the keyboard goes on with the first new one").toBe(cards()[200]);
+  expect(keyboard.at, "the keyboard goes on with the first new one").toBe(cards()[200]);
   more()[0]!.fire("click");
   expect(cards()).toHaveLength(450);
   expect(more(), "nothing more to show").toEqual([]);
@@ -253,7 +170,7 @@ it("makes no cards while it is closed, and then two hundred at a time", () => {
   expect([panel.count, cards().length, root.getAttribute("data-open")]).toEqual([0, 0, null]);
 });
 
-it("says at which cell each one is", () => {
+it("says at which cell or slide each one is", () => {
   const where = (cards: El[]) => cards.map((card) => part(card, "ps-card-cell"));
   const comments = [comment(1), comment(2, { cell: { sheet: 1, ref: "C3" } }), comment(3, { cell: undefined, author: "" })];
   const two = panelOf(comments);
@@ -263,6 +180,9 @@ it("says at which cell each one is", () => {
   const one = panelOf([comment(1)], ["One"]);
   one.panel.open();
   expect(where(one.cards())).toEqual(["B2"]);
+  const deck = panelOf([comment(1, { cell: undefined, page: 4, anchorX: 0 })], []);
+  deck.panel.open();
+  expect(where(deck.cards())).toEqual(["Slide 5"]);
 });
 
 it("goes to the cell of a card by a click, by Enter and by the space bar", () => {

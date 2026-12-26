@@ -44,6 +44,7 @@ describe("chrome barrel — side-effect freedom", () => {
       "createCommentsPanel",
       "createExplorer",
       "createFormulaBar",
+      "createNotesPanel",
       "createSearchBox",
       "createSheetTabs",
       "createToolbar",

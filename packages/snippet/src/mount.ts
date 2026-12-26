@@ -2,9 +2,9 @@
 /**
  * mountViewer — the batteries-included default viewer. REBUILT ON the chrome-free
  * composition seam: it constructs the `.parasma-snippet` wrapper,
- * calls {@link createHeadlessViewer} (the DRY core: Viewer + kernel + 13 plugins +
+ * calls {@link createHeadlessViewer} (the DRY core: Viewer + kernel + 14 plugins +
  * the 6 DOM adapters + the interaction wiring + the load lifecycle), then LAYERS
- * the default chrome (toolbar / formula bar / sheet tabs / comments panel / search
+ * the default chrome (toolbar / formula bar / sheet tabs / comments and notes panels / search
  * box / explorer / dev shell) on the returned `dom` binding. It is NOT a parallel
  * copy of the core — the demo renders + behaves byte-identical because the same
  * core code runs; only the chrome is composed here.
@@ -25,6 +25,7 @@ import { createFormulaBar } from "./chrome/formula-bar";
 import { createSheetTabs } from "./chrome/sheet-tabs";
 import { createCommentsPanel } from "./chrome/comments-panel";
 import { createCommentBox } from "./chrome/comment-box";
+import { createNotesPanel } from "./chrome/notes-panel";
 import { createSearchBox } from "./chrome/search-box";
 import { createExplorer, type ExplorerHandle } from "./chrome/explorer";
 import { icon } from "./chrome/icons";
@@ -129,10 +130,14 @@ export async function mountViewer(
   for (const fn of bootHookQueue) fn(devShell);
   bootHookQueue.length = 0;
 
-  // ── Comments panel + search box ─────────────────────────────────────────────
+  // ── Comments and notes panels + search box ───────────────────────────────────
   const commentsPanel = createCommentsPanel({
     kernel,
     reveal: (comment) => dom.goToComment(comment),
+  });
+  const notesPanel = createNotesPanel({
+    kernel,
+    follow: (link) => dom.follow(link),
   });
   const searchBox = createSearchBox({
     kernel,
@@ -154,6 +159,7 @@ export async function mountViewer(
     computeFit: dom.computeFit,
     pageNav: options.toolbarPageNav,
     onToggleComments: () => commentsPanel.toggle(),
+    onToggleNotes: () => notesPanel.toggle(),
     onToggleTheme: () => {
       stopThemeAuto?.();
       stopThemeAuto = null;
@@ -174,7 +180,16 @@ export async function mountViewer(
   toolbar.root.insertBefore(toolSeg, toolbar.root.querySelector(".ps-spacer"));
 
   commentsPanel.onCountChange((n) => toolbar.setCommentCount(n));
-  commentsPanel.onOpenChange((open) => toolbar.setCommentsOpen(open));
+  notesPanel.onAvailableChange((available) => toolbar.setNotesAvailable(available));
+  // Both drawers are in one place, so one of them is open at a time.
+  commentsPanel.onOpenChange((open) => {
+    toolbar.setCommentsOpen(open);
+    if (open) notesPanel.close();
+  });
+  notesPanel.onOpenChange((open) => {
+    toolbar.setNotesOpen(open);
+    if (open) commentsPanel.close();
+  });
 
   // ── Explorer panel (OPT-IN) ─────────────────────────────────────────────────
   let explorer: ExplorerHandle | null = null;
@@ -210,7 +225,7 @@ export async function mountViewer(
   dom.workspace.prepend(formulaBar.root);
   dom.workspace.append(sheetTabs.root);
   root.append(devShell.root);
-  stage.append(commentsPanel.root, searchBox.root);
+  stage.append(commentsPanel.root, notesPanel.root, searchBox.root);
   const commentBox = createCommentBox({ scope, stage });
 
   // ── Chrome bus subscriptions (the CHROME half — core subs already ran) ───────
@@ -325,6 +340,7 @@ export async function mountViewer(
     // switch to word/ppt leaves it hidden).
     formulaBar.setActive(false);
     commentsPanel.close();
+    notesPanel.close();
     searchBox.close();
     toolbar.resetForLoad();
     pendingPageCount = 0;
@@ -491,6 +507,7 @@ export async function mountViewer(
         () => toolbar.destroy(),
         () => sheetTabs.destroy(),
         () => commentsPanel.destroy(),
+        () => notesPanel.destroy(),
         () => commentBox.destroy(),
         () => searchBox.destroy(),
         () => explorer?.destroy(),

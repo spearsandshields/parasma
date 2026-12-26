@@ -230,10 +230,10 @@ export interface CommentRect {
 
 /**
  * One comment (display-only): of a Word document, joined to its range-start
- * position, or of a workbook, where it belongs to a {@link cell} and is a note, a
- * comment or an answer to one. Engine data only — all presentation (panel, card markup,
- * highlight colour, formatting of `date`) is the consumer's responsibility (`color` is
- * merely a per-author suggestion). A deck reports none.
+ * position, of a workbook, where it belongs to a {@link cell} and is a note, a
+ * comment or an answer to one, or of a slide, with an {@link anchorX}. Engine data only —
+ * all presentation (panel, card markup, highlight colour, formatting of `date`) is the
+ * consumer's responsibility (`color` is merely a per-author suggestion).
  */
 export interface Comment {
   /** Stable as long as the document is open (`w:id` in Word). */
@@ -249,6 +249,8 @@ export interface Comment {
   page: number;
   /** Top of the range-start line, in layout px within the page. */
   anchorY: number;
+  /** Only of a comment on a slide: where on it that stands, together with `anchorY`. */
+  anchorX?: number;
   /** Per-author colour suggestion `#rrggbb`; the consumer decides final paint. */
   color: string;
   /** The cell that it belongs to: the index of its sheet and its reference, like `B7`. */
@@ -545,6 +547,19 @@ export type FragBlock =
   | { kind: "para"; para: FragPara }
   | { kind: "table"; table: FragTable };
 
+/** A paragraph of speaker notes. */
+export interface NotesPara extends FragPara {
+  /** Its level, from 0, whether it is in a list or not. */
+  level: number;
+}
+
+/** The notes that a speaker has for a slide: a {@link DocFragment} of paragraphs, and all that they say. */
+export interface SlideNotes {
+  /** Their letters without bullets and numbers, the paragraphs and lines parted by `\n`. */
+  text: string;
+  blocks: { kind: "para"; para: NotesPara }[];
+}
+
 /** The extraction result. `blocks` in LOGICAL document order. */
 export interface DocFragment {
   blocks: FragBlock[];
@@ -676,6 +691,11 @@ export interface DocumentInfo {
    * first visible one where that is hidden or cannot be read.
    */
   activeSheet?: number;
+  /**
+   * Presentations only: the slides that a show passes over, by their page numbers from 0.
+   * They are pages like the others, and it is for the UI to say that they are hidden.
+   */
+  hiddenSlides?: number[];
 }
 
 /**
@@ -1870,6 +1890,7 @@ export class Viewer {
     this.#pageSize = this.#engine.capabilities.inProcessDoc
       ? (this.#wasm.pageSize(0) as PageSize)
       : await this.#engine.pageSize(0);
+    const hiddenSlides = await this.#engine.hiddenSlides();
 
     // Slide text uses the deck's run fonts; the generic font plan applies
     // via the PML arm of fontFamiliesUsed.
@@ -1910,7 +1931,7 @@ export class Viewer {
       });
 
     this.#documentKind = "ppt";
-    return { pageSize: this.#pageSize, documentKind: "ppt" };
+    return { pageSize: this.#pageSize, documentKind: "ppt", hiddenSlides };
   }
 
   /**
@@ -2582,7 +2603,7 @@ export class Viewer {
   }
 
   /**
-   * The comments of a Word document or a workbook (display-only), in its order.
+   * The comments of a document (display-only), in its order.
    * Valid only after `loadComplete` (positions exist only after layout). Returns `[]`
    * where there are none. The consumer owns all presentation — see {@link Comment}.
    *
@@ -2591,8 +2612,35 @@ export class Viewer {
    */
   async comments(): Promise<Comment[]> {
     this.#assertAlive();
-    if (this.#documentKind === "ppt") return [];
     return this.#engine.comments();
+  }
+
+  /**
+   * Whether any slide of a presentation has notes of its speaker. A placeholder without a
+   * text is none.
+   *
+   * Worker-ready async seam. A wasm build that does not have it yet answers `false`. `@public`
+   */
+  async hasSlideNotes(): Promise<boolean> {
+    this.#assertAlive();
+    return this.#documentKind === "ppt" && this.#engine.hasSlideNotes();
+  }
+
+  /**
+   * The notes that a speaker has for the slide `idx` from 0, or `null` if there are none.
+   * They are read from the file when they are asked for. The address of a link in them is as
+   * the file has it: see `sanitizeHref` of `@parasma/headless` before opening one.
+   *
+   * Worker-ready async seam. A wasm build that does not have it yet answers `null`. `@public`
+   */
+  async slideNotes(idx: number): Promise<SlideNotes | null> {
+    this.#assertAlive();
+    if (this.#documentKind !== "ppt") return null;
+    const notes = await this.#engine.slideNotes(idx);
+    if (!notes) return null;
+    const { blocks } = notes;
+    const text = blocks.map(({ para }) => para.runs.map((run) => run.text).join("")).join("\n");
+    return { text, blocks };
   }
 
   /**

@@ -42,6 +42,7 @@ export { createSheetTabs, type SheetTabsDeps, type SheetTabsHandle } from "./she
 export { createFormulaBar, type FormulaBarHandle, type FormulaCell } from "./formula-bar";
 export { createCommentBox, type CommentBoxDeps, type CommentBoxHandle } from "./comment-box";
 export { createCommentsPanel, type CommentsPanelDeps, type CommentsPanelHandle } from "./comments-panel";
+export { createNotesPanel, type NotesPanelDeps, type NotesPanelHandle } from "./notes-panel";
 export { icon, type IconName } from "./icons";
 export { installSlots, type InstallSlotsDeps, type InstalledSlots } from "../slots";
 // Type homes, so a chrome-only consumer never needs the side-effectful root

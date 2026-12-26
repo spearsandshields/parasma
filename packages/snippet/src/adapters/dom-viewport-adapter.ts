@@ -91,6 +91,8 @@ export class DomViewportAdapter {
    * serve a detached node.
    */
   private pageEls = new Map<number, HTMLElement>();
+  /** See {@link setHiddenPages}. */
+  private hiddenPages = new Set<number>();
   /** Indices currently inside the visible window (mirrors data-visible). */
   private visibleSet = new Set<number>();
 
@@ -521,6 +523,19 @@ export class DomViewportAdapter {
     return null;
   }
 
+  /** The hidden slides of a presentation, which are pages all the same. */
+  setHiddenPages(pages: readonly number[]): void {
+    this.hiddenPages = new Set(pages);
+    for (const [idx, page] of this.pageEls) this.labelPage(page, idx);
+  }
+
+  /** Say its number, and whether it is hidden. How that looks is for the styles. */
+  private labelPage(page: HTMLElement, idx: number): void {
+    const isHidden = this.hiddenPages.has(idx);
+    if (isHidden) page.dataset.hidden = "";
+    page.querySelector(".page-num")!.textContent = isHidden ? `${idx + 1} · Hidden` : `${idx + 1}`;
+  }
+
   /** Create + observe a `.page` placeholder for idx if missing. Returns it. */
   private ensurePlaceholder(idx: number): HTMLElement | null {
     const existing = this.lookupPlaceholder(idx);
@@ -539,8 +554,8 @@ export class DomViewportAdapter {
     page.style.height = `${snapLenToDevice(size.heightPx * this.currentScale, dpr)}px`;
     const num = this.scope.doc.createElement("div");
     num.className = "page-num";
-    num.textContent = `${idx + 1}`;
     page.appendChild(num);
+    this.labelPage(page, idx);
     this.pagesContainer.appendChild(page);
     this.pageEls.set(idx, page);
     this.observer?.observe(page);
@@ -1227,6 +1242,7 @@ export class DomViewportAdapter {
     this.rafPending = false;
     this.pagesContainer.innerHTML = "";
     this.pageEls.clear();
+    this.hiddenPages.clear();
     this.visibleSet.clear();
     this.sliceCoverage.clear();
     // innerHTML="" took every ps-base with it (they are children of `.page`).

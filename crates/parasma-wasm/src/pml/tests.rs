@@ -20,6 +20,7 @@
 mod artwork_tests;
 mod deck_tests;
 mod link_tests;
+mod note_tests;
 mod object_tests;
 mod table_tests;
 mod text_tests;

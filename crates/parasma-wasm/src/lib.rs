@@ -7680,7 +7680,8 @@ impl Viewer {
     ///
     /// Those of a workbook are its notes and threads. They have `cell: { sheet, ref }` too, an
     /// answer has `answers`, the id of the one that it answers, and `page` is the first of the
-    /// sheet. Empty for a deck. This accessor never touches the geometry hot loop.
+    /// sheet. Those of a deck have `answers` as well, `page` is their slide, and `anchorX` and
+    /// `anchorY` are where on it they stand. This accessor never touches the geometry hot loop.
     #[wasm_bindgen(js_name = comments)]
     pub fn comments(&self) -> js_sys::Array {
         let out = js_sys::Array::new();
@@ -7710,10 +7711,59 @@ impl Viewer {
                 }
             }
         }
+        #[cfg(feature = "pml")]
+        if let LoadedDoc::Pml(p) = &self.loaded {
+            for (id, comment) in p.comments().into_iter().enumerate() {
+                let pml::notes::SlideComment { slide, at: (x, y), author, date, text, answers } = comment;
+                let o = add(id as f64, &author.name, date.as_deref(), author.initials.as_deref(), &text, slide, y);
+                js_set(&o, "anchorX", &x.into());
+                if let Some(to) = answers {
+                    js_set(&o, "answers", &(to as f64).into());
+                }
+            }
+        }
         for (meta, page, anchor_y) in self.resolve_comments() {
             add(meta.id as f64, &meta.author, meta.date.as_deref(), meta.initials.as_deref(), &meta.text, page, anchor_y);
         }
         out
+    }
+
+    /// The slides of a deck that a show passes over (`p:sld@show`, §19.3.1.38), from 0. Known
+    /// from the load on. Empty for a document that is no deck.
+    #[cfg(feature = "pml")]
+    #[wasm_bindgen(js_name = hiddenSlides)]
+    pub fn hidden_slides(&self) -> js_sys::Array {
+        let LoadedDoc::Pml(p) = &self.loaded else { return js_sys::Array::new() };
+        p.hidden_slides().map(|slide| JsValue::from(slide as f64)).collect()
+    }
+
+    /// Whether any slide of the deck has notes of its speaker. They are read for that up to the
+    /// first text in them.
+    #[cfg(feature = "pml")]
+    #[wasm_bindgen(js_name = hasSlideNotes)]
+    pub fn has_slide_notes(&self) -> bool {
+        matches!(&self.loaded, LoadedDoc::Pml(p) if p.has_notes(&self.font_cache))
+    }
+
+    /// The notes of the slide `slide` from 0 (§13.3.5), or null if it has none: a fragment as
+    /// `docExtractRange` gives one, whose paragraphs each have their `level` too, from 0.
+    #[cfg(feature = "pml")]
+    #[wasm_bindgen(js_name = slideNotes)]
+    pub fn slide_notes(&self, slide: u32) -> JsValue {
+        let LoadedDoc::Pml(p) = &self.loaded else { return JsValue::NULL };
+        let Some(notes) = p.notes(slide as usize, &self.font_cache) else { return JsValue::NULL };
+        let blocks = js_sys::Array::new();
+        for (level, para) in notes.iter() {
+            let para: js_sys::Object = frag_para_to_js(para).unchecked_into();
+            js_set(&para, "level", &(*level as f64).into());
+            let block = js_sys::Object::new();
+            js_set(&block, "kind", &"para".into());
+            js_set(&block, "para", &para);
+            blocks.push(&block);
+        }
+        let o = js_sys::Object::new();
+        js_set(&o, "blocks", &blocks);
+        o.into()
     }
 
     /// The comments at a point of the `loc`-addressed surface, `{ ids, x, y, w, h }`, or null:

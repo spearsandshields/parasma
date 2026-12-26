@@ -265,6 +265,7 @@ export function countingElement(): CountingElement {
 export interface StructuralEl {
   tagName: string;
   className: string;
+  textContent: string;
   style: Record<string, string>;
   dataset: Record<string, string>;
   isConnected: boolean;
@@ -310,6 +311,7 @@ export function structuralElement(tag = "div"): StructuralEl {
   const el: StructuralEl = {
     tagName: tag.toUpperCase(),
     className: "",
+    textContent: "",
     style: {},
     dataset: {},
     isConnected: true,
@@ -343,10 +345,10 @@ export function structuralElement(tag = "div"): StructuralEl {
     remove() {
       el.parentElement?.removeChild(el);
     },
-    // The adapter only queries "canvas.ps-base" / "canvas.ps-slice" (and the
-    // scroll-anchor path queries `.page[data-page="N"]`, unused here).
+    // The adapter only queries "canvas.ps-base" / "canvas.ps-slice" / ".page-num" (and
+    // the scroll-anchor path queries `.page[data-page="N"]`, unused here).
     querySelector(sel) {
-      const cls = sel.startsWith("canvas.") ? sel.slice("canvas.".length) : null;
+      const cls = /^(?:canvas)?\.([\w-]+)$/.exec(sel)?.[1];
       if (!cls) return null;
       return children.find((c) => c.className === cls) ?? null;
     },

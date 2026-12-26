@@ -9,7 +9,7 @@ function fmtDate(iso: string | null): string {
 }
 
 /**
- * The card of `c`. `where` says which cell it is at. Its text is only ever a text node.
+ * The card of `c`. `where` says which cell or slide it is at. Its text is only ever a text node.
  *
  * Excel begins a note with the name of its author in bold. The card has the name in its
  * head, so it does not say it again.

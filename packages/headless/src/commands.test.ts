@@ -11,6 +11,7 @@ import {
   sheetsPlugin,
   gridPlugin,
   commentsPlugin,
+  notesPlugin,
   searchPlugin,
   selectionPlugin,
   toolPlugin,
@@ -37,7 +38,7 @@ function stubViewer(): Viewer {
   ) as unknown as Viewer;
 }
 
-/** All 13 plugins, wired to the same stub Viewer (mirrors the snippet boot). */
+/** All 14 plugins, wired to the same stub Viewer (mirrors the snippet boot). */
 function useAllPlugins(kernel: ReturnType<typeof createKernel>, v: Viewer): void {
   kernel
     .use(loaderPlugin(v))
@@ -48,6 +49,7 @@ function useAllPlugins(kernel: ReturnType<typeof createKernel>, v: Viewer): void
     .use(sheetsPlugin(v))
     .use(gridPlugin(v))
     .use(commentsPlugin(v))
+    .use(notesPlugin(v))
     .use(searchPlugin(v))
     .use(selectionPlugin(v))
     .use(toolPlugin())
@@ -73,7 +75,7 @@ describe("command bus — auto-unregister teardown", () => {
     expect(bus.has("x.test")).toBe(false);
   });
 
-  it("a full 13-plugin boot → destroy → boot cycle on the SAME kernel does NOT throw 'already registered'", async () => {
+  it("a full 14-plugin boot → destroy → boot cycle on the SAME kernel does NOT throw 'already registered'", async () => {
     const v = stubViewer();
 
     // Re-boot the SAME kernel: destroy() clears `booted` but keeps the registry,

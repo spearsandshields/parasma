@@ -24,6 +24,7 @@ import type {
   SheetsViewer,
   GridViewer,
   CommentsViewer,
+  NotesViewer,
   SearchViewer,
   SelectionViewer,
   ClipboardViewer,
@@ -39,6 +40,7 @@ const _viewportFromViewer: ViewportViewer = null as unknown as Viewer;
 const _sheetsFromViewer: SheetsViewer = null as unknown as Viewer;
 const _gridFromViewer: GridViewer = null as unknown as Viewer;
 const _commentsFromViewer: CommentsViewer = null as unknown as Viewer;
+const _notesFromViewer: NotesViewer = null as unknown as Viewer;
 const _searchFromViewer: SearchViewer = null as unknown as Viewer;
 const _selectionFromViewer: SelectionViewer = null as unknown as Viewer;
 const _clipboardFromViewer: ClipboardViewer = null as unknown as Viewer;
@@ -92,12 +94,13 @@ describe("plugin ports (zero-capability-loss)", () => {
         _sheetsFromViewer,
         _gridFromViewer,
         _commentsFromViewer,
+        _notesFromViewer,
         _searchFromViewer,
         _selectionFromViewer,
         _clipboardFromViewer,
         _fontsFromViewer,
       ],
-    ).toHaveLength(11);
+    ).toHaveLength(12);
   });
 
   it("compiles: minimal fakes implementing only a port's keys satisfy it", () => {

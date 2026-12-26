@@ -2,7 +2,7 @@
 /**
  * createHeadlessViewer — the CHROME-FREE composition entry (the primary embed path).
  *
- * Composes @parasma/core (Viewer) + @parasma/headless (kernel + 13 plugins) + the
+ * Composes @parasma/core (Viewer) + @parasma/headless (kernel + 14 plugins) + the
  * DOM adapters ({@link attachDom}) over a caller-supplied `root`, and returns a
  * {@link HeadlessViewerHandle} with the load → unload → destroy verbs + zoom/nav +
  * the kernel/viewer/scope/dom escape hatches. It renders the interactive document
@@ -29,6 +29,7 @@ import {
   sheetsPlugin,
   gridPlugin,
   commentsPlugin,
+  notesPlugin,
   searchPlugin,
   selectionPlugin,
   toolPlugin,
@@ -86,6 +87,7 @@ export type {
   DevHooks,
   SnippetEvent,
   CellHover,
+  CommentPlace,
   FormulaCell,
   Theme,
   ThemeOption,
@@ -175,6 +177,7 @@ export async function createHeadlessViewer(
   kernel.use(sheetsPlugin(viewer));
   kernel.use(gridPlugin(viewer));
   kernel.use(commentsPlugin(viewer));
+  kernel.use(notesPlugin(viewer));
   kernel.use(searchPlugin(viewer, { debounceMs: config.search?.debounceMs }));
   kernel.use(toolPlugin());
   kernel.use(selectionPlugin(viewer, { contextMenu: config.contextMenu }));

@@ -49,6 +49,7 @@ import type {
   DocSelection,
   DocHit,
   DocObjectHit,
+  SlideNotes,
 } from "./index.js";
 
 /**
@@ -95,6 +96,9 @@ export type WasmFontTable = {
 /** The raw sheet-info row. What an older wasm build does not give is filled in by
  *  the Viewer. */
 type RawSheetInfo = Pick<SheetInfo, "name" | "firstPage" | "pageCount"> & Partial<SheetInfo>;
+
+/** The notes of a slide as the engine gives them; the Viewer adds their `text`. */
+type RawSlideNotes = Pick<SlideNotes, "blocks">;
 type CellReadout = { ref: string; raw: string; display: string };
 type GridExtent = { width: number; height: number };
 type SearchRectResolved = { page: number; x: number; y: number; w: number; h: number };
@@ -199,6 +203,9 @@ export interface EngineFacade {
   bookmarkPosition(name: string): BookmarkPosition | null | Promise<BookmarkPosition | null>;
   comments(): Comment[] | Promise<Comment[]>;
   commentRects(idx: number): CommentRect[] | Promise<CommentRect[]>;
+  hiddenSlides(): number[] | Promise<number[]>;
+  hasSlideNotes(): boolean | Promise<boolean>;
+  slideNotes(idx: number): RawSlideNotes | null | Promise<RawSlideNotes | null>;
   gridCommentAt(sheet: number, x: number, y: number, scrollX: number, scrollY: number): CellComments | null | Promise<CellComments | null>;
   searchPage(idx: number, query: string, opts: SearchOpts, rowStart?: number, rowEnd?: number): SearchMatch[] | Promise<SearchMatch[]>;
   resolveSearchRect(sheet: number, cellRef: string): SearchRectResolved | null | Promise<SearchRectResolved | null>;
@@ -389,6 +396,21 @@ export class InProcessEngine implements EngineFacade, LocalPaintEngine {
     const fn = this.#w().commentRects;
     if (typeof fn !== "function") return []; // docx-only build
     return (fn.apply(this.#wasm, [idx]) as CommentRect[]) ?? [];
+  }
+  hiddenSlides(): number[] {
+    const fn = this.#w().hiddenSlides;
+    if (typeof fn !== "function") return []; // build without decks, or a stale one
+    return fn.apply(this.#wasm, []) as number[];
+  }
+  hasSlideNotes(): boolean {
+    const fn = this.#w().hasSlideNotes;
+    if (typeof fn !== "function") return false; // the same
+    return fn.apply(this.#wasm, []) as boolean;
+  }
+  slideNotes(idx: number): RawSlideNotes | null {
+    const fn = this.#w().slideNotes;
+    if (typeof fn !== "function") return null; // the same
+    return fn.apply(this.#wasm, [idx]) as RawSlideNotes | null;
   }
   searchPage(idx: number, query: string, opts: SearchOpts, rowStart?: number, rowEnd?: number): SearchMatch[] {
     const fn = this.#w().searchPage;
@@ -627,6 +649,15 @@ export class RemoteEngine implements EngineFacade {
   }
   async commentRects(idx: number): Promise<CommentRect[]> {
     return ((await this.#t.request("commentRects", [idx])) as CommentRect[]) ?? [];
+  }
+  async hiddenSlides(): Promise<number[]> {
+    return this.#tryReq<number[]>("hiddenSlides", [], []);
+  }
+  async hasSlideNotes(): Promise<boolean> {
+    return this.#tryReq("hasSlideNotes", [], false);
+  }
+  async slideNotes(idx: number): Promise<RawSlideNotes | null> {
+    return this.#tryReq<RawSlideNotes | null>("slideNotes", [idx], null);
   }
   async searchPage(idx: number, query: string, opts: SearchOpts, rowStart?: number, rowEnd?: number): Promise<SearchMatch[]> {
     return ((await this.#t.request("searchPage", [idx, query, opts ?? {}, rowStart, rowEnd])) as SearchMatch[]) ?? [];

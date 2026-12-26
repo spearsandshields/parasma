@@ -93,6 +93,8 @@ const REPLAY_POLICY: Partial<Record<keyof BusEventMap, ReplayPolicy>> = {
   // set + focused id (so the present-only N=0 hide and the cards reflect the
   // active document without missing the build).
   "comments:changed": "latest",
+  // Sticky: a control for the notes that comes later learns whether there are any.
+  "notes:changed": "latest",
   // Sticky: a late-attached search box / match counter catches the CURRENT query,
   // result set, active index, and loop status without missing the streaming build.
   "search:changed": "latest",

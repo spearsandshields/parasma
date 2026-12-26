@@ -112,7 +112,8 @@ Error taxonomy (three classes, three surfaces):
   re-clicking the same comment fires again); card click →
   `p.commands.goToComment(comment)`. The comments of a workbook are the notes
   and threads of its cells: each has a `cell` (`{ sheet, ref }`), and
-  `@comment-hover` tells which ones are under the pointer. For other places
+  `@comment-hover` tells which ones are under the pointer. A comment on a slide
+  has the slide as its `page`, and an `anchorX`. For other places
   there are `p.commands.scrollToAnchorPos(page, y)` and, for the grid,
   `scrollToGridContent(x, y)`; `@cell-select` mirrors `p.cell` as an event.
 

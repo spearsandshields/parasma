@@ -10,7 +10,7 @@
  *     attach-dom); the toolbar holds NO observer machinery.
  *   - ZOOM cluster: a hairline-segmented [− | editable% | +] pill + Fit▾ menu
  *   - fullscreen + theme toggle (net-new)
- *   - comments badge (present-only) + the clean-tier status token
+ *   - comments badge and speaker notes (present-only) + the clean-tier status token
  *
  * It owns ONLY toolbar DOM; document paint stays in DomViewportAdapter. The dev
  * toggle is deliberately NOT on the default face (a developer concern) —
@@ -26,7 +26,7 @@ import { icon } from "./icons";
 /**
  * @advanced Tier-C seam (`@parasma/snippet/chrome`). Wired by mount.ts as:
  * `{ kernel, scope, computeFit: dom.computeFit, onToggleComments: () =>
- * commentsPanel.toggle(), onToggleTheme/onToggleFullscreen: mount-owned }`.
+ * commentsPanel.toggle(), onToggleNotes: () => notesPanel.toggle(), onToggleTheme/onToggleFullscreen: mount-owned }`.
  */
 export interface ToolbarDeps {
   kernel: Kernel;
@@ -44,6 +44,8 @@ export interface ToolbarDeps {
    */
   pageNav?: boolean;
   onToggleComments(): void;
+  /** Notes button click. The button is only there once `setNotesAvailable(true)` was called. */
+  onToggleNotes?(): void;
   /** Print button click (word/pptx only — the button hides for spreadsheets). */
   onPrint(): void;
   onToggleTheme(): void;
@@ -75,6 +77,10 @@ export interface ToolbarHandle {
   setGridMode(grid: boolean): void;
   /** Reflect the comments drawer's ACTUAL open state (panel ×/doc-switch close). */
   setCommentsOpen(open: boolean): void;
+  /** Show or hide the button for the speaker notes. */
+  setNotesAvailable(available: boolean): void;
+  /** Reflect whether the notes drawer is open. */
+  setNotesOpen(open: boolean): void;
   setZoom(scale: number): void;
   setCommentCount(n: number): void;
   setStatus(state: "idle" | "loading" | "ready" | "error", text: string): void;
@@ -164,6 +170,9 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
   ]);
   const commentsGroup = el("div", { class: "ps-group", style: "--ps-d:120ms" }, [commentsBtn]);
   commentsGroup.style.display = "none";
+  const notesBtn = el("button", { class: "ps-btn", "aria-pressed": "false", title: "Speaker notes" }, ["Notes"]);
+  const notesGroup = el("div", { class: "ps-group", style: "--ps-d:120ms" }, [notesBtn]);
+  notesGroup.style.display = "none";
 
   const statusDot = el("span", { class: "ps-dot" });
   // The spinner (reduced-motion-aware via CSS) sits where the dot is and is
@@ -179,6 +188,7 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
     zoomGroup,
     el("div", { class: "ps-spacer" }),
     commentsGroup,
+    notesGroup,
     rightGroup,
     statusGroup,
   ]);
@@ -290,6 +300,7 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
   // (the × button / doc-switch close used to desync the button); the panel's
   // onOpenChange drives setCommentsOpen below.
   commentsBtn.addEventListener("click", () => deps.onToggleComments());
+  notesBtn.addEventListener("click", () => deps.onToggleNotes?.());
 
   return {
     root,
@@ -314,8 +325,9 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
       nInput.value = "1";
       totalEl.textContent = String(pageCount);
       sizeNInput();
-      // Shown once the document turns out to have some (setCommentCount).
+      // Shown once the document turns out to have some (setCommentCount, setNotesAvailable).
       commentsGroup.style.display = "none";
+      notesGroup.style.display = "none";
     },
     setPrintProgress(p) {
       printBtn.disabled = p !== null;
@@ -340,6 +352,12 @@ export function createToolbar(deps: ToolbarDeps): ToolbarHandle {
     },
     setCommentsOpen(open) {
       commentsBtn.setAttribute("aria-pressed", open ? "true" : "false");
+    },
+    setNotesAvailable(available) {
+      notesGroup.style.display = available ? "" : "none";
+    },
+    setNotesOpen(open) {
+      notesBtn.setAttribute("aria-pressed", open ? "true" : "false");
     },
     setZoom(scale) {
       lastScale = scale;

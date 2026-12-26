@@ -27,7 +27,8 @@ this also covers sizing the root element (`height`, `max-height`, …).
 | `--ps-fmt-docx` / `--ps-fmt-xlsx` / `--ps-fmt-pptx` / `--ps-fmt-csv` | Format badge colors |
 
 **Internal, not contract**: `--ps-d` (reveal-stagger delay, set inline) and
-`--ps-cc` (per-comment color carrier) — may change without notice.
+`--ps-cc` (per-comment color carrier) and `--ps-level` (level of a paragraph in
+the speaker notes) — may change without notice.
 
 ## 2. Stable class names
 
@@ -38,8 +39,11 @@ changes.
 
 A comment is a `.ps-card`, in the comments drawer (`.ps-comments`) as well as in
 the box beside a cell of a spreadsheet (`.ps-comment-box`). `.ps-card-cell` in it
-is the reference of its cell. The card of an answer in a thread has the attribute
+is the reference of its cell, or the number of its slide. The card of an answer in a thread has the attribute
 `data-answer`, and the one that was chosen last `data-focused`.
+
+The drawer with the speaker notes of a presentation is `.ps-notes`, and the text in it
+`.ps-notes-text`. The `.page` of a hidden slide has the attribute `data-hidden`.
 
 ## 3. Stylesheet ownership
 

@@ -1,6 +1,6 @@
 /**
- * plugin-comments — the COMMENT MODEL (of a Word document, or of the cells of a workbook,
- * whose notes and threads are comments with a `cell`) + highlight↔card linking.
+ * plugin-comments — the COMMENT MODEL (of a Word document, of the cells of a workbook,
+ * whose notes and threads are comments with a `cell`, or of slides) + highlight↔card linking.
  *
  * DISPLAY-ONLY + PRESENT-ONLY: comments
  * are read-only display + navigate — NO editing/replying (app/future). This
@@ -19,8 +19,8 @@
  * BUILD timing: `viewer.comments()` positions (page/anchorY) only exist
  * POST-LAYOUT (the comment range-start lines must be laid out). The ONLY event
  * that guarantees that is the bridged `loadComplete` — the same seam plugin-sheets
- * uses. No documentKind gate is needed: `viewer.comments()` returns `[]` for a deck
- * and for a document without comments (core contract), so present-only falls out of
+ * uses. No documentKind gate is needed: `viewer.comments()` returns `[]` for a
+ * document without comments (core contract), so present-only falls out of
  * the empty event naturally.
  *
  * A doc switch (loader status → idle/planning/loading) resets the slice to empty
@@ -76,7 +76,7 @@ declare module "../bus" {
      * (loadComplete for a comment-bearing doc), on a doc-switch reset (empty array),
      * and on every `comments.focus`. Sticky ("latest") so a late-attached panel
      * renderer catches the current set. `comments` is empty when the active document
-     * is a deck, has zero comments, or a doc switch reset just fired — the
+     * has zero comments or a doc switch reset just fired — the
      * consumer's present-only N=0 hide falls out of the empty event. The Comment
      * shape is inlined to keep bus typing free of a @parasma/core import.
      */
@@ -89,6 +89,7 @@ declare module "../bus" {
         text: string;
         page: number;
         anchorY: number;
+        anchorX?: number;
         color: string;
         cell?: { sheet: number; ref: string };
         answers?: number;
@@ -122,7 +123,7 @@ export interface CommentsOfCell {
 
 /** The comments plugin's store-slice state: comment list + focused id. */
 export interface CommentsState extends Record<string, unknown> {
-  /** The current document's comments (empty for a deck / comment-free / pre-build). */
+  /** The current document's comments (empty for a comment-free one / pre-build). */
   comments: Comment[];
   /** The focused comment id, or null. */
   focused: number | null;

@@ -357,11 +357,18 @@ export class DomClipboardAdapter {
     void this.writeThreeTier(undefined);
   }
 
+  /** Whether a text of the page itself is selected, as in the notes of a slide. */
+  private isTextSelected(): boolean {
+    const sel = this.scope.getSelection();
+    return sel !== null && !sel.isCollapsed && !this.sink.contains(sel.anchorNode);
+  }
+
   /** BACKSTOP trigger: window Ctrl/⌘+C. Never preventDefault the keydown. */
   private handleKeyDown(e: KeyboardEvent): void {
     if (!(e.metaKey || e.ctrlKey) || e.altKey || (e.key !== "c" && e.key !== "C")) return;
     if (this.isInteractiveFocus()) return; // ⌘C in the find box copies find text
     if (this.scope.activeElement() === this.sink) return; // the copy event handles it
+    if (this.isTextSelected()) return; // the browser copies it
     if (this.objectSel) {
       this.stampGesture(this.lastSeq);
       void this.writeImageCopy(); // async ClipboardItem tier only

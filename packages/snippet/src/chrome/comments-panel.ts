@@ -1,8 +1,8 @@
 /**
- * Comments drawer — a right-side slide-in panel with the comments of a Word document, or the
- * notes and threads of a workbook. Present-only, keeping the working card↔highlight wiring.
- * Driven off the replayable comments:changed bus event. Independent of dev mode. Per-author
- * color from the comment.
+ * Comments drawer — a right-side slide-in panel with the comments of a Word document or of the
+ * slides of a presentation, or the notes and threads of a workbook. Present-only, keeping the
+ * working card↔highlight wiring. Driven off the replayable comments:changed bus event.
+ * Independent of dev mode. Per-author color from the comment.
  */
 import type { Kernel } from "@parasma/headless";
 import type { Comment } from "@parasma/core";
@@ -98,12 +98,17 @@ export function createCommentsPanel(deps: CommentsPanelDeps): CommentsPanelHandl
     else if (isOpen()) addCards(CARDS);
   }
 
+  /** What says where `c` is, if nothing in the document does: its cell, or its slide. */
+  function whereIs({ cell, page, anchorX }: Comment): string | undefined {
+    if (cell) return [sheets.length > 1 ? sheets[cell.sheet]?.name : "", cell.ref].filter(Boolean).join("!");
+    return anchorX === undefined ? undefined : `Slide ${page + 1}`;
+  }
+
   /** Make cards until there are `most` of them. */
   function addCards(most: number): void {
     more.remove();
     for (const c of all.slice(list.childElementCount, most)) {
-      const at = c.cell && [sheets.length > 1 ? sheets[c.cell.sheet]?.name : "", c.cell.ref].filter(Boolean).join("!");
-      const card = commentCard(c, at);
+      const card = commentCard(c, whereIs(c));
       card.tabIndex = 0;
       card.setAttribute("role", "button");
       const choose = (): void => {

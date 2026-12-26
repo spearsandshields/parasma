@@ -35,6 +35,7 @@ mod artwork;
 mod deck;
 mod inherit;
 pub(crate) mod links;
+pub(crate) mod notes;
 pub(crate) mod select;
 pub(crate) mod shape;
 pub(crate) mod table;
@@ -87,6 +88,8 @@ pub(crate) struct PmlRenderer {
     /// The table styles that the presentation has (§21.1.3.11).
     table_styles: table_styles::TableStyles,
     artwork: artwork::Artwork,
+    /// What people wrote to the slides, if they did.
+    written: Option<notes::Written>,
 }
 
 impl PmlRenderer {
@@ -94,13 +97,13 @@ impl PmlRenderer {
     /// Transitional one that [`strict`](crate::repair::strict) makes of it.
     pub(crate) fn from_pptx(bytes: Vec<u8>) -> Result<Self, JsValue> {
         let bytes = crate::repair::strict::downgrade_strict_package(&bytes).unwrap_or(bytes);
-        let deck::Deck { size, slides, images, charts, table_styles, unread } =
+        let deck::Deck { size, slides, images, charts, table_styles, unread, written } =
             deck::Deck::read(&bytes).ok_or_else(|| JsValue::from_str("pptx parse failed: no presentation in it can be read"))?;
         if let Some(first) = unread.first() {
             let (blank, all) = (unread.len(), slides.len());
             crate::console_warn(&format!("pptx: {blank} of {all} slides cannot be read and are blank, the first of them slide {}", first + 1));
         }
-        Ok(PmlRenderer { slides, size, page_w: emu_to_px(size.0), page_h: emu_to_px(size.1), images, chart_xml: charts, table_styles, artwork: Default::default() })
+        Ok(PmlRenderer { slides, size, page_w: emu_to_px(size.0), page_h: emu_to_px(size.1), images, chart_xml: charts, table_styles, artwork: Default::default(), written })
     }
 
     /// The picture media bytes collected at load, keyed by slide-namespaced image
@@ -128,6 +131,26 @@ impl PmlRenderer {
     /// Number of slides (§19.3.1.x). Drives the page count.
     pub(crate) fn slide_count(&self) -> usize {
         self.slides.len()
+    }
+
+    /// The slides that a show passes over (`p:sld@show`, §19.3.1.38), from 0.
+    pub(crate) fn hidden_slides(&self) -> impl Iterator<Item = usize> + '_ {
+        self.slides.iter().enumerate().filter(|(_, slide)| slide.is_hidden).map(|(place, _)| place)
+    }
+
+    /// Whether any slide has notes of its speaker.
+    pub(crate) fn has_notes(&self, fonts: &FontCache) -> bool {
+        self.written.as_ref().is_some_and(|written| written.has_notes(&self.slides, fonts))
+    }
+
+    /// The notes of the slide `place` from 0, if there is a text in them.
+    pub(crate) fn notes(&self, place: usize, fonts: &FontCache) -> Option<std::rc::Rc<notes::Notes>> {
+        self.written.as_ref()?.notes(place, &self.slides, fonts)
+    }
+
+    /// The comments on the slides, in their order.
+    pub(crate) fn comments(&self) -> Vec<notes::SlideComment> {
+        self.written.as_ref().map(|written| written.comments((self.page_w, self.page_h))).unwrap_or_default()
     }
 
     /// Build all slide pages synchronously (test-only — the production path
