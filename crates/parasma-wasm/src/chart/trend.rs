@@ -8,12 +8,14 @@ use ooxml_dml::types::{self as dml, EGTextRun, TextBody, TextCharacterProperties
 use super::axes::Field;
 use super::layout::{corner, kept_in, Room, Set};
 use super::marks::{along, Drawn, Look, Rect};
-use super::read::{chart_bool, number_label, place, Colors, Place, Words};
+use super::read::{chart_bool, number_label, place, Colors, Place, Series, Words, MAX_POINTS};
 use super::series::thinned;
 use super::text::{turn_of, Lettering, Role};
 
-/// The most trend lines of a series. Declared: those after them are left out.
-const MAX_TRENDS: usize = 16;
+/// The most points that the trend lines of a chart are made of, and how many each counts for at
+/// least, so that there are 100 of them at most. Declared: those after them are left out.
+pub(super) const MAX_FITTED: usize = 4 * MAX_POINTS;
+pub(super) const LEAST_FITTED: usize = MAX_FITTED / 100;
 
 /// How far a trend line goes past the categories at most. Declared.
 const MOST_AHEAD: f64 = 1_000.0;
@@ -37,8 +39,8 @@ pub(super) struct Trend {
 
 enum Curve {
     Fit(Fit),
-    /// The mean of a number of points at the last of them.
-    Means(Vec<(f64, f64)>),
+    /// The mean of so many points after each other, at the last of them.
+    Means(usize),
 }
 
 /// The equation of a trend line, and how well it fits.
@@ -223,12 +225,8 @@ fn raised_text(paragraphs: Vec<Vec<(String, bool)>>) -> TextBody {
 }
 
 impl Trend {
-    /// The trend lines of the series `name`, whose points are at `points`.
-    pub fn read_all(own: &[dml::Trendline], name: &str, points: &[(f64, f64)], all: Option<&TextBody>, colors: Colors) -> Vec<Trend> {
-        own.iter().take(MAX_TRENDS).filter_map(|own| Trend::read(own, name, points, all, colors)).collect()
-    }
-
-    fn read(own: &dml::Trendline, name: &str, points: &[(f64, f64)], all: Option<&TextBody>, colors: Colors) -> Option<Trend> {
+    /// That of the series `name`, whose points are at `points`. None if they do not make one.
+    pub fn read(own: &dml::Trendline, name: &str, points: &[(f64, f64)], all: Option<&TextBody>, colors: Colors) -> Option<Trend> {
         let kind = own.trendline_type.value.unwrap_or(Kind::Linear);
         let order = own.order.as_ref().and_then(|own| own.value).unwrap_or(2).clamp(2, 6);
         let period = own.period.as_ref().and_then(|own| own.value).unwrap_or(2).max(2) as usize;
@@ -242,7 +240,7 @@ impl Trend {
             Kind::Log => (fit(1, (true, false))?, "Log.".to_owned()),
             Kind::Exp => (fit(1, (false, true))?, "Expon.".to_owned()),
             Kind::Power => (fit(1, (true, true))?, "Power".to_owned()),
-            Kind::MovingAvg => (Curve::Means(means(points, period)?), format!("{period} per. Mov. Avg.")),
+            Kind::MovingAvg => (Some(Curve::Means(period)).filter(|_| points.len() > period)?, format!("{period} per. Mov. Avg.")),
         };
         let label = match &curve {
             Curve::Fit(fit) => label(own, fit, points, all, colors),
@@ -273,10 +271,18 @@ impl Trend {
         (self.to - has).ceil().clamp(0.0, MOST_AHEAD) as usize
     }
 
-    /// Draw its line, which is cut off at the edges of the plot.
-    pub fn draw(&self, field: &Field, left: &mut usize, out: &mut Drawn) {
+    /// Draw its line, which is cut off at the edges of the plot. It is one of `series`.
+    pub fn draw(&self, series: &Series, field: &Field, left: &mut usize, out: &mut Drawn) {
         let points: Vec<(f64, f64)> = match &self.curve {
-            Curve::Means(all) => thinned(all.iter().map(|(x, v)| field.at(*x, *v))),
+            Curve::Means(period) => {
+                let points = || series.values.iter().enumerate().filter(|(i, _)| field.has(series, *i)).filter_map(|(i, v)| Some((i, (*v)?)));
+                let mut sum: f64 = points().take(period - 1).map(|(_, v)| v).sum();
+                thinned(points().skip(period - 1).zip(points()).filter_map(|((i, v), (_, first))| {
+                    let mean = (sum + v) / *period as f64;
+                    sum += v - first;
+                    mean.is_finite().then(|| field.point(series, i, mean))
+                }))
+            }
             Curve::Fit(fit) => {
                 let (from, to) = (field.share(self.from).clamp(0.0, 1.0), field.share(self.to).clamp(0.0, 1.0));
                 let x = |n: usize| field.of_share(from + (to - from) * n as f64 / PIECES as f64);
@@ -309,19 +315,6 @@ impl Trend {
         out.rect(at, &label.look);
         Set::centred(text, turn, at.middle()).draw(out);
     }
-}
-
-/// The mean of each `period` points after each other, at the last one of them.
-fn means(points: &[(f64, f64)], period: usize) -> Option<Vec<(f64, f64)>> {
-    let mut sum = 0.0;
-    let all: Vec<(f64, f64)> = points.iter().enumerate().filter_map(|(n, (x, v))| {
-        sum += v;
-        if n >= period {
-            sum -= points[n - period].1;
-        }
-        (n + 1 >= period && sum.is_finite()).then_some((*x, sum / period as f64))
-    }).collect();
-    (all.len() > 1).then_some(all)
 }
 
 fn label(own: &dml::Trendline, fit: &Fit, points: &[(f64, f64)], all: Option<&TextBody>, colors: Colors) -> Option<TrendLabel> {

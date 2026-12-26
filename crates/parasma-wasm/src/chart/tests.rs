@@ -1049,8 +1049,11 @@ fn trend_lines_go_on_past_their_points() {
 /// The mean of the last points stands at the last of them.
 #[test]
 fn a_moving_average_begins_after_its_first_points() {
-    let line = red_line(&with_trend(&["1", "2", "3", "4"], &["10", "20", "60", "40"], &trend("movingAvg", r#"<c:period val="3"/>"#)));
+    let cmds = with_trend(&["1", "2", "3", "4"], &["10", "20", "60", "40"], &trend("movingAvg", r#"<c:period val="3"/>"#));
+    let line = red_line(&cmds);
     assert_eq!(line.len(), 2);
+    let last = cmds.iter().filter_map(|cmd| match cmd { DrawCmd::Ellipse { x, y, .. } => Some((*x, *y)), _ => None }).next_back().expect("the point at 40");
+    assert!((line[1].0 - last.0).abs() < 1e-6 && (line[1].1 - last.1).abs() < 1e-6, "the mean of 20, 60 and 40: {line:?} {last:?}");
     let straight = red_line(&with_trend(&["1", "2", "3", "4"], &["0", "0", "30", "40"], &trend("linear", "")));
     assert!(line[0].0 > straight[0].0 + 50.0);
 }
@@ -1145,4 +1148,23 @@ fn trends_and_errors_of_any_numbers_are_drawn() {
             assert!((1..50_000).contains(&marks_of(&bar("bar", "clustered", &s, ""), "<c:legend/>")));
         }
     }
+}
+
+/// Points in no order cannot be left out for each other. The first ones show, and are not too many.
+#[test]
+fn a_cloud_of_points_is_drawn_as_far_as_there_is_room() {
+    let values = |tag: &str, by: u64| {
+        let pts: String = (0..500_000u64).map(|i| format!(r#"<c:pt idx="{i}"><c:v>{}</c:v></c:pt>"#, i * by % 9973)).collect();
+        format!(r#"<c:{tag}><c:numLit><c:ptCount val="500000"/>{pts}</c:numLit></c:{tag}>"#)
+    };
+    let cmds = points("scatterChart", r#"<c:scatterStyle val="lineMarker"/>"#, &(values("xVal", 4_801) + &values("yVal", 7_919)), "", "<c:scaling/>");
+    assert!((100_000..200_000).contains(&circles(&cmds).len()), "{}", circles(&cmds).len());
+    assert!(cmds.len() < 2_000_000, "{}", cmds.len());
+}
+
+/// A chart has a limit of trend lines, over all of its series.
+#[test]
+fn a_chart_has_a_limit_of_trend_lines() {
+    let s = ser(0, 0, "", "", &[(0, "1"), (1, "2")], 2).replace("<c:val>", &(trend("linear", "").repeat(40) + "<c:val>"));
+    assert_eq!(group(&model(&chart_xml(&bar("col", "clustered", &s.repeat(20), ""), ""))).trends().count(), 100);
 }

@@ -134,7 +134,7 @@ impl Chart {
         let of_points = varies.then_some(&first.categories).into_iter().flatten().enumerate();
         let of_points = of_points.map(|(i, name)| Entry { of: Of::Point(&first.groups[0], i), name });
         let of_series = self.all_series().filter(move |_| !varies).map(|(entry, _)| entry);
-        let of_trends = self.planes.iter().flat_map(|plane| &plane.groups).flat_map(Group::trends).map(|own| Entry { of: Of::Trend(own), name: &own.name });
+        let of_trends = self.planes.iter().flat_map(|plane| &plane.groups).flat_map(Group::trends).map(|(_, own)| Entry { of: Of::Trend(own), name: &own.name });
         let hidden = self.legend.as_ref().map_or(&[][..], |l| &l.hidden);
         of_points.chain(of_series).chain(of_trends).enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, entry)| entry)
     }
@@ -349,7 +349,7 @@ impl Chart {
         for (plane, own) in planes.iter().zip(&laid) {
             for group in &plane.groups {
                 self.draw_labels(plane, group, &own.field, &mut left, room, out);
-                for trend in group.trends() {
+                for (_, trend) in group.trends() {
                     trend.draw_label(&own.field, room, out);
                 }
             }

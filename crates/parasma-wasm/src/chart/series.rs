@@ -10,8 +10,8 @@ use super::joins::{draw_errors, draw_joins};
 use super::marks::{along, Drawn, Look, Mark, Rect};
 use super::read::{Blanks, Bubbles, ChartType, Colors, Group, Marker, Series, Symbol};
 
-/// The most points of the lines and areas of a chart, once those that fall on each other are
-/// left out. Declared: the series after them are not drawn.
+/// The most points of the lines of a group, and of its areas, once those that fall on each other
+/// are left out. Declared: those after them are not drawn.
 pub(super) const MAX_PATH_POINTS: usize = 400_000;
 
 /// How far apart two points are at least, px.
@@ -40,7 +40,7 @@ pub(super) fn draw(group: &Group, field: &Field, blanks: Blanks, colors: Colors,
     }
     if group.trends().next().is_some() {
         let mut left = MAX_PATH_POINTS;
-        cut(true, field, out, |out| group.trends().for_each(|trend| trend.draw(field, &mut left, out)));
+        cut(true, field, out, |out| group.trends().for_each(|(series, trend)| trend.draw(series, field, &mut left, out)));
     }
 }
 
@@ -301,10 +301,8 @@ fn draw_runs(series: &Series, field: &Field, runs: Vec<Vec<(f64, f64)>>, left: &
     let mut path = Vec::new();
     let mut points = Vec::new();
     for run in runs {
-        let run = thinned(run.into_iter());
-        if run.len() > *left {
-            break;
-        }
+        let mut run = thinned(run.into_iter());
+        run.truncate(*left);
         *left -= run.len();
         if run.len() > 1 && series.line.line.is_some() {
             if series.is_smooth { smooth_path(&run, &mut path) } else { path.extend(along(&run)) }

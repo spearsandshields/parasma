@@ -9,7 +9,6 @@ use super::marks::{Drawn, Rect};
 use super::read::{number_label, Axis, Blanks, ChartType, Crosses, Group, LabelsAt, Plane, Series, Ticks};
 use super::scale::{Scale, Scaling};
 use super::text::{Block, Pen};
-use super::trend::Trend;
 
 /// Between an axis and its labels, of an upright one and of one that runs across, and how much
 /// more there is beside its marks.
@@ -286,7 +285,7 @@ impl Plane {
         let (cat, val) = (&self.cat, &self.val);
         let is_flat = self.is_flat();
         let count = self.dates.as_ref().map_or(self.categories.len(), |dates| dates.count).max(1);
-        let ahead = if self.has_numbers() { 0 } else { self.groups.iter().flat_map(Group::trends).map(|own| own.ahead(count, val.is_mid)).max().unwrap_or(0) };
+        let ahead = if self.has_numbers() { 0 } else { self.groups.iter().flat_map(Group::trends).map(|(_, own)| own.ahead(count, val.is_mid)).max().unwrap_or(0) };
         let slots = Slots {
             count: count + ahead,
             is_mid: val.is_mid,
@@ -423,7 +422,7 @@ impl Plane {
                     }
                 }
             }
-            group.trends().flat_map(Trend::ends).for_each(&mut show);
+            group.trends().flat_map(|(_, own)| own.ends()).for_each(&mut show);
         }
         labels.scale(self.with_bubbles(range.unwrap_or((0.0, 1.0))), px, !self.is_flat())
     }

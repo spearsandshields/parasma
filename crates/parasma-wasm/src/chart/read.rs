@@ -1,6 +1,7 @@
 //! A chart as its part has it (§21.2): its groups, its axes, its texts and what they look like,
 //! with the colours of the theme settled. A value that is missing costs only what it belongs to.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use ooxml_dml::types::{self as dml, EGFillProperties, EGLineFillProperties, STSchemeColorVal};
@@ -19,7 +20,7 @@ use super::scale::Scaling;
 use super::series::symbol_path;
 use super::table::Table;
 use super::text::{turn_of, Lettering, Role};
-use super::trend::Trend;
+use super::trend::{Trend, LEAST_FITTED, MAX_FITTED};
 
 // ─── Values (§21.2.2) ───────────────────────────────────────────────────────
 
@@ -757,11 +758,12 @@ fn planes(plot: &dml::PlotArea, date1904: bool, all: Option<&dml::TextBody>, col
         }
     }
     sets.sort_by_key(|(axes, _)| axes.rank);
-    sets.into_iter().map(|(axes, groups)| Plane::read(axes, groups, most, date1904, all, colors)).collect()
+    let fitted = Cell::new(MAX_FITTED);
+    sets.into_iter().map(|(axes, groups)| Plane::read(axes, groups, most, date1904, &fitted, all, colors)).collect()
 }
 
 impl Plane {
-    fn read(axes: RawAxes, mut raw: Vec<RawGroup>, most: usize, date1904: bool, all: Option<&dml::TextBody>, colors: Colors) -> Plane {
+    fn read(axes: RawAxes, mut raw: Vec<RawGroup>, most: usize, date1904: bool, fitted: &Cell<usize>, all: Option<&dml::TextBody>, colors: Colors) -> Plane {
         for group in &mut raw {
             // §21.2.2.128 `order`: series plot and list in this order.
             group.series.sort_by_key(|s| s.order);
@@ -780,7 +782,7 @@ impl Plane {
         let (cat, val) = axes.read(all, colors);
         // Points on an axis of categories stand at these.
         let has_numbers = matches!(axes.cat, Some(RawCat::Values(_)));
-        let reading = SeriesReading { count: categories.len(), most, has_numbers, places: dates.as_ref().map(|dates| &dates.places[..]), all, colors };
+        let reading = SeriesReading { count: categories.len(), most, has_numbers, places: dates.as_ref().map(|dates| &dates.places[..]), fitted, all, colors };
         let groups = raw.into_iter().map(|raw| Group::read(raw, &reading)).collect();
         Plane { cat, val, groups, categories, dates }
     }
@@ -815,6 +817,8 @@ struct SeriesReading<'a> {
     has_numbers: bool,
     /// Where the categories are on an axis of dates.
     places: Option<&'a [i64]>,
+    /// How many points more the trend lines of the chart can be made of.
+    fitted: &'a Cell<usize>,
     all: Option<&'a dml::TextBody>,
     colors: Colors<'a>,
 }
@@ -862,9 +866,9 @@ impl Group {
         }
     }
 
-    /// The trend lines of its series. A stack has none.
-    pub fn trends(&self) -> impl Iterator<Item = &Trend> {
-        self.series.iter().filter(|_| !self.is_stacked()).flat_map(|series| &series.trends)
+    /// The trend lines of its series, each with that. A stack has none.
+    pub fn trends(&self) -> impl Iterator<Item = (&Series, &Trend)> {
+        self.series.iter().filter(|_| !self.is_stacked()).flat_map(|series| series.trends.iter().map(move |own| (series, own)))
     }
 
     /// How many points each of its series has.
@@ -970,12 +974,15 @@ impl Series {
             xs = (1..=count).map(|n| Some(n as f64)).collect();
         }
         let name = series_name(raw.tx).unwrap_or_else(|| format!("Series{}", raw.idx + 1));
-        let trends = if raw.trends.is_empty() {
+        let trends = if raw.trends.is_empty() || reading.fitted.get() < LEAST_FITTED {
             Vec::new()
         } else {
             let at = |i: usize| if reading.has_numbers { xs.get(i).copied().flatten() } else { Some(reading.places.map_or(i as f64, |places| places[i] as f64) + 1.0) };
             let points: Vec<(f64, f64)> = values.iter().enumerate().filter_map(|(i, v)| at(i).zip(*v)).collect();
-            Trend::read_all(raw.trends, &name, &points, all, colors)
+            let cost = points.len().max(LEAST_FITTED);
+            let count = raw.trends.len().min(reading.fitted.get() / cost);
+            reading.fitted.set(reading.fitted.get() - count * cost);
+            raw.trends[..count].iter().filter_map(|own| Trend::read(own, &name, &points, all, colors)).collect()
         };
         let mut line = if has_lines { colors.stroke(raw.sp_pr, solid(line, 2.25)) } else { Rc::default() };
         if !group.has_lines && raw.sp_pr.is_none_or(|sp_pr| sp_pr.line.is_none()) {
