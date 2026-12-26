@@ -29,6 +29,7 @@ use crate::engine::fonts::{
 };
 use crate::engine::images::PictureStyle;
 use crate::engine::link::link_target;
+use crate::engine::text_lines::decimal_sign;
 use crate::engine::transform::{Transform, Xywh};
 use crate::engine::paint::{RunStyle, Underline, VertAlign};
 use crate::engine::units::{emu_to_px, pt_to_px};
@@ -1318,45 +1319,39 @@ pub(crate) fn apply_east_asian_refinements<'f>(
     }
 }
 
-/// Width of the post-decimal-tab text up to (but not including) its FIRST
-/// decimal separator ('.' or ','), used to place that separator AT the tab stop
-/// (§17.18.84 ST_TabJc="decimal"). `span` is the run of items following the tab,
-/// in logical order, up to the next tab. The separator may sit anywhere inside
-/// the span — labels/spaces before the number are counted, then the integer part
-/// up to the dot. If NO separator is present the whole span width is returned, so
-/// the caller right-aligns the span's END at the stop (Word's no-separator
-/// fallback). Per-item partial widths come from the shaped glyph advances
-/// (`cluster` = byte offset into the visible text); the no-font estimate path
-/// falls back to a proportional char-count split.
+/// How much of the text after a decimal tab stands before its decimal sign
+/// ([`decimal_sign`]), which is to be AT the tab stop (§17.18.84
+/// ST_TabJc="decimal"). `span` is the run of items following the tab, in
+/// logical order, up to the next tab; a number may go on from one into the
+/// next. Labels and spaces before the number count, then its integer part. All
+/// of it where there is no sign, so that its END stands at the stop.
+/// Per-item partial widths come from the shaped glyph advances (`cluster` =
+/// byte offset into the visible text); the no-font estimate path falls back to
+/// a proportional char-count split.
 fn decimal_pre_separator_width<I: Borrow<Item>>(span: &[I]) -> f64 {
+    let text: String = span.iter().map(|it| <I as Borrow<Item>>::borrow(it).visible_text()).collect();
+    let mut left = decimal_sign(&text).unwrap_or(text.len());
     let mut acc = 0.0;
     for it in span {
         let it: &Item = it.borrow();
-        // Images/tabs/boxes have no separable text; count their full width.
-        let sep_byte = it.visible_text()
-            .char_indices()
-            .find(|&(_, c)| c == '.' || c == ',')
-            .map(|(b, _)| b);
-        let Some(sep_byte) = sep_byte else {
+        // Of an image or a box, which has no text, the full width counts.
+        let own = it.visible_text();
+        if left >= own.len() {
+            left -= own.len();
             acc += it.width;
             continue;
-        };
-        // Width within this item up to the separator byte.
-        let before = if let Some(shaped) = &it.shaped {
+        }
+        return acc + if let Some(shaped) = &it.shaped {
             shaped.glyphs.iter()
-                .filter(|g| (g.cluster as usize) < sep_byte)
+                .filter(|g| (g.cluster as usize) < left)
                 .map(|g| g.x_advance)
                 .sum()
         } else {
             // No shaping (estimate path): item width was char_count * half-em;
-            // split proportionally by the number of chars before the separator.
-            let total_chars = it.visible_text().chars().count().max(1) as f64;
-            let before_chars = it.visible_text()[..sep_byte].chars().count() as f64;
-            it.width * (before_chars / total_chars)
+            // split proportionally by the number of chars before the sign.
+            it.width * (own[..left].chars().count() as f64 / own.chars().count() as f64)
         };
-        return acc + before;
     }
-    // No separator anywhere in the span → align the span's end at the stop.
     acc
 }
 
@@ -1661,7 +1656,7 @@ fn widen_characters(items: &mut [Item], ending: &[bool], extra: f64) -> bool {
 
 /// The lookahead a tab's alignment needs: the total advance of the run of items
 /// that FOLLOW it up to the next tab or the end of the line, and the part of
-/// that run preceding the first decimal separator.
+/// that run before its decimal sign.
 ///
 /// Neither depends on where the tab lands, so both are computed once, before
 /// packing — which is precisely what lets the resolution itself move INSIDE the
@@ -1742,13 +1737,9 @@ pub(crate) fn resolve_tab(
         TabAlignment::Left => 0.0,
         TabAlignment::Right => look.following_width,
         TabAlignment::Center => look.following_width / 2.0,
-        // §17.18.84 ST_TabJc="decimal": align the FIRST decimal separator
-        // ('.'/',') of the post-tab text AT the stop. The text up to (but not
-        // including) the separator ends at the stop; the separator and
-        // fractional part extend right. Text with NO separator right-aligns its
-        // end at the stop (Word's fallback) — `decimal_pre_separator_width`
-        // returns the whole span width in that case, so this arm degenerates to
-        // the Right one, which is the intended behavior.
+        // §17.18.84 ST_TabJc="decimal": the text up to the decimal sign ends at
+        // the stop, and the sign and the fraction go on to its right. Text with
+        // no sign ends at the stop (`decimal_pre_separator_width`).
         TabAlignment::Decimal => look.pre_sep,
     };
     let tab_width = (stop_pos - x - back).max(pt_to_px(3.0));
@@ -3837,10 +3828,11 @@ mod decimal_tab_tests {
     }
 
     #[test]
-    fn first_separator_wins() {
-        // "1.2.3" must align on the FIRST dot, not the last.
-        let pre = decimal_pre_separator_width(&[item("1.2.3", 50.0)]);
-        // 5 chars, width 50 → 1 char before first '.' → 10.
-        assert!((pre - 10.0).abs() < 1e-9, "pre={pre}");
+    fn a_sign_that_parts_the_thousands_is_passed_over() {
+        // 8 chars, width 80 → 5 chars before the full stop.
+        let pre = decimal_pre_separator_width(&[item("1,234.56", 80.0)]);
+        assert!((pre - 50.0).abs() < 1e-9, "pre={pre}");
+        let pre = decimal_pre_separator_width(&[item("1,234", 50.0)]);
+        assert!((pre - 50.0).abs() < 1e-9, "pre={pre}");
     }
 }

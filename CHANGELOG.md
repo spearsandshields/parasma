@@ -701,6 +701,9 @@ are held stable regardless.
   search, and a group that floats keeps the text of the page off. A group was an empty
   room in its line, and one that floats was missing. What is not drawn outside a group,
   such as a freeform or a bent connector, is not drawn in one.
+- Documents: numbers at a decimal tab stand with their decimal signs below each other
+  where a comma or a full stop parts the thousands too, as they do on slides. 1,234.56
+  stood by its comma, three digits too far right, and 1,234 as if it were a fraction.
 - Documents: text that does not fit in a text box goes on in the text box
   linked to it, and from there in the next one, as in Word: on the page, in a
   group, in a table, and in headers and footers. The boxes that continue the

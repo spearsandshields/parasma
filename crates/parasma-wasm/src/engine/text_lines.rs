@@ -859,10 +859,12 @@ impl<'p, 'r, 'f> Fill<'p, 'r, 'f> {
 
 /// Where the decimal sign of the first number in `text` is, `None` if that has none.
 ///
-/// Guessed, as the standard does not say which sign it is and a slide not which country it is
-/// for: the last full stop or comma in the number. It is none if the number has it twice, or
-/// if it is a comma before the last three digits, as in 1,234. Those part the thousands.
-fn decimal_sign(text: &str) -> Option<usize> {
+/// Guessed, as the standard names "the first decimal character" (§17.18.84, for a tab in a
+/// document) and not which one that is, and neither a slide nor a document says which country
+/// it is for: the last full stop or comma in the number. It is none if the number has it
+/// twice, or if it is a comma before the last three digits, as in 1,234. Those part the
+/// thousands.
+pub(crate) fn decimal_sign(text: &str) -> Option<usize> {
     let is_sign = |c: char| matches!(c, '.' | ',');
     let digit = text.find(|c: char| c.is_ascii_digit())?;
     let from = text[..digit].trim_end_matches(is_sign).len();

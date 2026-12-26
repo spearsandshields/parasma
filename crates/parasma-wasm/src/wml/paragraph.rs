@@ -65,8 +65,8 @@ pub(crate) enum TabAlignment {
     Center,
     Right,
     /// Decimal tab (§17.18.84, ST_TabJc="decimal"): the following text is placed
-    /// so its FIRST decimal separator ('.'/locale ',') sits AT the stop x. Text
-    /// with no separator right-aligns its end at the stop (Word's fallback).
+    /// so its decimal sign (`engine::text_lines::decimal_sign`) sits AT the stop
+    /// x. Text with no sign right-aligns its end at the stop.
     Decimal,
 }
 

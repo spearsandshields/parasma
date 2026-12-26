@@ -16792,6 +16792,29 @@ fn text_after_a_right_tab_at_the_margin_stays_on_its_line() {
     assert_eq!(lines.len(), pairs.len(), "each paragraph is one line: {lines:?}");
 }
 
+/// A decimal tab (§17.18.84) sets the numbers of a column with their decimal
+/// signs below each other, also where a comma parts the thousands or the number
+/// goes on in another run. One with no sign ends there. The first full stop or
+/// comma was taken for the sign, so 1,234.56 stood three digits too far right.
+#[test]
+fn numbers_at_a_decimal_tab_stand_by_their_decimal_sign() {
+    let number = |runs: &[&str]| {
+        let runs: String = runs.iter().map(|text| format!("<w:r><w:t>{text}</w:t></w:r>")).collect();
+        let body = format!(r#"<w:p><w:pPr><w:tabs><w:tab w:val="decimal" w:pos="4000"/></w:tabs></w:pPr><w:r><w:tab/></w:r>{runs}</w:p>"#);
+        let v = layout(numbering_docx("", "", &body));
+        let items = line_item_positions(&body_lines(&v)[0]);
+        let (_, end, width) = items.last().expect("a number");
+        (items[1].1, end + width)
+    };
+    let stop = number(&["1234"]).1;
+    let (begin, end) = number(&["1,234"]);
+    assert_px(end, stop, "1,234 ends at the stop");
+    for runs in [&["1,234.56"][..], &["1,2", "34.56"], &["1,234", ".5"], &["1.234,5"]] {
+        assert_px(number(runs).0, begin, &format!("{runs:?} begins where 1,234 does"));
+    }
+    assert_px(number(&["USD 12.50"]).0, number(&["USD 12"]).0, "the text before a number");
+}
+
 /// §17.6.10 `w:pgBorders w:display="firstPage"`: the border shows on the
 /// first page of its own section. It was keyed to the document's first page,
 /// so a later section that asked for it drew it on none of its pages.
