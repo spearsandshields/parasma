@@ -47,6 +47,7 @@ use super::model::{CellValue, HAlign, SheetFont};
 use super::objects::{in_view, PageObject, Shape, Shown};
 use super::sign::{PlacedSign, Sign};
 use super::slant;
+use super::spark::Sparks;
 use super::turn::{self, Bed, Turn, MOST_SLANTED};
 use super::wrap::{self, Ends, Line, Rulers, SHORT_TEXT};
 
@@ -383,6 +384,7 @@ fn paint_cells(
     slanted.iter().for_each(|cells| cells.paint_fills(p, (origin_x, origin_y)));
     paint_bars(p, page, cells, view, (origin_x, origin_y));
     icons::paint_icons(p, cells, view, (origin_x, origin_y));
+    Sparks::paint(p, page, view, (origin_x, origin_y))?;
     texts.iter().filter_map(|text| text.sign).for_each(|sign| sign.paint(p));
 
     // ── Cell BORDERS (§18.8.4) — paint OVER the fills ────────────────────────

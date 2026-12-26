@@ -535,7 +535,10 @@ fn is_right_to_left(head: &[u8]) -> bool {
 /// Gives a sheet its rules, which stand after its rows. Those with the lowest `@priority` are
 /// the strongest (§18.3.1.10). Of two with the same the one that comes first in the file is, as
 /// measured in Excel for Mac. The sheet is at the place `own` among those called `sheets`.
-pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>], formats: &CellFormats, colors: &ColorCtx) {
+///
+/// Says where the sparklines of the sheet begin, if it has any. They stand after its rows too, and
+/// no other look at all that does is taken for them.
+pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>], formats: &CellFormats, colors: &ColorCtx) -> Option<usize> {
     let xml = &index.xml[index.sheet_data.end..];
     // Each rule with its priority and the place of its areas in `blocks`.
     let mut found: Vec<(i32, usize, Rule)> = Vec::new();
@@ -548,11 +551,13 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
     let (no_styles, patterns) = (Stylesheet::default(), Cell::new(MOST_PATTERNS));
     let mut codes = NumberFormats::new(&no_styles, formats.date1904);
     let mut room = Room::new();
+    let mut sparks = None;
     while let Some((start, end)) = next_tag(xml, from) {
         from = end + 1;
         let Ok(tag) = std::str::from_utf8(&xml[start..from]) else { continue };
         let content = || xml[from..].split(|&byte| byte == b'<').next().and_then(|text| std::str::from_utf8(text).ok()).unwrap_or("");
         match tag_name(tag.as_bytes()) {
+            (b"sparklineGroups", false) => sparks = sparks.or(Some(index.sheet_data.end + from)),
             // Around all rules of the part that Excel 2010 added.
             (b"conditionalFormattings", false) => is_newer = true,
             (b"conditionalFormatting", false) => sqref = attr_val(tag, "sqref").unwrap_or(""),
@@ -698,7 +703,7 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
         }
     }
     if found.is_empty() {
-        return;
+        return sparks;
     }
     found.sort_by_key(|(priority, ..)| *priority);
     let mut pairs = 0;
@@ -710,4 +715,5 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
     let areas = (0..).zip(&found).flat_map(|(place, (_, block, _))| blocks[*block].iter().map(move |area| (*area, place)));
     let areas = areas.collect();
     index.rules = Rc::new(Rules { sheet: own, list: found.into_iter().map(|(.., rule)| rule).collect(), areas });
+    sparks
 }

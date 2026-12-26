@@ -214,6 +214,8 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
         formats: w.formats.clone(),
         tables: index.tables.clone(),
         rules: index.rules.clone(),
+        sparks: index.sparks.clone(),
+        spark_boxes: Vec::new(),
         filters: index.filters.clone(),
         notes: index.notes.clone(),
         view: index.view,
@@ -236,7 +238,7 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
 
 /// The PRINT-mode pagination range (the default, with no toggle):
 /// the v1 used range CLIPPED to the value-bearing extent — content cells ∪
-/// custom-height rows ∪ merge regions (drawings extend inside `paginate`
+/// custom-height rows ∪ merge regions ∪ sparklines (drawings extend inside `paginate`
 /// itself, exactly as v1). The top-left is where the first of them is, though the pages
 /// begin at A1; only trailing void is clipped. Dimension-distrust: content
 /// beyond the explicit-row range (r-less tails) EXTENDS the range — an
@@ -246,9 +248,10 @@ pub(crate) fn build_window_page(w: &WindowSpec) -> SheetPage {
 /// the range, so on paper its rows after the last one with a value are not there. Nor does
 /// a rule (§18.3.1.10) that empty cells meet.
 pub(crate) fn print_range(index: &SheetIndex) -> Option<(u32, u32, u32, u32)> {
-    let v1 = index.used_range_v1?;
+    // A sheet with a sparkline and no row at all prints that cell.
+    let v1 = index.used_range_v1.or_else(|| index.sparks.cells().next().map(|(row, col)| (row, col, row, col)))?;
 
-    // Value-bearing row/col bounds: content cells, @ht rows, merges.
+    // Value-bearing row/col bounds: content cells, @ht rows, merges, sparklines.
     let mut rows_b: Option<(u32, u32)> = None;
     let mut cols_b: Option<(u32, u32)> = None;
     let mut fold_rows = |a: u32, b: u32| {
@@ -281,6 +284,10 @@ pub(crate) fn print_range(index: &SheetIndex) -> Option<(u32, u32, u32, u32)> {
     for m in index.merges.iter() {
         fold_rows(m.min_row, m.max_row);
         fold_cols(m.min_col, m.max_col);
+    }
+    for (row, col) in index.sparks.cells() {
+        fold_rows(row, row);
+        fold_cols(col, col);
     }
 
     // Nothing value-bearing: a default blank grid anchored at v1's corner.

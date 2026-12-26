@@ -274,6 +274,21 @@ are held stable regardless.
   - A cell is asked for at most 100 rules, the first ones in their order.
   - A search finds a number as the cell's own format writes it, not as that of a rule
     does, and a copy has it so.
+- Spreadsheets: sparklines show, the small charts that Excel 2010 and later draw in a cell,
+  on the screen and in print. Their cells were empty.
+  - All three kinds do: lines, columns, and win and loss. They have the colours of their
+    group, also for the first and the last point, the highest, the lowest and negative ones,
+    dots on a line, an axis and the weight of the line.
+  - Their scale goes by their own numbers, by those of the whole group or by what the file
+    says. Points can be placed by dates, and from right to left. What shows for empty cells
+    and for hidden rows and columns is as the file says.
+  - The numbers can be on any sheet. A sheet reaches to its last sparkline, also where that
+    is beside or below all of its cells.
+  - A sparkline does not show if its numbers are in another file, if their range has to be
+    worked out, or if it reads a formula whose result the file does not store. Nor do those
+    that share a scale with it, as that could be the wrong one.
+  - How far they stand from the edges of the cell, how wide a column is and which colour a
+    point has that is, say, both the first and the highest were not compared with Excel.
 - Spreadsheets: the grid and the printed pages begin at A1, as in Excel. They began
   at the first row and the first column that the file writes, so the empty ones
   before them were missing, and in print also what pictures, charts and shapes have

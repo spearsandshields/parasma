@@ -45,7 +45,7 @@ pub(crate) enum Found {
 /// That of all rules of a sheet that go by any, each at the place of its rule.
 pub(crate) type AllFound = Rc<[Option<Found>]>;
 
-/// What the rules of a page read of its workbook besides the rows at hand.
+/// What the rules and the sparklines of a page read of its workbook besides the rows at hand.
 pub(crate) trait Book {
     /// How many bytes the file has for a row of the sheet at a place, 0 if it does not
     /// write it.
@@ -58,6 +58,9 @@ pub(crate) trait Book {
 
     /// The serial number of the time now, if that is known.
     fn now(&self) -> Option<f64>;
+
+    /// Finds out what the sparklines of a sheet show, if that is not known yet.
+    fn work_out_sparks(&self, sheet: usize);
 }
 
 /// None at all, for a sheet that is alone.
@@ -77,6 +80,8 @@ impl Book for () {
     fn now(&self) -> Option<f64> {
         None
     }
+
+    fn work_out_sparks(&self, _: usize) {}
 }
 
 /// The rows that the rules of a workbook have read last.

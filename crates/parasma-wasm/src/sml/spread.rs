@@ -6,8 +6,8 @@
 //! Those of hidden rows and those that a merged region covers count as well, as the file has
 //! them. Texts, truth values and errors are no numbers.
 
-use super::index::SheetIndex;
-use super::merges::{by_first_row, MergeRegion};
+use super::index::{RowEntry, SheetIndex};
+use super::merges::{by_first_row, AreaOf, MergeRegion};
 use super::model::{row_values, CellValue};
 use super::text::CellString;
 use super::twice::{place, Keys, Twice};
@@ -155,32 +155,53 @@ impl Spread {
     }
 }
 
-/// Goes over the rows of a sheet once. Each of the `areas` is of the rule that has its
-/// [`Spread`] at that place in `spreads`.
-pub(super) fn gather(index: &SheetIndex, strings: &[CellString], date1904: bool, mut areas: Vec<(MergeRegion, u16)>, spreads: &mut [Spread]) {
+/// A row that is in some of the areas that a sheet is gone over for.
+pub(super) struct RowOver<'a> {
+    pub(super) row: &'a RowEntry,
+    /// These areas, in the order of what they are of, and those of one from left to right.
+    pub(super) areas: &'a [AreaOf],
+    /// What its cells hold ([`row_values`]).
+    pub(super) values: &'a [(u32, CellValue)],
+}
+
+/// Goes over the rows of a sheet once, and hands `take` each that is in some of the `areas`.
+pub(super) fn over_rows(
+    index: &SheetIndex,
+    strings: &[CellString],
+    date1904: bool,
+    mut areas: Vec<AreaOf>,
+    take: &mut dyn FnMut(RowOver),
+) {
     by_first_row(&mut areas);
     let mut below = areas.into_iter().peekable();
-    // Those over the row, by their rules and from left to right.
-    let mut open: Vec<(MergeRegion, u16)> = Vec::new();
-    // The keys of what the cells of the row hold, each once a rule has asked for it.
-    let (mut keys, mut known) = (Keys::default(), Vec::new());
+    let mut open: Vec<AreaOf> = Vec::new();
     for row in &index.rows {
         open.retain(|(area, _)| area.max_row >= row.row);
-        while let Some((area, rule)) = below.next_if(|(area, _)| area.min_row <= row.row) {
-            if area.max_row >= row.row {
-                let place = open.partition_point(|(other, of)| (*of, other.min_col) < (rule, area.min_col));
-                open.insert(place, (area, rule));
-            }
+        let before = open.len();
+        while let Some(area) = below.next_if(|(area, _)| area.min_row <= row.row) {
+            open.extend(Some(area).filter(|(area, _)| area.max_row >= row.row));
         }
-        if open.is_empty() {
-            continue;
+        if open.len() > before {
+            open.sort_by_key(|(area, of)| (*of, area.min_col));
         }
-        let values = row_values(&index.xml[row.byte_off as usize..row.byte_end as usize], strings, date1904);
+        if !open.is_empty() {
+            let values = row_values(&index.xml[row.byte_off as usize..row.byte_end as usize], strings, date1904);
+            take(RowOver { row, areas: &open, values: &values });
+        }
+    }
+}
+
+/// Finds what there is in the `areas`, each of the rule that has its [`Spread`] at that place in
+/// `spreads`.
+pub(super) fn gather(index: &SheetIndex, strings: &[CellString], date1904: bool, areas: Vec<AreaOf>, spreads: &mut [Spread]) {
+    // The keys of what the cells of the row hold, each once a rule has asked for it.
+    let (mut keys, mut known) = (Keys::default(), Vec::new());
+    over_rows(index, strings, date1904, areas, &mut |RowOver { row, areas, values }| {
         known.clear();
         known.resize(values.len(), None);
         // The rule before, and the last column that has counted for it.
         let mut counted = (0, 0);
-        for &(area, rule) in &open {
+        for &(area, rule) in areas {
             let last = if counted.0 == rule { counted.1 } else { 0 };
             let first = values.partition_point(|(col, _)| *col < area.min_col.max(last + 1));
             let cells = values[first..].iter().zip(&mut known[first..]).take_while(|((col, _), _)| *col <= area.max_col);
@@ -189,6 +210,6 @@ pub(super) fn gather(index: &SheetIndex, strings: &[CellString], date1904: bool,
             }
             counted = (rule, area.max_col.max(last));
         }
-    }
+    });
     spreads.iter_mut().filter_map(|spread| spread.numbers.as_mut()).for_each(|numbers| numbers.sort_by(f64::total_cmp));
 }

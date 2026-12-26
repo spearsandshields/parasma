@@ -17,6 +17,7 @@
 use std::rc::Rc;
 
 use crate::cull::Rect;
+use crate::engine::transform::Xywh;
 
 use super::blank::{format_at, written, Blank, Blanks, Place};
 use super::chart_sheet::ChartPage;
@@ -31,6 +32,7 @@ use super::objects::{self, PageObject, Placed, SheetObject};
 use super::reads::{Book, Reads};
 use super::rules::{Ruled, RuleWalk, Rules, Visual};
 use super::sign::Sign;
+use super::spark::Sparks;
 use super::table::Tables;
 
 /// §18.3.1.13: convert a column's CHARACTER-UNIT width to a file `@width`
@@ -129,6 +131,9 @@ pub(crate) struct SheetPage {
     pub(crate) tables: Rc<Tables>,
     /// Its rules, which show in some of `blanks`.
     pub(crate) rules: Rc<Rules>,
+    /// Its sparklines, and the boxes of those that the page has, each by its place among them.
+    pub(crate) sparks: Rc<Sparks>,
+    pub(crate) spark_boxes: Vec<(u16, Xywh)>,
     /// Its filters, whose buttons the painter draws. Paper has none.
     pub(crate) filters: Rc<Filters>,
     /// Its notes, whose marks the painter draws. Paper has none.
@@ -262,6 +267,7 @@ pub(crate) fn paginate(model: &SheetModel, page: PageBox, book: &dyn Book) -> Ve
             merges: model.merges.clone(),
             tables: model.tables.clone(),
             rules: model.rules.clone(),
+            sparks: model.sparks.clone(),
         },
         page,
     );
@@ -294,6 +300,7 @@ pub(crate) struct PlanInput<'a> {
     pub(crate) merges: Rc<Merges>,
     pub(crate) tables: Rc<Tables>,
     pub(crate) rules: Rc<Rules>,
+    pub(crate) sparks: Rc<Sparks>,
 }
 
 impl PlanInput<'_> {
@@ -310,6 +317,7 @@ impl PlanInput<'_> {
             merges: self.merges,
             tables: self.tables,
             rules: self.rules,
+            sparks: self.sparks,
             pages,
             pages_per_band,
         }
@@ -356,6 +364,7 @@ pub(crate) struct SheetPlan {
     pub(crate) merges: Rc<Merges>,
     tables: Rc<Tables>,
     rules: Rc<Rules>,
+    sparks: Rc<Sparks>,
     /// Band after band, each with the same [`Self::pages_per_band`] row ranges,
     /// and none after [`MAX_PAGES`].
     pub(crate) pages: Vec<PlanPage>,
@@ -388,6 +397,8 @@ impl SheetPlan {
             formats: self.formats.clone(),
             tables: self.tables.clone(),
             rules: self.rules.clone(),
+            sparks: self.sparks.clone(),
+            spark_boxes: Vec::new(),
             filters: Default::default(),
             notes: Default::default(),
             view: self.view,
@@ -560,8 +571,9 @@ pub(crate) fn fill_plan_page<'a>(
 /// (§18.3.1.55). On the grid it has its whole size, so that its text stands still
 /// while a part of it is scrolled away. On `paper` a page has the part of it that
 /// lies there, with the fill and the borders of that part. Declared, not measured in
-/// Excel: the text, a data bar and an icon are only on the page with the first cell, set as
-/// if the part there were all. The standard does not say what becomes of a region over two pages.
+/// Excel: the text, a data bar, an icon and a sparkline are only on the page with the first
+/// cell, set as if the part there were all. The standard does not say what becomes of a region
+/// over two pages.
 ///
 /// The rules (§18.3.1.10) that are for the first cell of a region are asked for all of it,
 /// and those for the cells under it are not, as measured in Excel for Mac. They can read any
@@ -608,6 +620,17 @@ pub(crate) fn fill_page<'a>(
             merged: None,
         })
     };
+    // Where a region begins and ends across, its top, and its height.
+    let region_box = |region: &MergeRegion| {
+        let (row, col) = region.first();
+        let (top, last) = if paper { (row.max(r0), region.max_row.min(r1)) } else { (row, region.max_row) };
+        let y = match top.checked_sub(r0) {
+            Some(place) => shown.row_rails[place as usize],
+            None => shown.row_rails[0] - heights.between(top, r0),
+        };
+        (across(col.max(c0), region.max_col.min(c1)), y, heights.between(top, last + 1))
+    };
+    let begins_before = |region: &MergeRegion| region.min_row < r0 || region.min_col < c0;
     let region_cell = |region: &MergeRegion, looks: &mut Looks, rules: &mut RuleWalk| {
         let (row, col) = region.first();
         let cells = written(row_at(row));
@@ -616,15 +639,10 @@ pub(crate) fn fill_page<'a>(
         let Ruled { looks: ruled, visual } = rules.shown_at((row, col));
         let table = shown.tables.at(row, col);
         let look = looks.of(format, table, &ruled, (row, col));
-        let (top, last) = if paper { (row.max(r0), region.max_row.min(r1)) } else { (row, region.max_row) };
-        let y = match top.checked_sub(r0) {
-            Some(place) => shown.row_rails[place as usize],
-            None => shown.row_rails[0] - heights.between(top, r0),
-        };
-        let place = across(col.max(c0), region.max_col.min(c1));
+        let (place, y, h) = region_box(region);
         let outline = Outline::of(region, shown, &row_at, &look.ruled_lines(shown.formats.get(format)));
-        let mut whole = cell((row, col), first, table, look, visual, place, y, heights.between(top, last + 1))?;
-        if paper && (row < r0 || col < c0) {
+        let mut whole = cell((row, col), first, table, look, visual, place, y, h)?;
+        if paper && begins_before(region) {
             whole.text = CellText::None;
             whole.visual = None;
             whole.sign = None;
@@ -681,8 +699,19 @@ pub(crate) fn fill_page<'a>(
             blanks.add(place, row, &places, &rules);
         }
     }
+    // On the grid a region shows as a whole, also where its first cell is above the window.
+    let around = regions.iter().filter(|region| !paper && begins_before(region)).map(MergeRegion::first);
+    let spark_box = |(row, col): (u32, u32)| {
+        let ((x0, x1), y, h) = match merges.at(row, col) {
+            None => (across(col, col), shown.row_rails[(row - r0) as usize], heights.of(row)),
+            Some(region) if region.first() == (row, col) => region_box(&region),
+            Some(_) => return None,
+        };
+        (x1 > x0 && h > 0.0).then_some((x0, y, x1 - x0, h))
+    };
+    let spark_boxes = shown.sparks.boxes((r0, r1), (c0, c1), around, spark_box, book);
     let blanks = blanks.found();
-    (page.cells, page.blanks) = (cells, blanks);
+    (page.cells, page.blanks, page.spark_boxes) = (cells, blanks, spark_boxes);
 }
 
 /// One sheet's contiguous run of pages in the flat streamed page vec.

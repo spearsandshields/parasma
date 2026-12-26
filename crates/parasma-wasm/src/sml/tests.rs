@@ -50,6 +50,7 @@ mod scale_tests;
 mod perf;
 mod seam_tests;
 mod slant_tests;
+mod spark_tests;
 mod wrap_tests;
 mod shape_text_tests;
 mod sign_tests;
@@ -492,6 +493,8 @@ fn gutter_dims_widen_with_row_digit_count() {
         formats: Default::default(),
         tables: Default::default(),
         rules: Default::default(),
+        sparks: Default::default(),
+        spark_boxes: Vec::new(),
         filters: Default::default(),
         view: ALL_SHOWN,
         content_w: 10.0,
@@ -790,6 +793,8 @@ fn sheet_spans_run_length_groups_contiguous_sheets() {
         formats: Default::default(),
         tables: Default::default(),
         rules: Default::default(),
+        sparks: Default::default(),
+        spark_boxes: Vec::new(),
         filters: Default::default(),
         view: ALL_SHOWN,
         content_w: 0.0,

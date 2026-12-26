@@ -58,6 +58,7 @@ pub(crate) mod select;
 mod shape_text;
 mod sign;
 mod slant;
+mod spark;
 mod spread;
 mod table;
 mod table_styles;
@@ -356,7 +357,9 @@ impl SmlRenderer {
         notes::Notes::read(pkg, &book, &mut indexes, &|string| formats.run_fonts.read(string), MAX_REPEATED_BYTES);
         let names: Vec<_> = indexes.iter().map(|index| index.name.clone()).collect();
         for (place, index) in indexes.iter_mut().enumerate() {
-            rules::read_rules(index, place, &names, &formats, &color_ctx);
+            if let Some(from) = rules::read_rules(index, place, &names, &formats, &color_ctx) {
+                spark::read_sparks(index, place, from, &color_ctx);
+            }
         }
 
         // Pictures, charts and shapes (sheet rels → drawing part → xdr anchors → media / chart-part bytes),
@@ -1177,6 +1180,7 @@ impl SmlRenderer {
                 merges: idx.merges.clone(),
                 tables: idx.tables.clone(),
                 rules: idx.rules.clone(),
+                sparks: idx.sparks.clone(),
             },
             self.page_box,
         ))
@@ -1245,6 +1249,7 @@ impl SmlRenderer {
             merges: idx.merges.clone(),
             tables: idx.tables.clone(),
             rules: idx.rules.clone(),
+            sparks: idx.sparks.clone(),
             objects: self.drawn_on(idx).into(),
         })
     }
@@ -1728,6 +1733,10 @@ impl reads::Book for SmlRenderer {
 
     fn now(&self) -> Option<f64> {
         self.now.get()
+    }
+
+    fn work_out_sparks(&self, sheet: usize) {
+        self.indexes[sheet].sparks.work_out(self, sheet);
     }
 }
 

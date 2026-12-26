@@ -64,7 +64,7 @@ engine and the fonts, both of which you can host yourself.
   watermarks, Office Math, charts, EMF and WMF pictures, East Asian and
   right-to-left text.
 - Spreadsheets as a continuous, windowed grid with sheet tabs, frozen panes,
-  hidden rows and columns, and charts, plus a paginated view.
+  hidden rows and columns, charts and sparklines, plus a paginated view.
 - Slides with master and layout inheritance, the artwork of their templates, theme
   colours, shapes, groups, tables, charts, pictures (EMF and WMF too) and the
   previews of embedded objects, and beside them the notes of the speaker.

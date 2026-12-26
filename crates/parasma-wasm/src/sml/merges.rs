@@ -13,7 +13,7 @@ use ooxml_sml::ext::ResolvedSheet;
 use super::blank::format_at;
 use super::format::CellBorders;
 use super::grid::SheetPage;
-use super::model::{parse_a1, RowData};
+use super::model::{parse_a1, RowData, MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
 use crate::engine::border::Edge;
 
 /// A merged region, from its first row and column to its last, 1-based. It is
@@ -38,14 +38,29 @@ impl MergeRegion {
         self.meets((row, row), (col, col))
     }
 
+    /// Of whole columns the part down to the row `last_row`, and of whole rows that up to the
+    /// column `last_col`, the last ones in which a sheet has something. Any other stays as it is.
+    pub(super) fn to_the_end(mut self, last_row: u32, last_col: u32) -> Self {
+        if (self.min_row, self.max_row) == (1, MAX_ADDRESSABLE_ROW) {
+            self.max_row = last_row.max(1);
+        }
+        if (self.min_col, self.max_col) == (1, MAX_ADDRESSABLE_COL) {
+            self.max_col = last_col.max(1);
+        }
+        self
+    }
+
     /// Whether it has a cell in these rows and columns, given by the first and the last.
     pub(crate) fn meets(&self, rows: (u32, u32), cols: (u32, u32)) -> bool {
         self.min_row <= rows.1 && self.max_row >= rows.0 && self.min_col <= cols.1 && self.max_col >= cols.0
     }
 }
 
-/// Puts areas, each with the place of what they are of, in the order of their first rows.
-pub(super) fn by_first_row(areas: &mut [(MergeRegion, u16)]) {
+/// An area with the place of what it is of.
+pub(super) type AreaOf = (MergeRegion, u16);
+
+/// Puts areas in the order of their first rows.
+pub(super) fn by_first_row(areas: &mut [AreaOf]) {
     areas.sort_by_key(|(area, _)| area.min_row);
 }
 

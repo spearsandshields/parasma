@@ -31,6 +31,7 @@ use super::heights::{given, RowHeights};
 use super::index::{attr_val, find_tag_end, next_tag, tag_name};
 use super::merges::Merges;
 use super::rules::Rules;
+use super::spark::Sparks;
 use super::runs::RunFonts;
 use super::table::Tables;
 use super::text::{self, CellString};
@@ -459,6 +460,7 @@ pub(crate) struct SheetModel {
     pub(crate) merges: Rc<Merges>,
     pub(crate) tables: Rc<Tables>,
     pub(crate) rules: Rc<Rules>,
+    pub(crate) sparks: Rc<Sparks>,
     /// What the sheet's drawing part draws on it (§18.3.1.36 +
     /// §20.5). `from_resolved` leaves this EMPTY — the fork's `ResolvedSheet`
     /// carries no drawing data; `SmlRenderer` attaches what it read through OPC
@@ -516,6 +518,7 @@ impl SheetModel {
             // A sheet does not have them: they are in parts of their own.
             tables: Default::default(),
             rules: Default::default(),
+            sparks: Default::default(),
             objects: Rc::default(),
         }
     }

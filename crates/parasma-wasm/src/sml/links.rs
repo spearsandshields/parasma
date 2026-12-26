@@ -92,7 +92,7 @@ fn areas(xml: &[u8], mut at: usize) -> Box<[(MergeRegion, u32)]> {
 
 /// The area that `text` names: a cell, a range of them, or whole columns or rows
 /// (§18.17.2.3), absolute or not.
-fn area(text: &str) -> Option<MergeRegion> {
+pub(super) fn area(text: &str) -> Option<MergeRegion> {
     let text = text.trim().replace('$', "");
     let (first, last) = text.split_once(':').unwrap_or((&text, &text));
     let whole = text.contains(':');
@@ -175,14 +175,9 @@ impl SmlRenderer {
     pub(crate) fn locate(&self, goal: Goal, fonts: &FontCache) -> Option<Located> {
         let Goal { sheet, cells } = goal;
         let first_page = (self.first_page(sheet), 0.0, 0.0);
-        let Some(mut cells) = cells else { return Some(Located { goal, on_page: first_page, in_grid: (0.0, 0.0), cell: None }) };
+        let Some(cells) = cells else { return Some(Located { goal, on_page: first_page, in_grid: (0.0, 0.0), cell: None }) };
         let (_, _, last_row, last_col) = self.content_bounds(sheet)?;
-        if (cells.min_row, cells.max_row) == (1, MAX_ADDRESSABLE_ROW) {
-            cells.max_row = last_row.max(1);
-        }
-        if (cells.min_col, cells.max_col) == (1, MAX_ADDRESSABLE_COL) {
-            cells.max_col = last_col.max(1);
-        }
+        let cells = cells.to_the_end(last_row, last_col);
         let goal = Goal { sheet, cells: Some(cells) };
         let (row, col) = cells.first();
         let on_page = self.locate_cell_rect(sheet, row, col, fonts).map(|(page, x, y, ..)| (page, x, y));
@@ -197,7 +192,9 @@ impl SmlRenderer {
         self.look_up(from, text, MOST_NAMES)
     }
 
-    fn look_up(&self, from: usize, text: &str, names: usize) -> Option<Goal> {
+    /// The same, following so many `names`. Each look for one goes over all that the workbook
+    /// defines.
+    pub(super) fn look_up(&self, from: usize, text: &str, names: usize) -> Option<Goal> {
         let text = text.trim_start_matches(['=', '#', ' ']).trim_end();
         let (name, rest) = if text.starts_with('\'') {
             let (name, rest) = quoted(text)?;
@@ -216,7 +213,8 @@ impl SmlRenderer {
         if let Some(cells) = rest.split(',').next().and_then(area) {
             return index.view.chart.is_none().then_some(Goal { sheet, cells: Some(cells) });
         }
-        self.look_up(sheet, &self.book.stands_for(rest, index.place)?, names.checked_sub(1)?)
+        let names = names.checked_sub(1)?;
+        self.look_up(sheet, &self.book.stands_for(rest, index.place)?, names)
     }
 }
 

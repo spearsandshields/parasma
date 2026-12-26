@@ -60,6 +60,7 @@ use super::merges::{parse_merge_ref, Merges};
 use super::notes::Notes;
 use super::objects::{self, PageObject, SheetObject};
 use super::rules::Rules;
+use super::spark::Sparks;
 use super::runs::RunFamilies;
 use super::table::Tables;
 use super::text::{self, CellString};
@@ -128,6 +129,8 @@ pub(crate) struct SheetIndex {
     pub(crate) tables: Rc<Tables>,
     /// Set by [`super::rules::read_rules`]: they name formats of the workbook.
     pub(crate) rules: Rc<Rules>,
+    /// Set by [`super::spark::read_sparks`]: their colours can be those of the workbook.
+    pub(crate) sparks: Rc<Sparks>,
     /// Set by [`super::table::read_tables`]: some of them are those of tables.
     pub(crate) filters: Rc<Filters>,
     /// The targets of them set by [`CellLinks::read_targets`]: they are in the sheet's
@@ -265,6 +268,7 @@ impl SheetIndex {
             merges,
             tables: Default::default(),
             rules: Default::default(),
+            sparks: Default::default(),
             filters: Default::default(),
             links: Default::default(),
             notes: Default::default(),
@@ -292,14 +296,15 @@ impl SheetIndex {
     /// (the scrollbar honors the stamp — extent fidelity, NO trimming), the
     /// scanned content bounds (an understating stamp never cuts content off) and
     /// the merged regions, whose cells past the first need not be written
-    /// (§18.3.1.55: a title over empty columns is one cell), and the cells with notes.
+    /// (§18.3.1.55: a title over empty columns is one cell), and the cells with notes and with
+    /// sparklines, which Excel neither writes nor counts in the stamp if they hold nothing.
     /// If NOTHING bounds the columns, the empty-sheet default width applies.
     pub(crate) fn effective_range(&self) -> (u32, u32, u32, u32) {
         let (_, _, mut max_row, mut max_col) =
             self.used_range_v1.unwrap_or((1, 1, EMPTY_SHEET_DEFAULT_ROWS, EMPTY_SHEET_DEFAULT_COLS));
         let claimed = [self.stamped_dimension, self.content_bounds].into_iter().flatten().map(|(_, _, row, col)| (row, col));
         let marked = self.notes.list.iter().map(|note| note.cell);
-        for (row, col) in claimed.chain(self.merges.iter().map(|m| (m.max_row, m.max_col))).chain(marked) {
+        for (row, col) in claimed.chain(self.merges.iter().map(|m| (m.max_row, m.max_col))).chain(marked).chain(self.sparks.cells()) {
             (max_row, max_col) = (max_row.max(row), max_col.max(col));
         }
         if max_col == 0 {
