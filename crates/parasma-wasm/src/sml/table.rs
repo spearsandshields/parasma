@@ -5,12 +5,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::engine::opc;
+use crate::engine::raw_xml::decode_char_refs;
 
 use super::filter::{Filter, Filters};
 use super::heights::RowHeights;
 use super::index::{attr_bool_on, attr_val, next_tag, tag_name, SheetIndex};
 use super::look::Dxf;
 use super::merges::{by_first_row, parse_merge_ref, MergeRegion, Walk};
+use super::names::NamedTable;
 use super::pivot::{page_spot, PageColumn, Pivot, PivotPart};
 use super::sign::Sign;
 use super::table_styles::TableStyles;
@@ -172,7 +174,8 @@ struct Table {
 
 impl Table {
     /// The table of a part, if `styles` has the style that it names, and its filter, if it
-    /// has one. The buttons of that are in the first row, if this is a header row.
+    /// has one. The buttons of that are in the first row, if this is a header row. With them go
+    /// the cells that its name stands for on the sheet at the place `sheet`, if it has any.
     ///
     /// DEVIATION: a table without a style, or with one that nobody knows, shows none, as measured
     /// in Excel for Mac. The standard gives it the workbook's default style (§18.5.1.5
@@ -181,8 +184,10 @@ impl Table {
     /// Measured there too: the formats that the part itself names for the header, the data
     /// and the total row (§18.5.1.2 `@headerRowDxfId` and its like) do not show. That those of
     /// a column (§18.5.1.3) do not either is inferred from that.
-    fn read(xml: &[u8], styles: &mut TableStyles) -> (Option<Area>, Option<Filter>) {
-        let (mut from, mut range, mut filter) = (0, None, None);
+    fn read(xml: &[u8], sheet: usize, styles: &mut TableStyles) -> (Option<Area>, Option<Filter>, Option<NamedTable>) {
+        let (mut from, mut filter, mut named) = (0, None, None::<NamedTable>);
+        // Its cells, and how many of its rows are header rows and total rows.
+        let mut range: Option<(MergeRegion, u32, u32)> = None;
         while let Some((start, end)) = next_tag(xml, from) {
             from = end + 1;
             let Ok(tag) = std::str::from_utf8(&xml[start..from]) else { break };
@@ -194,6 +199,16 @@ impl Table {
                         let header = count("headerRowCount").unwrap_or(1).min(rows);
                         (cells, header, count("totalsRowCount").unwrap_or(0).min(rows - header))
                     });
+                    let name = attr_val(tag, "displayName").map(decode_char_refs);
+                    named = name.zip(range).filter(|(_, (cells, header, total))| cells.min_row + header + total <= cells.max_row).map(|(name, (cells, header, total))| {
+                        let cells = MergeRegion { min_row: cells.min_row + header, max_row: cells.max_row - total, ..cells };
+                        NamedTable { sheet, name, cells, columns: Vec::new() }
+                    });
+                }
+                ((b"tableColumn", false), Some((cells, ..))) => {
+                    if let Some(named) = named.as_mut().filter(|named| named.columns.len() <= (cells.max_col - cells.min_col) as usize) {
+                        named.columns.push(attr_val(tag, "name").map(decode_char_refs).unwrap_or_default());
+                    }
                 }
                 ((b"autoFilter", false), Some((cells, 1.., _))) => filter = Some(Filter::read(&xml[start..], cells)),
                 ((b"tableStyleInfo", false), Some((cells, header, total))) => {
@@ -208,12 +223,12 @@ impl Table {
                         };
                         Area { cells, style, of: Of::Table(table) }
                     });
-                    return (area, filter);
+                    return (area, filter, named);
                 }
                 _ => {}
             }
         }
-        (None, filter)
+        (None, filter, named)
     }
 
     /// What the style looks at in a cell of the table, which has the cells `cells`, on a sheet
@@ -349,10 +364,12 @@ impl<'a> Signs<'a> {
 ///
 /// Declared: a pivot table that names no style, or one that nobody knows, has none. The
 /// standard does not say; for tables Excel does that ([`Table::read`]).
-pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, mut styles: TableStyles, indexes: &mut [SheetIndex]) {
-    let (mut left, mut bytes) = (MOST_TABLES, 0);
+///
+/// Gives what the names of the tables stand for in formulas.
+pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, mut styles: TableStyles, indexes: &mut [SheetIndex]) -> Vec<NamedTable> {
+    let (mut left, mut bytes, mut all_named) = (MOST_TABLES, 0, Vec::new());
     let none = Rc::new(TableStyle { looks: Default::default(), stripes: [1; 4] });
-    for index in indexes {
+    for (at, index) in indexes.iter_mut().enumerate() {
         let (mut list, mut filters): (Vec<Area>, Vec<Filter>) = Default::default();
         let sheet = book.sheet_part(pkg, index.place);
         for relationship in [REL_TABLE, REL_PIVOT_TABLE] {
@@ -371,7 +388,8 @@ pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, mu
                     !list.iter().any(|other| other.cells.meets((min_row, max_row), (min_col, max_col)))
                 };
                 if relationship == REL_TABLE {
-                    let (area, filter) = Table::read(&xml, &mut styles);
+                    let (area, filter, named) = Table::read(&xml, at, &mut styles);
+                    all_named.extend(named);
                     list.extend(area.filter(|area| free(&list, area.cells)));
                     filters.extend(filter.filter(|filter| !filters.iter().any(|other| other.meets(filter))));
                     continue;
@@ -396,4 +414,5 @@ pub(super) fn read_tables(pkg: &mut opc::OpcPackage<'_>, book: &WorkbookPart, mu
         }
         Filters::set(index, filters);
     }
+    all_named
 }

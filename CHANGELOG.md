@@ -277,8 +277,10 @@ are held stable regardless.
   - rules that compare a cell with a value or with another cell, that look for a text in
     it, and that are for blank cells or for errors;
   - rules that go by a formula, such as one that colours a whole row by one of its cells,
-    or every other row. A formula can read single cells of any sheet and use 39 functions,
-    among them `AND`, `IF`, `ISBLANK`, `SEARCH`, `MOD`, `ROW` and `TODAY`;
+    or every other row. A formula can read cells of any sheet, also by a name that the
+    workbook defines, and use 43 functions, among them `AND`, `IF`, `ISBLANK`, `SEARCH`,
+    `MOD`, `ROW` and `TODAY`. `SUM`, `MIN`, `MAX` and `AVERAGE` take a range of cells or a
+    column of a table;
   - rules for dates: yesterday, today, tomorrow, the last 7 days, and the last, this or
     the next week or month. They count from the day on which the workbook is opened, and
     a week begins on Sunday;
@@ -296,8 +298,9 @@ are held stable regardless.
 - Spreadsheets: a cell that meets a rule of conditional formatting has its colours, font,
   lines and number format, also where the cell is empty or in a table. The order of the
   rules counts, and so does "Stop If True". This is not as in Excel:
-  - A rule does not show if its formula needs a range of cells, a name, another file or a
-    function that is not among the 39, or if it reads a formula whose result the file does
+  - A rule does not show if its formula needs a range for anything but those four, one of
+    more than 2,048 rows or of whole columns, another part of a table, another file or a
+    function that is not among the 43, or if it reads a formula whose result the file does
     not store. A weaker rule does not show in its place, as it could be the wrong one.
   - The icons are plain drawings that mean what Excel's do. They have no shades and no
     outline, and neither they nor the data bars are Excel's to the pixel.

@@ -45,6 +45,7 @@ pub(crate) mod links;
 mod look;
 pub(crate) mod merges;
 pub(crate) mod model;
+mod names;
 pub(crate) mod notes;
 pub(crate) mod objects;
 pub(crate) mod pane;
@@ -73,8 +74,7 @@ mod wrap;
 #[cfg(test)]
 mod tests;
 
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::rc::Rc;
@@ -356,14 +356,14 @@ impl SmlRenderer {
         let raising = if shared_strings.iter().any(CellString::raises) { &shared_strings[..] } else { &[] };
         let (mut indexes, warnings) = index_sheets(names, |place| book.sheet_xml(pkg, place), &formats, raising, MAX_REPEATED_BYTES);
         let table_styles = table_styles::TableStyles::read(&styles, &formats.dxfs, &color_ctx);
-        table::read_tables(pkg, &book, table_styles, &mut indexes);
+        let tables = table::read_tables(pkg, &book, table_styles, &mut indexes);
         CellLinks::read_targets(pkg, &book, &mut indexes);
         notes::Notes::read(pkg, &book, &mut indexes, &|string| formats.run_fonts.read(string), MAX_REPEATED_BYTES);
         let mut prints = prints::Prints::read(&book.after_sheets);
         for index in &mut indexes {
             index.prints = prints.remove(&index.place).unwrap_or_default().into();
         }
-        let names: Vec<_> = indexes.iter().map(|index| index.name.clone()).collect();
+        let names = names::Names::new(&indexes, &book, &tables);
         for (place, index) in indexes.iter_mut().enumerate() {
             if let Some(from) = rules::read_rules(index, place, &names, &formats, &color_ctx) {
                 spark::read_sparks(index, place, from, &color_ctx);
@@ -1845,6 +1845,9 @@ pub(crate) struct WorkbookPart {
     /// The markup that comes after the list of sheets, the names that the workbook
     /// defines (§18.2.6) among it ([`links::defined_names`]).
     after_sheets: Box<[u8]>,
+    /// Where the text of each name begins in that, by the name without its case and the place
+    /// of the sheet that it is for, if it is for one ([`Self::stands_for`]).
+    names: OnceCell<HashMap<(String, Option<usize>), usize>>,
 }
 
 impl WorkbookPart {
@@ -1860,7 +1863,7 @@ impl WorkbookPart {
         let after_sheets = xml[sheets_end.unwrap_or(0)..].into();
         let active_tab = book.book_views.and_then(|views| views.workbook_view.first()?.active_tab);
         let date1904 = book.workbook_pr.and_then(|pr| pr.date1904).unwrap_or(false);
-        Some(WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize, date1904, after_sheets })
+        Some(WorkbookPart { path, sheets: book.sheets.sheet, active_tab: active_tab.unwrap_or(0) as usize, date1904, after_sheets, names: OnceCell::new() })
     }
 
     /// The markup of the sheet at `place` in [`Self::sheets`], of whatever kind it is.

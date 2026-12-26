@@ -16,7 +16,7 @@ use super::scale_tests::{numbers, sheet, workbook};
 
 /// Columns in which a bar has 100 pixels.
 const WIDE: f64 = 103.0;
-const COLS: &str = r#"<cols><col min="1" max="30" width="14.7109375" customWidth="1"/></cols>"#;
+pub(super) const COLS: &str = r#"<cols><col min="1" max="30" width="14.7109375" customWidth="1"/></cols>"#;
 const HIGH: f64 = 20.0;
 
 const BLUE: &str = "#638EC6";
@@ -35,7 +35,7 @@ const ENDS: [(&str, &str); 2] = [("min", "0"), ("max", "0")];
 const AUTO: [(&str, &str); 2] = [("autoMin", ""), ("autoMax", "")];
 
 /// A block of the main part with one blue bar, `more` in its rule after it.
-fn older(sqref: &str, priority: i32, attributes: &str, ends: [(&str, &str); 2], more: &str) -> String {
+pub(super) fn older(sqref: &str, priority: i32, attributes: &str, ends: [(&str, &str); 2], more: &str) -> String {
     format!(
         r#"<conditionalFormatting sqref="{sqref}"><cfRule type="dataBar" priority="{priority}"><dataBar {attributes}>{}<color rgb="FF{}"/></dataBar>{more}</cfRule></conditionalFormatting>"#,
         points(ends),
@@ -114,7 +114,7 @@ fn bars(cmds: &[DrawCmd], corner: (f64, f64)) -> Vec<((u32, u32), String)> {
 
 /// The bars of the first sheet by row and column, the same on the grid and on paper.
 #[track_caller]
-fn all(r: &SmlRenderer) -> Vec<((u32, u32), String)> {
+pub(super) fn all(r: &SmlRenderer) -> Vec<((u32, u32), String)> {
     let (views, corner) = painted(r, &calibri_font_cache());
     let [grid, paper] = views.map(|cmds| bars(&cmds, corner));
     assert_eq!(grid, paper);
@@ -161,6 +161,7 @@ fn a_bar_is_as_long_as_its_number_is_far_between_the_points() {
     // The other points, and in the wrong order.
     assert_eq!(look("", [("num", "100"), ("num", "0")]), look("", hundred));
     assert_eq!(look("", [("formula", "$A$1"), ("num", "$D$1")]), look("", hundred));
+    assert_eq!(look("", [("num", "MIN($A$1:$C$1)"), ("formula", "SUM($B$1:$C$1,$B$1)")]), look("", hundred));
     assert_eq!(look("", [("num", "50"), ("percent", "30")]), ["0-10", "0-10", "0-10", "0-90", "0-10", "0-90"], "99 is at 30 percent");
     assert_eq!(look("", [("percentile", "20"), ("percentile", "80")]), ["0-10", "0-30", "0-50", "0-90", "0-10", "0-90"]);
     // Lengths past the whole width are as long as that.
@@ -378,7 +379,7 @@ fn a_bar_that_cannot_be_worked_out_shows_nothing() {
         let texts = views(&r, &calibri_font_cache()).map(|view| view.texts.len());
         (all(&r).len(), texts)
     };
-    for unknown in [("num", "Total"), ("formula", "SUM($A$1:$B$1)"), ("percent", "101"), ("num", "")] {
+    for unknown in [("num", "Total"), ("formula", "COUNT($A$1:$B$1)"), ("formula", "SUM($A:$B)"), ("percent", "101"), ("num", "")] {
         assert_eq!(look(unknown), (0, [5, 5]), "no bar, and the numbers show: {unknown:?}");
     }
     assert_eq!(look(("formula", "1/0")), (2, [5, 5]), "the weaker one");

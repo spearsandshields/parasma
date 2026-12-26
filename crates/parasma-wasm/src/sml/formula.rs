@@ -2,14 +2,17 @@
 //! in each cell.
 //!
 //! It is kept in the order in which it is worked out, so that neither takes a function that
-//! calls itself, however deep the brackets in it are.
+//! calls itself, however deep the brackets in it are. What a name stands for ([`Names`]) is read
+//! in its place, and a name in that too, a few times.
 //!
-//! What it reads are single cells of any sheet of the workbook, with the values that the file
-//! stores. Declared: what asks for more is not known. That is a range of cells, a name,
-//! another file, a function that is not among the [`FUNCTIONS`], and a cell whose formula has
-//! no result in the file. What is worked out from something that is not known is not known
-//! either. `IF` leaves out the choice that it does not take, and `AND` and `OR` look at all
-//! that they have, as in Excel.
+//! What it reads are cells of any sheet of the workbook, with the values that the file stores.
+//! A range of them, or a column of a table, is only taken by `SUM`, `MIN`, `MAX` and `AVERAGE`.
+//! Declared: what asks for more is not known. That is a range for anything else, one of whole
+//! columns or rows or of very many cells ([`Totals::of`]), other parts of a table
+//! (`T[#Totals]`), another file, a function that is not among the [`FUNCTIONS`], and a cell
+//! whose formula has no result in the file. What is worked out from something that is not known
+//! is not known either. `IF` leaves out the choice that it does not take, and `AND` and `OR`
+//! look at all that they have, as in Excel.
 
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -17,7 +20,9 @@ use std::rc::Rc;
 use crate::engine::numfmt::{date_of, day_0, day_of, weekday_of, MAX_CELL_CHARS};
 use crate::field::DateTime;
 
+use super::merges::MergeRegion;
 use super::model::{parse_a1, serial_of, CellValue, MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
+use super::names::{Names, MOST_NAMES};
 
 use CellValue::{Bool, Empty, Error, Number, Text, Unknown};
 use Operation::*;
@@ -33,6 +38,10 @@ const MOST_IN_TEXT: usize = 255;
 const TAKEN: usize = 32;
 const WRITTEN: usize = 128;
 
+/// The most rows of a range that is read. Each is looked for by itself, and all rules of a page
+/// share what that may cost.
+const MOST_ROWS: u32 = 2048;
+
 /// A formula in the order in which it is worked out: each operation after what it works on.
 #[derive(Debug, PartialEq)]
 pub(super) struct Formula(Box<[Part]>);
@@ -41,7 +50,9 @@ pub(super) struct Formula(Box<[Part]>);
 enum Part {
     Value(CellValue),
     /// The cell of a sheet, which is given by its place in the workbook.
-    Cell { sheet: u32, row: Along, col: Along },
+    Cell { sheet: u32, at: Corner },
+    /// Those between two of them.
+    Range { sheet: u32, corners: [Corner; 2] },
     /// What to do with so many of the last values, which it takes the place of.
     Do(Operation, u8),
 }
@@ -57,6 +68,9 @@ enum Along {
     /// `A1048576` is how "the cell above" stands in a file there.
     After(u32),
 }
+
+/// The row and the column of a cell.
+type Corner = (Along, Along);
 
 impl Along {
     /// Its number from 1 on for the cell at `own`, among `all` of them.
@@ -80,7 +94,7 @@ enum Operation {
     Raise,
     Negate,
     Percent,
-    /// One that is not known: the range between two cells (`:`), and other functions.
+    /// One that is not known: a range between anything but two cells (`:`), and other functions.
     Other,
     And, Or, Not, If, True, False,
     IsBlank, IsNumber, IsText, IsError, IsErr, IsNa,
@@ -88,11 +102,12 @@ enum Operation {
     Row, Column, Mod, Abs, Int, Round, IsEven, IsOdd,
     Today, Now, Day, Month, Year, Weekday, Date, EDate,
     Hyperlink,
+    Sum, Min, Max, Average,
 }
 
 /// The functions (§18.17.7) that are known, each with the fewest and the most arguments that
 /// it takes.
-const FUNCTIONS: [(&str, Operation, u8, u8); 39] = [
+const FUNCTIONS: [(&str, Operation, u8, u8); 43] = [
     ("AND", And, 1, 255), ("OR", Or, 1, 255), ("NOT", Not, 1, 1), ("IF", If, 2, 3), ("TRUE", True, 0, 0), ("FALSE", False, 0, 0),
     ("ISBLANK", IsBlank, 1, 1), ("ISNUMBER", IsNumber, 1, 1), ("ISTEXT", IsText, 1, 1),
     ("ISERROR", IsError, 1, 1), ("ISERR", IsErr, 1, 1), ("ISNA", IsNa, 1, 1),
@@ -103,6 +118,7 @@ const FUNCTIONS: [(&str, Operation, u8, u8); 39] = [
     ("TODAY", Today, 0, 0), ("NOW", Now, 0, 0), ("DAY", Day, 1, 1), ("MONTH", Month, 1, 1), ("YEAR", Year, 1, 1),
     ("WEEKDAY", Weekday, 1, 2), ("DATE", Date, 3, 3), ("EDATE", EDate, 2, 2),
     ("HYPERLINK", Hyperlink, 1, 2),
+    ("SUM", Sum, 1, 255), ("MIN", Min, 1, 255), ("MAX", Max, 1, 255), ("AVERAGE", Average, 1, 255),
 ];
 
 impl Operation {
@@ -134,11 +150,18 @@ const BLANKS: [char; 4] = [' ', '\t', '\r', '\n'];
 
 impl Formula {
     /// The `formula` of the cell in a row and a column, `first`, of the sheet at place `own`
-    /// among those called `sheets`. `None` if it is none that Excel would write, is too long
-    /// or has something in it that would have to be more than one value.
-    pub(super) fn read(formula: &str, own: usize, first: (u32, u32), sheets: &[Rc<str>]) -> Option<Self> {
+    /// among those of `names`. `None` if it is none that Excel would write, is too long or has
+    /// something in it that would have to be more than one value.
+    pub(super) fn read(formula: &str, own: usize, first: (u32, u32), names: &Names) -> Option<Self> {
+        let mut parts = Vec::new();
+        Formula::read_into(&mut parts, formula, &Place { own, first, names, follows: MOST_NAMES })?;
+        Some(Formula(parts.into()))
+    }
+
+    /// Puts the `parts` of the `formula` at a place behind those that are there.
+    fn read_into(parts: &mut Vec<Part>, formula: &str, place: &Place) -> Option<()> {
         let mut rest = Some(formula).filter(|formula| formula.len() <= LONGEST)?;
-        let (mut parts, mut open) = (Vec::new(), Vec::new());
+        let mut open = Vec::new();
         // Whether a value has to come next, or something that goes on after one.
         let mut wants_value = true;
         loop {
@@ -176,9 +199,7 @@ impl Formula {
                             open.push(Open::Call(function, fewest, most, 0));
                             rest = after;
                         } else {
-                            let (part, after) = value(rest, own, first, sheets)?;
-                            parts.push(part);
-                            (rest, wants_value) = (after, false);
+                            (rest, wants_value) = (value(parts, rest, place)?, false);
                         }
                     }
                 }
@@ -191,7 +212,7 @@ impl Formula {
                     continue;
                 }
                 (',' | ')', _) => {
-                    end(&mut open, &mut parts, 0);
+                    end(&mut open, parts, 0);
                     match (c, open.pop()?) {
                         (',', Open::Call(function, fewest, most, count)) if count + 1 < most => {
                             open.push(Open::Call(function, fewest, most, count + 1));
@@ -221,12 +242,12 @@ impl Formula {
                 (':', _) => (Other, 1),
                 _ => return None,
             };
-            end(&mut open, &mut parts, operator.strength());
+            end(&mut open, parts, operator.strength());
             open.push(Open::Operator(operator));
             (rest, wants_value) = (&rest[len..], true);
         }
-        end(&mut open, &mut parts, 0);
-        (!wants_value && open.is_empty()).then(|| Formula(parts.into()))
+        end(&mut open, parts, 0);
+        (!wants_value && open.is_empty()).then_some(())
     }
 
     /// How many values and operations it has.
@@ -277,20 +298,34 @@ impl Formula {
     /// What it comes to, with the last column as in [`Self::holds`].
     pub(super) fn value(&self, (row, col): (u32, u32), cells: &dyn Cells) -> (CellValue, u32) {
         let mut last = MAX_ADDRESSABLE_COL;
+        let cell = |(down, across): Corner| (down.of(row, MAX_ADDRESSABLE_ROW), across.of(col, MAX_ADDRESSABLE_COL));
         if !cells.spend(self.len(), 0) {
             return (Unknown, last);
         }
         let mut stack: Vec<Operand> = Vec::with_capacity(self.len().min(16));
         for part in &self.0 {
             let operand = match part {
-                Part::Value(value) => Operand { value: value.clone(), at: None },
-                Part::Cell { sheet, row: down, col: across } => {
-                    let at = (down.of(row, MAX_ADDRESSABLE_ROW), across.of(col, MAX_ADDRESSABLE_COL));
+                Part::Value(value) => Operand { value: value.clone(), at: None, range: None },
+                Part::Cell { sheet, at: corner } => {
+                    let at = cell(*corner);
                     let (value, same) = cells.value(*sheet as usize, at);
-                    if let Along::After(_) = across {
+                    if let Along::After(_) = corner.1 {
                         last = last.min(col + (same - at.1));
                     }
-                    Operand { value, at: Some(at) }
+                    Operand { value, at: Some(at), range: None }
+                }
+                Part::Range { sheet, corners } => {
+                    let [one, other] = corners.map(cell);
+                    if corners.iter().any(|(_, across)| matches!(across, Along::After(_))) {
+                        last = col;
+                    }
+                    let range = MergeRegion {
+                        min_row: one.0.min(other.0),
+                        min_col: one.1.min(other.1),
+                        max_row: one.0.max(other.0),
+                        max_col: one.1.max(other.1),
+                    };
+                    Operand { value: Unknown, at: None, range: Some((*sheet as usize, range)) }
                 }
                 Part::Do(operation, count) => {
                     if *operation == Column {
@@ -299,7 +334,7 @@ impl Formula {
                     let from = stack.len() - usize::from(*count);
                     let value = operation.result(&stack[from..], (row, col), cells).unwrap_or_else(|none| none);
                     stack.truncate(from);
-                    Operand { value, at: None }
+                    Operand { value, at: None, range: None }
                 }
             };
             stack.push(operand);
@@ -337,13 +372,45 @@ pub(super) fn quoted(rest: &str) -> Option<(String, &str)> {
     None
 }
 
-/// The constant (§18.17.2.1) or the reference (§18.17.2.3) that `rest` begins with, and what
-/// comes after it. The rest is as in [`Formula::read`].
-fn value<'a>(rest: &'a str, own: usize, first: (u32, u32), sheets: &[Rc<str>]) -> Option<(Part, &'a str)> {
+/// The name of the column in the brackets that `rest` begins with, and what comes after it. A
+/// quote stands before a character that means something else there. `None` if they name more
+/// than one column, or another part of a table.
+fn column(rest: &str) -> Option<(String, &str)> {
+    let mut name = String::new();
+    let mut chars = rest.strip_prefix('[')?.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            ']' => return Some((name, &rest[at + 2..])),
+            '[' | '#' | '@' => return None,
+            '\'' => name.push(chars.next()?.1),
+            _ => name.push(c),
+        }
+    }
+    None
+}
+
+/// Where a formula stands.
+struct Place<'a> {
+    /// The place of its sheet among those of `names`, and the row and the column of its cell.
+    own: usize,
+    first: (u32, u32),
+    names: &'a Names<'a>,
+    /// How many names can still be followed.
+    follows: usize,
+}
+
+/// Puts the constant (§18.17.2.1) or the reference (§18.17.2.3) that `rest` begins with behind
+/// the `parts`, and gives what comes after it.
+fn value<'a>(parts: &mut Vec<Part>, rest: &'a str, place: &Place) -> Option<&'a str> {
+    let &Place { own, first, names, follows } = place;
+    let mut is = |value: CellValue, after: &'a str| {
+        parts.push(Part::Value(value));
+        Some(after)
+    };
     let quote = rest.chars().next()?;
     if quote == '"' {
-        let (text, after) = quoted(rest)?;
-        return (text.chars().count() <= MOST_IN_TEXT).then(|| (Part::Value(Text(text.into())), after));
+        let (text, after) = quoted(rest).filter(|(text, _)| text.chars().count() <= MOST_IN_TEXT)?;
+        return is(Text(text.into()), after);
     }
     if quote.is_ascii_digit() || quote == '.' {
         let digits = |text: &str| text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
@@ -357,14 +424,14 @@ fn value<'a>(rest: &'a str, own: usize, first: (u32, u32), sheets: &[Rc<str>]) -
             len += if digits > 0 { 1 + sign + digits } else { 0 };
         }
         let number = rest[..len].parse().ok().filter(|number: &f64| number.is_finite())?;
-        return Some((Part::Value(Number(number)), &rest[len..]));
+        return is(Number(number), &rest[len..]);
     }
     // With the name of the sheet that it was on.
-    let error = |rest: &'a str| {
+    let mut error = |rest: &'a str| {
         let known = ["#DIV/0!", "#N/A", "#NAME?", "#NULL!", "#NUM!", "#REF!", "#VALUE!"];
         let error = known.into_iter().find(|error| rest.starts_with(error))?;
         // What was taken away with its sheet still has the name of its cell.
-        Some((Part::Value(Error(error.into())), word(&rest[error.len()..]).1))
+        is(Error(error.into()), word(&rest[error.len()..]).1)
     };
     let (name, after) = match quote {
         '#' => return error(rest),
@@ -373,27 +440,47 @@ fn value<'a>(rest: &'a str, own: usize, first: (u32, u32), sheets: &[Rc<str>]) -
     };
     let (sheet, name, after) = match after.strip_prefix('!') {
         Some(after) if after.starts_with('#') => return error(after),
-        Some(after) => (sheets.iter().position(|sheet| folded(sheet).eq(folded(&name))), word(after).0, word(after).1),
+        Some(after) => (names.sheet(&name), word(after).0, word(after).1),
         None if quote == '\'' => return None,
-        None if name.eq_ignore_ascii_case("TRUE") => return Some((Part::Value(Bool(true)), after)),
-        None if name.eq_ignore_ascii_case("FALSE") => return Some((Part::Value(Bool(false)), after)),
+        None if name.eq_ignore_ascii_case("TRUE") => return is(Bool(true), after),
+        None if name.eq_ignore_ascii_case("FALSE") => return is(Bool(false), after),
         None => (Some(own), word(rest).0, after),
     };
     if name.is_empty() {
         return None;
     }
-    let cell = || {
+    if after.starts_with('[') {
+        let (column, after) = column(after)?;
+        let Some((sheet, cells)) = names.column(name, &column) else { return is(Unknown, after) };
+        let corners = [(cells.min_row, cells.min_col), (cells.max_row, cells.max_col)].map(|(row, col)| (Along::At(row - 1), Along::At(col - 1)));
+        parts.push(Part::Range { sheet: sheet as u32, corners });
+        return Some(after);
+    }
+    let Some(own) = sheet else { return is(Unknown, after) };
+    let sheet = own as u32;
+    let cell = |name: &str| -> Option<Corner> {
         let col = name.strip_prefix('$').unwrap_or(name);
         let (at, is_fixed) = (parse_a1(col)?, (col.len() < name.len(), col.contains('$')));
         let along = |at: u32, first: u32, all: u32, is_fixed: bool| if is_fixed { Along::At(at - 1) } else { Along::After((at + all - first) % all) };
-        Some(Part::Cell {
-            sheet: sheet? as u32,
-            row: along(at.1, first.0, MAX_ADDRESSABLE_ROW, is_fixed.1),
-            col: along(at.0, first.1, MAX_ADDRESSABLE_COL, is_fixed.0),
-        })
+        Some((along(at.1, first.0, MAX_ADDRESSABLE_ROW, is_fixed.1), along(at.0, first.1, MAX_ADDRESSABLE_COL, is_fixed.0)))
     };
-    // Another name can stand for anything.
-    Some((cell().unwrap_or(Part::Value(Unknown)), after))
+    if let Some(at) = cell(name) {
+        let to = after.strip_prefix(':').map(word).filter(|(_, end)| !end.starts_with(['(', '!', '[']));
+        let Some((to, end)) = to.and_then(|(to, end)| Some((cell(to)?, end))) else {
+            parts.push(Part::Cell { sheet, at });
+            return Some(after);
+        };
+        parts.push(Part::Range { sheet, corners: [at, to] });
+        return Some(end);
+    }
+    // In what a name stands for, a cell that is not fixed is written as for A1.
+    let from = parts.len();
+    let mut follow = || Formula::read_into(parts, &names.defined(name, own)?, &Place { own, first: (1, 1), names, follows: follows.checked_sub(1)? });
+    if follow().is_none() {
+        parts.truncate(from);
+        parts.push(Part::Value(Unknown));
+    }
+    Some(after)
 }
 
 /// What a formula asks for while it is worked out.
@@ -412,6 +499,61 @@ pub(super) trait Cells {
     /// Whether so many parts of formulas can still be worked out and so many letters read. If
     /// so they are taken from what is left.
     fn spend(&self, parts: usize, letters: usize) -> bool;
+
+    /// What the numbers in a range of the sheet at a place come to ([`Totals::of`]).
+    fn totals(&self, sheet: usize, range: MergeRegion) -> Result<Totals, CellValue>;
+}
+
+/// What some numbers come to.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Totals {
+    count: f64,
+    sum: f64,
+    least: f64,
+    most: f64,
+}
+
+impl Totals {
+    const NONE: Totals = Totals { count: 0.0, sum: 0.0, least: f64::INFINITY, most: f64::NEG_INFINITY };
+
+    fn and(self, other: Totals) -> Totals {
+        Totals {
+            count: self.count + other.count,
+            sum: self.sum + other.sum,
+            least: self.least.min(other.least),
+            most: self.most.max(other.most),
+        }
+    }
+
+    fn and_number(self, number: f64) -> Totals {
+        self.and(Totals { count: 1.0, sum: number, least: number, most: number })
+    }
+
+    /// Those of the numbers in a range. Texts and truth values in cells do not count
+    /// (§18.17.7.306). An error in one comes out.
+    ///
+    /// Declared: that of a range of more than [`MOST_ROWS`], or of more cells than can still be
+    /// looked at, is not known.
+    pub(super) fn of(cells: &dyn Cells, sheet: usize, range: MergeRegion) -> Result<Totals, CellValue> {
+        let MergeRegion { min_row, min_col, max_row, max_col } = range;
+        let (rows, cols) = (max_row - min_row + 1, max_col - min_col + 1);
+        if rows > MOST_ROWS || !cells.spend(TAKEN + (rows * cols) as usize, 0) {
+            return Err(Unknown);
+        }
+        let mut totals = Totals::NONE;
+        for row in min_row..=max_row {
+            let mut col = min_col;
+            while col <= max_col {
+                let (value, last) = cells.value(sheet, (row, col));
+                match known(&value)? {
+                    Number(number) => totals = totals.and_number(*number),
+                    _ => col = last,
+                }
+                col += 1;
+            }
+        }
+        Ok(totals)
+    }
 }
 
 /// Something that an operation works on.
@@ -419,6 +561,9 @@ struct Operand {
     value: CellValue,
     /// The row and the column of the cell that it was read from, if any.
     at: Option<(u32, u32)>,
+    /// The cells that it stands for, and the place of their sheet, if it is a range. It has no
+    /// value then.
+    range: Option<(usize, MergeRegion)>,
 }
 
 fn error(name: &str) -> CellValue {
@@ -539,7 +684,7 @@ impl Operation {
             }
             Not => Bool(!truth(&args[0].value)?),
             If => match args.get(if truth(&args[0].value)? { 1 } else { 2 }) {
-                Some(Operand { value: Empty, at: None }) => Number(0.0),
+                Some(Operand { value: Empty, at: None, .. }) => Number(0.0),
                 Some(chosen) => chosen.value.clone(),
                 None => Bool(false),
             },
@@ -638,6 +783,26 @@ impl Operation {
                 let before_it = before(year, month)?;
                 let days = before(year, month + 1.0)? - before_it;
                 dated(before_it + f64::from(date).min(days))?
+            }
+            Sum | Min | Max | Average => {
+                let mut totals = Totals::NONE;
+                for (place, arg) in args.iter().enumerate() {
+                    totals = match arg {
+                        Operand { range: Some((sheet, range)), .. } => totals.and(cells.totals(*sheet, *range)?),
+                        // In a cell only a number counts, as in a range.
+                        Operand { at: Some(_), value, .. } if !matches!(known(value)?, Number(_)) => totals,
+                        _ => totals.and_number(number(place)?),
+                    };
+                }
+                let Totals { count, sum, least, most } = totals;
+                Number(match self {
+                    Average if count == 0.0 => return Err(error("#DIV/0!")),
+                    Average => sum / count,
+                    Min | Max if count == 0.0 => 0.0,
+                    Min => least,
+                    Max => most,
+                    _ => sum,
+                })
             }
             // What its cell shows: the text, or the address if there is none.
             Hyperlink => known(&args[args.len() - 1].value)?.clone(),

@@ -20,7 +20,7 @@ use crate::engine::border::Edge;
 /// one cell: "the formatting and content for the merged range is always stored in
 /// the top left cell" (§18.3.1.55), and nothing of the others is seen but the part
 /// that they have in the border around it ([`Outline`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct MergeRegion {
     pub(crate) min_row: u32,
     pub(crate) min_col: u32,

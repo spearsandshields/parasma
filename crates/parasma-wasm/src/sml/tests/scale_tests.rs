@@ -256,7 +256,7 @@ fn a_scale_that_cannot_be_worked_out_shows_nothing() {
     // An error is no number to begin with, as in a rule with a formula.
     assert_eq!(look(&[("min", ""), ("formula", "1/0")], &two), [GREEN; 3]);
     for (kind, value) in [
-        ("formula", "MAX($A$1:$C$1)"), ("num", "Total"), ("num", ""), ("percent", "101"), ("percent", "-1"), ("percentile", "100.5"), ("percentile", ""),
+        ("formula", "COUNT($A$1:$C$1)"), ("num", "Total"), ("num", ""), ("percent", "101"), ("percent", "-1"), ("percentile", "100.5"), ("percentile", ""),
     ] {
         assert_eq!(look(&[("min", ""), (kind, value)], &two), [PAPER, PAPER, GREEN], "{kind} {value}");
     }

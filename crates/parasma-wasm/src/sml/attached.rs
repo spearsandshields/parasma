@@ -185,7 +185,7 @@ impl Items {
         if self.left == 0 || self.searched > MAX_SEARCHED {
             return Vec::new();
         }
-        // It can be a name, which is looked for in all of them.
+        // It can be a name, and what that stands for can be as long as all of them.
         self.searched += book.book.after_sheets.len();
         let goal = book.cells_of(own, range).and_then(|goal| Some((goal.sheet, goal.cells?)));
         let rows = goal.into_iter().flat_map(|(sheet, cells)| (cells.min_row..=cells.max_row).skip(from).map(move |row| (sheet, (row, cells.min_col))));

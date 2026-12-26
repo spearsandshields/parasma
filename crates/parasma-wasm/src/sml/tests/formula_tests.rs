@@ -4,8 +4,10 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use crate::sml::formula::{Cells, Formula};
+use crate::sml::formula::{Cells, Formula, Totals};
+use crate::sml::merges::MergeRegion;
 use crate::sml::model::CellValue::{self, Bool, Empty, Error, Number, Text, Unknown};
+use crate::sml::names::Names;
 
 /// Two sheets. The first is called `One`, the other `It's 2`.
 struct Book {
@@ -29,7 +31,7 @@ impl Book {
 
     /// What a formula of the cell B2 says of a cell of the first sheet: `Err` if it is not read.
     fn ask_at(&self, formula: &str, at: (u32, u32)) -> Result<Option<bool>, ()> {
-        let formula = Formula::read(formula, 0, (2, 2), &["One".into(), "It's 2".into()]).ok_or(())?;
+        let formula = Formula::read(formula, 0, (2, 2), &Names::of_sheets(vec![("One".into(), 0), ("It's 2".into(), 1)])).ok_or(())?;
         let (holds, last) = formula.holds(at, self);
         assert!((at.1..=16_384).contains(&last));
         Ok(holds)
@@ -59,6 +61,10 @@ impl Cells for Book {
     fn spend(&self, steps: usize, letters: usize) -> bool {
         let left = self.steps.get().checked_sub(steps).zip(self.letters.get().checked_sub(letters));
         left.map(|(steps, letters)| (self.steps.set(steps), self.letters.set(letters))).is_some()
+    }
+
+    fn totals(&self, sheet: usize, range: MergeRegion) -> Result<Totals, CellValue> {
+        Totals::of(self, sheet, range)
     }
 }
 
@@ -96,11 +102,11 @@ fn a_reference_moves_with_the_cell() {
 fn what_is_not_known_makes_the_answer_so() {
     let book = Book::new();
     book.check(NOT_KNOWN, &[
-        "SUM(1)", "SUM(A1:A3)>1", "A1:A3", "A1:A3=1", "Total", "Total>1", "One!Total", "Three!A1", "'[1]One'!A1", "One:Two!A1=1", "A:A", "$1:$1", "1:1", "A1048577",
+        "COUNT(1)", "COUNT(A1:A3)>1", "SUM(A5:A6)", "SUM(A:A)", "MAX(A1:A2049)", "SUM(A7:XFD999)", "MIN(A1:INDEX(A1,1))", "MIN(One!A1:One!A2)", "AND(A1:A3)", "A1:A3", "A1:A3=1", "Total", "Total>1", "One!Total", "Three!A1", "'[1]One'!A1", "One:Two!A1=1", "A:A", "$1:$1", "1:1", "A1048577",
         "XFE1", "A0", "INDIRECT(\"A1\")=5", "_xlfn.XLOOKUP(1,A1,A2)", "A6", "A6=1", "ISERROR(A6)", "ISBLANK(A6)", "NOT(A6)", "IF(A6,1,1)", "AND(FALSE,A6)", "OR(TRUE,A6)",
-        "A6&\"\"=\"\"", "ROW(A1:A2)=1", "SUM(1)*0=0", "A8+1>0", "\"1,000\"+1=1001", "IF(TRUE,A6,1)",
+        "A6&\"\"=\"\"", "ROW(A1:A2)=1", "COUNT(1)*0=0", "A8+1>0", "\"1,000\"+1=1001", "IF(TRUE,A6,1)",
     ]);
-    book.check(TRUE, &["IF(TRUE,1,SUM(A1:A3))", "IF(FALSE,A6,1)", "ROW(A6)=6", "ISNUMBER(IF(A1=5,1,Total))"]);
+    book.check(TRUE, &["IF(TRUE,1,COUNT(A1:A3))", "IF(FALSE,A6,1)", "ROW(A6)=6", "ISNUMBER(IF(A1=5,1,Total))"]);
     book.check(Err(()), &[
         "", " ", "1+", "*1", "(1", "1)", "()", "1 2", "A1 A2", "A1,A2", "(A1,A2)", "IF(1)", "IF(1,2,3,4)", "NOT()", "TRUE(1)", "MOD(1)", "\"a", "'One'A1", "'One", "One!", "One!!A1",
         "{1,2}", "[1]One!A1", "#WHAT!", "=1", "1==1", "1<>", "<1", "@A1", "A1#", "AND(1", "AND(1,", "%", "1%2", "LEN(\"a\";1)",
@@ -129,6 +135,20 @@ fn values_are_taken_for_what_is_asked_for() {
     // Texts and nothing in a cell do not count for these two.
     book.check(TRUE, &["AND(A2,A5,1)", "OR(A2,A5,A3)", "ISERR(AND(A2,A5))", "ISERR(OR(A5))", "ISERR(AND(\"x\",1))", "AND(\"TRUE\",2)", "NOT(AND(1,))"]);
     book.check(TRUE, &["IF(1,,5)=0", "IF(0,5)=FALSE", "IF(0,5,)=0", "IF(1,A5)=\"\"", "IF(2,3,4)=3"]);
+}
+
+/// Of what is in cells only the numbers count, and of what stands in the formula all does that
+/// can be one.
+#[test]
+fn a_range_comes_to_one_number() {
+    let book = Book::new();
+    book.check(TRUE, &[
+        "SUM(A1:A3)=5", "SUM(A3:A1)=5", "SUM($A$1:B2)=5", "SUM(A1:A3,2,A1)=12", "SUM(\"3\",TRUE,2)=6", "SUM(A2,A3,A5,A7)=0", "SUM(A1:A2,'It''s 2'!A1:D9)=82", "SUM('it''s 2'!C6:D7)=77",
+        "MIN(A1:A3)=5", "MIN(A1:A3,-1)=-1", "MAX(A1:A3)=5", "MAX(A2:A3)=0", "MIN(A2)=0", "MAX(-3,-2)=-2", "AVERAGE(A1:A3,3)=4", "AVERAGE(A1,A2,A5,3)=4", "SUM(1,)=1", "AVERAGE(3,)=1.5",
+        "ISERR(AVERAGE(A2:A3))", "ISERR(SUM(\"x\"))", "ISNA(SUM(A1:A4))", "ISNA(MAX(1,A4))", "ISERR(SUM(1E+308,1E+308))", "-SUM(A1:A2)^2=25",
+    ]);
+    // From another cell the range is another one too.
+    assert_eq!([book.ask_at("SUM(A1:A2)=5", (3, 2)), book.ask_at("SUM(A$1:A2)=5", (3, 2)), book.ask_at("SUM(A1:B1)=5", (2, 3))], [FALSE, TRUE, FALSE]);
 }
 
 #[test]

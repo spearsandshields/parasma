@@ -44,6 +44,7 @@ use super::limit::Limit;
 use super::look::Dxf;
 use super::merges::{by_first_row, parse_merge_ref, MergeRegion};
 use super::model::{CellValue, ColorCtx, MAX_ADDRESSABLE_COL, WINDOW};
+use super::names::Names;
 use super::points::{Marks, Points};
 use super::reads::{AllFound, Book, Found, Reads};
 use super::scale::Scale;
@@ -534,11 +535,11 @@ fn is_right_to_left(head: &[u8]) -> bool {
 
 /// Gives a sheet its rules, which stand after its rows. Those with the lowest `@priority` are
 /// the strongest (§18.3.1.10). Of two with the same the one that comes first in the file is, as
-/// measured in Excel for Mac. The sheet is at the place `own` among those called `sheets`.
+/// measured in Excel for Mac. The sheet is at the place `own` among those of `names`.
 ///
 /// Says where the sparklines of the sheet begin, if it has any. They stand after its rows too, and
 /// no other look at all that does is taken for them.
-pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>], formats: &CellFormats, colors: &ColorCtx) -> Option<usize> {
+pub(super) fn read_rules(index: &mut SheetIndex, own: usize, names: &Names, formats: &CellFormats, colors: &ColorCtx) -> Option<usize> {
     let xml = &index.xml[index.sheet_data.end..];
     // Each rule with its priority and the place of its areas in `blocks`.
     let mut found: Vec<(i32, usize, Rule)> = Vec::new();
@@ -616,7 +617,7 @@ pub(super) fn read_rules(index: &mut SheetIndex, own: usize, sheets: &[Rc<str>],
                 let (are_all, size) = (named.next().is_none(), LazyCell::new(|| Size::of(index, &areas)));
                 let row = areas.iter().map(|area| area.min_row).min().unwrap_or(1);
                 let col = areas.iter().map(|area| area.min_col).min().unwrap_or(1);
-                let (first, read) = (format!("{}{row}", col_letters(col)), |formula: &str| Formula::read(formula, own, (row, col), sheets));
+                let (first, read) = (format!("{}{row}", col_letters(col)), |formula: &str| Formula::read(formula, own, (row, col), names));
                 for draft in drafts.drain(..) {
                     let attribute = |name| attr_val(draft.tag, name);
                     let mut has_parts = |parts: usize| {

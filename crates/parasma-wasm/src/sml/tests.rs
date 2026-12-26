@@ -34,6 +34,7 @@ mod limit_tests;
 mod link_tests;
 mod look_tests;
 mod mark_tests;
+mod names_tests;
 mod note_tests;
 mod object_tests;
 mod ops_golden_tests;

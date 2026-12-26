@@ -306,9 +306,9 @@ fn a_rule_that_is_not_known_keeps_weaker_ones_from_its_parts() {
         rule(&area, &format!(r#"priority="1" {attributes}"#), &[formula]) + &rule(&area, all, &["5"]) + &rule(&area, bold, &["5"])
     };
     let blocks = [
-        unknown(1, r#"type="expression" dxfId="0""#, "SUM(A1:A2)=0"),
+        unknown(1, r#"type="expression" dxfId="0""#, "COUNT(A1:A2)=0"),
         unknown(2, r#"type="cellIs" operator="lessThan" dxfId="0""#, "Total"),
-        unknown(3, r#"type="expression" dxfId="0" stopIfTrue="1""#, "MAX(A3)&gt;0"),
+        unknown(3, r#"type="expression" dxfId="0" stopIfTrue="1""#, "COUNT(A3)&gt;0"),
         unknown(4, r#"type="somethingNew" dxfId="0""#, "1"),
         unknown(5, r#"type="containsText" dxfId="0" text="5""#, "NOT(ISERROR(SEARCH(Total,A5)))"),
         // A scale without points is none, and icons say nothing of a format.

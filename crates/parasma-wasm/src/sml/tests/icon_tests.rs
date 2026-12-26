@@ -82,7 +82,7 @@ fn a_number_gets_the_icon_of_its_group() {
     // "0 indicates 'greater than' is used instead of 'greater than or equal to'."
     assert_eq!(look(arrows, &[("num", "0"), ("num", r#"33!gte="0""#), ("num", r#"67!gte="1""#)]), [low, low, low, middle, high, high, low, high]);
     // Nobody asks where the first point is.
-    for first in [("num", "50"), ("num", r#"0!gte="0""#), ("num", "1/0"), ("formula", "SUM(A1:A9)")] {
+    for first in [("num", "50"), ("num", r#"0!gte="0""#), ("num", "1/0"), ("formula", "COUNT(A1:A9)")] {
         assert_eq!(look(arrows, &[first, THIRDS[1], THIRDS[2]]), groups, "{first:?}");
     }
     // By the other points, here of the numbers from -5 to 400, and of all eight by their places.
@@ -216,7 +216,7 @@ fn a_set_that_cannot_be_shown_keeps_off_only_what_could_be_wrong() {
     for stronger in lacking {
         assert_eq!(shown(&stronger), ["ro", "yo", "go"], "{stronger}");
     }
-    for unknown in [("num", "SUM(A1:A9)"), ("percent", "130"), ("something", "1")] {
+    for unknown in [("num", "COUNT(A1:A9)"), ("percent", "130"), ("something", "1")] {
         // The parser of the main part does not take a type that it does not know.
         let stronger = newer_block("A1:C1", 1, &newer(arrows, &[THIRDS[0], unknown, THIRDS[2]], &[]));
         assert_eq!(shown(&stronger), ["", "", ""], "{unknown:?}");

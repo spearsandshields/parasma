@@ -14,13 +14,18 @@ use super::tab_tests;
 
 /// A workbook of sheets called S1, S2 and so on, with `head` before their list.
 pub(super) fn workbook(head: &str, sheets: &[String]) -> SmlRenderer {
+    workbook_of(head, sheets, "", &[])
+}
+
+/// The same with `tail` after the list, and with `others` among its parts.
+pub(super) fn workbook_of(head: &str, sheets: &[String], tail: &str, others: &[(&str, &str)]) -> SmlRenderer {
     let listed: String = (1..=sheets.len()).map(|n| format!(r#"<sheet name="S{n}" sheetId="{n}" r:id="rId{n}"/>"#)).collect();
     let book = format!(
-        r#"<workbook xmlns="{NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">{head}<sheets>{listed}</sheets></workbook>"#
+        r#"<workbook xmlns="{NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">{head}<sheets>{listed}</sheets>{tail}</workbook>"#
     );
     let sheets: Vec<_> = sheets.iter().map(|sheet| format!(r#"<worksheet xmlns="{NS}">{sheet}</worksheet>"#)).collect();
     let styles = format!(r#"<styleSheet xmlns="{NS}">{}</styleSheet>"#, styles(""));
-    tab_tests::open(&book, &styles, &sheets, &[("xl/theme/theme1.xml", THEME1)])
+    tab_tests::open(&book, &styles, &sheets, &[&[("xl/theme/theme1.xml", THEME1)], others].concat())
 }
 
 /// A sheet with a number in each of some cells, by their names, and then `more`.
@@ -288,4 +293,21 @@ fn a_rule_can_ask_what_day_it_is() {
         r.set_now(DateTime { year: 2026, month: 11, day: 1, hour: 0, minute: 0, second: 0 });
         check(&r, &["....", "...#", "...."]);
     }
+}
+
+/// A range goes along with the cell as a single one does. All cells can ask for the same one of
+/// two thousand rows, but one that is longer is not known.
+#[test]
+fn a_cell_can_be_compared_with_a_range() {
+    let numbers = [(1, "A", 1.0), (1, "B", 8.0), (2, "A", 3.0), (2, "C", -2.0), (3, "B", 5.0), (3, "D", 1.0)];
+    let look = |formula| workbook("", &[sheet(&numbers, &red("A1:D3", formula))]);
+    check(&look("A1=MAX($A1:$D1)"), &[".#..", "#...", ".#.."]);
+    check(&look("AND(A1&lt;&gt;\"\",A1=MIN(A$1:A$3))"), &["#...", "..#.", ".#.#"]);
+    check(&look("A1>AVERAGE($A$1:$D$3)"), &[".#..", "#...", ".#.."]);
+    check(&look("SUM($A1:A1)>5"), &[".###", "....", "...#"]);
+
+    let long: Vec<_> = (1..=2100).map(|row| (row, "A", f64::from(row))).collect();
+    let look = |rows: u32| workbook("", &[sheet(&long, &red("A1:Z60", &format!("A1>MAX($A$1:$A${rows})/100")))]);
+    let marked = |rows| views(&look(rows), &calibri_font_cache()).map(|view| (1..=30).filter(|row| ground(&view, 1, *row) == RED).count());
+    assert_eq!([marked(2000), marked(2100)], [[10, 10], [0, 0]]);
 }

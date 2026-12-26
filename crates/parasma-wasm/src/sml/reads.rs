@@ -9,7 +9,8 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::formula::Cells;
+use super::formula::{Cells, Totals};
+use super::merges::MergeRegion;
 use super::model::{CellValue, RowData, MAX_ADDRESSABLE_COL};
 use super::points::Points;
 use super::twice::Twice;
@@ -124,6 +125,8 @@ pub(crate) struct Reads<'a> {
     now: Option<f64>,
     /// The other rows that were asked for, `None` for one that was too much to read.
     others: RefCell<HashMap<(usize, u32), Option<Values>>>,
+    /// What the ranges come to that were asked for. Often each cell asks for the same one.
+    totals: RefCell<HashMap<(usize, MergeRegion), Result<Totals, CellValue>>>,
     /// What the rules of the sheet go by, once a cell has asked for it.
     found: OnceCell<AllFound>,
     /// What is left of [`MOST_STEPS`] and of [`MOST_LETTERS`].
@@ -140,6 +143,7 @@ impl<'a> Reads<'a> {
             date1904,
             now: book.now(),
             others: RefCell::default(),
+            totals: RefCell::default(),
             found: OnceCell::new(),
             steps: Cell::new(MOST_STEPS),
             letters: Cell::new(MOST_LETTERS),
@@ -203,5 +207,14 @@ impl Cells for Reads<'_> {
             self.letters.set(letters);
         }
         left.is_some()
+    }
+
+    fn totals(&self, sheet: usize, range: MergeRegion) -> Result<Totals, CellValue> {
+        if let Some(totals) = self.totals.borrow().get(&(sheet, range)) {
+            return totals.clone();
+        }
+        let totals = Totals::of(self, sheet, range);
+        self.totals.borrow_mut().insert((sheet, range), totals.clone());
+        totals
     }
 }

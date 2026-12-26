@@ -25,6 +25,7 @@ use super::formula::{folded, quoted, Formula};
 use super::index::{attr_val, next_tag, tag_name, SheetIndex};
 use super::merges::MergeRegion;
 use super::model::{parse_a1, CellValue, MAX_ADDRESSABLE_COL, MAX_ADDRESSABLE_ROW};
+use super::names::{Names, MOST_NAMES};
 use super::reads::Reads;
 use super::{grid, SmlRenderer, WorkbookPart};
 use crate::engine::fonts::FontCache;
@@ -34,9 +35,6 @@ use crate::engine::raw_xml::decode_char_refs;
 
 /// Relationship type of a link (sheet or drawing rels → anywhere).
 pub(super) const REL_HYPERLINK: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
-
-/// How many names are followed that each stand for the next.
-const MOST_NAMES: usize = 8;
 
 /// The links of the cells of a sheet.
 #[derive(Default)]
@@ -205,8 +203,8 @@ impl SmlRenderer {
         }
         let address = || {
             let (formula, first) = formula_of(&self.indexes[sheet], cell)?;
-            let names: Vec<_> = self.indexes.iter().map(|index| index.name.clone()).collect();
-            let address = Formula::read(&formula, sheet, first, &names)?.address()?;
+            // A column of a table is no address, so there is no need to know them.
+            let address = Formula::read(&formula, sheet, first, &Names::new(&self.indexes, &self.book, &[]))?.address()?;
             Some(address.value(cell, &Reads::new(sheet, &|_| None, self, self.formats.date1904)).0)
         };
         let link = if let Some(CellValue::Text(text)) = address() { link_of(Some(text.to_string()), None) } else { None };
@@ -266,8 +264,7 @@ impl SmlRenderer {
         self.look_up(from, text, MOST_NAMES)
     }
 
-    /// The same, following so many `names`. Each look for one goes over all that the workbook
-    /// defines.
+    /// The same, following so many `names`.
     pub(super) fn look_up(&self, from: usize, text: &str, names: usize) -> Option<Goal> {
         let text = text.trim_start_matches(['=', '#', ' ']).trim_end();
         let (name, rest) = if text.starts_with('\'') {
@@ -295,24 +292,21 @@ impl SmlRenderer {
 impl WorkbookPart {
     /// What the defined name `name` stands for on the sheet at `place` in the workbook: one
     /// that is defined for that sheet goes before one for all (§18.2.5 `@localSheetId`).
-    fn stands_for(&self, name: &str, place: usize) -> Option<String> {
-        let mut for_all = None;
-        for (tag, at) in defined_names(&self.after_sheets) {
-            let own = attr_val(tag, "name").map(decode_char_refs);
-            // Those that Excel gives by itself, such as a print area, have a prefix that
-            // no reader sees (§18.2.5).
-            let is_it = own.is_some_and(|own| folded(own.strip_prefix("_xlnm.").unwrap_or(&own)).eq(folded(name)));
-            let sheet = attr_val(tag, "localSheetId");
-            if !is_it || sheet.is_some_and(|sheet| sheet.parse() != Ok(place)) {
-                continue;
+    pub(super) fn stands_for(&self, name: &str, place: usize) -> Option<String> {
+        let names = self.names.get_or_init(|| {
+            let mut names = HashMap::new();
+            for (tag, at) in defined_names(&self.after_sheets) {
+                let Some(own) = attr_val(tag, "name").map(decode_char_refs) else { continue };
+                // Those that Excel gives by itself, such as a print area, have a prefix that
+                // no reader sees (§18.2.5).
+                let own = folded(own.strip_prefix("_xlnm.").unwrap_or(&own)).collect();
+                let sheet = attr_val(tag, "localSheetId").map(|sheet| sheet.parse().unwrap_or(usize::MAX));
+                names.entry((own, sheet)).or_insert(at);
             }
-            let text = text_at(&self.after_sheets, at);
-            if sheet.is_some() {
-                return text;
-            }
-            for_all = for_all.or(text);
-        }
-        for_all
+            names
+        });
+        let at = |sheet| names.get(&(folded(name).collect(), sheet));
+        text_at(&self.after_sheets, *at(Some(place)).or_else(|| at(None))?)
     }
 }
 

@@ -232,6 +232,14 @@ fn a_formula_whose_address_is_not_known_makes_no_link() {
 }
 
 #[test]
+fn what_a_name_stands_for_can_be_an_address() {
+    let names = r#"<definedName name="Site">"https://a.test/"</definedName><definedName name="Same">Site&amp;"x"</definedName>"#;
+    let cells = [("A1", r#"HYPERLINK(Site&amp;"y","go")"#, "go"), ("A2", "HYPERLINK(same)", "go"), ("A3", "HYPERLINK(None)", "go")];
+    let viewer = opened(&[(r#"name="S""#, worked_out(&cells, ""))], names, "");
+    assert_eq!(["A1", "A2", "A3"].map(|cell| on_cell(&viewer, 0, cell)), [is("url:https://a.test/y"), is("url:https://a.test/x"), None]);
+}
+
+#[test]
 fn cells_that_share_a_formula_lead_each_to_its_own_place() {
     let shared = r#"<f t="shared" si="3"/>"#;
     let sheet = worked_out(
